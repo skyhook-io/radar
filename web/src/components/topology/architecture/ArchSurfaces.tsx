@@ -42,6 +42,17 @@ import {
   type DomainBoxGeometry,
 } from './semanticZoom'
 
+interface CachedArchLayout {
+  layoutKey: string
+  rfNodes: Node[]
+  rfEdges: Edge[]
+  domainGeometries: DomainBoxGeometry[]
+  nodeToDomainId: Map<string, string>
+  viewport: Viewport | null
+}
+
+let lastArchLayoutCache: CachedArchLayout | null = null
+
 function setsEqual(a: Set<string>, b: Set<string>): boolean {
   if (a.size !== b.size) return false
   for (const v of a) {
@@ -60,6 +71,8 @@ export function ArchitectureGraphSurface({
   selectedEdgeId,
   onSelectNode,
   onSelectEdge,
+  onInspectNodeK8s,
+  onGraphVisualReady,
   quietEdgeIds,
   showSharedLines = false,
   lensOverlay,
@@ -78,6 +91,8 @@ export function ArchitectureGraphSurface({
   selectedEdgeId?: string | null
   onSelectNode: (node: ArchNode | null) => void
   onSelectEdge: (edge: ArchEdge | null) => void
+  onInspectNodeK8s?: (node: ArchNode) => void
+  onGraphVisualReady?: () => void
   quietEdgeIds?: Set<string>
   showSharedLines?: boolean
   lensOverlay?: ArchLensOverlay | null
@@ -87,20 +102,46 @@ export function ArchitectureGraphSurface({
   paused: boolean
   onTogglePause: () => void
 }) {
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
+  // Structural fingerprint: only re-run ELK when nodes/edges/domains or quiet-edge
+  // membership actually change, not on parent re-renders, hover, selection, RPS ticks,
+  // or toggling Show shared lines (which reveals quiet edges in place with zero reflow).
+  const layoutKey = useMemo(() => {
+    const nKey = visibleNodes.map((n) => `${n.id}:${n.layer}`).sort().join(',')
+    const eKey = visibleEdges
+      .map((e) => `${e.id}:${e.kind}${quietEdgeIds?.has(e.id) ? ':q' : ''}`)
+      .sort()
+      .join(',')
+    const dKey = domains.map((d) => `${d.id}:${[...d.nodeIds].sort().join('+')}`).sort().join(',')
+    return `${focusedDomainId ?? ''}|${nKey}|${eKey}|${dKey}`
+  }, [visibleNodes, visibleEdges, domains, focusedDomainId, quietEdgeIds])
+
+  const initialCachedLayout =
+    lastArchLayoutCache && lastArchLayoutCache.layoutKey === layoutKey ? lastArchLayoutCache : null
+
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node>(
+    initialCachedLayout?.rfNodes ?? [],
+  )
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(
+    initialCachedLayout?.rfEdges ?? [],
+  )
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [layingOut, setLayingOut] = useState(false)
   const [layoutError, setLayoutError] = useState<string | null>(null)
   const [layoutRetry, setLayoutRetry] = useState(0)
-  const [committedLayoutKey, setCommittedLayoutKey] = useState<string>('')
+  const [committedLayoutKey, setCommittedLayoutKey] = useState<string>(
+    () => initialCachedLayout?.layoutKey ?? '',
+  )
   const [autoZoomEnabled, setAutoZoomEnabled] = useState(true)
   const [expandedDomainIds, setExpandedDomainIds] = useState<Set<string>>(() => new Set())
   const [budgetCappedIds, setBudgetCappedIds] = useState<Set<string>>(() => new Set())
-  const [domainGeoBase, setDomainGeoBase] = useState<DomainBoxGeometry[]>([])
-  const [nodeToDomainId, setNodeToDomainId] = useState<Map<string, string>>(() => new Map())
+  const [domainGeoBase, setDomainGeoBase] = useState<DomainBoxGeometry[]>(
+    () => initialCachedLayout?.domainGeometries ?? [],
+  )
+  const [nodeToDomainId, setNodeToDomainId] = useState<Map<string, string>>(
+    () => initialCachedLayout?.nodeToDomainId ?? new Map(),
+  )
 
-  const { fitView, fitBounds, getViewport } = useReactFlow()
+  const { fitView, fitBounds, getViewport, setViewport } = useReactFlow()
   const containerRef = useRef<HTMLDivElement>(null)
   // Cache container dimensions via ResizeObserver so 60fps onMove pan/zoom never triggers
   // a forced synchronous layout reflow (style write -> getBoundingClientRect read).
@@ -126,9 +167,10 @@ export function ArchitectureGraphSurface({
   // Below 0.56x, secondary micro-badges & edge labels fade out cleanly with zero layout jump.
   const isMacroZoom = useStore((s) => s.transform[2] < MACRO_LOD_ZOOM)
   const layoutRunRef = useRef(0)
-  const lastLayoutKeyRef = useRef<string>('')
+  const lastLayoutKeyRef = useRef<string>(initialCachedLayout?.layoutKey ?? '')
   const prevObsMaxRef = useRef<{ rate: number; conns: number }>({ rate: 0, conns: 0 })
   const lastFitScopeRef = useRef<string>('')
+  const restoredFromCacheRef = useRef<boolean>(Boolean(initialCachedLayout))
   const onFocusDomainRef = useRef(onFocusDomain)
   onFocusDomainRef.current = onFocusDomain
   const stableFocusDomain = useCallback((id: string) => onFocusDomainRef.current(id), [])
@@ -138,6 +180,15 @@ export function ArchitectureGraphSurface({
   budgetCappedRef.current = budgetCappedIds
   const autoZoomRef = useRef(autoZoomEnabled)
   autoZoomRef.current = autoZoomEnabled
+
+  // Save latest viewport on unmount so Back from K8s drill-down restores exact pan/zoom.
+  useEffect(() => {
+    return () => {
+      if (lastArchLayoutCache && lastArchLayoutCache.layoutKey === lastLayoutKeyRef.current) {
+        lastArchLayoutCache = { ...lastArchLayoutCache, viewport: getViewport() }
+      }
+    }
+  }, [getViewport])
 
   // Keep domain geometry coordinates synced with any user drag of DomainContainerNodes.
   const liveDomainGeometries = useMemo<DomainBoxGeometry[]>(() => {
@@ -217,23 +268,33 @@ export function ArchitectureGraphSurface({
   const zoomToDomainRef = useRef(zoomToDomain)
   zoomToDomainRef.current = zoomToDomain
   const stableZoomToDomain = useCallback((id: string) => zoomToDomainRef.current(id), [])
-
-  // Structural fingerprint: only re-run ELK when nodes/edges/domains or quiet-edge
-  // membership actually change, not on parent re-renders, hover, selection, RPS ticks,
-  // or toggling Show shared lines (which reveals quiet edges in place with zero reflow).
-  const layoutKey = useMemo(() => {
-    const nKey = visibleNodes.map((n) => `${n.id}:${n.layer}`).sort().join(',')
-    const eKey = visibleEdges
-      .map((e) => `${e.id}:${e.kind}${quietEdgeIds?.has(e.id) ? ':q' : ''}`)
-      .sort()
-      .join(',')
-    const dKey = domains.map((d) => `${d.id}:${[...d.nodeIds].sort().join('+')}`).sort().join(',')
-    return `${focusedDomainId ?? ''}|${nKey}|${eKey}|${dKey}`
-  }, [visibleNodes, visibleEdges, domains, focusedDomainId, quietEdgeIds])
+  const onInspectNodeK8sRef = useRef(onInspectNodeK8s)
+  onInspectNodeK8sRef.current = onInspectNodeK8s
+  const onGraphVisualReadyRef = useRef(onGraphVisualReady)
+  onGraphVisualReadyRef.current = onGraphVisualReady
+  const hasInspectNodeK8s = Boolean(onInspectNodeK8s)
+  const stableInspectNodeK8s = useCallback((node: ArchNode) => {
+    onInspectNodeK8sRef.current?.(node)
+  }, [])
 
   // Compute ELK layout whenever graph structure changes
   useEffect(() => {
     if (lastLayoutKeyRef.current === layoutKey) {
+      if (restoredFromCacheRef.current) {
+        restoredFromCacheRef.current = false
+        const savedVp = lastArchLayoutCache?.viewport
+        const fitScope = `${focusedDomainId ?? '__all__'}|${nodes.length > 0 ? 'nonempty' : 'empty'}`
+        lastFitScopeRef.current = fitScope
+        requestAnimationFrame(() => {
+          if (savedVp) {
+            setViewport(savedVp, { duration: 0 })
+          } else {
+            fitView({ padding: 0.12, duration: 0, maxZoom: 1.15 })
+          }
+          evaluateViewport(savedVp ?? getViewport())
+          onGraphVisualReadyRef.current?.()
+        })
+      }
       // Structure unchanged: refresh node AND edge data (status/replicas/metrics/labels) in place
       // without flashing or re-running ELK.
       const byId = new Map(visibleNodes.map((n) => [n.id, n]))
@@ -330,6 +391,14 @@ export function ArchitectureGraphSurface({
       .then(({ rfNodes, rfEdges, domainGeometries, nodeToDomainId: n2d }) => {
         if (cancelled || runId !== layoutRunRef.current) return
         lastLayoutKeyRef.current = layoutKey
+        lastArchLayoutCache = {
+          layoutKey,
+          rfNodes,
+          rfEdges,
+          domainGeometries,
+          nodeToDomainId: n2d,
+          viewport: null,
+        }
         setDomainGeoBase(domainGeometries)
         liveDomainGeoRef.current = domainGeometries
         setNodeToDomainId(n2d)
@@ -340,14 +409,21 @@ export function ArchitectureGraphSurface({
         // Fit viewport on initial render or when focused domain switches, but preserve
         // user pan/zoom across live background refreshes of the same scope.
         const fitScope = `${focusedDomainId ?? '__all__'}|${rfNodes.length > 0 ? 'nonempty' : 'empty'}`
+        const isInitialFit = lastFitScopeRef.current === ''
         if (lastFitScopeRef.current !== fitScope) {
           lastFitScopeRef.current = fitScope
           requestAnimationFrame(() => {
-            fitView({ padding: 0.12, duration: 220, maxZoom: 1.15 })
-            requestAnimationFrame(() => evaluateViewport(getViewport()))
+            fitView({ padding: 0.12, duration: isInitialFit ? 0 : 220, maxZoom: 1.15 })
+            requestAnimationFrame(() => {
+              evaluateViewport(getViewport())
+              if (rfNodes.length > 0) onGraphVisualReadyRef.current?.()
+            })
           })
         } else {
-          requestAnimationFrame(() => evaluateViewport(getViewport()))
+          requestAnimationFrame(() => {
+            evaluateViewport(getViewport())
+            if (rfNodes.length > 0) onGraphVisualReadyRef.current?.()
+          })
         }
       })
       .catch((err) => {
@@ -492,8 +568,9 @@ export function ArchitectureGraphSurface({
       if (n.type === 'archComponent') {
         const d = n.data as ArchFlowNodeData
         const quietLinesActive = quietTargetIds.has(n.id)
-        if (Boolean(d.quietLinesActive) !== quietLinesActive) {
-          out.push({ ...n, data: { ...d, quietLinesActive } })
+        const nextInspect = hasInspectNodeK8s ? stableInspectNodeK8s : undefined
+        if (Boolean(d.quietLinesActive) !== quietLinesActive || d.onInspectK8s !== nextInspect) {
+          out.push({ ...n, data: { ...d, quietLinesActive, onInspectK8s: nextInspect } })
           continue
         }
       }
@@ -509,6 +586,8 @@ export function ArchitectureGraphSurface({
     domainEdgeHandles,
     quietTargetIds,
     stableZoomToDomain,
+    hasInspectNodeK8s,
+    stableInspectNodeK8s,
   ])
 
   const styledNodes = useMemo(() => {

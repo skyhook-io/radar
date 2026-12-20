@@ -1,0 +1,650 @@
+import { displayKind } from '@skyhook-io/k8s-ui/types'
+import type { HealthStatus, PodSummary, Topology, TopologyNode } from '@skyhook-io/k8s-ui/types'
+import {
+  neighborhoodFor,
+  seedNodeIds,
+  topologyNodeResourceKind,
+  type NeighborhoodSeed,
+} from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
+import { apiVersionToGroup } from '../../../utils/navigation'
+import type { ArchDomain, ArchLens, ArchMemberRef, ArchNode } from '../architectureTypes'
+import type { ArchZoomRect } from './archZoomTransition'
+
+export interface ArchReturnContext {
+  domainId: string | null
+  archView: 'groups' | 'diagram' | null
+  lens: ArchLens | null
+  selectedNodeId: string | null
+  /** Full clicked-card rect (px relative to `.arch-k8s-transition-pane`) for portal dive / zoom-out. */
+  zoomRect?: ArchZoomRect
+}
+
+export interface ArchK8sScope {
+  kind: 'component' | 'domain'
+  /** Human-readable target label, e.g. "checkout" or "domain: boutique". */
+  label: string
+  /** Exact K8s seeds defining this neighborhood. */
+  seeds: NeighborhoodSeed[]
+  /** Distinct sorted namespaces referenced by seeds. */
+  namespaces: string[]
+  /** Architecture view state to restore on "← Back to Architecture". */
+  returnContext: ArchReturnContext
+}
+
+export interface ArchK8sHistoryState {
+  archK8sScope?: ArchK8sScope
+  fromArchitecture?: boolean
+}
+
+/**
+ * Safely extracts Architecture → K8s drill-down state from React Router's
+ * `location.state`. Returns an empty object for untyped/null history states.
+ */
+export function readArchK8sHistoryState(state: unknown): ArchK8sHistoryState {
+  if (!state || typeof state !== 'object') return {}
+  const obj = state as Record<string, unknown>
+  const scope = obj.archK8sScope
+  if (
+    scope &&
+    typeof scope === 'object' &&
+    typeof (scope as ArchK8sScope).label === 'string' &&
+    Array.isArray((scope as ArchK8sScope).seeds)
+  ) {
+    return {
+      archK8sScope: scope as ArchK8sScope,
+      fromArchitecture: obj.fromArchitecture === true,
+    }
+  }
+  return {}
+}
+
+/**
+ * Computes the canonical URL search string for scoped Resources mode so
+ * pushing a history entry matches `writeViewParams` without triggering a
+ * follow-up `replace` that would clobber history state.
+ */
+export function buildScopedResourcesSearch(currentSearch: string): string {
+  const params = new URLSearchParams(currentSearch)
+  params.delete('mode')
+  params.delete('domain')
+  params.delete('archView')
+  params.delete('lens')
+  return params.toString()
+}
+
+/**
+ * Fallback search string builder when returning to Architecture without a prior
+ * browser history entry (e.g. if `fromArchitecture` is absent).
+ */
+export function buildArchitectureReturnSearch(
+  currentSearch: string,
+  rc?: ArchReturnContext,
+): string {
+  const params = new URLSearchParams(currentSearch)
+  params.set('mode', 'architecture')
+  if (rc?.domainId) params.set('domain', rc.domainId)
+  else params.delete('domain')
+  if (rc?.archView) params.set('archView', rc.archView)
+  else params.delete('archView')
+  if (rc?.lens && rc.lens !== 'structure') params.set('lens', rc.lens)
+  else params.delete('lens')
+  return params.toString()
+}
+
+export interface K8sAnatomyItem {
+  id: string
+  kind: string
+  shortKind: string
+  group?: string
+  namespace: string
+  name: string
+  status: HealthStatus
+  subtitle?: string
+  replicas?: string
+  variant?: string
+  isSeed?: boolean
+}
+
+export interface K8sAnatomyPod {
+  id: string
+  name: string
+  namespace: string
+  status: HealthStatus
+  phase?: string
+  restarts?: number
+  statusIssue?: string
+  terminating?: boolean
+}
+
+export interface ComponentK8sAnatomy {
+  routing: K8sAnatomyItem[]
+  workloads: K8sAnatomyItem[]
+  pods: K8sAnatomyPod[]
+  podSummary: PodSummary | null
+  configAndPolicy: K8sAnatomyItem[]
+  totalCount: number
+  fromTopology: boolean
+}
+
+const ROUTING_KIND_ORDER: Record<string, number> = {
+  Gateway: 1,
+  Ingress: 2,
+  HTTPRoute: 3,
+  GRPCRoute: 4,
+  TCPRoute: 5,
+  TLSRoute: 6,
+  UDPRoute: 7,
+  IngressRoute: 8,
+  IngressRouteTCP: 9,
+  IngressRouteUDP: 10,
+  HTTPProxy: 11,
+  KnativeRoute: 12,
+  TraefikService: 13,
+  Service: 20,
+}
+
+const WORKLOAD_KINDS = new Set([
+  'Deployment',
+  'Rollout',
+  'StatefulSet',
+  'DaemonSet',
+  'CronJob',
+  'Job',
+  'JobSet',
+  'KnativeService',
+  'KnativeConfiguration',
+  'KnativeRevision',
+  'Workflow',
+  'CronWorkflow',
+  'ReplicaSet',
+])
+
+const CONFIG_POLICY_ORDER: Record<string, number> = {
+  HorizontalPodAutoscaler: 1,
+  VerticalPodAutoscaler: 2,
+  PersistentVolumeClaim: 3,
+  ConfigMap: 4,
+  Secret: 5,
+  SealedSecret: 6,
+  Certificate: 7,
+  ServiceAccount: 8,
+  PodDisruptionBudget: 9,
+  NetworkPolicy: 10,
+  CalicoNetworkPolicy: 11,
+  CalicoGlobalNetworkPolicy: 11,
+  CiliumNetworkPolicy: 11,
+  ServiceMonitor: 12,
+  PodMonitor: 13,
+  Application: 20,
+  Kustomization: 21,
+  HelmRelease: 22,
+  GitRepository: 23,
+}
+
+const STATUS_SEVERITY: Record<string, number> = {
+  unhealthy: 3,
+  degraded: 2,
+  healthy: 1,
+  neutral: 0,
+  unknown: 0,
+}
+
+function isExternalArchNode(node: Pick<ArchNode, 'layer' | 'kind'>): boolean {
+  return node.layer === 'external' || node.kind === 'External'
+}
+
+function dedupeSeeds(seeds: NeighborhoodSeed[]): NeighborhoodSeed[] {
+  const seen = new Set<string>()
+  const out: NeighborhoodSeed[] = []
+  for (const s of seeds) {
+    const key = `${s.group ?? ''}/${s.kind}/${s.namespace}/${s.name}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(s)
+  }
+  return out
+}
+
+/** Extracts exact K8s NeighborhoodSeeds for an Architecture component node. */
+export function seedsForArchNode(node: ArchNode): NeighborhoodSeed[] {
+  if (isExternalArchNode(node)) return []
+  const members = node.members ?? []
+  if (members.length > 0) {
+    const seeds: NeighborhoodSeed[] = []
+    for (const m of members) {
+      if (m.kind === 'External') continue
+      seeds.push({
+        kind: m.kind,
+        group: m.group || undefined,
+        namespace: m.namespace ?? node.namespace ?? '',
+        name: m.name,
+      })
+    }
+    return dedupeSeeds(seeds)
+  }
+  return [
+    {
+      kind: node.kind,
+      namespace: node.namespace ?? '',
+      name: node.name,
+    },
+  ]
+}
+
+/**
+ * Extracts K8s NeighborhoodSeeds strictly for the workloads/entries belonging to
+ * a Domain (ignoring cross-domain neighbors and hidden infrastructure).
+ */
+export function seedsForArchDomain(
+  domain: ArchDomain,
+  visibleNodes: ArchNode[],
+): NeighborhoodSeed[] {
+  const domainNodeIds = new Set(domain.nodeIds)
+  const seeds: NeighborhoodSeed[] = []
+  for (const n of visibleNodes) {
+    if (!domainNodeIds.has(n.id)) continue
+    if (isExternalArchNode(n)) continue
+    if (domain.source !== 'infrastructure' && n.layer === 'platform') continue
+    seeds.push(...seedsForArchNode(n))
+  }
+  return dedupeSeeds(seeds)
+}
+
+/**
+ * Extracts K8s NeighborhoodSeeds for an arbitrary set of visible Architecture
+ * nodes (e.g. a single-namespace scope with multiple domains), excluding
+ * external nodes and optionally platform nodes.
+ */
+export function seedsForArchNodes(
+  nodes: ArchNode[],
+  options?: { includePlatform?: boolean },
+): NeighborhoodSeed[] {
+  const includePlatform = options?.includePlatform ?? false
+  const seeds: NeighborhoodSeed[] = []
+  for (const n of nodes) {
+    if (isExternalArchNode(n)) continue
+    if (!includePlatform && n.layer === 'platform') continue
+    seeds.push(...seedsForArchNode(n))
+  }
+  return dedupeSeeds(seeds)
+}
+
+export function distinctNamespacesForSeeds(seeds: NeighborhoodSeed[]): string[] {
+  const set = new Set<string>()
+  for (const s of seeds) {
+    if (s.namespace) set.add(s.namespace)
+  }
+  return Array.from(set).sort()
+}
+
+/**
+ * Scopes a cluster Topology to the exact 1-hop K8s neighborhood of an Architecture
+ * component or Domain using the shared `neighborhoodFor` primitive.
+ *
+ * Preserves `skipIfKindVisible` shortcut edges between kept nodes so the
+ * Resources canvas's kind filter (where ReplicaSet is hidden by default) keeps
+ * Deployment → Pod connected instead of stranding Pods.
+ */
+export function scopeTopologyToArchK8sScope(
+  topology: Topology | null,
+  scope: ArchK8sScope | null,
+): Topology | null {
+  if (!topology || !scope) return topology
+  if (scope.seeds.length === 0) {
+    return {
+      ...topology,
+      nodes: [],
+      edges: [],
+    }
+  }
+  const sub = neighborhoodFor(topology, scope.seeds)
+  const keptIds = new Set(sub.nodes.map((n) => n.id))
+  const edges = topology.edges.filter(
+    (e) => keptIds.has(e.source) && keptIds.has(e.target),
+  )
+  return {
+    ...sub,
+    edges,
+  }
+}
+
+function normalizeHealthStatus(raw: unknown): HealthStatus {
+  if (raw === 'healthy' || raw === 'degraded' || raw === 'unhealthy' || raw === 'neutral' || raw === 'unknown') {
+    return raw
+  }
+  return 'unknown'
+}
+
+function formatAnatomyReplicas(kind: string, data: Record<string, unknown>): string | undefined {
+  if (kind === 'Deployment' || kind === 'Rollout' || kind === 'StatefulSet' || kind === 'DaemonSet' || kind === 'ReplicaSet') {
+    const ready = typeof data.readyReplicas === 'number' ? data.readyReplicas : undefined
+    const total = typeof data.totalReplicas === 'number' ? data.totalReplicas : undefined
+    if (ready !== undefined && total !== undefined) {
+      return `${ready}/${total}`
+    }
+  }
+  return undefined
+}
+
+function formatAnatomySubtitle(kind: string, data: Record<string, unknown>): string | undefined {
+  switch (kind) {
+    case 'Service': {
+      const svcType = typeof data.type === 'string' && data.type ? data.type : 'ClusterIP'
+      const ports = Array.isArray(data.ports) ? (data.ports as Array<{ port?: number }>) : []
+      if (ports.length > 0 && typeof ports[0]?.port === 'number') {
+        const extra = ports.length > 1 ? ` +${ports.length - 1}` : ''
+        return `${svcType} :${ports[0].port}${extra}`
+      }
+      return svcType
+    }
+    case 'Ingress':
+      return typeof data.hostname === 'string' && data.hostname ? data.hostname : undefined
+    case 'HTTPRoute':
+    case 'GRPCRoute':
+    case 'TCPRoute':
+    case 'TLSRoute':
+    case 'UDPRoute': {
+      const hosts = Array.isArray(data.hostnames) ? (data.hostnames as string[]) : []
+      if (hosts[0]) return hosts[0]
+      const rules = typeof data.rulesCount === 'number' ? data.rulesCount : 0
+      return rules > 0 ? `${rules} ${rules === 1 ? 'rule' : 'rules'}` : undefined
+    }
+    case 'Gateway': {
+      const listeners = typeof data.listenerCount === 'number' ? data.listenerCount : 0
+      return listeners > 0 ? `${listeners} ${listeners === 1 ? 'listener' : 'listeners'}` : undefined
+    }
+    case 'HorizontalPodAutoscaler': {
+      const current = data.current ?? 0
+      const min = data.minReplicas ?? 1
+      const max = data.maxReplicas ?? 10
+      return `${current} (${min}–${max})`
+    }
+    case 'PersistentVolumeClaim': {
+      const storage = typeof data.storage === 'string' ? data.storage : ''
+      const phase = typeof data.phase === 'string' ? data.phase : ''
+      if (storage && phase) return `${storage} · ${phase}`
+      return storage || phase || undefined
+    }
+    case 'ConfigMap':
+    case 'Secret': {
+      const keys = typeof data.keys === 'number' ? data.keys : undefined
+      return keys !== undefined ? `${keys} ${keys === 1 ? 'key' : 'keys'}` : undefined
+    }
+    case 'CronJob':
+      return typeof data.schedule === 'string' && data.schedule ? data.schedule : undefined
+    case 'Deployment':
+    case 'Rollout':
+    case 'StatefulSet':
+    case 'DaemonSet':
+      return typeof data.statusSummary === 'string' && data.statusSummary ? data.statusSummary : undefined
+    default:
+      return undefined
+  }
+}
+
+function isVirtualPodGroup(node: TopologyNode): boolean {
+  if (node.kind !== 'PodGroup') return false
+  const group = apiVersionToGroup(node.data?.apiVersion as string | undefined)
+  return !group
+}
+
+function memberVariantMap(members: ArchMemberRef[] | undefined): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const m of members ?? []) {
+    if (!m.variant) continue
+    map.set(`${m.kind}/${m.namespace ?? ''}/${m.name}`, m.variant)
+  }
+  return map
+}
+
+function fallbackAnatomyFromArchNode(node: ArchNode): ComponentK8sAnatomy {
+  if (isExternalArchNode(node)) {
+    return {
+      routing: [],
+      workloads: [],
+      pods: [],
+      podSummary: null,
+      configAndPolicy: [],
+      totalCount: 0,
+      fromTopology: false,
+    }
+  }
+
+  const members = (node.members ?? []).filter((m) => m.kind !== 'External')
+  const routing: K8sAnatomyItem[] = []
+  const workloads: K8sAnatomyItem[] = []
+  const replicas =
+    node.desiredReplicas && node.desiredReplicas > 0
+      ? `${node.readyReplicas ?? 0}/${node.desiredReplicas}`
+      : undefined
+
+  const sourceList: ArchMemberRef[] =
+    members.length > 0
+      ? members
+      : [{ kind: node.kind, namespace: node.namespace, name: node.name, status: node.status }]
+
+  for (const m of sourceList) {
+    const item: K8sAnatomyItem = {
+      id: `${m.group ?? ''}/${m.kind}/${m.namespace ?? node.namespace ?? ''}/${m.name}`,
+      kind: m.kind,
+      shortKind: displayKind(m.kind),
+      group: m.group || undefined,
+      namespace: m.namespace ?? node.namespace ?? '',
+      name: m.name,
+      status: normalizeHealthStatus(m.status ?? node.status),
+      replicas: sourceList.length === 1 ? replicas : undefined,
+      variant: m.variant,
+      isSeed: true,
+    }
+    if (ROUTING_KIND_ORDER[m.kind] !== undefined) {
+      routing.push(item)
+    } else {
+      workloads.push(item)
+    }
+  }
+
+  return {
+    routing,
+    workloads,
+    pods: [],
+    podSummary: null,
+    configAndPolicy: [],
+    totalCount: routing.length + workloads.length,
+    fromTopology: false,
+  }
+}
+
+/**
+ * Builds the structured 3-tier K8s Resources mini-tree for an Architecture component:
+ *   1. Routing (Gateway / Ingress / HTTPRoute / Service)
+ *   2. Workload (Deployment / StatefulSet / DaemonSet / CronJob / CR + replicas)
+ *   3. Runtime & Config (Pods + HPA / PVC / ConfigMap / Secret / Policies / GitOps)
+ */
+export function buildComponentK8sAnatomy(
+  node: ArchNode,
+  topology: Topology | null | undefined,
+): ComponentK8sAnatomy {
+  if (isExternalArchNode(node)) {
+    return {
+      routing: [],
+      workloads: [],
+      pods: [],
+      podSummary: null,
+      configAndPolicy: [],
+      totalCount: 0,
+      fromTopology: false,
+    }
+  }
+
+  const seeds = seedsForArchNode(node)
+  if (!topology || seeds.length === 0) {
+    return fallbackAnatomyFromArchNode(node)
+  }
+
+  const sub = neighborhoodFor(topology, seeds)
+  if (sub.nodes.length === 0) {
+    return fallbackAnatomyFromArchNode(node)
+  }
+
+  const matchedSeedIds = new Set(seedNodeIds(sub, seeds))
+  const variants = memberVariantMap(node.members)
+
+  // Identify ReplicaSets owned by a Deployment/Rollout in this neighborhood so we
+  // hide noisy intermediate ReplicaSets unless a ReplicaSet is itself the seed.
+  const ownedReplicaSetIds = new Set<string>()
+  const subById = new Map(sub.nodes.map((n) => [n.id, n]))
+  for (const e of sub.edges) {
+    if (e.type !== 'manages') continue
+    const src = subById.get(e.source)
+    const dst = subById.get(e.target)
+    if (dst?.kind === 'ReplicaSet' && (src?.kind === 'Deployment' || src?.kind === 'Rollout')) {
+      ownedReplicaSetIds.add(dst.id)
+    }
+  }
+
+  const routing: K8sAnatomyItem[] = []
+  const workloads: K8sAnatomyItem[] = []
+  const configAndPolicy: K8sAnatomyItem[] = []
+  const podByKey = new Map<string, K8sAnatomyPod>()
+  let summaryPods: PodSummary | null = null
+
+  const addPodSummary = (cur: PodSummary | null, ps: PodSummary): PodSummary =>
+    cur
+      ? {
+          total: cur.total + ps.total,
+          healthy: cur.healthy + ps.healthy,
+          degraded: cur.degraded + ps.degraded,
+          unhealthy: cur.unhealthy + ps.unhealthy,
+        }
+      : { total: ps.total, healthy: ps.healthy, degraded: ps.degraded, unhealthy: ps.unhealthy }
+
+  for (const n of sub.nodes) {
+    if (n.kind === 'Internet') continue
+
+    const ns = typeof n.data?.namespace === 'string' ? n.data.namespace : ''
+    const isSeed = matchedSeedIds.has(n.id)
+
+    if (n.kind === 'Pod') {
+      const key = `${ns}/${n.name}`
+      if (!podByKey.has(key)) {
+        podByKey.set(key, {
+          id: n.id,
+          name: n.name,
+          namespace: ns,
+          status: normalizeHealthStatus(n.status),
+          phase: typeof n.data?.phase === 'string' ? n.data.phase : undefined,
+          restarts: typeof n.data?.restarts === 'number' ? n.data.restarts : undefined,
+          statusIssue: typeof n.data?.statusIssue === 'string' && n.data.statusIssue ? n.data.statusIssue : undefined,
+          terminating: Number(n.data?.terminating ?? 0) > 0 || n.data?.terminating === true,
+        })
+      }
+      continue
+    }
+
+    if (isVirtualPodGroup(n)) {
+      const rawPods = Array.isArray(n.data?.pods)
+        ? (n.data.pods as Array<Record<string, unknown>>)
+        : []
+      if (rawPods.length > 0) {
+        for (const p of rawPods) {
+          const pName = typeof p.name === 'string' ? p.name : ''
+          if (!pName) continue
+          const pNs = typeof p.namespace === 'string' ? p.namespace : ns
+          const key = `${pNs}/${pName}`
+          if (podByKey.has(key)) continue
+          podByKey.set(key, {
+            id: `pod/${pNs}/${pName}`,
+            name: pName,
+            namespace: pNs,
+            status: normalizeHealthStatus(p.status),
+            phase: typeof p.phase === 'string' ? p.phase : undefined,
+            restarts: typeof p.restarts === 'number' ? p.restarts : undefined,
+            statusIssue: typeof p.statusIssue === 'string' && p.statusIssue ? p.statusIssue : undefined,
+            terminating: p.terminating === true,
+          })
+        }
+      } else if (typeof n.data?.podCount === 'number' && n.data.podCount > 0) {
+        summaryPods = addPodSummary(summaryPods, {
+          total: n.data.podCount,
+          healthy: typeof n.data.healthy === 'number' ? n.data.healthy : 0,
+          degraded: typeof n.data.degraded === 'number' ? n.data.degraded : 0,
+          unhealthy: typeof n.data.unhealthy === 'number' ? n.data.unhealthy : 0,
+        })
+      }
+      continue
+    }
+
+    if (n.kind === 'ReplicaSet' && ownedReplicaSetIds.has(n.id) && !isSeed) {
+      continue
+    }
+
+    const resourceKind = topologyNodeResourceKind(n)
+    const group = apiVersionToGroup(n.data?.apiVersion as string | undefined)
+    const item: K8sAnatomyItem = {
+      id: n.id,
+      kind: resourceKind,
+      shortKind: displayKind(resourceKind),
+      group: group || undefined,
+      namespace: ns,
+      name: n.name,
+      status: normalizeHealthStatus(n.status),
+      subtitle: formatAnatomySubtitle(resourceKind, n.data ?? {}),
+      replicas: formatAnatomyReplicas(resourceKind, n.data ?? {}),
+      variant: variants.get(`${resourceKind}/${ns}/${n.name}`),
+      isSeed,
+    }
+
+    if (ROUTING_KIND_ORDER[resourceKind] !== undefined) {
+      routing.push(item)
+    } else if (WORKLOAD_KINDS.has(resourceKind) || (isSeed && CONFIG_POLICY_ORDER[resourceKind] === undefined)) {
+      workloads.push(item)
+      // Pick up summary-mode pod counts from workload nodes if present.
+      const ps = n.data?.podSummary as PodSummary | undefined
+      if (ps && typeof ps.total === 'number' && ps.total > 0) {
+        summaryPods = addPodSummary(summaryPods, ps)
+      }
+    } else {
+      configAndPolicy.push(item)
+    }
+  }
+
+  routing.sort(
+    (a, b) =>
+      (ROUTING_KIND_ORDER[a.kind] ?? 99) - (ROUTING_KIND_ORDER[b.kind] ?? 99) ||
+      a.name.localeCompare(b.name),
+  )
+
+  workloads.sort(
+    (a, b) =>
+      Number(Boolean(b.isSeed)) - Number(Boolean(a.isSeed)) ||
+      (STATUS_SEVERITY[b.status] ?? 0) - (STATUS_SEVERITY[a.status] ?? 0) ||
+      a.name.localeCompare(b.name),
+  )
+
+  const pods = Array.from(podByKey.values()).sort(
+    (a, b) =>
+      (STATUS_SEVERITY[b.status] ?? 0) - (STATUS_SEVERITY[a.status] ?? 0) ||
+      a.name.localeCompare(b.name),
+  )
+
+  configAndPolicy.sort(
+    (a, b) =>
+      (CONFIG_POLICY_ORDER[a.kind] ?? 50) - (CONFIG_POLICY_ORDER[b.kind] ?? 50) ||
+      a.name.localeCompare(b.name),
+  )
+
+  // If real individual pods were extracted, they supersede summaryMode counts.
+  const effectivePodSummary: PodSummary | null = pods.length > 0 ? null : summaryPods
+  const podCount = pods.length > 0 ? pods.length : (effectivePodSummary?.total ?? 0)
+  const totalCount = routing.length + workloads.length + podCount + configAndPolicy.length
+
+  return {
+    routing,
+    workloads,
+    pods,
+    podSummary: effectivePodSummary,
+    configAndPolicy,
+    totalCount,
+    fromTopology: true,
+  }
+}
