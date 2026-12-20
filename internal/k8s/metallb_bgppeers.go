@@ -46,6 +46,9 @@ func ExactAccessCRDGVR(disc *ResourceDiscovery, kind, group string) (schema.Grou
 	if gvr, ok := KagentCredentialGVR(disc, kind, group); ok {
 		return gvr, true
 	}
+	if gvr, ok := AgentgatewayCredentialGVR(disc, kind, group); ok {
+		return gvr, true
+	}
 	if gvr, ok := ExternalSecretsGeneratorGVR(disc, kind, group); ok {
 		return gvr, true
 	}

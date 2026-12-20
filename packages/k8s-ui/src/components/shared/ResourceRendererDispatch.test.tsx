@@ -1672,3 +1672,54 @@ describe('GAIE InferencePool/InferenceObjective and LeaderWorkerSet collision ha
     expect(renderKind('leaderworkersets', foreignLws)).toContain('Specification')
   })
 })
+
+describe('Agentgateway, NVIDIA Dynamo, and KubeAI collision & redaction handling', () => {
+  it('routes agentgateway.dev/v1alpha1 to native safe drawers and keeps foreign CRDs generic', () => {
+    const agw = {
+      apiVersion: 'agentgateway.dev/v1alpha1',
+      kind: 'AgentgatewayBackend',
+      metadata: { name: 'openai', namespace: 'gateway' },
+      spec: { ai: { provider: { openai: { model: 'gpt-4o' } } }, policies: { auth: { key: 'agw-secret-999' } } },
+    }
+    const html = renderKind('agentgatewaybackends', agw)
+    expect(html).toContain('Agentgateway Backend')
+    expect(html).not.toContain('agw-secret-999')
+
+    const foreign = { ...agw, apiVersion: 'example.com/v1' }
+    const foreignHtml = renderKind('agentgatewaybackends', foreign)
+    expect(foreignHtml).not.toContain('Agentgateway Backend')
+    expect(foreignHtml).toContain('Specification')
+  })
+
+  it('routes Dynamo and KubeAI Model by exact group/version and keeps foreign models generic', () => {
+    const dgd = {
+      apiVersion: 'nvidia.com/v1beta1',
+      kind: 'DynamoGraphDeployment',
+      metadata: { name: 'llama', namespace: 'serving' },
+      spec: { backendFramework: 'vllm' },
+      status: { state: 'successful' },
+    }
+    expect(renderKind('dynamographdeployments', dgd)).toContain('Dynamo Graph Deployment')
+    expect(getResourceStatus('dynamographdeployments', dgd)?.text).toBe('successful')
+
+    const kubeaiModel = {
+      apiVersion: 'kubeai.org/v1',
+      kind: 'Model',
+      metadata: { name: 'gemma', namespace: 'serving' },
+      spec: { engine: 'VLLM', url: 'hf://google/gemma' },
+      status: { replicas: { all: 0, ready: 0 } },
+    }
+    expect(renderKind('models', kubeaiModel)).toContain('KubeAI Model')
+    expect(getResourceStatus('models', kubeaiModel)?.text).toBe('Scaled to zero')
+
+    const foreignModel = {
+      apiVersion: 'ml.example.com/v1',
+      kind: 'Model',
+      metadata: { name: 'custom-model', namespace: 'serving' },
+      spec: { flavor: 'onnx' },
+    }
+    const foreignHtml = renderKind('models', foreignModel)
+    expect(foreignHtml).not.toContain('KubeAI Model')
+    expect(foreignHtml).toContain('Specification')
+  })
+})

@@ -53,10 +53,315 @@ func redactCredentialCRDs(obj map[string]any) {
 			return
 		}
 		redactSecretFieldValues(spec)
+	case "agentgateway.dev":
+		switch kind {
+		case "AgentgatewayBackend", "AgentgatewayPolicy":
+			redactAgentgatewaySpec(spec)
+		case "AgentgatewayParameters":
+			redactInlineEnvAndArgsTrees(spec)
+			redactAllStringsAt(spec, "rawConfig")
+			redactAgentgatewaySpec(spec)
+		default:
+			return
+		}
+	case "nvidia.com":
+		switch kind {
+		case "DynamoGraphDeployment", "DynamoComponentDeployment", "DynamoGraphDeploymentRequest":
+			redactInlineEnvAndArgsTrees(spec)
+		default:
+			return
+		}
+	case "kubeai.org":
+		if kind != "Model" {
+			return
+		}
+		redactInlineEnvAndArgsTrees(spec)
+		redactKubeAIFiles(spec)
+		if url, ok := spec["url"].(string); ok && url != "" {
+			spec["url"] = kagent.StripURLCredentials(url)
+		}
+		if adapters, ok := spec["adapters"].([]any); ok {
+			for _, item := range adapters {
+				if am, ok := item.(map[string]any); ok {
+					if u, ok := am["url"].(string); ok && u != "" {
+						am["url"] = kagent.StripURLCredentials(u)
+					}
+				}
+			}
+		}
 	default:
 		return
 	}
 	dropAppliedCopies(obj)
+}
+
+var agentgatewaySensitiveContainers = map[string]bool{
+	"auth":                   true,
+	"basicAuth":              true,
+	"basicAuthentication":    true,
+	"apiKeyAuth":             true,
+	"apiKeyAuthentication":   true,
+	"apiKey":                 true,
+	"jwtAuth":                true,
+	"jwtAuthentication":      true,
+	"extAuth":                true,
+	"authorization":          true,
+	"requestHeaderModifier":  true,
+	"responseHeaderModifier": true,
+	"transformations":        true,
+	"transformation":         true,
+	"directResponse":         true,
+	"csrf":                   true,
+}
+
+var agentgatewayHeaderContainers = map[string]bool{
+	"headers":            true,
+	"defaultHeaders":     true,
+	"addRequestHeaders":  true,
+	"addResponseHeaders": true,
+	"add":                true,
+	"set":                true,
+}
+
+var agentgatewaySensitiveLeafKeys = map[string]bool{
+	"key":          true,
+	"apiKey":       true,
+	"token":        true,
+	"password":     true,
+	"clientSecret": true,
+	"inline":       true,
+	"jwks":         true,
+	"secret":       true,
+	"credentials":  true,
+	"rawConfig":    true,
+}
+
+// agentgatewaySafeMetadataKeys are structural non-secret fields preserved when
+// redacting sensitive auth/header/transformation subtrees fail-closed.
+var agentgatewaySafeMetadataKeys = map[string]bool{
+	"name":        true,
+	"headerName":  true,
+	"mode":        true,
+	"type":        true,
+	"kind":        true,
+	"group":       true,
+	"namespace":   true,
+	"port":        true,
+	"host":        true,
+	"region":      true,
+	"service":     true,
+	"provider":    true,
+	"match":       true,
+	"prefix":      true,
+	"exact":       true,
+	"method":      true,
+	"path":        true,
+	"issuer":      true,
+	"audience":    true,
+	"jwksPath":    true,
+	"scheme":      true,
+	"realm":       true,
+	"failureMode": true,
+	"statPrefix":  true,
+	"projectId":   true,
+	"location":    true,
+}
+
+var agentgatewayRefKeys = map[string]bool{
+	"secretRef":        true,
+	"secretKeyRef":     true,
+	"backendRef":       true,
+	"backendObjectRef": true,
+}
+
+var agentgatewayRefSafeFields = map[string]bool{
+	"name":        true,
+	"namespace":   true,
+	"kind":        true,
+	"group":       true,
+	"key":         true,
+	"port":        true,
+	"sectionName": true,
+}
+
+// redactAgentgatewaySpec structurally redacts inline credentials, auth keys,
+// literal header mutations, and transformation expressions across
+// AgentgatewayBackend, AgentgatewayPolicy, and AgentgatewayParameters while
+// preserving secretRef names, header names, provider types, and target refs.
+func redactAgentgatewaySpec(node any) {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			switch {
+			case agentgatewayHeaderContainers[k]:
+				v[k] = redactHeaderValues(val)
+			case agentgatewaySensitiveContainers[k]:
+				v[k] = redactAgentgatewaySensitiveSubtree(val)
+			case agentgatewaySensitiveLeafKeys[k]:
+				v[k] = redactAllStrings(val)
+			default:
+				redactAgentgatewaySpec(val)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			redactAgentgatewaySpec(item)
+		}
+	}
+}
+
+// redactAgentgatewaySensitiveSubtree fails closed: inside auth, header, and
+// transformation subtrees every non-empty string (including []string entries
+// such as basicAuthentication.users and unknown keys like clientSecret or jwks)
+// is replaced with kagent.Redacted unless it sits under an allowlisted
+// structural metadata or reference key.
+func redactAgentgatewaySensitiveSubtree(node any) any {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			switch {
+			case agentgatewayRefKeys[k]:
+				v[k] = redactRefPreservingIdentity(val)
+			case agentgatewayHeaderContainers[k]:
+				v[k] = redactHeaderValues(val)
+			case agentgatewaySafeMetadataKeys[k]:
+				if _, isStr := val.(string); !isStr {
+					v[k] = redactAgentgatewaySensitiveSubtree(val)
+				}
+			default:
+				v[k] = redactAgentgatewaySensitiveSubtree(val)
+			}
+		}
+		return v
+	case []any:
+		for i, item := range v {
+			v[i] = redactAgentgatewaySensitiveSubtree(item)
+		}
+		return v
+	case string:
+		if v != "" {
+			return kagent.Redacted
+		}
+		return v
+	default:
+		return node
+	}
+}
+
+func redactRefPreservingIdentity(node any) any {
+	m, ok := node.(map[string]any)
+	if !ok || m == nil {
+		return redactAllStrings(node)
+	}
+	for k, val := range m {
+		if agentgatewayRefSafeFields[k] {
+			if _, isStr := val.(string); isStr {
+				continue
+			}
+		}
+		m[k] = redactAllStrings(val)
+	}
+	return m
+}
+
+func redactHeaderValues(node any) any {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			v[k] = redactAllStrings(val)
+		}
+		return v
+	case []any:
+		for i, item := range v {
+			switch it := item.(type) {
+			case map[string]any:
+				for k, val := range it {
+					if k == "name" {
+						if _, isStr := val.(string); isStr {
+							continue
+						}
+					}
+					it[k] = redactAllStrings(val)
+				}
+			case string:
+				if it != "" {
+					v[i] = kagent.Redacted
+				}
+			default:
+				v[i] = redactAllStrings(item)
+			}
+		}
+		return v
+	case string:
+		if v != "" {
+			return kagent.Redacted
+		}
+		return v
+	default:
+		return node
+	}
+}
+
+// redactKubeAIFiles blanks spec.files[].content on KubeAI Models while
+// preserving each entry's file path.
+func redactKubeAIFiles(spec map[string]any) {
+	if spec == nil {
+		return
+	}
+	files, ok := spec["files"].([]any)
+	if !ok {
+		return
+	}
+	for _, item := range files {
+		fm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if s, ok := fm["content"].(string); ok && s != "" {
+			fm["content"] = kagent.Redacted
+		}
+	}
+}
+
+// redactInlineEnvAndArgsTrees blanks literal env/envs values and sensitive
+// CLI flags in args/command lists anywhere in Dynamo and KubeAI specs while
+// keeping env var names, valueFrom (SecretKeyRef), and non-secret flags intact.
+func redactInlineEnvAndArgsTrees(node any) {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			switch k {
+			case "env", "envs":
+				switch ev := val.(type) {
+				case map[string]any:
+					for ek, eval := range ev {
+						if s, ok := eval.(string); ok && s != "" {
+							ev[ek] = kagent.Redacted
+						}
+					}
+				case []any:
+					for _, item := range ev {
+						if em, ok := item.(map[string]any); ok {
+							if s, ok := em["value"].(string); ok && s != "" {
+								em["value"] = kagent.Redacted
+							}
+						}
+					}
+				}
+				continue
+			case "args", "command":
+				if list, ok := val.([]any); ok {
+					v[k] = redactArgList(list)
+					continue
+				}
+			}
+			redactInlineEnvAndArgsTrees(val)
+		}
+	case []any:
+		for _, item := range v {
+			redactInlineEnvAndArgsTrees(item)
+		}
+	}
 }
 
 func redactFakeSpec(node any) {

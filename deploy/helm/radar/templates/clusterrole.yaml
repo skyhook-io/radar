@@ -100,6 +100,13 @@ rules:
     resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.inferenceGateway }}
+  # Agentgateway backends, policies, and parameters can hold inline API keys,
+  # auth headers, env vars, or opaque rawConfig credentials.
+  - apiGroups: ["agentgateway.dev"]
+    resources: ["agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.externalSecrets }}
   # A Fake returns its literal spec.data, a GeneratorState stores the value a
   # generator produced, a Webhook can send literal credentials in its request
@@ -652,7 +659,9 @@ rules:
   {{- if .Values.rbac.crdGroups.inferenceGateway }}
   # InferencePool graduated to inference.networking.k8s.io; llm-d now owns
   # InferenceObjective while deployed alpha versions retain the old group.
-  - apiGroups: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai"]
+  # KubeAI Model is granted here; credential-bearing agentgateway.dev kinds
+  # require Secrets above.
+  - apiGroups: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai", "kubeai.org"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}

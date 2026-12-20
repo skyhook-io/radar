@@ -128,6 +128,7 @@ var (
 // (IsCredentialBearingDynamicGVR), the kinds edit writes. Any other kind of
 // those groups is outside the ceiling.
 var ceilingCredentialGroupKinds = map[string][]string{
+	"agentgateway.dev":               {},
 	"api.kagent.dev":                 {"agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"},
 	"aquasecurity.github.io":         {"vulnerabilityreports", "clustervulnerabilityreports", "configauditreports", "clusterconfigauditreports", "rbacassessmentreports", "clusterrbacassessmentreports", "infraassessmentreports", "clusterinfraassessmentreports", "sbomreports", "clustersbomreports", "clustercompliancereports"},
 	"clickhouse.altinity.com":        {"clickhousebackups", "clickhousebackupschedules", "clickhouserestores"},
