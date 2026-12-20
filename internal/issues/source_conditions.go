@@ -211,7 +211,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			// silent ON PURPOSE — because the object is mid-operation and its
 			// False Ready is expected — has to say so explicitly, or the noise
 			// it just suppressed comes straight back through the generic path.
-			if cnpgSuppressesGenericConditions(gvr.Group, kind, u) || agentSandboxSuppressesGenericConditions(gvr.Group, kind, u) || kagentSuppressesGenericConditions(gvr.Group, kind) {
+			if cnpgSuppressesGenericConditions(gvr.Group, kind, u) || agentSandboxSuppressesGenericConditions(gvr.Group, kind, u) || kagentSuppressesGenericConditions(gvr.Group, kind) || leaderWorkerSetSuppressesGenericConditions(gvr.Group, kind, u) {
 				continue
 			}
 			condTypes := conditions.DefaultFalseConditionTypes
@@ -320,6 +320,10 @@ func detectCuratedConditionIssues(gvr schema.GroupVersionResource, kind string, 
 		}
 	case "gateway.networking.k8s.io":
 		return detectGatewayConditionIssues(gvr, kind, u)
+	case configrefs.InferenceExtensionGroup, configrefs.InferenceExtensionAlphaGroup:
+		if kind == "InferencePool" {
+			return detectInferencePoolParentIssues(gvr, kind, u)
+		}
 	case "apiregistration.k8s.io":
 		if kind == "APIService" {
 			return detectObjectConditionIssues(gvr, kind, u, SeverityCritical, "Available")
@@ -356,6 +360,91 @@ func detectGatewayConditionIssues(gvr schema.GroupVersionResource, kind string, 
 	default:
 		return nil
 	}
+}
+
+// leaderWorkerSetSuppressesGenericConditions avoids false-positive Available=False
+// issues while a LeaderWorkerSet is actively rolling out (Progressing=True or
+// UpdateInProgress=True), matching getLeaderWorkerSetStatus in the UI.
+func leaderWorkerSetSuppressesGenericConditions(group, kind string, u *unstructured.Unstructured) bool {
+	if group != "leaderworkerset.x-k8s.io" || kind != "LeaderWorkerSet" {
+		return false
+	}
+	if prog, ok := conditions.Find(u, "Progressing"); ok && prog.Status == "True" {
+		return true
+	}
+	if upd, ok := conditions.Find(u, "UpdateInProgress"); ok && upd.Status == "True" {
+		return true
+	}
+	return false
+}
+
+// detectInferencePoolParentIssues extracts failing Accepted/ResolvedRefs
+// conditions from InferencePool status.parents[] (v1) or status.parent[]
+// (v1alpha2), skipping the v1alpha2 synthetic {kind: Status, name: default}
+// or unnamed parentRef placeholder.
+func detectInferencePoolParentIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured) []Issue {
+	parents, found, _ := unstructured.NestedSlice(u.Object, "status", "parents")
+	if !found {
+		parents, found, _ = unstructured.NestedSlice(u.Object, "status", "parent")
+	}
+	if !found || len(parents) == 0 {
+		return nil
+	}
+
+	ns, name, createdAt := u.GetNamespace(), u.GetName(), u.GetCreationTimestamp().Time
+	seen := map[string]struct{}{}
+	var out []Issue
+	for _, parent := range parents {
+		pm, ok := parent.(map[string]any)
+		if !ok {
+			continue
+		}
+		ref, _ := pm["parentRef"].(map[string]any)
+		refName, _ := ref["name"].(string)
+		refKind, _ := ref["kind"].(string)
+		if refName == "" || (refKind == "Status" && refName == "default") {
+			continue
+		}
+		refNS, _ := ref["namespace"].(string)
+		gwLabel := refName
+		if refNS != "" && refNS != ns {
+			gwLabel = refNS + "/" + refName
+		}
+		conds, _ := pm["conditions"].([]any)
+		for _, c := range conds {
+			cm, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			condType, _ := cm["type"].(string)
+			if condType != "Accepted" && condType != "ResolvedRefs" {
+				continue
+			}
+			if status, _ := cm["status"].(string); status != "False" {
+				continue
+			}
+			reason, _ := cm["reason"].(string)
+			if conditions.IsInProgressForIssues(reason) {
+				continue
+			}
+			key := condType + "\x00" + reason + "\x00" + gwLabel
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			msg, _ := cm["message"].(string)
+			if gwLabel != "" {
+				if msg != "" {
+					msg = fmt.Sprintf("Gateway %s: %s", gwLabel, msg)
+				} else {
+					msg = fmt.Sprintf("Gateway %s reported %s=False", gwLabel, condType)
+				}
+			}
+			transitionAt, transitionKnown := conditionTransitionTime(cm)
+			out = append(out, newConditionIssue(gvr, kind, ns, name, SeverityWarning, condTypeReason(condType, reason), msg, transitionAt, transitionKnown, gwLabel, createdAt))
+		}
+	}
+	return out
 }
 
 func detectObjectConditionIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, severity Severity, condTypes ...string) []Issue {

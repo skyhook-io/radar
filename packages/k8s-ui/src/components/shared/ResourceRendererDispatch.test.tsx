@@ -1634,3 +1634,42 @@ describe('KAI Scheduler vs Volcano collision handling', () => {
     expect(volHtml).toContain('Specification')
   })
 })
+
+describe('GAIE InferencePool/InferenceObjective and LeaderWorkerSet collision handling', () => {
+  it('renders native drawers for exact GAIE/llm-d/LWS groups and keeps foreign CRDs generic', () => {
+    const pool = {
+      apiVersion: 'inference.networking.k8s.io/v1',
+      kind: 'InferencePool',
+      metadata: { name: 'llama-pool', namespace: 'serving' },
+      spec: { targetPorts: [{ number: 8000 }], endpointPickerRef: { name: 'llama-epp' } },
+    }
+    expect(renderKind('inferencepools', pool)).toContain('Inference Pool')
+    const foreignPool = { ...pool, apiVersion: 'example.com/v1' }
+    const foreignPoolHtml = renderKind('inferencepools', foreignPool)
+    expect(foreignPoolHtml).not.toContain('Inference Pool')
+    expect(foreignPoolHtml).toContain('Specification')
+
+    const obj = {
+      apiVersion: 'llm-d.ai/v1alpha2',
+      kind: 'InferenceObjective',
+      metadata: { name: 'chat', namespace: 'serving' },
+      spec: { poolRef: { name: 'llama-pool' }, priority: 5 },
+    }
+    expect(renderKind('inferenceobjectives', obj)).toContain('Inference Objective')
+    const foreignObj = { ...obj, apiVersion: 'example.com/v1' }
+    expect(renderKind('inferenceobjectives', foreignObj)).not.toContain('Inference Objective')
+    expect(renderKind('inferenceobjectives', foreignObj)).toContain('Specification')
+
+    const lws = {
+      apiVersion: 'leaderworkerset.x-k8s.io/v1',
+      kind: 'LeaderWorkerSet',
+      metadata: { name: 'vllm-dist', namespace: 'serving' },
+      spec: { replicas: 2, leaderWorkerTemplate: { size: 4 } },
+    }
+    expect(renderKind('leaderworkersets', lws)).toContain('Ready Groups')
+    const foreignLws = { ...lws, apiVersion: 'example.com/v1' }
+    expect(renderKind('leaderworkersets', foreignLws)).not.toContain('Ready Groups')
+    expect(renderKind('leaderworkersets', foreignLws)).toContain('Specification')
+>>>>>>> d0248e2c2 (feat(gpus): add Gateway API Inference Extension and LeaderWorkerSet support)
+  })
+})
