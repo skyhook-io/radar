@@ -419,7 +419,7 @@ describe('GPUWorkloads empty namespace state', () => {
       coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
     }
     client.setQueryData(
-      ['gpus', 'workloads', '/api', 'payments', '', '', 50, 0],
+      ['gpus', 'workloads', '/api', 'payments', '', '', '', 50, 0],
       emptyPayload,
     )
     const html = renderToStaticMarkup(
@@ -457,7 +457,7 @@ describe('GPUWorkloads empty namespace state', () => {
       coverage: { nodes: { state: 'full' }, pods: { state: 'denied' } },
     }
     client.setQueryData(
-      ['gpus', 'workloads', '/api', 'payments', '', '', 50, 0],
+      ['gpus', 'workloads', '/api', 'payments', '', '', '', 50, 0],
       deniedPayload,
     )
     const html = renderToStaticMarkup(
@@ -497,7 +497,7 @@ describe('GPUWorkloads empty namespace state', () => {
       },
     }
     client.setQueryData(
-      ['gpus', 'workloads', '/api', 'payments', '', '', 50, 0],
+      ['gpus', 'workloads', '/api', 'payments', '', '', '', 50, 0],
       partialPayload,
     )
     const html = renderToStaticMarkup(
@@ -698,7 +698,7 @@ describe('GPUView coverage-aware empty states', () => {
       defaultOptions: { queries: { retry: false, retryOnMount: false } },
     })
     wlClient.getQueryCache().build(wlClient, {
-      queryKey: ['gpus', 'workloads', '/api', 'payments', '', '', 50, 0],
+      queryKey: ['gpus', 'workloads', '/api', 'payments', '', '', '', 50, 0],
     }).setState({
       status: 'error',
       error: new Error('Forbidden (403)'),
@@ -1218,7 +1218,7 @@ describe('GPUView coverage-aware empty states', () => {
         pods: { state: 'full' },
       },
     }
-    mixedClient.setQueryData(['gpus', 'workloads', '/api', '', '', '', 50, 0], mixedWorkloads)
+    mixedClient.setQueryData(['gpus', 'workloads', '/api', '', '', '', '', 50, 0], mixedWorkloads)
     const mixedHtml = renderToStaticMarkup(
       <QueryClientProvider client={mixedClient}>
         <MemoryRouter initialEntries={['/gpus/workloads']}>
@@ -1431,7 +1431,7 @@ describe('GPUView coverage-aware empty states', () => {
 
     // Workloads with unresolved DRA demand must NOT render definitive "No GPU workloads in namespace".
     const unresolvedWlClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    unresolvedWlClient.setQueryData(['gpus', 'workloads', '/api', 'ml', '', '', 50, 0], {
+    unresolvedWlClient.setQueryData(['gpus', 'workloads', '/api', 'ml', '', '', '', 50, 0], {
       context: 'radar-test-nonprod',
       generatedAt: '2026-12-07T00:00:00Z',
       items: [],
@@ -1651,7 +1651,7 @@ describe('GPUView coverage-aware empty states', () => {
 
     // 2. GPUWorkloads with pods: syncing must show Pod coverage notice and syncing empty text.
     const syncingWlClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    syncingWlClient.setQueryData(['gpus', 'workloads', '/api', '', '', '', 50, 0], {
+    syncingWlClient.setQueryData(['gpus', 'workloads', '/api', '', '', '', '', 50, 0], {
       context: 'radar-test-nonprod',
       generatedAt: '2026-12-07T00:00:00Z',
       discovered: true,
@@ -2301,7 +2301,7 @@ describe('GPUView coverage-aware empty states', () => {
     // 3. Local ?ns=ml and ?scope=all on GPUWorkloads override the query locally without
     //    mutating the global namespaces prop, and clearing restores the global scope.
     const wlClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    wlClient.setQueryData(['gpus', 'workloads', '/api', 'ml', '', '', 50, 0], {
+    wlClient.setQueryData(['gpus', 'workloads', '/api', 'ml', '', '', '', 50, 0], {
       context: 'demo-cluster',
       generatedAt: '2026-12-09T00:00:00Z',
       discovered: true,
@@ -2315,7 +2315,7 @@ describe('GPUView coverage-aware empty states', () => {
       selectedNamespaces: ['ml'],
       coverage: { pods: { state: 'full' } },
     })
-    wlClient.setQueryData(['gpus', 'workloads', '/api', '', '', '', 50, 0], {
+    wlClient.setQueryData(['gpus', 'workloads', '/api', '', '', '', '', 50, 0], {
       context: 'demo-cluster',
       generatedAt: '2026-12-09T00:00:00Z',
       discovered: true,

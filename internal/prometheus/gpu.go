@@ -202,10 +202,13 @@ type GPUTarget struct {
 // GPUPodRef identifies a Kubernetes Pod associated with a GPU reading or
 // co-resident list. Verification strength is carried by the enclosing field
 // (e.g. GPUDeviceTelemetry.Provenance); UID presence alone does not imply uid_verified.
+// VCluster is populated only on UID-verified, live-placement-matched host Pods
+// that the caller is authorized to read.
 type GPUPodRef struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	UID       string `json:"uid,omitempty"`
+	Namespace string                       `json:"namespace"`
+	Name      string                       `json:"name"`
+	UID       string                       `json:"uid,omitempty"`
+	VCluster  *accelerators.VClusterTenant `json:"vcluster,omitempty"`
 }
 
 // GPUSamplePoint is one timestamped observation on a GPU device (returned only
@@ -1552,11 +1555,23 @@ func (c *gpuNormalizeCtx) buildDevice(
 		dev.Provenance = prov
 		dev.AttributionMismatch = mismatch
 		if prov != GPUProvenanceDeviceOnly && !mismatch {
-			dev.Pod = &GPUPodRef{
+			podRef := &GPUPodRef{
 				Namespace: latestAttr.namespace,
 				Name:      latestAttr.pod,
 				UID:       latestAttr.podUID,
 			}
+			// Only attach vCluster tenant metadata after strict UID verification
+			// against the live host Pod (never on pod_label_only or mismatches).
+			// Unauthorized callers still have dev.Pod cleared below by
+			// redactUnauthorizedPodAttribution.
+			if prov == GPUProvenanceUIDVerified && c.cache != nil && c.cache.Pods() != nil {
+				if pod, err := c.cache.Pods().Pods(latestAttr.namespace).Get(latestAttr.pod); err == nil && pod != nil && string(pod.UID) == latestAttr.podUID {
+					if obs.node == "" || !c.liveNodes[obs.node] || pod.Spec.NodeName == obs.node {
+						podRef.VCluster = accelerators.PodVClusterTenant(pod)
+					}
+				}
+			}
+			dev.Pod = podRef
 			dev.ReadingScope = GPUReadingScopePod
 		}
 	}

@@ -187,18 +187,22 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		label    string
 	}
 	type agg struct {
-		ref       GPUWorkloadRef
-		pods      int
-		running   int
-		pending   int
-		unknown   int
-		reqs      map[reqKey]*GPUWorkloadRequestEntry
-		fracs     map[fracKey]int
-		kaiQueues map[string]struct{}
-		draClaims map[string]draClaimInfo
-		nodes     map[string]struct{}
-		issueSeen map[string]struct{}
-		issues    []gpus.AttentionItem
+		ref         GPUWorkloadRef
+		pods        int
+		running     int
+		pending     int
+		unknown     int
+		reqs        map[reqKey]*GPUWorkloadRequestEntry
+		fracs       map[fracKey]int
+		kaiQueues   map[string]struct{}
+		draClaims   map[string]draClaimInfo
+		nodes       map[string]struct{}
+		issueSeen   map[string]struct{}
+		issues      []gpus.AttentionItem
+		vclusters   map[string]accelerators.VClusterRef
+		nonVCluster bool
+		tenantNS    map[string]struct{}
+		tenantNames map[string]struct{}
 	}
 	byRoot := map[string]*agg{}
 
@@ -226,14 +230,17 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		a, exists := byRoot[rootKey]
 		if !exists {
 			a = &agg{
-				ref:       root,
-				reqs:      map[reqKey]*GPUWorkloadRequestEntry{},
-				fracs:     map[fracKey]int{},
-				kaiQueues: map[string]struct{}{},
-				draClaims: map[string]draClaimInfo{},
-				nodes:     map[string]struct{}{},
-				issueSeen: map[string]struct{}{},
-				issues:    []gpus.AttentionItem{},
+				ref:         root,
+				reqs:        map[reqKey]*GPUWorkloadRequestEntry{},
+				fracs:       map[fracKey]int{},
+				kaiQueues:   map[string]struct{}{},
+				draClaims:   map[string]draClaimInfo{},
+				nodes:       map[string]struct{}{},
+				issueSeen:   map[string]struct{}{},
+				issues:      []gpus.AttentionItem{},
+				vclusters:   map[string]accelerators.VClusterRef{},
+				tenantNS:    map[string]struct{}{},
+				tenantNames: map[string]struct{}{},
 			}
 			byRoot[rootKey] = a
 			for _, inp := range issuesBySubject[rootKey] {
@@ -258,6 +265,21 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		}
 		if pod.Spec.NodeName != "" {
 			a.nodes[pod.Spec.NodeName] = struct{}{}
+		}
+		if vc := accelerators.PodVClusterTenant(pod); vc != nil {
+			a.vclusters[vc.ID] = accelerators.VClusterRef{
+				ID:            vc.ID,
+				Name:          vc.Name,
+				HostNamespace: vc.HostNamespace,
+			}
+			if vc.TenantNamespace != "" {
+				a.tenantNS[vc.TenantNamespace] = struct{}{}
+			}
+			if vc.TenantName != "" {
+				a.tenantNames[vc.TenantName] = struct{}{}
+			}
+		} else {
+			a.nonVCluster = true
 		}
 		for _, inp := range issuesBySubject[gpus.SubjectKey("", "Pod", pod.Namespace, pod.Name)] {
 			dk := gpus.AttentionDedupKey(inp.Item)
@@ -424,6 +446,35 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			}
 		}
 		kueueWL := kueueByOwner[kueueOwnerKey(rootKey, a.ref.uid)]
+		var vclusterAttr *GPUVClusterAttribution
+		var allVClusters []accelerators.VClusterRef
+		if len(a.vclusters) > 0 {
+			allVClusters = make([]accelerators.VClusterRef, 0, len(a.vclusters))
+			for _, ref := range a.vclusters {
+				allVClusters = append(allVClusters, ref)
+			}
+			sortVClusterRefs(allVClusters)
+			if len(allVClusters) == 1 && !a.nonVCluster {
+				only := allVClusters[0]
+				vclusterAttr = &GPUVClusterAttribution{
+					ID:            only.ID,
+					Name:          only.Name,
+					HostNamespace: only.HostNamespace,
+				}
+				if len(a.tenantNS) == 1 {
+					for ns := range a.tenantNS {
+						vclusterAttr.TenantNamespace = ns
+					}
+				}
+				if len(a.tenantNames) == 1 {
+					for name := range a.tenantNames {
+						vclusterAttr.TenantName = name
+					}
+				}
+			} else {
+				vclusterAttr = &GPUVClusterAttribution{Mixed: true}
+			}
+		}
 		rows = append(rows, GPUWorkloadRow{
 			ID:                 rootKey,
 			Ref:                a.ref,
@@ -441,7 +492,9 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			KueueWorkload:      kueueWL.name,
 			KueueWorkloadUID:   kueueWL.uid,
 			KAIQueue:           kaiQueue,
+			VCluster:           vclusterAttr,
 			allNodes:           allNodes,
+			allVClusters:       allVClusters,
 		})
 	}
 
@@ -581,6 +634,61 @@ func workloadMatchesSearch(row GPUWorkloadRow, q string) bool {
 	for _, frac := range row.FractionalRequests {
 		if strings.Contains(strings.ToLower(frac.Label), q) ||
 			strings.Contains(strings.ToLower(string(frac.Provider)), q) {
+			return true
+		}
+	}
+	if row.VCluster != nil {
+		if strings.Contains(strings.ToLower(row.VCluster.Name), q) ||
+			strings.Contains(strings.ToLower(row.VCluster.HostNamespace), q) ||
+			strings.Contains(strings.ToLower(row.VCluster.TenantNamespace), q) ||
+			strings.Contains(strings.ToLower(row.VCluster.TenantName), q) ||
+			strings.Contains(strings.ToLower(row.VCluster.ID), q) {
+			return true
+		}
+	}
+	for _, vc := range row.allVClusters {
+		if strings.Contains(strings.ToLower(vc.Name), q) ||
+			strings.Contains(strings.ToLower(vc.HostNamespace), q) ||
+			strings.Contains(strings.ToLower(vc.ID), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func sortVClusterRefs(refs []accelerators.VClusterRef) {
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].Name != refs[j].Name {
+			return refs[i].Name < refs[j].Name
+		}
+		if refs[i].HostNamespace != refs[j].HostNamespace {
+			return refs[i].HostNamespace < refs[j].HostNamespace
+		}
+		return refs[i].ID < refs[j].ID
+	})
+}
+
+func collectVisibleVClusters(rows []GPUWorkloadRow) []accelerators.VClusterRef {
+	seen := map[string]accelerators.VClusterRef{}
+	for _, r := range rows {
+		for _, vc := range r.allVClusters {
+			seen[vc.ID] = vc
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]accelerators.VClusterRef, 0, len(seen))
+	for _, vc := range seen {
+		out = append(out, vc)
+	}
+	sortVClusterRefs(out)
+	return out
+}
+
+func workloadMatchesVCluster(row GPUWorkloadRow, vclusterID string) bool {
+	for _, vc := range row.allVClusters {
+		if vc.ID == vclusterID {
 			return true
 		}
 	}
