@@ -47,7 +47,7 @@ function summarizeContainers(template: any): { name: string; image: string; acce
           k.includes('neuron') ||
           k.includes('tpu') ||
           k.includes('gaudi') ||
-          k.includes('amd.com/')
+          k.startsWith('amd.com/')
         ) {
           seen.add(k)
           accel.push(`${k}=${String(v)}`)
