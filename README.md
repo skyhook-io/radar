@@ -24,7 +24,7 @@ Radar shows you what's broken in a Kubernetes cluster, why, and what changed: is
 - [AI agents: MCP server and AI investigations](#ai-agents-mcp-server-and-ai-investigations) — Connect your agent · AI investigations · Benchmarks
 - [Installation](#installation)
 - [Usage](#usage)
-- [Views](#views) — Issues · Topology · Resources · Image Filesystem · Timeline · Helm · Compare · TLS · GitOps · Traffic · Metrics · Capacity · Cost · Audit · Network path · Upgrade impact · RBAC · Auth
+- [Views](#views) — Issues · Topology · Resources · Image Filesystem · Timeline · Helm · Compare · TLS · GitOps · Traffic · Metrics · Capacity · GPUs · Cost · Audit · Network path · Upgrade impact · RBAC · Auth
 - [Supported Resources & Integrations](#supported-resources--integrations)
 - [Keyboard Shortcuts](#keyboard-shortcuts)
 - [Security](#security)
@@ -396,13 +396,27 @@ Open a Deployment, StatefulSet or DaemonSet's **Metrics** tab to investigate
 request rate, HTTP errors, latency, CPU, memory and throttling. Radar reads an
 existing Prometheus-compatible backend; resource charts do not require HTTP
 instrumentation, and request charts use supported Beyla or Istio observations.
+For LLM inference workloads exposing **vLLM** (`vllm:*`, `kserve_vllm:*`) or
+**SGLang** (`sglang:*`) Prometheus metrics, the same tab automatically adds
+curated serving charts for KV/token cache occupancy (max and average), waiting
+request queue depth, and time-to-first-token (TTFT) p50/p95 — hidden on
+non-LLM workloads.
 
 See [Workload metrics](docs/workload-metrics.md) for screenshots, prerequisites,
 supported configurations and local multi-cluster setup limitations.
 
-### Capacity (Karpenter)
+### Capacity (Karpenter & Kueue)
 
-Read-only diagnosis for Karpenter-managed fleets — why is my pod pending, which NodePool could take it, why aren't my nodes joining, what is disruption doing to my fleet? Appears automatically when Karpenter NodePools are detected (RBAC-gated). Overview, NodePool detail, Demand, and Activity screens; every quantity carries its certainty (`= ≥ ≤ ?`), so unavailable is never shown as zero. See [docs/capacity.md](docs/capacity.md).
+Read-only diagnosis for Karpenter-managed fleets and Kueue clusters — why is my pod pending, which NodePool could take it, why aren't my nodes joining, what is disruption doing to my fleet, which Kueue Workloads are awaiting admission, and how does each Kueue `ResourceFlavor`'s nominal quota compare to observed node capacity? Appears automatically when cluster node visibility is available (Karpenter screens appear when NodePools are detected and listable). Overview, NodePool detail, Demand, and Activity screens; every quantity carries its certainty (`= ≥ ≤ ?`), so unavailable is never shown as zero. See [docs/capacity.md](docs/capacity.md).
+
+### GPUs
+
+Standalone **`/gpus`** workspace (Overview, Devices, Workloads) that appears automatically whenever Radar observes GPU Nodes, GPU Pods, Kueue GPU Workloads, or GPU DRA slices/claims — with unit-honest accounting across exclusive GPUs, MIG slices, time-slicing, MPS, HAMi, DRA, and non-GPU accelerators (AWS Neuron, Google TPU, Intel Gaudi).
+
+- **Live DCGM telemetry & efficiency advisories:** reads NVIDIA DCGM Exporter metrics from your existing Prometheus-compatible store (supporting both OpenMetrics and legacy DCGM schemas) to show live **Compute** and **GPU memory (VRAM)** on `/gpus/devices`, `/gpus/workloads`, Node/Workload views, and MCP (`include=gpu`). Built-in **24h compute-quiet efficiency advisories** (enabled by default; MCP `include=gpu-advisory`) flag idle exclusive GPUs per workload and class with reviewed Scale pointers — no prices or guesswork.
+- **GPU operations & fault diagnosis:** reviewed **Cordon**, **Uncordon**, and **Drain** on GPU nodes (enforcing node-removal and NVSentinel active-quarantine guards), reviewed **Stop / Resume** on Kueue Workloads, GPU health-monitor fault Issues (NVSentinel, EKS, AKS, kubelet `ResourceHealthStatus`), blocking GPU taint diagnosis on unscheduled Pods, copyable GPU debug shell commands (`nvidia-smi`, `pmon`, `dmesg`) in the Node terminal, and unit-honest GPU requests on **Applications** Overview.
+
+See [GPUs & AI Infrastructure](docs/gpus.md), [GPU telemetry (DCGM)](docs/gpu-telemetry.md), and [LLM serving metrics](docs/workload-metrics.md#llm-serving-metrics-vllm--sglang).
 
 ### Cost Insights
 
@@ -514,16 +528,18 @@ The Helm chart grants read access to common built-in Kubernetes kinds; Secrets, 
 | **Kyverno** | Policy, ClusterPolicy, PolicyReport, ClusterPolicyReport |
 | **Sealed Secrets** | SealedSecret, controller and sealing keys |
 | **Dynamic Resource Allocation** | ResourceClaim, ResourceClaimTemplate, DeviceClass, ResourceSlice (resource.k8s.io, K8s 1.32+) |
-| **NVIDIA GPU Operator** | ClusterPolicy, NVIDIADriver |
+| **GPUs & DCGM Telemetry** | [GPUs workspace (`/gpus`)](docs/gpus.md) for exclusive/MIG/shared/HAMi/DRA inventory, [live DCGM compute & VRAM metrics and 24h compute-quiet advisories](docs/gpu-telemetry.md), [vLLM & SGLang serving metrics](docs/workload-metrics.md#llm-serving-metrics-vllm--sglang), NVSentinel/EKS/AKS/kubelet GPU faults, GPU debug shell commands, and MCP `include=gpu,gpu-advisory` |
+| **NVIDIA GPU Operator** | [ClusterPolicy, NVIDIADriver](docs/integrations.md#nvidia-gpu-operator) |
 | **MetalLB** | [IPAddressPool, L2Advertisement, BGPAdvertisement, BGPPeer and ConfigurationState](docs/integrations.md#metallb): address counters and exhaustion, advertised pools, peers and Issues for rejected configuration |
 | **Calico** | NetworkPolicy, GlobalNetworkPolicy, StagedNetworkPolicy, StagedGlobalNetworkPolicy, StagedKubernetesNetworkPolicy, IPPool, HostEndpoint, Tier |
-| **Kueue** | ClusterQueue, LocalQueue, Workload, ResourceFlavor, AdmissionCheck (+ Cluster Autoscaler ProvisioningRequest) — basic |
-| **KubeRay** | RayCluster, RayJob, RayService, RayCronJob — basic |
-| **KServe** | InferenceService, ServingRuntime, ClusterServingRuntime, InferenceGraph, TrainedModel, LLMInferenceService — basic |
-| **Inference Gateway** | InferencePool (v1 + alpha groups), InferenceObjective — basic |
-| **Batch** | LeaderWorkerSet, JobSet, Volcano (Job/Queue/PodGroup/JobFlow/JobTemplate), Kubeflow (PyTorchJob/TFJob/MPIJob/TrainJob) — basic |
-| **KAI Scheduler** | Queue, PodGroup — basic |
-| **Model serving** | KAITO (Workspace, RAGEngine), NVIDIA NIM (NIMService/NIMCache/NIMPipeline), AMD GPU Operator (DeviceConfig) — basic |
+| **Kueue** | [ClusterQueue, LocalQueue, Workload, ResourceFlavor, AdmissionCheck (+ Cluster Autoscaler ProvisioningRequest)](docs/integrations.md#kueue--cluster-autoscaler): native drawers, admission path, pending position, Issues, reviewed Stop/Resume, and Capacity ResourceFlavor nominal-vs-observed quota |
+| **KubeRay** | [RayCluster, RayJob, RayService, RayCronJob](docs/integrations.md#kuberay): native drawers, RayCluster owned-Pod Logs tab, RayService active/pending revisions, and MCP serving summaries |
+| **KServe** | [InferenceService, LLMInferenceService, ServingRuntime, ClusterServingRuntime, InferenceGraph, TrainedModel](docs/integrations.md#kserve): native InferenceService and LLMInferenceService drawers, tiered Issues, and MCP serving summaries |
+| **JobSet** | [JobSet (`v1alpha2`)](docs/integrations.md#batch-leaderworkerset-jobset-volcano-kubeflow-training): native detail, Topology (`JobSet → Job → Pod`), member comparison, multi-Job logs, Kueue admission, and MCP execution context |
+| **Inference Gateway** | [InferencePool (v1 + alpha groups), InferenceObjective](docs/integrations.md#gateway-api-inference-extension) — status, smart columns & filters |
+| **Batch** | [LeaderWorkerSet, Volcano (Job/Queue/PodGroup/JobFlow/JobTemplate), Kubeflow (PyTorchJob/TFJob/MPIJob/TrainJob)](docs/integrations.md#batch-leaderworkerset-jobset-volcano-kubeflow-training) — status, smart columns & filters |
+| **KAI Scheduler** | [Queue, PodGroup](docs/integrations.md#batch-leaderworkerset-jobset-volcano-kubeflow-training) — status, smart columns & filters |
+| **Model serving** | [KAITO (Workspace, RAGEngine), NVIDIA NIM (NIMService/NIMCache/NIMPipeline), AMD GPU Operator (DeviceConfig)](docs/integrations.md#model-serving-operators-kaito-nvidia-nim-amd) — status, smart columns & filters |
 | **Agent runtimes** | [Agent Sandbox, Agent Substrate and kagent](docs/integrations.md#agent-runtimes-agent-sandbox-agent-substrate-and-kagent) — Sandbox and WorkerPool health, configuration and runtime findings, and Prometheus charts for pool capacity and Node snapshot uploads |
 | **kagent** | [Agent, SandboxTemplate, ModelConfig, ModelProviderConfig, RemoteMCPServer](docs/integrations.md#kagent): configuration findings and affected Agents, the revision new sessions use, Sessions and Revisions tabs, and exact-kind permissions for credential-bearing resources |
 | **Cost (OpenCost / Kubecost)** | Namespace/workload/node cost via compatible Prometheus metrics or the Kubecost 3 Aggregator (no CRDs) |

@@ -1979,7 +1979,7 @@ chart.
 
 ## NVIDIA GPU Operator
 
-The [NVIDIA GPU Operator](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/) manages the GPU software stack (driver, container toolkit, device plugin, DCGM) on Kubernetes.
+The [NVIDIA GPU Operator](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/) manages the GPU software stack (driver, container toolkit, device plugin, DCGM) on Kubernetes. For physical GPU inventory, sharing-mode classification, live DCGM compute and VRAM telemetry, 24h compute-quiet efficiency advisories, and NVSentinel/kubelet fault diagnosis, see the [GPUs Workspace](gpus.md), [GPU Telemetry (DCGM)](gpu-telemetry.md), and [Node Health Monitor Faults](nodes.md#health-monitor-faults).
 
 ### What Radar Shows
 
@@ -2197,11 +2197,24 @@ Topology, Issues, MCP summaries and `MultiNetworkPolicy` are not covered.
 
 ---
 
-## GPU & Batch Ecosystem (basic support)
+## GPU, Batch & Inference Ecosystem
 
-The baseline for the GPU scheduling, batch, and inference-serving ecosystem is **status badges, smart table columns, status filters, and sidebar grouping** for every kind below. Kueue Workloads, LocalQueues and ClusterQueues also have native detail views for admission evidence, quota accounting and policy. JobSet `v1alpha2` has typed definition and lifecycle detail plus contextual execution drilldown through controller-owned member Jobs, their Pods, logs, and activity, and is drawn in Topology as the root of its member Jobs and Pods. Other kinds use the standard spec/status renderer; selected resources also provide structured REST/MCP context as described below.
+Radar supports GPU scheduling, distributed training, and inference-serving CRDs with **status badges, smart table columns, status filters, and sidebar grouping** across every kind below, plus native detail views, Issues, Topology, and REST/MCP context for **Kueue**, **KubeRay**, **KServe**, and **JobSet**:
 
-These integrations expose resource state and selected admission/execution relationships, not physical GPU accounting. They do not inventory physical devices, distinguish virtual or fractional GPUs such as HAMi, measure GPU utilization, or provide a complete scheduling simulation. JobSet's current CPU/memory observations and Kueue's request-based quota accounting have different meanings and are described separately below.
+- **Kueue** (`ClusterQueue`, `LocalQueue`, `Workload`, `ResourceFlavor`, `AdmissionCheck`, plus Cluster Autoscaler `ProvisioningRequest`): native detail views for admission paths, quota accounting, and policy; pending queue position via the visibility API; Issues and Timeline admission history; reviewed **Stop / Resume** actions; and `/capacity` integration for awaiting-admission rollups and `ResourceFlavor` nominal quota vs observed node capacity ([Capacity](capacity.md#overview)).
+- **KServe** (`InferenceService`, `LLMInferenceService`): native detail drawers, tiered root-cause Issues, and bounded REST/MCP serving context for `v1beta1` `InferenceService`.
+- **KubeRay** (`RayCluster`, `RayJob`, `RayService`): native detail views, owned-Pod **Logs** tab on `RayCluster`, active/pending revision inspection on `RayService`, and REST/MCP serving context.
+- **JobSet** (`v1alpha2`): typed definition and lifecycle detail, contextual execution drilldown across controller-owned member Jobs (Pods, comparison table, logs, and activity), Topology (`JobSet → member Job → Pod`), Kueue admission cards, and REST/MCP execution context.
+- Other scheduling, batch, and model-serving kinds below use the standard spec/status renderer with curated columns, status badges, and API-group disambiguation.
+
+For hardware-level GPU inventory, utilization, and runtime telemetry across these workloads, see:
+
+- **[GPUs Workspace (`docs/gpus.md`)](gpus.md)** — unit-honest accelerator inventory across exclusive GPUs, MIG slices, time-slicing, MPS, HAMi, DRA, and non-GPU accelerators (Neuron, TPU, Gaudi), plus reviewed GPU node Cordon/Uncordon/Drain and Kueue Stop/Resume actions.
+- **[GPU Telemetry (`docs/gpu-telemetry.md`)](gpu-telemetry.md)** — live DCGM compute & VRAM metrics (dual-schema OpenMetrics + legacy), 24h compute-quiet efficiency advisories (enabled by default), and MCP `include=gpu,gpu-advisory`.
+- **[LLM Serving Metrics (`docs/workload-metrics.md`)](workload-metrics.md#llm-serving-metrics-vllm--sglang)** — vLLM and SGLang KV/token cache occupancy, waiting queues, and TTFT p50/p95 on the Workload **Metrics** tab.
+- **[Node Health Monitor Faults (`docs/nodes.md`)](nodes.md#health-monitor-faults)** — NVSentinel, EKS, AKS, and kubelet `ResourceHealthStatus` per-device faults.
+
+The CRD views below report Kubernetes resource state and admission/execution relationships rather than simulating a scheduler: Kueue's request-based quota accounting remains distinct from observed hardware capacity ([compared side-by-side in Capacity](capacity.md#overview)) and from measured DCGM utilization ([GPU Telemetry](gpu-telemetry.md)), and JobSet's current CPU/memory observations remain separate from declared extended-resource requests.
 
 ### Kueue + Cluster Autoscaler
 
@@ -2326,7 +2339,7 @@ names. Radar never derives position from timestamps or resource list order.
 
 #### Stop and Resume a Workload
 
-A Kueue Workload's page offers **Stop** while it is active and **Resume** while
+A Kueue Workload's page — and any Kueue-backed row in `/gpus/workloads` — offers **Stop** while it is active and **Resume** while
 it is stopped, as `kueuectl stop workload` and `kueuectl resume workload` do:
 the only write is `spec.active` (`false` to stop, `true` to resume) on the
 Workload. Kueue then evicts an admitted Workload and suspends its Job, and keeps
@@ -2339,6 +2352,10 @@ write is bound to the Workload the user reviewed. The button appears only when
 the caller may `get` and `patch` that Workload, and not on a finished or
 deleting Workload; Radar refuses both actions on one, including when it
 finishes after the preview.
+
+#### Capacity integration
+
+On clusters with Kueue installed, `/capacity` surfaces both **Kueue admission** (workloads actively awaiting admission, blocked/on-hold workloads, and admitted workloads with pending Pods) and **Kueue ResourceFlavor vs node capacity** (comparing each `ResourceFlavor`'s ClusterQueue nominal quota against the observed `status.allocatable` of label-matched nodes, highlighting overlapping flavor selectors and undeclared permanent node taints). See [Capacity Overview](capacity.md#overview).
 
 ### KubeRay
 
@@ -2418,30 +2435,59 @@ and MCP; incremental Gateway traffic shifting is outside that lane's proof.
 
 ### KServe
 
-| Resource | Group | Status source |
-|----------|-------|---------------|
-| InferenceService | `serving.kserve.io/v1beta1` | Ready condition + modelStatus.transitionStatus |
-| ServingRuntime / ClusterServingRuntime | `serving.kserve.io/v1alpha1` | spec.disabled |
-| InferenceGraph | `serving.kserve.io/v1alpha1` | Ready condition |
-| TrainedModel | `serving.kserve.io/v1alpha1` | Ready condition |
-| LLMInferenceService | `serving.kserve.io` (v1alpha2, v1alpha1) | Ready / aggregate conditions |
+| Resource | Group | Status source | Detail View |
+|----------|-------|---------------|-------------|
+| InferenceService | `serving.kserve.io/v1beta1` | Ready condition + modelStatus.transitionStatus | Native |
+| LLMInferenceService | `serving.kserve.io` (v1alpha2, v1alpha1) | Ready / tiered root-cause conditions | Native |
+| ServingRuntime / ClusterServingRuntime | `serving.kserve.io/v1alpha1` | spec.disabled | Generic |
+| InferenceGraph | `serving.kserve.io/v1alpha1` | Ready condition | Generic |
+| TrainedModel | `serving.kserve.io/v1alpha1` | Ready condition | Generic |
 
-For `serving.kserve.io/v1beta1` InferenceServices, REST AI detail and MCP
-`get_resource` include a bounded serving summary: reported mode/runtime names,
-predictor model transitions and failure evidence, Knative revisions and configured
-traffic, and Standard-mode canaries. Absent facts remain unreported, not healthy
-or zero. A Ready root can still report a non-ready transformer.
+**InferenceService detail (`serving.kserve.io/v1beta1`):** surfaces deployment
+mode, predictor model state (`BlockedByFailedLoad` / `InvalidSpec` alerts and
+the `lastFailureInfo` retention caveat), Knative revisions and declared traffic
+splits, Standard-mode canaries, status-only links to `ServingRuntime` /
+`ClusterServingRuntime` (falling back to plain text for declared runtime names),
+and ModelMesh isolation. Because KServe copies `status.observedGeneration` from
+the last reconciled child Deployment or Knative Service rather than the
+`InferenceService`'s own `metadata.generation`, Radar never compares them as
+staleness.
 
-Per-field notes explain writer-specific limits beside the relevant raw fields.
-Their reference release is not a detected controller version. Model state and
-failure history can outlive a rollout; configured traffic and ready-copy counts
-do not prove what serves. Confirm with Pod, route and request evidence.
+**LLMInferenceService detail (`serving.kserve.io/v1alpha1`, `v1alpha2`):**
+surfaces the served model, disaggregated decode/prefill replica counts,
+plain-word parallelism, links to controller-managed router `Gateway`s,
+`HTTPRoute`s, and `InferencePool`s (`inference.networking.k8s.io`), and neutral
+informational conditions (`PerModelPathsDropped`, `DisaggregatedSetUsed`,
+`ModelExpressReady`).
 
-This reads only the root: runtime names are unverified selections. ModelMesh
-gets only mode/runtime names; LLMInferenceService and list/search summaries are
-excluded. Raw spec/status remains available. Standard-mode status has live
-v0.20.0 proof; Knative traffic and serving-old/failing-new cases use writer-derived
-fixtures, not live proof.
+**Issues:** `InferenceService` (`v1beta1`) checks `PredictorReady`,
+`TransformerReady`, `ExplainerReady`, and `CanaryPredictorReady` in addition to
+default conditions, stays exempt from stale-`observedGeneration` suppression,
+and stays quiet when intentionally stopped (`serving.kserve.io/stop: "true"`
+with `Stopped=True`). `LLMInferenceService` selects the most specific
+root-cause failing condition (`PresetsCombined` first, then leaf workload,
+scaling, tokenizer, evictor, scheduler, and router conditions, then aggregates),
+filters `WVAUnsupported`, and stays quiet on intentional stops.
+
+**REST & MCP context:** For `serving.kserve.io/v1beta1` InferenceServices, REST
+AI detail and MCP `get_resource` include a bounded serving summary: reported
+mode/runtime names, predictor model transitions and failure evidence, Knative
+revisions and configured traffic, and Standard-mode canaries. Absent facts
+remain unreported, not healthy or zero. A Ready root can still report a
+non-ready transformer. Per-field notes explain writer-specific limits beside
+the relevant raw fields; their reference release is not a detected controller
+version. Model state and failure history can outlive a rollout; configured
+traffic and ready-copy counts do not prove what serves — confirm with Pod,
+route, and request evidence. This reads only the root (runtime names are
+unverified selections); ModelMesh gets only mode/runtime names, and
+`LLMInferenceService` and list/search summaries are excluded from the MCP
+serving summary. Raw spec/status remains available. Standard-mode status has
+live v0.20.0 proof; Knative traffic and serving-old/failing-new cases use
+writer-derived fixtures, not live proof.
+
+For vLLM (`vllm:*`, `kserve_vllm:*`) and SGLang (`sglang:*`) serving metrics on
+the underlying workload's **Metrics** tab, see
+[LLM serving metrics](workload-metrics.md#llm-serving-metrics-vllm--sglang).
 
 ### Gateway API Inference Extension
 

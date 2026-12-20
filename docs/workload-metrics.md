@@ -813,6 +813,8 @@ whether the measured change meets its recovery criterion.
   - **Time to first token (`ttft`):** Computes `p50` and `p95` in seconds using `WorkloadRateWindow(step)` over `time_to_first_token_seconds_bucket`, preserving SGLang's `is_streaming`, `engine_type`, and `priority` dimensions during scrape deduplication and gating on a positive `+Inf` bucket rate. Emits `state: "no_traffic"` only when the `+Inf` rate explicitly returns finite zeros across the window; scrape gaps emit `state: "unavailable"`. Null samples represent gaps, never measured zeros.
 - **Zero noise on non-LLM workloads:** Workloads with no matching series return `status: "no_serving_series"` after the presence probe without running range queries, and the UI stays hidden.
 
+For hardware GPU compute/VRAM utilization, 24h compute-quiet efficiency advisories, and the cluster-wide accelerator ledger, see [GPUs & AI Infrastructure](gpus.md) and [GPU telemetry (DCGM)](gpu-telemetry.md).
+
 ## Reproduce the validation
 
 The [workload metrics demo](../scripts/workload-metrics-demo/README.md) documents
