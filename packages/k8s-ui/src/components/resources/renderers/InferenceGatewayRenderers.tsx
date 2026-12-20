@@ -63,7 +63,10 @@ export function InferencePoolRenderer({ data, onNavigate }: RendererProps) {
   const failedParentCond = parents
     .flatMap((p: any) =>
       (Array.isArray(p?.conditions) ? p.conditions : []).map((c: any) => ({
-        parentName: p?.parentRef?.name || 'Gateway',
+        parentKind: p?.parentRef?.kind || 'Gateway',
+        parentName: p?.parentRef?.namespace && p.parentRef.namespace !== namespace
+          ? `${p.parentRef.namespace}/${p.parentRef.name}`
+          : p?.parentRef?.name || 'Gateway',
         cond: c,
       })),
     )
@@ -79,8 +82,9 @@ export function InferencePoolRenderer({ data, onNavigate }: RendererProps) {
           variant={failedParentCond.cond.type === 'ResolvedRefs' ? 'error' : 'warning'}
           title={failedParentCond.cond.reason || `${failedParentCond.cond.type}=False`}
           message={
-            failedParentCond.cond.message ||
-            `${failedParentCond.parentName} reported ${failedParentCond.cond.type}=False.`
+            failedParentCond.cond.message
+              ? `${failedParentCond.parentKind} ${failedParentCond.parentName}: ${failedParentCond.cond.message}`
+              : `${failedParentCond.parentKind} ${failedParentCond.parentName} reported ${failedParentCond.cond.type}=False.`
           }
         />
       )}
@@ -193,11 +197,7 @@ export function InferenceObjectiveRenderer({ data, onNavigate }: RendererProps) 
   const poolRef = data?.spec?.poolRef
   const poolName = getInferenceObjectivePoolRef(data)
   const priority = getInferenceObjectivePriority(data)
-  const poolGroup = poolRef?.group || (
-    data?.apiVersion?.startsWith('inference.networking.x-k8s.io/')
-      ? 'inference.networking.x-k8s.io'
-      : 'inference.networking.k8s.io'
-  )
+  const poolGroup = poolRef?.group || 'inference.networking.k8s.io'
   const poolKindValid = !poolRef?.kind || poolRef.kind === 'InferencePool'
   const poolGroupValid =
     poolGroup === 'inference.networking.k8s.io' || poolGroup === 'inference.networking.x-k8s.io'

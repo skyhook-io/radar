@@ -4,12 +4,16 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/skyhook-io/radar/pkg/configrefs"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-const leaderWorkerSetGroup = "leaderworkerset.x-k8s.io"
+const (
+	leaderWorkerSetGroup         = "leaderworkerset.x-k8s.io"
+	lwsSummaryRolloutGraceWindow = 15 * time.Minute
+)
 
 // summarizeInferencePool summarizes a Gateway API Inference Extension
 // InferencePool (both inference.networking.k8s.io/v1 and
@@ -247,6 +251,7 @@ func summarizeLeaderWorkerSet(obj *unstructured.Unstructured) *ResourceSummary {
 	conds, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
 	var availableStatus, availableReason, availableMsg string
 	var updating, progressing bool
+	var rolloutStarted time.Time
 	for _, c := range conds {
 		cm, ok := c.(map[string]any)
 		if !ok {
@@ -262,21 +267,40 @@ func summarizeLeaderWorkerSet(obj *unstructured.Unstructured) *ResourceSummary {
 		case "UpdateInProgress":
 			if cs == "True" {
 				updating = true
+				if ts, _ := cm["lastTransitionTime"].(string); ts != "" {
+					if parsed, err := time.Parse(time.RFC3339, ts); err == nil && (rolloutStarted.IsZero() || parsed.Before(rolloutStarted)) {
+						rolloutStarted = parsed
+					}
+				}
 			}
 		case "Progressing":
 			if cs == "True" {
 				progressing = true
+				if ts, _ := cm["lastTransitionTime"].(string); ts != "" {
+					if parsed, err := time.Parse(time.RFC3339, ts); err == nil && (rolloutStarted.IsZero() || parsed.Before(rolloutStarted)) {
+						rolloutStarted = parsed
+					}
+				}
 			}
 		}
 	}
+
+	stalled := (updating || progressing) && desired > 0 && ready < desired &&
+		!rolloutStarted.IsZero() && time.Since(rolloutStarted) >= lwsSummaryRolloutGraceWindow
 
 	switch {
 	case availableStatus == "True":
 		s.Status = "Available"
 	case updating:
 		s.Status = "Updating"
+		if stalled {
+			s.Issue = fmt.Sprintf("Rollout stalled for %dm: %d/%d groups ready", int(time.Since(rolloutStarted).Minutes()), ready, desired)
+		}
 	case progressing:
 		s.Status = "Progressing"
+		if stalled {
+			s.Issue = fmt.Sprintf("Rollout stalled for %dm: %d/%d groups ready", int(time.Since(rolloutStarted).Minutes()), ready, desired)
+		}
 	case availableStatus == "False":
 		if availableReason != "" {
 			s.Status = availableReason

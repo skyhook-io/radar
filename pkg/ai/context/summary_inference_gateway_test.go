@@ -1,7 +1,9 @@
 package context
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -125,5 +127,29 @@ func TestSummarizeInferenceObjectiveAndLeaderWorkerSet(t *testing.T) {
 	ls := summarizeUnstructured(lws)
 	if ls.Status != "Progressing" || ls.Ready != "1/2" || ls.Strategy != "RollingUpdate" || ls.Capacity != "size=4" || ls.Issue != "" {
 		t.Fatalf("LWS rolling summary = %+v", ls)
+	}
+
+	stalledLWS := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "leaderworkerset.x-k8s.io/v1",
+			"kind":       "LeaderWorkerSet",
+			"metadata":   map[string]any{"name": "vllm-stalled", "namespace": "serving"},
+			"spec":       map[string]any{"replicas": int64(2)},
+			"status": map[string]any{
+				"readyReplicas": int64(0),
+				"conditions": []any{
+					map[string]any{
+						"type":               "Progressing",
+						"status":             "True",
+						"reason":             "GroupsAreProgressing",
+						"lastTransitionTime": time.Now().UTC().Add(-25 * time.Minute).Format(time.RFC3339),
+					},
+				},
+			},
+		},
+	}
+	ss := summarizeUnstructured(stalledLWS)
+	if ss.Status != "Progressing" || !strings.Contains(ss.Issue, "0/2 groups ready") {
+		t.Fatalf("stalled LWS summary = %+v, want Progressing with stalled Issue", ss)
 	}
 }

@@ -1,6 +1,6 @@
 import { Boxes, Cpu } from 'lucide-react'
 import { clsx } from 'clsx'
-import { Section, PropertyList, Property, ConditionsSection, type ConditionTone } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, defaultConditionTone, type ConditionTone } from '../../ui/drawer-components'
 import type { ResourceRef } from '../../../types'
 import {
   getLeaderWorkerSetReady,
@@ -27,7 +27,7 @@ function makeLwsConditionTone(isRollingOut: boolean) {
     if (type === 'Progressing' || type === 'UpdateInProgress') {
       return status === 'True' ? 'warning' : 'neutral'
     }
-    return status === 'True' ? 'ok' : status === 'False' ? 'fail' : 'unknown'
+    return defaultConditionTone(condition)
   }
 }
 

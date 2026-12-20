@@ -68,14 +68,21 @@ func TestInferencePoolAlphaAndExtensionKindValidation(t *testing.T) {
 	eppSvc := inNamespace(object("v1", "Service", "qwen-epp", nil), "serving")
 
 	poolV1ForObj := inNamespace(object("inference.networking.k8s.io/v1", "InferencePool", "llama-pool", nil), "serving")
+	poolV1ForAlphaDefault := inNamespace(object("inference.networking.k8s.io/v1", "InferencePool", "llama-pool-v1", nil), "serving")
 	objLLMD := inNamespace(object("llm-d.ai/v1alpha2", "InferenceObjective", "chat-obj", map[string]any{
 		"poolRef": map[string]any{"name": "llama-pool"},
 	}), "serving")
-	objAlpha := inNamespace(object("inference.networking.x-k8s.io/v1alpha2", "InferenceObjective", "legacy-obj", map[string]any{
-		"poolRef": map[string]any{"name": "qwen-pool"},
+	// Upstream inference.networking.x-k8s.io/v1alpha2 InferenceObjective defaults
+	// omitted poolRef.group to inference.networking.k8s.io, and targets x-k8s.io
+	// only when poolRef.group is explicitly set.
+	objAlphaDefault := inNamespace(object("inference.networking.x-k8s.io/v1alpha2", "InferenceObjective", "alpha-default-obj", map[string]any{
+		"poolRef": map[string]any{"name": "llama-pool-v1"},
+	}), "serving")
+	objAlphaExplicit := inNamespace(object("inference.networking.x-k8s.io/v1alpha2", "InferenceObjective", "legacy-obj", map[string]any{
+		"poolRef": map[string]any{"group": configrefs.InferenceExtensionAlphaGroup, "name": "qwen-pool"},
 	}), "serving")
 
-	objects := []runtime.Object{routeAlpha, poolAlpha, poolV1ForObj, poolCustomExt, eppSvc, objLLMD, objAlpha}
+	objects := []runtime.Object{routeAlpha, poolAlpha, poolV1ForObj, poolV1ForAlphaDefault, poolCustomExt, eppSvc, objLLMD, objAlphaDefault, objAlphaExplicit}
 
 	checkFamily(t, InferencePoolBackends, objects, routeAlpha, inNamespaceRef(configrefs.InferenceExtensionAlphaGroup, "InferencePool", "serving", "qwen-pool"), "spec.rules[].backendRefs[]")
 	checkFamily(t, InferencePoolExtensions, objects, poolAlpha, inNamespaceRef("", "Service", "serving", "qwen-epp"), "spec.extensionRef")
@@ -87,7 +94,8 @@ func TestInferencePoolAlphaAndExtensionKindValidation(t *testing.T) {
 	}
 
 	checkFamily(t, InferenceObjectivePools, objects, objLLMD, inNamespaceRef(configrefs.InferenceExtensionGroup, "InferencePool", "serving", "llama-pool"), "spec.poolRef")
-	checkFamily(t, InferenceObjectivePools, objects, objAlpha, inNamespaceRef(configrefs.InferenceExtensionAlphaGroup, "InferencePool", "serving", "qwen-pool"), "spec.poolRef")
+	checkFamily(t, InferenceObjectivePools, objects, objAlphaDefault, inNamespaceRef(configrefs.InferenceExtensionGroup, "InferencePool", "serving", "llama-pool-v1"), "spec.poolRef")
+	checkFamily(t, InferenceObjectivePools, objects, objAlphaExplicit, inNamespaceRef(configrefs.InferenceExtensionAlphaGroup, "InferencePool", "serving", "qwen-pool"), "spec.poolRef")
 }
 
 func inNamespaceRef(group, kind, namespace, name string) resourceid.Ref {

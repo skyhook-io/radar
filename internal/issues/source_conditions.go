@@ -324,6 +324,10 @@ func detectCuratedConditionIssues(gvr schema.GroupVersionResource, kind string, 
 		if kind == "InferencePool" {
 			return detectInferencePoolParentIssues(gvr, kind, u)
 		}
+	case "leaderworkerset.x-k8s.io":
+		if kind == "LeaderWorkerSet" {
+			return detectLeaderWorkerSetStalledRollout(gvr, kind, u, time.Now())
+		}
 	case "apiregistration.k8s.io":
 		if kind == "APIService" {
 			return detectObjectConditionIssues(gvr, kind, u, SeverityCritical, "Available")
@@ -368,6 +372,52 @@ func detectGatewayConditionIssues(gvr schema.GroupVersionResource, kind string, 
 // deadline and keeps Progressing=True indefinitely whenever readyReplicas <
 // spec.replicas, so unbounded suppression would hide real stuck outages.
 const lwsRolloutGraceWindow = 15 * time.Minute
+
+// detectLeaderWorkerSetStalledRollout surfaces an actionable Issue when a
+// LeaderWorkerSet stays in Progressing=True or UpdateInProgress=True beyond
+// lwsRolloutGraceWindow with readyReplicas < spec.replicas. Upstream LWS may
+// omit Available=False on a first rollout (reporting only Progressing=True) or
+// flip Available=False in place while retaining an older reason/message, so a
+// dedicated detector guarantees stuck rollouts always produce an accurate Issue.
+func detectLeaderWorkerSetStalledRollout(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, now time.Time) []Issue {
+	desired, hasDesired, _ := unstructured.NestedInt64(u.Object, "spec", "replicas")
+	if !hasDesired {
+		desired = 1
+	}
+	if desired <= 0 {
+		return nil
+	}
+	ready, _, _ := unstructured.NestedInt64(u.Object, "status", "readyReplicas")
+	if ready >= desired {
+		return nil
+	}
+	conds, found, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	if !found {
+		return nil
+	}
+	for _, raw := range conds {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		ct, _ := cm["type"].(string)
+		cs, _ := cm["status"].(string)
+		if (ct != "Progressing" && ct != "UpdateInProgress") || cs != "True" {
+			continue
+		}
+		ltt, known := conditionTransitionTime(cm)
+		if !known || ltt.IsZero() {
+			continue
+		}
+		elapsed := now.Sub(ltt)
+		if elapsed < lwsRolloutGraceWindow {
+			continue
+		}
+		msg := fmt.Sprintf("LeaderWorkerSet rollout stalled for %dm: %d/%d groups ready", int(elapsed.Minutes()), ready, desired)
+		return []Issue{newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, "RolloutStalled", msg, ltt, true, "RolloutStalled", u.GetCreationTimestamp().Time)}
+	}
+	return nil
+}
 
 // leaderWorkerSetSuppressesGenericConditions avoids false-positive Available=False
 // issues during the initial rollout window of a LeaderWorkerSet, while surfacing
@@ -464,7 +514,8 @@ func detectInferencePoolParentIssues(gvr schema.GroupVersionResource, kind strin
 				msg = fmt.Sprintf("%s %s reported %s=False", refKind, parentName, condType)
 			}
 			transitionAt, transitionKnown := conditionTransitionTime(cm)
-			out = append(out, newConditionIssue(gvr, kind, ns, name, SeverityWarning, condTypeReason(condType, reason), msg, transitionAt, transitionKnown, parentName, createdAt))
+			fingerprint := parentKey + "/" + condType
+			out = append(out, newConditionIssue(gvr, kind, ns, name, SeverityWarning, condTypeReason(condType, reason), msg, transitionAt, transitionKnown, fingerprint, createdAt))
 		}
 	}
 	return out

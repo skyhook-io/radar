@@ -329,13 +329,9 @@ func VisitInferenceObjectivePool(obj *unstructured.Unstructured, visit func(Path
 	}
 	group, _ := ref["group"].(string)
 	if group == "" {
-		// Upstream InferenceObjective in llm-d.ai defaults poolRef.group to
-		// inference.networking.k8s.io; legacy x-k8s.io defaults to its own group.
-		if obj.GroupVersionKind().Group == InferenceExtensionAlphaGroup {
-			group = InferenceExtensionAlphaGroup
-		} else {
-			group = InferenceExtensionGroup
-		}
+		// Upstream InferenceObjective (both inference.networking.x-k8s.io/v1alpha2
+		// and llm-d.ai/v1alpha2) defaults poolRef.group to inference.networking.k8s.io.
+		group = InferenceExtensionGroup
 	}
 	if group != InferenceExtensionGroup && group != InferenceExtensionAlphaGroup {
 		return

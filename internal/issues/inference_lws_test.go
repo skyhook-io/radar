@@ -13,7 +13,7 @@ func TestInferencePoolParentConditionIssues(t *testing.T) {
 	v1GVR := schema.GroupVersionResource{Group: "inference.networking.k8s.io", Version: "v1", Resource: "inferencepools"}
 	alphaGVR := schema.GroupVersionResource{Group: "inference.networking.x-k8s.io", Version: "v1alpha2", Resource: "inferencepools"}
 
-	t.Run("v1 ResolvedRefs=False emits issue naming gateway", func(t *testing.T) {
+	t.Run("v1 dual failures on same gateway stay distinct through Compose", func(t *testing.T) {
 		pool := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "inference.networking.k8s.io/v1",
@@ -24,6 +24,12 @@ func TestInferencePoolParentConditionIssues(t *testing.T) {
 						map[string]any{
 							"parentRef": map[string]any{"kind": "Gateway", "name": "inference-gw", "namespace": "gw-system"},
 							"conditions": []any{
+								map[string]any{
+									"type":    "Accepted",
+									"status":  "False",
+									"reason":  "NotAllowedByListeners",
+									"message": "Gateway listener refused InferencePool",
+								},
 								map[string]any{
 									"type":    "ResolvedRefs",
 									"status":  "False",
@@ -36,12 +42,21 @@ func TestInferencePoolParentConditionIssues(t *testing.T) {
 				},
 			},
 		}
-		got := detectCuratedConditionIssues(v1GVR, "InferencePool", pool)
-		if len(got) != 1 {
-			t.Fatalf("len(issues) = %d, want 1: %+v", len(got), got)
+		p := &fakeProvider{
+			dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{v1GVR: {pool}},
+			kinds:      map[schema.GroupVersionResource]string{v1GVR: "InferencePool"},
+			namespaced: map[schema.GroupVersionResource]bool{v1GVR: true},
 		}
-		if !strings.Contains(got[0].Message, "gw-system/inference-gw") || !strings.Contains(got[0].Message, "llama-epp") {
-			t.Errorf("unexpected issue message: %+v", got[0])
+		got := Compose(p, Filters{Namespaces: []string{"serving"}, Grouped: true, Limit: NoLimit})
+		if len(got) != 2 {
+			t.Fatalf("Compose returned %d issues, want 2 distinct issues (Accepted + ResolvedRefs): %+v", len(got), got)
+		}
+		var joined string
+		for _, iss := range got {
+			joined += iss.Message + "\n"
+		}
+		if !strings.Contains(joined, "gw-system/inference-gw") || !strings.Contains(joined, "llama-epp") || !strings.Contains(joined, "listener refused") {
+			t.Errorf("unexpected composed messages:\n%s", joined)
 		}
 	})
 
@@ -54,10 +69,8 @@ func TestInferencePoolParentConditionIssues(t *testing.T) {
 				"status": map[string]any{
 					"parent": []any{
 						map[string]any{
-							"parentRef": map[string]any{"kind": "Status", "name": "default"},
-							"conditions": []any{
-								map[string]any{"type": "Accepted", "status": "False", "reason": "NoParent"},
-							},
+							"parentRef":  map[string]any{"kind": "Status", "name": "default"},
+							"conditions": []any{map[string]any{"type": "Accepted", "status": "False", "reason": "NoParent"}},
 						},
 					},
 				},
@@ -69,24 +82,24 @@ func TestInferencePoolParentConditionIssues(t *testing.T) {
 	})
 }
 
-func TestLeaderWorkerSetRolloutGraceAndStuckOutage(t *testing.T) {
+func TestLeaderWorkerSetRolloutGraceAndStuckOutageCompose(t *testing.T) {
 	now := time.Now().UTC()
 	lwsGVR := schema.GroupVersionResource{Group: "leaderworkerset.x-k8s.io", Version: "v1", Resource: "leaderworkersets"}
 
-	// Real upstream LWS keeps Progressing=True whenever readyReplicas < spec.replicas.
-	// Fresh rollout (2m ago) is suppressed; stuck outage (20m ago) MUST fire an Issue!
+	// 1. Fresh rollout (2m ago) with Available=False + Progressing=True -> suppressed (0 Issues).
 	freshRollout := &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "leaderworkerset.x-k8s.io/v1",
 			"kind":       "LeaderWorkerSet",
 			"metadata":   map[string]any{"name": "vllm-fresh", "namespace": "serving"},
+			"spec":       map[string]any{"replicas": int64(2)},
 			"status": map[string]any{
+				"readyReplicas": int64(0),
 				"conditions": []any{
 					map[string]any{
 						"type":               "Available",
 						"status":             "False",
 						"reason":             "GroupsAreProgressing",
-						"message":            "0/2 groups ready",
 						"lastTransitionTime": now.Add(-2 * time.Minute).Format(time.RFC3339),
 					},
 					map[string]any{
@@ -99,20 +112,18 @@ func TestLeaderWorkerSetRolloutGraceAndStuckOutage(t *testing.T) {
 			},
 		},
 	}
-	stuckOutage := &unstructured.Unstructured{
+
+	// 2. First deploy stuck for 20m: upstream LWS reports ONLY Progressing=True
+	//    (no Available condition yet!) with 0/2 ready -> MUST produce 1 Issue through Compose.
+	stuckInitial := &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "leaderworkerset.x-k8s.io/v1",
 			"kind":       "LeaderWorkerSet",
-			"metadata":   map[string]any{"name": "vllm-stuck", "namespace": "serving"},
+			"metadata":   map[string]any{"name": "vllm-stuck-initial", "namespace": "serving"},
+			"spec":       map[string]any{"replicas": int64(2)},
 			"status": map[string]any{
+				"readyReplicas": int64(0),
 				"conditions": []any{
-					map[string]any{
-						"type":               "Available",
-						"status":             "False",
-						"reason":             "GroupsAreProgressing",
-						"message":            "0/2 groups ready",
-						"lastTransitionTime": now.Add(-20 * time.Minute).Format(time.RFC3339),
-					},
 					map[string]any{
 						"type":               "Progressing",
 						"status":             "True",
@@ -124,10 +135,55 @@ func TestLeaderWorkerSetRolloutGraceAndStuckOutage(t *testing.T) {
 		},
 	}
 
-	if !leaderWorkerSetSuppressesGenericConditions(lwsGVR.Group, "LeaderWorkerSet", freshRollout, now) {
-		t.Fatal("expected fresh rollout (2m) to suppress generic Available=False noise")
+	// 3. Regressed LWS stuck for 25m where upstream flipped Available=False in place
+	//    keeping stale AllGroupsReady message -> MUST produce 1 accurate replica-count Issue.
+	stuckRegressed := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "leaderworkerset.x-k8s.io/v1",
+			"kind":       "LeaderWorkerSet",
+			"metadata":   map[string]any{"name": "vllm-stuck-regressed", "namespace": "serving"},
+			"spec":       map[string]any{"replicas": int64(3)},
+			"status": map[string]any{
+				"readyReplicas": int64(1),
+				"conditions": []any{
+					map[string]any{
+						"type":               "Available",
+						"status":             "False",
+						"reason":             "AllGroupsReady",
+						"message":            "All replicas are ready",
+						"lastTransitionTime": now.Add(-2 * time.Hour).Format(time.RFC3339),
+					},
+					map[string]any{
+						"type":               "Progressing",
+						"status":             "True",
+						"reason":             "GroupsAreProgressing",
+						"lastTransitionTime": now.Add(-25 * time.Minute).Format(time.RFC3339),
+					},
+				},
+			},
+		},
 	}
-	if leaderWorkerSetSuppressesGenericConditions(lwsGVR.Group, "LeaderWorkerSet", stuckOutage, now) {
-		t.Fatal("expected stuck LWS (20m > 15m grace) NOT to suppress Available=False issue")
+
+	p := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{lwsGVR: {freshRollout, stuckInitial, stuckRegressed}},
+		kinds:      map[schema.GroupVersionResource]string{lwsGVR: "LeaderWorkerSet"},
+		namespaced: map[schema.GroupVersionResource]bool{lwsGVR: true},
+	}
+	got := Compose(p, Filters{Namespaces: []string{"serving"}, Grouped: true, Limit: NoLimit})
+	if len(got) != 2 {
+		t.Fatalf("Compose returned %d LWS issues, want 2 (initial + regressed, excluding fresh): %+v", len(got), got)
+	}
+	byName := map[string]Issue{}
+	for _, iss := range got {
+		byName[iss.Name] = iss
+	}
+	if _, ok := byName["vllm-fresh"]; ok {
+		t.Fatal("fresh LWS rollout (2m) should be suppressed")
+	}
+	if iss, ok := byName["vllm-stuck-initial"]; !ok || !strings.Contains(iss.Message, "0/2 groups ready") {
+		t.Fatalf("stuck initial LWS issue = %+v, want 0/2 groups ready", iss)
+	}
+	if iss, ok := byName["vllm-stuck-regressed"]; !ok || !strings.Contains(iss.Message, "1/3 groups ready") || strings.Contains(iss.Message, "All replicas are ready") {
+		t.Fatalf("stuck regressed LWS issue = %+v, want 1/3 groups ready without stale AllGroupsReady message", iss)
 	}
 }
