@@ -194,10 +194,13 @@ func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUW
 		if pod == nil || pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
+		if accelerators.IsKAIReservationPod(pod) {
+			continue
+		}
 		if len(selected) > 0 && !slices.Contains(selected, pod.Namespace) {
 			continue
 		}
-		if len(accelerators.EffectivePodAcceleratorRequests(pod)) == 0 && len(gpus.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)) == 0 {
+		if len(accelerators.EffectivePodAcceleratorRequests(pod)) == 0 && len(gpus.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)) == 0 && !accelerators.HasFractionalGPURequest(pod) {
 			continue
 		}
 		// Same root and ID as aggregateGPUWorkloads, so rows join by ID.

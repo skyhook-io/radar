@@ -604,7 +604,8 @@ func (b *workspaceBuilder) ingestPods() {
 		b.recordUnresolvedDRAPod(pod)
 		reqs := accelerators.EffectivePodAcceleratorRequests(pod)
 		draClaimKeys := PodGPUClaimKeys(pod, b.gpuClaimDrivers)
-		if len(reqs) == 0 && len(draClaimKeys) == 0 {
+		hasFractional := accelerators.HasFractionalGPURequest(pod)
+		if len(reqs) == 0 && len(draClaimKeys) == 0 && !hasFractional {
 			continue
 		}
 		podHasGPU := false
@@ -614,6 +615,11 @@ func (b *workspaceBuilder) ingestPods() {
 				podHasGPU = true
 				b.addSource(DiscoveryPods)
 			}
+		}
+		if hasFractional {
+			b.hasGPU = true
+			podHasGPU = true
+			b.addSource(DiscoveryPods)
 		}
 		if len(draClaimKeys) > 0 {
 			b.hasGPU = true

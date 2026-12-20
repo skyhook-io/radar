@@ -155,6 +155,8 @@ import {
   ProvisioningRequestRenderer,
   LocalQueueRenderer,
   ClusterQueueRenderer,
+  KaiQueueRenderer,
+  KaiPodGroupRenderer,
   CronJobRenderer,
   CronWorkflowRenderer,
   HPARenderer,
@@ -668,6 +670,9 @@ const KNOWN_KINDS = new Set([
   'providers', 'providerconfigs',
   'compositeresourcedefinitions', 'compositions', 'compositionrevisions',
   'functions', 'configurations',
+  // KAI Scheduler (group-gated to scheduling.run.ai so Volcano Queue/PodGroup
+  // fall through cleanly to GenericRenderer).
+  'queues', 'podgroups',
 ])
 
 // Cluster topology owns resources across the core, bootstrap, control-plane,
@@ -896,6 +901,7 @@ export function ResourceRendererDispatch({
     || kind === 'policies' || kind === 'rollouts' || kind === 'experiments'
     || kind === 'rayjobs' || kind === 'rayclusters' || kind === 'rayservices' || kind === 'inferenceservices' || kind === 'llminferenceservices' || kind === 'admissionchecks' || kind === 'provisioningrequests'
     || kind === 'machines' || kind === 'machinesets' || kind === 'workloads' || kind === 'localqueues' || kind === 'clusterqueues'
+    || kind === 'queues' || kind === 'podgroups'
     || kind === 'validatingadmissionpolicies' || kind === 'validatingadmissionpolicybindings'
     || kind === 'mutatingadmissionpolicies' || kind === 'mutatingadmissionpolicybindings'
     || kind === 'certificatesigningrequests'
@@ -957,6 +963,8 @@ export function ResourceRendererDispatch({
     || (kind === 'admissionchecks' && isKueueQueueResource(data))
     || (kind === 'provisioningrequests' && ['autoscaling.x-k8s.io/v1', 'autoscaling.x-k8s.io/v1beta1'].includes(data?.apiVersion))
     || ((kind === 'localqueues' || kind === 'clusterqueues') && isKueueQueueResource(data))
+    || (kind === 'queues' && data?.apiVersion === 'scheduling.run.ai/v2')
+    || (kind === 'podgroups' && data?.apiVersion === 'scheduling.run.ai/v2alpha2')
     || ((kind === 'validatingadmissionpolicies' || kind === 'validatingadmissionpolicybindings'
     || kind === 'mutatingadmissionpolicies' || kind === 'mutatingadmissionpolicybindings')
       && isApiGroup(data?.apiVersion, 'admissionregistration.k8s.io'))
@@ -1151,6 +1159,8 @@ export function ResourceRendererDispatch({
         {kind === 'provisioningrequests' && ['autoscaling.x-k8s.io/v1', 'autoscaling.x-k8s.io/v1beta1'].includes(data?.apiVersion) && <ProvisioningRequestRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'localqueues' && isKueueQueueResource(data) && <LocalQueueComp data={data} onNavigate={onNavigate} />}
         {kind === 'clusterqueues' && isKueueQueueResource(data) && <ClusterQueueComp data={data} onNavigate={onNavigate} />}
+        {kind === 'queues' && data?.apiVersion === 'scheduling.run.ai/v2' && <KaiQueueRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'podgroups' && data?.apiVersion === 'scheduling.run.ai/v2alpha2' && <KaiPodGroupRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'jobsets' && isJobSetV1Alpha2(data) && <JobSetComp data={data} onNavigate={onNavigate} />}
         {kind === 'cronjobs' && <CronJobRenderer data={data} onNavigate={onNavigate} sourceSection={sourceSection} />}
         {kind === 'cronworkflows' && <CronWorkflowRenderer data={data} onNavigate={onNavigate} />}

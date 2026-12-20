@@ -1537,7 +1537,7 @@ func (c *gpuNormalizeCtx) buildDevice(
 			// other-tenant Pod counts from node-wide inventory on shared GPUs.
 			dev.CoResidentPods, _ = collectObservedCoResidentPods(rawObservedPods, c.opts.canReadPod)
 			dev.CoResidentWithheld = 0
-		} else if physicalCount == 1 && !isMIGSlice {
+		} else if physicalCount == 1 && !isMIGSlice && len(c.gpuPodsByNode[obs.node]) > 0 {
 			dev.CoResidentPods, dev.CoResidentWithheld = collectCoResidentPodsFromList(c.gpuPodsByNode[obs.node], c.opts.canReadPod)
 		} else {
 			dev.CoResidentPods, dev.CoResidentWithheld = collectObservedCoResidentPods(rawObservedPods, c.opts.canReadPod)
@@ -2104,7 +2104,12 @@ func detectDeviceSharingMode(
 		}
 	}
 	if node == nil {
-		if multiPodSameTS || hasVGPULabel || parentCardHasMIG {
+		// Even when Node metadata is unavailable, inspect any observed Pods we
+		// can read so affirmative HAMi/KAI sharing signals still prevent
+		// misattributing a shared card as exclusive.
+		if observedHAMi, observedKAI := observedPodsSharingSignals(cache, "", rawObservedPods); observedHAMi {
+			return accelerators.SharingHAMi, 0, true, hasDCGMMIGLabel || parentCardHasMIG
+		} else if observedKAI || multiPodSameTS || hasVGPULabel || parentCardHasMIG {
 			return accelerators.SharingUnknown, 0, true, hasDCGMMIGLabel || parentCardHasMIG
 		}
 		return accelerators.SharingUnknown, 0, false, hasDCGMMIGLabel
@@ -2120,35 +2125,28 @@ func detectDeviceSharingMode(
 	isMIGSlice = res.MIG || hasDCGMMIGLabel
 
 	// Layer telemetry-only runtime facts on top of the canonical node classifier:
-	// 1. Live HAMi Pod annotations/requests (when HAMi metadata is Pod-only).
+	// 1. Live HAMi / KAI Pod annotations/requests (when sharing metadata is Pod-only).
 	// Skip when the node classifier already established sharing (so a stale
 	// annotation never overwrites MPS/time-slicing/conflicting unknown) or for
-	// identified MIG slices. On multi-GPU nodes, only inspect Pods actually
-	// observed on this device so a HAMi Pod on another GPU cannot mark an
-	// exclusive GPU as HAMi.
+	// identified MIG slices. On single-GPU nodes with a global Pod index, inspect
+	// all GPU Pods on the node; also ALWAYS inspect observed Pods on this device
+	// so namespace-scoped caches (where gpuPodsByNode is empty) and multi-GPU
+	// nodes still detect affirmative HAMi/KAI sharing.
 	if !sharedPhysical && !isMIGSlice {
 		if physicalCount == 1 {
 			for _, p := range gpuPodsByNode[node.Name] {
 				if podHasHAMi(p) {
 					return accelerators.SharingHAMi, physicalCount, true, isMIGSlice
 				}
-			}
-		} else if cache != nil && cache.Pods() != nil {
-			for _, ref := range rawObservedPods {
-				if ref.Namespace == "" || ref.Name == "" {
-					continue
-				}
-				p, err := cache.Pods().Pods(ref.Namespace).Get(ref.Name)
-				if err != nil || p == nil || p.Spec.NodeName != node.Name {
-					continue
-				}
-				if ref.UID != "" && string(p.UID) != ref.UID {
-					continue
-				}
-				if podHasHAMi(p) {
-					return accelerators.SharingHAMi, physicalCount, true, isMIGSlice
+				if accelerators.PodHasKAISharing(p) {
+					return accelerators.SharingUnknown, physicalCount, true, isMIGSlice
 				}
 			}
+		}
+		if observedHAMi, observedKAI := observedPodsSharingSignals(cache, node.Name, rawObservedPods); observedHAMi {
+			return accelerators.SharingHAMi, physicalCount, true, isMIGSlice
+		} else if observedKAI {
+			return accelerators.SharingUnknown, physicalCount, true, isMIGSlice
 		}
 	}
 	// 2. Multiple Pods observed on the same device at the same timestamp, or a
@@ -2164,6 +2162,40 @@ func detectDeviceSharingMode(
 		return accelerators.SharingUnknown, physicalCount, false, isMIGSlice
 	}
 	return mode, physicalCount, sharedPhysical, isMIGSlice
+}
+
+func observedPodsSharingSignals(cache *k8s.ResourceCache, nodeName string, rawObservedPods []GPUPodRef) (hasHAMi, hasKAI bool) {
+	for _, ref := range rawObservedPods {
+		if ref.Namespace == "" || ref.Name == "" {
+			continue
+		}
+		// Recognize KAI reservation pods directly from DCGM pod/namespace labels
+		// even when a namespace-scoped cache cannot read kai-resource-reservation.
+		if accelerators.IsKAIReservationPodRef(ref.Namespace, ref.Name) {
+			hasKAI = true
+			continue
+		}
+		if cache == nil || cache.Pods() == nil {
+			continue
+		}
+		p, err := cache.Pods().Pods(ref.Namespace).Get(ref.Name)
+		if err != nil || p == nil {
+			continue
+		}
+		if nodeName != "" && p.Spec.NodeName != nodeName {
+			continue
+		}
+		if ref.UID != "" && string(p.UID) != ref.UID {
+			continue
+		}
+		if podHasHAMi(p) {
+			hasHAMi = true
+		}
+		if accelerators.PodHasKAISharing(p) {
+			hasKAI = true
+		}
+	}
+	return hasHAMi, hasKAI
 }
 
 func podHasHAMi(pod *corev1.Pod) bool {
@@ -2196,6 +2228,9 @@ func physicalGPUCountForNode(node *corev1.Node) int {
 func podRequestsAnyGPU(pod *corev1.Pod) bool {
 	if pod == nil {
 		return false
+	}
+	if accelerators.HasFractionalGPURequest(pod) {
+		return true
 	}
 	check := func(list corev1.ResourceList) bool {
 		for k, q := range list {
