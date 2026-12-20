@@ -237,6 +237,7 @@ func summarizeLeaderWorkerSet(obj *unstructured.Unstructured) *ResourceSummary {
 		desired = r
 	}
 	ready, _, _ := unstructured.NestedInt64(obj.Object, "status", "readyReplicas")
+	updated, _, _ := unstructured.NestedInt64(obj.Object, "status", "updatedReplicas")
 	s.Desired = int32(desired)
 	s.Current = int32(ready)
 	s.Ready = formatInt64Pair(ready, desired)
@@ -285,22 +286,30 @@ func summarizeLeaderWorkerSet(obj *unstructured.Unstructured) *ResourceSummary {
 		}
 	}
 
-	stalled := (updating || progressing) && desired > 0 && ready < desired &&
+	incomplete := (updating || progressing) && availableStatus != "True" && desired > 0 &&
 		!rolloutStarted.IsZero() && time.Since(rolloutStarted) >= lwsSummaryRolloutGraceWindow
+	var incompleteIssue string
+	if incomplete {
+		mins := int(time.Since(rolloutStarted).Minutes())
+		switch {
+		case ready < desired:
+			incompleteIssue = fmt.Sprintf("Not fully ready after %dm: %d/%d groups ready", mins, ready, desired)
+		case updated < desired:
+			incompleteIssue = fmt.Sprintf("Update still in progress after %dm: %d/%d groups updated (%d/%d ready)", mins, updated, desired, ready, desired)
+		default:
+			incompleteIssue = fmt.Sprintf("Rollout still in progress after %dm: not yet Available (%d ready, %d updated, %d desired)", mins, ready, updated, desired)
+		}
+	}
 
 	switch {
 	case availableStatus == "True":
 		s.Status = "Available"
 	case updating:
 		s.Status = "Updating"
-		if stalled {
-			s.Issue = fmt.Sprintf("Not fully ready after %dm: %d/%d groups ready", int(time.Since(rolloutStarted).Minutes()), ready, desired)
-		}
+		s.Issue = incompleteIssue
 	case progressing:
 		s.Status = "Progressing"
-		if stalled {
-			s.Issue = fmt.Sprintf("Not fully ready after %dm: %d/%d groups ready", int(time.Since(rolloutStarted).Minutes()), ready, desired)
-		}
+		s.Issue = incompleteIssue
 	case availableStatus == "False":
 		if availableReason != "" {
 			s.Status = availableReason

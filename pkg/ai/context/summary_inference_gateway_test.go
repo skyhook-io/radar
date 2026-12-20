@@ -152,4 +152,29 @@ func TestSummarizeInferenceObjectiveAndLeaderWorkerSet(t *testing.T) {
 	if ss.Status != "Progressing" || !strings.Contains(ss.Issue, "0/2 groups ready") {
 		t.Fatalf("stalled LWS summary = %+v, want Progressing with stalled Issue", ss)
 	}
+
+	surgeLWS := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "leaderworkerset.x-k8s.io/v1",
+			"kind":       "LeaderWorkerSet",
+			"metadata":   map[string]any{"name": "vllm-surge", "namespace": "serving"},
+			"spec":       map[string]any{"replicas": int64(3)},
+			"status": map[string]any{
+				"readyReplicas":   int64(3),
+				"updatedReplicas": int64(2),
+				"conditions": []any{
+					map[string]any{
+						"type":               "UpdateInProgress",
+						"status":             "True",
+						"reason":             "GroupsAreUpdating",
+						"lastTransitionTime": time.Now().UTC().Add(-25 * time.Minute).Format(time.RFC3339),
+					},
+				},
+			},
+		},
+	}
+	su := summarizeUnstructured(surgeLWS)
+	if su.Status != "Updating" || !strings.Contains(su.Issue, "2/3 groups updated") {
+		t.Fatalf("surge LWS summary = %+v, want Updating with 2/3 groups updated Issue", su)
+	}
 }

@@ -195,14 +195,89 @@ func TestLeaderWorkerSetRolloutGraceAndStuckOutageCompose(t *testing.T) {
 		},
 	}
 
+	// 5. Surge rollout with omitted zero updatedReplicas (omitempty) -> MUST report 0/3 updated.
+	surgeZeroUpdated := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "leaderworkerset.x-k8s.io/v1",
+			"kind":       "LeaderWorkerSet",
+			"metadata":   map[string]any{"name": "vllm-surge-zero", "namespace": "serving"},
+			"spec":       map[string]any{"replicas": int64(3)},
+			"status": map[string]any{
+				"readyReplicas": int64(3),
+				"conditions": []any{
+					map[string]any{
+						"type":               "UpdateInProgress",
+						"status":             "True",
+						"reason":             "GroupsAreUpdating",
+						"lastTransitionTime": now.Add(-20 * time.Minute).Format(time.RFC3339),
+					},
+				},
+			},
+		},
+	}
+
+	// 6. Surge rollout where burst group makes aggregate counts appear complete
+	//    (3 ready, 3 updated, desired 3) while controller still holds UpdateInProgress=True.
+	surgeBurstComplete := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "leaderworkerset.x-k8s.io/v1",
+			"kind":       "LeaderWorkerSet",
+			"metadata":   map[string]any{"name": "vllm-surge-burst", "namespace": "serving"},
+			"spec":       map[string]any{"replicas": int64(3)},
+			"status": map[string]any{
+				"readyReplicas":   int64(3),
+				"updatedReplicas": int64(3),
+				"conditions": []any{
+					map[string]any{
+						"type":               "Available",
+						"status":             "False",
+						"reason":             "AllGroupsReady",
+						"message":            "All replicas are ready",
+						"lastTransitionTime": now.Add(-2 * time.Hour).Format(time.RFC3339),
+					},
+					map[string]any{
+						"type":               "UpdateInProgress",
+						"status":             "True",
+						"reason":             "GroupsAreUpdating",
+						"lastTransitionTime": now.Add(-20 * time.Minute).Format(time.RFC3339),
+					},
+				},
+			},
+		},
+	}
+
+	// 7. Progressing-only surge with ready=3, updated=4 while not Available.
+	surgeProgressingOnly := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "leaderworkerset.x-k8s.io/v1",
+			"kind":       "LeaderWorkerSet",
+			"metadata":   map[string]any{"name": "vllm-surge-prog", "namespace": "serving"},
+			"spec":       map[string]any{"replicas": int64(3)},
+			"status": map[string]any{
+				"readyReplicas":   int64(3),
+				"updatedReplicas": int64(4),
+				"conditions": []any{
+					map[string]any{
+						"type":               "Progressing",
+						"status":             "True",
+						"reason":             "GroupsAreProgressing",
+						"lastTransitionTime": now.Add(-20 * time.Minute).Format(time.RFC3339),
+					},
+				},
+			},
+		},
+	}
+
 	p := &fakeProvider{
-		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{lwsGVR: {freshRollout, stuckInitial, stuckRegressed, surgeRollout}},
+		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			lwsGVR: {freshRollout, stuckInitial, stuckRegressed, surgeRollout, surgeZeroUpdated, surgeBurstComplete, surgeProgressingOnly},
+		},
 		kinds:      map[schema.GroupVersionResource]string{lwsGVR: "LeaderWorkerSet"},
 		namespaced: map[schema.GroupVersionResource]bool{lwsGVR: true},
 	}
 	got := Compose(p, Filters{Namespaces: []string{"serving"}, Grouped: true, Limit: NoLimit})
-	if len(got) != 3 {
-		t.Fatalf("Compose returned %d LWS issues, want 3 (initial + regressed + surge, excluding fresh): %+v", len(got), got)
+	if len(got) != 6 {
+		t.Fatalf("Compose returned %d LWS issues, want 6 (excluding fresh): %+v", len(got), got)
 	}
 	byName := map[string]Issue{}
 	for _, iss := range got {
@@ -219,5 +294,14 @@ func TestLeaderWorkerSetRolloutGraceAndStuckOutageCompose(t *testing.T) {
 	}
 	if iss, ok := byName["vllm-surge"]; !ok || !strings.Contains(iss.Message, "2/3 groups updated") || strings.Contains(iss.Message, "All replicas are ready") {
 		t.Fatalf("surge LWS issue = %+v, want 2/3 groups updated without stale AllGroupsReady message", iss)
+	}
+	if iss, ok := byName["vllm-surge-zero"]; !ok || !strings.Contains(iss.Message, "0/3 groups updated") {
+		t.Fatalf("surge zero-updated LWS issue = %+v, want 0/3 groups updated", iss)
+	}
+	if iss, ok := byName["vllm-surge-burst"]; !ok || !strings.Contains(iss.Message, "controller has not reported it Available") || strings.Contains(iss.Message, "All replicas are ready") {
+		t.Fatalf("surge burst-complete LWS issue = %+v, want not-Available fallback message", iss)
+	}
+	if iss, ok := byName["vllm-surge-prog"]; !ok || !strings.Contains(iss.Message, "controller has not reported it Available") {
+		t.Fatalf("surge progressing-only LWS issue = %+v, want not-Available fallback message", iss)
 	}
 }

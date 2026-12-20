@@ -375,11 +375,11 @@ const lwsRolloutGraceWindow = 15 * time.Minute
 
 // detectLeaderWorkerSetStalledRollout surfaces an actionable Issue when a
 // LeaderWorkerSet stays in Progressing=True or UpdateInProgress=True beyond
-// lwsRolloutGraceWindow with incomplete groups (readyReplicas < spec.replicas or
-// updatedReplicas < spec.replicas during a surge update). Upstream LWS may omit
-// Available=False on a first rollout or flip Available=False in place while
-// retaining an older AllGroupsReady message, so this detector owns all active
-// Progressing / UpdateInProgress states alongside leaderWorkerSetSuppressesGenericConditions.
+// lwsRolloutGraceWindow while not Available=True. Upstream LWS omits zero
+// updatedReplicas (omitempty), counts burst/surge groups in aggregate ready and
+// updated totals while excluding them from completion checks, and may omit
+// Available=False on a first rollout or flip Available=False in place with a
+// stale AllGroupsReady message.
 func detectLeaderWorkerSetStalledRollout(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, now time.Time) []Issue {
 	desired, hasDesired, _ := unstructured.NestedInt64(u.Object, "spec", "replicas")
 	if !hasDesired {
@@ -389,10 +389,19 @@ func detectLeaderWorkerSetStalledRollout(gvr schema.GroupVersionResource, kind s
 		return nil
 	}
 	ready, _, _ := unstructured.NestedInt64(u.Object, "status", "readyReplicas")
-	updated, hasUpdated, _ := unstructured.NestedInt64(u.Object, "status", "updatedReplicas")
+	updated, _, _ := unstructured.NestedInt64(u.Object, "status", "updatedReplicas")
 	conds, found, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
 	if !found {
 		return nil
+	}
+	for _, raw := range conds {
+		if cm, ok := raw.(map[string]any); ok {
+			if ct, _ := cm["type"].(string); ct == "Available" {
+				if cs, _ := cm["status"].(string); cs == "True" {
+					return nil
+				}
+			}
+		}
 	}
 	for _, raw := range conds {
 		cm, ok := raw.(map[string]any)
@@ -412,14 +421,17 @@ func detectLeaderWorkerSetStalledRollout(gvr schema.GroupVersionResource, kind s
 		if elapsed < lwsRolloutGraceWindow {
 			continue
 		}
-		if ready < desired {
-			msg := fmt.Sprintf("LeaderWorkerSet not fully ready after %dm: %d/%d groups ready", int(elapsed.Minutes()), ready, desired)
-			return []Issue{newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, "RolloutIncomplete", msg, ltt, true, "RolloutIncomplete", u.GetCreationTimestamp().Time)}
+		mins := int(elapsed.Minutes())
+		var msg string
+		switch {
+		case ready < desired:
+			msg = fmt.Sprintf("LeaderWorkerSet not fully ready after %dm: %d/%d groups ready", mins, ready, desired)
+		case updated < desired:
+			msg = fmt.Sprintf("LeaderWorkerSet update still in progress after %dm: %d/%d groups updated (%d/%d ready)", mins, updated, desired, ready, desired)
+		default:
+			msg = fmt.Sprintf("LeaderWorkerSet rollout still in progress after %dm: controller has not reported it Available (%d ready, %d updated, %d desired)", mins, ready, updated, desired)
 		}
-		if ct == "UpdateInProgress" && hasUpdated && updated < desired {
-			msg := fmt.Sprintf("LeaderWorkerSet update still in progress after %dm: %d/%d groups updated (%d/%d ready)", int(elapsed.Minutes()), updated, desired, ready, desired)
-			return []Issue{newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, "RolloutIncomplete", msg, ltt, true, "RolloutIncomplete", u.GetCreationTimestamp().Time)}
-		}
+		return []Issue{newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, "RolloutIncomplete", msg, ltt, true, "RolloutIncomplete", u.GetCreationTimestamp().Time)}
 	}
 	return nil
 }
