@@ -350,8 +350,8 @@ func TestBuildEndpoints_DistinctEntriesOutboundCloudIdentitiesAndCoverage(t *tes
 		},
 		ServiceAccountAnnotations: map[string]map[string]string{
 			"shop/shop-api-sa": {
-				"eks.amazonaws.com/role-arn":        "arn:aws:iam::123456789012:role/shop-api",
-				"iam.gke.io/gcp-service-account":    "shop-api@acme-prod.iam.gserviceaccount.com",
+				"eks.amazonaws.com/role-arn":     "arn:aws:iam::123456789012:role/shop-api",
+				"iam.gke.io/gcp-service-account": "shop-api@acme-prod.iam.gserviceaccount.com",
 			},
 		},
 		TrafficStatus: "not_requested",

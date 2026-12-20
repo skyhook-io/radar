@@ -225,19 +225,19 @@ type GraphStats struct {
 
 // Snapshot is the pure, cache-free input to Build().
 type Snapshot struct {
-	Workloads          []WorkloadInput
-	OperatorCRs        []OperatorCRInput
-	Services           []ServiceInput
-	Entries            []EntryInput
-	KEDATriggers       []KEDATriggerInput
-	ServiceEntries     []ServiceEntryInput
-	KnativeEventLinks  []KnativeEventLinkInput
-	Flows              []FlowInput
-	TrafficSource      string
-	ConfigMaps                 map[string]map[string]string // "ns/name" -> key -> value
-	ExternalSecretKeys         map[string][]string          // "ns/targetSecretName" -> declared secretKey names (zero values!)
-	ExternalSecretRefs         []ExternalSecretRefInput     // Declared ExternalSecret remoteRef metadata (zero values!)
-	ServiceAccountAnnotations  map[string]map[string]string // "ns/saName" -> allowlisted cloud identity annotations
+	Workloads                 []WorkloadInput
+	OperatorCRs               []OperatorCRInput
+	Services                  []ServiceInput
+	Entries                   []EntryInput
+	KEDATriggers              []KEDATriggerInput
+	ServiceEntries            []ServiceEntryInput
+	KnativeEventLinks         []KnativeEventLinkInput
+	Flows                     []FlowInput
+	TrafficSource             string
+	ConfigMaps                map[string]map[string]string // "ns/name" -> key -> value
+	ExternalSecretKeys        map[string][]string          // "ns/targetSecretName" -> declared secretKey names (zero values!)
+	ExternalSecretRefs        []ExternalSecretRefInput     // Declared ExternalSecret remoteRef metadata (zero values!)
+	ServiceAccountAnnotations map[string]map[string]string // "ns/saName" -> allowlisted cloud identity annotations
 	// ScopedNamespaces restricts dangling-route detection to namespaces actually
 	// loaded in this snapshot (nil/empty = cluster-wide scope).
 	ScopedNamespaces map[string]bool
@@ -318,10 +318,10 @@ type WorkloadInput struct {
 	MountedConfigMaps      []string            // Volume-mounted ConfigMaps (e.g. application.yaml, nginx.conf)
 	MountedConfigMapKeys   map[string][]string // Optional per-ConfigMap key allowlist from volume items; absent/empty = all keys mounted
 	MountedSecrets         []string            // Volume-mounted Secret names only (zero values!)
-	ServiceAccountName     string   // PodSpec.ServiceAccountName (empty implies "default")
-	ExplicitServices       []string // Services explicitly named by strategy (e.g. Argo Rollouts canary/stable/active/preview)
-	HasClusterOperatorRBAC bool     // ServiceAccount holds cluster-scoped controller/operator ClusterRole
-	ClusterOperatorRole    string   // Name of the ClusterRole granting operator permissions
+	ServiceAccountName     string              // PodSpec.ServiceAccountName (empty implies "default")
+	ExplicitServices       []string            // Services explicitly named by strategy (e.g. Argo Rollouts canary/stable/active/preview)
+	HasClusterOperatorRBAC bool                // ServiceAccount holds cluster-scoped controller/operator ClusterRole
+	ClusterOperatorRole    string              // Name of the ClusterRole granting operator permissions
 }
 
 type EnvFromRef struct {
@@ -368,13 +368,13 @@ type OperatorCRInput struct {
 }
 
 type ServiceInput struct {
-	Namespace    string
-	Name         string
+	Namespace           string
+	Name                string
 	Type                string // ClusterIP | NodePort | LoadBalancer | ExternalName
 	ExternalName        string
 	LoadBalancerIngress []string // status.loadBalancer.ingress[].hostname or .ip
 	Ports               []ServicePortInput
-	Selector     map[string]string
+	Selector            map[string]string
 	// ReadyEndpoints is the verified ready backend count (from ready Pods matching
 	// Selector when Pods cache is complete). Nil means backend readiness is unknown.
 	ReadyEndpoints *int
