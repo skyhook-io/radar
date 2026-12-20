@@ -246,4 +246,76 @@ func TestGPUTelemetryVClusterTwoTenantIsolationGate(t *testing.T) {
 			t.Errorf("unauthorized GPU-BETA leaked pod/vcluster: %+v", beta)
 		}
 	})
+
+	t.Run("unrecognized exporter hostname on shared node never attaches vCluster metadata", func(t *testing.T) {
+		badHostFQ := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult("DCGM_FI_DEV_GPU_UTIL"), nil
+				}
+				val := 61.0
+				if strings.Contains(query, "timestamp(") {
+					val = float64(now.Unix())
+				}
+				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+					Labels: map[string]string{
+						"Hostname": "nvidia-dcgm-exporter-abcde", "gpu": "0", "UUID": "GPU-SHARED-BADHOST",
+						"exported_namespace": "host-alpha", "exported_pod": "shared-0-x-default-x-vc-alpha", "pod_uid": "uid-shared-a",
+					},
+					DataPoints: []prom.DataPoint{{Timestamp: now.Unix(), Value: val}},
+				}}}, nil
+			},
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{q: badHostFQ, resolve: singleClusterScopeResolver(), cache: cache}, GPUTarget{Scope: GPUTargetScopeCluster}, gpuTelemetryOptions{now: now, canReadNode: true, canReadPod: podReadableInCache(cache, nil)})
+		if err != nil || len(resp.Devices) != 1 {
+			t.Fatalf("err=%v devices=%d", err, len(resp.Devices))
+		}
+		if resp.Devices[0].Pod != nil && resp.Devices[0].Pod.VCluster != nil {
+			t.Fatalf("unrecognized hostname with unknown sharing must NEVER attach VCluster metadata: %+v", resp.Devices[0])
+		}
+	})
+
+	t.Run("two-tenant HAMi shared GPU stays device_only with nil Pod", func(t *testing.T) {
+		hamiNode := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "gpu-hami",
+				Labels: map[string]string{"nvidia.com/gpu.count": "1", "nvidia.com/gpu.product": "NVIDIA-A10G"},
+			},
+			Status: corev1.NodeStatus{
+				Capacity:    corev1.ResourceList{"nvidia.com/vgpu": resource.MustParse("4")},
+				Allocatable: corev1.ResourceList{"nvidia.com/vgpu": resource.MustParse("4")},
+			},
+		}
+		hamiA := vclusterSyncedGPUPod("host-alpha", "hami-0-x-default-x-vc-alpha", "gpu-hami", "uid-hami-a", "vc-alpha", "default", "hami-0", "uid-t-ha")
+		hamiA.Spec.Containers[0].Resources.Requests = corev1.ResourceList{"nvidia.com/vgpu": resource.MustParse("1"), "nvidia.com/gpumem": resource.MustParse("4096")}
+		hamiB := vclusterSyncedGPUPod("host-beta", "hami-0-x-default-x-vc-beta", "gpu-hami", "uid-hami-b", "vc-beta", "default", "hami-0", "uid-t-hb")
+		hamiB.Spec.Containers[0].Resources.Requests = corev1.ResourceList{"nvidia.com/vgpu": resource.MustParse("1"), "nvidia.com/gpumem": resource.MustParse("4096")}
+		hamiCache := initGPUCache(t, hamiNode, hamiA, hamiB)
+		hamiFQ := &fakeGPUQuerier{
+			onInstant: func(query string) (*prom.QueryResult, error) {
+				if strings.Contains(query, dcgmPresenceTagLabel) {
+					return gpuPresenceResult("DCGM_FI_DEV_GPU_UTIL"), nil
+				}
+				val := 44.0
+				if strings.Contains(query, "timestamp(") {
+					val = float64(now.Unix())
+				}
+				return &prom.QueryResult{ResultType: "vector", Series: []prom.Series{{
+					Labels: map[string]string{
+						"Hostname": "gpu-hami", "gpu": "0", "UUID": "GPU-HAMI-0",
+						"exported_namespace": "host-alpha", "exported_pod": "hami-0-x-default-x-vc-alpha", "pod_uid": "uid-hami-a",
+					},
+					DataPoints: []prom.DataPoint{{Timestamp: now.Unix(), Value: val}},
+				}}}, nil
+			},
+		}
+		resp, err := collectGPUTelemetry(context.Background(), gpuDeps{q: hamiFQ, resolve: singleClusterScopeResolver(), cache: hamiCache}, GPUTarget{Scope: GPUTargetScopeCluster}, gpuTelemetryOptions{now: now, canReadNode: true, canReadPod: podReadableInCache(hamiCache, nil)})
+		if err != nil || len(resp.Devices) != 1 {
+			t.Fatalf("err=%v devices=%d", err, len(resp.Devices))
+		}
+		dev := resp.Devices[0]
+		if dev.Pod != nil || dev.ReadingScope != GPUReadingScopeDevice || dev.Provenance != GPUProvenanceDeviceOnly {
+			t.Fatalf("HAMi two-tenant GPU must stay device/device_only with nil Pod: %+v", dev)
+		}
+	})
 }

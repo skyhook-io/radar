@@ -54,15 +54,22 @@ func (s *Server) resolveGPUPodRoots(r *http.Request, snap *gpuClusterSnapshot) (
 			continue
 		}
 		podRef := resourceid.Ref{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}
-		ownerView.Seed(ownership.Observe(podRef, pod))
-		chain := ownerView.ControllerChain(podRef)
 		rootRef := podRef
 		rootUID := pod.UID
-		if len(chain.Chain) > 1 {
-			rootRef = chain.Chain[len(chain.Chain)-1]
-			rootUID = ""
-			if root, _ := ownerView.References(rootRef); root.Present() {
-				rootUID = root.Read.Object.UID
+		// loft-sh/vcluster attaches host ownerReferences pointing to the vCluster's
+		// own host Service (preserving controller=true). Walking ControllerChain on
+		// synced Pods would collapse every workload inside a vCluster into one
+		// Service row; keep each synced host Pod as its own root so workload and
+		// telemetry identities remain distinct per tenant Pod.
+		if accelerators.PodVClusterTenant(pod) == nil {
+			ownerView.Seed(ownership.Observe(podRef, pod))
+			chain := ownerView.ControllerChain(podRef)
+			if len(chain.Chain) > 1 {
+				rootRef = chain.Chain[len(chain.Chain)-1]
+				rootUID = ""
+				if root, _ := ownerView.References(rootRef); root.Present() {
+					rootUID = root.Read.Object.UID
+				}
 			}
 		}
 		roots[pod.Namespace+"/"+pod.Name] = GPUWorkloadRef{
@@ -472,8 +479,18 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 					}
 				}
 			} else {
-				vclusterAttr = &GPUVClusterAttribution{Mixed: true}
+				vclusterAttr = &GPUVClusterAttribution{
+					Mixed:               true,
+					IncludesNonVCluster: a.nonVCluster,
+				}
 			}
+		}
+		var allTenantNS, allTenantNames []string
+		for ns := range a.tenantNS {
+			allTenantNS = append(allTenantNS, ns)
+		}
+		for name := range a.tenantNames {
+			allTenantNames = append(allTenantNames, name)
 		}
 		rows = append(rows, GPUWorkloadRow{
 			ID:                 rootKey,
@@ -495,6 +512,8 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			VCluster:           vclusterAttr,
 			allNodes:           allNodes,
 			allVClusters:       allVClusters,
+			allTenantNS:        allTenantNS,
+			allTenantNames:     allTenantNames,
 		})
 	}
 
@@ -653,6 +672,16 @@ func workloadMatchesSearch(row GPUWorkloadRow, q string) bool {
 			return true
 		}
 	}
+	for _, ns := range row.allTenantNS {
+		if strings.Contains(strings.ToLower(ns), q) {
+			return true
+		}
+	}
+	for _, name := range row.allTenantNames {
+		if strings.Contains(strings.ToLower(name), q) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -671,12 +700,13 @@ func sortVClusterRefs(refs []accelerators.VClusterRef) {
 func collectVisibleVClusters(rows []GPUWorkloadRow) []accelerators.VClusterRef {
 	seen := map[string]accelerators.VClusterRef{}
 	for _, r := range rows {
-		for _, vc := range r.allVClusters {
-			seen[vc.ID] = vc
+		if r.VCluster != nil && !r.VCluster.Mixed && r.VCluster.ID != "" {
+			seen[r.VCluster.ID] = accelerators.VClusterRef{
+				ID:            r.VCluster.ID,
+				Name:          r.VCluster.Name,
+				HostNamespace: r.VCluster.HostNamespace,
+			}
 		}
-	}
-	if len(seen) == 0 {
-		return nil
 	}
 	out := make([]accelerators.VClusterRef, 0, len(seen))
 	for _, vc := range seen {
@@ -687,12 +717,9 @@ func collectVisibleVClusters(rows []GPUWorkloadRow) []accelerators.VClusterRef {
 }
 
 func workloadMatchesVCluster(row GPUWorkloadRow, vclusterID string) bool {
-	for _, vc := range row.allVClusters {
-		if vc.ID == vclusterID {
-			return true
-		}
-	}
-	return false
+	// Only match pure single-vCluster rows so filtering by a tenant never
+	// returns a mixed host workload's combined requests or telemetry.
+	return row.VCluster != nil && !row.VCluster.Mixed && row.VCluster.ID == vclusterID
 }
 
 // draExtendedClaimVisible reports whether the exact implicit ResourceClaim

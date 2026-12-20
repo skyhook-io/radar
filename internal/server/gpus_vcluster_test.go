@@ -45,8 +45,14 @@ func TestGPUsWorkloadsVClusterTwoTenantAndRBACIsolation(t *testing.T) {
 	}, map[string]string{"nvidia.com/gpu": "8"}, true)
 	node.Status.Capacity = node.Status.Allocatable
 
-	// Two colliding tenants both running default/trainer-0
-	podAlpha := vclusterPod("host-alpha", "trainer-0-x-default-x-vc-alpha", "gpu-h100-1", "vc-alpha", "default", "trainer-0", nil)
+	// Real loft-sh/vcluster synced Pods carry ownerReferences pointing to the
+	// vCluster's own host Service with controller=true. Two distinct workloads in
+	// host-alpha must NOT collapse into /Service/host-alpha/vc-alpha!
+	isCtrl := true
+	vcAlphaSvc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "host-alpha", Name: "vc-alpha", UID: types.UID("uid-svc-vc-alpha")}}
+	vcAlphaOwner := &metav1.OwnerReference{APIVersion: "v1", Kind: "Service", Name: "vc-alpha", UID: vcAlphaSvc.UID, Controller: &isCtrl}
+	podAlpha := vclusterPod("host-alpha", "trainer-0-x-default-x-vc-alpha", "gpu-h100-1", "vc-alpha", "default", "trainer-0", vcAlphaOwner)
+	podAlpha2 := vclusterPod("host-alpha", "eval-1-x-ml-x-vc-alpha", "gpu-h100-1", "vc-alpha", "ml", "eval-1", vcAlphaOwner)
 	podBeta := vclusterPod("host-beta", "trainer-0-x-default-x-vc-beta", "gpu-h100-1", "vc-beta", "default", "trainer-0", nil)
 
 	// Same vCluster release name ("dev") in two distinct host namespaces
@@ -54,7 +60,6 @@ func TestGPUsWorkloadsVClusterTwoTenantAndRBACIsolation(t *testing.T) {
 	podDevB := vclusterPod("team-b", "eval-0-x-ml-x-dev", "gpu-h100-1", "dev", "ml", "eval-0", nil)
 
 	// Mixed controller root (one Deployment owning one vCluster pod and one non-vCluster pod)
-	isCtrl := true
 	mixedDeploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shared-host", Name: "mixed-ctrl", UID: types.UID("uid-mixed-deploy")}}
 	mixedRS := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
 		Namespace: "shared-host", Name: "mixed-ctrl-rs", UID: types.UID("uid-mixed-rs"),
@@ -66,12 +71,13 @@ func TestGPUsWorkloadsVClusterTwoTenantAndRBACIsolation(t *testing.T) {
 
 	objs := []runtime.Object{
 		node,
+		vcAlphaSvc,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "host-alpha"}},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "host-beta"}},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shared-host"}},
-		podAlpha, podBeta, podDevA, podDevB,
+		podAlpha, podAlpha2, podBeta, podDevA, podDevB,
 		mixedDeploy, mixedRS, mixedVCPod, mixedPlainPod,
 	}
 	seedGPUsTestCluster(t, objs, nil)
@@ -88,10 +94,11 @@ func TestGPUsWorkloadsVClusterTwoTenantAndRBACIsolation(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		if len(resp.Items) != 5 {
-			t.Fatalf("len(Items) = %d, want 5", len(resp.Items))
+		// Two synced pods in host-alpha (despite both having Service/vc-alpha ownerRef),
+		// plus podBeta, podDevA, podDevB, plus mixedVCPod (own root) and mixedPlainPod (Deployment).
+		if len(resp.Items) != 7 {
+			t.Fatalf("len(Items) = %d, want 7: %+v", len(resp.Items), resp.Items)
 		}
-		// All 5 distinct vClusters present in filter catalog with composite IDs.
 		if len(resp.VClusters) != 5 {
 			t.Fatalf("len(VClusters) = %d, want 5: %+v", len(resp.VClusters), resp.VClusters)
 		}
@@ -100,18 +107,21 @@ func TestGPUsWorkloadsVClusterTwoTenantAndRBACIsolation(t *testing.T) {
 		for _, r := range resp.Items {
 			byID[r.ID] = r
 		}
-		// Existing SubjectKey IDs preserved intact so telemetry/advisory joins keep working.
+		// Synced pods in host-alpha keep distinct Pod IDs and never collapse into Service/vc-alpha.
+		if _, collapsed := byID["/Service/host-alpha/vc-alpha"]; collapsed {
+			t.Fatal("synced vCluster pods must NOT collapse into host Service/vc-alpha")
+		}
 		alphaRow, ok := byID["/Pod/host-alpha/trainer-0-x-default-x-vc-alpha"]
 		if !ok || alphaRow.VCluster == nil || alphaRow.VCluster.ID != "host-alpha/vc-alpha" || alphaRow.VCluster.TenantNamespace != "default" || alphaRow.VCluster.TenantName != "trainer-0" {
 			t.Fatalf("alphaRow = %+v", alphaRow)
 		}
+		alphaRow2, ok := byID["/Pod/host-alpha/eval-1-x-ml-x-vc-alpha"]
+		if !ok || alphaRow2.VCluster == nil || alphaRow2.VCluster.ID != "host-alpha/vc-alpha" || alphaRow2.VCluster.TenantNamespace != "ml" || alphaRow2.VCluster.TenantName != "eval-1" {
+			t.Fatalf("alphaRow2 = %+v", alphaRow2)
+		}
 		betaRow, ok := byID["/Pod/host-beta/trainer-0-x-default-x-vc-beta"]
 		if !ok || betaRow.VCluster == nil || betaRow.VCluster.ID != "host-beta/vc-beta" || betaRow.VCluster.TenantNamespace != "default" || betaRow.VCluster.TenantName != "trainer-0" {
 			t.Fatalf("betaRow = %+v", betaRow)
-		}
-		mixedRow, ok := byID["apps/Deployment/shared-host/mixed-ctrl"]
-		if !ok || mixedRow.VCluster == nil || !mixedRow.VCluster.Mixed || mixedRow.VCluster.Name != "" {
-			t.Fatalf("mixedRow must set VCluster.Mixed=true without picking a winner: %+v", mixedRow)
 		}
 
 		// Filter by composite key "team-a/dev" returns ONLY team-a's dev vCluster, never team-b/dev.
@@ -131,13 +141,13 @@ func TestGPUsWorkloadsVClusterTwoTenantAndRBACIsolation(t *testing.T) {
 
 		// Search (?q=) matches tenant name/namespace and vCluster name.
 		qRec := httptest.NewRecorder()
-		srv.router.ServeHTTP(qRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?q=vc-alpha", nil))
+		srv.router.ServeHTTP(qRec, httptest.NewRequest(http.MethodGet, "/api/gpus/workloads?q=eval-1", nil))
 		var qResp GPUWorkloadsResponse
 		if err := json.Unmarshal(qRec.Body.Bytes(), &qResp); err != nil {
 			t.Fatalf("decode search: %v", err)
 		}
-		if len(qResp.Items) != 1 || qResp.Items[0].VCluster == nil || qResp.Items[0].VCluster.ID != "host-alpha/vc-alpha" {
-			t.Fatalf("?q=vc-alpha items = %+v", qResp.Items)
+		if len(qResp.Items) != 1 || qResp.Items[0].VCluster == nil || qResp.Items[0].VCluster.TenantName != "eval-1" {
+			t.Fatalf("?q=eval-1 items = %+v", qResp.Items)
 		}
 	})
 
@@ -191,8 +201,13 @@ func TestGPUsWorkloadsVClusterTwoTenantAndRBACIsolation(t *testing.T) {
 
 		// 1. /api/gpus/workloads must contain ONLY host-alpha/vc-alpha (items AND vclusters catalog).
 		wlResp, wlBody := getGPUsJSONRaw[GPUWorkloadsResponse](t, s.handleGPUsWorkloads, requestWithUser(http.MethodGet, "/api/gpus/workloads", &auth.User{Username: "tenant-alpha"}))
-		if len(wlResp.Items) != 1 || wlResp.Items[0].VCluster == nil || wlResp.Items[0].VCluster.ID != "host-alpha/vc-alpha" {
-			t.Fatalf("tenant-alpha workloads = %+v", wlResp.Items)
+		if len(wlResp.Items) != 2 {
+			t.Fatalf("tenant-alpha workloads = %+v, want 2 host-alpha pods", wlResp.Items)
+		}
+		for _, item := range wlResp.Items {
+			if item.VCluster == nil || item.VCluster.ID != "host-alpha/vc-alpha" {
+				t.Fatalf("unexpected item for tenant-alpha: %+v", item)
+			}
 		}
 		if len(wlResp.VClusters) != 1 || wlResp.VClusters[0].ID != "host-alpha/vc-alpha" {
 			t.Fatalf("tenant-alpha vclusters catalog leaked: %+v", wlResp.VClusters)
@@ -203,15 +218,20 @@ func TestGPUsWorkloadsVClusterTwoTenantAndRBACIsolation(t *testing.T) {
 			}
 		}
 
-		// 2. /api/gpus/telemetry projected from warm fleet memo must contain ONLY host-alpha's row.
+		// 2. /api/gpus/telemetry projected from warm fleet memo must contain ONLY host-alpha's rows.
 		telResp, telBody := getGPUsJSONRaw[GPUFleetTelemetryResponse](t, s.handleGPUsTelemetry, requestWithUser(http.MethodGet, "/api/gpus/telemetry", &auth.User{Username: "tenant-alpha"}))
-		if len(telResp.Workloads) != 1 || telResp.Workloads[0].ID != "/Pod/host-alpha/trainer-0-x-default-x-vc-alpha" {
-			t.Fatalf("tenant-alpha telemetry workloads = %+v", telResp.Workloads)
+		if len(telResp.Workloads) != 2 {
+			t.Fatalf("tenant-alpha telemetry workloads = %+v, want 2", telResp.Workloads)
 		}
-		if telResp.Workloads[0].Reading == nil || *telResp.Workloads[0].Reading.ComputeMeanPercent != 77 {
-			t.Errorf("tenant-alpha compute = %+v, want 77", telResp.Workloads[0].Reading)
+		telByID := telemetryByID(telResp)
+		alphaTel := telByID["/Pod/host-alpha/trainer-0-x-default-x-vc-alpha"]
+		if alphaTel.Reading == nil || *alphaTel.Reading.ComputeMeanPercent != 77 {
+			t.Errorf("tenant-alpha compute = %+v, want 77", alphaTel.Reading)
 		}
-		for _, forbidden := range []string{"host-beta", "vc-beta", "GPU-BETA", "91"} {
+		if _, leaked := telByID["/Pod/host-beta/trainer-0-x-default-x-vc-beta"]; leaked {
+			t.Errorf("telemetry response leaked host-beta row: %+v", telResp.Workloads)
+		}
+		for _, forbidden := range []string{"host-beta", "vc-beta", "GPU-BETA"} {
 			if strings.Contains(string(telBody), forbidden) {
 				t.Errorf("telemetry response leaked %q from warm fleet memo: %s", forbidden, telBody)
 			}

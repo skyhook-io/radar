@@ -1560,15 +1560,18 @@ func (c *gpuNormalizeCtx) buildDevice(
 				Name:      latestAttr.pod,
 				UID:       latestAttr.podUID,
 			}
-			// Only attach vCluster tenant metadata after strict UID verification
-			// against the live host Pod (never on pod_label_only or mismatches).
-			// Unauthorized callers still have dev.Pod cleared below by
-			// redactUnauthorizedPodAttribution.
-			if prov == GPUProvenanceUIDVerified && c.cache != nil && c.cache.Pods() != nil {
-				if pod, err := c.cache.Pods().Pods(latestAttr.namespace).Get(latestAttr.pod); err == nil && pod != nil && string(pod.UID) == latestAttr.podUID {
-					if obs.node == "" || !c.liveNodes[obs.node] || pod.Spec.NodeName == obs.node {
-						podRef.VCluster = accelerators.PodVClusterTenant(pod)
-					}
+			// Only attach vCluster tenant metadata after strict UID verification,
+			// positive live-node placement agreement, and a known non-shared mode
+			// (never when node hostname is unrecognized or sharing is unknown,
+			// which could mask a time-sliced or HAMi card). Unauthorized callers
+			// still have dev.Pod cleared below by redactUnauthorizedPodAttribution.
+			if prov == GPUProvenanceUIDVerified &&
+				obs.node != "" &&
+				c.liveNodes[obs.node] &&
+				dev.Sharing != accelerators.SharingUnknown &&
+				c.cache != nil && c.cache.Pods() != nil {
+				if pod, err := c.cache.Pods().Pods(latestAttr.namespace).Get(latestAttr.pod); err == nil && pod != nil && string(pod.UID) == latestAttr.podUID && pod.Spec.NodeName == obs.node {
+					podRef.VCluster = accelerators.PodVClusterTenant(pod)
 				}
 			}
 			dev.Pod = podRef

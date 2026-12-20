@@ -151,7 +151,7 @@ describe('GPUWorkloads vCluster attribution and filtering', () => {
     expect(select).not.toBeNull()
     const optionTexts = [...select!.options].map((o) => o.textContent)
     expect(optionTexts).toEqual(['All vClusters', 'dev (team-a)', 'dev (team-b)'])
-    expect(container.textContent).toContain('tenant default/trainer-0')
+    expect(container.textContent).toContain('tenant pod default/trainer-0')
 
     // Click the vCluster chip for team-a/dev and confirm useGPUWorkloads gets composite vcluster ID
     const vcBtn = [...container.querySelectorAll('button')].find((b) => b.textContent === 'vCluster: dev (team-a)')

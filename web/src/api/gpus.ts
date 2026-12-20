@@ -304,6 +304,7 @@ export interface GPUVClusterAttribution {
   tenantNamespace?: string
   tenantName?: string
   mixed?: boolean
+  includesNonVCluster?: boolean
 }
 
 export interface GPUWorkloadRow {
