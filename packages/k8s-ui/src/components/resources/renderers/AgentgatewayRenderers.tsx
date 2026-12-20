@@ -77,8 +77,9 @@ function collectBackendAuthLocations(spec: any): AuthLocation[] {
   }
   if (Array.isArray(spec.mcp?.targets)) {
     for (const t of spec.mcp.targets) {
-      if (t?.policies?.auth) {
-        found.push({ scope: `MCP (${t?.name || 'target'})`, auth: t.policies.auth })
+      const mcpAuth = t?.policies?.auth ?? t?.static?.policies?.auth
+      if (mcpAuth) {
+        found.push({ scope: `MCP (${t?.name || 'target'})`, auth: mcpAuth })
       }
     }
   }
@@ -96,7 +97,7 @@ function hasAnyHeaderMutations(spec: any): boolean {
       }
     }
   }
-  if (Array.isArray(spec?.mcp?.targets) && spec.mcp.targets.some((t: any) => check(t?.policies))) {
+  if (Array.isArray(spec?.mcp?.targets) && spec.mcp.targets.some((t: any) => check(t?.policies) || check(t?.static?.policies))) {
     return true
   }
   return false
@@ -165,6 +166,7 @@ function formatTargetSelector(selector: any): string {
   const group = typeof selector.group === 'string' ? selector.group : ''
   const kind = typeof selector.kind === 'string' ? selector.kind : ''
   const section = typeof selector.sectionName === 'string' ? selector.sectionName : ''
+  const port = typeof selector.port === 'number' && selector.port > 0 ? selector.port : null
   const head = kind && group ? `${kind}.${group}` : kind || group || 'Resource'
   const labels = selector.matchLabels && typeof selector.matchLabels === 'object'
     ? Object.entries(selector.matchLabels)
@@ -173,7 +175,8 @@ function formatTargetSelector(selector: any): string {
     : []
   const labelPart = labels.length > 0 ? `[${labels.join(', ')}]` : ''
   const sectionPart = section ? ` (${section})` : ''
-  return `${head}${labelPart}${sectionPart}`
+  const portPart = port !== null ? `:${port}` : ''
+  return `${head}${labelPart}${sectionPart}${portPart}`
 }
 
 function formatAncestorName(ancestor: any): string {
@@ -290,7 +293,11 @@ export function AgentgatewayPolicyRenderer({ data, onNavigate }: RendererProps) 
               <Property
                 label="Target Refs"
                 value={targetRefs
-                  .map((r: any) => `${r?.kind || 'Resource'}/${r?.name || '—'}${r?.sectionName ? ` (${r.sectionName})` : ''}`)
+                  .map((r: any) => {
+                    const sec = r?.sectionName ? ` (${r.sectionName})` : ''
+                    const port = typeof r?.port === 'number' && r.port > 0 ? `:${r.port}` : ''
+                    return `${r?.kind || 'Resource'}/${r?.name || '—'}${sec}${port}`
+                  })
                   .join(', ')}
               />
             )}

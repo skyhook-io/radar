@@ -49,7 +49,7 @@ describe('AgentgatewayRenderers', () => {
       metadata: { name: 'metered-policy', namespace: 'gateway' },
       spec: {
         targetSelectors: [
-          { group: 'gateway.networking.k8s.io', kind: 'HTTPRoute', matchLabels: { tier: 'gpu' }, sectionName: 'https' },
+          { group: 'gateway.networking.k8s.io', kind: 'HTTPRoute', matchLabels: { tier: 'gpu' }, sectionName: 'https', port: 443 },
         ],
         traffic: { rateLimit: {} },
         backend: { auth: { key: CANARY } },
@@ -69,7 +69,7 @@ describe('AgentgatewayRenderers', () => {
     expect(getAgentgatewayPolicyStatus(policy)).toMatchObject({ text: 'NoMatchingTarget', level: 'unhealthy' })
     const html = renderToString(<AgentgatewayPolicyRenderer data={policy} />).replace(/<!-- -->/g, '')
     expect(html).toContain('NoMatchingTarget')
-    expect(html).toContain('HTTPRoute.gateway.networking.k8s.io[tier=gpu] (https)')
+    expect(html).toContain('HTTPRoute.gateway.networking.k8s.io[tier=gpu] (https):443')
     expect(html).toContain('Gateway/ai-gw')
     expect(html).toContain('Inline credential configured (redacted)')
     expect(html).not.toContain(CANARY)

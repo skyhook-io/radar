@@ -525,7 +525,7 @@ tests:
           pattern: "^metallb\\.io$"
       - documentIndex: 7
         matchRegex:
-          path: rules[1].apiGroups[0]
+          path: rules[2].apiGroups[0]
           pattern: "^api\\.kagent\\.dev$"
       - documentIndex: 8
         notMatchRegex:
@@ -533,7 +533,7 @@ tests:
           pattern: "^metallb\\.io$"
       - documentIndex: 8
         matchRegex:
-          path: rules[1].apiGroups[0]
+          path: rules[2].apiGroups[0]
           pattern: "^api\\.kagent\\.dev$"
 
   - it: shell, secrets, helm, nodes and node-debug hold only their own rules
@@ -550,6 +550,7 @@ tests:
           path: rules
           value:
             - {apiGroups: [""], resources: ["secrets"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
+            - {apiGroups: ["agentgateway.dev"], resources: ["agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["api.kagent.dev"], resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["aquasecurity.github.io"], resources: ["exposedsecretreports", "clusterexposedsecretreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
             - {apiGroups: ["clickhouse.altinity.com"], resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]}
@@ -561,6 +562,7 @@ tests:
           path: rules
           value:
             - {apiGroups: [""], resources: ["secrets"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
+            - {apiGroups: ["agentgateway.dev"], resources: ["agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["api.kagent.dev"], resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["aquasecurity.github.io"], resources: ["exposedsecretreports", "clusterexposedsecretreports"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}
             - {apiGroups: ["clickhouse.altinity.com"], resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"], verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:update", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]}

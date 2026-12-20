@@ -67,7 +67,7 @@ func redactCredentialCRDs(obj map[string]any) {
 	case "nvidia.com":
 		switch kind {
 		case "DynamoGraphDeployment", "DynamoComponentDeployment", "DynamoGraphDeploymentRequest":
-			redactInlineEnvTrees(spec)
+			redactInlineEnvAndArgsTrees(spec)
 		default:
 			return
 		}
@@ -75,8 +75,11 @@ func redactCredentialCRDs(obj map[string]any) {
 		if kind != "Model" {
 			return
 		}
-		redactInlineEnvTrees(spec)
+		redactInlineEnvAndArgsTrees(spec)
 		redactKubeAIFiles(spec)
+		if url, ok := spec["url"].(string); ok && url != "" {
+			spec["url"] = kagent.StripURLCredentials(url)
+		}
 	default:
 		return
 	}
@@ -88,6 +91,7 @@ var agentgatewaySensitiveContainers = map[string]bool{
 	"basicAuth":              true,
 	"basicAuthentication":    true,
 	"apiKeyAuth":             true,
+	"apiKeyAuthentication":   true,
 	"apiKey":                 true,
 	"jwtAuth":                true,
 	"jwtAuthentication":      true,
@@ -310,8 +314,49 @@ func redactKubeAIFiles(spec map[string]any) {
 	}
 }
 
-// redactInlineEnvTrees blanks literal env/envs values anywhere in Dynamo and
-// KubeAI specs while keeping env var names and valueFrom (SecretKeyRef) intact.
+// redactInlineEnvAndArgsTrees blanks literal env/envs values and sensitive
+// CLI flags in args/command lists anywhere in Dynamo and KubeAI specs while
+// keeping env var names, valueFrom (SecretKeyRef), and non-secret flags intact.
+func redactInlineEnvAndArgsTrees(node any) {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			switch k {
+			case "env", "envs":
+				switch ev := val.(type) {
+				case map[string]any:
+					for ek, eval := range ev {
+						if s, ok := eval.(string); ok && s != "" {
+							ev[ek] = kagent.Redacted
+						}
+					}
+				case []any:
+					for _, item := range ev {
+						if em, ok := item.(map[string]any); ok {
+							if s, ok := em["value"].(string); ok && s != "" {
+								em["value"] = kagent.Redacted
+							}
+						}
+					}
+				}
+				continue
+			case "args", "command":
+				if list, ok := val.([]any); ok {
+					v[k] = redactArgList(list)
+					continue
+				}
+			}
+			redactInlineEnvAndArgsTrees(val)
+		}
+	case []any:
+		for _, item := range v {
+			redactInlineEnvAndArgsTrees(item)
+		}
+	}
+}
+
+// redactInlineEnvTrees blanks literal env/envs values anywhere in specs while
+// keeping env var names and valueFrom (SecretKeyRef) intact.
 func redactInlineEnvTrees(node any) {
 	switch v := node.(type) {
 	case map[string]any:

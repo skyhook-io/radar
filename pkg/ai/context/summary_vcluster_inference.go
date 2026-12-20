@@ -87,7 +87,7 @@ func extractAgentgatewayAIProviders(raw any) []string {
 
 // summarizeAgentgatewayPolicy summarizes an agentgateway.dev/v1alpha1
 // AgentgatewayPolicy, reusing Gateway API PolicyStatus (status.ancestors) and
-// disclosing both targetRefs and structured targetSelectors cleanly.
+// disclosing both targetRefs and structured targetSelectors (including port/sectionName).
 func summarizeAgentgatewayPolicy(obj *unstructured.Unstructured) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      "AgentgatewayPolicy",
@@ -103,6 +103,7 @@ func summarizeAgentgatewayPolicy(obj *unstructured.Unstructured) *ResourceSummar
 				kind, _ := rm["kind"].(string)
 				name, _ := rm["name"].(string)
 				section, _ := rm["sectionName"].(string)
+				port := nestedPortValue(rm["port"])
 				if name != "" {
 					label := name
 					if kind != "" {
@@ -110,6 +111,9 @@ func summarizeAgentgatewayPolicy(obj *unstructured.Unstructured) *ResourceSummar
 					}
 					if section != "" {
 						label += " (" + section + ")"
+					}
+					if port != "" {
+						label += ":" + port
 					}
 					targets = append(targets, label)
 				}
@@ -147,7 +151,7 @@ func summarizeAgentgatewayPolicy(obj *unstructured.Unstructured) *ResourceSummar
 	if st, ok := gatewayPolicyStatus(obj); ok {
 		s.Status = st
 		if st != "Accepted" && st != "Attached" && st != "Programmed" {
-			s.Issue = firstAncestorProblemMessage(obj, st)
+			s.Issue = matchingAncestorProblemMessage(obj, st)
 		}
 	} else {
 		s.Status, s.Issue = extractAgentgatewayConditionStatusAndIssue(obj, "Accepted", "Ready")
@@ -163,6 +167,7 @@ func formatAgentgatewayTargetSelector(raw any) string {
 	group, _ := sm["group"].(string)
 	kind, _ := sm["kind"].(string)
 	section, _ := sm["sectionName"].(string)
+	port := nestedPortValue(sm["port"])
 
 	var head string
 	switch {
@@ -196,18 +201,50 @@ func formatAgentgatewayTargetSelector(raw any) string {
 	if section != "" {
 		label += ":" + section
 	}
+	if port != "" {
+		label += ":" + port
+	}
 	return label
 }
 
-func firstAncestorProblemMessage(obj *unstructured.Unstructured, fallback string) string {
+func nestedPortValue(val any) string {
+	switch p := val.(type) {
+	case int64:
+		if p > 0 {
+			return fmt.Sprintf("%d", p)
+		}
+	case float64:
+		if p > 0 {
+			return fmt.Sprintf("%d", int64(p))
+		}
+	case int:
+		if p > 0 {
+			return fmt.Sprintf("%d", p)
+		}
+	}
+	return ""
+}
+
+// matchingAncestorProblemMessage finds the condition message corresponding to
+// the winning verdict returned by gatewayPolicyStatus (failures before
+// warnings, matching the exact reason token when possible) so it never pairs
+// one condition's verdict with another condition's message.
+func matchingAncestorProblemMessage(obj *unstructured.Unstructured, verdict string) string {
 	raw, found, err := unstructured.NestedFieldNoCopy(obj.Object, "status", "ancestors")
 	if !found || err != nil {
-		return fallback
+		return verdict
 	}
 	ancestors, ok := raw.([]any)
 	if !ok {
-		return fallback
+		return verdict
 	}
+	// Strip optional " (m/n)" suffix when matching the condition's reason token.
+	verdictHead := verdict
+	if idx := strings.Index(verdictHead, " ("); idx > 0 {
+		verdictHead = verdictHead[:idx]
+	}
+
+	var failureMsg, warningMsg string
 	for _, a := range ancestors {
 		am, ok := a.(map[string]any)
 		if !ok {
@@ -223,16 +260,50 @@ func firstAncestorProblemMessage(obj *unstructured.Unstructured, fallback string
 			cs, _ := cm["status"].(string)
 			reason, _ := cm["reason"].(string)
 			msg, _ := cm["message"].(string)
-			if (isPolicyEffectCondition(ct) && cs == "False") ||
-				((ct == "Degraded" || ct == "Warning") && cs == "True") ||
-				(isPolicyEffectCondition(ct) && cs == "True" && (policyQualifiedReasons[reason] || reason == "PartiallyValid")) {
-				if msg != "" {
-					return fallback + ": " + msg
+			if msg == "" {
+				continue
+			}
+			switch {
+			case isPolicyEffectCondition(ct) && cs == "False" && !policyTransientReasons[reason]:
+				prob := policyProblem(cm, ct, false)
+				if prob == verdictHead {
+					return verdict + ": " + msg
+				}
+				if failureMsg == "" {
+					failureMsg = msg
+				}
+			case (ct == "Degraded" || ct == "Warning") && cs == "True":
+				prob := policyProblem(cm, ct, true)
+				if prob == verdictHead {
+					return verdict + ": " + msg
+				}
+				if warningMsg == "" {
+					warningMsg = msg
+				}
+			case isPolicyEffectCondition(ct) && cs == "True" && policyQualifiedReasons[reason]:
+				if reason == verdictHead {
+					return verdict + ": " + msg
+				}
+				if warningMsg == "" {
+					warningMsg = msg
+				}
+			case isPolicyEffectCondition(ct) && cs == "False" && policyTransientReasons[reason]:
+				if reason == verdictHead {
+					return verdict + ": " + msg
+				}
+				if warningMsg == "" {
+					warningMsg = msg
 				}
 			}
 		}
 	}
-	return fallback
+	if failureMsg != "" {
+		return verdict + ": " + failureMsg
+	}
+	if warningMsg != "" {
+		return verdict + ": " + warningMsg
+	}
+	return verdict
 }
 
 // summarizeDynamoGraphDeployment summarizes an nvidia.com DynamoGraphDeployment
@@ -315,6 +386,9 @@ func dynamoGraphDeclaredComponents(obj *unstructured.Unstructured) map[string]st
 	return out
 }
 
+// dynamoGraphObservedReadiness inspects upstream ComponentReplicaStatus entries
+// across Deployment/LWS (readyReplicas), Grove PodCliqueScalingGroup
+// (availableReplicas without readyReplicas), and legacy state/ready shapes.
 func dynamoGraphObservedReadiness(obj *unstructured.Unstructured) (map[string]bool, int) {
 	raw, found, _ := unstructured.NestedMap(obj.Object, "status", "components")
 	if !found || len(raw) == 0 {
@@ -328,11 +402,14 @@ func dynamoGraphObservedReadiness(obj *unstructured.Unstructured) (map[string]bo
 	for name, val := range raw {
 		isReady := false
 		if m, ok := val.(map[string]any); ok {
+			rep, hasRep, _ := unstructured.NestedInt64(m, "replicas")
 			if r, ok := m["ready"].(bool); ok {
 				isReady = r
 			} else if rr, hasRR, _ := unstructured.NestedInt64(m, "readyReplicas"); hasRR {
-				rep, hasRep, _ := unstructured.NestedInt64(m, "replicas")
-				isReady = (!hasRep && rr > 0) || (hasRep && rep > 0 && rr >= rep)
+				isReady = (!hasRep && rr > 0) || (hasRep && rr >= rep)
+			} else if ar, hasAR, _ := unstructured.NestedInt64(m, "availableReplicas"); hasAR {
+				// Grove PodCliqueScalingGroup reports availableReplicas instead of readyReplicas.
+				isReady = (!hasRep && ar > 0) || (hasRep && ar >= rep)
 			} else if st, _ := m["state"].(string); strings.EqualFold(st, "ready") || strings.EqualFold(st, "successful") || strings.EqualFold(st, "running") {
 				isReady = true
 			}
@@ -347,7 +424,7 @@ func dynamoGraphObservedReadiness(obj *unstructured.Unstructured) (map[string]bo
 
 // summarizeDynamoComponentDeployment summarizes an nvidia.com DynamoComponentDeployment
 // across both v1beta1 (spec.type, status.component.readyReplicas, status.observedGeneration)
-// and v1alpha1 (spec.componentType, status.readyReplicas).
+// and v1alpha1 (spec.componentType, status.service.readyReplicas).
 func summarizeDynamoComponentDeployment(obj *unstructured.Unstructured) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      "DynamoComponentDeployment",
@@ -364,6 +441,9 @@ func summarizeDynamoComponentDeployment(obj *unstructured.Unstructured) *Resourc
 
 	desired, hasDesired, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
 	ready, hasReady, _ := unstructured.NestedInt64(obj.Object, "status", "component", "readyReplicas")
+	if !hasReady {
+		ready, hasReady, _ = unstructured.NestedInt64(obj.Object, "status", "service", "readyReplicas")
+	}
 	if !hasReady {
 		ready, hasReady, _ = unstructured.NestedInt64(obj.Object, "status", "readyReplicas")
 	}
@@ -412,10 +492,10 @@ func isStaleGeneration(obj *unstructured.Unstructured) bool {
 }
 
 // summarizeKubeAIModel summarizes a kubeai.org/v1 Model.
-// Upstream KubeAI Model carries status.replicas.{all, ready} and status.cache.loaded
-// (no status.conditions). Desired replicas come from spec.replicas / spec.minReplicas
-// so missing capacity reads as Awaiting replicas or Scaling, while intended zero
-// reads as Scaled to zero.
+// Desired replicas are derived from spec (spec.replicas, else spec.minReplicas
+// when autoscaling is enabled), never inflated by observed status.replicas.all,
+// so draining/scale-down reads as Scaling down, missing capacity reads as
+// Awaiting replicas, and intended zero reads as Scaled to zero.
 func summarizeKubeAIModel(obj *unstructured.Unstructured) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      "Model",
@@ -434,40 +514,56 @@ func summarizeKubeAIModel(obj *unstructured.Unstructured) *ResourceSummary {
 		s.Strategy = profile
 	}
 
-	desiredFloor := int64(0)
-	if specRep, hasSpecRep, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas"); hasSpecRep && specRep > desiredFloor {
-		desiredFloor = specRep
+	autoscalingDisabled, _, _ := unstructured.NestedBool(obj.Object, "spec", "autoscalingDisabled")
+	specRep, hasSpecRep, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
+	minRep, hasMinRep, _ := unstructured.NestedInt64(obj.Object, "spec", "minReplicas")
+
+	hasSpecDesired := false
+	desired := int64(0)
+	if hasSpecRep {
+		hasSpecDesired = true
+		if specRep > 0 {
+			desired = specRep
+		}
 	}
-	if minRep, hasMinRep, _ := unstructured.NestedInt64(obj.Object, "spec", "minReplicas"); hasMinRep && minRep > desiredFloor {
-		desiredFloor = minRep
+	if !autoscalingDisabled && hasMinRep {
+		if !hasSpecDesired || minRep > desired {
+			desired = max(minRep, 0)
+		}
+		hasSpecDesired = true
 	}
 
 	allReplicas, hasAll, _ := unstructured.NestedInt64(obj.Object, "status", "replicas", "all")
 	readyReplicas, hasReady, _ := unstructured.NestedInt64(obj.Object, "status", "replicas", "ready")
-	if hasAll || hasReady {
-		target := desiredFloor
-		if allReplicas > target {
-			target = allReplicas
-		}
-		s.Desired = int32(target)
-		s.Current = int32(readyReplicas)
-		s.Ready = formatInt64Pair(readyReplicas, target)
-		switch {
-		case target == 0 && allReplicas == 0 && readyReplicas == 0:
-			s.Status = "Scaled to zero"
-		case allReplicas == 0 && target > 0:
-			s.Status = "Awaiting replicas"
-			s.Issue = fmt.Sprintf("0/%d replicas ready", target)
-		case readyReplicas >= target && target > 0:
-			s.Status = "Ready"
-		default:
-			s.Status = "Scaling"
-		}
-	} else {
-		if desiredFloor > 0 {
-			s.Desired = int32(desiredFloor)
+	if !hasAll && !hasReady {
+		if hasSpecDesired {
+			s.Desired = int32(desired)
 		}
 		s.Status = "Unknown"
+		return s
+	}
+
+	if !hasSpecDesired {
+		desired = allReplicas
+	}
+	s.Desired = int32(desired)
+	s.Current = int32(readyReplicas)
+	s.Ready = formatInt64Pair(readyReplicas, desired)
+
+	switch {
+	case desired == 0 && allReplicas == 0 && readyReplicas == 0:
+		s.Status = "Scaled to zero"
+	case desired == 0 && allReplicas > 0:
+		s.Status = "Scaling down"
+	case allReplicas == 0 && desired > 0:
+		s.Status = "Awaiting replicas"
+		s.Issue = fmt.Sprintf("0/%d replicas ready", desired)
+	case allReplicas > desired && readyReplicas >= desired:
+		s.Status = "Scaling down"
+	case readyReplicas >= desired && desired > 0:
+		s.Status = "Ready"
+	default:
+		s.Status = "Scaling"
 	}
 	return s
 }

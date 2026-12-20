@@ -32,8 +32,14 @@ describe('DynamoKubeAIRenderers', () => {
       status: {
         observedGeneration: 2,
         state: 'successful',
-        components: { Frontend: { readyReplicas: 1, replicas: 1 } },
-        conditions: [{ type: 'Ready', status: 'False', reason: 'WorkerPending' }],
+        components: {
+          Frontend: { readyReplicas: 1, replicas: 1 },
+          WorkerClique: { availableReplicas: 2, replicas: 2 },
+        },
+        conditions: [
+          { type: 'Available', status: 'True' },
+          { type: 'Ready', status: 'False', reason: 'WorkerPending' },
+        ],
       },
     }
     expect(getDynamoGraphDeploymentStatus(dgd)).toMatchObject({ text: 'WorkerPending', level: 'unhealthy' })
@@ -41,6 +47,7 @@ describe('DynamoKubeAIRenderers', () => {
     expect(html).toContain('Dynamo Graph Deployment')
     expect(html).toContain('vllm')
     expect(html).toContain('Frontend')
+    expect(html).toContain('2/2 available')
     expect(html).toContain('Worker')
     expect(html).toContain('Pending (not yet observed)')
     expect(html).not.toContain(CANARY)
@@ -125,5 +132,24 @@ describe('DynamoKubeAIRenderers', () => {
       status: { replicas: { all: 1, ready: 1 } },
     }
     expect(getKubeAIModelStatus(scalingModel)).toMatchObject({ text: 'Scaling (1/2)', level: 'degraded' })
+
+    const drainingModel = {
+      apiVersion: 'kubeai.org/v1',
+      kind: 'Model',
+      metadata: { name: 'llama-draining', namespace: 'serving' },
+      spec: { engine: 'VLLM', replicas: 1, minReplicas: 0 },
+      status: { replicas: { all: 3, ready: 3 } },
+    }
+    expect(getKubeAIModelStatus(drainingModel)).toMatchObject({ text: 'Scaling down (3 → 1)', level: 'degraded' })
+
+    const noStatusModel = {
+      apiVersion: 'kubeai.org/v1',
+      kind: 'Model',
+      metadata: { name: 'llama-new', namespace: 'serving' },
+      spec: { engine: 'VLLM', replicas: 2 },
+    }
+    const noStatusHtml = renderToString(<KubeAIModelRenderer data={noStatusModel} />).replace(/<!-- -->/g, '')
+    expect(noStatusHtml).toContain('2 desired')
+    expect(noStatusHtml).not.toContain('0/2 ready')
   })
 })

@@ -6,6 +6,7 @@ import {
   getDynamoComponentDeploymentStatus,
   getDynamoComponentReadyReplicas,
   getDynamoGraphDeploymentStatus,
+  getKubeAIDesiredReplicas,
   getKubeAIModelStatus,
   isStaleObservedGeneration,
 } from '../resource-utils-dynamo-kubeai'
@@ -101,7 +102,11 @@ export function DynamoGraphDeploymentRenderer({ data }: RendererProps) {
                 ? 'Pending (not yet observed)'
                 : typeof info?.readyReplicas === 'number' && typeof info?.replicas === 'number'
                   ? `${info.readyReplicas}/${info.replicas} ready`
-                  : info?.state || (info?.ready === true ? 'Ready' : info?.ready === false ? 'Not ready' : 'Observed')
+                  : typeof info?.availableReplicas === 'number' && typeof info?.replicas === 'number'
+                    ? `${info.availableReplicas}/${info.replicas} available`
+                    : typeof info?.availableReplicas === 'number'
+                      ? `${info.availableReplicas} available`
+                      : info?.state || (info?.ready === true ? 'Ready' : info?.ready === false ? 'Not ready' : 'Observed')
               return (
                 <div
                   key={name}
@@ -174,11 +179,9 @@ export function KubeAIModelRenderer({ data }: RendererProps) {
   const filePaths = Array.isArray(spec.files)
     ? spec.files.map((f: any) => f?.path).filter((p: any): p is string => typeof p === 'string' && p.length > 0)
     : []
-  const targetReplicas = Math.max(
-    typeof spec.replicas === 'number' ? Math.max(0, spec.replicas) : 0,
-    typeof spec.minReplicas === 'number' ? Math.max(0, spec.minReplicas) : 0,
-    typeof replicas?.all === 'number' ? replicas.all : 0,
-  )
+  const specDesired = getKubeAIDesiredReplicas(data)
+  const hasObservedReplicas = replicas && (typeof replicas.all === 'number' || typeof replicas.ready === 'number')
+  const desiredReplicas = specDesired ?? (typeof replicas?.all === 'number' ? replicas.all : undefined)
 
   return (
     <Section title="KubeAI Model" icon={Cpu} defaultExpanded>
@@ -191,10 +194,14 @@ export function KubeAIModelRenderer({ data }: RendererProps) {
         {spec.url && <Property label="Model URL" value={<span className="font-mono text-xs break-all">{spec.url}</span>} />}
         {features.length > 0 && <Property label="Features" value={features.join(', ')} />}
         {spec.resourceProfile && <Property label="Resource Profile" value={spec.resourceProfile} />}
-        {(replicas || targetReplicas > 0) && (
+        {(hasObservedReplicas || desiredReplicas !== undefined) && (
           <Property
             label="Replicas"
-            value={`${replicas?.ready ?? 0}/${targetReplicas} ready${typeof replicas?.all === 'number' && replicas.all !== targetReplicas ? ` (${replicas.all} created)` : ''}`}
+            value={
+              hasObservedReplicas
+                ? `${replicas.ready ?? 0}/${desiredReplicas ?? replicas.all ?? 0} ready${typeof replicas.all === 'number' && desiredReplicas !== undefined && replicas.all !== desiredReplicas ? ` (${replicas.all} created)` : ''}`
+                : `${desiredReplicas} desired`
+            }
           />
         )}
         {(spec.minReplicas !== undefined || spec.maxReplicas !== undefined) && (

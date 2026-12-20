@@ -26,9 +26,17 @@ export function isStaleObservedGeneration(resource: any): boolean {
 export function getDynamoComponentReadyReplicas(resource: any): number | undefined {
   const betaReady = resource?.status?.component?.readyReplicas
   if (typeof betaReady === 'number') return betaReady
-  const alphaReady = resource?.status?.readyReplicas
-  if (typeof alphaReady === 'number') return alphaReady
+  const alphaServiceReady = resource?.status?.service?.readyReplicas
+  if (typeof alphaServiceReady === 'number') return alphaServiceReady
+  const legacyReady = resource?.status?.readyReplicas
+  if (typeof legacyReady === 'number') return legacyReady
   return undefined
+}
+
+function findPrimaryDynamoCondition(resource: any): any {
+  const conditions = Array.isArray(resource?.status?.conditions) ? resource.status.conditions : []
+  return conditions.find((c: any) => c?.type === 'Ready')
+    || conditions.find((c: any) => c?.type === 'Available')
 }
 
 export function getDynamoGraphDeploymentStatus(resource: any): StatusBadge {
@@ -36,10 +44,9 @@ export function getDynamoGraphDeploymentStatus(resource: any): StatusBadge {
     return { text: 'Updating', color: healthColors.degraded, level: 'degraded' }
   }
 
-  const conditions = Array.isArray(resource?.status?.conditions) ? resource.status.conditions : []
-  const ready = conditions.find((c: any) => c?.type === 'Ready' || c?.type === 'Available')
-  if (ready?.status === 'False') {
-    const reason = typeof ready.reason === 'string' ? ready.reason.trim() : ''
+  const primary = findPrimaryDynamoCondition(resource)
+  if (primary?.status === 'False') {
+    const reason = typeof primary.reason === 'string' ? primary.reason.trim() : ''
     if (ROLLING_REASONS.has(reason)) {
       return { text: reason, color: healthColors.degraded, level: 'degraded' }
     }
@@ -58,7 +65,7 @@ export function getDynamoGraphDeploymentStatus(resource: any): StatusBadge {
     return { text: state, color: healthColors.degraded, level: 'degraded' }
   }
 
-  if (ready?.status === 'True') {
+  if (primary?.status === 'True') {
     return { text: 'Ready', color: healthColors.healthy, level: 'healthy' }
   }
   return { text: state || 'Unknown', color: healthColors.unknown, level: 'unknown' }
@@ -71,11 +78,10 @@ export function getDynamoComponentDeploymentStatus(resource: any): StatusBadge {
 
   const desired = resource?.spec?.replicas
   const readyReplicas = getDynamoComponentReadyReplicas(resource)
-  const conditions = Array.isArray(resource?.status?.conditions) ? resource.status.conditions : []
-  const ready = conditions.find((c: any) => c?.type === 'Ready' || c?.type === 'Available')
+  const primary = findPrimaryDynamoCondition(resource)
 
-  if (ready?.status === 'False') {
-    const reason = typeof ready.reason === 'string' ? ready.reason.trim() : ''
+  if (primary?.status === 'False') {
+    const reason = typeof primary.reason === 'string' ? primary.reason.trim() : ''
     if (
       ROLLING_REASONS.has(reason)
       || (typeof desired === 'number' && typeof readyReplicas === 'number' && readyReplicas > 0 && readyReplicas < desired)
@@ -87,7 +93,7 @@ export function getDynamoComponentDeploymentStatus(resource: any): StatusBadge {
     }
     return { text: reason || 'NotReady', color: healthColors.unhealthy, level: 'unhealthy' }
   }
-  if (ready?.status === 'True') {
+  if (primary?.status === 'True') {
     return { text: 'Ready', color: healthColors.healthy, level: 'healthy' }
   }
   if (typeof desired === 'number' && typeof readyReplicas === 'number') {
@@ -102,10 +108,25 @@ export function getDynamoComponentDeploymentStatus(resource: any): StatusBadge {
   return { text: 'Unknown', color: healthColors.unknown, level: 'unknown' }
 }
 
+export function getKubeAIDesiredReplicas(resource: any): number | undefined {
+  const autoscalingDisabled = resource?.spec?.autoscalingDisabled === true
+  const hasSpecRep = typeof resource?.spec?.replicas === 'number'
+  const hasMinRep = typeof resource?.spec?.minReplicas === 'number'
+  let desired: number | undefined
+  if (hasSpecRep) {
+    desired = Math.max(0, resource.spec.replicas)
+  }
+  if (!autoscalingDisabled && hasMinRep) {
+    const min = Math.max(0, resource.spec.minReplicas)
+    desired = desired === undefined ? min : Math.max(desired, min)
+  }
+  return desired
+}
+
 // KubeAI Model carries status.replicas.{all, ready} and status.cache.loaded
-// (no status.conditions). Desired target comes from spec.replicas and
-// spec.minReplicas so missing capacity reads as Awaiting replicas or Scaling,
-// while intended zero reads as Scaled to zero.
+// (no status.conditions). Desired replicas come from spec only so draining and
+// scale-down read as Scaling down, missing capacity reads as Awaiting replicas,
+// and intended zero reads as Scaled to zero.
 export function getKubeAIModelStatus(resource: any): StatusBadge {
   const replicas = resource?.status?.replicas
   if (!replicas || typeof replicas !== 'object') {
@@ -119,18 +140,23 @@ export function getKubeAIModelStatus(resource: any): StatusBadge {
 
   const all = hasAll ? replicas.all : 0
   const ready = hasReady ? replicas.ready : 0
-  const specReplicas = typeof resource?.spec?.replicas === 'number' ? Math.max(0, resource.spec.replicas) : 0
-  const minReplicas = typeof resource?.spec?.minReplicas === 'number' ? Math.max(0, resource.spec.minReplicas) : 0
-  const target = Math.max(specReplicas, minReplicas, all)
+  const specDesired = getKubeAIDesiredReplicas(resource)
+  const desired = specDesired ?? all
 
-  if (target === 0 && all === 0 && ready === 0) {
+  if (desired === 0 && all === 0 && ready === 0) {
     return { text: 'Scaled to zero', color: healthColors.neutral, level: 'neutral' }
   }
-  if (all === 0 && target > 0) {
-    return { text: `Awaiting replicas (0/${target})`, color: healthColors.degraded, level: 'degraded' }
+  if (desired === 0 && all > 0) {
+    return { text: `Scaling down (${all} → 0)`, color: healthColors.degraded, level: 'degraded' }
   }
-  if (target > 0 && ready >= target) {
+  if (all === 0 && desired > 0) {
+    return { text: `Awaiting replicas (0/${desired})`, color: healthColors.degraded, level: 'degraded' }
+  }
+  if (all > desired && ready >= desired) {
+    return { text: `Scaling down (${all} → ${desired})`, color: healthColors.degraded, level: 'degraded' }
+  }
+  if (desired > 0 && ready >= desired) {
     return { text: 'Ready', color: healthColors.healthy, level: 'healthy' }
   }
-  return { text: `Scaling (${ready}/${target})`, color: healthColors.degraded, level: 'degraded' }
+  return { text: `Scaling (${ready}/${desired})`, color: healthColors.degraded, level: 'degraded' }
 }

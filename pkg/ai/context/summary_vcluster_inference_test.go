@@ -80,6 +80,7 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 						"kind":        "HTTPRoute",
 						"matchLabels": map[string]any{"tier": "gpu"},
 						"sectionName": "https",
+						"port":        int64(443),
 					}},
 					"traffic": map[string]any{
 						"basicAuthentication": map[string]any{
@@ -104,6 +105,12 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 							"controllerName": "agentgateway.dev/controller",
 							"conditions": []any{
 								map[string]any{
+									"type":    "Accepted",
+									"status":  "True",
+									"reason":  "PartiallyValid",
+									"message": "unrelated warning message",
+								},
+								map[string]any{
 									"type":    "Attached",
 									"status":  "False",
 									"reason":  "NoMatchingTarget",
@@ -116,11 +123,11 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 			},
 		}
 		s := summarizeUnstructured(obj)
-		if s.Status != "NoMatchingTarget" || !strings.Contains(s.Issue, "no HTTPRoute matched") {
-			t.Fatalf("policy ancestor rejection summary = %+v", s)
+		if s.Status != "NoMatchingTarget" || !strings.Contains(s.Issue, "no HTTPRoute matched") || strings.Contains(s.Issue, "unrelated warning") {
+			t.Fatalf("policy ancestor rejection summary = %+v, want matching NoMatchingTarget message", s)
 		}
-		if !strings.Contains(s.Target, "HTTPRoute.gateway.networking.k8s.io[tier=gpu]:https") {
-			t.Fatalf("policy target = %q, want structured targetSelector", s.Target)
+		if !strings.Contains(s.Target, "HTTPRoute.gateway.networking.k8s.io[tier=gpu]:https:443") {
+			t.Fatalf("policy target = %q, want structured targetSelector with port", s.Target)
 		}
 		detail, err := minifyDetail(obj)
 		if err != nil {
@@ -240,9 +247,43 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 		if s2.Ready != "" || s2.Desired != 2 {
 			t.Fatalf("unobserved DCD summary = %+v, want Ready='' Desired=2", s2)
 		}
+
+		// v1alpha1 status.service.readyReplicas + Grove PodCliqueScalingGroup availableReplicas
+		alphaDCD := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "nvidia.com/v1alpha1",
+				"kind":       "DynamoComponentDeployment",
+				"metadata":   map[string]any{"name": "alpha-worker", "namespace": "serving"},
+				"spec":       map[string]any{"componentType": "worker", "replicas": int64(3)},
+				"status":     map[string]any{"service": map[string]any{"readyReplicas": int64(3)}},
+			},
+		}
+		sa := summarizeUnstructured(alphaDCD)
+		if sa.Ready != "3/3" || sa.Status != "Ready" {
+			t.Fatalf("v1alpha1 DCD summary = %+v, want 3/3 Ready", sa)
+		}
+
+		groveDGD := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "nvidia.com/v1beta1",
+				"kind":       "DynamoGraphDeployment",
+				"metadata":   map[string]any{"name": "grove-graph", "namespace": "serving"},
+				"spec":       map[string]any{"backendFramework": "vllm"},
+				"status": map[string]any{
+					"state": "successful",
+					"components": map[string]any{
+						"WorkerClique": map[string]any{"replicas": int64(2), "availableReplicas": int64(2)},
+					},
+				},
+			},
+		}
+		sg := summarizeUnstructured(groveDGD)
+		if sg.Ready != "1/1 ready" {
+			t.Fatalf("Grove PodCliqueScalingGroup summary = %+v, want 1/1 ready", sg)
+		}
 	})
 
-	t.Run("KubeAI Model distinguishes scale-to-zero from awaiting/scaling replicas and redacts env+files", func(t *testing.T) {
+	t.Run("KubeAI Model distinguishes scale-to-zero, awaiting, scaling down, and redacts env+files+args+url", func(t *testing.T) {
 		// Intentional scale-to-zero
 		idle := &unstructured.Unstructured{
 			Object: map[string]any{
@@ -251,9 +292,10 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 				"metadata":   map[string]any{"name": "gemma-2b", "namespace": "serving"},
 				"spec": map[string]any{
 					"engine":          "VLLM",
-					"url":             "hf://google/gemma-2b",
+					"url":             "https://user:" + canaryKey + "@models.example.com/gemma-2b?token=" + canaryKey,
 					"resourceProfile": "nvidia-gpu-l4:1",
 					"minReplicas":     int64(0),
+					"args":            []any{"--max-model-len=4096", "--api-key", canaryKey},
 					"env":             map[string]any{"HUGGING_FACE_HUB_TOKEN": canaryKey},
 					"files":           []any{map[string]any{"path": "/etc/secret.conf", "content": "token=" + canaryKey}},
 				},
@@ -264,7 +306,7 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 			},
 		}
 		s := summarizeUnstructured(idle)
-		if s.Status != "Scaled to zero" || s.Issue != "" || s.Type != "VLLM" || s.Ready != "0/0" {
+		if s.Status != "Scaled to zero" || s.Issue != "" || s.Type != "VLLM" || s.Ready != "0/0" || strings.Contains(s.Target, canaryKey) {
 			t.Fatalf("KubeAI scale-to-zero summary = %+v", s)
 		}
 		detail, err := minifyDetail(idle)
@@ -275,8 +317,23 @@ func TestAgentgatewayDynamoKubeAISummariesAndRedaction(t *testing.T) {
 		if strings.Contains(string(raw), canaryKey) {
 			t.Fatalf("KubeAI Model detail leaked canary key: %s", raw)
 		}
-		if !strings.Contains(string(raw), "/etc/secret.conf") {
-			t.Fatalf("KubeAI Model detail dropped spec.files[].path: %s", raw)
+		if !strings.Contains(string(raw), "/etc/secret.conf") || !strings.Contains(string(raw), "--max-model-len=4096") {
+			t.Fatalf("KubeAI Model detail dropped safe path/arg: %s", raw)
+		}
+
+		// Scale-down (spec.replicas=1, all=3, ready=3) -> Scaling down with Desired=1 (never Desired=3!)
+		scalingDown := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "kubeai.org/v1",
+				"kind":       "Model",
+				"metadata":   map[string]any{"name": "llama-draining", "namespace": "serving"},
+				"spec":       map[string]any{"engine": "VLLM", "replicas": int64(1), "minReplicas": int64(0)},
+				"status":     map[string]any{"replicas": map[string]any{"all": int64(3), "ready": int64(3)}},
+			},
+		}
+		sd := summarizeUnstructured(scalingDown)
+		if sd.Status != "Scaling down" || sd.Desired != 1 {
+			t.Fatalf("KubeAI scaling down summary = %+v, want Scaling down Desired=1", sd)
 		}
 
 		// Missing capacity with minReplicas=2 -> Awaiting replicas (never Scaled to zero!)
