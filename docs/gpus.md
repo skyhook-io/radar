@@ -2,6 +2,8 @@
 
 Radar provides end-to-end visibility into GPU hardware, accelerator allocation, live DCGM telemetry, 24-hour efficiency advisories, LLM inference metrics, and GPU node/queue operations. The standalone **`/gpus`** workspace sits on the primary navigation rail (between **Capacity** and **Cost**) and connects directly to Radar's Node, Workload, Capacity, Applications, Issues, and MCP surfaces.
 
+![Radar GPUs workspace overview](screenshots/gpus-view.png)
+
 ## GPU & AI Feature Map
 
 | Capability | Where in Radar | Reference |
