@@ -157,17 +157,36 @@ func RedactLines(lines []string) []string {
 	if len(clean) >= len(lines) {
 		return clean[:len(lines)]
 	}
-	// That misses a Secret whose kind comes after its data. Its place is
-	// between the lines that are the same.
-	same := 0
-	for same < len(clean) && clean[len(clean)-1-same] == each[len(each)-1-same] {
-		same++
+	// That misses a Secret whose kind comes after its data. What is the same in
+	// both tells which lines became one.
+	var out []string
+	for len(clean) > 0 {
+		skip, at := nextSame(each[len(out):], clean)
+		out = append(out, clean[:skip]...)
+		for range at - skip {
+			out = append(out, HiddenValue)
+		}
+		clean = clean[skip:]
+		if len(clean) > 0 {
+			out, clean = append(out, clean[0]), clean[1:]
+		}
 	}
-	out := slices.Clone(clean[:len(clean)-same])
-	for len(out) < len(lines)-same {
+	for len(out) < len(lines) {
 		out = append(out, HiddenValue)
 	}
-	return append(out, clean[len(clean)-same:]...)
+	return out
+}
+
+// nextSame returns the index of the first line of clean that is also in lines, and
+// where it is there. clean is lines after some runs of them became one line.
+func nextSame(lines, clean []string) (inClean, inLines int) {
+	fewer := len(lines) - len(clean)
+	for i, line := range clean {
+		if k := slices.Index(lines[i:i+fewer+1], line); k >= 0 {
+			return i, i + k
+		}
+	}
+	return len(clean), len(clean)
 }
 
 // redactLog is RedactSecrets for a log, whose lines may each start with the

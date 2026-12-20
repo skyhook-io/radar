@@ -166,3 +166,33 @@ func TestReconnectInsideAPrivateKey(t *testing.T) {
 		t.Errorf("%d lines:\n%s", len(got), text)
 	}
 }
+
+func TestQueuedLinesOfAPodThatIsGone(t *testing.T) {
+	cursors := map[string]*StreamCursor{}
+	c := CursorFor(cursors, "web-0/app", "uid-1", 1)
+	begin := cursorLine(1, "2026-09-28T14:00:04Z", "-----BEGIN RSA PRIVATE "+"KEY-----")
+	if !c.Admit(begin) {
+		t.Fatal("first line rejected")
+	}
+	c.Redact(&begin)
+	queued := func(second, content string) string {
+		c, e := cursors["web-0/app"], cursorLine(1, "2026-09-28T14:00:"+second+"Z", content)
+		if c.FromCurrentPod(e) || !c.Admit(e) {
+			t.Errorf("queued line %q rejected or taken for the current Pod's", content)
+		}
+		c.Redact(&e)
+		return e.Content
+	}
+	RetireCursor(cursors, "web-0/app")
+	if got := queued("05", "k3J9x8M2vQ=="); strings.Contains(got, "k3J9") {
+		t.Error("the key goes on after the Pod was removed")
+	}
+	CursorFor(cursors, "web-0/app", "uid-2", 2)
+	if got := queued("06", "k3J9x8M2vR=="); strings.Contains(got, "k3J9") {
+		t.Error("the key goes on after the Pod was replaced")
+	}
+	queued("07", "-----END RSA PRIVATE "+"KEY-----")
+	if got := queued("08", "ERROR shutting down"); got != "ERROR shutting down" {
+		t.Error(got)
+	}
+}

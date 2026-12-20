@@ -569,7 +569,7 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 		case entry := <-logCh:
 			key := entry.Pod + "/" + entry.Container
 			cursor := cursors[key]
-			if cursor == nil || !cursor.Admit(entry) {
+			if !cursor.Admit(entry) {
 				continue
 			}
 			cursor.Redact(&entry)

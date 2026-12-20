@@ -1,6 +1,7 @@
 package podlogs
 
 import (
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -47,6 +48,14 @@ func CursorFor(cursors map[string]*StreamCursor, key string, uid types.UID, foll
 	}
 	cursors[key] = c
 	return c
+}
+
+// RetireCursor forgets where the follow of a container whose Pod is gone left
+// off. Its last lines may still be queued, and are passed through.
+func RetireCursor(cursors map[string]*StreamCursor, key string) {
+	if c := cursors[key]; c != nil {
+		cursors[key] = &StreamCursor{firstFollow: math.MaxInt, redactor: c.redactor, before: c.redactor}
+	}
 }
 
 // RestartOptions returns the follow request for the next (re)start: the

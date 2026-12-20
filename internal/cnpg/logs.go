@@ -517,7 +517,7 @@ func (target *LogTarget) Follow(parent context.Context, query LogQuery, send fun
 		})
 		for key := range cursors {
 			if strings.HasPrefix(key, podName+"/") {
-				delete(cursors, key)
+				podlogs.RetireCursor(cursors, key)
 			}
 		}
 		for key := range completed {
@@ -629,8 +629,8 @@ func (target *LogTarget) Follow(parent context.Context, query LogQuery, send fun
 		case entry := <-logCh:
 			key := entry.Pod + "/" + entry.Container
 			cursor := cursors[key]
-			fromCurrentPod := cursor != nil && cursor.FromCurrentPod(entry)
-			if cursor == nil || !cursor.Admit(entry) {
+			fromCurrentPod := cursor.FromCurrentPod(entry)
+			if !cursor.Admit(entry) {
 				continue
 			}
 			cursor.Redact(&entry)

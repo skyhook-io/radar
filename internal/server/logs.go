@@ -85,7 +85,7 @@ func stopPodLogStreams(active *sync.Map, cursors map[string]*podlogs.StreamCurso
 	})
 	for key := range cursors {
 		if strings.HasPrefix(key, podName+"/") {
-			delete(cursors, key)
+			podlogs.RetireCursor(cursors, key)
 		}
 	}
 }

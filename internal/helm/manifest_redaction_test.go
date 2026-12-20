@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -426,5 +427,35 @@ func TestLongBase64InADocumentThatIsRewritten(t *testing.T) {
 	got := redactSecretManifests("kind: Pod\nmetadata:\n  annotations:\n    kubectl.kubernetes.io/last-applied-configuration: '{}'\nspec:\n  containers:\n  - env:\n    - name: PAYLOAD\n      value: " + long + "\n")
 	if strings.Contains(got, long) || !strings.Contains(got, "PAYLOAD") {
 		t.Error(got)
+	}
+}
+
+func TestChangedChartValuesInAK3sHelmChart(t *testing.T) {
+	manifest := func(replicas, set, tag string) string {
+		return "apiVersion: helm.cattle.io/v1\nkind: HelmChart\nmetadata:\n  name: web\nspec:\n  set:\n    size: " + set + "\n  valuesContent: |\n    replicaCount: " + replicas + "\n---\nkind: Pod\nspec:\n  image: app:" + tag + "\n"
+	}
+	for _, next := range []string{manifest("5", "1", "v2"), manifest("2", "3", "v2")} {
+		diff := computeRedactedManifestDiff(manifest("2", "1", "v1"), next, 1, 2)
+		if strings.Count(diff, "\n-") != 2 || strings.Count(diff, "omitted") < 2 || strings.Contains(diff, "~was") {
+			t.Error(diff)
+		}
+	}
+}
+
+func TestOnlyTheHiddenValueThatChangedIsInTheDiff(t *testing.T) {
+	manifest := func(password, level, key string) string {
+		return "kind: ConfigMap\ndata:\n  password: " + password + "\n  level: " + level + "\n  tls.key: |\n    -----BEGIN RSA PRIVATE " + "KEY-----\n    " + key + "\n    b3JjaGFyZDQyNDI=\n    -----END RSA PRIVATE " + "KEY-----\n  token: hunter2-token\n"
+	}
+	old := manifest("hunter2-old", "info", "aHVudGVyMnh5eg==")
+	for name, next := range map[string]string{
+		"password": manifest("hunter2-new", "info", "aHVudGVyMnh5eg=="),
+		"level":    manifest("hunter2-old", "debug", "aHVudGVyMnh5eg=="),
+		"key":      manifest("hunter2-old", "info", "cm9zZTQyNDJyb3Nl"),
+	} {
+		diff := computeRedactedManifestDiff(old, next, 1, 2)
+		changed := regexp.MustCompile(`(?m)^[-+] .*`).FindAllString(diff, -1)
+		if len(changed) != 2 || name != "key" && !strings.Contains(changed[0], name) || name == "key" && strings.Contains(changed[0], "password") || strings.Contains(diff, "~was") {
+			t.Errorf("%s changed:\n%s", name, diff)
+		}
 	}
 }

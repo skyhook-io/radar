@@ -293,8 +293,23 @@ func TestSecretSeenAcrossWrites(t *testing.T) {
 		for rest := []byte(output); len(rest) > 0; rest = rest[min(size, len(rest)):] {
 			seen.look(rest[:min(size, len(rest))])
 		}
-		if !seen.kind || !seen.data {
+		if !seen.found {
 			t.Errorf("in pieces of %d: %v", size, seen)
+		}
+	}
+}
+
+func TestSecretSeenOnlyInOneObject(t *testing.T) {
+	for output, want := range map[string]bool{
+		"items:\n- apiVersion: v1\n  data:\n    a: b\n  kind: ConfigMap\n- involvedObject:\n    kind: Secret\n  kind: Event\n": false,
+		"items:\n- apiVersion: v1\n  data:\n    a: b\n  kind: Secret\n":                                                        true,
+		"items:\n- kind: Secret\n  data:\n    a: b\n":                                                                          true,
+		"{\n    \"data\": {\n        \"a\": \"b\"\n    },\n    \"kind\": \"Secret\"\n}":                                        true,
+		`{"apiVersion":"v1","data":{"a":"b"},"kind":"Secret"}`:                                                                 true,
+	} {
+		var seen secretSeen
+		if seen.look([]byte(output)); seen.found != want {
+			t.Errorf("%v for %s", seen.found, output)
 		}
 	}
 }

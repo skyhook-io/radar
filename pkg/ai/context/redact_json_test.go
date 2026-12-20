@@ -2,6 +2,7 @@ package context
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -183,5 +184,20 @@ func TestPasswordHashesUnderOrdinaryNames(t *testing.T) {
 	raw, _ := json.Marshal([]any{values, spec, RedactSecrets("ERROR auth failed, entry admin:" + hash)})
 	if strings.Contains(string(raw), "GWHB") {
 		t.Errorf("%s", raw)
+	}
+}
+
+func TestRedactLinesKeepsEachLineInItsPlace(t *testing.T) {
+	secret := []string{"apiVersion: v1", "data:", "  cert: |", "    aHVudGVyMnh5eg==", "    b3JjaGFyZDQyNDI=", "  key: cm9zZTQyNDJyb3Nl", "kind: Secret"}
+	lines := slices.Concat(secret, []string{"---", "ERROR apply failed", "---"}, secret, []string{"done"})
+	got := RedactLines(lines)
+	if len(got) != len(lines) {
+		t.Fatalf("%d lines, want %d:\n%s", len(got), len(lines), strings.Join(got, "\n"))
+	}
+	for i, line := range lines {
+		ordinary := !strings.Contains(line, "    ") && !strings.Contains(line, "key:")
+		if ordinary && got[i] != line || !ordinary && strings.Contains(got[i], strings.TrimSpace(line)) {
+			t.Errorf("line %d is %q, was %q", i, got[i], line)
+		}
 	}
 }

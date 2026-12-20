@@ -1006,9 +1006,15 @@ func computeRedactedManifestDiff(manifest1, manifest2 string, rev1, rev2 int) st
 // the hash of what it was, so that a changed value is a change.
 var hiddenValueMark = regexp.MustCompile("~was-[0-9a-f]{64}~")
 
-func markOf(hidden any) string {
+// addMark marks shown, which stands for hidden: "[REDACTED]", perhaps in other
+// text, or a note such as "[3 lines omitted]".
+func addMark(shown string, hidden any) string {
 	raw, _ := json.Marshal(hidden)
-	return fmt.Sprintf("~was-%x~", sha256.Sum256(raw))
+	mark := fmt.Sprintf("~was-%x~", sha256.Sum256(raw))
+	if before, after, ok := strings.Cut(shown, aicontext.HiddenValue); ok {
+		return before + aicontext.HiddenValue + mark + after
+	}
+	return shown + mark
 }
 
 // markHiddenValues marks the values in clean, the redacted copy of raw.
@@ -1030,23 +1036,35 @@ func markHiddenValues(raw, clean any) any {
 		if text, ok := raw.(string); ok {
 			return markHiddenLines(text, clean)
 		}
-		return strings.Replace(clean, aicontext.HiddenValue, aicontext.HiddenValue+markOf(raw), 1)
+		return addMark(clean, raw)
 	}
 	return clean
 }
 
-// markHiddenLines is markHiddenValues for a text.
+// markHiddenLines is markHiddenValues for a text. A hidden value with several
+// lines can be one line in clean.
 func markHiddenLines(raw, clean string) string {
 	if raw == clean {
 		return clean
 	}
 	lines, shown := strings.Split(raw, "\n"), strings.Split(clean, "\n")
-	if len(lines) != len(shown) {
-		return strings.Replace(clean, aicontext.HiddenValue, aicontext.HiddenValue+markOf(raw), 1)
-	}
+	next := 0 // the line of raw that shown[i] starts with
 	for i, line := range shown {
-		if line != lines[i] {
-			shown[i] = strings.Replace(line, aicontext.HiddenValue, aicontext.HiddenValue+markOf(lines[i]), 1)
+		start := next
+		next = len(lines)
+		if i+1 < len(shown) {
+			prefix, _, _ := strings.Cut(shown[i+1], aicontext.HiddenValue)
+			next = start + 1
+			for k := next; len(lines)-k >= len(shown)-i-1; k++ {
+				if strings.HasPrefix(lines[k], prefix) {
+					next = k
+					break
+				}
+			}
+		}
+		start, next = min(start, len(lines)), min(next, len(lines))
+		if was := strings.Join(lines[start:next], "\n"); line != was {
+			shown[i] = addMark(line, was)
 		}
 	}
 	return strings.Join(shown, "\n")
