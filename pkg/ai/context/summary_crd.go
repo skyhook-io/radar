@@ -132,6 +132,12 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 		return summarizeKaiQueue(obj)
 	case group == kaiSchedulingGroup && kind == "PodGroup":
 		return summarizeKaiPodGroup(obj)
+	case isInferencePoolGroup(group) && kind == "InferencePool":
+		return summarizeInferencePool(obj)
+	case isInferenceObjectiveGroup(group) && kind == "InferenceObjective":
+		return summarizeInferenceObjective(obj)
+	case group == leaderWorkerSetGroup && kind == "LeaderWorkerSet":
+		return summarizeLeaderWorkerSet(obj)
 	}
 
 	// Generic fallback

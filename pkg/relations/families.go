@@ -195,6 +195,73 @@ var GatewayBackends = &Family{
 	},
 }
 
+var (
+	kindInferencePoolV1    = resourceid.GroupKind{Group: configrefs.InferenceExtensionGroup, Kind: "InferencePool"}
+	kindInferencePoolAlpha = resourceid.GroupKind{Group: configrefs.InferenceExtensionAlphaGroup, Kind: "InferencePool"}
+	kindInferenceObjAlpha  = resourceid.GroupKind{Group: configrefs.InferenceExtensionAlphaGroup, Kind: "InferenceObjective"}
+	kindInferenceObjLLMD   = resourceid.GroupKind{Group: configrefs.LLMDGroup, Kind: "InferenceObjective"}
+)
+
+// InferencePoolBackends is the family of Gateway API Inference Extension
+// InferencePools (v1 and v1alpha2) a Gateway API route sends traffic to.
+// Kept separate from GatewayBackends so core Service routing semantics and
+// same-name Service disambiguation stay untouched.
+var InferencePoolBackends = &Family{
+	ReferrersIndex: referrersIndex("inferencePoolBackends"),
+	Name:           "inferencePoolBackends",
+	Projection:     project("routes-to", false, "Backends", "Routes"),
+	Sources: []Source{
+		{Kind: resourceid.GroupKind{Group: configrefs.GatewayAPIGroup, Kind: "HTTPRoute"}},
+		{Kind: resourceid.GroupKind{Group: configrefs.GatewayAPIGroup, Kind: "GRPCRoute"}},
+	},
+	Targets:        []resourceid.GroupKind{kindInferencePoolV1, kindInferencePoolAlpha},
+	CrossNamespace: true,
+	Declared: func(obj runtime.Object, visit func(Declaration)) error {
+		if u, ok := obj.(*unstructured.Unstructured); ok {
+			configrefs.VisitGatewayRouteBackendInferencePools(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
+		}
+		return nil
+	},
+}
+
+// InferencePoolExtensions is the family of Endpoint Picker (EPP) core Services
+// referenced by an InferencePool's endpointPickerRef (v1) or extensionRef (v1alpha2).
+var InferencePoolExtensions = &Family{
+	ReferrersIndex: referrersIndex("inferencePoolExtensions"),
+	Name:           "inferencePoolExtensions",
+	Projection:     project("uses", false, "Dependencies", "Dependents"),
+	Sources: []Source{
+		{Kind: kindInferencePoolV1},
+		{Kind: kindInferencePoolAlpha},
+	},
+	Targets: []resourceid.GroupKind{kindService},
+	Declared: func(obj runtime.Object, visit func(Declaration)) error {
+		if u, ok := obj.(*unstructured.Unstructured); ok {
+			configrefs.VisitInferencePoolExtensionService(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
+		}
+		return nil
+	},
+}
+
+// InferenceObjectivePools is the family of InferencePools referenced by an
+// InferenceObjective's spec.poolRef.
+var InferenceObjectivePools = &Family{
+	ReferrersIndex: referrersIndex("inferenceObjectivePools"),
+	Name:           "inferenceObjectivePools",
+	Projection:     project("uses", false, "Dependencies", "Dependents"),
+	Sources: []Source{
+		{Kind: kindInferenceObjAlpha},
+		{Kind: kindInferenceObjLLMD},
+	},
+	Targets: []resourceid.GroupKind{kindInferencePoolV1, kindInferencePoolAlpha},
+	Declared: func(obj runtime.Object, visit func(Declaration)) error {
+		if u, ok := obj.(*unstructured.Unstructured); ok {
+			configrefs.VisitInferenceObjectivePool(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
+		}
+		return nil
+	},
+}
+
 // GatewayClasses is the family of the GatewayClass a Gateway names.
 var GatewayClasses = &Family{
 	ReferrersIndex: referrersIndex("gatewayClasses"),

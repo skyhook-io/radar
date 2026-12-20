@@ -149,6 +149,9 @@ import {
   RayServiceRenderer,
   InferenceServiceRenderer,
   LLMInferenceServiceRenderer,
+  InferencePoolRenderer,
+  InferenceObjectiveRenderer,
+  LeaderWorkerSetRenderer,
   RayClusterRenderer,
   RayJobRenderer,
   AdmissionCheckRenderer,
@@ -673,6 +676,8 @@ const KNOWN_KINDS = new Set([
   // KAI Scheduler (group-gated to scheduling.run.ai so Volcano Queue/PodGroup
   // fall through cleanly to GenericRenderer).
   'queues', 'podgroups',
+  // Gateway API Inference Extension & LeaderWorkerSet (group-gated)
+  'inferencepools', 'inferenceobjectives', 'leaderworkersets',
 ])
 
 // Cluster topology owns resources across the core, bootstrap, control-plane,
@@ -900,6 +905,7 @@ export function ResourceRendererDispatch({
     || kind === 'subscriptions' || kind === 'imagecatalogs' || kind === 'clusterimagecatalogs' || kind === 'databaseroles' || kind === 'jobsets'
     || kind === 'policies' || kind === 'rollouts' || kind === 'experiments'
     || kind === 'rayjobs' || kind === 'rayclusters' || kind === 'rayservices' || kind === 'inferenceservices' || kind === 'llminferenceservices' || kind === 'admissionchecks' || kind === 'provisioningrequests'
+    || kind === 'inferencepools' || kind === 'inferenceobjectives' || kind === 'leaderworkersets'
     || kind === 'machines' || kind === 'machinesets' || kind === 'workloads' || kind === 'localqueues' || kind === 'clusterqueues'
     || kind === 'queues' || kind === 'podgroups'
     || kind === 'validatingadmissionpolicies' || kind === 'validatingadmissionpolicybindings'
@@ -958,6 +964,9 @@ export function ResourceRendererDispatch({
     || (kind === 'rayservices' && data?.apiVersion === 'ray.io/v1')
     || (kind === 'inferenceservices' && data?.apiVersion === 'serving.kserve.io/v1beta1')
     || (kind === 'llminferenceservices' && ['serving.kserve.io/v1alpha1', 'serving.kserve.io/v1alpha2'].includes(data?.apiVersion))
+    || (kind === 'inferencepools' && (isApiGroup(data?.apiVersion, 'inference.networking.k8s.io') || isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io')))
+    || (kind === 'inferenceobjectives' && (isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io') || isApiGroup(data?.apiVersion, 'llm-d.ai')))
+    || (kind === 'leaderworkersets' && isApiGroup(data?.apiVersion, 'leaderworkerset.x-k8s.io'))
     || (kind === 'jobsets' && isJobSetV1Alpha2(data))
     || (kind === 'workloads' && isApiGroup(data?.apiVersion, 'kueue.x-k8s.io'))
     || (kind === 'admissionchecks' && isKueueQueueResource(data))
@@ -1154,6 +1163,9 @@ export function ResourceRendererDispatch({
         {kind === 'rayservices' && data?.apiVersion === 'ray.io/v1' && <RayServiceComp data={data} onNavigate={onNavigate} />}
         {kind === 'inferenceservices' && data?.apiVersion === 'serving.kserve.io/v1beta1' && <InferenceServiceRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'llminferenceservices' && ['serving.kserve.io/v1alpha1', 'serving.kserve.io/v1alpha2'].includes(data?.apiVersion) && <LLMInferenceServiceRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'inferencepools' && (isApiGroup(data?.apiVersion, 'inference.networking.k8s.io') || isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io')) && <InferencePoolRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'inferenceobjectives' && (isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io') || isApiGroup(data?.apiVersion, 'llm-d.ai')) && <InferenceObjectiveRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'leaderworkersets' && isApiGroup(data?.apiVersion, 'leaderworkerset.x-k8s.io') && <LeaderWorkerSetRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'workloads' && isApiGroup(data?.apiVersion, 'kueue.x-k8s.io') && <KueueWorkloadComp data={data} onNavigate={onNavigate} relationships={relationships} />}
         {kind === 'admissionchecks' && isKueueQueueResource(data) && <AdmissionCheckRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'provisioningrequests' && ['autoscaling.x-k8s.io/v1', 'autoscaling.x-k8s.io/v1beta1'].includes(data?.apiVersion) && <ProvisioningRequestRenderer data={data} onNavigate={onNavigate} />}

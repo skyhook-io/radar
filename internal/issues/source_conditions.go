@@ -211,7 +211,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			// silent ON PURPOSE — because the object is mid-operation and its
 			// False Ready is expected — has to say so explicitly, or the noise
 			// it just suppressed comes straight back through the generic path.
-			if cnpgSuppressesGenericConditions(gvr.Group, kind, u) || agentSandboxSuppressesGenericConditions(gvr.Group, kind, u) || kagentSuppressesGenericConditions(gvr.Group, kind) {
+			if cnpgSuppressesGenericConditions(gvr.Group, kind, u) || agentSandboxSuppressesGenericConditions(gvr.Group, kind, u) || kagentSuppressesGenericConditions(gvr.Group, kind) || leaderWorkerSetSuppressesGenericConditions(gvr.Group, kind, u, time.Now()) {
 				continue
 			}
 			condTypes := conditions.DefaultFalseConditionTypes
@@ -320,6 +320,14 @@ func detectCuratedConditionIssues(gvr schema.GroupVersionResource, kind string, 
 		}
 	case "gateway.networking.k8s.io":
 		return detectGatewayConditionIssues(gvr, kind, u)
+	case configrefs.InferenceExtensionGroup, configrefs.InferenceExtensionAlphaGroup:
+		if kind == "InferencePool" {
+			return detectInferencePoolParentIssues(gvr, kind, u)
+		}
+	case "leaderworkerset.x-k8s.io":
+		if kind == "LeaderWorkerSet" {
+			return detectLeaderWorkerSetStalledRollout(gvr, kind, u, time.Now())
+		}
 	case "apiregistration.k8s.io":
 		if kind == "APIService" {
 			return detectObjectConditionIssues(gvr, kind, u, SeverityCritical, "Available")
@@ -356,6 +364,175 @@ func detectGatewayConditionIssues(gvr schema.GroupVersionResource, kind string, 
 	default:
 		return nil
 	}
+}
+
+// lwsRolloutGraceWindow bounds how long a LeaderWorkerSet may stay
+// Available=False while Progressing=True or UpdateInProgress=True before
+// Radar surfaces an outage Issue. Upstream LeaderWorkerSet has no progress
+// deadline and keeps Progressing=True indefinitely whenever readyReplicas <
+// spec.replicas, so unbounded suppression would hide real stuck outages.
+const lwsRolloutGraceWindow = 15 * time.Minute
+
+// detectLeaderWorkerSetStalledRollout surfaces an actionable Issue when a
+// LeaderWorkerSet stays in Progressing=True or UpdateInProgress=True beyond
+// lwsRolloutGraceWindow while not Available=True. Upstream LWS omits zero
+// updatedReplicas (omitempty), counts burst/surge groups in aggregate ready and
+// updated totals while excluding them from completion checks, and may omit
+// Available=False on a first rollout or flip Available=False in place with a
+// stale AllGroupsReady message.
+func detectLeaderWorkerSetStalledRollout(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, now time.Time) []Issue {
+	desired, hasDesired, _ := unstructured.NestedInt64(u.Object, "spec", "replicas")
+	if !hasDesired {
+		desired = 1
+	}
+	if desired <= 0 {
+		return nil
+	}
+	ready, _, _ := unstructured.NestedInt64(u.Object, "status", "readyReplicas")
+	updated, _, _ := unstructured.NestedInt64(u.Object, "status", "updatedReplicas")
+	conds, found, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	if !found {
+		return nil
+	}
+	for _, raw := range conds {
+		if cm, ok := raw.(map[string]any); ok {
+			if ct, _ := cm["type"].(string); ct == "Available" {
+				if cs, _ := cm["status"].(string); cs == "True" {
+					return nil
+				}
+			}
+		}
+	}
+	for _, raw := range conds {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		ct, _ := cm["type"].(string)
+		cs, _ := cm["status"].(string)
+		if (ct != "Progressing" && ct != "UpdateInProgress") || cs != "True" {
+			continue
+		}
+		ltt, known := conditionTransitionTime(cm)
+		if !known || ltt.IsZero() {
+			continue
+		}
+		elapsed := now.Sub(ltt)
+		if elapsed < lwsRolloutGraceWindow {
+			continue
+		}
+		mins := int(elapsed.Minutes())
+		var msg string
+		switch {
+		case ready < desired:
+			msg = fmt.Sprintf("LeaderWorkerSet not fully ready after %dm: %d/%d groups ready", mins, ready, desired)
+		case updated < desired:
+			msg = fmt.Sprintf("LeaderWorkerSet update still in progress after %dm: %d/%d groups updated (%d/%d ready)", mins, updated, desired, ready, desired)
+		default:
+			msg = fmt.Sprintf("LeaderWorkerSet rollout still in progress after %dm: controller has not reported it Available (%d ready, %d updated, %d desired)", mins, ready, updated, desired)
+		}
+		return []Issue{newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, "RolloutIncomplete", msg, ltt, true, "RolloutIncomplete", u.GetCreationTimestamp().Time)}
+	}
+	return nil
+}
+
+// leaderWorkerSetSuppressesGenericConditions keeps generic Available=False
+// detection from firing while Progressing=True or UpdateInProgress=True (where
+// detectLeaderWorkerSetStalledRollout owns incomplete-rollout reporting and
+// avoids upstream's stale in-place "AllGroupsReady" message).
+func leaderWorkerSetSuppressesGenericConditions(group, kind string, u *unstructured.Unstructured, _ time.Time) bool {
+	if group != "leaderworkerset.x-k8s.io" || kind != "LeaderWorkerSet" {
+		return false
+	}
+	conds, found, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	if !found {
+		return false
+	}
+	for _, raw := range conds {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		ct, _ := cm["type"].(string)
+		cs, _ := cm["status"].(string)
+		if (ct == "Progressing" || ct == "UpdateInProgress") && cs == "True" {
+			return true
+		}
+	}
+	return false
+}
+
+// detectInferencePoolParentIssues extracts failing Accepted/ResolvedRefs
+// conditions from InferencePool status.parents[] (v1) or status.parent[]
+// (v1alpha2), skipping the v1alpha2 synthetic {kind: Status, name: default}
+// or unnamed parentRef placeholder.
+func detectInferencePoolParentIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured) []Issue {
+	parents, found, _ := unstructured.NestedSlice(u.Object, "status", "parents")
+	if !found {
+		parents, found, _ = unstructured.NestedSlice(u.Object, "status", "parent")
+	}
+	if !found || len(parents) == 0 {
+		return nil
+	}
+
+	ns, name, createdAt := u.GetNamespace(), u.GetName(), u.GetCreationTimestamp().Time
+	seen := map[string]struct{}{}
+	var out []Issue
+	for _, parent := range parents {
+		pm, ok := parent.(map[string]any)
+		if !ok {
+			continue
+		}
+		ref, _ := pm["parentRef"].(map[string]any)
+		refName, _ := ref["name"].(string)
+		refKind, _ := ref["kind"].(string)
+		refGroup, _ := ref["group"].(string)
+		if refName == "" || (refKind == "Status" && refName == "default") {
+			continue
+		}
+		if refKind == "" {
+			refKind = "Gateway"
+		}
+		refNS, _ := ref["namespace"].(string)
+		parentName := refName
+		if refNS != "" && refNS != ns {
+			parentName = refNS + "/" + refName
+		}
+		parentKey := refGroup + "/" + refKind + "/" + parentName
+		conds, _ := pm["conditions"].([]any)
+		for _, c := range conds {
+			cm, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			condType, _ := cm["type"].(string)
+			if condType != "Accepted" && condType != "ResolvedRefs" {
+				continue
+			}
+			if status, _ := cm["status"].(string); status != "False" {
+				continue
+			}
+			reason, _ := cm["reason"].(string)
+			if conditions.IsInProgressForIssues(reason) {
+				continue
+			}
+			key := condType + "\x00" + reason + "\x00" + parentKey
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			msg, _ := cm["message"].(string)
+			if msg != "" {
+				msg = fmt.Sprintf("%s %s: %s", refKind, parentName, msg)
+			} else {
+				msg = fmt.Sprintf("%s %s reported %s=False", refKind, parentName, condType)
+			}
+			transitionAt, transitionKnown := conditionTransitionTime(cm)
+			fingerprint := parentKey + "/" + condType
+			out = append(out, newConditionIssue(gvr, kind, ns, name, SeverityWarning, condTypeReason(condType, reason), msg, transitionAt, transitionKnown, fingerprint, createdAt))
+		}
+	}
+	return out
 }
 
 func detectObjectConditionIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, severity Severity, condTypes ...string) []Issue {

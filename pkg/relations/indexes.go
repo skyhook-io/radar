@@ -87,6 +87,7 @@ var ReferrerIndexers = func() map[schema.GroupResource]cache.Indexers {
 var sourceResources = map[string]string{
 	"Secret": "secrets", "ConfigMap": "configmaps",
 	"HTTPRoute": "httproutes", "GRPCRoute": "grpcroutes", "TCPRoute": "tcproutes", "TLSRoute": "tlsroutes", "UDPRoute": "udproutes", "Gateway": "gateways",
+	"InferencePool": "inferencepools", "InferenceObjective": "inferenceobjectives",
 	"VirtualService": "virtualservices", "DestinationRule": "destinationrules",
 	"Trigger": "triggers", "Channel": "channels", "InMemoryChannel": "inmemorychannels",
 	"ApiServerSource": "apiserversources", "PingSource": "pingsources", "ContainerSource": "containersources", "SinkBinding": "sinkbindings",

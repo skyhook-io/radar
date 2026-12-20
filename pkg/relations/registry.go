@@ -21,6 +21,7 @@ func BuiltinFamiliesIn(istioDomain func() string) []*Family {
 		ConfigReferences, Storage, VolumeSnapshots, RestoredVolumeSnapshots, Reflections, SealedSecrets, FluxHelmOrigins, ArgoWorkflowCronWorkflows, ArgoPodWorkflows,
 		Autoscalers, KEDAAuthentication,
 		IngressBackends, RolloutServices, GatewayParents, GatewayBackends, GatewayClasses,
+		InferencePoolBackends, InferencePoolExtensions, InferenceObjectivePools,
 		IstioGateways, IstioServiceHostsIn(istioDomain),
 		TraefikBackends, TraefikRouteConfig, TraefikSecrets, GatewayTraefikMiddlewares, ContourBackends, ContourSecrets,
 		KnativeEventDestinations, KnativeTriggerBrokers, KnativeRouteRevisions,

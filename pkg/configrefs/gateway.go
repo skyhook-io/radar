@@ -12,13 +12,33 @@ import (
 // mesh parentRef to a Service or a backendRef to a same-named custom kind must
 // never be joined to a Gateway or core Service that happens to share the name.
 
-const GatewayAPIGroup = "gateway.networking.k8s.io"
+const (
+	GatewayAPIGroup              = "gateway.networking.k8s.io"
+	InferenceExtensionGroup      = "inference.networking.k8s.io"
+	InferenceExtensionAlphaGroup = "inference.networking.x-k8s.io"
+	LLMDGroup                    = "llm-d.ai"
+)
 
 // GatewayBackendIsService reports whether a route backendRef names a core Service.
 func GatewayBackendIsService(ref map[string]any) bool {
 	group, _ := ref["group"].(string)
 	kind, _ := ref["kind"].(string)
 	return group == "" && (kind == "" || kind == "Service")
+}
+
+// GatewayBackendInferencePoolGroup reports whether a route backendRef names a
+// Gateway API Inference Extension InferencePool (v1 or v1alpha2), returning its
+// API group. An omitted group/kind always names a core Service and never matches.
+func GatewayBackendInferencePoolGroup(ref map[string]any) (string, bool) {
+	group, _ := ref["group"].(string)
+	kind, _ := ref["kind"].(string)
+	if kind != "InferencePool" {
+		return "", false
+	}
+	if group == InferenceExtensionGroup || group == InferenceExtensionAlphaGroup {
+		return group, true
+	}
+	return "", false
 }
 
 // GatewayParentIsGateway reports whether a route parentRef names a Gateway.
@@ -227,6 +247,99 @@ func VisitGatewayRouteBackendServices(route *unstructured.Unstructured, visit fu
 			visit(PathRef{Ref: resourceid.Ref{Kind: "Service", Namespace: GatewayRefNamespace(m, route.GetNamespace()), Name: name}, Path: "spec.rules[].backendRefs[]"})
 		}
 	}
+}
+
+// VisitGatewayRouteBackendInferencePools visits InferencePool backends a
+// Gateway API route sends traffic to, preserving each backendRef's exact
+// Inference Extension API group (v1 or v1alpha2).
+func VisitGatewayRouteBackendInferencePools(route *unstructured.Unstructured, visit func(PathRef)) {
+	rules, _, _ := borrowedSlice(route.Object, "spec", "rules")
+	for _, rule := range rules {
+		r, _ := rule.(map[string]any)
+		backends, _, _ := borrowedSlice(r, "backendRefs")
+		for _, b := range backends {
+			m, ok := b.(map[string]any)
+			name, _ := m["name"].(string)
+			if !ok || name == "" {
+				continue
+			}
+			group, isPool := GatewayBackendInferencePoolGroup(m)
+			if !isPool {
+				continue
+			}
+			visit(PathRef{
+				Ref:  resourceid.Ref{Group: group, Kind: "InferencePool", Namespace: GatewayRefNamespace(m, route.GetNamespace()), Name: name},
+				Path: "spec.rules[].backendRefs[]",
+			})
+		}
+	}
+}
+
+// VisitInferencePoolExtensionService visits the core Service referenced by an
+// InferencePool's spec.endpointPickerRef (v1) or spec.extensionRef (v1alpha2).
+// Non-core groups or non-Service kinds are ignored so custom extension kinds
+// never falsely resolve to a same-named core Service.
+func VisitInferencePoolExtensionService(pool *unstructured.Unstructured, visit func(PathRef)) {
+	if pool == nil {
+		return
+	}
+	spec, _ := pool.Object["spec"].(map[string]any)
+	if spec == nil {
+		return
+	}
+	for _, field := range []string{"endpointPickerRef", "extensionRef"} {
+		ref, ok := spec[field].(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := ref["name"].(string)
+		if name == "" {
+			continue
+		}
+		group, _ := ref["group"].(string)
+		kind, _ := ref["kind"].(string)
+		if group != "" || (kind != "" && kind != "Service") {
+			continue
+		}
+		visit(PathRef{
+			Ref:  resourceid.Ref{Kind: "Service", Namespace: pool.GetNamespace(), Name: name},
+			Path: "spec." + field,
+		})
+		return
+	}
+}
+
+// VisitInferenceObjectivePool visits the InferencePool referenced by an
+// InferenceObjective's spec.poolRef.
+func VisitInferenceObjectivePool(obj *unstructured.Unstructured, visit func(PathRef)) {
+	if obj == nil {
+		return
+	}
+	ref, found, _ := unstructured.NestedMap(obj.Object, "spec", "poolRef")
+	if !found || len(ref) == 0 {
+		return
+	}
+	name, _ := ref["name"].(string)
+	if name == "" {
+		return
+	}
+	kind, _ := ref["kind"].(string)
+	if kind != "" && kind != "InferencePool" {
+		return
+	}
+	group, _ := ref["group"].(string)
+	if group == "" {
+		// Upstream InferenceObjective (both inference.networking.x-k8s.io/v1alpha2
+		// and llm-d.ai/v1alpha2) defaults poolRef.group to inference.networking.k8s.io.
+		group = InferenceExtensionGroup
+	}
+	if group != InferenceExtensionGroup && group != InferenceExtensionAlphaGroup {
+		return
+	}
+	visit(PathRef{
+		Ref:  resourceid.Ref{Group: group, Kind: "InferencePool", Namespace: obj.GetNamespace(), Name: name},
+		Path: "spec.poolRef",
+	})
 }
 
 // GatewayClassOf returns the GatewayClass a Gateway names.
