@@ -179,8 +179,12 @@ func RedactLines(lines []string) []string {
 
 // RedactJSONLine hides what else is a secret in a redacted line of a log that is
 // a JSON object. As an object, it tells that the "-a" in a list of arguments
-// belongs to redis-cli, or that a value is that of the name after it.
+// belongs to redis-cli, or that a value is that of the name after it. Other
+// objects tell no more than their text, and are not worth the time.
 func RedactJSONLine(line string) string {
+	if !strings.Contains(line, "[") && !strings.Contains(line, "alue\"") {
+		return line
+	}
 	if text := strings.TrimSpace(line); len(text) < 2 || text[0] != '{' || text[len(text)-1] != '}' {
 		return line
 	}

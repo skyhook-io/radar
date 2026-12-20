@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -475,23 +476,48 @@ func TestChangedKeyIsMarkedAtItsOwnLine(t *testing.T) {
 }
 
 func TestChangedFieldInJSONInAValue(t *testing.T) {
-	values := func(region, password, token string) *HelmValues {
-		return &HelmValues{UserSupplied: map[string]any{"config": "{\n  \"region\": \"" + region + "\",\n  \"token\": \"" + token + "\",\n  \"password\": \"" + password + "\"\n}"}}
-	}
-	old := values("us-east-1", "hunter2-old", "hunter2-token")
-	for name, next := range map[string]*HelmValues{
-		"password": values("us-east-1", "hunter2-new", "hunter2-token"),
-		"token":    values("us-east-1", "hunter2-old", "hunter2-other"),
-		"region":   values("us-west-2", "hunter2-old", "hunter2-token"),
-		"":         old,
+	const config = `{"token": "hunter2-token", "region": "us-east-1", "primary": {"password": "hunter2-a"}, "replica": {"password": "hunter2-b"}, "apiKeys": ["hunter2-key", "hunter2-other"]}`
+	const secretsOnly = `{"token": "hunter2-token", "password": "hunter2-a"}`
+	for _, tc := range []struct{ config, old, new, line string }{
+		{config, "", "", ""},
+		{config, "us-east-1", "us-west-2", "region"},
+		{config, "hunter2-token", "hunter2-new", "token"},
+		{config, "hunter2-b", "hunter2-new", "password"},
+		{config, "hunter2-other", "hunter2-new", `"[REDACTED]"`},
+		{secretsOnly, "hunter2-token", "hunter2-new", "token"},
+		{secretsOnly, "hunter2-a", "hunter2-new", "password"},
 	} {
-		diff, err := computeRedactedValuesDiff(old, next, 1, 2, false)
-		if err != nil {
-			t.Fatal(err)
+		for _, end := range []string{"", "\n"} {
+			values := func(config string) *HelmValues {
+				var out bytes.Buffer
+				_ = json.Indent(&out, []byte(config), "", "    ")
+				return &HelmValues{UserSupplied: map[string]any{"config": out.String() + end}}
+			}
+			diff, err := computeRedactedValuesDiff(values(tc.config), values(strings.Replace(tc.config, tc.old, tc.new, 1)), 1, 2, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := regexp.MustCompile(`(?m)^[-+] .*`).FindAllString(diff, -1)
+			if tc.line == "" && len(changed) > 0 || tc.line != "" && (len(changed) != 2 || !strings.Contains(changed[0], tc.line)) || strings.Contains(diff, "hunter") || strings.Contains(diff, "~was") {
+				t.Errorf("%q to %q:\n%s", tc.old, tc.new, diff)
+			}
+			if tc.old == "hunter2-b" && strings.Index(diff, "replica") > strings.Index(diff, changed[0]) {
+				t.Errorf("the other password is marked:\n%s", diff)
+			}
 		}
-		changed := regexp.MustCompile(`(?m)^[-+] .*`).FindAllString(diff, -1)
-		if name == "" && len(changed) > 0 || name != "" && (len(changed) != 2 || !strings.Contains(changed[0], name)) || strings.Contains(diff, "hunter") || strings.Contains(diff, "~was") {
-			t.Errorf("%q changed:\n%s", name, diff)
-		}
+	}
+}
+
+func TestListWithAnObjectThatIsNotShownIsNotReplaced(t *testing.T) {
+	chart := func(values string) map[string]any {
+		return map[string]any{"replicas": 2, "charts": []any{map[string]any{
+			"apiVersion": "helm.cattle.io/v1", "kind": "HelmChart", "spec": map[string]any{"valuesContent": values},
+		}}}
+	}
+	if err := validateOverrideReplacement(chart("password: hunter2\nmode: a\n"), chart("mode: b\n")); err == nil {
+		t.Error("the list was replaced, with values that the agent did not see")
+	}
+	if err := validateOverrideReplacement(chart("mode: a\n"), map[string]any{"replicas": 3}); err != nil {
+		t.Error(err)
 	}
 }

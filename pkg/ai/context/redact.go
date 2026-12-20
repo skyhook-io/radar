@@ -309,7 +309,8 @@ func redactObjectsIn(node any) {
 		_, hasVersion := node["apiVersion"].(string)
 		_, hasKind := node["kind"].(string)
 		if hasVersion && hasKind {
-			redactCredentialFields(node)
+			redactCredentialFields(node) // also the items of a List
+			return
 		}
 		for _, value := range node {
 			redactObjectsIn(value)
