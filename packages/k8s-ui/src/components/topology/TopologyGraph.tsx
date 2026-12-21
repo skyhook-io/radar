@@ -33,7 +33,6 @@ import { useRegisterShortcuts } from '../../hooks/useKeyboardShortcuts'
 
 import { baseSubtitle, K8sResourceNode } from './K8sResourceNode'
 import { GroupNode } from './GroupNode'
-import { splitInternetByGroup } from './internet-groups'
 import { NEUTRAL_OWNER, type WorkloadFocus } from '../../utils/workload-colors'
 import { ownershipOf } from '../../utils/topology-neighborhood'
 import { buildHierarchicalElkGraph, applyHierarchicalLayout, computeGroupHealth, getGroupKey, isGroupEffectivelyCollapsed, acquireLayoutWorker, releaseLayoutWorker, type GroupDisplayLevel, type EdgeRoute } from './layout'
@@ -56,15 +55,11 @@ const EDGE_COLORS = {
   'references': '#14b8a6', // Teal: links the org's relationship rules declare
 } as const
 
-function getEdgeColor(type: string, isTrafficView: boolean): string {
-  if (isTrafficView) {
-    // In traffic view, use green for all edges
-    return '#22c55e'
-  }
+function getEdgeColor(type: string): string {
   return EDGE_COLORS[type as keyof typeof EDGE_COLORS] || '#64748b'
 }
 
-// Human-readable edge legend for the resources view (traffic view is all-green).
+// Human-readable edge legend for the resources view.
 const EDGE_LEGEND: { label: string; color: string; dashed?: boolean }[] = [
   { label: 'manages', color: EDGE_COLORS['manages'] },
   { label: 'exposes', color: EDGE_COLORS['exposes'] },
@@ -78,15 +73,15 @@ const EDGE_LEGEND: { label: string; color: string; dashed?: boolean }[] = [
 // Memoized edge style cache to avoid creating new objects on every render
 const edgeStyleCache = new Map<string, React.CSSProperties>()
 
-function getEdgeStyle(type: string, isTrafficView: boolean, isTrafficEdge: boolean, animated: boolean, partial: boolean, isRolloutTrafficEdge: boolean): React.CSSProperties {
-  const cacheKey = `${type}-${isTrafficView}-${isTrafficEdge}-${animated}-${partial}-${isRolloutTrafficEdge}`
+function getEdgeStyle(type: string, animated: boolean, partial: boolean, isRolloutTrafficEdge: boolean): React.CSSProperties {
+  const cacheKey = `${type}-${animated}-${partial}-${isRolloutTrafficEdge}`
   let style = edgeStyleCache.get(cacheKey)
   if (!style) {
-    const edgeColor = getEdgeColor(type, isTrafficView)
-    const dashed = (isTrafficView && isTrafficEdge && animated) || (isRolloutTrafficEdge && animated)
+    const edgeColor = getEdgeColor(type)
+    const dashed = isRolloutTrafficEdge && animated
     style = {
       stroke: edgeColor,
-      strokeWidth: isTrafficView ? 2 : 1.5,
+      strokeWidth: 1.5,
       // A rule's link is declared by the org, not observed: dotted, so it
       // reads apart from the solid lines Radar derives itself.
       strokeDasharray: partial ? '6 3' : dashed ? '5 5' : type === 'references' ? '2 3' : undefined,
@@ -99,9 +94,7 @@ function getEdgeStyle(type: string, isTrafficView: boolean, isTrafficEdge: boole
 // A Rollout canary/stable (weighted) or blue-green active/preview Service
 // edge — set server-side via a fixed label vocabulary (pkg/topology
 // builder.go's "Check Rollouts" block). These carry a live traffic split
-// worth animating even outside the separate Network Flow view, since that
-// view doesn't build Rollout nodes/edges at all — this is the only place
-// they render.
+// worth animating.
 function isRolloutTrafficEdgeLabel(label: TopologyEdge['label']): boolean {
   return typeof label === 'string' && (label === 'Active' || label === 'Preview' || label.startsWith('Canary') || label.startsWith('Stable'))
 }
@@ -139,7 +132,6 @@ type ManagesEdgeMotion = {
   // folds their edges into one.
   sourceIds: string[]
   animations: boolean
-  isTrafficView: boolean
   isRolloutTrafficEdge: boolean
   carriesChange: boolean
 } & Record<string, unknown>
@@ -147,7 +139,7 @@ type ManagesEdgeMotion = {
 function managesEdgeLook(m: ManagesEdgeMotion, carriesChange: boolean): Pick<Edge, 'animated' | 'style'> {
   const animated = m.animations && (m.isRolloutTrafficEdge || carriesChange)
   // A changing ownership edge dashes like a rollout traffic edge.
-  return { animated, style: getEdgeStyle('manages', m.isTrafficView, false, animated, false, m.isRolloutTrafficEdge || carriesChange) }
+  return { animated, style: getEdgeStyle('manages', animated, false, m.isRolloutTrafficEdge || carriesChange) }
 }
 
 // activitySignature is everything about a node's activity that its card, its
@@ -213,7 +205,6 @@ export function buildEdges(
   collapsedGroups: Set<string>,
   groupMap: Map<string, string[]>,
   groupingMode: GroupingMode,
-  isTrafficView: boolean,
   nodeToGroup?: Map<string, string>,
   nodeCount?: number,
   groupLevels?: Map<string, GroupDisplayLevel>,
@@ -302,8 +293,7 @@ export function buildEdges(
     seenEdgeIds.add(edgeId)
 
     const reach = edge.reachOutcome
-    const edgeColor = reach ? (REACH_COLORS[reach] || '#94a3b8') : getEdgeColor(edge.type, isTrafficView)
-    const isTrafficEdge = edge.type === 'routes-to' || edge.type === 'exposes'
+    const edgeColor = reach ? (REACH_COLORS[reach] || '#94a3b8') : getEdgeColor(edge.type)
     // Exposes: detected via the fixed label vocabulary (Canary/Stable/Active/
     // Preview) set server-side on Service->Rollout edges. Manages: the SAME
     // path continued down through Rollout->ReplicaSet and ReplicaSet/Rollout->
@@ -314,15 +304,12 @@ export function buildEdges(
       (edge.type === 'exposes' && isRolloutTrafficEdgeLabel(edge.label)) ||
       (edge.type === 'manages' && nodeTrafficRoleById.has(edge.target))
     // A reachability edge never animates (a dashed "blocked" must not look like flow).
-    // Rollout canary/stable/active/preview edges animate regardless of view mode —
-    // they only exist in the resources-view topology, so gating on isTrafficView
-    // (the separate Network Flow view) would mean they never animate at all.
     const carriesChange = edge.type === 'manages' && changingIds.has(edge.source)
     const animated = enableAnimations && !reach && !edge.partial && (
-      (isTrafficView && isTrafficEdge) || isRolloutTrafficEdge || carriesChange
+      isRolloutTrafficEdge || carriesChange
     )
     const managesMotion: ManagesEdgeMotion | undefined = edge.type === 'manages' && !reach && !edge.partial
-      ? { managesMotion: true, sourceIds: [edge.source], animations: enableAnimations, isTrafficView, isRolloutTrafficEdge, carriesChange }
+      ? { managesMotion: true, sourceIds: [edge.source], animations: enableAnimations, isRolloutTrafficEdge, carriesChange }
       : undefined
 
     // An edge between two drawn nodes follows the route laid out around the
@@ -349,7 +336,7 @@ export function buildEdges(
         width: 12,
         height: 12,
       },
-      style: reach ? reachEdgeStyle(reach) : managesMotion ? managesEdgeLook(managesMotion, carriesChange).style : getEdgeStyle(edge.type, isTrafficView, isTrafficEdge, animated, edge.partial === true, isRolloutTrafficEdge),
+      style: reach ? reachEdgeStyle(reach) : managesMotion ? managesEdgeLook(managesMotion, carriesChange).style : getEdgeStyle(edge.type, animated, edge.partial === true, isRolloutTrafficEdge),
     })
     if (managesMotion) managesEdgeById.set(edgeId, edges[edges.length - 1])
   }
@@ -545,7 +532,6 @@ export function TopologyGraph({
   onGraphVisualReady,
   children,
 }: TopologyGraphProps) {
-  const isTrafficView = viewMode === 'traffic'
   const [nodes, setNodes, onNodesChangeBase] = useNodesState([] as Node[])
   const [edges, setEdges, onEdgesChange] = useEdgesState([] as Edge[])
   // Bumped each time an ELK layout lands; the visual-sync effect depends on it so a
@@ -704,15 +690,8 @@ export function TopologyGraph({
       edges = result.edges
     }
 
-    // In traffic view with grouping, create per-group Internet nodes
-    if (isTrafficView && groupingMode !== 'none') {
-      const result = splitInternetByGroup(nodes, edges, groupingMode)
-      nodes = result.nodes
-      edges = result.edges
-    }
-
     return { workingNodes: nodes, workingEdges: edges }
-  }, [topology, expandedPodGroups, isTrafficView, groupingMode])
+  }, [topology, expandedPodGroups])
 
   // Handle card click in card-grid view — find the topology node and open drawer
   const handleCardClick = useCallback((nodeId: string) => {
@@ -955,7 +934,6 @@ export function TopologyGraph({
           collapsedGroups,
           groupMap,
           groupingMode,
-          isTrafficView,
           nodeToGroup,
           nodesWithHandlers.length,
           groupLevels,
@@ -976,7 +954,7 @@ export function TopologyGraph({
     // No cleanup function - we use version-based invalidation instead
     // This prevents React's effect re-runs from canceling in-flight layouts
     // when the actual structure hasn't changed
-  }, [workingNodes, workingEdges, structureKey, groupingMode, hideGroupHeader, collapsedGroups, groupLevels, handleSetLevel, handleCardClick, onMaximizeNamespace, isTrafficView, expandedPodGroups, handleExpandPodGroup, handleCollapsePodGroup, onToggleReplicaSets, setNodes, setEdges, layoutRetryCount])
+  }, [workingNodes, workingEdges, structureKey, groupingMode, hideGroupHeader, collapsedGroups, groupLevels, handleSetLevel, handleCardClick, onMaximizeNamespace, expandedPodGroups, handleExpandPodGroup, handleCollapsePodGroup, onToggleReplicaSets, setNodes, setEdges, layoutRetryCount])
 
   // Visual-only sync - no relayout. The layout effect above is guarded by
   // structureKey, which DELIBERATELY ignores node status + edge reachOutcome (a
@@ -1018,7 +996,7 @@ export function TopologyGraph({
     // fewer edges than nodes, so using edge count here could report "under
     // the threshold" and re-enable animations on a graph that's actually
     // over it.
-    setEdges(prev => (prev.length === 0 ? prev : buildEdges(workingEdges, collapsedGroups, groupMapRef.current ?? new Map(), groupingMode, isTrafficView, undefined, workingNodes.length, groupLevels, false, workingNodes, edgeRoutesRef.current)))
+    setEdges(prev => (prev.length === 0 ? prev : buildEdges(workingEdges, collapsedGroups, groupMapRef.current ?? new Map(), groupingMode, undefined, workingNodes.length, groupLevels, false, workingNodes, edgeRoutesRef.current)))
     // layoutEpoch is a dep so this re-applies AFTER any in-flight ELK layout lands -
     // a stale layout closure can't leave the canvas painted with pre-probe styles.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1389,30 +1367,26 @@ export function TopologyGraph({
               fitViewPadding={fitViewPadding}
             />
           </div>
-          {!isTrafficView && (
-            <>
-              {showLegend && (
-                <div className="rounded-md border border-theme-border bg-theme-raised/95 px-3 py-2 shadow-theme-md backdrop-blur">
-                  <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Edge colors</div>
-                  <div className="flex flex-col gap-1">
-                    {EDGE_LEGEND.filter((e) => e.label !== 'references' || drawsReferences).map((e) => (
-                      <div key={e.label} className="flex items-center gap-2 text-[11px] text-theme-text-secondary">
-                        <span className="inline-block h-0.5 w-5 rounded-full" style={e.dashed ? { backgroundImage: `repeating-linear-gradient(90deg, ${e.color} 0 2px, transparent 2px 5px)` } : { background: e.color }} />
-                        {e.label}
-                      </div>
-                    ))}
+          {showLegend && (
+            <div className="rounded-md border border-theme-border bg-theme-raised/95 px-3 py-2 shadow-theme-md backdrop-blur">
+              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Edge colors</div>
+              <div className="flex flex-col gap-1">
+                {EDGE_LEGEND.filter((e) => e.label !== 'references' || drawsReferences).map((e) => (
+                  <div key={e.label} className="flex items-center gap-2 text-[11px] text-theme-text-secondary">
+                    <span className="inline-block h-0.5 w-5 rounded-full" style={e.dashed ? { backgroundImage: `repeating-linear-gradient(90deg, ${e.color} 0 2px, transparent 2px 5px)` } : { background: e.color }} />
+                    {e.label}
                   </div>
-                </div>
-              )}
-              <div className="react-flow__controls overflow-hidden" style={{ position: 'static', margin: 0 }}>
-                <Tooltip content="Edge color legend" delay={100} position="right">
-                  <button className="react-flow__controls-button" onClick={() => setShowLegend((v) => !v)}>
-                    <Info className="w-3.5 h-3.5" />
-                  </button>
-                </Tooltip>
+                ))}
               </div>
-            </>
+            </div>
           )}
+          <div className="react-flow__controls overflow-hidden" style={{ position: 'static', margin: 0 }}>
+            <Tooltip content="Edge color legend" delay={100} position="right">
+              <button className="react-flow__controls-button" onClick={() => setShowLegend((v) => !v)}>
+                <Info className="w-3.5 h-3.5" />
+              </button>
+            </Tooltip>
+          </div>
         </Panel>
         <ViewportController
           viewMode={viewMode}

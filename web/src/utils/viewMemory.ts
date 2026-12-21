@@ -22,6 +22,9 @@ function listSearch(view: string, search: string): string {
   for (const key of [...params.keys()]) {
     if (!remembered.includes(key)) params.delete(key)
   }
+  if (view === 'topology' && params.get('mode') === 'traffic') {
+    params.delete('mode')
+  }
   const query = params.toString()
   return query ? `?${query}` : ''
 }

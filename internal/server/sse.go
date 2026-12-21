@@ -63,7 +63,7 @@ type SSEBroadcaster struct {
 // ClientInfo stores information about a connected client
 type ClientInfo struct {
 	Namespaces       []string // Filter to specific namespaces (empty = all)
-	ViewMode         string   // "full" or "traffic"
+	ViewMode         string   // Deprecated; kept for Subscribe signature compatibility (legacy ?view=traffic uses resources)
 	ShowPolicyEffect bool     // Evaluate NetworkPolicies on edges
 	// Topology is set for a tab that draws the graph (?topology=1). Only those
 	// clients get topology frames and cost a build; every other client gets a
@@ -572,13 +572,12 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 	}
 	clients = graphClients
 
-	// Group clients by namespace filter + viewMode
+	// Group clients by namespace filter + RBAC + policyEffect
 	// Use comma-separated namespaces string as map key since slices aren't comparable
 	// Note: namespaces are pre-sorted at subscription time for consistent grouping
 	type clientKey struct {
 		namespacesKey    string // comma-separated sorted namespaces
 		deniedKindsKey   string // comma-separated sorted denied cluster-scoped kinds
-		viewMode         string
 		showPolicyEffect bool
 	}
 	type clientGroup struct {
@@ -593,7 +592,7 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 		// Users with identical namespace + cluster-scoped RBAC share one frame;
 		// a user denied cluster-scoped kinds gets a distinct, stripped frame
 		// rather than the unfiltered bytes of a more-privileged peer.
-		key := clientKey{namespacesKey: nsKey, deniedKindsKey: deniedKindsKey(info.DeniedKinds), viewMode: info.ViewMode, showPolicyEffect: info.ShowPolicyEffect}
+		key := clientKey{namespacesKey: nsKey, deniedKindsKey: deniedKindsKey(info.DeniedKinds), showPolicyEffect: info.ShowPolicyEffect}
 		if clientGroups[key] == nil {
 			clientGroups[key] = &clientGroup{namespaces: info.Namespaces, showPolicyEffect: info.ShowPolicyEffect, deniedKinds: info.DeniedKinds, clients: make(map[chan SSEEvent]ClientInfo)}
 		}
@@ -610,7 +609,7 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 	// so a cycle keeps its pace whichever tabs draw the graph.
 	maxEstimated := statusEstimated
 	published := false
-	for key, group := range clientGroups {
+	for _, group := range clientGroups {
 		// Re-checked per group, not just once: a cycle with many groups is
 		// many builds long, and every one after the switch is both wrong and
 		// time the new cluster's build spends waiting for this one to finish.
@@ -620,9 +619,6 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 
 		opts := topology.DefaultBuildOptions()
 		opts.Namespaces = group.namespaces
-		if key.viewMode == "traffic" {
-			opts.ViewMode = topology.ViewModeTraffic
-		}
 		opts.ShowPolicyEffect = group.showPolicyEffect
 
 		topo, err := build(builder, opts)
@@ -1090,9 +1086,6 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 		} else {
 			opts := topology.DefaultBuildOptions()
 			opts.Namespaces = namespaces
-			if viewMode == "traffic" {
-				opts.ViewMode = topology.ViewModeTraffic
-			}
 			opts.ShowPolicyEffect = policyEffect
 			if topo, err := builder.Build(opts); err == nil && !admissionRetired(adm) {
 				topo.StripNodeKinds(deniedKinds)

@@ -2343,13 +2343,9 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, map[string]any{"nodes": []any{}, "edges": []any{}})
 		return
 	}
-	viewMode := r.URL.Query().Get("view")
-
+	// Legacy ?view=traffic bookmarks fall through to the default resources view.
 	opts := topology.DefaultBuildOptions()
 	opts.Namespaces = namespaces
-	if viewMode == "traffic" {
-		opts.ViewMode = topology.ViewModeTraffic
-	}
 	if r.URL.Query().Get("policyEffect") == "true" {
 		opts.ShowPolicyEffect = true
 	}

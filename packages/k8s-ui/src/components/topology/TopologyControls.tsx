@@ -15,16 +15,14 @@ interface TopologyControlsProps {
   showPolicyEffect?: boolean
   onShowPolicyEffectChange?: (show: boolean) => void
   /**
-   * When true, replaces the legacy "Network Flow" button with "Architecture" (requires /api/architecture).
-   * Defaults to false so direct @skyhook-io/k8s-ui consumers keep Network Flow until opting in.
+   * When true, shows the "Architecture" mode button (requires /api/architecture).
    */
   showArchitectureMode?: boolean
   /** Show the "Fleet" button (CAPI cluster management view) */
   showFleetMode?: boolean
   /**
-   * Navigate to the observed-traffic view. When provided, the "Network Flow"
-   * tooltip offers a link to it — disambiguating the config-derived flow graph
-   * here from the live, observed Traffic view. Omitted by hosts without one.
+   * Navigate to the observed-traffic view. When provided, the "Architecture"
+   * tooltip offers a link to the live, observed Traffic view. Omitted by hosts without one.
    */
   onNavigateToTraffic?: () => void
   /** Optional leading element (e.g. a freshness/liveness indicator). */
@@ -171,8 +169,9 @@ export function TopologyControls({
       )}
 
       {/* View mode toggle */}
+      {(showArchitectureMode || showFleetMode) && (
       <div className="flex items-center gap-0.5 p-1 bg-theme-surface/90 backdrop-blur border border-theme-border rounded-lg">
-        {showArchitectureMode ? (
+        {showArchitectureMode && (
           <Tooltip
             position="bottom"
             content={
@@ -207,22 +206,6 @@ export function TopologyControls({
               Architecture
             </button>
           </Tooltip>
-        ) : (
-          <Tooltip
-            position="bottom"
-            content="Network flow from Ingress, Gateway, and Service configuration (older Radar fallback)."
-          >
-            <button
-              onClick={() => onViewModeChange('traffic')}
-              className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap ${
-                viewMode === 'traffic'
-                  ? 'bg-skyhook-600 text-on-brand'
-                  : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
-              }`}
-            >
-              Network Flow
-            </button>
-          </Tooltip>
         )}
         <Tooltip
           position="bottom"
@@ -254,6 +237,7 @@ export function TopologyControls({
           </Tooltip>
         )}
       </div>
+      )}
     </div>
   )
 }

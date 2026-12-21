@@ -714,10 +714,13 @@ export interface Namespace {
 export type MainView = 'home' | 'topology' | 'resources' | 'timeline' | 'helm'
 
 // Topology view mode (for backwards compatibility, also exported as ViewMode)
-// NOTE: 'resources' and 'traffic' match Go backend constants in pkg/topology/types.go;
+// NOTE: 'resources' matches Go backend constant in pkg/topology/types.go;
 // 'architecture' is backed by /api/architecture.
-export type TopologyMode = 'architecture' | 'resources' | 'traffic' | 'fleet'
-export type ViewMode = 'architecture' | 'resources' | 'traffic' | 'fleet'
+// 'traffic' is deprecated (removed in Radar) and retained in the union only so
+// older @skyhook-io/radar-app consumers remain type-compatible with newer k8s-ui
+// minor/patch builds; TopologyGraph treats it identically to 'resources'.
+export type TopologyMode = 'architecture' | 'resources' | 'fleet' | 'traffic'
+export type ViewMode = 'architecture' | 'resources' | 'fleet' | 'traffic'
 
 // Grouping mode
 export type GroupingMode = 'none' | 'namespace' | 'app' | 'label'

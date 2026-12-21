@@ -75,11 +75,20 @@ describe('withCrossViewParams', () => {
 describe('writeViewParams', () => {
   it('keeps topology mode and grouping only on topology', () => {
     const topology = new URLSearchParams('namespace=old&apiGroup=example.com')
-    writeViewParams(topology, [], { mode: 'traffic', grouping: 'app' })
-    expect(topology.toString()).toBe('apiGroup=example.com&mode=traffic&group=app')
+    writeViewParams(topology, [], { mode: 'architecture', grouping: 'app' })
+    expect(topology.toString()).toBe('apiGroup=example.com&mode=architecture&group=app')
 
-    const issues = new URLSearchParams('mode=traffic&group=app&kind=Widget&apiGroup=example.com&resource=ns%2Fw')
+    const issues = new URLSearchParams('mode=architecture&group=app&kind=Widget&apiGroup=example.com&resource=ns%2Fw')
     writeViewParams(issues, ['ns'], null)
     expect(issues.toString()).toBe('kind=Widget&apiGroup=example.com&resource=ns%2Fw&namespaces=ns')
+
+    // Legacy ?mode=traffic normalizes to default resources (mode param removed).
+    const legacy = new URLSearchParams('mode=traffic&group=app')
+    writeViewParams(legacy, [], { mode: 'resources', grouping: 'app' })
+    expect(legacy.toString()).toBe('group=app')
+
+    const deprecatedTrafficArg = new URLSearchParams('mode=traffic')
+    writeViewParams(deprecatedTrafficArg, [], { mode: 'traffic', grouping: 'none' })
+    expect(deprecatedTrafficArg.toString()).toBe('')
   })
 })

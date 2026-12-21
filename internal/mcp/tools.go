@@ -158,8 +158,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "get_topology",
 		Description: "Map a multi-service incident or dependency graph (scope to a namespace when possible). " +
 			"Views: resources (default) for K8s ownership hierarchy; " +
-			"architecture for grouped business services folding platform infra with routes, static inference, and best-effort 15m traffic (no lens signals; capped at 300 nodes / 60 summary links); " +
-			"traffic (legacy) for spec-derived Ingress->Service->Pod routing. " +
+			"architecture for grouped business services folding platform infra with routes, static inference, and best-effort 15m traffic (no lens signals; capped at 300 nodes / 60 summary links). " +
 			"Use get_neighborhood when you already know the suspicious root.",
 		Annotations: readOnly,
 	}, logToolCall("get_topology", handleGetTopology))
@@ -784,7 +783,7 @@ type getResourceInput struct {
 
 type topologyInput struct {
 	Namespace      string `json:"namespace,omitempty" jsonschema:"filter to a specific namespace (recommended unless you need cross-namespace topology)"`
-	View           string `json:"view,omitempty" jsonschema:"resources (default), architecture (grouped services + routes/inferred/15m traffic), or traffic (legacy spec routing)"`
+	View           string `json:"view,omitempty" jsonschema:"resources (default) or architecture (grouped services + routes/inferred/15m traffic)"`
 	Format         string `json:"format,omitempty" jsonschema:"graph (default) or summary (text chains, or domain/connection JSON for architecture)"`
 	IncludeTraffic *bool  `json:"include_traffic,omitempty" jsonschema:"for view=architecture, include passive live traffic enrichment (default true)"`
 }
@@ -1924,9 +1923,11 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 	conn := k8s.BoundOrCurrent(ctx)
 	viewMode := strings.ToLower(strings.TrimSpace(input.View))
 	switch viewMode {
-	case "", "resources", "traffic", "architecture":
+	case "", "resources", "architecture":
+	case "traffic":
+		return nil, nil, fmt.Errorf("unknown view %q: expected resources or architecture (for spec routing around a Service or Ingress, use get_neighborhood)", input.View)
 	default:
-		return nil, nil, fmt.Errorf("unknown view %q: expected resources, architecture, or traffic", input.View)
+		return nil, nil, fmt.Errorf("unknown view %q: expected resources or architecture", input.View)
 	}
 	if viewMode == "architecture" {
 		includeTraffic := true
@@ -2013,9 +2014,6 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 			Warning:               warning,
 			Graph:                 filtered,
 		})
-	}
-	if viewMode == "traffic" {
-		opts.ViewMode = topology.ViewModeTraffic
 	}
 	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(conn.ResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
 	topo, err := builder.Build(opts)

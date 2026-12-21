@@ -21,7 +21,6 @@ import (
 // "<edge type> <source kind> -> <target kind>" with group-qualified kinds, or
 // one edge, "<edge type> <source key> -> <target key>".
 var displayOnlyEdges = map[string]string{
-	"routes-to Service -> Pod": "the traffic view draws a Service's selected Pods; Related Resources lists a Service's workloads, not its Pods",
 	// The Topology screen matches an owner reference by name, so it still draws
 	// a replaced Deployment as owning the ReplicaSet its predecessor created.
 	// Ownership follows the UID and doesn't.

@@ -22,7 +22,7 @@ import (
 // NodeKind represents the type of a topology node
 //
 // When adding a new NodeKind constant, also update:
-//   - builder.go: node creation + edge creation (both resources and traffic views)
+//   - builder.go: node creation + edge creation
 //   - builder.go: genericCRDExclusion check (if kind is handled via dynamic cache)
 //   - relationships.go: buildNodeID + normalizeKind maps, EdgeRoutesTo dispatch
 //   - history.go: diff dispatch switch
@@ -414,7 +414,6 @@ func (t *Topology) StripNodeClassesExcept(allowed map[SARTuple]bool) {
 type ViewMode string
 
 const (
-	ViewModeTraffic   ViewMode = "traffic"   // Network-focused (Ingress/Gateway -> Service -> Pod)
 	ViewModeResources ViewMode = "resources" // Comprehensive tree
 )
 
@@ -425,10 +424,9 @@ const LargeClusterThreshold = 1000
 // Summary mode threshold - a second, higher tier above LargeClusterThreshold.
 // When a namespace-filtered build's estimated node count crosses this, the
 // builder drops the entire pod tier (no Pod / PodGroup nodes) and instead
-// rolls pod health up onto the owning workload (resources view) or routing
-// Service (traffic view) as a PodSummary. This bounds rendered nodes to
-// workloads + networking regardless of pod count — the fix for tabs hanging
-// on namespaces with thousands of pods.
+// rolls pod health up onto the owning workload as a PodSummary. This bounds
+// rendered nodes to workloads + networking regardless of pod count — the fix
+// for tabs hanging on namespaces with thousands of pods.
 const SummaryModeThreshold = 2000
 
 // PodSummary aggregates pod health for a workload or service in summary mode,
