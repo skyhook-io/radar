@@ -1,6 +1,7 @@
 package architecture
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
@@ -9,6 +10,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+
+	"sigs.k8s.io/yaml"
 
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
@@ -31,6 +35,8 @@ var (
 	reCLIDBShortHostFlag = regexp.MustCompile(`(?i)\b(?:pg_isready|psql|pg_dump|mysql|mysqldump|redis-cli|clickhouse-client|mongo|mongosh)\b[^\n;|&]*?\s-h\s+["']?([a-z0-9][a-z0-9.-]*[a-z0-9])["']?`)
 	// Matches StatefulSet pod ordinal suffix (e.g. signoz-zookeeper-0).
 	rePodOrdinal = regexp.MustCompile(`-\d+$`)
+	// Matches XML comments <!-- ... --> for comment stripping in mounted ConfigMaps.
+	reXMLComment = regexp.MustCompile(`(?s)<!--.*?-->`)
 )
 
 // isCredentialEnvName returns true if the env/ConfigMap key name likely carries
@@ -52,15 +58,61 @@ func isCredentialEnvName(name string) bool {
 	return false
 }
 
+// hasUpperToken reports whether u contains tok as a standalone delimiter-separated token
+// (splitting on '_', '.', '-', '/'). Prevents substring collisions like "REPO" matching "REPORTING".
+func hasUpperToken(u, tok string) bool {
+	for _, part := range strings.FieldsFunc(u, func(r rune) bool {
+		return r == '_' || r == '.' || r == '-' || r == '/'
+	}) {
+		if part == tok {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeConfigKeyToEnvName converts dotted, hyphenated, or camelCase config keys
+// (e.g. "payments.baseUrl", "spring.datasource.url", "api-endpoint") into UPPER_SNAKE_CASE
+// ("PAYMENTS_BASE_URL", "SPRING_DATASOURCE_URL", "API_ENDPOINT") so env var dependency
+// and blocklist heuristics apply uniformly to mounted ConfigMap keys.
+func normalizeConfigKeyToEnvName(key string) string {
+	var b strings.Builder
+	b.Grow(len(key) + 8)
+	runes := []rune(strings.TrimSpace(key))
+	prevSep := true
+	for i, r := range runes {
+		if r == '.' || r == '-' || r == '/' || r == ':' || r == '_' || unicode.IsSpace(r) {
+			if !prevSep {
+				b.WriteByte('_')
+				prevSep = true
+			}
+			continue
+		}
+		if unicode.IsUpper(r) && !prevSep && i > 0 {
+			prev := runes[i-1]
+			nextIsLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextIsLower) {
+				b.WriteByte('_')
+			}
+		}
+		b.WriteRune(unicode.ToUpper(r))
+		prevSep = false
+	}
+	return strings.Trim(b.String(), "_")
+}
+
 // isBlockedDisplayEnvName returns true for display, CORS, redirect, or self-advertising
 // variable names that must never emit inferred dependencies (in-cluster or external).
 func isBlockedDisplayEnvName(name string) bool {
 	u := strings.ToUpper(name)
+	if hasUpperToken(u, "REPO") || strings.Contains(u, "REPOSITORY") {
+		return true
+	}
 	blocked := []string{
 		"CALLBACK", "REDIRECT", "ORIGIN", "DOCS", "SUPPORT", "FEEDBACK",
 		"BRAND", "PUBLIC", "FRONTEND_URL", "WEBSITE", "HOMEPAGE", "LOGO",
 		"AVATAR", "HELP", "PRIVACY", "TERMS", "RETURN_URL", "WEBHOOK_URL",
-		"SELF_URL", "APP_URL", "SITE_URL", "INGRESS", "CORS", "GIT_", "REPO",
+		"SELF_URL", "APP_URL", "SITE_URL", "INGRESS", "CORS", "GIT_",
 		"OTEL_", "TRACES_ENDPOINT", "METRICS_ENDPOINT", "LOGS_ENDPOINT",
 		"CSP_", "OG_IMAGE", "IMAGE_HOST",
 	}
@@ -92,13 +144,15 @@ func envNameSignalsBareHost(name string) bool {
 	return false
 }
 
-// envNameSignalsDependency returns true if the env var name looks like a runtime
-// backend / upstream / database / OIDC / API target rather than a display URL or credential.
+// envNameSignalsDependency returns true if the env var or config key name looks like
+// a runtime backend / upstream / database / OIDC / API target rather than a display URL or credential.
+// Accepts both UPPER_SNAKE_CASE env vars and dotted/camelCase config keys (e.g. "payments.baseUrl").
 func envNameSignalsDependency(name string) bool {
-	if isCredentialEnvName(name) || isBlockedDisplayEnvName(name) {
+	norm := normalizeConfigKeyToEnvName(name)
+	if isCredentialEnvName(name) || isCredentialEnvName(norm) || isBlockedDisplayEnvName(name) || isBlockedDisplayEnvName(norm) {
 		return false
 	}
-	u := strings.ToUpper(name)
+	u := norm
 	allowed := []string{
 		"_URL", "_URI", "_DSN", "_ENDPOINT", "_HOST", "_HOSTNAME",
 		"_ADDR", "_ADDRESS", "_ISSUER", "_UPSTREAM", "_BROKER", "_BROKERS",
@@ -148,11 +202,12 @@ func inferEnvDataTech(envName string) (tech string, genericDB bool) {
 }
 
 type hostCandidate struct {
-	host     string
-	port     int
-	scheme   string
-	envName  string
-	rawValue string
+	host      string
+	port      int
+	scheme    string
+	envName   string
+	configKey string // Structured config key inside a mounted ConfigMap (e.g. "payments.baseUrl")
+	rawValue  string
 }
 
 const (
@@ -267,11 +322,8 @@ func parseSchemeAuthority(auth string) (string, int, bool) {
 // from a workload's non-secret environment variables, referenced ConfigMaps, and args.
 func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]string) []hostCandidate {
 	var out []hostCandidate
-	seen := map[string]bool{}
-	add := func(host string, port int, scheme, envName, raw string) {
-		if len(out) >= maxHostCandidatesPerWorkload {
-			return
-		}
+	seenIdx := map[string]int{}
+	addWithKey := func(host string, port int, scheme, envName, configKey, raw string) {
 		h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 		if h == "" || len(h) < 2 {
 			return
@@ -280,17 +332,32 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 			return
 		}
 		key := fmt.Sprintf("%s|%d|%s", h, port, envName)
-		if seen[key] {
+		if idx, exists := seenIdx[key]; exists {
+			// Upgrade configKey in place if a later structured entry signals a dependency
+			// while the previously recorded one did not, without consuming another cap slot.
+			if configKey != "" && (out[idx].configKey == "" || (!envNameSignalsDependency(out[idx].configKey) && envNameSignalsDependency(configKey))) {
+				out[idx].configKey = configKey
+			}
+			if out[idx].scheme == "" && scheme != "" {
+				out[idx].scheme = strings.ToLower(scheme)
+			}
 			return
 		}
-		seen[key] = true
+		if len(out) >= maxHostCandidatesPerWorkload {
+			return
+		}
+		seenIdx[key] = len(out)
 		out = append(out, hostCandidate{
-			host:     h,
-			port:     port,
-			scheme:   strings.ToLower(scheme),
-			envName:  envName,
-			rawValue: raw,
+			host:      h,
+			port:      port,
+			scheme:    strings.ToLower(scheme),
+			envName:   envName,
+			configKey: configKey,
+			rawValue:  raw,
 		})
+	}
+	add := func(host string, port int, scheme, envName, raw string) {
+		addWithKey(host, port, scheme, envName, "", raw)
 	}
 
 	scanValue := func(envName, val string) {
@@ -432,17 +499,29 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 		scanValue("Annotation storage-initializer-sourceuri", srcURI)
 	}
 
-	// Scan volume-mounted ConfigMaps (e.g. application.yaml, config.json, nginx.conf, XML)
-	// for explicit URLs, host:port pairs, *.svc(.cluster.local) cluster DNS names, and
-	// XML/YAML host fields pointing at in-cluster Services.
+	// Scan volume-mounted ConfigMaps (e.g. application.yaml, config.json, .properties, nginx.conf, XML).
+	// Strip comment lines first, then parse structured key-value entries so custom non-brand external
+	// domains under dependency-signaling keys (e.g. payments.baseUrl, datasource.url) are extracted
+	// cleanly while comment/schema/docs URLs are excluded.
 	for _, cmName := range w.MountedConfigMaps {
 		cm := configMaps[w.Namespace+"/"+cmName]
 		if len(cm) == 0 {
 			continue
 		}
-		fileKeys := make([]string, 0, len(cm))
-		for fk := range cm {
-			fileKeys = append(fileKeys, fk)
+		var fileKeys []string
+		if allowedKeys := w.MountedConfigMapKeys[cmName]; len(allowedKeys) > 0 {
+			seenFK := make(map[string]bool, len(allowedKeys))
+			for _, fk := range allowedKeys {
+				if _, exists := cm[fk]; exists && !seenFK[fk] {
+					seenFK[fk] = true
+					fileKeys = append(fileKeys, fk)
+				}
+			}
+		} else {
+			fileKeys = make([]string, 0, len(cm))
+			for fk := range cm {
+				fileKeys = append(fileKeys, fk)
+			}
 		}
 		sort.Strings(fileKeys)
 		for _, fileKey := range fileKeys {
@@ -456,7 +535,49 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 				continue
 			}
 			srcLabel := "ConfigMap " + cmName + "/" + fileKey
-			schemeMatches, bodyNoScheme := scanSchemeURLs(body)
+			cleanedBody := stripConfigComments(body)
+			if strings.TrimSpace(cleanedBody) == "" {
+				continue
+			}
+			if entries, ok := parseStructuredConfigEntries(fileKey, cleanedBody); ok {
+				for _, entry := range entries {
+					normKey := normalizeConfigKeyToEnvName(entry.key)
+					if isCredentialEnvName(normKey) || isBlockedDisplayEnvName(normKey) {
+						continue
+					}
+					v := strings.TrimSpace(entry.value)
+					if v == "" {
+						continue
+					}
+					matchedAny := false
+					if schemeMatches, _ := scanSchemeURLs(v); len(schemeMatches) > 0 {
+						matchedAny = true
+						for _, m := range schemeMatches {
+							if host, port, ok := parseSchemeAuthority(m.auth); ok {
+								addWithKey(host, port, m.scheme, srcLabel, entry.key, m.raw)
+							}
+						}
+					}
+					if !matchedAny {
+						for _, m := range reHostPort.FindAllStringSubmatch(v, -1) {
+							port, _ := strconv.Atoi(m[2])
+							addWithKey(m[1], port, "", srcLabel, entry.key, m[0])
+							matchedAny = true
+						}
+					}
+					if !matchedAny {
+						for _, m := range reClusterSvcDNS.FindAllStringSubmatch(v, -1) {
+							addWithKey(m[1], 0, "", srcLabel, entry.key, m[0])
+							matchedAny = true
+						}
+					}
+					if !matchedAny && !strings.ContainsAny(v, " /\t\n:") && envNameSignalsBareHost(normKey) {
+						addWithKey(v, 0, "", srcLabel, entry.key, v)
+					}
+				}
+				continue
+			}
+			schemeMatches, bodyNoScheme := scanSchemeURLs(cleanedBody)
 			for _, m := range schemeMatches {
 				if host, port, ok := parseSchemeAuthority(m.auth); ok {
 					add(host, port, m.scheme, srcLabel, m.raw)
@@ -479,6 +600,212 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 				}
 			}
 		}
+	}
+	return out
+}
+
+type configKVEntry struct {
+	key   string
+	value string
+}
+
+// stripConfigComments removes XML <!-- ... --> comments, full-line '#' and '//' comments,
+// and unquoted whitespace-preceded trailing '#' / '//' comments while preserving URLs
+// (scheme:// and #fragment).
+func stripConfigComments(body string) string {
+	cleaned := reXMLComment.ReplaceAllString(body, "")
+	lines := strings.Split(cleaned, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		inSingle := false
+		inDouble := false
+		cut := len(line)
+		for i := 0; i < len(line); i++ {
+			c := line[i]
+			if c == '\\' && inDouble && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == '\'' && !inDouble {
+				inSingle = !inSingle
+				continue
+			}
+			if c == '"' && !inSingle {
+				inDouble = !inDouble
+				continue
+			}
+			if inSingle || inDouble {
+				continue
+			}
+			if c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+				cut = i
+				break
+			}
+			if c == '/' && i+1 < len(line) && line[i+1] == '/' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+				cut = i
+				break
+			}
+		}
+		res := strings.TrimRight(line[:cut], " \t\r")
+		if strings.TrimSpace(res) != "" {
+			out = append(out, res)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// parseStructuredConfigEntries extracts (keyPath, stringValue) entries from YAML, JSON,
+// and properties/INI/env/TOML mounted ConfigMap files. Returns (nil, false) for unstructured
+// files (XML, nginx.conf, shell scripts) so callers fall back to raw host scanners.
+func parseStructuredConfigEntries(fileKey, body string) ([]configKVEntry, bool) {
+	lower := strings.ToLower(strings.TrimSpace(fileKey))
+	switch {
+	case strings.HasSuffix(lower, ".json"):
+		var doc any
+		if err := json.Unmarshal([]byte(body), &doc); err != nil {
+			return nil, false
+		}
+		var entries []configKVEntry
+		flattenStructuredConfig("", doc, &entries)
+		return entries, len(entries) > 0
+	case strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml"):
+		var entries []configKVEntry
+		parsedDoc := false
+		for _, part := range splitYAMLDocuments(body) {
+			var doc any
+			if err := yaml.Unmarshal([]byte(part), &doc); err == nil {
+				if _, isMap := doc.(map[string]any); isMap {
+					parsedDoc = true
+					flattenStructuredConfig("", doc, &entries)
+				}
+			}
+		}
+		if parsedDoc {
+			return entries, true
+		}
+		if entries := parsePropertiesLines(body); len(entries) > 0 {
+			return entries, true
+		}
+		return nil, false
+	case strings.HasSuffix(lower, ".properties") ||
+		strings.HasSuffix(lower, ".ini") ||
+		strings.HasSuffix(lower, ".env") ||
+		strings.HasSuffix(lower, ".toml") ||
+		strings.HasSuffix(lower, ".cfg"):
+		entries := parsePropertiesLines(body)
+		return entries, len(entries) > 0
+	default:
+		// Detect raw JSON objects even when fileKey lacks a .json extension.
+		trimmed := strings.TrimSpace(body)
+		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+			var doc map[string]any
+			if err := json.Unmarshal([]byte(trimmed), &doc); err == nil && len(doc) > 0 {
+				var entries []configKVEntry
+				flattenStructuredConfig("", doc, &entries)
+				return entries, len(entries) > 0
+			}
+		}
+		return nil, false
+	}
+}
+
+func splitYAMLDocuments(body string) []string {
+	lines := strings.Split(body, "\n")
+	var docs []string
+	var cur []string
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "---" {
+			if len(cur) > 0 {
+				docs = append(docs, strings.Join(cur, "\n"))
+				cur = nil
+			}
+			continue
+		}
+		cur = append(cur, line)
+	}
+	if len(cur) > 0 {
+		docs = append(docs, strings.Join(cur, "\n"))
+	}
+	return docs
+}
+
+func flattenStructuredConfig(prefix string, v any, out *[]configKVEntry) {
+	switch val := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			next := k
+			if prefix != "" {
+				next = prefix + "." + k
+			}
+			flattenStructuredConfig(next, val[k], out)
+		}
+	case []any:
+		for _, item := range val {
+			flattenStructuredConfig(prefix, item, out)
+		}
+	case string:
+		if prefix != "" && strings.TrimSpace(val) != "" {
+			*out = append(*out, configKVEntry{key: prefix, value: val})
+		}
+	}
+}
+
+func parsePropertiesLines(body string) []configKVEntry {
+	var out []configKVEntry
+	section := ""
+	for _, rawLine := range strings.Split(body, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") && !strings.Contains(line, "=") {
+			section = strings.TrimSpace(line[1 : len(line)-1])
+			continue
+		}
+		sepIdx := -1
+		for i := 0; i < len(line); i++ {
+			c := line[i]
+			if c == '=' {
+				sepIdx = i
+				break
+			}
+			if c == ':' {
+				if i+2 < len(line) && line[i:i+3] == "://" {
+					break
+				}
+				sepIdx = i
+				break
+			}
+		}
+		if sepIdx <= 0 {
+			continue
+		}
+		k := strings.TrimSpace(line[:sepIdx])
+		k = strings.TrimPrefix(k, "export ")
+		k = strings.Trim(strings.TrimSpace(k), `"'`)
+		if k == "" || strings.ContainsAny(k, " \t<>{}") {
+			continue
+		}
+		v := strings.TrimSpace(line[sepIdx+1:])
+		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+			v = v[1 : len(v)-1]
+		}
+		if v == "" {
+			continue
+		}
+		if section != "" {
+			k = section + "." + k
+		}
+		out = append(out, configKVEntry{key: k, value: v})
 	}
 	return out
 }
@@ -594,13 +921,166 @@ var externalServiceRules = []externalServiceRule{
 }
 
 func isKnownExternalServiceHost(host string) bool {
+	return externalServiceProvider(host) != ""
+}
+
+// externalServiceProvider returns the human-readable cloud/SaaS provider tag for a
+// recognized external hostname (e.g. "AWS RDS", "Stripe"), or "" if unrecognized.
+// Strictly separate from hostname identity — never collapses hosts.
+func externalServiceProvider(host string) string {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	for _, rule := range externalServiceRules {
 		if strings.Contains(h, rule.match) {
+			return rule.label
+		}
+	}
+	return ""
+}
+
+// isSchemaOrDocsHost returns true for XML/JSON schema, documentation, license, or
+// source-code hosting domains that must never be treated as runtime dependencies.
+// Keeps real API subdomains like api.github.com allowed.
+func isSchemaOrDocsHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	if h == "github.com" || h == "www.github.com" || h == "docs.github.com" ||
+		h == "raw.githubusercontent.com" || strings.HasSuffix(h, ".github.io") {
+		return true
+	}
+	for _, domain := range []string{
+		"w3.org",
+		"json-schema.org",
+		"kubernetes.io",
+		"k8s.io",
+		"apache.org",
+		"example.com",
+		"example.org",
+		"example.net",
+		"springframework.org",
+		"xmlsoap.org",
+		"xmlns.com",
+		"ietf.org",
+		"rfc-editor.org",
+		"spdx.org",
+		"creativecommons.org",
+		"opensource.org",
+	} {
+		if h == domain || strings.HasSuffix(h, "."+domain) {
 			return true
 		}
 	}
 	return false
+}
+
+// isPrivateDNSHost reports whether host uses a private/internal DNS suffix
+// (excluding Kubernetes cluster DNS *.svc / *.cluster.local).
+func isPrivateDNSHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if strings.HasSuffix(h, ".svc") || strings.HasSuffix(h, ".cluster.local") {
+		return false
+	}
+	for _, suf := range []string{".internal", ".corp", ".local", ".lan", ".home", ".intranet", ".private"} {
+		if strings.HasSuffix(h, suf) {
+			return true
+		}
+	}
+	return false
+}
+
+// hostMatchesEntryHosts reports whether host matches any declared cluster entry host
+// in selfHosts by exact match or single-label wildcard (*.suffix). Bare "*" entries are
+// never treated as matching arbitrary hosts.
+func hostMatchesEntryHosts(host string, selfHosts map[string]bool) bool {
+	if len(selfHosts) == 0 {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "*" {
+		return false
+	}
+	if selfHosts[h] {
+		return true
+	}
+	if dot := strings.IndexByte(h, '.'); dot > 0 && dot < len(h)-1 {
+		if selfHosts["*"+h[dot:]] {
+			return true
+		}
+	}
+	return false
+}
+
+// lookupSelfHostTargets returns the in-cluster target component IDs backing a declared
+// entry host, matching exact hostnames first and then single-label *.suffix wildcards.
+func lookupSelfHostTargets(host string, selfHostTargets map[string][]string) []string {
+	if len(selfHostTargets) == 0 {
+		return nil
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "*" {
+		return nil
+	}
+	if targets := selfHostTargets[h]; len(targets) > 0 {
+		return targets
+	}
+	if dot := strings.IndexByte(h, '.'); dot > 0 && dot < len(h)-1 {
+		if targets := selfHostTargets["*"+h[dot:]]; len(targets) > 0 {
+			return targets
+		}
+	}
+	return nil
+}
+
+// classifyOutboundHost validates an outbound host for /api/architecture/endpoints and
+// returns its hostScope ("public" or "private"). Tagged private DNS (.internal, .corp,
+// .ec2.internal, .local) is permitted ONLY when allowPrivateDNS is true (explicit
+// ExternalName Services or dependency-named env vars). Always rejects localhost,
+// *.svc, *.cluster.local, raw private/loopback IPs, self Ingress hosts, and schema/docs hosts.
+func classifyOutboundHost(host string, allowPrivateDNS bool, selfHosts map[string]bool, clusterNS map[string]bool) (string, bool) {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || !strings.Contains(h, ".") || h == "localhost" {
+		return "", false
+	}
+	if hostMatchesEntryHosts(h, selfHosts) || isSchemaOrDocsHost(h) {
+		return "", false
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return "", false
+		}
+		return "public", true
+	}
+	if len(h) > 253 || !reStrictDNSName.MatchString(h) {
+		return "", false
+	}
+	if strings.HasSuffix(h, ".svc") ||
+		strings.HasSuffix(h, ".cluster.local") ||
+		strings.HasSuffix(h, ".example") ||
+		strings.HasSuffix(h, ".invalid") ||
+		strings.HasSuffix(h, ".test") {
+		return "", false
+	}
+	parts := strings.Split(h, ".")
+	if len(parts) == 2 && (clusterNS[parts[1]] || isPlatformNamespace(parts[1])) {
+		return "", false
+	}
+	if isPrivateDNSHost(h) {
+		if !allowPrivateDNS {
+			return "", false
+		}
+		return "private", true
+	}
+	tld := parts[len(parts)-1]
+	if len(tld) < 2 {
+		return "", false
+	}
+	for _, r := range tld {
+		if r < 'a' || r > 'z' {
+			return "", false
+		}
+	}
+	return "public", true
 }
 
 // isValidExplicitExternalName validates an explicit Kubernetes ExternalName Service target.
@@ -621,49 +1101,8 @@ func isValidExplicitExternalName(host string) bool {
 }
 
 func isValidExternalHost(host string, selfHosts map[string]bool, clusterNS map[string]bool) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "" || !strings.Contains(h, ".") {
-		return false
-	}
-	if selfHosts[h] {
-		return false
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		// Ignore private / loopback IPs from static env parsing (live traffic handles IPs separately).
-		return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast()
-	}
-	if len(h) > 253 || !reStrictDNSName.MatchString(h) {
-		return false
-	}
-	if strings.HasSuffix(h, ".local") ||
-		strings.HasSuffix(h, ".internal") ||
-		strings.HasSuffix(h, ".svc") ||
-		strings.HasSuffix(h, ".cluster.local") ||
-		strings.HasSuffix(h, ".example") ||
-		strings.HasSuffix(h, ".example.com") ||
-		strings.HasSuffix(h, ".example.org") ||
-		strings.HasSuffix(h, ".invalid") ||
-		strings.HasSuffix(h, ".test") ||
-		h == "example.com" || h == "example.org" {
-		return false
-	}
-	// Reject 2-label in-cluster DNS shortcuts like "opentelemetry-collector.observability"
-	// where the second label is an existing cluster namespace or platform namespace.
-	parts := strings.Split(h, ".")
-	if len(parts) == 2 && (clusterNS[parts[1]] || isPlatformNamespace(parts[1])) {
-		return false
-	}
-	// Must have a plausible TLD (letters only, >=2 chars).
-	tld := parts[len(parts)-1]
-	if len(tld) < 2 {
-		return false
-	}
-	for _, r := range tld {
-		if r < 'a' || r > 'z' {
-			return false
-		}
-	}
-	return true
+	_, ok := classifyOutboundHost(host, false, selfHosts, clusterNS)
+	return ok
 }
 
 func classifyExternalEndpoint(host string, port int) (id, displayName, tech string) {

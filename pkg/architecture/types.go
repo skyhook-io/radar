@@ -225,25 +225,39 @@ type GraphStats struct {
 
 // Snapshot is the pure, cache-free input to Build().
 type Snapshot struct {
-	Workloads          []WorkloadInput
-	OperatorCRs        []OperatorCRInput
-	Services           []ServiceInput
-	Entries            []EntryInput
-	KEDATriggers       []KEDATriggerInput
-	ServiceEntries     []ServiceEntryInput
-	KnativeEventLinks  []KnativeEventLinkInput
-	Flows              []FlowInput
-	TrafficSource      string
-	ConfigMaps         map[string]map[string]string // "ns/name" -> key -> value
-	ExternalSecretKeys map[string][]string          // "ns/targetSecretName" -> declared secretKey names (zero values!)
+	Workloads                 []WorkloadInput
+	OperatorCRs               []OperatorCRInput
+	Services                  []ServiceInput
+	Entries                   []EntryInput
+	KEDATriggers              []KEDATriggerInput
+	ServiceEntries            []ServiceEntryInput
+	KnativeEventLinks         []KnativeEventLinkInput
+	Flows                     []FlowInput
+	TrafficSource             string
+	ConfigMaps                map[string]map[string]string // "ns/name" -> key -> value
+	ExternalSecretKeys        map[string][]string          // "ns/targetSecretName" -> declared secretKey names (zero values!)
+	ExternalSecretRefs        []ExternalSecretRefInput     // Declared ExternalSecret remoteRef metadata (zero values!)
+	ServiceAccountAnnotations map[string]map[string]string // "ns/saName" -> allowlisted cloud identity annotations
 	// ScopedNamespaces restricts dangling-route detection to namespaces actually
 	// loaded in this snapshot (nil/empty = cluster-wide scope).
 	ScopedNamespaces map[string]bool
 	// Coverage hints set by the server handler when caches or traffic are partial/unavailable.
-	ServicesUnavailable  bool
-	WorkloadsUnavailable bool
-	TrafficStatus        string // active | truncated | none | not_connected | not_requested | error
-	PartialReasons       []string
+	ServicesUnavailable        bool
+	WorkloadsUnavailable       bool
+	ServiceAccountsUnavailable bool
+	TrafficStatus              string // active | truncated | none | not_connected | not_requested | error
+	PartialReasons             []string
+}
+
+// ExternalSecretRefInput records strictly non-secret metadata from an ExternalSecret CR
+// (remoteRef.key + secretStoreRef.name -> target Secret name, zero Secret values).
+type ExternalSecretRefInput struct {
+	Namespace        string
+	Name             string
+	TargetSecretName string
+	SecretStoreName  string
+	SecretStoreKind  string
+	RemoteKeys       []string
 }
 
 // KEDATriggerInput describes a KEDA ScaledObject trigger targeting a workload.
@@ -301,10 +315,14 @@ type WorkloadInput struct {
 	HasHPA                 bool
 	ManagedBy              string // e.g. "ArgoCD/boutique", "Flux/apps"
 	HelmChart              string
-	MountedConfigMaps      []string // Volume-mounted ConfigMaps (e.g. application.yaml, nginx.conf)
-	ExplicitServices       []string // Services explicitly named by strategy (e.g. Argo Rollouts canary/stable/active/preview)
-	HasClusterOperatorRBAC bool     // ServiceAccount holds cluster-scoped controller/operator ClusterRole
-	ClusterOperatorRole    string   // Name of the ClusterRole granting operator permissions
+	MountedConfigMaps      []string            // Volume-mounted ConfigMaps (e.g. application.yaml, nginx.conf)
+	MountedConfigMapKeys   map[string][]string // Optional per-ConfigMap key allowlist from volume items; absent/empty = all keys mounted
+	MountedSecrets         []string            // Volume-mounted Secret names only (zero values!)
+	ServiceAccountName     string              // PodSpec.ServiceAccountName (empty implies "default" unless UsesWorkloadRef is true)
+	UsesWorkloadRef        bool                // True for Argo Rollouts delegating pod template to spec.workloadRef
+	ExplicitServices       []string            // Services explicitly named by strategy (e.g. Argo Rollouts canary/stable/active/preview)
+	HasClusterOperatorRBAC bool                // ServiceAccount holds cluster-scoped controller/operator ClusterRole
+	ClusterOperatorRole    string              // Name of the ClusterRole granting operator permissions
 }
 
 type EnvFromRef struct {
@@ -351,12 +369,13 @@ type OperatorCRInput struct {
 }
 
 type ServiceInput struct {
-	Namespace    string
-	Name         string
-	Type         string // ClusterIP | NodePort | LoadBalancer | ExternalName
-	ExternalName string
-	Ports        []ServicePortInput
-	Selector     map[string]string
+	Namespace           string
+	Name                string
+	Type                string // ClusterIP | NodePort | LoadBalancer | ExternalName
+	ExternalName        string
+	LoadBalancerIngress []string // status.loadBalancer.ingress[].hostname or .ip
+	Ports               []ServicePortInput
+	Selector            map[string]string
 	// ReadyEndpoints is the verified ready backend count (from ready Pods matching
 	// Selector when Pods cache is complete). Nil means backend readiness is unknown.
 	ReadyEndpoints *int
@@ -376,9 +395,11 @@ type EntryInput struct {
 	Status    string
 	Accepted  bool // True when a Gateway route parent explicitly reported Accepted=True
 	Rejected  bool // True when Gateway route parents reported Accepted=False and none Accepted=True
+	HasTLS    bool // True when TLS is configured on Ingress / OpenShift Route
 }
 
 type EntryTarget struct {
+	Host             string // Optional per-rule host binding (Ingress / Traefik); empty means all EntryInput.Hosts
 	ServiceNamespace string
 	ServiceName      string
 	Port             int
@@ -387,6 +408,8 @@ type EntryTarget struct {
 	// NonServiceRef is true for non-Service backends (e.g. TraefikService, cloud bucket)
 	// so they are never falsely flagged as a missing Kubernetes Service.
 	NonServiceRef bool
+	TargetGroup   string // API group for NonServiceRef targets (empty for core Services)
+	TargetKind    string // Kind for NonServiceRef targets (empty for core Services)
 }
 
 type FlowInput struct {

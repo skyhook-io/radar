@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -230,25 +232,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			if raw, ok, _ := unstructured.NestedStringSlice(u.Object, "spec", "hostnames"); ok {
 				hosts = raw
 			}
-			var targets []archmodel.EntryTarget
-			seenTarget := map[string]bool{}
-			for _, ref := range configrefs.GatewayRouteBackendServices(u) {
-				if ref.Ref.Name == "" {
-					continue
-				}
-				port := extractGatewayBackendPort(u, ref.Ref.Namespace, ref.Ref.Name)
-				k := fmt.Sprintf("%s/%s:%d", ref.Ref.Namespace, ref.Ref.Name, port)
-				if seenTarget[k] {
-					continue
-				}
-				seenTarget[k] = true
-				targets = append(targets, archmodel.EntryTarget{
-					ServiceNamespace: ref.Ref.Namespace,
-					ServiceName:      ref.Ref.Name,
-					Port:             port,
-					Protocol:         gatewayRouteProto[routeKind],
-				})
-			}
+			targets := extractGatewayBackendTargets(u, gatewayRouteProto[routeKind])
 			if len(targets) > 0 {
 				routeStatus, routeAccepted, routeRejected := extractGatewayRouteStatusAndRejected(u)
 				snap.Entries = append(snap.Entries, archmodel.EntryInput{
@@ -267,7 +251,9 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	}
 
 	// 2. Istio VirtualService — ONLY external gateway-bound ones (never internal "mesh"-only rules).
-	if vss, err := listArchDynamic(ctx, cache, "VirtualService", "networking.istio.io"); err == nil {
+	if vss, err := listArchDynamic(ctx, cache, "VirtualService", "networking.istio.io"); err != nil {
+		noteDynamicReadError("VirtualService", err, snap)
+	} else {
 		for _, u := range vss {
 			if !nsAllowed(allowedNS, u.GetNamespace()) {
 				continue
@@ -285,8 +271,11 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			}
 			rawHosts, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "hosts")
 			var hosts []string
+			seenHost := map[string]bool{}
 			for _, h := range rawHosts {
-				if h != "" && h != "*" {
+				h = strings.TrimSpace(h)
+				if h != "" && !seenHost[h] {
+					seenHost[h] = true
 					hosts = append(hosts, h)
 				}
 			}
@@ -357,29 +346,41 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				}
 				seenTraefik[key] = true
 
+				// Detect spec.tls BEFORE populating targets so IngressRoute with TLS emits "HTTPS"
+				// instead of hardcoded "HTTP" shadowing HasTLS.
+				_, hasTLS, _ := unstructured.NestedMap(u.Object, "spec", "tls")
+				routeProto := traefikRouteProto[routeKind]
+				if routeKind == "IngressRoute" && hasTLS {
+					routeProto = "HTTPS"
+				}
+
 				var hosts []string
 				hostSeen := map[string]bool{}
-				if routeList, ok, _ := unstructured.NestedSlice(u.Object, "spec", "routes"); ok {
-					for _, raw := range routeList {
-						rm, ok := raw.(map[string]any)
-						if !ok {
-							continue
-						}
-						match, _, _ := unstructured.NestedString(rm, "match")
-						for _, m := range reTraefikHost.FindAllStringSubmatch(match, -1) {
-							h := strings.TrimSpace(m[1])
-							if h != "" && h != "*" && !hostSeen[h] {
-								hostSeen[h] = true
-								hosts = append(hosts, h)
-							}
-						}
-					}
-				}
 				var targets []archmodel.EntryTarget
 				seenTarget := map[string]bool{}
-				visitedTS := map[string]bool{}
-				var expandTraefik func(obj *unstructured.Unstructured, depth int)
-				expandTraefik = func(obj *unstructured.Unstructured, depth int) {
+
+				addTraefikTarget := func(host, svcNS, svcName string, port int, nonSvc bool, targetGroup, targetKind string) {
+					if svcName == "" {
+						return
+					}
+					k := fmt.Sprintf("%s|%t|%s|%s|%s/%s:%d", host, nonSvc, targetGroup, targetKind, svcNS, svcName, port)
+					if seenTarget[k] {
+						return
+					}
+					seenTarget[k] = true
+					targets = append(targets, archmodel.EntryTarget{
+						Host:             host,
+						ServiceNamespace: svcNS,
+						ServiceName:      svcName,
+						Port:             port,
+						Protocol:         routeProto,
+						NonServiceRef:    nonSvc,
+						TargetGroup:      targetGroup,
+						TargetKind:       targetKind,
+					})
+				}
+				var expandTraefikService func(obj *unstructured.Unstructured, host string, visited map[string]bool, depth int)
+				expandTraefikService = func(obj *unstructured.Unstructured, host string, visited map[string]bool, depth int) {
 					if depth > 4 {
 						return
 					}
@@ -390,28 +391,95 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 						if ref.Ref.Kind == "TraefikService" {
 							tsKey := ref.Ref.Namespace + "/" + ref.Ref.Name
 							if tsObj := traefikServices[tsKey]; tsObj != nil {
-								if !visitedTS[tsKey] {
-									visitedTS[tsKey] = true
-									expandTraefik(tsObj, depth+1)
+								if !visited[tsKey] {
+									visited[tsKey] = true
+									expandTraefikService(tsObj, host, visited, depth+1)
 								}
 								continue
 							}
 						}
 						nonSvc := ref.Ref.Kind != "" && ref.Ref.Kind != "Service"
-						k := ref.Ref.Kind + "/" + ref.Ref.Namespace + "/" + ref.Ref.Name
-						if seenTarget[k] {
-							continue
+						var tg, tk string
+						if nonSvc {
+							tg = ref.Ref.Group
+							tk = ref.Ref.Kind
 						}
-						seenTarget[k] = true
-						targets = append(targets, archmodel.EntryTarget{
-							ServiceNamespace: ref.Ref.Namespace,
-							ServiceName:      ref.Ref.Name,
-							Protocol:         traefikRouteProto[routeKind],
-							NonServiceRef:    nonSvc,
-						})
+						addTraefikTarget(host, ref.Ref.Namespace, ref.Ref.Name, 0, nonSvc, tg, tk)
 					}
 				}
-				expandTraefik(u, 0)
+
+				if routeList, ok, _ := unstructured.NestedSlice(u.Object, "spec", "routes"); ok {
+					for _, raw := range routeList {
+						rm, ok := raw.(map[string]any)
+						if !ok {
+							continue
+						}
+						match, _, _ := unstructured.NestedString(rm, "match")
+						var routeHosts []string
+						routeHostSeen := map[string]bool{}
+						for _, m := range reTraefikHost.FindAllStringSubmatch(match, -1) {
+							h := strings.TrimSpace(m[1])
+							if h != "" {
+								if !hostSeen[h] {
+									hostSeen[h] = true
+									hosts = append(hosts, h)
+								}
+								if !routeHostSeen[h] {
+									routeHostSeen[h] = true
+									routeHosts = append(routeHosts, h)
+								}
+							}
+						}
+						hostBindings := routeHosts
+						if len(hostBindings) == 0 {
+							hostBindings = []string{""}
+						}
+						if svcList, ok, _ := unstructured.NestedSlice(rm, "services"); ok {
+							for _, rawS := range svcList {
+								sm, ok := rawS.(map[string]any)
+								if !ok {
+									continue
+								}
+								sName, _, _ := unstructured.NestedString(sm, "name")
+								if sName == "" {
+									continue
+								}
+								sNS, _, _ := unstructured.NestedString(sm, "namespace")
+								if sNS == "" {
+									sNS = u.GetNamespace()
+								}
+								sKind, _, _ := unstructured.NestedString(sm, "kind")
+								var sPort int
+								if rawPort, hasP, _ := unstructured.NestedFieldNoCopy(sm, "port"); hasP {
+									if p, okInt := rawPort.(int64); okInt && p > 0 {
+										sPort = int(p)
+									}
+								}
+								for _, hb := range hostBindings {
+									if sKind == "TraefikService" {
+										tsKey := sNS + "/" + sName
+										if tsObj := traefikServices[tsKey]; tsObj != nil {
+											expandTraefikService(tsObj, hb, map[string]bool{tsKey: true}, 1)
+											continue
+										}
+									}
+									nonSvc := sKind != "" && sKind != "Service"
+									var tg, tk string
+									if nonSvc {
+										tk = sKind
+										if sKind == "TraefikService" {
+											tg = group
+										}
+									}
+									addTraefikTarget(hb, sNS, sName, sPort, nonSvc, tg, tk)
+								}
+							}
+						}
+					}
+				}
+				if len(targets) == 0 {
+					expandTraefikService(u, "", map[string]bool{}, 0)
+				}
 				if len(targets) > 0 {
 					snap.Entries = append(snap.Entries, archmodel.EntryInput{
 						Group:     group,
@@ -420,6 +488,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 						Name:      u.GetName(),
 						Hosts:     hosts,
 						Targets:   targets,
+						HasTLS:    hasTLS,
 					})
 				}
 			}
@@ -429,7 +498,9 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	// 4. Contour HTTPProxy (projectcontour.io): emit Public Entries only for root
 	// HTTPProxies (those with spec.virtualhost.fqdn) and recursively expand spec.includes
 	// delegated child HTTPProxies so cross-namespace routes stay attached to their host.
-	if proxies, err := listArchDynamic(ctx, cache, "HTTPProxy", "projectcontour.io"); err == nil {
+	if proxies, err := listArchDynamic(ctx, cache, "HTTPProxy", "projectcontour.io"); err != nil {
+		noteDynamicReadError("HTTPProxy", err, snap)
+	} else {
 		proxyByKey := make(map[string]*unstructured.Unstructured, len(proxies))
 		for _, u := range proxies {
 			if !nsAllowed(allowedNS, u.GetNamespace()) {
@@ -445,6 +516,8 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			if fqdn == "" {
 				continue
 			}
+			tlsMap, hasTLS, _ := unstructured.NestedMap(u.Object, "spec", "virtualhost", "tls")
+			hasTLS = hasTLS && len(tlsMap) > 0
 			var targets []archmodel.EntryTarget
 			seenTarget := map[string]bool{}
 			visitedProxy := map[string]bool{u.GetNamespace() + "/" + u.GetName(): true}
@@ -468,15 +541,22 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 						}
 					}
 					nonSvc := ref.Ref.Kind != "" && ref.Ref.Kind != "Service"
-					k := ref.Ref.Kind + "/" + ref.Ref.Namespace + "/" + ref.Ref.Name
+					k := ref.Ref.Group + "/" + ref.Ref.Kind + "/" + ref.Ref.Namespace + "/" + ref.Ref.Name
 					if seenTarget[k] {
 						continue
 					}
 					seenTarget[k] = true
+					var tg, tk string
+					if nonSvc {
+						tg = ref.Ref.Group
+						tk = ref.Ref.Kind
+					}
 					targets = append(targets, archmodel.EntryTarget{
 						ServiceNamespace: ref.Ref.Namespace,
 						ServiceName:      ref.Ref.Name,
 						NonServiceRef:    nonSvc,
+						TargetGroup:      tg,
+						TargetKind:       tk,
 					})
 				}
 			}
@@ -489,6 +569,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					Name:      u.GetName(),
 					Hosts:     []string{fqdn},
 					Targets:   targets,
+					HasTLS:    hasTLS,
 				})
 			}
 		}
@@ -554,6 +635,148 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			}
 		}
 	}
+
+	// 6. OpenShift Route (route.openshift.io): spec.host / status.ingress[].host + spec.to / alternateBackends.
+	if routes, err := listArchDynamic(ctx, cache, "Route", "route.openshift.io"); err != nil {
+		noteDynamicReadError("Route", err, snap)
+	} else {
+		for _, u := range routes {
+			ns := u.GetNamespace()
+			if !nsAllowed(allowedNS, ns) {
+				continue
+			}
+			var hosts []string
+			hostSeen := map[string]bool{}
+			addHost := func(h string) {
+				h = strings.TrimSpace(h)
+				if h != "" && !hostSeen[h] {
+					hostSeen[h] = true
+					hosts = append(hosts, h)
+				}
+			}
+			if specHost, _, _ := unstructured.NestedString(u.Object, "spec", "host"); specHost != "" {
+				addHost(specHost)
+			}
+			_, hasTLS, _ := unstructured.NestedMap(u.Object, "spec", "tls")
+			proto := "HTTP"
+			if hasTLS {
+				proto = "HTTPS"
+			}
+			path, _, _ := unstructured.NestedString(u.Object, "spec", "path")
+			rawTargetPort, _, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "port", "targetPort")
+			var targets []archmodel.EntryTarget
+			seenTarget := map[string]bool{}
+			addRouteTarget := func(m map[string]any) {
+				kind, _ := m["kind"].(string)
+				name, _ := m["name"].(string)
+				if name == "" {
+					return
+				}
+				nonSvc := kind != "" && kind != "Service"
+				k := kind + "/" + name
+				if seenTarget[k] {
+					return
+				}
+				seenTarget[k] = true
+				var svcPort int
+				var tk string
+				if nonSvc {
+					tk = kind
+				} else {
+					svcPort = resolveServicePortForTargetPort(cache, ns, name, rawTargetPort)
+				}
+				targets = append(targets, archmodel.EntryTarget{
+					ServiceNamespace: ns,
+					ServiceName:      name,
+					Port:             svcPort,
+					Protocol:         proto,
+					Path:             path,
+					NonServiceRef:    nonSvc,
+					TargetKind:       tk,
+				})
+			}
+			if toMap, ok, _ := unstructured.NestedMap(u.Object, "spec", "to"); ok {
+				addRouteTarget(toMap)
+			}
+			if altList, ok, _ := unstructured.NestedSlice(u.Object, "spec", "alternateBackends"); ok {
+				for _, rawAlt := range altList {
+					if am, ok := rawAlt.(map[string]any); ok {
+						addRouteTarget(am)
+					}
+				}
+			}
+			var sawAdmittedTrue, sawAdmittedFalse bool
+			if ingList, ok, _ := unstructured.NestedSlice(u.Object, "status", "ingress"); ok {
+				for _, rawIng := range ingList {
+					im, ok := rawIng.(map[string]any)
+					if !ok {
+						continue
+					}
+					if h, _ := im["host"].(string); h != "" {
+						addHost(h)
+					}
+					if conds, ok, _ := unstructured.NestedSlice(im, "conditions"); ok {
+						for _, rawC := range conds {
+							cm, ok := rawC.(map[string]any)
+							if !ok {
+								continue
+							}
+							if cm["type"] == "Admitted" {
+								if cm["status"] == "True" {
+									sawAdmittedTrue = true
+								} else if cm["status"] == "False" {
+									sawAdmittedFalse = true
+								}
+							}
+						}
+					}
+				}
+			}
+			routeStatus := ""
+			accepted := sawAdmittedTrue
+			rejected := sawAdmittedFalse && !sawAdmittedTrue
+			if sawAdmittedFalse {
+				routeStatus = "unhealthy"
+			} else if sawAdmittedTrue {
+				routeStatus = "healthy"
+			}
+			if len(targets) > 0 {
+				snap.Entries = append(snap.Entries, archmodel.EntryInput{
+					Group:     "route.openshift.io",
+					Kind:      "Route",
+					Namespace: ns,
+					Name:      u.GetName(),
+					Hosts:     hosts,
+					Targets:   targets,
+					Status:    routeStatus,
+					Accepted:  accepted,
+					Rejected:  rejected,
+					HasTLS:    hasTLS,
+				})
+			}
+		}
+	}
+}
+
+// extractLoadBalancerIngress extracts deduplicated assigned hostnames and IPs from
+// a LoadBalancer Service's status.loadBalancer.ingress[].
+func extractLoadBalancerIngress(svc *corev1.Service) []string {
+	if svc == nil || svc.Spec.Type != corev1.ServiceTypeLoadBalancer || len(svc.Status.LoadBalancer.Ingress) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool, len(svc.Status.LoadBalancer.Ingress))
+	for _, ing := range svc.Status.LoadBalancer.Ingress {
+		if h := strings.TrimSpace(ing.Hostname); h != "" && !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+		if ip := strings.TrimSpace(ing.IP); ip != "" && !seen[ip] {
+			seen[ip] = true
+			out = append(out, ip)
+		}
+	}
+	return out
 }
 
 // knativeServingRevisionServices returns the active revision private Kubernetes Service names
@@ -649,12 +872,17 @@ func extractGatewayRouteStatusAndRejected(route *unstructured.Unstructured) (sta
 	return "", false, rejected
 }
 
-func extractGatewayBackendPort(route *unstructured.Unstructured, targetNS, svcName string) int {
+// extractGatewayBackendTargets collects every distinct (backendRef, port) destination
+// directly from spec.rules[].backendRefs[] so multi-port references to the same Service
+// are all preserved and non-Service backendRefs retain their API group and kind.
+func extractGatewayBackendTargets(route *unstructured.Unstructured, proto string) []archmodel.EntryTarget {
 	rules, ok, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
 	if !ok {
-		return 0
+		return nil
 	}
 	routeNS := route.GetNamespace()
+	var targets []archmodel.EntryTarget
+	seen := map[string]bool{}
 	for _, r := range rules {
 		rm, ok := r.(map[string]any)
 		if !ok {
@@ -670,15 +898,93 @@ func extractGatewayBackendPort(route *unstructured.Unstructured, targetNS, svcNa
 				continue
 			}
 			name, _, _ := unstructured.NestedString(bm, "name")
-			bns, _, _ := unstructured.NestedString(bm, "namespace")
-			if bns == "" {
-				bns = routeNS
+			if name == "" {
+				continue
 			}
-			if name == svcName && (targetNS == "" || bns == targetNS) {
-				port, _, _ := unstructured.NestedInt64(bm, "port")
-				if port > 0 {
-					return int(port)
+			bns := configrefs.GatewayRefNamespace(bm, routeNS)
+			var port int
+			if rawPort, hasP, _ := unstructured.NestedFieldNoCopy(bm, "port"); hasP {
+				switch p := rawPort.(type) {
+				case int64:
+					if p > 0 {
+						port = int(p)
+					}
+				case int:
+					if p > 0 {
+						port = p
+					}
+				case float64:
+					if p > 0 {
+						port = int(p)
+					}
 				}
+			}
+			isSvc := configrefs.GatewayBackendIsService(bm)
+			var targetGroup, targetKind string
+			if !isSvc {
+				targetGroup, _ = bm["group"].(string)
+				targetKind, _ = bm["kind"].(string)
+			}
+			k := fmt.Sprintf("%t|%s|%s|%s/%s:%d", !isSvc, targetGroup, targetKind, bns, name, port)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			targets = append(targets, archmodel.EntryTarget{
+				ServiceNamespace: bns,
+				ServiceName:      name,
+				Port:             port,
+				Protocol:         proto,
+				NonServiceRef:    !isSvc,
+				TargetGroup:      targetGroup,
+				TargetKind:       targetKind,
+			})
+		}
+	}
+	return targets
+}
+
+// resolveServicePortForTargetPort resolves an OpenShift Route spec.port.targetPort
+// (numeric pod targetPort or named Service port (`ServicePort.Name`)) against the referenced
+// core/v1 Service and returns the matching ServicePort.Port (never the raw pod port).
+// Returns 0 when the Service is unavailable or no port matches.
+func resolveServicePortForTargetPort(cache *k8s.ResourceCache, ns, svcName string, rawTargetPort any) int {
+	if rawTargetPort == nil || cache == nil || cache.Services() == nil || svcName == "" {
+		return 0
+	}
+	svc, err := cache.Services().Services(ns).Get(svcName)
+	if err != nil || svc == nil {
+		return 0
+	}
+	var wantInt int
+	var wantStr string
+	switch v := rawTargetPort.(type) {
+	case int64:
+		wantInt = int(v)
+	case int:
+		wantInt = v
+	case float64:
+		wantInt = int(v)
+	case string:
+		wantStr = strings.TrimSpace(v)
+	default:
+		return 0
+	}
+	if wantInt > 0 {
+		for _, sp := range svc.Spec.Ports {
+			if int(sp.TargetPort.IntVal) == wantInt || (sp.TargetPort.IntVal == 0 && sp.TargetPort.StrVal == "" && int(sp.Port) == wantInt) {
+				return int(sp.Port)
+			}
+		}
+		return 0
+	}
+	if wantStr != "" {
+		// Per OpenShift Route v1 and Kubernetes EndpointPort semantics, a named
+		// Route targetPort resolves against EndpointPort names, which match the
+		// Service's port name (sp.Name), not the pod container port targetPort name.
+		for _, sp := range svc.Spec.Ports {
+			if sp.Name == wantStr {
+				return int(sp.Port)
 			}
 		}
 	}
@@ -858,8 +1164,89 @@ func collectArgoRollouts(
 				explicitServices = append(explicitServices, svcName)
 			}
 		}
+		var mountedCMs []string
+		var mountedSecrets []string
+		seenCMVol := map[string]bool{}
+		seenSecVol := map[string]bool{}
+		cmAllKeys := map[string]bool{}
+		cmSelectedKeys := map[string][]string{}
+		addMountedCM := func(name string, rawItems []any) {
+			if name == "" {
+				return
+			}
+			if !seenCMVol[name] {
+				seenCMVol[name] = true
+				mountedCMs = append(mountedCMs, name)
+			}
+			if len(rawItems) == 0 {
+				cmAllKeys[name] = true
+				return
+			}
+			for _, ri := range rawItems {
+				im, ok := ri.(map[string]any)
+				if !ok {
+					continue
+				}
+				if k, _ := im["key"].(string); k != "" && !slices.Contains(cmSelectedKeys[name], k) {
+					cmSelectedKeys[name] = append(cmSelectedKeys[name], k)
+				}
+			}
+		}
+		addMountedSec := func(name string) {
+			if name != "" && !seenSecVol[name] {
+				seenSecVol[name] = true
+				mountedSecrets = append(mountedSecrets, name)
+			}
+		}
+		if vols, ok, _ := unstructured.NestedSlice(r.Object, "spec", "template", "spec", "volumes"); ok {
+			for _, rv := range vols {
+				vm, ok := rv.(map[string]any)
+				if !ok {
+					continue
+				}
+				if cmName, _, _ := unstructured.NestedString(vm, "configMap", "name"); cmName != "" {
+					rawItems, _, _ := unstructured.NestedSlice(vm, "configMap", "items")
+					addMountedCM(cmName, rawItems)
+				}
+				if sn, _, _ := unstructured.NestedString(vm, "secret", "secretName"); sn != "" {
+					addMountedSec(sn)
+				}
+				if srcs, ok, _ := unstructured.NestedSlice(vm, "projected", "sources"); ok {
+					for _, rs := range srcs {
+						sm, ok := rs.(map[string]any)
+						if !ok {
+							continue
+						}
+						if cmName, _, _ := unstructured.NestedString(sm, "configMap", "name"); cmName != "" {
+							rawItems, _, _ := unstructured.NestedSlice(sm, "configMap", "items")
+							addMountedCM(cmName, rawItems)
+						}
+						if sn, _, _ := unstructured.NestedString(sm, "secret", "name"); sn != "" {
+							addMountedSec(sn)
+						}
+					}
+				}
+			}
+		}
+		var mountedCMKeys map[string][]string
+		for _, cmName := range mountedCMs {
+			if !cmAllKeys[cmName] && len(cmSelectedKeys[cmName]) > 0 {
+				if mountedCMKeys == nil {
+					mountedCMKeys = make(map[string][]string)
+				}
+				keys := cmSelectedKeys[cmName]
+				sort.Strings(keys)
+				mountedCMKeys[cmName] = keys
+			}
+		}
+		workloadRefName, _, _ := unstructured.NestedString(r.Object, "spec", "workloadRef", "name")
+		usesWorkloadRef := workloadRefName != ""
 		saName, _, _ := unstructured.NestedString(r.Object, "spec", "template", "spec", "serviceAccountName")
-		hasOpRBAC, opRole := saOpCheck.check(ns, saName)
+		var hasOpRBAC bool
+		var opRole string
+		if saName != "" || !usesWorkloadRef {
+			hasOpRBAC, opRole = saOpCheck.check(ns, saName)
+		}
 		managedBy := extractManagedBy(r)
 		snap.Workloads = append(snap.Workloads, archmodel.WorkloadInput{
 			Kind:                   "Rollout",
@@ -873,6 +1260,11 @@ func collectArgoRollouts(
 			DesiredReplicas:        int(desired),
 			Status:                 status,
 			Containers:             containers,
+			MountedConfigMaps:      mountedCMs,
+			MountedConfigMapKeys:   mountedCMKeys,
+			MountedSecrets:         mountedSecrets,
+			ServiceAccountName:     saName,
+			UsesWorkloadRef:        usesWorkloadRef,
 			HasHPA:                 hpaTargets[ns+"/Rollout/"+r.GetName()],
 			ManagedBy:              managedBy,
 			HasClusterOperatorRBAC: hasOpRBAC,
@@ -1400,6 +1792,9 @@ func collectExternalSecretKeys(
 		if !nsAllowed(allowedNS, ns) {
 			continue
 		}
+		if ref, ok := extractExternalSecretRemoteRef(es); ok {
+			snap.ExternalSecretRefs = append(snap.ExternalSecretRefs, ref)
+		}
 		targetName, keys, ok := extractExternalSecretOutputKeys(es)
 		if !ok {
 			continue
@@ -1409,6 +1804,137 @@ func collectExternalSecretKeys(
 		}
 		key := ns + "/" + targetName
 		snap.ExternalSecretKeys[key] = append(snap.ExternalSecretKeys[key], keys...)
+	}
+}
+
+// extractExternalSecretRemoteRef extracts strictly non-secret ExternalSecret metadata:
+// spec.data[].remoteRef.key (and spec.dataFrom[].extract.key), spec.secretStoreRef.name,
+// and spec.target.name. Never reads any Secret values.
+func extractExternalSecretRemoteRef(es *unstructured.Unstructured) (archmodel.ExternalSecretRefInput, bool) {
+	creationPolicy, _, _ := unstructured.NestedString(es.Object, "spec", "target", "creationPolicy")
+	if strings.EqualFold(strings.TrimSpace(creationPolicy), "None") {
+		return archmodel.ExternalSecretRefInput{}, false
+	}
+	targetName, _, _ := unstructured.NestedString(es.Object, "spec", "target", "name")
+	if targetName == "" {
+		targetName = es.GetName()
+	}
+	storeName, _, _ := unstructured.NestedString(es.Object, "spec", "secretStoreRef", "name")
+	storeKind, _, _ := unstructured.NestedString(es.Object, "spec", "secretStoreRef", "kind")
+
+	seen := map[string]bool{}
+	var remoteKeys []string
+	addKey := func(k string) {
+		k = strings.TrimSpace(k)
+		if k != "" && !seen[k] {
+			seen[k] = true
+			remoteKeys = append(remoteKeys, k)
+		}
+	}
+	if rawData, ok, _ := unstructured.NestedSlice(es.Object, "spec", "data"); ok {
+		for _, item := range rawData {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if rk, _, _ := unstructured.NestedString(m, "remoteRef", "key"); rk != "" {
+				addKey(rk)
+			}
+		}
+	}
+	if rawDataFrom, ok, _ := unstructured.NestedSlice(es.Object, "spec", "dataFrom"); ok {
+		for _, item := range rawDataFrom {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if rk, _, _ := unstructured.NestedString(m, "extract", "key"); rk != "" {
+				addKey(rk)
+			}
+		}
+	}
+	if len(remoteKeys) == 0 {
+		return archmodel.ExternalSecretRefInput{}, false
+	}
+	sort.Strings(remoteKeys)
+	return archmodel.ExternalSecretRefInput{
+		Namespace:        es.GetNamespace(),
+		Name:             es.GetName(),
+		TargetSecretName: targetName,
+		SecretStoreName:  storeName,
+		SecretStoreKind:  storeKind,
+		RemoteKeys:       remoteKeys,
+	}, true
+}
+
+// collectServiceAccountAnnotations reads ONLY the allowlisted cloud identity annotations
+// (eks.amazonaws.com/role-arn, iam.gke.io/gcp-service-account) from ServiceAccounts
+// within both allowedNS and the caller's authorized saScope. Records partial reasons cleanly
+// when SA access is denied or incomplete.
+func collectServiceAccountAnnotations(
+	cache *k8s.ResourceCache,
+	allowedNS map[string]bool,
+	namespaces []string,
+	saScope ServiceAccountReadScope,
+	snap *archmodel.Snapshot,
+) {
+	saLister := cache.ServiceAccounts()
+	cacheComplete := cache.AssessKindRead("serviceaccounts", namespaces).Complete && saLister != nil
+	userAuthorized := saScope.ClusterWide || len(saScope.Namespaces) > 0
+	userComplete := saScope.ClusterWide || (len(namespaces) > 0 && allNamespacesCovered(namespaces, saScope.Namespaces))
+
+	if !userComplete {
+		snap.ServiceAccountsUnavailable = true
+		if !userAuthorized {
+			snap.PartialReasons = append(snap.PartialReasons, "ServiceAccounts read permission restricted — AWS IRSA / GCP Workload Identity annotations omitted")
+			return
+		}
+		snap.PartialReasons = append(snap.PartialReasons, "ServiceAccounts read permission restricted in some namespaces — AWS IRSA / GCP Workload Identity annotations may be incomplete")
+	}
+	if !cacheComplete {
+		snap.ServiceAccountsUnavailable = true
+		snap.PartialReasons = append(snap.PartialReasons, "ServiceAccounts list is incomplete or syncing — AWS IRSA / GCP Workload Identity annotations may be incomplete")
+	}
+	if saLister == nil {
+		return
+	}
+
+	var saAllowedNS map[string]bool
+	if !saScope.ClusterWide {
+		saAllowedNS = make(map[string]bool, len(saScope.Namespaces))
+		for _, ns := range saScope.Namespaces {
+			saAllowedNS[ns] = true
+		}
+	}
+
+	sas, err := saLister.List(labels.Everything())
+	if err != nil {
+		snap.ServiceAccountsUnavailable = true
+		return
+	}
+	for _, sa := range sas {
+		if !nsAllowed(allowedNS, sa.Namespace) {
+			continue
+		}
+		if saAllowedNS != nil && !saAllowedNS[sa.Namespace] {
+			continue
+		}
+		roleARN := strings.TrimSpace(sa.Annotations["eks.amazonaws.com/role-arn"])
+		gcpSA := strings.TrimSpace(sa.Annotations["iam.gke.io/gcp-service-account"])
+		if roleARN == "" && gcpSA == "" {
+			continue
+		}
+		if snap.ServiceAccountAnnotations == nil {
+			snap.ServiceAccountAnnotations = make(map[string]map[string]string)
+		}
+		anns := make(map[string]string, 2)
+		if roleARN != "" {
+			anns["eks.amazonaws.com/role-arn"] = roleARN
+		}
+		if gcpSA != "" {
+			anns["iam.gke.io/gcp-service-account"] = gcpSA
+		}
+		snap.ServiceAccountAnnotations[sa.Namespace+"/"+sa.Name] = anns
 	}
 }
 

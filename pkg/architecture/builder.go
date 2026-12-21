@@ -16,21 +16,68 @@ type edgeAcc struct {
 	hasAcceptedEdge bool
 }
 
-// Build runs the multi-stage heuristic pipeline on a cluster Snapshot and returns
-// a semantic business-architecture Graph.
-func Build(snap Snapshot) *Graph {
-	now := time.Now().UTC()
+// snapshotServiceIndex holds precomputed Service, Operator CR, Workload, and
+// ExternalName indexes shared between Build() and BuildEndpoints() so the
+// snapshot is indexed once instead of twice.
+type snapshotServiceIndex struct {
+	svcByKey                 map[string]ServiceInput   // "ns/name" -> ServiceInput
+	svcByNSName              map[string]int            // "ns/name" -> index into snap.Services
+	svcsByNSLabel            map[string][]int          // "ns\x00firstKey=val" -> []index into snap.Services
+	clusterNS                map[string]bool           // all namespaces present in snap
+	selfHosts                map[string]bool           // declared entry hosts (excluding bare "*")
+	workloadServices         map[string][]ServiceInput // "ns/Kind/name" -> matching Services (sorted by Name)
+	crServices               map[int][]string          // snap.OperatorCRs index -> matching "ns/svcName" keys
+	externalNameAliasTarget  map[string]string         // ExternalName "ns/svcName" -> terminal in-cluster "ns/svcName"
+	externalNameResolvedHost map[string]string         // ExternalName "ns/svcName" -> final lowercased external DNS host
+}
 
-	// Index Services by "ns/name" and record all cluster namespaces so 2-label
-	// in-cluster DNS shortcuts (e.g. opentelemetry-collector.observability) are
-	// never mistaken for external internet domains.
+func operatorCRMatchesService(cr OperatorCRInput, svc ServiceInput, assocSet map[string]bool) bool {
+	if svc.Namespace != cr.Namespace {
+		return false
+	}
+	if svc.Name == cr.Name || assocSet[svc.Name] {
+		return true
+	}
+	if cr.Group == "postgresql.cnpg.io" || (cr.Group == "" && cr.Kind == "Cluster") {
+		if svc.Name == cr.Name+"-rw" ||
+			svc.Name == cr.Name+"-ro" ||
+			svc.Name == cr.Name+"-r" ||
+			strings.HasPrefix(svc.Name, cr.Name+"-pooler") {
+			return true
+		}
+	}
+	if cr.Group == "kafka.strimzi.io" || (cr.Group == "" && cr.Kind == "Kafka") {
+		return strings.HasPrefix(svc.Name, cr.Name+"-kafka")
+	}
+	return false
+}
+
+func indexSnapshotServices(snap Snapshot) *snapshotServiceIndex {
+	// Index Services by "ns/name", label-inverted index (O(W+S) matching), and record all
+	// cluster namespaces so 2-label in-cluster DNS shortcuts are never mistaken for external domains.
 	svcByKey := make(map[string]ServiceInput, len(snap.Services))
+	svcByNSName := make(map[string]int, len(snap.Services))
+	svcsByNSLabel := make(map[string][]int)
 	clusterNS := make(map[string]bool)
-	for _, svc := range snap.Services {
-		svcByKey[svc.Namespace+"/"+svc.Name] = svc
+	for i, svc := range snap.Services {
+		key := svc.Namespace + "/" + svc.Name
+		svcByKey[key] = svc
+		svcByNSName[key] = i
 		if svc.Namespace != "" {
 			clusterNS[svc.Namespace] = true
 		}
+		if len(svc.Selector) == 0 {
+			continue
+		}
+		// Pick the deterministically smallest selector key for indexing.
+		firstKey := ""
+		for k := range svc.Selector {
+			if firstKey == "" || k < firstKey {
+				firstKey = k
+			}
+		}
+		idxKey := svc.Namespace + "\x00" + firstKey + "=" + svc.Selector[firstKey]
+		svcsByNSLabel[idxKey] = append(svcsByNSLabel[idxKey], i)
 	}
 	for _, w := range snap.Workloads {
 		if w.Namespace != "" {
@@ -48,17 +95,144 @@ func Build(snap Snapshot) *Graph {
 		}
 	}
 
-	// Collect all Ingress/Gateway hosts so we never misclassify the app's own
-	// public URL in an env var as an external third-party dependency.
+	// Collect declared entry hosts so app self-URLs are never misclassified as external dependencies.
+	// Skip bare "*" catch-all hosts so they never shadow external dependencies.
 	selfHosts := make(map[string]bool)
 	for _, entry := range snap.Entries {
 		for _, h := range entry.Hosts {
-			h = strings.ToLower(strings.TrimSpace(h))
-			if h != "" {
+			h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+			if h != "" && h != "*" {
 				selfHosts[h] = true
 			}
 		}
 	}
+
+	// Match Operator CRs to their generated Services.
+	crServices := make(map[int][]string, len(snap.OperatorCRs))
+	for i, cr := range snap.OperatorCRs {
+		// Knative Brokers are resolved strictly via Trigger/SinkBinding Broker refs,
+		// never by claiming unrelated core Services sharing the Broker name (e.g. "default").
+		if cr.Kind == "Broker" && cr.Group == "eventing.knative.dev" {
+			continue
+		}
+		assocSvcSet := make(map[string]bool, len(cr.AssociatedServices)+len(cr.AssociatedNames))
+		for _, assoc := range cr.AssociatedServices {
+			assocSvcSet[assoc] = true
+		}
+		for _, assoc := range cr.AssociatedNames {
+			assocSvcSet[assoc] = true
+		}
+		for _, svc := range snap.Services {
+			if operatorCRMatchesService(cr, svc, assocSvcSet) {
+				crServices[i] = append(crServices[i], svc.Namespace+"/"+svc.Name)
+			}
+		}
+	}
+
+	// Determine which workloads are selected by which Services (including strategy ExplicitServices).
+	workloadServices := make(map[string][]ServiceInput)
+	for _, w := range snap.Workloads {
+		// Batch Jobs/CronJobs do not serve live Service/Ingress traffic even if they reuse app labels.
+		if w.Kind == "Job" || w.Kind == "CronJob" {
+			continue
+		}
+		wKey := w.Namespace + "/" + w.Kind + "/" + w.Name
+		podLabels := w.PodLabels
+		if len(podLabels) == 0 {
+			podLabels = w.Labels
+		}
+		seenSvc := map[int]bool{}
+		for k, v := range podLabels {
+			for _, svcIdx := range svcsByNSLabel[w.Namespace+"\x00"+k+"="+v] {
+				if seenSvc[svcIdx] {
+					continue
+				}
+				svc := snap.Services[svcIdx]
+				if selectorMatches(svc.Selector, podLabels) {
+					seenSvc[svcIdx] = true
+					workloadServices[wKey] = append(workloadServices[wKey], svc)
+				}
+			}
+		}
+		// Strategy-declared Services (e.g. Argo Rollouts canary/stable/active/preview)
+		// carry live rollouts-pod-template-hash selectors absent from the static template.
+		for _, svcName := range w.ExplicitServices {
+			if svcIdx, ok := svcByNSName[w.Namespace+"/"+svcName]; ok && !seenSvc[svcIdx] {
+				seenSvc[svcIdx] = true
+				workloadServices[wKey] = append(workloadServices[wKey], snap.Services[svcIdx])
+			}
+		}
+		sort.Slice(workloadServices[wKey], func(i, j int) bool {
+			return workloadServices[wKey][i].Name < workloadServices[wKey][j].Name
+		})
+	}
+
+	// Resolve ExternalName Services, including bounded internal *.svc(.cluster.local)
+	// alias chains (max depth 4, cycle-safe, scope-respecting).
+	externalNameAliasTarget := make(map[string]string)
+	externalNameResolvedHost := make(map[string]string)
+	for _, svc := range snap.Services {
+		if svc.Type != "ExternalName" || strings.TrimSpace(svc.ExternalName) == "" {
+			continue
+		}
+		startKey := svc.Namespace + "/" + svc.Name
+		cur := svc
+		visited := map[string]bool{startKey: true}
+		for depth := 0; depth < 4; depth++ {
+			targetHost := strings.TrimSuffix(strings.TrimSpace(cur.ExternalName), ".")
+			if targetHost == "" {
+				break
+			}
+			if aliasSvc, ok := resolveClusterServiceHost(targetHost, cur.Namespace, svcByKey); ok {
+				if len(snap.ScopedNamespaces) > 0 && !snap.ScopedNamespaces[aliasSvc.Namespace] {
+					break
+				}
+				aliasKey := aliasSvc.Namespace + "/" + aliasSvc.Name
+				if visited[aliasKey] {
+					break // Cycle guard
+				}
+				visited[aliasKey] = true
+				if aliasSvc.Type == "ExternalName" && strings.TrimSpace(aliasSvc.ExternalName) != "" {
+					cur = aliasSvc
+					continue
+				}
+				externalNameAliasTarget[startKey] = aliasKey
+				break
+			}
+			if isValidExplicitExternalName(targetHost) {
+				externalNameResolvedHost[startKey] = strings.ToLower(targetHost)
+			}
+			break
+		}
+	}
+
+	return &snapshotServiceIndex{
+		svcByKey:                 svcByKey,
+		svcByNSName:              svcByNSName,
+		svcsByNSLabel:            svcsByNSLabel,
+		clusterNS:                clusterNS,
+		selfHosts:                selfHosts,
+		workloadServices:         workloadServices,
+		crServices:               crServices,
+		externalNameAliasTarget:  externalNameAliasTarget,
+		externalNameResolvedHost: externalNameResolvedHost,
+	}
+}
+
+// Build runs the multi-stage heuristic pipeline on a cluster Snapshot and returns
+// a semantic business-architecture Graph.
+func Build(snap Snapshot) *Graph {
+	return buildGraph(snap, indexSnapshotServices(snap))
+}
+
+func buildGraph(snap Snapshot, idx *snapshotServiceIndex) *Graph {
+	now := time.Now().UTC()
+
+	svcByKey := idx.svcByKey
+	clusterNS := idx.clusterNS
+	selfHosts := idx.selfHosts
+	workloadServices := idx.workloadServices
+	externalNameResolvedHost := idx.externalNameResolvedHost
 
 	// Pre-scan live traffic to detect high fan-out scrapers (e.g. Prometheus / custom telemetry agents).
 	scraperNSCount := computeScraperFanout(snap.Flows)
@@ -94,7 +268,7 @@ func Build(snap Snapshot) *Graph {
 	crHasObservedReplicas := make(map[string]bool)   // operator nodeIDs that already have observed ready/desired counts
 	crByNodeID := make(map[string]OperatorCRInput, len(snap.OperatorCRs))
 	explicitLayerNodes := make(map[string]bool)
-	for _, cr := range snap.OperatorCRs {
+	for i, cr := range snap.OperatorCRs {
 		nodeID := fmt.Sprintf("cr/%s/%s/%s", cr.Namespace, cr.Kind, cr.Name)
 		if nodesByID[nodeID] != nil && cr.Group != "" {
 			nodeID = fmt.Sprintf("cr/%s/%s/%s/%s", cr.Group, cr.Namespace, cr.Kind, cr.Name)
@@ -150,94 +324,9 @@ func Build(snap Snapshot) *Graph {
 			collapsedWorkloadKeys[cr.Namespace+"/"+assoc] = nodeID
 			registerWorkload(cr.Namespace, "", assoc, nodeID)
 		}
-		if isKnativeBroker {
-			// Knative Brokers are resolved strictly via Trigger/SinkBinding Broker refs (crByGKN),
-			// never by claiming unrelated core Services sharing the Broker name (e.g. "default").
-			continue
+		for _, svcKey := range idx.crServices[i] {
+			serviceToNodes[svcKey] = appendUnique(serviceToNodes[svcKey], nodeID)
 		}
-		assocSvcSet := make(map[string]bool, len(cr.AssociatedServices)+len(cr.AssociatedNames))
-		for _, assoc := range cr.AssociatedServices {
-			assocSvcSet[assoc] = true
-		}
-		for _, assoc := range cr.AssociatedNames {
-			assocSvcSet[assoc] = true
-		}
-		// Match operator-generated services scoped to each operator's conventions.
-		for _, svc := range snap.Services {
-			if svc.Namespace != cr.Namespace {
-				continue
-			}
-			matched := svc.Name == cr.Name || assocSvcSet[svc.Name]
-			if !matched && (cr.Group == "postgresql.cnpg.io" || (cr.Group == "" && cr.Kind == "Cluster")) {
-				matched = svc.Name == cr.Name+"-rw" ||
-					svc.Name == cr.Name+"-ro" ||
-					svc.Name == cr.Name+"-r" ||
-					strings.HasPrefix(svc.Name, cr.Name+"-pooler")
-			}
-			if !matched && (cr.Group == "kafka.strimzi.io" || (cr.Group == "" && cr.Kind == "Kafka")) {
-				matched = strings.HasPrefix(svc.Name, cr.Name+"-kafka")
-			}
-			if matched {
-				serviceToNodes[svc.Namespace+"/"+svc.Name] = appendUnique(serviceToNodes[svc.Namespace+"/"+svc.Name], nodeID)
-			}
-		}
-	}
-
-	// Determine which workloads are selected by which Services using an O(W+S)
-	// label-inverted index (avoids O(W*S) scans on 1000+ workload clusters).
-	svcsByNSLabel := make(map[string][]int)
-	svcByNSName := make(map[string]int, len(snap.Services))
-	for i, svc := range snap.Services {
-		svcByNSName[svc.Namespace+"/"+svc.Name] = i
-		if len(svc.Selector) == 0 {
-			continue
-		}
-		// Pick the deterministically smallest selector key for indexing.
-		firstKey := ""
-		for k := range svc.Selector {
-			if firstKey == "" || k < firstKey {
-				firstKey = k
-			}
-		}
-		idxKey := svc.Namespace + "\x00" + firstKey + "=" + svc.Selector[firstKey]
-		svcsByNSLabel[idxKey] = append(svcsByNSLabel[idxKey], i)
-	}
-
-	workloadServices := make(map[string][]ServiceInput) // "ns/kind/name" -> matching Services
-	for _, w := range snap.Workloads {
-		// Batch Jobs/CronJobs do not serve live Service/Ingress traffic even if they reuse app labels.
-		if w.Kind == "Job" || w.Kind == "CronJob" {
-			continue
-		}
-		wKey := w.Namespace + "/" + w.Kind + "/" + w.Name
-		podLabels := w.PodLabels
-		if len(podLabels) == 0 {
-			podLabels = w.Labels
-		}
-		seenSvc := map[int]bool{}
-		for k, v := range podLabels {
-			for _, svcIdx := range svcsByNSLabel[w.Namespace+"\x00"+k+"="+v] {
-				if seenSvc[svcIdx] {
-					continue
-				}
-				svc := snap.Services[svcIdx]
-				if selectorMatches(svc.Selector, podLabels) {
-					seenSvc[svcIdx] = true
-					workloadServices[wKey] = append(workloadServices[wKey], svc)
-				}
-			}
-		}
-		// Strategy-declared Services (e.g. Argo Rollouts canary/stable/active/preview)
-		// carry live rollouts-pod-template-hash selectors absent from the static template.
-		for _, svcName := range w.ExplicitServices {
-			if svcIdx, ok := svcByNSName[w.Namespace+"/"+svcName]; ok && !seenSvc[svcIdx] {
-				seenSvc[svcIdx] = true
-				workloadServices[wKey] = append(workloadServices[wKey], snap.Services[svcIdx])
-			}
-		}
-		sort.Slice(workloadServices[wKey], func(i, j int) bool {
-			return workloadServices[wKey][i].Name < workloadServices[wKey][j].Name
-		})
 	}
 
 	// Detect versioned/canary sibling Deployments/Rollouts selected by the exact same
@@ -701,19 +790,7 @@ func Build(snap Snapshot) *Graph {
 				// Recompute health from merged RequestRate & ErrorRate totals so multi-flow
 				// edges never inherit stale first-observation health, and stay unset when
 				// no request-rate telemetry is available (L4 connections only).
-				if acc.edge.Observed.RequestRate > 0 {
-					acc.edge.Observed.Health = "ok"
-					if acc.edge.Observed.ErrorRate > 0 {
-						ratio := acc.edge.Observed.ErrorRate / acc.edge.Observed.RequestRate
-						if ratio > 0.05 {
-							acc.edge.Observed.Health = "error"
-						} else if ratio > 0.01 {
-							acc.edge.Observed.Health = "warning"
-						}
-					}
-				} else {
-					acc.edge.Observed.Health = ""
-				}
+				acc.edge.Observed.Health = observedFlowHealth(acc.edge.Observed.RequestRate, acc.edge.Observed.ErrorRate)
 			}
 		}
 	}
@@ -734,49 +811,19 @@ func Build(snap Snapshot) *Graph {
 		return id
 	}
 
-	// Index ExternalName Services BEFORE Entry route resolution so Ingress/Traefik/Contour
-	// routes targeting an ExternalName alias resolve cleanly, including bounded internal
-	// *.svc(.cluster.local) alias chains (max depth 4, cycle-safe, scope-respecting).
-	externalNameResolvedHost := make(map[string]string) // "ns/svcName" -> final external DNS host
+	// Wire ExternalName Services BEFORE Entry route resolution using precomputed alias/host resolution.
 	for _, svc := range snap.Services {
-		if svc.Type != "ExternalName" || strings.TrimSpace(svc.ExternalName) == "" {
+		if svc.Type != "ExternalName" {
 			continue
 		}
 		startKey := svc.Namespace + "/" + svc.Name
-		cur := svc
-		visited := map[string]bool{startKey: true}
-		for depth := 0; depth < 4; depth++ {
-			targetHost := strings.TrimSuffix(strings.TrimSpace(cur.ExternalName), ".")
-			if targetHost == "" {
-				break
+		if aliasKey := idx.externalNameAliasTarget[startKey]; aliasKey != "" {
+			for _, tid := range serviceToNodes[aliasKey] {
+				serviceToNodes[startKey] = appendUnique(serviceToNodes[startKey], tid)
 			}
-			// Check if ExternalName points to an in-cluster Service (internal alias).
-			if aliasSvc, ok := resolveClusterServiceHost(targetHost, cur.Namespace, svcByKey); ok {
-				if len(snap.ScopedNamespaces) > 0 && !snap.ScopedNamespaces[aliasSvc.Namespace] {
-					break
-				}
-				aliasKey := aliasSvc.Namespace + "/" + aliasSvc.Name
-				if visited[aliasKey] {
-					break // Cycle guard
-				}
-				visited[aliasKey] = true
-				if aliasSvc.Type == "ExternalName" && strings.TrimSpace(aliasSvc.ExternalName) != "" {
-					cur = aliasSvc
-					continue
-				}
-				for _, tid := range serviceToNodes[aliasKey] {
-					serviceToNodes[startKey] = appendUnique(serviceToNodes[startKey], tid)
-				}
-				break
-			}
-			// Explicit ExternalName DNS target: preserve valid private/internal DNS hosts
-			// (e.g. db.corp.internal, *.ec2.internal) while keeping readiness unknown.
-			if isValidExplicitExternalName(targetHost) {
-				extID := ensureExternalNode(targetHost, firstPort(svc.Ports), fmt.Sprintf("Kubernetes ExternalName Service (%s/%s -> %s)", svc.Namespace, svc.Name, targetHost))
-				externalNameResolvedHost[startKey] = targetHost
-				serviceToNodes[startKey] = appendUnique(serviceToNodes[startKey], extID)
-			}
-			break
+		} else if extHost := externalNameResolvedHost[startKey]; extHost != "" {
+			extID := ensureExternalNode(extHost, firstPort(svc.Ports), fmt.Sprintf("Kubernetes ExternalName Service (%s/%s -> %s)", svc.Namespace, svc.Name, extHost))
+			serviceToNodes[startKey] = appendUnique(serviceToNodes[startKey], extID)
 		}
 	}
 
@@ -829,10 +876,12 @@ func Build(snap Snapshot) *Graph {
 
 		label := entry.Name
 		primaryHost := ""
-		if len(entry.Hosts) > 0 {
-			primaryHost = strings.ToLower(strings.TrimSpace(entry.Hosts[0]))
-			if primaryHost != "" {
+		for _, rawH := range entry.Hosts {
+			h := strings.ToLower(strings.TrimSpace(rawH))
+			if h != "" && h != "*" {
+				primaryHost = h
 				label = primaryHost
+				break
 			}
 		}
 
@@ -975,10 +1024,14 @@ func Build(snap Snapshot) *Graph {
 					}
 				}
 				if !entry.Rejected {
-					for _, h := range entry.Hosts {
-						hl := strings.ToLower(strings.TrimSpace(h))
-						if hl != "" {
-							selfHostTargets[hl] = appendUnique(selfHostTargets[hl], targetID)
+					if th := strings.ToLower(strings.TrimSpace(t.Host)); th != "" && th != "*" {
+						selfHostTargets[th] = appendUnique(selfHostTargets[th], targetID)
+					} else {
+						for _, h := range entry.Hosts {
+							hl := strings.ToLower(strings.TrimSpace(h))
+							if hl != "" && hl != "*" {
+								selfHostTargets[hl] = appendUnique(selfHostTargets[hl], targetID)
+							}
 						}
 					}
 				}
@@ -1134,21 +1187,7 @@ func Build(snap Snapshot) *Graph {
 		if proto == "" {
 			proto = strings.ToUpper(f.Protocol)
 		}
-		health := ""
-		// ErrorRate in pkg/traffic is 5xx errors per second, so convert to ratio
-		// against RequestRate before applying percentage thresholds (1% / 5%).
-		// Leave health unset when RequestRate == 0 (L4 connection counters only).
-		if f.RequestRate > 0 {
-			health = "ok"
-			if f.ErrorRate > 0 {
-				errRatio := f.ErrorRate / f.RequestRate
-				if errRatio > 0.05 {
-					health = "error"
-				} else if errRatio > 0.01 {
-					health = "warning"
-				}
-			}
-		}
+		health := observedFlowHealth(f.RequestRate, f.ErrorRate)
 		ev := fmt.Sprintf("Observed via %s", firstNonEmpty(snap.TrafficSource, "traffic"))
 		if f.DirectionUnknown {
 			ev += " (direction unconfirmed)"
@@ -1248,14 +1287,20 @@ func Build(snap Snapshot) *Graph {
 					}
 					continue
 				}
-				// If the URL points to an in-cluster Ingress/HTTPRoute hostname of another service,
-				// wire directly to that in-cluster target (instead of dropping or creating a fake External).
-				if targets := selfHostTargets[strings.ToLower(cand.host)]; len(targets) > 0 && len(targets) <= 3 && envNameSignalsDependency(cand.envName) {
+				// If the URL points to an in-cluster Ingress/HTTPRoute hostname of another service
+				// (exact or single-label *.suffix wildcard), wire directly to that in-cluster target
+				// instead of dropping or creating a fake External.
+				candSignalsDep := envNameSignalsDependency(cand.envName) ||
+					(cand.configKey != "" && envNameSignalsDependency(normalizeConfigKeyToEnvName(cand.configKey)))
+				if targets := lookupSelfHostTargets(cand.host, selfHostTargets); len(targets) > 0 && len(targets) <= 3 && candSignalsDep {
 					proto := protocolForPort(cand.port, cand.scheme)
 					if proto == "" {
 						proto = "HTTPS"
 					}
 					ev := fmt.Sprintf("Env %s -> Ingress %s", cand.envName, cand.host)
+					if strings.HasPrefix(cand.envName, "ConfigMap ") {
+						ev = fmt.Sprintf("Mounted %s -> Ingress %s", cand.envName, cand.host)
+					}
 					for _, dstID := range targets {
 						if dstID != srcID {
 							addEdge(srcID, dstID, EdgeInferred, proto, cand.port, ev, nil)
@@ -1264,16 +1309,21 @@ func Build(snap Snapshot) *Graph {
 					continue
 				}
 				// External URL dependency:
-				// - From env vars: dependency-named env vars with any valid external host
+				// - From env vars: dependency-named env vars with any valid non-schema external host
 				// - From known URI annotations (e.g. KServe model storage URI): any valid external host
-				// - From mounted ConfigMap files or container command/args: only recognized external
-				//   cloud/SaaS hosts (avoids license/comment/download URLs like github.com)
+				// - From mounted ConfigMap structured key-value entries: custom domains when the config
+				//   key itself passes envNameSignalsDependency (excluding schema/docs hosts)
+				// - From unstructured mounted ConfigMaps or container command/args: only recognized
+				//   external cloud/SaaS hosts (avoids license/comment/download URLs like github.com)
 				isMountedCM := strings.HasPrefix(cand.envName, "ConfigMap ")
 				isAnnotation := strings.HasPrefix(cand.envName, "Annotation ")
 				isCmdOrArg := cand.envName == "arg" || cand.envName == "command"
-				allowExternal := (!isMountedCM && !isAnnotation && !isCmdOrArg && envNameSignalsDependency(cand.envName) && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
-					(isAnnotation && isValidExternalHost(cand.host, selfHosts, clusterNS)) ||
-					((isMountedCM || isCmdOrArg) && isValidExternalHost(cand.host, selfHosts, clusterNS) && isKnownExternalServiceHost(cand.host))
+				mountedKeyAllowsExternal := isMountedCM && cand.configKey != "" && envNameSignalsDependency(normalizeConfigKeyToEnvName(cand.configKey))
+				allowExternal := isValidExternalHost(cand.host, selfHosts, clusterNS) &&
+					((!isMountedCM && !isAnnotation && !isCmdOrArg && envNameSignalsDependency(cand.envName)) ||
+						isAnnotation ||
+						mountedKeyAllowsExternal ||
+						((isMountedCM || isCmdOrArg) && isKnownExternalServiceHost(cand.host)))
 				if srcNode.Layer != LayerPlatform && allowExternal {
 					extID := ensureExternalNode(cand.host, cand.port, fmt.Sprintf("Referenced by %s (%s)", srcNode.Name, cand.envName))
 					proto := protocolForPort(cand.port, cand.scheme)
@@ -1282,7 +1332,11 @@ func Build(snap Snapshot) *Graph {
 					}
 					ev := fmt.Sprintf("Env %s -> %s", cand.envName, cand.host)
 					if isMountedCM {
-						ev = fmt.Sprintf("Mounted %s -> %s", cand.envName, cand.host)
+						if cand.configKey != "" {
+							ev = fmt.Sprintf("Mounted %s (%s) -> %s", cand.envName, cand.configKey, cand.host)
+						} else {
+							ev = fmt.Sprintf("Mounted %s -> %s", cand.envName, cand.host)
+						}
 					} else if isAnnotation {
 						ev = fmt.Sprintf("%s -> %s", cand.envName, cand.host)
 					} else if cand.envName == "arg" {
@@ -1797,4 +1851,23 @@ func firstPort(ports []ServicePortInput) int {
 		return 0
 	}
 	return ports[0].Port
+}
+
+// observedFlowHealth maps observed request/error rates (errors per second / requests per second)
+// to "ok" (<=1%), "warning" (>1..5%), or "error" (>5%), returning "" when RequestRate <= 0
+// (L4 connection telemetry without L7 request-rate denominator).
+func observedFlowHealth(requestRate, errorRate float64) string {
+	if requestRate <= 0 {
+		return ""
+	}
+	if errorRate > 0 {
+		ratio := errorRate / requestRate
+		if ratio > 0.05 {
+			return "error"
+		}
+		if ratio > 0.01 {
+			return "warning"
+		}
+	}
+	return "ok"
 }

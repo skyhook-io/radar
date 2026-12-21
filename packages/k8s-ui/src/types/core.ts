@@ -241,6 +241,8 @@ export interface FeatureCapabilities {
   architecture?: boolean
   /** GET /api/architecture?signals=1 — opt-in Health & Changes and Entry & Policy lens signals. */
   architectureSignals?: boolean
+  /** GET /api/architecture/endpoints — compact structured ingress/outbound/cloud-identity inventory. */
+  architectureEndpoints?: boolean
   gitopsActionCapabilities?: boolean
   ownerAccessGrantReview?: boolean
   cloudClusterAccess?: boolean
