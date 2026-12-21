@@ -43,7 +43,8 @@ const (
 
 // MachineCPUs is the size of the cluster for vCPU counting: node
 // status.capacity.cpu in millicores, summed over every node except those
-// tainted node-role.kubernetes.io/control-plane or /master (any effect).
+// tainted node-role.kubernetes.io/control-plane or /master with effect
+// NoSchedule or NoExecute. When that would leave out every node, all count.
 //
 //   - EKS Fargate nodes count their capacity.
 //   - Virtual-kubelet nodes count the CPU requests of the pods scheduled on
@@ -87,8 +88,9 @@ const vClusterFakeNodeLabel = "vcluster.loft.sh/fake-node"
 // virtual cluster never carry it, so they count as real machines.
 const vClusterSyncedNodeLabel = "vcluster.loft.sh/managed-by"
 
-// controlPlaneTaintKeys: a node with a taint on either key, any effect, is a
-// dedicated control plane and is not counted. The label alone doesn't skip a
+// controlPlaneTaintKeys: a node with a NoSchedule or NoExecute taint on either
+// key is a dedicated control plane and is not counted (PreferNoSchedule still
+// lets workloads run there). The label alone doesn't skip a
 // node: an untainted control plane runs workloads.
 var controlPlaneTaintKeys = []string{
 	"node-role.kubernetes.io/control-plane",
@@ -106,7 +108,8 @@ const (
 
 func isControlPlaneTainted(node *corev1.Node) bool {
 	for _, taint := range node.Spec.Taints {
-		if slices.Contains(controlPlaneTaintKeys, taint.Key) {
+		if slices.Contains(controlPlaneTaintKeys, taint.Key) &&
+			(taint.Effect == corev1.TaintEffectNoSchedule || taint.Effect == corev1.TaintEffectNoExecute) {
 			return true
 		}
 	}
@@ -150,13 +153,16 @@ func countMachineCPUs(nodes []*corev1.Node, pods func() clusterPods) MachineCPUs
 	machines := 0
 	isVCluster := false
 	var hostNodes, virtualNodes []string
+	// Skipping the control plane must leave something counted: when every
+	// node is tainted, every node counts.
+	skipControlPlane := slices.ContainsFunc(nodes, func(n *corev1.Node) bool { return n != nil && !isControlPlaneTainted(n) })
 	for _, node := range nodes {
 		if node == nil {
 			continue
 		}
 		standIn := isVClusterStandIn(node)
 		isVCluster = isVCluster || standIn
-		if isControlPlaneTainted(node) {
+		if skipControlPlane && isControlPlaneTainted(node) {
 			continue
 		}
 		if isVirtualKubelet(node) && !standIn {

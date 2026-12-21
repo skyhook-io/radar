@@ -105,15 +105,32 @@ func TestCountMachineCPUsTable(t *testing.T) {
 			machines: 2,
 		},
 		{
-			name: "control plane taint with any effect is skipped, label or not",
+			name: "control plane with a NoSchedule or NoExecute taint is skipped, label or not",
 			nodes: []*corev1.Node{
 				machineNode(t, "cp-1", "4", "4", nil, corev1.Taint{Key: cpRoleKey, Effect: corev1.TaintEffectNoExecute}),
-				machineNode(t, "cp-2", "4", "4", cpLabel, corev1.Taint{Key: cpRoleKey, Effect: corev1.TaintEffectPreferNoSchedule}),
 				machineNode(t, "old-master", "4", "4", map[string]string{masterRoleKey: ""}, masterTaint),
 				machineNode(t, "w-1", "2", "2", nil),
 			},
 			millis:   2000,
 			machines: 1,
+		},
+		{
+			name: "control plane with a PreferNoSchedule taint counts",
+			nodes: []*corev1.Node{
+				machineNode(t, "cp-2", "4", "4", cpLabel, corev1.Taint{Key: cpRoleKey, Effect: corev1.TaintEffectPreferNoSchedule}),
+				machineNode(t, "w-1", "2", "2", nil),
+			},
+			millis:   6000,
+			machines: 2,
+		},
+		{
+			name: "every node tainted control plane: all count",
+			nodes: []*corev1.Node{
+				machineNode(t, "cp-1", "4", "4", cpLabel, cpTaint),
+				machineNode(t, "cp-2", "2", "2", nil, masterTaint),
+			},
+			millis:   6000,
+			machines: 2,
 		},
 		{
 			name: "control-plane label without the taint counts",
