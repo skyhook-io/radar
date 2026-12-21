@@ -20,8 +20,8 @@ const archMaxSince = 24 * time.Hour
 //
 // GET /api/architecture
 // Query params:
-//   - namespaces / namespace: comma-separated authorized namespace scope (defaults to caller's accessible namespaces)
-//   - includeTraffic: "false" or "0" skips passive traffic enrichment (default true)
+//   - namespaces (comma-separated, preferred) or namespace (single, legacy fallback): authorized namespace scope (defaults to caller's accessible namespaces)
+//   - includeTraffic: "false"/"0"/"no" skips passive traffic enrichment (default true)
 //   - since: Go duration for traffic lookback, quantized to {5m, 15m, 1h, 6h, 24h} (default 15m)
 //   - signals: "1" or "true" overlays per-user RBAC-gated pod health, NetworkPolicy posture, and 24h meaningful changes
 //
@@ -52,8 +52,7 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawIncludeTraffic := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("includeTraffic")))
-	includeTraffic := rawIncludeTraffic != "false" && rawIncludeTraffic != "0"
+	includeTraffic := parseBoolQueryParam(r.URL.Query().Get("includeTraffic"), true)
 	since := quantizeArchSince(r.URL.Query().Get("since"))
 
 	// Only enable ClusterRole-based operator detection when the caller is authorized
@@ -97,8 +96,8 @@ func (s *Server) handleArchitecture(w http.ResponseWriter, r *http.Request) {
 //
 // GET /api/architecture/endpoints
 // Query params:
-//   - namespaces / namespace: comma-separated authorized namespace scope
-//   - includeTraffic: "true" or "1" opts into passive traffic enrichment (default false)
+//   - namespaces (comma-separated, preferred) or namespace (single, legacy fallback): authorized namespace scope (defaults to caller's accessible namespaces)
+//   - includeTraffic: "true"/"1"/"yes" opts into passive traffic enrichment (default false)
 //   - since: Go duration for traffic lookback, quantized to {5m, 15m, 1h, 6h, 24h} (default 15m)
 func (s *Server) handleArchitectureEndpoints(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
@@ -118,32 +117,34 @@ func (s *Server) handleArchitectureEndpoints(w http.ResponseWriter, r *http.Requ
 	}
 
 	conn := k8s.BoundOrCurrent(r.Context())
-	cache := conn.ResourceCache()
-	if cache == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not ready")
-		return
-	}
 
 	// Default includeTraffic=false on /endpoints so fleet fan-out stays fast & safe unless caller opts in.
-	rawIncludeTraffic := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("includeTraffic")))
-	includeTraffic := rawIncludeTraffic == "true" || rawIncludeTraffic == "1"
+	includeTraffic := parseBoolQueryParam(r.URL.Query().Get("includeTraffic"), false)
 	since := quantizeArchSince(r.URL.Query().Get("since"))
 
 	canReadRBAC := s.canRead(r, "rbac.authorization.k8s.io", "clusterrolebindings", "", "list") &&
 		s.canRead(r, "rbac.authorization.k8s.io", "clusterroles", "", "list")
 
-	effectiveNS, blockedReason := archsvc.ResolveNamespaces(conn, namespaces)
 	var saScope archsvc.ServiceAccountReadScope
-	if blockedReason == "" {
-		saScope.ClusterWide, saScope.Namespaces = s.dashboardPolicyReadScope(r, effectiveNS, "", "serviceaccounts")
-	}
+	saScope.ClusterWide, saScope.Namespaces = s.dashboardPolicyReadScope(r, namespaces, "", "serviceaccounts")
 
-	resp, etag, jsonBytes, err := archsvc.BuildEndpointsEncoded(r.Context(), conn, namespaces, includeTraffic, since, nil, canReadRBAC, saScope)
+	resp, etag, jsonBytes, err := archsvc.BuildEndpointsEncoded(r.Context(), conn, namespaces, includeTraffic, since, canReadRBAC, saScope)
 	if err != nil {
 		s.writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	s.writeArchitectureEndpointsJSON(w, r, resp, etag, jsonBytes)
+}
+
+func parseBoolQueryParam(raw string, defaultVal bool) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1", "yes":
+		return true
+	case "false", "0", "no":
+		return false
+	default:
+		return defaultVal
+	}
 }
 
 func (s *Server) writeArchitectureEndpointsJSON(w http.ResponseWriter, r *http.Request, resp *architecture.EndpointsResponse, etag string, cachedJSON []byte) {

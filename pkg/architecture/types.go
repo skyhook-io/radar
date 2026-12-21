@@ -318,7 +318,8 @@ type WorkloadInput struct {
 	MountedConfigMaps      []string            // Volume-mounted ConfigMaps (e.g. application.yaml, nginx.conf)
 	MountedConfigMapKeys   map[string][]string // Optional per-ConfigMap key allowlist from volume items; absent/empty = all keys mounted
 	MountedSecrets         []string            // Volume-mounted Secret names only (zero values!)
-	ServiceAccountName     string              // PodSpec.ServiceAccountName (empty implies "default")
+	ServiceAccountName     string              // PodSpec.ServiceAccountName (empty implies "default" unless UsesWorkloadRef is true)
+	UsesWorkloadRef        bool                // True for Argo Rollouts delegating pod template to spec.workloadRef
 	ExplicitServices       []string            // Services explicitly named by strategy (e.g. Argo Rollouts canary/stable/active/preview)
 	HasClusterOperatorRBAC bool                // ServiceAccount holds cluster-scoped controller/operator ClusterRole
 	ClusterOperatorRole    string              // Name of the ClusterRole granting operator permissions
@@ -407,6 +408,8 @@ type EntryTarget struct {
 	// NonServiceRef is true for non-Service backends (e.g. TraefikService, cloud bucket)
 	// so they are never falsely flagged as a missing Kubernetes Service.
 	NonServiceRef bool
+	TargetGroup   string // API group for NonServiceRef targets (empty for core Services)
+	TargetKind    string // Kind for NonServiceRef targets (empty for core Services)
 }
 
 type FlowInput struct {

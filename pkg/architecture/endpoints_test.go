@@ -216,7 +216,7 @@ func TestBuildEndpoints_DistinctEntriesOutboundCloudIdentitiesAndCoverage(t *tes
 						{Name: "RAW_PRIV_IP_URL", Value: "http://10.12.0.5:8080"},
 						// Opaque Secret DB env var -> MUST NOT appear in outbound[], MUST count in uninspectedSecretWorkloads
 						{Name: "DATABASE_URL", SecretRef: "shop-db-secret", SecretKey: "url"},
-						// Exact non-secret cloud resource literal values (J11)
+						// Exact non-secret cloud resource literal values
 						{Name: "S3_BUCKET", Value: "acme-prod-uploads"},
 						{Name: "SQS_QUEUE_URL", Value: "https://sqs.us-east-1.amazonaws.com/123456789012/orders"},
 						{Name: "SNS_TOPIC_ARN", Value: "arn:aws:sns:us-east-1:123456789012:order-events"},
@@ -253,7 +253,7 @@ func TestBuildEndpoints_DistinctEntriesOutboundCloudIdentitiesAndCoverage(t *tes
 				},
 			}},
 		},
-		// Sole in-namespace Postgres StatefulSet (tests that builder.go:1335 sole-local-DB heuristic NEVER leaks into outbound[])
+		// Sole in-namespace Postgres StatefulSet (verifies sole-local-DB Secret heuristic NEVER leaks into outbound[])
 		{
 			Kind: "StatefulSet", Namespace: "shop", Name: "postgres", Status: "healthy",
 			ReadyReplicas: 1, DesiredReplicas: 1,
@@ -463,7 +463,7 @@ func TestBuildEndpoints_DistinctEntriesOutboundCloudIdentitiesAndCoverage(t *tes
 			len(stripe.Callers), stripe.TotalCallers, stripe.Truncated, stripe.Provider)
 	}
 
-	// 3. CloudIdentities (J11) checks.
+	// 3. CloudIdentities checks.
 	cidByKey := map[string]CloudIdentityRef{}
 	for _, cid := range ep.CloudIdentities {
 		cidByKey[cid.Kind+":"+cid.Identifier] = cid
@@ -729,5 +729,196 @@ func TestExternalSecret_StoreKindAndNamespaceDedupe(t *testing.T) {
 	}
 	if len(clRef.Workloads) != 1 || clRef.Workloads[0].Name != "svc-cluster-store" {
 		t.Fatalf("ClusterSecretStore entry must map only to svc-cluster-store, got %+v", clRef.Workloads)
+	}
+}
+
+func TestBuildEndpoints_WildcardSelfHostDefaultBackendTrafficAndOpaqueSecrets(t *testing.T) {
+	snap := Snapshot{
+		Workloads: []WorkloadInput{
+			{
+				Kind: "Deployment", Namespace: "shop", Name: "api", Status: "healthy",
+				PodLabels: map[string]string{"app": "api"},
+				Containers: []ContainerInput{{
+					Name:  "api",
+					Image: "acme/api:v1",
+					Env: []EnvInput{
+						// Matches wildcard Ingress host *.acme.io -> must be suppressed from outbound[]
+						{Name: "SELF_SUBDOMAIN_URL", Value: "https://internal.acme.io/v1"},
+						// Distinct external domain -> must still extract even though VirtualService has "*"
+						{Name: "PARTNER_API_URL", Value: "https://api.partner.io/v1"},
+					},
+					// Ordinary opaque K8s Secret imported via envFrom without ExternalSecret key metadata
+					EnvFromSecrets: []EnvFromRef{{Name: "opaque-app-env"}},
+				}},
+			},
+			{
+				Kind: "Deployment", Namespace: "shop", Name: "fallback", Status: "healthy",
+				PodLabels:  map[string]string{"app": "fallback"},
+				Containers: []ContainerInput{{Name: "app", Image: "acme/fallback:v1"}},
+			},
+			{
+				// Argo Rollout using spec.workloadRef (no inline pod template) must NOT inherit default SA IRSA role.
+				Kind: "Rollout", Namespace: "shop", Name: "ref-rollout", Status: "healthy",
+				UsesWorkloadRef: true,
+			},
+		},
+		Services: []ServiceInput{
+			{Namespace: "shop", Name: "api-svc", Type: "ClusterIP", Selector: map[string]string{"app": "api"}, Ports: []ServicePortInput{{Port: 8080}}},
+			{Namespace: "shop", Name: "fallback-svc", Type: "ClusterIP", Selector: map[string]string{"app": "fallback"}, Ports: []ServicePortInput{{Port: 8080}}},
+		},
+		Entries: []EntryInput{
+			// Ingress with BOTH a wildcard host rule AND a hostless defaultBackend (plus non-Service target).
+			{
+				Group: "networking.k8s.io", Kind: "Ingress", Namespace: "shop", Name: "wild-ing",
+				Hosts:  []string{"*.acme.io"},
+				HasTLS: true,
+				Targets: []EntryTarget{
+					{Host: "*.acme.io", ServiceNamespace: "shop", ServiceName: "api-svc", Port: 8080, Protocol: "HTTPS"},
+					{Host: "", ServiceNamespace: "shop", ServiceName: "fallback-svc", Port: 8080, Protocol: "HTTP"},
+				},
+			},
+			// Istio VirtualService with bare "*" host and Traefik non-Service target.
+			{
+				Group: "networking.istio.io", Kind: "VirtualService", Namespace: "shop", Name: "wild-vs",
+				Hosts: []string{"*"},
+				Targets: []EntryTarget{
+					{ServiceNamespace: "shop", ServiceName: "api-svc", Port: 8080},
+					{ServiceNamespace: "shop", ServiceName: "custom-ts", NonServiceRef: true, TargetGroup: "traefik.io", TargetKind: "TraefikService"},
+				},
+			},
+		},
+		ServiceAccountAnnotations: map[string]map[string]string{
+			"shop/default": {
+				"eks.amazonaws.com/role-arn": "arn:aws:iam::123456789012:role/shop-default",
+			},
+		},
+		Flows: []FlowInput{
+			// DirectionUnknown must be skipped from outbound[].
+			{
+				SourceKind: "Workload", SourceNamespace: "shop", SourceWorkload: "api", SourceWorkloadKind: "Deployment",
+				DestKind: "External", DestName: "unconfirmed.partner.io", Port: 443, Protocol: "TCP", Connections: 10,
+				DirectionUnknown: true,
+			},
+			// Unresolved source workload must be skipped (never invent Kind="Workload").
+			{
+				SourceKind: "Pod", SourceNamespace: "shop", SourceWorkload: "ghost-workload",
+				DestKind: "External", DestName: "ghost.partner.io", Port: 443, Protocol: "TCP", Connections: 5,
+			},
+			// Resolved source workload with confirmed direction -> included with Group="apps".
+			{
+				SourceKind: "Workload", SourceNamespace: "shop", SourceWorkload: "api", SourceWorkloadKind: "Deployment",
+				DestKind: "External", DestName: "confirmed.partner.io", Port: 443, Protocol: "TCP", Connections: 8, RequestRate: 10, ErrorRate: 0.2,
+			},
+		},
+		TrafficSource: "hubble",
+		TrafficStatus: "active",
+	}
+
+	ep := BuildEndpoints(snap)
+
+	// 1. Entries: wildcard *.acme.io, hostless Ingress defaultBackend (Host=""), and VirtualService Host="*" with non-Service Kind/Group.
+	var sawWildIng, sawDefaultBackend, sawWildVS bool
+	for _, e := range ep.Entries {
+		switch {
+		case e.Kind == "Ingress" && e.Host == "*.acme.io":
+			sawWildIng = true
+			if !e.Wildcard || len(e.Backends) != 1 || e.Backends[0].ServiceName != "api-svc" {
+				t.Fatalf("unexpected *.acme.io Ingress entry: %+v", e)
+			}
+			if e.Backends[0].Kind != "" || e.Backends[0].Group != "" {
+				t.Fatalf("core Service backend must omit Kind/Group, got %+v", e.Backends[0])
+			}
+			if len(e.Backends[0].Workloads) != 1 || e.Backends[0].Workloads[0].Group != "apps" {
+				t.Fatalf("expected Deployment workload Group=apps, got %+v", e.Backends[0].Workloads)
+			}
+		case e.Kind == "Ingress" && e.Host == "":
+			sawDefaultBackend = true
+			if len(e.Backends) != 1 || e.Backends[0].ServiceName != "fallback-svc" {
+				t.Fatalf("expected hostless Ingress defaultBackend -> fallback-svc, got %+v", e)
+			}
+		case e.Kind == "VirtualService" && e.Host == "*":
+			sawWildVS = true
+			if !e.Wildcard {
+				t.Fatalf("expected VirtualService '*' to set Wildcard=true")
+			}
+			var sawNonSvc bool
+			for _, b := range e.Backends {
+				if b.ServiceName == "custom-ts" && b.Kind == "TraefikService" && b.Group == "traefik.io" {
+					sawNonSvc = true
+				}
+			}
+			if !sawNonSvc {
+				t.Fatalf("expected non-Service backend Kind/Group on VirtualService, got %+v", e.Backends)
+			}
+		}
+	}
+	if !sawWildIng || !sawDefaultBackend || !sawWildVS {
+		t.Fatalf("missing expected entries: sawWildIng=%v sawDefaultBackend=%v sawWildVS=%v (%+v)", sawWildIng, sawDefaultBackend, sawWildVS, ep.Entries)
+	}
+
+	// 2. Outbound: internal.acme.io suppressed by *.acme.io; DirectionUnknown & unresolved flows dropped; partner & confirmed flow kept with Group="apps".
+	obByHost := map[string]OutboundEndpoint{}
+	for _, ob := range ep.Outbound {
+		obByHost[ob.Host] = ob
+	}
+	for _, forbidden := range []string{"internal.acme.io", "unconfirmed.partner.io", "ghost.partner.io"} {
+		if _, ok := obByHost[forbidden]; ok {
+			t.Fatalf("expected %q to be excluded from outbound[], got %+v", forbidden, obByHost[forbidden])
+		}
+	}
+	if ob, ok := obByHost["api.partner.io"]; !ok || len(ob.Callers) != 1 || ob.Callers[0].Group != "apps" {
+		t.Fatalf("expected api.partner.io called by apps/Deployment/api, got %+v (ok=%v)", ob, ok)
+	}
+	if ob, ok := obByHost["confirmed.partner.io"]; !ok || len(ob.Callers) != 1 || ob.Callers[0].Group != "apps" || ob.Callers[0].Observed == nil || ob.Callers[0].Observed.Health != "warning" {
+		t.Fatalf("expected confirmed.partner.io with Group=apps and warning health, got %+v (ok=%v)", ob, ok)
+	}
+
+	// 3. Opaque envFrom Secret without ExternalSecretKeys increments UninspectedSecretWorkloads.
+	if ep.Coverage.UninspectedSecretWorkloads != 1 {
+		t.Fatalf("expected uninspectedSecretWorkloads=1 for opaque envFrom Secret, got %d", ep.Coverage.UninspectedSecretWorkloads)
+	}
+
+	// 4. Rollout with UsesWorkloadRef must NOT inherit shop/default ServiceAccount IRSA role.
+	for _, cid := range ep.CloudIdentities {
+		if cid.Kind == "aws_iam_role" {
+			for _, wl := range cid.Workloads {
+				if wl.Name == "ref-rollout" {
+					t.Fatalf("workloadRef Rollout must not inherit default SA IRSA role: %+v", cid)
+				}
+			}
+		}
+	}
+}
+
+func TestExtractHostCandidates_DedupeAndUpgradeWithin32Cap(t *testing.T) {
+	// 40 keys referencing the same host (first 39 non-dependency, 40th dependency-signaling),
+	// followed by a second distinct host — must NOT exhaust the 32-candidate cap AND must
+	// upgrade configKey in place so both hosts extract cleanly.
+	var yamlLines strings.Builder
+	for i := 0; i < 39; i++ {
+		fmt.Fprintf(&yamlLines, "meta_%02d: https://repeat.prod.acme.io/v1\n", i)
+	}
+	yamlLines.WriteString("payments:\n  baseUrl: https://repeat.prod.acme.io/v1\n  finalUrl: https://final.prod.acme.io/v2\n")
+
+	snap := Snapshot{
+		Workloads: []WorkloadInput{{
+			Kind: "Deployment", Namespace: "shop", Name: "api", Status: "healthy",
+			MountedConfigMaps: []string{"big-cfg"},
+			Containers:        []ContainerInput{{Name: "app", Image: "acme/api:v1"}},
+		}},
+		ConfigMaps: map[string]map[string]string{
+			"shop/big-cfg": {
+				"application.yaml": yamlLines.String(),
+			},
+		},
+	}
+
+	ep := BuildEndpoints(snap)
+	hosts := map[string]bool{}
+	for _, ob := range ep.Outbound {
+		hosts[ob.Host] = true
+	}
+	if !hosts["repeat.prod.acme.io"] || !hosts["final.prod.acme.io"] {
+		t.Fatalf("expected both repeat.prod.acme.io (upgraded key) and final.prod.acme.io (within 32-cap), got %+v", ep.Outbound)
 	}
 }

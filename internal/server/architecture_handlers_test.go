@@ -321,9 +321,28 @@ func TestHandleArchitectureEndpoints_RBACAndDefaults(t *testing.T) {
 	if len(resp2.CloudIdentities) != 1 || resp2.CloudIdentities[0].Kind != "aws_iam_role" {
 		t.Fatalf("expected aws_iam_role cloud identity, got %+v", resp2.CloudIdentities)
 	}
+}
 
-	// 4. Verify advertisedFeatures() advertises ArchitectureEndpoints.
-	if !advertisedFeatures().ArchitectureEndpoints {
-		t.Fatalf("expected advertisedFeatures().ArchitectureEndpoints = true")
+func TestParseBoolQueryParam(t *testing.T) {
+	cases := []struct {
+		raw        string
+		defaultVal bool
+		want       bool
+	}{
+		{"", true, true},
+		{"", false, false},
+		{"true", false, true},
+		{"1", false, true},
+		{"YES", false, true},
+		{"false", true, false},
+		{"0", true, false},
+		{"no", true, false},
+		{"garbage", true, true},
+		{"garbage", false, false},
+	}
+	for _, tc := range cases {
+		if got := parseBoolQueryParam(tc.raw, tc.defaultVal); got != tc.want {
+			t.Errorf("parseBoolQueryParam(%q, %v) = %v, want %v", tc.raw, tc.defaultVal, got, tc.want)
+		}
 	}
 }

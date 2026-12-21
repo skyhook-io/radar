@@ -15,10 +15,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	archmodel "github.com/skyhook-io/radar/pkg/architecture"
 )
 
 func int32Ptr(v int32) *int32 { return &v }
@@ -734,9 +736,9 @@ func TestBuildEndpoints_CollectorIntegrationAndServiceAccountRBAC(t *testing.T) 
 	conn := k8s.Current()
 
 	// 1. Authorized SA caller receives IRSA + GKE Workload Identity, distinct Ingress + LB hosts, and not_requested traffic.
-	authResp, err := BuildEndpoints(context.Background(), conn, []string{"shop"}, false, 0, nil, false, ServiceAccountReadScope{Namespaces: []string{"shop"}})
+	authResp, _, _, err := BuildEndpointsEncoded(context.Background(), conn, []string{"shop"}, false, 0, false, ServiceAccountReadScope{Namespaces: []string{"shop"}})
 	if err != nil {
-		t.Fatalf("BuildEndpoints authorized failed: %v", err)
+		t.Fatalf("BuildEndpointsEncoded authorized failed: %v", err)
 	}
 	if !authResp.Coverage.ServiceAccountsComplete {
 		t.Fatalf("expected ServiceAccountsComplete=true, got %+v", authResp.Coverage)
@@ -778,9 +780,9 @@ func TestBuildEndpoints_CollectorIntegrationAndServiceAccountRBAC(t *testing.T) 
 	}
 
 	// 2. Denied SA caller MUST NOT receive SA annotations (even after memo warm-up!) and MUST get ServiceAccountsComplete=false + partial reason.
-	deniedResp, err := BuildEndpoints(context.Background(), conn, []string{"shop"}, false, 0, nil, false, ServiceAccountReadScope{})
+	deniedResp, _, _, err := BuildEndpointsEncoded(context.Background(), conn, []string{"shop"}, false, 0, false, ServiceAccountReadScope{})
 	if err != nil {
-		t.Fatalf("BuildEndpoints denied SA failed: %v", err)
+		t.Fatalf("BuildEndpointsEncoded denied SA failed: %v", err)
 	}
 	if deniedResp.Coverage.ServiceAccountsComplete {
 		t.Fatalf("expected ServiceAccountsComplete=false when SA access denied")
@@ -898,5 +900,219 @@ func TestBuildWorkloadInput_MountedConfigMapItems(t *testing.T) {
 	}
 	if _, restricted := wl.MountedConfigMapKeys["all-cm"]; restricted {
 		t.Fatalf("expected all-cm mounted without items in second volume to remain unrestricted, got %v", wl.MountedConfigMapKeys["all-cm"])
+	}
+}
+
+func TestServiceAccountReadScope_CacheKeyNoCollision(t *testing.T) {
+	emptyKey := ServiceAccountReadScope{}.cacheKey()
+	noneNSKey := ServiceAccountReadScope{Namespaces: []string{"none"}}.cacheKey()
+	allNSKey := ServiceAccountReadScope{Namespaces: []string{"all"}}.cacheKey()
+	clusterWideKey := ServiceAccountReadScope{ClusterWide: true}.cacheKey()
+
+	if emptyKey == noneNSKey {
+		t.Fatalf("empty scope key %q collided with namespace named 'none' key %q", emptyKey, noneNSKey)
+	}
+	if clusterWideKey == allNSKey {
+		t.Fatalf("ClusterWide scope key %q collided with namespace named 'all' key %q", clusterWideKey, allNSKey)
+	}
+	if emptyKey != "none" || clusterWideKey != "all" || noneNSKey != "ns:none" || allNSKey != "ns:all" {
+		t.Fatalf("unexpected cacheKeys: empty=%q cw=%q noneNS=%q allNS=%q", emptyKey, clusterWideKey, noneNSKey, allNSKey)
+	}
+	k1 := ServiceAccountReadScope{Namespaces: []string{"b", "a"}}.cacheKey()
+	k2 := ServiceAccountReadScope{Namespaces: []string{"a", "b"}}.cacheKey()
+	if k1 != k2 || k1 != "ns:a,b" {
+		t.Fatalf("expected order-independent ns:a,b, got %q vs %q", k1, k2)
+	}
+}
+
+func TestIngressTLSCoversHost_WildcardAndCatchAll(t *testing.T) {
+	tlsHosts := map[string]bool{
+		"exact.acme.io":  true,
+		"*.wild.acme.io": true,
+	}
+	if !tlsCoversHost(tlsHosts, false, "exact.acme.io") {
+		t.Errorf("expected exact.acme.io covered")
+	}
+	if !tlsCoversHost(tlsHosts, false, "api.wild.acme.io") {
+		t.Errorf("expected single-label api.wild.acme.io covered by *.wild.acme.io")
+	}
+	if tlsCoversHost(tlsHosts, false, "a.b.wild.acme.io") {
+		t.Errorf("multi-label a.b.wild.acme.io must NOT be covered by single-label *.wild.acme.io")
+	}
+	if tlsCoversHost(tlsHosts, false, "plain.acme.io") {
+		t.Errorf("plain.acme.io must NOT be covered without catch-all TLS")
+	}
+	if !tlsCoversHost(tlsHosts, true, "plain.acme.io") {
+		t.Errorf("expected catch-all empty-hosts TLS entry to cover plain.acme.io")
+	}
+}
+
+func TestCollectDynamicEntries_TLSAndMultiPortGatewayAndOpenShiftTargetPort(t *testing.T) {
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-svc", Namespace: "shop"},
+		Spec: corev1.ServiceSpec{
+			Type: corev1.ServiceTypeClusterIP,
+			Ports: []corev1.ServicePort{
+				{Name: "http", Port: 80, TargetPort: intstr.FromInt32(8080)},
+				{Name: "admin", Port: 9000, TargetPort: intstr.FromString("web-admin")},
+			},
+		},
+	}
+	useTestResourceCache(t, fake.NewSimpleClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
+		svc,
+	))
+	cache := k8s.Current().ResourceCache()
+
+	// 1. OpenShift targetPort resolution (numeric pod port -> Service port, named Service port, named TargetPort, unresolved).
+	if got := resolveServicePortForTargetPort(cache, "shop", "web-svc", int64(8080)); got != 80 {
+		t.Fatalf("numeric targetPort 8080 -> Service port = %d, want 80", got)
+	}
+	if got := resolveServicePortForTargetPort(cache, "shop", "web-svc", "http"); got != 80 {
+		t.Fatalf("named ServicePort 'http' -> Service port = %d, want 80", got)
+	}
+	if got := resolveServicePortForTargetPort(cache, "shop", "web-svc", "web-admin"); got != 9000 {
+		t.Fatalf("named TargetPort 'web-admin' -> Service port = %d, want 9000", got)
+	}
+	if got := resolveServicePortForTargetPort(cache, "shop", "web-svc", int64(9999)); got != 0 {
+		t.Fatalf("unresolved targetPort 9999 -> Service port = %d, want 0", got)
+	}
+
+	// 2. Gateway API multi-port same-Service destinations + non-Service backendRef.
+	httpRoute := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "gateway.networking.k8s.io/v1",
+			"kind":       "HTTPRoute",
+			"metadata":   map[string]any{"name": "multi-port", "namespace": "shop"},
+			"spec": map[string]any{
+				"hostnames": []any{"api.acme.io"},
+				"rules": []any{
+					map[string]any{"backendRefs": []any{
+						map[string]any{"name": "web-svc", "port": int64(80)},
+						map[string]any{"name": "web-svc", "port": int64(9000)},
+						map[string]any{"group": "storage.example.com", "kind": "Bucket", "name": "assets"},
+					}},
+				},
+			},
+		},
+	}
+	gwTargets := extractGatewayBackendTargets(httpRoute, "HTTP")
+	if len(gwTargets) != 3 {
+		t.Fatalf("expected 3 Gateway targets (2 ports on web-svc + 1 non-Service Bucket), got %+v", gwTargets)
+	}
+	var saw80, saw9000, sawBucket bool
+	for _, tgt := range gwTargets {
+		if !tgt.NonServiceRef && tgt.ServiceName == "web-svc" && tgt.Port == 80 {
+			saw80 = true
+		}
+		if !tgt.NonServiceRef && tgt.ServiceName == "web-svc" && tgt.Port == 9000 {
+			saw9000 = true
+		}
+		if tgt.NonServiceRef && tgt.TargetGroup == "storage.example.com" && tgt.TargetKind == "Bucket" && tgt.ServiceName == "assets" {
+			sawBucket = true
+		}
+	}
+	if !saw80 || !saw9000 || !sawBucket {
+		t.Fatalf("missing expected Gateway targets: saw80=%v saw9000=%v sawBucket=%v (%+v)", saw80, saw9000, sawBucket, gwTargets)
+	}
+
+	// 3. Traefik IngressRoute with spec.tls + Contour HTTPProxy with spec.virtualhost.tls + OpenShift Route.
+	traefikGVR := schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}
+	contourGVR := schema.GroupVersionResource{Group: "projectcontour.io", Version: "v1", Resource: "httpproxies"}
+	ocpRouteGVR := schema.GroupVersionResource{Group: "route.openshift.io", Version: "v1", Resource: "routes"}
+
+	traefikObj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "traefik.io/v1alpha1",
+		"kind":       "IngressRoute",
+		"metadata":   map[string]any{"name": "tls-route", "namespace": "shop"},
+		"spec": map[string]any{
+			"tls": map[string]any{"secretName": "acme-cert"},
+			"routes": []any{map[string]any{
+				"match": "Host(`tls.acme.io`)",
+				"services": []any{
+					map[string]any{"name": "web-svc", "port": int64(80)},
+					map[string]any{"kind": "TraefikService", "name": "missing-ts"},
+				},
+			}},
+		},
+	}}
+	contourObj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "projectcontour.io/v1",
+		"kind":       "HTTPProxy",
+		"metadata":   map[string]any{"name": "contour-tls", "namespace": "shop"},
+		"spec": map[string]any{
+			"virtualhost": map[string]any{
+				"fqdn": "contour.acme.io",
+				"tls":  map[string]any{"secretName": "contour-cert"},
+			},
+			"routes": []any{map[string]any{
+				"services": []any{map[string]any{"name": "web-svc", "port": int64(80)}},
+			}},
+		},
+	}}
+	ocpObj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "route.openshift.io/v1",
+		"kind":       "Route",
+		"metadata":   map[string]any{"name": "ocp-web", "namespace": "shop"},
+		"spec": map[string]any{
+			"host": "ocp.acme.io",
+			"tls":  map[string]any{"termination": "edge"},
+			"port": map[string]any{"targetPort": int64(8080)},
+			"to":   map[string]any{"kind": "Service", "name": "web-svc"},
+		},
+	}}
+
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{
+			traefikGVR:  "IngressRouteList",
+			contourGVR:  "HTTPProxyList",
+			ocpRouteGVR: "RouteList",
+		},
+		traefikObj, contourObj, ocpObj,
+	)
+	resources := []k8s.APIResource{
+		{Group: "traefik.io", Version: "v1alpha1", Kind: "IngressRoute", Name: "ingressroutes", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: "projectcontour.io", Version: "v1", Kind: "HTTPProxy", Name: "httpproxies", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: "route.openshift.io", Version: "v1", Kind: "Route", Name: "routes", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	}
+	if err := k8s.InitTestDynamicResourceCache(dyn, resources); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	dc := k8s.GetDynamicResourceCache()
+	for _, gvr := range []schema.GroupVersionResource{traefikGVR, contourGVR, ocpRouteGVR} {
+		if err := dc.EnsureWatching(gvr); err != nil {
+			t.Fatalf("EnsureWatching %v: %v", gvr, err)
+		}
+		if !dc.WaitForSync(gvr, 5*time.Second) {
+			t.Fatalf("cache did not sync %v", gvr)
+		}
+	}
+
+	var snap archmodel.Snapshot
+	collectDynamicEntries(context.Background(), cache, map[string]bool{"shop": true}, &snap)
+	byKind := map[string]archmodel.EntryInput{}
+	for _, e := range snap.Entries {
+		byKind[e.Kind] = e
+	}
+
+	tr, ok := byKind["IngressRoute"]
+	if !ok || !tr.HasTLS || len(tr.Targets) != 2 || tr.Targets[0].Protocol != "HTTPS" {
+		t.Fatalf("expected Traefik IngressRoute with HasTLS=true and target Protocol=HTTPS, got %+v (ok=%v)", tr, ok)
+	}
+	if !tr.Targets[1].NonServiceRef || tr.Targets[1].TargetKind != "TraefikService" || tr.Targets[1].TargetGroup != "traefik.io" {
+		t.Fatalf("expected unresolved TraefikService target to record TargetKind/TargetGroup, got %+v", tr.Targets[1])
+	}
+
+	cp, ok := byKind["HTTPProxy"]
+	if !ok || !cp.HasTLS {
+		t.Fatalf("expected Contour HTTPProxy with HasTLS=true, got %+v (ok=%v)", cp, ok)
+	}
+
+	ocp, ok := byKind["Route"]
+	if !ok || !ocp.HasTLS || len(ocp.Targets) != 1 || ocp.Targets[0].Port != 80 {
+		t.Fatalf("expected OpenShift Route resolving targetPort 8080 -> Service port 80, got %+v (ok=%v)", ocp, ok)
 	}
 }

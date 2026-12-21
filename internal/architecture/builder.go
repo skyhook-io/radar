@@ -396,10 +396,17 @@ func collectArchitectureSnapshot(
 					continue
 				}
 				hasTLS := len(ing.Spec.TLS) > 0
+				hasCatchAllTLS := false
 				tlsHosts := make(map[string]bool)
 				for _, t := range ing.Spec.TLS {
+					if len(t.Hosts) == 0 {
+						hasCatchAllTLS = true
+						continue
+					}
 					for _, th := range t.Hosts {
-						tlsHosts[strings.ToLower(strings.TrimSpace(th))] = true
+						if norm := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(th), ".")); norm != "" {
+							tlsHosts[norm] = true
+						}
 					}
 				}
 				var hosts []string
@@ -414,7 +421,7 @@ func collectArchitectureSnapshot(
 						continue
 					}
 					proto := "HTTP"
-					if hasTLS && (len(tlsHosts) == 0 || tlsHosts[strings.ToLower(strings.TrimSpace(rule.Host))]) {
+					if hasTLS && tlsCoversHost(tlsHosts, hasCatchAllTLS, rule.Host) {
 						proto = "HTTPS"
 					}
 					for _, p := range rule.HTTP.Paths {
@@ -433,7 +440,7 @@ func collectArchitectureSnapshot(
 				}
 				if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil {
 					proto := "HTTP"
-					if hasTLS {
+					if hasTLS && hasCatchAllTLS {
 						proto = "HTTPS"
 					}
 					targets = append(targets, archmodel.EntryTarget{
@@ -1001,4 +1008,25 @@ func namespaceLookup(namespaces []string) map[string]bool {
 		set[ns] = true
 	}
 	return set
+}
+
+// tlsCoversHost reports whether an Ingress spec.tls block covers host via a catch-all
+// TLS entry (empty hosts), exact match, or single-label wildcard (*.suffix) per RFC 6125.
+func tlsCoversHost(tlsHosts map[string]bool, hasCatchAllTLS bool, host string) bool {
+	if hasCatchAllTLS {
+		return true
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	if tlsHosts[h] {
+		return true
+	}
+	if dot := strings.IndexByte(h, '.'); dot > 0 && dot < len(h)-1 {
+		if tlsHosts["*"+h[dot:]] {
+			return true
+		}
+	}
+	return false
 }

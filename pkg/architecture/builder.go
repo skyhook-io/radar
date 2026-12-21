@@ -50,11 +50,12 @@ func Build(snap Snapshot) *Graph {
 
 	// Collect all Ingress/Gateway hosts so we never misclassify the app's own
 	// public URL in an env var as an external third-party dependency.
+	// Skip bare "*" catch-all hosts so they never shadow external dependencies.
 	selfHosts := make(map[string]bool)
 	for _, entry := range snap.Entries {
 		for _, h := range entry.Hosts {
-			h = strings.ToLower(strings.TrimSpace(h))
-			if h != "" {
+			h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+			if h != "" && h != "*" {
 				selfHosts[h] = true
 			}
 		}
@@ -701,19 +702,7 @@ func Build(snap Snapshot) *Graph {
 				// Recompute health from merged RequestRate & ErrorRate totals so multi-flow
 				// edges never inherit stale first-observation health, and stay unset when
 				// no request-rate telemetry is available (L4 connections only).
-				if acc.edge.Observed.RequestRate > 0 {
-					acc.edge.Observed.Health = "ok"
-					if acc.edge.Observed.ErrorRate > 0 {
-						ratio := acc.edge.Observed.ErrorRate / acc.edge.Observed.RequestRate
-						if ratio > 0.05 {
-							acc.edge.Observed.Health = "error"
-						} else if ratio > 0.01 {
-							acc.edge.Observed.Health = "warning"
-						}
-					}
-				} else {
-					acc.edge.Observed.Health = ""
-				}
+				acc.edge.Observed.Health = observedFlowHealth(acc.edge.Observed.RequestRate, acc.edge.Observed.ErrorRate)
 			}
 		}
 	}
@@ -829,10 +818,12 @@ func Build(snap Snapshot) *Graph {
 
 		label := entry.Name
 		primaryHost := ""
-		if len(entry.Hosts) > 0 {
-			primaryHost = strings.ToLower(strings.TrimSpace(entry.Hosts[0]))
-			if primaryHost != "" {
+		for _, rawH := range entry.Hosts {
+			h := strings.ToLower(strings.TrimSpace(rawH))
+			if h != "" && h != "*" {
+				primaryHost = h
 				label = primaryHost
+				break
 			}
 		}
 
@@ -975,12 +966,12 @@ func Build(snap Snapshot) *Graph {
 					}
 				}
 				if !entry.Rejected {
-					if th := strings.ToLower(strings.TrimSpace(t.Host)); th != "" {
+					if th := strings.ToLower(strings.TrimSpace(t.Host)); th != "" && th != "*" {
 						selfHostTargets[th] = appendUnique(selfHostTargets[th], targetID)
 					} else {
 						for _, h := range entry.Hosts {
 							hl := strings.ToLower(strings.TrimSpace(h))
-							if hl != "" {
+							if hl != "" && hl != "*" {
 								selfHostTargets[hl] = appendUnique(selfHostTargets[hl], targetID)
 							}
 						}
@@ -1138,21 +1129,7 @@ func Build(snap Snapshot) *Graph {
 		if proto == "" {
 			proto = strings.ToUpper(f.Protocol)
 		}
-		health := ""
-		// ErrorRate in pkg/traffic is 5xx errors per second, so convert to ratio
-		// against RequestRate before applying percentage thresholds (1% / 5%).
-		// Leave health unset when RequestRate == 0 (L4 connection counters only).
-		if f.RequestRate > 0 {
-			health = "ok"
-			if f.ErrorRate > 0 {
-				errRatio := f.ErrorRate / f.RequestRate
-				if errRatio > 0.05 {
-					health = "error"
-				} else if errRatio > 0.01 {
-					health = "warning"
-				}
-			}
-		}
+		health := observedFlowHealth(f.RequestRate, f.ErrorRate)
 		ev := fmt.Sprintf("Observed via %s", firstNonEmpty(snap.TrafficSource, "traffic"))
 		if f.DirectionUnknown {
 			ev += " (direction unconfirmed)"
@@ -1815,4 +1792,23 @@ func firstPort(ports []ServicePortInput) int {
 		return 0
 	}
 	return ports[0].Port
+}
+
+// observedFlowHealth maps observed request/error rates (errors per second / requests per second)
+// to "ok" (<=1%), "warning" (>1..5%), or "error" (>5%), returning "" when RequestRate <= 0
+// (L4 connection telemetry without L7 request-rate denominator).
+func observedFlowHealth(requestRate, errorRate float64) string {
+	if requestRate <= 0 {
+		return ""
+	}
+	if errorRate > 0 {
+		ratio := errorRate / requestRate
+		if ratio > 0.05 {
+			return "error"
+		}
+		if ratio > 0.01 {
+			return "warning"
+		}
+	}
+	return "ok"
 }

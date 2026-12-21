@@ -322,11 +322,8 @@ func parseSchemeAuthority(auth string) (string, int, bool) {
 // from a workload's non-secret environment variables, referenced ConfigMaps, and args.
 func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]string) []hostCandidate {
 	var out []hostCandidate
-	seen := map[string]bool{}
+	seenIdx := map[string]int{}
 	addWithKey := func(host string, port int, scheme, envName, configKey, raw string) {
-		if len(out) >= maxHostCandidatesPerWorkload {
-			return
-		}
 		h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 		if h == "" || len(h) < 2 {
 			return
@@ -334,11 +331,22 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 		if h == "localhost" || h == "0.0.0.0" || strings.HasPrefix(h, "127.") || h == "::1" {
 			return
 		}
-		key := fmt.Sprintf("%s|%d|%s|%s", h, port, envName, configKey)
-		if seen[key] {
+		key := fmt.Sprintf("%s|%d|%s", h, port, envName)
+		if idx, exists := seenIdx[key]; exists {
+			// Upgrade configKey in place if a later structured entry signals a dependency
+			// while the previously recorded one did not, without consuming another cap slot.
+			if configKey != "" && (out[idx].configKey == "" || (!envNameSignalsDependency(out[idx].configKey) && envNameSignalsDependency(configKey))) {
+				out[idx].configKey = configKey
+			}
+			if out[idx].scheme == "" && scheme != "" {
+				out[idx].scheme = strings.ToLower(scheme)
+			}
 			return
 		}
-		seen[key] = true
+		if len(out) >= maxHostCandidatesPerWorkload {
+			return
+		}
+		seenIdx[key] = len(out)
 		out = append(out, hostCandidate{
 			host:      h,
 			port:      port,
@@ -533,9 +541,6 @@ func extractHostCandidates(w WorkloadInput, configMaps map[string]map[string]str
 			}
 			if entries, ok := parseStructuredConfigEntries(fileKey, cleanedBody); ok {
 				for _, entry := range entries {
-					if len(out) >= maxHostCandidatesPerWorkload {
-						break
-					}
 					normKey := normalizeConfigKeyToEnvName(entry.key)
 					if isCredentialEnvName(normKey) || isBlockedDisplayEnvName(normKey) {
 						continue
@@ -984,6 +989,28 @@ func isPrivateDNSHost(host string) bool {
 	return false
 }
 
+// hostMatchesEntryHosts reports whether host matches any declared cluster entry host
+// in selfHosts by exact match or single-label wildcard (*.suffix). Bare "*" entries are
+// never treated as matching arbitrary hosts.
+func hostMatchesEntryHosts(host string, selfHosts map[string]bool) bool {
+	if len(selfHosts) == 0 {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "*" {
+		return false
+	}
+	if selfHosts[h] {
+		return true
+	}
+	if dot := strings.IndexByte(h, '.'); dot > 0 && dot < len(h)-1 {
+		if selfHosts["*"+h[dot:]] {
+			return true
+		}
+	}
+	return false
+}
+
 // classifyOutboundHost validates an outbound host for /api/architecture/endpoints and
 // returns its hostScope ("public" or "private"). Tagged private DNS (.internal, .corp,
 // .ec2.internal, .local) is permitted ONLY when allowPrivateDNS is true (explicit
@@ -994,7 +1021,7 @@ func classifyOutboundHost(host string, allowPrivateDNS bool, selfHosts map[strin
 	if h == "" || !strings.Contains(h, ".") || h == "localhost" {
 		return "", false
 	}
-	if selfHosts[h] || isSchemaOrDocsHost(h) {
+	if hostMatchesEntryHosts(h, selfHosts) || isSchemaOrDocsHost(h) {
 		return "", false
 	}
 	if ip := net.ParseIP(h); ip != nil {
@@ -1057,7 +1084,7 @@ func isValidExternalHost(host string, selfHosts map[string]bool, clusterNS map[s
 	if h == "" || !strings.Contains(h, ".") {
 		return false
 	}
-	if selfHosts[h] {
+	if hostMatchesEntryHosts(h, selfHosts) {
 		return false
 	}
 	if ip := net.ParseIP(h); ip != nil {

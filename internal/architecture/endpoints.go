@@ -13,11 +13,12 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	archmodel "github.com/skyhook-io/radar/pkg/architecture"
-	"github.com/skyhook-io/radar/pkg/rbac"
 )
 
 // ServiceAccountReadScope captures the caller's authorized core/v1 ServiceAccount
 // list scope so AWS IRSA / GCP Workload Identity annotations never cross RBAC boundaries.
+// The zero value grants no ServiceAccount access (annotations omitted and
+// Coverage.ServiceAccountsComplete reported as false).
 type ServiceAccountReadScope struct {
 	ClusterWide bool
 	Namespaces  []string
@@ -25,14 +26,14 @@ type ServiceAccountReadScope struct {
 
 func (s ServiceAccountReadScope) cacheKey() string {
 	if s.ClusterWide {
-		return "*"
+		return "all"
 	}
 	if len(s.Namespaces) == 0 {
 		return "none"
 	}
 	sorted := append([]string(nil), s.Namespaces...)
 	sort.Strings(sorted)
-	return strings.Join(sorted, ",")
+	return "ns:" + strings.Join(sorted, ",")
 }
 
 type endpointsMemoEntry struct {
@@ -47,7 +48,6 @@ type endpointsInflightCall struct {
 	resp      *archmodel.EndpointsResponse
 	etag      string
 	jsonBytes []byte
-	err       error
 }
 
 var (
@@ -71,21 +71,6 @@ func ComputeEndpointsETag(resp *archmodel.EndpointsResponse) string {
 	return fmt.Sprintf(`W/"arch-ep-%x"`, h.Sum(nil)[:12])
 }
 
-// BuildEndpoints builds the compact structured EndpointsResponse for a connection and namespace scope.
-func BuildEndpoints(
-	ctx context.Context,
-	conn *k8s.Connection,
-	namespaces []string,
-	includeTraffic bool,
-	since time.Duration,
-	rbacIdx *rbac.Index,
-	canReadRBAC bool,
-	saScope ServiceAccountReadScope,
-) (*archmodel.EndpointsResponse, error) {
-	resp, _, _, err := BuildEndpointsEncoded(ctx, conn, namespaces, includeTraffic, since, rbacIdx, canReadRBAC, saScope)
-	return resp, err
-}
-
 // BuildEndpointsEncoded builds, memoizes, and pre-encodes EndpointsResponse with a weak ETag.
 func BuildEndpointsEncoded(
 	ctx context.Context,
@@ -93,7 +78,6 @@ func BuildEndpointsEncoded(
 	namespaces []string,
 	includeTraffic bool,
 	since time.Duration,
-	rbacIdx *rbac.Index,
 	canReadRBAC bool,
 	saScope ServiceAccountReadScope,
 ) (*archmodel.EndpointsResponse, string, []byte, error) {
@@ -125,9 +109,13 @@ func BuildEndpointsEncoded(
 
 	sortedNS := append([]string(nil), namespaces...)
 	sort.Strings(sortedNS)
+	sinceKey := ""
+	if includeTraffic {
+		sinceKey = since.String()
+	}
 	memoKey := fmt.Sprintf("%s#%d|%p|%s|%t|%s|%t|sa:%s",
 		conn.ID(), conn.ClientGeneration(), cache,
-		strings.Join(sortedNS, ","), includeTraffic, since.String(), canReadRBAC, saScope.cacheKey(),
+		strings.Join(sortedNS, ","), includeTraffic, sinceKey, canReadRBAC, saScope.cacheKey(),
 	)
 
 	now := time.Now()
@@ -140,7 +128,7 @@ func BuildEndpointsEncoded(
 		endpointsMemoMu.Unlock()
 		select {
 		case <-inflight.done:
-			return inflight.resp, inflight.etag, inflight.jsonBytes, inflight.err
+			return inflight.resp, inflight.etag, inflight.jsonBytes, nil
 		case <-ctx.Done():
 			return nil, "", nil, ctx.Err()
 		}
@@ -156,16 +144,14 @@ func BuildEndpointsEncoded(
 		builtResp *archmodel.EndpointsResponse
 		builtETag string
 		builtJSON []byte
-		builtErr  error
 	)
 	defer func() {
 		call.resp = builtResp
 		call.etag = builtETag
 		call.jsonBytes = builtJSON
-		call.err = builtErr
 		endpointsMemoMu.Lock()
 		delete(endpointsInflight, memoKey)
-		if builtErr == nil && builtResp != nil && builtResp.Coverage.TrafficStatus != "error" {
+		if builtResp != nil && builtResp.Coverage.TrafficStatus != "error" {
 			if len(endpointsMemoData) >= archMaxMemoItems {
 				t := time.Now()
 				for k, v := range endpointsMemoData {
@@ -198,7 +184,7 @@ func BuildEndpointsEncoded(
 		close(call.done)
 	}()
 
-	snap := collectArchitectureSnapshot(buildCtx, conn, cache, namespaces, includeTraffic, since, rbacIdx, canReadRBAC, true, saScope)
+	snap := collectArchitectureSnapshot(buildCtx, conn, cache, namespaces, includeTraffic, since, nil, canReadRBAC, true, saScope)
 	builtResp = archmodel.BuildEndpoints(snap)
 	if builtResp != nil {
 		builtETag = ComputeEndpointsETag(builtResp)

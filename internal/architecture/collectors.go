@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -231,25 +232,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			if raw, ok, _ := unstructured.NestedStringSlice(u.Object, "spec", "hostnames"); ok {
 				hosts = raw
 			}
-			var targets []archmodel.EntryTarget
-			seenTarget := map[string]bool{}
-			for _, ref := range configrefs.GatewayRouteBackendServices(u) {
-				if ref.Ref.Name == "" {
-					continue
-				}
-				port := extractGatewayBackendPort(u, ref.Ref.Namespace, ref.Ref.Name)
-				k := fmt.Sprintf("%s/%s:%d", ref.Ref.Namespace, ref.Ref.Name, port)
-				if seenTarget[k] {
-					continue
-				}
-				seenTarget[k] = true
-				targets = append(targets, archmodel.EntryTarget{
-					ServiceNamespace: ref.Ref.Namespace,
-					ServiceName:      ref.Ref.Name,
-					Port:             port,
-					Protocol:         gatewayRouteProto[routeKind],
-				})
-			}
+			targets := extractGatewayBackendTargets(u, gatewayRouteProto[routeKind])
 			if len(targets) > 0 {
 				routeStatus, routeAccepted, routeRejected := extractGatewayRouteStatusAndRejected(u)
 				snap.Entries = append(snap.Entries, archmodel.EntryInput{
@@ -268,7 +251,9 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	}
 
 	// 2. Istio VirtualService — ONLY external gateway-bound ones (never internal "mesh"-only rules).
-	if vss, err := listArchDynamic(ctx, cache, "VirtualService", "networking.istio.io"); err == nil {
+	if vss, err := listArchDynamic(ctx, cache, "VirtualService", "networking.istio.io"); err != nil {
+		noteDynamicReadError("VirtualService", err, snap)
+	} else {
 		for _, u := range vss {
 			if !nsAllowed(allowedNS, u.GetNamespace()) {
 				continue
@@ -286,8 +271,11 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			}
 			rawHosts, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "hosts")
 			var hosts []string
+			seenHost := map[string]bool{}
 			for _, h := range rawHosts {
-				if h != "" && h != "*" {
+				h = strings.TrimSpace(h)
+				if h != "" && !seenHost[h] {
+					seenHost[h] = true
 					hosts = append(hosts, h)
 				}
 			}
@@ -358,16 +346,24 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				}
 				seenTraefik[key] = true
 
+				// Detect spec.tls BEFORE populating targets so IngressRoute with TLS emits "HTTPS"
+				// instead of hardcoded "HTTP" shadowing HasTLS.
+				_, hasTLS, _ := unstructured.NestedMap(u.Object, "spec", "tls")
+				routeProto := traefikRouteProto[routeKind]
+				if routeKind == "IngressRoute" && hasTLS {
+					routeProto = "HTTPS"
+				}
+
 				var hosts []string
 				hostSeen := map[string]bool{}
 				var targets []archmodel.EntryTarget
 				seenTarget := map[string]bool{}
 
-				addTraefikTarget := func(host, svcNS, svcName string, port int, nonSvc bool) {
+				addTraefikTarget := func(host, svcNS, svcName string, port int, nonSvc bool, targetGroup, targetKind string) {
 					if svcName == "" {
 						return
 					}
-					k := fmt.Sprintf("%s|%t|%s/%s:%d", host, nonSvc, svcNS, svcName, port)
+					k := fmt.Sprintf("%s|%t|%s|%s|%s/%s:%d", host, nonSvc, targetGroup, targetKind, svcNS, svcName, port)
 					if seenTarget[k] {
 						return
 					}
@@ -377,8 +373,10 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 						ServiceNamespace: svcNS,
 						ServiceName:      svcName,
 						Port:             port,
-						Protocol:         traefikRouteProto[routeKind],
+						Protocol:         routeProto,
 						NonServiceRef:    nonSvc,
+						TargetGroup:      targetGroup,
+						TargetKind:       targetKind,
 					})
 				}
 				var expandTraefikService func(obj *unstructured.Unstructured, host string, visited map[string]bool, depth int)
@@ -401,7 +399,12 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 							}
 						}
 						nonSvc := ref.Ref.Kind != "" && ref.Ref.Kind != "Service"
-						addTraefikTarget(host, ref.Ref.Namespace, ref.Ref.Name, 0, nonSvc)
+						var tg, tk string
+						if nonSvc {
+							tg = ref.Ref.Group
+							tk = ref.Ref.Kind
+						}
+						addTraefikTarget(host, ref.Ref.Namespace, ref.Ref.Name, 0, nonSvc, tg, tk)
 					}
 				}
 
@@ -416,7 +419,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 						routeHostSeen := map[string]bool{}
 						for _, m := range reTraefikHost.FindAllStringSubmatch(match, -1) {
 							h := strings.TrimSpace(m[1])
-							if h != "" && h != "*" {
+							if h != "" {
 								if !hostSeen[h] {
 									hostSeen[h] = true
 									hosts = append(hosts, h)
@@ -461,7 +464,14 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 										}
 									}
 									nonSvc := sKind != "" && sKind != "Service"
-									addTraefikTarget(hb, sNS, sName, sPort, nonSvc)
+									var tg, tk string
+									if nonSvc {
+										tk = sKind
+										if sKind == "TraefikService" {
+											tg = group
+										}
+									}
+									addTraefikTarget(hb, sNS, sName, sPort, nonSvc, tg, tk)
 								}
 							}
 						}
@@ -471,7 +481,6 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					expandTraefikService(u, "", map[string]bool{}, 0)
 				}
 				if len(targets) > 0 {
-					_, hasTLS, _ := unstructured.NestedMap(u.Object, "spec", "tls")
 					snap.Entries = append(snap.Entries, archmodel.EntryInput{
 						Group:     group,
 						Kind:      routeKind,
@@ -489,7 +498,9 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	// 4. Contour HTTPProxy (projectcontour.io): emit Public Entries only for root
 	// HTTPProxies (those with spec.virtualhost.fqdn) and recursively expand spec.includes
 	// delegated child HTTPProxies so cross-namespace routes stay attached to their host.
-	if proxies, err := listArchDynamic(ctx, cache, "HTTPProxy", "projectcontour.io"); err == nil {
+	if proxies, err := listArchDynamic(ctx, cache, "HTTPProxy", "projectcontour.io"); err != nil {
+		noteDynamicReadError("HTTPProxy", err, snap)
+	} else {
 		proxyByKey := make(map[string]*unstructured.Unstructured, len(proxies))
 		for _, u := range proxies {
 			if !nsAllowed(allowedNS, u.GetNamespace()) {
@@ -505,6 +516,8 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 			if fqdn == "" {
 				continue
 			}
+			tlsMap, hasTLS, _ := unstructured.NestedMap(u.Object, "spec", "virtualhost", "tls")
+			hasTLS = hasTLS && len(tlsMap) > 0
 			var targets []archmodel.EntryTarget
 			seenTarget := map[string]bool{}
 			visitedProxy := map[string]bool{u.GetNamespace() + "/" + u.GetName(): true}
@@ -528,15 +541,22 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 						}
 					}
 					nonSvc := ref.Ref.Kind != "" && ref.Ref.Kind != "Service"
-					k := ref.Ref.Kind + "/" + ref.Ref.Namespace + "/" + ref.Ref.Name
+					k := ref.Ref.Group + "/" + ref.Ref.Kind + "/" + ref.Ref.Namespace + "/" + ref.Ref.Name
 					if seenTarget[k] {
 						continue
 					}
 					seenTarget[k] = true
+					var tg, tk string
+					if nonSvc {
+						tg = ref.Ref.Group
+						tk = ref.Ref.Kind
+					}
 					targets = append(targets, archmodel.EntryTarget{
 						ServiceNamespace: ref.Ref.Namespace,
 						ServiceName:      ref.Ref.Name,
 						NonServiceRef:    nonSvc,
+						TargetGroup:      tg,
+						TargetKind:       tk,
 					})
 				}
 			}
@@ -549,6 +569,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					Name:      u.GetName(),
 					Hosts:     []string{fqdn},
 					Targets:   targets,
+					HasTLS:    hasTLS,
 				})
 			}
 		}
@@ -616,7 +637,9 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 	}
 
 	// 6. OpenShift Route (route.openshift.io): spec.host / status.ingress[].host + spec.to / alternateBackends.
-	if routes, err := listArchDynamic(ctx, cache, "Route", "route.openshift.io"); err == nil {
+	if routes, err := listArchDynamic(ctx, cache, "Route", "route.openshift.io"); err != nil {
+		noteDynamicReadError("Route", err, snap)
+	} else {
 		for _, u := range routes {
 			ns := u.GetNamespace()
 			if !nsAllowed(allowedNS, ns) {
@@ -640,12 +663,7 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 				proto = "HTTPS"
 			}
 			path, _, _ := unstructured.NestedString(u.Object, "spec", "path")
-			var port int
-			if rawPort, ok, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "port", "targetPort"); ok {
-				if p, okInt := rawPort.(int64); okInt && p > 0 {
-					port = int(p)
-				}
-			}
+			rawTargetPort, _, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "port", "targetPort")
 			var targets []archmodel.EntryTarget
 			seenTarget := map[string]bool{}
 			addRouteTarget := func(m map[string]any) {
@@ -660,13 +678,21 @@ func collectDynamicEntries(ctx context.Context, cache *k8s.ResourceCache, allowe
 					return
 				}
 				seenTarget[k] = true
+				var svcPort int
+				var tk string
+				if nonSvc {
+					tk = kind
+				} else {
+					svcPort = resolveServicePortForTargetPort(cache, ns, name, rawTargetPort)
+				}
 				targets = append(targets, archmodel.EntryTarget{
 					ServiceNamespace: ns,
 					ServiceName:      name,
-					Port:             port,
+					Port:             svcPort,
 					Protocol:         proto,
 					Path:             path,
 					NonServiceRef:    nonSvc,
+					TargetKind:       tk,
 				})
 			}
 			if toMap, ok, _ := unstructured.NestedMap(u.Object, "spec", "to"); ok {
@@ -846,12 +872,17 @@ func extractGatewayRouteStatusAndRejected(route *unstructured.Unstructured) (sta
 	return "", false, rejected
 }
 
-func extractGatewayBackendPort(route *unstructured.Unstructured, targetNS, svcName string) int {
+// extractGatewayBackendTargets collects every distinct (backendRef, port) destination
+// directly from spec.rules[].backendRefs[] so multi-port references to the same Service
+// are all preserved and non-Service backendRefs retain their API group and kind.
+func extractGatewayBackendTargets(route *unstructured.Unstructured, proto string) []archmodel.EntryTarget {
 	rules, ok, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
 	if !ok {
-		return 0
+		return nil
 	}
 	routeNS := route.GetNamespace()
+	var targets []archmodel.EntryTarget
+	seen := map[string]bool{}
 	for _, r := range rules {
 		rm, ok := r.(map[string]any)
 		if !ok {
@@ -867,15 +898,90 @@ func extractGatewayBackendPort(route *unstructured.Unstructured, targetNS, svcNa
 				continue
 			}
 			name, _, _ := unstructured.NestedString(bm, "name")
-			bns, _, _ := unstructured.NestedString(bm, "namespace")
-			if bns == "" {
-				bns = routeNS
+			if name == "" {
+				continue
 			}
-			if name == svcName && (targetNS == "" || bns == targetNS) {
-				port, _, _ := unstructured.NestedInt64(bm, "port")
-				if port > 0 {
-					return int(port)
+			bns := configrefs.GatewayRefNamespace(bm, routeNS)
+			var port int
+			if rawPort, hasP, _ := unstructured.NestedFieldNoCopy(bm, "port"); hasP {
+				switch p := rawPort.(type) {
+				case int64:
+					if p > 0 {
+						port = int(p)
+					}
+				case int:
+					if p > 0 {
+						port = p
+					}
+				case float64:
+					if p > 0 {
+						port = int(p)
+					}
 				}
+			}
+			isSvc := configrefs.GatewayBackendIsService(bm)
+			var targetGroup, targetKind string
+			if !isSvc {
+				targetGroup, _ = bm["group"].(string)
+				targetKind, _ = bm["kind"].(string)
+			}
+			k := fmt.Sprintf("%t|%s|%s|%s/%s:%d", !isSvc, targetGroup, targetKind, bns, name, port)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			targets = append(targets, archmodel.EntryTarget{
+				ServiceNamespace: bns,
+				ServiceName:      name,
+				Port:             port,
+				Protocol:         proto,
+				NonServiceRef:    !isSvc,
+				TargetGroup:      targetGroup,
+				TargetKind:       targetKind,
+			})
+		}
+	}
+	return targets
+}
+
+// resolveServicePortForTargetPort resolves an OpenShift Route spec.port.targetPort
+// (numeric pod targetPort or named Service port/targetPort) against the referenced
+// core/v1 Service and returns the matching ServicePort.Port (never the raw pod port).
+// Returns 0 when the Service is unavailable or no port matches.
+func resolveServicePortForTargetPort(cache *k8s.ResourceCache, ns, svcName string, rawTargetPort any) int {
+	if rawTargetPort == nil || cache == nil || cache.Services() == nil || svcName == "" {
+		return 0
+	}
+	svc, err := cache.Services().Services(ns).Get(svcName)
+	if err != nil || svc == nil {
+		return 0
+	}
+	var wantInt int
+	var wantStr string
+	switch v := rawTargetPort.(type) {
+	case int64:
+		wantInt = int(v)
+	case int:
+		wantInt = v
+	case float64:
+		wantInt = int(v)
+	case string:
+		wantStr = strings.TrimSpace(v)
+	default:
+		return 0
+	}
+	if wantInt > 0 {
+		for _, sp := range svc.Spec.Ports {
+			if int(sp.TargetPort.IntVal) == wantInt || (sp.TargetPort.IntVal == 0 && sp.TargetPort.StrVal == "" && int(sp.Port) == wantInt) {
+				return int(sp.Port)
+			}
+		}
+		return 0
+	}
+	if wantStr != "" {
+		for _, sp := range svc.Spec.Ports {
+			if sp.Name == wantStr || sp.TargetPort.StrVal == wantStr {
+				return int(sp.Port)
 			}
 		}
 	}
@@ -1078,17 +1184,8 @@ func collectArgoRollouts(
 				if !ok {
 					continue
 				}
-				if k, _ := im["key"].(string); k != "" {
-					exists := false
-					for _, prev := range cmSelectedKeys[name] {
-						if prev == k {
-							exists = true
-							break
-						}
-					}
-					if !exists {
-						cmSelectedKeys[name] = append(cmSelectedKeys[name], k)
-					}
+				if k, _ := im["key"].(string); k != "" && !slices.Contains(cmSelectedKeys[name], k) {
+					cmSelectedKeys[name] = append(cmSelectedKeys[name], k)
 				}
 			}
 		}
@@ -1139,8 +1236,14 @@ func collectArgoRollouts(
 				mountedCMKeys[cmName] = keys
 			}
 		}
+		workloadRefName, _, _ := unstructured.NestedString(r.Object, "spec", "workloadRef", "name")
+		usesWorkloadRef := workloadRefName != ""
 		saName, _, _ := unstructured.NestedString(r.Object, "spec", "template", "spec", "serviceAccountName")
-		hasOpRBAC, opRole := saOpCheck.check(ns, saName)
+		var hasOpRBAC bool
+		var opRole string
+		if saName != "" || !usesWorkloadRef {
+			hasOpRBAC, opRole = saOpCheck.check(ns, saName)
+		}
 		managedBy := extractManagedBy(r)
 		snap.Workloads = append(snap.Workloads, archmodel.WorkloadInput{
 			Kind:                   "Rollout",
@@ -1158,6 +1261,7 @@ func collectArgoRollouts(
 			MountedConfigMapKeys:   mountedCMKeys,
 			MountedSecrets:         mountedSecrets,
 			ServiceAccountName:     saName,
+			UsesWorkloadRef:        usesWorkloadRef,
 			HasHPA:                 hpaTargets[ns+"/Rollout/"+r.GetName()],
 			ManagedBy:              managedBy,
 			HasClusterOperatorRBAC: hasOpRBAC,
