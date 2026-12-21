@@ -445,3 +445,67 @@ describe('NamespacePicker Only button', () => {
     })
   })
 })
+
+
+describe('NamespacePicker pinned namespaces', () => {
+  const scope = {
+    ...baseScope,
+    actives: ['team-a'],
+    accessibleNamespaces: ['team-a', 'team-b', 'team-c'],
+  }
+
+  const checkboxNames = () =>
+    [...document.querySelectorAll('label')]
+      .filter(label => label.querySelector('input[type="checkbox"]'))
+      .map(label => label.querySelector('.truncate')?.textContent?.trim())
+
+  const checkedNames = () =>
+    [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+      .filter(input => input.checked)
+      .map(input => input.closest('label')?.querySelector('.truncate')?.textContent?.trim())
+
+  it('lists pinned namespaces first and leaves the selection alone when pinning', async () => {
+    const onApply = vi.fn()
+    const onTogglePinned = vi.fn()
+    await renderOpen(scope, { pinnedNamespaces: ['team-c'], onTogglePinned })
+
+    expect(checkboxNames()).toEqual(['team-c', 'team-a', 'team-b'])
+    const pin = document.querySelector<HTMLButtonElement>('button[aria-label="Pin team-b to top"]')!
+    expect(pin.getAttribute('aria-pressed')).toBe('false')
+    await act(async () => { pin.click() })
+
+    expect(onTogglePinned).toHaveBeenCalledWith('team-b')
+    expect(onApply).not.toHaveBeenCalled()
+    expect(checkedNames()).toEqual(['team-a'])
+    expect(document.querySelector('button[aria-label="Pin team-b to top"]')).not.toBeNull()
+  })
+
+  it('shows a filled pin on a pinned row', async () => {
+    await renderOpen(scope, { pinnedNamespaces: ['team-c'], onTogglePinned: vi.fn() })
+    const pinned = document.querySelector<HTMLButtonElement>('button[aria-label="Unpin team-c from top"]')!
+    expect(pinned.getAttribute('aria-pressed')).toBe('true')
+    expect(pinned.querySelector('svg')?.getAttribute('class')).toContain('fill-current')
+  })
+
+  it('pins rows first in the cache-scoped namespace list too', async () => {
+    const onTogglePinned = vi.fn()
+    await renderOpen(
+      {
+        ...scope,
+        cacheScoped: true,
+        namespaceRescope: true,
+        cacheScopeNamespace: 'team-a',
+      },
+      { pinnedNamespaces: ['team-c'], onTogglePinned },
+    )
+
+    const radioNames = [...document.querySelectorAll('label')]
+      .filter(label => label.querySelector('input[type="radio"]'))
+      .map(label => label.textContent?.trim())
+    expect(radioNames[0]).toContain('team-c')
+
+    const pin = document.querySelector<HTMLButtonElement>('button[aria-label="Pin team-b to top"]')!
+    await act(async () => { pin.click() })
+    expect(onTogglePinned).toHaveBeenCalledWith('team-b')
+  })
+})

@@ -8,6 +8,7 @@ import {
   useImperativeHandle,
 } from 'react'
 import { ChevronDown, Check, FolderOpen, Loader2, Search, Server, X } from 'lucide-react'
+import { PinButton } from '../ui/PinButton'
 import { ClusterName } from '../ui/ClusterName'
 import { Input } from '../ui/Input'
 import { MiddleEllipsis } from '../ui/MiddleEllipsis'
@@ -29,6 +30,8 @@ export interface ClusterSwitcherItem {
    *  chip surfaces unconditionally when present. */
   sourceLabel?: string
   group?: { key: string; label?: string }
+  /** Pinned rows are grouped first in a Pinned section. */
+  pinned?: boolean
   disabled?: boolean
   status?: StatusTone
   /** Hard navigation target. Takes precedence over the parent's `onSelect`. */
@@ -55,6 +58,8 @@ export interface ClusterSwitcherProps {
   currentSourceLabel?: string
   items: ClusterSwitcherItem[]
   onSelect?: (item: ClusterSwitcherItem) => void
+  /** Show a pin toggle on each row when supplied. */
+  onTogglePinned?: (item: ClusterSwitcherItem) => void
   searchable?: boolean
   showGroupHeaders?: boolean
   showCurrentBullet?: boolean
@@ -93,6 +98,7 @@ export const ClusterSwitcher = forwardRef<ClusterSwitcherHandle, ClusterSwitcher
   currentSourceLabel,
   items,
   onSelect,
+  onTogglePinned,
   searchable = true,
   showGroupHeaders = true,
   showCurrentBullet = true,
@@ -134,14 +140,21 @@ export const ClusterSwitcher = forwardRef<ClusterSwitcherHandle, ClusterSwitcher
         item.group?.label?.toLowerCase().includes(q)
       )
     }
+    const matching = items.filter(matches)
+    const pinned = matching.filter((item) => item.pinned)
+    const unpinned = matching.filter((item) => !item.pinned)
+    const result: { key: string; label?: string; items: ClusterSwitcherItem[] }[] = []
+    if (pinned.length > 0) {
+      result.push({ key: '__pinned__', label: 'Pinned', items: pinned })
+    }
     const map = new Map<string, { key: string; label?: string; items: ClusterSwitcherItem[] }>()
-    for (const item of items) {
-      if (!matches(item)) continue
+    for (const item of unpinned) {
       const key = item.group?.key ?? ''
       if (!map.has(key)) map.set(key, { key, label: item.group?.label, items: [] })
       map.get(key)!.items.push(item)
     }
-    return Array.from(map.values())
+    result.push(...map.values())
+    return result
   }, [items, search])
 
   const flat = useMemo(() => groups.flatMap(g => g.items), [groups])
@@ -339,91 +352,101 @@ export const ClusterSwitcher = forwardRef<ClusterSwitcherHandle, ClusterSwitcher
                     const idx = indexById.get(item.id) ?? -1
                     const isCurrent = item.id === currentId
                     return (
-                      <button
-                        type="button"
+                      <div
                         key={item.id}
-                        data-highlighted={idx === highlightedIndex}
-                        onClick={() => select(item)}
                         onMouseEnter={() => setHighlightedIndex(idx)}
-                        disabled={(isCurrent && !currentSelectable) || item.disabled}
-                        title={item.title}
-                        className={`
-                          w-full flex items-center gap-2 px-3 py-2 text-left transition-colors
-                          ${isCurrent
+                        className={`flex items-center transition-colors ${
+                          isCurrent
                             ? `selection${currentSelectable ? ' cursor-pointer' : ''}`
                             : idx === highlightedIndex
-                              ? 'bg-theme-hover cursor-pointer'
-                              : 'hover:bg-theme-hover cursor-pointer'}
-                          disabled:opacity-50
-                        `}
+                              ? 'bg-theme-hover'
+                              : 'hover:bg-theme-hover'
+                        }`}
                       >
-                        <div className="shrink-0 w-4 h-4 flex items-center justify-center">
-                          {isCurrent ? (
-                            <Check className="w-3.5 h-3.5 selection-text" />
-                          ) : showCurrentBullet ? (
-                            <div className="w-1.5 h-1.5 rounded-full bg-theme-text-tertiary/30" />
-                          ) : null}
-                        </div>
-                        {item.status && (
-                          <span className="shrink-0">
-                            <StatusDot tone={item.status} />
-                          </span>
-                        )}
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            {/* No tooltip on row names — each row already
-                                renders the raw context inline below the
-                                name (item.secondary), so the hover tooltip
-                                would just repeat what's already visible. */}
-                            <ClusterName
-                              name={item.name}
-                              noTooltip
-                              className={`text-sm font-medium flex-1 ${
-                                isCurrent
-                                  ? 'selection-text'
-                                  : item.disabled
-                                    ? 'text-theme-text-tertiary'
-                                    : 'text-theme-text-primary'
-                              }`}
-                            />
-                            {item.nameQualifier && (
-                              <span
-                                className="shrink-0 max-w-[120px] truncate text-xs font-normal text-theme-text-tertiary"
-                                title={item.nameQualifier}
+                        <button
+                          type="button"
+                          data-highlighted={idx === highlightedIndex}
+                          onClick={() => select(item)}
+                          disabled={(isCurrent && !currentSelectable) || item.disabled}
+                          title={item.title}
+                          className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-left disabled:opacity-50"
+                        >
+                          <div className="shrink-0 w-4 h-4 flex items-center justify-center">
+                            {isCurrent ? (
+                              <Check className="w-3.5 h-3.5 selection-text" />
+                            ) : showCurrentBullet ? (
+                              <div className="w-1.5 h-1.5 rounded-full bg-theme-text-tertiary/30" />
+                            ) : null}
+                          </div>
+                          {item.status && (
+                            <span className="shrink-0">
+                              <StatusDot tone={item.status} />
+                            </span>
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              {/* No tooltip on row names — each row already
+                                  renders the raw context inline below the
+                                  name (item.secondary), so the hover tooltip
+                                  would just repeat what's already visible. */}
+                              <ClusterName
+                                name={item.name}
+                                noTooltip
+                                className={`text-sm font-medium flex-1 ${
+                                  isCurrent
+                                    ? 'selection-text'
+                                    : item.disabled
+                                      ? 'text-theme-text-tertiary'
+                                      : 'text-theme-text-primary'
+                                }`}
+                              />
+                              {item.nameQualifier && (
+                                <span
+                                  className="shrink-0 max-w-[120px] truncate text-xs font-normal text-theme-text-tertiary"
+                                  title={item.nameQualifier}
+                                >
+                                  {item.nameQualifier}
+                                </span>
+                              )}
+                              {item.badge && (
+                                <span className="shrink-0 text-[10px] text-theme-text-tertiary bg-theme-elevated px-1 rounded">
+                                  {item.badge}
+                                </span>
+                              )}
+                            </div>
+                            {item.sourceLabel && (
+                              // Source chip lives on its own line under the
+                              // name so long folder paths get the full row
+                              // width to render via MiddleEllipsis. Inline
+                              // would steal width from the name and force
+                              // both to truncate.
+                              <div
+                                className="flex items-center gap-0.5 text-[10px] text-theme-text-tertiary opacity-80 mt-0.5"
+                                title={`From kubeconfig: ${item.sourceLabel}`}
                               >
-                                {item.nameQualifier}
-                              </span>
+                                <FolderOpen className="w-2.5 h-2.5 shrink-0" />
+                                <MiddleEllipsis text={item.sourceLabel} className="font-mono" />
+                              </div>
                             )}
-                            {item.badge && (
-                              <span className="shrink-0 text-[10px] text-theme-text-tertiary bg-theme-elevated px-1 rounded">
-                                {item.badge}
-                              </span>
+                            {item.secondary && (
+                              <div
+                                className="text-[10px] text-theme-text-tertiary opacity-70 truncate mt-0.5"
+                                title={item.secondary}
+                              >
+                                {item.secondary}
+                              </div>
                             )}
                           </div>
-                          {item.sourceLabel && (
-                            // Source chip lives on its own line under the
-                            // name so long folder paths get the full row
-                            // width to render via MiddleEllipsis. Inline
-                            // would steal width from the name and force
-                            // both to truncate.
-                            <div
-                              className="flex items-center gap-0.5 text-[10px] text-theme-text-tertiary opacity-80 mt-0.5"
-                              title={`From kubeconfig: ${item.sourceLabel}`}
-                            >
-                              <FolderOpen className="w-2.5 h-2.5 shrink-0" />
-                              <MiddleEllipsis text={item.sourceLabel} className="font-mono" />
-                            </div>
-                          )}
-                          {item.secondary && (
-                            <div
-                              className="text-[10px] text-theme-text-tertiary opacity-70 truncate mt-0.5"
-                              title={item.secondary}
-                            >
-                              {item.secondary}
-                            </div>
-                          )}
-                        </div>
-                      </button>
+                        </button>
+                        {onTogglePinned && (
+                          <PinButton
+                            pinned={item.pinned === true}
+                            label={item.pinned ? `Unpin ${item.name} from top` : `Pin ${item.name} to top`}
+                            onClick={() => onTogglePinned(item)}
+                            className="mr-1"
+                          />
+                        )}
+                      </div>
                     )
                   })}
                 </div>

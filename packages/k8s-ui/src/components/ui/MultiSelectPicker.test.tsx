@@ -56,6 +56,17 @@ describe('MultiSelectPicker', () => {
     expect(only).toContain('any-pointer-coarse:opacity-100')
   })
 
+
+  it('shows pin toggles only when supplied, with a filled state for pinned rows', () => {
+    expect(render()).not.toContain('to top')
+
+    const html = render({ pinnedItems: new Set(['Pod']), onTogglePinned: () => {} })
+    expect(html.match(/aria-label="Pin [^"]+ to top"/g)).toHaveLength(KINDS.length - 1)
+    expect(html).toContain('aria-label="Unpin Pod from top"')
+    expect(html).toContain('aria-pressed="true"')
+    expect(html).toContain('fill-current')
+  })
+
   it('shows the filter input above the threshold and hides it below', () => {
     const shown = render()
     expect(shown).toContain('placeholder="Filter kinds"')
