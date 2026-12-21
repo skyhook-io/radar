@@ -97,7 +97,7 @@ func TestUntrustedCertificateJoinStatus(t *testing.T) {
 	}
 
 	wsURL := "wss" + strings.TrimPrefix(hub.URL, "https") + "/agent"
-	_, err = dial(context.Background(), Config{URL: wsURL, Token: "rhc", ClusterID: "c"}, false)
+	_, err = dial(context.Background(), Config{URL: wsURL, Token: "rhc", ClusterID: "c"}, false, nil)
 	if got := tunnelJoinStatus(err, wsURL, false); got.Phase != JoinUnreachable || !got.UntrustedCert || !got.TokenMode {
 		t.Fatalf("tunnel: %+v (%v)", got, err)
 	}

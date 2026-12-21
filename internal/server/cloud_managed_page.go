@@ -124,7 +124,7 @@ func cloudManagedViewFor(st cloud.JoinStatus, clusters func() string) cloudManag
 	case cloud.JoinPlanLimit:
 		return open(cloudManagedView{
 			Title:  "Radar Cloud has no room for this cluster",
-			Lead:   "Your organization reached the cluster limit of its Radar Cloud plan or license, so this cluster can't join.",
+			Lead:   "Your organization reached a limit of its Radar Cloud plan or license, so this cluster can't join.",
 			Next:   "An owner can upgrade the plan or remove a cluster in Radar Cloud. " + retries,
 			Latest: true,
 		}, "Open Radar Cloud")
