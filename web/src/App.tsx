@@ -2102,7 +2102,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (lastPoppedArchKeyRef.current === location.key) return
     const savedNodeId = archReturnSelectionByKeyRef.current.get(location.key)
     if (savedNodeId) {
-      archReturnSelectionByKeyRef.current.delete(location.key)
       lastPoppedArchKeyRef.current = location.key
       archRestoreNonceRef.current += 1
       setRestoreArchSelection({ nodeId: savedNodeId, nonce: archRestoreNonceRef.current })
@@ -2238,28 +2237,55 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   }, [])
 
   // Scope topology to an Architecture component/domain K8s neighborhood when active.
-  // While SSE hands over (or catches up to cross-namespace seeds on large clusters),
-  // prefer React Query's cached `/api/topology` (populated by ArchK8sAnatomy) if the
-  // live stream hasn't delivered any matching seed yet so ELK lays out on frame 1.
+  // During initial SSE handover, prefer React Query's cached `/api/topology` (populated
+  // by ArchK8sAnatomy) only while waiting for the first live snapshot matching this
+  // scope entry. As soon as either a live snapshot contains a matching seed OR a fresh
+  // live snapshot arrives after entering the scope, switch permanently to the live
+  // stream so a workload deleted before or during drill-down is never resurrected.
+  const scopeHandoverRef = useRef<{
+    key: string
+    initialDisplayed: Topology | null
+    complete: boolean
+  } | null>(null)
   const scopedTopology = useMemo((): Topology | null => {
-    if (!archK8sScope) return displayedTopology
-    const cachedTopology =
-      queryClient.getQueryData<Topology>([
-        'topology',
-        getApiBase(),
-        archK8sScope.namespaces,
-        'resources',
-        false,
-      ]) ?? null
+    if (!archK8sScope) {
+      scopeHandoverRef.current = null
+      return displayedTopology
+    }
+    const scopeInstanceKey = `${location.key}|${archK8sScope.kind}:${archK8sScope.label}`
     const liveHasSeed =
       displayedTopology !== null &&
       seedNodeIds(displayedTopology, archK8sScope.seeds).length > 0
-    const sourceTopology = liveHasSeed
-      ? displayedTopology
-      : (cachedTopology ?? displayedTopology)
+    if (!scopeHandoverRef.current || scopeHandoverRef.current.key !== scopeInstanceKey) {
+      scopeHandoverRef.current = {
+        key: scopeInstanceKey,
+        initialDisplayed: displayedTopology,
+        complete: liveHasSeed,
+      }
+    } else if (
+      !scopeHandoverRef.current.complete &&
+      (liveHasSeed ||
+        (displayedTopology !== null && displayedTopology !== scopeHandoverRef.current.initialDisplayed))
+    ) {
+      scopeHandoverRef.current.complete = true
+    }
+    const handoverComplete = scopeHandoverRef.current.complete
+    const cachedTopology = handoverComplete
+      ? null
+      : (queryClient.getQueryData<Topology>([
+          'topology',
+          getApiBase(),
+          archK8sScope.namespaces,
+          'resources',
+          false,
+        ]) ?? null)
+    const sourceTopology =
+      liveHasSeed || handoverComplete
+        ? displayedTopology
+        : (cachedTopology ?? displayedTopology)
     if (!sourceTopology) return null
     return scopeTopologyToArchK8sScope(sourceTopology, archK8sScope)
-  }, [displayedTopology, archK8sScope, queryClient])
+  }, [displayedTopology, archK8sScope, location.key, queryClient])
 
   // Filter topology based on visible kinds (uses displayedTopology which respects pause)
   const filteredTopology = useMemo((): Topology | null => {
