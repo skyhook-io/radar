@@ -389,16 +389,13 @@ function filterPodGroupNodeForOwners(
   if (matchingPods.length === 0) return null
   if (matchingPods.length === rawPods.length) return node
 
-  let healthy = 0
-  let degraded = 0
-  let unhealthy = 0
+  const counts = summarizeAnatomyPods(
+    matchingPods.map((p) => ({ status: normalizeHealthStatus(p.status) })),
+    null,
+  )!
   let totalRestarts = 0
   let statusIssue = ''
   for (const p of matchingPods) {
-    const st = normalizeHealthStatus(p.status)
-    if (st === 'degraded') degraded++
-    else if (st === 'unhealthy' || st === 'unknown') unhealthy++
-    else healthy++
     if (typeof p.restarts === 'number') totalRestarts += p.restarts
     if (!statusIssue && typeof p.statusIssue === 'string' && p.statusIssue) {
       statusIssue = p.statusIssue
@@ -406,17 +403,17 @@ function filterPodGroupNodeForOwners(
   }
 
   const nextStatus: HealthStatus =
-    unhealthy > 0 ? 'unhealthy' : degraded > 0 ? 'degraded' : 'healthy'
+    counts.unhealthy > 0 ? 'unhealthy' : counts.degraded > 0 ? 'degraded' : 'healthy'
 
   return {
     ...node,
     status: nextStatus,
     data: {
       ...node.data,
-      podCount: matchingPods.length,
-      healthy,
-      degraded,
-      unhealthy,
+      podCount: counts.total,
+      healthy: counts.healthy,
+      degraded: counts.degraded,
+      unhealthy: counts.unhealthy,
       totalRestarts,
       statusIssue,
       pods: matchingPods,
@@ -783,7 +780,6 @@ export function buildComponentK8sAnatomy(
       routing.push(item)
     } else if (WORKLOAD_KINDS.has(resourceKind) || (isSeed && CONFIG_POLICY_ORDER[resourceKind] === undefined)) {
       workloads.push(item)
-      // Pick up summary-mode pod counts from workload nodes if present.
       const ps = n.data?.podSummary as PodSummary | undefined
       if (ps && typeof ps.total === 'number' && ps.total > 0) {
         summaryPods = addPodSummary(summaryPods, ps)
