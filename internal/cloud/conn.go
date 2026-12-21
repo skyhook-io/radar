@@ -14,21 +14,33 @@ import (
 //
 // Writes are serialized (gorilla forbids concurrent WriteMessage). Reads
 // chain successive binary frames into a single byte stream so yamux sees a
-// continuous transport.
+// continuous transport. Text frames are never tunnel bytes: they carry
+// messages from the Hub (see admission.go) and go to onText. An error from
+// onText ends the transport, and with it the session.
 type wsConn struct {
 	ws      *websocket.Conn
 	writeMu sync.Mutex
 	reader  io.Reader // current-frame reader; nil means "fetch next frame"
+	onText  func([]byte) error
 }
+
+// maxTextMessageBytes bounds a Hub text message; the rest is dropped.
+const maxTextMessageBytes = 4096
 
 func newWSConn(ws *websocket.Conn) *wsConn { return &wsConn{ws: ws} }
 
 func (c *wsConn) Read(b []byte) (int, error) {
 	for {
 		if c.reader == nil {
-			_, r, err := c.ws.NextReader()
+			kind, r, err := c.ws.NextReader()
 			if err != nil {
 				return 0, err
+			}
+			if kind == websocket.TextMessage {
+				if err := c.handleText(r); err != nil {
+					return 0, err
+				}
+				continue
 			}
 			c.reader = r
 		}
@@ -46,6 +58,17 @@ func (c *wsConn) Read(b []byte) (int, error) {
 		}
 		return 0, err
 	}
+}
+
+func (c *wsConn) handleText(r io.Reader) error {
+	if c.onText == nil {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxTextMessageBytes))
+	if err != nil {
+		return err
+	}
+	return c.onText(data)
 }
 
 func (c *wsConn) Write(b []byte) (int, error) {
