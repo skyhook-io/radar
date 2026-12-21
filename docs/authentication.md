@@ -500,8 +500,41 @@ without a token can only read and receive an unavailable action result.
 
 - Radar Cloud mode (`cloud.enabled: true`), with `cloud.defaultRbac.create=false`. With the default bindings, the API server would apply them to any token whose IdP groups are named `radar:owner`, `radar:member` or `radar:viewer`.
 - A verified tunnel: `wss://` (`ws://` only to a loopback address) with `cloud.insecureSkipVerify=false`. The chart and the binary both refuse otherwise.
-- API servers that accept the token the control plane relays: the ID token your identity provider issues to its sign-in client, or the access token, with `auth.oidc.clusterToken: access_token`.
-- A non-empty `--oidc-groups-prefix` on the API servers. Radar refuses tokens whose groups start with `radar:`, `cloud:` or `system:` (other than `system:authenticated`), because the API server would apply the chart's `radar:system` and `radar:ai:reader` bindings, or `system:masters`, to them.
+- API servers that accept the token the control plane relays (the ID token your identity provider issues to its sign-in client, or the access token, with `auth.oidc.clusterToken: access_token`), or a proxy in front of them that does. See [API servers that accept the token only through a proxy](#api-servers-that-accept-the-token-only-through-a-proxy).
+- A non-empty groups prefix wherever the token is accepted: `--oidc-groups-prefix` on the API servers, or the proxy's own groups prefix setting. Radar refuses tokens whose groups start with `radar:`, `cloud:` or `system:` (other than `system:authenticated`), because the API server would apply the chart's `radar:system` and `radar:ai:reader` bindings, or `system:masters`, to them.
+
+<a id="api-servers-that-accept-the-token-only-through-a-proxy"></a>
+**API servers that accept the token only through a proxy:**
+
+Some clusters don't configure OIDC on the API server. They run a proxy in front of it instead, such as [kube-oidc-proxy](https://github.com/TremoloSecurity/kube-oidc-proxy), which accepts your identity provider's tokens and impersonates the user to the API server. A person's token then works only through the proxy. Sent straight to the API server it gets a 401, and Radar refuses the request with `token_rejected`.
+
+Point Radar at the proxy and it sends every call it makes with a person's token there: the token check, reads, writes, logs, terminals, Helm and MCP tools. The calls listed under "What still uses the ServiceAccount" below still go to the API server.
+
+| Setting | CLI flag | Env | Helm value |
+|---------|----------|-----|------------|
+| Proxy address, `https://` only | `--auth-k8s-user-token-server` | `RADAR_AUTH_K8S_USER_TOKEN_SERVER` | `auth.userTokenServer.url` |
+| CA certificates that signed the proxy's certificate | `--auth-k8s-user-token-ca-file` (PEM file) | `RADAR_AUTH_K8S_USER_TOKEN_CA_FILE` | `auth.userTokenServer.caBundle` (PEM text), or `caBundleExistingConfigMap` or `caBundleExistingSecret` with `caBundleExistingKey` (default `ca.crt`) |
+| Name to check the proxy's certificate against, when it differs from the host in the address | `--auth-k8s-user-token-tls-server-name` | `RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME` | `auth.userTokenServer.tlsServerName` |
+
+```yaml
+auth:
+  kubernetesCredentials: user-token
+  userTokenServer:
+    url: https://kube-oidc-proxy.auth.svc.cluster.local
+    caBundle: |
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
+```
+
+- For the proxy, Radar trusts only the CA you give it, or the system roots when you give none. It never uses the API server's CA there.
+- Radar reads the CA file again when it changes, so a renewed CA needs no restart. For a CA that rotates, such as one cert-manager issues, set `caBundleExistingSecret` (or `caBundleExistingConfigMap`) to the Secret that holds it. A long operation running at the moment the CA changes, such as a Helm install, may stop: run it again. If the file stops holding a certificate or can't be read, every call made with a person's token fails until you fix it.
+- If the proxy is down or its certificate doesn't check out, the call fails. A request whose token Radar hasn't checked yet gets a 503 (`token_review_unavailable`); a live call after that gets the connection error. Radar never retries the call on the API server or with its ServiceAccount, and it doesn't follow a redirect from the proxy to another host or to plain `http`.
+- Radar checks each token with a `SelfSubjectReview` through the proxy, so the proxy must pass that request on, and the username it maps must be the one your control plane forwards.
+- Terminals open over WebSocket and fall back to SPDY when the server refuses WebSocket, so the proxy must pass at least one of them on.
+- The proxy must pass requests on as the person, by forwarding the token or impersonating the user (as kube-oidc-proxy does), with no access rules of its own. Radar shows cached data based on the API server's RBAC, not the proxy's, so a namespace the proxy blocks still shows in Radar.
+- The proxy serves one cluster, so while it is set Radar refuses to switch to another kubeconfig context, or to reconnect after its context is edited to name another API server. Run one Radar per cluster.
+- Radar refuses to start when the address isn't `https://` or holds a query, fragment or space, the CA file holds no certificate, a setting is blank, or the credential mode isn't `user-token`.
 
 **What still uses the ServiceAccount:**
 

@@ -469,6 +469,67 @@ error. Radar checks its own addresses fully at startup.
 {{- if and $userToken (not $v.rbacOnly) $releaseTag (semverCompare "<1.18.0-0" $version) -}}
 {{- $errs = append $errs (printf "auth.kubernetesCredentials=user-token requires Radar 1.18.0 or later, but image.tag pins Radar %s. Unset image.tag to use the chart's version, or pin 1.18.0 or later." $version) -}}
 {{- end -}}
+{{- /* Where calls made with a person's token go. Radar refuses to start on
+       any of these mistakes; the chart says so before the pod is created. */ -}}
+{{- /* The schema checks these types, but not with schema validation skipped,
+       and radar.userTokenServer reads anything else as unset: a CA or proxy
+       setting would silently fall away. */ -}}
+{{- $authMap := ternary $v.auth dict (kindIs "map" $v.auth) -}}
+{{- $utsRaw := get $authMap "userTokenServer" -}}
+{{- if and (hasKey $authMap "userTokenServer") (not (or (kindIs "invalid" $utsRaw) (kindIs "map" $utsRaw))) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer must be a map with url, caBundle, caBundleExistingConfigMap, caBundleExistingSecret, caBundleExistingKey and tlsServerName, not %s." (include "radar.shown" $utsRaw)) -}}
+{{- else if kindIs "map" $utsRaw -}}
+{{- $utsKeys := list "url" "caBundle" "caBundleExistingConfigMap" "caBundleExistingSecret" "caBundleExistingKey" "tlsServerName" -}}
+{{- range $key := keys $utsRaw | sortAlpha -}}
+{{- $val := get $utsRaw $key -}}
+{{- if not (has $key $utsKeys) -}}
+{{- $errs = append $errs (printf "%s: use %s." (include "radar.unknownKey" (dict "parent" "auth.userTokenServer" "key" $key "allowed" $utsKeys)) (join ", " $utsKeys)) -}}
+{{- else if not (or (kindIs "invalid" $val) (kindIs "string" $val)) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.%s must be a string, not %s." $key (include "radar.shown" $val)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $uts := include "radar.userTokenServer" . | fromJson -}}
+{{- if $uts.set -}}
+{{- $utsParts := include "radar.urlParts" $uts.url | fromJson -}}
+{{- if eq $uts.url "" -}}
+{{- $errs = append $errs "auth.userTokenServer.url is blank. Set the https:// address of the proxy, or leave it empty (\"\") to send people's calls to the API server." -}}
+{{- else if or (not $utsParts.ok) (ne (toString $utsParts.scheme) "https") $utsParts.userinfo $utsParts.query $utsParts.fragment -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.url must be an https:// address with no user, query or fragment, not %q: people's tokens travel over it." $uts.url) -}}
+{{- end -}}
+{{- if not $userToken -}}
+{{- $errs = append $errs "auth.userTokenServer needs auth.kubernetesCredentials=user-token: only calls made with a person's own token go there." -}}
+{{- end -}}
+{{- if and $releaseTag (semverCompare "<1.24.2-0" $version) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer requires Radar 1.24.2 or later, but image.tag pins Radar %s, which would send people's calls to the API server instead. Unset image.tag to use the chart's version, or pin a later release." $version) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not $uts.set) (or $uts.anyCA $uts.keySet $uts.nameSet) -}}
+{{- $errs = append $errs "auth.userTokenServer.caBundle, caBundleExistingConfigMap, caBundleExistingSecret, caBundleExistingKey and tlsServerName need auth.userTokenServer.url." -}}
+{{- end -}}
+{{- /* One CA source, so none is mounted while another is silently ignored. */ -}}
+{{- if gt (len (without (list $uts.caSet $uts.configMapSet $uts.secretSet) false)) 1 -}}
+{{- $errs = append $errs "auth.userTokenServer: set only one of caBundle, caBundleExistingConfigMap and caBundleExistingSecret." -}}
+{{- end -}}
+{{- if and $uts.keySet (not (or $uts.configMapSet $uts.secretSet)) -}}
+{{- $errs = append $errs "auth.userTokenServer.caBundleExistingKey names the key in caBundleExistingConfigMap or caBundleExistingSecret. Set one of those, or remove it." -}}
+{{- end -}}
+{{- range $field := list "configMap" "secret" -}}
+{{- $given := get $uts (printf "%sSet" $field) -}}
+{{- $nm := get $uts $field -}}
+{{- if and $given (or (gt (len $nm) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $nm))) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.caBundleExisting%s must be the name of a %s in Radar's namespace, not %q." (ternary "ConfigMap" "Secret" (eq $field "configMap")) (ternary "ConfigMap" "Secret" (eq $field "configMap")) $nm) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $uts.keySet (or (gt (len $uts.key) 253) (not (regexMatch "^[-._a-zA-Z0-9]+$" $uts.key))) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.caBundleExistingKey must be a key name (letters, digits, -, _ and .), not %q." $uts.key) -}}
+{{- end -}}
+{{- if and $uts.caSet (not (contains "-----BEGIN CERTIFICATE-----" $uts.caBundle)) -}}
+{{- $errs = append $errs "auth.userTokenServer.caBundle holds no PEM certificate (-----BEGIN CERTIFICATE-----). Paste the CA that signed the proxy's certificate, or leave it empty to trust the system roots." -}}
+{{- end -}}
+{{- if and $uts.nameSet (or (eq $uts.tlsServerName "") (regexMatch "[\\s/:]" $uts.tlsServerName)) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.tlsServerName must be a host name, not %q." $uts.tlsServerName) -}}
+{{- end -}}
 
 {{- /* Secret access. rbac.traffic is not refused: under none and manual the
        ClusterRole drops its Secret rule and keeps nothing else from it. */ -}}
@@ -631,6 +692,9 @@ error. Radar checks its own addresses fully at startup.
 {{- $credNote = " If that is user-token, the chart also stops granting the port-forward rbac.portForward gives, which Radar uses to reach Hubble and Goldmane when it can't connect to them directly." -}}
 {{- end -}}
 {{- $_ := set $guarded "auth-k8s-credentials" (list "auth.kubernetesCredentials" "Radar's credential mode and the RBAC that goes with it" "move" $credNote) -}}
+{{- $_ := set $guarded "auth-k8s-user-token-server" (list "auth.userTokenServer.url" "where Radar sends people's tokens" "move") -}}
+{{- $_ := set $guarded "auth-k8s-user-token-ca-file" (list "auth.userTokenServer.caBundle" "the CA Radar trusts for auth.userTokenServer.url" "Remove it. If Radar reads it now, set auth.userTokenServer.caBundleExistingConfigMap or caBundleExistingSecret to where that file comes from, or caBundle to the certificates in it, in the same upgrade.") -}}
+{{- $_ := set $guarded "auth-k8s-user-token-tls-server-name" (list "auth.userTokenServer.tlsServerName" "the name Radar checks the certificate of auth.userTokenServer.url against" "move") -}}
 {{- /* Radar sends its connection credential to whichever address it reads,
        and connects even without cloud.enabled, which the chart's sign-in and
        RBAC follow. Radar ignores the other mode's address and key file: with
@@ -747,11 +811,23 @@ error. Radar checks its own addresses fully at startup.
 {{- if include "radar.userTokenMode" . | eq "true" -}}
 {{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_CREDENTIALS" -}}
 {{- end -}}
+{{- if $uts.set -}}
+{{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_USER_TOKEN_SERVER" -}}
+{{- if $uts.anyCA -}}
+{{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_USER_TOKEN_CA_FILE" -}}
+{{- end -}}
+{{- if $uts.nameSet -}}
+{{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME" -}}
+{{- end -}}
+{{- end -}}
 {{- if and $tokenMode (kindIs "bool" $v.cloud.insecureSkipVerify) $v.cloud.insecureSkipVerify -}}
 {{- $chartFlags = append $chartFlags "cloud-insecure-skip-verify" -}}
 {{- end -}}
 {{- $envFlag := dict
       "RADAR_AUTH_K8S_CREDENTIALS" "auth-k8s-credentials"
+      "RADAR_AUTH_K8S_USER_TOKEN_SERVER" "auth-k8s-user-token-server"
+      "RADAR_AUTH_K8S_USER_TOKEN_CA_FILE" "auth-k8s-user-token-ca-file"
+      "RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME" "auth-k8s-user-token-tls-server-name"
       "RADAR_CLOUD_URL" "cloud-url"
       "RADAR_CLOUD_HUB_URL" "cloud-hub-url"
       "RADAR_CLOUD_TOKEN" "cloud-token"

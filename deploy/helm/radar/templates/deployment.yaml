@@ -14,6 +14,8 @@
 {{- $basePath := include "radar.basePath" . -}}
 {{- $enroll := include "radar.cloudEnrollmentMode" . | eq "true" -}}
 {{- $cloudCA := and $enroll (not (empty .Values.cloud.caBundle)) -}}
+{{- $uts := include "radar.userTokenServer" . | fromJson -}}
+{{- $utsCA := and $uts.set $uts.anyCA -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -49,6 +51,12 @@ spec:
         {{- if $cloudCA }}
         {{- /* Radar reads the CA bundle once at startup. */}}
         checksum/cloud-ca: {{ .Values.cloud.caBundle | sha256sum }}
+        {{- end }}
+        {{- if and $utsCA $uts.caSet }}
+        {{- /* Radar reloads a changed CA file by itself, but the kubelet
+               takes up to a minute or two to update the mount: roll the pod
+               so an inline change applies at once. */}}
+        checksum/user-token-server-ca: {{ $uts.caBundle | sha256sum }}
         {{- end }}
       labels:
         {{- include "radar.selectorLabels" . | nindent 8 }}
@@ -361,6 +369,18 @@ spec:
             - name: RADAR_AUTH_K8S_CREDENTIALS
               value: "user-token"
             {{- end }}
+            {{- if $uts.set }}
+            - name: RADAR_AUTH_K8S_USER_TOKEN_SERVER
+              value: {{ $uts.url | quote }}
+            {{- if $utsCA }}
+            - name: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE
+              value: /etc/radar/user-token-server-ca/ca.crt
+            {{- end }}
+            {{- if $uts.nameSet }}
+            - name: RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME
+              value: {{ $uts.tlsServerName | quote }}
+            {{- end }}
+            {{- end }}
             {{- if or .Values.cloud.token .Values.cloud.existingSecret }}
             - name: RADAR_CLOUD_TOKEN
               {{- if .Values.cloud.existingSecret }}
@@ -495,6 +515,11 @@ spec:
               mountPath: /etc/radar/cloud-ca
               readOnly: true
             {{- end }}
+            {{- if $utsCA }}
+            - name: user-token-server-ca
+              mountPath: /etc/radar/user-token-server-ca
+              readOnly: true
+            {{- end }}
             {{- if $remoteSecret }}
             - name: remote-cluster-kubeconfig
               mountPath: /etc/radar/remote-cluster
@@ -541,6 +566,22 @@ spec:
             name: {{ include "radar.fullname" . }}-cloud-ca
             items:
               - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- if $utsCA }}
+        {{- /* Whatever the source and key, Radar reads one path, and reads it
+               again when the kubelet updates it. Not a subPath, which the
+               kubelet never updates. */}}
+        - name: user-token-server-ca
+          {{- if $uts.secretSet }}
+          secret:
+            secretName: {{ $uts.secret | quote }}
+          {{- else }}
+          configMap:
+            name: {{ ternary $uts.configMap (printf "%s-user-token-server-ca" (include "radar.fullname" .)) $uts.configMapSet | quote }}
+          {{- end }}
+            items:
+              - key: {{ ternary $uts.key "ca.crt" $uts.keySet | quote }}
                 path: ca.crt
         {{- end }}
         {{- if $remoteSecret }}
