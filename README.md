@@ -3,7 +3,7 @@
 **The missing Kubernetes interface for humans and agents.**
 <br>Open source. Single binary. No account required. Free forever.
 
-🌐 **[radarhq.io](https://radarhq.io)** · [Docs](https://radarhq.io/docs) · [Benchmarks](https://radarhq.io/benchmark) · [Releases](https://github.com/skyhook-io/radar/releases) · [Slack](https://radarhq.io/slack)
+**[Quick start](#quick-start)** · [radarhq.io](https://radarhq.io) · [Docs](https://radarhq.io/docs) · [Benchmarks](https://radarhq.io/benchmark) · [Releases](https://github.com/skyhook-io/radar/releases) · [Slack](https://radarhq.io/slack)
 
 Radar's **dashboard** and built-in **MCP server** share one live graph of your cluster. When a rollout stalls, [follow the failing Pod](#topology) back to its Deployment, [inspect the diff](#timeline), or [ask your agent](#ai-agents-mcp-server-and-ai-investigations) what changed.
 
@@ -20,16 +20,17 @@ Run Radar locally as a `kubectl` plugin or desktop app, or [in-cluster with Helm
 <details>
 <summary><b>Table of contents</b></summary>
 
-- [Why Radar?](#why-radar) · [Debugging in the UI](#debugging-in-the-ui)
-- [AI agents: MCP server and AI investigations](#ai-agents-mcp-server-and-ai-investigations) — Connect your agent · AI investigations · Benchmarks
-- [Installation](#installation)
-- [Usage](#usage)
-- [Views](#views) — Issues · [Topology](#topology) · [Applications](#applications) · Resources · Image Filesystem · [Timeline](#timeline) · Helm · Compare · TLS · GitOps · Traffic · Metrics · Capacity · GPUs · Cost · Audit · Network path · Upgrade impact · RBAC · Auth
-- [Supported Resources & Integrations](#supported-resources--integrations)
-- [Keyboard Shortcuts](#keyboard-shortcuts)
-- [Security](#security)
-- [Community and support](#community-and-support)
-- [Development](#development) · [Contributing](#contributing)
+- [Quick start](#quick-start) · [Why Radar?](#why-radar) · [Debugging in the UI](#debugging-in-the-ui)
+- [AI agents](#ai-agents-mcp-server-and-ai-investigations) · [Connect your agent](#connect-your-agent) · [AI investigations](#ai-investigations) · [Benchmarks](#benchmarks)
+- [Installation](#installation) · [Usage and flags](#usage) · [Keyboard shortcuts](#keyboard-shortcuts)
+- [Views](#views)
+  - **Debugging** · [Issues](#issues) · [Topology](#topology) · [Resources](#resources) · [Image filesystem](#image-filesystem-viewer) · [Timeline](#timeline)
+  - **Delivery** · [Applications](#applications) · [Helm](#helm) · [Compare resources](#compare-resources) · [GitOps](#gitops)
+  - **Networking** · [Traffic](#traffic) · [Network path](#network-path-diagnose) · [TLS](#tls-certificate-management)
+  - **Operations** · [Metrics](#workload-metrics) · [Capacity](#capacity-karpenter--kueue) · [GPUs](#gpus) · [Cost](#cost-insights) · [Audit](#cluster-audit) · [Upgrade impact](#kubernetes-upgrade-impact)
+  - **Security** · [Image vulnerabilities](#vulnerabilities-in-deployed-images) · [RBAC](#access-control-rbac-visibility) · [Authentication](#authentication)
+- [Supported resources and integrations](#supported-resources--integrations) · [Security](#security)
+- [Community and support](#community-and-support) · [Development](#development) · [Contributing](#contributing)
 
 </details>
 
@@ -40,27 +41,37 @@ Run Radar locally as a `kubectl` plugin or desktop app, or [in-cluster with Helm
   </picture>
 </p>
 
-**Install and run in 30 seconds:**
+## Quick start
+
 ```bash
 curl -fsSL https://get.radarhq.io | sh && kubectl radar
 ```
-Or `brew install kubectl-radar`. [Windows, Krew, desktop app and Helm ↓](#installation)
 
-**Then, with Radar running, connect your AI agent** (read-only):
+Radar opens the dashboard in your browser using your current `kubectl` context. Nothing is installed in your cluster.
+
+**Homebrew** · `brew install kubectl-radar && kubectl radar` · [Windows, Krew, desktop app and Helm](#installation)
+
+**Connect Claude Code (optional)**
+
+Leave Radar running and use its read-only endpoint from a second terminal.
+
 ```bash
 claude mcp add --transport http radar http://localhost:9280/mcp-readonly
 ```
-[Codex, Cursor, GitHub Copilot, other clients, and the desktop app ↓](#connect-your-agent)
+
+[Connect Codex, Cursor, GitHub Copilot or another client](#connect-your-agent)
 
 ## Why Radar?
 
-- **Nothing to install in your cluster** — a single binary on your laptop that talks to the Kubernetes API with your kubeconfig
-- **Fast on big clusters** — tested on tens of thousands of pods; watches the cluster through informers and pushes live updates to the browser over SSE
-- **Private by design** — your cluster data stays on your machine. Radar runs locally without an account or cloud sync. Usage reporting is off unless you opt in, and then sends only anonymous usage counts and coarse cluster facts: Kubernetes version, platform, node-count range, known integrations ([what Radar sends](docs/configuration.md#what-radar-sends)). An AI agent you connect sends what it reads to its own model provider
-- **Airgapped-friendly** — runs as a single binary against the Kubernetes API and works in locked-down environments with outbound egress blocked
-- **Works everywhere** — GKE, EKS, AKS, minikube, kind, k3s, or any conformant cluster
-- **One model of the cluster, for you and your agent** — the UI, the [MCP server](#ai-agents-mcp-server-and-ai-investigations), and AI investigations read the same live data: relationships, health, events, and changes
-- **Ready for teams** — deploy in-cluster with Helm for shared access, with SSO (OIDC or an auth proxy) and per-user Kubernetes RBAC in the open-source build
+- **Nothing to install in your cluster.** Run a single binary on your laptop. Radar uses your kubeconfig to talk directly to the Kubernetes API.
+- **One live graph for you and your agent.** The dashboard, [MCP server](#connect-your-agent) and [AI investigations](#ai-investigations) share the same resource relationships, health checks, events and change history.
+- **Fast on large clusters.** We've tested Radar on clusters with tens of thousands of Pods. Kubernetes informers watch for changes, and Radar streams updates to your browser over server-sent events (SSE).
+- **Private by default.** Run locally without an account or cloud sync. Your cluster data stays on your machine. If you connect an AI agent, it sends what it reads to its model provider.
+- **Works in air-gapped environments.** You can inspect and debug your cluster even when outbound internet access is blocked.
+- **Works with any conformant Kubernetes cluster.** Use the same dashboard on GKE, EKS, AKS, minikube, kind and k3s.
+- **Team access is open source.** [Deploy with Helm](#in-cluster-deployment) for a shared dashboard with SSO through OIDC or an auth proxy and per-user Kubernetes RBAC.
+
+**Usage reporting is opt-in.** Under **Settings → Privacy**, you can preview the anonymous report, including feature usage counts, Kubernetes version, platform, node count range and detected integrations. [See what Radar sends](docs/configuration.md#what-radar-sends).
 
 > "Have Radar deployed at work. As far as Kubernetes dashboards go, this is one of the best." — u/TheRealNetroxen
 
@@ -68,39 +79,56 @@ claude mcp add --transport http radar http://localhost:9280/mcp-readonly
 
 ## Debugging in the UI
 
-Start from **[Issues](#issues)**, a ranked queue of what's broken right now. Open a failing resource to see it in context: its owners, Pods, Services, and config on the **[Topology](#topology)**, what changed and when on the **[Timeline](#timeline)** (with diffs), and its events, logs, and YAML in the detail drawer. **[Helm](#helm)**, **[GitOps](#gitops)**, and **[Traffic](#traffic)** cover how it got deployed and who talks to it. When you want help, **Investigate** hands the same evidence to your agent ([AI investigations](#ai-investigations)). Radar records resource changes while it watches the cluster; history is in memory by default, and `--timeline-storage=sqlite` or `postgres` keeps it across restarts.
+**Why is checkout still serving traffic if the rollout is stuck?** In the `shop` namespace, [Issues](#issues) shows a crash loop on `checkout` and a Service with no endpoints.
 
 <p align="center">
   <img src="docs/screenshots/issues-view.png" alt="Radar's Issues queue in the shop namespace with two warnings: a crash loop on the checkout Deployment, and the orders-db-legacy Service, whose selector matches no pods. Each row has an Investigate button." width="800">
-  <br><em>Issues for the incident the agent diagnoses below: a crash loop on checkout and a Service with no endpoints</em>
 </p>
+
+1. Open `checkout` in [Topology](#topology). The two old Pods are ready, but the new one keeps restarting. Its logs show a refused database connection.
+2. Open the Deployment diff in [Timeline](#timeline). The rollout changed `DB_HOST` from `orders-db` to `orders-db-legacy`.
+3. Inspect the `orders-db-legacy` Service. Its selector matches no Pods. Only the old Pods can reach the database because they still use `orders-db`.
+
+Click **Investigate** on either issue to [ask your agent to investigate](#ai-investigations).
+
+Radar keeps [Timeline history](#timeline) in memory by default. Set `--timeline-storage` to `sqlite` or `postgres` to keep it across restarts.
 
 ---
 
 ## AI agents: MCP server and AI investigations
 
-Pointed at raw `kubectl`, an agent spends its context window on YAML and its time on round trips. Radar's built-in [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server gives it what Radar already knows instead: how resources connect, what is unhealthy, deduplicated events, recent changes with diffs, and filtered logs. In our benchmarks, the same agent and model reached a diagnosis about 3× faster through Radar than through kubectl ([details](#benchmarks)).
+> Why did the last checkout rollout fail? It's in the shop namespace.
+
+Radar's built-in [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server gives your agent the same evidence you just saw in the dashboard. In this read-only session, Claude Code used four tool calls to connect the `DB_HOST` change to the Service with no endpoints.
 
 <p align="center">
   <img src="docs/screenshots/mcp-claude-code.png" alt="Claude Code connected to Radar's read-only MCP endpoint, asked why the last checkout rollout failed. It calls diagnose, get_changes, list_resources and get_resource, then answers: the rollout changed DB_HOST to orders-db-legacy, a Service with no pods behind it, so the new pod crash-loops while the two old pods keep serving." width="800">
-  <br><em>Claude Code on Radar's read-only endpoint, finding why a rollout failed (replay of a real session)</em>
+  <br><em>Replay of a real Claude Code session using Radar's read-only MCP endpoint</em>
 </p>
+
+In our [50-fault benchmark](#benchmarks), the same agent and model took **64 seconds on average** to submit a diagnosis with Radar MCP, compared with **191 seconds** using raw `kubectl`.
 
 <a id="ai-integration-mcp"></a>
 
 ### Connect your agent
 
-MCP is on by default and served on the same port as the UI: `9280` unless you set `--port`. The desktop app picks its own port: copy the URL from Radar's MCP dialog and change the final `/mcp` to `/mcp-readonly`. Start with the read-only endpoint:
+Start with Radar's read-only endpoint. MCP is on by default and uses the dashboard port (`9280` unless you set `--port`).
+
+**Claude Code**
 
 ```bash
-# Claude Code
 claude mcp add --transport http radar http://localhost:9280/mcp-readonly
+```
 
-# Codex
+**Codex**
+
+```bash
 codex mcp add radar --url http://localhost:9280/mcp-readonly
 ```
 
-Setup for Cursor, VS Code (GitHub Copilot), Copilot CLI, OpenCode, Google Antigravity, Kiro, JetBrains, Cline, Devin, Claude Desktop, Zed, Gemini CLI, and any other MCP client is in the **[MCP guide](docs/mcp.md#setup-instructions)**. Its examples use `/mcp`; use `/mcp-readonly` instead to keep Radar's tools read-only. Your agent's other tools follow its own configuration.
+**Using the desktop app?** Radar picks its own port. Copy the URL from Radar's MCP dialog and replace the final `/mcp` with `/mcp-readonly`.
+
+For [Cursor](docs/mcp.md#cursor), [VS Code with GitHub Copilot](docs/mcp.md#vs-code-github-copilot) and [other clients](docs/mcp.md#setup-instructions), use `/mcp-readonly` in place of `/mcp` in the examples. This limits Radar's tools only. Your agent's other tools follow its own configuration.
 
 - **Context, not raw YAML** — topology, health assessments, events, changes, and logs, minified so they don't burn the context window. The [tools](docs/mcp.md#available-tools) cover resources and topology, issues, events and changes, logs, Helm, audit, upgrade readiness, RBAC, cost, and Prometheus
 - **You pick the endpoint** — `/mcp-readonly` has no write tools. The full `/mcp` endpoint, also on by default, adds write tools (restart, scale, apply, rollback, GitOps sync, node drain) marked destructive so clients can ask before running them. On `/mcp`, `diagnose` can also run an in-cluster reachability probe that creates short-lived pods. Calls use Radar's Kubernetes access: your kubeconfig locally, or each user's own RBAC when authentication is on. `--mcp-read-only` turns `/mcp` off (and with it, applying a fix from an AI investigation); `--no-mcp` turns MCP and AI investigations off. Neither blocks ordinary UI writes
@@ -108,16 +136,22 @@ Setup for Cursor, VS Code (GitHub Copilot), Copilot CLI, OpenCode, Google Antigr
 
 ### AI investigations
 
-Radar can also run the investigation for you, with the agent CLI you already have — Claude Code, Codex, Cursor, or OpenCode — on your machine and signed in with your own account. Radar needs no API key of its own. Start one from a resource's **Investigate** action, from an issue, by describing what you're seeing on the AI investigations page (where to start, since when, and optionally the resource it's about), or from a terminal against a running Radar:
+Radar runs [your local agent CLI](docs/configuration.md#ai-investigations-agent-cli) with your existing sign-in. Radar needs no separate API key. Investigations require MCP enabled and Radar authentication off. They aren't available in-cluster.
+
+With Radar running, choose **Investigate** on a resource or issue, describe the problem on the **AI investigations** page, or use the terminal.
 
 ```bash
 radar diagnose deploy/checkout -n shop
-radar diagnose deploy/checkout -n shop --json > conclusion.json
 ```
 
-Every investigation ends on the same Findings page, with the evidence behind each claim. Radar's investigation tools can only read the cluster, and Radar applies a fix only when you approve it, from an investigation of the resource it changes. What else the agent can do depends on how Radar runs it. **Radar safeguards** (Claude Code and Codex) shuts off the agent's other MCP servers and its ability to write. **Your agent setup** (the only option for Cursor and OpenCode) runs the agent with its normal configuration, tools, and MCP servers, which Radar cannot constrain and which may be able to change your cluster. Cursor and OpenCode approve tool requests automatically in these runs, without asking you. See [agents and isolation](https://radarhq.io/docs/features/diagnose#agents-and-isolation).
+Append `--json > conclusion.json` to save the result. The **Findings** page shows the evidence behind each conclusion.
 
-Investigations need a supported agent CLI on the machine running Radar, MCP on, and authentication off. In-cluster installs don't run them. See the [AI investigations guide](https://radarhq.io/docs/features/diagnose) and [agent CLI setup](docs/configuration.md#ai-investigations-agent-cli).
+Radar's investigation tools only read the cluster. Radar applies a fix only with your approval, from an investigation of the affected resource. **The agent's other tools depend on the mode you choose.**
+
+- **Radar safeguards** (Claude Code and Codex) — Radar disables the agent's other MCP servers and blocks writes.
+- **Your agent setup** — The agent keeps its normal tools and permissions, which may allow cluster changes outside Radar's control. **Cursor and OpenCode automatically approve tool requests** during investigations and only support this mode.
+
+[AI investigations guide](https://radarhq.io/docs/features/diagnose) · [Agents and isolation](https://radarhq.io/docs/features/diagnose#agents-and-isolation)
 
 ### Benchmarks
 
