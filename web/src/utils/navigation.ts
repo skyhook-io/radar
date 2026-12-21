@@ -124,7 +124,7 @@ export function writeViewParams(
     params.delete('lens')
     return
   }
-  if (topology.mode !== 'resources') {
+  if (topology.mode !== 'resources' && topology.mode !== 'traffic') {
     params.set('mode', topology.mode)
   } else {
     params.delete('mode')

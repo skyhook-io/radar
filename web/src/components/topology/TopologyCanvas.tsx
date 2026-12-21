@@ -438,7 +438,7 @@ export function TopologyCanvas({
               <TopologySearch
                 nodes={filteredTopology?.nodes ?? []}
                 allNodes={displayedTopology?.nodes}
-                viewModeLabel={topologyMode === 'fleet' ? 'Fleet' : topologyMode === 'traffic' ? 'Network Flow' : 'Resources'}
+                viewModeLabel={topologyMode === 'fleet' ? 'Fleet' : 'Resources'}
                 onNodeSelect={onNodeClick}
                 onZoomToNode={requestTopologyFocus}
                 overlayContainer={topologyPane}

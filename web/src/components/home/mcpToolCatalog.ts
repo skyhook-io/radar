@@ -71,7 +71,7 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
     desc: 'Topology graph of relationships between resources — Services, workloads, Pods, Ingresses, owners, or a grouped business Architecture view with inferred links and live traffic.',
     params: [
       { arg: 'namespace', desc: 'filter to a specific namespace' },
-      { arg: 'view', desc: 'resources (default), architecture (grouped business view), or traffic (spec-derived routing)' },
+      { arg: 'view', desc: 'resources (default) or architecture (grouped business view)' },
       { arg: 'format', desc: 'graph (default) or summary' },
     ],
   },

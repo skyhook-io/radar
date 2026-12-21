@@ -1833,15 +1833,8 @@ export function ArchitectureCanvas({
               <div className="flex items-center justify-center gap-2">
                 <button
                   type="button"
-                  onClick={() => onTopologyModeChange('traffic')}
-                  className="btn-brand px-3 py-1.5 text-xs"
-                >
-                  Open Network Flow
-                </button>
-                <button
-                  type="button"
                   onClick={() => onTopologyModeChange('resources')}
-                  className="btn-brand-muted px-3 py-1.5 text-xs"
+                  className="btn-brand px-3 py-1.5 text-xs"
                 >
                   Switch to Resources
                 </button>

@@ -498,12 +498,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     }
   }, [navigate])
 
-  // Initialize state from URL (legacy ?mode=traffic is remapped to
-  // architecture once capabilities confirm /api/architecture is supported).
+  // Initialize state from URL (unknown or legacy ?mode=traffic falls back to 'resources').
   const getInitialState = () => {
     const namespaces = namespacesFromSearch(searchParams)
     const rawMode = searchParams.get('mode')
-    const topologyMode: TopologyMode = (rawMode as TopologyMode) || 'resources'
+    const topologyMode: TopologyMode =
+      rawMode === 'architecture' || rawMode === 'resources' || rawMode === 'fleet'
+        ? rawMode
+        : 'resources'
     return {
       namespaces,
       topologyMode,
@@ -697,8 +699,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Sync topologyMode ONLY when the URL's ?mode= changes or when entering the topology
   // route (deep link, remembered viewMemory URL, or browser Back/Forward). Never overwrite
   // a manual button click before the URL writer effect commits the new query string.
-  const urlTopologyMode = searchParams.get('mode') as TopologyMode | null
-  const prevUrlTopologyRef = useRef<{ mainView: typeof mainView; mode: TopologyMode | null }>({
+  const urlTopologyMode = searchParams.get('mode')
+  const prevUrlTopologyRef = useRef<{ mainView: typeof mainView; mode: string | null }>({
     mainView,
     mode: urlTopologyMode,
   })
@@ -718,28 +720,16 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     const enteredTopology = prev.mainView !== 'topology'
     const urlModeChanged = prev.mode !== urlTopologyMode
     if (enteredTopology || urlModeChanged) {
-      const validUrlMode =
-        urlTopologyMode && ['resources', 'traffic', 'architecture', 'fleet'].includes(urlTopologyMode)
-          ? urlTopologyMode
-          : null
       const resolved: TopologyMode =
-        validUrlMode === null
-          ? 'resources'
-          : validUrlMode === 'traffic' && archFeature.support === 'supported'
-            ? 'architecture'
-            : validUrlMode
+        urlTopologyMode === 'resources' || urlTopologyMode === 'architecture' || urlTopologyMode === 'fleet'
+          ? urlTopologyMode
+          : 'resources'
       if (resolved !== topologyMode) {
         pendingTopologyModeFromUrlRef.current = resolved
         setTopologyMode(resolved)
       }
-      return
     }
-
-    // Legacy ?mode=traffic remap once feature support finishes loading.
-    if (archFeature.support === 'supported' && topologyMode === 'traffic') {
-      setTopologyMode('architecture')
-    }
-  }, [mainView, urlTopologyMode, archFeature.support, topologyMode])
+  }, [mainView, urlTopologyMode, topologyMode])
   const [groupingMode, setGroupingMode] = useState<GroupingMode>(getInitialState().grouping)
   const [showPolicyEffect, setShowPolicyEffect] = useState(false)
   // Topology filter state
@@ -1512,11 +1502,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   // SSE connection for real-time updates — no namespace filter for small/medium clusters (frontend filters).
   // forceNamespaceFilter is only set for large clusters that require server-side filtering.
-  // Fleet and Architecture modes use 'resources' SSE topology stream on the backend
-  const sseMode = topologyMode === 'fleet' || topologyMode === 'architecture' ? 'resources' : topologyMode
   // The context this tab's views were last reset for.
   const shownContextRef = useRef<string | null>(null)
-  const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(sseMode as 'resources' | 'traffic', {
+  const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource('resources', {
     onContextSwitchComplete: endSwitch,
     onContextSwitchProgress: updateProgress,
     onContextChanged: (context) => {

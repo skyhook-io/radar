@@ -1539,9 +1539,9 @@ say what it means.
   under Autoscaler, isn't listed again.
 - **The resources topology**, as a dotted teal edge with the rule's label. A
   namespaced CRD object is drawn when it links to something already drawn, up
-  to 50 per kind, and only when CRDs are shown. The traffic view doesn't draw
-  these links yet, and neither does the resources topology for a rule whose
-  source is a built-in kind such as a Deployment.
+  to 50 per kind, and only when CRDs are shown. The resources topology doesn't
+  draw these links for a rule whose source is a built-in kind such as a
+  Deployment.
 - **The AI resource context and MCP tools**, as `ruleReferences` on the source
   and `ruleReferrers` on the target, each with the rule's `label`.
 
