@@ -593,7 +593,8 @@ refuses to render.
 | `auth.userTokenServer.url` | User-token mode only: `https://` address of an OIDC proxy that gets every call Radar makes with a person's token, instead of the API server. See [Sending people's calls through an OIDC proxy](#sending-peoples-calls-through-an-oidc-proxy) | `""` |
 | `auth.userTokenServer.caBundle` | PEM CA certificates Radar trusts for that proxy. Set at most one of `caBundle`, `caBundleExistingConfigMap` and `caBundleExistingSecret`; none uses the system roots | `""` |
 | `auth.userTokenServer.caBundleExistingConfigMap` | ConfigMap in Radar's namespace holding those CA certificates. Radar picks up a changed CA without a restart | `""` |
-| `auth.userTokenServer.caBundleExistingSecret` | Secret in Radar's namespace holding those CA certificates, such as a cert-manager one. Radar picks up a changed CA without a restart | `""` |
+| `auth.userTokenServer.caBundleExistingSecret` | Secret holding those CA certificates, such as a cert-manager one. Radar picks up a changed CA without a restart (within a minute when it's in another namespace) | `""` |
+| `auth.userTokenServer.caBundleExistingSecretNamespace` | Namespace of `caBundleExistingSecret` when it isn't Radar's own, such as the proxy's namespace. The chart adds a Role there that lets Radar read only that Secret | `""` |
 | `auth.userTokenServer.caBundleExistingKey` | Key holding the PEM in that ConfigMap or Secret | `""` (`ca.crt`) |
 | `auth.userTokenServer.tlsServerName` | Name to check the proxy's certificate against, when it differs from the host in `url` | `""` |
 | `remoteCluster.kubeconfigSecret.name` | Secret in Radar's namespace holding a kubeconfig for another cluster to read; see [Reading another cluster](#reading-another-cluster) | `""` |

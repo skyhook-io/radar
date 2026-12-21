@@ -477,9 +477,9 @@ error. Radar checks its own addresses fully at startup.
 {{- $authMap := ternary $v.auth dict (kindIs "map" $v.auth) -}}
 {{- $utsRaw := get $authMap "userTokenServer" -}}
 {{- if and (hasKey $authMap "userTokenServer") (not (or (kindIs "invalid" $utsRaw) (kindIs "map" $utsRaw))) -}}
-{{- $errs = append $errs (printf "auth.userTokenServer must be a map with url, caBundle, caBundleExistingConfigMap, caBundleExistingSecret, caBundleExistingKey and tlsServerName, not %s." (include "radar.shown" $utsRaw)) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer must be a map with url, caBundle, caBundleExistingConfigMap, caBundleExistingSecret, caBundleExistingSecretNamespace, caBundleExistingKey and tlsServerName, not %s." (include "radar.shown" $utsRaw)) -}}
 {{- else if kindIs "map" $utsRaw -}}
-{{- $utsKeys := list "url" "caBundle" "caBundleExistingConfigMap" "caBundleExistingSecret" "caBundleExistingKey" "tlsServerName" -}}
+{{- $utsKeys := list "url" "caBundle" "caBundleExistingConfigMap" "caBundleExistingSecret" "caBundleExistingSecretNamespace" "caBundleExistingKey" "tlsServerName" -}}
 {{- range $key := keys $utsRaw | sortAlpha -}}
 {{- $val := get $utsRaw $key -}}
 {{- if not (has $key $utsKeys) -}}
@@ -504,12 +504,26 @@ error. Radar checks its own addresses fully at startup.
 {{- $errs = append $errs (printf "auth.userTokenServer requires Radar 1.24.2 or later, but image.tag pins Radar %s, which would send people's calls to the API server instead. Unset image.tag to use the chart's version, or pin a later release." $version) -}}
 {{- end -}}
 {{- end -}}
-{{- if and (not $uts.set) (or $uts.anyCA $uts.keySet $uts.nameSet) -}}
-{{- $errs = append $errs "auth.userTokenServer.caBundle, caBundleExistingConfigMap, caBundleExistingSecret, caBundleExistingKey and tlsServerName need auth.userTokenServer.url." -}}
+{{- if and (not $uts.set) (or $uts.anyCA $uts.keySet $uts.nameSet $uts.secretNamespaceSet) -}}
+{{- $errs = append $errs "auth.userTokenServer.caBundle, caBundleExistingConfigMap, caBundleExistingSecret, caBundleExistingSecretNamespace, caBundleExistingKey and tlsServerName need auth.userTokenServer.url." -}}
 {{- end -}}
 {{- /* One CA source, so none is mounted while another is silently ignored. */ -}}
 {{- if gt (len (without (list $uts.caSet $uts.configMapSet $uts.secretSet) false)) 1 -}}
 {{- $errs = append $errs "auth.userTokenServer: set only one of caBundle, caBundleExistingConfigMap and caBundleExistingSecret." -}}
+{{- end -}}
+{{- if and $uts.secretNamespaceSet (not $uts.secretSet) -}}
+{{- $errs = append $errs "auth.userTokenServer.caBundleExistingSecretNamespace is the namespace of caBundleExistingSecret. Set that too, or remove it." -}}
+{{- end -}}
+{{- if and $uts.secretNamespaceSet (or (gt (len $uts.secretNamespace) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $uts.secretNamespace))) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.caBundleExistingSecretNamespace must be a namespace name, not %q." $uts.secretNamespace) -}}
+{{- end -}}
+{{- if $uts.secretRemote -}}
+{{- if include "radar.secretAccessNone" . | eq "true" -}}
+{{- $errs = append $errs "auth.userTokenServer.caBundleExistingSecretNamespace needs Radar to read that Secret with its own ServiceAccount, which rbac.secretAccess=none forbids. Install Radar in the Secret's namespace, or give the CA in caBundle." -}}
+{{- end -}}
+{{- if dig "kubeconfigSecret" "name" "" ($v.remoteCluster | default dict) -}}
+{{- $errs = append $errs "auth.userTokenServer.caBundleExistingSecretNamespace can't be used with remoteCluster.kubeconfigSecret: Radar would look for the Secret in the remote cluster. Give the CA in caBundle, or a ConfigMap or Secret in Radar's namespace." -}}
+{{- end -}}
 {{- end -}}
 {{- if and $uts.keySet (not (or $uts.configMapSet $uts.secretSet)) -}}
 {{- $errs = append $errs "auth.userTokenServer.caBundleExistingKey names the key in caBundleExistingConfigMap or caBundleExistingSecret. Set one of those, or remove it." -}}
@@ -518,7 +532,7 @@ error. Radar checks its own addresses fully at startup.
 {{- $given := get $uts (printf "%sSet" $field) -}}
 {{- $nm := get $uts $field -}}
 {{- if and $given (or (gt (len $nm) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $nm))) -}}
-{{- $errs = append $errs (printf "auth.userTokenServer.caBundleExisting%s must be the name of a %s in Radar's namespace, not %q." (ternary "ConfigMap" "Secret" (eq $field "configMap")) (ternary "ConfigMap" "Secret" (eq $field "configMap")) $nm) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.caBundleExisting%s must be the name of a %s, not %q." (ternary "ConfigMap" "Secret" (eq $field "configMap")) (ternary "ConfigMap in Radar's namespace" "Secret" (eq $field "configMap")) $nm) -}}
 {{- end -}}
 {{- end -}}
 {{- if and $uts.keySet (or (gt (len $uts.key) 253) (not (regexMatch "^[-._a-zA-Z0-9]+$" $uts.key))) -}}
@@ -694,6 +708,8 @@ error. Radar checks its own addresses fully at startup.
 {{- $_ := set $guarded "auth-k8s-credentials" (list "auth.kubernetesCredentials" "Radar's credential mode and the RBAC that goes with it" "move" $credNote) -}}
 {{- $_ := set $guarded "auth-k8s-user-token-server" (list "auth.userTokenServer.url" "where Radar sends people's tokens" "move") -}}
 {{- $_ := set $guarded "auth-k8s-user-token-ca-file" (list "auth.userTokenServer.caBundle" "the CA Radar trusts for auth.userTokenServer.url" "Remove it. If Radar reads it now, set auth.userTokenServer.caBundleExistingConfigMap or caBundleExistingSecret to where that file comes from, or caBundle to the certificates in it, in the same upgrade.") -}}
+{{- $_ := set $guarded "auth-k8s-user-token-ca-secret" (list "auth.userTokenServer.caBundleExistingSecret and caBundleExistingSecretNamespace" "the Secret Radar reads the CA for auth.userTokenServer.url from" "move") -}}
+{{- $_ := set $guarded "auth-k8s-user-token-ca-secret-key" (list "auth.userTokenServer.caBundleExistingKey" "the key Radar reads the CA for auth.userTokenServer.url from" "move") -}}
 {{- $_ := set $guarded "auth-k8s-user-token-tls-server-name" (list "auth.userTokenServer.tlsServerName" "the name Radar checks the certificate of auth.userTokenServer.url against" "move") -}}
 {{- /* Radar sends its connection credential to whichever address it reads,
        and connects even without cloud.enabled, which the chart's sign-in and
@@ -813,7 +829,12 @@ error. Radar checks its own addresses fully at startup.
 {{- end -}}
 {{- if $uts.set -}}
 {{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_USER_TOKEN_SERVER" -}}
-{{- if $uts.anyCA -}}
+{{- if $uts.secretRemote -}}
+{{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET" -}}
+{{- if $uts.keySet -}}
+{{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET_KEY" -}}
+{{- end -}}
+{{- else if $uts.anyCA -}}
 {{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_USER_TOKEN_CA_FILE" -}}
 {{- end -}}
 {{- if $uts.nameSet -}}
@@ -827,6 +848,8 @@ error. Radar checks its own addresses fully at startup.
       "RADAR_AUTH_K8S_CREDENTIALS" "auth-k8s-credentials"
       "RADAR_AUTH_K8S_USER_TOKEN_SERVER" "auth-k8s-user-token-server"
       "RADAR_AUTH_K8S_USER_TOKEN_CA_FILE" "auth-k8s-user-token-ca-file"
+      "RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET" "auth-k8s-user-token-ca-secret"
+      "RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET_KEY" "auth-k8s-user-token-ca-secret-key"
       "RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME" "auth-k8s-user-token-tls-server-name"
       "RADAR_CLOUD_URL" "cloud-url"
       "RADAR_CLOUD_HUB_URL" "cloud-hub-url"

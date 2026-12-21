@@ -503,16 +503,23 @@ auth:
     #   caBundle                  -> the PEM inline. The chart stores it in
     #                                a ConfigMap.
     #   caBundleExistingConfigMap -> a ConfigMap in Radar's namespace
-    #   caBundleExistingSecret    -> a Secret in Radar's namespace, such as
-    #                                the one cert-manager keeps the CA in
+    #   caBundleExistingSecret    -> a Secret, such as the one cert-manager
+    #                                keeps the CA in. In Radar's namespace,
+    #                                or in caBundleExistingSecretNamespace
     # caBundleExistingKey is the key holding the PEM in that ConfigMap or
     # Secret. Empty: ca.crt.
+    # caBundleExistingSecretNamespace: the namespace caBundleExistingSecret
+    # is in, when it isn't Radar's own, for example the proxy's namespace.
+    # The chart lets Radar read that one Secret there (with rbac.create and
+    # secretAccess=auto; under manual, grant get on it yourself), and Radar
+    # reads it again every minute.
     # None of them: the system roots. Radar reads the CA again when it
     # changes, so a renewed CA in an existing ConfigMap or Secret applies
     # without a restart, once the kubelet updates the mounted file.
     caBundle: ""
     caBundleExistingConfigMap: ""
     caBundleExistingSecret: ""
+    caBundleExistingSecretNamespace: ""
     caBundleExistingKey: ""
     # Name to check the proxy's certificate against, when it differs from
     # the host in url.

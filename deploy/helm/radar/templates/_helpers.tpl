@@ -150,7 +150,8 @@ skipped schema validation is truthy to Go templates and would grant writes.
 
 {{/*
 auth.userTokenServer as JSON: each setting trimmed, and whether each was
-given at all (set, caSet, configMapSet, secretSet, keySet, nameSet), so a
+given at all (set, caSet, configMapSet, secretSet, secretNamespaceSet,
+keySet, nameSet), so a
 blank value is an error rather than unset. anyCA: the CA comes from one of
 caBundle, caBundleExistingConfigMap or caBundleExistingSecret. Missing on
 releases from before the setting.
@@ -164,8 +165,12 @@ releases from before the setting.
 {{- $cm := toString (dig "caBundleExistingConfigMap" "" $s | default "") -}}
 {{- $secret := toString (dig "caBundleExistingSecret" "" $s | default "") -}}
 {{- $key := toString (dig "caBundleExistingKey" "" $s | default "") -}}
+{{- $secretNS := toString (dig "caBundleExistingSecretNamespace" "" $s | default "") -}}
 {{- $name := toString (dig "tlsServerName" "" $s | default "") -}}
-{{- toJson (dict "set" (ne $url "") "url" (trim $url) "caSet" (ne $ca "") "caBundle" (trim $ca) "configMapSet" (ne $cm "") "configMap" (trim $cm) "secretSet" (ne $secret "") "secret" (trim $secret) "keySet" (ne $key "") "key" (trim $key) "anyCA" (or (ne $ca "") (ne $cm "") (ne $secret "")) "nameSet" (ne $name "") "tlsServerName" (trim $name)) -}}
+{{- /* secretRemote: the Secret is in another namespace, so Radar reads it
+       through the API instead of mounting it. */ -}}
+{{- $remote := and (ne $secret "") (ne (trim $secretNS) "") (ne (trim $secretNS) .Release.Namespace) -}}
+{{- toJson (dict "set" (ne $url "") "url" (trim $url) "caSet" (ne $ca "") "caBundle" (trim $ca) "configMapSet" (ne $cm "") "configMap" (trim $cm) "secretSet" (ne $secret "") "secret" (trim $secret) "secretNamespaceSet" (ne $secretNS "") "secretNamespace" (trim $secretNS) "secretRemote" $remote "keySet" (ne $key "") "key" (trim $key) "anyCA" (or (ne $ca "") (ne $cm "") (ne $secret "")) "nameSet" (ne $name "") "tlsServerName" (trim $name)) -}}
 {{- end -}}
 
 {{/*
