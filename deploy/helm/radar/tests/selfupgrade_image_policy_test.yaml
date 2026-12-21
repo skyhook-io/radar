@@ -1,0 +1,96 @@
+suite: Image-only self-upgrade policy
+templates:
+  - selfupgrade-image-policy.yaml
+  - validate.yaml
+release:
+  name: radar
+  namespace: radar
+capabilities:
+  majorVersion: 1
+  minorVersion: 31
+set:
+  namespaceProtection.enabled: true
+  rbac.selfUpgrade: true
+  # Namespace protection needs sign-in; the chart refuses it with auth.mode=none.
+  auth.mode: proxy
+tests:
+  - it: limits Radar's own ServiceAccount to image changes on its own Deployment
+    template: selfupgrade-image-policy.yaml
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: request.userInfo.username == "system:serviceaccount:radar:radar"
+        documentIndex: 0
+      - equal:
+          path: spec.matchConditions[1].expression
+          value: request.name == "radar"
+        documentIndex: 0
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].resources
+          value: [deployments, deployments/scale, deployments/status]
+        documentIndex: 0
+      - equal:
+          path: spec.matchConstraints.resourceRules[0].operations
+          value: [UPDATE, DELETE]
+        documentIndex: 0
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
+        documentIndex: 0
+      - equal:
+          path: spec.validationActions
+          value: [Deny]
+        documentIndex: 1
+
+  - it: names a ServiceAccount set in values
+    template: selfupgrade-image-policy.yaml
+    set:
+      serviceAccount.name: custom-sa
+    asserts:
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: request.userInfo.username == "system:serviceaccount:radar:custom-sa"
+        documentIndex: 0
+
+  - it: renders nothing while namespace protection is off
+    template: selfupgrade-image-policy.yaml
+    set:
+      namespaceProtection.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing when self-upgrade is off
+    template: selfupgrade-image-policy.yaml
+    set:
+      rbac.selfUpgrade: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing with admissionPolicy=false
+    template: selfupgrade-image-policy.yaml
+    set:
+      namespaceProtection.admissionPolicy: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing before Kubernetes 1.30 with admissionPolicy=auto
+    template: selfupgrade-image-policy.yaml
+    capabilities:
+      majorVersion: 1
+      minorVersion: 29
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing in the rbacOnly install, which has no Radar Deployment
+    template: selfupgrade-image-policy.yaml
+    set:
+      rbacOnly: true
+    asserts:
+      - hasDocuments:
+          count: 0

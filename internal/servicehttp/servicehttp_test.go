@@ -409,3 +409,69 @@ func TestServiceAuthorizationNamesConstrainedRefusals(t *testing.T) {
 		}
 	})
 }
+
+// A blocked person reaches no Service in Radar's own namespace: refused
+// before any permission check or dial. An allowed owner, and Radar without
+// sign-in, reach it as before.
+func TestServiceInRadarsNamespaceIsRefusedForUsers(t *testing.T) {
+	priorMode := k8s.ForceInCluster
+	k8s.ForceInCluster = true
+	defer func() { k8s.ForceInCluster = priorMode }()
+	reviews := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reviews++
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(authv1.SubjectAccessReview{TypeMeta: metav1.TypeMeta{Kind: "SubjectAccessReview", APIVersion: "authorization.k8s.io/v1"}, Status: authv1.SubjectAccessReviewStatus{Allowed: true}})
+	}))
+	defer api.Close()
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: api.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := k8s.SetTestClient(client)
+	defer k8s.SetTestClient(prev)
+	defer k8s.SetTestBlockedNamespaces(api.URL, "radar", k8s.BlockedNamespacesConfig{Enabled: true, ExemptGroups: []string{"radar:owner"}})()
+	service := func(ns string) *corev1.Service {
+		return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: ns}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "fixture"}, ClusterIP: "10.0.0.8", Ports: []corev1.ServicePort{{Port: 8080}}}}
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(service("radar"), service("team-a"))); err != nil {
+		t.Fatal(err)
+	}
+	defer k8s.ResetResourceCache()
+
+	alice := auth.ContextWithUser(t.Context(), &auth.User{Username: "alice", Groups: []string{"radar:member"}})
+	olivia := auth.ContextWithUser(t.Context(), &auth.User{Username: "olivia", Groups: []string{"radar:owner"}})
+	for _, tc := range []struct {
+		name        string
+		ctx         context.Context
+		namespace   string
+		service     string
+		mcp         bool
+		wantRefused bool
+	}{
+		{"user, UI", alice, "radar", "app", false, true},
+		{"user, MCP", alice, "radar", "app", true, true},
+		{"user, another namespace", alice, "team-a", "app", false, false},
+		{"no sign-in", t.Context(), "radar", "app", false, false},
+		{"allowed owner", olivia, "radar", "app", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reviews = 0
+			dials := 0
+			_, err := do(tc.ctx, Request{Namespace: tc.namespace, Name: tc.service, Port: "8080"}, func(context.Context, string, string) (Response, error) {
+				dials++
+				return Response{Status: 200}, nil
+			}, tc.mcp)
+			if !tc.wantRefused {
+				if err != nil || dials != 1 {
+					t.Fatalf("err = %v, dials = %d; want the Service reached", err, dials)
+				}
+				return
+			}
+			failure, ok := err.(*Error)
+			if !ok || failure.Status != http.StatusForbidden || !k8s.IsBlockedRefusal(failure.Message) || dials != 0 || (tc.service == "app" && reviews != 0) {
+				t.Fatalf("err = %v, dials = %d, reviews = %d; want Radar's own refusal before any check or dial", err, dials, reviews)
+			}
+		})
+	}
+}

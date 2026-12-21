@@ -155,6 +155,20 @@ spec:
             {{- if .Values.disableSelfUpgrade }}
             - --disable-self-upgrade
             {{- end }}
+            {{- if .Values.selfUpgradeAllowPrerelease }}
+            - --self-upgrade-allow-prerelease
+            {{- end }}
+            {{- $blocked := include "radar.namespaceProtection" . | fromJson }}
+            {{- if $blocked.enabled }}
+            - --namespace-protection
+            {{- with $blocked.additionalNamespaces }}
+            - {{ printf "--namespace-protection-additional-namespaces=%s" (join "," .) | quote }}
+            {{- end }}
+            - {{ printf "--namespace-protection-exempt-groups=%s" (join "," $blocked.exemptGroups) | quote }}
+            {{- if eq (toString .Values.rbac.selfUpgrade) "true" }}
+            - --namespace-protection-allow-self-upgrade
+            {{- end }}
+            {{- end }}
             {{- if include "radar.secretAccessRestricted" . | eq "true" }}
             - --secret-access={{ .Values.rbac.secretAccess }}
             {{- end }}

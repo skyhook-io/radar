@@ -28,7 +28,12 @@ func CheckWritePermission(ctx context.Context, namespace string) (int, error) {
 		return http.StatusForbidden, fmt.Errorf("Radar can't manage Helm releases on this cluster, because Helm stores each release as a Secret. %s. With sign-in turned on, people manage releases with their own access.", k8s.SecretCollectionDisabledMessage)
 	}
 	if user != nil {
-		caps, err := k8s.CheckNamespaceCapabilitiesForUser(ctx, user.Username, user.Groups, namespace)
+		// A blocked namespace is refused whatever the person's RBAC allows,
+		// and the message says so instead of blaming their access.
+		if msg, refused := k8s.BlockedRefusal(user, namespace, "create", "", "secrets", "", ""); refused {
+			return http.StatusForbidden, fmt.Errorf("%s", msg)
+		}
+		caps, err := k8s.CheckNamespaceCapabilitiesForUser(ctx, user, namespace)
 		if err != nil {
 			return http.StatusInternalServerError, fmt.Errorf("failed to check permissions: %w", err)
 		}

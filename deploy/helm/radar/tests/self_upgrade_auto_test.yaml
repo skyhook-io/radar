@@ -1,0 +1,101 @@
+suite: rbac.selfUpgrade=auto
+templates:
+  - selfupgrade-role.yaml
+  - selfupgrade-rolebinding.yaml
+  - clusterrole.yaml
+  - validate.yaml
+set:
+  cloud.enabled: true
+  cloud.url: wss://hub.example/agent
+  cloud.clusterName: c1
+  cloud.token: t
+  rbac.selfUpgrade: auto
+tests:
+  - it: renders the Role with Radar Cloud on
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: selfupgrade-role.yaml
+      - hasDocuments:
+          count: 1
+        template: selfupgrade-rolebinding.yaml
+
+  - it: renders no Role without Radar Cloud
+    set:
+      cloud.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-role.yaml
+
+  - it: renders no Role while namespaceProtection is on
+    set:
+      namespaceProtection.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-role.yaml
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-rolebinding.yaml
+
+  - it: still renders the Role with an explicit true while namespaceProtection is on
+    set:
+      namespaceProtection.enabled: true
+      rbac.selfUpgrade: true
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: selfupgrade-role.yaml
+
+  - it: turns off without failing where true would be refused
+    set:
+      disableSelfUpgrade: true
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-role.yaml
+      - notFailedTemplate: {}
+        template: clusterrole.yaml
+
+  - it: turns off without failing with rbac.secretAccess=none
+    set:
+      rbac.secretAccess: none
+      rbac.traffic: false
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-role.yaml
+      - notFailedTemplate: {}
+        template: clusterrole.yaml
+
+  - it: turns off without failing with rbac.create=false
+    set:
+      rbac.create: false
+      cloud.defaultRbac.create: false
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-role.yaml
+      - notFailedTemplate: {}
+        template: clusterrole.yaml
+
+  - it: rejects any other string
+    set:
+      rbac.selfUpgrade: "yes"
+    asserts:
+      - failedTemplate: {}
+        template: selfupgrade-role.yaml
+
+  - it: renders no Role in constrained impersonation mode, and the install goes through
+    set:
+      auth.impersonation.mode: constrained
+    asserts:
+      - notFailedTemplate: {}
+        template: clusterrole.yaml
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-role.yaml
+      - hasDocuments:
+          count: 0
+        template: selfupgrade-rolebinding.yaml

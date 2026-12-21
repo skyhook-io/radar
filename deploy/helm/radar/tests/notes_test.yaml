@@ -713,6 +713,9 @@ tests:
           pattern: "from these bindings"
 
   - it: says rbac.portForward waits for a switch to impersonate in user-token mode
+    capabilities:
+      majorVersion: 1
+      minorVersion: 31
     templates:
       - NOTES.txt
     set:
@@ -726,3 +729,197 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: "rbac.portForward=true does nothing in user-token mode, until the release switches to impersonate\\."
+
+  # namespaceProtection warnings. The owner warning follows the owner helm-admin
+  # binding itself, not the ownerAdmin value alone.
+  - it: warns that owners can remove the policy when owners are blocked and bound to helm-admin
+    capabilities:
+      majorVersion: 1
+      minorVersion: 31
+    template: NOTES.txt
+    set: &blockedOwnersOut
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: prod-eu
+        existingSecret: radar-cloud-config
+      rbac:
+        helm: true
+      namespaceProtection:
+        enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: so they can remove namespaceProtection's policy
+  - it: does not warn about owners when exemptGroups exempts them
+    capabilities:
+      majorVersion: 1
+      minorVersion: 31
+    template: NOTES.txt
+    set:
+      <<: *blockedOwnersOut
+      namespaceProtection:
+        enabled: true
+        exemptGroups: [radar:owner]
+    asserts:
+      - notMatchRegexRaw:
+          pattern: remove namespaceProtection's policy
+  - it: warns about owners in the rbacOnly install, where the policy lives in remote mode
+    capabilities:
+      majorVersion: 1
+      minorVersion: 31
+    template: NOTES.txt
+    set:
+      <<: *blockedOwnersOut
+      rbacOnly: true
+    asserts:
+      - matchRegexRaw:
+          pattern: so they can remove namespaceProtection's policy
+  - it: does not warn about owners before Kubernetes 1.30, where no policy renders
+    template: NOTES.txt
+    capabilities:
+      majorVersion: 1
+      minorVersion: 29
+    set:
+      <<: *blockedOwnersOut
+    asserts:
+      - notMatchRegexRaw:
+          pattern: so they can remove namespaceProtection's policy
+  - it: does not warn about owners when rbac.namespaces binds helm-admin only per namespace
+    capabilities:
+      majorVersion: 1
+      minorVersion: 31
+    template: NOTES.txt
+    set:
+      <<: *blockedOwnersOut
+      rbac:
+        helm: true
+        namespaces: [apps]
+    asserts:
+      - notMatchRegexRaw:
+          pattern: remove namespaceProtection's policy
+  - it: does not warn about owners when rbac.helm is off and no helm-admin binding exists
+    capabilities:
+      majorVersion: 1
+      minorVersion: 31
+    template: NOTES.txt
+    set:
+      <<: *blockedOwnersOut
+      rbac:
+        helm: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: remove namespaceProtection's policy
+  - it: does not warn about owners when the tier bindings are off
+    capabilities:
+      majorVersion: 1
+      minorVersion: 31
+    template: NOTES.txt
+    set:
+      <<: *blockedOwnersOut
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: prod-eu
+        existingSecret: radar-cloud-config
+        defaultRbac:
+          create: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: remove namespaceProtection's policy
+  - it: does not warn about owners when ownerAdmin is off
+    capabilities:
+      majorVersion: 1
+      minorVersion: 31
+    template: NOTES.txt
+    set:
+      <<: *blockedOwnersOut
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: prod-eu
+        existingSecret: radar-cloud-config
+        defaultRbac:
+          helm:
+            ownerAdmin: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: remove namespaceProtection's policy
+  - it: does not warn about owners when the cloud:owner group is allowed
+    capabilities:
+      majorVersion: 1
+      minorVersion: 31
+    template: NOTES.txt
+    set:
+      <<: *blockedOwnersOut
+      namespaceProtection:
+        enabled: true
+        exemptGroups: ["cloud:owner"]
+    asserts:
+      - notMatchRegexRaw:
+          pattern: remove namespaceProtection's policy
+  - it: warns that Radar can still change its Deployment where no admission policy limits it
+    template: NOTES.txt
+    capabilities:
+      majorVersion: 1
+      minorVersion: 29
+    set:
+      <<: *blockedOwnersOut
+      rbac:
+        helm: true
+        selfUpgrade: true
+    asserts:
+      - matchRegexRaw:
+          pattern: Radar can still change any part of its own Deployment
+  - it: does not warn about the Deployment where the admission policy limits Radar to the image
+    template: NOTES.txt
+    capabilities:
+      majorVersion: 1
+      minorVersion: 31
+    set:
+      <<: *blockedOwnersOut
+      rbac:
+        helm: true
+        selfUpgrade: true
+    asserts:
+      - notMatchRegexRaw:
+          pattern: Radar can still change any part of its own Deployment
+  - it: does not warn about the Deployment with selfUpgrade auto
+    capabilities:
+      majorVersion: 1
+      minorVersion: 31
+    template: NOTES.txt
+    set:
+      <<: *blockedOwnersOut
+      rbac:
+        helm: true
+        selfUpgrade: auto
+    asserts:
+      - notMatchRegexRaw:
+          pattern: Radar can still change any part of its own Deployment
+
+  - it: names rbac.selfUpgrade=auto, not true, when auto renders the Role under rbac.secretAccess=manual
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+      rbac:
+        selfUpgrade: auto
+        secretAccess: manual
+        traffic: false
+    asserts:
+      - matchRegexRaw:
+          pattern: "rbac.selfUpgrade=auto with rbac.secretAccess=manual also needs list on Secrets"
+
+  - it: says nothing about rbac.selfUpgrade=auto without Radar Cloud, where it renders no Role
+    templates:
+      - NOTES.txt
+    set:
+      rbac:
+        selfUpgrade: auto
+    asserts:
+      - notMatchRegexRaw:
+          pattern: rbac.selfUpgrade

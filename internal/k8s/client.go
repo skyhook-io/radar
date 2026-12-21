@@ -196,6 +196,9 @@ func MustInitialize(opts InitOptions) {
 func doInit(opts InitOptions) error {
 	var config *rest.Config
 	var err error
+	// ownServiceAccount: config is Radar's ServiceAccount in the cluster its
+	// pod runs in, not a kubeconfig.
+	ownServiceAccount := false
 	// Publish initialization as one coherent state transition. Readers may run
 	// concurrently in embedded uses and on startup failure paths; holding the
 	// same lock they use keeps them from observing a mode without its matching
@@ -235,6 +238,7 @@ func doInit(opts InitOptions) error {
 	if sources.tryInCluster {
 		config, err = rest.InClusterConfig()
 		if err == nil {
+			ownServiceAccount = true
 			contextName = "in-cluster"
 			contextBinding = ""
 			activeSourceFile = ""
@@ -378,6 +382,9 @@ func doInit(opts InitOptions) error {
 	config.QPS = 50
 	config.Burst = 100
 	guardOwnSecretRequests(config)
+	if err := setInstallIdentity(config, ownServiceAccount); err != nil {
+		return err
+	}
 
 	clients, err := newSharedKubernetesClients(config)
 	if err != nil {

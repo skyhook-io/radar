@@ -1,12 +1,16 @@
 package k8s
 
-import "testing"
+import (
+	"testing"
+
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+)
 
 func TestInvalidateCapabilitiesCacheClearsUserCaches(t *testing.T) {
 	conn := &Connection{}
 
 	const username = "alice"
-	namespaceKey := userNamespaceCapabilitiesCacheKey(username, nil, "default")
+	namespaceKey := userNamespaceCapabilitiesCacheKey(&pkgauth.User{Username: username}, "default")
 	conn.permissions().userCapabilitiesCache.Store(username, &userCapEntry{})
 	conn.permissions().userNamespaceCapabilitiesCache.Store(namespaceKey, &userNSCapEntry{})
 
@@ -21,13 +25,13 @@ func TestInvalidateCapabilitiesCacheClearsUserCaches(t *testing.T) {
 }
 
 func TestUserNamespaceCapabilitiesCacheKeyIncludesGroups(t *testing.T) {
-	withGroup := userNamespaceCapabilitiesCacheKey("alice", []string{"radar:idp:payments"}, "payments")
-	withoutGroup := userNamespaceCapabilitiesCacheKey("alice", nil, "payments")
+	withGroup := userNamespaceCapabilitiesCacheKey(&pkgauth.User{Username: "alice", Groups: []string{"radar:idp:payments"}}, "payments")
+	withoutGroup := userNamespaceCapabilitiesCacheKey(&pkgauth.User{Username: "alice"}, "payments")
 	if withGroup == withoutGroup {
 		t.Fatal("a user who lost a group must not reuse the verdict cached for the old group set")
 	}
-	reordered := userNamespaceCapabilitiesCacheKey("alice", []string{"b", "a"}, "payments")
-	sorted := userNamespaceCapabilitiesCacheKey("alice", []string{"a", "b"}, "payments")
+	reordered := userNamespaceCapabilitiesCacheKey(&pkgauth.User{Username: "alice", Groups: []string{"b", "a"}}, "payments")
+	sorted := userNamespaceCapabilitiesCacheKey(&pkgauth.User{Username: "alice", Groups: []string{"a", "b"}}, "payments")
 	if reordered != sorted {
 		t.Error("group order must not split the cache")
 	}

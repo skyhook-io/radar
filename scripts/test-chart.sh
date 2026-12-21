@@ -512,6 +512,30 @@ echo
 render_refused "string 'false' rbac.helm is refused" 'rbac\.helm must be true or false' --set-string rbac.helm=false --skip-schema-validation
 echo
 
+render_refused "string rbac.selfUpgrade other than auto is refused" '^Error: execution error at \(radar/templates/validate\.yaml:2:4\): rbac\.selfUpgrade must be true, false or auto, not the string "false"\. Remove the quotes' --set-string rbac.selfUpgrade=false --skip-schema-validation
+echo
+
+render "rbac.selfUpgrade=auto passes the chart's checks" --set rbac.selfUpgrade=auto
+echo
+
+render_refused "namespaceProtection that isn't a block is refused" 'namespaceProtection must be a block of settings, not a string\.' --set-string namespaceProtection=true --skip-schema-validation
+echo
+
+render_refused "string 'false' namespaceProtection.enabled is refused" 'namespaceProtection\.enabled must be true or false, not the string "false"' --set-string namespaceProtection.enabled=false --skip-schema-validation
+echo
+
+render_refused "a namespaceProtection key missing its s is refused" 'namespaceProtection\.additionalNamespace is not a setting: did you mean namespaceProtection\.additionalNamespaces\?' --set namespaceProtection.enabled=true --set 'namespaceProtection.additionalNamespace={kube-system}' --skip-schema-validation
+echo
+
+render_refused "an unknown namespaceProtection.admissionPolicy is refused without repeating it" 'namespaceProtection\.admissionPolicy must be auto, true or false, not the string you gave\.' --set namespaceProtection.enabled=true --set namespaceProtection.admissionPolicy=always --skip-schema-validation
+echo
+
+render_refused "a namespaceProtection namespace that isn't a name is refused by position" 'namespaceProtection\.additionalNamespaces entry 1 is not a namespace name' --set namespaceProtection.enabled=true --set 'namespaceProtection.additionalNamespaces={Bad_Name}' --skip-schema-validation
+echo
+
+render_refused "string 'true' selfUpgradeAllowPrerelease is refused" 'selfUpgradeAllowPrerelease must be true or false, not the string "true"' --set-string selfUpgradeAllowPrerelease=true --skip-schema-validation
+echo
+
 # The templates keep their own fail-closed gates for values the chart refuses,
 # so a gap in the chart's checks can't turn into a grant. Render a copy
 # without templates/validate.yaml to exercise them.
@@ -991,9 +1015,9 @@ echo
 # The key lists the misspelling check compares against are the keys of
 # values.schema.json and values.yaml, so a new setting can't be reported as a
 # misspelling of another or be missing from them.
-echo "  Case: the misspelling check knows every rbac, cloud and top-level key"
+echo "  Case: the misspelling check knows every rbac, cloud, namespaceProtection and top-level key"
 KNOWN_LINE=$(grep -o '\$settingKeys := dict .*' "$CHART_DIR/templates/_validate.tpl")
-for block in "" rbac cloud rbac.crdGroups; do
+for block in "" rbac cloud rbac.crdGroups namespaceProtection; do
   if [[ -z "$block" ]]; then
     want=$( { jq -r '.properties | keys[]' "$CHART_DIR/values.schema.json"; yq -r 'keys | .[]' "$CHART_DIR/values.yaml"; } | sort -u | tr '\n' ' ')
   else
@@ -1018,10 +1042,12 @@ if [[ "$LAST" == ./validate.yaml && -z "$DEEP" ]]; then pass "validate.yaml sort
 echo
 
 # Every boolean the schema declares, so a new one can't be left out of the
-# chart's own check. The probe paths come from a shared definition.
+# chart's own check. The probe paths come from a shared definition. Settings
+# that take a boolean or a word (anyOf), such as rbac.selfUpgrade=auto, have
+# their own cases above.
 echo "  Case: every boolean in values.schema.json refuses a quoted false"
 SCHEMA_BOOLS=$(jq -r 'paths(objects and ((.type == "boolean") or ((.type | type) == "array" and (.type | index("boolean")))))
-  | map(select(. != "properties")) | select(.[0] != "$defs" and .[-1] != "additionalProperties") | join(".")' "$CHART_DIR/values.schema.json")
+  | map(select(. != "properties")) | select(.[0] != "$defs" and .[-1] != "additionalProperties" and (index("anyOf") | not)) | join(".")' "$CHART_DIR/values.schema.json")
 SCHEMA_BOOLS+=$'\nprobes.liveness.enabled\nprobes.readiness.enabled\nrbac.viewRBAC\nrbac.viewWebhooks\nrbac.viewNodeRuntime'
 UNCHECKED=()
 while IFS= read -r path; do

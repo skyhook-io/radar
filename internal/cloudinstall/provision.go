@@ -152,9 +152,10 @@ func adoptionSelfUpgrade(explicit *bool, current func() (helm.CloudUpgradeValues
 	return offReason != "", offReason, nil
 }
 
-// adoptionSelfUpgradeOffReason is the release setting the chart refuses
-// rbac.selfUpgrade=true with, or "" when there is none. Adopting such a
-// release with self-upgrade on would fail the chart's dry run.
+// adoptionSelfUpgradeOffReason is the release setting that keeps
+// rbac.selfUpgrade off, or "" when there is none: one the chart refuses
+// self-upgrade with, which would fail the dry run, or namespaceProtection without
+// an explicit rbac.selfUpgrade=true.
 func adoptionSelfUpgradeOffReason(current helm.CloudUpgradeValuesSummary) string {
 	switch {
 	case current.DisableSelfUpgrade:
@@ -167,6 +168,10 @@ func adoptionSelfUpgradeOffReason(current helm.CloudUpgradeValuesSummary) string
 		return "rbac.create: false"
 	case current.ImpersonationMode == "constrained":
 		return "auth.impersonation.mode: constrained"
+	case current.NamespaceProtection && !current.RBAC["selfUpgrade"]:
+		// Not a chart refusal: the operator kept upgrades off when they
+		// turned namespace protection on, and adoption keeps that choice.
+		return "namespaceProtection.enabled: true"
 	}
 	return ""
 }

@@ -63,12 +63,10 @@ func (m *gitopsIssuesMemo) limit() int {
 
 func gitopsIssuesMemoKey(user *auth.User, namespaces []string) string {
 	var b strings.Builder
+	// Hub groups included: blocked namespaces are refused by those, so two
+	// people on one Kubernetes identity can see different issues.
 	if user != nil {
-		b.WriteString(user.Username)
-		groups := append([]string(nil), user.Groups...)
-		sort.Strings(groups)
-		b.WriteString("\x00")
-		b.WriteString(strings.Join(groups, ","))
+		b.WriteString(auth.UserIdentityCacheKey(user))
 	}
 	ns := append([]string(nil), namespaces...)
 	sort.Strings(ns)

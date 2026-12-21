@@ -78,6 +78,9 @@ type liveSecretRows struct {
 // fails when nothing could be read or the list is over its budget; the error
 // is a *resourceReadFailure, or ErrLiveSecretUserTokenRequired as it came.
 func liveSecretListRead(ctx context.Context, namespaces []string, limit int) (liveSecretRows, error) {
+	if namespaces != nil && len(namespaces) == 0 {
+		return liveSecretRows{}, readFailuref(readreason.UserForbidden, "You can't list Secrets in any of the requested namespaces")
+	}
 	list, err := k8s.ListSecretsLive(ctx, namespaces, limit)
 	if errors.Is(err, k8s.ErrLiveSecretUserTokenRequired) {
 		return liveSecretRows{}, err
@@ -123,7 +126,13 @@ func liveSecretFailure(err error, namespaces []string, limit int) *resourceReadF
 	} else if len(namespaces) > 1 {
 		where = "in the requested namespaces"
 	}
+	if err == nil {
+		return readFailuref(readreason.ReadError, "Radar couldn't read Secrets %s from Kubernetes", where)
+	}
+	refusal, blocked := k8s.BlockedRefusalIn(err.Error())
 	switch code := k8s.LiveSecretErrorCode(err); {
+	case blocked:
+		return readFailuref(readreason.UserForbidden, "%s", refusal)
 	case code == readreason.RadarCeiling:
 		return ceilingReadFailure(err, namespaces)
 	case code == readreason.ListTooLarge:

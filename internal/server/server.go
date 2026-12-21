@@ -1783,7 +1783,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		caps = &k8s.Capabilities{HelmWriteUnavailable: true}
 	} else if user := auth.UserFromContext(r.Context()); user != nil {
 		// When auth is enabled, check capabilities for the specific user
-		caps, err = k8s.CheckCapabilitiesForUser(r.Context(), user.Username, user.Groups)
+		caps, err = k8s.CheckCapabilitiesForUser(r.Context(), user)
 	} else {
 		caps, err = k8s.CheckCapabilities(r.Context())
 	}
@@ -1840,7 +1840,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	if ns := r.URL.Query().Get("namespace"); ns != "" && connected {
 		var nsCaps *k8s.NamespaceCapabilities
 		if user := auth.UserFromContext(r.Context()); user != nil {
-			nsCaps, err = k8s.CheckNamespaceCapabilitiesForUser(r.Context(), user.Username, user.Groups, ns)
+			nsCaps, err = k8s.CheckNamespaceCapabilitiesForUser(r.Context(), user, ns)
 		} else {
 			nsCaps, err = k8s.CheckNamespaceCapabilities(r.Context(), ns)
 		}
@@ -1848,6 +1848,11 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[capabilities] namespace-scoped check for %q failed: %v", ns, err)
 		} else if nsCaps != nil {
 			mergeNamespaceCapabilities(caps, nsCaps)
+			if _, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), ns, "get", "", "secrets", "", ""); refused {
+				caps.Secrets = false
+				caps.SecretsUpdate = false
+				caps.NamespaceProtected = true
+			}
 			if caps.PodDebug {
 				caps.PodDebugImage = s.resolveDebugImage("")
 			}
@@ -2148,6 +2153,10 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 	if user == nil || s.permCache == nil {
 		return true, true
 	}
+	// Blocked namespaces refuse these whatever Kubernetes allows.
+	if _, refused := k8s.BlockedRefusal(user, namespace, verb, group, resource, "", ""); refused {
+		return false, true
+	}
 	perms := k8s.PermissionCacheFor(ctx, s.permCache).Get(user.Username, user.Groups)
 	// Keyed by connection generation, not context name: a reconnect under the
 	// same name can reach a different cluster, and the review must run on the
@@ -2182,6 +2191,10 @@ func canReadUserSARWith(ctx context.Context, client *kubernetes.Clientset, user 
 		// serving from the cache.
 		log.Printf("[auth] canReadUserSAR: K8s client unavailable, denying %s on %s/%s for %s", k8s.SanitizeForLog(verb), k8s.SanitizeForLog(group), k8s.SanitizeForLog(resource), k8s.SanitizeForLog(user.Username))
 		return false, false
+	}
+	// Blocked namespaces refuse these whatever Kubernetes allows.
+	if _, refused := k8s.BlockedRefusal(user, namespace, verb, group, resource, "", ""); refused {
+		return false, true
 	}
 	allowed, err := auth.SubjectCanI(ctx, client, user.Username, user.Groups, namespace, group, resource, verb)
 	if err != nil {
@@ -2267,8 +2280,12 @@ func (s *Server) authorizedNamespacedTopoTuples(r *http.Request, tuples []topolo
 		return allowed
 	}
 	if s.canRead(r, group, resource, "", "list") {
+		// A cluster-wide grant doesn't reach protected namespaces.
+		protected := k8s.BlockedSecretNamespaces(auth.UserFromContext(r.Context()), group, resource)
 		for _, tuple := range tuples {
-			allowed[tuple] = true
+			if !slices.Contains(protected, tuple.Namespace) {
+				allowed[tuple] = true
+			}
 		}
 		return allowed
 	}
@@ -5350,6 +5367,10 @@ func (s *Server) handleCAPIClusterKubeconfig(w http.ResponseWriter, r *http.Requ
 
 	// CAPI stores workload cluster kubeconfig in a Secret named "{cluster-name}-kubeconfig"
 	secretName := name + "-kubeconfig"
+	if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), ns, "get", "", "secrets", "", secretName); refused {
+		s.writeError(w, http.StatusForbidden, msg)
+		return
+	}
 	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
 		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
 		return
@@ -5436,6 +5457,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 
 	// Fetch the kubeconfig Secret
 	secretName := name + "-kubeconfig"
+	if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), ns, "get", "", "secrets", "", secretName); refused {
+		s.writeError(w, http.StatusForbidden, msg)
+		return
+	}
 	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
 		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
 		return

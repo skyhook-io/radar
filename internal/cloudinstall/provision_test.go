@@ -138,6 +138,8 @@ func TestAdoptionSelfUpgradeFollowsTheRelease(t *testing.T) {
 		{name: "default, rbac.create true", current: helm.CloudUpgradeValuesSummary{RBAC: map[string]bool{"create": true}}, wantDisable: false},
 		{name: "default, constrained impersonation", current: helm.CloudUpgradeValuesSummary{ImpersonationMode: "constrained"}, wantDisable: true, wantReason: "auth.impersonation.mode: constrained"},
 		{name: "default, legacy impersonation", current: helm.CloudUpgradeValuesSummary{ImpersonationMode: "legacy"}, wantDisable: false},
+		{name: "default, namespaceProtection on", current: helm.CloudUpgradeValuesSummary{NamespaceProtection: true}, wantDisable: true, wantReason: "namespaceProtection.enabled: true"},
+		{name: "default, namespaceProtection on with selfUpgrade true", current: helm.CloudUpgradeValuesSummary{NamespaceProtection: true, RBAC: map[string]bool{"selfUpgrade": true}}},
 		{name: "explicit on wins", explicit: &on, current: helm.CloudUpgradeValuesSummary{DisableSelfUpgrade: true}},
 		{name: "explicit off", explicit: &off, wantDisable: true},
 	} {

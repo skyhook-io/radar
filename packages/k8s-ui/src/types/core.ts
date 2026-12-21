@@ -143,6 +143,8 @@ export interface Capabilities {
   localShell?: 'powershell' | 'posix'
   logs: boolean           // Log viewer (pods/log)
   portForward: boolean    // Port forwarding (pods/portforward)
+  /** The requested namespace is blocked in Radar for this person: no writes, shells or port-forwards there. */
+  namespaceProtected?: boolean
   secrets: boolean        // List secrets
   secretsUpdate: boolean  // Update secrets (inline editing)
   /** Whether Radar collects Secrets with its own identity. Absent from older Radars: read as 'enabled'. */

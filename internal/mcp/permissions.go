@@ -430,6 +430,10 @@ func canReadInNamespaceDecision(ctx context.Context, group, resource, namespace,
 	// Keyed by connection generation, not context name: a reconnect under the
 	// same name can reach a different cluster, and the review must run on the
 	// client its key names.
+	// Blocked namespaces refuse these whatever Kubernetes allows.
+	if _, refused := k8s.BlockedRefusal(user, namespace, verb, group, resource, "", ""); refused {
+		return false, true
+	}
 	conn := k8s.BoundOrCurrent(ctx)
 	client, generation := conn.Client(), conn.ClientGeneration()
 	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}

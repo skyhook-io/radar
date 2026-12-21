@@ -1,0 +1,123 @@
+{{- if and (not .Values.rbacOnly) (include "radar.namespaceProtectionAdmission" . | eq "true") (include "radar.selfUpgradeEffective" . | eq "true") }}
+{{- /*
+With namespaceProtection on, the only change Radar's own ServiceAccount may make to
+its Deployment is a container image in the same repository, named by a tag,
+a sha256 digest or both: what an upgrade from Radar Cloud does. Digests are
+accepted now so a later Radar can upgrade by digest without a new policy. Kubernetes RBAC can't narrow patch to one
+field, so without this anyone holding Radar's token could rewrite its pod.
+Every field must stay as it was except the container images, Helm's two
+release annotations, and the bookkeeping metadata every update rewrites
+(resourceVersion, generation, managedFields), none of which changes what
+the Deployment runs. A field
+added to Deployments later is covered too. Deleting the Deployment, and
+changing its scale or status, are refused in case other rules grant them.
+*/}}
+{{- $name := printf "%s-%s-self-upgrade-image-only" (include "radar.fullname" .) .Release.Namespace }}
+{{- $refusal := "Radar's ServiceAccount may only change the image tag or digest of its own containers here, because namespaceProtection is on. Make other changes with Helm." }}
+{{- $helmAnnotations := dict "meta.helm.sh/release-name" .Release.Name "meta.helm.sh/release-namespace" .Release.Namespace }}
+{{- $serverSet := list "annotations" "resourceVersion" "generation" "managedFields" }}
+{{- $sa := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "radar.serviceAccountName" .) }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [{{ .Release.Namespace | quote }}]
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["*"]
+        operations: ["UPDATE", "DELETE"]
+        resources: ["deployments", "deployments/scale", "deployments/status"]
+  matchConditions:
+    - name: radars-own-serviceaccount
+      expression: {{ printf "request.userInfo.username == %q" $sa | squote }}
+    - name: radars-own-deployment
+      expression: {{ printf "request.name == %q" (include "radar.fullname" .) | squote }}
+  variables:
+    - name: update
+      expression: 'request.operation == "UPDATE" && (!has(request.subResource) || request.subResource == "")'
+    - name: annotations
+      expression: 'has(object.metadata.annotations) ? object.metadata.annotations : {}'
+    - name: oldAnnotations
+      expression: 'has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}'
+    - name: pod
+      expression: object.spec.template.spec
+    - name: oldPod
+      expression: oldObject.spec.template.spec
+    - name: init
+      expression: 'has(object.spec.template.spec.initContainers) ? object.spec.template.spec.initContainers : []'
+    - name: oldInit
+      expression: 'has(oldObject.spec.template.spec.initContainers) ? oldObject.spec.template.spec.initContainers : []'
+  validations:
+    - expression: variables.update
+      message: {{ $refusal | quote }}
+    # Metadata: owner references (a missing owner makes the garbage collector
+    # delete the Deployment), labels, finalizers and anything else stay as
+    # they were. Only Helm's two release annotations may be set, and only to
+    # this release: the Deployment controller acts on others, such as
+    # deprecated.deployment.rollback.to.
+    - expression: >-
+        !variables.update || (
+        object.metadata.all(k, k in {{ $serverSet | toJson }} || (k in oldObject.metadata && object.metadata[k] == oldObject.metadata[k])) &&
+        oldObject.metadata.all(k, k in {{ $serverSet | toJson }} || k in object.metadata))
+      message: {{ $refusal | quote }}
+    - expression: >-
+        !variables.update || (
+        variables.annotations.all(k, k in variables.oldAnnotations ? variables.annotations[k] == variables.oldAnnotations[k] : k in {{ $helmAnnotations | toJson }} && variables.annotations[k] == {{ $helmAnnotations | toJson }}[k]) &&
+        variables.oldAnnotations.all(k, k in variables.annotations))
+      message: {{ $refusal | quote }}
+    - expression: >-
+        !variables.update || (
+        object.all(k, k == "metadata" || k == "spec" || k == "status" || (k in oldObject && object[k] == oldObject[k])) &&
+        oldObject.all(k, k == "metadata" || k == "spec" || k == "status" || k in object))
+      message: {{ $refusal | quote }}
+    - expression: >-
+        !variables.update || (
+        object.spec.all(k, k == "template" || (k in oldObject.spec && object.spec[k] == oldObject.spec[k])) &&
+        oldObject.spec.all(k, k == "template" || k in object.spec))
+      message: {{ $refusal | quote }}
+    - expression: >-
+        !variables.update || (
+        object.spec.template.all(k, k == "spec" || (k in oldObject.spec.template && object.spec.template[k] == oldObject.spec.template[k])) &&
+        oldObject.spec.template.all(k, k == "spec" || k in object.spec.template))
+      message: {{ $refusal | quote }}
+    - expression: >-
+        !variables.update || (
+        variables.pod.all(k, k == "containers" || k == "initContainers" || (k in variables.oldPod && variables.pod[k] == variables.oldPod[k])) &&
+        variables.oldPod.all(k, k == "containers" || k == "initContainers" || k in variables.pod))
+      message: {{ $refusal | quote }}
+    {{- range list "variables.pod.containers:variables.oldPod.containers" "variables.init:variables.oldInit" }}
+    {{- $new := index (splitList ":" .) 0 }}
+    {{- $old := index (splitList ":" .) 1 }}
+    {{- /* The repository of o.image: without a digest, and without a tag. */}}
+    {{- $repo := `(o.image.split("@")[0].lastIndexOf(":") > o.image.split("@")[0].lastIndexOf("/") ? o.image.split("@")[0].substring(0, o.image.split("@")[0].lastIndexOf(":")) : o.image.split("@")[0])` }}
+    - expression: >-
+        !variables.update || (
+        {{ $new }}.map(c, c.name) == {{ $old }}.map(o, o.name) &&
+        {{ $new }}.all(c, {{ $old }}.exists_one(o, o.name == c.name &&
+          c.all(k, k == "image" || (k in o && c[k] == o[k])) &&
+          o.all(k, k == "image" || k in c) &&
+          (c.image == o.image || (
+            c.image.startsWith({{ $repo }}) && c.image.size() > {{ $repo }}.size() &&
+            c.image.substring({{ $repo }}.size()).matches("^(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$"))))))
+      message: {{ $refusal | quote }}
+    {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]
+{{- end }}

@@ -537,3 +537,26 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "writes, binds or escalates RBAC"
+
+  - it: accepts rbac.selfUpgrade=auto, which turns upgrades off in this mode
+    set:
+      rbac.selfUpgrade: auto
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: lets Radar impersonate any group, so namespaceProtection's radar:through-radar group passes the ceiling
+    set:
+      namespaceProtection.enabled: true
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-radar-ceiling-cluster
+        documentIndex: 0
+      - equal:
+          path: rules[0]
+          value:
+            apiGroups: ["authentication.k8s.io"]
+            resources: ["users", "groups"]
+            verbs: ["impersonate:user-info"]
+        documentIndex: 0

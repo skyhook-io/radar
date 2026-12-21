@@ -20,6 +20,11 @@ func (s *Server) computeSearchKindRBAC(r *http.Request) func([]string, string, s
 		if user == nil {
 			return namespaces, nil, nil
 		}
+		rest, blocked, narrowed := k8s.WithoutBlockedSecretNamespaces(k8s.BoundOrCurrent(r.Context()), user, group, resource, namespaces)
+		if narrowed {
+			defer func() { denied = append(denied, blocked...) }()
+			namespaces = rest
+		}
 		perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
 		return readscope.ClusterFirstNamespaceAccess(r.Context(), namespaces, budget,
 			func(ns string) (bool, bool) {

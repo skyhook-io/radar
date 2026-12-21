@@ -207,9 +207,21 @@ rbac:
   # No effect in user-token mode (auth.kubernetesCredentials).
   portForward: false
 
-  # Allow Radar Cloud to trigger one-click in-app upgrades without customers
-  # needing a terminal or cloud credentials. Not needed for standalone/local
-  # installs — those have direct kubectl/Helm access anyway.
+  # Let Radar Cloud owners upgrade Radar from Radar Cloud, without a terminal
+  # or cloud credentials. Not needed for standalone/local installs - those have
+  # direct kubectl/Helm access anyway.
+  #   true: on. The chart refuses to render with disableSelfUpgrade=true,
+  #     rbac.secretAccess=none or rbac.create=false.
+  #   false: the chart doesn't grant it. Another role that grants Radar's
+  #     ServiceAccount the same access still allows upgrades; to refuse them
+  #     whatever RBAC allows, set disableSelfUpgrade=true.
+  #   auto: granted with cloud.enabled, and not when namespaceProtection is on, in
+  #     auth.impersonation.mode=constrained, or when one of the settings above
+  #     rules it out.
+  # While namespaceProtection is on, Radar refuses upgrades unless this is true,
+  # whatever RBAC allows. With true, namespaceProtection's admission policy
+  # (Kubernetes 1.30+) lets Radar's ServiceAccount change only the image tag
+  # or digest of its own Deployment. Without the policy it can change any part of it.
   # Security scope: namespace-scoped Role (not ClusterRole), restricted to this
   # Deployment only via resourceNames, get+patch verbs only (no delete/create).
   # The endpoint requires an explicitly attributed Radar Cloud organization
@@ -810,7 +822,8 @@ cloud:
     #     StorageClasses and similar kinds charts install.
     #   ownerAdmin: radar-helm-admin, writes on cluster RBAC, admission webhooks
     #     and APIServices. A mutating webhook can change any Pod, so owners
-    #     become cluster administrators in effect. Needs owner.
+    #     become cluster administrators in effect, able to remove
+    #     namespaceProtection's admission policy too. Needs owner.
     # Turning one off deletes its binding at the next helm upgrade.
     # Details: docs/security-hardening.md.
     helm:
@@ -1016,6 +1029,44 @@ disableHelmWrite: false
 # upgrade request. Upgrade Radar with Helm instead. The chart refuses to render
 # if rbac.selfUpgrade is true.
 disableSelfUpgrade: false
+
+# Let an upgrade from Radar Cloud go to a pre-release (such as 1.25.0-rc.1) or
+# a development build. Without it, Radar upgrades itself only to a newer stable
+# release: it refuses older versions, pre-releases and builds that aren't a
+# release. Going back to an older version is a Helm rollback.
+selfUpgradeAllowPrerelease: false
+
+# Protect namespaces from people signed in to Radar: no changes, shells,
+# port-forwards, Service or Pod proxy access, or Secret reads there through
+# Radar, whatever their Kubernetes RBAC allows. Workloads, logs and events stay
+# readable. Helm, kubectl, Argo CD, Flux and CI keep working as before.
+# Anyone who can run something in Radar's namespace can act as Radar's
+# ServiceAccount, so protecting it keeps people from using Radar's access as
+# their own.
+namespaceProtection:
+  # Turn namespace protection on. The namespace Radar runs in is always
+  # protected.
+  enabled: false
+  # More namespaces to protect, for example kube-system. Required when Radar
+  # reads another cluster (remoteCluster.kubeconfigSecret): list the namespace
+  # Radar's RBAC is installed in there.
+  additionalNamespaces: []
+  # Groups namespace protection doesn't apply to. Empty by default, so Radar
+  # Cloud owners are blocked too: Radar Cloud tells Radar who is an owner, so a
+  # stolen owner session would otherwise get past both checks. Owners can still
+  # upgrade Radar from Radar Cloud with rbac.selfUpgrade=true, and change these
+  # namespaces with their own kubectl, Helm or GitOps. To exempt owners, set
+  # [radar:owner]. With OIDC or an auth proxy, use your provider's group names.
+  exemptGroups: []
+  # Also have Kubernetes refuse these requests, with a ValidatingAdmissionPolicy
+  # that matches only requests Radar makes on someone's behalf.
+  #   auto: on Kubernetes 1.30 and later, off before.
+  #   true: required; the chart refuses to render before Kubernetes 1.30.
+  #   false: Radar's own check only.
+  # When Radar uses each person's own token (auth.kubernetesCredentials:
+  # user-token), Kubernetes can't tell those requests came through Radar, so
+  # only Radar's own check applies.
+  admissionPolicy: auto
 
 # Install only Radar's RBAC: its ServiceAccount, ClusterRoles and bindings, and
 # the Radar Cloud bindings for people, alerts and AI. No Deployment, Service or

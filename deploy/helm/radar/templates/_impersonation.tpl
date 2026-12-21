@@ -231,7 +231,7 @@ capability, and the bindings the grants ask for.
 {{- if and .Values.rbac.create .Values.rbac.portForward -}}
 {{- fail (printf "%s cannot be used with rbac.portForward=true: it lets Radar's ServiceAccount port-forward to any pod, outside the ceiling. Set rbac.portForward=false; port-forward stays off in constrained mode." $p) -}}
 {{- end -}}
-{{- if .Values.rbac.selfUpgrade -}}
+{{- if eq (toString .Values.rbac.selfUpgrade) "true" -}}
 {{- fail (printf "%s cannot be used with rbac.selfUpgrade=true: it lets Radar's ServiceAccount change its own Deployment, and so its own permissions and image, outside the ceiling. Set rbac.selfUpgrade=false and upgrade with Helm." $p) -}}
 {{- end -}}
 {{- if and .Values.rbac.create .Values.rbac.viewNodeRuntime -}}

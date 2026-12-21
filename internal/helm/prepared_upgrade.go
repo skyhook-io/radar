@@ -164,6 +164,10 @@ type CloudUpgradeValuesSummary struct {
 	// DisableHelmWriteFlag is a --disable-helm-write in extraArgs, which
 	// turns Helm writes off in Radar without the chart knowing.
 	DisableHelmWriteFlag bool
+	// NamespaceProtection is the release's namespaceProtection.enabled. With it on,
+	// rbac.selfUpgrade "auto" leaves upgrades from Radar Cloud off; only an
+	// explicit true (RBAC["selfUpgrade"]) turns them on.
+	NamespaceProtection bool
 }
 
 // PreparedChartSummary is the verified identity of a chart archive resolved
@@ -681,6 +685,7 @@ func summarizeCloudUpgradeValues(rel *release.Release) (CloudUpgradeValuesSummar
 		KubernetesCredentials:  stringValue(effective, "auth", "kubernetesCredentials"),
 		DisableHelmWrite:       boolValue(effective, "disableHelmWrite"),
 		ImpersonationMode:      stringValue(effective, "auth", "impersonation", "mode"),
+		NamespaceProtection:    boolValue(effective, "namespaceProtection", "enabled"),
 	}
 	if summary.AuthMode == "" {
 		summary.AuthMode = "none"

@@ -881,3 +881,34 @@ func TestParseLogsSince(t *testing.T) {
 		})
 	}
 }
+
+// A person blocked from Radar's namespace gets none of its Secrets from a
+// list across all namespaces, though Kubernetes lets them read Secrets
+// everywhere. An allowed owner gets all of them.
+func TestHandleListResources_Secrets_BlockedNamespaceLeftOut(t *testing.T) {
+	setupFakeCacheForFilterTests(t)
+	t.Cleanup(k8s.SetTestBlockedNamespaces("https://api.example", "beta", k8s.BlockedNamespacesConfig{Enabled: true, ExemptGroups: []string{"radar:owner"}}))
+	for _, tt := range []struct {
+		group    string
+		wantBeta bool
+	}{{"radar:member", false}, {"radar:owner", true}} {
+		t.Run(tt.group, func(t *testing.T) {
+			name := "reader-" + tt.group
+			ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: name, Groups: []string{tt.group}})
+			perms := &pkgauth.UserPermissions{AllowedNamespaces: nil}
+			for _, ns := range []string{"", "alpha", "beta", "gamma"} {
+				perms.SetCanI("list", "", "secrets", ns, true)
+			}
+			seedTestPermCache(name, []string{tt.group}, perms)
+
+			result, _, err := handleListResources(ctx, nil, listResourcesInput{Kind: "secrets"})
+			if err != nil {
+				t.Fatalf("list secrets: %v", err)
+			}
+			body := extractText(t, result)
+			if !containsName(body, "alpha-secret") || !containsName(body, "gamma-secret") || containsName(body, "beta-secret") != tt.wantBeta {
+				t.Errorf("list secrets = %s, want beta-secret listed = %v", body, tt.wantBeta)
+			}
+		})
+	}
+}

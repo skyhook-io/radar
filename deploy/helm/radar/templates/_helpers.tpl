@@ -309,3 +309,52 @@ The roles and the agent admission list must come from the same chart gates.
 {{- define "radar.ownerAccessGrants" -}}
 {{- toJson ((include "radar.ownerAccessPolicy" . | fromJson).grants) -}}
 {{- end -}}
+
+{{/*
+namespaceProtection with every field defaulted, as JSON. An --reuse-values upgrade
+from an older chart reuses that chart's values, which have no namespaceProtection
+block, so each field falls back to its default here. Anything but a map reads
+as off; radar.validate refuses it.
+*/}}
+{{- define "radar.namespaceProtection" -}}
+{{- $b := ternary .Values.namespaceProtection dict (kindIs "map" .Values.namespaceProtection) -}}
+{{- $groups := (dig "exemptGroups" list $b) | default list -}}
+{{- $policy := "auto" -}}
+{{- if hasKey $b "admissionPolicy" -}}
+{{- $policy = toString $b.admissionPolicy -}}
+{{- end -}}
+{{- toJson (dict "enabled" (eq (toString (dig "enabled" false $b)) "true") "additionalNamespaces" ((dig "additionalNamespaces" list $b) | default list) "exemptGroups" $groups "admissionPolicy" $policy) -}}
+{{- end -}}
+
+{{/*
+"true" when Radar may upgrade itself from Radar Cloud, which renders the
+self-upgrade Role. rbac.selfUpgrade true asks for it, and radar.validate
+refuses the settings it conflicts with. auto turns it on with Radar Cloud
+unless namespaceProtection is on or one of those settings rules it out, without
+failing.
+*/}}
+{{- define "radar.selfUpgradeEffective" -}}
+{{- $value := toString .Values.rbac.selfUpgrade -}}
+{{- $blocked := (include "radar.namespaceProtection" . | fromJson).enabled -}}
+{{- if and .Values.rbac.create (not .Values.disableSelfUpgrade) (not (include "radar.secretAccessNone" . | eq "true")) (or (eq $value "true") (and (eq $value "auto") .Values.cloud.enabled (not $blocked) (include "radar.constrainedImpersonation" . | eq "false"))) -}}
+true
+{{- else -}}
+false
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether namespaceProtection's ValidatingAdmissionPolicy renders: "true" or
+"false". auto renders it on Kubernetes 1.30 and later, where the API is GA.
+Never before 1.30, where the API isn't served; radar.validate refuses
+admissionPolicy=true there.
+*/}}
+{{- define "radar.namespaceProtectionAdmission" -}}
+{{- $b := include "radar.namespaceProtection" . | fromJson -}}
+{{- $supported := semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version -}}
+{{- if and $b.enabled $supported (has $b.admissionPolicy (list "true" "auto")) -}}
+true
+{{- else -}}
+false
+{{- end -}}
+{{- end -}}

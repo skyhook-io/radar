@@ -70,6 +70,8 @@ type AppConfig struct {
 	DisableExec                 bool
 	ShowSecretsInLogs           bool
 	DisableSelfUpgrade          bool
+	SelfUpgradeAllowPrerelease  bool
+	BlockedNamespaces           k8s.BlockedNamespacesConfig
 	SecretAccess                k8s.SecretAccess
 	DisableAutoPortForward      bool
 	DisableLocalTerminal        bool
@@ -136,6 +138,8 @@ func SetGlobals(cfg AppConfig) {
 	// In remote cluster mode Radar's own Deployment is not in the cluster it
 	// reads, so an upgrade would patch the wrong cluster.
 	k8s.ForceDisableSelfUpgrade = cfg.DisableSelfUpgrade || cfg.RemoteCluster
+	k8s.SelfUpgradeAllowPrerelease = cfg.SelfUpgradeAllowPrerelease
+	k8s.ConfigureBlockedNamespaces(cfg.BlockedNamespaces)
 	k8s.ForceDisableSecretCollection = cfg.SecretAccess == k8s.SecretAccessNone
 	if k8s.ForceDisableSecretCollection {
 		log.Printf("[secrets] --secret-access=none: Radar does not read Secrets with its own identities")

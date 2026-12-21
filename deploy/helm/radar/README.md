@@ -672,6 +672,11 @@ refuses to render.
 | `disableExec` | Turn off pod exec through Radar for everyone on this cluster. See [Turning exec off](#turning-exec-off) | `false` |
 | `disableHelmWrite` | Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster (`--disable-helm-write`). Refuses to render with `rbac.helm: true` | `false` |
 | `disableSelfUpgrade` | Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows (`--disable-self-upgrade`). Radar Cloud offers no one-click upgrade; upgrade with Helm. Refuses to render with `rbac.selfUpgrade: true` | `false` |
+| `selfUpgradeAllowPrerelease` | Let an upgrade from Radar Cloud go to a pre-release, such as `1.25.0-rc.1`, or a development build (`--self-upgrade-allow-prerelease`). Without it, Radar upgrades itself only to a newer stable release, and refuses older versions; go back with `helm rollback`. Needs Radar 1.25.0 or later | `false` |
+| `namespaceProtection.enabled` | Block signed-in people from changing anything, opening shells or port-forwards, reaching Services or Pods through Radar's proxy, and reading Secrets through Radar in the namespace Radar runs in and in `namespaceProtection.additionalNamespaces`, whatever their Kubernetes RBAC allows. Helm, kubectl, Argo CD, Flux and CI are not affected. Needs Radar 1.25.0 or later | `false` |
+| `namespaceProtection.additionalNamespaces` | More namespaces to block, for example `kube-system`. Required when Radar reads another cluster (`remoteCluster.kubeconfigSecret`): list the namespace Radar's RBAC is installed in there. Refuses to render while `namespaceProtection.enabled` is `false` | `[]` |
+| `namespaceProtection.exemptGroups` | Groups namespace protection does not apply to. Empty, so Radar Cloud owners are blocked too. `[radar:owner]` exempts them; with sign-in, use your provider's group names | `[]` |
+| `namespaceProtection.admissionPolicy` | Also have Kubernetes refuse these requests with a ValidatingAdmissionPolicy that matches only requests Radar makes on someone's behalf. `auto`: on Kubernetes 1.30 and later. `true`: required, refuses to render before 1.30. `false`: Radar's own check only. Not available with `auth.kubernetesCredentials: user-token` | `auto` |
 | `rbac.secretAccess` | `none` and `manual` remove every Secret read this chart gives Radar's ServiceAccount and `radar:system`, and the reads that share it on objects that can hold credentials inline (VictoriaMetrics, MetalLB BGPPeers, kagent, External Secrets generators, Logging operator outputs and ClickHouse), and the `rbac.traffic` rule. With `none` Radar never reads Secrets, and signed-in people's Secrets list and Secret pages are read from Kubernetes as them on each request; with `manual` it reads them wherever you grant its ServiceAccount access yourself, for example only in its own and cert-manager's namespaces. See [Hardening Radar's permissions](../../../docs/security-hardening.md#choosing-who-grants-radars-secret-access) | `auto` |
 | `rbacOnly` | Install only Radar's RBAC: its ServiceAccount, ClusterRoles and bindings, and the Radar Cloud bindings for people, alerts and AI. No Radar pod, Service or Secret. See [Radar reading another cluster](#radar-reading-another-cluster). Requires `rbac.create: true` | `false` |
 | `rbac.create` | `false` renders no Role, ClusterRole or binding, for Radar or for people; you supply them (see Hardening Radar's permissions in the docs). Requires `cloud.defaultRbac.create: false` and `rbac.selfUpgrade: false` | `true` |
@@ -774,7 +779,8 @@ that don't do what they would without it, under "Access settings to review".
 | `rbac.traffic` | Reads the `hubble-relay-client-certs` and `whisker-backend-key-pair` Secrets, for Hubble and Calico Goldmane over TLS. Dropped under `rbac.secretAccess: none` or `manual`. Setting it `false` doesn't remove Secret read other settings grant | The same |
 | `rbac.viewRBAC`, `rbac.viewWebhooks`, `rbac.viewAdmissionPolicies` | Let Radar read RBAC objects, webhook configurations, or admission policies, for everyone who reaches Radar | Do nothing: these reads are granted anyway, and each person sees what their own RBAC allows |
 | `rbac.viewNodeRuntime` | Radar's ServiceAccount gets `nodes/proxy`, and upgrade-impact checks read kubelet metrics and configuration through it | Grants the ServiceAccount `nodes/proxy`, which Radar doesn't read through: each person needs it on their own identity |
-| `rbac.selfUpgrade` | Grants a Role that only upgrades from Radar Cloud use | With Radar Cloud, lets Radar Cloud owners upgrade Radar from Radar Cloud. With auth alone, grants a Role nothing uses. In an `rbacOnly` install it does nothing: no Radar runs there to upgrade |
+| `rbac.selfUpgrade` | Grants a Role that only upgrades from Radar Cloud use | With Radar Cloud, lets Radar Cloud owners upgrade Radar from Radar Cloud. With auth alone, grants a Role nothing uses. In an `rbacOnly` install it does nothing: no Radar runs there to upgrade. `auto` grants the Role only with Radar Cloud, and not while `namespaceProtection.enabled` is on |
+| `namespaceProtection.enabled` | Refused: everyone who reaches Radar acts as Radar's ServiceAccount, so there is nobody to block | Grants nothing. Refuses changes, shells, port-forwards and Secret reads through Radar in Radar's namespace and `namespaceProtection.additionalNamespaces`, for everyone outside `namespaceProtection.exemptGroups`, whatever their own RBAC allows |
 
 With `rbac.create: false` the chart creates no roles or bindings: Radar has
 only the access you grant its ServiceAccount, and Radar Cloud people only what
@@ -814,20 +820,22 @@ the first problem. The chart checks values even when schema validation is skippe
   the values file your GitOps tool applies.
 - A misspelled key in a block of switches, such as
   `cloud.defaultRbac.helm.owneradmin`: the switch it meant would keep its
-  default. So is a key at the top level or under `rbac` or `cloud` that
-  differs from a setting only by case or a trailing "s", such as
-  `rbac.secret` or `rbac.namespace`, or that belongs in the other of `rbac`
-  and `cloud`; the error names the setting it probably meant. A release whose
+  default. So is a key at the top level or under `rbac`, `cloud` or
+  `namespaceProtection` that differs from a setting only by case or a trailing
+  "s", such as `rbac.secret` or `rbac.namespace`, or that belongs in the
+  other of `rbac` and `cloud`; the error names the setting it probably meant. A release whose
   stored values hold such a typo fails its next upgrade until the key is
   fixed. Other unknown keys still pass, since stored values can hold keys of
   older charts.
 - An `rbac.secretAccess`, `auth.mode`, `auth.kubernetesCredentials`,
   `auth.impersonation.mode` or `timeline.storage` the chart doesn't know (the chart would read an
   unknown impersonation mode as `legacy`), a `basePath` that isn't a string, and `rbac.namespaces` entries that aren't namespace names or are
-  listed twice.
+  listed twice. `rbac.selfUpgrade` must be `true`, `false` or `auto`, and
+  `namespaceProtection.admissionPolicy` `auto`, `true` or `false`.
 - Settings that contradict each other, such as `rbac.secrets: true` with
   `rbac.secretAccess: none`, or `auth.mode: oidc` with Radar Cloud, which Radar
-  refuses at startup.
+  refuses at startup, or `namespaceProtection.enabled: true` without sign-in
+  (`auth.mode: proxy` or `oidc`, or Radar Cloud), where it would block nobody.
 - A flag in `extraArgs` that decides what one of the chart's settings decides
   about access, sign-in or Radar Cloud, whatever value it gives, even the one
   the chart already uses: the setting is the one place to change it. The error
@@ -870,6 +878,10 @@ the first problem. The chart checks values even when schema validation is skippe
   - `--namespace-scope` and `--rbac-namespaces` where `rbac.namespaces` is
     set, and `--kubeconfig`, `--kubeconfig-dir` and `--remote-cluster` where
     `remoteCluster.kubeconfigSecret` is.
+  - `--namespace-protection`, `--namespace-protection-additional-namespaces`,
+    `--namespace-protection-exempt-groups`, `--namespace-protection-allow-self-upgrade`
+    and `--self-upgrade-allow-prerelease`, always: set `namespaceProtection`,
+    `rbac.selfUpgrade` and `selfUpgradeAllowPrerelease` instead.
 - The same through `env`, where Radar reads a variable as its flag's default:
   `RADAR_AUTH_K8S_CREDENTIALS`, `RADAR_AUTH_K8S_USER_TOKEN_SERVER`,
   `RADAR_AUTH_K8S_USER_TOKEN_CA_FILE`, `RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME`,
@@ -1142,7 +1154,7 @@ A Kyverno generate rule or your namespace provisioning can create it. `-edit` al
 - A rule with the verb `impersonate` or a wildcard verb in `rbac.additionalRules` or `extraRules`; any other `impersonate…` verb in `rbac.additionalRules`; an `extraRules` verb that isn't `impersonate-on:user-info:<verb>`.
 - An `rbac.additionalRules` rule in the core group or every group on an `exec`, `attach`, `portforward` or `proxy` subresource, or on every resource. Other `rbac.additionalRules` are Radar's own access and sit outside the ceiling.
 - A `clusterScoped` entry naming a built-in namespaced type or a subresource of one.
-- ServiceAccount grants that would get around the ceiling: `rbac.podExec`, `rbac.portForward`, `rbac.selfUpgrade`, `rbac.viewNodeRuntime`, `rbac.crdGroups.all`, and an empty or wildcard `rbac.additionalCrdGroups` entry.
+- ServiceAccount grants that would get around the ceiling: `rbac.podExec`, `rbac.portForward`, `rbac.selfUpgrade: true` (`auto` renders, with upgrades off), `rbac.viewNodeRuntime`, `rbac.crdGroups.all`, and an empty or wildcard `rbac.additionalCrdGroups` entry.
 - An `image.tag` older than 1.23.2.
 
 Every refusal says how to fix it.
@@ -1337,7 +1349,11 @@ It creates a namespace-scoped Role (not a ClusterRole) with `get` + `patch` on t
 --set rbac.selfUpgrade=true
 ```
 
+Radar upgrades itself only to a newer stable release. It refuses an older version, which is a rollback for `helm rollback`, and a pre-release or development build unless `selfUpgradeAllowPrerelease: true`. When the requested version is the one Radar runs, nothing changes.
+
 To keep in-app upgrades off even where Radar's ServiceAccount could patch its own Deployment, for example with RBAC you manage yourself, set `disableSelfUpgrade: true` (with `rbac.selfUpgrade: false`).
+
+`rbac.selfUpgrade: auto` turns in-app upgrades on with `cloud.enabled` and off when `namespaceProtection.enabled` is on, in `auth.impersonation.mode: constrained`, or when `disableSelfUpgrade`, `rbac.secretAccess: none` or `rbac.create: false` rule them out, without refusing to render. While namespace protection is on, Radar refuses in-app upgrades unless `rbac.selfUpgrade` is `true`. With `true`, an admission policy (Kubernetes 1.30 and later) lets Radar's ServiceAccount change only the image tag or digest of its own Deployment; without it, Radar can change any part of its own Deployment.
 
 ### CRD Access
 

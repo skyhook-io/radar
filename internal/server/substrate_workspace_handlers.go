@@ -112,9 +112,11 @@ func (s *Server) substrateGate(r *http.Request) (*http.Request, *substrateapi.AP
 		return r, &substrateapi.APITier{State: substrateapi.TierFailed, Code: substrateapi.CodeMintDenied, Reason: "Radar could not act as you in Kubernetes, so it cannot create Substrate's token for you.",
 			Identity: &substrateapi.Identity{Mode: substrateapi.IdentitySharedAsCaller, Principal: substrateapi.SharedPrincipal}}
 	}
-	// The proof key is the identity Radar impersonates for this user, the
-	// key of every other per-user cache.
-	caller := substrateapi.Caller{Client: client, Identity: pkgauth.IdentityCacheKey(user.Username, user.Groups)}
+	// The proof key is the identity Radar acts as for this user, plus the Hub
+	// groups: the client refuses blocked namespaces by those, so one person's
+	// mint, or refusal, says nothing about another on the same Kubernetes
+	// identity.
+	caller := substrateapi.Caller{Client: client, Identity: pkgauth.UserIdentityCacheKey(user)}
 	return r.WithContext(substrateapi.WithCaller(r.Context(), caller)), nil
 }
 

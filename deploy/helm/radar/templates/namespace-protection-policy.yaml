@@ -1,0 +1,67 @@
+{{- if and (include "radar.namespaceProtectionAdmission" . | eq "true") (or .Values.rbacOnly (not (dig "kubeconfigSecret" "name" "" (.Values.remoteCluster | default dict)))) }}
+{{- /*
+Kubernetes' half of namespaceProtection. It matches only requests Radar makes on
+someone's behalf, which carry the radar:through-radar group while namespace
+protection is on, so Helm, kubectl, Argo CD, Flux and CI are untouched. Radar
+refuses the same requests itself first; this policy holds if something gets past Radar.
+In remote mode it renders with the rbacOnly install, in the cluster Radar
+reads, not next to the Radar pod, where it would match nothing.
+*/}}
+{{- $b := include "radar.namespaceProtection" . | fromJson }}
+{{- $namespaces := prepend $b.additionalNamespaces .Release.Namespace | uniq }}
+{{- $allowed := list }}
+{{- range $b.exemptGroups }}
+{{- $group := toString . }}
+{{- $allowed = append $allowed $group }}
+{{- if hasPrefix "radar:" $group }}
+{{- $allowed = append $allowed (printf "cloud:%s" (trimPrefix "radar:" $group)) }}
+{{- else if hasPrefix "cloud:" $group }}
+{{- $allowed = append $allowed (printf "radar:%s" (trimPrefix "cloud:" $group)) }}
+{{- end }}
+{{- end }}
+{{- $name := printf "%s-%s-namespace-protection" (include "radar.fullname" .) .Release.Namespace }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # A Namespace object is matched by its own labels, so the blocked
+    # Namespaces themselves are covered too.
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ toJson $namespaces }}
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE", "CONNECT"]
+        resources: ["*/*"]
+  matchConditions:
+    # The namespace selector does not apply to other cluster-scoped objects,
+    # and their requests carry no namespace field at all.
+    - name: in-a-blocked-namespace
+      expression: '(has(request.namespace) && request.namespace != "") || request.resource.resource == "namespaces"'
+    - name: through-radar
+      expression: 'has(request.userInfo.groups) && "radar:through-radar" in request.userInfo.groups'
+    - name: not-allowed
+      expression: '!request.userInfo.groups.exists(g, g in {{ toJson $allowed | replace "'" "''" }})'
+  validations:
+    - expression: "false"
+      messageExpression: >-
+        "Blocked in Radar: you can't change anything, open a shell or forward a port in namespace \"" + ((has(request.namespace) && request.namespace != "") ? request.namespace : request.name) + "\" here. Use Helm or kubectl, or ask a cluster admin."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]
+{{- end }}

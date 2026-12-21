@@ -117,6 +117,14 @@ Constrained impersonation. Radar may read as each person, and also:
 {{- end }}
 Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights. Check: kubectl auth can-i impersonate users --as=system:serviceaccount:{{ $ns }}:{{ include "radar.serviceAccountName" . }}
 {{- end }}
+{{- $blocked := include "radar.namespaceProtection" . | fromJson }}
+{{- if and $blocked.enabled (eq (toString .Values.rbac.selfUpgrade) "true") (include "radar.namespaceProtectionAdmission" . | eq "false") }}
+
+namespaceProtection is on, and rbac.selfUpgrade=true keeps upgrading Radar from
+Radar Cloud on. Without namespaceProtection's admission policy,
+Radar can still change any part of its own Deployment in {{ $ns }}, not only the image.
+To turn upgrades off while namespace protection is on, set rbac.selfUpgrade=auto.
+{{- end }}
 {{- end }}
 {{- if not .Values.rbac.create }}
 
@@ -207,7 +215,7 @@ Radar Cloud's background identities can read {{ ternary "only in the namespaces 
 {{- if and .Values.rbac.viewNodeRuntime .Values.rbac.namespaces }}
 {{- $review = append $review "rbac.viewNodeRuntime=true does nothing with rbac.namespaces: nodes/proxy is cluster-scoped, and the grant is bound only in the listed namespaces." }}
 {{- end }}
-{{- if and .Values.rbac.selfUpgrade .Values.cloud.enabled (not .Values.rbacOnly) (not (dig "kubeconfigSecret" "name" "" (.Values.remoteCluster | default dict))) }}
+{{- if and (include "radar.selfUpgradeEffective" . | eq "true") .Values.cloud.enabled (not .Values.rbacOnly) (not (dig "kubeconfigSecret" "name" "" (.Values.remoteCluster | default dict))) }}
 {{- $without := "" }}
 {{- if eq (toString .Values.rbac.secretAccess) "manual" }}
 {{- $without = "rbac.secretAccess=manual" }}
@@ -215,14 +223,15 @@ Radar Cloud's background identities can read {{ ternary "only in the namespaces 
 {{- $without = "rbac.namespaces" }}
 {{- end }}
 {{- if $without }}
-{{- $review = append $review (printf "rbac.selfUpgrade=true with %s also needs list on Secrets in Radar's own namespace, which the chart doesn't grant there. Grant it yourself to keep upgrades from Radar Cloud." $without) }}
+{{- $review = append $review (printf "rbac.selfUpgrade=%s with %s also needs list on Secrets in Radar's own namespace, which the chart doesn't grant there. Grant it yourself to keep upgrades from Radar Cloud." (toString .Values.rbac.selfUpgrade) $without) }}
 {{- end }}
 {{- end }}
-{{- if and .Values.rbac.selfUpgrade .Values.rbacOnly }}
+{{- $selfUpgradeOn := eq (toString .Values.rbac.selfUpgrade) "true" }}
+{{- if and $selfUpgradeOn .Values.rbacOnly }}
 {{- $review = append $review "rbac.selfUpgrade=true does nothing in an rbacOnly install: no Radar runs here to upgrade." }}
-{{- else if and .Values.rbac.selfUpgrade (not .Values.cloud.enabled) }}
+{{- else if and $selfUpgradeOn (not .Values.cloud.enabled) }}
 {{- $review = append $review "rbac.selfUpgrade=true grants a Role that only upgrades from Radar Cloud use." }}
-{{- else if and .Values.rbac.selfUpgrade (dig "kubeconfigSecret" "name" "" (.Values.remoteCluster | default dict)) }}
+{{- else if and $selfUpgradeOn (dig "kubeconfigSecret" "name" "" (.Values.remoteCluster | default dict)) }}
 {{- $review = append $review "rbac.selfUpgrade=true grants a Role Radar doesn't use while it reads another cluster: Radar turns upgrades from Radar Cloud off there." }}
 {{- end }}
 {{- with $review }}
@@ -232,4 +241,15 @@ Access settings to review:
   - {{ . }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- $blockedHere := include "radar.namespaceProtection" . | fromJson }}
+{{- $policyHere := and (include "radar.namespaceProtectionAdmission" . | eq "true") (or .Values.rbacOnly (not (dig "kubeconfigSecret" "name" "" (.Values.remoteCluster | default dict)))) }}
+{{- $ownersIn := or (has "radar:owner" $blockedHere.exemptGroups) (has "cloud:owner" $blockedHere.exemptGroups) }}
+{{- $ownerHelmAdmin := has (list "owner" "helm-admin") (include "radar.cloudHelmBindings" . | fromJsonArray) }}
+{{- if and $blockedHere.enabled $policyHere (not $ownersIn) $ownerHelmAdmin (empty .Values.rbac.namespaces) }}
+
+namespaceProtection blocks Radar Cloud owners too, but cloud.defaultRbac.helm.ownerAdmin
+lets owners change admission policies, so they can remove namespaceProtection's policy.
+Radar's own check still refuses them. To keep the policy out of their reach,
+set cloud.defaultRbac.helm.ownerAdmin=false.
 {{- end }}

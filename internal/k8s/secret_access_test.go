@@ -139,7 +139,7 @@ func TestCapabilitiesReportSecretCollection(t *testing.T) {
 			setManualSecretAccess(t, tc.manual)
 			refused := "refused"
 			useSARServer(t).refuseSecrets.Store(&refused)
-			caps, err := CheckCapabilitiesForUser(t.Context(), tc.user, nil)
+			caps, err := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: tc.user})
 			if err != nil {
 				t.Fatal(err)
 			}

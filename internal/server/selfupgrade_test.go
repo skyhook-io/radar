@@ -2,15 +2,30 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"helm.sh/helm/v3/pkg/action"
+	kubefake "helm.sh/helm/v3/pkg/kube/fake"
+	"helm.sh/helm/v3/pkg/storage"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
@@ -306,5 +321,191 @@ func TestSelfUpgradeRefusedWhenDisabled(t *testing.T) {
 	want := "Self-upgrade is turned off on this cluster (disableSelfUpgrade). Upgrade Radar with Helm."
 	if body["error_code"] != selfUpgradeDisabledCode || body["error"] != want {
 		t.Fatalf("body = %v, want %s with %q", body, selfUpgradeDisabledCode, want)
+	}
+}
+
+// With namespaceProtection on, upgrading from Radar Cloud is refused unless the
+// chart said rbac.selfUpgrade=true, whatever the RBAC grants.
+func TestSelfUpgradeRefusedWhileBlockingUnlessAllowed(t *testing.T) {
+	t.Setenv("MY_POD_NAMESPACE", "radar")
+	t.Setenv("MY_DEPLOYMENT_NAME", "radar")
+	post := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/self-upgrade", strings.NewReader(`{"image":"ghcr.io/skyhook-io/radar:1.9.0"}`))
+		req = req.WithContext(auth.ContextWithUser(req.Context(), userWithGroups("radar:owner")))
+		rec := httptest.NewRecorder()
+		(&Server{}).handleSelfUpgrade(rec, req)
+		return rec
+	}
+
+	restore := k8s.SetTestBlockedNamespaces("https://api.example", "radar", k8s.BlockedNamespacesConfig{Enabled: true, ExemptGroups: []string{"radar:owner"}})
+	rec := post()
+	restore()
+	var body map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusServiceUnavailable || body["error_code"] != selfUpgradeDisabledCode || !strings.Contains(body["error"], "namespaceProtection") {
+		t.Fatalf("blocking on: %d %v, want 503 %s naming namespaceProtection", rec.Code, body, selfUpgradeDisabledCode)
+	}
+
+	defer k8s.SetTestBlockedNamespaces("https://api.example", "radar", k8s.BlockedNamespacesConfig{Enabled: true, AllowSelfUpgrade: true})()
+	if rec := post(); strings.Contains(rec.Body.String(), selfUpgradeDisabledCode) {
+		t.Fatalf("blocking on, upgrade allowed: %d %s, want past the refusal", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSelfUpgradeVersionDecision(t *testing.T) {
+	cases := []struct {
+		name            string
+		running, target string
+		allowPrerelease bool
+		want            upgradeDecision
+		wantMsg         string
+	}{
+		{"newer patch", "1.24.0", "1.24.1", false, upgradeAllowed, ""},
+		{"newer minor", "1.24.0", "1.25.0", false, upgradeAllowed, ""},
+		{"running version carries a v", "v1.24.0", "1.25.0", false, upgradeAllowed, ""},
+		{"same version", "1.24.0", "1.24.0", false, upgradeSameVersion, "Radar already runs 1.24.0."},
+		{"older", "1.24.0", "1.18.0", false, upgradeRefused, "Radar runs 1.24.0, and 1.18.0 is older."},
+		{"older even with pre-releases allowed", "1.24.0", "1.18.0", true, upgradeRefused, "is older"},
+		{"release candidate of the running version is older", "1.24.0", "1.24.0-rc.1", true, upgradeRefused, "is older"},
+		{"newer release candidate", "1.24.0", "1.25.0-rc.1", false, upgradeRefused, "1.25.0-rc.1 is a pre-release"},
+		{"newer release candidate, allowed", "1.24.0", "1.25.0-rc.1", true, upgradeAllowed, ""},
+		{"stable after its release candidate", "1.25.0-rc.1", "1.25.0", false, upgradeAllowed, ""},
+		{"development build", "1.24.0", "dev", false, upgradeRefused, `"dev" isn't a Radar release`},
+		{"development build, allowed", "1.24.0", "dev", true, upgradeAllowed, ""},
+		{"partial version is not a release", "1.24.0", "1.25", false, upgradeRefused, "isn't a Radar release"},
+		{"running a development build", "dev", "1.25.0", false, upgradeRefused, `Radar can't tell which version it runs ("dev")`},
+		{"running a development build, pre-releases allowed", "dev-abc1234", "1.25.0", true, upgradeRefused, "Upgrade Radar with Helm."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, msg := selfUpgradeVersionDecision(tc.running, tc.target, tc.allowPrerelease)
+			if got != tc.want {
+				t.Fatalf("decision = %d (%q), want %d", got, msg, tc.want)
+			}
+			if !strings.Contains(msg, tc.wantMsg) {
+				t.Fatalf("message = %q, want it to contain %q", msg, tc.wantMsg)
+			}
+		})
+	}
+}
+
+// The version rules run in Radar, before it reads its Deployment: Radar Cloud
+// can't send a downgrade or a pre-release past them.
+func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
+	previous := version.Current
+	version.SetCurrent("1.24.0")
+	t.Cleanup(func() { version.SetCurrent(previous) })
+	t.Setenv("MY_POD_NAMESPACE", "radar")
+	t.Setenv("MY_DEPLOYMENT_NAME", "radar")
+	post := func(image string) (int, map[string]string) {
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/self-upgrade", strings.NewReader(`{"image":"`+image+`"}`))
+		req = req.WithContext(auth.ContextWithUser(req.Context(), userWithGroups("radar:owner")))
+		rec := httptest.NewRecorder()
+		(&Server{}).handleSelfUpgrade(rec, req)
+		var body map[string]string
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		return rec.Code, body
+	}
+
+	if code, body := post("ghcr.io/skyhook-io/radar:1.18.0"); code != http.StatusConflict || body["error_code"] != selfUpgradeVersionCode {
+		t.Fatalf("downgrade: %d %v, want 409 %s", code, body, selfUpgradeVersionCode)
+	}
+	if code, body := post("ghcr.io/skyhook-io/radar:1.25.0-rc.1"); code != http.StatusConflict || !strings.Contains(body["error"], "selfUpgradeAllowPrerelease=true") {
+		t.Fatalf("pre-release: %d %v, want 409 naming selfUpgradeAllowPrerelease", code, body)
+	}
+	if code, body := post("ghcr.io/skyhook-io/radar:1.24.0"); code != http.StatusOK || body["status"] != "already running" {
+		t.Fatalf("same version: %d %v, want 200 already running", code, body)
+	}
+	// A newer stable release gets past the version rules; with no cluster in
+	// this test, the next step reports the missing client.
+	if code, body := post("ghcr.io/skyhook-io/radar:1.24.1"); code == http.StatusConflict || body["error_code"] == selfUpgradeVersionCode {
+		t.Fatalf("newer stable: %d %v, want past the version rules", code, body)
+	}
+}
+
+// readRadarReleaseVia reads a Helm release through Helm's own Secrets
+// storage, wrapped the way helm.GetManifest and selfUpgradeApplyPatch wrap it,
+// so the tests exercise the real error chain rather than a hand-built error.
+func readRadarReleaseVia(t *testing.T, clientset *k8sfake.Clientset) error {
+	t.Helper()
+	cfg := &action.Configuration{
+		Releases:   storage.Init(driver.NewSecrets(clientset.CoreV1().Secrets("radar"))),
+		KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard},
+		Log:        func(string, ...interface{}) {},
+	}
+	_, err := action.NewGet(cfg).Run("radar")
+	if err == nil {
+		t.Fatal("reading the release succeeded, want an error")
+	}
+	return fmt.Errorf("get release manifest: %w", fmt.Errorf("failed to get helm release manifest: %w", err))
+}
+
+// An Argo CD or helm template install has no Helm release Secret.
+func TestSelfUpgradeReleaseReadMessageNoRelease(t *testing.T) {
+	err := readRadarReleaseVia(t, k8sfake.NewSimpleClientset())
+
+	msg := selfUpgradeReleaseReadMessage(err)
+	if n := utf8.RuneCountInString(msg); n > 200 {
+		t.Errorf("message is %d characters; Radar Cloud cuts it at 200", n)
+	}
+	for _, want := range []string{"can't find its Helm release", "Argo CD or helm template", "Change the chart version"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message = %q, want it to contain %q", msg, want)
+		}
+	}
+}
+
+// Radar's ServiceAccount may not read its own release Secret, for example
+// under rbac.secretAccess=manual without a grant.
+func TestSelfUpgradeReleaseReadMessageForbidden(t *testing.T) {
+	clientset := k8sfake.NewSimpleClientset()
+	clientset.PrependReactor("list", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New("RBAC: access denied"))
+	})
+	err := readRadarReleaseVia(t, clientset)
+
+	msg := selfUpgradeReleaseReadMessage(err)
+	if n := utf8.RuneCountInString(msg); n > 200 {
+		t.Errorf("message is %d characters; Radar Cloud cuts it at 200", n)
+	}
+	for _, want := range []string{"isn't allowed to read its Helm release", "helm upgrade", "get and list Secrets"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message = %q, want it to contain %q", msg, want)
+		}
+	}
+}
+
+// The Status below is what Kubernetes 1.30 returned to the self-upgrade apply
+// after someone raised Radar's memory limit by hand under namespaceProtection.
+func TestSelfUpgradeImagePolicyRefusal(t *testing.T) {
+	const denied = "ValidatingAdmissionPolicy 'radar-radar-self-upgrade-image-only' with binding 'radar-radar-self-upgrade-image-only' denied request: " +
+		"Radar's ServiceAccount may only change the image tag or digest of its own containers here, because namespaceProtection is on. Make other changes with Helm."
+	refusal := &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status:  metav1.StatusFailure,
+		Message: `deployments.apps "radar" is forbidden: ` + denied,
+		Reason:  metav1.StatusReasonInvalid,
+		Code:    http.StatusUnprocessableEntity,
+		Details: &metav1.StatusDetails{Name: "radar", Group: "apps", Kind: "deployments", Causes: []metav1.StatusCause{{Message: denied}}},
+	}}
+	if !isSelfUpgradeImagePolicyRefusal(refusal) {
+		t.Fatal("the image-only policy's refusal was not recognized")
+	}
+
+	otherPolicy := &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status:  metav1.StatusFailure,
+		Message: `deployments.apps "radar" is forbidden: ValidatingAdmissionPolicy 'require-labels' with binding 'require-labels' denied request: missing team label`,
+		Reason:  metav1.StatusReasonInvalid,
+		Code:    http.StatusUnprocessableEntity,
+	}}
+	if isSelfUpgradeImagePolicyRefusal(otherPolicy) {
+		t.Error("another policy's refusal was taken for the image-only policy")
+	}
+	invalid := apierrors.NewInvalid(schema.GroupKind{Group: "apps", Kind: "Deployment"}, "radar", nil)
+	if isSelfUpgradeImagePolicyRefusal(invalid) {
+		t.Error("a plain invalid patch was taken for the image-only policy")
+	}
+
+	if n := utf8.RuneCountInString(selfUpgradeDriftMessage); n > 200 {
+		t.Errorf("message is %d characters; Radar Cloud cuts it at 200", n)
 	}
 }

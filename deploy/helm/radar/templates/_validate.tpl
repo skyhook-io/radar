@@ -155,7 +155,7 @@ error. Radar checks its own addresses fully at startup.
 {{- $unread = concat $unread (list "cloud.defaultRbac.helm" "cloud.defaultRbac.clusterScopedRead" "cloud.defaultRbac.integrationRead" "cloud.defaultRbac.integrationWrite") -}}
 {{- end -}}
 {{- /* Blocks of settings must be maps before anything reads inside them. */ -}}
-{{- range $path := list "image" "rbac" "cloud" "cloud.defaultRbac" "cloud.enrollment" "auth" "auth.oidc" "auth.impersonation" "mcp" "mcp.oauth" "substrate" "substrate.api" "probes" "probes.liveness" "probes.readiness" "timeline" "timeline.postgres" "ingress" "httpRoute" "persistence" "serviceAccount" "argocd" "traffic" "usageReporting" "helm" "service" "cost" "cost.kubecost" "debug" "auth.proxy" "rbac.crdGroups" "remoteCluster" "remoteCluster.kubeconfigSecret" "networkPolicy" -}}
+{{- range $path := list "image" "rbac" "cloud" "cloud.defaultRbac" "cloud.enrollment" "auth" "auth.oidc" "auth.impersonation" "mcp" "mcp.oauth" "substrate" "substrate.api" "probes" "probes.liveness" "probes.readiness" "timeline" "timeline.postgres" "ingress" "httpRoute" "persistence" "serviceAccount" "argocd" "traffic" "usageReporting" "helm" "service" "cost" "cost.kubecost" "debug" "auth.proxy" "rbac.crdGroups" "remoteCluster" "remoteCluster.kubeconfigSecret" "networkPolicy" "namespaceProtection" -}}
 {{- $parts := splitList "." $path -}}
 {{- $parent := $v -}}
 {{- if gt (len $parts) 1 -}}
@@ -187,7 +187,7 @@ error. Radar checks its own addresses fully at startup.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- range $path := list "extraArgs" "env" "rbac.additionalRules" "rbac.additionalCrdGroups" -}}
+{{- range $path := list "extraArgs" "env" "rbac.additionalRules" "rbac.additionalCrdGroups" "namespaceProtection.additionalNamespaces" "namespaceProtection.exemptGroups" -}}
 {{- $parts := splitList "." $path -}}
 {{- $parent := $v -}}
 {{- if gt (len $parts) 1 -}}
@@ -229,7 +229,8 @@ error. Radar checks its own addresses fully at startup.
 {{- $readsGranted := or (ne (toString (dig "mode" "none" (ternary $v.auth dict (kindIs "map" $v.auth)))) "none") (eq (toString (dig "enabled" false (ternary $v.cloud dict (kindIs "map" $v.cloud)))) "true") -}}
 {{- /* Every boolean in values.schema.json must be a real boolean: templates read any non-empty string as true. */ -}}
 {{- $groups := list
-      (list "" $v (list "rbacOnly" "showSecretsInLogs" "disableExec" "disableHelmWrite" "disableSelfUpgrade" "hideCloudHints"))
+      (list "" $v (list "rbacOnly" "showSecretsInLogs" "disableExec" "disableHelmWrite" "disableSelfUpgrade" "selfUpgradeAllowPrerelease" "hideCloudHints"))
+      (list "namespaceProtection." (ternary $v.namespaceProtection dict (kindIs "map" $v.namespaceProtection)) (list "enabled"))
       (list "ingress." $v.ingress (list "enabled"))
       (list "httpRoute." $v.httpRoute (list "enabled"))
       (list "networkPolicy." $v.networkPolicy (list "enabled"))
@@ -241,7 +242,7 @@ error. Radar checks its own addresses fully at startup.
       (list "substrate.api." (dig "api" dict (ternary $v.substrate dict (kindIs "map" $v.substrate))) (list "enabled"))
       (list "probes.liveness." (dig "liveness" dict (ternary $v.probes dict (kindIs "map" $v.probes))) (list "enabled"))
       (list "probes.readiness." (dig "readiness" dict (ternary $v.probes dict (kindIs "map" $v.probes))) (list "enabled"))
-      (list "rbac." $v.rbac (ternary (concat (list "create" "helm" "secrets" "traffic" "podExec" "podLogs" "portForward" "metrics" "selfUpgrade" "viewNodeRuntime") (ternary list (list "viewRBAC" "viewWebhooks" "viewAdmissionPolicies") $readsGranted)) (list "create") $rbacRenders))
+      (list "rbac." $v.rbac (ternary (concat (list "create" "helm" "secrets" "traffic" "podExec" "podLogs" "portForward" "metrics" "viewNodeRuntime") (ternary list (list "viewRBAC" "viewWebhooks" "viewAdmissionPolicies") $readsGranted)) (list "create") $rbacRenders))
       (list "cloud." $v.cloud (ternary (concat (list "enabled") (ternary list (list "insecureSkipVerify") (and (kindIs "bool" $v.rbacOnly) $v.rbacOnly)) (ternary (list "systemRbac" "aiRbac") list $rbacRenders)) (list "enabled") (eq (toString (dig "enabled" false (ternary $v.cloud dict (kindIs "map" $v.cloud)))) "true")))
       (list "cloud.defaultRbac." (dig "defaultRbac" dict (ternary $v.cloud dict (kindIs "map" $v.cloud))) (list "create" "owner" "member" "viewer" "nodeOps"))
       (list "mcp." $v.mcp (list "enabled" "execTools" "httpTools"))
@@ -267,7 +268,7 @@ error. Radar checks its own addresses fully at startup.
 {{- end -}}
 {{- /* The keys of values.schema.json and values.yaml, by block;
        test-chart.sh checks them. */ -}}
-{{- $settingKeys := dict "" (list "showSecretsInLogs" "affinity" "allowedHosts" "argocd" "audit" "auth" "basePath" "cloud" "cost" "debug" "disableExec" "disableHelmWrite" "disableSelfUpgrade" "env" "extraArgs" "extraVolumeMounts" "extraVolumes" "fullnameOverride" "helm" "hideCloudHints" "httpRoute" "image" "imagePullSecrets" "ingress" "initContainers" "listPageSize" "mcp" "nameOverride" "networkPolicy" "nodeSelector" "persistence" "podAnnotations" "podLabels" "podSecurityContext" "probes" "rbac" "rbacOnly" "remoteCluster" "replicaCount" "resources" "securityContext" "service" "serviceAccount" "substrate" "timeline" "tolerations" "traffic" "trustedOrigins" "usageReporting") "rbac" (list "additionalCrdGroups" "additionalRules" "crdGroups" "create" "helm" "metrics" "namespaces" "podExec" "podLogs" "portForward" "secretAccess" "secrets" "selfUpgrade" "traffic" "viewAdmissionPolicies" "viewNodeRuntime" "viewRBAC" "viewWebhooks") "cloud" (list "aiRbac" "caBundle" "clusterName" "clusterNamePrefix" "clusterNameSuffix" "defaultRbac" "enabled" "enrollment" "existingSecret" "existingSecretKey" "hubURL" "insecureSkipVerify" "systemRbac" "token" "url") "rbac.crdGroups" (list "agentSandbox" "agentSubstrate" "all" "amdGpu" "antrea" "apiRegistration" "argo" "awsNetworkPolicy" "awx" "calico" "certManager" "chaosMesh" "cilium" "clickhouse" "cloudnativePg" "clusterApi" "contour" "cosi" "crossplane" "descheduler" "dra" "envoyAiGateway" "envoyGateway" "externalDns" "externalSecrets" "flagger" "flux" "fluxOperator" "gatekeeper" "gatewayApi" "gcpMonitoring" "grafana" "inferenceGateway" "istio" "jobset" "k3sHelm" "kagent" "kaiScheduler" "kaito" "karpenter" "keda" "knative" "kserve" "kubeflow" "kuberay" "kubeshark" "kubevirt" "kueue" "kured" "kyverno" "loggingOperator" "longhorn" "lws" "mariadb" "metallb" "multus" "networkPolicyApi" "nginx" "nimOperator" "nodeFeatureDiscovery" "nvidia" "objectBucket" "openshift" "opentelemetry" "prometheus" "reflector" "reloader" "rook" "sealedSecrets" "secretsStoreCsi" "strimzi" "systemUpgrade" "tekton" "traefik" "trivy" "velero" "verticalPodAutoscaler" "volcano" "volumeSnapshots") -}}
+{{- $settingKeys := dict "" (list "showSecretsInLogs" "affinity" "allowedHosts" "argocd" "audit" "auth" "basePath" "cloud" "cost" "debug" "disableExec" "disableHelmWrite" "namespaceProtection" "disableSelfUpgrade" "env" "extraArgs" "extraVolumeMounts" "extraVolumes" "fullnameOverride" "helm" "hideCloudHints" "httpRoute" "image" "imagePullSecrets" "ingress" "initContainers" "listPageSize" "mcp" "nameOverride" "networkPolicy" "nodeSelector" "persistence" "podAnnotations" "podLabels" "podSecurityContext" "probes" "rbac" "rbacOnly" "remoteCluster" "replicaCount" "resources" "securityContext" "selfUpgradeAllowPrerelease" "service" "serviceAccount" "substrate" "timeline" "tolerations" "traffic" "trustedOrigins" "usageReporting") "rbac" (list "additionalCrdGroups" "additionalRules" "crdGroups" "create" "helm" "metrics" "namespaces" "podExec" "podLogs" "portForward" "secretAccess" "secrets" "selfUpgrade" "traffic" "viewAdmissionPolicies" "viewNodeRuntime" "viewRBAC" "viewWebhooks") "cloud" (list "aiRbac" "caBundle" "clusterName" "clusterNamePrefix" "clusterNameSuffix" "defaultRbac" "enabled" "enrollment" "existingSecret" "existingSecretKey" "hubURL" "insecureSkipVerify" "systemRbac" "token" "url") "rbac.crdGroups" (list "agentSandbox" "agentSubstrate" "all" "amdGpu" "antrea" "apiRegistration" "argo" "awsNetworkPolicy" "awx" "calico" "certManager" "chaosMesh" "cilium" "clickhouse" "cloudnativePg" "clusterApi" "contour" "cosi" "crossplane" "descheduler" "dra" "envoyAiGateway" "envoyGateway" "externalDns" "externalSecrets" "flagger" "flux" "fluxOperator" "gatekeeper" "gatewayApi" "gcpMonitoring" "grafana" "inferenceGateway" "istio" "jobset" "k3sHelm" "kagent" "kaiScheduler" "kaito" "karpenter" "keda" "knative" "kserve" "kubeflow" "kuberay" "kubeshark" "kubevirt" "kueue" "kured" "kyverno" "loggingOperator" "longhorn" "lws" "mariadb" "metallb" "multus" "networkPolicyApi" "nginx" "nimOperator" "nodeFeatureDiscovery" "nvidia" "objectBucket" "openshift" "opentelemetry" "prometheus" "reflector" "reloader" "rook" "sealedSecrets" "secretsStoreCsi" "strimzi" "systemUpgrade" "tekton" "traefik" "trivy" "velero" "verticalPodAutoscaler" "volcano" "volumeSnapshots") "namespaceProtection" (list "additionalNamespaces" "admissionPolicy" "exemptGroups" "enabled") -}}
 {{- /* Maps whose every entry is a switch. A misspelled key would leave the
        switch it meant at its default, so keys are checked too; rbac.crdGroups
        also accepts groups this chart doesn't list. */ -}}
@@ -350,6 +351,17 @@ error. Radar checks its own addresses fully at startup.
 {{- if and (not (kindIs "invalid" $sa)) (not (has (toString $sa) (list "auto" "manual" "none"))) -}}
 {{- $errs = append $errs (printf "rbac.secretAccess must be auto, manual or none, not %s." (include "radar.shown" $sa)) -}}
 {{- end -}}
+{{- /* rbac.selfUpgrade is true, false or auto. A quoted true or false is
+       refused like any other switch. */ -}}
+{{- $su := dig "selfUpgrade" nil $rbacBlock -}}
+{{- if and $rbacRenders (not (kindIs "invalid" $su)) (not (kindIs "bool" $su)) (ne (toString $su) "auto") -}}
+{{- $errs = append $errs (printf "rbac.selfUpgrade must be true, false or auto, not %s.%s" (include "radar.shown" $su) (ternary " Remove the quotes, or use --set instead of --set-string." "" (has (toString $su) (list "true" "false")))) -}}
+{{- end -}}
+{{- $bir := ternary $v.namespaceProtection dict (kindIs "map" $v.namespaceProtection) -}}
+{{- $birPolicy := dig "admissionPolicy" nil $bir -}}
+{{- if and (not (kindIs "invalid" $birPolicy)) (not (has (toString $birPolicy) (list "auto" "true" "false"))) -}}
+{{- $errs = append $errs (printf "namespaceProtection.admissionPolicy must be auto, true or false, not %s." (include "radar.shown" $birPolicy)) -}}
+{{- end -}}
 {{- $authMode := dig "mode" nil (ternary $v.auth dict (kindIs "map" $v.auth)) -}}
 {{- if not (has (toString $authMode) (list "none" "proxy" "oidc")) -}}
 {{- $errs = append $errs (printf "auth.mode must be none, proxy or oidc, not %s." (include "radar.shown" $authMode)) -}}
@@ -400,7 +412,7 @@ error. Radar checks its own addresses fully at startup.
 {{- if and (kindIs "map" $v.rbac) (not (has "rbac.crdGroups" $unread)) -}}
 {{- $crdGroups = $v.rbac.crdGroups -}}
 {{- end -}}
-{{- range $block := list (list "" $v (list "")) (list "rbac" $v.rbac (list "rbac" "cloud")) (list "cloud" $v.cloud (list "cloud" "rbac")) (list "rbac.crdGroups" $crdGroups (list "rbac.crdGroups")) -}}
+{{- range $block := list (list "" $v (list "")) (list "rbac" $v.rbac (list "rbac" "cloud")) (list "cloud" $v.cloud (list "cloud" "rbac")) (list "rbac.crdGroups" $crdGroups (list "rbac.crdGroups")) (list "namespaceProtection" $v.namespaceProtection (list "namespaceProtection")) -}}
 {{- $name := index $block 0 -}}
 {{- if kindIs "map" (index $block 1) -}}
 {{- range $key := keys (index $block 1) | sortAlpha -}}
@@ -438,6 +450,31 @@ error. Radar checks its own addresses fully at startup.
 {{- if and $v.cloud.enabled $rbacRenders (dig "create" false $defaultRbac) (dig "owner" false $defaultRbac) (eq (toString (dig "nodeOps" nil $defaultRbac)) "true") -}}
 {{- $errs = append $errs "cloud.defaultRbac.nodeOps cannot be used with rbac.namespaces: node operations act on the whole cluster. Set nodeOps to false." -}}
 {{- end -}}
+{{- end -}}
+
+{{- /* namespaceProtection. */ -}}
+{{- $blocked := include "radar.namespaceProtection" . | fromJson -}}
+{{- if and (not $blocked.enabled) $blocked.additionalNamespaces -}}
+{{- $errs = append $errs "namespaceProtection.additionalNamespaces is set, but namespaceProtection.enabled is false, so nothing is blocked. Set namespaceProtection.enabled=true, or remove additionalNamespaces." -}}
+{{- end -}}
+{{- if and $blocked.enabled (not $v.rbacOnly) (dig "kubeconfigSecret" "name" "" (ternary $v.remoteCluster dict (kindIs "map" $v.remoteCluster))) (empty $blocked.additionalNamespaces) -}}
+{{- $errs = append $errs "namespaceProtection is on, but Radar reads another cluster (remoteCluster.kubeconfigSecret), so the namespace it runs in is not there to block. List the namespace Radar's RBAC is installed in on that cluster in namespaceProtection.additionalNamespaces." -}}
+{{- end -}}
+{{- if and $blocked.enabled (not $v.rbacOnly) (eq (toString $v.auth.mode) "none") (not $v.cloud.enabled) -}}
+{{- $errs = append $errs "namespaceProtection.enabled=true needs auth.mode=proxy or oidc, or cloud.enabled=true: without sign-in everyone using Radar acts as Radar's ServiceAccount, so there is nobody to block. Turn on sign-in, or set namespaceProtection.enabled=false." -}}
+{{- end -}}
+{{- range $i, $ns := $blocked.additionalNamespaces -}}
+{{- if not (and (kindIs "string" $ns) (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $ns)) -}}
+{{- $errs = append $errs (printf "namespaceProtection.additionalNamespaces entry %d is not a namespace name: use lowercase letters, digits and dashes, up to 63 characters." (add1 $i)) -}}
+{{- end -}}
+{{- end -}}
+{{- range $i, $group := $blocked.exemptGroups -}}
+{{- if not (and (kindIs "string" $group) $group (not (contains "," $group))) -}}
+{{- $errs = append $errs (printf "namespaceProtection.exemptGroups entry %d must be one group name: not empty, and without commas." (add1 $i)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $blocked.enabled (eq $blocked.admissionPolicy "true") (not (semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version)) -}}
+{{- $errs = append $errs (printf "namespaceProtection.admissionPolicy=true needs Kubernetes 1.30 or later for ValidatingAdmissionPolicy, but this cluster runs %s. Set namespaceProtection.admissionPolicy to auto or false: Radar still blocks these requests itself." .Capabilities.KubeVersion.Version) -}}
 {{- end -}}
 
 {{- /* User-token mode. */ -}}
@@ -675,6 +712,19 @@ error. Radar checks its own addresses fully at startup.
 {{- end -}}
 {{- $_ := set $guarded "disable-self-upgrade" (list "disableSelfUpgrade=true" "--disable-self-upgrade") -}}
 {{- end -}}
+{{- /* New flags, so no release sets them in extraArgs yet: guarded whatever
+       the setting says. */ -}}
+{{- if and (kindIs "bool" $v.selfUpgradeAllowPrerelease) $v.selfUpgradeAllowPrerelease $releaseTag (semverCompare "<1.25.0-0" $version) -}}
+{{- $errs = append $errs (printf "selfUpgradeAllowPrerelease=true requires Radar 1.25.0 or later, but image.tag pins Radar %s, which doesn't know --self-upgrade-allow-prerelease and would not start. Unset image.tag to use the chart's version, or pin 1.25.0 or later." $version) -}}
+{{- end -}}
+{{- $_ := set $guarded "self-upgrade-allow-prerelease" (list "selfUpgradeAllowPrerelease" "whether Radar upgrades itself from Radar Cloud to a pre-release or development build") -}}
+{{- if and $blocked.enabled $releaseTag (semverCompare "<1.25.0-0" $version) -}}
+{{- $errs = append $errs (printf "namespaceProtection.enabled=true requires Radar 1.25.0 or later, but image.tag pins Radar %s, which doesn't know --namespace-protection and would not start. Unset image.tag to use the chart's version, or pin 1.25.0 or later." $version) -}}
+{{- end -}}
+{{- $_ := set $guarded "namespace-protection" (list "namespaceProtection.enabled" "whether Radar blocks people in its own namespace") -}}
+{{- $_ := set $guarded "namespace-protection-additional-namespaces" (list "namespaceProtection.additionalNamespaces" "the other namespaces Radar blocks") -}}
+{{- $_ := set $guarded "namespace-protection-exempt-groups" (list "namespaceProtection.exemptGroups" "the groups namespace protection does not apply to") -}}
+{{- $_ := set $guarded "namespace-protection-allow-self-upgrade" (list "rbac.selfUpgrade" "whether Radar upgrades itself from Radar Cloud while namespace protection is on") -}}
 {{- if $secretsOff -}}
 {{- if and $releaseTag (semverCompare "<1.23.0-0" $version) -}}
 {{- $errs = append $errs (printf "rbac.secretAccess=%s requires Radar 1.23.0 or later, but image.tag pins Radar %s, which doesn't know --secret-access=%s and would not start. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $secretAccess $version $secretAccess) -}}
