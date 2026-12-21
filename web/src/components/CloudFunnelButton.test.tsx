@@ -441,7 +441,7 @@ describe('Cloud dialog opened from an in-context hint', () => {
     expect(new URL(signupLink()!.href).searchParams.get('utm_term')).toBe('share')
     // A feature dialog stays about the feature: no assurance ticks, so no
     // free-tier line, and nothing tucked behind a disclosure.
-    expect(text).not.toContain('clusters free')
+    expect(text).not.toContain('no card required')
     expect(text).not.toContain('SOC 2')
   })
 })

@@ -7,7 +7,7 @@ import { SELF_HOSTED_DOCS_URL, signupUrlFor } from './cloudConnectHandoff'
 // click instead of letting a sign-up page surprise someone who came to host
 // it themselves. The link carries intent=self-hosting: the Hub's sign-in page
 // repeats the steps and, after sign-up or sign-in, continues on its
-// Self-hosting page, where the trial, the license and the install command are.
+// Self-hosting page, where the license, its terms and the install command are.
 export function SelfManagedStart({
   appUrl,
   tagUrl = (url) => url,
@@ -27,7 +27,7 @@ export function SelfManagedStart({
     },
     {
       title: 'Generate your install command',
-      body: 'Self-Managed is part of Enterprise, with a 14-day free trial.',
+      body: 'Free to start. The Self-hosting page shows what your license covers.',
     },
     {
       title: 'Install the control plane, then connect each cluster',
@@ -64,11 +64,11 @@ export function SelfManagedStart({
               </li>
             ))}
           </ol>
-          {/* Split by stage so a trial doesn't look like a production install:
-              the trial bundles Postgres and a built-in admin. */}
+          {/* Split by stage so a first try doesn't look like a production install:
+              trying it bundles Postgres and a built-in admin. */}
           <div className="mt-5 space-y-1 text-[12px] leading-relaxed text-theme-text-tertiary">
             <p>
-              <b className="font-medium text-theme-text-secondary">For a trial</b>, install it in one cluster and open
+              <b className="font-medium text-theme-text-secondary">To try it</b>, install it in one cluster and open
               it with port-forward, no public address needed. To connect more clusters, give it an address they can
               reach.
             </p>

@@ -85,7 +85,7 @@ const DEFAULT_ASSURANCES = [
   'Secure outbound-only tunnel',
   'Disconnect and delete your data anytime',
   'SOC 2 Type II · SSO & SCIM on Enterprise',
-  '3 clusters free, no card required',
+  'Free tier, no card required',
 ]
 // Other surfaces open this dialog through openCloudFunnel (see cloudHints).
 export { openCloudFunnel } from './cloudHints/cloudHints'
@@ -854,7 +854,7 @@ function ModalFooter({
             {lane === 'driver' ? 'Continue in Radar Cloud' : nkp ? 'Connect your NKP workspace' : self?.ownership === 'helm' || gitops ? 'Connect this cluster' : 'Try Cloud free'}
           </a>
         )}
-        {/* Self-Managed is a paid product with its own trial, so it gets a real
+        {/* Self-Managed has its own license and install flow, so it gets a real
             button beside the hosted CTA rather than a link near the exit, the
             way GitLab and n8n show their self-managed tiers. Outlined, so the
             hosted CTA stays the default. */}
@@ -966,8 +966,9 @@ function PitchBody({ lane, freeTier }: { lane: 'driver' | 'wizard'; freeTier?: s
   const moreId = useId()
   // Hub-served prose fragment; the compiled fallback carries the same
   // staleness trade as DEFAULT_ASSURANCES (rendered only when the Hub is
-  // unreachable or predates the field).
-  const freeLine = freeTier || 'free for 3 clusters'
+  // unreachable or predates the field). The fallback names no limit, so it
+  // stays true whatever the Free plan's terms are when this binary runs.
+  const freeLine = freeTier || 'free to start'
   // lead is the scannable anchor (medium, primary); rest stays secondary.
   // Each bullet is one line at the dialog's width, so the first screen stays
   // skimmable. Alerts and investigations lead: they are the two things the
@@ -1044,8 +1045,8 @@ function PitchBody({ lane, freeTier }: { lane: 'driver' | 'wizard'; freeTier?: s
           <section>
             <h4 className="text-[12.5px] font-semibold text-theme-text-primary mb-0.5">What it costs</h4>
             <p className="text-[12px] leading-relaxed text-theme-text-secondary">
-              Radar Cloud is {freeLine}, including 100 investigations a month. Paid plans add investigations for
-              every cluster, with optional $1 overage, plus enterprise features like SSO, SCIM and audit logs.{' '}
+              Radar Cloud is {freeLine}, including 100 investigations a month. Paid plans add more investigations,
+              with optional $1 overage, plus enterprise features like SSO and SCIM.{' '}
               <a href={PRICING_URL} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap text-theme-text-secondary underline underline-offset-2 hover:text-theme-text-primary">
                 See pricing →
               </a>

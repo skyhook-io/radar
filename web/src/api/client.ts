@@ -2723,7 +2723,7 @@ export interface CloudConnectInfo {
   assurances?: string[]
   notice?: string
   // Free-tier terms as a prose fragment completing "Radar Cloud is ___."
-  // (e.g. "free for 3 clusters"). Separate from assurances: chip copy and
+  // (e.g. "free to start"). Separate from assurances: chip copy and
   // sentence copy have different grammar, and reusing one as the other breaks
   // whenever either is reworded.
   freeTier?: string
