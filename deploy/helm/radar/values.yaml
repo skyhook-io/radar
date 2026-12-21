@@ -385,6 +385,23 @@ ingress:
   #    hosts:
   #      - radar.example.com
 
+# Limits which pods can connect to Radar. With auth.mode: proxy, list the auth
+# proxy's pods so the proxy is the only way in. Only connections to Radar are
+# limited; Radar's own outbound calls are not. Needs a network plugin that
+# enforces NetworkPolicy, such as Calico or Cilium.
+networkPolicy:
+  enabled: false
+  # Who may connect, as NetworkPolicy "from" entries (podSelector,
+  # namespaceSelector, ipBlock). Empty means nothing can connect.
+  # Example, the auth proxy's pods (oauth2-proxy in its own namespace):
+  #   - namespaceSelector:
+  #       matchLabels:
+  #         kubernetes.io/metadata.name: oauth2-proxy
+  #     podSelector:
+  #       matchLabels:
+  #         app.kubernetes.io/name: oauth2-proxy
+  from: []
+
 httpRoute:
   enabled: false
   apiVersion: gateway.networking.k8s.io/v1
