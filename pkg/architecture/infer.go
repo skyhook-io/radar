@@ -1101,49 +1101,8 @@ func isValidExplicitExternalName(host string) bool {
 }
 
 func isValidExternalHost(host string, selfHosts map[string]bool, clusterNS map[string]bool) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "" || !strings.Contains(h, ".") {
-		return false
-	}
-	if hostMatchesEntryHosts(h, selfHosts) {
-		return false
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		// Ignore private / loopback IPs from static env parsing (live traffic handles IPs separately).
-		return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast()
-	}
-	if len(h) > 253 || !reStrictDNSName.MatchString(h) {
-		return false
-	}
-	if strings.HasSuffix(h, ".local") ||
-		strings.HasSuffix(h, ".internal") ||
-		strings.HasSuffix(h, ".svc") ||
-		strings.HasSuffix(h, ".cluster.local") ||
-		strings.HasSuffix(h, ".example") ||
-		strings.HasSuffix(h, ".example.com") ||
-		strings.HasSuffix(h, ".example.org") ||
-		strings.HasSuffix(h, ".invalid") ||
-		strings.HasSuffix(h, ".test") ||
-		h == "example.com" || h == "example.org" {
-		return false
-	}
-	// Reject 2-label in-cluster DNS shortcuts like "opentelemetry-collector.observability"
-	// where the second label is an existing cluster namespace or platform namespace.
-	parts := strings.Split(h, ".")
-	if len(parts) == 2 && (clusterNS[parts[1]] || isPlatformNamespace(parts[1])) {
-		return false
-	}
-	// Must have a plausible TLD (letters only, >=2 chars).
-	tld := parts[len(parts)-1]
-	if len(tld) < 2 {
-		return false
-	}
-	for _, r := range tld {
-		if r < 'a' || r > 'z' {
-			return false
-		}
-	}
-	return true
+	_, ok := classifyOutboundHost(host, false, selfHosts, clusterNS)
+	return ok
 }
 
 func classifyExternalEndpoint(host string, port int) (id, displayName, tech string) {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -36,25 +35,7 @@ func (s ServiceAccountReadScope) cacheKey() string {
 	return "ns:" + strings.Join(sorted, ",")
 }
 
-type endpointsMemoEntry struct {
-	resp      *archmodel.EndpointsResponse
-	etag      string
-	jsonBytes []byte
-	expiresAt time.Time
-}
-
-type endpointsInflightCall struct {
-	done      chan struct{}
-	resp      *archmodel.EndpointsResponse
-	etag      string
-	jsonBytes []byte
-}
-
-var (
-	endpointsMemoMu   sync.Mutex
-	endpointsMemoData = map[string]endpointsMemoEntry{}
-	endpointsInflight = map[string]*endpointsInflightCall{}
-)
+var archEndpointsMemo = newArchMemoCache[*archmodel.EndpointsResponse](archMemoTTL, archMaxMemoItems)
 
 // ComputeEndpointsETag hashes an EndpointsResponse ignoring GeneratedAt so unchanged
 // snapshots return 304 Not Modified on conditional requests.
@@ -117,80 +98,24 @@ func BuildEndpointsEncoded(
 		conn.ID(), conn.ClientGeneration(), cache,
 		strings.Join(sortedNS, ","), includeTraffic, sinceKey, canReadRBAC, saScope.cacheKey(),
 	)
-
-	now := time.Now()
-	endpointsMemoMu.Lock()
-	if ent, ok := endpointsMemoData[memoKey]; ok && now.Before(ent.expiresAt) {
-		endpointsMemoMu.Unlock()
-		return ent.resp, ent.etag, ent.jsonBytes, nil
-	}
-	if inflight, waiting := endpointsInflight[memoKey]; waiting {
-		endpointsMemoMu.Unlock()
-		select {
-		case <-inflight.done:
-			return inflight.resp, inflight.etag, inflight.jsonBytes, nil
-		case <-ctx.Done():
-			return nil, "", nil, ctx.Err()
-		}
-	}
-	call := &endpointsInflightCall{done: make(chan struct{})}
-	endpointsInflight[memoKey] = call
-	endpointsMemoMu.Unlock()
-
-	buildCtx, buildCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	defer buildCancel()
-
-	var (
-		builtResp *archmodel.EndpointsResponse
-		builtETag string
-		builtJSON []byte
+	return archEndpointsMemo.getOrBuild(
+		ctx,
+		memoKey,
+		func(resp *archmodel.EndpointsResponse) bool {
+			return resp != nil && resp.Coverage.TrafficStatus != "error"
+		},
+		func(buildCtx context.Context) (*archmodel.EndpointsResponse, string, []byte) {
+			snap := collectArchitectureSnapshot(buildCtx, conn, cache, namespaces, includeTraffic, since, nil, canReadRBAC, true, saScope)
+			builtResp := archmodel.BuildEndpoints(snap)
+			if builtResp == nil {
+				return nil, "", nil
+			}
+			builtETag := ComputeEndpointsETag(builtResp)
+			var builtJSON []byte
+			if raw, merr := jsonv2.Marshal(builtResp, json.DefaultOptionsV1()); merr == nil {
+				builtJSON = raw
+			}
+			return builtResp, builtETag, builtJSON
+		},
 	)
-	defer func() {
-		call.resp = builtResp
-		call.etag = builtETag
-		call.jsonBytes = builtJSON
-		endpointsMemoMu.Lock()
-		delete(endpointsInflight, memoKey)
-		if builtResp != nil && builtResp.Coverage.TrafficStatus != "error" {
-			if len(endpointsMemoData) >= archMaxMemoItems {
-				t := time.Now()
-				for k, v := range endpointsMemoData {
-					if t.After(v.expiresAt) {
-						delete(endpointsMemoData, k)
-					}
-				}
-				if len(endpointsMemoData) >= archMaxMemoItems {
-					var oldestKey string
-					var oldestExp time.Time
-					for k, v := range endpointsMemoData {
-						if oldestKey == "" || v.expiresAt.Before(oldestExp) {
-							oldestKey = k
-							oldestExp = v.expiresAt
-						}
-					}
-					if oldestKey != "" {
-						delete(endpointsMemoData, oldestKey)
-					}
-				}
-			}
-			endpointsMemoData[memoKey] = endpointsMemoEntry{
-				resp:      builtResp,
-				etag:      builtETag,
-				jsonBytes: builtJSON,
-				expiresAt: time.Now().Add(archMemoTTL),
-			}
-		}
-		endpointsMemoMu.Unlock()
-		close(call.done)
-	}()
-
-	snap := collectArchitectureSnapshot(buildCtx, conn, cache, namespaces, includeTraffic, since, nil, canReadRBAC, true, saScope)
-	builtResp = archmodel.BuildEndpoints(snap)
-	if builtResp != nil {
-		builtETag = ComputeEndpointsETag(builtResp)
-		if raw, merr := jsonv2.Marshal(builtResp, json.DefaultOptionsV1()); merr == nil {
-			builtJSON = raw
-		}
-	}
-	return builtResp, builtETag, builtJSON, nil
 }

@@ -9,7 +9,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -24,35 +23,13 @@ import (
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
-// archGraphMemo caches recently built graphs for 5s keyed by connection + scope
-// + authorization posture so N open browser tabs don't each trigger N flow queries
-// or re-marshal large cluster payloads.
-type archMemoEntry struct {
-	graph     *archmodel.Graph
-	etag      string
-	jsonBytes []byte
-	expiresAt time.Time
-}
-
-type archInflightCall struct {
-	done      chan struct{}
-	graph     *archmodel.Graph
-	etag      string
-	jsonBytes []byte
-	err       error
-}
-
-var (
-	archMemoMu   sync.Mutex
-	archMemoData = map[string]archMemoEntry{}
-	archInflight = map[string]*archInflightCall{}
-)
-
 const (
 	archMemoTTL      = 5 * time.Second
 	archMaxSince     = 24 * time.Hour
 	archMaxMemoItems = 32
 )
+
+var archGraphMemo = newArchMemoCache[*archmodel.Graph](archMemoTTL, archMaxMemoItems)
 
 // ComputeETag hashes the architecture graph ignoring GeneratedAt and DomainEdges so
 // identical cluster snapshots across 30s polls produce the same weak ETag and
@@ -182,91 +159,33 @@ func buildBaseArchitectureGraph(
 ) (*archmodel.Graph, string, []byte, error) {
 	sortedNS := append([]string(nil), namespaces...)
 	sort.Strings(sortedNS)
-	memoKey := fmt.Sprintf("%s#%d|%p|%s|%t|%s|%t", conn.ID(), conn.ClientGeneration(), cache, strings.Join(sortedNS, ","), includeTraffic, since.String(), canReadRBAC)
-	now := time.Now()
-	archMemoMu.Lock()
-	if ent, ok := archMemoData[memoKey]; ok && now.Before(ent.expiresAt) {
-		archMemoMu.Unlock()
-		return ent.graph, ent.etag, ent.jsonBytes, nil
+	sinceKey := ""
+	if includeTraffic {
+		sinceKey = since.String()
 	}
-	if inflight, waiting := archInflight[memoKey]; waiting {
-		archMemoMu.Unlock()
-		select {
-		case <-inflight.done:
-			return inflight.graph, inflight.etag, inflight.jsonBytes, inflight.err
-		case <-ctx.Done():
-			return nil, "", nil, ctx.Err()
-		}
-	}
-	call := &archInflightCall{done: make(chan struct{})}
-	archInflight[memoKey] = call
-	archMemoMu.Unlock()
-
-	// Detach shared singleflight builds from the leader's request cancellation so a
-	// disconnected first caller cannot poison waiters.
-	buildCtx, buildCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	defer buildCancel()
-
-	var (
-		builtGraph *archmodel.Graph
-		builtETag  string
-		builtJSON  []byte
-		builtErr   error
+	memoKey := fmt.Sprintf("%s#%d|%p|%s|%t|%s|%t", conn.ID(), conn.ClientGeneration(), cache, strings.Join(sortedNS, ","), includeTraffic, sinceKey, canReadRBAC)
+	return archGraphMemo.getOrBuild(
+		ctx,
+		memoKey,
+		func(g *archmodel.Graph) bool {
+			return g != nil && (g.Coverage == nil || g.Coverage.TrafficStatus != "error")
+		},
+		func(buildCtx context.Context) (*archmodel.Graph, string, []byte) {
+			snap := collectArchitectureSnapshot(buildCtx, conn, cache, namespaces, includeTraffic, since, rbacIdx, canReadRBAC, false, ServiceAccountReadScope{})
+			builtGraph := archmodel.Build(snap)
+			if builtGraph == nil {
+				return nil, "", nil
+			}
+			restGraph := *builtGraph
+			restGraph.DomainEdges = nil
+			builtETag := ComputeETag(&restGraph)
+			var builtJSON []byte
+			if raw, merr := jsonv2.Marshal(&restGraph, json.DefaultOptionsV1()); merr == nil {
+				builtJSON = raw
+			}
+			return builtGraph, builtETag, builtJSON
+		},
 	)
-	defer func() {
-		call.graph = builtGraph
-		call.etag = builtETag
-		call.jsonBytes = builtJSON
-		call.err = builtErr
-		archMemoMu.Lock()
-		delete(archInflight, memoKey)
-		if builtErr == nil && builtGraph != nil &&
-			(builtGraph.Coverage == nil || builtGraph.Coverage.TrafficStatus != "error") {
-			if len(archMemoData) >= archMaxMemoItems {
-				t := time.Now()
-				for k, v := range archMemoData {
-					if t.After(v.expiresAt) {
-						delete(archMemoData, k)
-					}
-				}
-				// Evict the soonest-expiring entry instead of wiping the entire cache.
-				if len(archMemoData) >= archMaxMemoItems {
-					var oldestKey string
-					var oldestExp time.Time
-					for k, v := range archMemoData {
-						if oldestKey == "" || v.expiresAt.Before(oldestExp) {
-							oldestKey = k
-							oldestExp = v.expiresAt
-						}
-					}
-					if oldestKey != "" {
-						delete(archMemoData, oldestKey)
-					}
-				}
-			}
-			archMemoData[memoKey] = archMemoEntry{
-				graph:     builtGraph,
-				etag:      builtETag,
-				jsonBytes: builtJSON,
-				expiresAt: time.Now().Add(archMemoTTL),
-			}
-		}
-		archMemoMu.Unlock()
-		close(call.done)
-	}()
-
-	snap := collectArchitectureSnapshot(buildCtx, conn, cache, namespaces, includeTraffic, since, rbacIdx, canReadRBAC, false, ServiceAccountReadScope{})
-
-	builtGraph = archmodel.Build(snap)
-	if builtGraph != nil {
-		restGraph := *builtGraph
-		restGraph.DomainEdges = nil
-		builtETag = ComputeETag(&restGraph)
-		if raw, merr := jsonv2.Marshal(&restGraph, json.DefaultOptionsV1()); merr == nil {
-			builtJSON = raw
-		}
-	}
-	return builtGraph, builtETag, builtJSON, nil
 }
 
 func collectArchitectureSnapshot(

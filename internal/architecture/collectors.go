@@ -945,7 +945,7 @@ func extractGatewayBackendTargets(route *unstructured.Unstructured, proto string
 }
 
 // resolveServicePortForTargetPort resolves an OpenShift Route spec.port.targetPort
-// (numeric pod targetPort or named Service port/targetPort) against the referenced
+// (numeric pod targetPort or named Service port (`ServicePort.Name`)) against the referenced
 // core/v1 Service and returns the matching ServicePort.Port (never the raw pod port).
 // Returns 0 when the Service is unavailable or no port matches.
 func resolveServicePortForTargetPort(cache *k8s.ResourceCache, ns, svcName string, rawTargetPort any) int {

@@ -236,9 +236,10 @@ var (
 func BuildEndpoints(snap Snapshot) *EndpointsResponse {
 	now := time.Now().UTC()
 
-	// Run Build() to reuse exact platform classification (including RBAC operators,
-	// *-system propagation, and leaf platform folding) and business domain summaries.
-	graph := Build(snap)
+	// Build the shared Service/CR/Workload/ExternalName index ONCE and reuse it in both
+	// buildGraph() (for platform classification + domain summaries) and endpoint projection.
+	idx := indexSnapshotServices(snap)
+	graph := buildGraph(snap, idx)
 
 	// Index platform classification per workload ("ns/Kind/name") and per CR.
 	platformMember := make(map[string]bool)
@@ -265,173 +266,48 @@ func BuildEndpoints(snap Snapshot) *EndpointsResponse {
 		return isPlatformNamespace(w.Namespace)
 	}
 
-	// Index Services & cluster namespaces.
-	svcByKey := make(map[string]ServiceInput, len(snap.Services))
-	clusterNS := make(map[string]bool)
-	for _, svc := range snap.Services {
-		svcByKey[svc.Namespace+"/"+svc.Name] = svc
-		if svc.Namespace != "" {
-			clusterNS[svc.Namespace] = true
-		}
-	}
-	for _, w := range snap.Workloads {
-		if w.Namespace != "" {
-			clusterNS[w.Namespace] = true
-		}
-	}
-	for _, cr := range snap.OperatorCRs {
-		if cr.Namespace != "" {
-			clusterNS[cr.Namespace] = true
-		}
-	}
-	for _, e := range snap.Entries {
-		if e.Namespace != "" {
-			clusterNS[e.Namespace] = true
-		}
-	}
-
-	// Collect declared entry hosts so app self-URLs are never misclassified as outbound external hosts.
-	// Skip bare "*" catch-all hosts so they never shadow external dependencies.
-	selfHosts := make(map[string]bool)
-	for _, e := range snap.Entries {
-		for _, h := range e.Hosts {
-			h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
-			if h != "" && h != "*" {
-				selfHosts[h] = true
-			}
-		}
-	}
-
-	// Map Services -> backing workloads / Operator CRs using an O(W+S) label-inverted index.
-	svcsByNSLabel := make(map[string][]int)
-	svcByNSName := make(map[string]int, len(snap.Services))
-	for i, svc := range snap.Services {
-		svcByNSName[svc.Namespace+"/"+svc.Name] = i
-		if len(svc.Selector) == 0 {
-			continue
-		}
-		firstKey := ""
-		for k := range svc.Selector {
-			if firstKey == "" || k < firstKey {
-				firstKey = k
-			}
-		}
-		idxKey := svc.Namespace + "\x00" + firstKey + "=" + svc.Selector[firstKey]
-		svcsByNSLabel[idxKey] = append(svcsByNSLabel[idxKey], i)
-	}
+	svcByKey := idx.svcByKey
+	clusterNS := idx.clusterNS
+	selfHosts := idx.selfHosts
+	externalNameResolvedHost := idx.externalNameResolvedHost
 
 	svcToWorkloads := make(map[string][]EndpointWorkloadRef)
 	addSvcWorkload := func(svcKey string, ref EndpointWorkloadRef) {
-		for _, existing := range svcToWorkloads[svcKey] {
-			if existing == ref {
-				return
-			}
+		if !slices.Contains(svcToWorkloads[svcKey], ref) {
+			svcToWorkloads[svcKey] = append(svcToWorkloads[svcKey], ref)
 		}
-		svcToWorkloads[svcKey] = append(svcToWorkloads[svcKey], ref)
 	}
 
-	// Map Operator CRs to their generated Services.
-	for _, cr := range snap.OperatorCRs {
-		if cr.Kind == "Broker" && cr.Group == "eventing.knative.dev" {
-			continue
-		}
+	// Map Operator CRs to their precomputed Services.
+	for i, cr := range snap.OperatorCRs {
 		crRef := EndpointWorkloadRef{Group: cr.Group, Kind: cr.Kind, Namespace: cr.Namespace, Name: cr.Name}
-		assocSet := make(map[string]bool, len(cr.AssociatedServices)+len(cr.AssociatedNames))
-		for _, a := range cr.AssociatedServices {
-			assocSet[a] = true
-		}
-		for _, a := range cr.AssociatedNames {
-			assocSet[a] = true
-		}
-		for _, svc := range snap.Services {
-			if svc.Namespace != cr.Namespace {
-				continue
-			}
-			matched := svc.Name == cr.Name || assocSet[svc.Name]
-			if !matched && (cr.Group == "postgresql.cnpg.io" || (cr.Group == "" && cr.Kind == "Cluster")) {
-				matched = svc.Name == cr.Name+"-rw" ||
-					svc.Name == cr.Name+"-ro" ||
-					svc.Name == cr.Name+"-r" ||
-					strings.HasPrefix(svc.Name, cr.Name+"-pooler")
-			}
-			if !matched && (cr.Group == "kafka.strimzi.io" || (cr.Group == "" && cr.Kind == "Kafka")) {
-				matched = strings.HasPrefix(svc.Name, cr.Name+"-kafka")
-			}
-			if matched {
-				addSvcWorkload(svc.Namespace+"/"+svc.Name, crRef)
-			}
+		for _, svcKey := range idx.crServices[i] {
+			addSvcWorkload(svcKey, crRef)
 		}
 	}
 
-	// Map Workloads to matching Services.
+	// Map Workloads to their precomputed Services (plus explicit strategy Services when Services are unavailable).
 	for _, w := range snap.Workloads {
 		if w.Kind == "Job" || w.Kind == "CronJob" {
 			continue
 		}
 		ref := EndpointWorkloadRef{Group: workloadGroupForKind(w.Kind), Kind: w.Kind, Namespace: w.Namespace, Name: w.Name}
-		podLabels := w.PodLabels
-		if len(podLabels) == 0 {
-			podLabels = w.Labels
+		for _, svc := range idx.workloadServices[w.Namespace+"/"+w.Kind+"/"+w.Name] {
+			addSvcWorkload(svc.Namespace+"/"+svc.Name, ref)
 		}
-		seenSvc := map[int]bool{}
-		for k, v := range podLabels {
-			for _, svcIdx := range svcsByNSLabel[w.Namespace+"\x00"+k+"="+v] {
-				if seenSvc[svcIdx] {
-					continue
+		if snap.ServicesUnavailable {
+			for _, svcName := range w.ExplicitServices {
+				if svcName != "" {
+					addSvcWorkload(w.Namespace+"/"+svcName, ref)
 				}
-				svc := snap.Services[svcIdx]
-				if selectorMatches(svc.Selector, podLabels) {
-					seenSvc[svcIdx] = true
-					addSvcWorkload(svc.Namespace+"/"+svc.Name, ref)
-				}
-			}
-		}
-		for _, svcName := range w.ExplicitServices {
-			if svcIdx, ok := svcByNSName[w.Namespace+"/"+svcName]; ok && !seenSvc[svcIdx] {
-				seenSvc[svcIdx] = true
-				addSvcWorkload(w.Namespace+"/"+svcName, ref)
-			} else if snap.ServicesUnavailable && svcName != "" {
-				addSvcWorkload(w.Namespace+"/"+svcName, ref)
 			}
 		}
 	}
 
-	// Resolve ExternalName Services (including bounded internal alias chains up to depth 4).
-	externalNameResolvedHost := make(map[string]string)
-	for _, svc := range snap.Services {
-		if svc.Type != "ExternalName" || strings.TrimSpace(svc.ExternalName) == "" {
-			continue
-		}
-		startKey := svc.Namespace + "/" + svc.Name
-		cur := svc
-		visited := map[string]bool{startKey: true}
-		for depth := 0; depth < 4; depth++ {
-			targetHost := strings.TrimSuffix(strings.TrimSpace(cur.ExternalName), ".")
-			if targetHost == "" {
-				break
-			}
-			if aliasSvc, ok := resolveClusterServiceHost(targetHost, cur.Namespace, svcByKey); ok {
-				if len(snap.ScopedNamespaces) > 0 && !snap.ScopedNamespaces[aliasSvc.Namespace] {
-					break
-				}
-				aliasKey := aliasSvc.Namespace + "/" + aliasSvc.Name
-				if visited[aliasKey] {
-					break
-				}
-				visited[aliasKey] = true
-				if aliasSvc.Type == "ExternalName" && strings.TrimSpace(aliasSvc.ExternalName) != "" {
-					cur = aliasSvc
-					continue
-				}
-				for _, ref := range svcToWorkloads[aliasKey] {
-					addSvcWorkload(startKey, ref)
-				}
-				break
-			}
-			if isValidExplicitExternalName(targetHost) {
-				externalNameResolvedHost[startKey] = strings.ToLower(targetHost)
-			}
-			break
+	// Propagate workloads across precomputed in-cluster ExternalName alias chains.
+	for startKey, aliasKey := range idx.externalNameAliasTarget {
+		for _, ref := range svcToWorkloads[aliasKey] {
+			addSvcWorkload(startKey, ref)
 		}
 	}
 
