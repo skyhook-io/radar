@@ -1,13 +1,13 @@
 # Radar
 
-**The missing open-source Kubernetes UI, with a built-in MCP server for your AI agent.**
-<br>Single binary. No account required. Free forever.
+**The missing Kubernetes interface for humans and agents.**
+<br>Open source. Single binary. No account required. Free forever.
 
 🌐 **[radarhq.io](https://radarhq.io)** · [Docs](https://radarhq.io/docs) · [Benchmarks](https://radarhq.io/benchmark) · [Releases](https://github.com/skyhook-io/radar/releases) · [Slack](https://radarhq.io/slack)
 
-Radar shows you what's broken in a Kubernetes cluster, why, and what changed: issues, topology, a timeline of events and resource changes, Helm, GitOps, traffic, audit, and upgrade impact. Your AI agent reads the same cluster data and relationships through Radar's MCP server, and Radar can run an AI investigation for you with the agent CLI you already use. It runs on your laptop as a `kubectl` plugin or desktop app, or in-cluster with Helm.
+Radar's **dashboard** and built-in **MCP server** share one live graph of your cluster. When a rollout stalls, [follow the failing Pod](#topology) back to its Deployment, [inspect the diff](#timeline), or [ask your agent](#ai-agents-mcp-server-and-ai-investigations) what changed.
 
-<a href="https://www.producthunt.com/products/radar-7?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-radar-42edb7b0-e388-4fa8-9ba5-4876c2c0d638" target="_blank"><img src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1130618&theme=neutral&period=daily" alt="Radar - The missing open-source Kubernetes UI | Product Hunt" width="250" height="54" /></a>
+Run Radar locally as a `kubectl` plugin or desktop app, or [in-cluster with Helm](#in-cluster-deployment).
 
 [![CI](https://github.com/skyhook-io/radar/actions/workflows/ci.yml/badge.svg)](https://github.com/skyhook-io/radar/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/skyhook-io/radar/actions/workflows/codeql.yml/badge.svg)](https://github.com/skyhook-io/radar/actions/workflows/codeql.yml)
@@ -24,7 +24,7 @@ Radar shows you what's broken in a Kubernetes cluster, why, and what changed: is
 - [AI agents: MCP server and AI investigations](#ai-agents-mcp-server-and-ai-investigations) — Connect your agent · AI investigations · Benchmarks
 - [Installation](#installation)
 - [Usage](#usage)
-- [Views](#views) — Issues · Topology · Resources · Image Filesystem · Timeline · Helm · Compare · TLS · GitOps · Traffic · Metrics · Capacity · GPUs · Cost · Audit · Network path · Upgrade impact · RBAC · Auth
+- [Views](#views) — Issues · [Topology](#topology) · [Applications](#applications) · Resources · Image Filesystem · [Timeline](#timeline) · Helm · Compare · TLS · GitOps · Traffic · Metrics · Capacity · GPUs · Cost · Audit · Network path · Upgrade impact · RBAC · Auth
 - [Supported Resources & Integrations](#supported-resources--integrations)
 - [Keyboard Shortcuts](#keyboard-shortcuts)
 - [Security](#security)
@@ -34,7 +34,10 @@ Radar shows you what's broken in a Kubernetes cluster, why, and what changed: is
 </details>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Radar home view for one cluster: pod, deployment and node health, resource utilization, topology, Helm releases, timeline, traffic, and unhealthy workloads" width="800">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-dark.webp">
+    <img src="docs/screenshots/home-light.webp" alt="Radar dashboard showing node capacity, unhealthy workloads, active issues and recent rollouts" width="800">
+  </picture>
 </p>
 
 **Install and run in 30 seconds:**
@@ -274,18 +277,32 @@ One ranked queue of what's broken right now — crash loops, image pull failures
 
 ### Topology
 
-Interactive graph showing how your Kubernetes resources are connected in real-time.
+See which services talk to each other in **Architecture** (beta). Switch to **Resources** to follow a Deployment down to its ReplicaSets and Pods.
 
 <p align="center">
-  <img src="docs/screenshots/topology-view.png" alt="Topology View" width="800">
-  <br><em>Topology View — Visualize resource relationships</em>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/architecture-dark.webp">
+    <img src="docs/screenshots/architecture-light.webp" alt="Live traffic from the storefront through checkout to payment, shipping and other services" width="800">
+  </picture>
+  <br><em>Traffic observed by Hubble in the boutique namespace</em>
 </p>
 
-- Two modes: **Resources** (full Kubernetes ownership hierarchy) and **Architecture** (Beta — semantic business-service map grouping apps/domains, hiding platform plumbing by default, and fusing routes, static config inference, and live traffic)
+- Architecture groups related workloads and combines routes, configuration and live traffic when available
 - Group by namespace, app label, or view ungrouped
 - Filter by resource kind — click any node for full details
 - See what is changing now: a rollout moving or a GitOps sync running spins and its ownership edges march; a rollout waiting for approval (an Argo Rollout to promote, a Flagger gate) is marked amber, and one whose new revision cannot start is marked red; a collapsed namespace counts what moves and what waits
 - Auto-layout powered by ELK.js, live updates via SSE
+
+### Applications
+
+Compare the commits running in each environment, workload by workload. Here, staging and production are both healthy. The worker runs the same commit in both, but the API differs.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/applications-dark.webp">
+    <img src="docs/screenshots/applications-light.webp" alt="The shop application with staging and production side by side, highlighting the API commit mismatch" width="800">
+  </picture>
+</p>
 
 ### Resources
 
@@ -322,11 +339,13 @@ See [Image filesystem](https://radarhq.io/docs/features/image-filesystem).
 
 ### Timeline
 
-Unified timeline of Kubernetes events and resource changes.
+See which resource changes happened just before a warning or failure. Open any change to inspect the diff.
 
 <p align="center">
-  <img src="docs/screenshots/timeline-view.png" alt="Timeline View" width="800">
-  <br><em>Timeline View — Track cluster activity in real-time</em>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/timeline-dark.webp">
+    <img src="docs/screenshots/timeline-light.webp" alt="Kubernetes events and resource changes grouped by workload over the last hour, with warning counts for each row" width="800">
+  </picture>
 </p>
 
 - Filter by event type (all or warnings only)
@@ -571,6 +590,8 @@ Radar reads your cluster through your own credentials and keeps cluster data loc
 - **[Slack](https://radarhq.io/slack)** is the fastest way to get help. Ask in `#radar-help`, share feedback, and talk Kubernetes with the Radar team and other users.
 - **[GitHub Discussions](https://github.com/skyhook-io/radar/discussions)** for ideas and longer questions you want others to find later.
 - **[GitHub Issues](https://github.com/skyhook-io/radar/issues)** for bugs and feature requests.
+
+<a href="https://www.producthunt.com/products/radar-7?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-radar-42edb7b0-e388-4fa8-9ba5-4876c2c0d638" target="_blank"><img src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1130618&theme=neutral&period=daily" alt="Radar - The missing open-source Kubernetes UI | Product Hunt" width="250" height="54" /></a>
 
 ---
 
