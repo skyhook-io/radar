@@ -251,7 +251,7 @@ export function CreateResourceDialog({
       // every path out of this function has to leave it in a sane state — the
       // ones that return early below would otherwise strand it on screen.
       setImporting(null)
-      if (!result.ok) {
+      if (result.ok === false) { // not !result.ok: consumers without strictNullChecks don't narrow on it
         setSuccess(null)
         setError(result.message)
         return

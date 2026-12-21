@@ -104,6 +104,9 @@ export type WorkloadTabType = typeof WORKLOAD_TABS[number]
 /** A built-in tab or a host-supplied tab ID. */
 export type WorkloadDetailTab = WorkloadTabType | (string & {})
 type TabType = WorkloadDetailTab
+// Hosts with extraTabs pass this callback. Consumers that compile this source
+// without strictNullChecks can't narrow the props union to it, hence the cast.
+type SelectDetailTab = (tab: WorkloadDetailTab, options?: { replace?: boolean }) => void
 
 function isBuiltInTab(tab: TabType): tab is WorkloadTabType {
   return WORKLOAD_TABS.some((id) => id === tab)
@@ -674,7 +677,7 @@ export function WorkloadView({
   const activeTab = controlledTab ?? internalTab
   const hasExtraTabs = extraTabs !== undefined
   const notifyTabChange = useCallback((tab: TabType, options?: { replace?: boolean }) => {
-    if (hasExtraTabs) onTabChange?.(tab, options)
+    if (hasExtraTabs) (onTabChange as SelectDetailTab | undefined)?.(tab, options)
     else if (isBuiltInTab(tab)) onTabChange?.(tab, options)
   }, [hasExtraTabs, onTabChange])
   const handleSetTab = useCallback((tab: TabType) => {

@@ -27,8 +27,12 @@ import { Tooltip } from '../ui/Tooltip'
 import { Badge } from '../ui/Badge'
 import { AuditBadgeTooltip, type AuditBadgeMessage } from '../audit/AuditBadgeTooltip'
 import { SEVERITY_TEXT_CLASS } from '../checks/severity'
-import argoCdLogo from '../../assets/gitops/argocd.png'
-import fluxLogo from '../../assets/gitops/flux.svg'
+import argoCdLogoAsset from '../../assets/gitops/argocd.png'
+import fluxLogoAsset from '../../assets/gitops/flux.svg'
+import { assetUrl } from '../../utils/asset-url'
+
+const argoCdLogo = assetUrl(argoCdLogoAsset)
+const fluxLogo = assetUrl(fluxLogoAsset)
 
 // Get actionable tooltip content for health issues
 function getIssueTooltip(issue: string | undefined): React.ReactNode {
