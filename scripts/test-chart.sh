@@ -770,8 +770,8 @@ check_advice "constrained impersonation turned on through the variable" "" RADAR
 # The variable leaves Radar offering owners Argo CD writes only, so the roles
 # for the other integrations serve nothing.
 check_advice "owner access narrowed through the variable" "" RADAR_CLOUD_OWNER_ACCESS \
-  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd" "--set cloud.defaultRbac.integrationWrite.cnpg.owner=false --set cloud.defaultRbac.integrationWrite.velero.owner=false" \
-  "" "" '^ClusterRole/radar-owner-access-(cnpg|velero) '
+  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd" "--set cloud.defaultRbac.integrationWrite.cnpg.owner=false --set cloud.defaultRbac.integrationWrite.sveltos.owner=false --set cloud.defaultRbac.integrationWrite.velero.owner=false" \
+  "" "" '^ClusterRole/radar-owner-access-(cnpg|sveltos|velero) '
 echo
 
 CHART_DIR="$CHECKED_CHART_DIR"
@@ -810,18 +810,23 @@ assert_not_contains 'name: radar-cluster-read$'                 "no cluster-read
 assert_not_contains 'name: radar-cloud-viewer-cluster-read$'    "no tier bindings outside cloud mode"
 echo
 
-render "the stock Cloud owner gets Argo CD actions by default" $CLOUD
-assert_contains 'name: radar-owner-access-argocd$'                     "write role rendered"
-assert_contains 'name: radar:owner-access:argocd$'         "owner-only write binding rendered"
+render "the stock Cloud owner gets Argo CD and Sveltos actions by default" $CLOUD
+assert_contains 'name: radar-owner-access-argocd$'                     "Argo CD write role rendered"
+assert_contains 'name: radar:owner-access:argocd$'         "Argo CD owner-only write binding rendered"
+assert_contains 'name: radar-owner-access-sveltos$'                    "Sveltos write role rendered"
+assert_contains 'name: radar:owner-access:sveltos$'        "Sveltos owner-only write binding rendered"
 echo
 
-render "explicit false disables the Cloud owner write grant on upgrade" $CLOUD --is-upgrade --set cloud.defaultRbac.integrationWrite.argocd.owner=false
-assert_not_contains 'name: radar-owner-access-argocd$'                 "no write role"
-assert_not_contains 'name: radar:owner-access:argocd$'     "no owner write binding"
+render "explicit false disables the Cloud owner write grants on upgrade" $CLOUD --is-upgrade --set cloud.defaultRbac.integrationWrite.argocd.owner=false --set cloud.defaultRbac.integrationWrite.sveltos.owner=false
+assert_not_contains 'name: radar-owner-access-argocd$'                 "no Argo CD write role"
+assert_not_contains 'name: radar:owner-access:argocd$'     "no Argo CD owner write binding"
+assert_not_contains 'name: radar-owner-access-sveltos$'                "no Sveltos write role"
+assert_not_contains 'name: radar:owner-access:sveltos$'    "no Sveltos owner write binding"
 echo
 
 render "legacy values (integrationWrite absent) follow the default: on" $CLOUD --is-upgrade --set cloud.defaultRbac.integrationWrite=null
-assert_contains 'name: radar-owner-access-argocd$'                     "absent map inherits the grant"
+assert_contains 'name: radar-owner-access-argocd$'                     "absent map inherits the Argo CD grant"
+assert_contains 'name: radar-owner-access-sveltos$'                    "absent map inherits the Sveltos grant"
 echo
 
 render_refused "malformed integrationWrite map is refused" 'cloud\.defaultRbac\.integrationWrite must be a map' $CLOUD --set-string cloud.defaultRbac.integrationWrite=false --skip-schema-validation
@@ -1149,7 +1154,9 @@ while IFS= read -r group; do
   [[ "$SECRETS_KINDS" == "$HELM_KINDS" ]] || SPLIT_FAIL+=" $group:secrets-and-helm-differ"
   if ! grep -qxF -- '*' <<< "$ROLE_KINDS"; then
     UNION=$(printf '%s\n%s\n' "$EDIT_KINDS" "$SECRETS_KINDS" | awk 'NF' | sort -u)
-    DIFF=$(comm -3 <(echo "$ROLE_KINDS") <(echo "$UNION") | tr -d '\t' | tr '\n' ',')
+    # A credential kind Radar's role doesn't read may still be listed: it keeps
+    # its protection when an operator grants the read separately.
+    DIFF=$({ comm -23 <(echo "$ROLE_KINDS") <(echo "$UNION"); comm -13 <(echo "$ROLE_KINDS") <(awk 'NF' <<< "$EDIT_KINDS"); } | tr '\n' ',')
     [[ -z "$DIFF" ]] || SPLIT_FAIL+=" $group:not-what-Radar-reads($DIFF)"
   fi
 done <<< "$CREDENTIAL_GROUPS"

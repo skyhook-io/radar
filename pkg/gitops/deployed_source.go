@@ -458,7 +458,7 @@ func resolveFluxKustomizationSource(ref resourceid.Ref, ks *unstructured.Unstruc
 				continue
 			}
 			if srcObj, ok := lookupSource(srcRef.Ref); ok && srcObj != nil {
-				repoURL = fluxSourceObjectURL(srcObj)
+				repoURL = FluxSourceObjectURL(srcObj)
 				targetRev = fluxSourceTargetRevision(srcObj)
 				if ksCurrent && fluxReadyAndObserved(srcObj) && fluxArtifactRevision(srcObj) == lastApplied {
 					proven = true
@@ -670,7 +670,7 @@ func resolveFluxHelmReleaseURL(hr *unstructured.Unstructured, deployed *FluxDepl
 						upCurrent = false
 					}
 				}
-				u := fluxSourceObjectURL(upObj)
+				u := FluxSourceObjectURL(upObj)
 				return u, u != "" && chartCurrent && upCurrent
 			}
 			return "", false
@@ -689,13 +689,14 @@ func resolveFluxHelmReleaseURL(hr *unstructured.Unstructured, deployed *FluxDepl
 		if srcObj.GetKind() == "OCIRepository" && !fluxOCIRepositoryMatchesRelease(srcObj, deployed) {
 			current = false
 		}
-		u := fluxSourceObjectURL(srcObj)
+		u := FluxSourceObjectURL(srcObj)
 		return u, u != "" && current
 	}
 	return "", false
 }
 
-func fluxSourceObjectURL(obj *unstructured.Unstructured) string {
+// FluxSourceObjectURL is the redacted URL a Flux source object fetches from.
+func FluxSourceObjectURL(obj *unstructured.Unstructured) string {
 	if obj == nil {
 		return ""
 	}
@@ -706,10 +707,24 @@ func fluxSourceObjectURL(obj *unstructured.Unstructured) string {
 	case "Bucket":
 		endpoint, _, _ := unstructured.NestedString(obj.Object, "spec", "endpoint")
 		bucket, _, _ := unstructured.NestedString(obj.Object, "spec", "bucketName")
+		endpoint = strings.TrimSpace(endpoint)
+		if i := strings.IndexAny(endpoint, "?#"); i >= 0 {
+			endpoint = endpoint[:i]
+		}
 		if endpoint == "" || bucket == "" {
 			return ""
 		}
-		return redactDeploymentURL(strings.TrimRight(endpoint, "/") + "/" + bucket)
+		raw := strings.TrimRight(endpoint, "/") + "/" + bucket
+		if strings.Contains(endpoint, "://") {
+			return redactDeploymentURL(raw)
+		}
+		// A schemeless Bucket endpoint has a host and optional port.
+		// Reject malformed userinfo with an unescaped slash.
+		if _, path, _ := strings.Cut(raw, "/"); strings.Contains(path, "@") {
+			return ""
+		}
+		const parseScheme = "https://"
+		return strings.TrimPrefix(redactDeploymentURL(parseScheme+raw), parseScheme)
 	default:
 		return ""
 	}

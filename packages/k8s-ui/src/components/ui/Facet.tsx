@@ -58,13 +58,21 @@ export function FacetButton({
   onClick,
 }: {
   label: string
-  count?: number
+  count?: number | string
   active: boolean
   tone?: FacetTone
   tooltip?: ReactNode
-  onClick: () => void
+  onClick?: () => void
 }) {
-  const btn = (
+  const showCount = count != null && count !== 0 && count !== ''
+  const content = (
+    <>
+      <span className={clsx('h-2 w-2 shrink-0 rounded-full', DOT_CLASS[tone])} />
+      <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
+      {showCount && <span className="tabular-nums text-theme-text-tertiary">{count}</span>}
+    </>
+  )
+  const item = onClick ? (
     <button
       type="button"
       onClick={onClick}
@@ -76,17 +84,27 @@ export function FacetButton({
           : 'text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary',
       )}
     >
-      <span className={clsx('h-2 w-2 shrink-0 rounded-full', DOT_CLASS[tone])} />
-      <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
-      {count != null && count > 0 && <span className="tabular-nums text-theme-text-tertiary">{count}</span>}
+      {content}
     </button>
+  ) : (
+    <div
+      tabIndex={tooltip ? 0 : undefined}
+      role={tooltip ? 'note' : undefined}
+      aria-label={tooltip && typeof tooltip === 'string' ? `${label}: ${showCount ? count : ''}. ${tooltip}` : undefined}
+      className={clsx(
+        'flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[11px] text-theme-text-tertiary',
+        tooltip && 'cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-skyhook-500',
+      )}
+    >
+      {content}
+    </div>
   )
   return tooltip ? (
     <Tooltip content={tooltip} delay={300} position="right" wrapperClassName="w-full">
-      {btn}
+      {item}
     </Tooltip>
   ) : (
-    btn
+    item
   )
 }
 

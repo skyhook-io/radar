@@ -1,9 +1,13 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { WorkloadContainerImage } from '../../types/core'
 import { canConfirmGitOpsWrite, evaluateGitOpsWriteGuard, gitOpsWriteGuardKey } from '../../utils/gitops-write-guard'
 import {
   SET_IMAGE_WRITES,
+  SetImageDialog,
   canSubmitImageUpdates,
   changedImageUpdates,
   describeImageUpdateBehavior,
@@ -198,4 +202,50 @@ describe('acknowledgment scope', () => {
     expect(app.level).toBe(sidecar.level)
     expect(gitOpsWriteGuardKey(app)).not.toBe(gitOpsWriteGuardKey(sidecar))
   })
+})
+
+it('keeps the normal image update label for an informational guard and preserves the Argo owner link', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const base = evaluateGitOpsWriteGuard({
+    target: { kind: 'Deployment', group: 'apps', namespace: 'default', name: 'workload' },
+    owner: null,
+    writes: SET_IMAGE_WRITES,
+  })
+  const owner = { tool: 'argocd', kind: 'applications', namespace: 'argocd', name: 'app' } as const
+  const onLoad = async () => ({
+    containers,
+    target: { kind: 'Deployment', group: 'apps', resource: 'deployments', namespace: 'default', name: 'workload' },
+    behavior: { type: 'rolling' as const },
+  })
+  try {
+    const render = async (hasArgoOwner: boolean) => act(async () => {
+      root.render(createElement(SetImageDialog, {
+        open: true,
+        workloadLabel: 'Deployment',
+        workloadName: 'workload',
+        workloadResource: 'deployments',
+        onClose: vi.fn(),
+        onConfirm: vi.fn(),
+        onLoad,
+        ownership: {
+          guard: { ...base, level: 'info', owner: hasArgoOwner ? owner : null },
+          onOpenOwner: hasArgoOwner ? vi.fn() : undefined,
+          sveltosProfileHref: '/gitops/detail/clusterprofiles/_/sveltos',
+        },
+      }))
+    })
+    await render(false)
+    expect(document.body.textContent).not.toContain('Apply live override')
+    expect(document.body.textContent).toContain('Open owning profile')
+    await render(true)
+    expect(document.body.textContent).toContain('View Argo CD Application')
+    expect(document.body.textContent).not.toContain('Open owning profile')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
 })

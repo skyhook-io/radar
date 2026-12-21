@@ -60,6 +60,12 @@ const (
 	// ClaimNotRecording: the claimed manager keeps no list, as a native Helm
 	// release.
 	ClaimNotRecording ClaimCheck = "not-recording"
+	// ClaimOffCluster: the object names a Sveltos ClusterProfile absent locally.
+	// The registration in the annotation identifies the destination, and
+	// cannot locate or verify the management cluster.
+	ClaimOffCluster ClaimCheck = "off-cluster"
+	// ClaimLocal: the named Sveltos profile was found on this cluster.
+	ClaimLocal ClaimCheck = "local"
 	// ClaimUnresolved: the claim names no namespace and no manager whose list
 	// names the object has that name.
 	ClaimUnresolved ClaimCheck = "unresolved"
@@ -254,8 +260,13 @@ func (v *View) managerEvidence(ref resourceid.Ref) ManagerEvidence {
 	controlled := slices.ContainsFunc(read.Object.OwnerReferences, isController)
 	for _, c := range read.Object.Claims {
 		cc := CheckedClaim{Claim: c}
-		cc.Check = v.checkClaim(c.Manager, e.Recorders, found)
+		cc.Check = v.checkClaim(c, e.Recorders, found)
 		cc.Weak = c.Copied || controlled && inherited(c.Source, cc.Check)
+		if c.Source == gitops.ClaimSveltosProfile && ref.Group == "apps" && ref.Kind == "ReplicaSet" {
+			cc.Weak = slices.ContainsFunc(read.Object.OwnerReferences, func(owner metav1.OwnerReference) bool {
+				return isController(owner) && owner.Kind == "Deployment" && resourceid.GroupFromAPIVersion(owner.APIVersion) == "apps"
+			})
+		}
 		e.Claims = append(e.Claims, cc)
 	}
 	return e
@@ -277,7 +288,11 @@ func inherited(source gitops.ClaimSource, check ClaimCheck) bool {
 	return false
 }
 
-func (v *View) checkClaim(claimed resourceid.Ref, recorders []resourceid.Ref, found RecordingManagersAnswer) ClaimCheck {
+func (v *View) checkClaim(claim gitops.Claim, recorders []resourceid.Ref, found RecordingManagersAnswer) ClaimCheck {
+	claimed := claim.Manager
+	if claim.Source == gitops.ClaimSveltosProfile {
+		return v.checkSveltosClaim(claimed)
+	}
 	if i := slices.IndexFunc(recorders, func(r resourceid.Ref) bool { return names(claimed, r) }); i >= 0 {
 		return ClaimRecorded
 	}
@@ -321,6 +336,27 @@ func (v *View) checkClaim(claimed resourceid.Ref, recorders []resourceid.Ref, fo
 		}
 	}
 	return ClaimUnchecked
+}
+
+func (v *View) checkSveltosClaim(ref resourceid.Ref) ClaimCheck {
+	if ref.Kind == "Profile" {
+		return ClaimUnresolved
+	}
+	catalog := v.session.Catalog()
+	if _, served := catalog.Kind(ref.GroupKind()); !served && catalog.CoversGroup(ref.Group) && !catalog.Ambiguous(ref.GroupKind()) {
+		return ClaimOffCluster
+	}
+	subject := v.subject(ref)
+	switch {
+	case subject.Present():
+		return ClaimLocal
+	case subject.Access == Denied:
+		return ClaimWithheld
+	case subject.Read.State == Absent:
+		return ClaimOffCluster
+	default:
+		return ClaimUnchecked
+	}
 }
 
 // names reports whether a claim of claimed names manager: the same manager,

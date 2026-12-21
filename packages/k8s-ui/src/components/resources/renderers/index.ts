@@ -221,3 +221,12 @@ export { CustomResourceDefinitionRenderer } from './CustomResourceDefinitionRend
 
 export { CRDSchemaBrowser, type CRDSchemaBrowserProps } from './CRDSchemaBrowser'
 export { KagentAgentRenderer, type KagentAgentRendererProps, type KagentAgentRelated, type KagentRelatedRead } from './KagentAgentRenderer'
+
+export { SveltosClusterRenderer, SveltosClusterSummaryRenderer, SveltosProfileRenderer } from './SveltosRenderers'
+export {
+  SveltosClusterConfigurationRenderer,
+  SveltosClusterReportRenderer,
+  SveltosClusterSetRenderer,
+  SveltosClassifierRenderer,
+  getSveltosClusterSetStatus,
+} from './SveltosExtraRenderers'

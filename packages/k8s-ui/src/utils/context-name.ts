@@ -49,7 +49,7 @@ export function parseContextName(name: string): ParsedContextName {
   }
 
   // eksctl format: {user}@{cluster}.{region}.eksctl.io
-  const eksctlMatch = name.match(/^(.+)@([^.]+)\.([^.]+)\.eksctl\.io$/)
+  const eksctlMatch = name.match(/^(.+)@([^@.]+)\.([^@.]+)\.eksctl\.io$/)
   if (eksctlMatch) {
     const [, , cluster, region] = eksctlMatch
     return {

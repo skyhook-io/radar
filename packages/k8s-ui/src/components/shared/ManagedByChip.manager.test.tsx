@@ -128,3 +128,23 @@ describe('manager answer chip wording', () => {
     expect(html.includes('Synced')).toBe(shown)
   })
 })
+
+it('Sveltos ClusterProfile claims qualify remote management and link only when found locally', () => {
+  const lead = { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'baseline' }
+  const answer = (check: 'local' | 'off-cluster'): ManagerAnswer => ({
+    state: 'claimed', lead, direct: { object, claims: [{ manager: lead, source: 'sveltos-profile', check }] },
+  })
+  const local = renderToStaticMarkup(<ManagedByChip manager={answer('local')} onOpenSveltosDetail={() => {}} />)
+  expect(local).toContain('<button')
+  expect(local).toContain('Sveltos ClusterProfile baseline')
+  const remote = renderToStaticMarkup(<ManagedByChip manager={answer('off-cluster')} onOpenSveltosDetail={() => {}} />)
+  expect(remote).toContain('Tracked by')
+  expect(remote).toContain('Sveltos ClusterProfile baseline (not on this cluster)')
+  expect(remote).not.toContain('<button')
+})
+
+it('Sveltos Profile claims explain the missing namespace', () => {
+  const lead = { group: 'config.projectsveltos.io', kind: 'Profile', namespace: '', name: 'baseline' }
+  const html = render({ state: 'claimed', lead, direct: { object, claims: [{ manager: lead, source: 'sveltos-profile', check: 'unresolved' }] } })
+  expect(html).toContain('Sveltos Profile baseline (namespace unknown)')
+})

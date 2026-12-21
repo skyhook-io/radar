@@ -205,3 +205,31 @@ func TestOwnerAccessReviewRejectsNonOwner(t *testing.T) {
 		t.Fatalf("status = %d, want 403", w.Code)
 	}
 }
+
+func TestOwnerAccessReviewChecksSveltosClusterProfilesAtClusterScope(t *testing.T) {
+	const sveltosGroup = pkgauth.OwnerAccessGroupPrefix + "sveltos"
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("create", "selfsubjectaccessreviews", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		review := action.(clienttesting.CreateAction).GetObject().(*authv1.SelfSubjectAccessReview)
+		review.Status.Allowed = true
+		return true, review, nil
+	})
+	client.PrependReactor("create", "subjectaccessreviews", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		review := action.(clienttesting.CreateAction).GetObject().(*authv1.SubjectAccessReview)
+		attrs := review.Spec.ResourceAttributes
+		if attrs.Group != "config.projectsveltos.io" {
+			return true, nil, errors.New("unexpected group")
+		}
+		if attrs.Resource == "clusterprofiles" && attrs.Namespace != "" {
+			return true, nil, errors.New("clusterprofiles SAR must use empty namespace")
+		}
+		review.Status.Allowed = attrs.Resource == "profiles" && attrs.Namespace == "fleet"
+		return true, review, nil
+	})
+	result := reviewOwnerAccess(context.Background(), client, nil, []string{"sveltos"}, []string{"fleet"}, &metav1.APIGroupList{
+		Groups: []metav1.APIGroup{{Name: "config.projectsveltos.io"}},
+	})
+	if got, want := result.Grants["sveltos"], (ownerAccessReviewResult{Incomplete: 1}); got != want {
+		t.Fatalf("sveltos grant = %+v, want %+v", got, want)
+	}
+}

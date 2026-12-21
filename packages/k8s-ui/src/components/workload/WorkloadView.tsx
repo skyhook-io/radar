@@ -55,7 +55,7 @@ import { jobSetMemberRunKey, neighborhoodFor, seedNodeIds, topologyNodeResourceK
 import { TopologyGraph } from '../topology/TopologyGraph'
 import { gitOpsOwnerFromRelationships, managerChipCoversGroup, managerChipPresentation, managerListing, type GitOpsOwnerRef } from '../../utils/gitops-owner'
 import { normalizeGitOpsManager, type GitOpsManager } from '../../utils/app-code'
-import { gitOpsRouteForResource } from '../../utils/gitops-route'
+import { gitOpsRouteForResource, sveltosDrawerTargetForResource } from '../../utils/gitops-route'
 import { buildResourceHierarchy, getAllEventsFromHierarchy, isProblematicEvent, type ResourceLane } from '../../utils/resource-hierarchy'
 import { TimelineSwimlanes, type TimeWindow } from '../timeline/TimelineSwimlanes'
 import { TimelineList } from '../timeline/TimelineList'
@@ -66,6 +66,8 @@ import {
   type EditableYamlViewProps,
 } from '../shared/EditableYamlView'
 import { ResourceRendererDispatch, getResourceStatus, diagnoseHealthHint, type DiagnoseHealthHint, type RendererOverrides } from '../shared/ResourceRendererDispatch'
+import { sveltosHeaderLink } from '../gitops/sveltos-display'
+import type { SveltosDetailRouteTarget, SveltosResourceFacts } from '../../types/sveltos'
 import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
 import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
@@ -253,6 +255,8 @@ type WorkloadViewBaseProps = {
   certificateInfo?: any
   /** Decoded request and certificate for CertificateSigningRequest detail responses */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  /** Single-object Sveltos drawer facts computed by the server */
+  sveltos?: SveltosResourceFacts
   /** Why a Secret detail response came without its values */
   secretValuesWithheld?: SecretValuesWithheld
   /** HPA diagnosis for HorizontalPodAutoscaler detail responses */
@@ -354,6 +358,9 @@ type WorkloadViewBaseProps = {
    * is rendered as a non-interactive label so the relationship is still
    * visible (useful for hosts that haven't routed the GitOps tab yet).
    */
+  headerManagerLinks?: ReactNode
+  /** The host's links already show a confirmed answer for the manager the chip would name, so the chip would repeat it with weaker evidence. */
+  managerChipConfirmedByHost?: boolean
   onOpenGitOpsResource?: (ref: GitOpsOwnerRef) => void
   /** Owner ref resolved by the host when relationships lack enough detail, e.g. Argo labels without namespace. */
   resolvedGitOpsOwner?: GitOpsOwnerRef | null
@@ -379,6 +386,7 @@ type WorkloadViewBaseProps = {
    * resource rather than from owner labels on a managed object.
    */
   onNavigateGitOpsPath?: (path: string) => void
+  onOpenSveltosDetail?: (target: SveltosDetailRouteTarget) => void
   /** Opens the live traffic view focused on this workload. */
   onOpenLiveTraffic?: () => void
   /** This resource in other tools, shown as chips that open a new tab. */
@@ -564,6 +572,7 @@ export function WorkloadView({
   relationships,
   certificateInfo,
   certificateSigningRequest,
+  sveltos,
   secretValuesWithheld,
   hpaDiagnosis,
   scalerDiagnostics,
@@ -652,6 +661,8 @@ export function WorkloadView({
   // Pod env expansion
   resolvedEnvFrom,
   // GitOps
+  headerManagerLinks,
+  managerChipConfirmedByHost = false,
   onOpenGitOpsResource,
   resolvedGitOpsOwner,
   gitOpsOwnerVerified = true,
@@ -662,6 +673,7 @@ export function WorkloadView({
   helmOwnerSource,
   onOpenHelmRelease,
   onNavigateGitOpsPath,
+  onOpenSveltosDetail,
   onOpenLiveTraffic,
   externalLinks,
   hasStoredLogs,
@@ -890,7 +902,7 @@ export function WorkloadView({
   const helmOwner = manager
     ? manager.lead?.kind === 'HelmRelease' && !manager.lead.group ? { namespace: manager.lead.namespace, name: manager.lead.name } : null
     : resolvedHelmOwner
-  const showGitOpsChip = manager ? !helmOwner && Boolean(managerChipPresentation(manager)) : Boolean(gitopsOwner)
+  const showGitOpsChip = manager ? !helmOwner && !managerChipConfirmedByHost && Boolean(managerChipPresentation(manager)) : Boolean(gitopsOwner)
   const listing = useMemo(
     () => managerListing(gitopsOwner, relationships?.managers, gitOpsOwnerVerified, !relationships?.ownership?.managers),
     [gitopsOwner, relationships?.managers, relationships?.ownership?.managers, gitOpsOwnerVerified],
@@ -907,7 +919,19 @@ export function WorkloadView({
   // HelmRelease, etc.), surface a link to its dedicated GitOps detail page —
   // the drawer's renderer is thorough but the tab has the tree + insights +
   // operations the drawer can't reproduce inline.
-  const gitOpsResourcePath = useMemo(() => gitOpsRouteForResource(resource), [resource])
+  const headerGitOpsLink = useMemo(() => {
+    const sveltosLink = sveltosHeaderLink(sveltos)
+    if (sveltosLink) return sveltosLink
+    const path = gitOpsRouteForResource(resource)
+    return path ? { path, label: 'Open in GitOps', target: sveltosDrawerTargetForResource(resource) ?? undefined } : null
+  }, [resource, sveltos])
+  const openHeaderGitOpsLink = useCallback(() => {
+    if (headerGitOpsLink?.target && onOpenSveltosDetail) onOpenSveltosDetail(headerGitOpsLink.target)
+    else if (headerGitOpsLink && 'path' in headerGitOpsLink) onNavigateGitOpsPath?.(headerGitOpsLink.path)
+  }, [headerGitOpsLink, onOpenSveltosDetail, onNavigateGitOpsPath])
+  const canOpenHeaderGitOps = Boolean(
+    headerGitOpsLink && ((headerGitOpsLink.target && onOpenSveltosDetail) || ('path' in headerGitOpsLink && onNavigateGitOpsPath)),
+  )
 
   // Copy to clipboard
   const copyToClipboard = useCallback((text: string, key: string) => {
@@ -1020,7 +1044,7 @@ export function WorkloadView({
   const workflowShutdownBadge = !resourceGone && <WorkflowShutdownBadge data={resource} />
   const status = resourceGone
     ? { text: 'Deleted', color: 'status-unknown' }
-    : rolloutDisplay?.status ?? getResourceStatus(apiKind, resource)
+    : rolloutDisplay?.status ?? getResourceStatus(apiKind, resource, sveltos)
   // The host's actions, and the host's renderers with their per-container
   // terminal, logs, scale and env controls, would act on an object that no
   // longer exists. The plain renderers show the last copy without them.
@@ -1088,7 +1112,7 @@ export function WorkloadView({
     group,
     namespace,
     name,
-    health: diagnoseHealthHint(apiKind, resource),
+    health: diagnoseHealthHint(apiKind, resource, sveltos),
     createdAt: resource?.metadata?.creationTimestamp,
   })
 
@@ -1283,13 +1307,11 @@ export function WorkloadView({
                 <span className="text-xs text-theme-text-tertiary truncate">{namespace}</span>
               )}
             </div>
-            {(showGitOpsChip || helmOwner || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic || !!externalLinks?.length) && (
+            {(showGitOpsChip || helmOwner || headerManagerLinks || onOpenLiveTraffic || !!externalLinks?.length) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                {showGitOpsChip && <ManagedByChip manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} />}
+                {showGitOpsChip && <ManagedByChip manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} onOpenSveltosDetail={onOpenSveltosDetail} />}
                 {helmOwner && <HelmManagedByChip manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} />}
-                {gitOpsResourcePath && onNavigateGitOpsPath && (
-                  <OpenInGitOpsChip onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
-                )}
+                {headerManagerLinks}
                 {onOpenLiveTraffic && <LiveTrafficChip onClick={onOpenLiveTraffic} />}
                 {externalLinks?.map((link) => <ExternalLinkChip key={link.href} link={link} />)}
               </div>
@@ -1307,7 +1329,16 @@ export function WorkloadView({
             onToggleYaml={() => switchView(!showYaml)}
             {...actionsBarPropsForState}
             viewSwitch={viewToggle}
-            leadingActions={headerActions}
+            leadingActions={
+              canOpenHeaderGitOps || headerActions ? (
+                <>
+                  {canOpenHeaderGitOps && headerGitOpsLink && (
+                    <OpenInGitOpsChip label={headerGitOpsLink.label} onClick={openHeaderGitOpsLink} />
+                  )}
+                  {headerActions}
+                </>
+              ) : undefined
+            }
           />
         </div>
 
@@ -1367,6 +1398,7 @@ export function WorkloadView({
                 trackedBy={trackedBy}
                 certificateInfo={certificateInfo}
                 certificateSigningRequest={certificateSigningRequest}
+                sveltos={sveltos}
                 secretValuesWithheld={secretValuesWithheld}
                 hpaDiagnosis={hpaDiagnosis}
                 scalerDiagnostics={scalerDiagnostics}
@@ -1482,14 +1514,15 @@ export function WorkloadView({
       </Tooltip>
     ),
     showGitOpsChip && (
-      <ManagedByChip key="gitops" manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} variant="block" />
+      <ManagedByChip key="gitops" manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} onOpenSveltosDetail={onOpenSveltosDetail} variant="block" />
     ),
     helmOwner && (
       <HelmManagedByChip key="helm" manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} variant="block" />
     ),
-    gitOpsResourcePath && onNavigateGitOpsPath && (
-      <OpenInGitOpsChip key="open-gitops" onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
+    canOpenHeaderGitOps && headerGitOpsLink && (
+      <OpenInGitOpsChip key="open-gitops" label={headerGitOpsLink.label} onClick={openHeaderGitOpsLink} />
     ),
+    headerManagerLinks && <span key="cross-cluster-managers" className="inline-flex flex-wrap gap-1.5">{headerManagerLinks}</span>,
     onOpenLiveTraffic && <LiveTrafficChip key="live-traffic" onClick={onOpenLiveTraffic} />,
     ...(externalLinks ?? []).map((link) => <ExternalLinkChip key={link.href} link={link} />),
     relationships?.owner && !showOwnershipHeading && (
@@ -1633,6 +1666,7 @@ export function WorkloadView({
               trackedBy={trackedBy}
               certificateInfo={certificateInfo}
               certificateSigningRequest={certificateSigningRequest}
+              sveltos={sveltos}
               secretValuesWithheld={secretValuesWithheld}
               hpaDiagnosis={hpaDiagnosis}
               scalerDiagnostics={scalerDiagnostics}
@@ -1911,15 +1945,15 @@ function DeletedResourceNotice({
   )
 }
 
-function OpenInGitOpsChip({ onClick }: { onClick: () => void }) {
+function OpenInGitOpsChip({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <Tooltip content="Open this resource in the GitOps tab (tree + insights + ops)" delay={150}>
+    <Tooltip content="Open in the GitOps view" delay={150}>
       <button
         type="button"
         onClick={onClick}
-        className="inline-flex items-center gap-1 rounded border border-skyhook-500/40 bg-skyhook-500/10 px-1.5 py-0.5 text-[11px] font-medium text-skyhook-500 hover:bg-skyhook-500/20 transition-colors"
+        className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-skyhook-500/40 bg-skyhook-500/10 px-1.5 py-0.5 text-[11px] font-medium text-skyhook-500 hover:bg-skyhook-500/20 transition-colors"
       >
-        Open in GitOps
+        {label}
         <ArrowRight className="h-3 w-3 shrink-0" />
       </button>
     </Tooltip>
@@ -2357,6 +2391,7 @@ function InfoTab({
   trackedBy,
   certificateInfo,
   certificateSigningRequest,
+  sveltos,
   secretValuesWithheld,
   hpaDiagnosis,
   scalerDiagnostics,
@@ -2401,6 +2436,7 @@ function InfoTab({
   trackedBy?: string
   certificateInfo?: any
   certificateSigningRequest?: CertificateSigningRequestDetails
+  sveltos?: SveltosResourceFacts
   secretValuesWithheld?: SecretValuesWithheld
   hpaDiagnosis?: HPADiagnosis
   scalerDiagnostics?: ScalerDiagnosis[]
@@ -2474,6 +2510,7 @@ function InfoTab({
           trackedBy={trackedBy}
           certificateInfo={certificateInfo}
           certificateSigningRequest={certificateSigningRequest}
+          sveltos={sveltos}
           secretValuesWithheld={secretValuesWithheld}
           hpaDiagnosis={hpaDiagnosis}
           scalerDiagnostics={scalerDiagnostics}

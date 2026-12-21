@@ -21,6 +21,7 @@ export interface GitOpsWriteWarningProps {
   onAcknowledgedChange: (acknowledged: boolean) => void
   /** Opens the GitOps owner (or Helm release) the guard names. */
   onOpenOwner?: () => void
+  ownerLink?: ReactNode
   /** Opens one of several managers the guard names, so a reader can inspect
    *  each before deciding. Without it, they are named but not linked. */
   onOpenManager?: (owner: GitOpsOwnerRef) => void
@@ -100,6 +101,7 @@ export function GitOpsWriteWarning({
   acknowledged,
   onAcknowledgedChange,
   onOpenOwner,
+  ownerLink: providedOwnerLink,
   onOpenManager,
   disabled = false,
   // Not undefined: AlertBanner would add its own mb-4, and a margin utility
@@ -130,7 +132,7 @@ export function GitOpsWriteWarning({
   )
   // Several managers link where the reason names them; one it doesn't name
   // still gets a link of its own.
-  const ownerLink = links.length ? (
+  const ownerLink = providedOwnerLink ?? (links.length ? (
     unmentioned.length ? (
       <div className="flex flex-wrap gap-x-3 gap-y-1">
         {unmentioned.map(({ label, owner }) => (
@@ -155,7 +157,7 @@ export function GitOpsWriteWarning({
       {guard.owner ? OWNER_LINK_LABEL[guard.owner.kind] : 'View Helm release'}
       <ExternalLink className="h-3 w-3" />
     </button>
-  ) : null
+  ) : null)
 
   if (guard.level === 'info') {
     return (

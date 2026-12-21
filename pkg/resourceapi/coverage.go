@@ -454,3 +454,25 @@ func (c SearchCoverage) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(w)
 }
+
+// Capped returns a copy with all listed sets bounded by limit.
+func (c *Coverage) Capped(limit int) *Coverage {
+	if c == nil {
+		return nil
+	}
+	cov := *c
+	cov.Scope.Namespaces = cov.Scope.Namespaces.Capped(limit)
+	if cov.Read != nil {
+		read := *cov.Read
+		read.Namespaces = read.Namespaces.Capped(limit)
+		cov.Read = &read
+	}
+	cov.Gaps = slices.Clone(cov.Gaps)
+	for i := range cov.Gaps {
+		gap := &cov.Gaps[i]
+		gap.Namespaces = gap.Namespaces.Capped(limit)
+		gap.Kinds = gap.Kinds.Capped(limit)
+		gap.Objects = gap.Objects.Capped(limit)
+	}
+	return &cov
+}

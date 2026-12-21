@@ -77,6 +77,16 @@ policy decisions. Flexible templates, patches, connection parameters and report
 messages can also contain sensitive values; omitting core Secrets does not redact
 those fields.
 
+Sveltos profiles, ClusterSummaries, SveltosCluster registrations, Sets, and ClusterSets follow the
+Argo CD and Flux policy for inline configuration. Namespaced reads use
+namespace visibility (with per-kind `list` checks for profile, Set, and destination reads) and ClusterProfile and ClusterSet use cluster-scoped kind grants.
+`rbac.crdGroups.sveltos` controls collection and the matching default caller
+grants. AI context omits inline Helm values and patches, including those copied
+into a ClusterSummary. ClusterConfigurations (what each profile applied to a
+cluster) are granted. A direct grant of `clusterreports` would expose unredacted diffs through kubectl,
+so the default role withholds that resource. Radar still projects reports through
+its [ClusterReport access policy](sveltos.md#clusterreport-access).
+
 The table cites the source for each exception. Arbitrary Crossplane MR/XR/Claim
 groups, collector-only integrations and custom `rbac.additionalCrdGroups` are not
 automatically granted. Supply explicit customer roles for additional access.

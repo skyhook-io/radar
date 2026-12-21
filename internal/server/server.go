@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"net/url"
+	"os"
 	pathpkg "path"
 	"reflect"
 	"regexp"
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -82,6 +84,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/readreason"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/urlutil"
 )
@@ -128,6 +131,7 @@ type Server struct {
 	promURLFlag             bool
 	promHeaderFlags         bool
 	authConfig              auth.Config
+	noSveltosDestinations   bool
 	permCache               *auth.PermissionCache
 	oidcHandler             *auth.OIDCHandler
 	mcpOAuth                *auth.MCPOAuthServer
@@ -307,6 +311,7 @@ func New(cfg Config) *Server {
 		integrationRuntime:      cfg.IntegrationRuntime,
 		currencyManaged:         cfg.OpenCostManaged,
 		authConfig:              cfg.AuthConfig,
+		noSveltosDestinations:   os.Getenv("RADAR_SVELTOS_DESTINATIONS_ENABLED") == "false",
 		cloudConnectCfg:         cfg.CloudConnect,
 		topoMemo:                topology.NewMemoizer(5 * time.Second),
 		gitopsIssuesMemo:        newGitopsIssuesMemo(5 * time.Second),
@@ -516,7 +521,18 @@ func querySuffix(r *http.Request) string {
 func (s *Server) setupAppRoutes(r chi.Router) {
 
 	// Middleware (applied to all routes)
-	r.Use(middleware.Logger)
+	r.Use(func(next http.Handler) http.Handler {
+		logged := middleware.Logger(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/sveltos/overview", "/api/sveltos/join-inventory":
+				request := *r
+				request.RequestURI = r.URL.EscapedPath()
+				r = &request
+			}
+			logged.ServeHTTP(w, r)
+		})
+	})
 	r.Use(middleware.Recoverer)
 	r.Use(s.usageMiddleware)
 	r.Use(s.protectUnauthenticatedHost)
@@ -944,6 +960,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/workloads/{kind}/{namespace}/{name}/history", s.handleWorkloadHistory)
 			r.Get("/workloads/{kind}/{namespace}/{name}/pods", s.handleWorkloadPods)
 			r.Get("/workloads/{kind}/{namespace}/{name}/source", s.handleWorkloadSource)
+			r.Get("/workloads/managed-health", s.handleManagedHealth)
 			r.Get("/jobsets/{namespace}/{name}/resources", s.handleJobSetResources)
 			r.Get("/jobsets/{namespace}/{name}/logs", s.handleJobSetLogs)
 			r.Get("/kueue/admission/{kind}/{namespace}/{name}", s.handleKueueAdmission)
@@ -1010,6 +1027,20 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 			// ArgoCD routes
 			r.Get("/argo/destinations", s.handleArgoDestinations)
+
+			// Sveltos read routes
+			r.Get("/sveltos/overview", s.handleSveltosOverview)
+			r.Get("/sveltos/join-inventory", s.handleSveltosJoinInventory)
+			r.Get("/sveltos/profiles/{kind}/{namespace}/{name}", s.handleSveltosProfile(sveltosProfilePage))
+			r.Get("/sveltos/profiles/{kind}/{namespace}/{name}/plan", s.handleSveltosProfile(sveltosProfilePlan))
+			r.Get("/sveltos/profiles/{kind}/{namespace}/{name}/targeting", s.handleSveltosProfile(sveltosProfileTargeting))
+			r.Get("/sveltos/profiles/{kind}/{namespace}/{name}/targeting/candidates", s.handleSveltosProfile(sveltosProfileCandidates))
+			r.Get("/sveltos/clusters/{type}/{namespace}/{name}", s.handleSveltosClusterDetail)
+			r.Get("/sveltos/managers", s.handleSveltosManagers)
+			s.bindAction(r, http.MethodPost, "/sveltos/profiles/clusterprofiles/{namespace}/{name}/pause", resourceactions.ActionSveltosClusterProfilePause, s.bindWrite(s.handleSveltosProfilePause("clusterprofiles", true)))
+			s.bindAction(r, http.MethodPost, "/sveltos/profiles/clusterprofiles/{namespace}/{name}/resume", resourceactions.ActionSveltosClusterProfileResume, s.bindWrite(s.handleSveltosProfilePause("clusterprofiles", false)))
+			s.bindAction(r, http.MethodPost, "/sveltos/profiles/profiles/{namespace}/{name}/pause", resourceactions.ActionSveltosProfilePause, s.bindWrite(s.handleSveltosProfilePause("profiles", true)))
+			s.bindAction(r, http.MethodPost, "/sveltos/profiles/profiles/{namespace}/{name}/resume", resourceactions.ActionSveltosProfileResume, s.bindWrite(s.handleSveltosProfilePause("profiles", false)))
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/sync", resourceactions.ActionArgoAppSync, s.bindWrite(s.handleArgoSync))
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/validate-resource", resourceactions.ActionArgoAppValidateResource, s.bindWrite(s.handleArgoValidateResource))
 			s.bindAction(r, http.MethodPost, "/argo/applications/{namespace}/{name}/refresh", resourceactions.ActionArgoAppRefresh, s.bindWrite(s.handleArgoRefresh))
@@ -1700,6 +1731,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		VeleroWorkspace:              true,
 		VeleroBackupNow:              true,
 		VeleroSchedulePause:          true,
+		Sveltos:                      true,
 		VeleroRuns:                   true,
 		VeleroDeleteBackup:           true,
 		ResourceDeletePreconditions:  true,
@@ -1743,6 +1775,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
+		ManagedWorkloadHealth:        true,
 		OpenObserveLinks:             true,
 		ConstrainedImpersonation:     true,
 		ResourceDeleteAccess:         true,
@@ -1799,6 +1832,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.CloudConnect = s.cloudConnectCapability()
 	caps.GPUAdvisory = true
 	caps.Features = advertisedFeatures()
+	caps.SveltosInstalled = SveltosInstalled(conn.Discovery())
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,
 		Actions:         s.resourceActionEngine().ActionIDs(),
@@ -2102,6 +2136,10 @@ func (s *Server) canRead(r *http.Request, group, resource, namespace, verb strin
 }
 
 func (s *Server) canReadDecision(r *http.Request, group, resource, namespace, verb string) (bool, bool) {
+	return s.canReadDecisionModeBudgeted(r, group, resource, namespace, verb, true, true)
+}
+
+func (s *Server) canReadDecisionModeBudgeted(r *http.Request, group, resource, namespace, verb string, remap, consumeBudget bool) (bool, bool) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil || s.permCache == nil {
 		return true, true
@@ -2112,7 +2150,7 @@ func (s *Server) canReadDecision(r *http.Request, group, resource, namespace, ve
 		// this; if it hasn't run yet, canReadUser falls through to a fresh SAR.
 		_ = s.getUserNamespaces(r, []string{})
 	}
-	return s.canReadUserDecision(r.Context(), user, group, resource, namespace, verb)
+	return s.canReadUserDecisionModeBudgeted(r.Context(), user, group, resource, namespace, verb, remap, consumeBudget)
 }
 
 // canReadUser is the request-free core of canRead: it authorizes a single
@@ -2132,8 +2170,16 @@ func (s *Server) canReadUser(ctx context.Context, user *auth.User, group, resour
 }
 
 func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group, resource, namespace, verb string) (bool, bool) {
+	return s.canReadUserDecisionModeBudgeted(ctx, user, group, resource, namespace, verb, true, true)
+}
+
+func (s *Server) canReadUserDecisionModeBudgeted(ctx context.Context, user *auth.User, group, resource, namespace, verb string, remap, consumeBudget bool) (bool, bool) {
 	if user == nil || s.permCache == nil {
 		return true, true
+	}
+	if remap && group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
+		decision := k8s.EvaluateClusterReportAccess(ctx, s.sveltosReportAccessCheckerForUser(ctx, user, requestAccessBudget(ctx)), namespace, verb)
+		return decision.Allowed(), decision.Checked
 	}
 	perms := k8s.PermissionCacheFor(ctx, s.permCache).Get(user.Username, user.Groups)
 	// Keyed by connection generation, not context name: a reconnect under the
@@ -2141,8 +2187,17 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 	// client its key names.
 	conn := k8s.BoundOrCurrent(ctx)
 	client, generation := conn.Client(), conn.ClientGeneration()
+	genStr := strconv.FormatUint(generation, 10)
 	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
-	allowed, authoritative := s.accessReviews.Decide(ctx, user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
+	if budget := requestAccessBudget(ctx); budget != nil {
+		if allowed, hit := s.accessReviews.Cached(perms, genStr, question); hit {
+			return ceilingGatedDecision(ctx, user, group, resource, "", namespace, verb, allowed, true)
+		}
+		if consumeBudget && (ctx.Err() != nil || !readscope.ConsumeAccessBudget(budget)) {
+			return false, false
+		}
+	}
+	allowed, authoritative := s.accessReviews.Decide(ctx, user, perms, genStr, question, func(ctx context.Context) (bool, bool) {
 		// A SubjectAccessReview is a POST, which the client's request deadlines
 		// leave unbounded.
 		ctx, cancel := context.WithTimeout(ctx, accessReviewTimeout)
@@ -2150,6 +2205,57 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 		return canReadUserSARWith(ctx, client, user, group, resource, namespace, verb)
 	})
 	return ceilingGatedDecision(ctx, user, group, resource, "", namespace, verb, allowed, authoritative)
+}
+
+func (s *Server) sveltosReportAccessCheckerForUser(ctx context.Context, user *auth.User, budget *atomic.Int32) k8s.ReportAccessChecker {
+	if user == nil || s.permCache == nil {
+		return k8s.ReportAccessChecker{Unauthenticated: true}
+	}
+	if budget == nil {
+		budget = requestAccessBudget(ctx)
+	}
+	return k8s.ReportAccessChecker{
+		Budget: budget,
+		Cached: s.cachedAccessReview(ctx, user),
+		Check: func(checkCtx context.Context, group, resource, namespace, verb string) (bool, bool) {
+			return s.canReadUserDecisionModeBudgeted(checkCtx, user, group, resource, namespace, verb, false, false)
+		},
+	}
+}
+
+func (s *Server) sveltosReportAccessChecker(r *http.Request, budget *atomic.Int32) k8s.ReportAccessChecker {
+	return s.sveltosReportAccessCheckerForUser(r.Context(), auth.UserFromContext(r.Context()), budget)
+}
+
+func (s *Server) newSveltosReportProjector(r *http.Request, verb string, budget *atomic.Int32) *k8s.SveltosReportProjector {
+	return k8s.NewSveltosReportProjectorWithPolicy(k8s.BoundOrCurrent(r.Context()), verb, s.sveltosReportAccessChecker(r, budget))
+}
+
+func (s *Server) projectSveltosReport(r *http.Request, u *unstructured.Unstructured, verb string) *unstructured.Unstructured {
+	projected, _ := s.projectSveltosReportWithFacts(r, u, verb)
+	return projected
+}
+
+func (s *Server) projectSveltosReportWithFacts(r *http.Request, u *unstructured.Unstructured, verb string) (*unstructured.Unstructured, *sveltos.ReportDrawerFacts) {
+	if !k8score.IsSveltosClusterReport(u) {
+		return u, nil
+	}
+	projected, planOpts, decision := s.newSveltosReportProjector(r, verb, nil).ProjectWithPlanOptions(r.Context(), u)
+	if !decision.Allowed() || projected == nil {
+		return projected, nil
+	}
+	return projected, sveltos.DescribeReport(u, planOpts)
+}
+
+func (s *Server) projectSveltosReportList(r *http.Request, items []*unstructured.Unstructured) []*unstructured.Unstructured {
+	if len(items) == 0 {
+		return items
+	}
+	budget := requestAccessBudget(r.Context())
+	if budget == nil {
+		budget = readscope.NewAccessBudget(readscope.MaxAccessChecks)
+	}
+	return s.newSveltosReportProjector(r, "list", budget).ProjectList(r.Context(), items)
 }
 
 // canReadUserSAR runs a fresh SubjectAccessReview on the serving admission's
@@ -2651,11 +2757,19 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		if list.narrowed {
 			target = target.narrowedByCollection(list.collected, list.uncovered)
 		}
+		var rows []*unstructured.Unstructured
+		if authz.reportAccess != nil {
+			proj := s.newSveltosReportProjector(r, "list", authz.reportBudget)
+			proj.SeedAccess(*authz.reportAccess)
+			rows = proj.ProjectList(r.Context(), list.rows)
+		} else {
+			rows = s.projectSveltosReportList(r, list.rows)
+		}
 		coverage := target.coverage(list.read, list.gaps)
-		if !s.checkResourceListSize(w, len(list.rows), limit, target, list.gaps) {
+		if !s.checkResourceListSize(w, len(rows), limit, target, list.gaps) {
 			return
 		}
-		var result any = list.rows
+		var result any = rows
 		if includeSummary {
 			result = applySummaryStrip(result)
 		}
@@ -3326,7 +3440,8 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	// "unknown resource kind: deployments (group: apps)". Cluster-scoped gating
 	// is already done at the top of this handler via conn.Discovery().ClassifyKindScope.
 	if group != "" && !k8s.TypedKindOwnsGroup(kind, group) {
-		resource, err = readDynamicResourceGet(r.Context(), cache, kind, group, namespace, name)
+		var dynObj *unstructured.Unstructured
+		dynObj, err = readDynamicResourceGet(r.Context(), cache, kind, group, namespace, name)
 		if err != nil {
 			if errors.Is(err, k8s.ErrUnknownDynamicKind) {
 				s.writeErrorCode(w, http.StatusBadRequest, string(readreason.KindUnknown), err.Error())
@@ -3340,7 +3455,15 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			s.writeCollectionFailure(w, kind, err)
 			return
 		}
-		resource = k8s.WithTypeMeta(resource)
+		dynObj = k8s.WithTypeMeta(dynObj)
+		var reportFacts *sveltos.ReportDrawerFacts
+		var projected *unstructured.Unstructured
+		projected, reportFacts = s.projectSveltosReportWithFacts(r, dynObj, "get")
+		if projected == nil {
+			s.writeReadFailure(w, kind, readFailuref(readreason.UserPermissionCheckFailed, "permission check failed for %s", kind), nil)
+			return
+		}
+		resource = projected
 
 		// Pass the already-fetched resource so ManagedBy synthesis
 		// disambiguates by group (avoids kind/plural collisions like Knative
@@ -3356,11 +3479,19 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.writeJSON(w, s.resourceReadResponseFor(r, read))
+		resp := s.resourceReadResponseFor(r, read)
+		if reportFacts != nil {
+			if resp.Sveltos == nil {
+				resp.Sveltos = &sveltos.ResourceFacts{}
+			}
+			resp.Sveltos.Report = reportFacts
+		}
+		s.writeJSON(w, resp)
 		return
 	}
 
 	// Try typed cache for known resource types first
+	var reportFacts *sveltos.ReportDrawerFacts
 	typedKind := kind
 	if readable != nil {
 		typedKind = ""
@@ -3560,7 +3691,8 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	default:
 		// Fall back to dynamic cache for CRDs and other unknown resources
 		// Use group to disambiguate when multiple API groups have similar resource names
-		resource, err = readDynamicResourceGet(r.Context(), cache, kind, group, namespace, name)
+		var dynObj *unstructured.Unstructured
+		dynObj, err = readDynamicResourceGet(r.Context(), cache, kind, group, namespace, name)
 		if err != nil {
 			if errors.Is(err, k8s.ErrUnknownDynamicKind) {
 				s.writeErrorCode(w, http.StatusBadRequest, string(readreason.KindUnknown), err.Error())
@@ -3573,6 +3705,14 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			s.writeCollectionFailure(w, kind, err)
 			return
 		}
+		dynObj = k8s.WithTypeMeta(dynObj)
+		var projected *unstructured.Unstructured
+		projected, reportFacts = s.projectSveltosReportWithFacts(r, dynObj, "get")
+		if projected == nil {
+			s.writeReadFailure(w, kind, readFailuref(readreason.UserPermissionCheckFailed, "permission check failed for %s", kind), nil)
+			return
+		}
+		resource = projected
 	}
 
 	if err != nil {
@@ -3609,7 +3749,14 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
-	s.writeJSON(w, s.resourceReadResponseFor(r, response))
+	resp := s.resourceReadResponseFor(r, response)
+	if reportFacts != nil {
+		if resp.Sveltos == nil {
+			resp.Sveltos = &sveltos.ResourceFacts{}
+		}
+		resp.Sveltos.Report = reportFacts
+	}
+	s.writeJSON(w, resp)
 }
 
 // servedSecret returns a cached Secret as it may be served: without values
@@ -4485,7 +4632,7 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	events, err := store.Query(r.Context(), opts)
+	rawEvents, err := store.Query(r.Context(), opts)
 	if err != nil {
 		s.writeTimelineQueryError(w, err)
 		return
@@ -4507,7 +4654,7 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	// same-snapshot store max-seq that ignores content filters; deferred as
 	// not worth the concurrency risk here.
 	var maxSeq, pageMinSeq int64
-	for _, e := range events {
+	for _, e := range rawEvents {
 		if e.Seq > maxSeq {
 			maxSeq = e.Seq
 		}
@@ -4524,7 +4671,10 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	// keeps the two values consistent to begin with.
 	retainedFloor := store.Stats().OldestSeq
 
-	events = s.filterEventsByRBAC(r, events)
+	events := s.filterEventsByRBAC(r, rawEvents)
+	if events == nil {
+		events = []timeline.TimelineEvent{}
+	}
 
 	// The store epoch validates delta cursors: seq restarts from 1 when the
 	// store is re-created (process restart, context switch), so a client
@@ -4627,7 +4777,7 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 	}
 	wg.Wait()
 
-	filtered := events[:0]
+	filtered := make([]timeline.TimelineEvent, 0, len(events))
 	for i, e := range events {
 		// Unresolvable kind → fail closed (drop). Otherwise keep only if the
 		// per-kind SAR for this namespace (or cluster scope) allowed it.
@@ -6085,7 +6235,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	if user != nil && s.permCache != nil && k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups) == nil {
 		_ = s.getUserNamespaces(r, []string{})
 	}
-	s.broadcaster.HandleSSE(w, r, deny, s.newSSEChangeAuthorizer(r.Context(), user))
+	s.broadcaster.handleSSEWithAuthorizer(w, r, deny, s.newSSEClientAuthorizer(r.Context(), user))
 }
 
 const (
@@ -6113,7 +6263,7 @@ const (
 // question at once; each caller still stops waiting when its own request ends.
 var accessReviewTimeout = 10 * time.Second
 
-// newSSEChangeAuthorizer returns the per-kind authorizer for one SSE client's
+// newSSEClientAuthorizer returns the per-kind authorizer for one SSE client's
 // change frames, backed by a stream-lived memo. Without it, every qualifying
 // frame would run an uncached SubjectAccessReview serially in the single
 // broadcast goroutine, stalling every client; the memo's TTL still lets RBAC
@@ -6122,16 +6272,58 @@ var accessReviewTimeout = 10 * time.Second
 // stream survives switches and a reconnect can reuse the same context name.
 // When nothing is serving, it denies without memoizing. A nil user is a
 // passthrough.
-func (s *Server) newSSEChangeAuthorizer(ctx context.Context, user *auth.User) func(group, resource, namespace, verb string) bool {
+func (s *Server) newSSEClientAuthorizer(ctx context.Context, user *auth.User) sseClientAuthorizer {
 	if user == nil || s.permCache == nil {
-		return func(_, _, _, _ string) bool { return true }
+		allowAll := func(_, _, _, _ string) bool { return true }
+		allowAllCached := func(_, _, _, _ string) (bool, bool) { return true, true }
+		return sseClientAuthorizer{
+			Authorize:       allowAll,
+			AuthorizeCached: allowAllCached,
+		}
 	}
+
+	lookupCached := func(group, resource, namespace, verb string) (bool, bool) {
+		adm, ok := k8s.ServingAdmission()
+		if !ok {
+			return false, false
+		}
+		pc := k8s.PermissionCacheFor(k8s.WithConnection(ctx, adm.Connection()), s.permCache)
+		perms := pc.Get(user.Username, user.Groups)
+		if perms == nil {
+			return false, false
+		}
+		return perms.CanI(verb, group, resource, namespace)
+	}
+
+	cachedReportChecker := k8s.ReportAccessChecker{Cached: lookupCached}
+
 	base := func(group, resource, namespace, verb string) (bool, bool) {
-		sarCtx, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
-		defer cancel()
-		return s.canReadUserSAR(sarCtx, user, group, resource, namespace, verb)
+		switch {
+		case group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch"):
+			if d, ok := k8s.EvaluateClusterReportExistenceCached(cachedReportChecker, namespace, verb); ok {
+				return d.Allowed(), true
+			}
+			return false, false
+		default:
+			sarCtx, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
+			defer cancel()
+			return s.canReadUserSAR(sarCtx, user, group, resource, namespace, verb)
+		}
 	}
-	return memoizedAuthorizer(base, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.ServingConnectionID, time.Now)
+	cachedBase := func(group, resource, namespace, verb string) (bool, bool) {
+		if group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
+			if d, ok := k8s.EvaluateClusterReportExistenceCached(cachedReportChecker, namespace, verb); ok {
+				return d.Allowed(), true
+			}
+		}
+		return false, false
+	}
+
+	authz, authzCached := memoizedAuthorizerPair(base, cachedBase, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.ServingConnectionID, time.Now)
+	return sseClientAuthorizer{
+		Authorize:       authz,
+		AuthorizeCached: authzCached,
+	}
 }
 
 // authMemoEntry is one cached authorization decision in an SSE connection's memo.
@@ -6154,7 +6346,7 @@ func sweepExpiredAuthMemo(memo map[string]authMemoEntry, now time.Time) int {
 	return removed
 }
 
-// memoizedAuthorizer wraps an authorization predicate with a per-(admission, verb,
+// memoizedAuthorizerPair wraps an authorization predicate with a per-(admission, verb,
 // group, resource, namespace) TTL memo so repeated lookups don't re-issue the
 // SAR. If admissionID is provided, an empty ID denies without a review or a
 // memo entry. base returns (allowed, authoritative):
@@ -6171,11 +6363,66 @@ func sweepExpiredAuthMemo(memo map[string]authMemoEntry, now time.Time) int {
 // maxEntries soft-bounds the memo: past it, expired entries are swept (time-gated
 // so a large live working set doesn't trigger an O(n) sweep every frame) before
 // the next insert. admissionID and now are injectable for tests.
-func memoizedAuthorizer(base func(group, resource, namespace, verb string) (bool, bool), ttl, negativeTTL time.Duration, maxEntries int, admissionID func() string, now func() time.Time) func(group, resource, namespace, verb string) bool {
+func memoizedAuthorizerPair(
+	base func(group, resource, namespace, verb string) (allowed, authoritative bool),
+	cachedBase func(group, resource, namespace, verb string) (allowed, hit bool),
+	ttl, negativeTTL time.Duration,
+	maxEntries int,
+	admissionID func() string,
+	now func() time.Time,
+) (func(group, resource, namespace, verb string) bool, func(group, resource, namespace, verb string) (bool, bool)) {
 	var mu sync.Mutex
 	memo := make(map[string]authMemoEntry)
 	var lastSweep time.Time
-	return func(group, resource, namespace, verb string) bool {
+
+	storeMemo := func(key string, t time.Time, allowed, authoritative bool) {
+		expiry := ttl
+		if !authoritative {
+			expiry = negativeTTL
+		}
+		expires := t.Add(expiry)
+		mu.Lock()
+		if maxEntries > 0 && len(memo) >= maxEntries && (lastSweep.IsZero() || t.Sub(lastSweep) >= negativeTTL) {
+			sweepExpiredAuthMemo(memo, t)
+			lastSweep = t
+		}
+		memo[key] = authMemoEntry{allowed: allowed, expires: expires}
+		mu.Unlock()
+	}
+
+	authorizeCached := func(group, resource, namespace, verb string) (bool, bool) {
+		id := ""
+		if admissionID != nil {
+			id = admissionID()
+			if id == "" {
+				return false, true
+			}
+		}
+		key := id + "\x00" + verb + "\x00" + group + "\x00" + resource + "\x00" + namespace
+		t := now()
+
+		mu.Lock()
+		if e, ok := memo[key]; ok && t.Before(e.expires) {
+			mu.Unlock()
+			return e.allowed, true
+		}
+		mu.Unlock()
+
+		if cachedBase == nil {
+			return false, false
+		}
+		allowed, hit := cachedBase(group, resource, namespace, verb)
+		if !hit {
+			return false, false
+		}
+		if admissionID != nil && admissionID() != id {
+			return false, true
+		}
+		storeMemo(key, t, allowed, true)
+		return allowed, true
+	}
+
+	authorize := func(group, resource, namespace, verb string) bool {
 		id := ""
 		if admissionID != nil {
 			id = admissionID()
@@ -6199,20 +6446,10 @@ func memoizedAuthorizer(base func(group, resource, namespace, verb string) (bool
 			return false
 		}
 
-		expiry := ttl
-		if !authoritative {
-			expiry = negativeTTL
-		}
-
-		mu.Lock()
-		if maxEntries > 0 && len(memo) >= maxEntries && (lastSweep.IsZero() || t.Sub(lastSweep) >= negativeTTL) {
-			sweepExpiredAuthMemo(memo, t)
-			lastSweep = t
-		}
-		memo[key] = authMemoEntry{allowed: allowed, expires: t.Add(expiry)}
-		mu.Unlock()
+		storeMemo(key, t, allowed, authoritative)
 		return allowed
 	}
+	return authorize, authorizeCached
 }
 
 // Settings handlers

@@ -2,6 +2,12 @@ import type { ReadNameSet } from '../types/read-coverage'
 import type { ResourceCoverage } from '../types/resource-coverage'
 import { pluralNoun, pluralize } from './pluralize'
 
+export function hasCoverageGap(coverage: ResourceCoverage | undefined): boolean {
+  return coverage !== undefined && (
+    coverage.status !== 'complete' || coverage.gaps.length > 0 || Boolean(coverage.narrowedBy?.length)
+  )
+}
+
 // Only a partial answer is qualified. Unknown coverage (an older Radar, or a
 // host that passes none) keeps the presentation that predates coverage: plain
 // counts, empty kinds hidden, and no notice.

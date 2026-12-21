@@ -1390,6 +1390,29 @@ func TestResolveDeployedSource_FluxHelmReleaseFromGitAndBucket(t *testing.T) {
 	}
 }
 
+func TestFluxSourceObjectURLBucket(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint, want string
+	}{
+		{"single-label host with port", "s3:9000", "s3:9000/platform-assets"},
+		{"domain with port", "minio.minio.svc:9000", "minio.minio.svc:9000/platform-assets"},
+		{"domain without port", "s3.amazonaws.com", "s3.amazonaws.com/platform-assets"},
+		{"schemeless credentials", "user:secret@minio.minio.svc:9000?token=secret#secret", "minio.minio.svc:9000/platform-assets"},
+		{"scheme with credentials", "https://user:secret@minio.minio.svc:9000/?token=secret#secret", "https://minio.minio.svc:9000/platform-assets"},
+		{"malformed schemeless credentials", "user:9000/secret@minio.minio.svc", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &unstructured.Unstructured{Object: map[string]any{
+				"kind": "Bucket",
+				"spec": map[string]any{"endpoint": tc.endpoint, "bucketName": "platform-assets"},
+			}}
+			if got := FluxSourceObjectURL(obj); got != tc.want {
+				t.Fatalf("FluxSourceObjectURL = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseFluxRevision_RefContainingAt(t *testing.T) {
 	ref, rev := parseFluxRevision("release/v1.0@prod@sha1:0123456789abcdef0123456789abcdef01234567")
 	if ref != "release/v1.0@prod" || rev != "0123456789abcdef0123456789abcdef01234567" {

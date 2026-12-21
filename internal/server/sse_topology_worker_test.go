@@ -224,7 +224,7 @@ func TestTriggerConsumedWhileClusterViewIsDownIsRetried(t *testing.T) {
 	// The retry is skipped when nobody is watching, so register a client.
 	go b.run()
 	t.Cleanup(b.Stop)
-	ch := b.Subscribe(nil, "resources", nil, nil, false, true)
+	ch := b.subscribeWithAuthorizer(nil, "resources", nil, sseClientAuthorizer{}, false, true)
 	t.Cleanup(func() { b.Unsubscribe(ch) })
 	waitFor(t, 2*time.Second, func() bool { return b.ClientCount() > 0 })
 

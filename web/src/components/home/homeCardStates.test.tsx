@@ -54,6 +54,8 @@ vi.mock('../../api/timelineSource', async (importOriginal) => ({
   useRecentChangesRing: () => state.recentChanges,
 }))
 
+vi.mock('../../api/sveltos', () => ({ useSveltosOverview: () => ({}) }))
+
 const { AgentsCard, BackupsCard, ChangesCard, GitOpsCard, PostgresCard, RolloutsCard } = await import('./homeStatusCards')
 
 afterEach(() => {

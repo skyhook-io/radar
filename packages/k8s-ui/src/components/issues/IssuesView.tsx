@@ -84,7 +84,7 @@ export interface IssuesViewProps {
   /** In-app resource navigation. When set, resource lines call this (no reload)
    *  instead of following resourceHref — OSS opens its own drawer this way.
    *  Takes precedence over resourceHref. */
-  onResourceClick?: (ref: IssueResourceRef) => void;
+  onResourceClick?: (ref: IssueResourceRef, issue?: Issue) => void;
   /** Display label for an issue's source cluster. Omit (or return falsy) to
    *  hide the cluster line — e.g. single-cluster OSS. */
   clusterLabel?: (issue: Issue) => string | undefined;
@@ -314,7 +314,7 @@ export interface IssueRowProps {
   open: boolean;
   onToggle: () => void;
   resourceHref?: (ref: IssueResourceRef) => string;
-  onResourceClick?: (ref: IssueResourceRef) => void;
+  onResourceClick?: (ref: IssueResourceRef, issue?: Issue) => void;
   as?: 'li' | 'div';
   compact?: boolean;
   className?: string;
@@ -369,12 +369,19 @@ export function IssueRow({
 }: IssueRowProps) {
   const inAppPanel = useContext(AppIssuePanelContext);
   const issue = open && expandedIssue?.issue ? expandedIssue.issue : listIssue;
+  const handleResourceClick = onResourceClick ? (ref: IssueResourceRef) => onResourceClick(ref, issue) : undefined;
   // An answer read for an earlier occurrence of this issue id describes
   // another window, so it isn't shown.
   const rowNote = rowChange && issueOccurrence(rowChange) === issueOccurrence(listIssue) ? rowChange.change : undefined;
   const cluster = clusterLabel?.(issue);
   const affected = affectedSummary(issue.affected);
   const { headline } = issueMessageParts(issue);
+  const sveltosSummary = issue.reason?.startsWith('Sveltos') && headline;
+  const headlineAsCause = issue.reason && !diagnosisSource?.cause && [
+    'SveltosFeatureFailed', 'SveltosReleaseFailed', 'SveltosSummaryFailure',
+    'SveltosProfileFailedTarget', 'SveltosClusterFailure', 'SveltosConnectionDown',
+  ].includes(issue.reason) ? headline : undefined;
+  const title = (open && headlineAsCause ? undefined : sveltosSummary) || issueTitle(issue);
   const schedulingCause = compact && issue.reason === 'Unschedulable' ? summarizeSchedulerMessage(issue.cause || issue.message || headline || '', { plain: true }) : undefined;
   const { panelId, buttonProps } = useDisclosure(open);
   const Container = as;
@@ -538,7 +545,7 @@ export function IssueRow({
             <div className="flex min-w-0 flex-1 flex-col">
               {/* Row 1: Title + compact severity pill + muted category & age */}
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="text-sm font-medium text-theme-text-primary">{issueTitle(issue)}</span>
+                <span className="text-sm font-medium text-theme-text-primary">{title}</span>
                 <span className={`badge-sm shrink-0 px-2 py-px text-[11px] font-semibold ${open ? ISSUE_SEVERITY_SOLID_CLASS[severity] : ISSUE_SEVERITY_BADGE_CLASS[severity]}`}>
                   {ISSUE_SEVERITY_LABEL[severity]}
                 </span>
@@ -562,7 +569,7 @@ export function IssueRow({
                 <div className="mt-1">
                   <div className="break-words text-xs text-theme-text-secondary">{schedulingCause}</div>
                 </div>
-              ) : issue.reason ? (
+              ) : issue.reason && !sveltosSummary ? (
                 <Collapse open={!open} unmountOnExit>
                   <div className="pt-1 line-clamp-2 text-xs leading-relaxed text-theme-text-tertiary">
                     <span className="font-medium text-theme-text-secondary">{issue.reason}</span>
@@ -600,7 +607,7 @@ export function IssueRow({
                (the right cluster below wraps under the text). */
             <div className="flex min-w-0 flex-1 flex-col gap-1 phone:basis-[calc(100%-30px)]">
               <div className="flex min-w-0 items-baseline gap-2 phone:flex-wrap phone:gap-y-1">
-                <span className="min-w-0 truncate text-sm font-medium text-theme-text-primary phone:basis-full">{issueTitle(issue)}</span>
+                <span className={`min-w-0 text-sm font-medium text-theme-text-primary phone:basis-full ${open && sveltosSummary ? 'break-words' : 'truncate'}`}>{title}</span>
                 <span className={`shrink-0 self-center ${groupBadgeClass(issue.category_group)}`}>{groupLabel(issue.category_group)}</span>
                 {renderBadges?.(slotCtx)}
                 {/* The detector reason rides the title row while COLLAPSED so the
@@ -608,7 +615,7 @@ export function IssueRow({
                     cause lives in the WHAT'S WRONG section below, so it fades out
                     here (stays mounted — it's the flex-1 filler, so unmounting
                     wouldn't reflow anything, but fading avoids the pop). */}
-                {issue.reason && !schedulingCause ? (
+                {issue.reason && !schedulingCause && !sveltosSummary ? (
                   <span
                     aria-hidden={open || undefined}
                     className={`min-w-0 flex-1 truncate text-xs text-theme-text-tertiary transition-opacity duration-200 ${open ? 'opacity-0' : 'opacity-100'}`}
@@ -667,9 +674,10 @@ export function IssueRow({
               <Diagnosis
                 issue={issue}
                 source={diagnosisSource}
+                headlineAsCause={headlineAsCause}
                 hideChangeContext={recentChangesReplaceChangeContext(issue, expandedIssue)}
                 recentChanges={expandedIssue ? (
-                  <IssueRecentChanges issue={issue} expansion={expandedIssue} resourceHref={resourceHref} onResourceClick={onResourceClick} {...timelineLinks} />
+                  <IssueRecentChanges issue={issue} expansion={expandedIssue} resourceHref={resourceHref} onResourceClick={handleResourceClick} {...timelineLinks} />
                 ) : null}
                 resourceHref={resourceHref}
                 onResourceClick={onResourceClick}
@@ -688,12 +696,12 @@ export function IssueRow({
                     ) : null}
                   </h4>
                   <ul className="flex flex-col gap-px">
-                    <ResourceLine refForLink={memberRef(issue, issue.incident_parent.ref)} resourceHref={resourceHref} onResourceClick={onResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
+                    <ResourceLine refForLink={memberRef(issue, issue.incident_parent.ref)} resourceHref={resourceHref} onResourceClick={handleResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
                   </ul>
                 </section>
               ) : null}
-              <DiagnosticContext issue={issue} resourceHref={resourceHref} onResourceClick={onResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
-              <AffectedResources issue={issue} hideSubject={hideSubject} resourceHref={resourceHref} onResourceClick={onResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
+              <DiagnosticContext issue={issue} resourceHref={resourceHref} onResourceClick={handleResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
+              <AffectedResources issue={issue} hideSubject={hideSubject} resourceHref={resourceHref} onResourceClick={handleResourceClick} ResourceLinkIcon={ResourceLinkIcon} />
               {renderDetailSection?.(slotCtx)}
             </div>
           </div>
@@ -715,6 +723,7 @@ export function IssueRow({
 function Diagnosis({
   issue,
   source,
+  headlineAsCause,
   recentChanges,
   hideChangeContext,
   resourceHref,
@@ -723,6 +732,7 @@ function Diagnosis({
 }: {
   issue: Issue;
   source?: IssueDiagnosisSource;
+  headlineAsCause?: string;
   /** The Recent changes section, placed right under What's wrong. */
   recentChanges?: ReactNode;
   /** Leaves change_context out of the meta line: Recent changes states it. */
@@ -755,7 +765,7 @@ function Diagnosis({
   // already show, compared against what's actually rendered (the cause when
   // present, else headline+detail) rather than a string that may never appear.
   const visibleMessage = [headline, detail].filter(Boolean).join(' ');
-  const shownText = issue.cause ?? visibleMessage;
+  const shownText = headlineAsCause ?? issue.cause ?? visibleMessage;
   const partialUnknown = issue.onset_coverage?.unknown ?? 0;
   const partialOnset = Boolean(issue.first_seen && partialUnknown > 0);
   const timing = issueTimingForDisplay(issue);
@@ -818,7 +828,7 @@ function Diagnosis({
   // The reason code rides the eyebrow whenever the prose above it isn't the
   // detector's own — true for a parsed cause and for a host's alike, since in
   // both cases the greppable token is otherwise nowhere on an open row.
-  const reasonEyebrow = (issue.cause || sourceCause) && issue.reason ? `· ${issue.reason}` : null;
+  const reasonEyebrow = (issue.cause || sourceCause || headlineAsCause) && issue.reason ? `· ${issue.reason}` : null;
   const causeLabelExtra =
     reasonEyebrow || causeAttribution ? (
       <>
@@ -850,8 +860,8 @@ function Diagnosis({
       >
         {sourceCause ? (
           <div className="text-sm leading-relaxed text-theme-text-primary">{sourceCause}</div>
-        ) : issue.cause ? (
-          <p className="text-sm leading-relaxed text-theme-text-primary">{issue.cause}</p>
+        ) : headlineAsCause || issue.cause ? (
+          <p className="break-words text-sm leading-relaxed text-theme-text-primary">{headlineAsCause || issue.cause}</p>
         ) : (
           <p className="text-sm leading-relaxed text-theme-text-primary">
             <span className="font-medium">{issue.reason}</span>
@@ -965,19 +975,17 @@ function DiagnosticContext({
   ResourceLinkIcon: ComponentType<{ className?: string }>;
 }) {
   const ctx = issue.diagnostic_context;
-  const facts =
-    ctx?.facts?.filter(
-      (fact) =>
-        fact.type !== 'active_chaos_experiment' &&
-        (fact.message || fact.refs?.length || fact.related_issues?.length),
-    ) ?? [];
+  const facts = ctx?.facts?.filter((fact) => {
+    if (fact.type === 'active_chaos_experiment') return false;
+    return fact.message || fact.refs?.length || fact.related_issues?.length;
+  }) ?? [];
   if (!ctx || facts.length === 0) return null;
 
   return (
     <CardSection
       icon={Workflow}
       label="Context"
-      labelExtra={ctx.role ? diagnosticRoleLabel(ctx.role) : undefined}
+      labelExtra={ctx.role && ctx.role !== 'context' ? diagnosticRoleLabel(ctx.role) : undefined}
     >
       <ul className="flex flex-col gap-2">
         {facts.map((fact, idx) => (

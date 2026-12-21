@@ -444,13 +444,18 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 		if gated {
 			clusterAllowed, clusterAuthoritative = opts.DynamicKindAccess.ClusterWide(gvr.Group, gvr.Resource)
 		}
+		isSveltosReport := gvr.Group == "config.projectsveltos.io" && gvr.Resource == "clusterreports"
 		checkItems := gated && !clusterAllowed
 		unknownAccessScope := checkItems && namespaces == nil
 		if checkItems {
 			if namespaces == nil {
 				// Namespace membership cannot enumerate a cluster-wide reader's
-				// exact-kind scope. Only individually authorized items can be kept.
+				// exact-kind scope. Only individually authorized items can be kept;
+				// ClusterReport skips object-derived exact SAR probes here.
 				cov.kindGap(kind, gvr.Group, deniedReason(clusterAuthoritative), true)
+				if isSveltosReport {
+					continue
+				}
 				accessNarrowed = true
 			} else {
 				allowed, unchecked := opts.DynamicKindAccess.InNamespaces(gvr.Group, gvr.Resource, namespaces)
@@ -630,7 +635,9 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				cov.kindGap(kind, gvr.Group, readreason.UserPermissionCheckFailed, accessNarrowed || len(allowed) > 0)
 			}
 		}
-		res.Searched += len(items)
+		if !isSveltosReport {
+			res.Searched += len(items)
+		}
 		var inScope map[string]bool
 		if !clusterScoped {
 			inScope = namespaceSet(opts.Selection.Namespaces)
@@ -639,9 +646,44 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}
+			isReportObj := k8score.IsSveltosClusterReport(u)
+			var projectedReport *unstructured.Unstructured
+			reportProjected := false
+			projectReportObj := func() *unstructured.Unstructured {
+				if !isReportObj {
+					return u
+				}
+				if reportProjected {
+					return projectedReport
+				}
+				reportProjected = true
+				if opts.ProjectSveltosReport != nil {
+					projectedReport = opts.ProjectSveltosReport(u)
+				} else {
+					projectedReport = k8score.RedactSveltosClusterReportWithCopy(u, aicontext.RedactSecrets)
+				}
+				return projectedReport
+			}
+			if isReportObj {
+				if opts.CanReadSveltosReport != nil {
+					if !opts.CanReadSveltosReport(u) {
+						continue
+					}
+				} else if opts.ProjectSveltosReport != nil {
+					if projectReportObj() == nil {
+						continue
+					}
+				}
+			}
+			if isSveltosReport {
+				res.Searched++
+			}
 			if opts.visit != nil {
 				if inScope == nil || inScope[u.GetNamespace()] {
-					opts.visit(ScannedObject{Kind: kind, Group: gvr.Group, Object: u})
+					visitObj := projectReportObj()
+					if visitObj != nil {
+						opts.visit(ScannedObject{Kind: kind, Group: gvr.Group, Object: visitObj})
+					}
 				}
 				continue
 			}
@@ -651,16 +693,32 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 				continue
 			}
 			// The hard filters read identity only, so an object they reject
-			// never has its content (or a Trivy report's findings) built.
+			// never has its content (or a Sveltos/Trivy report's payload) built.
 			query := queryFor(clusterScoped)
 			if !matchesModifiers(query, c) {
 				continue
 			}
 			matchObject := u
+			hitObject := u
+			explicitReportQuery := isReportObj && len(q.KindFilter) > 0
+			if isReportObj {
+				if explicitReportQuery {
+					if len(q.Tokens) > 0 || opts.Filter != nil || opts.Include != IncludeNone || opts.SummaryBuilder != nil {
+						matchObject = projectReportObj()
+						if matchObject == nil {
+							continue
+						}
+						hitObject = matchObject
+					}
+				} else if len(q.Tokens) > 0 || opts.Filter != nil {
+					matchObject = k8score.ProjectSveltosClusterReportStructureCopy(u)
+				}
+			}
 			if gvr.Group == kagent.Group && (len(q.Tokens) > 0 || opts.Filter != nil) {
 				matchObject = u.DeepCopy()
 				aicontext.RedactKagentLiterals(matchObject.Object, kind)
 				c.Annotations = matchObject.GetAnnotations()
+				hitObject = matchObject
 			}
 			if len(q.Tokens) > 0 {
 				addUnstructuredContent(&c, matchObject, findings)
@@ -689,9 +747,15 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 					continue
 				}
 			}
+			if isReportObj && !explicitReportQuery && (opts.Include != IncludeNone || opts.SummaryBuilder != nil) {
+				hitObject = projectReportObj()
+				if hitObject == nil {
+					continue
+				}
+			}
 			pending = append(pending, pendingHit{
-				hit: buildHit(score, matched, snippets, c, opts.Include, nil, u),
-				u:   u,
+				hit: buildHit(score, matched, snippets, c, opts.Include, nil, hitObject),
+				u:   hitObject,
 				c:   c,
 			})
 		}

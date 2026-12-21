@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -138,6 +139,16 @@ func TestHandleChanges_DeltaContract(t *testing.T) {
 	}
 }
 
+type beforeQueryStore struct {
+	timeline.EventStore
+	beforeQuery func()
+}
+
+func (s beforeQueryStore) Query(ctx context.Context, opts timeline.QueryOptions) ([]timeline.TimelineEvent, error) {
+	s.beforeQuery()
+	return s.EventStore.Query(ctx, opts)
+}
+
 // After the ring evicts its oldest records, the min-seq header must advance
 // past the evicted floor so a consumer that pulled forward from a stale cursor
 // can detect the gap instead of reading an empty page as "caught up".
@@ -159,8 +170,8 @@ func TestHandleChanges_MinSeqTracksEviction(t *testing.T) {
 
 	store := timeline.GetStore()
 	base := time.Now().Add(-time.Minute)
-	// Six distinct resources into a 3-slot ring: the first three are evicted.
-	for i := 0; i < 6; i++ {
+	appendEvent := func(i int) {
+		t.Helper()
 		name := "r" + strconv.Itoa(i)
 		if err := store.Append(t.Context(), timeline.TimelineEvent{
 			ID: "ev-" + name, Timestamp: base.Add(time.Duration(i) * time.Second),
@@ -171,6 +182,10 @@ func TestHandleChanges_MinSeqTracksEviction(t *testing.T) {
 			t.Fatalf("Append %s: %v", name, err)
 		}
 	}
+	for i := range 3 {
+		appendEvent(i)
+	}
+	timeline.SetStoreForTest(beforeQueryStore{EventStore: store, beforeQuery: func() { appendEvent(3) }})
 
 	s := &Server{}
 	req := httptest.NewRequest(http.MethodGet, "/api/changes?namespaces=default", nil)

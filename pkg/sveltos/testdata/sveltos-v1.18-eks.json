@@ -1,0 +1,3373 @@
+{
+  "profiles": [
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T15:27:00Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "baseline",
+        "uid": "b49771d4-2e6d-4ad9-afda-9c34708e8691"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "env": "demo"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "policyRefs": [
+          {
+            "deploymentType": "Remote",
+            "force": false,
+            "kind": "ConfigMap",
+            "name": "baseline-policies",
+            "namespace": "sveltos-fixtures",
+            "optional": false,
+            "skipNamespaceCreation": false,
+            "tier": 100
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "Continuous",
+        "tier": 100
+      },
+      "status": {
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          },
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-b",
+            "namespace": "fleet"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T15:27:06Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "canary-config",
+        "uid": "2f8275f6-e474-48e6-9554-c877340203ff"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "env": "demo"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "maxUpdate": 1,
+        "policyRefs": [
+          {
+            "deploymentType": "Remote",
+            "force": false,
+            "kind": "ConfigMap",
+            "name": "canary-policies",
+            "namespace": "sveltos-fixtures",
+            "optional": false,
+            "skipNamespaceCreation": false,
+            "tier": 100
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "Continuous",
+        "tier": 100,
+        "validateHealths": [
+          {
+            "featureID": "Resources",
+            "kind": "ConfigMap",
+            "name": "canary-ready",
+            "namespace": "canary",
+            "script": "function evaluate()\n  local hs = {}\n  hs.healthy = false\n  hs.message = \"canary-flags says ready=\" .. tostring(obj.data and obj.data.ready)\n  if obj.data ~= nil and obj.data.ready == \"true\" then\n    hs.healthy = true\n    hs.message = \"ready\"\n  end\n  return hs\nend\n",
+            "version": "v1"
+          }
+        ]
+      },
+      "status": {
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          },
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-b",
+            "namespace": "fleet"
+          }
+        ],
+        "updatedClusters": {
+          "hash": "/AA8lZQX0YJKzJkGTtF4O1ThAQ3kCLxzwRrkzNaTUM4="
+        },
+        "updatingClusters": {
+          "clusters": [
+            {
+              "apiVersion": "lib.projectsveltos.io/v1beta1",
+              "kind": "SveltosCluster",
+              "name": "spoke-a",
+              "namespace": "fleet"
+            }
+          ],
+          "hash": "/AA8lZQX0YJKzJkGTtF4O1ThAQ3kCLxzwRrkzNaTUM4="
+        }
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T15:27:05Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "edge",
+        "uid": "ae3ad726-399c-4940-95a6-e2431aded08b"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "env": "demo"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "helmCharts": [
+          {
+            "chartName": "podinfo/podinfo",
+            "chartVersion": "6.17.0",
+            "helmChartAction": "Install",
+            "releaseName": "edge",
+            "releaseNamespace": "edge",
+            "repositoryName": "podinfo",
+            "repositoryURL": "https://stefanprodan.github.io/podinfo",
+            "values": "replicaCount: 1\nresources:\n  requests: {cpu: 10m, memory: 16Mi}\n"
+          }
+        ],
+        "maxUpdate": 1,
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "Continuous",
+        "tier": 100,
+        "validateHealths": [
+          {
+            "featureID": "Helm",
+            "group": "apps",
+            "kind": "Deployment",
+            "name": "edge-available",
+            "namespace": "edge",
+            "script": "function evaluate()\n  local hs = {}\n  hs.healthy = false\n  hs.message = \"waiting for an available replica\"\n  if obj.status ~= nil and obj.status.availableReplicas ~= nil and obj.status.availableReplicas >= 1 then\n    hs.healthy = true\n    hs.message = \"available\"\n  end\n  return hs\nend\n",
+            "version": "v1"
+          }
+        ]
+      },
+      "status": {
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          },
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-b",
+            "namespace": "fleet"
+          }
+        ],
+        "updatedClusters": {},
+        "updatingClusters": {}
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {
+          "profile.projectsveltos.io/paused": "true"
+        },
+        "creationTimestamp": "2026-12-05T15:27:02Z",
+        "name": "experimental-flags",
+        "uid": "5a6a9487-88b8-44e1-9d7f-d64f20edf8d8"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "env": "demo"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "policyRefs": [
+          {
+            "deploymentType": "Remote",
+            "force": false,
+            "kind": "ConfigMap",
+            "name": "experimental-config",
+            "namespace": "sveltos-fixtures",
+            "optional": false,
+            "skipNamespaceCreation": false,
+            "tier": 100
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "Continuous",
+        "tier": 100
+      },
+      "status": {
+        "reconciliationSuspended": true,
+        "suspensionReason": "ClusterProfile is paused"
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T21:02:17Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "guardrails-next",
+        "uid": "daa3ba29-ca65-4ffc-8c58-4b4a905240d9"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "env": "demo"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "policyRefs": [
+          {
+            "deploymentType": "Remote",
+            "force": false,
+            "kind": "ConfigMap",
+            "name": "guardrails-next",
+            "namespace": "sveltos-fixtures",
+            "optional": false,
+            "skipNamespaceCreation": false,
+            "tier": 100
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "DryRun",
+        "tier": 100
+      },
+      "status": {
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-b",
+            "namespace": "fleet"
+          },
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T15:27:05Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "platform-guardrails",
+        "uid": "0856f9e1-b92c-45ee-a64c-8a3065756cfe"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "env": "demo"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "policyRefs": [
+          {
+            "deploymentType": "Remote",
+            "force": false,
+            "kind": "ConfigMap",
+            "name": "guardrails-policies",
+            "namespace": "sveltos-fixtures",
+            "optional": false,
+            "skipNamespaceCreation": false,
+            "tier": 100
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "ContinuousWithDriftDetection",
+        "tier": 100
+      },
+      "status": {
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          },
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-b",
+            "namespace": "fleet"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T15:26:59Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "podinfo",
+        "uid": "00779f4d-8dee-41c0-8efc-feb01d50bd22"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "env": "demo"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "helmCharts": [
+          {
+            "chartName": "podinfo/podinfo",
+            "chartVersion": "{{ index .Cluster.metadata.labels \"podinfo-version\" }}",
+            "helmChartAction": "Install",
+            "releaseName": "podinfo",
+            "releaseNamespace": "podinfo",
+            "repositoryName": "podinfo",
+            "repositoryURL": "https://stefanprodan.github.io/podinfo",
+            "values": "replicaCount: 1\nui:\n  message: \"Delivered by Sveltos ClusterProfile podinfo\"\nresources:\n  requests:\n    cpu: 10m\n    memory: 16Mi\n"
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "Continuous",
+        "tier": 100
+      },
+      "status": {
+        "dependenciesHash": "k424yfgsjLWNPz70/SUANqSNJqcSdT0v3lq9A6hcq/Q=",
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          },
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-b",
+            "namespace": "fleet"
+          }
+        ],
+        "updatedClusters": {},
+        "updatingClusters": {}
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T15:27:01Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "podinfo-monitoring",
+        "uid": "b45ee73a-7468-4f56-a584-e800e3b5183d"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "env": "demo"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "dependsOn": [
+          "podinfo"
+        ],
+        "policyRefs": [
+          {
+            "deploymentType": "Remote",
+            "force": false,
+            "kind": "ConfigMap",
+            "name": "monitoring-config",
+            "namespace": "sveltos-fixtures",
+            "optional": false,
+            "skipNamespaceCreation": false,
+            "tier": 100
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "Continuous",
+        "tier": 100
+      },
+      "status": {
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          },
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-b",
+            "namespace": "fleet"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T15:27:00Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "podinfo-rival",
+        "uid": "a8da7363-f14b-401a-a7e1-273e09aefdef"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "name": "spoke-a"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "helmCharts": [
+          {
+            "chartName": "podinfo/podinfo",
+            "chartVersion": "6.16.0",
+            "helmChartAction": "Install",
+            "releaseName": "podinfo",
+            "releaseNamespace": "podinfo",
+            "repositoryName": "podinfo",
+            "repositoryURL": "https://stefanprodan.github.io/podinfo"
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "Continuous",
+        "tier": 200
+      },
+      "status": {
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T15:27:02Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "podinfo-upgrade-preview",
+        "uid": "0267fa9b-9ce0-4b97-b6da-cb64cc249176"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "env": "demo"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "helmCharts": [
+          {
+            "chartName": "podinfo/podinfo",
+            "chartVersion": "6.17.0",
+            "helmChartAction": "Install",
+            "releaseName": "podinfo-preview",
+            "releaseNamespace": "podinfo",
+            "repositoryName": "podinfo",
+            "repositoryURL": "https://stefanprodan.github.io/podinfo"
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "DryRun",
+        "tier": 100
+      },
+      "status": {
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          },
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-b",
+            "namespace": "fleet"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T21:02:18Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "prod-only",
+        "uid": "27678b4d-05f7-44f0-a7fa-67935634ff8e"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchExpressions": [
+            {
+              "key": "env",
+              "operator": "In",
+              "values": [
+                "prod"
+              ]
+            },
+            {
+              "key": "region",
+              "operator": "Exists"
+            }
+          ]
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "policyRefs": [
+          {
+            "deploymentType": "Remote",
+            "force": false,
+            "kind": "ConfigMap",
+            "name": "baseline-policies",
+            "namespace": "sveltos-fixtures",
+            "optional": false,
+            "skipNamespaceCreation": false,
+            "tier": 100
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "Continuous",
+        "tier": 100
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T21:02:35Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "team-quotas",
+        "uid": "46d3153f-b8aa-47d1-9746-249758bb3c54"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "env": "demo"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "policyRefs": [
+          {
+            "deploymentType": "Remote",
+            "force": false,
+            "kind": "ConfigMap",
+            "name": "quota-policies",
+            "namespace": "sveltos-fixtures",
+            "optional": false,
+            "skipNamespaceCreation": false,
+            "tier": 100
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "DryRun",
+        "tier": 100
+      },
+      "status": {
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          },
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-b",
+            "namespace": "fleet"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterProfile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T21:02:17Z",
+        "finalizers": [
+          "clusterprofilefinalizer.projectsveltos.io"
+        ],
+        "name": "tier1-observability",
+        "uid": "2fba2545-9336-4dd8-b0dc-6466c21dc989"
+      },
+      "spec": {
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "policyRefs": [
+          {
+            "deploymentType": "Remote",
+            "force": false,
+            "kind": "ConfigMap",
+            "name": "baseline-policies",
+            "namespace": "sveltos-fixtures",
+            "optional": false,
+            "skipNamespaceCreation": false,
+            "tier": 100
+          }
+        ],
+        "reloader": false,
+        "setRefs": [
+          "tier-1"
+        ],
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "Continuous",
+        "tier": 100
+      },
+      "status": {
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          }
+        ]
+      }
+    }
+  ],
+  "namespacedProfiles": [
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "Profile",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T15:27:03Z",
+        "finalizers": [
+          "profilefinalizer.projectsveltos.io"
+        ],
+        "name": "team-a",
+        "namespace": "fleet",
+        "uid": "13fc7a45-1363-4f2a-8979-d33101f4fab3"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "env": "demo"
+          }
+        },
+        "continueOnConflict": false,
+        "continueOnError": false,
+        "policyRefs": [
+          {
+            "deploymentType": "Remote",
+            "force": false,
+            "kind": "ConfigMap",
+            "name": "team-a-config",
+            "namespace": "fleet",
+            "optional": false,
+            "skipNamespaceCreation": false,
+            "tier": 100
+          }
+        ],
+        "reloader": false,
+        "stopMatchingBehavior": "WithdrawPolicies",
+        "syncMode": "Continuous",
+        "tier": 100
+      },
+      "status": {
+        "matchingClusters": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          },
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-b",
+            "namespace": "fleet"
+          }
+        ]
+      }
+    }
+  ],
+  "summaries": [
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:18Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "baseline",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "baseline-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "baseline",
+            "uid": "b49771d4-2e6d-4ad9-afda-9c34708e8691"
+          }
+        ],
+        "uid": "ae4510df-73f3-4014-9750-69c4c49b0f4e"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "baseline-policies",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "Namespace.v1.",
+              "ConfigMap.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "featureID": "Resources",
+            "hash": "iA70AafV1dzanGOfJL7j55+xh2kc+6ZcyEMvn9QV6us=",
+            "lastAppliedTime": "2026-12-05T15:28:28Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioned"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:19Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-profile-name": "baseline",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "baseline-sveltos-spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "baseline",
+            "uid": "b49771d4-2e6d-4ad9-afda-9c34708e8691"
+          }
+        ],
+        "uid": "51d1f5bc-4a93-4d3d-a6f5-ae544c306bac"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "baseline-policies",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "Namespace.v1.",
+              "ConfigMap.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "featureID": "Resources",
+            "hash": "iA70AafV1dzanGOfJL7j55+xh2kc+6ZcyEMvn9QV6us=",
+            "lastAppliedTime": "2026-12-05T15:28:29Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioned"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:18Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "canary-config",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "canary-config-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "canary-config",
+            "uid": "2f8275f6-e474-48e6-9554-c877340203ff"
+          }
+        ],
+        "uid": "6bde9f72-589a-47d3-9910-4583b5311dd1"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "maxUpdate": 1,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "canary-policies",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100,
+          "validateHealths": [
+            {
+              "featureID": "Resources",
+              "kind": "ConfigMap",
+              "name": "canary-ready",
+              "namespace": "canary",
+              "script": "function evaluate()\n  local hs = {}\n  hs.healthy = false\n  hs.message = \"canary-flags says ready=\" .. tostring(obj.data and obj.data.ready)\n  if obj.data ~= nil and obj.data.ready == \"true\" then\n    hs.healthy = true\n    hs.message = \"ready\"\n  end\n  return hs\nend\n",
+              "version": "v1"
+            }
+          ]
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "Namespace.v1.",
+              "ConfigMap.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "consecutiveFailures": 204,
+            "failureMessage": "health check 'canary-ready' for feature Resources failed: resource ConfigMap canary/canary-flags is not healthy \"resource canary/canary-flags is not healthy: canary-flags says ready=false\"",
+            "featureID": "Resources",
+            "hash": "B4MQvnoXuOwKB/H6y7Olbg8iRFasly65lgT28DF8BEc=",
+            "lastAppliedTime": "2026-12-05T21:04:16Z",
+            "resourceSummaryDeployed": false,
+            "status": "Failed"
+          }
+        ],
+        "nextReconcileTime": "2026-12-05T21:05:16Z"
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:18Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "edge",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "edge-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "edge",
+            "uid": "ae3ad726-399c-4940-95a6-e2431aded08b"
+          }
+        ],
+        "uid": "1f787ad6-9887-42c1-8886-e1f58e00d07f"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "helmCharts": [
+            {
+              "chartName": "podinfo/podinfo",
+              "chartVersion": "6.17.0",
+              "helmChartAction": "Install",
+              "releaseName": "edge",
+              "releaseNamespace": "edge",
+              "repositoryName": "podinfo",
+              "repositoryURL": "https://stefanprodan.github.io/podinfo",
+              "values": "replicaCount: 1\nresources:\n  requests: {cpu: 10m, memory: 16Mi}\n"
+            }
+          ],
+          "maxUpdate": 1,
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100,
+          "validateHealths": [
+            {
+              "featureID": "Helm",
+              "group": "apps",
+              "kind": "Deployment",
+              "name": "edge-available",
+              "namespace": "edge",
+              "script": "function evaluate()\n  local hs = {}\n  hs.healthy = false\n  hs.message = \"waiting for an available replica\"\n  if obj.status ~= nil and obj.status.availableReplicas ~= nil and obj.status.availableReplicas >= 1 then\n    hs.healthy = true\n    hs.message = \"available\"\n  end\n  return hs\nend\n",
+              "version": "v1"
+            }
+          ]
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "featureSummaries": [
+          {
+            "featureID": "Helm",
+            "hash": "7XlZRGa1tfuE5Bd+B6f6bYZPUkUzaDNQYoHiCDQS7yg=",
+            "lastAppliedTime": "2026-12-05T15:29:38Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioned"
+          }
+        ],
+        "helmReleaseSummaries": [
+          {
+            "chartName": "podinfo/podinfo",
+            "chartVersion": "6.17.0",
+            "lastCheckedTime": "2026-12-05T20:26:23Z",
+            "releaseName": "edge",
+            "releaseNamespace": "edge",
+            "repoURL": "https://stefanprodan.github.io/podinfo",
+            "repositoryName": "podinfo",
+            "status": "Managing",
+            "valuesHash": "L8jF4jj62CqN5JviGJLgM47DKz9adHQgow9Ry9rFLok="
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:19Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-profile-name": "edge",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "edge-sveltos-spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "edge",
+            "uid": "ae3ad726-399c-4940-95a6-e2431aded08b"
+          }
+        ],
+        "uid": "dc4db234-9762-4ff0-ba3b-2217c115562c"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "helmCharts": [
+            {
+              "chartName": "podinfo/podinfo",
+              "chartVersion": "6.17.0",
+              "helmChartAction": "Install",
+              "releaseName": "edge",
+              "releaseNamespace": "edge",
+              "repositoryName": "podinfo",
+              "repositoryURL": "https://stefanprodan.github.io/podinfo",
+              "values": "replicaCount: 1\nresources:\n  requests: {cpu: 10m, memory: 16Mi}\n"
+            }
+          ],
+          "maxUpdate": 1,
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100,
+          "validateHealths": [
+            {
+              "featureID": "Helm",
+              "group": "apps",
+              "kind": "Deployment",
+              "name": "edge-available",
+              "namespace": "edge",
+              "script": "function evaluate()\n  local hs = {}\n  hs.healthy = false\n  hs.message = \"waiting for an available replica\"\n  if obj.status ~= nil and obj.status.availableReplicas ~= nil and obj.status.availableReplicas >= 1 then\n    hs.healthy = true\n    hs.message = \"available\"\n  end\n  return hs\nend\n",
+              "version": "v1"
+            }
+          ]
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "featureSummaries": [
+          {
+            "featureID": "Helm",
+            "hash": "7XlZRGa1tfuE5Bd+B6f6bYZPUkUzaDNQYoHiCDQS7yg=",
+            "lastAppliedTime": "2026-12-05T15:28:29Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioned"
+          }
+        ],
+        "helmReleaseSummaries": [
+          {
+            "chartName": "podinfo/podinfo",
+            "chartVersion": "6.17.0",
+            "lastCheckedTime": "2026-12-05T20:26:23Z",
+            "releaseName": "edge",
+            "releaseNamespace": "edge",
+            "repoURL": "https://stefanprodan.github.io/podinfo",
+            "repositoryName": "podinfo",
+            "status": "Managing",
+            "valuesHash": "L8jF4jj62CqN5JviGJLgM47DKz9adHQgow9Ry9rFLok="
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T21:02:17Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "guardrails-next",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "guardrails-next-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "guardrails-next",
+            "uid": "daa3ba29-ca65-4ffc-8c58-4b4a905240d9"
+          }
+        ],
+        "uid": "1ee48e21-41b9-43f9-8502-fa0de8bfeb77"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "guardrails-next",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "DryRun",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "ConfigMap.v1.",
+              "Secret.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "featureID": "Resources",
+            "hash": "BXgM350VExYraPw3vwXN+DKuBoH9oOpOfkj+Vl2YB1o=",
+            "lastAppliedTime": "2026-12-05T21:03:37Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioning"
+          }
+        ],
+        "nextReconcileTime": "2026-12-05T21:04:37Z"
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T21:02:17Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-profile-name": "guardrails-next",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "guardrails-next-sveltos-spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "guardrails-next",
+            "uid": "daa3ba29-ca65-4ffc-8c58-4b4a905240d9"
+          }
+        ],
+        "uid": "53e47918-c54c-4b7f-9326-a7cec6591d95"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "guardrails-next",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "DryRun",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "ConfigMap.v1.",
+              "Secret.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "featureID": "Resources",
+            "hash": "BXgM350VExYraPw3vwXN+DKuBoH9oOpOfkj+Vl2YB1o=",
+            "lastAppliedTime": "2026-12-05T21:03:37Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioning"
+          }
+        ],
+        "nextReconcileTime": "2026-12-05T21:04:37Z"
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:16Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-type": "Sveltos",
+          "projectsveltos.io/profile-name": "team-a"
+        },
+        "name": "p--team-a-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "Profile",
+            "name": "team-a",
+            "uid": "13fc7a45-1363-4f2a-8979-d33101f4fab3"
+          }
+        ],
+        "uid": "2dd54c46-8b46-45f3-915d-edd758abb7ad"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "team-a-config",
+              "namespace": "fleet",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "ConfigMap.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "featureID": "Resources",
+            "hash": "KyEc8WfSge6WxR1lfEBSw2vnKId0NqOOrqj46JiJrxs=",
+            "lastAppliedTime": "2026-12-05T15:28:26Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioned"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:18Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-type": "Sveltos",
+          "projectsveltos.io/profile-name": "team-a"
+        },
+        "name": "p--team-a-sveltos-spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "Profile",
+            "name": "team-a",
+            "uid": "13fc7a45-1363-4f2a-8979-d33101f4fab3"
+          }
+        ],
+        "uid": "4f08e288-5d37-40fd-a841-f41cb037a4c3"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "team-a-config",
+              "namespace": "fleet",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "ConfigMap.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "featureID": "Resources",
+            "hash": "KyEc8WfSge6WxR1lfEBSw2vnKId0NqOOrqj46JiJrxs=",
+            "lastAppliedTime": "2026-12-05T15:28:28Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioned"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:16Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "platform-guardrails",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "platform-guardrails-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "platform-guardrails",
+            "uid": "0856f9e1-b92c-45ee-a64c-8a3065756cfe"
+          }
+        ],
+        "uid": "54d99c04-e329-4ce8-a4f3-e559bc0be82d"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "guardrails-policies",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "ContinuousWithDriftDetection",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "Namespace.v1.",
+              "ConfigMap.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "driftHistory": {
+              "lastDetectedTime": "2026-12-05T20:59:28Z",
+              "resources": [
+                {
+                  "detectedTime": "2026-12-05T20:59:28Z",
+                  "kind": "ConfigMap",
+                  "name": "guardrails",
+                  "namespace": "platform-guardrails"
+                }
+              ]
+            },
+            "featureID": "Resources",
+            "hash": "AEBtY39nM3E+c4DaeU50375n7GSspPR3R6PCLgzI2oA=",
+            "lastAppliedTime": "2026-12-05T20:59:41Z",
+            "status": "Provisioned"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:29Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-profile-name": "platform-guardrails",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "platform-guardrails-sveltos-spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "platform-guardrails",
+            "uid": "0856f9e1-b92c-45ee-a64c-8a3065756cfe"
+          }
+        ],
+        "uid": "1d7a4e95-32fe-475e-8090-12690b6d9935"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "guardrails-policies",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "ContinuousWithDriftDetection",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "Namespace.v1.",
+              "ConfigMap.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "featureID": "Resources",
+            "hash": "AEBtY39nM3E+c4DaeU50375n7GSspPR3R6PCLgzI2oA=",
+            "lastAppliedTime": "2026-12-05T15:28:39Z",
+            "status": "Provisioned"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:19Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "podinfo-monitoring",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "podinfo-monitoring-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-monitoring",
+            "uid": "b45ee73a-7468-4f56-a584-e800e3b5183d"
+          }
+        ],
+        "uid": "679d97cb-7245-4d6b-b433-47cbf27cf6a4"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "dependsOn": [
+            "podinfo"
+          ],
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "monitoring-config",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "All dependencies deployed",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "ConfigMap.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "featureID": "Resources",
+            "hash": "BLygD3SFYXvT3PNPOmAiQOEKaE7aKikCWWqsXw9bDmI=",
+            "lastAppliedTime": "2026-12-05T15:28:46Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioned"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:19Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-profile-name": "podinfo-monitoring",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "podinfo-monitoring-sveltos-spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-monitoring",
+            "uid": "b45ee73a-7468-4f56-a584-e800e3b5183d"
+          }
+        ],
+        "uid": "7d7f03ed-9253-4214-a015-ec6332309aae"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "dependsOn": [
+            "podinfo"
+          ],
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "monitoring-config",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "ClusterProfile podinfo is a dependency and it is not fully deployed yet",
+        "featureSummaries": [
+          {
+            "featureID": "Resources",
+            "status": "Blocked"
+          }
+        ],
+        "nextReconcileTime": "2026-12-05T21:04:40Z"
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:16Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "podinfo-rival",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "podinfo-rival-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-rival",
+            "uid": "a8da7363-f14b-401a-a7e1-273e09aefdef"
+          }
+        ],
+        "uid": "f958a9e7-420d-4052-a860-4cb458d40acd"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "name": "spoke-a"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "helmCharts": [
+            {
+              "chartName": "podinfo/podinfo",
+              "chartVersion": "6.16.0",
+              "helmChartAction": "Install",
+              "releaseName": "podinfo",
+              "releaseNamespace": "podinfo",
+              "repositoryName": "podinfo",
+              "repositoryURL": "https://stefanprodan.github.io/podinfo"
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 200
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "featureSummaries": [
+          {
+            "consecutiveFailures": 2,
+            "failureMessage": "cannot manage chart podinfo/podinfo. ClusterSummary podinfo-sveltos-spoke-a managing it.\n",
+            "featureID": "Helm",
+            "hash": "SmCgPpD5MECjUFImaKqnY9oAYdBIIHb0dXPtuaYy5Ik=",
+            "lastAppliedTime": "2026-12-05T15:28:36Z",
+            "resourceSummaryDeployed": false,
+            "status": "FailedNonRetriable"
+          }
+        ],
+        "helmReleaseSummaries": [
+          {
+            "conflictMessage": "ClusterSummary podinfo-sveltos-spoke-a managing it",
+            "releaseName": "podinfo",
+            "releaseNamespace": "podinfo",
+            "status": "Conflict"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:16Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "podinfo",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "podinfo-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo",
+            "uid": "00779f4d-8dee-41c0-8efc-feb01d50bd22"
+          }
+        ],
+        "uid": "52fc27ea-702e-46c2-89cf-bd5ef9f9801b"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "helmCharts": [
+            {
+              "chartName": "podinfo/podinfo",
+              "chartVersion": "{{ index .Cluster.metadata.labels \"podinfo-version\" }}",
+              "helmChartAction": "Install",
+              "releaseName": "podinfo",
+              "releaseNamespace": "podinfo",
+              "repositoryName": "podinfo",
+              "repositoryURL": "https://stefanprodan.github.io/podinfo",
+              "values": "replicaCount: 1\nui:\n  message: \"Delivered by Sveltos ClusterProfile podinfo\"\nresources:\n  requests:\n    cpu: 10m\n    memory: 16Mi\n"
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "featureSummaries": [
+          {
+            "featureID": "Helm",
+            "hash": "kSj6TIrGnbCdMoabAtCEnQEKC5uYIOoO+GjPlRShKvE=",
+            "lastAppliedTime": "2026-12-05T15:28:36Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioned"
+          }
+        ],
+        "helmReleaseSummaries": [
+          {
+            "chartName": "podinfo/podinfo",
+            "chartVersion": "6.17.0",
+            "lastCheckedTime": "2026-12-05T20:26:23Z",
+            "releaseName": "podinfo",
+            "releaseNamespace": "podinfo",
+            "repoURL": "https://stefanprodan.github.io/podinfo",
+            "repositoryName": "podinfo",
+            "status": "Managing",
+            "valuesHash": "YWpRo3VtN9/HbVuqCZJCqDP9f5t40L/WzkYpCQefduk="
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:18Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-profile-name": "podinfo",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "podinfo-sveltos-spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo",
+            "uid": "00779f4d-8dee-41c0-8efc-feb01d50bd22"
+          }
+        ],
+        "uid": "7b42461d-ac25-4ed5-876c-8f7adf301808"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "helmCharts": [
+            {
+              "chartName": "podinfo/podinfo",
+              "chartVersion": "{{ index .Cluster.metadata.labels \"podinfo-version\" }}",
+              "helmChartAction": "Install",
+              "releaseName": "podinfo",
+              "releaseNamespace": "podinfo",
+              "repositoryName": "podinfo",
+              "repositoryURL": "https://stefanprodan.github.io/podinfo",
+              "values": "replicaCount: 1\nui:\n  message: \"Delivered by Sveltos ClusterProfile podinfo\"\nresources:\n  requests:\n    cpu: 10m\n    memory: 16Mi\n"
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "featureSummaries": [
+          {
+            "consecutiveFailures": 503,
+            "failureMessage": "chart=podinfo/podinfo, releaseNamespace=podinfo, releaseName=podinfo: chart \"podinfo\" matching 99.0.0 not found in podinfo index. (try 'helm repo update'): no chart version found for podinfo-99.0.0",
+            "featureID": "Helm",
+            "hash": "kSj6TIrGnbCdMoabAtCEnQEKC5uYIOoO+GjPlRShKvE=",
+            "lastAppliedTime": "2026-12-05T21:04:10Z",
+            "resourceSummaryDeployed": false,
+            "status": "Failed"
+          }
+        ],
+        "helmReleaseSummaries": [
+          {
+            "failureMessage": "chart \"podinfo\" matching 99.0.0 not found in podinfo index. (try 'helm repo update'): no chart version found for podinfo-99.0.0",
+            "releaseName": "podinfo",
+            "releaseNamespace": "podinfo",
+            "status": "Managing"
+          }
+        ],
+        "nextReconcileTime": "2026-12-05T21:05:10Z"
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:16Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "podinfo-upgrade-preview",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "podinfo-upgrade-preview-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-upgrade-preview",
+            "uid": "0267fa9b-9ce0-4b97-b6da-cb64cc249176"
+          }
+        ],
+        "uid": "22115ac2-036e-4c10-ac13-1cb65480d97d"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "helmCharts": [
+            {
+              "chartName": "podinfo/podinfo",
+              "chartVersion": "6.17.0",
+              "helmChartAction": "Install",
+              "releaseName": "podinfo-preview",
+              "releaseNamespace": "podinfo",
+              "repositoryName": "podinfo",
+              "repositoryURL": "https://stefanprodan.github.io/podinfo"
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "DryRun",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "featureSummaries": [
+          {
+            "failureMessage": "mode is DryRun. Nothing is reconciled",
+            "featureID": "Helm",
+            "hash": "vOhdJOp9HH+suyTd0x1i/IFfRnAZEhEbx6gXI2dfing=",
+            "lastAppliedTime": "2026-12-05T21:04:29Z",
+            "resourceSummaryDeployed": false,
+            "status": "Failed"
+          }
+        ],
+        "nextReconcileTime": "2026-12-05T21:04:39Z"
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:19Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-profile-name": "podinfo-upgrade-preview",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "podinfo-upgrade-preview-sveltos-spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-upgrade-preview",
+            "uid": "0267fa9b-9ce0-4b97-b6da-cb64cc249176"
+          }
+        ],
+        "uid": "ad137a09-ced8-4a76-b940-7689e541db8a"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "helmCharts": [
+            {
+              "chartName": "podinfo/podinfo",
+              "chartVersion": "6.17.0",
+              "helmChartAction": "Install",
+              "releaseName": "podinfo-preview",
+              "releaseNamespace": "podinfo",
+              "repositoryName": "podinfo",
+              "repositoryURL": "https://stefanprodan.github.io/podinfo"
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "DryRun",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "featureSummaries": [
+          {
+            "failureMessage": "mode is DryRun. Nothing is reconciled",
+            "featureID": "Helm",
+            "hash": "vOhdJOp9HH+suyTd0x1i/IFfRnAZEhEbx6gXI2dfing=",
+            "lastAppliedTime": "2026-12-05T21:04:31Z",
+            "resourceSummaryDeployed": false,
+            "status": "Failed"
+          }
+        ],
+        "nextReconcileTime": "2026-12-05T21:04:41Z"
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T21:02:35Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "team-quotas",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "team-quotas-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "team-quotas",
+            "uid": "46d3153f-b8aa-47d1-9746-249758bb3c54"
+          }
+        ],
+        "uid": "f6274373-4441-42a1-bbf5-844df606ede5"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "quota-policies",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "DryRun",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "ConfigMap.v1.",
+              "Secret.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "featureID": "Resources",
+            "hash": "cc/cZDz7JU8ddE4MRBv+RyXk2pi3pToH66xtonnbQEY=",
+            "lastAppliedTime": "2026-12-05T21:04:21Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioning"
+          }
+        ],
+        "nextReconcileTime": "2026-12-05T21:05:21Z"
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T21:02:35Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-profile-name": "team-quotas",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "team-quotas-sveltos-spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "team-quotas",
+            "uid": "46d3153f-b8aa-47d1-9746-249758bb3c54"
+          }
+        ],
+        "uid": "cc72d08e-d8b2-404a-9634-6d34a02714d3"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {
+            "matchLabels": {
+              "env": "demo"
+            }
+          },
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "quota-policies",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "DryRun",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "deployedGVKs": [
+          {
+            "deployedGroupVersionKind": [
+              "ConfigMap.v1.",
+              "Secret.v1."
+            ],
+            "featureID": "Resources"
+          }
+        ],
+        "featureSummaries": [
+          {
+            "featureID": "Resources",
+            "hash": "cc/cZDz7JU8ddE4MRBv+RyXk2pi3pToH66xtonnbQEY=",
+            "lastAppliedTime": "2026-12-05T21:04:21Z",
+            "resourceSummaryDeployed": false,
+            "status": "Provisioning"
+          }
+        ],
+        "nextReconcileTime": "2026-12-05T21:05:21Z"
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterSummary",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T21:02:18Z",
+        "finalizers": [
+          "clustersummaryfinalizer.projectsveltos.io"
+        ],
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "tier1-observability",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "tier1-observability-sveltos-spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "tier1-observability",
+            "uid": "2fba2545-9336-4dd8-b0dc-6466c21dc989"
+          }
+        ],
+        "uid": "23573e4d-99ba-40f0-86a6-60cd0f787bcb"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet",
+        "clusterProfileSpec": {
+          "clusterSelector": {},
+          "continueOnConflict": false,
+          "continueOnError": false,
+          "policyRefs": [
+            {
+              "deploymentType": "Remote",
+              "force": false,
+              "kind": "ConfigMap",
+              "name": "baseline-policies",
+              "namespace": "sveltos-fixtures",
+              "optional": false,
+              "skipNamespaceCreation": false,
+              "tier": 100
+            }
+          ],
+          "reloader": false,
+          "setRefs": [
+            "tier-1"
+          ],
+          "stopMatchingBehavior": "WithdrawPolicies",
+          "syncMode": "Continuous",
+          "tier": 100
+        },
+        "clusterType": "Sveltos"
+      },
+      "status": {
+        "dependencies": "no dependencies",
+        "featureSummaries": [
+          {
+            "consecutiveFailures": 6,
+            "failureMessage": "processing ConfigMap sveltos-fixtures/baseline-policies: A conflict was detected while deploying resource Namespace:/platform-baseline. The Sveltos profile currently deploying this resource is ClusterProfile baseline;\nThis resource is currently deployed because of ConfigMap sveltos-fixtures/baseline-policies.\n",
+            "featureID": "Resources",
+            "hash": "iA70AafV1dzanGOfJL7j55+xh2kc+6ZcyEMvn9QV6us=",
+            "lastAppliedTime": "2026-12-05T21:04:08Z",
+            "resourceSummaryDeployed": false,
+            "status": "Failed"
+          }
+        ],
+        "nextReconcileTime": "2026-12-05T21:05:08Z"
+      }
+    }
+  ],
+  "configurations": [
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterConfiguration",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:16Z",
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "sveltos--spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-upgrade-preview",
+            "uid": "0267fa9b-9ce0-4b97-b6da-cb64cc249176"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "Profile",
+            "name": "team-a",
+            "uid": "13fc7a45-1363-4f2a-8979-d33101f4fab3"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-monitoring",
+            "uid": "b45ee73a-7468-4f56-a584-e800e3b5183d"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "platform-guardrails",
+            "uid": "0856f9e1-b92c-45ee-a64c-8a3065756cfe"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-rival",
+            "uid": "a8da7363-f14b-401a-a7e1-273e09aefdef"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo",
+            "uid": "00779f4d-8dee-41c0-8efc-feb01d50bd22"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "edge",
+            "uid": "ae3ad726-399c-4940-95a6-e2431aded08b"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "canary-config",
+            "uid": "2f8275f6-e474-48e6-9554-c877340203ff"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "baseline",
+            "uid": "b49771d4-2e6d-4ad9-afda-9c34708e8691"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "guardrails-next",
+            "uid": "daa3ba29-ca65-4ffc-8c58-4b4a905240d9"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "tier1-observability",
+            "uid": "2fba2545-9336-4dd8-b0dc-6466c21dc989"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "team-quotas",
+            "uid": "46d3153f-b8aa-47d1-9746-249758bb3c54"
+          }
+        ],
+        "uid": "d0cc7f57-e55b-4e1f-b617-5d63a7ea7678"
+      },
+      "status": {
+        "clusterProfileResources": [
+          {
+            "clusterProfileName": "podinfo-upgrade-preview"
+          },
+          {
+            "Features": [
+              {
+                "featureID": "Resources",
+                "resources": [
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "Namespace",
+                    "lastAppliedTime": "2026-12-05T20:59:31Z",
+                    "name": "platform-guardrails",
+                    "version": "v1"
+                  },
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "ConfigMap",
+                    "lastAppliedTime": "2026-12-05T20:59:31Z",
+                    "name": "guardrails",
+                    "namespace": "platform-guardrails",
+                    "version": "v1"
+                  }
+                ]
+              }
+            ],
+            "clusterProfileName": "platform-guardrails"
+          },
+          {
+            "Features": [
+              {
+                "featureID": "Helm"
+              }
+            ],
+            "clusterProfileName": "podinfo-rival"
+          },
+          {
+            "Features": [
+              {
+                "charts": [
+                  {
+                    "appVersion": "6.17.0",
+                    "chartVersion": "6.17.0",
+                    "lastAppliedTime": "2026-12-05T15:28:26Z",
+                    "namespace": "podinfo",
+                    "releaseName": "podinfo",
+                    "repoURL": "https://stefanprodan.github.io/podinfo"
+                  }
+                ],
+                "featureID": "Helm"
+              }
+            ],
+            "clusterProfileName": "podinfo"
+          },
+          {
+            "Features": [
+              {
+                "featureID": "Resources",
+                "resources": [
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "Namespace",
+                    "lastAppliedTime": "2026-12-05T21:03:37Z",
+                    "name": "canary",
+                    "version": "v1"
+                  },
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "ConfigMap",
+                    "lastAppliedTime": "2026-12-05T21:03:37Z",
+                    "name": "canary-flags",
+                    "namespace": "canary",
+                    "version": "v1"
+                  }
+                ]
+              }
+            ],
+            "clusterProfileName": "canary-config"
+          },
+          {
+            "Features": [
+              {
+                "featureID": "Resources",
+                "resources": [
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "Namespace",
+                    "lastAppliedTime": "2026-12-05T15:28:19Z",
+                    "name": "platform-baseline",
+                    "version": "v1"
+                  },
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "ConfigMap",
+                    "lastAppliedTime": "2026-12-05T15:28:19Z",
+                    "name": "platform-settings",
+                    "namespace": "platform-baseline",
+                    "version": "v1"
+                  }
+                ]
+              }
+            ],
+            "clusterProfileName": "baseline"
+          },
+          {
+            "Features": [
+              {
+                "charts": [
+                  {
+                    "appVersion": "6.17.0",
+                    "chartVersion": "6.17.0",
+                    "lastAppliedTime": "2026-12-05T15:28:19Z",
+                    "namespace": "edge",
+                    "releaseName": "edge",
+                    "repoURL": "https://stefanprodan.github.io/podinfo"
+                  }
+                ],
+                "featureID": "Helm"
+              }
+            ],
+            "clusterProfileName": "edge"
+          },
+          {
+            "Features": [
+              {
+                "featureID": "Resources",
+                "resources": [
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "ConfigMap",
+                    "lastAppliedTime": "2026-12-05T15:28:36Z",
+                    "name": "podinfo-monitoring",
+                    "namespace": "podinfo",
+                    "version": "v1"
+                  }
+                ]
+              }
+            ],
+            "clusterProfileName": "podinfo-monitoring"
+          },
+          {
+            "clusterProfileName": "guardrails-next"
+          },
+          {
+            "Features": [
+              {
+                "featureID": "Resources"
+              }
+            ],
+            "clusterProfileName": "tier1-observability"
+          },
+          {
+            "Features": [
+              {
+                "featureID": "Resources",
+                "resources": [
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "ConfigMap",
+                    "lastAppliedTime": "2026-12-05T21:03:00Z",
+                    "name": "team-quotas",
+                    "namespace": "platform-baseline",
+                    "version": "v1"
+                  },
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "Secret",
+                    "lastAppliedTime": "2026-12-05T21:03:00Z",
+                    "name": "quota-api-key",
+                    "namespace": "platform-baseline",
+                    "version": "v1"
+                  }
+                ]
+              }
+            ],
+            "clusterProfileName": "team-quotas"
+          }
+        ],
+        "profileResources": [
+          {
+            "Features": [
+              {
+                "featureID": "Resources",
+                "resources": [
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "ConfigMap",
+                    "lastAppliedTime": "2026-12-05T15:28:17Z",
+                    "name": "team-a-settings",
+                    "namespace": "default",
+                    "version": "v1"
+                  }
+                ]
+              }
+            ],
+            "profileName": "team-a"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterConfiguration",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:18Z",
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "sveltos--spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo",
+            "uid": "00779f4d-8dee-41c0-8efc-feb01d50bd22"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "Profile",
+            "name": "team-a",
+            "uid": "13fc7a45-1363-4f2a-8979-d33101f4fab3"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "platform-guardrails",
+            "uid": "0856f9e1-b92c-45ee-a64c-8a3065756cfe"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-upgrade-preview",
+            "uid": "0267fa9b-9ce0-4b97-b6da-cb64cc249176"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-monitoring",
+            "uid": "b45ee73a-7468-4f56-a584-e800e3b5183d"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "baseline",
+            "uid": "b49771d4-2e6d-4ad9-afda-9c34708e8691"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "canary-config",
+            "uid": "2f8275f6-e474-48e6-9554-c877340203ff"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "edge",
+            "uid": "ae3ad726-399c-4940-95a6-e2431aded08b"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "guardrails-next",
+            "uid": "daa3ba29-ca65-4ffc-8c58-4b4a905240d9"
+          },
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "team-quotas",
+            "uid": "46d3153f-b8aa-47d1-9746-249758bb3c54"
+          }
+        ],
+        "uid": "2003933f-f3ad-4a87-81cd-94c17ab992f6"
+      },
+      "status": {
+        "clusterProfileResources": [
+          {
+            "Features": [
+              {
+                "featureID": "Helm"
+              }
+            ],
+            "clusterProfileName": "podinfo"
+          },
+          {
+            "clusterProfileName": "podinfo-monitoring"
+          },
+          {
+            "clusterProfileName": "podinfo-upgrade-preview"
+          },
+          {
+            "Features": [
+              {
+                "featureID": "Resources",
+                "resources": [
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "Namespace",
+                    "lastAppliedTime": "2026-12-05T15:28:19Z",
+                    "name": "platform-baseline",
+                    "version": "v1"
+                  },
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "ConfigMap",
+                    "lastAppliedTime": "2026-12-05T15:28:19Z",
+                    "name": "platform-settings",
+                    "namespace": "platform-baseline",
+                    "version": "v1"
+                  }
+                ]
+              }
+            ],
+            "clusterProfileName": "baseline"
+          },
+          {
+            "clusterProfileName": "canary-config"
+          },
+          {
+            "Features": [
+              {
+                "charts": [
+                  {
+                    "appVersion": "6.17.0",
+                    "chartVersion": "6.17.0",
+                    "lastAppliedTime": "2026-12-05T15:06:07Z",
+                    "namespace": "edge",
+                    "releaseName": "edge",
+                    "repoURL": "https://stefanprodan.github.io/podinfo"
+                  }
+                ],
+                "featureID": "Helm"
+              }
+            ],
+            "clusterProfileName": "edge"
+          },
+          {
+            "Features": [
+              {
+                "featureID": "Resources",
+                "resources": [
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "Namespace",
+                    "lastAppliedTime": "2026-12-05T15:28:31Z",
+                    "name": "platform-guardrails",
+                    "version": "v1"
+                  },
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "ConfigMap",
+                    "lastAppliedTime": "2026-12-05T15:28:31Z",
+                    "name": "guardrails",
+                    "namespace": "platform-guardrails",
+                    "version": "v1"
+                  }
+                ]
+              }
+            ],
+            "clusterProfileName": "platform-guardrails"
+          },
+          {
+            "clusterProfileName": "guardrails-next"
+          },
+          {
+            "Features": [
+              {
+                "featureID": "Resources",
+                "resources": [
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "ConfigMap",
+                    "lastAppliedTime": "2026-12-05T21:03:00Z",
+                    "name": "team-quotas",
+                    "namespace": "platform-baseline",
+                    "version": "v1"
+                  },
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "Secret",
+                    "lastAppliedTime": "2026-12-05T21:03:00Z",
+                    "name": "quota-api-key",
+                    "namespace": "platform-baseline",
+                    "version": "v1"
+                  }
+                ]
+              }
+            ],
+            "clusterProfileName": "team-quotas"
+          }
+        ],
+        "profileResources": [
+          {
+            "Features": [
+              {
+                "featureID": "Resources",
+                "resources": [
+                  {
+                    "deploymentType": "Remote",
+                    "group": "",
+                    "kind": "ConfigMap",
+                    "lastAppliedTime": "2026-12-05T15:28:19Z",
+                    "name": "team-a-settings",
+                    "namespace": "default",
+                    "version": "v1"
+                  }
+                ]
+              }
+            ],
+            "profileName": "team-a"
+          }
+        ]
+      }
+    }
+  ],
+  "reports": [
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterReport",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T21:02:17Z",
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "guardrails-next",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "guardrails-next--sveltos--spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "guardrails-next",
+            "uid": "daa3ba29-ca65-4ffc-8c58-4b4a905240d9"
+          }
+        ],
+        "uid": "e5e465aa-5c77-46fe-86ce-9484d3236f94"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet"
+      },
+      "status": {
+        "resourceReports": [
+          {
+            "action": "Conflict",
+            "message": "A conflict was detected while deploying resource ConfigMap:platform-guardrails/guardrails. The Sveltos profile currently deploying this resource is ClusterProfile platform-guardrails;\nThis resource is currently deployed because of ConfigMap sveltos-fixtures/guardrails-policies.\n",
+            "resource": {
+              "group": "",
+              "ignoreForConfigurationDrift": false,
+              "kind": "ConfigMap",
+              "name": "guardrails",
+              "namespace": "platform-guardrails",
+              "version": "v1"
+            }
+          },
+          {
+            "action": "Create",
+            "resource": {
+              "group": "",
+              "ignoreForConfigurationDrift": false,
+              "kind": "ConfigMap",
+              "lastAppliedTime": "2026-12-05T21:03:28Z",
+              "name": "guardrails-audit",
+              "namespace": "platform-guardrails",
+              "version": "v1"
+            }
+          },
+          {
+            "action": "Create",
+            "resource": {
+              "group": "",
+              "ignoreForConfigurationDrift": false,
+              "kind": "Secret",
+              "lastAppliedTime": "2026-12-05T21:03:28Z",
+              "name": "guardrails-webhook-token",
+              "namespace": "platform-guardrails",
+              "version": "v1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterReport",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T21:02:17Z",
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-profile-name": "guardrails-next",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "guardrails-next--sveltos--spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "guardrails-next",
+            "uid": "daa3ba29-ca65-4ffc-8c58-4b4a905240d9"
+          }
+        ],
+        "uid": "1b2a082b-114e-49fa-8833-0f1f28bc2585"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet"
+      },
+      "status": {
+        "resourceReports": [
+          {
+            "action": "Conflict",
+            "message": "A conflict was detected while deploying resource ConfigMap:platform-guardrails/guardrails. The Sveltos profile currently deploying this resource is ClusterProfile platform-guardrails;\nThis resource is currently deployed because of ConfigMap sveltos-fixtures/guardrails-policies.\n",
+            "resource": {
+              "group": "",
+              "ignoreForConfigurationDrift": false,
+              "kind": "ConfigMap",
+              "name": "guardrails",
+              "namespace": "platform-guardrails",
+              "version": "v1"
+            }
+          },
+          {
+            "action": "Create",
+            "resource": {
+              "group": "",
+              "ignoreForConfigurationDrift": false,
+              "kind": "ConfigMap",
+              "lastAppliedTime": "2026-12-05T21:03:27Z",
+              "name": "guardrails-audit",
+              "namespace": "platform-guardrails",
+              "version": "v1"
+            }
+          },
+          {
+            "action": "Create",
+            "resource": {
+              "group": "",
+              "ignoreForConfigurationDrift": false,
+              "kind": "Secret",
+              "lastAppliedTime": "2026-12-05T21:03:27Z",
+              "name": "guardrails-webhook-token",
+              "namespace": "platform-guardrails",
+              "version": "v1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterReport",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:16Z",
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "podinfo-upgrade-preview",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "podinfo-upgrade-preview--sveltos--spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-upgrade-preview",
+            "uid": "0267fa9b-9ce0-4b97-b6da-cb64cc249176"
+          }
+        ],
+        "uid": "c0493dc7-c02a-4ed9-9692-3a9fd1da748e"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet"
+      },
+      "status": {
+        "releaseReports": [
+          {
+            "action": "Install",
+            "chartName": "podinfo-preview",
+            "chartVersion": "6.17.0",
+            "releaseNamespace": "podinfo"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterReport",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T15:28:19Z",
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-profile-name": "podinfo-upgrade-preview",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "podinfo-upgrade-preview--sveltos--spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "podinfo-upgrade-preview",
+            "uid": "0267fa9b-9ce0-4b97-b6da-cb64cc249176"
+          }
+        ],
+        "uid": "57909f7d-85fb-496b-aa89-64a8d20e60d6"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet"
+      },
+      "status": {
+        "releaseReports": [
+          {
+            "action": "Install",
+            "chartName": "podinfo-preview",
+            "chartVersion": "6.17.0",
+            "releaseNamespace": "podinfo"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterReport",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T21:03:00Z",
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-a",
+          "projectsveltos.io/cluster-profile-name": "team-quotas",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "team-quotas--sveltos--spoke-a",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "team-quotas",
+            "uid": "46d3153f-b8aa-47d1-9746-249758bb3c54"
+          }
+        ],
+        "uid": "21e11fe4-76b1-4768-9869-1ffa782a9f7f"
+      },
+      "spec": {
+        "clusterName": "spoke-a",
+        "clusterNamespace": "fleet"
+      },
+      "status": {
+        "resourceReports": [
+          {
+            "action": "Update",
+            "message": "--- deployed: ConfigMap team-quotas\n+++ proposed: ConfigMap team-quotas\n@@ -1,8 +1,8 @@\n apiVersion: v1\n data:\n-  cpu: \"40\"\n+  cpu: \"60\"\n   gpu: \"2\"\n-  memory: 64Gi\n+  memory: 96Gi\n kind: ConfigMap\n metadata:\n   annotations:\n",
+            "resource": {
+              "group": "",
+              "ignoreForConfigurationDrift": false,
+              "kind": "ConfigMap",
+              "lastAppliedTime": "2026-12-05T21:04:11Z",
+              "name": "team-quotas",
+              "namespace": "platform-baseline",
+              "version": "v1"
+            }
+          },
+          {
+            "action": "Update",
+            "message": "Radar withheld this diff: it holds the contents of a Secret.",
+            "resource": {
+              "group": "",
+              "ignoreForConfigurationDrift": false,
+              "kind": "Secret",
+              "lastAppliedTime": "2026-12-05T21:04:11Z",
+              "name": "quota-api-key",
+              "namespace": "platform-baseline",
+              "version": "v1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "config.projectsveltos.io/v1beta1",
+      "kind": "ClusterReport",
+      "metadata": {
+        "creationTimestamp": "2026-12-05T21:03:00Z",
+        "labels": {
+          "projectsveltos.io/cluster-name": "spoke-b",
+          "projectsveltos.io/cluster-profile-name": "team-quotas",
+          "projectsveltos.io/cluster-type": "Sveltos"
+        },
+        "name": "team-quotas--sveltos--spoke-b",
+        "namespace": "fleet",
+        "ownerReferences": [
+          {
+            "apiVersion": "config.projectsveltos.io/v1beta1",
+            "kind": "ClusterProfile",
+            "name": "team-quotas",
+            "uid": "46d3153f-b8aa-47d1-9746-249758bb3c54"
+          }
+        ],
+        "uid": "16a67f64-8704-46bd-9306-ba695434cf66"
+      },
+      "spec": {
+        "clusterName": "spoke-b",
+        "clusterNamespace": "fleet"
+      },
+      "status": {
+        "resourceReports": [
+          {
+            "action": "Update",
+            "message": "--- deployed: ConfigMap team-quotas\n+++ proposed: ConfigMap team-quotas\n@@ -1,8 +1,8 @@\n apiVersion: v1\n data:\n-  cpu: \"40\"\n+  cpu: \"60\"\n   gpu: \"2\"\n-  memory: 64Gi\n+  memory: 96Gi\n kind: ConfigMap\n metadata:\n   annotations:\n",
+            "resource": {
+              "group": "",
+              "ignoreForConfigurationDrift": false,
+              "kind": "ConfigMap",
+              "lastAppliedTime": "2026-12-05T21:04:11Z",
+              "name": "team-quotas",
+              "namespace": "platform-baseline",
+              "version": "v1"
+            }
+          },
+          {
+            "action": "Update",
+            "message": "Radar withheld this diff: it holds the contents of a Secret.",
+            "resource": {
+              "group": "",
+              "ignoreForConfigurationDrift": false,
+              "kind": "Secret",
+              "lastAppliedTime": "2026-12-05T21:04:11Z",
+              "name": "quota-api-key",
+              "namespace": "platform-baseline",
+              "version": "v1"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "clusters": [
+    {
+      "apiVersion": "lib.projectsveltos.io/v1beta1",
+      "kind": "SveltosCluster",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T15:26:45Z",
+        "labels": {
+          "canary-ready": "false",
+          "env": "demo",
+          "name": "spoke-a",
+          "podinfo-version": "6.17.0",
+          "projectsveltos.io/k8s-version": "v1.37.1",
+          "region": "us-east-1",
+          "sveltos-agent": "present",
+          "tier": "1"
+        },
+        "name": "spoke-a",
+        "namespace": "fleet",
+        "uid": "e85dbc55-2205-4e51-94b8-b43bf1aa6c74"
+      },
+      "spec": {
+        "consecutiveFailureThreshold": 3,
+        "kubeconfigKeyName": "kubeconfig",
+        "pullMode": false
+      },
+      "status": {
+        "connectionFailures": 0,
+        "connectionStatus": "Healthy",
+        "ready": true,
+        "version": "v1.37.1-eks-91f89a9"
+      }
+    },
+    {
+      "apiVersion": "lib.projectsveltos.io/v1beta1",
+      "kind": "SveltosCluster",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T15:26:57Z",
+        "labels": {
+          "canary-ready": "false",
+          "env": "demo",
+          "name": "spoke-b",
+          "podinfo-version": "99.0.0",
+          "projectsveltos.io/k8s-version": "v1.35.9"
+        },
+        "name": "spoke-b",
+        "namespace": "fleet",
+        "uid": "770f3d7a-fb9a-46ab-b2d3-832c78e70596"
+      },
+      "spec": {
+        "consecutiveFailureThreshold": 3,
+        "kubeconfigKeyName": "kubeconfig",
+        "pullMode": false
+      },
+      "status": {
+        "connectionFailures": 0,
+        "connectionStatus": "Healthy",
+        "ready": true,
+        "version": "v1.35.9-eks-91f89a9"
+      }
+    }
+  ],
+  "clusterSets": [
+    {
+      "apiVersion": "lib.projectsveltos.io/v1beta1",
+      "kind": "ClusterSet",
+      "metadata": {
+        "annotations": {},
+        "creationTimestamp": "2026-12-05T21:02:17Z",
+        "name": "tier-1",
+        "uid": "6c7a0414-b69e-4f91-bf22-d3807e584d3e"
+      },
+      "spec": {
+        "clusterSelector": {
+          "matchLabels": {
+            "tier": "1"
+          }
+        },
+        "maxReplicas": 1
+      },
+      "status": {
+        "matchingClusterRefs": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          }
+        ],
+        "selectedClusterRefs": [
+          {
+            "apiVersion": "lib.projectsveltos.io/v1beta1",
+            "kind": "SveltosCluster",
+            "name": "spoke-a",
+            "namespace": "fleet"
+          }
+        ]
+      }
+    }
+  ]
+}

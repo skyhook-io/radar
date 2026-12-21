@@ -17,7 +17,7 @@ import {
   type GitOpsWriteGuard,
 } from '../../utils/gitops-write-guard'
 import { GitOpsWriteWarning } from './GitOpsWriteWarning'
-import type { GitOpsOwnerRef } from '../../utils/gitops-owner'
+import { gitOpsOwnerFromRef, managerCandidates, type GitOpsOwnerRef } from '../../utils/gitops-owner'
 
 /** The GitOps write guard for the object whose Pod template the dialog
  *  writes, evaluated by the host: for {@link SET_IMAGE_WRITES} until the
@@ -27,6 +27,7 @@ export interface SetImageOwnership {
   guard: GitOpsWriteGuard
   onOpenOwner?: () => void
   onOpenManager?: (owner: GitOpsOwnerRef) => void
+  sveltosProfileHref?: string
   /** The containers the dialog lists and the ones being changed, so the
    *  guard can judge exactly those (null until the containers load). */
   onSelectionChange?: (selection: SetImageSelection | null) => void
@@ -280,6 +281,9 @@ export function SetImageDialog({
     onSelectionChange(containers && changed ? { containers: toRefs(containers), changed: toRefs(changed) } : null)
   }, [onSelectionChange, selectionKey])
   const guard = ownership?.guard
+  const hasOtherOwner = guard?.owner || guard?.helmRelease ||
+    (guard?.manager && managerCandidates(guard.manager).some(gitOpsOwnerFromRef))
+  const sveltosProfileHref = hasOtherOwner ? undefined : ownership?.sveltosProfileHref
   // The host evaluates the guard after it hears of an edit; until then the
   // verdict on screen is for other containers.
   const guardCurrent = ownership?.selectionKey === undefined || ownership.selectionKey === selectionKey
@@ -438,6 +442,9 @@ export function SetImageDialog({
                 onAcknowledgedChange={(value) => setAckedKey(value ? guardKey : '')}
                 onOpenOwner={ownership?.onOpenOwner}
                 onOpenManager={ownership?.onOpenManager}
+                ownerLink={sveltosProfileHref && (
+                  <a className="text-accent-text hover:underline" href={sveltosProfileHref}>Open owning profile</a>
+                )}
                 disabled={busy}
               />
             )}
@@ -505,6 +512,7 @@ export function SetImageDialog({
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {busy
               ? 'Updating…'
+              : sveltosProfileHref && guard?.requiresAck ? 'Apply live override'
               : `Update ${updates.length || ''} image${updates.length === 1 ? '' : 's'}`.replace(
                   '  ',
                   ' ',

@@ -3,11 +3,13 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // listAuthorization is what a list may read after the per-user RBAC gates:
@@ -15,8 +17,10 @@ import (
 // namespaces they can see — the kind denied by exact authorization there, or
 // a check that couldn't complete.
 type listAuthorization struct {
-	namespaces []string
-	gaps       []resourceapi.Gap
+	namespaces   []string
+	gaps         []resourceapi.Gap
+	reportAccess *k8s.ReportNamespaceAccess
+	reportBudget *atomic.Int32
 }
 
 // preflightResourceList runs the per-user RBAC gates shared by the REST
@@ -83,6 +87,35 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 	resourceGroup, resource := k8s.ExactNamespaceAccessResource(conn.Discovery(), kind, exactGroup)
 	if resource == "" {
 		return listAuthorization{namespaces: namespaces}, nil
+	}
+	if resourceGroup == sveltos.ConfigGroup && resource == "clusterreports" {
+		budget := requestAccessBudget(r.Context())
+		if budget == nil {
+			budget = readscope.NewAccessBudget(readscope.MaxAccessChecks)
+		}
+		access := k8s.EvaluateClusterReportAccessNamespaces(r.Context(), s.sveltosReportAccessChecker(r, budget), namespaces, "list")
+		authz := listAuthorization{
+			namespaces:   access.Allowed,
+			reportAccess: &access,
+			reportBudget: budget,
+		}
+		if namespaces == nil {
+			if access.Allowed == nil {
+				return authz, nil
+			}
+			checked := len(access.Unchecked) == 0
+			return listAuthorization{}, permissionFailure(checked, fmt.Sprintf("insufficient permissions to list %s", resource))
+		}
+		if len(access.Denied) > 0 {
+			authz.gaps = append(authz.gaps, gapOf(readreason.UserForbidden, access.Denied))
+		}
+		if len(access.Unchecked) > 0 {
+			authz.gaps = append(authz.gaps, gapOf(readreason.UserPermissionCheckFailed, access.Unchecked))
+		}
+		if len(access.Allowed) == 0 {
+			return authz, permissionFailure(len(access.Unchecked) == 0, fmt.Sprintf("insufficient permissions to list %s", resource))
+		}
+		return authz, nil
 	}
 	if namespaces == nil {
 		// A caller with cluster-wide namespace access (e.g. picked up via
@@ -195,16 +228,25 @@ func (s *Server) preflightResourceGetFrom(r *http.Request, cache *k8s.ResourceCa
 
 func (s *Server) requestNamespaceSelection(r *http.Request, cache *k8s.ResourceCache, requested []string) (readscope.Selection, readreason.Code) {
 	ceiling, failed := s.getUserNamespacesWithStatus(r, nil)
-	var pin *string
-	if k8s.ForceNamespaceScope {
-		target := k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget()
-		pin = &target
+	access := readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}
+	return resolveListNamespaces(cache, requested, access, namespaceScopePin(k8s.BoundOrCurrent(r.Context())), !failed && ceiling == nil)
+}
+
+func namespaceScopePin(conn *k8s.Connection) *string {
+	if !k8s.ForceNamespaceScope {
+		return nil
 	}
+	pin := conn.NamespaceScopeTarget()
+	return &pin
+}
+
+func resolveListNamespaces(cache *k8s.ResourceCache, requested []string, access readscope.NamespaceAccess, pin *string, canSeeAllNamespaces bool) (readscope.Selection, readreason.Code) {
 	var missing []string
-	if !failed && ceiling == nil && requested != nil {
+	// A cluster-wide kind grant does not establish visibility of every namespace.
+	if canSeeAllNamespaces && requested != nil {
 		missing = cache.KnownMissingNamespaces(requested)
 	}
-	return readscope.ResolveNamespaces(requested, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !failed}, pin, missing)
+	return readscope.ResolveNamespaces(requested, access, pin, missing)
 }
 
 // outsideNamespacePin refuses a read of one namespace Radar's --namespace-scope

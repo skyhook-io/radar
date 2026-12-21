@@ -214,6 +214,28 @@ entries:
       - "POST /api/workloads/{kind}/{namespace}/{name}/rollback kind=rollouts"
       - "POST /api/workloads/{kind}/{namespace}/{name}/images kind=rollouts"
       - "MCP manage_workload kind=rollout action=rollback"
+  - group: "config.projectsveltos.io"
+    resources: ["clusterprofiles"]
+    verbs: ["get", "patch"]
+    scope: Cluster
+    reason: "Read the profile and patch only its pause annotation, bound to the reviewed version."
+    source: "pkg/gitops/sveltos.go; internal/server/sveltos_profile_pause.go; internal/mcp/tools_gitops.go"
+    actions:
+      - "POST /api/sveltos/profiles/clusterprofiles/{namespace}/{name}/pause"
+      - "POST /api/sveltos/profiles/clusterprofiles/{namespace}/{name}/resume"
+      - "MCP manage_gitops tool=sveltos action=pause"
+      - "MCP manage_gitops tool=sveltos action=resume"
+  - group: "config.projectsveltos.io"
+    resources: ["profiles"]
+    verbs: ["get", "patch"]
+    scope: Namespaced
+    reason: "Read the profile and patch only its pause annotation, bound to the reviewed version."
+    source: "pkg/gitops/sveltos.go; internal/server/sveltos_profile_pause.go; internal/mcp/tools_gitops.go"
+    actions:
+      - "POST /api/sveltos/profiles/profiles/{namespace}/{name}/pause"
+      - "POST /api/sveltos/profiles/profiles/{namespace}/{name}/resume"
+      - "MCP manage_gitops tool=sveltos action=pause"
+      - "MCP manage_gitops tool=sveltos action=resume"
   - group: "velero.io"
     resources: ["downloadrequests"]
     verbs: ["create", "get", "delete"]

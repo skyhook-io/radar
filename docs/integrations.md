@@ -1014,6 +1014,10 @@ are redacted in its column and drawer; the YAML view shows the object as stored,
 
 ---
 
+### Sveltos
+
+See [Sveltos](sveltos.md) for supported resources, delivery and targeting evidence, access rules, and API routes.
+
 ## Argo Rollouts
 
 [Argo Rollouts](https://argoproj.github.io/rollouts/) provides progressive delivery strategies including blue-green and canary deployments.

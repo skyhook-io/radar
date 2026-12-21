@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,7 +24,7 @@ import (
 // what the caller may read of target (nil: every namespace); gaps carries what
 // the caller's own access already withheld. Each namespace is a separate read
 // unit: one that fails is a gap, and the list fails only when none succeeds.
-func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, group string, target readTarget, namespaces []string, gaps gapSet, clusterScoped bool, opts listOptions) (*mcp.CallToolResult, any, error) {
+func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, group string, target readTarget, namespaces []string, gaps gapSet, clusterScoped bool, opts listOptions, reportAccess *k8s.ReportNamespaceAccess, reportBudget *atomic.Int32) (*mcp.CallToolResult, any, error) {
 	selectorQuery := ""
 	if opts.selector != nil {
 		selectorQuery = opts.selector.String()
@@ -36,6 +37,7 @@ func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, g
 	if opts.selector != nil {
 		items = filterUnstructuredBySelector(items, opts.selector)
 	}
+	items = projectMCPSveltosReportList(ctx, items, reportAccess, reportBudget)
 	allItems := make([]any, 0, len(items))
 	for _, item := range items {
 		row := aicontext.MinifyUnstructured(item, aicontext.LevelSummary)
@@ -47,6 +49,8 @@ func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, g
 		allItems = append(allItems, row)
 	}
 
+	var relatedCoverage map[string]*resourceapi.Coverage
+	var summarySuffix string
 	if !contextNone(opts.contextMode) {
 		// Cluster-scoped CRDs emit issues at namespace="" — passing a
 		// namespace-restricted slice would silently zero issueCount on
@@ -61,12 +65,31 @@ func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, g
 		})
 		defer cancel()
 		summarycontext.AttachToUnstructuredList(allItems, items, builder)
+
+		conn := k8s.BoundOrCurrent(ctx)
+		if kindPlural, ok := isSveltosProfileList(conn, kind, group); ok {
+			var changed bool
+			relatedCoverage, summarySuffix, changed = enrichSveltosProfileList(
+				ctx, conn, cache, conn.DynamicResourceCache(), kindPlural, items, allItems, r.target,
+			)
+			if changed {
+				return nil, nil, errConnectionChanged()
+			}
+		} else if listGroup, ok := sveltosClusterListKind(conn, kind, group); ok {
+			var changed bool
+			relatedCoverage, summarySuffix, changed = enrichSveltosClusterList(
+				ctx, conn, cache, conn.DynamicResourceCache(), listGroup, items, allItems, r.target,
+			)
+			if changed {
+				return nil, nil, errConnectionChanged()
+			}
+		}
 	}
 
 	if !r.current() {
 		return nil, nil, errConnectionChanged()
 	}
-	return listResult(ctx, r.resource, allItems, r.coverage(ctx, clusterScoped), opts.selectorText)
+	return listResultWithRelatedCoverage(ctx, r.resource, allItems, r.coverage(ctx, clusterScoped), opts.selectorText, relatedCoverage, summarySuffix)
 }
 
 // dynamicList is what a read of a dynamic kind reached: its rows (when they

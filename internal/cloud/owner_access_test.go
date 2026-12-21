@@ -41,3 +41,15 @@ func TestFilterOwnerAccessAdmitsVeleroBackupDataOnlyWhenApproved(t *testing.T) {
 		t.Fatalf("groups = %v; want %v", got, groups)
 	}
 }
+
+func TestFilterOwnerAccessAdmitsSveltosWhenApproved(t *testing.T) {
+	t.Setenv("RADAR_CLOUD_MODE", "true")
+	t.Setenv("RADAR_CLOUD_OWNER_ACCESS", "argocd,sveltos")
+	groups := []string{"radar:owner", "radar:owner-access:argocd", "radar:owner-access:sveltos"}
+	if got := FilterOwnerAccess(groups, true); !slices.Equal(got, groups) {
+		t.Fatalf("groups = %v; want %v", got, groups)
+	}
+	if got := OwnerAccess(); !slices.Equal(got, []string{"argocd", "sveltos"}) {
+		t.Fatalf("approved grants = %v", got)
+	}
+}

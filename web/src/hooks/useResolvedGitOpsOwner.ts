@@ -51,6 +51,7 @@ export function useResolvedGitOpsOwner({
   resource,
   enabled = true,
   cacheScope,
+  apiBase,
 }: {
   kind: string
   group?: string
@@ -61,6 +62,8 @@ export function useResolvedGitOpsOwner({
   enabled?: boolean
   /** Keeps these reads apart from the shared resource cache (see useResource). */
   cacheScope?: string
+  /** Override the Radar API base for owner and inherited-owner reads without mutating global apiBase. */
+  apiBase?: string
 }): ResolvedGitOpsOwner {
   const manager = enabled ? relationships?.ownership?.manager : undefined
   const active = enabled && Boolean(relationships)
@@ -80,7 +83,7 @@ export function useResolvedGitOpsOwner({
     inheritedLookupRef?.namespace ?? '',
     inheritedLookupRef?.name ?? '',
     inheritedLookupRef?.group,
-    { cacheScope },
+    { cacheScope, apiBase },
   )
   const inheritedGitopsOwner = useMemo(
     () => (inheritedLookupRef ? gitOpsOwnerFromRelationships(inherited.data?.relationships) : null),
@@ -110,6 +113,7 @@ export function useResolvedGitOpsOwner({
   const argoQuery = useResources<any>('applications', undefined, 'argoproj.io', {
     enabled: shouldResolveArgoNamespace,
     cacheScope,
+    apiBase,
   })
   const argoApplications = argoQuery.data
   const owner = useMemo(() => manager ? rawOwner : resolveGitOpsOwner(rawOwner, argoApplications), [manager, rawOwner, argoApplications])
@@ -121,7 +125,7 @@ export function useResolvedGitOpsOwner({
     owner?.namespace ?? '',
     owner?.name ?? '',
     ownerGroup,
-    { enabled: shouldFetchOwner, cacheScope },
+    { enabled: shouldFetchOwner, cacheScope, apiBase },
   )
   const ownerObject = shouldFetchOwner ? ownerQuery.data : undefined
 

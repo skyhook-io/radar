@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -35,6 +37,7 @@ import (
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/resourcecontextrefs"
 	"github.com/skyhook-io/radar/internal/search"
+	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/summarycontext"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/architecture"
@@ -47,6 +50,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 	"github.com/skyhook-io/radar/pkg/servinginsight"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
@@ -120,8 +124,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"managedBy is the controller or manager to inspect next. It is a lead, not an edit target and not necessarily the only " +
 			"manager (omitted can qualify it): read get_resource resourceContext.manager before choosing where to edit, and never " +
 			"infer unmanaged from its absence. " +
-			"Returns {summary, next?, coverage, items}: summary says in words what the rows cover and what was not read; " +
-			"next, when present, is what you can do to complete it; coverage holds the same as data. Failures return {error, error_code, next?, coverage?}. " +
+			"Returns {summary, next?, coverage, relatedCoverage?, items}. Summary and coverage describe the read; next suggests follow-up. Related coverage qualifies Sveltos enrichment. Failures return {error, error_code, next?, coverage?}. " +
 			"For unknown kind/name searches, use search. For broad health triage, use " +
 			"get_cluster_overview or issues first. " +
 			"crossplanePause: requested=exact annotation true; acknowledged=that plus stored Synced=False/ReconcilePaused. Neither state establishes readiness, and absence does not rule out other pause mechanisms.",
@@ -143,6 +146,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"A reference with `state: denied` is one the resource names that you may not read; `state: access_unverified` means Radar couldn't check your access to it; neither says whether it exists. " +
 			"For broad incidents rank with issues, get_cluster_overview, search or list_resources first. " +
 			"Search ConfigMaps, CRD specs, env refs or object content with search. " +
+			"Explain Sveltos targeting with diagnose on the profile and a named target. " +
 			"Set group for ambiguous kinds (Knative Service vs core Service). In recentChanges, " +
 			"`application_configuration_change: true` marks an application configuration edit; it is a ranking hint, " +
 			"not proof of cause, and unflagged changes may still matter. " +
@@ -226,6 +230,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		"status and parsed issues; no logs. " +
 		"KafkaConnector and KafkaConnect (group=kafka.strimzi.io) return cached curated operator findings, not configuration, logs or application endpoint reads. " +
 		"Batch kinds return cached context, Issues and events without runtime logs or metrics. " +
+		"Sveltos ClusterProfile, Profile, ClusterSummary, SveltosCluster and CAPI Cluster return delivery evidence. Profile kinds accept target=<type>/<namespace>/<name> for targeting. " +
 		"Network entries give per-route reachability evidence: trust " +
 		"`routes[].outcome` + `confidence` and `headline`/`diagnosis` over coarse `verdict`; `indirect` means only the " +
 		"API-server proxy reached it, not the live path. Point-in-time freezes this call's result, " +
@@ -675,11 +680,13 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 
 	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_gitops",
-		Description: "Perform operations on GitOps resources (Argo CD or Flux). " +
+		Description: "Perform operations on GitOps resources (Argo CD, Flux, or Sveltos). " +
 			"For Argo CD: actions are 'sync' (trigger deployment), 'refresh', 'terminate', 'rollback', " +
 			"'suspend' (disable auto-sync), 'resume' (re-enable auto-sync). Resource kind is always Application. " +
 			"For Flux: actions are 'reconcile' (trigger sync), 'sync-with-source', 'suspend', 'resume'. " +
-			"Requires 'kind' parameter (kustomization, helmrelease, gitrepository, etc.).",
+			"Requires 'kind' parameter (kustomization, helmrelease, gitrepository, etc.). " +
+			"Sveltos pause/resume: specify kind ClusterProfile (omit namespace) or Profile (requires namespace), name, reviewed uid, and reviewed generation for resume. Needs get, and patch to change it. outcome: applied or already_in_desired_state.",
+		InputSchema: manageGitOpsInputSchema(),
 		Annotations: writeTool,
 	}, manageGitOpsActionBinding(), logToolCall("manage_gitops", handleManageGitOps))
 
@@ -942,10 +949,12 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 		}
 	}
 	readable := target.namespaces
+	var reportAccess *k8s.ReportNamespaceAccess
+	var reportBudget *atomic.Int32
 	if exactGroup, resource := k8s.ExactNamespaceAccessResource(k8s.BoundOrCurrent(ctx).Discovery(), kind, group); resource != "" && !clusterScoped {
 		var secretGaps gapSet
 		var err error
-		if readable, secretGaps, err = narrowByExactAccess(ctx, readable, exactGroup, resource, "list"); err != nil {
+		if readable, secretGaps, reportAccess, reportBudget, err = narrowByExactAccessWithReport(ctx, readable, exactGroup, resource, "list"); err != nil {
 			return nil, nil, withListCoverage(ctx, err, kind, target, clusterScoped)
 		}
 		gaps.merge(secretGaps)
@@ -979,7 +988,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 	// informer for built-ins — so only true CRDs / plural collisions go dynamic.
 	// Mirrors the group-aware dispatch in the REST handlers.
 	if plan == nil || (group != "" && !k8s.TypedKindOwnsGroup(kind, group)) {
-		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, opts)
+		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, opts, reportAccess, reportBudget)
 	}
 
 	readAll := plan.all
@@ -1013,7 +1022,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 		// issue index drops the namespace filter for cluster-scoped
 		// CRDs — those issues live at namespace="" and would otherwise
 		// be filtered out by the user's namespaced-access set.
-		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, opts)
+		return listDynamicResources(ctx, cache, kind, group, target, readable, gaps, clusterScoped, opts, reportAccess, reportBudget)
 	}
 	if err != nil {
 		var re *readError
@@ -1079,6 +1088,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	}
 	conn := k8s.BoundOrCurrent(ctx)
 	started := currentReadCache(conn)
+	startedDynamic := conn.DynamicResourceCache()
 	kind := resourceKindName(strings.ToLower(input.Kind), input.Group)
 	group := input.Group
 	refreshDiscoveryForKind(conn, kind, group)
@@ -1269,6 +1279,13 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	var warnings []string
 	if !skipContext {
 		resourceCtx = buildMCPResourceContextWithOperatorChildren(ctx, rawObj, kind, namespace, name, tier, k8s.FindStaleSecretEnvChecksForObject(ctx, cache, rawObj), issueSummary, nil, input.Relationship)
+		if resourceCtx != nil {
+			sveltosCtx, sveltosChanged := buildMCPSveltosContext(ctx, conn, started, startedDynamic, rawObj)
+			if sveltosChanged {
+				return nil, nil, errConnectionChanged()
+			}
+			resourceCtx.Sveltos = sveltosCtx
+		}
 
 		// State-derived advisory warnings (deletionTimestamp, external manager,
 		// terminating namespace, workload health-condition history, PVC stuck
@@ -1341,7 +1358,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		result["nodeCertificateReport"] = nodeCertificateReport
 	}
 	if includes["issues"] || includes["scheduling-blocker"] {
-		attachRelatedIssueDetails(result, issueRows)
+		attachRelatedIssueDetails(result, redactSveltosIssueRows(rawObj, issueRows))
 	}
 	if resourceCtx != nil {
 		result["resourceContext"] = resourceCtx
@@ -1400,6 +1417,29 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		if objectMeta, err := meta.Accessor(rawObj); err == nil {
 			attachRunningCode(ctx, cache, result, runningKind, gvk.Group, namespace, name, objectMeta.GetUID())
 		}
+	}
+	if resourceCtx != nil && resourceCtx.Sveltos != nil {
+		resAny := result["resource"]
+		if resourceCtx.Sveltos.Profile != nil {
+			vis := server.SveltosTargetNamespaceVisibility(ctx, mcpCallerReadAuth(ctx), conn, nil)
+			if status := projectAndCapSveltosProfileResourceArrays(resAny, mcpSveltosStatusClusterCap, vis); len(status) > 0 {
+				result["sveltosStatus"] = status
+			}
+			if !resourceReadCacheIsCurrent(conn, cache) {
+				return nil, nil, errConnectionChanged()
+			}
+		}
+		boundMCPSveltosResponse(
+			&resAny,
+			cmp.Or(resourceCtx.Sveltos.Profile, resourceCtx.Sveltos.ParentProfile),
+			resourceCtx.Sveltos.Cluster,
+			func() int {
+				result["resource"] = resAny
+				return encodedJSONSize(result)
+			},
+			mcpSveltosContextMaxBytes,
+		)
+		result["resource"] = resAny
 	}
 	return toJSONResult(result)
 }
@@ -3084,12 +3124,18 @@ func splitCSVStr(v string) []string {
 
 // mcpSearchKindRBAC mirrors the REST exact-kind gate for namespaced searches.
 func mcpSearchKindRBAC(ctx context.Context) func([]string, string, string) ([]string, []string, []string) {
-	budget := new(atomic.Int32)
-	budget.Store(readscope.MaxAccessChecks)
+	return mcpSearchKindRBACWithBudget(ctx, readscope.NewAccessBudget(readscope.MaxAccessChecks))
+}
+
+func mcpSearchKindRBACWithBudget(ctx context.Context, budget *atomic.Int32) func([]string, string, string) ([]string, []string, []string) {
 	return func(namespaces []string, group, resource string) (allowed, denied, unchecked []string) {
 		user, perms := resolveUserPerms(ctx)
 		if user == nil {
 			return namespaces, nil, nil
+		}
+		if group == sveltos.ConfigGroup && resource == "clusterreports" {
+			access := k8s.EvaluateClusterReportAccessNamespaces(ctx, mcpReportAccessChecker(ctx, budget), namespaces, "list")
+			return access.Allowed, access.Denied, access.Unchecked
 		}
 		return readscope.ClusterFirstNamespaceAccess(ctx, namespaces, budget,
 			func(ns string) (bool, bool) {
@@ -3099,7 +3145,7 @@ func mcpSearchKindRBAC(ctx context.Context) func([]string, string, string) ([]st
 				return perms.CanI("list", group, resource, ns)
 			},
 			func(ns string) (bool, bool) {
-				return canReadInNamespaceDecision(ctx, group, resource, ns, "list")
+				return canReadExactInNamespaceDecision(ctx, group, resource, ns, "list")
 			})
 	}
 }
@@ -3150,7 +3196,20 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 		return nil, nil, fmt.Errorf("unknown include=%q (want: summary, raw, none)", input.Include)
 	}
 
-	kindRBAC := mcpSearchKindRBAC(ctx)
+	searchBudget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
+	var reportProjector *k8s.SveltosReportProjector
+	var canReadReport func(*unstructured.Unstructured) bool
+	var projectReport func(*unstructured.Unstructured) *unstructured.Unstructured
+	if user, _ := resolveUserPerms(ctx); user != nil {
+		reportProjector = newMCPSveltosReportProjector(ctx, "list", searchBudget)
+		canReadReport = func(u *unstructured.Unstructured) bool {
+			return reportProjector.CanRead(ctx, u)
+		}
+		projectReport = func(u *unstructured.Unstructured) *unstructured.Unstructured {
+			return reportProjector.Project(ctx, u)
+		}
+	}
+	kindRBAC := mcpSearchKindRBACWithBudget(ctx, searchBudget)
 	opts := search.Options{
 		TypedKindAccess: kindRBAC,
 		Limit:           input.Limit,
@@ -3158,7 +3217,9 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 		CanReadClusterScoped: func(kind, group, resource string) (bool, bool) {
 			return canReadInNamespaceDecision(ctx, group, resource, "", "list")
 		},
-		DynamicKindAccess: mcpSearchKindAccess(ctx, kindRBAC),
+		DynamicKindAccess:    mcpSearchKindAccess(ctx, kindRBAC),
+		CanReadSveltosReport: canReadReport,
+		ProjectSveltosReport: projectReport,
 	}
 	var pin *string
 	if k8s.ForceNamespaceScope {

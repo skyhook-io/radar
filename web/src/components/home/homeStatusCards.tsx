@@ -12,6 +12,8 @@ import { useLocation } from 'react-router-dom'
 import { clsx } from 'clsx'
 import { ChevronRight } from 'lucide-react'
 import { formatCompactAge } from '@skyhook-io/k8s-ui/utils/format'
+import { firstSveltosReasonLine, summarizeSveltosFailure, SVELTOS_CONFIG_GROUP, sveltosOverviewToGitOpsRow } from '@skyhook-io/k8s-ui'
+import { useSveltosOverview } from '../../api/sveltos'
 import { getArgoApplicationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-argo'
 import { getFluxHelmReleaseStatus, getKustomizationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-flux'
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
@@ -424,10 +426,22 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
   const { data: apps } = appsQ
   const { data: kss } = kssQ
   const { data: hrs } = hrsQ
-  if (!argo && !flux) {
+  const sveltos = has(apiResources, SVELTOS_CONFIG_GROUP, 'clusterprofiles') || has(apiResources, SVELTOS_CONFIG_GROUP, 'profiles')
+  const sveltosQ = useSveltosOverview(namespaces, { enabled: sveltos, include: 'profiles' })
+  const profiles = sveltosQ.data?.profiles
+  const profileCount = profiles?.total ?? 0
+  const sveltosRows = (profiles?.items ?? []).map(sveltosOverviewToGitOpsRow)
+  const sveltosFailures = sveltosRows.filter(row => row.delivery?.bucket === 'failed' || (row.delivery?.counts.wouldConflict ?? 0) > 0)
+  const sveltosUnread = sveltosQ.isError || sveltosQ.support === 'unsupported'
+  const partialProfiles = sveltosQ.data?.profilesPartial
+  const sveltosPending = sveltos && !sveltosQ.data && !sveltosUnread
+  const sveltosPartial = sveltos && (partialProfiles || sveltosQ.hasNextPage)
+  const sveltosComplete = !sveltos || (!sveltosUnread && !sveltosPending && !sveltosPartial)
+  const sveltosDelivered = sveltosRows.every(row => row.delivery?.bucket === 'delivered' && row.delivery.certainty === 'exact')
+  if (!argo && !flux && !sveltos) {
     if (!showWhenAbsent || !apiResources) return null
     return (
-      <HomeCard title="GitOps" art="gitops" tone="quiet" status="Not found" calm calmText="No Argo CD or Flux in this cluster. When one is installed, its apps, sync state and drift show here." onNavigate={onNavigate} />
+      <HomeCard title="GitOps" art="gitops" tone="quiet" status="Not found" calm calmText="No Argo CD, Flux or Sveltos in this cluster." onNavigate={onNavigate} />
     )
   }
   const rows = [
@@ -446,7 +460,7 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
   const crashing = data.gitopsControllers?.controllers.find((c) => c.status === 'crashing')
   const controllerDown = data.gitopsControllers?.controllers.find((c) => c.status === 'degraded' || c.status === 'pending')
   const bad = rows.filter((r) => r.level !== 'healthy' && r.level !== 'neutral' && r.level !== 'unknown').sort((a, b) => (a.level === 'unhealthy' ? -1 : 0) - (b.level === 'unhealthy' ? -1 : 0))
-  const title = argo && flux ? 'GitOps' : argo ? 'Argo CD' : 'Flux'
+  const title = sveltos ? (argo || flux ? 'GitOps' : 'Sveltos') : argo && flux ? 'GitOps' : argo ? 'Argo CD' : 'Flux'
   const sources = [
     { on: argo, q: appsQ, name: 'Argo CD' },
     { on: fluxKs, q: kssQ, name: 'Flux' },
@@ -458,17 +472,17 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
   const failedSources = [...new Set(sources.filter((s) => neverLoaded(s.q)).map((s) => s.name))]
   const loaded = queries.every((q) => q.data || q.isError)
   // A crashing or stopped controller is news whether or not the lists loaded.
-  if (queries.every(neverLoaded) && !crashing && !controllerDown) {
+  if (queries.length > 0 && queries.every(neverLoaded) && (!sveltos || (sveltosComplete && profileCount === 0)) && !crashing && !controllerDown) {
     return (
       <HomeCard title={title} art="gitops" tone="quiet" status="Couldn't check" onNavigate={onNavigate}>
         <div className="text-xs text-theme-text-secondary">Radar couldn’t read the {argo ? 'applications' : 'Flux objects'}, so this isn’t a health verdict.</div>
       </HomeCard>
     )
   }
-  if (!loaded && !crashing && !controllerDown) {
+  if ((!loaded && !profiles || sveltosPending && rows.length === 0) && !crashing && !controllerDown) {
     return (
       <HomeCard title={title} art="gitops" tone="quiet" onNavigate={onNavigate}>
-        <div className="text-xs text-theme-text-tertiary">Reading {argo ? 'applications' : 'Flux objects'}…</div>
+        <div className="text-xs text-theme-text-tertiary">Reading {sveltosPending ? 'Sveltos profiles' : argo ? 'applications' : 'Flux objects'}…</div>
       </HomeCard>
     )
   }
@@ -488,33 +502,64 @@ export function GitOpsCard({ data, namespaces, apiResources, showWhenAbsent, onN
   const noun = argo && !flux ? 'applications' : 'objects'
   // A complete read of only what the user may see doesn't say the cluster has none.
   const narrowedByAccess = queries.some((q) => q.coverage && q.coverage.status !== 'unknown' && !!q.coverage.narrowedBy?.includes('user_access'))
-  if (rows.length === 0 && !partlyRead && !crashing && !controllerDown && !controllersUnread) {
-    const what = argo && flux ? 'Argo CD applications or Flux objects' : argo ? 'Argo CD applications' : 'Flux objects'
+  const what = argo && flux ? 'Argo CD applications or Flux objects' : argo ? 'Argo CD applications' : 'Flux objects'
+  if ((argo || flux) && sveltosComplete && profileCount === 0 && rows.length === 0 && !partlyRead && !crashing && !controllerDown && !controllersUnread) {
     return (
       <HomeCard title={title} art="gitops" tone="quiet" status={namespaces.length ? 'None in the picked namespaces' : narrowedByAccess ? 'None you can see' : `No ${noun}`} calm calmText={namespaces.length ? `No ${what} in the picked namespaces.` : narrowedByAccess ? `No ${what} in the namespaces you can read.` : `No ${what} yet.`} onNavigate={onNavigate} />
     )
   }
+  const namespaceGap = queries.some(q => lowerBound(q.coverage))
+  const partial = [
+    sveltos && sveltosUnread && 'Sveltos profiles couldn’t be read',
+    sveltosPartial && !sveltosUnread && 'some Sveltos profiles aren’t shown',
+    failedSources.length > 0 && `${failedSources.join(' and ')} couldn’t be read`,
+    staleSources.length > 0 && `${staleSources.join(' and ')} didn’t refresh`,
+    namespaceGap && 'some namespaces weren’t read',
+    controllersUnread && `controller health not checked${controllersUnread.length ? ` (${controllersUnread.join(', ')})` : ''}`,
+  ].filter(Boolean).join(' · ')
+  const calm = loaded && sveltosComplete && sveltosDelivered && (rows.length > 0 || profileCount > 0) &&
+    bad.length === 0 && sveltosFailures.length === 0 && !crashing && !controllerDown && outOfSync === 0 && unknownHealth === 0 && !partlyRead && !controllersUnread
   return (
     <HomeCard
       title={title}
       art="gitops"
-      tone={crashing || unhealthy ? 'crit' : controllerDown || degraded || outOfSync ? 'warn' : rows.length ? 'ok' : 'quiet'}
-      status={crashing ? `${crashing.name} ${crashing.crashReason ?? 'crashing'}` : controllerDown ? `${controllerDown.name} ${controllerDown.total ? `${controllerDown.ready}/${controllerDown.total} ready` : 'not running'}` : bad.length ? needAttention(bad.length) : rows.length ? (argo && !flux ? pluralize(rows.length, 'app') : `${rows.length} ${noun}`) : 'None you can see'}
-      calm={rows.length > 0 && bad.length === 0 && !crashing && !controllerDown && outOfSync === 0 && unknownHealth === 0 && !partlyRead && !controllersUnread}
-      partial={failedSources.length ? `${failedSources.join(' and ')} couldn’t be read` : staleSources.length ? `${staleSources.join(' and ')} didn’t refresh` : partlyRead ? 'some namespaces weren’t read' : controllersUnread ? `controller health not checked${controllersUnread.length ? ` (${controllersUnread.join(', ')})` : ''}` : undefined}
-      partialDetail={partlyRead && !failedSources.length && !staleSources.length ? unreadNamespacesText([appsQ.coverage, kssQ.coverage, hrsQ.coverage]) : undefined}
-      calmText={<><span className="font-medium text-theme-text-primary">{rows.length} {(() => { const one = rows.length === 1; return argo && flux ? (one ? 'GitOps object' : 'GitOps objects') : argo ? (one ? 'application' : 'applications') : fluxKs && fluxHr ? (one ? 'Flux object' : 'Flux objects') : fluxKs ? (one ? 'Kustomization' : 'Kustomizations') : one ? 'HelmRelease' : 'HelmReleases' })()}</span> synced and healthy.</>}
+      tone={crashing || unhealthy || sveltosFailures.some(row => row.delivery?.bucket === 'failed') ? 'crit' : controllerDown || degraded || outOfSync || sveltosFailures.length ? 'warn' : rows.length || profileCount ? 'ok' : 'quiet'}
+      status={crashing ? `${crashing.name} ${crashing.crashReason ?? 'crashing'}` : controllerDown ? `${controllerDown.name} ${controllerDown.total ? `${controllerDown.ready}/${controllerDown.total} ready` : 'not running'}` : bad.length || sveltosFailures.length ? needAttention(bad.length + sveltosFailures.length) : sveltos && !rows.length ? sveltosUnread || (partialProfiles && profileCount === 0) ? "Couldn't check" : `${partialProfiles ? '≥' : ''}${pluralize(profileCount, 'profile')}` : rows.length ? (argo && !flux ? pluralize(rows.length, 'app') : `${rows.length} ${noun}`) : 'None you can see'}
+      calm={calm}
+      partial={partial}
+      partialDetail={namespaceGap ? unreadNamespacesText(queries.map(q => q.coverage)) : undefined}
+      calmText={rows.length === 0 ? <>All observed Sveltos profiles delivered.</> : <><span className="font-medium text-theme-text-primary">{rows.length} {(() => { const one = rows.length === 1; return argo && flux ? (one ? 'GitOps object' : 'GitOps objects') : argo ? (one ? 'application' : 'applications') : fluxKs && fluxHr ? (one ? 'Flux object' : 'Flux objects') : fluxKs ? (one ? 'Kustomization' : 'Kustomizations') : one ? 'HelmRelease' : 'HelmReleases' })()}</span> synced and healthy.</>}
       onNavigate={onNavigate}
     >
       {/* Empty but not a complete read: the rest may be where Radar couldn't look. */}
-      {rows.length === 0 && !crashing && !controllerDown && <div className="text-xs text-theme-text-secondary">No {argo && flux ? 'Argo CD applications or Flux objects' : argo ? 'Argo CD applications' : 'Flux objects'} in what Radar could read here.</div>}
+      {(argo || flux) && rows.length === 0 && !crashing && !controllerDown && <div className="text-xs text-theme-text-secondary">No {what} in what Radar could read here.</div>}
+      {sveltos && !profileCount && !sveltosComplete && !argo && !flux && (
+        <div className="text-xs text-theme-text-secondary">Delivery status is unavailable.</div>
+      )}
       {rows.length > 0 && <div className="space-y-2">
         {argo && argoRows.length > 0 && (
           <BarRow label="Sync" value={`${synced}/${argoRows.length}`} parts={[{ value: synced, tone: 'ok' }, { value: outOfSync, tone: 'warn' }, { value: argoRows.length - synced - outOfSync, tone: 'quiet' }]} />
         )}
         <BarRow label="Health" value={`${healthy}/${rows.length}`} parts={[{ value: healthy, tone: 'ok' }, { value: degraded, tone: 'warn' }, { value: unhealthy, tone: 'crit' }, { value: rows.length - healthy - degraded - unhealthy, tone: 'quiet' }]} />
       </div>}
+      {sveltos && profiles && !calm && (profileCount > 0 || sveltosComplete) && (
+        <div className="text-xs text-theme-text-secondary">
+          {profileCount ? `${partialProfiles ? '≥' : ''}${pluralize(profileCount, 'Sveltos profile')}` : 'No Sveltos profiles in this scope.'}
+        </div>
+      )}
+      {calm && rows.length > 0 && profileCount > 0 && (
+        <div className="text-xs text-theme-text-secondary">{pluralize(profileCount, 'Sveltos profile')} delivered.</div>
+      )}
       <div className="space-y-1 pt-3">
+        {sveltosFailures.slice(0, 2).map(row => (
+          <AttentionLine key={row.id} tone={row.delivery?.bucket === 'failed' ? 'crit' : 'warn'}
+            name={[row.namespace, row.name].filter(Boolean).join('/')} reason={summarizeSveltosFailure(firstSveltosReasonLine(row.delivery?.reason) || row.sync)} tip={row.delivery?.reason} />
+        ))}
+        {sveltosFailures.length > 2 && (
+          <Tooltip content={sveltosFailures.slice(2).map(row => [row.namespace, row.name].filter(Boolean).join('/')).join(', ')}>
+            <span tabIndex={0} className="text-xs text-theme-text-secondary">+{sveltosFailures.length - 2} more Sveltos profile failures</span>
+          </Tooltip>
+        )}
         {bad.slice(0, 2).map((r) => (
           <AttentionLine key={r.id} tone={levelTone(r.level)} name={r.name} keepReason reason={r.text} />
         ))}

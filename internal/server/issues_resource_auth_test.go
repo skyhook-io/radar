@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -1013,6 +1014,112 @@ func TestIssueSubjectAccessFollowsExactKindCRDs(t *testing.T) {
 			if !access(ref) {
 				t.Errorf("%s %s needs only namespace access", ref.Group, ref.Kind)
 			}
+		}
+	}
+}
+
+func TestSveltosIssueOwnerFollowsOwnerAccess(t *testing.T) {
+	profGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "profiles"}
+	cpGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterprofiles"}
+	sumGVR := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+
+	prof := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "Profile",
+		"metadata": map[string]any{"name": "app", "namespace": "team-a", "uid": "prof-1"},
+	}}
+	cp := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile",
+		"metadata": map[string]any{"name": "baseline", "uid": "cp-1"},
+	}}
+	profSum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "app-sveltos-spoke-1", "namespace": "team-a",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "Profile", "name": "app", "uid": "prof-1",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "team-a", "clusterName": "spoke-1", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Helm", "status": "Failed", "failureMessage": "chart failed"}},
+		},
+	}}
+	cpSum := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{
+			"name": "baseline-sveltos-spoke-1", "namespace": "team-a",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterProfile", "name": "baseline", "uid": "cp-1",
+			}},
+		},
+		"spec": map[string]any{"clusterNamespace": "team-a", "clusterName": "spoke-1", "clusterType": "Sveltos"},
+		"status": map[string]any{
+			"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Failed", "failureMessage": "apply failed"}},
+		},
+	}}
+
+	scheme := runtime.NewScheme()
+	dynClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+		profGVR: "ProfileList",
+		cpGVR:   "ClusterProfileList",
+		sumGVR:  "ClusterSummaryList",
+	}, prof, cp, profSum, cpSum)
+	if err := k8s.InitTestDynamicResourceCache(dynClient, []k8s.APIResource{
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "Profile", Name: "profiles", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterProfile", Name: "clusterprofiles", Namespaced: false, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Group: sveltos.ConfigGroup, Version: "v1beta1", Kind: "ClusterSummary", Name: "clustersummaries", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	if dc := k8s.GetDynamicResourceCache(); dc.EnsureWatching(sumGVR) != nil || !dc.WaitForSync(sumGVR, 5*time.Second) {
+		t.Fatalf("%s did not sync", sumGVR.Resource)
+	}
+	if dc := k8s.GetDynamicResourceCache(); dc.EnsureWatching(profGVR) != nil || !dc.WaitForSync(profGVR, 5*time.Second) {
+		t.Fatalf("%s did not sync", profGVR.Resource)
+	}
+	if dc := k8s.GetDynamicResourceCache(); dc.EnsureWatching(cpGVR) != nil || !dc.WaitForSync(cpGVR, 5*time.Second) {
+		t.Fatalf("%s did not sync", cpGVR.Resource)
+	}
+
+	composeFor := func(perms *auth.UserPermissions) map[string]issues.Issue {
+		s := newAuthServer(auth.Config{Mode: "proxy"})
+		s.seedUserPerms("sveltos-user", nil, perms)
+		req := requestWithUser(http.MethodGet, "/api/issues", &auth.User{Username: "sveltos-user"})
+		provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(req.Context()))
+		rows := issues.Compose(provider, issues.Filters{
+			Namespaces:           []string{"team-a"},
+			Grouped:              true,
+			CanReadClusterScoped: s.issueClusterScopedAccess(req),
+			CanReadRelated:       s.issueRelatedResourceAccess(req),
+			CanReadSubject:       s.issueSubjectAccess(req),
+			CanReadEvidence:      s.issueEvidenceAccess(req),
+		})
+		byReasonName := map[string]issues.Issue{}
+		for _, r := range rows {
+			byReasonName[r.Kind+"/"+r.Name] = r
+		}
+		return byReasonName
+	}
+
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
+	perms.SetCanI("get", sveltos.ConfigGroup, "profiles", "team-a", false)
+	perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", false)
+	got := composeFor(perms)
+	if _, ok := got["ClusterSummary/app-sveltos-spoke-1"]; !ok {
+		t.Errorf("without get profiles, want the ClusterSummary as subject: %+v", got)
+	}
+	if _, ok := got["ClusterSummary/baseline-sveltos-spoke-1"]; !ok {
+		t.Errorf("without list clusterprofiles, want the ClusterSummary as subject: %+v", got)
+	}
+
+	perms = &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
+	perms.SetCanI("get", sveltos.ConfigGroup, "profiles", "team-a", true)
+	perms.SetCanI("list", sveltos.ConfigGroup, "clusterprofiles", "", true)
+	got = composeFor(perms)
+	for _, owner := range []string{"Profile/app", "ClusterProfile/baseline"} {
+		if _, ok := got[owner]; !ok {
+			t.Errorf("readable owner %s is not the subject: %+v", owner, got)
 		}
 	}
 }

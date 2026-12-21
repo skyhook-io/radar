@@ -127,6 +127,23 @@ func TestFilterToolsByClusterCapabilities_CRDMatrix(t *testing.T) {
 		}
 	})
 
+	for _, kind := range []string{gitops.SveltosKindClusterProfile, gitops.SveltosKindProfile} {
+		t.Run("sveltos kind "+kind, func(t *testing.T) {
+			entry, err := gitops.ResolveSveltosKind(kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			installStubDiscovery(t, []*metav1.APIResourceList{{
+				GroupVersion: entry.GVR.GroupVersion().String(),
+				APIResources: []metav1.APIResource{{Name: entry.GVR.Resource, Kind: entry.Kind, Namespaced: entry.Namespaced}},
+			}}, nil)
+			want := []string{"list_resources", "manage_gitops"}
+			if got := filteredToolNames(t); !slices.Equal(got, want) {
+				t.Fatalf("sveltos %s = %v, want %v", kind, got, want)
+			}
+		})
+	}
+
 	for _, entry := range gitops.FluxKinds() {
 		t.Run("flux kind "+entry.Kind, func(t *testing.T) {
 			installStubDiscovery(t, []*metav1.APIResourceList{{

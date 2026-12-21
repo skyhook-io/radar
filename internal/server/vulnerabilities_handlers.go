@@ -207,7 +207,7 @@ func (s *Server) readVulnerabilities(w http.ResponseWriter, r *http.Request, exp
 		NamespaceCheckFailed: checkFailed,
 		RouteNamespaces:      routeNamespaces,
 		RouteCeiling:         !routeCheckFailed,
-		ReportAccess:         s.searchKindAccess(r, s.computeSearchKindRBAC(r)),
+		ReportAccess:         s.searchKindAccess(r, s.computeSearchKindRBAC(r, requestAccessBudget(r.Context()))),
 		OwnerAccess:          func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) },
 		View:                 view,
 		Filter:               vulnerabilityFilter(r),

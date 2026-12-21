@@ -1,8 +1,10 @@
+import { CrossClusterManagerLinks } from '../gitops/CrossClusterManagerLinks'
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import { FetchResult, compareVersions, usePhoneLayout } from '@skyhook-io/k8s-ui'
 import { startViewTransitionSafe } from '@skyhook-io/k8s-ui/utils/view-transition'
+import { crossClusterHelmRef, useCrossClusterManagers } from '../../hooks/useCrossClusterManagers'
 import { useRefreshAnimation } from '../../hooks/useRefreshAnimation'
 import { X, Copy, Check, RefreshCw, Package, Code, History, Settings, Link2, Anchor, GitFork, BookOpen, ArrowUpCircle, Trash2, GitBranch, AlertTriangle, RotateCcw, Clock, GitCompare, ExternalLink, SlidersHorizontal, Eye, Loader2, Server } from 'lucide-react'
 import yaml from 'yaml'
@@ -243,6 +245,8 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
   )
   const upgradeErrorMessage = upgradeError instanceof Error ? upgradeError.message : 'Upgrade check failed'
   const upgradeSourceIssue = upgradeInfo ? getUpgradeSourceIssue(upgradeInfo) : undefined
+  const managers = useCrossClusterManagers(crossClusterHelmRef(release.namespace, release.name))
+  const hasSveltosOwner = managers?.some(manager => manager.evidence === 'provisioned' || manager.evidence === 'managing')
 
   // Available versions for the upgrade dialog's picker — only fetched while the
   // confirm dialog is open. Default the selection to latest when it opens.
@@ -634,7 +638,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
               </span>
               </Tooltip>
             ) : upgradeInfo?.error ? (
-              otherManaged ? null : (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
+              otherManaged || (hasSveltosOwner && upgradeSourceIssue === 'untracked') ? null : (releaseDetail?.managedByFlux || releaseDetail?.managedByFluxHelmRelease) ? (
                 // Keep source changes with Flux even when its controller link is hidden.
                 <Tooltip content={releaseDetail?.managedByFluxHelmRelease
                   ? "Chart source is managed by Flux. Track upgrades from its HelmRelease in the GitOps view."
@@ -723,6 +727,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
             </Tooltip>
           </div>
           <p className="text-sm text-theme-text-tertiary">{release.namespace}</p>
+          {managers && managers.length > 0 && <div className="mt-1 flex flex-wrap items-start gap-1.5"><CrossClusterManagerLinks managers={managers} /></div>}
           {releaseDetail?.managedByFlux && !releaseDetail.managedByFluxHelmRelease && (
             <Tooltip content="The owning Flux HelmRelease's namespace isn't available in this view, or Radar couldn't check your access. Manage this release through Flux; direct Helm changes may be reconciled back." wrapperClassName="mt-1">
             <span className="inline-flex items-center gap-1 mt-1 text-xs text-theme-text-secondary">

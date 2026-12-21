@@ -34,6 +34,13 @@ always:
 read:
   # Bound cluster-wide.
   cluster:
+    # Sveltos ClusterProfile refresh (internal/server/sveltos_handlers.go)
+    # and the pause/resume pre-read (pkg/gitops/sveltos.go). Patch is
+    # cluster-scoped and requires an explicit auth.impersonation.clusterScoped entry.
+    - groups: ["config.projectsveltos.io"]
+      resources: ["clusterprofiles"]
+      verbs: [get]
+      collection: sveltos
     # Permission checks: pod debug access (internal/server/pod_debug_access.go:51),
     # resource-action access (internal/server/resource_action_access.go:166),
     # rightsizing inventory (pkg/k8score/capabilities.go:46), reachability test
@@ -192,6 +199,12 @@ read:
       resources: ["alerts"]
       verbs: [get]
       collection: flux
+    # Sveltos Profile refresh (internal/server/sveltos_handlers.go).
+    # Report evidence and destination Secrets use Radar's own client.
+    - groups: ["config.projectsveltos.io"]
+      resources: ["profiles"]
+      verbs: [get]
+      collection: sveltos
     # RayCluster pods tab (internal/server/raycluster_pods.go:45).
     - groups: ["ray.io"]
       resources: ["rayclusters"]
@@ -315,6 +328,12 @@ capabilities:
       resources: ["alerts"]
       verbs: [get, patch]
       collection: flux
+    # Sveltos Profile pause/resume (internal/server/sveltos_profile_pause.go,
+    # internal/mcp/tools_gitops.go, pkg/gitops/sveltos.go).
+    - groups: ["config.projectsveltos.io"]
+      resources: ["profiles"]
+      verbs: [get, patch]
+      collection: sveltos
     # Kueue Workload Stop and Resume, which read the Workload and patch
     # spec.active (internal/resourceactions/scalar.go:245).
     - groups: ["kueue.x-k8s.io"]
@@ -513,6 +532,7 @@ collections:
   sealedSecrets: ["bitnami.com"]
   secretsStoreCsi: ["secrets-store.csi.x-k8s.io"]
   strimzi: ["strimzi.io", "kafka.strimzi.io", "core.strimzi.io"]
+  sveltos: ["config.projectsveltos.io", "lib.projectsveltos.io"]
   systemUpgrade: ["upgrade.cattle.io"]
   tekton: ["tekton.dev"]
   traefik: ["traefik.io", "traefik.containo.us"]
@@ -545,9 +565,15 @@ credentialKinds:
   clickhouse.altinity.com:
     credential: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"]
     other: ["clickhousebackups", "clickhousebackupschedules", "clickhouserestores"]
+  config.projectsveltos.io:
+    credential: ["clusterreports", "clusterconfigurations"]
+    other: ["clusterprofiles", "profiles", "clustersummaries"]
   generators.external-secrets.io:
     credential: ["fakes", "generatorstates", "clustergenerators", "webhooks"]
     other: ["acraccesstokens", "beyondtrustworkloadcredentialsdynamicsecrets", "cloudsmithaccesstokens", "ecrauthorizationtokens", "gcraccesstokens", "githubaccesstokens", "gitlabdeploytokens", "grafanas", "mfas", "passwords", "quayaccesstokens", "sshkeys", "stssessiontokens", "uuids", "vaultdynamicsecrets"]
+  lib.projectsveltos.io:
+    credential: ["configurationbundles", "healthcheckreports", "eventreports"]
+    other: ["sveltosclusters", "sets", "clustersets"]
   logging.banzaicloud.io:
     credential: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"]
     other: ["loggings", "flows", "clusterflows", "syslogngflows", "syslogngclusterflows", "fluentbitagents", "fluentdconfigs", "syslogngconfigs", "axosyslogs", "loggingroutes"]

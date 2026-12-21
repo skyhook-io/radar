@@ -132,6 +132,21 @@ func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfi
 	history := conn.cacheState()
 	cluster := TimelineClusterContext(conn.ContextName())
 	binding := conn.captureTimeline()
+	timelineBound := binding != nil
+	cfg.HasDisplayChange = func(kind string, gvr schema.GroupVersionResource, oldObj, newObj any) bool {
+		if lifetime.Err() != nil {
+			return false
+		}
+		return sveltosDeliveryChangeNeedsSSE(kind, gvr.Group, oldObj, newObj, timelineBound)
+	}
+	cfg.OnChange = func(change ResourceChange, obj, oldObj any) {
+		if lifetime.Err() != nil {
+			return
+		}
+		if binding != nil && extractUnstructured(obj) != nil {
+			history.recordToTimelineStore(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true)
+		}
+	}
 	if binding == nil {
 		return
 	}
@@ -144,11 +159,6 @@ func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfi
 	cfg.OnReceived = func(kind string) {
 		if lifetime.Err() == nil {
 			binding.IncrementReceived(kind)
-		}
-	}
-	cfg.OnChange = func(change ResourceChange, obj, oldObj any) {
-		if lifetime.Err() == nil && extractUnstructured(obj) != nil {
-			history.recordToTimelineStore(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true)
 		}
 	}
 	cfg.OnDrop = func(kind, ns, name, reason, op string) {
@@ -273,6 +283,10 @@ type supportedCRDResource struct {
 // drift checks. Only installed catalog entries are warmed, so watch identities
 // stay bounded even when discovery exposes an unbounded CRD set.
 var supportedCRDFallbacks = []supportedCRDResource{
+	{Group: "config.projectsveltos.io", Versions: []string{"v1beta1"}, Resource: "clusterprofiles", Kind: "ClusterProfile"},
+	{Group: "config.projectsveltos.io", Versions: []string{"v1beta1"}, Resource: "profiles", Kind: "Profile", Namespaced: true},
+	{Group: "config.projectsveltos.io", Versions: []string{"v1beta1"}, Resource: "clustersummaries", Kind: "ClusterSummary", Namespaced: true},
+	{Group: "lib.projectsveltos.io", Versions: []string{"v1beta1"}, Resource: "sveltosclusters", Kind: "SveltosCluster", Namespaced: true},
 	{Group: "cilium.io", Versions: []string{"v2"}, Resource: "ciliumclusterwidenetworkpolicies", Kind: "CiliumClusterwideNetworkPolicy", Namespaced: false},
 	{Group: "policy.networking.k8s.io", Versions: []string{"v1beta1", "v1alpha2"}, Resource: "clusternetworkpolicies", Kind: "ClusterNetworkPolicy", Namespaced: false},
 	{Group: "", Versions: []string{"v1"}, Resource: "podtemplates", Kind: "PodTemplate", Namespaced: true},

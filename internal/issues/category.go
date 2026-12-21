@@ -242,6 +242,9 @@ func conditionTypeFromReason(reason string) string {
 // classifyProblem handles the broad source=problem channel (radar's per-kind
 // detection). Split out to keep Classify readable.
 func classifyProblem(in classifyInput) issuesapi.Category {
+	if cat, ok := classifySveltosReason(in.Reason); ok {
+		return cat
+	}
 	if in.Reason == "Terminating stuck" || in.Reason == "Namespace terminating stuck" {
 		return issuesapi.CategoryTerminationStuck
 	}
@@ -445,6 +448,21 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 	}
 
 	return issuesapi.CategoryUnknown
+}
+
+func classifySveltosReason(reason string) (issuesapi.Category, bool) {
+	switch reason {
+	case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget":
+		return issuesapi.CategoryGitOpsOperationFailed, true
+	case "SveltosDriftDetected":
+		return issuesapi.CategoryGitOpsOutOfSync, true
+	case "SveltosResourceConflict", "SveltosHelmConflict":
+		return issuesapi.CategoryGitOpsResourceWarning, true
+	case "SveltosConnectionDown", "SveltosClusterFailure", "SveltosClusterNotReady":
+		return issuesapi.CategoryOperatorConditionFail, true
+	default:
+		return "", false
+	}
 }
 
 func isForbiddenMessage(message string) bool {

@@ -8,36 +8,40 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/search"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
-// computeSearchKindRBAC narrows sensitive typed namespaced scans using exact
-// list permission, first cluster-wide and then through bounded namespace checks.
-func (s *Server) computeSearchKindRBAC(r *http.Request) func([]string, string, string) ([]string, []string, []string) {
-	budget := new(atomic.Int32)
-	budget.Store(readscope.MaxAccessChecks)
+// computeSearchKindRBAC narrows sensitive typed/dynamic namespaced scans using
+// exact list permission, first cluster-wide and then through bounded namespace
+// checks sharing one per-request SAR budget.
+func (s *Server) computeSearchKindRBAC(r *http.Request, budget *atomic.Int32) func([]string, string, string) ([]string, []string, []string) {
+	if budget == nil {
+		budget = readscope.NewAccessBudget(readscope.MaxAccessChecks)
+	}
 	return func(namespaces []string, group, resource string) (allowed, denied, unchecked []string) {
 		user := auth.UserFromContext(r.Context())
-		if user == nil {
+		if user == nil || s.permCache == nil {
 			return namespaces, nil, nil
 		}
-		perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
+		if group == sveltos.ConfigGroup && resource == "clusterreports" {
+			access := k8s.EvaluateClusterReportAccessNamespaces(r.Context(), s.sveltosReportAccessChecker(r, budget), namespaces, "list")
+			return access.Allowed, access.Denied, access.Unchecked
+		}
+		cached := s.cachedAccessReview(r.Context(), user)
 		return readscope.ClusterFirstNamespaceAccess(r.Context(), namespaces, budget,
 			func(ns string) (bool, bool) {
-				if perms == nil {
-					return false, false
-				}
-				return perms.CanI("list", group, resource, ns)
+				return cached(group, resource, ns, "list")
 			},
 			func(ns string) (bool, bool) {
-				return s.canReadDecision(r, group, resource, ns, "list")
+				return s.canReadDecisionModeBudgeted(r, group, resource, ns, "list", false, false)
 			})
 	}
 }
 
-// searchKindAccess authorizes the kinds search gates per kind (Trivy reports)
-// by the caller's own list permission. nil when auth is off. Decisions are
-// memoized per user; uncached ones are capped per request
-// (readscope.MaxAccessChecks), and namespaces past the cap come back unchecked.
+// searchKindAccess authorizes the kinds search gates per kind (Trivy reports,
+// Sveltos exact kinds, etc.) by the caller's own list permission. nil when auth
+// is off. Decisions are memoized per user; uncached ones share one per-request
+// cap (readscope.MaxAccessChecks), and namespaces past the cap come back unchecked.
 func (s *Server) searchKindAccess(r *http.Request, gate func([]string, string, string) ([]string, []string, []string)) *search.DynamicKindAccess {
 	if auth.UserFromContext(r.Context()) == nil {
 		return nil

@@ -1,4 +1,5 @@
 import type { Issue, IssueResourceRef } from '../components/issues/types'
+import type { SveltosResourceFacts } from './sveltos'
 import type { CapacityIntegrationState } from './capacity'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
 import type { ResourceReadCoverage } from './resource-coverage'
@@ -292,6 +293,7 @@ export interface FeatureCapabilities {
   veleroBackupNow?: boolean
   /** POST /api/velero/schedules/{namespace}/{name}/{pause|resume} */
   veleroSchedulePause?: boolean
+  sveltos?: boolean
   /** GET /api/velero/runs/{backups|restores} */
   veleroRuns?: boolean
   /** POST /api/velero/backups/{namespace}/{name}/delete and GET .../deletion */
@@ -335,6 +337,7 @@ export interface FeatureCapabilities {
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
+  managedWorkloadHealth?: boolean // GET /api/workloads/managed-health
   constrainedImpersonation?: boolean // capabilities.impersonation and capabilities.reasons
   resourceDeleteAccess?: boolean // GET /api/resources/{kind}/{namespace}/{name}/delete-access
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
@@ -544,6 +547,7 @@ export interface K8sEvent {
   operation: 'add' | 'update' | 'delete'
   timestamp?: number
   diff?: DiffInfo
+  displayChanged?: boolean
 }
 
 // Diff information for resource changes
@@ -985,8 +989,10 @@ export interface ManagerEvidence {
 export interface ManagerClaim {
   /** Its namespace is "" when the metadata doesn't say. */
   manager: ResourceRef
-  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release'
-  check: 'recorded' | 'omitted' | 'unreadable' | 'remote' | 'missing' | 'not-recording' | 'unresolved' | 'withheld' | 'unchecked'
+  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release' | 'sveltos-profile'
+  check: 'recorded' | 'omitted' | 'unreadable' | 'remote' | 'missing' | 'not-recording' | 'unresolved' | 'withheld' | 'unchecked' | 'local' | 'off-cluster'
+  /** The destination registration named in the Sveltos annotation. */
+  registeredCluster?: string
   /** An Argo CD tracking ID naming another object. */
   copied?: boolean
   /** Copied, or an instance label or Helm release annotation on an object a controller owns: it doesn't stop the walk. One that isn't copied can still answer when nothing on the chain settles it. */
@@ -1147,6 +1153,8 @@ export interface ResourceWithRelationships<T = unknown> {
   hpaDiagnosis?: HPADiagnosis
   /** Absent from Radar versions that predate CertificateSigningRequest decoding. */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  /** Single-object Sveltos drawer facts computed by the server. */
+  sveltos?: SveltosResourceFacts
   /** Explains why policy blocks an explicit Secret reveal. */
   secretValuesWithheld?: SecretValuesWithheld
 }

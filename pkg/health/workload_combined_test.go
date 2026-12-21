@@ -1,0 +1,264 @@
+package health
+
+import (
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+func i32(v int32) *int32 { return &v }
+
+func ctrlRef(apiVersion, kind, name, uid string, isCtrl bool) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: apiVersion,
+		Kind:       kind,
+		Name:       name,
+		UID:        types.UID(uid),
+		Controller: &isCtrl,
+	}
+}
+
+func TestGradeWorkloadWithPods_RunningExampleAndAvailabilityRules(t *testing.T) {
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+
+	t.Run("running example surge pod degraded", func(t *testing.T) {
+		dep := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "podinfo", Namespace: "edge", UID: "u-dep-pod", Generation: 2,
+				Annotations: map[string]string{"deployment.kubernetes.io/revision": "2"},
+			},
+			Spec: appsv1.DeploymentSpec{Replicas: i32(1)},
+			Status: appsv1.DeploymentStatus{
+				ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1,
+			},
+		}
+		surgePod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "podinfo-7f9b8c-x2k9p", Namespace: "edge"},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodPending,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  "podinfo",
+					State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+				}},
+			},
+		}
+		got := GradeWorkloadWithPods(dep, []*corev1.Pod{surgePod}, now)
+		if got.Level != FleetDegraded || got.Reason != "ImagePullBackOff" || got.podName != "podinfo-7f9b8c-x2k9p" {
+			t.Fatalf("got %+v, want degraded/ImagePullBackOff/podinfo-7f9b8c-x2k9p/progressing", got)
+		}
+	})
+
+	t.Run("daemonset ready-but-unavailable uses zero-available branch", func(t *testing.T) {
+		ds := &appsv1.DaemonSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "kube-system", Generation: 1},
+			Status: appsv1.DaemonSetStatus{
+				ObservedGeneration:     1,
+				DesiredNumberScheduled: 1,
+				UpdatedNumberScheduled: 1,
+				NumberReady:            1,
+				NumberAvailable:        0, // ready != available
+			},
+		}
+		badPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent-bad", Namespace: "kube-system"},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodPending,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  "agent",
+					State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+				}},
+			},
+		}
+		got := GradeWorkloadWithPods(ds, []*corev1.Pod{badPod}, now)
+		if got.Level != FleetUnhealthy || got.Reason != "CrashLoopBackOff" || got.podName != "agent-bad" {
+			t.Fatalf("ready-but-unavailable DaemonSet got %+v, want unhealthy", got)
+		}
+	})
+
+	t.Run("terminal pods ignored and stalled/progressing rollouts", func(t *testing.T) {
+		delTime := metav1.NewTime(now.Add(-10 * time.Second))
+		dep := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", Generation: 1},
+			Spec:       appsv1.DeploymentSpec{Replicas: i32(1)},
+			Status:     appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
+		}
+		termPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "web-old", Namespace: "default", DeletionTimestamp: &delTime},
+			Status: corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+			}}},
+		}
+		evicted := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "web-evicted"},
+			Status:     corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted"},
+		}
+		if got := GradeWorkloadWithPods(dep, []*corev1.Pod{termPod, evicted}, now); got.Level != FleetHealthy {
+			t.Fatalf("terminating and evicted Pods should leave the ready Deployment healthy, got %+v", got)
+		}
+
+		stalled := dep.DeepCopy()
+		stalled.Generation = 2
+		stalled.Status.ObservedGeneration = 2
+		stalled.Status.Replicas = 2
+		stalled.Status.Conditions = []appsv1.DeploymentCondition{{
+			Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
+		}}
+		if got := GradeWorkloadWithPods(stalled, nil, now); got.Level != FleetDegraded || got.Reason != "RolloutStalled" {
+			t.Fatalf("stalled rollout got %+v", got)
+		}
+
+		prog := dep.DeepCopy()
+		prog.Generation = 2
+		prog.Status.ObservedGeneration = 2
+		prog.Status.Replicas = 2
+		if got := GradeWorkloadWithPods(prog, nil, now); got.Level != FleetProgressing {
+			t.Fatalf("progressing rollout got %+v", got)
+		}
+	})
+
+	t.Run("Argo Rollout dispatch", func(t *testing.T) {
+		cases := []struct {
+			name string
+			obj  any
+			want FleetLevel
+		}{
+			{
+				name: "Argo Rollout progressing",
+				obj: &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+					"metadata": map[string]any{"name": "app", "namespace": "prod", "generation": int64(2)},
+					"spec":     map[string]any{"replicas": int64(2)},
+					"status":   map[string]any{"phase": "Progressing", "updatedReplicas": int64(1), "readyReplicas": int64(2), "availableReplicas": int64(2)},
+				}},
+				want: FleetProgressing,
+			},
+		}
+		for _, tc := range cases {
+			if got := GradeWorkloadWithPods(tc.obj, nil, now); got.Level != tc.want {
+				t.Errorf("%s: got %+v, want %q", tc.name, got, tc.want)
+			}
+		}
+	})
+}
+
+func TestActiveOrLatestJobsForCronJob(t *testing.T) {
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+
+	t.Run("cronjob excludes non-controller jobs and selects active or latest", func(t *testing.T) {
+		cj := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "nightly", UID: "cj-uid"}}
+		older := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "nightly-1", UID: "j1", CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)),
+				OwnerReferences: []metav1.OwnerReference{ctrlRef("batch/v1", "CronJob", "nightly", "cj-uid", true)},
+			},
+			Status: batchv1.JobStatus{Failed: 1},
+		}
+		latest := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "nightly-2", UID: "j2", CreationTimestamp: metav1.NewTime(now.Add(-1 * time.Hour)),
+				OwnerReferences: []metav1.OwnerReference{ctrlRef("batch/v1", "CronJob", "nightly", "cj-uid", true)},
+			},
+			Status: batchv1.JobStatus{Succeeded: 1},
+		}
+		nonCtrl := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "nightly-9", UID: "j9", CreationTimestamp: metav1.NewTime(now),
+				OwnerReferences: []metav1.OwnerReference{ctrlRef("batch/v1", "CronJob", "nightly", "cj-uid", false)},
+			},
+			Status: batchv1.JobStatus{Active: 1},
+		}
+		jobs := ActiveOrLatestJobsForCronJob(cj, []*batchv1.Job{older, latest, nonCtrl})
+		if len(jobs) != 1 || jobs[0].Name != "nightly-2" {
+			t.Fatalf("no active got %v, want [nightly-2]", jobs)
+		}
+		older.Status.Active = 1
+		jobs = ActiveOrLatestJobsForCronJob(cj, []*batchv1.Job{older, latest, nonCtrl})
+		if len(jobs) != 1 || jobs[0].Name != "nightly-1" {
+			t.Fatalf("active got %v, want [nightly-1]", jobs)
+		}
+	})
+}
+
+func TestGradeWorkloadWithPods_RetriedCompletedJobAndCronJob(t *testing.T) {
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	failedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-1-attempt1", Namespace: "ns"},
+		Status:     corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Error"},
+	}
+	succeededPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-1-attempt2", Namespace: "ns"},
+		Status:     corev1.PodStatus{Phase: corev1.PodSucceeded},
+	}
+
+	completedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-1", Namespace: "ns", UID: "j-1"},
+		Status: batchv1.JobStatus{
+			Succeeded: 1,
+			Failed:    1,
+			Conditions: []batchv1.JobCondition{
+				{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+	got := GradeWorkloadWithPods(completedJob, []*corev1.Pod{failedPod, succeededPod}, now)
+	if got.Level != FleetNeutral || got.Reason != "Completed" {
+		t.Fatalf("completed job with retained failed retry pod = %+v, want neutral/Completed", got)
+	}
+
+	runningPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-1-attempt2", Namespace: "ns"},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	retryingJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-1", Namespace: "ns", UID: "j-1"},
+		Status:     batchv1.JobStatus{Active: 1, Failed: 1},
+	}
+	gotRetry := GradeWorkloadWithPods(retryingJob, []*corev1.Pod{failedPod, runningPod}, now)
+	if gotRetry.Level != FleetProgressing || gotRetry.Reason != "Running" {
+		t.Fatalf("running retry job with retained failed attempt = %+v, want progressing/Running", gotRetry)
+	}
+
+	lastSched := metav1.NewTime(now.Add(-5 * time.Minute))
+	cj := &batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "ns", UID: "cj-1"},
+		Spec:       batchv1.CronJobSpec{Schedule: "0 * * * *"},
+		Status:     batchv1.CronJobStatus{LastScheduleTime: &lastSched},
+	}
+	t.Run("running child", func(t *testing.T) {
+		got := GradeCronJobWithJobs(cj, []*batchv1.Job{retryingJob}, map[types.UID][]*corev1.Pod{"j-1": {failedPod, runningPod}}, now)
+		if got.Level != FleetNeutral {
+			t.Fatalf("CronJob with running child = %+v, want neutral", got)
+		}
+	})
+	t.Run("normal run", func(t *testing.T) {
+		job := &batchv1.Job{Status: batchv1.JobStatus{Active: 1}}
+		got := GradeCronJobWithJobs(cj, []*batchv1.Job{job}, nil, now)
+		if got.Level != FleetNeutral {
+			t.Fatalf("CronJob with healthy active Job = %+v, want neutral", got)
+		}
+	})
+	gotCJ := GradeCronJobWithJobs(cj, []*batchv1.Job{completedJob}, map[types.UID][]*corev1.Pod{"j-1": {failedPod, succeededPod}}, now)
+	if gotCJ.Level != FleetNeutral {
+		t.Fatalf("CronJob with completed retried Job = %+v, want neutral", gotCJ)
+	}
+
+	failedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-2", Namespace: "ns", UID: "j-2"},
+		Status: batchv1.JobStatus{
+			Failed: 2,
+			Conditions: []batchv1.JobCondition{
+				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+	gotCJFail := GradeCronJobWithJobs(cj, []*batchv1.Job{retryingJob, failedJob}, map[types.UID][]*corev1.Pod{"j-2": {failedPod}}, now)
+	if gotCJFail.Level != FleetUnhealthy || gotCJFail.podName != "job-1-attempt1" {
+		t.Fatalf("CronJob with terminally failed Job = %+v, want unhealthy with podName", gotCJFail)
+	}
+}

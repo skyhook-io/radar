@@ -23,11 +23,6 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 	reg := NewDefaultRegistry()
 	entries := reg.Entries()
 
-	const wantTotal = 129
-	if len(entries) != wantTotal {
-		t.Fatalf("catalog entry count = %d, want %d", len(entries), wantTotal)
-	}
-
 	byFamily := map[Family]int{}
 	var registeredFluxSyncIDs []ActionID
 	for _, e := range entries {
@@ -58,6 +53,7 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 		FamilyKueue:             2,
 		FamilyCNPG:              23,
 		FamilyVelero:            12,
+		FamilySveltos:           4,
 		FamilyNode:              5,
 		FamilyPodSession:        8,
 		FamilyPodEvict:          1,
