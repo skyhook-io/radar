@@ -15,9 +15,7 @@ function cleanStrings(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   const seen = new Set<string>()
   for (const item of value) {
-    if (typeof item !== 'string') continue
-    const trimmed = item.trim()
-    if (trimmed) seen.add(trimmed)
+    if (typeof item === 'string' && item !== '') seen.add(item)
   }
   return [...seen]
 }
@@ -42,9 +40,9 @@ function parseStored(raw: string | null): PinnedScopesState {
     for (const [rawContext, value] of Object.entries(
       record.namespaces as Record<string, unknown>,
     )) {
-      const context = rawContext.trim()
       const names = cleanStrings(value)
-      if (context && names.length > 0) namespaceEntries.push([context, names])
+      if (rawContext && names.length > 0)
+        namespaceEntries.push([rawContext, names])
     }
   }
   return { contexts, namespaces: Object.fromEntries(namespaceEntries) }
@@ -87,8 +85,22 @@ function subscribe(listener: () => void) {
   }
 }
 
+function latestStored(): PinnedScopesState {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(PINNED_SCOPES_STORAGE_KEY)
+      if (raw !== null) return parseStored(raw)
+    } catch {
+      // Fall back to the in-memory snapshot when storage cannot be read.
+    }
+  }
+  return snapshot
+}
+
 function update(updater: (current: PinnedScopesState) => PinnedScopesState) {
-  const next = updater(snapshot)
+  // Another tab may have written pins since this tab's last snapshot. Apply
+  // this toggle to the latest stored record so its change is kept.
+  const next = updater(latestStored())
   snapshot = next
   if (typeof window !== 'undefined') {
     try {
@@ -113,38 +125,33 @@ export function usePinnedScopes() {
   const scopes = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
 
   const toggleContext = useCallback((context: string) => {
-    const name = context.trim()
-    if (!name) return
+    if (!context) return
     update((current) => ({
       ...current,
-      contexts: toggled(current.contexts, name),
+      contexts: toggled(current.contexts, context),
     }))
   }, [])
 
   const toggleNamespace = useCallback((context: string, namespace: string) => {
-    const contextKey = context.trim()
-    const name = namespace.trim()
-    if (!contextKey || !name) return
+    if (!context || !namespace) return
     update((current) => {
       const currentNames = Object.prototype.hasOwnProperty.call(
         current.namespaces,
-        contextKey,
+        context,
       )
-        ? current.namespaces[contextKey]
+        ? current.namespaces[context]
         : []
-      const nextNames = toggled(currentNames, name)
+      const nextNames = toggled(currentNames, namespace)
       if (nextNames.length > 0) {
         return {
           ...current,
-          namespaces: { ...current.namespaces, [contextKey]: nextNames },
+          namespaces: { ...current.namespaces, [context]: nextNames },
         }
       }
       return {
         ...current,
         namespaces: Object.fromEntries(
-          Object.entries(current.namespaces).filter(
-            ([key]) => key !== contextKey,
-          ),
+          Object.entries(current.namespaces).filter(([key]) => key !== context),
         ),
       }
     })

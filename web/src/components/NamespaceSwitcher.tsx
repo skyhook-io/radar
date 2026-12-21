@@ -28,10 +28,10 @@ export const NamespaceSwitcher = forwardRef<NamespaceSwitcherHandle, NamespaceSw
   const { data: scope, isLoading } = useNamespaceScope()
   const setActive = useSetActiveNamespace()
   const { pinnedNamespacesFor, toggleNamespace } = usePinnedScopes()
-  // Namespace pins belong to one cluster context. Older servers don't
-  // report the context with the scope, so keep those pins together.
-  const pinContext = scope?.context || '_current'
-  const pinnedNamespaces = pinnedNamespacesFor(pinContext)
+  // Namespace pins belong to one cluster context. Older servers that omit
+  // the context leave pin controls off rather than mixing clusters' pins.
+  const pinContext = scope?.context
+  const pinnedNamespaces = pinContext ? pinnedNamespacesFor(pinContext) : undefined
 
   const { data: capabilities } = useCapabilities()
   const { data: authMe } = useAuthMe()
@@ -65,7 +65,11 @@ export const NamespaceSwitcher = forwardRef<NamespaceSwitcherHandle, NamespaceSw
       label={label}
       limitedListHelp={limitedListHelp}
       pinnedNamespaces={pinnedNamespaces}
-      onTogglePinned={(namespace) => toggleNamespace(pinContext, namespace)}
+      onTogglePinned={
+        pinContext
+          ? (namespace) => toggleNamespace(pinContext, namespace)
+          : undefined
+      }
     />
   )
 })

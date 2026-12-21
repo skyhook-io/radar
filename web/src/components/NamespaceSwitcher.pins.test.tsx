@@ -10,7 +10,7 @@ const state = vi.hoisted(() => ({
     kubeconfigNamespace: 'team-a',
     deniedNamespaces: [],
     mode: 'namespace' as const,
-    context: 'prod',
+    context: 'prod' as string | undefined,
     cacheScoped: false,
     namespaceRescope: false,
     canClearNamespace: true,
@@ -56,6 +56,14 @@ const open = () => {
   )!
   act(() => trigger.click())
 }
+
+test('offers no pin controls when the scope does not report a context', () => {
+  state.scope = { ...state.scope, context: undefined }
+  act(() => root.render(<NamespaceSwitcher />))
+  open()
+  expect(document.querySelector('button[aria-pressed]')).toBeNull()
+  expect(localStorage.getItem(PINNED_SCOPES_STORAGE_KEY)).toBeNull()
+})
 
 test('pins a namespace under the current context and keeps the next context separate', () => {
   act(() => root.render(<NamespaceSwitcher />))

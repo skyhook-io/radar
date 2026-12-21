@@ -83,6 +83,12 @@ describe('ClusterSwitcher pinned rows', () => {
     expect(host.textContent?.match(/GCP/g)).toHaveLength(1)
   })
 
+  it('labels the Pinned section even when other group headers are off', () => {
+    open({ items: groupedItems, onTogglePinned: vi.fn(), showGroupHeaders: false })
+    expect(host.textContent).toContain('Pinned')
+    expect(host.textContent).not.toContain('AWS')
+  })
+
   it('pins or unpins a row without selecting it or closing the menu', () => {
     const onSelect = vi.fn()
     const onTogglePinned = vi.fn()

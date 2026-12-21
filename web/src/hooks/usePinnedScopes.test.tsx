@@ -71,13 +71,22 @@ test('keeps namespace pins separate per context and removes empty contexts', () 
   expect(stored.namespaces).toEqual({ staging: ['payments'] })
 })
 
-test('ignores blank context and namespace names', () => {
-  act(() => api.current!.toggleContext('   '))
+test('ignores empty context and namespace names', () => {
+  act(() => api.current!.toggleContext(''))
   act(() => api.current!.toggleNamespace('', 'payments'))
-  act(() => api.current!.toggleNamespace('prod', '  '))
+  act(() => api.current!.toggleNamespace('prod', ''))
   expect(api.current!.pinnedContexts).toEqual([])
   expect(api.current!.pinnedNamespacesFor('prod')).toEqual([])
   expect(localStorage.getItem(PINNED_SCOPES_STORAGE_KEY)).toBeNull()
+})
+
+test('preserves leading and trailing spaces in context identities', () => {
+  act(() => api.current!.toggleContext(' prod '))
+  act(() => api.current!.toggleNamespace(' prod ', 'payments'))
+
+  expect(api.current!.pinnedContexts).toEqual([' prod '])
+  expect(api.current!.pinnedNamespacesFor(' prod ')).toEqual(['payments'])
+  expect(api.current!.pinnedNamespacesFor('prod')).toEqual([])
 })
 
 test('updates every mounted consumer of the store', () => {
@@ -100,7 +109,7 @@ test('reloads valid pins from another tab and drops duplicate or malformed entri
   localStorage.setItem(
     PINNED_SCOPES_STORAGE_KEY,
     JSON.stringify({
-      contexts: ['prod', 'prod', '  ', 42],
+      contexts: ['prod', 'prod', '', 42, ' prod '],
       namespaces: {
         prod: ['payments', 'payments', ''],
         staging: 'not-a-list',
@@ -114,8 +123,21 @@ test('reloads valid pins from another tab and drops duplicate or malformed entri
     )
   })
 
-  expect(api.current!.pinnedContexts).toEqual(['prod'])
+  expect(api.current!.pinnedContexts).toEqual(['prod', ' prod '])
   expect(api.current!.pinnedNamespacesFor('prod')).toEqual(['payments'])
   expect(api.current!.pinnedNamespacesFor('staging')).toEqual([])
   expect(api.current!.pinnedNamespacesFor('empty')).toEqual([])
+})
+
+test('merges unsynced pins from storage before applying a toggle', () => {
+  localStorage.setItem(
+    PINNED_SCOPES_STORAGE_KEY,
+    JSON.stringify({ contexts: ['prod'], namespaces: { prod: ['payments'] } }),
+  )
+
+  act(() => api.current!.toggleContext('staging'))
+
+  const stored = JSON.parse(localStorage.getItem(PINNED_SCOPES_STORAGE_KEY)!)
+  expect(stored.contexts).toEqual(['prod', 'staging'])
+  expect(stored.namespaces).toEqual({ prod: ['payments'] })
 })

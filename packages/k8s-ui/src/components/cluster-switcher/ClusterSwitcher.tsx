@@ -341,7 +341,7 @@ export const ClusterSwitcher = forwardRef<ClusterSwitcherHandle, ClusterSwitcher
               groups.map((group, gi) => (
                 <div key={group.key || `g${gi}`}>
                   {gi > 0 && <div className="border-t border-theme-border-light my-1" />}
-                  {showGroupHeaders && group.label && (
+                  {(showGroupHeaders || group.key === '__pinned__') && group.label && (
                     <div className="px-3 py-1 bg-theme-elevated/60 border-b border-theme-border/60">
                       <span className="text-[11px] text-theme-text-secondary font-semibold">
                         {group.label}
