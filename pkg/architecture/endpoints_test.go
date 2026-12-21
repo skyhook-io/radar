@@ -922,3 +922,87 @@ func TestExtractHostCandidates_DedupeAndUpgradeWithin32Cap(t *testing.T) {
 		t.Fatalf("expected both repeat.prod.acme.io (upgraded key) and final.prod.acme.io (within 32-cap), got %+v", ep.Outbound)
 	}
 }
+
+func TestBuildEndpoints_DeclaredHostWithoutPathsRetainsDefaultBackend(t *testing.T) {
+	snap := Snapshot{
+		Workloads: []WorkloadInput{
+			{Kind: "Deployment", Namespace: "shop", Name: "web-a", Status: "healthy", PodLabels: map[string]string{"app": "web-a"}, Containers: []ContainerInput{{Name: "app", Image: "acme/a:v1"}}},
+			{Kind: "Deployment", Namespace: "shop", Name: "fallback", Status: "healthy", PodLabels: map[string]string{"app": "fallback"}, Containers: []ContainerInput{{Name: "app", Image: "acme/f:v1"}}},
+		},
+		Services: []ServiceInput{
+			{Namespace: "shop", Name: "web-a", Type: "ClusterIP", Selector: map[string]string{"app": "web-a"}},
+			{Namespace: "shop", Name: "fallback", Type: "ClusterIP", Selector: map[string]string{"app": "fallback"}},
+		},
+		Entries: []EntryInput{{
+			Group: "networking.k8s.io", Kind: "Ingress", Namespace: "shop", Name: "mixed",
+			Hosts: []string{"a.acme.io", "b.acme.io"},
+			Targets: []EntryTarget{
+				{Host: "a.acme.io", ServiceNamespace: "shop", ServiceName: "web-a", Port: 80, Protocol: "HTTPS", Path: "/"},
+				{Host: "", ServiceNamespace: "shop", ServiceName: "fallback", Port: 80, Protocol: "HTTPS"},
+			},
+			HasTLS: true,
+		}},
+	}
+
+	ep := BuildEndpoints(snap)
+	byHost := map[string]EndpointEntry{}
+	for _, e := range ep.Entries {
+		byHost[e.Host] = e
+	}
+	if _, ok := byHost["a.acme.io"]; !ok {
+		t.Fatalf("expected a.acme.io entry, got %+v", ep.Entries)
+	}
+	bEntry, ok := byHost["b.acme.io"]
+	if !ok || len(bEntry.Backends) != 1 || bEntry.Backends[0].ServiceName != "fallback" {
+		t.Fatalf("expected declared host b.acme.io to retain defaultBackend fallback, got %+v (ok=%v)", bEntry, ok)
+	}
+	if defEntry, ok := byHost[""]; !ok || len(defEntry.Backends) != 1 || defEntry.Backends[0].ServiceName != "fallback" {
+		t.Fatalf("expected hostless defaultBackend entry alongside named hosts, got %+v (ok=%v)", defEntry, ok)
+	}
+}
+
+func TestBuild_WildcardSelfHostWiresInClusterEdge(t *testing.T) {
+	snap := Snapshot{
+		Workloads: []WorkloadInput{
+			{
+				Kind: "Deployment", Namespace: "shop", Name: "checkout", Status: "healthy",
+				PodLabels: map[string]string{"app": "checkout"},
+				Containers: []ContainerInput{{
+					Name:  "app",
+					Image: "acme/checkout:v1",
+					Env:   []EnvInput{{Name: "PAYMENTS_API_URL", Value: "https://pay.acme.io"}},
+				}},
+			},
+			{
+				Kind: "Deployment", Namespace: "shop", Name: "payments", Status: "healthy",
+				PodLabels:  map[string]string{"app": "payments"},
+				Containers: []ContainerInput{{Name: "app", Image: "acme/payments:v1"}},
+			},
+		},
+		Services: []ServiceInput{
+			{Namespace: "shop", Name: "payments", Type: "ClusterIP", Selector: map[string]string{"app": "payments"}},
+		},
+		Entries: []EntryInput{{
+			Group: "networking.k8s.io", Kind: "Ingress", Namespace: "shop", Name: "wildcard-gw",
+			Hosts: []string{"*.acme.io"},
+			Targets: []EntryTarget{
+				{Host: "*.acme.io", ServiceNamespace: "shop", ServiceName: "payments", Port: 443, Protocol: "HTTPS"},
+			},
+			HasTLS: true,
+		}},
+	}
+
+	g := Build(snap)
+	foundInCluster := false
+	for _, e := range g.Edges {
+		if strings.Contains(e.Source, "checkout") && strings.Contains(e.Target, "payments") {
+			foundInCluster = true
+		}
+		if strings.HasPrefix(e.Target, "external/") {
+			t.Fatalf("wildcard self-host pay.acme.io must not become external edge: %+v", e)
+		}
+	}
+	if !foundInCluster {
+		t.Fatalf("expected inferred in-cluster edge checkout -> payments via wildcard Ingress *.acme.io, got edges: %+v", g.Edges)
+	}
+}

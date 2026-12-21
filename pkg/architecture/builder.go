@@ -1229,11 +1229,12 @@ func Build(snap Snapshot) *Graph {
 					}
 					continue
 				}
-				// If the URL points to an in-cluster Ingress/HTTPRoute hostname of another service,
-				// wire directly to that in-cluster target (instead of dropping or creating a fake External).
+				// If the URL points to an in-cluster Ingress/HTTPRoute hostname of another service
+				// (exact or single-label *.suffix wildcard), wire directly to that in-cluster target
+				// instead of dropping or creating a fake External.
 				candSignalsDep := envNameSignalsDependency(cand.envName) ||
 					(cand.configKey != "" && envNameSignalsDependency(normalizeConfigKeyToEnvName(cand.configKey)))
-				if targets := selfHostTargets[strings.ToLower(cand.host)]; len(targets) > 0 && len(targets) <= 3 && candSignalsDep {
+				if targets := lookupSelfHostTargets(cand.host, selfHostTargets); len(targets) > 0 && len(targets) <= 3 && candSignalsDep {
 					proto := protocolForPort(cand.port, cand.scheme)
 					if proto == "" {
 						proto = "HTTPS"

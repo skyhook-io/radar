@@ -1011,6 +1011,27 @@ func hostMatchesEntryHosts(host string, selfHosts map[string]bool) bool {
 	return false
 }
 
+// lookupSelfHostTargets returns the in-cluster target component IDs backing a declared
+// entry host, matching exact hostnames first and then single-label *.suffix wildcards.
+func lookupSelfHostTargets(host string, selfHostTargets map[string][]string) []string {
+	if len(selfHostTargets) == 0 {
+		return nil
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "*" {
+		return nil
+	}
+	if targets := selfHostTargets[h]; len(targets) > 0 {
+		return targets
+	}
+	if dot := strings.IndexByte(h, '.'); dot > 0 && dot < len(h)-1 {
+		if targets := selfHostTargets["*"+h[dot:]]; len(targets) > 0 {
+			return targets
+		}
+	}
+	return nil
+}
+
 // classifyOutboundHost validates an outbound host for /api/architecture/endpoints and
 // returns its hostScope ("public" or "private"). Tagged private DNS (.internal, .corp,
 // .ec2.internal, .local) is permitted ONLY when allowPrivateDNS is true (explicit

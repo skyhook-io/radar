@@ -979,8 +979,11 @@ func resolveServicePortForTargetPort(cache *k8s.ResourceCache, ns, svcName strin
 		return 0
 	}
 	if wantStr != "" {
+		// Per OpenShift Route v1 and Kubernetes EndpointPort semantics, a named
+		// Route targetPort resolves against EndpointPort names, which match the
+		// Service's port name (sp.Name), not the pod container port targetPort name.
 		for _, sp := range svc.Spec.Ports {
-			if sp.Name == wantStr || sp.TargetPort.StrVal == wantStr {
+			if sp.Name == wantStr {
 				return int(sp.Port)
 			}
 		}

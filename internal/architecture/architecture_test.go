@@ -964,15 +964,18 @@ func TestCollectDynamicEntries_TLSAndMultiPortGatewayAndOpenShiftTargetPort(t *t
 	))
 	cache := k8s.Current().ResourceCache()
 
-	// 1. OpenShift targetPort resolution (numeric pod port -> Service port, named Service port, named TargetPort, unresolved).
+	// 1. OpenShift targetPort resolution (numeric pod port -> Service port, named Service port, non-ServicePort container targetPort -> 0, unresolved).
 	if got := resolveServicePortForTargetPort(cache, "shop", "web-svc", int64(8080)); got != 80 {
 		t.Fatalf("numeric targetPort 8080 -> Service port = %d, want 80", got)
 	}
 	if got := resolveServicePortForTargetPort(cache, "shop", "web-svc", "http"); got != 80 {
 		t.Fatalf("named ServicePort 'http' -> Service port = %d, want 80", got)
 	}
-	if got := resolveServicePortForTargetPort(cache, "shop", "web-svc", "web-admin"); got != 9000 {
-		t.Fatalf("named TargetPort 'web-admin' -> Service port = %d, want 9000", got)
+	if got := resolveServicePortForTargetPort(cache, "shop", "web-svc", "admin"); got != 9000 {
+		t.Fatalf("named ServicePort 'admin' -> Service port = %d, want 9000", got)
+	}
+	if got := resolveServicePortForTargetPort(cache, "shop", "web-svc", "web-admin"); got != 0 {
+		t.Fatalf("pod container TargetPort name 'web-admin' must NOT match ServicePort name, got %d", got)
 	}
 	if got := resolveServicePortForTargetPort(cache, "shop", "web-svc", int64(9999)); got != 0 {
 		t.Fatalf("unresolved targetPort 9999 -> Service port = %d, want 0", got)

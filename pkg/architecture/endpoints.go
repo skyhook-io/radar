@@ -639,6 +639,14 @@ func BuildEndpoints(snap Snapshot) *EndpointsResponse {
 		}
 
 		if len(distinctHosts) > 0 {
+			var hostlessTargets []EntryTarget
+			if hasPerHostTargets {
+				for _, t := range entry.Targets {
+					if strings.TrimSpace(t.Host) == "" {
+						hostlessTargets = append(hostlessTargets, t)
+					}
+				}
+			}
 			for _, h := range distinctHosts {
 				var matchedTargets []EntryTarget
 				if hasPerHostTargets {
@@ -648,24 +656,17 @@ func BuildEndpoints(snap Snapshot) *EndpointsResponse {
 							matchedTargets = append(matchedTargets, t)
 						}
 					}
+					if len(matchedTargets) == 0 && len(hostlessTargets) > 0 {
+						matchedTargets = hostlessTargets
+					}
 				} else {
 					matchedTargets = entry.Targets
 				}
-				if len(matchedTargets) > 0 {
-					emitEntry(h, matchedTargets)
-				}
+				emitEntry(h, matchedTargets)
 			}
 			// Preserve hostless defaultBackend / catch-all targets alongside named host rules.
-			if hasPerHostTargets {
-				var hostlessTargets []EntryTarget
-				for _, t := range entry.Targets {
-					if strings.TrimSpace(t.Host) == "" {
-						hostlessTargets = append(hostlessTargets, t)
-					}
-				}
-				if len(hostlessTargets) > 0 {
-					emitEntry("", hostlessTargets)
-				}
+			if len(hostlessTargets) > 0 {
+				emitEntry("", hostlessTargets)
 			}
 		} else if len(entry.Targets) > 0 {
 			emitEntry("", entry.Targets)
