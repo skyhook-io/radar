@@ -186,6 +186,9 @@ export type ApplicationView = "overview" | "deploys" | "topology" | "history";
 
 /** A built-in view, or the id of one of the host's `extraViews`. */
 export type ApplicationDetailView = ApplicationView | (string & {});
+// Hosts with extraViews pass this callback. Consumers that compile this source
+// without strictNullChecks can't narrow the props union to it, hence the casts.
+type SelectDetailView = (view: ApplicationDetailView, options?: { replace?: boolean }) => void;
 
 /** A host-supplied app tab. Extra tabs follow the built-ins and Cost by default, before `viewOrder` is applied. */
 export interface ApplicationExtraView {
@@ -609,7 +612,7 @@ export function ApplicationDetail({
   const setView = useCallback(
     (view: ApplicationDetailView) => {
       setInternalCostSelected(false);
-      if (extraViews && onSelectView) onSelectView(view);
+      if (extraViews && onSelectView) (onSelectView as SelectDetailView)(view);
       else if (onSelectView && isBuiltInApplicationView(view)) onSelectView(view);
       else if (!onSelectView) {
         if (waitingForWorkload) onSelectWorkload?.(null);
@@ -693,7 +696,7 @@ export function ApplicationDetail({
       return;
     }
     if (selectedWorkload || costSelected || !resolvedView || resolvedView === requestedView) return;
-    if (extraViews && onSelectView) onSelectView(resolvedView, { replace: true });
+    if (extraViews && onSelectView) (onSelectView as SelectDetailView)(resolvedView, { replace: true });
     else if (onSelectView && isBuiltInApplicationView(resolvedView)) onSelectView(resolvedView, { replace: true });
     else if (!onSelectView) setInternalView(resolvedView);
   }, [costSelected, extraViews, hostKeyIsStale, onSelectView, onSelectWorkload, requestedView, resolvedView, selectedWorkload, selectedWorkloadKey, unavailable, selectionLoading]);
