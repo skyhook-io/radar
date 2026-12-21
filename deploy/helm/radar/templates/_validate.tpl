@@ -884,8 +884,12 @@ error. Radar checks its own addresses fully at startup.
 {{- if $hub.userinfo -}}
 {{- $errs = append $errs "cloud.hubURL must not include credentials" -}}
 {{- end -}}
-{{- if not (has $hub.path (list "" "/")) -}}
-{{- $errs = append $errs "cloud.hubURL must not include a path: use the Hub's address only, like https://hub.example.com" -}}
+{{- /* A Hub can be served under a path, such as https://example.com/hub. */ -}}
+{{- $hubPath := regexReplaceAll "/+$" $hub.path "" -}}
+{{- if or (not (regexMatch "^(/[A-Za-z0-9._~-]+)*$" $hubPath)) (regexMatch "(^|/)\\.{1,2}(/|$)" $hubPath) -}}
+{{- $errs = append $errs "cloud.hubURL has a path Radar can't use: each part may contain only letters, digits, \".\", \"_\", \"~\" and \"-\"" -}}
+{{- else if hasSuffix "/api" $hubPath -}}
+{{- $errs = append $errs "cloud.hubURL must not end in /api: use the Hub's address, like https://hub.example.com" -}}
 {{- end -}}
 {{- if or $hub.query $hub.fragment -}}
 {{- $errs = append $errs "cloud.hubURL must not include a query string or fragment" -}}

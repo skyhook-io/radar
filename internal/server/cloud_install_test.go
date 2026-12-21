@@ -1168,3 +1168,19 @@ func TestCloudInstallCanceledPrepareDoesNotRelabelTheNextFlow(t *testing.T) {
 		t.Fatalf("new flow after both finished = %+v", st)
 	}
 }
+
+func TestSameHubOriginComparesThePath(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"https://api.example", "https://api.example:443/", true},
+		{"https://example.com/hub", "https://example.com:443/hub/", true},
+		{"https://example.com/hub", "https://example.com", false},
+		{"https://example.com/hub", "https://example.com/other", false},
+	} {
+		if got := sameHubOrigin(tc.a, tc.b); got != tc.want {
+			t.Errorf("sameHubOrigin(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
