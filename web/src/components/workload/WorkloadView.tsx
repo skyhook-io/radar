@@ -138,6 +138,8 @@ import { isOpenCostWorkloadKind } from '../cost/kinds'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { getApiBase } from '../../api/config'
+import { hasOpenObserveLinks, useOpenObserveLinks } from './useOpenObserveLinks'
+import { WithStoredLogs } from '../logs/WithStoredLogs'
 import {
   supportsWorkloadSource,
   toWorkloadSourceState,
@@ -1497,6 +1499,7 @@ export function WorkloadView({
     [servingRefs, servingQueries],
   )
 
+  const { links: openObserveLinks, isLoading: openObserveLinksLoading } = useOpenObserveLinks({ kind: apiKind, namespace, name, enabled: hasOpenObserveLinks(apiKind, resource?.apiVersion) })
   const detailSlots = resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace, kagentWorkspace })
   return (
     <SecretRevealProvider value={revealSecret}>
@@ -1578,6 +1581,7 @@ export function WorkloadView({
         renderLogsTab={(props) => (
           <LogsTabContent
             {...props}
+            storedLogsHref={openObserveLinks?.logs}
             replicaSetLogs={baseActionsBarProps.replicaSetLogs || (baseActionsBarProps.replicaSetLogTab && props.pods.length === 0)}
             resourceLoading={resourceLoading}
             resourceError={resourceError}
@@ -1588,6 +1592,9 @@ export function WorkloadView({
           />
         )}
         {...detailSlots}
+        externalLinks={openObserveLinks?.traces ? [{ label: 'OpenObserve traces', href: openObserveLinks.traces, description: 'Traces from the last hour, in OpenObserve' }] : undefined}
+        hasStoredLogs={!!openObserveLinks?.logs}
+        storedLogsLoading={openObserveLinksLoading}
         breadcrumb={rest.breadcrumb ?? detailSlots.breadcrumb}
         onSelectTopologyMember={batchExecution && batchKind === 'JobSet' ? handleSelectTopologyMember : undefined}
         renderExpandedOverview={({ kind: k, apiKind, namespace: ns, name: n, resource: res, leadContent }) =>
@@ -1933,25 +1940,11 @@ const SCHEDULED_LOG_KINDS = new Set([
   'JobSet',
 ])
 
-function LogsTabContent({
-  replicaSetLogs,
-  kind,
-  apiKind,
-  group,
-  namespace,
-  name,
-  resource,
-  pods,
-  selectedPod,
-  onSelectPod,
-  initialContainer,
-  onConsumeInitialContainer,
-  selectedRunKey,
-  onSelectRun,
-  viewNamespaces,
-  resourceLoading,
-  resourceError,
-}: {
+function LogsTabContent({ storedLogsHref, ...props }: LogSourceProps & { storedLogsHref?: string }) {
+  return <WithStoredLogs href={storedLogsHref}><LogSource {...props} /></WithStoredLogs>
+}
+
+interface LogSourceProps {
   replicaSetLogs: boolean
   kind: string
   apiKind: string
@@ -1969,7 +1962,27 @@ function LogsTabContent({
   viewNamespaces: string[]
   resourceLoading: boolean
   resourceError: Error | null
-}) {
+}
+
+function LogSource({
+  replicaSetLogs,
+  kind,
+  apiKind,
+  group,
+  namespace,
+  name,
+  resource,
+  pods,
+  selectedPod,
+  onSelectPod,
+  initialContainer,
+  onConsumeInitialContainer,
+  selectedRunKey,
+  onSelectRun,
+  viewNamespaces,
+  resourceLoading,
+  resourceError,
+}: LogSourceProps) {
   if (SCHEDULED_LOG_KINDS.has(kind) && supportsBatchExecution(kind, apiKind, group, resource?.apiVersion)) {
     return (
       <div className="h-full">

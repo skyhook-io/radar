@@ -144,7 +144,12 @@ func (a *Activator) ApplyConfig(t Target, cfg *config.OpenObserveConfig) {
 		return
 	}
 	a.disableLocked()
-	a.metrics.SetSourceNote(nil)
+	// Until the UID is read, the context name is the only hint of a match.
+	var note *prom.MetricsSource
+	if savedFromContext(*cfg, t.Context) {
+		note = &prom.MetricsSource{Kind: "openobserve", Via: "local", Warning: checkingNote, Pending: true}
+	}
+	a.metrics.SetSourceNote(note)
 	go func() {
 		defer a.finished()
 		a.matchAfterUID(gen, t, *cfg, false)

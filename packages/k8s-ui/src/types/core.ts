@@ -255,6 +255,7 @@ export interface FeatureCapabilities {
   datadogAgentPresence?: boolean
   openobserveCollectorPresence?: boolean
   openobserveLocalSetup?: boolean
+  openobserveLinks?: boolean
   resourceReadCoverage?: boolean
   searchCoverage?: boolean
  applicationEvidence?: boolean

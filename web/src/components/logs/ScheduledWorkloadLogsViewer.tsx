@@ -3,6 +3,7 @@ import { Loader2, Terminal } from 'lucide-react'
 import { clsx } from 'clsx'
 import { useWorkloadRuns, useResource, type WorkloadRun } from '../../api/client'
 import { WorkloadLogsViewer } from './WorkloadLogsViewer'
+import { StoredLogsAction } from './WithStoredLogs'
 import { pickDefaultRun, selectedRunMissing, workloadRunKey } from '../execution/BatchExecutionView'
 import { runStateLabel } from '../execution/runState'
 
@@ -106,6 +107,7 @@ function ScheduledWorkloadLogsContent({ kind, namespace, name, selectedRunKey, o
       <div className="flex h-full flex-col items-center justify-center gap-2 text-theme-text-tertiary">
         <Terminal className="h-8 w-8" />
         <span>{memberCollection ? 'No child Jobs found' : 'No retained runs found'}</span>
+        <StoredLogsAction />
       </div>
     )
   }

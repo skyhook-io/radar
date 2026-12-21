@@ -4,7 +4,7 @@ import type { IntegrationKind } from './LocalConnectionSettings'
 const metricsKeys = new Set([
   'workload-metrics', 'substrate-health', 'dashboard',
   'traffic-sources', 'traffic-flows', 'traffic-source-active', 'traffic-connection',
-  'gpu-telemetry', 'gpu-advisory',
+  'gpu-telemetry', 'gpu-advisory', 'openobserve-links',
 ])
 const cnpgMetricsKeys = ['history', 'fleet-metrics', 'storage', 'disk']
 const argoKeys = new Set([
