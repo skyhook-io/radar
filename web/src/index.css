@@ -337,6 +337,142 @@ html.radar-custom-titlebar .fixed.top-0:not([data-radar-titlebar]) {
   animation-timing-function: ease-in;
 }
 
+/* View Transitions: Architecture <-> scoped K8s objects zoom dive.
+   Follows Material Container Transform Fade-Through choreography:
+   - Enter: 300ms fast-out-slow-in; old fades out quickly (0%->42%) while zooming
+     5.5x around the clicked node so neighboring cards fly off-screen without ghosting;
+     new K8s objects emerge from inside the node (0.38x->1x) fading in cleanly (18%->62%).
+   - Return: 250ms (asymmetrically snappier); K8s objects collapse toward the node
+     while Architecture pulls back into place with cached layout (zero flash). */
+html[data-arch-transition] .arch-k8s-transition-pane {
+  view-transition-name: arch-k8s-canvas;
+}
+
+html[data-arch-transition]::view-transition-group(arch-k8s-canvas) {
+  overflow: clip;
+  animation-duration: 300ms;
+  animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+
+html[data-arch-transition="zoom-out"]::view-transition-group(arch-k8s-canvas) {
+  animation-duration: 250ms;
+}
+
+html[data-arch-transition]::view-transition-old(arch-k8s-canvas),
+html[data-arch-transition]::view-transition-new(arch-k8s-canvas) {
+  mix-blend-mode: normal;
+  transform-origin: var(--arch-zoom-x, 50%) var(--arch-zoom-y, 50%);
+  animation-duration: 300ms;
+  animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+  animation-fill-mode: both;
+}
+
+html[data-arch-transition="zoom-out"]::view-transition-old(arch-k8s-canvas),
+html[data-arch-transition="zoom-out"]::view-transition-new(arch-k8s-canvas) {
+  animation-duration: 250ms;
+}
+
+@keyframes arch-k8s-dive-in-old {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  42% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(5.5);
+  }
+}
+
+@keyframes arch-k8s-dive-in-new {
+  0% {
+    opacity: 0;
+    transform: scale(0.38);
+  }
+  18% {
+    opacity: 0;
+  }
+  62% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes arch-k8s-dive-out-old {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  45% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.38);
+  }
+}
+
+@keyframes arch-k8s-dive-out-new {
+  0% {
+    opacity: 0;
+    transform: scale(5.5);
+  }
+  22% {
+    opacity: 0;
+  }
+  72% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes arch-k8s-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes arch-k8s-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+html[data-arch-transition="zoom-in"]::view-transition-old(arch-k8s-canvas) {
+  animation-name: arch-k8s-dive-in-old;
+}
+html[data-arch-transition="zoom-in"]::view-transition-new(arch-k8s-canvas) {
+  animation-name: arch-k8s-dive-in-new;
+}
+
+html[data-arch-transition="zoom-out"]::view-transition-old(arch-k8s-canvas) {
+  z-index: 2;
+  animation-name: arch-k8s-dive-out-old;
+}
+html[data-arch-transition="zoom-out"]::view-transition-new(arch-k8s-canvas) {
+  z-index: 1;
+  animation-name: arch-k8s-dive-out-new;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-arch-transition]::view-transition-old(arch-k8s-canvas) {
+    animation-name: arch-k8s-fade-out;
+    animation-duration: 140ms;
+    animation-timing-function: ease-out;
+  }
+  html[data-arch-transition]::view-transition-new(arch-k8s-canvas) {
+    animation-name: arch-k8s-fade-in;
+    animation-duration: 140ms;
+    animation-timing-function: ease-out;
+  }
+}
+
 @keyframes fade-in-up {
   from {
     opacity: 0;

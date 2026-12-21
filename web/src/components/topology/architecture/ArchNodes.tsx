@@ -9,6 +9,7 @@ import {
   Globe,
   GripVertical,
   Layers,
+  Network,
   Server,
   Shield,
 } from 'lucide-react'
@@ -27,6 +28,7 @@ import {
   statusDotClass,
 } from './constants'
 import type { DomainLensRollup } from './semanticZoom'
+import { isExternalArchNode } from './archK8sScope'
 
 export function NodeIcon({ layer, tech }: { layer: ArchLayer; tech?: string }) {
   const cls = 'w-4 h-4 shrink-0 text-theme-text-secondary'
@@ -48,6 +50,47 @@ export interface ArchFlowNodeData extends Record<string, unknown> {
   selected: boolean
   lensDeco?: ArchLensNodeDecoration
   quietLinesActive?: boolean
+  onInspectK8s?: (node: ArchNode) => void
+}
+
+function CardK8sExpandButton({
+  arch,
+  selected,
+  onInspectK8s,
+  insetRight = 'right-2',
+}: {
+  arch: ArchNode
+  selected: boolean
+  onInspectK8s?: (node: ArchNode) => void
+  insetRight?: string
+}) {
+  if (!onInspectK8s || isExternalArchNode(arch)) return null
+  return (
+    <div
+      className={clsx(
+        'absolute bottom-1.5 z-10 transition-opacity duration-150 [.arch-macro-lod_&]:hidden',
+        insetRight,
+        selected
+          ? 'opacity-100 pointer-events-auto'
+          : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto',
+      )}
+    >
+      <button
+        type="button"
+        aria-label={`Inspect K8s objects for ${arch.name}`}
+        onMouseDown={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation()
+          onInspectK8s(arch)
+        }}
+        className="nodrag nopan inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-skyhook-500/45 bg-theme-surface/95 backdrop-blur-sm shadow-theme-sm text-[10px] font-medium text-accent-text hover:bg-skyhook-600 hover:text-white hover:border-skyhook-600 transition-colors"
+      >
+        <Network className="w-2.5 h-2.5 shrink-0" />
+        <span>K8s</span>
+      </button>
+    </div>
+  )
 }
 
 function lensRingClass(ring?: ArchLensNodeDecoration['ring']): string {
@@ -130,8 +173,8 @@ function ArchExtraBadge({
   )
 }
 
-function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
-  const { arch, dimmed, highlighted, selected, lensDeco, quietLinesActive } = data
+export function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
+  const { arch, dimmed, highlighted, selected, lensDeco, quietLinesActive, onInspectK8s } = data
   const replicas =
     arch.desiredReplicas && arch.desiredReplicas > 0
       ? `${arch.readyReplicas ?? 0}/${arch.desiredReplicas}`
@@ -163,13 +206,14 @@ function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
     return (
       <div
         className={clsx(
-          'arch-bloom-in w-[296px] min-h-[70px] rounded-[32px] border-[1.5px] px-3.5 py-2 transition-all cursor-pointer select-none flex items-center gap-2.5',
+          'arch-bloom-in relative group w-[296px] min-h-[70px] rounded-[32px] border-[1.5px] px-3.5 py-2 transition-all cursor-pointer select-none flex items-center gap-2.5',
           'bg-indigo-50/90 dark:bg-indigo-950/60 border-indigo-400/75 dark:border-indigo-400/55',
           selected && 'border-indigo-500',
           stateRing,
           dimmed && 'opacity-25',
         )}
       >
+        <CardK8sExpandButton arch={arch} selected={selected} onInspectK8s={onInspectK8s} insetRight="right-4" />
         <Handle
           type="source"
           position={Position.Right}
@@ -246,13 +290,14 @@ function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
     return (
       <div
         className={clsx(
-          'arch-bloom-in relative w-[244px] min-h-[78px] rounded-t-[20px] rounded-b-[16px] border-[1.5px] overflow-hidden transition-all cursor-pointer select-none',
+          'arch-bloom-in relative group w-[244px] min-h-[78px] rounded-t-[20px] rounded-b-[16px] border-[1.5px] overflow-hidden transition-all cursor-pointer select-none',
           'bg-emerald-50/85 dark:bg-emerald-950/45 border-emerald-500/65 dark:border-emerald-400/55',
           selected && 'border-emerald-500',
           stateRing,
           dimmed && 'opacity-25',
         )}
       >
+        <CardK8sExpandButton arch={arch} selected={selected} onInspectK8s={onInspectK8s} />
         <Handle
           type="target"
           position={Position.Left}
@@ -310,13 +355,14 @@ function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
     return (
       <div
         className={clsx(
-          'arch-bloom-in w-[244px] min-h-[74px] rounded-lg border-[1.5px] border-dashed border-l-[4px] [border-left-style:solid] px-3 py-2 transition-all cursor-pointer select-none',
+          'arch-bloom-in relative group w-[244px] min-h-[74px] rounded-lg border-[1.5px] border-dashed border-l-[4px] [border-left-style:solid] px-3 py-2 transition-all cursor-pointer select-none',
           'bg-amber-50/80 dark:bg-amber-950/35 border-amber-500/60 dark:border-amber-400/50 border-l-amber-500',
           selected && 'border-amber-500',
           stateRing,
           dimmed && 'opacity-25',
         )}
       >
+        <CardK8sExpandButton arch={arch} selected={selected} onInspectK8s={onInspectK8s} />
         <Handle
           type="target"
           position={Position.Left}
@@ -374,12 +420,13 @@ function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
     return (
       <div
         className={clsx(
-          'arch-bloom-in w-[244px] min-h-[72px] rounded-lg border border-dashed border-slate-400/70 dark:border-slate-500/65 border-l-[3px] border-l-slate-400 dark:border-l-slate-500 bg-theme-well/95 px-3 py-2 transition-all cursor-pointer select-none',
+          'arch-bloom-in relative group w-[244px] min-h-[72px] rounded-lg border border-dashed border-slate-400/70 dark:border-slate-500/65 border-l-[3px] border-l-slate-400 dark:border-l-slate-500 bg-theme-well/95 px-3 py-2 transition-all cursor-pointer select-none',
           selected && 'border-skyhook-500',
           stateRing,
           dimmed && 'opacity-25',
         )}
       >
+        <CardK8sExpandButton arch={arch} selected={selected} onInspectK8s={onInspectK8s} />
         <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-slate-400 !border-theme-surface" />
         <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-slate-400 !border-theme-surface" />
         <div className="flex items-start justify-between gap-2">
@@ -433,7 +480,7 @@ function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
   return (
     <div
       className={clsx(
-        'arch-bloom-in w-[244px] min-h-[74px] rounded-xl border border-l-[4px] border-l-skyhook-500 bg-theme-surface px-3 py-2 transition-all cursor-pointer select-none',
+        'arch-bloom-in relative group w-[244px] min-h-[74px] rounded-xl border border-l-[4px] border-l-skyhook-500 bg-theme-surface px-3 py-2 transition-all cursor-pointer select-none',
         selected
           ? 'border-skyhook-500'
           : highlighted
@@ -443,6 +490,7 @@ function ArchComponentNode({ data }: NodeProps<Node<ArchFlowNodeData>>) {
         dimmed && 'opacity-25',
       )}
     >
+      <CardK8sExpandButton arch={arch} selected={selected} onInspectK8s={onInspectK8s} />
       <Handle
         type="target"
         position={Position.Left}

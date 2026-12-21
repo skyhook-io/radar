@@ -594,6 +594,8 @@ interface K8sResourceNodeProps {
     status: HealthStatus;
     nodeData: Record<string, unknown>;
     selected?: boolean;
+    /** Subtle seed-anchor ring when drilling into a component from Architecture. */
+    anchored?: boolean;
     /** Hover-focus: when a sibling workload is focused, non-members dim. */
     dimmed?: boolean
     onExpand?: (nodeId: string) => void
@@ -608,7 +610,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
   data,
   id,
 }: K8sResourceNodeProps) {
-  const { kind, name, status, nodeData, selected, dimmed, onExpand, onCollapse, isExpanded, onToggleReplicaSets } = data
+  const { kind, name, status, nodeData, selected, anchored, dimmed, onExpand, onCollapse, isExpanded, onToggleReplicaSets } = data
   // Cluster Audit findings joined onto this node by the host (web/ enriches each
   // node's data by auditKey). The host only counts "badge-worthy" findings —
   // reference-integrity / lifecycle, "this resource is actually broken" — not the
@@ -700,6 +702,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
           "relative rounded-lg overflow-hidden transition-opacity duration-150",
           "bg-theme-surface topology-node-card",
           selected && "topology-node-selected",
+          !selected && anchored && "topology-node-anchor",
           !selected && dimmed && "opacity-30",
           isSmallNode && !dimmed && "opacity-90",
           // Status bar via CSS pseudo-element (defined in index.css)

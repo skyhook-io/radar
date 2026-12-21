@@ -34,6 +34,8 @@ import type {
 } from '../architectureTypes'
 import { edgeKindDisplay, roleDisplayName, statusDotClass } from './constants'
 import { NodeIcon } from './ArchNodes'
+import { ArchK8sAnatomySection } from './ArchK8sAnatomy'
+import { isExternalArchNode } from './archK8sScope'
 
 interface ArchConnectionEntry {
   edge: ArchEdge
@@ -62,7 +64,7 @@ export function ArchInspectorPanel({
   onCloseNode,
   onCloseEdge,
   onOpenResourceDrawer,
-  onViewInResources,
+  onInspectK8sGraph,
   onSelectPeerNode,
   onFoldBackInfraNode,
   onSetEgoFocalId,
@@ -82,7 +84,7 @@ export function ArchInspectorPanel({
   onCloseNode: () => void
   onCloseEdge: () => void
   onOpenResourceDrawer: (kind: string, namespace: string | undefined, name: string, group?: string) => void
-  onViewInResources?: (target: { kind: string; namespace?: string; name: string; group?: string }) => void
+  onInspectK8sGraph?: (node: ArchNode) => void
   onSelectPeerNode?: (node: ArchNode) => void
   onFoldBackInfraNode?: (nodeId: string) => void
   onSetEgoFocalId: (nodeId: string) => void
@@ -147,6 +149,15 @@ export function ArchInspectorPanel({
                 {selectedNode.reason}
               </p>
             </div>
+
+            {/* Structured K8s Resources mini-tree + above-the-fold Inspect K8s Graph CTA */}
+            {!isExternalArchNode(selectedNode) && (
+              <ArchK8sAnatomySection
+                node={selectedNode}
+                onOpenResourceDrawer={onOpenResourceDrawer}
+                onInspectK8sGraph={onInspectK8sGraph}
+              />
+            )}
 
             {/* Deployed by / container details */}
             {(selectedNode.provenance?.managedBy ||
@@ -316,75 +327,6 @@ export function ArchInspectorPanel({
                     </Tooltip>
                   ))}
                 </div>
-              </div>
-            )}
-
-            {/* Grouped / underlying K8s resources + View in Resources deep-link */}
-            {((selectedNode.members && selectedNode.members.length > 0) ||
-              (onViewInResources && selectedNode.layer !== 'external' && selectedNode.kind !== 'External')) && (
-              <div className="space-y-1.5">
-                {selectedNode.members && selectedNode.members.length > 0 && (
-                  <>
-                    <div className="text-[11px] font-medium text-theme-text-secondary">
-                      {selectedNode.members.length > 1
-                        ? `Combined resources (${selectedNode.members.length})`
-                        : 'Open in Kubernetes'}
-                    </div>
-                    <div className="space-y-1">
-                      {selectedNode.members.map((m) => (
-                        <button
-                          key={`${m.group ?? ''}/${m.kind}/${m.namespace ?? ''}/${m.name}`}
-                          type="button"
-                          onClick={() => onOpenResourceDrawer(m.kind, m.namespace, m.name, m.group)}
-                          className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-theme-well hover:bg-theme-hover text-left transition-colors"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[11px] font-medium text-theme-text-primary truncate">
-                              {m.name}
-                            </div>
-                            <div className="text-[10px] text-theme-text-tertiary">
-                              {m.kind}
-                              {m.variant ? ` · ${m.variant}` : ''}
-                            </div>
-                          </div>
-                          <ExternalLink className="w-3 h-3 text-theme-text-tertiary shrink-0" />
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-                {onViewInResources && selectedNode.layer !== 'external' && selectedNode.kind !== 'External' && (
-                  <Tooltip
-                    content="Switch to Resources view centered on this workload's Services, ReplicaSets, Pods, and ConfigMaps"
-                    position="top"
-                    wrapperClassName="w-full block"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const members = selectedNode.members ?? []
-                        const sev: Record<string, number> = { unhealthy: 3, degraded: 2, healthy: 1, neutral: 0 }
-                        const primary =
-                          members.length > 1
-                            ? [...members].sort((a, b) => (sev[b.status ?? 'neutral'] ?? 0) - (sev[a.status ?? 'neutral'] ?? 0))[0]
-                            : members[0]
-                        onViewInResources({
-                          kind: primary?.kind ?? selectedNode.kind,
-                          namespace: primary?.namespace ?? selectedNode.namespace,
-                          name: primary?.name ?? selectedNode.name,
-                          group: primary?.group,
-                        })
-                      }}
-                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-theme-border bg-theme-surface hover:border-skyhook-500/60 hover:bg-theme-hover text-[11px] font-medium text-accent-text transition-colors"
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <Network className="w-3.5 h-3.5 shrink-0" />
-                        View in Resources
-                      </span>
-                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                    </button>
-                  </Tooltip>
-                )}
               </div>
             )}
 

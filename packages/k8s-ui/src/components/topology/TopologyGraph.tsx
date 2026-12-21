@@ -373,6 +373,8 @@ interface TopologyGraphProps {
   hideGroupHeader?: boolean
   onNodeClick: (node: TopologyNode) => void
   selectedNodeId?: string
+  /** Non-group node IDs to highlight with a calm anchor ring and lifted z-index when no node is explicitly selected (selectedNodeId takes precedence). */
+  anchorNodeIds?: ReadonlySet<string>
   /** Show image export button in controls. Default: true */
   showExportButton?: boolean
   /** Saves an exported image instead of a browser download (desktop app). */
@@ -400,6 +402,8 @@ interface TopologyGraphProps {
   onToggleReplicaSets?: (ownerID: string) => void
   /** Padding reserved around fit-to-view operations for overlaid UI. */
   fitViewPadding?: FitViewOptions['padding']
+  /** Fired once after the initial fitView settles for a newly populated graph (used by View Transitions to capture laid-out frames). */
+  onGraphVisualReady?: () => void
   /** Host overlay content (e.g. a search + controls row), stacked above the
    *  topology's own status banners in the overlay bar. */
   children?: ReactNode
@@ -524,6 +528,7 @@ export function TopologyGraph({
   hideGroupHeader = false,
   onNodeClick,
   selectedNodeId,
+  anchorNodeIds,
   showExportButton = true,
   onDownloadBlob,
   paused = false,
@@ -537,6 +542,7 @@ export function TopologyGraph({
   onNodeHover,
   onToggleReplicaSets,
   fitViewPadding = 0.15,
+  onGraphVisualReady,
   children,
 }: TopologyGraphProps) {
   const isTrafficView = viewMode === 'traffic'
@@ -1073,27 +1079,28 @@ export function TopologyGraph({
   )
   const handleNodeMouseLeave = useCallback(() => onNodeHover?.(null), [onNodeHover])
 
-  // Update selected state - only update nodes that actually changed
+  // Update selected & anchor-highlight state - only update nodes that actually changed
   useEffect(() => {
     setNodes(nds => {
       let changed = false
       const updated = nds.map(node => {
+        if (node.type === 'group') return node
         const shouldBeSelected = node.id === selectedNodeId
+        const shouldBeAnchored = !selectedNodeId && Boolean(anchorNodeIds?.has(node.id))
         const isCurrentlySelected = node.data?.selected ?? false
-        // Only act on the select/deselect transition. Don't touch zIndex
-        // otherwise — a blanket compare would fight the layout's group zIndex
-        // (-1) every render and loop (React #185). Groups are never selectable,
-        // so they never enter here and keep their layout zIndex.
-        if (shouldBeSelected !== isCurrentlySelected) {
+        const isCurrentlyAnchored = node.data?.anchored ?? false
+        // Only act on actual transitions so group zIndex (-1) is never touched.
+        if (shouldBeSelected !== isCurrentlySelected || shouldBeAnchored !== isCurrentlyAnchored) {
           changed = true
           return {
             ...node,
-            // Lift the selected leaf above its siblings (default z 0) so its
-            // outline+glow isn't painted over; restore default on deselect.
-            zIndex: shouldBeSelected ? 10 : undefined,
+            // Lift selected (10) or anchored (5) leaf above siblings so its
+            // outline isn't painted over; restore default on clear.
+            zIndex: shouldBeSelected ? 10 : shouldBeAnchored ? 5 : undefined,
             data: {
               ...node.data,
               selected: shouldBeSelected,
+              anchored: shouldBeAnchored,
             },
           }
         }
@@ -1101,10 +1108,10 @@ export function TopologyGraph({
       })
       return changed ? updated : nds // Return same array if nothing changed
     })
-    // `nodes` is a dep so selection re-applies after a relayout introduces the
+    // `nodes` is a dep so selection/anchor re-applies after a relayout introduces the
     // target node (e.g. search expands a collapsed group). Safe from loops: the
     // functional update returns the same array ref when nothing changed.
-  }, [selectedNodeId, setNodes, nodes])
+  }, [selectedNodeId, anchorNodeIds, setNodes, nodes])
 
   // Hover-focus dim (application graph): when a workload is focused, dim every
   // resource node not owned by it. A pure data toggle on the existing nodes —
@@ -1418,6 +1425,7 @@ export function TopologyGraph({
           onFocusConsumed={onFocusConsumed}
           onRequestExpandForNode={expandGroupForNode}
           fitViewPadding={fitViewPadding}
+          onGraphVisualReady={onGraphVisualReady}
         />
       </ReactFlow>
     </ReactFlowProvider>
@@ -1498,6 +1506,7 @@ function ViewportController({
   onFocusConsumed,
   onRequestExpandForNode,
   fitViewPadding,
+  onGraphVisualReady,
 }: {
   viewMode: string
   layoutRetryCount: number
@@ -1509,9 +1518,12 @@ function ViewportController({
   onFocusConsumed?: (nonce: number) => void
   onRequestExpandForNode?: (nodeId: string) => boolean
   fitViewPadding: FitViewOptions['padding']
+  onGraphVisualReady?: () => void
 }) {
   const { fitView, zoomIn, zoomOut, setViewport, getViewport, getInternalNode, setCenter } = useReactFlow()
   const nodes = useNodes() // Reactive hook to watch node changes
+  const onGraphVisualReadyRef = useRef(onGraphVisualReady)
+  onGraphVisualReadyRef.current = onGraphVisualReady
 
   // Pan/zoom the viewport so a single node is centered.
   const centerOnNode = useCallback((nodeId: string): boolean => {
@@ -1528,6 +1540,7 @@ function ViewportController({
   const prevFitViewCounterRef = useRef(fitViewCounter)
   const prevFocusNonceRef = useRef<number>(0)
   const prevNodesLengthRef = useRef(0)
+  const pendingInitialFitRef = useRef(false)
 
   // Topology keyboard shortcuts
   useRegisterShortcuts([
@@ -1600,8 +1613,18 @@ function ViewportController({
   // Fit view only on intentional changes: initial load, namespace/view switch, explicit retry.
   // Background topology updates (new pods, status changes) must NOT trigger fitView —
   // doing so would cause the viewport to zoom/pan every few seconds in active clusters.
+  // Preserves `pendingInitialFitRef` across cleanup so a nodes.length change before the
+  // scheduled fit executes (or in a background tab) never silently drops the initial fit.
   useEffect(() => {
-    const nodesJustPopulated = prevNodesLengthRef.current === 0 && nodes.length > 0
+    const hasPendingFocus = Boolean(
+      focusNodeId && focusNonce > 0 && focusNonce !== prevFocusNonceRef.current,
+    )
+    if (nodes.length === 0) {
+      pendingInitialFitRef.current = false
+    } else if (prevNodesLengthRef.current === 0 && !hasPendingFocus) {
+      pendingInitialFitRef.current = true
+    }
+
     const viewModeChanged = viewMode !== prevViewModeRef.current
     const retryRequested = layoutRetryCount !== prevRetryCountRef.current
     const fitViewRequested = fitViewCounter !== prevFitViewCounterRef.current
@@ -1611,18 +1634,32 @@ function ViewportController({
     prevRetryCountRef.current = layoutRetryCount
     prevFitViewCounterRef.current = fitViewCounter
 
-    const hasPendingFocus = Boolean(
-      focusNodeId && focusNonce > 0 && focusNonce !== prevFocusNonceRef.current,
-    )
-    if ((nodesJustPopulated && !hasPendingFocus) || viewModeChanged || retryRequested || fitViewRequested) {
-      const timeoutId = setTimeout(() => {
-        fitView({
-          padding: fitViewPadding,
-          duration: nodesJustPopulated ? 0 : VIEWPORT_ANIMATION_DURATION,
+    const needsInitialFit = pendingInitialFitRef.current && nodes.length > 0 && !hasPendingFocus
+    if (needsInitialFit || viewModeChanged || retryRequested || fitViewRequested) {
+      let cancelled = false
+      let rafId = 0
+      const runFit = () => {
+        if (cancelled) return
+        const isInitialFit = pendingInitialFitRef.current && nodes.length > 0
+        pendingInitialFitRef.current = false
+        Promise.resolve(
+          fitView({
+            padding: fitViewPadding,
+            duration: isInitialFit ? 0 : VIEWPORT_ANIMATION_DURATION,
+          }),
+        ).then(() => {
+          if (cancelled || !isInitialFit || !onGraphVisualReadyRef.current) return
+          rafId = requestAnimationFrame(() => {
+            if (!cancelled) onGraphVisualReadyRef.current?.()
+          })
         })
-      }, 10)
-
-      return () => clearTimeout(timeoutId)
+      }
+      const timeoutId = setTimeout(runFit, needsInitialFit ? 0 : 10)
+      return () => {
+        cancelled = true
+        clearTimeout(timeoutId)
+        if (rafId) cancelAnimationFrame(rafId)
+      }
     }
   }, [viewMode, layoutRetryCount, fitViewCounter, nodes.length, fitView, fitViewPadding, focusNodeId, focusNonce])
 

@@ -7,6 +7,7 @@ import { clsx } from 'clsx'
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Boxes,
   Check,
   ChevronDown,
@@ -65,6 +66,14 @@ import {
 } from './architecture/constants'
 import { ArchitectureGraphSurface } from './architecture/ArchSurfaces'
 import { ArchBottomOverlays, ArchInspectorPanel } from './architecture/ArchInspector'
+import {
+  distinctNamespacesForSeeds,
+  seedsForArchDomain,
+  seedsForArchNode,
+  seedsForArchNodes,
+  type ArchK8sScope,
+} from './architecture/archK8sScope'
+import { computeCanvasZoomOrigin } from './architecture/archZoomTransition'
 import { MAX_SEMANTIC_MAP_DOMAINS, MAX_SEMANTIC_MAP_NODES } from './architecture/semanticZoom'
 
 interface ArchitectureCanvasProps {
@@ -77,7 +86,10 @@ interface ArchitectureCanvasProps {
   showFleetMode: boolean
   onNavigateToTraffic?: () => void
   onOpenResource: (node: TopologyNode) => void
-  onViewInResources?: (target: { kind: string; namespace?: string; name: string; group?: string }) => void
+  onInspectK8sScope?: (scope: ArchK8sScope) => void
+  onGraphVisualReady?: () => void
+  restoreSelection?: { nodeId: string | null; nonce: number } | null
+  onRestoreSelectionConsumed?: (nonce: number) => void
   onDownloadBlob?: (blob: Blob, filename: string) => void
   connectionState?: FreshnessConnection
   topologyPaused: boolean
@@ -95,7 +107,10 @@ export function ArchitectureCanvas({
   showFleetMode,
   onNavigateToTraffic,
   onOpenResource,
-  onViewInResources,
+  onInspectK8sScope,
+  onGraphVisualReady,
+  restoreSelection,
+  onRestoreSelectionConsumed,
   onDownloadBlob,
   connectionState,
   topologyPaused,
@@ -103,6 +118,7 @@ export function ArchitectureCanvas({
   clusterKey,
 }: ArchitectureCanvasProps) {
   const [paneContainer, setPaneContainer] = useState<HTMLDivElement | null>(null)
+  const canvasPaneRef = useRef<HTMLDivElement | null>(null)
   const focusNonceRef = useRef(0)
   const [focusTarget, setFocusTarget] = useState<{
     id?: string
@@ -185,10 +201,24 @@ export function ArchitectureCanvas({
     config: true,
     inferred: true,
   })
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+    () => restoreSelection?.nodeId ?? null,
+  )
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
   const [domainSearch, setDomainSearch] = useState('')
-  const preserveSelectionOnDomainSwitchRef = useRef(false)
+  const preserveSelectionOnDomainSwitchRef = useRef(Boolean(restoreSelection?.nodeId))
+
+  const consumedRestoreNonceRef = useRef<number>(0)
+  useEffect(() => {
+    if (!restoreSelection || restoreSelection.nonce === consumedRestoreNonceRef.current) return
+    consumedRestoreNonceRef.current = restoreSelection.nonce
+    if (restoreSelection.nodeId) {
+      preserveSelectionOnDomainSwitchRef.current = true
+      setSelectedNodeId(restoreSelection.nodeId)
+      setSelectedEdgeId(null)
+    }
+    onRestoreSelectionConsumed?.(restoreSelection.nonce)
+  }, [restoreSelection, onRestoreSelectionConsumed])
 
   const lensNeedsSignals = activeLens === 'health' || activeLens === 'policy'
   const signalsSupported = archSignalsFeature.support !== 'unsupported'
@@ -715,6 +745,99 @@ export function ArchitectureCanvas({
     () => derived?.domains.find((d) => d.id === focusedDomainId) ?? null,
     [derived, focusedDomainId],
   )
+
+  const toolbarK8sTarget = useMemo(() => {
+    if (!derived || displayMode !== 'diagram') return null
+    if (focusedDomain) {
+      const seeds = seedsForArchDomain(focusedDomain, derived.visibleNodes)
+      if (seeds.length === 0) return null
+      return {
+        label: `domain: ${focusedDomain.name}`,
+        displayName: focusedDomain.name,
+        domainId: focusedDomain.id,
+        seeds,
+      }
+    }
+    if (derived.domains.length === 1) {
+      const only = derived.domains[0]
+      const seeds = seedsForArchDomain(only, derived.visibleNodes)
+      if (seeds.length === 0) return null
+      return {
+        label: `domain: ${only.name}`,
+        displayName: only.name,
+        domainId: null,
+        seeds,
+      }
+    }
+    if (namespaces.length === 1) {
+      const seeds = seedsForArchNodes(derived.visibleNodes, {
+        includePlatform: derived.autoShownInfra,
+      })
+      if (seeds.length === 0) return null
+      return {
+        label: `namespace: ${namespaces[0]}`,
+        displayName: namespaces[0],
+        domainId: null,
+        seeds,
+      }
+    }
+    return null
+  }, [derived, displayMode, focusedDomain, namespaces])
+
+  const handleInspectComponentK8s = useCallback(
+    (node: ArchNode) => {
+      if (!onInspectK8sScope) return
+      const seeds = seedsForArchNode(node)
+      if (seeds.length === 0) return
+      const zoomOrigin = computeCanvasZoomOrigin(canvasPaneRef.current, node.id)
+      onInspectK8sScope({
+        kind: 'component',
+        label: node.name,
+        seeds,
+        namespaces: distinctNamespacesForSeeds(seeds),
+        clusterKey,
+        returnContext: {
+          domainId: focusedDomainId,
+          archView: displayModeOverride,
+          lens: activeLens,
+          selectedNodeId: node.id,
+          zoomOrigin,
+        },
+      })
+    },
+    [onInspectK8sScope, clusterKey, focusedDomainId, displayModeOverride, activeLens],
+  )
+
+  const handleInspectToolbarK8s = useCallback(() => {
+    if (!onInspectK8sScope || !toolbarK8sTarget) return
+    // When viewing an isolated full-pane domain, zoom from pane center;
+    // otherwise target the domain box element (falling back to pane center).
+    const zoomTargetId = focusedDomain ? null : toolbarK8sTarget.domainId
+    const zoomOrigin = computeCanvasZoomOrigin(canvasPaneRef.current, zoomTargetId)
+    onInspectK8sScope({
+      kind: 'domain',
+      label: toolbarK8sTarget.label,
+      seeds: toolbarK8sTarget.seeds,
+      namespaces: distinctNamespacesForSeeds(toolbarK8sTarget.seeds),
+      clusterKey,
+      returnContext: {
+        domainId: toolbarK8sTarget.domainId ?? focusedDomainId,
+        archView: displayModeOverride,
+        lens: activeLens,
+        selectedNodeId: selectedNode?.id ?? null,
+        zoomOrigin,
+      },
+    })
+  }, [
+    onInspectK8sScope,
+    toolbarK8sTarget,
+    clusterKey,
+    focusedDomain,
+    focusedDomainId,
+    displayModeOverride,
+    activeLens,
+    selectedNode?.id,
+  ])
 
   // If the URL has a ?domain= that no longer exists in the loaded cluster, clear it cleanly.
   useEffect(() => {
@@ -1283,6 +1406,23 @@ export function ArchitectureCanvas({
             </div>
           ) : null}
 
+          {onInspectK8sScope && toolbarK8sTarget && (
+            <Tooltip
+              content={`Inspect Kubernetes objects for ${toolbarK8sTarget.displayName} (${toolbarK8sTarget.seeds.length} ${toolbarK8sTarget.seeds.length === 1 ? 'workload' : 'workloads'} + Services, Pods, Routes, and Config)`}
+              position="bottom"
+            >
+              <button
+                type="button"
+                onClick={handleInspectToolbarK8s}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-skyhook-500/40 bg-skyhook-600/8 hover:border-skyhook-500/70 hover:bg-skyhook-600/15 text-xs font-medium text-accent-text transition-colors whitespace-nowrap shrink-0"
+              >
+                <Network className="w-3.5 h-3.5 shrink-0" />
+                <span>View K8s Objects</span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            </Tooltip>
+          )}
+
           {/* Zone 3: Investigative lens text tabs (understated underline so Architecture|Resources stays the sole blue pill) */}
           {derived && displayMode === 'diagram' && (
             <>
@@ -1678,7 +1818,10 @@ export function ArchitectureCanvas({
       )}
 
       {/* Main Content Area */}
-      <div className="relative flex-1 flex min-h-0 min-w-0">
+      <div
+        ref={canvasPaneRef}
+        className="arch-k8s-transition-pane relative flex-1 flex min-h-0 min-w-0"
+      >
         {archFeature.support === 'unsupported' || isRadarFeatureUnsupported(error, 'architecture') ? (
           <div className="flex-1 flex items-center justify-center p-6">
             <div className="max-w-md space-y-3 text-center">
@@ -1883,6 +2026,7 @@ export function ArchitectureCanvas({
           /* INTERACTIVE ARCHITECTURE GRAPH */
           <ReactFlowProvider>
             <ArchitectureGraphSurface
+              clusterKey={clusterKey}
               visibleNodes={graphView.nodes}
               visibleEdges={graphView.edges}
               domains={derived.domains}
@@ -1892,6 +2036,8 @@ export function ArchitectureCanvas({
               selectedEdgeId={selectedEdge?.id ?? null}
               onSelectNode={setSelectedNode}
               onSelectEdge={setSelectedEdge}
+              onInspectNodeK8s={onInspectK8sScope ? handleInspectComponentK8s : undefined}
+              onGraphVisualReady={onGraphVisualReady}
               quietEdgeIds={graphView.quietEdgeIds}
               showSharedLines={showSharedLines}
               lensOverlay={lensOverlay}
@@ -1923,7 +2069,7 @@ export function ArchitectureCanvas({
           onCloseNode={() => setSelectedNode(null)}
           onCloseEdge={() => setSelectedEdge(null)}
           onOpenResourceDrawer={openResourceDrawer}
-          onViewInResources={onViewInResources}
+          onInspectK8sGraph={onInspectK8sScope ? handleInspectComponentK8s : undefined}
           onSelectPeerNode={navigateToNode}
           onFoldBackInfraNode={handleFoldBackInfraNode}
           onSetEgoFocalId={setEgoFocalId}

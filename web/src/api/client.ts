@@ -3064,6 +3064,7 @@ export function useTopology(
   return useQuery<Topology>({
     queryKey: [
       "topology",
+      getApiBase(),
       namespaces,
       viewMode,
       options?.includeReplicaSets ?? false,
