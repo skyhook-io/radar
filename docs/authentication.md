@@ -448,6 +448,9 @@ MCP access tokens last 10 minutes; refresh tokens rotate with an absolute 24-hou
 
 ### Radar Cloud mode
 
+A workload cluster created by Cluster API can join a self-hosted Hub with no key
+at all: see [joining with Radar's ServiceAccount token](service-account-token-enrollment.md).
+
 If you see `RADAR_CLOUD_MODE` or `cloud.*` values in the chart, they control a specialized deployment mode used by [Radar Cloud](https://radarhq.io) — a hosted SaaS that lets a single Cloud frontend manage many in-cluster Radar instances over an outbound tunnel. You don't need to use it to run Radar standalone; leave `cloud.enabled: false` (the default).
 
 Under cloud-mode (`RADAR_CLOUD_MODE=true`, set automatically by the chart when `cloud.enabled=true`), Radar:

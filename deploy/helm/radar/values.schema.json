@@ -572,7 +572,15 @@
           "properties": {
             "key": { "type": "string" },
             "existingSecret": { "type": "string" },
-            "existingSecretKey": { "type": "string" }
+            "existingSecretKey": { "type": "string" },
+            "serviceAccountToken": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "expirationSeconds": { "type": "integer", "minimum": 600, "maximum": 3600 }
+              }
+            }
           }
         },
         "clusterNamePrefix": { "type": "string" },

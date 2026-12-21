@@ -685,6 +685,20 @@ cloud:
     key: ""
     existingSecret: ""
     existingSecretKey: key
+    # Join with no key at all: Radar uses its own short-lived ServiceAccount
+    # token, and the Hub checks it with Cluster API. Only for a workload
+    # cluster created by Cluster API, joining a self-hosted Hub whose admin
+    # turned Cluster API join on. Set hubURL to the address the Hub is served
+    # on, and leave every other key and token above empty. The Hub names the
+    # cluster after its Cluster API cluster, so leave clusterName,
+    # clusterNamePrefix and clusterNameSuffix empty too. Anyone who can run
+    # a pod as Radar's ServiceAccount in this cluster can join the Hub as this
+    # cluster. Needs Radar 1.24.2 or later.
+    serviceAccountToken:
+      enabled: false
+      # Lifetime of each token, 600 to 3600. The kubelet replaces the token
+      # before it expires.
+      expirationSeconds: 600
   # Wrap the cluster name Radar picks when clusterName is empty: the API
   # server host from kube-public/cluster-info, else cluster-<first 8
   # characters of the kube-system namespace UID>. With clusterName set, that

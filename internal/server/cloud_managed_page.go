@@ -31,13 +31,17 @@ var cloudManagedAssets = []string{"images/radar/radar-icon.svg", "favicon.svg"}
 // cloudManagedLink is the clusters page of the Hub this Radar joined, as
 // guessed from its settings. The hosted Hub serves its API and its app from
 // different origins; a self-hosted one usually serves both from its own. The
-// page uses it only when the Hub's own frontend_url can't be read.
+// page uses it only when the Hub's own frontend_url can't be read. An explicit
+// RADAR_HUB_APP_URL names the Hub's frontend outright, so it wins.
 func (c CloudConnectConfig) cloudManagedLink() string {
-	if c.JoinedHubOrigin == "" || sameHubOrigin(c.JoinedHubOrigin, c.HubAPIURL) {
+	if c.HubAppURLExplicit || c.JoinedHubOrigin == "" || sameHubOrigin(c.JoinedHubOrigin, c.HubAPIURL) {
 		return cloud.ClustersURL(c.HubAppURL)
 	}
 	return cloud.ClustersURL(c.JoinedHubOrigin)
 }
+
+// hubName is what the page calls the Hub this Radar joins.
+func (c CloudConnectConfig) hubName() string { return cloud.HubName(c.JoinedHubOrigin) }
 
 // frontendLookup asks the joined Hub for its browser address, unless
 // RADAR_HUB_APP_URL names it: then that address is the one people can reach.
@@ -50,15 +54,19 @@ func (c CloudConnectConfig) frontendLookup() func(context.Context) (string, bool
 
 // cloudManagedView is what the page says for one join status.
 type cloudManagedView struct {
-	Title, Lead, Next  string
+	Title, Lead string
+	// Said is the Hub's own reason, quoted under Lead.
+	Said               string
+	Next               string
 	LinkURL, LinkLabel string
 	// Latest adds the note that a reload shows the newest result.
 	Latest bool
 }
 
-// cloudManagedViewFor words the page for st. It links to Radar Cloud only
-// where going there helps; clusters is that link.
-func cloudManagedViewFor(st cloud.JoinStatus, clusters func() string) cloudManagedView {
+// cloudManagedViewFor words the page for st, naming the Hub hub ("Radar
+// Cloud" or "Radar Hub"). It links to the Hub only where going there helps;
+// clusters is that link.
+func cloudManagedViewFor(st cloud.JoinStatus, clusters func() string, hub string) cloudManagedView {
 	open := func(v cloudManagedView, label string) cloudManagedView {
 		v.LinkURL, v.LinkLabel = clusters(), label
 		return v
@@ -67,114 +75,161 @@ func cloudManagedViewFor(st cloud.JoinStatus, clusters func() string) cloudManag
 	switch st.Phase {
 	case cloud.JoinJoined:
 		return open(cloudManagedView{
-			Title: "Radar for this cluster is in Radar Cloud",
-			Lead:  "This cluster is connected to Radar Cloud, so Radar opens there instead of at this address.",
-		}, "Open Radar Cloud")
+			Title: "Radar for this cluster is in " + hub,
+			Lead:  "This cluster is connected to " + hub + ", so Radar opens there instead of at this address.",
+		}, "Open "+hub)
 	case cloud.JoinPendingApproval:
 		return open(cloudManagedView{
-			Title:  "Waiting for approval in Radar Cloud",
-			Lead:   "This cluster asked to join Radar Cloud. An owner of your Radar Cloud organization needs to approve it on the Clusters page.",
-			Next:   "Once they do, Radar for this cluster opens in Radar Cloud.",
+			Title:  "Waiting for approval in " + hub,
+			Lead:   "This cluster asked to join " + hub + ". An owner of your " + hub + " organization needs to approve it on the Clusters page.",
+			Next:   "Once they do, Radar for this cluster opens in " + hub + ".",
 			Latest: true,
 		}, "Open the Clusters page")
 	case cloud.JoinKeyRejected:
 		return open(cloudManagedView{
-			Title:  "Radar Cloud doesn't accept this cluster's key",
+			Title:  hub + " doesn't accept this cluster's key",
 			Lead:   "This cluster can't join with the enrollment key in the Radar settings.",
-			Next:   "Put a current key in the Radar settings, wherever Radar was installed from. Owners find keys on the Enrollment keys page in Radar Cloud.",
+			Next:   "Put a current key in the Radar settings, wherever Radar was installed from. Owners find keys on the Enrollment keys page in " + hub + ".",
 			Latest: true,
-		}, "Open Radar Cloud")
+		}, "Open "+hub)
+	case cloud.JoinServiceAccountTokenRejected:
+		v := serviceAccountTokenRefusalView(st.Refusal, hub)
+		if st.HubMessage != "" {
+			v.Lead = "This cluster joins with its own ServiceAccount token, not a key. " + hub + " refused to let it join and said:"
+			v.Said = st.HubMessage
+			v.Next = "Radar keeps trying."
+		}
+		// Only an owner's removal and let back in fixes a taken identity.
+		// Everything else is fixed in the cluster or in the Hub's own
+		// settings, not its pages.
+		if st.Refusal == cloud.RefusalIdentityTaken {
+			return open(v, "Open "+hub)
+		}
+		return v
 	case cloud.JoinTokenRejected:
 		return open(cloudManagedView{
-			Title:  "Radar Cloud doesn't accept this cluster's token",
+			Title:  hub + " doesn't accept this cluster's token",
 			Lead:   "The cluster token in the Radar settings may have been rotated or revoked.",
 			Next:   "Put a current token in the Radar settings, then restart Radar. It reads the token only when it starts.",
 			Latest: true,
-		}, "Open Radar Cloud")
+		}, "Open "+hub)
 	case cloud.JoinUnreachable:
 		host := st.Host
 		if host == "" {
-			host = "the Radar Cloud address"
+			host = "the " + hub + " address"
 		}
 		if st.UntrustedCert {
-			next := "If a proxy or a private certificate authority sits in front of Radar Cloud, add its CA certificate to the Radar settings (cloud.caBundle)."
+			next := "If a proxy or a private certificate authority sits in front of " + hub + ", add its CA certificate to the Radar settings (cloud.caBundle)."
 			if st.TokenMode {
-				next = "If a proxy or a private certificate authority sits in front of Radar Cloud, connect this cluster with an enrollment key instead of a token, and add the CA certificate to the Radar settings (cloud.caBundle)."
+				next = "If a proxy or a private certificate authority sits in front of " + hub + ", connect this cluster with an enrollment key instead of a token, and add the CA certificate to the Radar settings (cloud.caBundle)."
 			}
 			return cloudManagedView{
-				Title:  "This cluster can't reach Radar Cloud",
+				Title:  "This cluster can't reach " + hub,
 				Lead:   "Radar reached " + host + " from this cluster but doesn't trust its certificate.",
 				Next:   next,
 				Latest: true,
 			}
 		}
 		return cloudManagedView{
-			Title:  "This cluster can't reach Radar Cloud",
+			Title:  "This cluster can't reach " + hub,
 			Lead:   "Radar can't connect to " + host + " from this cluster.",
 			Next:   "Check that this cluster allows outbound connections to " + host + ". Radar keeps trying.",
 			Latest: true,
 		}
 	case cloud.JoinRemoved:
 		return open(cloudManagedView{
-			Title:  "This cluster was removed from Radar Cloud",
-			Lead:   "Radar doesn't open for it in Radar Cloud, or at this address while its Radar Cloud settings are in place.",
-			Next:   "An owner can let it back in under Settings > Enrollment keys in Radar Cloud, and Radar joins again within 10 minutes. To use Radar at this address instead, remove its Radar Cloud settings wherever Radar was installed from.",
+			Title:  "This cluster was removed from " + hub,
+			Lead:   "Radar doesn't open for it in " + hub + ", or at this address while its " + hub + " settings are in place.",
+			Next:   "An owner can let it back in under Settings > Enrollment keys in " + hub + ", and Radar joins again within 10 minutes. To use Radar at this address instead, remove its " + hub + " settings wherever Radar was installed from.",
 			Latest: true,
-		}, "Open Radar Cloud")
+		}, "Open "+hub)
 	case cloud.JoinPlanLimit:
 		return open(cloudManagedView{
-			Title:  "Radar Cloud has no room for this cluster",
-			Lead:   "Your organization reached the cluster limit of its Radar Cloud plan or license, so this cluster can't join.",
-			Next:   "An owner can upgrade the plan or remove a cluster in Radar Cloud. " + retries,
+			Title:  hub + " has no room for this cluster",
+			Lead:   "Your organization reached the cluster limit of its " + hub + " plan or license, so this cluster can't join.",
+			Next:   "An owner can upgrade the plan or remove a cluster in " + hub + ". " + retries,
 			Latest: true,
-		}, "Open Radar Cloud")
+		}, "Open "+hub)
 	case cloud.JoinKeyFull:
 		return open(cloudManagedView{
 			Title:  "This cluster's key is at its cluster limit",
 			Lead:   "The enrollment key in the Radar settings already added as many clusters as it may, so this cluster can't join.",
-			Next:   "An owner can raise the limit on the Enrollment keys page in Radar Cloud. " + retries,
+			Next:   "An owner can raise the limit on the Enrollment keys page in " + hub + ". " + retries,
 			Latest: true,
-		}, "Open Radar Cloud")
+		}, "Open "+hub)
 	case cloud.JoinRefused:
-		lead, next := refusalWording(st.Refusal)
+		lead, next := refusalWording(st.Refusal, hub)
 		return open(cloudManagedView{
-			Title:  "This cluster hasn't joined Radar Cloud yet",
+			Title:  "This cluster hasn't joined " + hub + " yet",
 			Lead:   lead,
 			Next:   next,
 			Latest: true,
-		}, "Open Radar Cloud")
+		}, "Open "+hub)
 	case cloud.JoinStopped:
 		return cloudManagedView{
-			Title: "Radar stopped trying to join Radar Cloud",
-			Lead:  "Radar can't join Radar Cloud with the settings it was started with.",
+			Title: "Radar stopped trying to join " + hub,
+			Lead:  "Radar can't join " + hub + " with the settings it was started with.",
 			Next:  "The Radar log says what to fix.",
 		}
 	default:
 		return open(cloudManagedView{
-			Title:  "Connecting this cluster to Radar Cloud",
-			Lead:   "Radar for this cluster runs through Radar Cloud, so it doesn't open at this address. It hasn't finished connecting yet.",
+			Title:  "Connecting this cluster to " + hub,
+			Lead:   "Radar for this cluster runs through " + hub + ", so it doesn't open at this address. It hasn't finished connecting yet.",
 			Latest: true,
-		}, "Open Radar Cloud")
+		}, "Open "+hub)
 	}
 }
 
-func refusalWording(r cloud.JoinRefusal) (lead, next string) {
+// serviceAccountTokenRefusalView words a refused ServiceAccount token join for a
+// Hub that sent no reason of its own.
+func serviceAccountTokenRefusalView(r cloud.JoinRefusal, hub string) cloudManagedView {
+	const (
+		joins       = "This cluster joins with its own ServiceAccount token, not a key"
+		keepsTrying = "Radar keeps trying."
+	)
+	title := hub + " doesn't let this cluster join"
+	v := cloudManagedView{Title: title, Latest: true}
+	switch r {
+	case "":
+		v.Title = hub + " doesn't accept this cluster's ServiceAccount token"
+		v.Lead = joins + ", and " + hub + " refused the token."
+		v.Next = "Check that cloud.hubURL in the Radar settings is the address " + hub + " is served on. Then ask whoever runs " + hub + " to check that Cluster API join is on and accepts this cluster. " + keepsTrying
+	case cloud.RefusalIdentityTaken:
+		v.Lead = joins + ". " + hub + " already has a cluster with this identity that this Radar may not take over."
+		v.Next = "An owner can remove that cluster in " + hub + ", then let it back in under Settings > Enrollment keys. This Radar then joins as a new cluster."
+	case cloud.RefusalTokenBeforeCutoff:
+		v.Lead = joins + ". " + hub + " refuses its current token because the cluster was removed or let back in after the token was issued."
+		v.Next = "Radar tries again once Kubernetes gives it a new token, which can take several minutes. To try now, restart Radar's pod."
+	case cloud.RefusalJoinNotSetUp:
+		v.Lead = joins + ". Cluster API join isn't fully set up in " + hub + "."
+		v.Next = "Ask whoever runs " + hub + " to finish its Cluster API join settings. " + keepsTrying
+	case cloud.RefusalJoinOff:
+		v.Lead = joins + ". " + hub + " doesn't take ServiceAccount tokens at this address: Cluster API join is off there, or that version of " + hub + " doesn't have it."
+		v.Next = "Check that cloud.hubURL in the Radar settings is the address " + hub + " is served on. If it is, ask whoever runs " + hub + " to turn on Cluster API join. " + keepsTrying
+	default:
+		v.Lead = joins + ". " + hub + " refused to let it join without saying why."
+		v.Next = "The Radar log has the details. " + keepsTrying
+	}
+	return v
+}
+
+func refusalWording(r cloud.JoinRefusal, hub string) (lead, next string) {
 	const keepsTrying = "Radar keeps trying."
 	switch r {
 	case cloud.RefusalHubNotReady:
-		return "Radar Cloud isn't ready to add clusters yet: no one has signed in to create its organization.", keepsTrying
+		return hub + " isn't ready to add clusters yet: no one has signed in to create its organization.", keepsTrying
 	case cloud.RefusalAlreadyConnected:
-		return "Another Radar with this cluster's identity is connected to Radar Cloud right now.", "If Radar just restarted, this clears within about two minutes. " + keepsTrying
+		return "Another Radar with this cluster's identity is connected to " + hub + " right now.", "If Radar just restarted, this clears within about two minutes. " + keepsTrying
 	case cloud.RefusalRateLimited:
-		return "Radar Cloud is limiting join requests from this cluster for now.", keepsTrying
+		return hub + " is limiting join requests from this cluster for now.", keepsTrying
 	case cloud.RefusalNoAgentAddress:
-		return "Radar Cloud has no address clusters can connect to right now.", keepsTrying
+		return hub + " has no address clusters can connect to right now.", keepsTrying
 	case cloud.RefusalClusterIdentity:
 		return "Radar can't read this cluster's identity from Kubernetes yet.", "The Radar log has the details. " + keepsTrying
 	case cloud.RefusalHubError:
-		return "Radar Cloud had an error accepting this cluster.", keepsTrying
+		return hub + " had an error accepting this cluster.", keepsTrying
 	default:
-		return "Radar Cloud gave an answer Radar can't use.", "The Radar log has the details. " + keepsTrying
+		return hub + " gave an answer Radar can't use.", "The Radar log has the details. " + keepsTrying
 	}
 }
 
@@ -185,9 +240,9 @@ func refusalWording(r cloud.JoinRefusal) (lead, next string) {
 // from status. It shows nothing about the cluster beyond that, so it is safe
 // without sign-in.
 //
-// frontendURL is the Hub's browser address; fallbackLink is used when it
-// can't be read.
-func cloudManagedPage(status func() cloud.JoinStatus, frontendURL func(context.Context) (string, bool), fallbackLink string, assets fs.FS) http.Handler {
+// hub is the Hub's name; frontendURL is its browser address; fallbackLink is
+// used when that can't be read.
+func cloudManagedPage(status func() cloud.JoinStatus, hub string, frontendURL func(context.Context) (string, bool), fallbackLink string, assets fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.NotFound(w, r)
@@ -199,7 +254,7 @@ func cloudManagedPage(status func() cloud.JoinStatus, frontendURL func(context.C
 		if strings.Contains(r.URL.Path, "/api/") {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "This Radar runs through Radar Cloud."})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "This Radar runs through " + hub + "."})
 			return
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -235,7 +290,7 @@ func cloudManagedPage(status func() cloud.JoinStatus, frontendURL func(context.C
 			return fallbackLink
 		}
 		var page bytes.Buffer
-		if err := cloudManagedPageTemplate.Execute(&page, cloudManagedViewFor(status(), clusters)); err != nil {
+		if err := cloudManagedPageTemplate.Execute(&page, cloudManagedViewFor(status(), clusters, hub)); err != nil {
 			log.Printf("[cloud] Failed to render the Radar Cloud page: %v", err)
 			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return

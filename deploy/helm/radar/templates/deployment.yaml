@@ -12,6 +12,9 @@
 {{- $remoteSecret := dig "name" "" $remoteKubeconfig }}
 {{- $remoteKey := dig "key" "config" $remoteKubeconfig }}
 {{- $basePath := include "radar.basePath" . -}}
+{{- /* radar.validate refuses this with any other way to join. */ -}}
+{{- $serviceAccountTokenValues := include "radar.cloudServiceAccountToken" . | fromJson -}}
+{{- $serviceAccountToken := $serviceAccountTokenValues.enabled -}}
 {{- $enroll := include "radar.cloudEnrollmentMode" . | eq "true" -}}
 {{- $cloudCA := and $enroll (not (empty .Values.cloud.caBundle)) -}}
 {{- $uts := include "radar.userTokenServer" . | fromJson -}}
@@ -249,7 +252,11 @@ spec:
             {{- end }}
             {{- if $enroll }}
             - {{ printf "--cloud-hub-url=%s" (toString .Values.cloud.hubURL) | quote }}
+            {{- if $serviceAccountToken }}
+            - --cloud-enrollment-service-account-token-file=/etc/radar/cloud-enrollment/token
+            {{- else }}
             - --cloud-enrollment-key-file=/etc/radar/cloud-enrollment/key
+            {{- end }}
             {{- with .Values.cloud.clusterName }}
             - {{ printf "--cluster-name=%s" (toString .) | quote }}
             {{- end }}
@@ -505,7 +512,11 @@ spec:
             - name: data
               mountPath: /data
             {{- end }}
-            {{- if $enroll }}
+            {{- if $serviceAccountToken }}
+            - name: cloud-enrollment-token
+              mountPath: /etc/radar/cloud-enrollment
+              readOnly: true
+            {{- else if $enroll }}
             - name: cloud-enrollment-key
               mountPath: /etc/radar/cloud-enrollment
               readOnly: true
@@ -552,7 +563,15 @@ spec:
           persistentVolumeClaim:
             claimName: {{ include "radar.fullname" . }}
         {{- end }}
-        {{- if $enroll }}
+        {{- if $serviceAccountToken }}
+        - name: cloud-enrollment-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ include "radar.cloudHubAudience" . | quote }}
+                  expirationSeconds: {{ int $serviceAccountTokenValues.expirationSeconds }}
+                  path: token
+        {{- else if $enroll }}
         - name: cloud-enrollment-key
           secret:
             secretName: {{ include "radar.cloudEnrollmentKeySecretName" . }}
