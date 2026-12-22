@@ -207,6 +207,10 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   // update again.
   const effectiveState: DesktopUpdateState = applyUpdate.isPending || applyUpdate.isSuccess ? 'applying' : updateStatus?.state ?? 'idle'
 
+  // A newer release can become installable between the offer and the click, so
+  // once the download has picked one, name that.
+  const targetVersion = ((effectiveState === 'downloading' || effectiveState === 'ready' || effectiveState === 'applying') && updateStatus?.version) || versionInfo.latestVersion
+
   const panel = shouldRender && (
     <div
       id={panelId}
@@ -229,7 +233,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
             <UpdateTitle state={effectiveState} />
           </h4>
           <p className="text-xs text-theme-text-secondary mt-1">
-            Radar {versionInfo.latestVersion} is available.{' '}
+            Radar {targetVersion} is available.{' '}
             {!inSettings && <>You're on {versionInfo.currentVersion}.</>}
           </p>
 

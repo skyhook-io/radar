@@ -135,7 +135,7 @@ func TestDesktopIsOfferedOnlyAReleaseItCanInstall(t *testing.T) {
 				t.Errorf("listed releases %d times, want %d", gh.listCalls, tc.listCalls)
 			}
 
-			if tc.manual != "" || strings.Contains(tc.current, "-g") {
+			if tc.manual != "" {
 				return
 			}
 			release, asset, err := FetchDesktopUpdate(context.Background())

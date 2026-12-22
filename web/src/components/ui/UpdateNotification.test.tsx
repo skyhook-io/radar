@@ -6,6 +6,7 @@ let deploymentMode = 'local'
 let installMethod = 'direct'
 let manualUpdate: 'appimage' | 'package' | 'download' | undefined
 let applied = false
+let updateStatus: { state: string; version?: string } | undefined
 
 vi.mock('../../api/client', () => ({
   useCapabilities: () => ({ data: { deployment: { mode: deploymentMode } } }),
@@ -22,7 +23,7 @@ vi.mock('../../api/client', () => ({
     },
   }),
   useStartDesktopUpdate: () => ({ mutate: vi.fn(), isPending: false }),
-  useDesktopUpdateStatus: () => ({ data: undefined }),
+  useDesktopUpdateStatus: () => ({ data: updateStatus }),
   useApplyDesktopUpdate: () => ({ mutate: vi.fn(), isPending: false, isSuccess: applied }),
 }))
 
@@ -45,6 +46,7 @@ describe('UpdateNotification', () => {
     installMethod = 'direct'
     manualUpdate = undefined
     applied = false
+    updateStatus = undefined
   })
 
   it('keeps the update popup for local installations', () => {
@@ -76,6 +78,14 @@ describe('UpdateNotification', () => {
     const html = renderNotification()
     expect(html).toContain('Applying Update...')
     expect(html).not.toContain('Update Available')
+  })
+
+  it('names the version that was downloaded, not the one first offered', () => {
+    installMethod = 'desktop'
+    updateStatus = { state: 'ready', version: '1.3.1' }
+    const html = renderNotification()
+    expect(html).toContain('1.3.1')
+    expect(html).not.toContain('1.3.0')
   })
 
   it('suppresses the update popup for shared in-cluster viewers', () => {

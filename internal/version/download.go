@@ -40,6 +40,9 @@ var desktopPlatform = struct{ os, arch string }{runtime.GOOS, runtime.GOARCH}
 // the same rule the update check uses to offer one, and its file for this
 // platform.
 func FetchDesktopUpdate(ctx context.Context) (*githubRelease, *githubAsset, error) {
+	if IsDevelopmentBuild() {
+		return nil, nil, fmt.Errorf("a development build (%s) does not update itself", Current)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
@@ -56,8 +59,8 @@ func FetchDesktopUpdate(ctx context.Context) (*githubRelease, *githubAsset, erro
 		if err != nil {
 			return nil, nil, err
 		}
-		if newer {
-			return release, FindDesktopAsset(release, desktopPlatform.os, desktopPlatform.arch), nil
+		if asset := FindDesktopAsset(release, desktopPlatform.os, desktopPlatform.arch); newer && asset != nil {
+			return release, asset, nil
 		}
 	}
 	return nil, nil, fmt.Errorf("no release newer than %s has a desktop build for %s/%s yet",
@@ -113,7 +116,7 @@ func hasDesktopBuild(release *githubRelease) bool {
 		return false
 	}
 	linuxFile := func(ext string) bool {
-		return release.asset(fmt.Sprintf("radar-desktop_%s_%s_%s.%s", release.TagName, desktopPlatform.os, desktopPlatform.arch, ext)) != nil
+		return release.asset(desktopAssetName(release.TagName, desktopPlatform.os, desktopPlatform.arch, ext)) != nil
 	}
 	switch manualUpdate {
 	case "appimage":
@@ -159,31 +162,22 @@ func getGitHubJSON(ctx context.Context, url string, out any) error {
 	return nil
 }
 
-// FindDesktopAsset finds the desktop asset for the current OS and architecture.
-// Asset naming convention: radar-desktop_vX.Y.Z_{os}_{arch}.{ext}
+// FindDesktopAsset finds the file the in-app updater installs on a platform.
+// Linux also ships a .deb, .rpm and .AppImage; the updater can only install the
+// tarball.
 func FindDesktopAsset(release *githubRelease, goos, goarch string) *githubAsset {
-	// Normalize arch for asset matching
-	arch := goarch
-	if goos == "darwin" {
+	arch, ext := goarch, "zip"
+	switch goos {
+	case "darwin":
 		arch = "universal"
+	case "linux":
+		ext = "tar.gz"
 	}
+	return release.asset(desktopAssetName(release.TagName, goos, arch, ext))
+}
 
-	// Linux ships several formats for one platform (.tar.gz, .deb, .rpm,
-	// .AppImage); the updater can only install the tarball.
-	if goos == "linux" {
-		return release.asset(fmt.Sprintf("radar-desktop_%s_linux_%s.tar.gz", release.TagName, arch))
-	}
-
-	// Build expected prefix: radar-desktop_ (version will vary)
-	suffix := fmt.Sprintf("_%s_%s.", goos, arch)
-
-	for i := range release.Assets {
-		a := &release.Assets[i]
-		if strings.HasPrefix(a.Name, "radar-desktop_") && strings.Contains(a.Name, suffix) && a.uploaded() {
-			return a
-		}
-	}
-	return nil
+func desktopAssetName(tag, goos, arch, ext string) string {
+	return fmt.Sprintf("radar-desktop_%s_%s_%s.%s", tag, goos, arch, ext)
 }
 
 // ProgressFunc is called with bytes downloaded so far and total expected bytes.
@@ -338,20 +332,4 @@ func UpdatesDir() (string, error) {
 		return "", fmt.Errorf("create updates dir: %w", err)
 	}
 	return dir, nil
-}
-
-// DesktopAssetName returns the expected asset filename for the current platform.
-func DesktopAssetName(version string) string {
-	goos := runtime.GOOS
-	arch := runtime.GOARCH
-	if goos == "darwin" {
-		arch = "universal"
-	}
-
-	ext := "tar.gz"
-	if goos == "darwin" || goos == "windows" {
-		ext = "zip"
-	}
-
-	return fmt.Sprintf("radar-desktop_%s_%s_%s.%s", version, goos, arch, ext)
 }
