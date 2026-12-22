@@ -36,7 +36,7 @@ export function GitOpsDetailHeader({
   footer,
 }: GitOpsDetailHeaderProps) {
   return (
-    <header className="shrink-0 border-b border-theme-border bg-theme-base px-4 py-2.5">
+    <div className="shrink-0 border-b border-theme-border bg-theme-base px-4 py-2.5">
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <button
@@ -88,7 +88,7 @@ export function GitOpsDetailHeader({
         </div>
       )}
       {footer}
-    </header>
+    </div>
   )
 }
 
