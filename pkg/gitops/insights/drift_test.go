@@ -1,6 +1,7 @@
 package insights
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -566,9 +567,23 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 			kind:    "Job",
 			desired: `{"apiVersion":"batch/v1","kind":"Job","spec":{"template":{"metadata":{},"spec":{"containers":[{"name":"c","image":"nginx"}],"restartPolicy":"Never"}}}}`,
 			liveSpec: map[string]any{
-				"backoffLimit":   int64(6),
-				"completionMode": "NonIndexed",
-				"template":       templateLiveBare("Never"),
+				"backoffLimit":         int64(6),
+				"completionMode":       "NonIndexed",
+				"completions":          int64(1),
+				"parallelism":          int64(1),
+				"suspend":              false,
+				"manualSelector":       false,
+				"podReplacementPolicy": "TerminatingOrFailed",
+				"selector":             map[string]any{"matchLabels": map[string]any{"batch.kubernetes.io/controller-uid": "uid-1"}},
+				"template": map[string]any{
+					"metadata": map[string]any{"labels": map[string]any{
+						"batch.kubernetes.io/controller-uid": "uid-1",
+						"batch.kubernetes.io/job-name":       "x",
+						"controller-uid":                     "uid-1",
+						"job-name":                           "x",
+					}},
+					"spec": podSpecLive("Never"),
+				},
 			},
 		},
 		{
@@ -581,11 +596,7 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 				"successfulJobsHistoryLimit": int64(3),
 				"suspend":                    false,
 				"jobTemplate": map[string]any{
-					"spec": map[string]any{
-						"backoffLimit":   int64(6),
-						"completionMode": "NonIndexed",
-						"template":       templateLiveBare("Never"),
-					},
+					"spec": map[string]any{"template": templateLiveBare("Never")},
 				},
 			},
 		},
@@ -625,6 +636,82 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 				t.Errorf("expected no drift on %s with only API server defaults filled in; got %d entries:\n%v", tc.kind, len(got.Entries), got.Entries)
 			}
 		})
+	}
+}
+
+func jobDriftPaths(kind, desiredSpec string, liveSpec map[string]any) []string {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "batch/v1",
+		"kind":       kind,
+		"metadata": map[string]any{"name": "x", "annotations": map[string]any{
+			kubectlLastAppliedAnnotation: `{"apiVersion":"batch/v1","kind":"` + kind + `","spec":` + desiredSpec + `}`,
+		}},
+		"spec": liveSpec,
+	}}
+	var paths []string
+	if drift := computeDriftFromLastApplied(obj, nil); drift != nil {
+		for _, e := range drift.Entries {
+			paths = append(paths, e.Path)
+		}
+	}
+	return paths
+}
+
+func TestComputeDrift_JobDefaults(t *testing.T) {
+	const ignoreDisruption = `"podFailurePolicy":{"rules":[{"action":"Ignore","onPodConditions":[{"type":"DisruptionTarget"}]}]}`
+	livePolicy := map[string]any{"rules": []any{map[string]any{
+		"action":          "Ignore",
+		"onPodConditions": []any{map[string]any{"type": "DisruptionTarget", "status": "True"}},
+	}}}
+	perIndexLive := func(backoffLimit int64) map[string]any {
+		return map[string]any{
+			"completions": int64(3), "parallelism": int64(1), "completionMode": "Indexed", "suspend": false,
+			"backoffLimitPerIndex": int64(1), "backoffLimit": backoffLimit,
+			"podFailurePolicy": livePolicy, "podReplacementPolicy": "Failed",
+		}
+	}
+	perIndex := `{"completions":3,"completionMode":"Indexed","backoffLimitPerIndex":1,` + ignoreDisruption + `}`
+	cases := []struct {
+		name    string
+		kind    string
+		desired string
+		live    map[string]any
+		want    []string
+	}{
+		{"per-index limit leaves no overall limit", "Job", perIndex, perIndexLive(2147483647), nil},
+		{"overall limit added to a per-index Job", "Job", perIndex, perIndexLive(6), []string{"spec.backoffLimit"}},
+		{"work queue keeps completions unset", "Job", `{"parallelism":3}`, map[string]any{
+			"parallelism": int64(3), "completionMode": "NonIndexed", "backoffLimit": int64(6), "suspend": false,
+		}, nil},
+		{"suspended outside Git", "Job", `{"completions":1}`, map[string]any{
+			"parallelism": int64(1), "completions": int64(1), "completionMode": "NonIndexed", "backoffLimit": int64(6), "suspend": true,
+		}, []string{"spec.suspend"}},
+		{"replacement policy differs from its default", "Job", `{"completions":1}`, map[string]any{
+			"parallelism": int64(1), "completions": int64(1), "completionMode": "NonIndexed", "backoffLimit": int64(6), "suspend": false,
+			"podReplacementPolicy": "Failed",
+		}, []string{"spec.podReplacementPolicy"}},
+		{"backoffLimit set on a CronJob template outside Git", "CronJob", `{"schedule":"0 3 * * *","jobTemplate":{"spec":{` + ignoreDisruption + `}}}`, map[string]any{
+			"schedule": "0 3 * * *", "concurrencyPolicy": "Allow", "suspend": false,
+			"failedJobsHistoryLimit": int64(1), "successfulJobsHistoryLimit": int64(3),
+			"jobTemplate": map[string]any{"spec": map[string]any{"backoffLimit": int64(6), "podFailurePolicy": livePolicy}},
+		}, []string{"spec.jobTemplate.spec.backoffLimit"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := jobDriftPaths(tc.kind, tc.desired, tc.live); !slices.Equal(got, tc.want) {
+				t.Errorf("drift paths = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestComputeDrift_JobManualSelectorIsCompared(t *testing.T) {
+	got := jobDriftPaths("Job", `{"manualSelector":true,"selector":{"matchLabels":{"app":"a"}}}`, map[string]any{
+		"manualSelector": true, "selector": map[string]any{"matchLabels": map[string]any{"app": "b"}},
+		"parallelism": int64(1), "completions": int64(1), "completionMode": "NonIndexed", "backoffLimit": int64(6), "suspend": false,
+	})
+	if want := []string{"spec.selector.matchLabels.app"}; !slices.Equal(got, want) {
+		t.Errorf("drift paths = %v, want %v", got, want)
 	}
 }
 

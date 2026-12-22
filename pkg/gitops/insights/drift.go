@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 
@@ -70,6 +71,9 @@ func computeDriftFromLastApplied(live *unstructured.Unstructured, ignorePointers
 	liveSpec, _, _ := unstructured.NestedMap(live.Object, "spec")
 	if desiredSpec == nil && liveSpec == nil {
 		return nil
+	}
+	if desiredObj["kind"] == "Job" && desiredSpec != nil {
+		adoptJobServerFields(desiredSpec, liveSpec)
 	}
 	entries := diffValues("spec", desiredSpec, liveSpec, nil)
 	// Strip server-assigned fields (clusterIP, nodeName, etc.) from the
@@ -230,13 +234,72 @@ func applyReplicaSetSpecDefaults(spec map[string]any) {
 }
 
 func applyJobSpecDefaults(spec map[string]any) {
-	setIfMissing(spec, "backoffLimit", int64(6))
+	// completions stays unset when only parallelism is given: that Job is a
+	// work queue.
+	if isNilish(spec["parallelism"]) {
+		setIfMissing(spec, "completions", int64(1))
+	}
+	setIfMissing(spec, "parallelism", int64(1))
+	if isNilish(spec["backoffLimitPerIndex"]) {
+		setIfMissing(spec, "backoffLimit", int64(6))
+	} else {
+		setIfMissing(spec, "backoffLimit", int64(math.MaxInt32))
+	}
 	setIfMissing(spec, "completionMode", "NonIndexed")
+	setIfMissing(spec, "suspend", false)
+	applyJobTemplateDefaults(spec)
+}
+
+// applyJobTemplateDefaults fills what the API server defaults in a Job spec
+// wherever it appears. In a CronJob's jobTemplate that is all it fills: the
+// Job-level defaults are applied only to the Jobs created from it.
+func applyJobTemplateDefaults(spec map[string]any) {
+	if policy, ok := spec["podFailurePolicy"].(map[string]any); ok {
+		rules, _ := policy["rules"].([]any)
+		for _, r := range rules {
+			rule, _ := r.(map[string]any)
+			conditions, _ := rule["onPodConditions"].([]any)
+			for _, c := range conditions {
+				if condition, ok := c.(map[string]any); ok {
+					setIfMissing(condition, "status", "True")
+				}
+			}
+		}
+	}
 	// Job's Pod template can't use restartPolicy=Always (the K8s validator
 	// rejects it). The actual API server default for omitted restartPolicy
 	// on a Job is "Never". Pass it through so we don't fill in a value the
 	// API server would reject and the user obviously didn't choose.
 	applyPodTemplateDefaults(spec, "Never")
+}
+
+// adoptJobServerFields fills in the Job fields whose value depends on the
+// cluster: defaults that not every Kubernetes version sets, and the selector
+// and Pod labels generated from the Job's UID.
+func adoptJobServerFields(desired, live map[string]any) {
+	replacement := "TerminatingOrFailed"
+	if !isNilish(desired["podFailurePolicy"]) {
+		replacement = "Failed"
+	}
+	for key, value := range map[string]any{"manualSelector": false, "podReplacementPolicy": replacement} {
+		if _, ok := live[key]; ok {
+			setIfMissing(desired, key, value)
+		}
+	}
+	if desired["manualSelector"] == true {
+		return
+	}
+	setIfMissing(desired, "selector", live["selector"])
+	liveLabels, _, _ := unstructured.NestedMap(live, "template", "metadata", "labels")
+	for _, key := range []string{"batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name", "controller-uid", "job-name"} {
+		value, ok := liveLabels[key]
+		if !ok {
+			continue
+		}
+		if _, set, _ := unstructured.NestedFieldNoCopy(desired, "template", "metadata", "labels", key); !set {
+			_ = unstructured.SetNestedField(desired, value, "template", "metadata", "labels", key)
+		}
+	}
 }
 
 func applyCronJobSpecDefaults(spec map[string]any) {
@@ -250,7 +313,7 @@ func applyCronJobSpecDefaults(spec map[string]any) {
 	// proposition would be broken for CronJobs specifically.
 	if jt, ok := spec["jobTemplate"].(map[string]any); ok {
 		if js, ok := jt["spec"].(map[string]any); ok {
-			applyJobSpecDefaults(js)
+			applyJobTemplateDefaults(js)
 		}
 	}
 }
