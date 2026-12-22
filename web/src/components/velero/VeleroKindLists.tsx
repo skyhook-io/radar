@@ -1,12 +1,10 @@
 import type { ComponentType } from 'react'
-import { parseDocument } from 'yaml'
 import type { HostKind, KindListProps } from '../../integrations/resourceHost'
 import { useVeleroWorkspace } from '../../api/velero'
-import { getSkeletonYaml } from '../../utils/skeleton-yaml'
 import { VeleroLocations } from './VeleroLocations'
 import { VeleroSchedules } from './VeleroSchedules'
 import { VeleroBackups, VeleroRestores } from './VeleroRunLists'
-import { VELERO_BACKUP_KIND, VELERO_RESTORE_KIND } from './routes'
+import { VELERO_BACKUP_KIND, VELERO_RESTORE_KIND, VELERO_SCHEDULE_KIND } from './routes'
 import { VeleroScreenGate, useVeleroInstallation, type VeleroScreenProps } from './shared'
 
 /**
@@ -25,9 +23,7 @@ function veleroKindList(Screen: ComponentType<VeleroScreenProps>, kind?: HostKin
             const create = kind && (() => {
               const selected = data.installations.find((i) => i.namespace === installation)
               const target = selected ?? (data.installations.length === 1 ? data.installations[0] : undefined)
-              const draft = parseDocument(getSkeletonYaml(kind.kind, kind.group))
-              draft.setIn(['metadata', 'namespace'], target?.namespace ?? '<velero-installation-namespace>')
-              onCreate(kind, draft.toString())
+              onCreate(kind, target?.namespace ?? '<velero-installation-namespace>')
             })
             return <Screen data={data} installation={installation} onInstallation={setInstallation} onInspect={onInspect} inspected={inspected} onCreate={create} />
           }}
@@ -37,7 +33,7 @@ function veleroKindList(Screen: ComponentType<VeleroScreenProps>, kind?: HostKin
   }
 }
 
-export const VeleroSchedulesKindList = veleroKindList(VeleroSchedules)
+export const VeleroSchedulesKindList = veleroKindList(VeleroSchedules, VELERO_SCHEDULE_KIND)
 export const VeleroLocationsKindList = veleroKindList(VeleroLocations)
 export const VeleroBackupsKindList = veleroKindList(VeleroBackups, VELERO_BACKUP_KIND)
 export const VeleroRestoresKindList = veleroKindList(VeleroRestores, VELERO_RESTORE_KIND)

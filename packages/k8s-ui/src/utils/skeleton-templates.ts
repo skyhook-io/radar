@@ -1,0 +1,395 @@
+// Starter manifests for the Create dialog, keyed by "<group>/<Kind>" because
+// kinds repeat across groups. A line reading "namespace: <value>" is rewritten
+// to the namespace being created in; cluster-scoped kinds carry none in metadata.
+// `make check-starters` dry-runs every one against a cluster.
+export const skeletonTemplates: Record<string, string> = {
+  '/Pod': `apiVersion: v1
+kind: Pod
+metadata:
+  name: my-pod
+  namespace: default
+spec:
+  containers:
+    - name: app
+      image: nginx:latest
+      ports:
+        - containerPort: 80`,
+
+  'apps/Deployment': `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-deployment
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: my-deployment
+  template:
+    metadata:
+      labels:
+        app: my-deployment
+    spec:
+      containers:
+        - name: app
+          image: nginx:latest
+          ports:
+            - containerPort: 80`,
+
+  '/Service': `apiVersion: v1
+kind: Service
+metadata:
+  name: my-service
+  namespace: default
+spec:
+  selector:
+    app: my-app
+  ports:
+    - port: 80
+      targetPort: 80
+  type: ClusterIP`,
+
+  'discovery.k8s.io/EndpointSlice': `apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: my-service-1
+  namespace: default
+  labels:
+    kubernetes.io/service-name: my-service
+addressType: IPv4
+ports:
+  - name: http
+    protocol: TCP
+    port: 80
+endpoints:
+  - addresses:
+      - 10.0.0.10
+    conditions:
+      ready: true
+      serving: true`,
+
+  '/ConfigMap': `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: my-configmap
+  namespace: default
+data:
+  key: value`,
+
+  '/Secret': `apiVersion: v1
+kind: Secret
+metadata:
+  name: my-secret
+  namespace: default
+type: Opaque
+stringData:
+  key: value`,
+
+  '/Namespace': `apiVersion: v1
+kind: Namespace
+metadata:
+  name: my-namespace`,
+
+  'batch/Job': `apiVersion: batch/v1
+kind: Job
+metadata:
+  name: my-job
+  namespace: default
+spec:
+  template:
+    spec:
+      containers:
+        - name: job
+          image: busybox:latest
+          command: ["echo", "hello"]
+      restartPolicy: Never
+  backoffLimit: 3`,
+
+  'batch/CronJob': `apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: my-cronjob
+  namespace: default
+spec:
+  schedule: "*/5 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: job
+              image: busybox:latest
+              command: ["echo", "hello"]
+          restartPolicy: Never`,
+
+  'networking.k8s.io/Ingress': `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: my-ingress
+  namespace: default
+spec:
+  rules:
+    - host: example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: my-service
+                port:
+                  number: 80`,
+
+  '/PersistentVolumeClaim': `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: my-pvc
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi`,
+
+  '/ServiceAccount': `apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: my-service-account
+  namespace: default`,
+
+  'apps/StatefulSet': `apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: my-statefulset
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: my-statefulset
+  serviceName: my-statefulset
+  template:
+    metadata:
+      labels:
+        app: my-statefulset
+    spec:
+      containers:
+        - name: app
+          image: nginx:latest
+          ports:
+            - containerPort: 80`,
+
+  'apps/DaemonSet': `apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: my-daemonset
+  namespace: default
+spec:
+  selector:
+    matchLabels:
+      app: my-daemonset
+  template:
+    metadata:
+      labels:
+        app: my-daemonset
+    spec:
+      containers:
+        - name: app
+          image: nginx:latest`,
+
+  'rbac.authorization.k8s.io/Role': `apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: my-role
+  namespace: default
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]`,
+
+  'rbac.authorization.k8s.io/RoleBinding': `apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: my-rolebinding
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: my-role
+subjects:
+  - kind: ServiceAccount
+    name: my-service-account
+    namespace: default`,
+
+  'rbac.authorization.k8s.io/ClusterRole': `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: my-clusterrole
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]`,
+
+  'rbac.authorization.k8s.io/ClusterRoleBinding': `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: my-clusterrolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: my-clusterrole
+subjects:
+  - kind: ServiceAccount
+    name: my-service-account
+    namespace: default`,
+
+  'networking.k8s.io/NetworkPolicy': `apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: my-networkpolicy
+  namespace: default
+spec:
+  podSelector:
+    matchLabels:
+      app: my-app
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: my-client
+      ports:
+        - protocol: TCP
+          port: 80`,
+
+  'autoscaling/HorizontalPodAutoscaler': `apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: my-hpa
+  namespace: default
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: my-deployment
+  minReplicas: 1
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 80`,
+
+  '/PersistentVolume': `apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: my-pv
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  nfs:
+    server: nfs.example.com
+    path: /exports/my-pv`,
+
+  'velero.io/Backup': `apiVersion: velero.io/v1
+kind: Backup
+metadata:
+  name: my-backup
+  namespace: velero
+spec:
+  # Namespaces to back up. "*" backs up every namespace.
+  includedNamespaces:
+    - <namespace-to-back-up>
+  ttl: 720h`,
+
+  'velero.io/Schedule': `apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: my-schedule
+  namespace: velero
+spec:
+  schedule: "0 3 * * *"
+  template:
+    # Namespaces to back up. "*" backs up every namespace.
+    includedNamespaces:
+      - <namespace-to-back-up>
+    ttl: 720h`,
+
+  'velero.io/Restore': `apiVersion: velero.io/v1
+kind: Restore
+metadata:
+  name: my-restore
+  namespace: velero
+spec:
+  backupName: <backup-to-restore>
+  # Namespaces to restore. "*" restores every namespace in the backup.
+  includedNamespaces:
+    - <namespace-to-restore>`,
+
+  'postgresql.cnpg.io/Cluster': `apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: my-cluster
+  namespace: default
+spec:
+  instances: 3
+  storage:
+    size: 1Gi`,
+
+  'postgresql.cnpg.io/Backup': `apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  name: my-backup
+  namespace: default
+spec:
+  cluster:
+    name: my-cluster
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io`,
+
+  'postgresql.cnpg.io/ScheduledBackup': `apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: my-scheduledbackup
+  namespace: default
+spec:
+  # Six fields: the first is seconds.
+  schedule: "0 0 3 * * *"
+  cluster:
+    name: my-cluster
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io`,
+
+  'postgresql.cnpg.io/Pooler': `apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: my-pooler
+  namespace: default
+spec:
+  cluster:
+    name: my-cluster
+  type: rw
+  instances: 1
+  pgbouncer:
+    poolMode: session`,
+
+  'postgresql.cnpg.io/Database': `apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: my-database
+  namespace: default
+spec:
+  cluster:
+    name: my-cluster
+  name: my_database
+  owner: app`,
+}

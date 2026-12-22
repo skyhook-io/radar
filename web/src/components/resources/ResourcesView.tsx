@@ -30,7 +30,7 @@ import type { APIResource, Capabilities, ResourceQueryResult, WorkloadWritePermi
 import type { SelectedResource } from '../../types'
 import { apiVersionToGroup, kindToPluralWithGroup, type NavigateToResource } from '../../utils/navigation'
 import { CreateResourceDialog } from '../shared/CreateResourceDialog'
-import { getSkeletonYaml } from '../../utils/skeleton-yaml'
+import { starterYaml } from '../../utils/skeleton-yaml'
 import { EmptyNamespaceHint } from './EmptyNamespaceHint'
 import { emptyNamespaceHint } from './namespaceHint'
 
@@ -395,16 +395,16 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const [createDialogYaml, setCreateDialogYaml] = useState('')
   const [createDialogTitle, setCreateDialogTitle] = useState<string | undefined>()
 
-  const handleCreateResource = useCallback((kind: SelectedKindInfo, initialYaml?: string) => {
+  const handleCreateResource = useCallback((kind: SelectedKindInfo, namespace?: string) => {
     if (kind?.kind) {
-      setCreateDialogYaml(initialYaml ?? getSkeletonYaml(kind.kind, kind.group))
+      setCreateDialogYaml(starterYaml(kind, apiResources, namespace ?? (namespaces.length === 1 ? namespaces[0] : undefined)))
       setCreateDialogTitle(`Create ${kind.kind}`)
     } else {
       setCreateDialogYaml('')
       setCreateDialogTitle(undefined)
     }
     setCreateDialogOpen(true)
-  }, [])
+  }, [apiResources, namespaces])
 
   const renderKindView = useCallback(
     (kind: SelectedKindInfo) => renderResourceKindList(kind, hostFeatures, capabilitiesPending, {

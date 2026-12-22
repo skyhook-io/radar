@@ -1,4 +1,7 @@
+import { parse } from 'yaml'
 import { describe, expect, it } from 'vitest'
+import { CORE_RESOURCES } from './api-resources'
+import { skeletonTemplates } from './skeleton-templates'
 import { getSkeletonYaml } from './skeleton-yaml'
 
 describe('getSkeletonYaml', () => {
@@ -9,13 +12,68 @@ describe('getSkeletonYaml', () => {
     expect(yaml).toContain('size: 1Gi')
   })
 
-  it('leaves a Cluster API Cluster on the generic template', () => {
-    const yaml = getSkeletonYaml('Cluster', 'cluster.x-k8s.io')
-    expect(yaml).toContain('apiVersion: cluster.x-k8s.io/v1')
-    expect(yaml).not.toContain('instances')
+  it('keeps core kinds on their own skeleton with or without a group', () => {
+    expect(getSkeletonYaml('Pod')).toContain('containers:')
+    expect(getSkeletonYaml('Deployment')).toBe(getSkeletonYaml('Deployment', 'apps', { version: 'v1', namespaced: true }))
   })
 
-  it('keeps core kinds on their own skeleton', () => {
-    expect(getSkeletonYaml('Pod')).toContain('containers:')
+  it.each([
+    ['Service', 'serving.knative.dev', 'v1'],
+    ['Cluster', 'cluster.x-k8s.io', 'v1beta2'],
+    ['Backup', 'longhorn.io', 'v1beta2'],
+  ])('does not give a %s in %s another group’s starter', (kind, group, version) => {
+    expect(parse(getSkeletonYaml(kind, group, { version, namespaced: true }))).toEqual({
+      apiVersion: `${group}/${version}`,
+      kind,
+      metadata: { name: `my-${kind.toLowerCase()}`, namespace: 'default' },
+    })
+  })
+
+  it('uses the served version, and a placeholder when it is not known', () => {
+    expect(parse(getSkeletonYaml('ScaledObject', 'keda.sh', { version: 'v1alpha1' })).apiVersion).toBe('keda.sh/v1alpha1')
+    expect(parse(getSkeletonYaml('ScaledObject', 'keda.sh')).apiVersion).toBe('keda.sh/<version>')
+  })
+
+  it('falls back to a bare manifest when the cluster serves another version than the starter’s', () => {
+    const manifest = parse(getSkeletonYaml('HorizontalPodAutoscaler', 'autoscaling', { version: 'v1', namespaced: true }))
+    expect(manifest.apiVersion).toBe('autoscaling/v1')
+    expect(manifest.spec).toBeUndefined()
+  })
+
+  it('names a namespace only for namespaced kinds', () => {
+    const issuer = parse(getSkeletonYaml('ClusterIssuer', 'cert-manager.io', { version: 'v1', namespaced: false, namespace: 'shop' }))
+    expect(issuer.metadata).toEqual({ name: 'my-clusterissuer' })
+    expect(parse(getSkeletonYaml('PriorityClass', 'scheduling.k8s.io')).metadata).toEqual({ name: 'my-priorityclass' })
+  })
+
+  it('creates in the given namespace, and binds a service account there', () => {
+    expect(parse(getSkeletonYaml('Pod', '', { namespace: 'shop' })).metadata.namespace).toBe('shop')
+    const roleBinding = parse(getSkeletonYaml('RoleBinding', 'rbac.authorization.k8s.io', { namespace: 'shop' }))
+    expect([roleBinding.metadata.namespace, roleBinding.subjects[0].namespace]).toEqual(['shop', 'shop'])
+    const clusterRoleBinding = parse(getSkeletonYaml('ClusterRoleBinding', 'rbac.authorization.k8s.io', { namespace: 'shop' }))
+    expect([clusterRoleBinding.metadata.namespace, clusterRoleBinding.subjects[0].namespace]).toEqual([undefined, 'shop'])
+  })
+
+  it.each(['123', '1e3', 'true', 'no', 'null'])('keeps the namespace %s a string', (namespace) => {
+    for (const [kind, group] of [['Pod', ''], ['ScaledObject', 'keda.sh']]) {
+      expect(getSkeletonYaml(kind, group, { namespace })).toContain(`namespace: "${namespace}"`)
+    }
+  })
+})
+
+describe('skeletonTemplates', () => {
+  it.each(Object.entries(skeletonTemplates))('%s matches its key and scope', (key, template) => {
+    const manifest = parse(template)
+    const [group, kind] = key.split('/')
+    expect(manifest.kind).toBe(kind)
+    expect(manifest.apiVersion.includes('/') ? manifest.apiVersion.split('/')[0] : '').toBe(group)
+    const builtin = CORE_RESOURCES.find(r => r.kind === kind && r.group === group)
+    expect(manifest.metadata.namespace !== undefined).toBe(builtin?.namespaced ?? true)
+  })
+
+  it.each(['Backup', 'Schedule', 'Restore'])('makes the namespaces of a Velero %s an explicit choice', (kind) => {
+    const { spec } = parse(getSkeletonYaml(kind, 'velero.io'))
+    const selection = kind === 'Schedule' ? spec.template : spec
+    expect(selection.includedNamespaces).toEqual([expect.stringMatching(/^<.+>$/)])
   })
 })
