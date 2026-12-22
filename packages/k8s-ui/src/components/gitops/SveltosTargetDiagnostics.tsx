@@ -1,4 +1,4 @@
-import { firstSveltosReasonLine, sveltosConflictSubject, summarizeSveltosFailure } from './sveltos-display'
+import { firstSveltosReasonLine, formatSveltosPendingFeature, formatSveltosPendingItem, sveltosConflictSubject, summarizeSveltosFailure } from './sveltos-display'
 import { SveltosHostLinkElement, type SveltosHostLink } from './sveltos-host-adapter'
 import type { ReactNode } from 'react'
 import { clsx } from 'clsx'
@@ -10,6 +10,7 @@ import type {
   SveltosFeatureDetail,
   SveltosHelmReleaseDetail,
   SveltosModeNoteInfo,
+  SveltosPendingFeature,
   SveltosTargetDetail,
 } from '../../types/sveltos'
 
@@ -26,6 +27,7 @@ export interface SveltosTargetDiagnosticsData {
   dependencyBlockers?: string[]
   features: SveltosFeatureDetail[]
   helmReleases?: SveltosHelmReleaseDetail[]
+  pendingFeatures?: SveltosPendingFeature[]
   truncated?: boolean
 }
 
@@ -56,6 +58,7 @@ function sveltosTargetToDiagnosticsFacts(row: SveltosTargetDetail): SveltosTarge
     dependencyBlockers: row.dependencyBlockers,
     features: row.features,
     helmReleases: row.helmReleases,
+    pendingFeatures: row.pendingFeatures,
     truncated: row.truncated,
   }
 }
@@ -204,6 +207,34 @@ function FeatureDriftNote({ feature }: { feature: SveltosFeatureDetail }) {
           {' · '}{drift.reconciled ? 'Sveltos has reapplied the profile since' : 'not reapplied yet'}
         </span>
       </div>
+    </div>
+  )
+}
+
+function PendingChanges({ features }: { features: SveltosPendingFeature[] }) {
+  return (
+    <div className="text-xs">
+      <p className="font-medium text-theme-text-primary">Waiting to deploy</p>
+      {features.map((feature, index) => {
+        const items = feature.items.items
+        const hidden = feature.items.total - items.length
+        return (
+          <div key={feature.featureID ?? index} className="mt-1 text-theme-text-secondary">
+            <p>{formatSveltosPendingFeature(feature)}</p>
+            {items.length > 0 && (
+              <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+                {items.map(item => (
+                  <li key={`${item.kind}/${item.namespace ?? ''}/${item.name}/${item.change ?? ''}`} className="[overflow-wrap:anywhere]">
+                    {formatSveltosPendingItem(item)}
+                  </li>
+                ))}
+                {hidden > 0 ? <li>{hidden} more</li> : feature.itemsTruncated && <li>And more; Sveltos recorded only part of the list</li>}
+              </ul>
+            )}
+            {feature.message && <p className="mt-0.5 text-theme-text-tertiary [overflow-wrap:anywhere]">{feature.message}</p>}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -370,9 +401,10 @@ export function SveltosTargetDiagnostics({
           Paused · showing recorded results{facts.suspensionReason ? ` · ${facts.suspensionReason}` : ''}
         </p>
       )}
-      {facts.clusterPausedReason && (
+      {facts.clusterPausedReason && facts.clusterPausedReason !== facts.suspensionReason && (
         <p className="text-xs text-theme-text-secondary">{facts.clusterPausedReason}</p>
       )}
+      {facts.pendingFeatures && facts.pendingFeatures.length > 0 && <PendingChanges features={facts.pendingFeatures} />}
       {facts.modeNote && !(facts.modeNote.code === 'dry_run' && otherFeatures.some(f => f.status === 'Dry run')) && (
         <p className="text-xs text-theme-text-secondary">{facts.modeNote.text}</p>
       )}

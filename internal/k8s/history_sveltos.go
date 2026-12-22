@@ -25,7 +25,7 @@ const (
 
 var (
 	sveltosProfileHandledStatus = []string{"matchingClusters", "conditions", "reconciliationSuspended", "suspensionReason", "failedClusters"}
-	sveltosSummaryHandledStatus = []string{"failureMessage", "dependencies", "reconciliationSuspended", "suspensionReason", "conditions", "featureSummaries", "helmReleaseSummaries", "nextReconcileTime"}
+	sveltosSummaryHandledStatus = []string{"failureMessage", "dependencies", "reconciliationSuspended", "suspensionReason", "conditions", "featureSummaries", "helmReleaseSummaries", "nextReconcileTime", "pendingFeatures", "lastHandledRequest"}
 
 	sveltosClusterHandledStatus = []string{
 		"ready", "connectionStatus", "failureMessage", "version", "conditions",
@@ -133,6 +133,7 @@ func diffSveltosClusterSummary(oldObj, newObj any) ([]FieldChange, []string) {
 	d.conditions(oldU, newU, genericConditionSummary)
 	oldFacts := sveltos.DescribeObjectRedacted(oldU, aicontext.RedactSecrets)
 	newFacts := sveltos.DescribeObjectRedacted(newU, aicontext.RedactSecrets)
+	diffSveltosPendingFeatures(&d, oldFacts, newFacts)
 	diffSveltosFeatureSummaries(&d, oldFacts, newFacts)
 	diffSveltosHelmReleaseSummaries(&d, oldFacts, newFacts)
 	d.otherStatus(sveltosStatusWithoutNoise(oldU), sveltosStatusWithoutNoise(newU), sveltosSummaryHandledStatus, collectSveltosSummaryRemainders)
@@ -251,6 +252,44 @@ func diffSveltosSuspension(d *statusDiff, oldU, newU *unstructured.Unstructured)
 			}
 		}
 	}
+}
+
+func diffSveltosPendingFeatures(d *statusDiff, oldFacts, newFacts *sveltos.ResourceFacts) {
+	oldPending, newPending := sveltosPendingLabels(oldFacts), sveltosPendingLabels(newFacts)
+	if slices.Equal(oldPending, newPending) {
+		return
+	}
+	d.add("status.pendingFeatures", optionalStringSlice(oldPending), optionalStringSlice(newPending))
+	if len(newPending) == 0 {
+		d.summary = append(d.summary, "waiting changes no longer listed")
+		return
+	}
+	d.summary = append(d.summary, "changes waiting: "+joinBoundedSummary(newPending, maxSveltosSummaryItems))
+}
+
+func sveltosPendingLabels(facts *sveltos.ResourceFacts) []string {
+	if facts == nil || facts.Summary == nil {
+		return nil
+	}
+	var out []string
+	for _, feature := range facts.Summary.PendingFeatures {
+		if len(feature.Items.Items) == 0 {
+			out = append(out, strings.TrimSpace(feature.FeatureID+" "+feature.Reason))
+			continue
+		}
+		for _, item := range feature.Items.Items {
+			name := item.Name
+			if item.Namespace != "" {
+				name = item.Namespace + "/" + item.Name
+			}
+			label := item.Kind + " " + name + " " + strings.ToLower(item.Change)
+			if item.Detail != "" {
+				label += " (" + item.Detail + ")"
+			}
+			out = append(out, strings.TrimSpace(label))
+		}
+	}
+	return out
 }
 
 func sveltosTargetKeyFromMap(m map[string]any) (sveltos.TargetKey, bool) {

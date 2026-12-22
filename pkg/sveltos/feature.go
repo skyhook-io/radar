@@ -495,6 +495,48 @@ func pendingFeatureIDs(summary *unstructured.Unstructured) []string {
 	return ids
 }
 
+// pendingFeatures reads the changes Sveltos recorded as waiting on a paused summary.
+// A waiting chart's detail can repeat a conflict message, so profile names are
+// removed from it the same way as from the conflict itself.
+func pendingFeatures(summary *unstructured.Unstructured, conflicts []rawHelmRelease, redact func(string) string) []PendingFeature {
+	if summary == nil || !isPaused(summary) {
+		return nil
+	}
+	clip := func(s string) string {
+		return clipDiagnostic(redact, withoutHelmConflictOwners(withoutConflictOwner(s), conflicts), maxDiagnosticBytes)
+	}
+	var out []PendingFeature
+	for _, raw := range nestedSlice(summary.Object, "status", "pendingFeatures") {
+		feature, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		items := collectSpecMaps(nestedSlice(feature, "items"), func(m map[string]any) (PendingItem, bool) {
+			item := PendingItem{
+				Kind:      truncateDiagnostic(nestedString(m, "kind"), maxSpecStringBytes),
+				Namespace: truncateDiagnostic(nestedString(m, "namespace"), maxSpecStringBytes),
+				Name:      truncateDiagnostic(nestedString(m, "name"), maxSpecStringBytes),
+				Change:    truncateDiagnostic(nestedString(m, "change"), maxSpecStringBytes),
+				Detail:    clip(nestedString(m, "detail")),
+			}
+			return item, item.Kind != "" && item.Name != ""
+		})
+		itemsTruncated, _ := nestedBool(feature, "itemsTruncated")
+		pending := PendingFeature{
+			FeatureID: truncateDiagnostic(nestedString(feature, "featureID"), maxSpecStringBytes),
+			Reason:    truncateDiagnostic(nestedString(feature, "reason"), maxSpecStringBytes),
+			Message:   clip(nestedString(feature, "message")),
+			Items:     items,
+
+			ItemsTruncated: itemsTruncated,
+		}
+		if pending.FeatureID != "" || pending.Reason != "" || pending.Message != "" || items.Total > 0 {
+			out = append(out, pending)
+		}
+	}
+	return out
+}
+
 func hasReportedFeature(features []EffectiveFeature) bool {
 	for _, f := range features {
 		if f.RawStatus != "" {

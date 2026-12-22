@@ -222,6 +222,19 @@ func TestRolloutWaitingPrecisionAndOneTime(t *testing.T) {
 		}
 	})
 
+	t.Run("paused cluster with an old failure keeps it and is not shown as waiting for a slot", func(t *testing.T) {
+		regs := []*unstructured.Unstructured{
+			makeReadySveltosCluster("fleet", "spoke-a", true, false),
+			makeReadySveltosCluster("fleet", "spoke-b", true, true),
+		}
+		failedBefore := oldSummary.DeepCopy()
+		_ = unstructured.SetNestedSlice(failedBefore.Object, terminalFailure, "status", "featureSummaries")
+		d := readTestDelivery(canary, append(slices.Clone(summaries), failedBefore), fleetRead, testDeliveryOptions{Registrations: regs})
+		if target := d.Targets[1].Detail; target.State != StateFailed || target.RolloutPosition != "" {
+			t.Fatalf("paused, failed spoke-b = %q position %q, want failed without a rollout position", target.State, target.RolloutPosition)
+		}
+	})
+
 	t.Run("unready cluster waits for the current revision without halting rollout", func(t *testing.T) {
 		regs := []*unstructured.Unstructured{
 			makeReadySveltosCluster("fleet", "spoke-a", true, false),

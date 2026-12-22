@@ -56,6 +56,26 @@ describe('SveltosTargetEvidence', () => {
     }
   })
 
+  it('names the changes waiting on a paused delivery', () => {
+    const html = renderToStaticMarkup(
+      <SveltosTargetDiagnostics facts={{
+        paused: true,
+        suspensionReason: 'Cluster is paused',
+        clusterPausedReason: 'Cluster is paused',
+        features: [],
+        pendingFeatures: [{
+          featureID: 'Helm', reason: 'ConfigurationChanged',
+          items: { items: [{ kind: 'HelmChart', namespace: 'app', name: 'web', change: 'Changed', detail: 'version: 1.0.0 -> 2.0.0' }], total: 3 },
+        }],
+      }} />,
+    )
+    expect(html).toContain('Waiting to deploy')
+    expect(html).toContain('Helm: configuration changed')
+    expect(html).toContain('Helm release app/web changed (version: 1.0.0 -&gt; 2.0.0)')
+    expect(html).toContain('2 more')
+    expect(html.match(/Cluster is paused/g)).toHaveLength(1)
+  })
+
   it('shows a dry run plan with the ConfigMap change and withholds the Secret diff', () => {
     const html = renderToStaticMarkup(
       <SveltosTargetEvidence dryRun plan={quotasPlan} />,

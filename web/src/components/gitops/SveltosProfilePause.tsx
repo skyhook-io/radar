@@ -9,6 +9,8 @@ import {
   Tooltip,
   canConfirmGitOpsWrite,
   formatSveltosCompactTargets,
+  formatSveltosPendingFeature,
+  formatSveltosPendingItem,
   gitOpsRouteForOwner,
   gitOpsWriteGuardKey,
   type GitOpsWrite,
@@ -45,7 +47,7 @@ export type SveltosProfilePauseData = Pick<
   | 'labels'
   | 'annotations'
   | 'relationships'
-> & Pick<SveltosProfileSummary, 'delivery'> & Partial<Pick<SveltosProfileDetail, 'specSummary' | 'envelopeTruncated'>>
+> & Pick<SveltosProfileSummary, 'delivery'> & Partial<Pick<SveltosProfileDetail, 'specSummary' | 'envelopeTruncated' | 'targets'>>
 
 export interface ReviewedSveltosProfile {
   profile: SveltosProfilePauseData
@@ -149,6 +151,30 @@ export function SveltosProfilePause({ profile, disabledReason, apiBase, onWritte
   )
 }
 
+const MAX_WAITING_SHOWN = 5
+
+/** Distinct recorded changes across the loaded targets. A lower bound: Sveltos does not record edits to the profile itself. */
+function waitingChangeNotes(profile: SveltosProfilePauseData): string[] {
+  // A target whose own cluster is paused stays paused when the profile resumes.
+  const targets = (profile.targets?.items ?? []).filter(target => !target.clusterPausedReason)
+  const labels = new Set<string>()
+  let more = Boolean(profile.targets && profile.targets.total > profile.targets.items.length)
+  for (const feature of targets.flatMap(target => target.pendingFeatures ?? [])) {
+    const items = feature.items.items
+    if (items.length === 0) labels.add(formatSveltosPendingFeature(feature))
+    else items.forEach(item => labels.add(formatSveltosPendingItem(item)))
+    if (feature.itemsTruncated || feature.items.total > items.length) more = true
+  }
+  if (labels.size === 0) return []
+  const shown = [...labels].slice(0, MAX_WAITING_SHOWN)
+  const rest = labels.size - shown.length
+  const suffix = rest > 0 ? `; ${rest}${more ? ' or more' : ''} more` : more ? '; and possibly more' : ''
+  return [
+    `Waiting to deploy · ${shown.join('; ')}${suffix}`,
+    'Edits made to the profile itself while it was paused also take effect and are not listed here.',
+  ]
+}
+
 export interface SveltosProfilePauseDialogProps {
   reviewed: ReviewedSveltosProfile
   changed: boolean
@@ -250,6 +276,7 @@ function SveltosProfilePauseDialogInner({
       notes.push(`Target rule · ${formatSveltosCompactTargets(profile) ?? 'No selector or references configured'}`)
     }
     if (recordedTargets) notes.push(recordedTargets)
+    if (!deletionTimestamp && syncMode !== 'DryRun') notes.push(...waitingChangeNotes(profile))
     if (deletionTimestamp) {
       effect = 'Remove the pause annotation so Sveltos can finish deleting this profile.'
     } else {

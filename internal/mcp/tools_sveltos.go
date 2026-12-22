@@ -34,6 +34,7 @@ const (
 	mcpSveltosAppliedGroupsLimit    = 10
 	mcpSveltosAppliedResourcesLimit = 25
 	mcpSveltosAppliedChartsLimit    = 15
+	mcpSveltosPendingItemsLimit     = 15
 	mcpSveltosPlanEntriesLimit      = 25
 	mcpSveltosPlanGroupsLimit       = 10
 	mcpSveltosPlanDiffBytes         = 2 << 10
@@ -671,6 +672,21 @@ func boundMCPTargetDetail(t sveltos.TargetDetail) (sveltos.TargetDetail, bool) {
 			clip(&hrs[i].ConflictMessage)
 		}
 		t.HelmReleases = hrs
+	}
+	if len(t.PendingFeatures) > 0 {
+		pending := slices.Clone(t.PendingFeatures)
+		for i := range pending {
+			clip(&pending[i].Message)
+			if len(pending[i].Items.Items) > mcpSveltosPendingItemsLimit {
+				pending[i].Items.Items = pending[i].Items.Items[:mcpSveltosPendingItemsLimit]
+				truncated = true
+			}
+			pending[i].Items.Items = slices.Clone(pending[i].Items.Items)
+			for j := range pending[i].Items.Items {
+				clip(&pending[i].Items.Items[j].Detail)
+			}
+		}
+		t.PendingFeatures = pending
 	}
 	if t.Applied != nil {
 		ev := *t.Applied

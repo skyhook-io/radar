@@ -3,6 +3,7 @@ package sveltos
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -118,6 +119,21 @@ func evaluateClusterIssues(u *unstructured.Unstructured, now time.Time, redact f
 	}
 }
 
+var missingReferencePattern = regexp.MustCompile(`Referenced resource: \S+ \S+ does not exist`)
+
+// IsMissingReference reports Sveltos' message for a referenced object that does
+// not exist on the management cluster. Sveltos records it as non-retriable but
+// reconciles again when the object is created.
+func IsMissingReference(message string) bool {
+	return missingReferencePattern.MatchString(message)
+}
+
+// BlocksDeletion reports Sveltos' message for a half-set tenant ServiceAccount
+// label pair, which also stops the cleanup of a deleted ClusterSummary.
+func BlocksDeletion(message string) bool {
+	return strings.Contains(message, "Nothing is deployed or removed until fixed")
+}
+
 func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact func(string) string) []ObjectFinding {
 	var out []ObjectFinding
 	subject := "Sveltos delivery"
@@ -159,7 +175,7 @@ func evaluateSummaryIssues(u *unstructured.Unstructured, now time.Time, redact f
 			detail = withoutConflictOwner(detail)
 		}
 		message := subject + ": " + clipDiagnostic(redact, detail, maxDiagnosticBytes)
-		if ef.NonRetriable && reason == "SveltosFeatureFailed" {
+		if ef.NonRetriable && reason == "SveltosFeatureFailed" && !IsMissingReference(detail) {
 			message += " Sveltos will not retry this failure."
 		}
 		if id == "Helm" {

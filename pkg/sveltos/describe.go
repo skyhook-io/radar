@@ -139,6 +139,8 @@ func describeSummary(u *unstructured.Unstructured, redact func(string) string) *
 			Dependencies: clipDiagnostic(redact, meaningfulDependencies(strings.TrimSpace(nestedString(u.Object, "status", "dependencies"))), maxDiagnosticBytes),
 			Features:     features,
 			HelmReleases: helmReleases,
+
+			PendingFeatures: pendingFeatures(u, conflicts, redact),
 		},
 		OwnerProfile:     ownerProfile,
 		Target:           target,

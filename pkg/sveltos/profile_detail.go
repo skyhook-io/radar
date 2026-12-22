@@ -921,7 +921,7 @@ func compactTargetDetail(t TargetDetail) (TargetDetail, bool) {
 		}
 		out.Applied = &a
 	}
-	out.HelmReleases = nil
+	out.HelmReleases, out.PendingFeatures = nil, nil
 	out.Features = []FeatureDetail{}
 	out.ProfileFailure, out.SummaryFailure, out.Dependencies = "", "", ""
 	out.DependencyBlockers, out.HelmTargets = nil, nil

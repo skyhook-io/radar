@@ -505,9 +505,13 @@ func evaluateTarget(
 	failed := isTargetFailed(profileFailure, summaryFailure, effective, helmDetails, conflicts)
 	state := classifyTargetState(failed, hasConflicts, targetDryRun, pausedPending, position, absence, cleaning, effective)
 
-	rolloutPaused := state == StateWaiting && rolloutTargetPaused(registration, summary)
-	if rolloutPaused {
-		state, position = StatePaused, ""
+	// Sveltos takes no rollout slot for a paused target, whatever its last result was.
+	rolloutPaused := false
+	if position == RolloutWaiting && rolloutTargetPaused(registration, summary) {
+		position = ""
+		if state == StateWaiting {
+			state, rolloutPaused = StatePaused, true
+		}
 	}
 
 	var rawDeps string
@@ -568,6 +572,8 @@ func evaluateTarget(
 			Dependencies: clipDiagnostic(redact, deps, maxDiagnosticBytes),
 			Features:     featureDetails,
 			HelmReleases: helmDetails,
+
+			PendingFeatures: pendingFeatures(summary, conflicts, redact),
 		},
 		TargetSummary: TargetSummary{
 			StopMatchingBehavior: summaryStopMatchingBehavior,
@@ -880,6 +886,9 @@ func rawTargetReason(
 
 func formatPausedSummaryReason(suspensionReason string, pending []string) string {
 	base := cmp.Or(strings.TrimSpace(suspensionReason), "Reconciliation is paused")
+	if base == "Owning Profile/ClusterProfile is paused" {
+		base = "Profile is paused"
+	}
 	if len(pending) == 0 {
 		return base + ": delivery not yet applied"
 	}

@@ -92,6 +92,8 @@ export {
   SVELTOS_REDUCED_TARGET_LIMIT,
   firstSveltosReasonLine,
   summarizeSveltosFailure,
+  formatSveltosPendingItem,
+  formatSveltosPendingFeature,
 } from './sveltos-display'
 export type {
   SveltosTargetState,

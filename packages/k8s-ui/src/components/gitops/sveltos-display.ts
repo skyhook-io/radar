@@ -4,6 +4,8 @@ import type {
   SveltosHelmChartSummary,
   SveltosPage,
   SveltosPauseOutcome,
+  SveltosPendingFeature,
+  SveltosPendingItem,
   SveltosProfileDetail,
   SveltosProfileSummary,
   SveltosRef,
@@ -429,4 +431,23 @@ export function sveltosHeaderLink(facts: SveltosResourceFacts | undefined): {
 export function sveltosRolloutWaitingSentence(waiting: number | undefined): string {
   if (!waiting) return 'The rollout has no free slots.'
   return `${pluralize(waiting, 'cluster')} ${waiting === 1 ? 'is' : 'are'} waiting for a rollout slot.`
+}
+
+export function formatSveltosPendingItem(item: SveltosPendingItem): string {
+  const kind = item.kind === 'HelmChart' ? 'Helm release' : item.kind
+  const change = item.change ? ` ${item.change.toLowerCase()}` : ''
+  const detail = item.detail ? ` (${item.detail})` : ''
+  return `${kind} ${[item.namespace, item.name].filter(Boolean).join('/')}${change}${detail}`
+}
+
+const PENDING_REASON: Record<string, string> = {
+  ConfigurationChanged: 'configuration changed',
+  NotDeployed: 'not deployed yet',
+  PendingRemoval: 'will be removed',
+  EvaluationFailed: 'Sveltos could not work out what changed',
+}
+
+export function formatSveltosPendingFeature(feature: SveltosPendingFeature): string {
+  const reason = feature.reason ? PENDING_REASON[feature.reason] ?? feature.reason : 'changes waiting'
+  return feature.featureID ? `${feature.featureID}: ${reason}` : reason
 }

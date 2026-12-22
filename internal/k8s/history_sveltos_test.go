@@ -1722,3 +1722,31 @@ func TestRecordToTimelineStore_SveltosPrecomputedInformerPath(t *testing.T) {
 		}
 	})
 }
+
+func TestSveltosSummaryHistoryNamesWaitingChanges(t *testing.T) {
+	base := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"metadata": map[string]any{"name": "web-sveltos-spoke-a", "namespace": "fleet"},
+		"spec":     map[string]any{"clusterNamespace": "fleet", "clusterName": "spoke-a", "clusterType": "Sveltos"},
+		"status":   map[string]any{"reconciliationSuspended": true, "suspensionReason": "Cluster is paused"},
+	}}
+	waiting := base.DeepCopy()
+	_ = unstructured.SetNestedSlice(waiting.Object, []any{map[string]any{
+		"featureID": "Resources", "reason": "ConfigurationChanged",
+		"items": []any{map[string]any{"kind": "ConfigMap", "namespace": "platform", "name": "flags", "change": "Changed"}},
+	}}, "status", "pendingFeatures")
+
+	d := ComputeDiff("ClusterSummary", base, waiting)
+	if d == nil || d.Summary != "changes waiting: ConfigMap platform/flags changed" {
+		t.Fatalf("diff = %+v", d)
+	}
+	if d := ComputeDiff("ClusterSummary", waiting, base); d == nil || d.Summary != "waiting changes no longer listed" {
+		t.Fatalf("cleared diff = %+v", d)
+	}
+
+	handled := base.DeepCopy()
+	_ = unstructured.SetNestedField(handled.Object, "req-1", "status", "lastHandledRequest")
+	if d := ComputeDiff("ClusterSummary", base, handled); d != nil {
+		t.Fatalf("lastHandledRequest bookkeeping recorded as a change: %+v", d)
+	}
+}

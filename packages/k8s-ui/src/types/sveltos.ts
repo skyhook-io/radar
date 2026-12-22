@@ -475,11 +475,29 @@ export interface SveltosHelmReleaseDetail {
   repeatsFeatureFailure?: boolean
 }
 
+export interface SveltosPendingItem {
+  kind: string
+  namespace?: string
+  name: string
+  change?: string
+  detail?: string
+}
+
+/** Changes Sveltos recorded as waiting on a paused delivery. Absence does not mean nothing waits. */
+export interface SveltosPendingFeature {
+  featureID?: string
+  reason?: string
+  message?: string
+  items: SveltosPage<SveltosPendingItem>
+  itemsTruncated?: boolean
+}
+
 interface SveltosTargetDiagnostics {
   modeNote?: SveltosModeNoteInfo
   dependencies?: string
   features: SveltosFeatureDetail[]
   helmReleases?: SveltosHelmReleaseDetail[]
+  pendingFeatures?: SveltosPendingFeature[]
 }
 
 export interface SveltosTargetDetail extends SveltosTargetSummary, SveltosTargetDiagnostics {

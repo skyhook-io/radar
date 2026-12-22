@@ -125,10 +125,12 @@ func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstru
 	if u == nil || !sveltos.IsIssueKind(gvr.Group, kind) {
 		return nil
 	}
-	if kind == "ClusterSummary" && u.GetDeletionTimestamp() != nil {
-		return nil
-	}
 	findings := sveltos.EvaluateObjectIssuesRedacted(u, now, aicontext.RedactSecrets)
+	if kind == "ClusterSummary" && u.GetDeletionTimestamp() != nil {
+		findings = slices.DeleteFunc(findings, func(f sveltos.ObjectFinding) bool {
+			return f.Reason != "SveltosSummaryFailure" || !sveltos.BlocksDeletion(f.Message)
+		})
+	}
 	if len(findings) == 0 {
 		return nil
 	}
@@ -167,6 +169,10 @@ func detectSveltosIssues(gvr schema.GroupVersionResource, kind string, u *unstru
 				iss.Action = "Set spec.helmCharts to a chart and version available in the configured repository."
 			case strings.Contains(message, "health check"):
 				iss.Action = "Open the resource named in the health-check error on the affected target cluster and fix the condition the check is waiting for."
+			case sveltos.IsMissingReference(f.Message):
+				iss.Action = "Create the object named in the error on the management cluster, or correct the reference in the profile. Sveltos continues when the object exists."
+			case strings.Contains(message, "referenced resource:") && strings.Contains(message, "forbidden"):
+				iss.Action = "On the management cluster, grant the identity in the error read access to the referenced object it names."
 			case strings.Contains(message, "forbidden"):
 				iss.Action = "Check the Sveltos deployment identity on the target cluster and grant the verb and resource named in the error."
 			case f.Fingerprint == "Helm":

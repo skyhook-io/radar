@@ -683,6 +683,38 @@ func TestSveltosDeletingSummarySkipped(t *testing.T) {
 	if got := Compose(p, Filters{Grouped: true}); len(got) != 0 {
 		t.Fatalf("deleting ClusterSummary emitted delivery issues: %+v", got)
 	}
+
+	_ = unstructured.SetNestedField(deleting.Object, `labels projectsveltos.io/sa-namespace and projectsveltos.io/sa-name must both be set to a non empty value. Got "" and "deployer". Remove both labels or set both. Nothing is deployed or removed until fixed`, "status", "failureMessage")
+	if got := Compose(p, Filters{Grouped: true}); len(got) != 1 || got[0].Reason != "SveltosSummaryFailure" || !strings.Contains(got[0].Message, "Remove both labels or set both") {
+		t.Fatalf("a deletion blocked by its tenant labels must stay visible: %+v", got)
+	}
+}
+
+func TestSveltosReferencedObjectAdvice(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+	for _, tc := range []struct{ name, status, message, action string }{
+		{"missing Flux source", "FailedNonRetriable", "Referenced resource: GitRepository flux-system/charts does not exist", "Create the object named in the error on the management cluster"},
+		{"denied source read", "Failed", `Referenced resource: Secret fleet/values: secrets "values" is forbidden: User "system:serviceaccount:fleet:tenant" cannot get resource`, "On the management cluster, grant"},
+		{"denied deployment", "Failed", `deployments.apps is forbidden: User "tenant" cannot create resource`, "on the target cluster"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			summary := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": gvr.GroupVersion().String(), "kind": "ClusterSummary",
+				"metadata": map[string]any{"namespace": "fleet", "name": "web"},
+				"spec":     map[string]any{"clusterNamespace": "fleet", "clusterName": "prod", "clusterType": "Sveltos"},
+				"status": map[string]any{"featureSummaries": []any{map[string]any{
+					"featureID": "Helm", "status": tc.status, "failureMessage": tc.message,
+				}}},
+			}}
+			got := detectSveltosIssues(gvr, "ClusterSummary", summary, time.Now(), nil, nil)
+			if len(got) != 1 || !strings.Contains(got[0].Action, tc.action) {
+				t.Fatalf("issues = %+v, want action containing %q", got, tc.action)
+			}
+			if strings.Contains(got[0].Message, "will not retry") {
+				t.Fatalf("message claims Sveltos gave up: %q", got[0].Message)
+			}
+		})
+	}
 }
 
 func TestSveltosProfileFailedTargetProjectsThroughCallerAccess(t *testing.T) {

@@ -136,6 +136,36 @@ describe('SveltosProfilePause outcome, preconditions, and 409 surfacing', () => 
     }
   })
 
+  it('lists what Sveltos recorded as waiting on Resume, without clusters that stay paused themselves', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })))
+    const target = (name: string, item: string, clusterPausedReason?: string) => ({
+      ref: { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name },
+      state: 'paused' as const,
+      features: [],
+      summaryPaused: true,
+      clusterPausedReason,
+      pendingFeatures: [{ featureID: 'Resources', reason: 'ConfigurationChanged', items: { items: [{ kind: 'ConfigMap', namespace: 'platform', name: item, change: 'Changed' }], total: 1 } }],
+    })
+    const data = makeProfile({
+      paused: true, pauseAnnotationPresent: true, pauseState: 'paused',
+      targets: { items: [target('a', 'shared'), target('b', 'shared'), target('c', 'elsewhere', 'Cluster is paused')], total: 3 },
+    }, 3)
+    await act(async () => root.render(
+      <MemoryRouter><QueryClientProvider client={makeClient()}><SveltosProfilePause profile={data} /></QueryClientProvider></MemoryRouter>,
+    ))
+    await act(async () => button(container, 'Resume')?.click())
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('Waiting to deploy · ConfigMap platform/shared changed')
+    expect(text.match(/platform\/shared/g)).toHaveLength(1)
+    expect(text).not.toContain('platform/elsewhere')
+    expect(text).toContain('Edits made to the profile itself while it was paused also take effect')
+    await act(async () => root.unmount())
+    container.remove()
+  })
+
   it('keeps Resume available after a resource-version update and blocks it after a generation change', async () => {
     const profile = makeProfile({ paused: true, pauseAnnotationPresent: true, pauseState: 'paused' })
     const fetchMock = vi.fn<typeof fetch>(async input =>

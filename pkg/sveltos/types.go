@@ -760,6 +760,31 @@ type TargetDiagnostics struct {
 	Dependencies string              `json:"dependencies,omitempty"`
 	Features     []FeatureDetail     `json:"features"`
 	HelmReleases []HelmReleaseDetail `json:"helmReleases,omitempty"`
+	// PendingFeatures is what Sveltos recorded as waiting while this delivery is
+	// paused. Absence is not proof that nothing waits: Sveltos before 1.19 never
+	// records it, later versions only when they next evaluate the ClusterSummary,
+	// and edits to a paused profile's own spec are never included.
+	PendingFeatures []PendingFeature `json:"pendingFeatures,omitempty"`
+}
+
+// PendingFeature is one feature with changes that wait for reconciliation to resume.
+type PendingFeature struct {
+	FeatureID string            `json:"featureID,omitempty"`
+	Reason    string            `json:"reason,omitempty"`
+	Message   string            `json:"message,omitempty"`
+	Items     Page[PendingItem] `json:"items"`
+	// ItemsTruncated means Sveltos recorded only part of what changed.
+	ItemsTruncated bool `json:"itemsTruncated,omitempty"`
+}
+
+// PendingItem is one chart or referenced resource that changed since the last delivery.
+type PendingItem struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	// Change is Added, Removed or Changed.
+	Change string `json:"change,omitempty"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // TargetDetail holds the full per-target delivery evaluation for ProfileDetail.

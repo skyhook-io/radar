@@ -68,6 +68,13 @@ Profile detail `stateCounts` is keyed by the individual states and backs the sta
 
 **Pause** sets the `profile.projectsveltos.io/paused` annotation to request suspension. **Resume** removes it. A paused profile stops acting on changes to its spec and to which clusters match it, and what it already deployed stays in place. From Sveltos 1.19 its ClusterSummaries pause too. Earlier versions can keep retrying them and correcting drift. The confirmation shows the last recorded target count where available, and Resume also shows the profile’s targeting rule.
 
+While a delivery is paused, Sveltos 1.19 and later record what is waiting in
+`status.pendingFeatures`. Radar shows it per cluster as **Waiting to deploy**
+(`pendingFeatures` on profile targets, the ClusterSummary drawer and MCP), and
+Resume lists the distinct changes. The list can be incomplete: Sveltos writes it
+only when it next evaluates the ClusterSummary, and it never includes edits to
+the paused profile's own spec. No list therefore does not mean nothing is waiting.
+
 The header reads **Pause requested** until Sveltos reports the pause and
 **Resume requested** while Sveltos still reports suspension after the annotation
 was removed. Radar displays the recorded suspension reason and checks GitOps
