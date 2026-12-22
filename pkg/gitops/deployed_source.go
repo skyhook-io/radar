@@ -706,10 +706,24 @@ func fluxSourceObjectURL(obj *unstructured.Unstructured) string {
 	case "Bucket":
 		endpoint, _, _ := unstructured.NestedString(obj.Object, "spec", "endpoint")
 		bucket, _, _ := unstructured.NestedString(obj.Object, "spec", "bucketName")
+		endpoint = strings.TrimSpace(endpoint)
+		if i := strings.IndexAny(endpoint, "?#"); i >= 0 {
+			endpoint = endpoint[:i]
+		}
 		if endpoint == "" || bucket == "" {
 			return ""
 		}
-		return redactDeploymentURL(strings.TrimRight(endpoint, "/") + "/" + bucket)
+		raw := strings.TrimRight(endpoint, "/") + "/" + bucket
+		if strings.Contains(endpoint, "://") {
+			return redactDeploymentURL(raw)
+		}
+		// A schemeless Bucket endpoint has a host and optional port.
+		// Reject malformed userinfo with an unescaped slash.
+		if _, path, _ := strings.Cut(raw, "/"); strings.Contains(path, "@") {
+			return ""
+		}
+		const parseScheme = "https://"
+		return strings.TrimPrefix(redactDeploymentURL(parseScheme+raw), parseScheme)
 	default:
 		return ""
 	}
