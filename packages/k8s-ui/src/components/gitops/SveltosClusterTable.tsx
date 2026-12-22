@@ -313,7 +313,7 @@ function SveltosClusterDeliveryCell({ registration }: {
   const counts = delivery?.counts
   const problems = [
     [counts?.failed, 'failed'],
-    [counts?.conflict, 'conflict'],
+    [counts?.conflict, counts?.conflict === 1 ? 'conflict' : 'conflicts'],
     [counts?.wouldConflict, 'would conflict'],
     [counts?.blocked, 'blocked'],
     [delivery?.driftTargets, 'drifted'],

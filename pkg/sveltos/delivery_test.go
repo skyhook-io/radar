@@ -1687,3 +1687,18 @@ func TestProfileDetailAuthorizesRelatedDeliveryNames(t *testing.T) {
 		})
 	}
 }
+
+func TestRollupBreakdownPluralizesCounts(t *testing.T) {
+	breakdown := func(conflicts, previews int, certainty DeliveryCertainty) string {
+		return buildRollupBreakdown(rollupParams{}, DeliveryRollupCounts{Total: 5, Delivered: 1, Conflict: conflicts}, previews, certainty, DeliveryBucketFailed, "")
+	}
+	for got, want := range map[string]string{
+		breakdown(1, 1, DeliveryCertaintyExact):      "1/5 delivered · 1 conflict · 1 removal preview",
+		breakdown(2, 2, DeliveryCertaintyExact):      "1/5 delivered · 2 conflicts · 2 removal previews",
+		breakdown(2, 0, DeliveryCertaintyLowerBound): "≥1/5 delivered · ≥2 conflicts",
+	} {
+		if got != want {
+			t.Errorf("breakdown = %q, want %q", got, want)
+		}
+	}
+}

@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { clsx } from 'clsx'
 import type { HealthLevel } from '../resources/resource-utils'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
@@ -138,6 +139,10 @@ function workloadHealthBadgeVisual(level: GitOpsWorkloadHealthLevel): {
   }
 }
 
+function breakAfterSlashes(text: string) {
+  return text.split('/').map((part, index) => <Fragment key={index}>{index > 0 && <>/<wbr /></>}{part}</Fragment>)
+}
+
 export function WorkloadHealthCell({
   health,
   scopeNote,
@@ -187,6 +192,8 @@ export function WorkloadHealthCell({
   const title = ungraded || tooltipParts.size > 1 ? [...tooltipParts].join(' — ') : undefined
   const resolvedTitle = [title, scopeNote].filter(Boolean).join(' — ') || undefined
 
+  const detailTitle = compact ? supportingLine : [...new Set([supportingLine, resolvedTitle])].filter(Boolean).join(' — ')
+
   if (ungraded || pending) {
     return <span className="text-xs text-theme-text-tertiary" title={resolvedTitle}>{pending ? 'Checking…' : health.reason === 'not_matched' ? 'Not matched' : '—'}</span>
   }
@@ -222,18 +229,18 @@ export function WorkloadHealthCell({
         interactive && health.href && health.detail ? (
           <a
             href={health.href}
-            title={compact ? supportingLine : resolvedTitle ?? supportingLine}
+            title={detailTitle}
             onClick={event => event.stopPropagation()}
             className={clsx(detailLayout, 'text-accent-text hover:underline', detailClassName)}
           >
-            {supportingLine}
+            {breakAfterSlashes(supportingLine)}
           </a>
         ) : (
           <div
-            title={compact ? supportingLine : resolvedTitle ?? supportingLine}
+            title={detailTitle}
             className={clsx(detailLayout, plainDetailToneClass, detailClassName)}
           >
-            {supportingLine}
+            {breakAfterSlashes(supportingLine)}
           </div>
         )
       )}

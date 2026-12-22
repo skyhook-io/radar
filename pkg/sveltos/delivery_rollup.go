@@ -668,7 +668,11 @@ func buildRollupBreakdown(p rollupParams, c DeliveryRollupCounts, removalPreview
 		parts = append(parts, fmt.Sprintf("%s failed", bound(c.Failed)))
 	}
 	if c.Conflict > 0 {
-		parts = append(parts, fmt.Sprintf("%s conflict", bound(c.Conflict)))
+		noun := "conflicts"
+		if c.Conflict == 1 {
+			noun = "conflict"
+		}
+		parts = append(parts, bound(c.Conflict)+" "+noun)
 	}
 	if c.WouldConflict > 0 {
 		parts = append(parts, fmt.Sprintf("%s would conflict", bound(c.WouldConflict)))
@@ -695,7 +699,7 @@ func buildRollupBreakdown(p rollupParams, c DeliveryRollupCounts, removalPreview
 		parts = append(parts, fmt.Sprintf("%d unread", c.Unread))
 	}
 	if removalPreviews > 0 {
-		parts = append(parts, fmt.Sprintf("%d removal preview", removalPreviews))
+		parts = append(parts, pluralize(removalPreviews, "removal preview", "removal previews"))
 	}
 	if c.Cleanup > 0 {
 		parts = append(parts, pluralize(c.Cleanup, "cleanup record", "cleanup records"))

@@ -71,7 +71,7 @@ func TestSveltosIssueNamesProfileAndCluster(t *testing.T) {
 		t.Fatalf("feature failure = %q (%s, %s)", failed.Message, failed.Category, failed.Severity)
 	}
 	if !strings.HasPrefix(conflict.Message, "fleet/spoke-b: another profile manages Helm release cache/redis") ||
-		conflict.Category != "gitops_resource_warning" || conflict.Severity != SeverityCritical {
+		conflict.Category != "gitops_operation_failed" || conflict.Severity != SeverityCritical {
 		t.Fatalf("conflict = %q (%s, %s)", conflict.Message, conflict.Category, conflict.Severity)
 	}
 }
@@ -138,6 +138,9 @@ func TestSveltosResourceConflictAdvice(t *testing.T) {
 			"failureMessage": "processing ConfigMap fleet/claimant-policies: A conflict was detected while deploying resource Namespace:/shared. The Sveltos profile currently deploying this resource is ClusterProfile private;\nThis resource is currently deployed because of Secret restricted/owner-policies.\n",
 		}}},
 	}}
+	if live := detectSveltosIssues(gvr, "ClusterSummary", summary, time.Now(), nil, nil); len(live) != 1 || live[0].Category != "gitops_operation_failed" {
+		t.Fatalf("live conflict = %+v, want a failed operation", live)
+	}
 	owner := Ref{Group: gvr.Group, Kind: "ClusterProfile", Name: "private"}
 	for _, allowed := range []bool{true, false} {
 		access := func(ref Ref) bool { return ref == owner || ref.Kind == "SveltosCluster" && allowed }
