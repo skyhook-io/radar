@@ -5158,7 +5158,7 @@ export interface AvailablePort {
   protocol: string;
   containerName?: string;
   name?: string;
-  scheme?: "http" | "https";
+  scheme?: "http" | "https" | "tcp";
 }
 
 export function useAvailablePorts(

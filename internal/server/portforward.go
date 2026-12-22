@@ -41,7 +41,7 @@ type PortForwardSession struct {
 	ListenAddress string    `json:"listenAddress"`         // "127.0.0.1" or "0.0.0.0"
 	ServiceName   string    `json:"serviceName,omitempty"` // If forwarding to a service
 	ServicePort   int       `json:"servicePort,omitempty"` // Original service port the user picked, when service-resolved (PodPort holds the resolved container port)
-	Scheme        string    `json:"scheme,omitempty"`      // "https", "http", or "" if unknown
+	Scheme        string    `json:"scheme,omitempty"`      // "https", "http", "tcp" (known not HTTP), or "" if unknown
 	StartedAt     time.Time `json:"startedAt"`
 	Status        string    `json:"status"` // "running", "stopped", "error"
 	Error         string    `json:"error,omitempty"`
@@ -479,7 +479,7 @@ func (m *PortForwardManager) runPortForward(ctx context.Context, session *PortFo
 
 // findPodForService resolves a service port to a backing pod and the container target port.
 // It returns the pod name, the resolved container port to forward to, and the
-// inferred URL scheme ("https"/"http"/"") guessed from the matching service
+// inferred scheme (see k8score.InferPortScheme) guessed from the matching service
 // port's appProtocol/name/number.
 // This follows the same resolution logic as kubectl port-forward:
 //   - Headless services (ClusterIP=None): use the service port directly
@@ -660,7 +660,7 @@ type AvailablePort struct {
 	Protocol      string `json:"protocol"`
 	ContainerName string `json:"containerName"`
 	Name          string `json:"name,omitempty"`   // Named port
-	Scheme        string `json:"scheme,omitempty"` // "https", "http", or "" if unknown
+	Scheme        string `json:"scheme,omitempty"` // "https", "http", "tcp" (known not HTTP), or "" if unknown
 }
 
 // AvailablePortsResponse is the response for the available ports endpoint
