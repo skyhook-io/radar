@@ -484,6 +484,13 @@ export function CloudFunnelButton() {
   // the current one, so after a switch the dialog falls back to the pitch.
   const shareSubject = subject && subject.context === contextName ? subject : null
 
+  // Not when sharing one resource, where the dialog stays about that, and not
+  // for a cluster that is already connected: beside "Open in Radar Cloud" it
+  // would read as that cluster's plan.
+  const showFreePlan = !shareSubject && !(lane === 'driver' && alreadyConnected)
+  const freeTier = connectInfo.data?.freeTier
+  const ticks = assuranceItems(connectInfo.data?.assurances).filter((item) => !(showFreePlan && repeatsFreePlan(item, freeTier)))
+
   const showFlow = inFlowView && (blocked !== null || prepare.isPending || flowLive)
   // The prepare POST can take tens of seconds (chart download + preflight);
   // until the status poll observes the server-side flow, synthesize the
@@ -595,7 +602,7 @@ export function CloudFunnelButton() {
             </div>
             <ErrorBoundary resetKey="cloud-self" active={open} onDismiss={() => setOpen(false)}>
               <Suspense fallback={CLOUD_PANEL_FALLBACK}>
-                <SelfManagedStart appUrl={appUrl} tagUrl={tag} freeTier={connectInfo.data?.freeTier} onBack={() => setSelfManaged(false)} />
+                <SelfManagedStart appUrl={appUrl} tagUrl={tag} freeTier={freeTier} onBack={() => setSelfManaged(false)} />
               </Suspense>
             </ErrorBoundary>
           </>
@@ -605,7 +612,7 @@ export function CloudFunnelButton() {
               {shareSubject ? (
                 <ShareBody subject={shareSubject} connected={lane === 'driver' && !!alreadyConnected} />
               ) : (
-                <PitchBody lane={pitchLane} />
+                <PitchBody lane={pitchLane} ticks={ticks} />
               )}
             </div>
             <ModalFooter
@@ -618,13 +625,12 @@ export function CloudFunnelButton() {
               prepareFailed={prepareFailed}
               // A prepare error's reason, kept on the pitch after its toast is gone.
               prepareError={handoff?.detail}
-              freeTier={connectInfo.data?.freeTier}
-              assurances={connectInfo.data?.assurances}
+              showFreePlan={showFreePlan}
+              freeTier={freeTier}
               notice={connectInfo.data?.notice}
               self={inCluster && self.data ? { ...self.data, wizardUrl: self.data.wizardUrl && tag(self.data.wizardUrl) } : undefined}
               alreadyConnected={alreadyConnected && { ...alreadyConnected, clusterUrl: alreadyConnected.clusterUrl && tag(alreadyConnected.clusterUrl) }}
               connectedIntent={connectedIntent}
-              quiet={!!shareSubject}
               connectedCount={alreadyConnected ? (discovered.data?.connected.length ?? 0) : 0}
               discoverPending={discoverPending}
               clustersUrl={tag(`${appUrl}/clusters`)}
@@ -687,8 +693,8 @@ function ModalFooter({
   driverBrowserUrl,
   prepareFailed,
   prepareError,
+  showFreePlan,
   freeTier,
-  assurances,
   notice,
   self,
   selfLoading,
@@ -697,7 +703,6 @@ function ModalFooter({
   discoverPending = false,
   clustersUrl,
   connectedIntent,
-  quiet = false,
   onConnect,
   onSelfManaged,
   onLater,
@@ -710,9 +715,9 @@ function ModalFooter({
   driverBrowserUrl: string
   prepareFailed: boolean
   prepareError?: string
+  showFreePlan: boolean
   // Live copy from the Hub; undefined until (or unless) it arrives.
   freeTier?: string
-  assurances?: string[]
   notice?: string
   // Present only in-cluster: what this Radar knows about its own install.
   self?: CloudConnectSelf
@@ -731,9 +736,6 @@ function ModalFooter({
   // Opened to share a resource and this cluster is already in Radar Cloud: go
   // straight to that resource there.
   connectedIntent?: { label: string; href: string } | null
-  // Opened to share one resource: the dialog stays about that, so it carries
-  // no free-plan line and no assurance ticks.
-  quiet?: boolean
   onConnect: () => void
   onSelfManaged: () => void
   onLater: () => void
@@ -750,10 +752,6 @@ function ModalFooter({
   // Until classification resolves we cannot know which lane applies, and a
   // fast click would escape to signup before we could route this install.
   const selfPending = selfLoading === true
-  // Not for a cluster that is already connected: beside "Open in Radar Cloud"
-  // it would read as that cluster's plan.
-  const showFreePlan = !quiet && !(lane === 'driver' && alreadyConnected)
-  const ticks = assuranceItems(assurances).filter((item) => !(showFreePlan && repeatsFreePlan(item, freeTier)))
   return (
     <div className="shrink-0 px-8 py-6 bg-theme-base border-t border-theme-border">
       {self && (self.ownership !== 'unknown' || nkp) && (
@@ -892,7 +890,7 @@ function ModalFooter({
       {/* Mechanics, not marketing: a falsifiable claim the plan card then
           fulfills. Sits next to the button whose click it de-risks. */}
       {lane === 'driver' && clusterConnected && !alreadyConnected && (
-        <p className="mt-2.5 text-[11px] leading-relaxed text-theme-text-tertiary">
+        <p className="mt-3 text-[12px] leading-relaxed text-theme-text-tertiary">
           Nothing installs until you approve it.{' '}
           {/* Always offered: the browser wizard is a different workflow, not a
               recovery path. Install-averse operators need this door before
@@ -906,18 +904,6 @@ function ModalFooter({
             Or set up in the browser →
           </a>
         </p>
-      )}
-      {/* A 2-column grid, not flex-wrap: the ticks don't fit one row at this
-          width, and columns keep them aligned at any length the Hub sends. */}
-      {!quiet && (
-        <div className="mt-5 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] text-theme-text-tertiary">
-          {ticks.map((item) => (
-            <span key={item} className="flex items-center gap-1">
-              <Check className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              {item}
-            </span>
-          ))}
-        </div>
       )}
     </div>
   )
@@ -966,7 +952,7 @@ function ShareBody({ subject, connected }: { subject: CloudHintSubject; connecte
 }
 
 // The detail sits behind a disclosure so the first screen stays short.
-function PitchBody({ lane }: { lane: 'driver' | 'wizard' }) {
+function PitchBody({ lane, ticks }: { lane: 'driver' | 'wizard'; ticks: string[] }) {
   const [moreOpen, setMoreOpen] = useState(false)
   const moreId = useId()
   // lead is the scannable anchor (medium, primary); rest stays secondary.
@@ -974,11 +960,11 @@ function PitchBody({ lane }: { lane: 'driver' | 'wizard' }) {
   // skimmable. Alerts and investigations lead: they are the two things the
   // OSS binary cannot do at all. Team, fleet and history follow.
   const highlights = [
-    { icon: Bell, lead: 'Alerts', rest: ' to Slack or any webhook. One per failure, not per crash-looping pod.' },
-    { icon: Sparkles, lead: 'AI investigations', rest: ': root cause with evidence, automatic on alerts or on demand' },
-    { icon: Users, lead: 'Your team', rest: ': share any view with just a link, scoped by your existing RBAC' },
-    { icon: Globe, lead: 'Every cluster', rest: ': the whole fleet in one view and one MCP endpoint' },
-    { icon: History, lead: 'History', rest: ': events and changes kept long after Kubernetes deletes them' },
+    { icon: Bell, lead: 'Alerts', rest: ' to Slack or any webhook' },
+    { icon: Sparkles, lead: 'AI investigations', rest: ': root cause with evidence' },
+    { icon: Users, lead: 'Your team', rest: ': share any view with a link' },
+    { icon: Globe, lead: 'Every cluster', rest: ' in one view' },
+    { icon: History, lead: 'History', rest: ' kept long after Kubernetes deletes it' },
   ]
   return (
     <div className="px-8 pt-7 pb-5">
@@ -987,8 +973,7 @@ function PitchBody({ lane }: { lane: 'driver' | 'wizard' }) {
         Close the laptop. Radar keeps watching.
       </h3>
       <p className="text-[14px] leading-relaxed text-theme-text-secondary mb-1.5">
-        Radar Cloud is the hosted side of Radar: alerts, AI root cause and every cluster in one place, for
-        you and your team.
+        Radar Cloud is the hosted side of Radar, for you and your team.
       </p>
       <p className="text-[14px] leading-relaxed text-theme-text-secondary mb-6">
         The Radar you're running{' '}
@@ -996,7 +981,7 @@ function PitchBody({ lane }: { lane: 'driver' | 'wizard' }) {
       </p>
       <ul className="space-y-2.5 mb-3">
         {highlights.map(({ icon: Icon, lead, rest }) => (
-          <li key={lead} className="flex items-start gap-2.5 text-[13px] leading-relaxed text-theme-text-secondary">
+          <li key={lead} className="flex items-start gap-2.5 text-[14px] leading-relaxed text-theme-text-secondary">
             <Icon className="w-4 h-4 shrink-0 mt-[3px] text-emerald-600 dark:text-emerald-400" />
             <span>
               <span className="font-medium text-theme-text-primary">{lead}</span>
@@ -1015,7 +1000,7 @@ function PitchBody({ lane }: { lane: 'driver' | 'wizard' }) {
         className="flex items-center gap-1.5 mt-5 mb-3 text-[12.5px] text-theme-text-secondary underline underline-offset-2 decoration-theme-border hover:text-theme-text-primary transition-colors"
       >
         <CollapseChevron open={moreOpen} className="w-3.5 h-3.5" />
-        How it works and what it costs
+        How it works, security and pricing
       </button>
       <Collapse open={moreOpen}>
         <div id={moreId} className="pt-1 pb-3 pl-[18px] space-y-3.5">
@@ -1029,6 +1014,14 @@ function PitchBody({ lane }: { lane: 'driver' | 'wizard' }) {
               Cloud stores event history, changes and investigation results, so you can go back in time to
               debug.
             </p>
+            <ul className="mt-2.5 space-y-1 text-[12px] leading-relaxed text-theme-text-secondary">
+              {ticks.map((item) => (
+                <li key={item} className="flex items-start gap-1.5">
+                  <Check className="w-3 h-3 shrink-0 mt-[4px] text-emerald-600 dark:text-emerald-400" />
+                  {item}
+                </li>
+              ))}
+            </ul>
           </section>
           <section>
             <h4 className="text-[12.5px] font-semibold text-theme-text-primary mb-0.5">Investigations</h4>

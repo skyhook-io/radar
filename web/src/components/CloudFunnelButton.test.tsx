@@ -148,7 +148,7 @@ describe('Cloud dialog connection availability', () => {
     expect(button('Try again')).toBeUndefined()
     expect(requests).not.toContain('/api/cloud/install/discover')
     expect(requests).not.toContain('/api/cloud/install/prepare')
-    await act(async () => { button('How it works and what it costs')!.click() })
+    await act(async () => { button('How it works, security and pricing')!.click() })
     expect(document.body.textContent).toContain('Radar runs in your cluster and tunnels outward to Radar Cloud')
     expect(document.body.textContent).not.toContain('Setup runs here in the app')
     expect(document.body.textContent).not.toContain('Nothing installs until you approve it.')
@@ -370,7 +370,11 @@ describe('Cloud dialog free-plan line', () => {
     expect(shownPricingLinks()[0].target).toBe('_blank')
     expect(count('free up to 7 widgets')).toBe(1)
     expect(count('no card required')).toBe(1)
-    expect(text()).toContain('Secure outbound-only tunnel')
+    const tick = Array.from(document.querySelectorAll('li')).find((el) => el.textContent === 'Secure outbound-only tunnel')
+    expect(tick?.closest('[inert]')).toBeTruthy()
+    await act(async () => { button('How it works, security and pricing')!.click() })
+    expect(tick?.closest('[inert]')).toBeNull()
+    expect(count('free up to 7 widgets')).toBe(1)
   })
 
   it.each([

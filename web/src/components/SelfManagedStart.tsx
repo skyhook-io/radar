@@ -31,11 +31,11 @@ export function SelfManagedStart({
     },
     {
       title: 'Generate your install command',
-      body: 'You do this on the Self-hosting page, which also shows what your license covers.',
+      body: 'On the Self-hosting page, along with your license.',
     },
     {
       title: 'Install the control plane, then connect each cluster',
-      body: 'One Helm command installs it. Then one command per cluster to connect it.',
+      body: 'One Helm command, then one command per cluster.',
     },
   ]
   return (
@@ -45,9 +45,8 @@ export function SelfManagedStart({
           <h3 className="text-[20px] font-semibold leading-tight tracking-tight text-theme-text-primary mb-1.5">
             Run Radar Cloud yourself
           </h3>
-          <p className="text-[13px] leading-relaxed text-theme-text-secondary mb-5">
-            Run the Radar Cloud control plane in your own infrastructure: the same fleet view, alerts, history
-            and team access, and your cluster data never leaves your network.
+          <p className="text-[14px] leading-relaxed text-theme-text-secondary mb-5">
+            Run it in your own infrastructure. Your cluster data never leaves your network.
           </p>
           <ol className="space-y-3.5">
             {steps.map((step, i) => (
@@ -60,25 +59,23 @@ export function SelfManagedStart({
                   {i + 1}
                 </span>
                 <div className="min-w-0">
-                  <p className={`text-[13px] font-medium ${i === 0 ? 'text-theme-text-primary' : 'text-theme-text-secondary'}`}>
+                  <p className={`text-[14px] font-medium ${i === 0 ? 'text-theme-text-primary' : 'text-theme-text-secondary'}`}>
                     {step.title}
                   </p>
-                  <p className="text-[12px] leading-relaxed text-theme-text-tertiary">{step.body}</p>
+                  <p className="text-[13px] leading-relaxed text-theme-text-tertiary">{step.body}</p>
                 </div>
               </li>
             ))}
           </ol>
           {/* Split by stage so a first try doesn't look like a production install:
               trying it bundles Postgres and a built-in admin. */}
-          <div className="mt-5 space-y-1 text-[12px] leading-relaxed text-theme-text-tertiary">
+          <div className="mt-5 space-y-1 text-[13px] leading-relaxed text-theme-text-tertiary">
             <p>
               <b className="font-medium text-theme-text-secondary">To try it</b>, install it in one cluster and open
-              it with port-forward, no public address needed. To connect more clusters, give it an address they can
-              reach.
+              it with port-forward.
             </p>
             <p>
-              <b className="font-medium text-theme-text-secondary">For production</b>, connect your own Postgres and
-              your IdP to manage users.
+              <b className="font-medium text-theme-text-secondary">For production</b>, connect your own Postgres and IdP.
             </p>
             <a href={SELF_HOSTED_DOCS_URL} target="_blank" rel="noopener noreferrer" className="inline-block underline underline-offset-2 hover:text-theme-text-primary">
               Read the Self-Managed guide →
