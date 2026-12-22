@@ -640,7 +640,7 @@ export function CloudFunnelButton() {
               selfLoading={inCluster && self.isPending}
               onConnect={startConnect}
               onSelfManaged={() => setSelfManaged(true)}
-              onLater={() => setOpen(false)}
+              onClose={() => setOpen(false)}
             />
           </>
         )}
@@ -705,7 +705,7 @@ function ModalFooter({
   connectedIntent,
   onConnect,
   onSelfManaged,
-  onLater,
+  onClose,
 }: {
   lane: 'driver' | 'wizard'
   clusterConnected: boolean
@@ -738,7 +738,7 @@ function ModalFooter({
   connectedIntent?: { label: string; href: string } | null
   onConnect: () => void
   onSelfManaged: () => void
-  onLater: () => void
+  onClose: () => void
 }) {
   const gitops = self?.ownership === 'gitops'
   const ambiguous = self?.ownership === 'ambiguous'
@@ -874,9 +874,11 @@ function ModalFooter({
             Run Radar Cloud yourself
           </button>
         )}
-        <button onClick={onLater} className="whitespace-nowrap text-[13px] text-theme-text-tertiary hover:text-theme-text-primary transition-colors">
-          {lane === 'driver' && alreadyConnected ? 'Close' : 'Maybe later'}
-        </button>
+        {lane === 'driver' && alreadyConnected && (
+          <button onClick={onClose} className="whitespace-nowrap text-[13px] text-theme-text-tertiary hover:text-theme-text-primary transition-colors">
+            Close
+          </button>
+        )}
       </div>
       {/* The last attempt's stop, when Radar could not even inspect the
           cluster: the toast that first said so is gone in seconds, and "Try
