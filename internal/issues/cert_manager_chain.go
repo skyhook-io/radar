@@ -1,0 +1,495 @@
+package issues
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/conditions"
+	"github.com/skyhook-io/radar/pkg/configrefs"
+)
+
+const certificateRequestRevisionAnnotation = "cert-manager.io/certificate-revision"
+
+// chainGap is why a kind on the issuance chain couldn't be read. A gap is
+// never evidence that the object doesn't exist.
+type chainGap int
+
+const (
+	chainRead chainGap = iota
+	chainDenied
+	chainUnread
+)
+
+// issuanceExplanation is where a Certificate's current issuance attempt
+// stands, from the deepest object the caller can read.
+type issuanceExplanation struct {
+	// Blocker is the object the attempt stopped at, unset when only the
+	// Certificate itself says anything.
+	Blocker Ref
+	// Failed is set when cert-manager or the certificate authority recorded a
+	// failure, as opposed to an attempt that is still waiting.
+	Failed  bool
+	Message string
+	Action  string
+	// Attempt lists the request, order and challenge of this attempt.
+	Attempt []Ref
+}
+
+type chainListing struct {
+	items []*unstructured.Unstructured
+	gap   chainGap
+}
+
+// certManagerChain reads the objects behind a Certificate's issuance for one
+// compose, each kind and namespace at most once. Every read is authorized for
+// the caller first, so an explanation holds nothing they couldn't open; a
+// compose without an authorizer explains from the Certificate alone.
+type certManagerChain struct {
+	p     Provider
+	f     Filters
+	lists map[EvidenceRead]chainListing
+}
+
+func newCertManagerChain(p Provider, f Filters) *certManagerChain {
+	return &certManagerChain{p: p, f: f, lists: map[EvidenceRead]chainListing{}}
+}
+
+func (c *certManagerChain) list(group, resource, namespace string) chainListing {
+	read := EvidenceRead{Group: group, Resource: resource, Namespace: namespace, Verb: "list", Exact: true}
+	if got, ok := c.lists[read]; ok {
+		return got
+	}
+	got := c.read(read)
+	c.lists[read] = got
+	return got
+}
+
+func (c *certManagerChain) read(read EvidenceRead) chainListing {
+	if c.f.CanReadEvidence == nil {
+		return chainListing{gap: chainUnread}
+	}
+	if !c.f.CanReadEvidence(read) {
+		return chainListing{gap: chainDenied}
+	}
+	gvr := schema.GroupVersionResource{Group: read.Group, Version: "v1", Resource: read.Resource}
+	items, err := c.p.ListDynamic(gvr, read.Namespace)
+	if err != nil {
+		return chainListing{gap: chainUnread}
+	}
+	// Asked after the list, which may have just started the informer.
+	if sp, ok := c.p.(dynamicSyncProvider); ok && !sp.DynamicNamespaceSynced(gvr, read.Namespace) {
+		return chainListing{gap: chainUnread}
+	}
+	return chainListing{items: items}
+}
+
+func (c *certManagerChain) ownedBy(group, resource string, owner *unstructured.Unstructured) chainListing {
+	got := c.list(group, resource, owner.GetNamespace())
+	var owned []*unstructured.Unstructured
+	for _, u := range got.items {
+		ref := metav1.GetControllerOf(u)
+		if u.GetNamespace() == owner.GetNamespace() && ref != nil && ref.UID != "" && ref.UID == owner.GetUID() {
+			owned = append(owned, u)
+		}
+	}
+	return chainListing{items: owned, gap: got.gap}
+}
+
+// currentRequest returns the CertificateRequest of the attempt in progress or
+// last failed, chosen the way cert-manager chooses it: owned by this
+// Certificate, for the revision after the issued one. A failed request older
+// than the current Issuing=True belongs to the previous attempt, and
+// cert-manager is about to replace it; so is one for an issuer the
+// Certificate no longer names.
+func (c *certManagerChain) currentRequest(cert *unstructured.Unstructured) (*unstructured.Unstructured, chainGap) {
+	owned := c.ownedBy(configrefs.CertManagerGroup, "certificaterequests", cert)
+	if owned.gap != chainRead {
+		return nil, owned.gap
+	}
+	revision, _, _ := unstructured.NestedInt64(cert.Object, "status", "revision")
+	issuing, issuingSince, issuingSinceKnown := certManagerCondition(cert, "Issuing")
+	var current []*unstructured.Unstructured
+	for _, req := range owned.items {
+		if n, err := strconv.ParseInt(req.GetAnnotations()[certificateRequestRevisionAnnotation], 10, 64); err != nil || n != revision+1 {
+			continue
+		}
+		if issuerRefOf(req) != issuerRefOf(cert) {
+			continue
+		}
+		ready, _ := conditions.Find(req, "Ready")
+		if issuing.Status == "True" && issuingSinceKnown && ready.Reason == "Failed" {
+			failed, _, _ := unstructured.NestedString(req.Object, "status", "failureTime")
+			if at, err := time.Parse(time.RFC3339, failed); err == nil && at.Before(issuingSince) {
+				continue
+			}
+		}
+		current = append(current, req)
+	}
+	// cert-manager doesn't act on several requests for one revision, and
+	// neither can be called the current one.
+	if len(current) != 1 {
+		return nil, chainRead
+	}
+	return current[0], chainRead
+}
+
+type issuerRef struct{ group, kind, name string }
+
+func issuerRefOf(u *unstructured.Unstructured) issuerRef {
+	var ref issuerRef
+	ref.group, _, _ = unstructured.NestedString(u.Object, "spec", "issuerRef", "group")
+	ref.kind, _, _ = unstructured.NestedString(u.Object, "spec", "issuerRef", "kind")
+	ref.name, _, _ = unstructured.NestedString(u.Object, "spec", "issuerRef", "name")
+	ref.group = cmp.Or(ref.group, configrefs.CertManagerGroup)
+	ref.kind = cmp.Or(ref.kind, "Issuer")
+	return ref
+}
+
+func (r issuerRef) builtin() bool {
+	return r.group == configrefs.CertManagerGroup && (r.kind == "Issuer" || r.kind == "ClusterIssuer")
+}
+
+func (r issuerRef) String() string {
+	if r.builtin() {
+		return fmt.Sprintf("%s %q", r.kind, r.name)
+	}
+	return fmt.Sprintf("%s.%s %q", r.kind, r.group, r.name)
+}
+
+// explain says why the Certificate's current attempt hasn't produced a
+// certificate. ok is false when nothing says more than the Ready condition.
+func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExplanation, bool) {
+	issuing, _, _ := certManagerCondition(cert, "Issuing")
+	req, gap := c.currentRequest(cert)
+	if req == nil {
+		ref := issuerRefOf(cert)
+		switch {
+		case issuing.Status == "False":
+			return issuanceExplanation{
+				Failed:  true,
+				Message: withReport("The last attempt to issue this certificate failed", issuing.Message) + gapNote(gap, "CertificateRequests", cert.GetNamespace()),
+				Action:  "Fix what is reported. " + retryAdvice(cert),
+			}, true
+		case issuing.Status == "True" && gap != chainRead:
+			return issuanceExplanation{
+				Message: fmt.Sprintf("cert-manager is trying to issue this certificate from %s and hasn't finished.%s", ref, gapNote(gap, "CertificateRequests", cert.GetNamespace())),
+				Action:  fmt.Sprintf("Check the Certificate's newest CertificateRequest and %s, or ask someone who can read them.", ref),
+			}, true
+		}
+		return issuanceExplanation{}, false
+	}
+
+	reqRef := chainRef(req, configrefs.CertManagerGroup, "CertificateRequest")
+	out := issuanceExplanation{Blocker: reqRef, Attempt: []Ref{reqRef}}
+	ref := issuerRefOf(req)
+	ready, _ := conditions.Find(req, "Ready")
+
+	// cert-manager keeps a denied or invalid request when it retries, so
+	// retrying alone fails again on the same request.
+	replace := fmt.Sprintf("then delete CertificateRequest %q so cert-manager creates a new one. %s", req.GetName(), retryAdvice(cert))
+	if denied, _ := conditions.Find(req, "Denied"); denied.Status == "True" {
+		out.Failed = true
+		out.Message = withReport("An approval policy denied the request for this certificate", denied.Message)
+		out.Action = "Change the Certificate to meet the policy, or change the policy; " + replace
+		return out, true
+	}
+	if invalid, _ := conditions.Find(req, "InvalidRequest"); invalid.Status == "True" {
+		out.Failed = true
+		out.Message = withReport("cert-manager rejected the request for this certificate as invalid", invalid.Message)
+		out.Action = "Correct the Certificate's spec; " + replace
+		return out, true
+	}
+	if ready.Status == "True" {
+		out.Blocker = Ref{}
+		out.Message = fmt.Sprintf("%s signed the certificate, but cert-manager hasn't stored it in its Secret.", ref)
+		out.Action = "Check the cert-manager controller's logs, and that no other Certificate writes the same Secret."
+		return out, true
+	}
+
+	orders := c.ownedBy(configrefs.CertManagerACMEGroup, "orders", req)
+	if order := newest(orders.items); order != nil {
+		if c.explainOrder(cert, order, &out) {
+			return out, true
+		}
+	}
+
+	if ready.Reason == "Failed" {
+		out.Failed = true
+		out.Message = withReport(fmt.Sprintf("%s could not issue the certificate", ref), ready.Message)
+		if ordersMatter(ready.Message, orders.gap) {
+			out.Message += gapNote(orders.gap, "Orders", cert.GetNamespace())
+		}
+		out.Action = "Fix what is reported. " + retryAdvice(cert)
+		return out, true
+	}
+
+	issuerGap := chainRead
+	if ref.builtin() && len(orders.items) == 0 {
+		var blocked bool
+		if blocked, issuerGap = c.explainIssuer(cert, ref, &out); blocked {
+			return out, true
+		}
+	}
+
+	if approved, _ := conditions.Find(req, "Approved"); approved.Status != "True" {
+		out.Message = fmt.Sprintf("CertificateRequest %q is waiting for approval; nothing is signed until it is approved.", req.GetName())
+		out.Action = "Check the approval controller in this cluster, such as approver-policy."
+		if !ref.builtin() {
+			out.Action = fmt.Sprintf("cert-manager approves requests for its own issuers by default. For %s, check that its controller is installed, then give cert-manager permission to approve its requests or check the approval controller in this cluster.", ref)
+		}
+		return out, true
+	}
+
+	if ready.Status == "" {
+		out.Message = fmt.Sprintf("Nothing has responded to CertificateRequest %q yet; it is waiting for %s.", req.GetName(), ref)
+		out.Action = fmt.Sprintf("Check that the controller for %s is running and read its logs.", ref)
+	} else {
+		out.Message = withReport(fmt.Sprintf("The certificate is still waiting for %s", ref), ready.Message)
+		out.Action = fmt.Sprintf("Check %s and the events of CertificateRequest %q.", ref, req.GetName())
+	}
+	if ordersMatter(ready.Message, orders.gap) {
+		out.Message += gapNote(orders.gap, "Orders", cert.GetNamespace())
+	} else if issuerGap != chainRead {
+		scope := cert.GetNamespace()
+		if ref.kind == "ClusterIssuer" {
+			scope = ""
+		}
+		out.Message += gapNote(issuerGap, ref.kind+"s", scope)
+	}
+	return out, true
+}
+
+// explainIssuer fills out when the request's issuer is missing or not ready.
+func (c *certManagerChain) explainIssuer(cert *unstructured.Unstructured, ref issuerRef, out *issuanceExplanation) (bool, chainGap) {
+	resource, namespace, where := "issuers", cert.GetNamespace(), fmt.Sprintf(" in namespace %q", cert.GetNamespace())
+	if ref.kind == "ClusterIssuer" {
+		resource, namespace, where = "clusterissuers", "", ""
+	}
+	got := c.list(ref.group, resource, namespace)
+	if got.gap != chainRead {
+		return false, got.gap
+	}
+	idx := slices.IndexFunc(got.items, func(u *unstructured.Unstructured) bool {
+		return u.GetName() == ref.name && u.GetNamespace() == namespace
+	})
+	if idx < 0 {
+		// The request stays the blocker: there is no issuer to link to.
+		out.Message = fmt.Sprintf("%s doesn't exist%s, so nothing can issue this certificate.", ref, where)
+		out.Action = fmt.Sprintf("Create %s, or change the Certificate's spec.issuerRef to an issuer that exists.", ref)
+		if ref.kind == "Issuer" {
+			out.Action += " If you meant a ClusterIssuer, set spec.issuerRef.kind to ClusterIssuer."
+		}
+		return true, chainRead
+	}
+	ready, _ := conditions.Find(got.items[idx], "Ready")
+	if ready.Status == "True" {
+		return false, chainRead
+	}
+	out.Blocker = Ref{Group: ref.group, Kind: ref.kind, Namespace: namespace, Name: ref.name}
+	out.Message = withReport(fmt.Sprintf("%s isn't ready, so it can't issue this certificate", ref), ready.Message)
+	out.Action = fmt.Sprintf("Fix %s. cert-manager continues on its own once it is ready.", ref)
+	return true, chainRead
+}
+
+// explainOrder fills out from an ACME Order and its Challenges, and reports
+// whether they say more than the request does.
+func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, out *issuanceExplanation) bool {
+	orderRef := chainRef(order, configrefs.CertManagerACMEGroup, "Order")
+	out.Attempt = append(out.Attempt, orderRef)
+	challenges := c.ownedBy(configrefs.CertManagerACMEGroup, "challenges", order)
+	for _, ch := range challenges.items {
+		out.Attempt = append(out.Attempt, chainRef(ch, configrefs.CertManagerACMEGroup, "Challenge"))
+	}
+	state, _, _ := unstructured.NestedString(order.Object, "status", "state")
+	orderFailed := acmeFailed(state)
+	open := openChallenges(challenges.items)
+	if len(open) > 0 {
+		chState, _, _ := unstructured.NestedString(open[0].Object, "status", "state")
+		if acmeFailed(chState) || !orderFailed {
+			c.explainChallenge(cert, open, acmeFailed(chState), out)
+			return true
+		}
+	}
+	if state == "valid" {
+		return false
+	}
+	reason, _, _ := unstructured.NestedString(order.Object, "status", "reason")
+	out.Blocker = orderRef
+	note := gapNote(challenges.gap, "Challenges", cert.GetNamespace())
+	if orderFailed {
+		out.Failed = true
+		out.Message = withReport("The certificate authority didn't complete the order for this certificate", cmp.Or(reason, "the order is "+state)) + note
+		out.Action = "Fix what is reported. " + retryAdvice(cert)
+		return true
+	}
+	switch {
+	case note != "":
+		out.Message = "The certificate authority hasn't confirmed yet that you control the domains on this certificate." + note
+		out.Action = fmt.Sprintf("Check the Challenges of Order %q, or ask someone who can read them.", order.GetName())
+	case len(challenges.items) > 0:
+		out.Message = "The domain checks passed; the certificate authority hasn't finished the order yet."
+		out.Action = fmt.Sprintf("Read the events of Order %q and the cert-manager controller's logs.", order.GetName())
+	default:
+		out.Message = "cert-manager hasn't started the domain checks for this certificate."
+		out.Action = fmt.Sprintf("Read the events of Order %q: cert-manager reports a solver that matches no domain, or a failing certificate authority, only there or in its logs.", order.GetName())
+	}
+	return true
+}
+
+func (c *certManagerChain) explainChallenge(cert *unstructured.Unstructured, open []*unstructured.Unstructured, failed bool, out *issuanceExplanation) {
+	ch := open[0]
+	domain, _, _ := unstructured.NestedString(ch.Object, "spec", "dnsName")
+	checkedDomain := domain
+	if wildcard, _, _ := unstructured.NestedBool(ch.Object, "spec", "wildcard"); wildcard {
+		domain = "*." + domain
+	}
+	method, _, _ := unstructured.NestedString(ch.Object, "spec", "type")
+	reason, _, _ := unstructured.NestedString(ch.Object, "status", "reason")
+	presented, _, _ := unstructured.NestedBool(ch.Object, "status", "presented")
+	out.Blocker = chainRef(ch, configrefs.CertManagerACMEGroup, "Challenge")
+	out.Failed = failed
+
+	fix := "Fix what is reported"
+	switch method {
+	case "HTTP-01":
+		fix = fmt.Sprintf("Make sure %s resolves to this cluster in public DNS and http://%s/.well-known/acme-challenge/ is reachable from the internet on port 80", checkedDomain, checkedDomain)
+	case "DNS-01":
+		fix = fmt.Sprintf("Make sure cert-manager can create the TXT record _acme-challenge.%s and that public DNS returns it", checkedDomain)
+	}
+	switch {
+	case failed:
+		out.Message = withReport(fmt.Sprintf("The certificate authority couldn't confirm that you control %s", domain), reason)
+		out.Action = fix + ". " + retryAdvice(cert)
+	case reason == "":
+		out.Message = fmt.Sprintf("The domain check for %s hasn't finished, and cert-manager gives no reason.", domain)
+		out.Action = fmt.Sprintf("Read the events of Challenge %q and the cert-manager controller's logs.", ch.GetName())
+	case !presented:
+		out.Message = withReport(fmt.Sprintf("cert-manager couldn't set up the %s check that proves you control %s", method, domain), reason)
+		out.Action = "Fix what is reported, usually the solver settings on the issuer. cert-manager keeps trying and continues on its own."
+	default:
+		out.Message = withReport(fmt.Sprintf("The check that proves you control %s hasn't passed yet", domain), reason)
+		out.Action = fix + ". cert-manager keeps checking and continues on its own."
+	}
+	if others := len(open) - 1; others == 1 {
+		out.Message += " 1 other domain check is also unfinished."
+	} else if others > 1 {
+		out.Message += fmt.Sprintf(" %d other domain checks are also unfinished.", others)
+	}
+}
+
+// openChallenges returns the Challenges that haven't passed, failed ones
+// first, then those that report a reason.
+func openChallenges(items []*unstructured.Unstructured) []*unstructured.Unstructured {
+	rank := func(u *unstructured.Unstructured) int {
+		state, _, _ := unstructured.NestedString(u.Object, "status", "state")
+		reason, _, _ := unstructured.NestedString(u.Object, "status", "reason")
+		switch {
+		case acmeFailed(state):
+			return 0
+		case reason != "":
+			return 1
+		}
+		return 2
+	}
+	var open []*unstructured.Unstructured
+	for _, u := range items {
+		if state, _, _ := unstructured.NestedString(u.Object, "status", "state"); state != "valid" {
+			open = append(open, u)
+		}
+	}
+	slices.SortFunc(open, func(a, b *unstructured.Unstructured) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.GetName(), b.GetName()))
+	})
+	return open
+}
+
+func acmeFailed(state string) bool {
+	return state == "invalid" || state == "expired" || state == "errored"
+}
+
+func newest(items []*unstructured.Unstructured) *unstructured.Unstructured {
+	if len(items) == 0 {
+		return nil
+	}
+	return slices.MaxFunc(items, func(a, b *unstructured.Unstructured) int {
+		return cmp.Or(a.GetCreationTimestamp().Compare(b.GetCreationTimestamp().Time), cmp.Compare(a.GetName(), b.GetName()))
+	})
+}
+
+// ordersMatter keeps an unread Order out of the answer for issuers that never
+// create one; an ACME request's own message names its Order.
+func ordersMatter(message string, gap chainGap) bool {
+	return gap != chainRead && strings.Contains(strings.ToLower(message), "order")
+}
+
+func gapNote(gap chainGap, kinds, namespace string) string {
+	where := ""
+	if namespace != "" {
+		where = fmt.Sprintf(" in namespace %q", namespace)
+	}
+	switch gap {
+	case chainDenied:
+		return fmt.Sprintf(" You don't have access to %s%s, which may say more.", kinds, where)
+	case chainUnread:
+		return fmt.Sprintf(" Radar couldn't read %s%s, which may say more.", kinds, where)
+	}
+	return ""
+}
+
+// retryAdvice doesn't name a time: how long cert-manager waits after a
+// failure is configurable.
+func retryAdvice(cert *unstructured.Unstructured) string {
+	return fmt.Sprintf("cert-manager retries on its own, by default after an hour and then less often; to retry now, run: cmctl renew %s -n %s", cert.GetName(), cert.GetNamespace())
+}
+
+// withReport ends a sentence with what the controller reported.
+func withReport(sentence, reported string) string {
+	reported = quoteReport(reported)
+	if reported == "" {
+		return strings.TrimRight(sentence, ".") + "."
+	}
+	if last := reported[len(reported)-1]; last != '.' && last != '!' && last != '?' {
+		reported += "."
+	}
+	return sentence + ": " + reported
+}
+
+// quoteReport shortens a controller's message for a sentence, hiding known
+// secrets before the cut.
+func quoteReport(message string) string {
+	const limit = 500
+	message = strings.Join(strings.Fields(message), " ")
+	message = aicontext.BeforeCut(message, limit)
+	if runes := []rune(message); len(runes) > limit {
+		return string(runes[:limit]) + "…"
+	}
+	return message
+}
+
+func chainRef(u *unstructured.Unstructured, group, kind string) Ref {
+	return Ref{Group: group, Kind: kind, Namespace: u.GetNamespace(), Name: u.GetName()}
+}
+
+func certManagerCondition(u *unstructured.Unstructured, condType string) (conditions.State, time.Time, bool) {
+	state, found := conditions.Find(u, condType)
+	if !found {
+		return state, time.Time{}, false
+	}
+	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	for _, raw := range conds {
+		if cond, ok := raw.(map[string]any); ok && cond["type"] == condType {
+			at, known := conditionTransitionTime(cond)
+			return state, at, known
+		}
+	}
+	return state, time.Time{}, false
+}

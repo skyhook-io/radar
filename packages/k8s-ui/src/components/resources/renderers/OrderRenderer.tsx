@@ -83,7 +83,7 @@ export function OrderRenderer({ data }: { data: any }) {
         <Section title="Issuer" icon={Shield}>
           <PropertyList>
             <Property label="Name" value={issuerRef.name} />
-            <Property label="Kind" value={issuerRef.kind || 'ClusterIssuer'} />
+            <Property label="Kind" value={issuerRef.kind || 'Issuer'} />
             {issuerRef.group && <Property label="Group" value={issuerRef.group} />}
           </PropertyList>
         </Section>

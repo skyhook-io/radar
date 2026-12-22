@@ -171,6 +171,12 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		if gvr.Group == agentSandboxExtensionsGroup && kind == "SandboxWarmPool" {
 			out = append(out, detectWarmPoolTemplateMissing(p, gvr, items)...)
 		}
+		// Why a Certificate isn't issued is recorded on the objects of its
+		// issuance attempt, so it is read with them.
+		if gvr.Group == configrefs.CertManagerGroup && kind == "Certificate" {
+			out = append(out, detectCertificateIssues(p, f, gvr, items, time.Now())...)
+			continue
+		}
 
 		for _, u := range items {
 			if gvr.Group == "" && kind == "Pod" {
@@ -306,10 +312,6 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 
 func detectCuratedConditionIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured) []Issue {
 	switch gvr.Group {
-	case "cert-manager.io":
-		if kind == "Certificate" {
-			return detectCertificateRenewalFailure(gvr, u, time.Now())
-		}
 	case "flagger.app":
 		if kind == "Canary" {
 			return detectFlaggerCanaryIssues(gvr, u)

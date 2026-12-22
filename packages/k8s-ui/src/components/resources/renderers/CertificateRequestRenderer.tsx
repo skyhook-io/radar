@@ -19,10 +19,12 @@ export function CertificateRequestRenderer({ data }: CertificateRequestRendererP
   const deniedCond = conditions.find((c: any) => c.type === 'Denied')
 
   const isReady = readyCond?.status === 'True'
-  const isNotReady = readyCond?.status === 'False'
   const operationalIssuesShown = useOperationalIssuesShown()
   const isApproved = approvedCond?.status === 'True'
   const isDenied = deniedCond?.status === 'True'
+  // Issuance in progress, not a failure.
+  const isPending = !isReady && !isDenied && (readyCond?.status !== 'False' || readyCond.reason === 'Pending')
+  const isNotReady = readyCond?.status === 'False' && !isPending
 
   const ownerCertificate = ownerRefs.find((ref: any) => ref.kind === 'Certificate')
 
@@ -55,9 +57,11 @@ export function CertificateRequestRenderer({ data }: CertificateRequestRendererP
                 'badge',
                 isReady
                   ? 'status-green'
-                  : 'status-red'
+                  : isPending
+                    ? 'status-amber'
+                    : 'status-red'
               )}>
-                {isReady ? 'Ready' : 'Not Ready'}
+                {isReady ? 'Ready' : isPending ? 'Pending' : 'Not Ready'}
               </span>
             }
           />

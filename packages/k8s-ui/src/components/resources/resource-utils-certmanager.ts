@@ -64,6 +64,7 @@ export function getCertificateRequestStatus(cr: any): StatusBadge {
 
   const ready = conditions.find((c: any) => c.type === 'Ready')
   if (ready?.status === 'True') return { text: 'Issued', color: healthColors.healthy, level: 'healthy' }
+  if (ready?.status === 'False' && ready.reason === 'Pending') return { text: 'Pending', color: healthColors.degraded, level: 'degraded' }
   if (ready?.status === 'False') return { text: ready.reason || 'Failed', color: healthColors.unhealthy, level: 'unhealthy' }
 
   const approved = conditions.find((c: any) => c.type === 'Approved' && c.status === 'True')
