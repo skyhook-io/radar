@@ -622,7 +622,6 @@ export function CloudFunnelButton() {
               assurances={connectInfo.data?.assurances}
               notice={connectInfo.data?.notice}
               self={inCluster && self.data ? { ...self.data, wizardUrl: self.data.wizardUrl && tag(self.data.wizardUrl) } : undefined}
-              clusterName={clusterInfo.data?.context}
               alreadyConnected={alreadyConnected && { ...alreadyConnected, clusterUrl: alreadyConnected.clusterUrl && tag(alreadyConnected.clusterUrl) }}
               connectedIntent={connectedIntent}
               quiet={!!shareSubject}
@@ -693,7 +692,6 @@ function ModalFooter({
   notice,
   self,
   selfLoading,
-  clusterName,
   alreadyConnected,
   connectedCount = 0,
   discoverPending = false,
@@ -720,10 +718,6 @@ function ModalFooter({
   self?: CloudConnectSelf
   // True while in-cluster self-classification is still in flight.
   selfLoading?: boolean
-  // The kubeconfig context, named under the CTA so the click is about a
-  // specific cluster — kept out of the button, whose width must not depend
-  // on the name.
-  clusterName?: string
   // Driver lane: a Radar in the cluster that already carries Cloud settings.
   alreadyConnected?: CloudInstallConnectedRadar
   connectedCount?: number
@@ -899,9 +893,7 @@ function ModalFooter({
           fulfills. Sits next to the button whose click it de-risks. */}
       {lane === 'driver' && clusterConnected && !alreadyConnected && (
         <p className="mt-2.5 text-[11px] leading-relaxed text-theme-text-tertiary">
-          Nothing installs on click. You&apos;ll see what gets installed in{' '}
-          {clusterName ? <span className="text-theme-text-secondary">{clusterName}</span> : 'this cluster'} and approve
-          it before anything changes.{' '}
+          Nothing installs until you approve it.{' '}
           {/* Always offered: the browser wizard is a different workflow, not a
               recovery path. Install-averse operators need this door before
               anything fails, or they close the dialog instead. */}

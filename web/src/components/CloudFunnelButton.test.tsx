@@ -151,7 +151,7 @@ describe('Cloud dialog connection availability', () => {
     await act(async () => { button('How it works and what it costs')!.click() })
     expect(document.body.textContent).toContain('Radar runs in your cluster and tunnels outward to Radar Cloud')
     expect(document.body.textContent).not.toContain('Setup runs here in the app')
-    expect(document.body.textContent).not.toContain('see what gets installed')
+    expect(document.body.textContent).not.toContain('Nothing installs until you approve it.')
   })
 
   it('restores cluster discovery and Connect in the open dialog when the connection recovers', async () => {
@@ -161,6 +161,7 @@ describe('Cloud dialog connection availability', () => {
     await until(() => expect(button('Connect this cluster…')?.disabled).toBe(false))
     expect(requests).toContain('/api/cloud/install/discover')
     expect(requests).toContain('/api/connect/info?lane=driver&mode=local')
+    expect(document.body.textContent).toContain('Nothing installs until you approve it. Or set up in the browser →')
     connection.state = 'disconnected'
     await render()
     expect(button('Connect this cluster…')).toBeUndefined()
