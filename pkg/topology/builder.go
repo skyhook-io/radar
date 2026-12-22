@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -159,23 +158,12 @@ func (b *Builder) Build(opts BuildOptions) (*Topology, error) {
 		opts.SummaryMode = true
 	}
 
-	var topo *Topology
-	var err error
-
-	switch opts.ViewMode {
-	case ViewModeTraffic:
-		topo, err = b.buildTrafficTopology(opts)
-	default:
-		topo, err = b.buildResourcesTopology(opts)
-	}
-
+	topo, err := b.buildResourcesTopology(opts)
 	if err != nil {
 		return nil, err
 	}
 
-	if opts.ViewMode != ViewModeTraffic {
-		b.addReflectionRelationships(topo, opts)
-	}
+	b.addReflectionRelationships(topo, opts)
 
 	// Set large cluster flags in response
 	if isLargeCluster {
@@ -3329,7 +3317,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				// Small group - add as individual nodes
 				for _, pod := range group.Pods {
 					podID := GetPodID(pod)
-					podNode := CreatePodNode(pod, b.provider, true) // includeNodeName=true for resources view
+					podNode := CreatePodNode(pod, b.provider, true)
 					jobIncarnation.markEarlierJobRun(&podNode, []*corev1.Pod{pod})
 					if role := podRolloutTrafficRole(pod, replicaSetToRollout, rolloutTrafficByID); role != "" {
 						podNode.Data["trafficRole"] = role
@@ -5062,1053 +5050,6 @@ func addGitOpsManagedResourceEdges(
 	return edges
 }
 
-// buildTrafficTopology creates a network-focused view
-// Shows only nodes that are part of actual traffic paths:
-//   - Internet -> Ingress -> Service -> Pod
-//   - Internet -> Gateway -> Route -> Service -> Pod
-func (b *Builder) buildTrafficTopology(opts BuildOptions) (*Topology, error) {
-	nodes := make([]Node, 0)
-	edges := make([]Edge, 0)
-	warnings := make([]string, 0)
-
-	// First, collect all raw data
-	ingresses, ingressErr := b.provider.Ingresses()
-	if ingressErr != nil {
-		log.Printf("WARNING [topology/traffic] Failed to list Ingresses: %v", ingressErr)
-		warnings = append(warnings, fmt.Sprintf("Failed to list Ingresses: %v", ingressErr))
-	}
-	services, svcErr := b.provider.Services()
-	if svcErr != nil {
-		log.Printf("WARNING [topology/traffic] Failed to list Services: %v", svcErr)
-		warnings = append(warnings, fmt.Sprintf("Failed to list Services: %v", svcErr))
-	}
-	pods, podErr := b.provider.Pods()
-	if podErr != nil {
-		log.Printf("WARNING [topology/traffic] Failed to list Pods: %v", podErr)
-		warnings = append(warnings, fmt.Sprintf("Failed to list Pods: %v", podErr))
-	}
-
-	// Pre-index pods by namespace to avoid O(services × all_pods) complexity
-	podsByNS := make(map[string][]*corev1.Pod)
-	for _, pod := range pods {
-		podsByNS[pod.Namespace] = append(podsByNS[pod.Namespace], pod)
-	}
-
-	// Track which services and pods to include
-	servicesToInclude := make(map[string]*corev1.Service) // svcKey -> service
-	servicesFromIngress := make(map[string]bool)          // svcKey -> has ingress
-	serviceIDs := make(map[string]string)                 // svcKey -> svcID
-
-	// Collect Gateway API resources from dynamic cache
-	trafficDynamicCache := b.dynamic
-	trafficResourceDiscovery := b.dynamic
-	var trafficGateways []*unstructured.Unstructured
-	var trafficRoutes []*unstructured.Unstructured
-	var trafficRouteKinds []string
-	if trafficDynamicCache != nil && trafficResourceDiscovery != nil {
-		if gwGVR, ok := trafficResourceDiscovery.GetGVRWithGroup("Gateway", "gateway.networking.k8s.io"); ok {
-			gws, err := trafficDynamicCache.ListNamespaces(gwGVR, opts.Namespaces)
-			if err != nil {
-				log.Printf("WARNING [topology/traffic] Failed to list Gateways: %v", err)
-				warnings = append(warnings, fmt.Sprintf("Failed to list Gateways: %v", err))
-			} else {
-				trafficGateways = gws
-			}
-		}
-		for _, routeKind := range []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"} {
-			if rGVR, ok := trafficResourceDiscovery.GetGVRWithGroup(routeKind, "gateway.networking.k8s.io"); ok {
-				rts, err := trafficDynamicCache.ListNamespaces(rGVR, opts.Namespaces)
-				if err != nil {
-					log.Printf("WARNING [topology/traffic] Failed to list %s: %v", routeKind, err)
-					warnings = append(warnings, fmt.Sprintf("Failed to list %s: %v", routeKind, err))
-				} else {
-					for _, rt := range rts {
-						trafficRoutes = append(trafficRoutes, rt)
-						trafficRouteKinds = append(trafficRouteKinds, routeKind)
-					}
-				}
-			}
-		}
-	}
-
-	// Collect Istio resources from dynamic cache
-	var trafficVirtualServices []*unstructured.Unstructured
-	var trafficIstioGateways []*unstructured.Unstructured
-	if trafficDynamicCache != nil && trafficResourceDiscovery != nil {
-		if vsGVR, ok := trafficResourceDiscovery.GetGVRWithGroup("VirtualService", "networking.istio.io"); ok {
-			vss, err := trafficDynamicCache.ListNamespaces(vsGVR, opts.Namespaces)
-			if err != nil {
-				log.Printf("WARNING [topology/traffic] Failed to list Istio VirtualServices: %v", err)
-				warnings = append(warnings, fmt.Sprintf("Failed to list Istio VirtualServices: %v", err))
-			} else {
-				trafficVirtualServices = vss
-			}
-		}
-		if igwGVR, ok := trafficResourceDiscovery.GetGVRWithGroup("Gateway", "networking.istio.io"); ok {
-			igws, err := trafficDynamicCache.ListNamespaces(igwGVR, opts.Namespaces)
-			if err != nil {
-				log.Printf("WARNING [topology/traffic] Failed to list Istio Gateways: %v", err)
-				warnings = append(warnings, fmt.Sprintf("Failed to list Istio Gateways: %v", err))
-			} else {
-				trafficIstioGateways = igws
-			}
-		}
-	}
-
-	// Collect KNative Serving resources from dynamic cache
-	var trafficKnativeServices []*unstructured.Unstructured
-	if trafficDynamicCache != nil && trafficResourceDiscovery != nil {
-		if ksvcGVR, ok := trafficResourceDiscovery.GetGVRWithGroup("Service", "serving.knative.dev"); ok {
-			ksvcs, err := trafficDynamicCache.ListNamespaces(ksvcGVR, opts.Namespaces)
-			if err != nil {
-				log.Printf("WARNING [topology/traffic] Failed to list KNative Services: %v", err)
-				warnings = append(warnings, fmt.Sprintf("Failed to list KNative Services: %v", err))
-			} else {
-				trafficKnativeServices = ksvcs
-			}
-		}
-	}
-	// A DomainMapping publishes its Knative Service on a custom domain, even
-	// one that is otherwise cluster-local. It may name the Service or the
-	// Route the Service generates, which shares its name.
-	domainMappedKnativeServices := map[string][]string{} // ns/name -> mapped domains
-	// Whether the absence of a mapping is known; only then can a node be
-	// labelled cluster-local.
-	domainMappingsKnown := true
-	if trafficDynamicCache != nil && trafficResourceDiscovery != nil && len(trafficKnativeServices) > 0 {
-		if dmGVR, ok := trafficResourceDiscovery.GetGVRWithGroup("DomainMapping", "serving.knative.dev"); ok {
-			dms, err := trafficDynamicCache.ListNamespaces(dmGVR, opts.Namespaces)
-			if err != nil {
-				domainMappingsKnown = false
-				log.Printf("WARNING [topology/traffic] Failed to list KNative DomainMappings: %v", err)
-				warnings = append(warnings, fmt.Sprintf("Failed to list KNative DomainMappings: %v", err))
-			}
-			for _, dm := range dms {
-				ref, _, _ := unstructured.NestedMap(dm.Object, "spec", "ref")
-				apiVersion, _ := ref["apiVersion"].(string)
-				kind, _ := ref["kind"].(string)
-				name, _ := ref["name"].(string)
-				if (kind != "Service" && kind != "Route") || resourceid.GroupFromAPIVersion(apiVersion) != "serving.knative.dev" || name == "" {
-					continue
-				}
-				ns, _ := ref["namespace"].(string)
-				if ns == "" {
-					ns = dm.GetNamespace()
-				}
-				domainMappedKnativeServices[ns+"/"+name] = append(domainMappedKnativeServices[ns+"/"+name], dm.GetName())
-			}
-		}
-	}
-
-	istioDomain := "cluster.local"
-	if len(trafficVirtualServices) > 0 {
-		istioDomain = b.istioServiceDomain()
-	}
-
-	// Step 1: Find services referenced by ingresses
-	for _, ing := range ingresses {
-		if !opts.MatchesNamespaceFilter(ing.Namespace) {
-			continue
-		}
-		for _, svcName := range configrefs.IngressBackendServices(ing) {
-			servicesFromIngress[ing.Namespace+"/"+svcName] = true
-		}
-	}
-
-	// Step 1b: Find services referenced by Gateway API routes
-	servicesFromGateway := make(map[string]bool)
-	for _, route := range trafficRoutes {
-		ns := route.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		for _, backend := range configrefs.GatewayRouteBackendServices(route) {
-			servicesFromGateway[backend.Ref.Namespace+"/"+backend.Ref.Name] = true
-		}
-	}
-
-	// Step 1c: Find services referenced by Istio VirtualServices
-	servicesFromIstio := make(map[string]bool)
-	for _, vs := range trafficVirtualServices {
-		vsNs := vs.GetNamespace()
-		if !opts.MatchesNamespaceFilter(vsNs) {
-			continue
-		}
-		for _, dest := range configrefs.IstioVirtualServiceDestinations(vs, istioDomain) {
-			servicesFromIstio[dest.Ref.Namespace+"/"+dest.Ref.Name] = true
-		}
-	}
-
-	// Step 1d: Find services referenced by KNative Services
-	// KNative creates per-revision private services ({revisionName}-private) that actually
-	// select pods. The same-name service ({ksvcName}) is ExternalName and has no pod selector.
-	servicesFromKnative := make(map[string]bool)
-	for _, ksvc := range trafficKnativeServices {
-		ns := ksvc.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		trafficTargets, _, _ := unstructured.NestedSlice(ksvc.Object, "status", "traffic")
-		for _, tt := range trafficTargets {
-			ttMap, ok := tt.(map[string]any)
-			if !ok {
-				continue
-			}
-			revName, _, _ := unstructured.NestedString(ttMap, "revisionName")
-			if revName != "" {
-				servicesFromKnative[ns+"/"+revName+"-private"] = true
-			}
-		}
-		// Fallback: if no traffic targets, use latestReadyRevisionName
-		if len(trafficTargets) == 0 {
-			latestRev, _, _ := unstructured.NestedString(ksvc.Object, "status", "latestReadyRevisionName")
-			if latestRev != "" {
-				servicesFromKnative[ns+"/"+latestRev+"-private"] = true
-			}
-		}
-	}
-
-	// Collect Traefik IngressRoute resources from dynamic cache
-	var trafficTraefikRoutes []*unstructured.Unstructured
-	var trafficTraefikRouteKinds []string
-	var trafficTraefikServices []*unstructured.Unstructured
-	var trafficMiddlewares []*unstructured.Unstructured
-	var trafficMiddlewareTCPs []*unstructured.Unstructured
-	if trafficDynamicCache != nil && trafficResourceDiscovery != nil {
-		for _, routeKind := range []string{"IngressRoute", "IngressRouteTCP", "IngressRouteUDP"} {
-			if gvr, ok := preferredTraefikGVR(trafficResourceDiscovery, routeKind); ok {
-				rts, err := trafficDynamicCache.ListNamespaces(gvr, opts.Namespaces)
-				if err != nil {
-					log.Printf("WARNING [topology/traffic] Failed to list Traefik %s: %v", routeKind, err)
-					warnings = append(warnings, fmt.Sprintf("Failed to list Traefik %s: %v", routeKind, err))
-				} else {
-					for _, rt := range rts {
-						trafficTraefikRoutes = append(trafficTraefikRoutes, rt)
-						trafficTraefikRouteKinds = append(trafficTraefikRouteKinds, routeKind)
-					}
-				}
-			}
-		}
-		if tsGVR, ok := preferredTraefikGVR(trafficResourceDiscovery, "TraefikService"); ok {
-			tss, err := trafficDynamicCache.ListNamespaces(tsGVR, opts.Namespaces)
-			if err != nil {
-				log.Printf("WARNING [topology/traffic] Failed to list TraefikServices: %v", err)
-				warnings = append(warnings, fmt.Sprintf("Failed to list TraefikServices: %v", err))
-			} else {
-				trafficTraefikServices = tss
-			}
-		}
-		if mwGVR, ok := preferredTraefikGVR(trafficResourceDiscovery, "Middleware"); ok {
-			mws, err := trafficDynamicCache.ListNamespaces(mwGVR, opts.Namespaces)
-			if err != nil {
-				log.Printf("WARNING [topology/traffic] Failed to list Traefik Middlewares: %v", err)
-				warnings = append(warnings, fmt.Sprintf("Failed to list Traefik Middlewares: %v", err))
-			} else {
-				trafficMiddlewares = mws
-			}
-		}
-		if mtGVR, ok := preferredTraefikGVR(trafficResourceDiscovery, "MiddlewareTCP"); ok {
-			mts, err := trafficDynamicCache.ListNamespaces(mtGVR, opts.Namespaces)
-			if err != nil {
-				log.Printf("WARNING [topology/traffic] Failed to list Traefik MiddlewareTCPs: %v", err)
-				warnings = append(warnings, fmt.Sprintf("Failed to list Traefik MiddlewareTCPs: %v", err))
-			} else {
-				trafficMiddlewareTCPs = mts
-			}
-		}
-	}
-
-	// Step 1e: Find services referenced by Traefik IngressRoutes
-	servicesFromTraefik := make(map[string]bool)
-	for _, resources := range [][]*unstructured.Unstructured{trafficTraefikRoutes, trafficTraefikServices} {
-		for _, obj := range resources {
-			if !opts.MatchesNamespaceFilter(obj.GetNamespace()) {
-				continue
-			}
-			for _, r := range configrefs.TraefikBackendReferences(obj) {
-				if r.Ref.Kind == "Service" {
-					servicesFromTraefik[r.Ref.Namespace+"/"+r.Ref.Name] = true
-				}
-			}
-		}
-	}
-
-	// Collect Contour HTTPProxy resources from dynamic cache
-	var trafficHTTPProxies []*unstructured.Unstructured
-	if trafficDynamicCache != nil && trafficResourceDiscovery != nil {
-		if gvr, ok := trafficResourceDiscovery.GetGVRWithGroup("HTTPProxy", "projectcontour.io"); ok {
-			hps, err := trafficDynamicCache.ListNamespaces(gvr, opts.Namespaces)
-			if err != nil {
-				log.Printf("WARNING [topology/traffic] Failed to list Contour HTTPProxy: %v", err)
-				warnings = append(warnings, fmt.Sprintf("Failed to list Contour HTTPProxy: %v", err))
-			} else {
-				trafficHTTPProxies = hps
-			}
-		}
-	}
-
-	// Step 1f: Find services referenced by Contour HTTPProxy
-	servicesFromContour := make(map[string]bool)
-	for _, hp := range trafficHTTPProxies {
-		if !opts.MatchesNamespaceFilter(hp.GetNamespace()) {
-			continue
-		}
-		for _, r := range configrefs.ContourBackendReferences(hp) {
-			if r.Ref.Kind == "Service" {
-				servicesFromContour[r.Ref.Namespace+"/"+r.Ref.Name] = true
-			}
-		}
-	}
-
-	// Step 2: Find all services and check which have pods
-	for _, svc := range services {
-		if !opts.MatchesNamespaceFilter(svc.Namespace) {
-			continue
-		}
-		svcKey := svc.Namespace + "/" + svc.Name
-
-		// Check if any pod matches this service's selector (using namespace-indexed pods)
-		hasPods := false
-		for _, pod := range podsByNS[svc.Namespace] {
-			if matchesSelector(pod.Labels, svc.Spec.Selector) {
-				hasPods = true
-				break
-			}
-		}
-
-		// Include service if: referenced by ingress, gateway route, istio VS, knative, contour, OR has matching pods
-		if servicesFromIngress[svcKey] || servicesFromGateway[svcKey] || servicesFromIstio[svcKey] || servicesFromKnative[svcKey] || servicesFromTraefik[svcKey] || servicesFromContour[svcKey] || hasPods {
-			servicesToInclude[svcKey] = svc
-		}
-	}
-
-	// Pre-index included services by namespace for O(pods × services_per_namespace) pod matching
-	servicesByNS := make(map[string]map[string]*corev1.Service) // ns -> svcKey -> service
-	for svcKey, svc := range servicesToInclude {
-		if servicesByNS[svc.Namespace] == nil {
-			servicesByNS[svc.Namespace] = make(map[string]*corev1.Service)
-		}
-		servicesByNS[svc.Namespace][svcKey] = svc
-	}
-
-	// Step 3: Build Ingress nodes. Routing edges are drawn once the Service
-	// nodes they reach are (after Step 5).
-	ingressIDs := make([]string, 0)
-	var trafficIngressSources []declaring
-	for _, ing := range ingresses {
-		if !opts.MatchesNamespaceFilter(ing.Namespace) {
-			continue
-		}
-
-		ingID := fmt.Sprintf("ingress/%s/%s", ing.Namespace, ing.Name)
-		ingressIDs = append(ingressIDs, ingID)
-
-		var host string
-		if len(ing.Spec.Rules) > 0 && ing.Spec.Rules[0].Host != "" {
-			host = ing.Spec.Rules[0].Host
-		}
-
-		nodes = append(nodes, Node{
-			ID:     ingID,
-			Kind:   KindIngress,
-			Name:   ing.Name,
-			Status: StatusHealthy,
-			Data: map[string]any{
-				"namespace":  ing.Namespace,
-				"hostname":   host,
-				"tls":        len(ing.Spec.TLS) > 0,
-				"apiVersion": networkingv1.SchemeGroupVersion.String(),
-				"labels":     ing.Labels,
-			},
-		})
-
-		trafficIngressSources = append(trafficIngressSources, declaring{ref: resourceid.NewRef("networking.k8s.io", "Ingress", ing.Namespace, ing.Name), obj: ing})
-	}
-
-	// Step 3b: Build Gateway and route nodes/edges for traffic view
-	trafficGatewayIDs := make([]string, 0)
-	for _, gw := range trafficGateways {
-		ns := gw.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		name := gw.GetName()
-		gwID := fmt.Sprintf("gateway/%s/%s", ns, name)
-		trafficGatewayIDs = append(trafficGatewayIDs, gwID)
-
-		listeners, _, _ := unstructured.NestedSlice(gw.Object, "spec", "listeners")
-		addresses, _, _ := unstructured.NestedSlice(gw.Object, "status", "addresses")
-		var addrList []string
-		for _, addr := range addresses {
-			if addrMap, ok := addr.(map[string]any); ok {
-				if val, ok := addrMap["value"].(string); ok {
-					addrList = append(addrList, val)
-				}
-			}
-		}
-
-		nodes = append(nodes, Node{
-			ID:     gwID,
-			Kind:   KindGateway,
-			Name:   name,
-			Status: getGatewayHealth(gw),
-			Data: map[string]any{
-				"namespace":     ns,
-				"listenerCount": len(listeners),
-				"addresses":     addrList,
-				"labels":        gw.GetLabels(),
-				"apiVersion":    gw.GetAPIVersion(),
-			},
-		})
-	}
-
-	var trafficRouteSources []declaring
-	for i, route := range trafficRoutes {
-		ns := route.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		name := route.GetName()
-		routeKind := trafficRouteKinds[i]
-		kindLower := strings.ToLower(routeKind)
-		routeID := fmt.Sprintf("%s/%s/%s", kindLower, ns, name)
-
-		hostnames, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
-		rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
-
-		nodes = append(nodes, Node{
-			ID:     routeID,
-			Kind:   NodeKind(routeKind),
-			Name:   name,
-			Status: getRouteHealth(route),
-			Data: map[string]any{
-				"namespace":  ns,
-				"hostnames":  hostnames,
-				"rulesCount": len(rules),
-				"labels":     route.GetLabels(),
-				"apiVersion": route.GetAPIVersion(),
-			},
-		})
-
-		trafficRouteSources = append(trafficRouteSources, declaring{ref: resourceid.NewRef(resourceid.GroupFromAPIVersion(route.GetAPIVersion()), routeKind, ns, name), obj: route})
-	}
-
-	// Step 3c: Build Istio VirtualService + IstioGateway nodes/edges for traffic view
-	trafficIstioGatewayIDs := make([]string, 0)
-	var trafficVirtualServiceSources []declaring
-
-	for _, igw := range trafficIstioGateways {
-		ns := igw.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		name := igw.GetName()
-		igwID := fmt.Sprintf("istiogateway/%s/%s", ns, name)
-		trafficIstioGatewayIDs = append(trafficIstioGatewayIDs, igwID)
-
-		servers, _, _ := unstructured.NestedSlice(igw.Object, "spec", "servers")
-		selector, _, _ := unstructured.NestedStringMap(igw.Object, "spec", "selector")
-
-		nodeStatus := StatusHealthy
-		if len(servers) == 0 {
-			nodeStatus = StatusUnhealthy
-		}
-
-		nodes = append(nodes, Node{
-			ID:     igwID,
-			Kind:   KindIstioGateway,
-			Name:   name,
-			Status: nodeStatus,
-			Data: map[string]any{
-				"namespace":   ns,
-				"serverCount": len(servers),
-				"selector":    selector,
-				"labels":      igw.GetLabels(),
-				"apiVersion":  igw.GetAPIVersion(),
-			},
-		})
-	}
-
-	for _, vs := range trafficVirtualServices {
-		vsNs := vs.GetNamespace()
-		if !opts.MatchesNamespaceFilter(vsNs) {
-			continue
-		}
-		vsName := vs.GetName()
-		vsID := fmt.Sprintf("virtualservice/%s/%s", vsNs, vsName)
-
-		spec, _, _ := unstructured.NestedMap(vs.Object, "spec")
-		if spec == nil {
-			continue
-		}
-
-		hosts, _, _ := unstructured.NestedStringSlice(spec, "hosts")
-		gateways, _, _ := unstructured.NestedStringSlice(spec, "gateways")
-		httpRoutes, _, _ := unstructured.NestedSlice(spec, "http")
-		tcpRoutes, _, _ := unstructured.NestedSlice(spec, "tcp")
-		tlsRoutes, _, _ := unstructured.NestedSlice(spec, "tls")
-		routeCount := len(httpRoutes) + len(tcpRoutes) + len(tlsRoutes)
-
-		nodeStatus := StatusHealthy
-		if routeCount == 0 {
-			nodeStatus = StatusUnhealthy
-		}
-
-		nodes = append(nodes, Node{
-			ID:     vsID,
-			Kind:   KindVirtualService,
-			Name:   vsName,
-			Status: nodeStatus,
-			Data: map[string]any{
-				"namespace":          vsNs,
-				"hosts":              hosts,
-				"gateways":           gateways,
-				"routeCount":         routeCount,
-				"labels":             vs.GetLabels(),
-				"apiVersion":         vs.GetAPIVersion(),
-				"istioServiceDomain": istioDomain,
-			},
-		})
-
-		trafficVirtualServiceSources = append(trafficVirtualServiceSources, declaring{ref: resourceid.NewRef(resourceid.GroupFromAPIVersion(vs.GetAPIVersion()), "VirtualService", vsNs, vsName), obj: vs})
-	}
-
-	// Step 3d: Build KNative Serving nodes/edges for traffic view
-	// KNative traffic flow: Internet → KnativeService → K8s Service → Pods
-	// KnativeRoute shown as subtitle data on KnativeService (URL comes from Route)
-	publicKnativeServiceIDs := make([]string, 0)
-	for _, ksvc := range trafficKnativeServices {
-		ns := ksvc.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		name := ksvc.GetName()
-		ksvcID := fmt.Sprintf("knativeservice/%s/%s", ns, name)
-
-		// Get URL from status (set by KNative Route)
-		url, _, _ := unstructured.NestedString(ksvc.Object, "status", "url")
-		mappedDomains := slices.Sorted(slices.Values(domainMappedKnativeServices[ns+"/"+name]))
-		clusterLocal := knativeServiceIsClusterLocal(ksvc, url)
-		if len(mappedDomains) > 0 || !clusterLocal {
-			publicKnativeServiceIDs = append(publicKnativeServiceIDs, ksvcID)
-		}
-		latestRevision, _, _ := unstructured.NestedString(ksvc.Object, "status", "latestReadyRevisionName")
-
-		// Get traffic splits from status
-		trafficTargets, _, _ := unstructured.NestedSlice(ksvc.Object, "status", "traffic")
-		var trafficSummary string
-		for _, tt := range trafficTargets {
-			ttMap, ok := tt.(map[string]any)
-			if !ok {
-				continue
-			}
-			percent, _, _ := unstructured.NestedInt64(ttMap, "percent")
-			revName, _, _ := unstructured.NestedString(ttMap, "revisionName")
-			if trafficSummary != "" {
-				trafficSummary += ", "
-			}
-			if revName != "" {
-				trafficSummary += fmt.Sprintf("%d%% → %s", percent, revName)
-			}
-		}
-
-		nodes = append(nodes, Node{
-			ID:     ksvcID,
-			Kind:   KindKnativeService,
-			Name:   name,
-			Status: extractGenericStatus(ksvc),
-			Data: map[string]any{
-				"namespace":      ns,
-				"url":            url,
-				"latestRevision": latestRevision,
-				"trafficSummary": trafficSummary,
-				"labels":         ksvc.GetLabels(),
-				"apiVersion":     ksvc.GetAPIVersion(),
-			},
-		})
-		if internalURL, _, _ := unstructured.NestedString(ksvc.Object, "status", "address", "url"); internalURL != "" {
-			nodes[len(nodes)-1].Data["internalUrl"] = internalURL
-		}
-		if len(mappedDomains) > 0 {
-			nodes[len(nodes)-1].Data["mappedDomains"] = mappedDomains
-		} else if clusterLocal && domainMappingsKnown {
-			nodes[len(nodes)-1].Data["visibility"] = "cluster-local"
-		}
-
-		// KnativeService → revision private services (the ones that actually select pods)
-		for _, tt := range trafficTargets {
-			ttMap, ok := tt.(map[string]any)
-			if !ok {
-				continue
-			}
-			revName, _, _ := unstructured.NestedString(ttMap, "revisionName")
-			if revName == "" {
-				continue
-			}
-			privateSvcKey := ns + "/" + revName + "-private"
-			if _, ok := servicesToInclude[privateSvcKey]; ok {
-				svcID := fmt.Sprintf("service/%s/%s", ns, revName+"-private")
-				serviceIDs[privateSvcKey] = svcID
-				edges = append(edges, Edge{
-					ID:     fmt.Sprintf("%s-to-%s", ksvcID, svcID),
-					Source: ksvcID,
-					Target: svcID,
-					Type:   EdgeExposes,
-				})
-			}
-		}
-		// Fallback for no traffic targets
-		if len(trafficTargets) == 0 && latestRevision != "" {
-			privateSvcKey := ns + "/" + latestRevision + "-private"
-			if _, ok := servicesToInclude[privateSvcKey]; ok {
-				svcID := fmt.Sprintf("service/%s/%s", ns, latestRevision+"-private")
-				serviceIDs[privateSvcKey] = svcID
-				edges = append(edges, Edge{
-					ID:     fmt.Sprintf("%s-to-%s", ksvcID, svcID),
-					Source: ksvcID,
-					Target: svcID,
-					Type:   EdgeExposes,
-				})
-			}
-		}
-	}
-
-	// Step 3e: Build Traefik IngressRoute nodes/edges for traffic view
-	// Traffic flow: Internet → IngressRoute → (TraefikService →) Service → Pods
-	trafficTraefikRouteIDs := make([]string, 0)
-	trafficTraefikRouteIDMap := make(map[string]string)   // prefix:ns/name → ID
-	trafficTraefikServiceIDMap := make(map[string]string) // ns/name → ID
-	trafficMiddlewareIDMap := make(map[string]string)     // prefix:ns/name → ID
-	trafficTraefikEdgeSeen := make(map[string]bool)
-
-	// TraefikService nodes — Phase 1: create all nodes and populate ID map
-	for _, ts := range trafficTraefikServices {
-		ns := ts.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		name := ts.GetName()
-		tsID := fmt.Sprintf("traefikservice/%s/%s", ns, name)
-		trafficTraefikServiceIDMap[ns+"/"+name] = tsID
-
-		spec, _, _ := unstructured.NestedMap(ts.Object, "spec")
-		tsType := "unknown"
-		if spec != nil {
-			if _, ok := spec["weighted"]; ok {
-				tsType = "weighted"
-			} else if _, ok := spec["mirroring"]; ok {
-				tsType = "mirroring"
-			} else if _, ok := spec["highestRandomWeight"]; ok {
-				tsType = "highestRandomWeight"
-			}
-		}
-
-		nodes = append(nodes, Node{
-			ID:     tsID,
-			Kind:   KindTraefikService,
-			Name:   name,
-			Status: StatusHealthy,
-			Data: map[string]any{
-				"namespace":      ns,
-				"traefikSvcType": tsType,
-				"labels":         ts.GetLabels(),
-				"apiVersion":     ts.GetAPIVersion(),
-			},
-		})
-	}
-
-	// TraefikService edges — Phase 2: all IDs populated, safe to resolve forward references
-	for _, ts := range trafficTraefikServices {
-		ns := ts.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		name := ts.GetName()
-		tsID := trafficTraefikServiceIDMap[ns+"/"+name]
-		if tsID == "" {
-			continue
-		}
-
-		for _, r := range configrefs.TraefikBackendReferences(ts) {
-			key := r.Ref.Namespace + "/" + r.Ref.Name
-			var targetID string
-			if r.Ref.Kind == "TraefikService" {
-				targetID = trafficTraefikServiceIDMap[key]
-				if targetID == tsID {
-					continue
-				}
-			} else if _, ok := servicesToInclude[key]; ok {
-				targetID = "service/" + key
-				serviceIDs[key] = targetID
-			}
-			if targetID == "" || trafficTraefikEdgeSeen[tsID+"|"+targetID] {
-				continue
-			}
-			trafficTraefikEdgeSeen[tsID+"|"+targetID] = true
-			edges = append(edges, Edge{ID: fmt.Sprintf("%s-to-%s", tsID, targetID), Source: tsID, Target: targetID, Type: EdgeExposes})
-		}
-	}
-
-	// Middleware nodes (traffic view - included for completeness)
-	for _, mw := range trafficMiddlewares {
-		ns := mw.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		name := mw.GetName()
-		mwID := fmt.Sprintf("middleware/%s/%s", ns, name)
-		trafficMiddlewareIDMap["middleware:"+ns+"/"+name] = mwID
-
-		nodes = append(nodes, Node{
-			ID:     mwID,
-			Kind:   KindMiddleware,
-			Name:   name,
-			Status: extractGenericStatus(mw),
-			Data: map[string]any{
-				"namespace":  ns,
-				"labels":     mw.GetLabels(),
-				"apiVersion": mw.GetAPIVersion(),
-			},
-		})
-	}
-	for _, mw := range trafficMiddlewareTCPs {
-		ns := mw.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		name := mw.GetName()
-		mwID := fmt.Sprintf("middlewaretcp/%s/%s", ns, name)
-		trafficMiddlewareIDMap["middlewaretcp:"+ns+"/"+name] = mwID
-
-		nodes = append(nodes, Node{
-			ID:     mwID,
-			Kind:   KindMiddlewareTCP,
-			Name:   name,
-			Status: extractGenericStatus(mw),
-			Data: map[string]any{
-				"namespace":  ns,
-				"labels":     mw.GetLabels(),
-				"apiVersion": mw.GetAPIVersion(),
-			},
-		})
-	}
-
-	// IngressRoute nodes and edges (after TraefikService/Middleware so maps are populated)
-	for i, rt := range trafficTraefikRoutes {
-		ns := rt.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		name := rt.GetName()
-		routeKind := trafficTraefikRouteKinds[i]
-		kindLower := strings.ToLower(routeKind)
-		routeID := fmt.Sprintf("%s/%s/%s", kindLower, ns, name)
-		trafficTraefikRouteIDs = append(trafficTraefikRouteIDs, routeID)
-		trafficTraefikRouteIDMap[kindLower+":"+ns+"/"+name] = routeID
-
-		routes, _, _ := unstructured.NestedSlice(rt.Object, "spec", "routes")
-		entryPoints, _, _ := unstructured.NestedStringSlice(rt.Object, "spec", "entryPoints")
-		totalSvcCount := 0
-		for _, route := range routes {
-			routeMap, ok := route.(map[string]any)
-			if !ok {
-				continue
-			}
-			svcs, _, _ := unstructured.NestedSlice(routeMap, "services")
-			totalSvcCount += len(svcs)
-		}
-
-		nodeStatus := StatusHealthy
-		if len(routes) == 0 || totalSvcCount == 0 {
-			nodeStatus = StatusUnhealthy
-		}
-
-		nodes = append(nodes, Node{
-			ID:     routeID,
-			Kind:   NodeKind(routeKind),
-			Name:   name,
-			Status: nodeStatus,
-			Data: map[string]any{
-				"namespace":    ns,
-				"routeCount":   len(routes),
-				"serviceCount": totalSvcCount,
-				"entryPoints":  entryPoints,
-				"labels":       rt.GetLabels(),
-				"apiVersion":   rt.GetAPIVersion(),
-			},
-		})
-
-		for _, r := range configrefs.TraefikBackendReferences(rt) {
-			key := r.Ref.Namespace + "/" + r.Ref.Name
-			var targetID string
-			if r.Ref.Kind == "TraefikService" {
-				targetID = trafficTraefikServiceIDMap[key]
-			} else if _, ok := servicesToInclude[key]; ok {
-				targetID = "service/" + key
-				serviceIDs[key] = targetID
-			}
-			if targetID == "" || trafficTraefikEdgeSeen[routeID+"|"+targetID] {
-				continue
-			}
-			trafficTraefikEdgeSeen[routeID+"|"+targetID] = true
-			edges = append(edges, Edge{ID: fmt.Sprintf("%s-to-%s", routeID, targetID), Source: routeID, Target: targetID, Type: EdgeExposes})
-		}
-		for _, r := range configrefs.TraefikRouteConfigReferences(rt) {
-			if r.Ref.Kind != "Middleware" && r.Ref.Kind != "MiddlewareTCP" {
-				continue
-			}
-			mwID := trafficMiddlewareIDMap[strings.ToLower(r.Ref.Kind)+":"+r.Ref.Namespace+"/"+r.Ref.Name]
-			if mwID == "" || trafficTraefikEdgeSeen[routeID+"|"+mwID] {
-				continue
-			}
-			trafficTraefikEdgeSeen[routeID+"|"+mwID] = true
-			edges = append(edges, Edge{ID: fmt.Sprintf("%s-to-%s", mwID, routeID), Source: mwID, Target: routeID, Type: EdgeConfigures})
-		}
-	}
-
-	// Step 3f: Build Contour HTTPProxy nodes/edges for traffic view
-	// Traffic flow: Internet → HTTPProxy (root) → HTTPProxy (child) → Service → Pods
-	trafficHTTPProxyIDs := make([]string, 0)
-	var trafficHTTPProxySources []declaring
-
-	// Create all HTTPProxy nodes; their edges are drawn with the other routing
-	// edges once the Service nodes are.
-	for _, hp := range trafficHTTPProxies {
-		ns := hp.GetNamespace()
-		if !opts.MatchesNamespaceFilter(ns) {
-			continue
-		}
-		name := hp.GetName()
-		hpID := fmt.Sprintf("httpproxy/%s/%s", ns, name)
-		trafficHTTPProxySources = append(trafficHTTPProxySources, declaring{ref: resourceid.NewRef(resourceid.GroupFromAPIVersion(hp.GetAPIVersion()), "HTTPProxy", ns, name), obj: hp})
-
-		fqdn, _, _ := unstructured.NestedString(hp.Object, "spec", "virtualhost", "fqdn")
-		routes, _, _ := unstructured.NestedSlice(hp.Object, "spec", "routes")
-		includes, _, _ := unstructured.NestedSlice(hp.Object, "spec", "includes")
-		_, hasTLS, _ := unstructured.NestedMap(hp.Object, "spec", "virtualhost", "tls")
-
-		nodeStatus := extractGenericStatus(hp)
-		currentStatus, _, _ := unstructured.NestedString(hp.Object, "status", "currentStatus")
-		switch strings.ToLower(currentStatus) {
-		case "valid":
-			nodeStatus = StatusHealthy
-		case "invalid":
-			nodeStatus = StatusUnhealthy
-		case "orphaned":
-			nodeStatus = StatusDegraded
-		}
-
-		// Root proxies have spec.virtualhost set
-		isRoot := fqdn != ""
-		if isRoot {
-			trafficHTTPProxyIDs = append(trafficHTTPProxyIDs, hpID)
-		}
-
-		nodes = append(nodes, Node{
-			ID:     hpID,
-			Kind:   KindHTTPProxy,
-			Name:   name,
-			Status: nodeStatus,
-			Data: map[string]any{
-				"namespace":    ns,
-				"fqdn":         fqdn,
-				"routeCount":   len(routes),
-				"includeCount": len(includes),
-				"hasTLS":       hasTLS,
-				"labels":       hp.GetLabels(),
-				"apiVersion":   hp.GetAPIVersion(),
-			},
-		})
-	}
-
-	// Step 4: Add Internet node if we have ingresses, gateways, Istio gateways, or KNative services with URLs
-	if len(ingressIDs) > 0 || len(trafficGatewayIDs) > 0 || len(trafficIstioGatewayIDs) > 0 || len(publicKnativeServiceIDs) > 0 || len(trafficTraefikRouteIDs) > 0 || len(trafficHTTPProxyIDs) > 0 {
-		nodes = append([]Node{{
-			ID:     "internet",
-			Kind:   KindInternet,
-			Name:   "Internet",
-			Status: StatusHealthy,
-			Data:   map[string]any{},
-		}}, nodes...)
-
-		for _, ingID := range ingressIDs {
-			edges = append(edges, Edge{
-				ID:     fmt.Sprintf("internet-to-%s", ingID),
-				Source: "internet",
-				Target: ingID,
-				Type:   EdgeRoutesTo,
-			})
-		}
-		for _, gwID := range trafficGatewayIDs {
-			edges = append(edges, Edge{
-				ID:     fmt.Sprintf("internet-to-%s", gwID),
-				Source: "internet",
-				Target: gwID,
-				Type:   EdgeRoutesTo,
-			})
-		}
-		for _, igwID := range trafficIstioGatewayIDs {
-			edges = append(edges, Edge{
-				ID:     fmt.Sprintf("internet-to-%s", igwID),
-				Source: "internet",
-				Target: igwID,
-				Type:   EdgeRoutesTo,
-			})
-		}
-		for _, ksvcID := range publicKnativeServiceIDs {
-			edges = append(edges, Edge{
-				ID:     fmt.Sprintf("internet-to-%s", ksvcID),
-				Source: "internet",
-				Target: ksvcID,
-				Type:   EdgeRoutesTo,
-			})
-		}
-		for _, trID := range trafficTraefikRouteIDs {
-			edges = append(edges, Edge{
-				ID:     fmt.Sprintf("internet-to-%s", trID),
-				Source: "internet",
-				Target: trID,
-				Type:   EdgeRoutesTo,
-			})
-		}
-		for _, hpID := range trafficHTTPProxyIDs {
-			edges = append(edges, Edge{
-				ID:     fmt.Sprintf("internet-to-%s", hpID),
-				Source: "internet",
-				Target: hpID,
-				Type:   EdgeRoutesTo,
-			})
-		}
-	}
-
-	// Step 5: Add Service nodes (only included ones)
-	for svcKey, svc := range servicesToInclude {
-		svcID := fmt.Sprintf("service/%s/%s", svc.Namespace, svc.Name)
-		serviceIDs[svcKey] = svcID
-
-		nodes = append(nodes, Node{
-			ID:     svcID,
-			Kind:   KindService,
-			Name:   svc.Name,
-			Status: StatusHealthy,
-			Data: map[string]any{
-				"namespace": svc.Namespace,
-				"type":      string(svc.Spec.Type),
-				"clusterIP": svc.Spec.ClusterIP,
-				"ports":     serviceTopologyPorts(svc.Spec.Ports),
-				"labels":    svc.Labels,
-			},
-		})
-	}
-
-	// Routing edges, now that the Services they reach are drawn.
-	drawn := newDrawnNodes()
-	edges = drawFamilies(edges, drawn, nodes, trafficIngressSources, relations.IngressBackends)
-	edges = drawFamilies(edges, drawn, nodes, trafficRouteSources, relations.GatewayParents, relations.GatewayBackends)
-	if len(trafficVirtualServiceSources) > 0 {
-		edges = drawFamilies(edges, drawn, nodes, trafficVirtualServiceSources, relations.IstioGateways, relations.IstioServiceHosts(istioDomain))
-	}
-	edges = drawFamilies(edges, drawn, nodes, trafficHTTPProxySources, relations.ContourBackends)
-
-	// Step 6: Aggregate pods by owner and create PodGroup nodes
-	// This prevents cluttering the graph with hundreds of individual pod nodes
-	// Uses shared grouping logic with service matching for traffic view
-	groupingResult := GroupPods(pods, PodGroupingOptions{
-		Namespaces:      opts.Namespaces,
-		ServiceMatching: true,
-		ServicesByNS:    servicesByNS,
-		ServiceIDs:      serviceIDs,
-	})
-
-	if opts.SummaryMode {
-		// Summary mode: collapse the pod tier. In traffic view the routing
-		// Service is the unit a user reasons about, so roll each group's pod
-		// health onto every Service that routes to it. No Pod / PodGroup nodes
-		// are emitted; the Service nodes (built above) carry the counts.
-		podSummaries := make(map[string]*PodSummary)
-		for _, group := range groupingResult.Groups {
-			for i, pod := range group.Pods {
-				for _, svcID := range group.PodServiceIDs[i] {
-					addPodHealth(podSummaries, svcID, pod)
-				}
-			}
-		}
-		stampPodSummaries(nodes, podSummaries)
-	} else {
-		// Create nodes and edges for each group
-		// Use MaxIndividualPods threshold to decide whether to show individual pods or group them
-		maxIndividualPods := opts.MaxIndividualPods
-		if maxIndividualPods <= 0 {
-			maxIndividualPods = 5 // Default threshold
-		}
-
-		for _, group := range groupingResult.Groups {
-			if len(group.Pods) <= maxIndividualPods {
-				// Small group - show as individual nodes
-				for i, pod := range group.Pods {
-					podID := GetPodID(pod)
-					nodes = append(nodes, CreatePodNode(pod, b.provider, false)) // includeNodeName=false for traffic view
-
-					// Add edges from services to pod (traffic view specific)
-					for _, svcID := range group.PodServiceIDs[i] {
-						edges = append(edges, Edge{
-							ID:     fmt.Sprintf("%s-to-%s", svcID, podID),
-							Source: svcID,
-							Target: podID,
-							Type:   EdgeRoutesTo,
-						})
-					}
-				}
-			} else {
-				// Large group - create PodGroup node
-				podGroupID := GetPodGroupID(group)
-				podGroupNode := CreatePodGroupNode(group, b.provider)
-				nodes = append(nodes, podGroupNode)
-
-				// Add edges from services to pod group (traffic view specific).
-				// A Service selecting only part of the group says how much.
-				selected := make(map[string]int, len(group.ServiceIDs))
-				for _, svcIDs := range group.PodServiceIDs {
-					for _, svcID := range svcIDs {
-						selected[svcID]++
-					}
-				}
-				mixed := false
-				for svcID, count := range selected {
-					edge := Edge{
-						ID:     fmt.Sprintf("%s-to-%s", svcID, podGroupID),
-						Source: svcID,
-						Target: podGroupID,
-						Type:   EdgeRoutesTo,
-					}
-					if count < len(group.Pods) {
-						edge.Label = fmt.Sprintf("%d of %d pods", count, len(group.Pods))
-						mixed = true
-					}
-					edges = append(edges, edge)
-				}
-				// Expanding a mixed group reconnects each pod to only the
-				// Services that select it.
-				if pods, ok := podGroupNode.Data["pods"].([]map[string]any); ok && mixed {
-					servicesByPod := make(map[string][]string, len(group.Pods))
-					for i, pod := range group.Pods {
-						servicesByPod[pod.Namespace+"/"+pod.Name] = group.PodServiceIDs[i]
-					}
-					for _, pd := range pods {
-						namespace, _ := pd["namespace"].(string)
-						name, _ := pd["name"].(string)
-						pd["ownerIds"] = servicesByPod[namespace+"/"+name]
-					}
-				}
-			}
-		}
-	}
-
-	topo := &Topology{Nodes: stampAuditKeys(nodes), Edges: edges, Warnings: warnings}
-
-	return topo, nil
-}
-
 // resolvePodWorkloadID returns the node ID of the top-level workload that owns
 // the pod and that actually exists as a node in the current build — used by
 // summary mode to attribute pod health counts. Returns "" when the pod has no
@@ -7246,6 +6187,7 @@ func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
 var exactAccessCRDResources = map[string][]string{
 	"metallb.io":                     {"bgppeers"},
 	"api.kagent.dev":                 {"remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"},
+	"agentgateway.dev":               {"agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"},
 	"generators.external-secrets.io": {"fakes", "generatorstates", "clustergenerators", "webhooks"},
 	"logging.banzaicloud.io":         {"outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"},
 	"clickhouse.altinity.com":        {"clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"},
@@ -7280,7 +6222,9 @@ func isCRDGVR(provider DynamicProvider, gvr schema.GroupVersionResource, kind st
 // CertificateRequest → Order) where intermediate nodes only become resolvable
 // after their parents are added. It also returns the issuer dependencies of the
 // cert-manager issuance stages it admitted, parsed from the objects enrollment
-// already read so the issuer join lists nothing again.
+// already read so the issuer join lists nothing again. Flagger Canaries are
+// drawn even with no owner in the topology, with a manages edge to the
+// workload their targetRef names.
 //
 // ownerUIDs (resource key -> UID) names the incarnation of owners the caller
 // drew from their objects; an owner reference naming another UID for one of
@@ -7335,6 +6279,9 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 		typeKey     string
 		existing    bool
 		issuer      *declaredDependency
+		drawAlways  bool
+		uncapped    bool
+		targetEdge  *Edge
 	}
 	var candidates []candidate
 	var issuance []declaredDependency
@@ -7397,8 +6344,15 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 				continue
 			}
 
+			// A Flagger Canary is usually created directly, with no owner, and
+			// is drawn regardless, beside the workload it takes over, so its
+			// approval gate shows. One at a gate, or whose target workload is
+			// drawn, skips the per-kind cap, which would hide gates
+			// arbitrarily: targeted ones are no more numerous than the
+			// workloads the size estimate counts. The rest stay capped.
+			isCanary := gvr.Group == "flagger.app" && kind == "Canary"
 			ownerRefs := resource.GetOwnerReferences()
-			if len(ownerRefs) == 0 {
+			if len(ownerRefs) == 0 && !isCanary {
 				continue
 			}
 
@@ -7423,8 +6377,14 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 					Group: resourceid.GroupFromAPIVersion(ref.APIVersion), Kind: ref.Kind, Namespace: ns, Name: ref.Name,
 				})
 			}
-			if len(ownerResources) == 0 {
+			if len(ownerResources) == 0 && !isCanary {
 				continue
+			}
+			var targetEdge *Edge
+			if target, ok := configrefs.FlaggerTargetReference(resource); ok {
+				if targetID := existingResourceIDs[target.Key()]; targetID != "" {
+					targetEdge = &Edge{ID: fmt.Sprintf("%s-to-%s", nodeID, targetID), Source: nodeID, Target: targetID, Type: EdgeManages}
+				}
 			}
 			data := map[string]any{
 				"namespace":  ns,
@@ -7447,7 +6407,35 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 				typeKey:     typeKey,
 				existing:    existing,
 				issuer:      issuanceIssuerDependency(resource),
+				drawAlways:  isCanary,
+				uncapped:    targetEdge != nil || data["awaiting"] != nil,
+				targetEdge:  targetEdge,
 			})
+		}
+	}
+
+	addEdge := func(edge Edge) {
+		key := ownerPair{edge.Source, edge.Target}
+		if !existingOwnerEdges[key] {
+			edges = append(edges, edge)
+			existingOwnerEdges[key] = true
+		}
+	}
+	admit := func(c candidate, ownerEdges []Edge) {
+		if !c.existing {
+			nodes = append(nodes, c.node)
+			existingIDs[c.nodeID] = true
+			existingResourceIDs[c.resourceKey] = c.nodeID
+			crdCounts[c.typeKey]++
+		}
+		if c.issuer != nil {
+			issuance = append(issuance, *c.issuer)
+		}
+		for _, edge := range ownerEdges {
+			addEdge(edge)
+		}
+		if c.targetEdge != nil {
+			addEdge(*c.targetEdge)
 		}
 	}
 
@@ -7456,7 +6444,7 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 		added := 0
 		remaining := candidates[:0] // reuse slice
 		for _, c := range candidates {
-			if !c.existing && crdCounts[c.typeKey] >= maxPerKind {
+			if !c.existing && !c.uncapped && crdCounts[c.typeKey] >= maxPerKind {
 				continue // drop — kind at capacity
 			}
 
@@ -7482,22 +6470,7 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 			}
 
 			if len(ownerEdges) > 0 {
-				if !c.existing {
-					nodes = append(nodes, c.node)
-					existingIDs[c.nodeID] = true
-					existingResourceIDs[c.resourceKey] = c.nodeID
-					crdCounts[c.typeKey]++
-				}
-				if c.issuer != nil {
-					issuance = append(issuance, *c.issuer)
-				}
-				for _, edge := range ownerEdges {
-					key := ownerPair{edge.Source, edge.Target}
-					if !existingOwnerEdges[key] {
-						edges = append(edges, edge)
-						existingOwnerEdges[key] = true
-					}
-				}
+				admit(c, ownerEdges)
 				added++
 			} else {
 				remaining = append(remaining, c)
@@ -7506,6 +6479,11 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 		candidates = remaining
 		if added == 0 {
 			break // No progress — stop
+		}
+	}
+	for _, c := range candidates {
+		if c.drawAlways && (c.existing || c.uncapped || crdCounts[c.typeKey] < maxPerKind) {
+			admit(c, nil)
 		}
 	}
 
@@ -7619,28 +6597,6 @@ func matchesStringMap(labels map[string]string, selector map[string]any) bool {
 var _ = appsv1.Deployment{}
 var _ = networkingv1.Ingress{}
 var _ = strings.Contains
-
-// knativeServiceIsClusterLocal reports whether a Knative Service is reachable
-// only inside the cluster: labelled networking.knative.dev/visibility=
-// cluster-local, or published at its cluster-local address. A private Route's
-// URL is built from the same cluster-local template as its address, on any
-// cluster domain; a public URL uses the external domain. The label may sit on
-// the Route instead, and the URL reflects either.
-func knativeServiceIsClusterLocal(ksvc *unstructured.Unstructured, statusURL string) bool {
-	if ksvc.GetLabels()["networking.knative.dev/visibility"] == "cluster-local" {
-		return true
-	}
-	addressURL, _, _ := unstructured.NestedString(ksvc.Object, "status", "address", "url")
-	published, err := url.Parse(statusURL)
-	if err != nil || published.Hostname() == "" {
-		return false
-	}
-	address, err := url.Parse(addressURL)
-	if err != nil {
-		return false
-	}
-	return published.Hostname() == address.Hostname()
-}
 
 // ownedByWorkload reports whether a ReplicaSet's owner references name a
 // Deployment or an Argo Rollout, the workloads its node collapses into.

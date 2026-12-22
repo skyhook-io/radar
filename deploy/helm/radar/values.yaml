@@ -260,7 +260,7 @@ rbac:
     dra: true               # resource.k8s.io (Dynamic Resource Allocation — ResourceClaims, DeviceClasses, ResourceSlices)
     envoyAiGateway: true    # aigateway.envoyproxy.io (Envoy AI Gateway routes, backends, security and quota policies)
     envoyGateway: true      # gateway.envoyproxy.io
-    inferenceGateway: true  # inference.networking.k8s.io, inference.networking.x-k8s.io, llm-d.ai (Inference Gateway + llm-d routing APIs)
+    inferenceGateway: true  # inference.networking.k8s.io, inference.networking.x-k8s.io, llm-d.ai, kubeai.org, agentgateway.dev (AgentgatewayBackend/AgentgatewayPolicy/AgentgatewayParameters only when Secrets are granted)
     externalDns: true       # externaldns.k8s.io
     externalSecrets: true   # external-secrets.io, generators.external-secrets.io (generators; Fakes, GeneratorStates, ClusterGenerators and Webhooks only when Secrets are granted, as they can hold literal or generated secret values)
     flux: true              # *.toolkit.fluxcd.io, source.extensions.fluxcd.io
@@ -385,6 +385,23 @@ ingress:
   #    hosts:
   #      - radar.example.com
 
+# Limits which pods can connect to Radar. With auth.mode: proxy, list the auth
+# proxy's pods so the proxy is the only way in. Only connections to Radar are
+# limited; Radar's own outbound calls are not. Needs a network plugin that
+# enforces NetworkPolicy, such as Calico or Cilium.
+networkPolicy:
+  enabled: false
+  # Who may connect, as NetworkPolicy "from" entries (podSelector,
+  # namespaceSelector, ipBlock). Empty means nothing can connect.
+  # Example, the auth proxy's pods (oauth2-proxy in its own namespace):
+  #   - namespaceSelector:
+  #       matchLabels:
+  #         kubernetes.io/metadata.name: oauth2-proxy
+  #     podSelector:
+  #       matchLabels:
+  #         app.kubernetes.io/name: oauth2-proxy
+  from: []
+
 httpRoute:
   enabled: false
   apiVersion: gateway.networking.k8s.io/v1
@@ -488,6 +505,35 @@ auth:
   # API server must accept the tokens your identity provider issues to your
   # self-managed Radar Cloud control plane.
   kubernetesCredentials: impersonate
+  # user-token mode only: where Radar sends the calls it makes with a
+  # person's token, when your API server doesn't accept identity provider
+  # tokens itself and an OIDC proxy in front of it does. Radar's own calls
+  # (its cache, background identities) still go to the API server. If the
+  # proxy is down or its certificate doesn't match, those calls fail; Radar
+  # never retries them on the API server or with its ServiceAccount.
+  userTokenServer:
+    # https:// address of the proxy, for example
+    # https://oidc-proxy.auth.svc.cluster.local:443. Empty: the API server.
+    url: ""
+    # CA certificates (PEM) that signed the proxy's certificate. Radar
+    # trusts only these for it. Set at most ONE of:
+    #   caBundle                  -> the PEM inline. The chart stores it in
+    #                                a ConfigMap.
+    #   caBundleExistingConfigMap -> a ConfigMap in Radar's namespace
+    #   caBundleExistingSecret    -> a Secret in Radar's namespace, such as
+    #                                the one cert-manager keeps the CA in
+    # caBundleExistingKey is the key holding the PEM in that ConfigMap or
+    # Secret. Empty: ca.crt.
+    # None of them: the system roots. Radar reads the CA again when it
+    # changes, so a renewed CA in an existing ConfigMap or Secret applies
+    # without a restart, once the kubelet updates the mounted file.
+    caBundle: ""
+    caBundleExistingConfigMap: ""
+    caBundleExistingSecret: ""
+    caBundleExistingKey: ""
+    # Name to check the proxy's certificate against, when it differs from
+    # the host in url.
+    tlsServerName: ""
   # How far Radar may go when it acts as a signed-in person
   # (kubernetesCredentials=impersonate, with auth or cloud on).
   impersonation:
@@ -518,8 +564,9 @@ auth:
     #            except the kinds secrets covers
     #   shell    pod terminals and debug containers
     #   secrets  Secret values: the Secret page and YAML, pod environment
-    #            values, Helm values, status and history. Also reading the
-    #            custom resources that can hold credentials inline: MetalLB
+    #            values, Helm values, status and history. With edit, also
+    #            changing the custom resources that can hold credentials
+    #            inline (Radar's pages still show them without it): MetalLB
     #            BGPPeers, kagent RemoteMCPServers, ModelConfigs, Harnesses and
     #            SandboxTemplates, External Secrets Fakes, GeneratorStates and
     #            Webhooks, Logging operator outputs, ClickHouse installations,
@@ -643,8 +690,9 @@ cloud:
   # Every Radar installed with the same key shows up in the Hub as its own
   # cluster, and joins again with the key every time it starts. Requires
   # replicaCount: 1.
-  # Hub address, e.g. https://hub.example.com. http:// works only for
-  # localhost or a loopback address.
+  # Hub address, e.g. https://hub.example.com, or https://example.com/hub
+  # when the Hub is served under a path. http:// works only for localhost or
+  # a loopback address.
   hubURL: ""
   enrollment:
     # Enrollment key (rhe_...). An owner creates one in Radar Hub under
@@ -942,6 +990,11 @@ nodeSelector: {}
 tolerations: []
 
 affinity: {}
+
+# Show logs as they are. By default Radar hides the passwords, keys and tokens
+# it recognizes in the logs people read. What AI agents read through Radar,
+# Helm hook evidence and reports made for sharing are redacted either way.
+showSecretsInLogs: false
 
 # Turn off pod exec through Radar on this cluster for everyone, Owners included:
 # terminals, debug shells, pod file browsing, CloudNativePG sessions and the MCP

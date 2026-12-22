@@ -177,17 +177,34 @@ func scopeHint(cov resourceapi.SearchCoverage) string {
 // searchCoverageHint is a search response's coverageHint: what a partial
 // result missed, that an empty narrowed one doesn't rule out matches outside
 // its scope, and, when there are hits, how Radar's setup limited them.
-func searchCoverageHint(res search.Result, namedKinds bool) string {
+// celFiltersType is true when the caller passed a CEL filter referencing
+// apiVersion or kind: in that case, an uncollected-kinds narrowing is surfaced
+// explicitly (regardless of hit count or partial status) because CEL filters
+// only objects Radar already collects and does not widen kind collection.
+func searchCoverageHint(res search.Result, namedKinds, celFiltersType bool) string {
 	var hint string
+	kindNarrowed := !namedKinds && slices.Contains(res.Coverage.NarrowedBy, resourceapi.NarrowedByKindCollection)
+	celHintAdded := false
 	if res.Coverage.Status == resourceapi.CoveragePartial {
 		hint = coverageHint(res, namedKinds)
 	} else if len(res.Coverage.NarrowedBy) > 0 && len(res.Hits) == 0 {
 		hint = "No matches within what your access and Radar's collection cover; that does not rule out matches outside them."
+		if kindNarrowed {
+			if celFiltersType {
+				hint += " CEL filter only narrows kinds Radar already collects; add kind:<Kind> to query to search a specific uncollected kind."
+				celHintAdded = true
+			} else {
+				hint += " Add kind:<Kind> to query to search a specific uncollected kind."
+			}
+		}
 	}
 	if len(res.Hits) > 0 {
 		if scope := scopeHint(res.Coverage); scope != "" {
 			hint = strings.TrimSpace(hint + " " + scope)
 		}
+	}
+	if kindNarrowed && celFiltersType && !celHintAdded {
+		hint = strings.TrimSpace(hint + " Broad search scans only kinds Radar currently collects; CEL filter does not widen collection — add kind:<Kind> to query (or use list_resources) to check a specific uncollected kind.")
 	}
 	return hint
 }

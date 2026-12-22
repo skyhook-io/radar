@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	velerosvc "github.com/skyhook-io/radar/internal/velero"
 	"io"
 	"log"
 	"net"
@@ -16,6 +15,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/skyhook-io/radar/internal/podlogs"
+	velerosvc "github.com/skyhook-io/radar/internal/velero"
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -522,10 +524,12 @@ func flattenVeleroResult(r veleroResults) ([]VeleroMessage, bool) {
 		add(ns, r.Namespaces[ns])
 	}
 
-	if len(out) > maxMessages {
-		return out[:maxMessages], true
+	truncated := len(out) > maxMessages
+	out = out[:min(len(out), maxMessages)]
+	for i := range out {
+		out[i].Message = podlogs.RedactLog(out[i].Message)
 	}
-	return out, false
+	return out, truncated
 }
 
 // veleroDownloadPolicy is the destination check every Velero download dials

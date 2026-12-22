@@ -280,7 +280,7 @@ radar --auth-mode=proxy \
 
 Groups can arrive as one comma-separated header or as one header per group, as proxies that forward Kubernetes impersonation headers send them (`groupsHeader: Impersonate-Group`). Radar refuses Kubernetes-reserved `system:` users and groups, except the group `system:authenticated`, which every signed-in user has.
 
-> **Security:** Radar accepts these headers from any client that can reach it. Your ingress must strip the user and groups headers Radar reads (`X-Forwarded-User` and `X-Forwarded-Groups` unless you set `userHeader` / `groupsHeader`) from external requests, and the auth proxy must replace them with its own values, to prevent spoofing. The auth proxy should be the **only** path to Radar. Radar logs a warning at startup as a reminder.
+> **Security:** Radar accepts these headers from any client that can reach it. Your ingress must strip the user and groups headers Radar reads (`X-Forwarded-User` and `X-Forwarded-Groups` unless you set `userHeader` / `groupsHeader`) from external requests, and the auth proxy must replace them with its own values, to prevent spoofing. The auth proxy should be the **only** path to Radar: with the Helm chart, set `networkPolicy` so only the proxy's pods can connect (see [Limiting who can reach Radar](../deploy/helm/radar/README.md#limiting-who-can-reach-radar)). Radar logs a warning at startup as a reminder.
 
 > **Proxies:** Preserve the browser-facing `Host` header when proxying Radar. Radar accepts changes and pod exec sessions only from its own page, and it recognizes that page by comparing the browser's `Origin` with `Host` (or by `Sec-Fetch-Site`, which browsers send over HTTPS). If your proxy must rewrite `Host`, list the address users open Radar at in `trustedOrigins` (Helm) or `RADAR_TRUSTED_ORIGINS`. See [Changes fail with "Radar refused this request"](in-cluster.md#changes-fail-with-radar-refused-this-request).
 
@@ -500,8 +500,41 @@ without a token can only read and receive an unavailable action result.
 
 - Radar Cloud mode (`cloud.enabled: true`), with `cloud.defaultRbac.create=false`. With the default bindings, the API server would apply them to any token whose IdP groups are named `radar:owner`, `radar:member` or `radar:viewer`.
 - A verified tunnel: `wss://` (`ws://` only to a loopback address) with `cloud.insecureSkipVerify=false`. The chart and the binary both refuse otherwise.
-- API servers that accept the token the control plane relays: the ID token your identity provider issues to its sign-in client, or the access token, with `auth.oidc.clusterToken: access_token`.
-- A non-empty `--oidc-groups-prefix` on the API servers. Radar refuses tokens whose groups start with `radar:`, `cloud:` or `system:` (other than `system:authenticated`), because the API server would apply the chart's `radar:system` and `radar:ai:reader` bindings, or `system:masters`, to them.
+- API servers that accept the token the control plane relays (the ID token your identity provider issues to its sign-in client, or the access token, with `auth.oidc.clusterToken: access_token`), or a proxy in front of them that does. See [API servers that accept the token only through a proxy](#api-servers-that-accept-the-token-only-through-a-proxy).
+- A non-empty groups prefix wherever the token is accepted: `--oidc-groups-prefix` on the API servers, or the proxy's own groups prefix setting. Radar refuses tokens whose groups start with `radar:`, `cloud:` or `system:` (other than `system:authenticated`), because the API server would apply the chart's `radar:system` and `radar:ai:reader` bindings, or `system:masters`, to them.
+
+<a id="api-servers-that-accept-the-token-only-through-a-proxy"></a>
+**API servers that accept the token only through a proxy:**
+
+Some clusters don't configure OIDC on the API server. They run a proxy in front of it instead, such as [kube-oidc-proxy](https://github.com/TremoloSecurity/kube-oidc-proxy), which accepts your identity provider's tokens and impersonates the user to the API server. A person's token then works only through the proxy. Sent straight to the API server it gets a 401, and Radar refuses the request with `token_rejected`.
+
+Point Radar at the proxy and it sends every call it makes with a person's token there: the token check, reads, writes, logs, terminals, Helm and MCP tools. The calls listed under "What still uses the ServiceAccount" below still go to the API server.
+
+| Setting | CLI flag | Env | Helm value |
+|---------|----------|-----|------------|
+| Proxy address, `https://` only | `--auth-k8s-user-token-server` | `RADAR_AUTH_K8S_USER_TOKEN_SERVER` | `auth.userTokenServer.url` |
+| CA certificates that signed the proxy's certificate | `--auth-k8s-user-token-ca-file` (PEM file) | `RADAR_AUTH_K8S_USER_TOKEN_CA_FILE` | `auth.userTokenServer.caBundle` (PEM text), or `caBundleExistingConfigMap` or `caBundleExistingSecret` with `caBundleExistingKey` (default `ca.crt`) |
+| Name to check the proxy's certificate against, when it differs from the host in the address | `--auth-k8s-user-token-tls-server-name` | `RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME` | `auth.userTokenServer.tlsServerName` |
+
+```yaml
+auth:
+  kubernetesCredentials: user-token
+  userTokenServer:
+    url: https://kube-oidc-proxy.auth.svc.cluster.local
+    caBundle: |
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
+```
+
+- For the proxy, Radar trusts only the CA you give it, or the system roots when you give none. It never uses the API server's CA there.
+- Radar reads the CA file again when it changes, so a renewed CA needs no restart. For a CA that rotates, such as one cert-manager issues, set `caBundleExistingSecret` (or `caBundleExistingConfigMap`) to the Secret that holds it. A long operation running at the moment the CA changes, such as a Helm install, may stop: run it again. If the file stops holding a certificate or can't be read, every call made with a person's token fails until you fix it.
+- If the proxy is down or its certificate doesn't check out, the call fails. A request whose token Radar hasn't checked yet gets a 503 (`token_review_unavailable`); a live call after that gets the connection error. Radar never retries the call on the API server or with its ServiceAccount, and it doesn't follow a redirect from the proxy to another host or to plain `http`.
+- Radar checks each token with a `SelfSubjectReview` through the proxy, so the proxy must pass that request on, and the username it maps must be the one your control plane forwards.
+- Terminals open over WebSocket and fall back to SPDY when the server refuses WebSocket, so the proxy must pass at least one of them on.
+- The proxy must pass requests on as the person, by forwarding the token or impersonating the user (as kube-oidc-proxy does), with no access rules of its own. Radar shows cached data based on the API server's RBAC, not the proxy's, so a namespace the proxy blocks still shows in Radar.
+- The proxy serves one cluster, so while it is set Radar refuses to switch to another kubeconfig context, or to reconnect after its context is edited to name another API server. Run one Radar per cluster.
+- Radar refuses to start when the address isn't `https://` or holds a query, fragment or space, the CA file holds no certificate, a setting is blank, or the credential mode isn't `user-token`.
 
 **What still uses the ServiceAccount:**
 
@@ -723,7 +756,7 @@ With sign-in on, Radar acts as each user, so by default it can do anything any u
 - It doesn't limit *who* Radar can act as. [User-token mode](#user-token-mode) does that.
 - Velero backup details need `operate` in Velero's namespace: they come from download requests, and a download request can also fetch the whole backup, Secrets included. See "Example: Velero backups" in the chart README's constrained impersonation section.
 
-**Grants.** The chart turns the ceiling on and renders it from named grants: each allows one or more capabilities in a list of namespaces. Reading is always on and needs no grant. The capabilities are `operate` (restart, scale, roll back, suspend, sync, run jobs, evict, probe), `edit` (create, change and delete resources; includes operate), `shell` (exec and debug containers), `secrets` (read Secret values, and custom resources that can hold credentials inline, such as MetalLB BGPPeers), `nodes` (cordon, uncordon and drain) and `node-debug` (node debug pods, root on the node). `nodes` and `node-debug` are cluster-wide, so they take no namespaces. With `disableExec` on, the chart refuses `shell` and `node-debug` grants. Helm actions need `edit` and `secrets` in the release's namespace, and so does changing one of those custom resources; `edit` alone doesn't reach them. The chart README's constrained impersonation section lists what each page needs and the use cases. The chart passes only the mode to Radar, as `RADAR_IMPERSONATION_MODE` (`legacy` or `constrained`); what the ceiling allows is the RBAC the chart rendered. Unset means legacy, today's behaviour.
+**Grants.** The chart turns the ceiling on and renders it from named grants: each allows one or more capabilities in a list of namespaces. Reading is always on and needs no grant. The capabilities are `operate` (restart, scale, roll back, suspend, sync, run jobs, evict, probe), `edit` (create, change and delete resources; includes operate), `shell` (exec and debug containers), `secrets` (read Secret values), `nodes` (cordon, uncordon and drain) and `node-debug` (node debug pods, root on the node). `nodes` and `node-debug` are cluster-wide, so they take no namespaces. With `disableExec` on, the chart refuses `shell` and `node-debug` grants. Helm actions need `edit` and `secrets` in the release's namespace, and so does changing a custom resource that can hold credentials inline, such as a MetalLB BGPPeer; `edit` alone doesn't reach them. Radar still shows those resources to anyone whose own permissions can read them, with or without `secrets`. The chart README's constrained impersonation section lists what each page needs and the use cases. The chart passes only the mode to Radar, as `RADAR_IMPERSONATION_MODE` (`legacy` or `constrained`); what the ceiling allows is the RBAC the chart rendered. Unset means legacy, today's behaviour.
 
 **Secret values.** Radar serves a Secret's values from its cache only where the ceiling would let it read Secrets for that user (`secrets` granted in the namespace). Elsewhere the Secret detail and its YAML keep the keys without values, and the response's `secretValuesWithheld` says why, with the same `error_code` and `ceiling` fields as a refusal; the Secrets list keeps its rows, also without values. Values Radar reads live as the user are refused by Kubernetes itself: pod environment rows keep the Secret's name and key and carry the refusal as their message, the Helm list falls back to the stamps on objects (see [Helm](helm.md#without-access-to-secrets)), upgrade impact's Helm manifest check reads unknown, naming `secrets` and the namespaces, and the Cluster API kubeconfig download is refused with the reason. With `rbac.secretAccess: none`, where Radar reads the Secrets list and Secret pages live as the user, those reads follow the ceiling too: a namespace without `secrets` reads as Radar's gap, naming the grant, and "All namespaces" lists only the namespaces where the ceiling allows it.
 

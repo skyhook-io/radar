@@ -822,11 +822,27 @@ func assertKeys(t *testing.T, body map[string]any, keys ...string) {
 
 // --- Topology ---
 
-func TestSmokeTopologyTrafficView(t *testing.T) {
-	var body map[string]any
-	assertOK(t, get(t, "/api/topology?view=traffic"), &body)
-	assertNoError(t, body)
-	assertKeys(t, body, "nodes", "edges")
+// Legacy ?view=traffic bookmarks must fall back to the Resources topology graph.
+func TestSmokeTopologyLegacyTrafficParamFallsBack(t *testing.T) {
+	var legacyBody, resourcesBody map[string]any
+	assertOK(t, get(t, "/api/topology?view=traffic"), &legacyBody)
+	assertNoError(t, legacyBody)
+	assertKeys(t, legacyBody, "nodes", "edges")
+
+	assertOK(t, get(t, "/api/topology?view=resources"), &resourcesBody)
+	assertNoError(t, resourcesBody)
+
+	legacyNodes, _ := legacyBody["nodes"].([]any)
+	resourcesNodes, _ := resourcesBody["nodes"].([]any)
+	if len(legacyNodes) != len(resourcesNodes) {
+		t.Fatalf("legacy ?view=traffic returned %d nodes, want %d (matching ?view=resources)", len(legacyNodes), len(resourcesNodes))
+	}
+	for _, raw := range legacyNodes {
+		n, _ := raw.(map[string]any)
+		if n["kind"] == "Internet" {
+			t.Fatalf("legacy ?view=traffic returned removed synthetic Internet node: %v", n)
+		}
+	}
 }
 
 func TestSmokeTopologyResourcesView(t *testing.T) {

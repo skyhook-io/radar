@@ -316,7 +316,7 @@ func TestDialAttributesTheAnswerItGot(t *testing.T) {
 				Token:     "rhc_test",
 				ClusterID: "c1",
 				Handler:   http.NewServeMux(),
-			}, false)
+			}, false, nil)
 			if err == nil {
 				t.Fatalf("status %d: dial succeeded", tt.status)
 			}
@@ -350,7 +350,7 @@ func TestDialLeavesAnUnansweredHandshakeUnmarked(t *testing.T) {
 		Token:     "rhc_test",
 		ClusterID: "c1",
 		Handler:   http.NewServeMux(),
-	}, false)
+	}, false, nil)
 	if err == nil {
 		t.Fatal("dial to a closed port succeeded")
 	}

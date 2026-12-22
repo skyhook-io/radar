@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../ui/Toast'
-import { LogsViewer, type LogsFetchParams } from './LogsViewer'
+import { LIVE_EMPTY_FALLBACK_DELAY_MS, LogsViewer, type LogsFetchParams } from './LogsViewer'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -460,4 +460,522 @@ it('keeps a selection that is still listed when the preferred container changes'
   await renderPod(['migrate', 'app'], 'app', ['migrate'], fetchLogs)
   expect(fetchLogs).toHaveBeenLastCalledWith(expect.objectContaining({ container: 'migrate' }))
   expect(fetchLogs).not.toHaveBeenCalledWith(expect.objectContaining({ container: 'app' }))
+})
+
+async function renderRestartedViewer(
+  fetchLogs: (params: LogsFetchParams) => Promise<{ [container: string]: string }>,
+  { autoStream = false, containers = ['app'], restartedContainers = ['app'] }: { autoStream?: boolean; containers?: string[]; restartedContainers?: string[] } = {},
+) {
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <LogsViewer
+          namespace="default"
+          podName="crash-0"
+          containers={containers}
+          restartedContainers={restartedContainers}
+          fetchLogs={fetchLogs}
+          createStream={() => new EventSource('/pods/default/crash-0/logs/stream')}
+          autoStream={autoStream}
+        />
+      </ToastProvider>,
+    ),
+  )
+}
+
+it('falls back to the previous run in snapshot mode when a restarted container has empty current output', async () => {
+  const fetchLogs = vi.fn(async (params: LogsFetchParams) =>
+    ({ app: params.previous ? '2026-10-13T10:00:00Z fatal: missing config' : '' }))
+  await renderRestartedViewer(fetchLogs, { autoStream: false })
+
+  expect(fetchLogs).toHaveBeenCalledTimes(2)
+  expect(fetchLogs).toHaveBeenNthCalledWith(1, expect.objectContaining({ container: 'app', previous: false }))
+  expect(fetchLogs).toHaveBeenNthCalledWith(2, expect.objectContaining({ container: 'app', previous: true }))
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run because the current run has no output.')
+  expect(element.textContent).toContain('ERR 1')
+
+  // Clicking "Show current run" switches back and does not auto-flip again.
+  await act(async () => button('Show current run').click())
+  expect(previousCheckbox().checked).toBe(false)
+  expect(element.textContent).not.toContain('Showing the previous run')
+  expect(fetchLogs).toHaveBeenCalledTimes(3)
+  expect(fetchLogs).toHaveBeenLastCalledWith(expect.objectContaining({ container: 'app', previous: false }))
+})
+
+it('falls back to the previous run when a live stream ends empty with hasPreviousRun', async () => {
+  const fetchLogs = vi.fn(async (params: LogsFetchParams) =>
+    ({ app: params.previous ? '2026-10-13T10:00:00Z exited with code 3' : '' }))
+  // Omit restartedContainers prop to prove SSE end.hasPreviousRun alone works (e.g. Dock).
+  await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: [] })
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('end', { reason: 'stream ended', hasPreviousRun: true }))
+
+  expect(fetchLogs).toHaveBeenCalledTimes(1)
+  expect(fetchLogs).toHaveBeenCalledWith(expect.objectContaining({ container: 'app', previous: true }))
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run because the current run has no output.')
+  expect(element.textContent).toContain('OTHER 1')
+
+  // Clicking "Show current run" restarts the live stream on the current run without redundant snapshot fetch.
+  const callsBeforeSwitch = fetchLogs.mock.calls.length
+  await act(async () => button('Show current run').click())
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  expect(previousCheckbox().checked).toBe(false)
+  expect(element.textContent).not.toContain('Showing the previous run')
+  expect(button('Stop')).toBeTruthy()
+  expect(fetchLogs.mock.calls.length).toBe(callsBeforeSwitch)
+})
+
+it('does not fall back when a live stream emitted lines right before ending', async () => {
+  const fetchLogs = vi.fn(async () => ({ app: '2026-10-13T10:00:00Z older crash' }))
+  await renderRestartedViewer(fetchLogs, { autoStream: true })
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  // Emit a log and end immediately before useLogBuffer flushes its batch.
+  await act(async () => {
+    FakeEventSource.last?.emit('log', { timestamp: '2026-10-14T10:00:00Z', content: 'current crash line', container: 'app' })
+    FakeEventSource.last?.emit('end', { reason: 'stream ended', hasPreviousRun: true })
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)) })
+
+  expect(fetchLogs).not.toHaveBeenCalled()
+  expect(previousCheckbox().checked).toBe(false)
+  expect(element.textContent).not.toContain('Showing the previous run')
+  expect(element.textContent).toContain('OTHER 1')
+})
+
+it('stays quietly on current run if previous run is also empty or unavailable', async () => {
+  const fetchLogs = vi.fn(async (params: LogsFetchParams) => {
+    if (params.previous) throw new ApiError(NO_EARLIER_RUN, { error: NO_EARLIER_RUN, error_code: 'no_previous_run' })
+    return { app: '' }
+  })
+  await renderRestartedViewer(fetchLogs, { autoStream: false })
+
+  expect(fetchLogs).toHaveBeenCalledTimes(2)
+  expect(previousCheckbox().checked).toBe(false)
+  expect(element.querySelector('[role="alert"]')).toBeNull()
+  expect(element.textContent).not.toContain('Showing the previous run')
+  expect(element.textContent).not.toContain(NO_EARLIER_RUN)
+})
+
+it('never probes previous logs for a container with no restarts', async () => {
+  const fetchLogs = vi.fn(async () => ({ app: '' }))
+  await renderRestartedViewer(fetchLogs, { autoStream: false, restartedContainers: [] })
+
+  expect(fetchLogs).toHaveBeenCalledTimes(1)
+  expect(fetchLogs).toHaveBeenCalledWith(expect.objectContaining({ previous: false }))
+  expect(previousCheckbox().checked).toBe(false)
+})
+
+it('resets auto-previous when switching to another container', async () => {
+  const fetchLogs = vi.fn(async (params: LogsFetchParams): Promise<Record<string, string>> => {
+    if (params.container === 'app' && params.previous) return { app: '2026-10-13T10:00:00Z crashed' }
+    if (params.container === 'sidecar' && !params.previous) return { sidecar: '2026-10-13T10:01:00Z healthy' }
+    return { [params.container]: '' }
+  })
+  await renderRestartedViewer(fetchLogs, { autoStream: false, containers: ['app', 'sidecar'], restartedContainers: ['app'] })
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run')
+
+  const select = [...element.querySelectorAll('select')].find((s) => s.value === 'app')!
+  await act(async () => {
+    select.value = 'sidecar'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+
+  expect(previousCheckbox().checked).toBe(false)
+  expect(element.textContent).not.toContain('Showing the previous run')
+  expect(fetchLogs).toHaveBeenLastCalledWith(expect.objectContaining({ container: 'sidecar', previous: false }))
+})
+
+it('falls back to the previous run when a live stream stays connected with zero lines on a restarted container', async () => {
+  vi.useFakeTimers()
+  try {
+    const fetchLogs = vi.fn(async (params: LogsFetchParams) =>
+      ({ app: params.previous ? '2026-10-13T10:00:00Z panic: nil pointer' : '' }))
+    await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: ['app'] })
+    await act(async () => FakeEventSource.last?.emit('connected', {}))
+    const stream = FakeEventSource.last
+    expect(fetchLogs).not.toHaveBeenCalled()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_EMPTY_FALLBACK_DELAY_MS) })
+
+    expect(fetchLogs).toHaveBeenCalledTimes(1)
+    expect(fetchLogs).toHaveBeenCalledWith(expect.objectContaining({ container: 'app', previous: true }))
+    expect(stream?.closed).toBe(true)
+    expect(previousCheckbox().checked).toBe(true)
+    expect(element.textContent).toContain('Showing the previous run — the current run had no output yet (live stream paused).')
+    expect(element.textContent).toContain('ERR 1')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('cancels the live-empty fallback timer if a live line arrives in time', async () => {
+  vi.useFakeTimers()
+  try {
+    const fetchLogs = vi.fn(async () => ({ app: '2026-10-13T10:00:00Z older crash' }))
+    await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: ['app'] })
+    await act(async () => FakeEventSource.last?.emit('connected', {}))
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_EMPTY_FALLBACK_DELAY_MS - 200) })
+    await act(async () => FakeEventSource.last?.emit('log', { timestamp: '2026-10-14T10:00:00Z', content: 'slow startup line', container: 'app' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_EMPTY_FALLBACK_DELAY_MS) })
+
+    expect(fetchLogs).not.toHaveBeenCalled()
+    expect(previousCheckbox().checked).toBe(false)
+    expect(button('Stop')).toBeTruthy()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('never falls back to previous logs when a stream ends with connection_closed', async () => {
+  const fetchLogs = vi.fn(async () => ({ app: '2026-10-13T10:00:00Z wrong cluster crash' }))
+  await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: ['app'] })
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('end', { reason: 'connection_closed' }))
+
+  expect(fetchLogs).not.toHaveBeenCalled()
+  expect(previousCheckbox().checked).toBe(false)
+  expect(element.textContent).not.toContain('Showing the previous run')
+})
+
+it('Refresh in auto-previous checks current run first and returns to current output once available, keeping the banner even if previous is empty', async () => {
+  let currentOutput = ''
+  let prevOutput = '2026-10-13T10:00:00Z previous crash'
+  const fetchLogs = vi.fn(async (params: LogsFetchParams) =>
+    ({ app: params.previous ? prevOutput : currentOutput }))
+  await renderRestartedViewer(fetchLogs, { autoStream: false, restartedContainers: ['app'] })
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run')
+
+  // First refresh: current is still empty and previous is now empty — banner stays visible so "Show current run" never vanishes.
+  prevOutput = ''
+  await act(async () => refreshButton().click())
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run because the current run has no output.')
+  expect(button('Show current run')).toBeTruthy()
+
+  // Second refresh: current run now produces output — viewer returns to current run automatically.
+  currentOutput = '2026-10-14T10:05:00Z booted cleanly'
+  await act(async () => refreshButton().click())
+  expect(previousCheckbox().checked).toBe(false)
+  expect(element.textContent).not.toContain('Showing the previous run')
+  expect(element.textContent).toContain('OTHER 1')
+})
+
+it('surfaces non-cluster-answer errors from previous probe and lets Refresh retry', async () => {
+  let failPrev = true
+  const fetchLogs = vi.fn(async (params: LogsFetchParams) => {
+    if (params.previous) {
+      if (failPrev) throw new Error('503 Service Unavailable')
+      return { app: '2026-10-13T10:00:00Z recovered crash log' }
+    }
+    return { app: '' }
+  })
+  await renderRestartedViewer(fetchLogs, { autoStream: false, restartedContainers: ['app'] })
+  expect(element.textContent).toContain('503 Service Unavailable')
+  expect(previousCheckbox().checked).toBe(false)
+
+  // Refresh retries the previous probe because the 503 did not poison probeAttemptedKeyRef.
+  failPrev = false
+  await act(async () => refreshButton().click())
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run')
+  expect(element.textContent).not.toContain('503 Service Unavailable')
+})
+
+it('falls back to previous run in snapshot mode when current run returns logs_unavailable on a restarted container', async () => {
+  const unavailable = 'Kubernetes did not return this container\'s logs'
+  const fetchLogs = vi.fn(async (params: LogsFetchParams) => {
+    if (!params.previous) throw new ApiError(unavailable, { error: unavailable, error_code: 'logs_unavailable' })
+    return { app: '2026-10-13T10:00:00Z fatal crash before restart' }
+  })
+  await renderRestartedViewer(fetchLogs, { autoStream: false, restartedContainers: ['app'] })
+
+  expect(fetchLogs).toHaveBeenCalledTimes(2)
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run')
+  expect(element.textContent).toContain('ERR 1')
+})
+
+it('falls back when restartedContainers arrives after a live stream already ended empty', async () => {
+  const fetchLogs = vi.fn(async (params: LogsFetchParams) =>
+    ({ app: params.previous ? '2026-10-13T10:00:00Z late metadata crash' : '' }))
+  // Stream ends empty before restartedContainers prop has populated and without hasPreviousRun on end.
+  await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: [] })
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('end', { reason: 'stream ended' }))
+  expect(fetchLogs).not.toHaveBeenCalled()
+
+  // Pod status arrives with restartedContainers=['app'].
+  await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: ['app'] })
+  expect(fetchLogs).toHaveBeenCalledTimes(1)
+  expect(fetchLogs).toHaveBeenCalledWith(expect.objectContaining({ container: 'app', previous: true }))
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run')
+})
+
+it('clears the previous container logs when switching to a restarted container whose previous probe fails', async () => {
+  const fetchLogs = vi.fn(async (params: LogsFetchParams): Promise<Record<string, string>> => {
+    if (params.container === 'app') return { app: '2026-10-13T10:00:00Z app healthy line' }
+    if (params.container === 'sidecar' && !params.previous) return { sidecar: '' }
+    throw new Error('503 Service Unavailable')
+  })
+  await renderRestartedViewer(fetchLogs, { autoStream: false, containers: ['app', 'sidecar'], restartedContainers: ['sidecar'] })
+  expect(element.textContent).toContain('OTHER 1')
+
+  const select = [...element.querySelectorAll('select')].find((s) => s.value === 'app')!
+  await act(async () => {
+    select.value = 'sidecar'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+
+  expect(element.textContent).toContain('503 Service Unavailable')
+  expect(element.textContent).not.toContain('OTHER 1')
+  expect(element.textContent).not.toContain('Previously loaded logs remain below.')
+})
+
+it('clicking Stream from auto-previous dismisses auto-fallback so the new live stream is not undone', async () => {
+  vi.useFakeTimers()
+  try {
+    const fetchLogs = vi.fn(async (params: LogsFetchParams) =>
+      ({ app: params.previous ? '2026-10-13T10:00:00Z prior crash' : '' }))
+    await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: ['app'] })
+    await act(async () => FakeEventSource.last?.emit('connected', {}))
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_EMPTY_FALLBACK_DELAY_MS) })
+    expect(previousCheckbox().checked).toBe(true)
+    expect(fetchLogs).toHaveBeenCalledTimes(1)
+
+    await act(async () => button('Stream').click())
+    await act(async () => FakeEventSource.last?.emit('connected', {}))
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_EMPTY_FALLBACK_DELAY_MS * 2) })
+
+    expect(fetchLogs).toHaveBeenCalledTimes(1)
+    expect(previousCheckbox().checked).toBe(false)
+    expect(button('Stop')).toBeTruthy()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('falls back to previous run when a live stream emits logs_unavailable on a restarted container', async () => {
+  const unavailable = 'Kubernetes did not return this container\'s logs'
+  const fetchLogs = vi.fn(async (params: LogsFetchParams) =>
+    ({ app: params.previous ? '2026-10-13T10:00:00Z fatal crash before restart' : '' }))
+  await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: ['app'] })
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('error', { error: unavailable, error_code: 'logs_unavailable' }))
+
+  expect(fetchLogs).toHaveBeenCalledTimes(1)
+  expect(fetchLogs).toHaveBeenCalledWith(expect.objectContaining({ container: 'app', previous: true }))
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run')
+  expect(element.textContent).not.toContain(unavailable)
+  expect(element.textContent).toContain('ERR 1')
+})
+
+it('arms the silent live-stream fallback from connected.hasPreviousRun even when restartedContainers is omitted (Dock)', async () => {
+  vi.useFakeTimers()
+  try {
+    const fetchLogs = vi.fn(async (params: LogsFetchParams) =>
+      ({ app: params.previous ? '2026-10-13T10:00:00Z dock previous crash' : '' }))
+    await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: [] })
+    await act(async () => FakeEventSource.last?.emit('connected', { hasPreviousRun: true }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_EMPTY_FALLBACK_DELAY_MS) })
+
+    expect(fetchLogs).toHaveBeenCalledTimes(1)
+    expect(previousCheckbox().checked).toBe(true)
+    expect(element.textContent).toContain('Showing the previous run')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('reuses an in-flight live probe on concurrent EOF and suppresses fallback on podReplaced', async () => {
+  vi.useFakeTimers()
+  try {
+    let resolveProbe: (val: Record<string, string>) => void = () => {}
+    const fetchLogs = vi.fn(() => new Promise<Record<string, string>>((r) => { resolveProbe = r }))
+    await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: ['app'] })
+    await act(async () => FakeEventSource.last?.emit('connected', { hasPreviousRun: true }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_EMPTY_FALLBACK_DELAY_MS) })
+    expect(fetchLogs).toHaveBeenCalledTimes(1)
+
+    // EOF arrives while the live probe is still in flight — must NOT fire a 2nd request.
+    await act(async () => FakeEventSource.last?.emit('end', { reason: 'stream ended', hasPreviousRun: true }))
+    expect(fetchLogs).toHaveBeenCalledTimes(1)
+
+    await act(async () => resolveProbe({ app: '2026-10-13T10:00:00Z reused probe crash' }))
+    expect(previousCheckbox().checked).toBe(true)
+    expect(element.textContent).toContain('Showing the previous run')
+  } finally {
+    vi.useRealTimers()
+  }
+
+  // Separate check: podReplaced suppresses fallback even when restartedContainers is populated.
+  const fetchLogs2 = vi.fn(async () => ({ app: '2026-10-13T10:00:00Z wrong pod crash' }))
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <LogsViewer
+          namespace="default"
+          podName="replaced-0"
+          containers={['app']}
+          restartedContainers={['app']}
+          fetchLogs={fetchLogs2}
+          createStream={() => new EventSource('/pods/default/replaced-0/logs/stream')}
+          autoStream
+        />
+      </ToastProvider>,
+    ),
+  )
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('end', { reason: 'stream ended', podReplaced: true }))
+  expect(fetchLogs2).not.toHaveBeenCalled()
+  expect(previousCheckbox().checked).toBe(false)
+})
+
+it('does not attach a restarted stream EOF to a stale in-flight live probe from an earlier stream', async () => {
+  vi.useFakeTimers()
+  try {
+    const resolvers: Array<(val: Record<string, string>) => void> = []
+    const fetchLogs = vi.fn(() => new Promise<Record<string, string>>((r) => { resolvers.push(r) }))
+    await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: ['app'] })
+    await act(async () => FakeEventSource.last?.emit('connected', { hasPreviousRun: true }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_EMPTY_FALLBACK_DELAY_MS) })
+    expect(fetchLogs).toHaveBeenCalledTimes(1)
+
+    // Stop and restart stream while probe #1 is still pending.
+    await act(async () => button('Stop').click())
+    await act(async () => button('Stream').click())
+    await act(async () => FakeEventSource.last?.emit('connected', { hasPreviousRun: true }))
+    await act(async () => FakeEventSource.last?.emit('end', { reason: 'stream ended', hasPreviousRun: true }))
+
+    // New stream EOF must start probe #2 rather than promoting stale probe #1.
+    expect(fetchLogs).toHaveBeenCalledTimes(2)
+    await act(async () => resolvers[0]({ app: '2026-10-13T10:00:00Z stale probe' }))
+    expect(previousCheckbox().checked).toBe(false)
+    await act(async () => resolvers[1]({ app: '2026-10-13T10:01:00Z fresh probe crash' }))
+    expect(previousCheckbox().checked).toBe(true)
+    expect(element.textContent).toContain('Showing the previous run because the current run has no output.')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('Dock Refresh retries previous-run fallback after a 503 using server-sent hasPreviousRun', async () => {
+  let failPrev = true
+  const fetchLogs = vi.fn(async (params: LogsFetchParams) => {
+    if (params.previous) {
+      if (failPrev) throw new Error('503 Service Unavailable')
+      return { app: '2026-10-13T10:00:00Z dock recovered crash' }
+    }
+    return { app: '' }
+  })
+  // Omit restartedContainers (Dock mode); server sends hasPreviousRun on end.
+  await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: [] })
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('end', { reason: 'stream ended', hasPreviousRun: true }))
+  expect(element.textContent).toContain('503 Service Unavailable')
+  expect(previousCheckbox().checked).toBe(false)
+
+  failPrev = false
+  await act(async () => refreshButton().click())
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run because the current run has no output.')
+})
+
+it('handles podReplaced and late restartedContainers on live logs_unavailable errors', async () => {
+  const unavailable = 'Kubernetes did not return this container\'s logs'
+  // podReplaced on logs_unavailable suppresses fallback even with restartedContainers set.
+  const fetchLogs1 = vi.fn(async () => ({ app: '2026-10-13T10:00:00Z wrong pod crash' }))
+  await renderRestartedViewer(fetchLogs1, { autoStream: true, restartedContainers: ['app'] })
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('error', { error: unavailable, error_code: 'logs_unavailable', podReplaced: true }))
+  expect(fetchLogs1).not.toHaveBeenCalled()
+  expect(previousCheckbox().checked).toBe(false)
+
+  // Late restartedContainers arriving after logs_unavailable triggers fallback.
+  const fetchLogs2 = vi.fn(async (params: LogsFetchParams) =>
+    ({ app: params.previous ? '2026-10-13T10:00:00Z late metadata after unavailable' : '' }))
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <LogsViewer
+          namespace="default"
+          podName="late-unavail-0"
+          containers={['app']}
+          restartedContainers={[]}
+          fetchLogs={fetchLogs2}
+          createStream={() => new EventSource('/pods/default/late-unavail-0/logs/stream')}
+          autoStream
+        />
+      </ToastProvider>,
+    ),
+  )
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('error', { error: unavailable, error_code: 'logs_unavailable' }))
+  expect(fetchLogs2).not.toHaveBeenCalled()
+
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <LogsViewer
+          namespace="default"
+          podName="late-unavail-0"
+          containers={['app']}
+          restartedContainers={['app']}
+          fetchLogs={fetchLogs2}
+          createStream={() => new EventSource('/pods/default/late-unavail-0/logs/stream')}
+          autoStream
+        />
+      </ToastProvider>,
+    ),
+  )
+  expect(fetchLogs2).toHaveBeenCalledTimes(1)
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run because the current run has no output.')
+})
+
+it('processes podReplaced and hasPreviousRun on EOF even after the stream emitted lines (Dock)', async () => {
+  // Case 1: stream emits a line, then podReplaced on EOF clears the earlier connected hint so Refresh does NOT probe previous.
+  const fetchLogs1 = vi.fn(async () => ({ app: '' }))
+  await renderRestartedViewer(fetchLogs1, { autoStream: true, restartedContainers: [] })
+  await act(async () => FakeEventSource.last?.emit('connected', { hasPreviousRun: true }))
+  await act(async () => FakeEventSource.last?.emit('log', { timestamp: '2026-10-14T10:00:00Z', content: 'old pod line', container: 'app' }))
+  await act(async () => FakeEventSource.last?.emit('end', { reason: 'stream ended', podReplaced: true }))
+
+  await act(async () => refreshButton().click())
+  expect(fetchLogs1).toHaveBeenCalledTimes(1)
+  expect(fetchLogs1).toHaveBeenCalledWith(expect.objectContaining({ previous: false }))
+  expect(previousCheckbox().checked).toBe(false)
+
+  // Case 2: stream emits a line, then EOF first reports hasPreviousRun: true so a subsequent empty Refresh probes previous.
+  const fetchLogs2 = vi.fn(async (params: LogsFetchParams) =>
+    ({ app: params.previous ? '2026-10-13T10:00:00Z crashed after output' : '' }))
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <LogsViewer
+          namespace="default"
+          podName="eof-hint-0"
+          containers={['app']}
+          restartedContainers={[]}
+          fetchLogs={fetchLogs2}
+          createStream={() => new EventSource('/pods/default/eof-hint-0/logs/stream')}
+          autoStream
+        />
+      </ToastProvider>,
+    ),
+  )
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('log', { timestamp: '2026-10-14T10:00:00Z', content: 'short line', container: 'app' }))
+  await act(async () => FakeEventSource.last?.emit('end', { reason: 'stream ended', hasPreviousRun: true }))
+
+  await act(async () => refreshButton().click())
+  expect(fetchLogs2).toHaveBeenCalledTimes(2)
+  expect(fetchLogs2).toHaveBeenLastCalledWith(expect.objectContaining({ previous: true }))
+  expect(previousCheckbox().checked).toBe(true)
+  expect(element.textContent).toContain('Showing the previous run because the current run has no output.')
 })

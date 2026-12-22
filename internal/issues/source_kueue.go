@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
@@ -400,6 +401,7 @@ func (d *kueueDetector) runIssue(w *unstructured.Unstructured, state resourcecon
 		finding.reason, message, transitionAt, transitionKnown, finding.reason+"\x00"+w.GetName(), created)
 	issue.RawMessage = message
 	issue.Cause, issue.Action = finding.cause, finding.action
+	issue.RequiredReads = append(issue.RequiredReads, EvidenceRead{Group: kueueGroup, Resource: "workloads", Namespace: w.GetNamespace(), Verb: "list"})
 	if chain := d.chain(w); len(chain) > 0 {
 		issue.Owner = chain[len(chain)-1]
 		// A root above the run's own Job (a CronJob) is the row's subject;
@@ -637,6 +639,7 @@ func (d *kueueDetector) provisioningFacts(w *unstructured.Unstructured) []issues
 func truncateKueueText(s string) string {
 	const max = 256
 	s = strings.TrimSpace(s)
+	s = aicontext.BeforeCut(s, max)
 	if len(s) <= max {
 		return s
 	}

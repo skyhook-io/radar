@@ -27,6 +27,7 @@ type Config struct {
 	Browser                   string   `json:"browser,omitempty"`
 	NoVersionCheck            bool     `json:"noVersionCheck,omitempty"`
 	DisableAutoPortForward    bool     `json:"disableAutoPortForward,omitempty"`
+	ShowSecretsInLogs         bool     `json:"showSecretsInLogs,omitempty"`
 	TimelineStorage           string   `json:"timelineStorage,omitempty"`
 	TimelineDBPath            string   `json:"timelineDbPath,omitempty"`
 	TimelineRetention         string   `json:"timelineRetention,omitempty"` // Go duration (e.g. "168h" for 7d); "0" disables age cleanup

@@ -30,6 +30,9 @@ export interface RadarFeatureSpec {
 }
 
 export const RADAR_FEATURES = {
+  architecture: { label: 'Architecture views', flag: 'architecture', flagShippedWithEndpoint: true },
+  architectureSignals: { label: 'Architecture lens signals', flag: 'architectureSignals', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  architectureEndpoints: { label: 'Architecture endpoints inventory', flag: 'architectureEndpoints', flagShippedWithEndpoint: true },
   datadogRightsizing: { label: 'Datadog-backed rightsizing', flag: 'datadogRightsizing', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   datadogAgentPresence: { label: 'Datadog Agent setup hints', flag: 'datadogAgentPresence', flagShippedWithEndpoint: true },
   cloudClusterAccess: { label: 'Cloud cluster access settings', flag: 'cloudClusterAccess', flagShippedWithEndpoint: true },
@@ -37,6 +40,7 @@ export const RADAR_FEATURES = {
   gitopsActionCapabilities: { label: 'GitOps action permission checks', flag: 'gitopsActionCapabilities', flagShippedWithEndpoint: true },
   openobserveCollectorPresence: { label: 'OpenObserve collector setup hints', flag: 'openobserveCollectorPresence', flagShippedWithEndpoint: true },
   openobserveLocalSetup: { label: 'OpenObserve connections in Settings', flag: 'openobserveLocalSetup', flagShippedWithEndpoint: true },
+  openobserveLinks: { label: 'Links to OpenObserve logs and traces', flag: 'openobserveLinks', flagShippedWithEndpoint: true },
   resourceReadCoverage: { label: 'Resource read coverage', flag: 'resourceReadCoverage', flagShippedWithEndpoint: true },
   searchCoverage: { label: 'Search coverage and object filters', flag: 'searchCoverage', flagShippedWithEndpoint: true },
   applicationEvidence: { label: 'Application evidence collection', flag: 'applicationEvidence', flagShippedWithEndpoint: true },
@@ -117,6 +121,7 @@ export const RADAR_FEATURES = {
   secretLiveRead: { label: 'Secrets read as you when Radar does not collect them', flag: 'secretLiveRead', flagShippedWithEndpoint: true },
   agentSigninCheck: { label: 'Agent sign-in checks', flag: 'agentSigninCheck', flagShippedWithEndpoint: true },
   podFileUpload: { label: 'Pod file uploads', flag: 'podFileUpload', flagShippedWithEndpoint: true },
+  podFileEdit: { label: 'Editing files in pods', flag: 'podFileEdit', flagShippedWithEndpoint: true },
   vulnerabilities: { label: 'Vulnerability views', flag: 'vulnerabilities', flagShippedWithEndpoint: true },
   vulnerabilitiesExport: { label: 'Vulnerability CSV downloads', flag: 'vulnerabilitiesExport', flagShippedWithEndpoint: true },
   runtimeAdvisoryChecks: { label: 'Java4Shell checks', flag: 'runtimeAdvisoryChecks', flagShippedWithEndpoint: true },
@@ -139,6 +144,9 @@ export const RADAR_FEATURES = {
   gpuTelemetry: { label: 'GPU metrics', flag: 'gpuTelemetry', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gpuWorkspace: { label: 'GPUs workspace', flag: 'gpuWorkspace', flagShippedWithEndpoint: true },
   gpuAdvisory: { label: 'GPU efficiency advisories', flag: 'gpuAdvisory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  gpuAdvisoryFleet: { label: 'GPU fleet efficiency advisories', flag: 'gpuAdvisoryFleet', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  gpuFleetTelemetry: { label: 'Live GPU utilization columns', flag: 'gpuFleetTelemetry', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  servingMetrics: { label: 'LLM serving metrics', flag: 'servingMetrics', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
 } as const satisfies Record<string, RadarFeatureSpec>
 
 export type RadarFeature = keyof typeof RADAR_FEATURES

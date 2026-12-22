@@ -196,6 +196,12 @@ func TestCertificateRenewalFailureExpiryAndMessage(t *testing.T) {
 	if !strings.Contains(got.Message, strings.Repeat("界", 500)+"…") || strings.Contains(got.Message, strings.Repeat("界", 501)) {
 		t.Fatal("controller detail not bounded on rune boundary")
 	}
+	// Once hidden, the rest of the message is short enough to be shown whole.
+	condition["message"] = "DNS01 failed: password=" + strings.Repeat("a1b2c3d4", 70)
+	got = detectCertificateRenewalFailure(gvr, u, now)[0]
+	if !strings.Contains(got.Message, "DNS01 failed: password=[REDACTED]") || strings.Contains(got.Message, "a1b2c3d4") {
+		t.Fatal(got.Message)
+	}
 	condition["status"] = "True"
 	condition["message"] = "Issuing renewal"
 	got = detectCertificateRenewalFailure(gvr, u, now)[0]

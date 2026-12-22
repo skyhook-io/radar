@@ -587,10 +587,18 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: "resource.k8s.io", Versions: []string{"v1", "v1beta2"}, Resource: "resourceclaimtemplates", Kind: "ResourceClaimTemplate", Namespaced: true},
 	{Group: "resource.k8s.io", Versions: []string{"v1", "v1beta2"}, Resource: "deviceclasses", Kind: "DeviceClass", Namespaced: false},
 	{Group: "resource.k8s.io", Versions: []string{"v1", "v1beta2"}, Resource: "resourceslices", Kind: "ResourceSlice", Namespaced: false},
-	// NVIDIA GPU Operator. ClusterPolicy collides with Kyverno's — group
+	// NVIDIA GPU Operator & NVIDIA Dynamo. ClusterPolicy collides with Kyverno's — group
 	// disambiguates everywhere downstream.
 	{Group: "nvidia.com", Versions: []string{"v1"}, Resource: "clusterpolicies", Kind: "ClusterPolicy", Namespaced: false},
 	{Group: "nvidia.com", Versions: []string{"v1alpha1"}, Resource: "nvidiadrivers", Kind: "NVIDIADriver", Namespaced: false},
+	{Group: "nvidia.com", Versions: []string{"v1beta1", "v1alpha1"}, Resource: "dynamographdeployments", Kind: "DynamoGraphDeployment", Namespaced: true},
+	{Group: "nvidia.com", Versions: []string{"v1beta1", "v1alpha1"}, Resource: "dynamocomponentdeployments", Kind: "DynamoComponentDeployment", Namespaced: true},
+	{Group: "nvidia.com", Versions: []string{"v1alpha1"}, Resource: "dynamomodels", Kind: "DynamoModel", Namespaced: true},
+	// Agentgateway (vCluster metered-inference) & KubeAI serving.
+	{Group: "agentgateway.dev", Versions: []string{"v1alpha1"}, Resource: "agentgatewaybackends", Kind: "AgentgatewayBackend", Namespaced: true},
+	{Group: "agentgateway.dev", Versions: []string{"v1alpha1"}, Resource: "agentgatewaypolicies", Kind: "AgentgatewayPolicy", Namespaced: true},
+	{Group: "agentgateway.dev", Versions: []string{"v1alpha1"}, Resource: "agentgatewayparameters", Kind: "AgentgatewayParameters", Namespaced: true},
+	{Group: "kubeai.org", Versions: []string{"v1"}, Resource: "models", Kind: "Model", Namespaced: true},
 	{Group: "k8s.cni.cncf.io", Versions: []string{"v1"}, Resource: "network-attachment-definitions", Kind: "NetworkAttachmentDefinition", Namespaced: true},
 	// Agent runtimes. Substrate's actors are not Kubernetes objects; only its
 	// pools and runtime configuration are.

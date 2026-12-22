@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,6 +29,109 @@ import (
 // KueueAdmission nil so there is zero noise.
 func (s *Server) attachCapacityKueue(r *http.Request, result capacityLoadResult, response *capacityapi.OverviewResponse) {
 	response.KueueAdmission = s.loadCapacityKueueAdmission(r, result)
+	response.KueueFlavorCapacity = s.loadCapacityKueueFlavors(r, result)
+}
+
+func (s *Server) loadCapacityKueueFlavors(r *http.Request, result capacityLoadResult) *capacityapi.KueueFlavorCapacityOverview {
+	discovery := result.identity.discovery
+	dynamic := result.identity.dynamic
+	cache := result.identity.resource
+	if discovery == nil || dynamic == nil || cache == nil {
+		return nil
+	}
+	cqGVR, cqFound := discovery.GetGVRWithGroup("ClusterQueue", kueueGroup)
+	rfGVR, rfFound := discovery.GetGVRWithGroup("ResourceFlavor", kueueGroup)
+	if !cqFound && !rfFound {
+		if discovery.GroupHadPartialDiscovery(kueueGroup) {
+			body, _ := readErrorBody("clusterqueues", dynamicPlanFailure("clusterqueues", readreason.KindSyncPending), nil)
+			return &capacityapi.KueueFlavorCapacityOverview{
+				ClusterQueuesError: &body,
+				NodesCertainty:     capacityapi.CertaintyUnknown,
+			}
+		}
+		return nil
+	}
+
+	input := capacitymodel.KueueFlavorCapacityInput{
+		GeneratedAt: result.meta.GeneratedAt,
+	}
+
+	nodeCov := result.meta.Coverage[capacityapi.CoverageNodes]
+	if result.snapshot != nil && capacityCoverageObserved(nodeCov) {
+		input.Nodes = result.snapshot.Nodes
+		if nodeCov.Status == capacityapi.CoverageAvailable && nodeCov.Scope == capacityapi.CoverageScopeCluster {
+			input.NodesCertainty = capacityapi.CertaintyExact
+		} else {
+			input.NodesCertainty = capacityapi.CertaintyLowerBound
+		}
+	} else {
+		input.NodesCertainty = capacityapi.CertaintyUnknown
+	}
+
+	completeClusterCoverage := func() *resourceapi.Coverage {
+		scope := resourceapi.Scope{Type: resourceapi.ScopeCluster}
+		return &resourceapi.Coverage{
+			Status: resourceapi.CoverageComplete,
+			Scope:  scope,
+			Read:   &scope,
+			Gaps:   []resourceapi.Gap{},
+		}
+	}
+
+	// Check RBAC up front, then warm permitted cluster-scoped informers in parallel
+	// so cold startup adds at most one wait rather than two sequential waits.
+	var cqAllowed, cqChecked, rfAllowed, rfChecked bool
+	if cqFound {
+		cqAllowed, cqChecked = s.canReadDecision(r, kueueGroup, "clusterqueues", "", "list")
+	}
+	if rfFound {
+		rfAllowed, rfChecked = s.canReadDecision(r, kueueGroup, "resourceflavors", "", "list")
+	}
+
+	var warmWG sync.WaitGroup
+	if cqFound && cqAllowed {
+		warmWG.Add(1)
+		go func() {
+			defer warmWG.Done()
+			warmKueueKind(r.Context(), dynamic, cqGVR, nil)
+		}()
+	}
+	if rfFound && rfAllowed && (!cqFound || cqAllowed) {
+		warmWG.Add(1)
+		go func() {
+			defer warmWG.Done()
+			warmKueueKind(r.Context(), dynamic, rfGVR, nil)
+		}()
+	}
+	warmWG.Wait()
+
+	readClusterKind := func(gvr schema.GroupVersionResource, found, allowed, checked bool, kindName, resourceName string) ([]*unstructured.Unstructured, *resourceapi.Coverage, *resourceapi.ReadError) {
+		if !found {
+			if discovery.GroupHadPartialDiscovery(kueueGroup) || !discovery.AllKindsConfirmedAbsent(schema.GroupKind{Group: kueueGroup, Kind: kindName}) {
+				body, _ := readErrorBody(resourceName, dynamicPlanFailure(resourceName, readreason.KindSyncPending), nil)
+				return nil, nil, &body
+			}
+			return nil, completeClusterCoverage(), nil
+		}
+		if !allowed {
+			body, _ := readErrorBody(resourceName, permissionFailure(checked, "insufficient permissions to list "+resourceName), nil)
+			return nil, nil, &body
+		}
+		objs, code := readKueueListChecked(dynamic, gvr, "")
+		if code != "" {
+			body, _ := readErrorBody(resourceName, dynamicPlanFailure(resourceName, code), nil)
+			return nil, nil, &body
+		}
+		return objs, completeClusterCoverage(), nil
+	}
+
+	input.ClusterQueues, input.ClusterQueuesCoverage, input.ClusterQueuesError = readClusterKind(cqGVR, cqFound, cqAllowed, cqChecked, "ClusterQueue", "clusterqueues")
+	if input.ClusterQueuesError == nil {
+		input.ResourceFlavors, input.ResourceFlavorsCoverage, input.ResourceFlavorsError = readClusterKind(rfGVR, rfFound, rfAllowed, rfChecked, "ResourceFlavor", "resourceflavors")
+	}
+
+	overview := capacitymodel.BuildKueueFlavorCapacityOverview(input)
+	return &overview
 }
 
 func (s *Server) loadCapacityKueueAdmission(r *http.Request, result capacityLoadResult) *capacityapi.KueueAdmissionOverview {

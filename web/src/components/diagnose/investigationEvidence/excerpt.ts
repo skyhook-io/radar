@@ -86,6 +86,7 @@ export function storyExcerpt(
         options.scopeNamespace,
         data.namespacesRead,
         data.namespacesReadOmitted,
+        data.labelSelector,
       );
       return entries.length > 0 ? { kind: "rows", entries } : undefined;
     }

@@ -396,7 +396,8 @@ func Summarize(nodes []Node) Summary {
 
 // ownHealth is a nested GitOps object's own controller verdict: an Argo CD
 // Application's status.health, or a Flux reconciler's, source's or artifact
-// generator's conditions and pause. Empty for anything else.
+// generator's conditions and pause, a Flux Operator reconciler's conditions and
+// reconcile annotation, or a suspended notification object. Empty for anything else.
 func ownHealth(obj *unstructured.Unstructured) string {
 	if obj == nil {
 		return ""
@@ -414,6 +415,17 @@ func ownHealth(obj *unstructured.Unstructured) string {
 			return "Suspended"
 		}
 		return gitops.FluxStatus(obj).Health
+	case "fluxcd.controlplane.io/ResourceSet", "fluxcd.controlplane.io/ResourceSetInputProvider",
+		"fluxcd.controlplane.io/FluxInstance":
+		if obj.GetAnnotations()["fluxcd.controlplane.io/reconcile"] == "disabled" {
+			return "Suspended"
+		}
+		return gitops.FluxStatus(obj).Health
+	case "notification.toolkit.fluxcd.io/Alert", "notification.toolkit.fluxcd.io/Provider":
+		// No status since v1beta3, so suspension is the only state they have.
+		if suspended, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend"); suspended {
+			return "Suspended"
+		}
 	}
 	return ""
 }

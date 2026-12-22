@@ -196,8 +196,24 @@ func appPruningFixture() (typed []runtime.Object, dynamic []*unstructured.Unstru
 		}(), map[string]any{"boundVolumeSnapshotContentName": "snapcontent-1"}),
 	}
 	for _, kind := range []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"} {
-		dynamic = append(dynamic, object("gateway.networking.k8s.io/v1", kind, strings.ToLower(kind), map[string]any{"parentRefs": []any{map[string]any{"name": "gateway"}}, "rules": []any{map[string]any{"backendRefs": toAPI}}}))
+		backends := append([]any{}, toAPI...)
+		if kind == "HTTPRoute" {
+			backends = append(backends, map[string]any{"group": "inference.networking.k8s.io", "kind": "InferencePool", "name": "llama-pool"})
+		} else if kind == "GRPCRoute" {
+			backends = append(backends, map[string]any{"group": "inference.networking.x-k8s.io", "kind": "InferencePool", "name": "qwen-pool"})
+		}
+		rule := map[string]any{"backendRefs": backends}
+		if kind == "HTTPRoute" || kind == "GRPCRoute" {
+			rule["filters"] = []any{map[string]any{"type": "ExtensionRef", "extensionRef": map[string]any{"group": "traefik.io", "kind": "Middleware", "name": "leaf"}}}
+		}
+		dynamic = append(dynamic, object("gateway.networking.k8s.io/v1", kind, strings.ToLower(kind), map[string]any{"parentRefs": []any{map[string]any{"name": "gateway"}}, "rules": []any{rule}}))
 	}
+	dynamic = append(dynamic,
+		object("inference.networking.k8s.io/v1", "InferencePool", "llama-pool", map[string]any{"endpointPickerRef": map[string]any{"name": "api"}}),
+		object("inference.networking.x-k8s.io/v1alpha2", "InferencePool", "qwen-pool", map[string]any{"extensionRef": map[string]any{"name": "api"}}),
+		object("llm-d.ai/v1alpha2", "InferenceObjective", "chat-obj", map[string]any{"poolRef": map[string]any{"name": "llama-pool"}}),
+		object("inference.networking.x-k8s.io/v1alpha2", "InferenceObjective", "legacy-obj", map[string]any{"poolRef": map[string]any{"group": "inference.networking.x-k8s.io", "name": "qwen-pool"}}),
+	)
 	for _, sources := range []string{"PingSource", "ApiServerSource", "ContainerSource", "SinkBinding"} {
 		dynamic = append(dynamic, object("sources.knative.dev/v1", sources, strings.ToLower(sources), map[string]any{"sink": toService}))
 	}

@@ -124,6 +124,7 @@ import {
 import { TIME_RANGES, PrometheusCharts, isPrometheusSupported } from '../resource/PrometheusCharts'
 import { RightsizingStrip } from '../resource/RightsizingStrip'
 import { WorkloadGPUTelemetry } from '../resource/WorkloadGPUTelemetry'
+import { WorkloadServingMetrics } from '../resource/WorkloadServingMetrics'
 import { workloadRequestsDcgmGpu } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { PrometheusChartsGrid } from '../resource/PrometheusChartsGrid'
 import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, WorkloadCostRightsizing } from '../resource/DatadogWorkloadCharts'
@@ -137,6 +138,8 @@ import { isOpenCostWorkloadKind } from '../cost/kinds'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { getApiBase } from '../../api/config'
+import { hasOpenObserveLinks, useOpenObserveLinks } from './useOpenObserveLinks'
+import { WithStoredLogs } from '../logs/WithStoredLogs'
 import {
   supportsWorkloadSource,
   toWorkloadSourceState,
@@ -146,7 +149,7 @@ import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
 import { capacityActionForIssue } from '../issues/IssuesPane'
 import { isNotFoundError, useResourceActiveChaos, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
-import { AuditAlerts, getRadarUpgradeRequirement, ResourceIssuesSection, ReachabilityView, TraceSummary, InClusterConsentDialog, traceFingerprint, staticPollUnreliable, summarizeInClusterTests, type Trace as NetworkTrace, type InClusterCapability, inClusterConsentGiven, consentRequestRows, getDefaultLogContainerName, getLogContainerNames, getInitContainerNames } from '@skyhook-io/k8s-ui'
+import { AuditAlerts, getRadarUpgradeRequirement, ResourceIssuesSection, ReachabilityView, TraceSummary, InClusterConsentDialog, traceFingerprint, staticPollUnreliable, summarizeInClusterTests, type Trace as NetworkTrace, type InClusterCapability, inClusterConsentGiven, consentRequestRows, getDefaultLogContainerName, getLogContainerNames, getInitContainerNames, getRestartedContainerNames } from '@skyhook-io/k8s-ui'
 import { WorkloadLogsTab } from '../dock/WorkloadLogsTab'
 import { WorkloadLogsViewer } from '../logs/WorkloadLogsViewer'
 import { ScheduledWorkloadLogsViewer } from '../logs/ScheduledWorkloadLogsViewer'
@@ -1496,6 +1499,7 @@ export function WorkloadView({
     [servingRefs, servingQueries],
   )
 
+  const { links: openObserveLinks, isLoading: openObserveLinksLoading } = useOpenObserveLinks({ kind: apiKind, namespace, name, enabled: hasOpenObserveLinks(apiKind, resource?.apiVersion) })
   const detailSlots = resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace, kagentWorkspace })
   return (
     <SecretRevealProvider value={revealSecret}>
@@ -1577,6 +1581,7 @@ export function WorkloadView({
         renderLogsTab={(props) => (
           <LogsTabContent
             {...props}
+            storedLogsHref={openObserveLinks?.logs}
             replicaSetLogs={baseActionsBarProps.replicaSetLogs || (baseActionsBarProps.replicaSetLogTab && props.pods.length === 0)}
             resourceLoading={resourceLoading}
             resourceError={resourceError}
@@ -1587,6 +1592,9 @@ export function WorkloadView({
           />
         )}
         {...detailSlots}
+        externalLinks={openObserveLinks?.traces ? [{ label: 'OpenObserve traces', href: openObserveLinks.traces, description: 'Traces from the last hour, in OpenObserve' }] : undefined}
+        hasStoredLogs={!!openObserveLinks?.logs}
+        storedLogsLoading={openObserveLinksLoading}
         breadcrumb={rest.breadcrumb ?? detailSlots.breadcrumb}
         onSelectTopologyMember={batchExecution && batchKind === 'JobSet' ? handleSelectTopologyMember : undefined}
         renderExpandedOverview={({ kind: k, apiKind, namespace: ns, name: n, resource: res, leadContent }) =>
@@ -1636,6 +1644,7 @@ export function WorkloadView({
         ) : (
           <>
             <WorkloadGPUTelemetry kind={kind} namespace={ns} name={n} resource={resource} onOpenScale={canScaleWorkload ? () => handleTabChange('overview') : undefined} />
+            {expanded && <WorkloadServingMetrics kind={kind} namespace={ns} name={n} resource={resource} />}
             <MetricsTabContent
               kind={kind}
               namespace={ns}
@@ -1931,25 +1940,11 @@ const SCHEDULED_LOG_KINDS = new Set([
   'JobSet',
 ])
 
-function LogsTabContent({
-  replicaSetLogs,
-  kind,
-  apiKind,
-  group,
-  namespace,
-  name,
-  resource,
-  pods,
-  selectedPod,
-  onSelectPod,
-  initialContainer,
-  onConsumeInitialContainer,
-  selectedRunKey,
-  onSelectRun,
-  viewNamespaces,
-  resourceLoading,
-  resourceError,
-}: {
+function LogsTabContent({ storedLogsHref, ...props }: LogSourceProps & { storedLogsHref?: string }) {
+  return <WithStoredLogs href={storedLogsHref}><LogSource {...props} /></WithStoredLogs>
+}
+
+interface LogSourceProps {
   replicaSetLogs: boolean
   kind: string
   apiKind: string
@@ -1967,7 +1962,27 @@ function LogsTabContent({
   viewNamespaces: string[]
   resourceLoading: boolean
   resourceError: Error | null
-}) {
+}
+
+function LogSource({
+  replicaSetLogs,
+  kind,
+  apiKind,
+  group,
+  namespace,
+  name,
+  resource,
+  pods,
+  selectedPod,
+  onSelectPod,
+  initialContainer,
+  onConsumeInitialContainer,
+  selectedRunKey,
+  onSelectRun,
+  viewNamespaces,
+  resourceLoading,
+  resourceError,
+}: LogSourceProps) {
   if (SCHEDULED_LOG_KINDS.has(kind) && supportsBatchExecution(kind, apiKind, group, resource?.apiVersion)) {
     return (
       <div className="h-full">
@@ -2068,6 +2083,7 @@ function PodLogsTab({
 }) {
   const containers = useMemo(() => getLogContainerNames(resource), [resource])
   const initContainers = useMemo(() => getInitContainerNames(resource), [resource])
+  const restartedContainers = useMemo(() => getRestartedContainerNames(resource), [resource])
 
   // A terminated pod has nothing to follow — only stream live ones. Wait for
   // the phase to be known so a completed pod isn't briefly streamed while the
@@ -2093,6 +2109,7 @@ function PodLogsTab({
           containers={containers}
           initialContainer={initialContainer || getDefaultLogContainerName(resource)}
           initContainers={initContainers}
+          restartedContainers={restartedContainers}
           autoStream={autoStream}
         />
       </div>
@@ -2686,6 +2703,9 @@ function DrawerMetricsContent({
           </button>
         </div>
       )}
+      <div className="px-4 pt-3 empty:hidden">
+        <WorkloadServingMetrics kind={kind} namespace={namespace} name={name} range={chartRange} resource={resource} />
+      </div>
       <PrometheusCharts
         kind={kind}
         namespace={namespace}

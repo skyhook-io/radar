@@ -174,10 +174,8 @@ export interface Capabilities {
   // Which Cloud-connect lane this deployment gets. Optional on the wire:
   // older backends don't advertise it — consumers fall back to wizard links.
   cloudConnect?: CloudConnectCapability
-  /** The operator turned on the GPU efficiency advisory (RADAR_GPU_ADVISORY=on or validation). */
+  /** Always true on current Radar; kept for older Hub clients alongside features.gpuAdvisory. */
   gpuAdvisory?: boolean
-  /** RADAR_GPU_ADVISORY=validation: also show why each GPU did not fire. Older Radars never send it. */
-  gpuAdvisoryValidation?: boolean
   // An access check errored, so a false above may be unanswered rather than
   // denied. Older Radars never send it.
   checksIncomplete?: boolean
@@ -239,6 +237,12 @@ export interface CloudConnectCapability {
 }
 
 export interface FeatureCapabilities {
+  /** GET /api/architecture — heuristic business-architecture view in Topology. */
+  architecture?: boolean
+  /** GET /api/architecture?signals=1 — opt-in Health & Changes and Entry & Policy lens signals. */
+  architectureSignals?: boolean
+  /** GET /api/architecture/endpoints — compact structured ingress/outbound/cloud-identity inventory. */
+  architectureEndpoints?: boolean
   gitopsActionCapabilities?: boolean
   ownerAccessGrantReview?: boolean
   cloudClusterAccess?: boolean
@@ -251,6 +255,7 @@ export interface FeatureCapabilities {
   datadogAgentPresence?: boolean
   openobserveCollectorPresence?: boolean
   openobserveLocalSetup?: boolean
+  openobserveLinks?: boolean
   resourceReadCoverage?: boolean
   searchCoverage?: boolean
  applicationEvidence?: boolean
@@ -318,6 +323,7 @@ export interface FeatureCapabilities {
   kueueQueueWorkloads?: boolean
   capacityKueueAdmission?: boolean
   podFileUpload?: boolean
+  podFileEdit?: boolean
   vulnerabilities?: boolean
   vulnerabilitiesExport?: boolean // GET /api/vulnerabilities/export
   runtimeAdvisoryChecks?: boolean
@@ -334,7 +340,10 @@ export interface FeatureCapabilities {
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
   gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}
   gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
-  gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory, while capabilities.gpuAdvisory is on
+  gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory
+  gpuAdvisoryFleet?: boolean // GET /api/gpus/advisories
+  gpuFleetTelemetry?: boolean // GET /api/gpus/telemetry
+  servingMetrics?: boolean // GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.
@@ -706,9 +715,13 @@ export interface Namespace {
 export type MainView = 'home' | 'topology' | 'resources' | 'timeline' | 'helm'
 
 // Topology view mode (for backwards compatibility, also exported as ViewMode)
-// NOTE: Must match Go backend constants in internal/topology/types.go
-export type TopologyMode = 'resources' | 'traffic' | 'fleet'
-export type ViewMode = 'resources' | 'traffic' | 'fleet'
+// NOTE: 'resources' matches Go backend constant in pkg/topology/types.go;
+// 'architecture' is backed by /api/architecture.
+// 'traffic' is deprecated (removed in Radar) and retained in the union only so
+// older @skyhook-io/radar-app consumers remain type-compatible with newer k8s-ui
+// minor/patch builds; TopologyGraph treats it identically to 'resources'.
+export type TopologyMode = 'architecture' | 'resources' | 'fleet' | 'traffic'
+export type ViewMode = 'architecture' | 'resources' | 'fleet' | 'traffic'
 
 // Grouping mode
 export type GroupingMode = 'none' | 'namespace' | 'app' | 'label'

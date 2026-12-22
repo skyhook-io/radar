@@ -1,5 +1,5 @@
 import { CloudOff } from 'lucide-react'
-import { AlertBanner } from '@skyhook-io/k8s-ui'
+import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/AlertBanner'
 import { outageSinceLabel } from './outageSince'
 
 // Radar stays connected when its API server stops answering: the cache keeps

@@ -1582,3 +1582,144 @@ describe('kagent collision handling', () => {
     expect(html).not.toContain('literal-t0ken')
   })
 })
+
+describe('KAI Scheduler vs Volcano collision handling', () => {
+  it('renders KAI Queue (scheduling.run.ai/v2) with KaiQueueRenderer and Volcano Queue with GenericRenderer', () => {
+    const kaiQueue = {
+      apiVersion: 'scheduling.run.ai/v2',
+      kind: 'Queue',
+      metadata: { name: 'team-a' },
+      spec: { parentQueue: 'default', priority: 100, resources: { gpu: { quota: 4, limit: 8 } } },
+      status: { allocated: { 'nvidia.com/gpu': '2' } },
+    }
+    const kaiHtml = renderKind('queues', kaiQueue)
+    expect(kaiHtml).toContain('Quota &amp; Limits')
+    expect(kaiHtml).toContain('Deserved Quota')
+
+    const volcanoQueue = {
+      apiVersion: 'scheduling.volcano.sh/v1beta1',
+      kind: 'Queue',
+      metadata: { name: 'volcano-default' },
+      spec: { weight: 1, reclaimable: true },
+      status: { state: 'Open' },
+    }
+    const volHtml = renderKind('queues', volcanoQueue)
+    expect(volHtml).not.toContain('Deserved Quota')
+    expect(volHtml).toContain('Specification')
+    expect(volHtml).toContain('Reclaimable')
+  })
+
+  it('renders KAI PodGroup (scheduling.run.ai/v2alpha2) with KaiPodGroupRenderer and Volcano PodGroup with GenericRenderer', () => {
+    const kaiPG = {
+      apiVersion: 'scheduling.run.ai/v2alpha2',
+      kind: 'PodGroup',
+      metadata: { name: 'pg-train', namespace: 'ml' },
+      spec: { queue: 'team-a', minMember: 2, priorityClassName: 'train' },
+      status: { phase: 'Running' },
+    }
+    const kaiHtml = renderKind('podgroups', kaiPG)
+    expect(kaiHtml).toContain('Min Members')
+    expect(kaiHtml).toContain('Priority Class')
+    expect(kaiHtml).toContain('team-a')
+
+    const volcanoPG = {
+      apiVersion: 'scheduling.volcano.sh/v1beta1',
+      kind: 'PodGroup',
+      metadata: { name: 'volcano-pg', namespace: 'ml' },
+      spec: { minMember: 2, queue: 'default' },
+      status: { phase: 'Running' },
+    }
+    const volHtml = renderKind('podgroups', volcanoPG)
+    expect(volHtml).not.toContain('Priority Class')
+    expect(volHtml).toContain('Specification')
+  })
+})
+
+describe('GAIE InferencePool/InferenceObjective and LeaderWorkerSet collision handling', () => {
+  it('renders native drawers for exact GAIE/llm-d/LWS groups and keeps foreign CRDs generic', () => {
+    const pool = {
+      apiVersion: 'inference.networking.k8s.io/v1',
+      kind: 'InferencePool',
+      metadata: { name: 'llama-pool', namespace: 'serving' },
+      spec: { targetPorts: [{ number: 8000 }], endpointPickerRef: { name: 'llama-epp' } },
+    }
+    expect(renderKind('inferencepools', pool)).toContain('Inference Pool')
+    const foreignPool = { ...pool, apiVersion: 'example.com/v1' }
+    const foreignPoolHtml = renderKind('inferencepools', foreignPool)
+    expect(foreignPoolHtml).not.toContain('Inference Pool')
+    expect(foreignPoolHtml).toContain('Specification')
+
+    const obj = {
+      apiVersion: 'llm-d.ai/v1alpha2',
+      kind: 'InferenceObjective',
+      metadata: { name: 'chat', namespace: 'serving' },
+      spec: { poolRef: { name: 'llama-pool' }, priority: 5 },
+    }
+    expect(renderKind('inferenceobjectives', obj)).toContain('Inference Objective')
+    const foreignObj = { ...obj, apiVersion: 'example.com/v1' }
+    expect(renderKind('inferenceobjectives', foreignObj)).not.toContain('Inference Objective')
+    expect(renderKind('inferenceobjectives', foreignObj)).toContain('Specification')
+
+    const lws = {
+      apiVersion: 'leaderworkerset.x-k8s.io/v1',
+      kind: 'LeaderWorkerSet',
+      metadata: { name: 'vllm-dist', namespace: 'serving' },
+      spec: { replicas: 2, leaderWorkerTemplate: { size: 4 } },
+    }
+    expect(renderKind('leaderworkersets', lws)).toContain('Ready Groups')
+    const foreignLws = { ...lws, apiVersion: 'example.com/v1' }
+    expect(renderKind('leaderworkersets', foreignLws)).not.toContain('Ready Groups')
+    expect(renderKind('leaderworkersets', foreignLws)).toContain('Specification')
+  })
+})
+
+describe('Agentgateway, NVIDIA Dynamo, and KubeAI collision & redaction handling', () => {
+  it('routes agentgateway.dev/v1alpha1 to native safe drawers and keeps foreign CRDs generic', () => {
+    const agw = {
+      apiVersion: 'agentgateway.dev/v1alpha1',
+      kind: 'AgentgatewayBackend',
+      metadata: { name: 'openai', namespace: 'gateway' },
+      spec: { ai: { provider: { openai: { model: 'gpt-4o' } } }, policies: { auth: { key: 'agw-secret-999' } } },
+    }
+    const html = renderKind('agentgatewaybackends', agw)
+    expect(html).toContain('Agentgateway Backend')
+    expect(html).not.toContain('agw-secret-999')
+
+    const foreign = { ...agw, apiVersion: 'example.com/v1' }
+    const foreignHtml = renderKind('agentgatewaybackends', foreign)
+    expect(foreignHtml).not.toContain('Agentgateway Backend')
+    expect(foreignHtml).toContain('Specification')
+  })
+
+  it('routes Dynamo and KubeAI Model by exact group/version and keeps foreign models generic', () => {
+    const dgd = {
+      apiVersion: 'nvidia.com/v1beta1',
+      kind: 'DynamoGraphDeployment',
+      metadata: { name: 'llama', namespace: 'serving' },
+      spec: { backendFramework: 'vllm' },
+      status: { state: 'successful' },
+    }
+    expect(renderKind('dynamographdeployments', dgd)).toContain('Dynamo Graph Deployment')
+    expect(getResourceStatus('dynamographdeployments', dgd)?.text).toBe('successful')
+
+    const kubeaiModel = {
+      apiVersion: 'kubeai.org/v1',
+      kind: 'Model',
+      metadata: { name: 'gemma', namespace: 'serving' },
+      spec: { engine: 'VLLM', url: 'hf://google/gemma' },
+      status: { replicas: { all: 0, ready: 0 } },
+    }
+    expect(renderKind('models', kubeaiModel)).toContain('KubeAI Model')
+    expect(getResourceStatus('models', kubeaiModel)?.text).toBe('Scaled to zero')
+
+    const foreignModel = {
+      apiVersion: 'ml.example.com/v1',
+      kind: 'Model',
+      metadata: { name: 'custom-model', namespace: 'serving' },
+      spec: { flavor: 'onnx' },
+    }
+    const foreignHtml = renderKind('models', foreignModel)
+    expect(foreignHtml).not.toContain('KubeAI Model')
+    expect(foreignHtml).toContain('Specification')
+  })
+})

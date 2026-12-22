@@ -243,7 +243,7 @@ func templateLabelValue(key, v string, ok bool) any {
 	if envNameLooksSecret(key) {
 		return "[REDACTED]"
 	}
-	return aicontext.RedactSecrets(v)
+	return aicontext.RedactSecrets(aicontext.RedactField(key, v))
 }
 
 func mapKeyVerb(oldOK, newOK bool) string {

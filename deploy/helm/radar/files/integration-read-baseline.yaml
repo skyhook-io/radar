@@ -1060,3 +1060,24 @@ entries:
     decision: grant
     reason: "spec.tls references Secrets by name; inline replace/patch headers and bodies remain visible under the inline-config policy, consistent with HTTPRoute, Istio VirtualService and Traefik Middleware."
     source: "https://github.com/chaos-mesh/chaos-mesh/blob/v2.7.0/api/v1alpha1/httpchaos_types.go"
+  - group: "agentgateway.dev"
+    resources: ["agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"]
+    scope: Namespaced
+    collection: "inferenceGateway"
+    decision: withhold
+    reason: "AgentgatewayBackend, AgentgatewayPolicy, and AgentgatewayParameters can hold inline API keys, auth headers, basicAuthentication htpasswd entries, proxy env vars, and rawConfig credentials. Radar enforces exact kind RBAC; native visibility adds no default caller grants."
+    source: "https://github.com/agentgateway/agentgateway/tree/v1.8.1/controller/api/v1alpha1/agentgateway"
+  - group: "nvidia.com"
+    resources: ["dynamographdeployments", "dynamocomponentdeployments", "dynamomodels"]
+    scope: Namespaced
+    collection: "nvidia"
+    decision: withhold
+    reason: "Dynamo graph and component specs carry PodTemplates with inline environment values and container arguments that may contain model registry tokens. Native visibility adds no default caller grants."
+    source: "https://pkg.go.dev/github.com/ai-dynamo/dynamo/deploy/operator/api/v1beta1"
+  - group: "kubeai.org"
+    resources: ["models"]
+    scope: Namespaced
+    collection: "inferenceGateway"
+    decision: withhold
+    reason: "KubeAI Model specs carry inline env maps, mounted file contents, and inference server args that may contain credentials. Native visibility adds no default caller grants."
+    source: "https://www.kubeai.org/reference/kubernetes-api/"

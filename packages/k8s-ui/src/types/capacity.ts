@@ -514,6 +514,8 @@ export interface CapacityOverviewResponse extends CapacityResponseMeta {
   orphanAutoscalerGroupsMeta: CapacityBoundedResultMeta;
   /** Kueue Workloads awaiting admission, separated from rejected, deactivated, and admitted-with-pending-pods Workloads. Omitted on non-Kueue clusters. */
   kueueAdmission?: CapacityKueueAdmissionOverview;
+  /** Kueue ResourceFlavor configured nominal quotas compared against matching nodes' observed allocatable capacity. Omitted on non-Kueue clusters. */
+  kueueFlavorCapacity?: CapacityKueueFlavorCapacityOverview;
 }
 
 /**
@@ -655,6 +657,68 @@ export interface CapacityKueueAdmissionDemandSummary {
   workloadsError?: ResourceReadErrorBody;
   /** Count of actively awaiting Workloads (same predicate as Overview's `awaiting.count`). Omitted when `workloadsError` is set. */
   awaitingCount?: number;
+}
+
+export type CapacityKueueFlavorStatus = "observed" | "missing" | "unreadable";
+
+export type CapacityKueueFlavorAllocatableState =
+  | "observed"
+  | "not_advertised"
+  | "unavailable";
+
+export interface CapacityKueueFlavorNodeSummary {
+  total: number;
+  ready: number;
+  notReady?: number;
+  cordoned?: number;
+  removing?: number;
+  controlPlaneExcluded?: number;
+  nodesWithUndeclaredTaints?: number;
+  undeclaredTaintKeys?: string[];
+  undeclaredTaintKeysTruncated?: boolean;
+}
+
+export interface CapacityKueueFlavorResourceComparison {
+  resource: string;
+  nominalQuotaTotal: string;
+  allocatableState: CapacityKueueFlavorAllocatableState;
+  allocatable?: string;
+  readyAllocatable?: string;
+}
+
+export interface CapacityKueueFlavorQueueResource {
+  resource: string;
+  nominalQuota: string;
+  borrowingLimit?: string;
+  lendingLimit?: string;
+}
+
+export interface CapacityKueueFlavorQueueEntry {
+  clusterQueue: CapacityResourceIdentity;
+  cohort?: string;
+  stopPolicy?: string;
+  resources: CapacityKueueFlavorQueueResource[];
+}
+
+export interface CapacityKueueFlavorComparison {
+  name: string;
+  status: CapacityKueueFlavorStatus;
+  flavor?: CapacityResourceIdentity;
+  nodeLabels?: Record<string, string>;
+  topologyName?: string;
+  nodes?: CapacityKueueFlavorNodeSummary;
+  overlapsWith?: string[];
+  resources?: CapacityKueueFlavorResourceComparison[];
+  clusterQueues?: CapacityKueueFlavorQueueEntry[];
+}
+
+export interface CapacityKueueFlavorCapacityOverview {
+  clusterQueuesCoverage?: ResourceReadCoverage;
+  clusterQueuesError?: ResourceReadErrorBody;
+  resourceFlavorsCoverage?: ResourceReadCoverage;
+  resourceFlavorsError?: ResourceReadErrorBody;
+  nodesCertainty: CapacityCertainty;
+  flavors?: CapacityKueueFlavorComparison[];
 }
 
 export interface CapacityPoolDetailResponse extends CapacityResponseMeta {

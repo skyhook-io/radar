@@ -3,6 +3,8 @@ import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, Circle
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
 import type { PolicyResourceResponse } from '../../../types/policy'
+import type { ResourceRef } from '../../../types'
+import type { ContainerRequests } from '../../../utils/vpa'
 import { Section, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown, PodAggregateResources } from '../../ui/drawer-components'
 import { getPodResizeConditions, hasResourceRequirementsDiff } from '../../../utils/pod-resize'
 import { SUBSTRATE_GROUP, SUBSTRATE_WORKER_POOL_LABEL } from '../resource-utils-agent-runtimes'
@@ -126,6 +128,9 @@ interface PodRendererProps {
   environmentLoading?: boolean
   environmentError?: Error | null
   onRevealEnvironment?: (container: string, variable: string) => Promise<PodEnvironmentRevealResponse>
+  /** The recommendation of the VPA that targets this Pod's owner, per
+   *  container. Undefined when the host didn't look or found none. */
+  vpaRecommendation?: { vpa: ResourceRef; targets: ContainerRequests }
   /**
    * RBAC reverse-lookup for the Pod's ServiceAccount. Undefined means the host
    * didn't wire the fetch (Permissions section is omitted). Null means the
@@ -351,6 +356,7 @@ export function PodRenderer({
   environmentLoading,
   environmentError,
   onRevealEnvironment,
+  vpaRecommendation,
   rbacData,
   rbacLoading,
   rbacError,
@@ -861,16 +867,20 @@ export function PodRenderer({
                         )}
                       </div>
                     )}
-                    {(container.resources?.requests || container.resources?.limits) && (() => {
+                    {(container.resources?.requests || container.resources?.limits || vpaRecommendation?.targets[container.name]) && (() => {
                       const initAppliedDiffers = hasActiveResize && hasResourceRequirementsDiff(container.resources, status?.resources)
+                      const vpaTarget = vpaRecommendation?.targets[container.name]
                       return (
                         <div className="space-y-0.5 mt-1">
-                          <div className="flex gap-4">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                             {container.resources?.requests && (
                               <span>{initAppliedDiffers ? 'Desired requests' : 'Requests'}: {formatResources(container.resources.requests)}</span>
                             )}
                             {container.resources?.limits && (
                               <span>{initAppliedDiffers ? 'Desired limits' : 'Limits'}: {formatResources(container.resources.limits)}</span>
+                            )}
+                            {vpaTarget && vpaRecommendation && (
+                              <VPATargetChip vpa={vpaRecommendation.vpa} target={vpaTarget} onNavigate={onNavigate} />
                             )}
                           </div>
                           {initAppliedDiffers && (
@@ -1102,7 +1112,8 @@ export function PodRenderer({
                       ))}
                     </div>
                   )}
-                  {(container.resources?.requests || container.resources?.limits || containerMetric?.usage) && (() => {
+                  {(container.resources?.requests || container.resources?.limits || containerMetric?.usage || vpaRecommendation?.targets[container.name]) && (() => {
+                    const vpaTarget = vpaRecommendation?.targets[container.name]
                     const containerAppliedDiffers = hasActiveResize && hasResourceRequirementsDiff(container.resources, status?.resources)
                     return (
                       <div className="mt-2 space-y-1.5">
@@ -1130,6 +1141,9 @@ export function PodRenderer({
                               <span className="text-theme-text-tertiary">{containerAppliedDiffers ? 'Desired Lim' : 'Lim'}</span>
                               {formatResources(container.resources.limits)}
                             </span>
+                          )}
+                          {vpaTarget && vpaRecommendation && (
+                            <VPATargetChip vpa={vpaRecommendation.vpa} target={vpaTarget} onNavigate={onNavigate} />
                           )}
                         </div>
                         {containerAppliedDiffers && (
@@ -1664,5 +1678,19 @@ function PodRulePreviewLine({ rule }: { rule: RBACPolicyRule }) {
         </>
       )}
     </div>
+  )
+}
+
+function VPATargetChip({ vpa, target, onNavigate }: { vpa: ResourceRef; target: ContainerRequests[string]; onNavigate?: PodRendererProps['onNavigate'] }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onNavigate?.(vpa)}
+      title={`Target recommended by VerticalPodAutoscaler ${vpa.name}`}
+      className="inline-flex items-center gap-1 rounded bg-theme-elevated px-1.5 py-0.5 font-mono text-[11px] text-theme-text-secondary hover:bg-theme-hover"
+    >
+      <span className="text-theme-text-tertiary">VPA</span>
+      {formatResources(target)}
+    </button>
   )
 }

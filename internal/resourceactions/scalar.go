@@ -4,11 +4,15 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/rollouts"
@@ -27,7 +31,7 @@ type scalarActionSpec struct {
 	boolTarget  bool
 	// omittedBool is what an absent boolean field means; Kueue defaults spec.active to true.
 	omittedBool bool
-	checkTarget func(live *unstructured.Unstructured, targetDesc string) error
+	checkTarget func(live *unstructured.Unstructured, targetDesc string, now time.Time) error
 }
 
 type preparedScalarState struct {
@@ -47,16 +51,16 @@ func registerScalarActions(e *Engine) error {
 		{id: pkgactions.ActionDeploymentResume, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: false},
 		{id: pkgactions.ActionCronJobSuspend, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: true},
 		{id: pkgactions.ActionCronJobResume, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false},
-		{id: pkgactions.ActionNodeCordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: true},
-		{id: pkgactions.ActionNodeUncordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: false},
+		{id: pkgactions.ActionNodeCordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: true, checkTarget: rejectRemovingNode},
+		{id: pkgactions.ActionNodeUncordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: false, checkTarget: rejectRemovingNode},
 		{id: pkgactions.ActionKueueWorkloadStop, resource: "workloads", fieldPath: kueueWorkloadActivePath, discoverCRD: true, boolTarget: false, omittedBool: true, checkTarget: rejectFinishedKueueWorkload},
 		{id: pkgactions.ActionKueueWorkloadResume, resource: "workloads", fieldPath: kueueWorkloadActivePath, discoverCRD: true, boolTarget: true, omittedBool: true, checkTarget: rejectFinishedKueueWorkload},
 	}
 
 	for _, fk := range gitops.FluxKinds() {
-		var check func(live *unstructured.Unstructured, targetDesc string) error
+		var check func(live *unstructured.Unstructured, targetDesc string, now time.Time) error
 		if fk.GVR.Group == "source.toolkit.fluxcd.io" && fk.Kind == "HelmRepository" {
-			check = func(live *unstructured.Unstructured, targetDesc string) error {
+			check = func(live *unstructured.Unstructured, targetDesc string, _ time.Time) error {
 				return rejectOCIHelmRepository(live, targetDesc, "spec.suspend is ignored by Flux")
 			}
 		}
@@ -92,12 +96,23 @@ func registerScalarActions(e *Engine) error {
 
 var kueueWorkloadActivePath = []string{"spec", "active"}
 
-func rejectFinishedKueueWorkload(live *unstructured.Unstructured, targetDesc string) error {
+func rejectFinishedKueueWorkload(live *unstructured.Unstructured, targetDesc string, _ time.Time) error {
 	conditions, _, _ := unstructured.NestedSlice(live.Object, "status", "conditions")
 	for _, c := range conditions {
 		if m, ok := c.(map[string]any); ok && m["type"] == "Finished" && m["status"] == "True" {
 			return ErrActionNotApplicable(targetDesc+" has finished", nil)
 		}
+	}
+	return nil
+}
+
+func rejectRemovingNode(live *unstructured.Unstructured, targetDesc string, now time.Time) error {
+	var node corev1.Node
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, &node); err != nil {
+		return ErrActionNotApplicable(targetDesc+" could not be read as a Node", err)
+	}
+	if health.NodeLifecycle(&node, now).Removing {
+		return ErrActionNotApplicable(targetDesc+" is being removed; its remover keeps Pods off it and drains it", nil)
 	}
 	return nil
 }
@@ -157,7 +172,11 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			return nil, ErrActionNotApplicable(targetDesc+" is terminating", nil)
 		}
 		if sp.checkTarget != nil {
-			if err := sp.checkTarget(live, targetDesc); err != nil {
+			now := call.Now
+			if now.IsZero() {
+				now = time.Now()
+			}
+			if err := sp.checkTarget(live, targetDesc, now); err != nil {
 				return nil, err
 			}
 		}

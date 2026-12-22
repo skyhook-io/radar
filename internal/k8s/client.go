@@ -119,9 +119,10 @@ var (
 	// remoteCluster is set by --remote-cluster: Radar runs in a pod on one
 	// cluster and reads another through a mounted kubeconfig.
 	remoteCluster bool
-	// remoteServer is the API server remote cluster mode started on; a
-	// rewritten kubeconfig may rotate credentials but not change it.
-	remoteServer string
+	// pinnedServer is the API server Radar started on, in remote cluster mode
+	// or with a user-token server set; a rewritten kubeconfig may rotate
+	// credentials but not change it.
+	pinnedServer string
 )
 
 // SetEnrichedKubeconfigFromShell records that the desktop app's enrichEnv()
@@ -383,9 +384,9 @@ func doInit(opts InitOptions) error {
 		return err
 	}
 
-	remoteServer = ""
-	if remoteCluster {
-		remoteServer = config.Host
+	pinnedServer = ""
+	if remoteCluster || UserTokenServerSet() {
+		pinnedServer = config.Host
 	}
 	newCandidateLocked(config, clients, namespaceScopeOverride)
 
@@ -1178,6 +1179,41 @@ func ClusterIdentity(ctx context.Context) string {
 	return cachedClusterUIDIdentity(ctx, name, client)
 }
 
+// ClusterUID returns the kube-system namespace UID of the cluster ctx is bound
+// to, whatever the connection mode, or "" when it can't be read. Unlike
+// ClusterIdentity it never falls back to the context name, so two Radars
+// reading the same cluster report the same value.
+func ClusterUID(ctx context.Context) string {
+	return BoundOrCurrent(ctx).ClusterUID(ctx)
+}
+
+// ClusterUID returns the kube-system namespace UID of the cluster this
+// connection reads, or "" when it can't be read. It is read once and kept on
+// the connection, so a new connection (even under the same context name)
+// always asks its own cluster.
+func (c *Connection) ClusterUID(ctx context.Context) string {
+	if c == nil {
+		return ""
+	}
+	return c.readClusterUID(ctx, c.ClientInterface())
+}
+
+func (c *Connection) readClusterUID(ctx context.Context, client kubernetes.Interface) string {
+	if uid := c.clusterUID.Load(); uid != nil {
+		return *uid
+	}
+	if client == nil || time.Now().UnixNano() < c.clusterUIDRetryAt.Load() {
+		return ""
+	}
+	uid := strings.TrimPrefix(clusterUIDIdentity(ctx, client), "cluster-")
+	if uid == "" {
+		c.clusterUIDRetryAt.Store(time.Now().Add(clusterUIDNegativeTTL).UnixNano())
+		return ""
+	}
+	c.clusterUID.Store(&uid)
+	return uid
+}
+
 // cachedClusterUIDIdentity memoizes the kube-system UID lookup per context name:
 // a success is cached forever (the UID is immutable), a failure is cached for
 // clusterUIDNegativeTTL so an install that can't read kube-system doesn't hammer
@@ -1669,13 +1705,13 @@ func isRemoteCluster() bool {
 	return remoteCluster && !isInClusterLocked()
 }
 
-// remoteServerChanged reports whether config, prepared from a rewritten
-// kubeconfig in remote cluster mode, names another API server than the one
-// Radar started on.
-func remoteServerChanged(config *rest.Config) bool {
+// pinnedServerChanged reports whether config, prepared from a rewritten
+// kubeconfig in remote cluster mode or with a user-token server set, names
+// another API server than the one Radar started on.
+func pinnedServerChanged(config *rest.Config) bool {
 	clientMu.RLock()
 	defer clientMu.RUnlock()
-	return remoteCluster && !isInClusterLocked() && config.Host != remoteServer
+	return pinnedServer != "" && !isInClusterLocked() && config.Host != pinnedServer
 }
 
 // MayDialServiceAddresses reports whether a Service name, ClusterIP or Pod IP

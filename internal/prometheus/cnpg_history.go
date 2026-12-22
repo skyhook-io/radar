@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -397,6 +398,7 @@ func runCNPGHistoryChart(ctx context.Context, q seriesQuerier, d cnpgHistoryDef,
 }
 
 func truncate(s string, n int) string {
+	s = aicontext.BeforeCut(s, n)
 	if len(s) <= n {
 		return s
 	}

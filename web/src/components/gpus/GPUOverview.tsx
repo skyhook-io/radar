@@ -3,6 +3,7 @@ import { CertaintyGlyph, Tooltip, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
 import type {
   AcceleratorClass,
   DiscoverySource,
+  GPUAdvisoriesResponse,
   GPUWorkspaceResponse,
 } from '../../api/gpus'
 import type { SelectedResource } from '../../types'
@@ -27,6 +28,8 @@ export interface GPUOverviewProps {
   namespaces: string[]
   onInspect: (resource: SelectedResource) => void
   inspected: SelectedResource | null
+  /** The fleet efficiency advisory; absent while it is off or this Radar predates it. */
+  advisory?: GPUAdvisoriesResponse
 }
 
 const DISCOVERY_SOURCE_LABELS: Record<DiscoverySource, string> = {
@@ -49,6 +52,7 @@ export function GPUOverview({
   namespaces,
   onInspect,
   inspected,
+  advisory,
 }: GPUOverviewProps) {
   const navigate = useWorkspaceNavigate()
   const navCustomization = useNavCustomization()
@@ -277,6 +281,7 @@ export function GPUOverview({
           prometheusStatusNode={prometheusStatusNode}
           onOpenClassRow={openClassRow}
           onInspect={onInspect}
+          advisory={advisory}
         />
       )}
 
@@ -286,6 +291,7 @@ export function GPUOverview({
           namespaces={namespaces}
           inspected={inspected}
           onInspect={onInspect}
+          advisory={advisory}
         />
 
         <GPUHoldersCard

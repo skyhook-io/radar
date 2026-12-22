@@ -314,7 +314,7 @@ func TestToolListHidesVulnerabilitiesWithoutTrivy(t *testing.T) {
 		next := func(context.Context, string, mcp.Request) (mcp.Result, error) {
 			return &mcp.ListToolsResult{Tools: []*mcp.Tool{{Name: "list_resources"}, {Name: "list_vulnerabilities"}}}, nil
 		}
-		res, err := hideVulnerabilitiesWithoutTrivy(next)(context.Background(), "tools/list", nil)
+		res, err := filterToolsByClusterCapabilities(next)(context.Background(), "tools/list", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

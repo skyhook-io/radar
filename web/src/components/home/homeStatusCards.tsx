@@ -12,7 +12,7 @@ import { useLocation } from 'react-router-dom'
 import { clsx } from 'clsx'
 import { ChevronRight } from 'lucide-react'
 import { formatCompactAge } from '@skyhook-io/k8s-ui/utils/format'
-import { getArgoApplicationStatus, getRolloutStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
+import { getArgoApplicationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-argo'
 import { getFluxHelmReleaseStatus, getKustomizationStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-flux'
 import type { AuditCardVulnerabilities } from '@skyhook-io/k8s-ui'
 import { cnpgReadyInstances, pluralize, type CNPGFleetRow } from '@skyhook-io/k8s-ui'
@@ -43,7 +43,7 @@ import { useUnreadArea } from './homeUnread'
 import { AttentionLine, Figure, FitList, formatCompactCount, formatCount, HomeCard, needAttention, SplitBar, TONE_FILL, type CardTone } from './HomeCard'
 import { Tooltip } from '../ui/Tooltip'
 import { gapSetNamespacesText, lowerBound, unreadNamespacesText } from '../../api/resourceLists'
-import { getWorkloadRolloutActivity } from '@skyhook-io/k8s-ui/utils/workload-rollout'
+import { getRolloutStatus, getWorkloadRolloutActivity } from '@skyhook-io/k8s-ui/utils/workload-rollout'
 
 const ago = (iso?: string) => (iso ? formatCompactAge(iso) : '')
 const levelTone = (level: string): CardTone =>
@@ -87,12 +87,13 @@ function laneMarkers<E extends { id: string; timestamp: string; eventType: strin
     // A cluster clock a little ahead of the browser reads as just now.
     const age = Math.max(0, now - Date.parse(event.timestamp))
     if (age > span) continue
-    const x = (1 - age / span) * 100
-    const slot = Math.round((x / 100) * MARKER_SLOTS)
+    const slot = Math.round((1 - age / span) * MARKER_SLOTS)
     const kept = bySlot.get(slot)
     // A create or delete in the slot outranks updates; otherwise the newest wins.
     const weight = (e: E) => (e.eventType === 'add' || e.eventType === 'delete' ? 1 : 0)
-    if (!kept || weight(event) > weight(kept.event) || (weight(event) === weight(kept.event) && event.timestamp > kept.event.timestamp)) bySlot.set(slot, { event, x })
+    if (!kept || weight(event) > weight(kept.event) || (weight(event) === weight(kept.event) && event.timestamp > kept.event.timestamp)) {
+      bySlot.set(slot, { event, x: (slot / MARKER_SLOTS) * 100 })
+    }
   }
   return [...bySlot.values()]
 }
@@ -196,7 +197,7 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
                       <span
                         key={e.id}
                         className="absolute top-1/2 -translate-y-1/2"
-                        // Centred on its time, but never past the now edge.
+                        // Centred on its time, snapped to MARKER_SLOTS, and never past the now edge.
                         style={{ left: `clamp(0px, calc(${x}% - 5px), calc(100% - 10px))`, transition: motion ? `left ${DURATION_NORMAL}ms ${CSS_EASE}` : undefined }}
                       >
                         <Tooltip content={`${e.kind} ${e.name} · ${e.eventType === 'add' ? 'created' : e.eventType === 'delete' ? 'deleted' : e.diff?.summary || 'updated'} · ${ago(e.timestamp)} ago`}>
@@ -218,7 +219,7 @@ export function ChangesCard({ namespaces, onNavigate }: { namespaces: string[]; 
             <span className="truncate">{objects > Math.min(LANES, lanes.length) ? `Newest ${Math.min(LANES, lanes.length)} of the ${formatCount(objects)} objects that changed` : ''}</span>
             <span className="flex items-center justify-between gap-2">
               <span className="whitespace-nowrap">{SPAN_LABEL[span]}</span>
-              <span className="inline-flex shrink-0 items-center gap-1">{motion && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />}now</span>
+              <span className="inline-flex shrink-0 items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />now</span>
             </span>
           </div>
         </>

@@ -29,11 +29,15 @@ func summarizeUnstructured(obj *unstructured.Unstructured) *ResourceSummary {
 }
 
 func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecontext.CrossplanePauseState) *ResourceSummary {
-	kind := obj.GetKind()
-	group := obj.GroupVersionKind().Group
+	gvk := obj.GroupVersionKind()
+	kind := gvk.Kind
+	group := gvk.Group
+	version := gvk.Version
 
 	// Known CRD extractors
 	switch {
+	case group == "apiextensions.k8s.io" && kind == "CustomResourceDefinition":
+		return summarizeCustomResourceDefinition(obj)
 	case group == "opentelemetry.io" && kind == "OpenTelemetryCollector":
 		return summarizeOpenTelemetryCollector(obj)
 	case group == "opentelemetry.io" && kind == "Instrumentation":
@@ -106,6 +110,16 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 		return summarizeNvidiaClusterPolicy(obj)
 	case group == "nvidia.com" && kind == "NVIDIADriver":
 		return summarizeNvidiaDriver(obj)
+	case group == "nvidia.com" && (version == "v1beta1" || version == "v1alpha1") && kind == "DynamoGraphDeployment":
+		return summarizeDynamoGraphDeployment(obj)
+	case group == "nvidia.com" && (version == "v1beta1" || version == "v1alpha1") && kind == "DynamoComponentDeployment":
+		return summarizeDynamoComponentDeployment(obj)
+	case group == agentgatewayGroup && version == "v1alpha1" && kind == "AgentgatewayBackend":
+		return summarizeAgentgatewayBackend(obj)
+	case group == agentgatewayGroup && version == "v1alpha1" && kind == "AgentgatewayPolicy":
+		return summarizeAgentgatewayPolicy(obj)
+	case group == kubeAIGroup && version == "v1" && kind == "Model":
+		return summarizeKubeAIModel(obj)
 	case group == csr.Group && kind == csr.Kind:
 		return summarizeCertificateSigningRequest(obj)
 	case group == volumeSnapshotGroup && kind == "VolumeSnapshot":
@@ -126,6 +140,16 @@ func summarizeUnstructuredKind(obj *unstructured.Unstructured, pause resourcecon
 		return summarizeMetalLBConfigurationState(obj)
 	case group == kagentGroup && kagent.ReportsStatus(kind):
 		return summarizeKagent(obj)
+	case group == kaiSchedulingGroup && kind == "Queue":
+		return summarizeKaiQueue(obj)
+	case group == kaiSchedulingGroup && kind == "PodGroup":
+		return summarizeKaiPodGroup(obj)
+	case isInferencePoolGroup(group) && kind == "InferencePool":
+		return summarizeInferencePool(obj)
+	case isInferenceObjectiveGroup(group) && kind == "InferenceObjective":
+		return summarizeInferenceObjective(obj)
+	case group == leaderWorkerSetGroup && kind == "LeaderWorkerSet":
+		return summarizeLeaderWorkerSet(obj)
 	}
 
 	// Generic fallback
@@ -496,6 +520,143 @@ func summarizeGateway(obj *unstructured.Unstructured) *ResourceSummary {
 	return s
 }
 
+// CustomResourceDefinitionSummary carries the served API identity of an
+// apiextensions.k8s.io CustomResourceDefinition. Name fields prefer
+// status.acceptedNames (what Kubernetes actually serves) over spec.names.
+type CustomResourceDefinitionSummary struct {
+	Group                 string   `json:"group,omitempty"`
+	Kind                  string   `json:"kind,omitempty"`
+	Plural                string   `json:"plural,omitempty"`
+	Scope                 string   `json:"scope,omitempty"`
+	ServedVersions        []string `json:"servedVersions,omitempty"`
+	ServedVersionsOmitted int      `json:"servedVersionsOmitted,omitempty"`
+	ShortNames            []string `json:"shortNames,omitempty"`
+	ShortNamesOmitted     int      `json:"shortNamesOmitted,omitempty"`
+}
+
+const (
+	maxCRDSummaryVersions   = 10
+	maxCRDSummaryShortNames = 10
+)
+
+func summarizeCustomResourceDefinition(obj *unstructured.Unstructured) *ResourceSummary {
+	s := &ResourceSummary{
+		Kind:      obj.GetKind(),
+		Name:      obj.GetName(),
+		Namespace: obj.GetNamespace(),
+		Age:       age(obj.GetCreationTimestamp().Time),
+	}
+
+	group, _, _ := unstructured.NestedString(obj.Object, "spec", "group")
+	scope, _, _ := unstructured.NestedString(obj.Object, "spec", "scope")
+
+	namesCond, hasNames := conditions.Find(obj, "NamesAccepted")
+	namesRejected := hasNames && namesCond.Status == "False"
+	namesIssue := ""
+	if namesRejected {
+		namesIssue = namesCond.Reason
+		if namesIssue == "" {
+			namesIssue = "NamesNotAccepted"
+		}
+	}
+
+	// Read kind/plural/shortNames from status.acceptedNames whenever Kubernetes
+	// has populated it or rejected NamesAccepted — even if kind/plural are
+	// empty — so rejected spec.names edits are never advertised as served.
+	// Fall back to spec.names only when names have not been rejected and
+	// status.acceptedNames is absent.
+	nameSection, nameKey := "spec", "names"
+	if acceptedMap, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "acceptedNames"); namesRejected || (found && acceptedMap != nil) {
+		nameSection, nameKey = "status", "acceptedNames"
+	}
+	kind, _, _ := unstructured.NestedString(obj.Object, nameSection, nameKey, "kind")
+	plural, _, _ := unstructured.NestedString(obj.Object, nameSection, nameKey, "plural")
+
+	var shortNames []string
+	shortNamesOmitted := 0
+	if rawShort, found, _ := unstructured.NestedFieldNoCopy(obj.Object, nameSection, nameKey, "shortNames"); found {
+		if list, ok := rawShort.([]any); ok {
+			for _, item := range list {
+				sn, ok := item.(string)
+				if !ok || sn == "" {
+					continue
+				}
+				if len(shortNames) < maxCRDSummaryShortNames {
+					shortNames = append(shortNames, sn)
+				} else {
+					shortNamesOmitted++
+				}
+			}
+		}
+	}
+
+	var servedVersions []string
+	servedVersionsOmitted := 0
+	if rawVersions, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "versions"); found {
+		if versions, ok := rawVersions.([]any); ok {
+			for _, v := range versions {
+				vm, ok := v.(map[string]any)
+				if !ok {
+					continue
+				}
+				served, _ := vm["served"].(bool)
+				name, _ := vm["name"].(string)
+				if !served || name == "" {
+					continue
+				}
+				if len(servedVersions) < maxCRDSummaryVersions {
+					servedVersions = append(servedVersions, name)
+				} else {
+					servedVersionsOmitted++
+				}
+			}
+		}
+	}
+
+	if group != "" || kind != "" || plural != "" || scope != "" || len(servedVersions) > 0 || len(shortNames) > 0 {
+		s.CustomResourceDefinition = &CustomResourceDefinitionSummary{
+			Group:                 group,
+			Kind:                  kind,
+			Plural:                plural,
+			Scope:                 scope,
+			ServedVersions:        servedVersions,
+			ServedVersionsOmitted: servedVersionsOmitted,
+			ShortNames:            shortNames,
+			ShortNamesOmitted:     shortNamesOmitted,
+		}
+	}
+
+	if estCond, hasEst := conditions.Find(obj, "Established"); hasEst {
+		if estCond.Status == "True" {
+			s.Status = "Established"
+			if namesRejected {
+				s.Issue = namesIssue
+			}
+			return s
+		}
+		if namesRejected {
+			s.Status = namesIssue
+			s.Issue = namesIssue
+			return s
+		}
+		s.Status = estCond.Reason
+		if s.Status == "" {
+			s.Status = "NotEstablished"
+		}
+		if estCond.Status == "False" {
+			s.Issue = s.Status
+		}
+		return s
+	}
+	if namesRejected {
+		s.Status = namesIssue
+		s.Issue = namesIssue
+		return s
+	}
+	s.Status = extractReadyCondition(obj)
+	return s
+}
+
 func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.CrossplanePauseState) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      obj.GetKind(),
@@ -789,6 +950,7 @@ var policyTransientReasons = map[string]bool{
 // A True condition can still be qualified: partial application is not success.
 var policyQualifiedReasons = map[string]bool{
 	"PartiallyProgrammed": true,
+	"PartiallyValid":      true,
 }
 
 // policyProblem prefers the controller's reason, which names the actual

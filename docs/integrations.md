@@ -152,7 +152,7 @@ controller snapshots, with the same freshness limits as the recorded phase.
 
 | Resource | Group | Topology | Detail View | AI Summary |
 |---|---|---|---|---|
-| Canary | flagger.app | No dedicated nodes or edges; primary navigation is in Related Resources | Recorded rollout, analysis and explicit refs | Recorded outcome, suspension and target |
+| Canary | flagger.app | Drawn whether or not it has an owner, with a manages edge to the workload its `targetRef` names; a Canary at its confirmation gate reads as waiting for approval, and a collapsed namespace counts it | Recorded rollout, analysis and explicit refs | Recorded outcome, suspension and target |
 | MetricTemplate | flagger.app | No new edges | Provider and query configuration | Provider type and configuration state |
 
 **Access limitation:** existing namespace-authorized REST, YAML and MCP paths can
@@ -518,9 +518,9 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
 
 **Topology:** VPA nodes appear in the Resources view with `EdgeUses` edges to target workloads, grouped in the Scalers section alongside HPA and KEDA.
 
-**Detail View:** Target workload, update mode, per-container resource recommendations (target, lower bound, upper bound, uncapped), resource policy, and conditions.
+**Detail View:** Target workload, update mode, per-container resource recommendations (target, lower bound, upper bound, uncapped), resource policy, and conditions. Each recommendation sits under the container's declared requests, read from the target's pod template (a CloudNativePG Cluster's `spec.resources` for its `postgres` container); pods an updating VPA has resized may differ, and a target Radar can't read leaves the row out. A Pod's containers show the recommended target of the one VPA that targets the Pod's Deployment (else its direct owner, such as a StatefulSet or CloudNativePG Cluster), linking to it; with several VPAs on one owner, a conflict VPA itself refuses, none is shown.
 
-Target links use the API group in `targetRef.apiVersion`. Built-in targets without an API version use their standard group.
+Target links use the API group in `targetRef.apiVersion`. Built-in targets without an API version use their standard group. A VPA that targets a CloudNativePG `Cluster` appears under the Cluster's Related Resources, and the VPA's scale target is the Cluster; topology has no CNPG Cluster node, so there is no edge.
 
 **Problem Detection:** Alerts for unsupported configurations, missing recommendations, and low confidence scores.
 
@@ -549,7 +549,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 **GatewayClass Detail View:** Controller name, description, parameters reference, and status conditions.
 
-**HTTPRoute Detail View:** Rules with path/header matching, backend references, filters, and weights.
+**HTTPRoute Detail View:** Rules with path/header matching, backend references, filters, and weights. **Serves** names the hostnames the route actually answers when it sets none of its own or a wildcard: each route hostname intersected with the hostname of every listener it attaches to (skipping listeners that rejected it, failed, or don't admit its namespace). A name that a more specific listener on the same port takes is left out, or listed under "except" when it sits inside a served wildcard and nothing else serves it to the route; names admitted only through a namespace selector read "maybe". Each parent in Parent Status shows its own conditions with reason and message; there is no route-level Conditions section, since the conditions belong to each parent. Backend readiness is in the network trace.
 
 **GRPCRoute Detail View:** Service/method matching, backend references, and filters.
 
@@ -585,9 +585,9 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 **Request path** (top of the IngressRoute drawer): one line per rule — entry points → match → its Middlewares in order → its backends (several are joined by "/": Traefik load-balances across them by weighted round robin, it doesn't chain them) — with each backend's ready pods ("2 of 2 pods ready") and the route's TLS: the certificate's expiry when it names a Secret (Traefik loads `tls.crt` from a Secret of any type, so Radar reads an Opaque one too; "expires in 12d", amber within 14 days, red once expired), "requested from ACME resolver `le`" for a `certResolver`, and for `tls: {}` that Traefik picks the certificate from its TLS store by SNI. A route without `spec.tls` reads "No TLS declared on this route": an entry point's `http.tls` in Traefik's static configuration can still add TLS, and Radar doesn't read it. A named Secret Radar doesn't find reads amber: Traefik logs the error and serves another certificate from its store. A Middleware or backend reads **missing** only when the same evidence as the missing-reference Issue (below) proves it: a running Traefik v3 loads the route, the inventory is synced cluster-wide, and the caller may read everything behind that answer. Otherwise it reads "can't tell" — always for the legacy `traefik.containo.us` group, a `name@provider` reference, a refused cross-namespace reference, or a target namespace the caller can't see — never missing. A chain or errors Middleware that exists but leads to a missing member or errors-page Service is not marked missing itself: the step reads "references missing Middleware `ns/name`" (or the Service), and the route still gets `middleware_missing`, because Traefik drops the router either way. Ready counts come from the pods the Service selects, as the network trace counts them (a `publishNotReadyAddresses` Service counts every pod with an IP); a selectorless Service shows no count, never "0 of 0". Where the caller may list the Service, a backend `port` that matches none of its ports reads "no port N on this Service" (Traefik, v2 and v3, matches a number against `spec.ports[].port` and a name against `spec.ports[].name`, and drops the router otherwise; an ExternalName Service takes any number). The certificate's expiry is read only where the caller may list Secrets in the route's namespace, and only the expiry date leaves Radar; when Radar can't read the Secret from its cache it says whether Secrets are still loading, failed to load, or are not collected in that namespace. A Middleware step used by several IngressRoutes says "used by N routes". A Middleware that **exists** may still fail to build (for example a BasicAuth with no users on Traefik 3.6.19+/3.7.3+), which Traefik reports only in its log and dashboard. Ready counts show only for a Service Traefik routes to (not a refused cross-namespace reference) where the caller may list both Services and Pods in its namespace, and a reference's verdict only where the caller may list that kind in every namespace behind it.
 
-**Middleware drawer — Used by:** the IngressRoutes whose rules use the Middleware, each linked, counted over the routes the caller can see ("in namespaces you can view" when the caller can't see every namespace; an empty list then is not proof it is unused). Only direct references count: a route that reaches it through a chain Middleware or a `name@provider` reference isn't listed, and the drawer says so. Neither is a route in another namespace when the running Traefik that loads it refuses cross-namespace references (`allowCrossNamespace` off), since Traefik drops that route; the "used by N routes" count on the IngressRoute drawer leaves it out the same way. Middlewares an entry point adds (`entryPoints.<name>.http.middlewares` in Traefik's static configuration) aren't read, so they appear neither here nor in the request path. Routes are matched to the Middleware by namespace and name, not API group: a legacy `traefik.containo.us` route counts toward a `traefik.io` Middleware of the same name, although Traefik v3 doesn't load that group, so the list errs toward "in use". At most 200 routes are listed, without pod counts or certificates, which this drawer doesn't show.
+**Middleware drawer — Used by:** the IngressRoutes whose rules use the Middleware, each linked, counted over the routes the caller can see ("in namespaces you can view" when the caller can't see every namespace; an empty list then is not proof it is unused). Only direct references count: a route that reaches it through a chain Middleware or a `name@provider` reference isn't listed, and the drawer says so. Neither is a route in another namespace when the running Traefik that loads it refuses cross-namespace references (`allowCrossNamespace` off), since Traefik drops that route; the "used by N routes" count on the IngressRoute drawer leaves it out the same way. Middlewares an entry point adds (`entryPoints.<name>.http.middlewares` in Traefik's static configuration) aren't read, so they appear neither here nor in the request path. Routes are matched to the Middleware by namespace and name, not API group: a legacy `traefik.containo.us` route counts toward a `traefik.io` Middleware of the same name, although Traefik v3 doesn't load that group, so the list errs toward "in use". At most 200 routes are listed, without pod counts or certificates, which this drawer doesn't show. Gateway API HTTPRoutes and GRPCRoutes that run the Middleware through an `ExtensionRef` filter (Traefik's Gateway provider, `group: traefik.io`) are listed too, from the Middleware's Related Resources, which link them both ways: under Configuration on the route and Used By on the Middleware.
 
-Both read `GET /api/traefik/routes` (`?namespace=&name=[&group=]` for one IngressRoute, `?middleware=ns/name` for one Middleware's users; only `?namespaces` narrows the read), in both `traefik.io` and `traefik.containo.us`, composed from Radar's caches in one request: one row per rule with `hosts` parsed from `Host(...)`/`HostRegexp(...)`, per-kind `coverage`, and problem codes (`backend_missing`, `backend_port_missing`, `backend_not_ready`, `middleware_missing`, `cert_expired`, `cert_expiring`, `duplicate_host` for the same normalized rule on overlapping entry points in another IngressRoute). A rule of a child IngressRoute (`spec.parentRefs`, Traefik 3.6 multi-layer routing) carries its `parents`: Traefik matches it only after a parent's rule, so the request path starts it "after" the parent instead of at entry points, and it is never compared for `duplicate_host`. `usedBy` counts distinct IngressRoutes over every route the caller can see, including Middlewares a rule names on a backend (`services[].middlewares`, applied by Traefik v3); the request path does not draw those backend-level steps. The single-route and Middleware forms build full rows only for the routes they return; the plain list stops at 5,000 rows (`truncated`). On a Radar without the endpoint the drawers look as before. IngressRouteTCP/UDP are not covered.
+Both read `GET /api/traefik/routes` (`?namespace=&name=[&group=]` for one IngressRoute, `?middleware=ns/name` for one Middleware's users; only `?namespaces` narrows the read), in both `traefik.io` and `traefik.containo.us`, composed from Radar's caches in one request: one row per rule with `hosts` parsed from `Host(...)`/`HostRegexp(...)`, per-kind `coverage`, and problem codes (`backend_missing`, `backend_port_missing`, `backend_not_ready`, `middleware_missing`, `cert_expired`, `cert_expiring`, `duplicate_host` for the same normalized rule on overlapping entry points in another IngressRoute, `gateway_route_host` when an HTTPRoute or GRPCRoute the caller can read names one of the rule's `Host()` values exactly or under a wildcard, listed in `gatewayRoutes`). `gateway_route_host` is a migration hint: Radar doesn't join Gateway listeners or Traefik's static configuration to entry points, so it doesn't say which router wins; `HostRegexp` values, rules with a negation (`!`) and routes without `hostnames` aren't compared, and the Middleware form doesn't read Gateway routes. The IngressRoute drawer shows both host notes under each rule. A rule of a child IngressRoute (`spec.parentRefs`, Traefik 3.6 multi-layer routing) carries its `parents`: Traefik matches it only after a parent's rule, so the request path starts it "after" the parent instead of at entry points, and it is never compared for `duplicate_host`. `usedBy` counts distinct IngressRoutes over every route the caller can see, including Middlewares a rule names on a backend (`services[].middlewares`, applied by Traefik v3); the request path does not draw those backend-level steps. The single-route and Middleware forms build full rows only for the routes they return; the plain list stops at 5,000 rows (`truncated`). On a Radar without the endpoint the drawers look as before. IngressRouteTCP/UDP are not covered.
 
 **Resource Browser:** Smart columns show entry points, hosts (extracted from match expressions), route summaries, TLS status, and middleware counts. All 10 Traefik kinds have dedicated table columns — Middleware shows type, TraefikService shows type and targets, ServersTransport shows insecure/serverName, TLSOption shows min TLS version.
 
@@ -988,7 +988,7 @@ no card; Radar never shows zeros for a report it could not read. The status of
 all four kinds reads `Suspended` when the object carries
 `fluxcd.controlplane.io/reconcile: disabled` (they have no `spec.suspend`).
 In a ResourceSetInputProvider URL, user info, every query value and the fragment
-are redacted in its column and drawer; the YAML view and MCP show the object as stored.
+are redacted in its column and drawer; the YAML view shows the object as stored, and MCP hides the secrets it recognizes.
 
 ### ArgoCD
 
@@ -1322,7 +1322,7 @@ The driver never writes a status for a failed or pending mount, so a missing sta
 - Provider and synced Secrets (names, types and keys)
 - Pods in the namespace whose volumes name the class, with each Pod's mount state
 
-Provider `parameters` are not summarized. This is presentation only, not a redaction boundary: the YAML view and REST/MCP reads return the full object to callers who can read it.
+Provider `parameters` are not summarized. This is presentation only, not a redaction boundary: the YAML view and REST reads return the full object to callers who can read it. MCP reads hide the secrets they recognize.
 
 ### Supported CRDs
 
@@ -1979,7 +1979,7 @@ chart.
 
 ## NVIDIA GPU Operator
 
-The [NVIDIA GPU Operator](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/) manages the GPU software stack (driver, container toolkit, device plugin, DCGM) on Kubernetes.
+The [NVIDIA GPU Operator](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/) manages the GPU software stack (driver, container toolkit, device plugin, DCGM) on Kubernetes. For physical GPU inventory, sharing-mode classification, live DCGM compute and VRAM telemetry, 24h compute-quiet efficiency advisories, and NVSentinel/kubelet fault diagnosis, see the [GPUs Workspace](gpus.md), [GPU Telemetry (DCGM)](gpu-telemetry.md), and [Node Health Monitor Faults](nodes.md#health-monitor-faults).
 
 ### What Radar Shows
 
@@ -2197,11 +2197,24 @@ Topology, Issues, MCP summaries and `MultiNetworkPolicy` are not covered.
 
 ---
 
-## GPU & Batch Ecosystem (basic support)
+## GPU, Batch & Inference Ecosystem
 
-The baseline for the GPU scheduling, batch, and inference-serving ecosystem is **status badges, smart table columns, status filters, and sidebar grouping** for every kind below. Kueue Workloads, LocalQueues and ClusterQueues also have native detail views for admission evidence, quota accounting and policy. JobSet `v1alpha2` has typed definition and lifecycle detail plus contextual execution drilldown through controller-owned member Jobs, their Pods, logs, and activity, and is drawn in Topology as the root of its member Jobs and Pods. Other kinds use the standard spec/status renderer; selected resources also provide structured REST/MCP context as described below.
+Radar supports GPU scheduling, distributed training, and inference-serving CRDs with **status badges, smart table columns, status filters, and sidebar grouping** across every kind below, plus native detail views, Issues, Topology, and REST/MCP context for **Kueue**, **KubeRay**, **KServe**, and **JobSet**:
 
-These integrations expose resource state and selected admission/execution relationships, not physical GPU accounting. They do not inventory physical devices, distinguish virtual or fractional GPUs such as HAMi, measure GPU utilization, or provide a complete scheduling simulation. JobSet's current CPU/memory observations and Kueue's request-based quota accounting have different meanings and are described separately below.
+- **Kueue** (`ClusterQueue`, `LocalQueue`, `Workload`, `ResourceFlavor`, `AdmissionCheck`, plus Cluster Autoscaler `ProvisioningRequest`): native detail views for admission paths, quota accounting, and policy; pending queue position via the visibility API; Issues and Timeline admission history; reviewed **Stop / Resume** actions; and `/capacity` integration for awaiting-admission rollups and `ResourceFlavor` nominal quota vs observed node capacity ([Capacity](capacity.md#overview)).
+- **KServe** (`InferenceService`, `LLMInferenceService`): native detail drawers, tiered root-cause Issues, and bounded REST/MCP serving context for `v1beta1` `InferenceService`.
+- **KubeRay** (`RayCluster`, `RayJob`, `RayService`): native detail views, owned-Pod **Logs** tab on `RayCluster`, active/pending revision inspection on `RayService`, and REST/MCP serving context.
+- **JobSet** (`v1alpha2`): typed definition and lifecycle detail, contextual execution drilldown across controller-owned member Jobs (Pods, comparison table, logs, and activity), Topology (`JobSet → member Job → Pod`), Kueue admission cards, and REST/MCP execution context.
+- Other scheduling, batch, and model-serving kinds below use the standard spec/status renderer with curated columns, status badges, and API-group disambiguation.
+
+For hardware-level GPU inventory, utilization, and runtime telemetry across these workloads, see:
+
+- **[GPUs Workspace (`docs/gpus.md`)](gpus.md)** — unit-honest accelerator inventory across exclusive GPUs, MIG slices, time-slicing, MPS, HAMi, DRA, and non-GPU accelerators (Neuron, TPU, Gaudi), plus reviewed GPU node Cordon/Uncordon/Drain and Kueue Stop/Resume actions.
+- **[GPU Telemetry (`docs/gpu-telemetry.md`)](gpu-telemetry.md)** — live DCGM compute & VRAM metrics (dual-schema OpenMetrics + legacy), 24h compute-quiet efficiency advisories (enabled by default), and MCP `include=gpu,gpu-advisory`.
+- **[LLM Serving Metrics (`docs/workload-metrics.md`)](workload-metrics.md#llm-serving-metrics-vllm--sglang)** — vLLM and SGLang KV/token cache occupancy, waiting queues, and TTFT p50/p95 on the Workload **Metrics** tab.
+- **[Node Health Monitor Faults (`docs/nodes.md`)](nodes.md#health-monitor-faults)** — NVSentinel, EKS, AKS, and kubelet `ResourceHealthStatus` per-device faults.
+
+The CRD views below report Kubernetes resource state and admission/execution relationships rather than simulating a scheduler: Kueue's request-based quota accounting remains distinct from observed hardware capacity ([compared side-by-side in Capacity](capacity.md#overview)) and from measured DCGM utilization ([GPU Telemetry](gpu-telemetry.md)), and JobSet's current CPU/memory observations remain separate from declared extended-resource requests.
 
 ### Kueue + Cluster Autoscaler
 
@@ -2326,7 +2339,7 @@ names. Radar never derives position from timestamps or resource list order.
 
 #### Stop and Resume a Workload
 
-A Kueue Workload's page offers **Stop** while it is active and **Resume** while
+A Kueue Workload's page — and any Kueue-backed row in `/gpus/workloads` — offers **Stop** while it is active and **Resume** while
 it is stopped, as `kueuectl stop workload` and `kueuectl resume workload` do:
 the only write is `spec.active` (`false` to stop, `true` to resume) on the
 Workload. Kueue then evicts an admitted Workload and suspends its Job, and keeps
@@ -2339,6 +2352,10 @@ write is bound to the Workload the user reviewed. The button appears only when
 the caller may `get` and `patch` that Workload, and not on a finished or
 deleting Workload; Radar refuses both actions on one, including when it
 finishes after the preview.
+
+#### Capacity integration
+
+On clusters with Kueue installed, `/capacity` surfaces both **Kueue admission** (workloads actively awaiting admission, blocked/on-hold workloads, and admitted workloads with pending Pods) and **Kueue ResourceFlavor vs node capacity** (comparing each `ResourceFlavor`'s ClusterQueue nominal quota against the observed `status.allocatable` of label-matched nodes, highlighting overlapping flavor selectors and undeclared permanent node taints). See [Capacity Overview](capacity.md#overview).
 
 ### KubeRay
 
@@ -2418,30 +2435,59 @@ and MCP; incremental Gateway traffic shifting is outside that lane's proof.
 
 ### KServe
 
-| Resource | Group | Status source |
-|----------|-------|---------------|
-| InferenceService | `serving.kserve.io/v1beta1` | Ready condition + modelStatus.transitionStatus |
-| ServingRuntime / ClusterServingRuntime | `serving.kserve.io/v1alpha1` | spec.disabled |
-| InferenceGraph | `serving.kserve.io/v1alpha1` | Ready condition |
-| TrainedModel | `serving.kserve.io/v1alpha1` | Ready condition |
-| LLMInferenceService | `serving.kserve.io` (v1alpha2, v1alpha1) | Ready / aggregate conditions |
+| Resource | Group | Status source | Detail View |
+|----------|-------|---------------|-------------|
+| InferenceService | `serving.kserve.io/v1beta1` | Ready condition + modelStatus.transitionStatus | Native |
+| LLMInferenceService | `serving.kserve.io` (v1alpha2, v1alpha1) | Ready / tiered root-cause conditions | Native |
+| ServingRuntime / ClusterServingRuntime | `serving.kserve.io/v1alpha1` | spec.disabled | Generic |
+| InferenceGraph | `serving.kserve.io/v1alpha1` | Ready condition | Generic |
+| TrainedModel | `serving.kserve.io/v1alpha1` | Ready condition | Generic |
 
-For `serving.kserve.io/v1beta1` InferenceServices, REST AI detail and MCP
-`get_resource` include a bounded serving summary: reported mode/runtime names,
-predictor model transitions and failure evidence, Knative revisions and configured
-traffic, and Standard-mode canaries. Absent facts remain unreported, not healthy
-or zero. A Ready root can still report a non-ready transformer.
+**InferenceService detail (`serving.kserve.io/v1beta1`):** surfaces deployment
+mode, predictor model state (`BlockedByFailedLoad` / `InvalidSpec` alerts and
+the `lastFailureInfo` retention caveat), Knative revisions and declared traffic
+splits, Standard-mode canaries, status-only links to `ServingRuntime` /
+`ClusterServingRuntime` (falling back to plain text for declared runtime names),
+and ModelMesh isolation. Because KServe copies `status.observedGeneration` from
+the last reconciled child Deployment or Knative Service rather than the
+`InferenceService`'s own `metadata.generation`, Radar never compares them as
+staleness.
 
-Per-field notes explain writer-specific limits beside the relevant raw fields.
-Their reference release is not a detected controller version. Model state and
-failure history can outlive a rollout; configured traffic and ready-copy counts
-do not prove what serves. Confirm with Pod, route and request evidence.
+**LLMInferenceService detail (`serving.kserve.io/v1alpha1`, `v1alpha2`):**
+surfaces the served model, disaggregated decode/prefill replica counts,
+plain-word parallelism, links to controller-managed router `Gateway`s,
+`HTTPRoute`s, and `InferencePool`s (`inference.networking.k8s.io`), and neutral
+informational conditions (`PerModelPathsDropped`, `DisaggregatedSetUsed`,
+`ModelExpressReady`).
 
-This reads only the root: runtime names are unverified selections. ModelMesh
-gets only mode/runtime names; LLMInferenceService and list/search summaries are
-excluded. Raw spec/status remains available. Standard-mode status has live
-v0.20.0 proof; Knative traffic and serving-old/failing-new cases use writer-derived
-fixtures, not live proof.
+**Issues:** `InferenceService` (`v1beta1`) checks `PredictorReady`,
+`TransformerReady`, `ExplainerReady`, and `CanaryPredictorReady` in addition to
+default conditions, stays exempt from stale-`observedGeneration` suppression,
+and stays quiet when intentionally stopped (`serving.kserve.io/stop: "true"`
+with `Stopped=True`). `LLMInferenceService` selects the most specific
+root-cause failing condition (`PresetsCombined` first, then leaf workload,
+scaling, tokenizer, evictor, scheduler, and router conditions, then aggregates),
+filters `WVAUnsupported`, and stays quiet on intentional stops.
+
+**REST & MCP context:** For `serving.kserve.io/v1beta1` InferenceServices, REST
+AI detail and MCP `get_resource` include a bounded serving summary: reported
+mode/runtime names, predictor model transitions and failure evidence, Knative
+revisions and configured traffic, and Standard-mode canaries. Absent facts
+remain unreported, not healthy or zero. A Ready root can still report a
+non-ready transformer. Per-field notes explain writer-specific limits beside
+the relevant raw fields; their reference release is not a detected controller
+version. Model state and failure history can outlive a rollout; configured
+traffic and ready-copy counts do not prove what serves — confirm with Pod,
+route, and request evidence. This reads only the root (runtime names are
+unverified selections); ModelMesh gets only mode/runtime names, and
+`LLMInferenceService` and list/search summaries are excluded from the MCP
+serving summary. Raw spec/status remains available. Standard-mode status has
+live v0.20.0 proof; Knative traffic and serving-old/failing-new cases use
+writer-derived fixtures, not live proof.
+
+For vLLM (`vllm:*`, `kserve_vllm:*`) and SGLang (`sglang:*`) serving metrics on
+the underlying workload's **Metrics** tab, see
+[LLM serving metrics](workload-metrics.md#llm-serving-metrics-vllm--sglang).
 
 ### Gateway API Inference Extension
 

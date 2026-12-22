@@ -1,4 +1,4 @@
-import { RESOURCE_LIST_FILTER_PARAMS } from '../components/resources/resource-utils'
+import { RESOURCE_LIST_FILTER_PARAMS } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import { RESOURCE_LIST_PATH } from './navigation'
 import { createTabStorage } from './tabStorage'
 
@@ -8,7 +8,7 @@ import { createTabStorage } from './tabStorage'
 // it is listed here. A section that isn't listed returns to its bare path.
 const REMEMBERED: Record<string, readonly string[]> = {
   resources: ['apiGroup', ...RESOURCE_LIST_FILTER_PARAMS],
-  topology: ['mode', 'group'],
+  topology: ['mode', 'group', 'domain', 'archView', 'lens'],
   timeline: ['view', 'window', 'from', 'to', 'activity', 'kinds', 'deleted', 'routine', 'pinnedOnly', 'q', 'grouping', 'sort', 'app', 'scopeNamespaces', 'time'],
   gitops: ['q', 'sync', 'health', 'project', 'automation', 'labels', 'lifecycle', 'kind'],
   applications: ['q', 'health', 'class', 'type', 'env', 'source', 'system'],
@@ -21,6 +21,9 @@ function listSearch(view: string, search: string): string {
   const params = new URLSearchParams(search)
   for (const key of [...params.keys()]) {
     if (!remembered.includes(key)) params.delete(key)
+  }
+  if (view === 'topology' && params.get('mode') === 'traffic') {
+    params.delete('mode')
   }
   const query = params.toString()
   return query ? `?${query}` : ''

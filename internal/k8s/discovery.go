@@ -212,3 +212,13 @@ func (d *ResourceDiscovery) GetKindForGVR(gvr schema.GroupVersionResource) strin
 	}
 	return d.ResourceDiscovery.GetKindForGVR(gvr)
 }
+
+// AllKindsConfirmedAbsent reports whether every kind in targets is absent from
+// a single lock-consistent discovery snapshot with complete coverage for those
+// groups. Nil discovery fails open (returns false).
+func (d *ResourceDiscovery) AllKindsConfirmedAbsent(targets ...schema.GroupKind) bool {
+	if d == nil || d.ResourceDiscovery == nil {
+		return false
+	}
+	return d.ResourceDiscovery.AllKindsConfirmedAbsent(targets...)
+}

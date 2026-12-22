@@ -169,12 +169,9 @@ type Capabilities struct {
 	// Needs names, for each capability the ceiling refused, what the operator
 	// would grant to allow it ("operate in shop"), keyed like Reasons.
 	Needs map[string]CeilingNeed `json:"needs,omitempty"`
-	// GPUAdvisory: the operator turned on the GPU efficiency advisory
-	// (RADAR_GPU_ADVISORY=on or validation). Off by default.
+	// GPUAdvisory: always true on current Radar; kept for older Hub clients
+	// that check this flag alongside features.gpuAdvisory.
 	GPUAdvisory bool `json:"gpuAdvisory,omitempty"`
-	// GPUAdvisoryValidation: RADAR_GPU_ADVISORY=validation, so the UI also
-	// shows why each GPU did not fire. Absent means it shows firing GPUs only.
-	GPUAdvisoryValidation bool `json:"gpuAdvisoryValidation,omitempty"`
 
 	// SubstrateLocalConnection allows reading and editing the saved connection on a private local Radar.
 	SubstrateLocalConnection bool `json:"substrateLocalConnection"`
@@ -223,7 +220,13 @@ type CloudConnectCapability struct {
 // here in the same change, plus an entry in web/src/api/radarFeatures.ts
 // (TestFeatureFlagsHaveFrontendGates enforces the pairing).
 type FeatureCapabilities struct {
-	HelmSourceIdentity bool `json:"helmSourceIdentity"`
+	// GET /api/architecture — heuristic business-architecture view in Topology.
+	Architecture bool `json:"architecture"`
+	// GET /api/architecture?signals=1 — opt-in Health & Changes and Entry & Policy lens signals.
+	ArchitectureSignals bool `json:"architectureSignals"`
+	// GET /api/architecture/endpoints — compact structured ingress/outbound/cloud-identity inventory.
+	ArchitectureEndpoints bool `json:"architectureEndpoints"`
+	HelmSourceIdentity    bool `json:"helmSourceIdentity"`
 	// GET /api/helm/inventory and /api/helm/inventory/{namespace}/{name}, and
 	// error_code release_read_denied on a Helm release read.
 	HelmInventory bool `json:"helmInventory"`
@@ -330,6 +333,7 @@ type FeatureCapabilities struct {
 	// GET /api/capacity carries kueueAdmission when Kueue is detected.
 	CapacityKueueAdmission  bool `json:"capacityKueueAdmission"`
 	PodFileUpload           bool `json:"podFileUpload"`           // POST /api/pods/{namespace}/{name}/files/upload
+	PodFileEdit             bool `json:"podFileEdit"`             // PUT /api/pods/{namespace}/{name}/files/content
 	Vulnerabilities         bool `json:"vulnerabilities"`         // GET /api/vulnerabilities
 	VulnerabilitiesExport   bool `json:"vulnerabilitiesExport"`   // GET /api/vulnerabilities/export
 	RuntimeAdvisoryChecks   bool `json:"runtimeAdvisoryChecks"`   // GET /api/vulnerabilities/java4shell
@@ -354,6 +358,8 @@ type FeatureCapabilities struct {
 	// GET/DELETE /api/integrations/openobserve, POST .../setup and DELETE
 	// .../cluster: local Radar's OpenObserve setup in Settings → Metrics.
 	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
+	// GET /api/integrations/openobserve/links.
+	OpenObserveLinks bool `json:"openobserveLinks"`
 	// GET /api/nodes/{name}/allocated — per-node scheduled resource requests with Pod visibility coverage.
 	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
 	// GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}.
@@ -364,6 +370,14 @@ type FeatureCapabilities struct {
 	// /api/prometheus/gpu/nodes/{name}/advisory, served only while
 	// Capabilities.GPUAdvisory is on.
 	GPUAdvisory bool `json:"gpuAdvisory"`
+	// GET /api/gpus/advisories.
+	GPUAdvisoryFleet bool `json:"gpuAdvisoryFleet"`
+	// GET /api/gpus/telemetry: live Compute and GPU memory for the /gpus
+	// Devices and Workloads tabs.
+	GPUFleetTelemetry bool `json:"gpuFleetTelemetry"`
+	// GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}: curated
+	// vLLM & SGLang serving telemetry on the Workload Metrics tab.
+	ServingMetrics bool `json:"servingMetrics"`
 
 	// Capabilities' impersonation and reasons, error_code radar_ceiling,
 	// impersonation_identity_unsupported and impersonation_unavailable, and

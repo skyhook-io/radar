@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ingressHostUsesTLS, ingressRuleTarget, routeGateways, routeHostTarget, type GatewayLookup } from './host-url'
+import { ingressHostUsesTLS, ingressRuleTarget, routeGateways, routeHostTarget, routeServedHostnames, type GatewayLookup } from './host-url'
 
 const rule = (host: string | undefined, paths: Array<{ path?: string; pathType?: string }> = [{ path: '/', pathType: 'Prefix' }]) =>
   ({ host, http: { paths } })
@@ -236,5 +236,76 @@ describe('routeGateways', () => {
   it('uses status parents for a route without parentRefs', () => {
     const r = { metadata: { namespace: 'shop' }, spec: {}, status: { parents: [{ parentRef: { name: 'default-gw', namespace: 'gw-system' } }] } }
     expect(routeGateways(r)).toEqual([{ namespace: 'gw-system', name: 'default-gw' }])
+  })
+})
+
+describe('routeServedHostnames', () => {
+  const withHosts = (hostnames: string[], parentRefs: unknown[], status?: unknown) => ({ metadata: { namespace: 'shop', name: 'web' }, spec: { parentRefs, hostnames, rules: [{}] }, status })
+  const edge = gw('shop', 'edge', [
+    listener('http', 'HTTP', 80),
+    listener('https', 'HTTPS', 443, { hostname: 'shop.example.com' }),
+    listener('wild', 'HTTPS', 8443, { hostname: '*.example.com' }),
+  ])
+
+  it('takes the listener hostname when the route names none', () => {
+    expect(routeServedHostnames(withHosts([], [{ name: 'edge', sectionName: 'https' }]), [edge])).toEqual({ hosts: ['shop.example.com'], anyHost: false, except: [], uncertain: [] })
+  })
+
+  it('serves any host on a listener without a hostname', () => {
+    expect(routeServedHostnames(withHosts([], [{ name: 'edge', sectionName: 'http' }]), [edge])).toEqual({ hosts: [], anyHost: true, except: [], uncertain: [] })
+  })
+
+  it('narrows a wildcard route hostname to a specific listener, and keeps it on a wider one', () => {
+    expect(routeServedHostnames(withHosts(['*.example.com'], [{ name: 'edge', sectionName: 'https' }]), [edge])).toEqual({ hosts: ['shop.example.com'], anyHost: false, except: [], uncertain: [] })
+    expect(routeServedHostnames(withHosts(['*.api.example.com'], [{ name: 'edge', sectionName: 'wild' }]), [edge])).toEqual({ hosts: ['*.api.example.com'], anyHost: false, except: [], uncertain: [] })
+  })
+
+  it('unions every listener the route attaches to and drops hosts no listener takes', () => {
+    const got = routeServedHostnames(withHosts(['shop.example.com', 'other.test'], [{ name: 'edge' }]), [edge])
+    expect(got).toEqual({ hosts: ['other.test', 'shop.example.com'], anyHost: false, except: [], uncertain: [] })
+    expect(routeServedHostnames(withHosts(['other.test'], [{ name: 'edge', sectionName: 'https' }]), [edge])).toEqual({ hosts: [], anyHost: false, except: [], uncertain: [] })
+  })
+
+  it('skips listeners that rejected the route', () => {
+    const rejected = { parents: [{ parentRef: { name: 'edge', sectionName: 'https' }, conditions: [{ type: 'Accepted', status: 'False' }] }] }
+    expect(routeServedHostnames(withHosts([], [{ name: 'edge', sectionName: 'https' }], rejected), [edge])).toEqual({ hosts: [], anyHost: false, except: [], uncertain: [] })
+  })
+
+  it('is undefined while a parent Gateway is unread', () => {
+    expect(routeServedHostnames(withHosts([], [{ name: 'edge' }]), [{ namespace: 'shop', name: 'edge', status: 'loading' }])).toBeUndefined()
+    expect(routeServedHostnames(withHosts([], [{ name: 'edge' }]), undefined)).toBeUndefined()
+  })
+  it('leaves out what a more specific listener on the same port takes', () => {
+    const shared = gw('shop', 'shared', [
+      listener('any', 'HTTP', 80),
+      listener('admin', 'HTTP', 80, { hostname: 'admin.example.com' }),
+      listener('wild', 'HTTP', 80, { hostname: '*.example.com' }),
+    ])
+    // The route attaches only to the wildcard listener; admin.example.com goes to its own listener.
+    expect(routeServedHostnames(withHosts(['admin.example.com', 'shop.example.com'], [{ name: 'shared', sectionName: 'wild' }]), [shared]))
+      .toEqual({ hosts: ['shop.example.com'], anyHost: false, except: [], uncertain: [] })
+    expect(routeServedHostnames(withHosts([], [{ name: 'shared', sectionName: 'wild' }]), [shared]))
+      .toEqual({ hosts: ['*.example.com'], anyHost: false, except: ['admin.example.com'], uncertain: [] })
+    expect(routeServedHostnames(withHosts([], [{ name: 'shared', sectionName: 'any' }]), [shared]))
+      .toEqual({ hosts: [], anyHost: true, except: ['*.example.com', 'admin.example.com'], uncertain: [] })
+  })
+
+  it('does not except a name another listener or parent serves to the route', () => {
+    const shared = gw('shop', 'shared', [
+      listener('any', 'HTTP', 80),
+      listener('admin', 'HTTP', 80, { hostname: 'admin.example.com' }),
+      listener('wild', 'HTTP', 80, { hostname: '*.example.com' }),
+    ])
+    expect(routeServedHostnames(withHosts([], [{ name: 'shared' }]), [shared]))
+      .toEqual({ hosts: ['*.example.com', 'admin.example.com'], anyHost: true, except: [], uncertain: [] })
+    const other = gw('shop', 'other', [listener('any', 'HTTP', 80)])
+    expect(routeServedHostnames(withHosts([], [{ name: 'shared', sectionName: 'any' }, { name: 'other' }]), [shared, other]))
+      .toEqual({ hosts: [], anyHost: true, except: [], uncertain: [] })
+  })
+
+  it('keeps hosts admitted only through a namespace selector apart', () => {
+    const selector = gw('infra', 'edge', [listener('https', 'HTTPS', 443, { hostname: 'shop.example.com', allowedRoutes: { namespaces: { from: 'Selector' } } })])
+    expect(routeServedHostnames(withHosts([], [{ name: 'edge', namespace: 'infra' }]), [selector]))
+      .toEqual({ hosts: [], anyHost: false, except: [], uncertain: ['shop.example.com'] })
   })
 })

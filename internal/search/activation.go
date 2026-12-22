@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 func objectActivation(obj runtime.Object, kind string) (map[string]any, error) {
@@ -49,6 +50,7 @@ func unstructuredActivation(u *unstructured.Unstructured, kind, group string, fi
 		}
 	}
 	m := runtime.DeepCopyJSON(rest)
+	hideFromFilter(m)
 	normalizeNumbers(m)
 	out := assembleActivation(m, kind)
 	projection, ok := trivyReportProjection(asMap(u.Object["report"]), findings)
@@ -91,8 +93,21 @@ func sanitizedActivation(obj map[string]any, kind string) map[string]any {
 		delete(obj, "data")
 		delete(obj, "stringData")
 	}
+	hideFromFilter(obj)
 	normalizeNumbers(obj)
 	return assembleActivation(obj, kind)
+}
+
+// hideFromFilter hides the secrets of obj in place: a filter that could see one
+// could be used to guess it.
+func hideFromFilter(obj map[string]any) {
+	aicontext.RedactObject(obj)
+	annotations := asMap(asMap(obj["metadata"])["annotations"])
+	for name := range appliedConfig {
+		if _, ok := annotations[name]; ok {
+			annotations[name] = aicontext.HiddenValue
+		}
+	}
 }
 
 // assembleActivation projects the copied cached object into the CEL bindings.

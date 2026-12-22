@@ -206,8 +206,12 @@ func ResolveChartScope(ctx context.Context, resolve ChartScopeResolver, req View
 	if err != nil && ctx.Err() != nil {
 		return scope, ctx.Err()
 	}
-	if err != nil && scope.State == "" {
-		return unknownViewScope(), nil
+	if err != nil {
+		if scope.State == "" {
+			scope = unknownViewScope()
+		}
+		scope.ProbeFailed = true
+		return scope, nil
 	}
 	return scope, nil
 }

@@ -27,6 +27,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--timeline-db` | `~/.radar/timeline.db` | Path to SQLite database (when using sqlite storage) |
 | `--timeline-max-size` | `1Gi` | Maximum SQLite DB + WAL size before pruning oldest events (e.g. `800Mi`, `8Gi`; `0` disables) |
 | `--history-limit` | `10000` | Maximum events to retain in timeline (memory only) |
+| `--show-secrets-in-logs` | `false` | Show logs as they are in the log viewers and their downloads. By default Radar hides the passwords, keys and tokens it recognizes there. What AI agents read, Helm hook evidence and reports made for sharing are redacted either way. Lines of a private key whose first line is not among the lines read are shown. So is a Kubernetes Secret printed as YAML where Radar reads a log line by line (streams, Velero and Substrate logs, and the logs in CloudNativePG reports), as only its last lines tell what it is |
 | `--disable-exec` | `false` | Disable pod terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP `exec_pod` |
 | `--disable-helm-write` | `false` | Disable release writes, per-release source updates, values previews and `manage_helm`; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue |
 | `--disable-self-upgrade` | `false` | Disable upgrading Radar from Radar Cloud, even when Radar's ServiceAccount may patch its own Deployment. Radar Cloud offers no one-click upgrade; upgrade with Helm. Set by the chart's `disableSelfUpgrade` |
@@ -127,12 +128,13 @@ only its own setting. Contradictory flags, or contradictory settings within the
 config file, are errors. See [MCP configuration](mcp.md#enabling--disabling) for
 examples, boolean parsing and alternate entrypoints.
 
-## Pod file uploads
+## Pod file uploads and edits
 
-The pod file browser can upload a file into the directory it shows. Uploads
-run over `pods/exec`, so they follow the exec permission rather than a switch of
-their own: anyone who can exec into a pod could already write files through the
-terminal. `--disable-exec` turns uploads off along with the terminal.
+The pod file browser can upload a file into the directory it shows, and edit a
+text file it previews. Both run over `pods/exec`, so they follow the exec
+permission rather than a switch of their own: anyone who can exec into a pod
+could already write files through the terminal. `--disable-exec` turns them off
+along with the terminal, and Radar Cloud doesn't offer them.
 
 - **Who can write.** The exec runs as the requesting user, so in auth-enabled
   mode the user's own RBAC decides. Inside the container the file is written as
@@ -155,6 +157,24 @@ terminal. `--disable-exec` turns uploads off along with the terminal.
   most four uploads run at once per Radar process, and an upload whose data
   stops arriving for two minutes is ended (408). A proxy in front of Radar may
   have a smaller request size limit of its own; raise it to allow uploads.
+
+**Editing** starts from the preview: **Edit** makes it editable, **Save** writes
+the file back through the same path as an upload (so the guarantees above hold),
+and **Cancel** puts the opened contents back.
+
+- **What can be edited.** What the preview shows: UTF-8 text up to 1 MiB, empty
+  files included. The size and text checks run again on save. The byte-order
+  mark and line endings are kept as they were. A file that mixes line endings
+  stays read-only, since the editor would rewrite them one way.
+- **Changed since you opened it.** A save carries the SHA-256 of the contents
+  that were opened. Radar re-reads the file and refuses with 409 if it no longer
+  matches, was removed, or grew past the limit. The container checks the hash
+  again just before the rename, where `sha256sum` exists. Only the instant
+  between that last check and the rename is left uncovered. On a 409 the editor
+  keeps your edits.
+- **Unsaved changes.** Leaving the file with unsaved edits (back, Escape, a
+  breadcrumb, closing the browser) asks before discarding them. Closing or
+  reloading the browser tab shows the browser's own warning.
 
 Changes apply to the running container only and are lost when it is recreated,
 unless they land on a volume that outlives it.
@@ -427,6 +447,7 @@ below describe that installation-scoped behavior.
   "noBrowser": false,
   "noVersionCheck": false,
   "disableAutoPortForward": false,
+  "showSecretsInLogs": false,
   "browser": "",
   "timelineStorage": "memory",
   "timelineDbPath": "~/.radar/timeline.db",
@@ -458,6 +479,7 @@ All fields are optional — omitted fields use built-in defaults.
 | `noBrowser` | Don't auto-open browser |
 | `noVersionCheck` | Disable automatic version checks; Desktop's manual Check for Updates remains available |
 | `disableAutoPortForward` | Never open a port-forward on Radar's own initiative (same as `--disable-auto-port-forward`) |
+| `showSecretsInLogs` | Show logs in the log viewers with the passwords, keys and tokens in them (same as `--show-secrets-in-logs`). AI agents and reports still get them hidden |
 | `browser` | Browser for automatic launch (same as `--browser`; on macOS, app names like `Google Chrome` are supported) |
 | `timelineStorage` | `memory`, `sqlite`, or `postgres` |
 | `timelineDbPath` | Path to SQLite database (sqlite only) |
@@ -1014,6 +1036,24 @@ by its kube-system namespace UID:
 Changing the address or organization removes the saved matches, since they
 describe another organization's data.
 
+**Links to logs and traces.** On a cluster that uses OpenObserve, Pods,
+Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs and CronJobs link to
+OpenObserve: **Last 24 hours in OpenObserve** with the logs, which for a
+workload includes Pods that are gone, and **OpenObserve traces** next to the
+name, for the last hour. Each opens a new tab, filtered to that workload in
+this cluster. You sign in to OpenObserve as yourself; Radar doesn't pass on its
+token. The links open the `default` log and trace streams, where OpenObserve's
+collector writes. A link is missing when its stream doesn't exist, or lacks the
+fields that tell the cluster, namespace and workload apart. The logs link is
+also missing when the cluster sent no logs in the last 15 minutes, and the
+traces link when the workload sent no traces in the last hour. To check, Radar
+searches each stream once for the whole cluster, reading one timestamp from the
+logs and the names of the workloads and Pods that sent traces. It keeps the
+answer for up to an hour, and searches again after 10 minutes when the answer
+hides the link. If the search fails, the link stays. On a cluster matched by
+name, the logs and traces must carry the name under the same label, and rows
+that carry another cluster's ID are left out.
+
 **Matching.** Radar finds each cluster by its kube-system namespace UID. It
 looks for that UID in a `radar_cluster_uid` label (Prometheus remote write) or
 in the OpenObserve collector's `k8s_cluster_uid`. When neither is there,
@@ -1517,9 +1557,9 @@ say what it means.
   under Autoscaler, isn't listed again.
 - **The resources topology**, as a dotted teal edge with the rule's label. A
   namespaced CRD object is drawn when it links to something already drawn, up
-  to 50 per kind, and only when CRDs are shown. The traffic view doesn't draw
-  these links yet, and neither does the resources topology for a rule whose
-  source is a built-in kind such as a Deployment.
+  to 50 per kind, and only when CRDs are shown. The resources topology doesn't
+  draw these links for a rule whose source is a built-in kind such as a
+  Deployment.
 - **The AI resource context and MCP tools**, as `ruleReferences` on the source
   and `ruleReferrers` on the target, each with the rule's `label`.
 

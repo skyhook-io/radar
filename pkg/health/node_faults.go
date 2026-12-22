@@ -1,6 +1,7 @@
 package health
 
 import (
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -90,4 +91,36 @@ func NodeFaults(node *corev1.Node) []NodeFault {
 		faults = append(faults, NodeFault{NodeFaultCondition: known, Reason: cond.Reason, Message: cond.Message, Since: cond.LastTransitionTime.Time})
 	}
 	return faults
+}
+
+const (
+	// nvsentinelQuarantineAnnotation is how NVSentinel's runbook tells its own
+	// quarantine from anyone else's cordon or taint. Its cordon-by label is not
+	// used: the prefix is configurable and the label may outlive an uncordon.
+	nvsentinelQuarantineAnnotation = "quarantineHealthEvent"
+	// nvsentinelDryRunAnnotation marks a quarantine NVSentinel only recorded:
+	// in dry-run it neither cordons nor drains.
+	nvsentinelDryRunAnnotation = "quarantineHealthEventDryRun"
+	// nvsentinelStateLabel records NVSentinel's drain lifecycle state.
+	nvsentinelStateLabel = "dgxc.nvidia.com/nvsentinel-state"
+)
+
+// NVSentinelQuarantineActive reports whether NVSentinel currently holds the
+// node in quarantine (by cordon, taint, or both). An empty or "[]" value is no
+// quarantine, and a dry run neither cordons nor drains.
+func NVSentinelQuarantineActive(annotations map[string]string) bool {
+	v := strings.TrimSpace(annotations[nvsentinelQuarantineAnnotation])
+	return v != "" && v != "[]" && annotations[nvsentinelDryRunAnnotation] != "True"
+}
+
+// NVSentinelDrainOwned reports whether NVSentinel's node-drainer currently owns
+// evacuation for this node. When dgxc.nvidia.com/nvsentinel-state is
+// drain-failed (terminal) or drain-stopped (halted by a rule set), NVSentinel
+// is no longer draining the node and its runbook expects manual draining.
+func NVSentinelDrainOwned(annotations, labels map[string]string) bool {
+	if !NVSentinelQuarantineActive(annotations) {
+		return false
+	}
+	state := strings.TrimSpace(labels[nvsentinelStateLabel])
+	return state != "drain-failed" && state != "drain-stopped"
 }

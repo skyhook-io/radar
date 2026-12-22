@@ -93,6 +93,7 @@ const (
 	ActionPodExec              ActionID = "core/Pod/exec"
 	ActionPodDebug             ActionID = "core/Pod/debug"
 	ActionPodUploadFile        ActionID = "core/Pod/upload-file"
+	ActionPodEditFile          ActionID = "core/Pod/edit-file"
 	ActionPodSaveFile          ActionID = "core/Pod/save-file"
 	ActionSecretReveal         ActionID = "core/Secret/reveal"
 	ActionPodRevealEnvironment ActionID = "core/Pod/reveal-environment"
@@ -262,10 +263,11 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyNode, nodeTarget, "debug"),
 		catalogEntry(FamilyNode, nodeTarget, "debug-cleanup"),
 
-		// Pod interactive, debug, file, env, and port-forward sessions (7) + Pod eviction (1).
+		// Pod interactive, debug, file, env, and port-forward sessions (8) + Pod eviction (1).
 		catalogEntry(FamilyPodSession, podTarget, "exec"),
 		catalogEntry(FamilyPodSession, podTarget, "debug"),
 		catalogEntry(FamilyPodSession, podTarget, "upload-file"),
+		catalogEntry(FamilyPodSession, podTarget, "edit-file"),
 		catalogEntry(FamilyPodSession, podTarget, "save-file"),
 		catalogEntry(FamilyPodSession, podTarget, "reveal-environment"),
 		catalogEntry(FamilyPodSession, podTarget, "port-forward"),

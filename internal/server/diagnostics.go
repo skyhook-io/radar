@@ -683,5 +683,6 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		snap.Errors = errs
 	}
 
-	s.writeJSON(w, snap)
+	// People copy this into public bug reports, and errors can quote anything.
+	s.writeRedactedJSON(w, snap)
 }

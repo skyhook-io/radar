@@ -474,7 +474,7 @@ collections:
   gatewayApi: ["gateway.networking.k8s.io", "gateway.networking.x-k8s.io"]
   gcpMonitoring: ["monitoring.googleapis.com"]
   grafana: ["monitoring.grafana.com", "tempo.grafana.com", "loki.grafana.com", "grafana.integreatly.org"]
-  inferenceGateway: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai"]
+  inferenceGateway: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai", "agentgateway.dev", "kubeai.org"]
   istio: ["networking.istio.io", "security.istio.io"]
   jobset: ["jobset.x-k8s.io"]
   k3sHelm: ["helm.cattle.io"]
@@ -533,6 +533,9 @@ collections:
 # role reads "*" (Trivy). A kind in neither list is outside the ceiling. Each
 # group renders when its collection (collections, above) is on.
 credentialKinds:
+  agentgateway.dev:
+    credential: ["agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"]
+    other: []
   api.kagent.dev:
     credential: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
     other: ["agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"]

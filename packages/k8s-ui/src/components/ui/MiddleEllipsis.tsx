@@ -25,6 +25,53 @@ import { useEffect, useRef, useState } from 'react'
 
 const ELLIPSIS = '…'
 
+// Single shared offscreen Canvas 2D context for text measurement.
+// Creating a new canvas per MiddleEllipsis instance allocates a full
+// CanvasRenderingContext2D + Blink/WebKit HarfBuzz/PlainText font cache
+// (~25–30 KiB native heap each — 200+ instances on Home = ~5–6 MiB).
+// Cache only a live, non-null context so a transient failure (or a jsdom
+// worker before a test mocks getContext) retries on the next mount.
+let sharedMeasureCtx: CanvasRenderingContext2D | null = null
+function getMeasureCtx(): CanvasRenderingContext2D | null {
+  if (sharedMeasureCtx && !sharedMeasureCtx.isContextLost?.()) {
+    return sharedMeasureCtx
+  }
+  sharedMeasureCtx = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')
+  return sharedMeasureCtx
+}
+
+// Single shared ResizeObserver across all MiddleEllipsis instances.
+const resizeCallbacks = new WeakMap<Element, () => void>()
+let sharedResizeObserver: ResizeObserver | null = null
+let sharedResizeObserverCtor: typeof ResizeObserver | null = null
+function observeResize(el: Element, cb: () => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {}
+  // Recreate if the global constructor changed (e.g. shared jsdom test workers stubbing ResizeObserver).
+  if (!sharedResizeObserver || sharedResizeObserverCtor !== ResizeObserver) {
+    sharedResizeObserverCtor = ResizeObserver
+    sharedResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        try {
+          resizeCallbacks.get(entry.target)?.()
+        } catch (err) {
+          // Isolate per-instance callback errors so one failing listener
+          // (e.g. onTruncatedChange) cannot skip sibling resize updates.
+          if (typeof reportError === 'function') reportError(err)
+          else console.error(err)
+        }
+      }
+    })
+  }
+  const observer = sharedResizeObserver
+  resizeCallbacks.set(el, cb)
+  observer.observe(el)
+  return () => {
+    resizeCallbacks.delete(el)
+    // Optional call: several jsdom test stubs implement only observe() and disconnect().
+    observer.unobserve?.(el)
+  }
+}
+
 export interface MiddleEllipsisProps {
   text: string
   className?: string
@@ -51,7 +98,7 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
   useEffect(() => {
     const node = wrapperRef.current
     if (!node || typeof window === 'undefined') return
-    const ctx = document.createElement('canvas').getContext('2d')
+    const ctx = getMeasureCtx()
     if (!ctx) {
       setDisplay(text)
       return
@@ -81,13 +128,13 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
       const width = scaleX > 0 ? rawWidth / scaleX : rawWidth
       const cs = window.getComputedStyle(node)
       // Include fontStyle in the shorthand so italic faces measure correctly.
-      // If the assignment ever silently fails (malformed family quoting,
-      // exotic computed values), the browser leaves ctx.font at its previous
-      // value — on first call that's the default `10px sans-serif`, which
-      // under-measures and would cause over-truncation. Detect by reading
-      // back: if ctx.font normalised to the default but we didn't ask for
-      // it, bail to full-text render (clipped by overflow:hidden) rather
-      // than render a wrongly-truncated string.
+      // Reset to the default before assigning on the shared context: if the
+      // assignment silently fails (malformed family quoting, exotic computed
+      // values), the browser leaves ctx.font at `10px sans-serif` instead of
+      // inheriting another element's font. Detect by reading back: if ctx.font
+      // stayed at the default when we didn't ask for it, bail to full-text
+      // render (clipped by overflow:hidden) rather than over-truncate.
+      ctx.font = '10px sans-serif'
       ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
       if (ctx.font === '10px sans-serif' && cs.fontSize !== '10px') {
         setDisplay(text)
@@ -103,9 +150,7 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
     }
 
     recompute()
-    const observer = new ResizeObserver(recompute)
-    observer.observe(node)
-    return () => observer.disconnect()
+    return observeResize(node, recompute)
   }, [text, onTruncatedChange])
 
   return (

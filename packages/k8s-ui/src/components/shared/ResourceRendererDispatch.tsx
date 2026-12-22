@@ -103,6 +103,15 @@ import { getKaiQueueStatus, getKaiPodGroupStatus } from '../resources/resource-u
 import { getKaitoWorkspaceStatus, getRAGEngineStatus } from '../resources/resource-utils-kaito'
 import { getSandboxClaimStatus, getSandboxStatus, getSandboxWarmPoolStatus, getWorkerPoolStatus, isAgentSandboxExtensionResource, isAgentSandboxResource, isSubstrateResource } from '../resources/resource-utils-agent-runtimes'
 import { getNIMServiceStatus, getNIMCacheStatus, getNIMPipelineStatus } from '../resources/resource-utils-nim'
+import { getAgentgatewayBackendStatus, getAgentgatewayPolicyStatus, isAgentgatewayResource } from '../resources/resource-utils-agentgateway'
+import {
+  getDynamoComponentDeploymentStatus,
+  getDynamoGraphDeploymentStatus,
+  getKubeAIModelStatus,
+  isDynamoComponentDeployment,
+  isDynamoGraphDeployment,
+  isKubeAIModel,
+} from '../resources/resource-utils-dynamo-kubeai'
 import { getAMDDeviceConfigStatus } from '../resources/resource-utils-amd-gpu'
 import { getPyTorchJobStatus, getTFJobStatus, getMPIJobStatus, getTrainJobStatus } from '../resources/resource-utils-kubeflow-training'
 import { getBackupStatus, getRestoreStatus, getScheduleStatus, getBSLStatus, getBackupRepositoryStatus, isVeleroResource } from '../resources/resource-utils-velero'
@@ -147,12 +156,24 @@ import {
   JobSetRenderer,
   KueueWorkloadRenderer,
   RayServiceRenderer,
+  InferenceServiceRenderer,
+  LLMInferenceServiceRenderer,
+  InferencePoolRenderer,
+  InferenceObjectiveRenderer,
+  LeaderWorkerSetRenderer,
+  AgentgatewayBackendRenderer,
+  AgentgatewayPolicyRenderer,
+  DynamoGraphDeploymentRenderer,
+  DynamoComponentDeploymentRenderer,
+  KubeAIModelRenderer,
   RayClusterRenderer,
   RayJobRenderer,
   AdmissionCheckRenderer,
   ProvisioningRequestRenderer,
   LocalQueueRenderer,
   ClusterQueueRenderer,
+  KaiQueueRenderer,
+  KaiPodGroupRenderer,
   CronJobRenderer,
   CronWorkflowRenderer,
   HPARenderer,
@@ -536,6 +557,9 @@ export interface RendererOverrides {
   // HTTPRoute: host reads the parent Gateways so hostnames open with the
   // scheme their listeners serve.
   HTTPRouteRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void }>
+  // VPA: host reads the target workload so recommendations sit beside its
+  // declared requests.
+  VPARenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void }>
   PVCRenderer?: React.ComponentType<{
     data: any
     onNavigate?: (ref: ResourceRef) => void
@@ -583,7 +607,7 @@ const KNOWN_KINDS = new Set([
   'pods', 'deployments', 'statefulsets', 'daemonsets', 'replicasets',
   'services', 'endpointslices', 'ingresses', 'configmaps', 'secrets', 'jobs', 'cronjobs', 'cronworkflows',
   'jobsets',
-  'rayclusters', 'rayservices', 'rayjobs', 'workloads', 'localqueues', 'clusterqueues', 'admissionchecks', 'provisioningrequests',
+  'rayclusters', 'rayservices', 'rayjobs', 'inferenceservices', 'llminferenceservices', 'workloads', 'localqueues', 'clusterqueues', 'admissionchecks', 'provisioningrequests',
   'hpas', 'horizontalpodautoscalers', 'nodes', 'volumes', 'persistentvolumeclaims',
   'rollouts', 'analysisruns', 'analysistemplates', 'clusteranalysistemplates', 'experiments', 'certificates', 'workflows', 'persistentvolumes',
   'storageclasses', 'certificaterequests', 'clusterissuers', 'issuers',
@@ -663,6 +687,16 @@ const KNOWN_KINDS = new Set([
   'providers', 'providerconfigs',
   'compositeresourcedefinitions', 'compositions', 'compositionrevisions',
   'functions', 'configurations',
+  // KAI Scheduler (group-gated to scheduling.run.ai so Volcano Queue/PodGroup
+  // fall through cleanly to GenericRenderer).
+  'queues', 'podgroups',
+  // Gateway API Inference Extension & LeaderWorkerSet (group-gated)
+  'inferencepools', 'inferenceobjectives', 'leaderworkersets',
+  // Agentgateway (agentgateway.dev/v1alpha1), NVIDIA Dynamo (nvidia.com),
+  // and KubeAI Model (kubeai.org/v1) — all strictly group/version-gated.
+  'agentgatewaybackends', 'agentgatewaypolicies',
+  'dynamographdeployments', 'dynamocomponentdeployments',
+  'models',
 ])
 
 // Cluster topology owns resources across the core, bootstrap, control-plane,
@@ -889,8 +923,13 @@ export function ResourceRendererDispatch({
     || kind === 'objectstores' || kind === 'databases' || kind === 'publications'
     || kind === 'subscriptions' || kind === 'imagecatalogs' || kind === 'clusterimagecatalogs' || kind === 'databaseroles' || kind === 'jobsets'
     || kind === 'policies' || kind === 'rollouts' || kind === 'experiments'
-    || kind === 'rayjobs' || kind === 'rayclusters' || kind === 'rayservices' || kind === 'admissionchecks' || kind === 'provisioningrequests'
+    || kind === 'rayjobs' || kind === 'rayclusters' || kind === 'rayservices' || kind === 'inferenceservices' || kind === 'llminferenceservices' || kind === 'admissionchecks' || kind === 'provisioningrequests'
+    || kind === 'inferencepools' || kind === 'inferenceobjectives' || kind === 'leaderworkersets'
+    || kind === 'agentgatewaybackends' || kind === 'agentgatewaypolicies'
+    || kind === 'dynamographdeployments' || kind === 'dynamocomponentdeployments'
+    || kind === 'models'
     || kind === 'machines' || kind === 'machinesets' || kind === 'workloads' || kind === 'localqueues' || kind === 'clusterqueues'
+    || kind === 'queues' || kind === 'podgroups'
     || kind === 'validatingadmissionpolicies' || kind === 'validatingadmissionpolicybindings'
     || kind === 'mutatingadmissionpolicies' || kind === 'mutatingadmissionpolicybindings'
     || kind === 'certificatesigningrequests'
@@ -945,11 +984,22 @@ export function ResourceRendererDispatch({
     || (kind === 'rayjobs' && data?.apiVersion === 'ray.io/v1')
     || (kind === 'rayclusters' && data?.apiVersion === 'ray.io/v1')
     || (kind === 'rayservices' && data?.apiVersion === 'ray.io/v1')
+    || (kind === 'inferenceservices' && data?.apiVersion === 'serving.kserve.io/v1beta1')
+    || (kind === 'llminferenceservices' && ['serving.kserve.io/v1alpha1', 'serving.kserve.io/v1alpha2'].includes(data?.apiVersion))
+    || (kind === 'inferencepools' && (isApiGroup(data?.apiVersion, 'inference.networking.k8s.io') || isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io')))
+    || (kind === 'inferenceobjectives' && (isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io') || isApiGroup(data?.apiVersion, 'llm-d.ai')))
+    || (kind === 'leaderworkersets' && isApiGroup(data?.apiVersion, 'leaderworkerset.x-k8s.io'))
+    || ((kind === 'agentgatewaybackends' || kind === 'agentgatewaypolicies') && isAgentgatewayResource(data))
+    || (kind === 'dynamographdeployments' && isDynamoGraphDeployment(data))
+    || (kind === 'dynamocomponentdeployments' && isDynamoComponentDeployment(data))
+    || (kind === 'models' && isKubeAIModel(data))
     || (kind === 'jobsets' && isJobSetV1Alpha2(data))
     || (kind === 'workloads' && isApiGroup(data?.apiVersion, 'kueue.x-k8s.io'))
     || (kind === 'admissionchecks' && isKueueQueueResource(data))
     || (kind === 'provisioningrequests' && ['autoscaling.x-k8s.io/v1', 'autoscaling.x-k8s.io/v1beta1'].includes(data?.apiVersion))
     || ((kind === 'localqueues' || kind === 'clusterqueues') && isKueueQueueResource(data))
+    || (kind === 'queues' && data?.apiVersion === 'scheduling.run.ai/v2')
+    || (kind === 'podgroups' && data?.apiVersion === 'scheduling.run.ai/v2alpha2')
     || ((kind === 'validatingadmissionpolicies' || kind === 'validatingadmissionpolicybindings'
     || kind === 'mutatingadmissionpolicies' || kind === 'mutatingadmissionpolicybindings')
       && isApiGroup(data?.apiVersion, 'admissionregistration.k8s.io'))
@@ -1028,6 +1078,7 @@ export function ResourceRendererDispatch({
   const HPAComp = rendererOverrides?.HPARenderer ?? HPARenderer
   const PVCComp = rendererOverrides?.PVCRenderer ?? PVCRenderer
   const HTTPRouteComp = rendererOverrides?.HTTPRouteRenderer ?? HTTPRouteRenderer
+  const VPAComp = rendererOverrides?.VPARenderer ?? VPARenderer
   const RolloutComp = rendererOverrides?.RolloutRenderer ?? RolloutRenderer
   const ValidatingAdmissionPolicyComp = rendererOverrides?.ValidatingAdmissionPolicyRenderer ?? ValidatingAdmissionPolicyRenderer
   const MutatingAdmissionPolicyComp = rendererOverrides?.MutatingAdmissionPolicyRenderer ?? MutatingAdmissionPolicyRenderer
@@ -1113,7 +1164,7 @@ export function ResourceRendererDispatch({
           : clsx('p-4 space-y-4', renderSidebar && 'lg:flex-1 lg:min-w-0')
       )}>
         {/* Kind-specific content - delegates to modular renderers */}
-        {kind === 'pods' && <PodComp data={data} expanded={expanded} onCopy={onCopy} copied={copied} onNavigate={onNavigate} onOpenLogs={onOpenLogs} resolvedEnvFrom={resolvedEnvFrom} />}
+        {kind === 'pods' && <PodComp data={data} expanded={expanded} onCopy={onCopy} copied={copied} onNavigate={onNavigate} onOpenLogs={onOpenLogs} resolvedEnvFrom={resolvedEnvFrom} relationships={relationships} />}
         {['deployments', 'statefulsets', 'daemonsets'].includes(kind) && (
           <WorkloadComp
             kind={kind}
@@ -1136,11 +1187,23 @@ export function ResourceRendererDispatch({
         {kind === 'rayjobs' && data?.apiVersion === 'ray.io/v1' && <RayJobComp data={data} onNavigate={onNavigate} />}
         {kind === 'rayclusters' && data?.apiVersion === 'ray.io/v1' && <RayClusterComp data={data} onNavigate={onNavigate} />}
         {kind === 'rayservices' && data?.apiVersion === 'ray.io/v1' && <RayServiceComp data={data} onNavigate={onNavigate} />}
+        {kind === 'inferenceservices' && data?.apiVersion === 'serving.kserve.io/v1beta1' && <InferenceServiceRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'llminferenceservices' && ['serving.kserve.io/v1alpha1', 'serving.kserve.io/v1alpha2'].includes(data?.apiVersion) && <LLMInferenceServiceRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'inferencepools' && (isApiGroup(data?.apiVersion, 'inference.networking.k8s.io') || isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io')) && <InferencePoolRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'inferenceobjectives' && (isApiGroup(data?.apiVersion, 'inference.networking.x-k8s.io') || isApiGroup(data?.apiVersion, 'llm-d.ai')) && <InferenceObjectiveRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'leaderworkersets' && isApiGroup(data?.apiVersion, 'leaderworkerset.x-k8s.io') && <LeaderWorkerSetRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'agentgatewaybackends' && isAgentgatewayResource(data) && <AgentgatewayBackendRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'agentgatewaypolicies' && isAgentgatewayResource(data) && <AgentgatewayPolicyRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'dynamographdeployments' && isDynamoGraphDeployment(data) && <DynamoGraphDeploymentRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'dynamocomponentdeployments' && isDynamoComponentDeployment(data) && <DynamoComponentDeploymentRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'models' && isKubeAIModel(data) && <KubeAIModelRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'workloads' && isApiGroup(data?.apiVersion, 'kueue.x-k8s.io') && <KueueWorkloadComp data={data} onNavigate={onNavigate} relationships={relationships} />}
         {kind === 'admissionchecks' && isKueueQueueResource(data) && <AdmissionCheckRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'provisioningrequests' && ['autoscaling.x-k8s.io/v1', 'autoscaling.x-k8s.io/v1beta1'].includes(data?.apiVersion) && <ProvisioningRequestRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'localqueues' && isKueueQueueResource(data) && <LocalQueueComp data={data} onNavigate={onNavigate} />}
         {kind === 'clusterqueues' && isKueueQueueResource(data) && <ClusterQueueComp data={data} onNavigate={onNavigate} />}
+        {kind === 'queues' && data?.apiVersion === 'scheduling.run.ai/v2' && <KaiQueueRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'podgroups' && data?.apiVersion === 'scheduling.run.ai/v2alpha2' && <KaiPodGroupRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'jobsets' && isJobSetV1Alpha2(data) && <JobSetComp data={data} onNavigate={onNavigate} />}
         {kind === 'cronjobs' && <CronJobRenderer data={data} onNavigate={onNavigate} sourceSection={sourceSection} />}
         {kind === 'cronworkflows' && <CronWorkflowRenderer data={data} onNavigate={onNavigate} />}
@@ -1207,7 +1270,7 @@ export function ResourceRendererDispatch({
         {(kind === 'rbacassessmentreports' || kind === 'clusterrbacassessmentreports' || kind === 'infraassessmentreports' || kind === 'clusterinfraassessmentreports') && <ConfigAuditReportRenderer data={data} />}
         {kind === 'clustercompliancereports' && <ClusterComplianceReportRenderer data={data} />}
         {(kind === 'sbomreports' || kind === 'clustersbomreports') && <SbomReportRenderer data={data} />}
-        {kind === 'verticalpodautoscalers' && <VPARenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'verticalpodautoscalers' && <VPAComp data={data} onNavigate={onNavigate} />}
         {kind === 'servicemonitors' && <ServiceMonitorRenderer data={data} />}
         {kind === 'prometheusrules' && <PrometheusRuleRenderer data={data} />}
         {kind === 'podmonitors' && <PodMonitorRenderer data={data} />}
@@ -1530,6 +1593,11 @@ export function getResourceStatus(kind: string, data: any): { text: string; colo
   if (k === 'jobtemplates' && data?.apiVersion?.startsWith('flow.volcano.sh/')) return getJobTemplateStatus(data)
   if (k === 'ragengines' && data?.apiVersion?.startsWith('kaito.sh/')) return getRAGEngineStatus(data)
   if (k === 'nimservices' && data?.apiVersion?.startsWith('apps.nvidia.com/')) return getNIMServiceStatus(data)
+  if (k === 'agentgatewaybackends' && isAgentgatewayResource(data)) return getAgentgatewayBackendStatus(data)
+  if (k === 'agentgatewaypolicies' && isAgentgatewayResource(data)) return getAgentgatewayPolicyStatus(data)
+  if (k === 'dynamographdeployments' && isDynamoGraphDeployment(data)) return getDynamoGraphDeploymentStatus(data)
+  if (k === 'dynamocomponentdeployments' && isDynamoComponentDeployment(data)) return getDynamoComponentDeploymentStatus(data)
+  if (k === 'models' && isKubeAIModel(data)) return getKubeAIModelStatus(data)
   if (k === 'nimcaches' && data?.apiVersion?.startsWith('apps.nvidia.com/')) return getNIMCacheStatus(data)
   if (k === 'nimpipelines' && data?.apiVersion?.startsWith('apps.nvidia.com/')) return getNIMPipelineStatus(data)
   if (k === 'deviceconfigs' && data?.apiVersion?.startsWith('amd.com/')) return getAMDDeviceConfigStatus(data)

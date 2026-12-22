@@ -128,6 +128,7 @@ var (
 // (IsCredentialBearingDynamicGVR), the kinds edit writes. Any other kind of
 // those groups is outside the ceiling.
 var ceilingCredentialGroupKinds = map[string][]string{
+	"agentgateway.dev":               {},
 	"api.kagent.dev":                 {"agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"},
 	"aquasecurity.github.io":         {"vulnerabilityreports", "clustervulnerabilityreports", "configauditreports", "clusterconfigauditreports", "rbacassessmentreports", "clusterrbacassessmentreports", "infraassessmentreports", "clusterinfraassessmentreports", "sbomreports", "clustersbomreports", "clustercompliancereports"},
 	"clickhouse.altinity.com":        {"clickhousebackups", "clickhousebackupschedules", "clickhouserestores"},
@@ -163,13 +164,14 @@ func CeilingNeedFor(a authv1.ResourceAttributes) (CeilingNeed, bool) {
 		resource += "/" + a.Subresource
 	}
 	// A custom resource that can hold credentials follows Secrets: secrets
-	// reads it, and a write needs edit as well.
+	// reads it, and a write needs edit as well. Both are bound per namespace,
+	// so no grant allows a cluster-scoped kind or a list across namespaces.
 	if IsCredentialBearingDynamicGVR(schema.GroupVersionResource{Group: a.Group, Resource: a.Resource}) {
 		switch {
-		case a.Subresource != "":
+		case a.Subresource != "" || a.Namespace == "":
 		case a.Verb == "get" || a.Verb == "list":
 			return need(a.Namespace, CapabilitySecrets), true
-		case a.Namespace != "" && slices.Contains(ceilingWriteVerbs, a.Verb):
+		case slices.Contains(ceilingWriteVerbs, a.Verb):
 			return need(a.Namespace, CapabilityEdit, CapabilitySecrets), true
 		}
 		return CeilingNeed{}, false

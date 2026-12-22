@@ -46,7 +46,7 @@ const VERDICT_CONDITIONS = ['Accepted', 'Attached', 'Programmed'] as const
 const TRANSIENT_REASONS = new Set(['Reconciling', 'Pending'])
 
 /** A True condition can still be qualified: partial application is not success. */
-const QUALIFIED_SUCCESS_REASONS = new Set(['PartiallyProgrammed'])
+const QUALIFIED_SUCCESS_REASONS = new Set(['PartiallyProgrammed', 'PartiallyValid'])
 
 /** Conditions that mean trouble when True, mirroring the generic ladder's set. */
 const NEGATIVE_CONDITIONS = new Set(['Degraded', 'Warning'])
