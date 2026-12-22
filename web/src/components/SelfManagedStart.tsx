@@ -88,7 +88,16 @@ export function SelfManagedStart({
       </div>
       <div className="shrink-0 px-8 py-5 bg-theme-base border-t border-theme-border">
         <CloudFreePlanLine freeTier={freeTier} />
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
+          <a
+            href={signupUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap px-5 py-2 rounded-[10px] bg-emerald-500 hover:bg-emerald-400 text-emerald-950 text-[13.5px] font-bold shadow-[0_0_22px_rgba(16,185,129,0.35)] hover:shadow-[0_0_30px_rgba(16,185,129,0.5)] transition-all"
+          >
+            Create your Radar Cloud account
+            <ArrowUpRight className="w-4 h-4" />
+          </a>
           <button
             onClick={onBack}
             className="inline-flex items-center gap-1.5 whitespace-nowrap text-[12.5px] text-theme-text-secondary hover:text-theme-text-primary transition-colors"
@@ -96,15 +105,6 @@ export function SelfManagedStart({
             <ArrowLeft className="w-3.5 h-3.5" />
             Back to Radar Cloud
           </button>
-          <a
-            href={signupUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="ml-auto inline-flex items-center gap-1.5 whitespace-nowrap px-5 py-2 rounded-[10px] bg-emerald-500 hover:bg-emerald-400 text-emerald-950 text-[13.5px] font-bold shadow-[0_0_22px_rgba(16,185,129,0.35)] hover:shadow-[0_0_30px_rgba(16,185,129,0.5)] transition-all"
-          >
-            Create your Radar Cloud account
-            <ArrowUpRight className="w-4 h-4" />
-          </a>
         </div>
       </div>
     </>

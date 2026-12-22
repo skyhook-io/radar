@@ -6,7 +6,7 @@ import { PRICING_URL } from './cloudConnectHandoff'
 export function CloudFreePlanLine({ freeTier }: { freeTier?: string }) {
   const terms = freeTier?.trim().replace(/\.$/, '') || 'free to start'
   return (
-    <p className="mb-4 text-[13.5px] leading-relaxed text-theme-text-secondary">
+    <p className="mb-2.5 text-[13.5px] leading-snug text-theme-text-secondary">
       <span className="mr-2.5">
         <b className="text-[16px] font-semibold tracking-tight text-theme-text-primary">
           {terms.charAt(0).toUpperCase() + terms.slice(1)}
