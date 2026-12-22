@@ -24,6 +24,8 @@ import (
 var (
 	releasesURL = "https://releases.skyhook.io/radar/latest"
 	githubURL   = "https://api.github.com/repos/skyhook-io/radar/releases/latest"
+	// Ten is far more than the releases in a row that could lack a desktop build.
+	githubListURL = "https://api.github.com/repos/skyhook-io/radar/releases?per_page=10"
 
 	// Current is the current version of Radar, set at build time
 	Current = "dev"
@@ -82,9 +84,12 @@ type UpdateInfo struct {
 
 // githubRelease represents a GitHub release response
 type githubRelease struct {
-	TagName string `json:"tag_name"`
-	HTMLURL string `json:"html_url"`
-	Body    string `json:"body"`
+	TagName    string        `json:"tag_name"`
+	HTMLURL    string        `json:"html_url"`
+	Body       string        `json:"body"`
+	Draft      bool          `json:"draft"`
+	Prerelease bool          `json:"prerelease"`
+	Assets     []githubAsset `json:"assets"`
 	// Added by releases.skyhook.io; absent from GitHub's own response.
 	ProductHuntLaunch *launchday.Launch `json:"productHuntLaunch,omitempty"`
 }
@@ -403,9 +408,25 @@ func fetchLatestRelease(ctx context.Context, options checkOptions) *UpdateInfo {
 		}
 	}
 
-	result.LatestVersion = strings.TrimPrefix(release.TagName, "v")
-	result.ReleaseURL = release.HTMLURL
-	result.ReleaseNotes = truncateNotes(release.Body, 500)
+	latest := &release
+	if method == InstallDesktop && !IsDevelopmentBuild() {
+		// Files matter only for a release that would be offered.
+		if newer, err := isNewerVersion(release.TagName, Current); err == nil && newer {
+			latest, err = newestDesktopRelease(ctx, &release)
+			if err != nil {
+				result.Error = fmt.Sprintf("%s has no download for this desktop app yet, and looking for an earlier release failed: %v", release.TagName, err)
+				log.Printf("[version] %s", result.Error)
+				return result
+			}
+			if latest == nil {
+				return result
+			}
+		}
+	}
+
+	result.LatestVersion = strings.TrimPrefix(latest.TagName, "v")
+	result.ReleaseURL = latest.HTMLURL
+	result.ReleaseNotes = truncateNotes(latest.Body, 500)
 	// An unreleased build (git describe of a commit past a tag, a dirty tree)
 	// parses as a prerelease of its tag, so the tag would always read as newer.
 	if IsDevelopmentBuild() {

@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/Masterminds/semver/v3"
 )
 
 // githubAsset represents a single file attached to a GitHub release.
@@ -22,46 +24,144 @@ type githubAsset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 	Size               int64  `json:"size"`
+	State              string `json:"state"`
 }
 
-// githubReleaseWithAssets extends the release with asset information.
-type githubReleaseWithAssets struct {
-	TagName string        `json:"tag_name"`
-	HTMLURL string        `json:"html_url"`
-	Body    string        `json:"body"`
-	Assets  []githubAsset `json:"assets"`
-}
+// uploaded is false for a file still being uploaded or left by a failed upload.
+func (a *githubAsset) uploaded() bool { return a.State == "uploaded" }
 
-// FetchRelease fetches the latest release from GitHub including assets.
-func FetchRelease(ctx context.Context) (*githubReleaseWithAssets, error) {
-	client := &http.Client{Timeout: 15 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, "GET",
-		"https://api.github.com/repos/skyhook-io/radar/releases/latest", nil)
+// desktopChecksums is the checksums file of the desktop release assets.
+const desktopChecksums = "checksums-desktop.txt"
+
+// desktopPlatform is the platform whose desktop files are looked for.
+var desktopPlatform = struct{ os, arch string }{runtime.GOOS, runtime.GOARCH}
+
+// FetchDesktopUpdate finds the release the in-app updater should install, by
+// the same rule the update check uses to offer one, and its file for this
+// platform.
+func FetchDesktopUpdate(ctx context.Context) (*githubRelease, *githubAsset, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	var latest githubRelease
+	if err := getGitHubJSON(ctx, githubURL, &latest); err != nil {
+		return nil, nil, fmt.Errorf("fetch release: %w", err)
+	}
+	release, err := newestDesktopRelease(ctx, &latest)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, nil, err
+	}
+	if release != nil {
+		newer, err := isNewerVersion(release.TagName, Current)
+		if err != nil {
+			return nil, nil, err
+		}
+		if newer {
+			return release, FindDesktopAsset(release, desktopPlatform.os, desktopPlatform.arch), nil
+		}
+	}
+	return nil, nil, fmt.Errorf("no release newer than %s has a desktop build for %s/%s yet",
+		Current, desktopPlatform.os, desktopPlatform.arch)
+}
+
+// newestDesktopRelease returns latest when this desktop install can update to
+// it. A release is published with its CLI files first and its desktop files
+// minutes later, or never when a desktop build fails; until then it returns the
+// newest earlier stable release this install can use, or nil when there is none.
+// Nothing above latest is considered, so moving GitHub's "Latest" mark back to
+// an older release withdraws the newer one.
+func newestDesktopRelease(ctx context.Context, latest *githubRelease) (*githubRelease, error) {
+	if hasDesktopBuild(latest) {
+		return latest, nil
+	}
+	limit, err := semver.NewVersion(latest.TagName)
+	if err != nil {
+		return nil, fmt.Errorf("parse latest version %q: %w", latest.TagName, err)
+	}
+
+	var releases []githubRelease
+	if err := getGitHubJSON(ctx, githubListURL, &releases); err != nil {
+		return nil, fmt.Errorf("list releases: %w", err)
+	}
+	var best *githubRelease
+	var bestVersion *semver.Version
+	for i := range releases {
+		r := &releases[i]
+		if r.Draft || r.Prerelease || !IsReleaseVersion(r.TagName) || !hasDesktopBuild(r) {
+			continue
+		}
+		v, err := semver.NewVersion(r.TagName)
+		if err != nil || v.GreaterThan(limit) || (best != nil && !v.GreaterThan(bestVersion)) {
+			continue
+		}
+		best, bestVersion = r, v
+	}
+	found := "no recent release has one"
+	if best != nil {
+		found = "using " + best.TagName
+	}
+	log.Printf("[version] %s has no desktop build for %s/%s; %s", latest.TagName, desktopPlatform.os, desktopPlatform.arch, found)
+	return best, nil
+}
+
+// hasDesktopBuild reports whether release has the files this desktop install
+// updates with (see UpdateInfo.ManualUpdate).
+func hasDesktopBuild(release *githubRelease) bool {
+	// Uploaded after every other desktop file, and the updater can't verify a
+	// download without it.
+	if release.asset(desktopChecksums) == nil {
+		return false
+	}
+	linuxFile := func(ext string) bool {
+		return release.asset(fmt.Sprintf("radar-desktop_%s_%s_%s.%s", release.TagName, desktopPlatform.os, desktopPlatform.arch, ext)) != nil
+	}
+	switch manualUpdate {
+	case "appimage":
+		return linuxFile("AppImage")
+	case "package":
+		// Radar doesn't know which of the two it was installed from.
+		return linuxFile("deb") && linuxFile("rpm")
+	default:
+		return FindDesktopAsset(release, desktopPlatform.os, desktopPlatform.arch) != nil
+	}
+}
+
+func (r *githubRelease) asset(name string) *githubAsset {
+	for i := range r.Assets {
+		if r.Assets[i].Name == name && r.Assets[i].uploaded() {
+			return &r.Assets[i]
+		}
+	}
+	return nil
+}
+
+func getGitHubJSON(ctx context.Context, url string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("User-Agent", fmt.Sprintf("radar/%s", Current))
-
-	resp, err := client.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch release: %w", err)
+		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.Header.Get("X-RateLimit-Remaining") == "0" {
+			return fmt.Errorf("GitHub's request limit for this network was reached; try again within an hour")
+		}
+		return fmt.Errorf("GitHub API returned %d", resp.StatusCode)
 	}
-
-	var release githubReleaseWithAssets
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return nil, fmt.Errorf("decode release: %w", err)
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("decode response: %w", err)
 	}
-	return &release, nil
+	return nil
 }
 
 // FindDesktopAsset finds the desktop asset for the current OS and architecture.
 // Asset naming convention: radar-desktop_vX.Y.Z_{os}_{arch}.{ext}
-func FindDesktopAsset(release *githubReleaseWithAssets, goos, goarch string) *githubAsset {
+func FindDesktopAsset(release *githubRelease, goos, goarch string) *githubAsset {
 	// Normalize arch for asset matching
 	arch := goarch
 	if goos == "darwin" {
@@ -71,13 +171,7 @@ func FindDesktopAsset(release *githubReleaseWithAssets, goos, goarch string) *gi
 	// Linux ships several formats for one platform (.tar.gz, .deb, .rpm,
 	// .AppImage); the updater can only install the tarball.
 	if goos == "linux" {
-		name := fmt.Sprintf("radar-desktop_%s_linux_%s.tar.gz", release.TagName, arch)
-		for i := range release.Assets {
-			if release.Assets[i].Name == name {
-				return &release.Assets[i]
-			}
-		}
-		return nil
+		return release.asset(fmt.Sprintf("radar-desktop_%s_linux_%s.tar.gz", release.TagName, arch))
 	}
 
 	// Build expected prefix: radar-desktop_ (version will vary)
@@ -85,7 +179,7 @@ func FindDesktopAsset(release *githubReleaseWithAssets, goos, goarch string) *gi
 
 	for i := range release.Assets {
 		a := &release.Assets[i]
-		if strings.HasPrefix(a.Name, "radar-desktop_") && strings.Contains(a.Name, suffix) {
+		if strings.HasPrefix(a.Name, "radar-desktop_") && strings.Contains(a.Name, suffix) && a.uploaded() {
 			return a
 		}
 	}
@@ -183,22 +277,15 @@ func checksumFor(r io.Reader, assetName string) (string, error) {
 
 // VerifyChecksum downloads the checksums file from the release and verifies
 // that the given asset matches its expected SHA256 hash.
-func VerifyChecksum(ctx context.Context, release *githubReleaseWithAssets, assetPath string, assetName string) error {
-	// Find the checksums file
-	var checksumURL string
-	for _, a := range release.Assets {
-		if a.Name == "checksums-desktop.txt" {
-			checksumURL = a.BrowserDownloadURL
-			break
-		}
-	}
-	if checksumURL == "" {
-		return fmt.Errorf("release is missing checksums-desktop.txt; cannot verify download integrity")
+func VerifyChecksum(ctx context.Context, release *githubRelease, assetPath string, assetName string) error {
+	checksums := release.asset(desktopChecksums)
+	if checksums == nil {
+		return fmt.Errorf("release is missing %s; cannot verify download integrity", desktopChecksums)
 	}
 
 	// Download checksums
 	client := &http.Client{Timeout: 30 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, "GET", checksumURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", checksums.BrowserDownloadURL, nil)
 	if err != nil {
 		return fmt.Errorf("create checksum request: %w", err)
 	}

@@ -1697,13 +1697,16 @@ output) for plain text. URLs, tokens, and suggested commands remain unstyled.
 ### What Radar sends
 
 Until you connect a cluster to Cloud, Radar makes these outbound requests,
-all to Skyhook, none containing your resources, logs or events:
+none containing your resources, logs or events. They go to Skyhook unless noted:
 
 - **Update check** — to `releases.skyhook.io`, with the Radar version, OS/arch,
   install method, whether it is running locally or in-cluster, and the
   installation timestamp when Radar can determine it. Radar caches the release
   result for one hour. Development builds skip the browser relay and use
   release-only lookups when fetching release metadata.
+  Radar Desktop offers a release only once its file for your platform is
+  published. When the newest release has none, it reads Radar's public release
+  list from `api.github.com` to find the newest one that does.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
   current terms shown in it. It names which kind of setup footer the dialog
