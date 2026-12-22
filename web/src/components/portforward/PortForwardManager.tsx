@@ -35,7 +35,6 @@ import { apiFetch, useCapabilities } from '../../api/client'
 import { pluralize } from '@skyhook-io/k8s-ui'
 import { Collapse } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { LocalPortEditor } from './LocalPortEditor'
-import { forwardTarget, type ForwardScheme } from './forwardTarget'
 
 // --- Types -------------------------------------------------------------------
 
@@ -48,10 +47,27 @@ interface PortForwardSession {
   listenAddress: string
   serviceName?: string
   servicePort?: number
-  scheme?: ForwardScheme
+  /** 'tcp' means known not to be HTTP; absent means the server can't tell. */
+  scheme?: 'http' | 'https' | 'tcp'
   startedAt: string
   status: 'running' | 'stopped' | 'error'
   error?: string
+}
+
+function sessionUrl(session: PortForwardSession): string {
+  return `${session.scheme || 'http'}://localhost:${session.localPort}`
+}
+
+// Many web apps run on ports the server can't classify, so those keep the
+// browser link but copy the bare address, which works in any client.
+function canOpenInBrowser(session: PortForwardSession): boolean {
+  return session.scheme !== 'tcp'
+}
+
+function copyTarget(session: PortForwardSession): { text: string; noun: 'URL' | 'address' } {
+  return session.scheme === 'http' || session.scheme === 'https'
+    ? { text: sessionUrl(session), noun: 'URL' }
+    : { text: `localhost:${session.localPort}`, noun: 'address' }
 }
 
 function formatPortLabel(session: PortForwardSession): string {
@@ -595,14 +611,15 @@ export function PortForwardPanel() {
   const handleCopy = useCallback(
     async (session: PortForwardSession) => {
       commitInteraction()
+      const { text, noun } = copyTarget(session)
       try {
-        await navigator.clipboard.writeText(forwardTarget(session).copyText)
+        await navigator.clipboard.writeText(text)
       } catch (err) {
         // Clipboard API can reject in non-secure contexts, denied permissions, or
         // when the document isn't focused. Surface the failure — the checkmark
         // would otherwise lie to the user.
         const msg = err instanceof Error ? err.message : 'Clipboard access denied'
-        showError(`Failed to copy ${forwardTarget(session).copyNoun}`, msg)
+        showError(`Failed to copy ${noun}`, msg)
         console.error('Failed to copy forward address:', err)
         return
       }
@@ -617,9 +634,9 @@ export function PortForwardPanel() {
   )
 
   const handleOpenUrl = useCallback(
-    (url: string) => {
+    (session: PortForwardSession) => {
       commitInteraction()
-      openExternal(url)
+      openExternal(sessionUrl(session))
     },
     [commitInteraction]
   )
@@ -717,7 +734,7 @@ export function PortForwardPanel() {
           <div className="divide-y divide-theme-border">
             {activeSessions.map((session) => {
               const resourceName = session.serviceName || session.podName
-              const { copyNoun, openUrl } = forwardTarget(session)
+              const copyLabel = `Copy ${copyTarget(session).noun}`
               return (
                 <div
                   key={session.id}
@@ -860,10 +877,10 @@ export function PortForwardPanel() {
                       )}
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0">
-                      <Tooltip content={copiedId === session.id ? 'Copied!' : `Copy ${copyNoun}`} delay={300} position="bottom" disabled={!isPanelOpen}>
+                      <Tooltip content={copiedId === session.id ? 'Copied!' : copyLabel} delay={300} position="bottom" disabled={!isPanelOpen}>
                       <button
                         onClick={() => handleCopy(session)}
-                        aria-label={`Copy ${copyNoun}`}
+                        aria-label={copyLabel}
                         className="p-1 text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-hover rounded"
                       >
                         {copiedId === session.id ? (
@@ -873,10 +890,10 @@ export function PortForwardPanel() {
                         )}
                       </button>
                       </Tooltip>
-                      {openUrl && (
+                      {canOpenInBrowser(session) && (
                       <Tooltip content="Open in browser" delay={300} position="bottom" disabled={!isPanelOpen}>
                       <button
-                        onClick={() => handleOpenUrl(openUrl)}
+                        onClick={() => handleOpenUrl(session)}
                         aria-label="Open in browser"
                         className="p-1 text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-hover rounded"
                       >
