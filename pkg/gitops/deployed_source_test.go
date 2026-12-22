@@ -1400,6 +1400,8 @@ func TestFluxSourceObjectURLBucket(t *testing.T) {
 		{"schemeless credentials", "user:secret@minio.minio.svc:9000?token=secret#secret", "minio.minio.svc:9000/platform-assets"},
 		{"scheme with credentials", "https://user:secret@minio.minio.svc:9000/?token=secret#secret", "https://minio.minio.svc:9000/platform-assets"},
 		{"malformed schemeless credentials", "user:9000/secret@minio.minio.svc", ""},
+		{"credentials with an unescaped question mark", "user:12345?rest@minio.minio.svc", ""},
+		{"credentials with an unescaped slash after a scheme", "https://user:12345/rest@minio.minio.svc", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := &unstructured.Unstructured{Object: map[string]any{
