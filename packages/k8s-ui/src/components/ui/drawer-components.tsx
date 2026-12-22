@@ -12,6 +12,9 @@ import { getEffectiveResources } from '../../utils/extended-resources'
 import { getNodeFaultConditionTone } from '../../utils/node-faults'
 import { Tooltip } from './Tooltip'
 import { MiddleEllipsis } from './MiddleEllipsis'
+import { TruncatedText } from './TruncatedText'
+import { argoCDExternalLinks } from '../../utils/argocd-external-links'
+import { parseHttpUrl } from '../../utils/url-path'
 import { getKindColorClass } from '../ui/Badge'
 import { hasResourceRequirementsDiff } from '../../utils/pod-resize'
 import { Collapse, CollapseChevron, useDisclosure } from './Collapse'
@@ -662,23 +665,22 @@ export function ExternalLinksSection({ data }: { data: any }) {
   const annotations = data.metadata?.annotations
   if (!annotations) return null
 
-  const links: { label: string; url: string }[] = []
+  const links: { key: string; label: string; href: string; tooltip?: string }[] = argoCDExternalLinks(annotations)
+    .map(({ key, title, address, href }) => ({ key, label: title ?? address, href, tooltip: title && address }))
   const textProps: { label: string; value: string }[] = []
 
-  // ArgoCD external link
-  const argoLink = annotations['link.argocd.argoproj.io/external-link']
-  if (argoLink) links.push({ label: 'External Link', url: argoLink })
-
-  // a8r.io links
-  for (const [key, label] of Object.entries(A8R_LINK_KEYS)) {
-    const val = annotations[key]
-    if (val) links.push({ label, url: val })
-  }
-
-  // a8r.io text properties
   for (const [key, label] of Object.entries(A8R_TEXT_KEYS)) {
     const val = annotations[key]
     if (val) textProps.push({ label, value: val })
+  }
+
+  // a8r.io allows a name here instead of an address, such as a chat channel.
+  for (const [key, label] of Object.entries(A8R_LINK_KEYS)) {
+    const val = annotations[key]
+    if (!val) continue
+    const url = parseHttpUrl(val)
+    if (url) links.push({ key, label, href: url.href, tooltip: val })
+    else textProps.push({ label, value: val })
   }
 
   if (links.length === 0 && textProps.length === 0) return null
@@ -687,21 +689,21 @@ export function ExternalLinksSection({ data }: { data: any }) {
     <Section title={`External Info (${links.length + textProps.length})`} icon={ExternalLink} defaultExpanded>
       <div className="space-y-2">
         {textProps.map(({ label, value }) => (
-          <div key={label} className="text-sm">
+          <div key={label} className="text-sm break-words">
             <span className="text-theme-text-tertiary">{label}: </span>
             <span className="text-theme-text-primary">{value}</span>
           </div>
         ))}
-        {links.map(({ label, url }) => (
-          <div key={label} className="text-sm">
+        {links.map(({ key, label, href, tooltip }) => (
+          <div key={key} className="text-sm">
             <a
-              href={url}
+              href={href}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-blue-400 hover:text-blue-300 hover:underline inline-flex items-center gap-1"
+              className="text-accent-text hover:underline inline-flex max-w-full items-center gap-1"
             >
-              {label}
-              <ExternalLink className="w-3 h-3" />
+              <TruncatedText text={label} tooltip={tooltip} />
+              <ExternalLink className="w-3 h-3 shrink-0" aria-hidden />
             </a>
           </div>
         ))}
