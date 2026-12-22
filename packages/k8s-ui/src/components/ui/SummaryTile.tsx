@@ -1,4 +1,5 @@
 import { clsx } from 'clsx'
+import { Tooltip } from './Tooltip'
 
 export type SummaryTone = 'neutral' | 'success' | 'warning' | 'error' | 'info'
 
@@ -11,6 +12,7 @@ export function SummaryTile({
   phoneLabel,
   value,
   tone = 'neutral',
+  tooltip,
   onClick,
   active = false,
   loading = false,
@@ -18,8 +20,9 @@ export function SummaryTile({
   label: string
   /** Shorter label for phones, where a row of tiles has to fit 360px. */
   phoneLabel?: string
-  value: number
+  value: number | string
   tone?: SummaryTone
+  tooltip?: string
   onClick?: () => void
   active?: boolean
   /** First fetch in flight — render a pulse instead of the value. A tile
@@ -53,15 +56,20 @@ export function SummaryTile({
   ) : (
     <div className="text-xs text-theme-text-tertiary">{label}</div>
   )
-  if (!onClick) {
-    return (
-      <div className="rounded-md border border-theme-border bg-theme-well px-3 py-2 phone:flex-1 phone:basis-0 phone:whitespace-nowrap phone:px-2 phone:py-1.5">
-        {value$}
-        {label$}
-      </div>
-    )
-  }
-  return (
+  const tile = !onClick ? (
+    <div
+      tabIndex={tooltip ? 0 : undefined}
+      role={tooltip ? 'note' : undefined}
+      aria-label={tooltip ? `${label}: ${value}. ${tooltip}` : undefined}
+      className={clsx(
+        'rounded-md border border-theme-border bg-theme-well px-3 py-2 phone:flex-1 phone:basis-0 phone:whitespace-nowrap phone:px-2 phone:py-1.5',
+        tooltip && 'cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-skyhook-500',
+      )}
+    >
+      {value$}
+      {label$}
+    </div>
+  ) : (
     <button
       type="button"
       onClick={onClick}
@@ -75,4 +83,5 @@ export function SummaryTile({
       {label$}
     </button>
   )
+  return tooltip ? <Tooltip content={tooltip}>{tile}</Tooltip> : tile
 }

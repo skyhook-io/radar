@@ -157,7 +157,7 @@ function getSyncConfig(sync: SyncStatus) {
     case 'Synced':
       return { icon: CheckCircle2, color: SEVERITY_BADGE_BORDERED.success, label: 'Synced' }
     case 'OutOfSync':
-      return { icon: AlertCircle, color: SEVERITY_BADGE_BORDERED.warning, label: 'OutOfSync' }
+      return { icon: AlertCircle, color: SEVERITY_BADGE_BORDERED.warning, label: 'Out of sync' }
     case 'Reconciling':
       return { icon: Loader2, color: SEVERITY_BADGE_BORDERED.info, label: 'Syncing' }
     default:
