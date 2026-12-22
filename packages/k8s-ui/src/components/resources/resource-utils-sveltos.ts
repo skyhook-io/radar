@@ -12,16 +12,23 @@ function getProfileReconciliation(profile: any): string {
   return requested ? 'Paused' : 'Resume requested'
 }
 
-// What Sveltos recorded per feature, not a delivery verdict: that also depends
-// on conflicts and rollout position, which pkg/sveltos decides.
+// Sveltos reports a dry run as a failure carrying this message.
+const DRY_RUN_MESSAGE = 'mode is DryRun. Nothing is reconciled'
+
+// Mirrors EffectiveFeatureState in pkg/sveltos/feature.go, so a row agrees with its drawer.
+function getFeatureStatus(feature: any, dryRun: boolean): string {
+  const { status, failureMessage, consecutiveFailures } = feature
+  const failed = status === 'Failed' || status === 'FailedNonRetriable'
+  if (dryRun && failureMessage === DRY_RUN_MESSAGE && (failed || status === 'Provisioning')) return 'Dry run'
+  if (status === 'Provisioning' && failureMessage && consecutiveFailures > 0) return 'Failed · retrying'
+  if (dryRun && status === 'Provisioning') return 'Dry run'
+  return failed ? 'Failed' : status || 'Not reported'
+}
+
 function getSummaryFeatures(summary: any): string {
-  // While a dry run evaluates, Sveltos records its features as Failed or Provisioning.
-  if (summary.spec?.clusterProfileSpec?.syncMode === 'DryRun') return 'Dry run'
+  const dryRun = summary.spec?.clusterProfileSpec?.syncMode === 'DryRun'
   const features: any[] = summary.status?.featureSummaries ?? []
-  return features.map(feature => {
-    const status = feature.status === 'FailedNonRetriable' ? 'Failed' : feature.status
-    return `${feature.featureID}: ${status || 'Not reported'}`
-  }).join(', ') || '-'
+  return features.map(feature => `${feature.featureID}: ${getFeatureStatus(feature, dryRun)}`).join(', ') || '-'
 }
 
 function getSummaryProfile(summary: any): string {

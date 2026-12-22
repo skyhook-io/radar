@@ -44,6 +44,15 @@ function makeProfile(name: string, delivery?: Partial<SveltosProfileSummary['del
   return sveltosOverviewToGitOpsRow(overview)
 }
 
+it('names the whole workload on hover without repeating a line', () => {
+  const titles = (health: Parameters<typeof WorkloadHealthCell>[0]['health']) =>
+    [...renderToStaticMarkup(<WorkloadHealthCell health={health} />).matchAll(/title="([^"]*)"/g)].map(match => match[1])
+  expect(titles({ level: 'degraded', label: 'Degraded', detail: 'Deployment/health-canary/web', checked: 4, notGraded: 2 }))
+    .toEqual(['Degraded — 4 checked · 2 not graded', 'Deployment/health-canary/web — Degraded — 4 checked · 2 not graded'])
+  expect(titles({ level: 'healthy', label: 'Healthy', checked: 4, notGraded: 2 }).at(-1))
+    .toBe('4 checked · 2 not graded — Healthy')
+})
+
 it('shows a repeated workload-health reason once in the tooltip', () => {
   const html = renderToStaticMarkup(
     <WorkloadHealthCell health={{ level: 'unknown', label: 'Unknown', reason: 'not_matched', detail: 'Not matched' }} />,

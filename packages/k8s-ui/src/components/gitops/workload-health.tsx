@@ -192,7 +192,7 @@ export function WorkloadHealthCell({
   const title = ungraded || tooltipParts.size > 1 ? [...tooltipParts].join(' — ') : undefined
   const resolvedTitle = [title, scopeNote].filter(Boolean).join(' — ') || undefined
 
-  const detailTitle = compact ? supportingLine : [...new Set([supportingLine, resolvedTitle])].filter(Boolean).join(' — ')
+  const detailTitle = compact || !resolvedTitle ? supportingLine : [...new Set([supportingLine, ...tooltipParts, scopeNote])].filter(Boolean).join(' — ')
 
   if (ungraded || pending) {
     return <span className="text-xs text-theme-text-tertiary" title={resolvedTitle}>{pending ? 'Checking…' : health.reason === 'not_matched' ? 'Not matched' : '—'}</span>

@@ -29,16 +29,27 @@ describe('Sveltos list columns', () => {
     expect(getSveltosColumnValue({ apiVersion, status: {} }, 'sveltosClusters')).toBe('-')
   })
 
-  it('shows recorded feature statuses, and never a failure for a dry run', () => {
-    const summary = (syncMode: string) => ({
+  it.each([
+    ['Continuous', { status: 'Provisioned' }, 'Provisioned'],
+    ['Continuous', { status: 'Provisioning' }, 'Provisioning'],
+    ['Continuous', { status: 'Provisioning', failureMessage: 'health check failed', consecutiveFailures: 29 }, 'Failed · retrying'],
+    ['Continuous', { status: 'FailedNonRetriable', failureMessage: 'conflict' }, 'Failed'],
+    ['DryRun', { status: 'Failed', failureMessage: 'mode is DryRun. Nothing is reconciled' }, 'Dry run'],
+    ['DryRun', { status: 'Provisioning' }, 'Dry run'],
+    ['DryRun', { status: 'Failed', failureMessage: 'chart not found' }, 'Failed'],
+    ['DryRun', { status: 'Provisioning', failureMessage: 'chart not found', consecutiveFailures: 2 }, 'Failed · retrying'],
+  ])('reads a %s feature %j as %s', (syncMode, feature, want) => {
+    const summary = { apiVersion, spec: { clusterProfileSpec: { syncMode } }, status: { featureSummaries: [{ featureID: 'Helm', ...feature }] } }
+    expect(getSveltosColumnValue(summary, 'sveltosFeatures')).toBe(`Helm: ${want}`)
+  })
+
+  it('names the owning profile and the cluster of a summary', () => {
+    const summary = {
       apiVersion,
       metadata: { ownerReferences: [{ apiVersion, kind: 'ClusterProfile', name: 'podinfo' }] },
-      spec: { clusterNamespace: 'fleet', clusterName: 'spoke-a', clusterProfileSpec: { syncMode } },
-      status: { featureSummaries: [{ featureID: 'Helm', status: 'FailedNonRetriable' }, { featureID: 'Resources', status: 'Provisioned' }] },
-    })
-    expect(getSveltosColumnValue(summary('Continuous'), 'sveltosFeatures')).toBe('Helm: Failed, Resources: Provisioned')
-    expect(getSveltosColumnValue(summary('DryRun'), 'sveltosFeatures')).toBe('Dry run')
-    expect(getSveltosColumnValue(summary('DryRun'), 'sveltosProfile')).toBe('podinfo')
-    expect(getSveltosColumnValue(summary('DryRun'), 'sveltosCluster')).toBe('fleet/spoke-a')
+      spec: { clusterNamespace: 'fleet', clusterName: 'spoke-a' },
+    }
+    expect(getSveltosColumnValue(summary, 'sveltosProfile')).toBe('podinfo')
+    expect(getSveltosColumnValue(summary, 'sveltosCluster')).toBe('fleet/spoke-a')
   })
 })
