@@ -314,7 +314,7 @@ function gitOpsStatusLabel(status: GitOpsStatus): string {
   if (status.sync === 'Reconciling') return 'Syncing'
   if (status.health === 'Degraded') return 'Degraded'
   if (status.health === 'Missing') return 'Missing'
-  if (status.sync === 'OutOfSync') return 'OutOfSync'
+  if (status.sync === 'OutOfSync') return 'Out of sync'
   if (status.health === 'Progressing') return 'Progressing'
   if (status.sync === 'Synced' && status.health === 'Healthy') return 'Synced'
   if (status.sync !== 'Unknown') return status.sync

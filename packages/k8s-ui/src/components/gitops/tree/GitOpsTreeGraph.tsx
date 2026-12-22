@@ -23,6 +23,7 @@ import { clsx } from 'clsx'
 
 import type { GitOpsIssue, GitOpsResourceTree, GitOpsTreeNode, GitOpsTreeRef, HealthStatus } from '../../../types'
 import { displayKind } from '../../../types'
+import { syncStatusLabel } from '../../../types/gitops'
 import { healthToSeverity, SEVERITY_DOT, SEVERITY_TEXT } from '../../../utils/badge-colors'
 import { formatCompactAge } from '../../../utils/format'
 import { activityLapsesAt, activityTicks, nodeActivity, parseSpecDuration, type NodeActivity } from '../../../utils/node-activity'
@@ -874,7 +875,7 @@ function ActivityLine({ node, activity, now }: { node: GitOpsTreeNode; activity:
 
 export function activityPrefix(node: GitOpsTreeNode): string {
   const failing = node.health === 'Degraded' || node.health === 'Missing' ? node.health : undefined
-  return [node.sync, failing].filter(Boolean).map((part) => `${part} • `).join('')
+  return [node.sync && syncStatusLabel(node.sync), failing].filter(Boolean).map((part) => `${part} • `).join('')
 }
 
 const nodeTypes: NodeTypes = {
@@ -937,7 +938,7 @@ export function buildChips(node: GitOpsTreeNode): Array<{ label?: string; value:
   if (typeof data.generatedCount === 'number') chips.push({ label: 'artifacts', value: String(data.generatedCount) })
   // The source chain walk stopped here with more upstream; the tree's warning names where to continue.
   if (data.chainContinues === true) chips.push({ value: 'chain continues…' })
-  if (node.sync === 'OutOfSync') chips.push({ value: 'OutOfSync', tone: 'warning' })
+  if (node.sync === 'OutOfSync') chips.push({ value: syncStatusLabel(node.sync), tone: 'warning' })
   const health = treeNodeHealth(node)
   if (health === 'Degraded' || health === 'Missing') chips.push({ value: health, tone: 'danger' })
   return chips
@@ -1000,13 +1001,13 @@ export function getSubtitle(node: GitOpsTreeNode): string {
     // a state description, not an affordance.
     return 'Click to expand'
   }
-  if (node.missing) return `${node.sync ? `${node.sync} • ` : ''}Not found in cluster`
+  if (node.missing) return `${node.sync ? `${syncStatusLabel(node.sync)} • ` : ''}Not found in cluster`
   if (isNodeTerminating(node)) {
     return 'Pending deletion'
   }
   const info = node.info?.[0]?.value
   const health = node.health === 'Healthy' && info ? undefined : node.health
-  const parts = [node.sync, health, info].filter(Boolean)
+  const parts = [node.sync && syncStatusLabel(node.sync), health, info].filter(Boolean)
   if (parts.length > 0) return parts.join(' • ')
   return node.ref.namespace || ''
 }
@@ -1046,6 +1047,7 @@ function matchesQuery(node: GitOpsTreeNode, query: string): boolean {
     node.ref.namespace,
     node.ref.group,
     node.sync,
+    syncStatusLabel(node.sync ?? ''),
     treeNodeHealth(node),
   ].some(value => String(value ?? '').toLowerCase().includes(query))
 }
