@@ -24,11 +24,12 @@ func TestHPADiagnosisReadsTheTargetPodTemplate(t *testing.T) {
 			},
 		}}}}},
 	}
-	k8s.ResetResourceCache()
-	t.Cleanup(k8s.ResetResourceCache)
-	if err := k8s.InitTestResourceCache(fake.NewClientset(dep)); err != nil {
-		t.Fatal(err)
+	zero := int32(0)
+	historical := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api-old", OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "api"}}},
+		Spec:       appsv1.ReplicaSetSpec{Replicas: &zero, Template: dep.Spec.Template},
 	}
+	useTestResourceCache(t, fake.NewClientset(dep, historical))
 	target := resource.MustParse("1200m")
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api"},
@@ -52,7 +53,15 @@ func TestHPADiagnosisReadsTheTargetPodTemplate(t *testing.T) {
 		t.Errorf("missing %s: %+v", hpadiag.ReasonTargetAboveLimit, d.Reasons)
 	}
 
-	hpa.Spec.ScaleTargetRef.Name = "gone"
+	hpa.Spec.ScaleTargetRef.APIVersion = ""
+	if s := hpaDiagnosisFor(k8s.GetResourceCache(), hpa).Metrics[0].Sizing; s == nil {
+		t.Error("a target without an apiVersion is still the apps Deployment")
+	}
+	hpa.Spec.ScaleTargetRef = autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "api-old"}
+	if s := hpaDiagnosisFor(k8s.GetResourceCache(), hpa).Metrics[0].Sizing; s != nil {
+		t.Errorf("the cache keeps no resources for a historical ReplicaSet: %+v", s)
+	}
+	hpa.Spec.ScaleTargetRef = autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "gone"}
 	if s := hpaDiagnosisFor(k8s.GetResourceCache(), hpa).Metrics[0].Sizing; s != nil {
 		t.Errorf("a target that isn't cached has no sizing: %+v", s)
 	}

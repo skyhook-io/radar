@@ -118,39 +118,51 @@ describe('HPARenderer', () => {
     expect(html).not.toContain('failing')
   })
 
-  it('shows the scaling behavior, with Kubernetes defaults for an unset direction', () => {
-    const text = (data: any) => new DOMParser().parseFromString(renderToString(<HPARenderer data={data} />), 'text/html').body.textContent ?? ''
-    const html = text({ ...baseHPA, spec: { ...baseHPA.spec, behavior: {
+  const text = (data: any, hpaDiagnosis?: any) =>
+    new DOMParser().parseFromString(renderToString(<HPARenderer data={data} hpaDiagnosis={hpaDiagnosis} />), 'text/html').body.textContent ?? ''
+  const withBehavior = (behavior?: any) => text({ ...baseHPA, spec: { ...baseHPA.spec, behavior } })
+
+  it('shows the scaling behavior an HPA sets', () => {
+    const html = withBehavior({
       scaleUp: { stabilizationWindowSeconds: 0, selectPolicy: 'Max', policies: [{ type: 'Pods', value: 1, periodSeconds: 60 }] },
-      scaleDown: { stabilizationWindowSeconds: 600, policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }] },
-    } } })
-    expect(html).toContain('1 pod per 1m, stabilization none')
-    expect(html).toContain('100% per 15s, stabilization 10m')
-    expect(html).not.toContain('(Kubernetes default)')
-    const defaults = text(baseHPA)
-    expect(defaults).toContain('100% per 15s or (whichever is larger) 4 pods per 15s (Kubernetes default), stabilization none (Kubernetes default)')
-    expect(defaults).toContain('stabilization 5m (Kubernetes default)')
-    expect(defaults).toContain('(Kubernetes default)')
-    expect(text({ ...baseHPA, spec: { ...baseHPA.spec, behavior: { scaleDown: { selectPolicy: 'Disabled' } } } })).toContain('Disabled')
-    // A direction set only in part labels the fields it leaves to Kubernetes.
-    const partial = text({ ...baseHPA, spec: { ...baseHPA.spec, behavior: { scaleDown: { selectPolicy: 'Max', tolerance: '0.05' } } } })
-    expect(partial).toContain('100% per 15s (Kubernetes default), stabilization 5m (Kubernetes default), tolerance 0.05')
+      scaleDown: { stabilizationWindowSeconds: 600, selectPolicy: 'Min', policies: [{ type: 'Percent', value: 10, periodSeconds: 60 }, { type: 'Pods', value: 2, periodSeconds: 90 }] },
+    })
+    expect(html).toContain('1 pod per 1m · stabilization window none')
+    expect(html).toContain('10% per 1m or 2 pods per 90s, whichever allows less · stabilization window 10m')
+    expect(html).not.toContain('default)')
+    expect(html).not.toContain('unless changed there')
+    expect(withBehavior({ scaleDown: { selectPolicy: 'Disabled' } })).toContain('Disabled')
   })
 
-  it('sets a resource target beside the pod request and limit', () => {
-    const diagnosis: any = {
+  it('describes the rule the controller applies without spec.behavior, not the policies it would default', () => {
+    const html = withBehavior(undefined)
+    expect(html).toContain('up to double the replicas, or up to 4 if that is more (Kubernetes default) · stabilization window none (Kubernetes default)')
+    expect(html).toContain('No rate limit (Kubernetes default) · stabilization window 5m (controller default)')
+    expect(html).toContain('5m unless changed there')
+    expect(html).not.toContain('per 15s')
+  })
+
+  it('labels what the API server and the controller fill in when behavior is set in part', () => {
+    const html = withBehavior({
+      scaleUp: { stabilizationWindowSeconds: 0, selectPolicy: 'Max', policies: [{ type: 'Pods', value: 4, periodSeconds: 15 }, { type: 'Percent', value: 100, periodSeconds: 15 }] },
+      scaleDown: { selectPolicy: 'Max', policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }], tolerance: '50m' },
+    })
+    expect(html).toContain('4 pods per 15s or 100% per 15s, whichever allows more')
+    expect(html).toContain('100% per 15s · stabilization window 5m (controller default) · tolerance 5%')
+  })
+
+  it('sets a resource target beside the pod template request and limit', () => {
+    const sized = (sizing: any) => text(baseHPA, {
       state: 'limited_min', summary: 'Held at the minimum', target: {}, bounds: { min: 2, max: 4, current: 2, desired: 2 },
-      metrics: [{ type: 'Resource', name: 'cpu', current: '8m', target: '1200m', status: 'ok', sizing: { request: '100m', limit: '2', targetPerPod: '1200m', requestMultiple: 12 } }],
-    }
-    const html = renderToString(<HPARenderer data={baseHPA} hpaDiagnosis={diagnosis} />).replace(/<!-- -->/g, '')
-    expect(html).toContain('Per pod: target 1200m · request 100m · limit 2')
-    expect(html).toContain('target ≈ 12× the request')
-    expect(html).not.toContain('never reached')
-    diagnosis.metrics[0].sizing = { request: '100m', limit: '1', targetPerPod: '1200m', requestMultiple: 12, aboveLimit: true }
-    expect(renderToString(<HPARenderer data={baseHPA} hpaDiagnosis={diagnosis} />)).toContain('target at or above the limit: never reached')
-    diagnosis.metrics[0].sizing = { container: 'app', request: '100m', limitPartial: true, targetPerPod: '103m', requestMultiple: 1.03 }
-    const container = renderToString(<HPARenderer data={baseHPA} hpaDiagnosis={diagnosis} />).replace(/<!-- -->/g, '')
-    expect(container).toContain('Per container app: target 103m · request 100m · limit not set on every container')
-    expect(container).toContain('target ≈ 1.03× the request')
+      metrics: [{ type: 'Resource', name: 'cpu', current: '8m', target: '1200m', status: 'ok', sizing }],
+    })
+    const under = sized({ request: '100m', limit: '2', targetPerPod: '1200m', requestMultiple: 12 })
+    expect(under).toContain('Pod template: request 100m · limit 2')
+    expect(under).toContain('Target 1200m per pod ≈ 12× the request')
+    expect(under).not.toContain('at or above the limit')
+    expect(sized({ request: '100m', limit: '1', targetPerPod: '1200m', requestMultiple: 12, aboveLimit: true })).toContain('target at or above the limit')
+    const container = sized({ container: 'app', request: '100m', limitPartial: true, targetPerPod: '103m', requestMultiple: 1.03 })
+    expect(container).toContain('Container app in the pod template: request 100m · limit not set on every container')
+    expect(container).toContain('Target 103m per container ≈ 1.03× the request')
   })
 })

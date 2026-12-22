@@ -4,6 +4,7 @@ import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, ResourceLink, LabelSelectorDisplay, type ConditionTone } from '../../ui/drawer-components'
 import { Badge } from '../../ui/Badge'
 import { objectReferenceToResourceRef, apiVersionToGroup } from '../../../utils/navigation'
+import { parseQuantity } from '../../../utils/format'
 import type { ResourceRef } from '../../../types'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { HPADiagnosisSummary } from '../HPADiagnosisSummary'
@@ -97,8 +98,6 @@ export function HPARenderer({ data, onNavigate, hpaDiagnosis, extraSections }: H
         </Section>
       )}
 
-      <HPABehaviorSection behavior={spec.behavior} />
-
       {!hpaDiagnosis?.metrics?.length && metrics.length > 0 && (
         <Section title="Metrics" defaultExpanded contentClassName="">
           <div className="space-y-3">
@@ -141,6 +140,8 @@ export function HPARenderer({ data, onNavigate, hpaDiagnosis, extraSections }: H
         </Section>
       )}
 
+      <HPABehaviorSection behavior={spec.behavior} />
+
       <ConditionsSection conditions={status.conditions} getConditionTone={hpaConditionTone} />
 
       {extraSections}
@@ -173,26 +174,34 @@ function HPAObjectMetricSource({ object, namespace, onNavigate, showMetric = fal
 
 function HPAMetricSizingLine({ sizing }: { sizing: HPAMetricSizing }) {
   const limit = sizing.limit || (sizing.limitPartial ? 'not set on every container' : 'none')
-  const parts = [
-    sizing.targetPerPod && `target ${sizing.targetPerPod}`,
-    `request ${sizing.request || 'not set on every container'}`,
-    `limit ${limit}`,
-  ].filter(Boolean)
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-theme-text-secondary">
-      <span>{sizing.container ? `Per container ${sizing.container}` : 'Per pod'}: {parts.join(' · ')}</span>
-      {sizing.requestMultiple !== undefined && (
-        <span className="text-theme-text-tertiary">target ≈ {sizing.requestMultiple}× the request</span>
+      <span>
+        {sizing.container ? `Container ${sizing.container} in the pod template` : 'Pod template'}: request {sizing.request || 'not set on every container'} · limit {limit}
+      </span>
+      {sizing.targetPerPod && (
+        <span className="text-theme-text-tertiary">
+          Target {sizing.targetPerPod} per {sizing.container ? 'container' : 'pod'}
+          {sizing.requestMultiple !== undefined && <> ≈ {sizing.requestMultiple}× the request</>}
+        </span>
       )}
-      {sizing.aboveLimit && <Badge severity="warning" size="sm">target at or above the limit: never reached</Badge>}
+      {sizing.aboveLimit && <Badge severity="warning" size="sm">target at or above the limit</Badge>}
     </div>
   )
 }
 
-// Kubernetes' defaults for each field spec.behavior leaves unset.
+// What the API server fills in for a direction or field that a set
+// spec.behavior leaves out. Without spec.behavior the controller doesn't use
+// these policies: see UNSET_BEHAVIOR. The scale-down window is the
+// controller's own setting, which Radar can't read; 5m is its default.
 const BEHAVIOR_DEFAULTS = {
-  scaleUp: { stabilizationWindowSeconds: 0, selectPolicy: 'Max', policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }, { type: 'Pods', value: 4, periodSeconds: 15 }] },
-  scaleDown: { stabilizationWindowSeconds: 300, selectPolicy: 'Max', policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }] },
+  scaleUp: { stabilizationWindowSeconds: 0, policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }, { type: 'Pods', value: 4, periodSeconds: 15 }] },
+  scaleDown: { stabilizationWindowSeconds: 300, policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }] },
+} as const
+
+const UNSET_BEHAVIOR = {
+  scaleUp: 'At each check, up to double the replicas, or up to 4 if that is more',
+  scaleDown: 'No rate limit',
 } as const
 
 const seconds = (s: number) => (s >= 60 && s % 60 === 0 ? `${s / 60}m` : `${s}s`)
@@ -202,8 +211,19 @@ function formatPolicy(p: { type: string; value: number; periodSeconds: number })
   return `${amount} per ${seconds(p.periodSeconds)}`
 }
 
-function Defaulted() {
-  return <span className="text-theme-text-tertiary"> (Kubernetes default)</span>
+function formatPolicies(policies: readonly { type: string; value: number; periodSeconds: number }[], selectPolicy?: string): string {
+  const list = policies.map(formatPolicy).join(' or ')
+  return policies.length > 1 ? `${list}, whichever allows ${selectPolicy === 'Min' ? 'less' : 'more'}` : list
+}
+
+// Tolerance is a ratio the API server writes as a quantity: 0.05 comes back as "50m".
+function formatTolerance(tolerance: string | number): string {
+  const ratio = parseQuantity(tolerance)
+  return ratio === null ? String(tolerance) : `${Number((ratio * 100).toFixed(2))}%`
+}
+
+function Defaulted({ by = 'Kubernetes' }: { by?: string }) {
+  return <span className="text-theme-text-tertiary"> ({by} default)</span>
 }
 
 function HPABehaviorSection({ behavior }: { behavior?: any }) {
@@ -211,28 +231,30 @@ function HPABehaviorSection({ behavior }: { behavior?: any }) {
     const set = behavior?.[direction] ?? {}
     const defaults = BEHAVIOR_DEFAULTS[direction]
     const window = set.stabilizationWindowSeconds ?? defaults.stabilizationWindowSeconds
-    const select = set.selectPolicy ?? defaults.selectPolicy
-    const policies = set.policies?.length ? set.policies : defaults.policies
-    const joiner = select === 'Min' ? ' or (whichever is smaller) ' : ' or (whichever is larger) '
-    const value = select === 'Disabled' ? 'Disabled' : (
+    const value = set.selectPolicy === 'Disabled' ? 'Disabled' : (
       <span>
-        {policies.map(formatPolicy).join(joiner)}
+        {!behavior ? UNSET_BEHAVIOR[direction] : formatPolicies(set.policies?.length ? set.policies : defaults.policies, set.selectPolicy)}
         {!set.policies?.length && <Defaulted />}
-        {', '}stabilization {window > 0 ? seconds(window) : 'none'}
-        {set.stabilizationWindowSeconds === undefined && <Defaulted />}
+        {' · '}stabilization window {window > 0 ? seconds(window) : 'none'}
+        {set.stabilizationWindowSeconds === undefined && <Defaulted by={direction === 'scaleDown' ? 'controller' : undefined} />}
         {/* Unset tolerance means the controller's own setting, which Radar can't read. */}
-        {set.tolerance !== undefined && <>, tolerance {set.tolerance}</>}
+        {set.tolerance !== undefined && <> · tolerance {formatTolerance(set.tolerance)}</>}
       </span>
     )
     return <Property label={direction === 'scaleUp' ? 'Scale up' : 'Scale down'} value={value} />
   }
+  const scaleDown = behavior?.scaleDown
+  const controllerWindow = scaleDown?.selectPolicy !== 'Disabled' && scaleDown?.stabilizationWindowSeconds === undefined
   return (
     <Section title="Behavior" defaultExpanded={true}>
       <PropertyList>
         {row('scaleUp')}
         {row('scaleDown')}
       </PropertyList>
-      <div className="mt-1 text-xs text-theme-text-tertiary">The stabilization window holds a change until the recommendation has stayed there that long.</div>
+      <div className="mt-1 text-xs text-theme-text-tertiary">
+        Within its window, scaling down follows the highest recent recommendation and scaling up the lowest.
+        {controllerWindow && ' This HPA sets no scale-down window, so the cluster\'s HPA controller decides it: 5m unless changed there.'}
+      </div>
     </Section>
   )
 }

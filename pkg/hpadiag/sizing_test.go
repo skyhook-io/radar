@@ -127,3 +127,51 @@ func TestApplyPodTemplateKeepsMultiplesNearOne(t *testing.T) {
 		t.Fatalf("sizing = %+v", got)
 	}
 }
+
+func TestApplyPodTemplateMemoryUtilizationIsReadable(t *testing.T) {
+	u := int32(80)
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+		MaxReplicas: 4,
+		Metrics: []autoscalingv2.MetricSpec{{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{
+			Name: corev1.ResourceMemory, Target: autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: &u},
+		}}},
+	}}
+	pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("819Mi")},
+	}}}}
+	got := sized(hpa, pod).Metrics[0].Sizing
+	// 80% of 1Gi is 819.2Mi: the comparison uses the exact value, not the rounded text.
+	if got == nil || got.TargetPerPod != "819Mi" || got.RequestMultiple != 0.8 || !got.AboveLimit {
+		t.Fatalf("sizing = %+v", got)
+	}
+}
+
+func TestApplyPodTemplateZeroLimitIsNoLimit(t *testing.T) {
+	got := sized(cpuHPA(averageValue("100m")), &corev1.PodSpec{Containers: []corev1.Container{container("app", "0", "0")}}).Metrics[0].Sizing
+	if got == nil || got.Limit != "" || got.AboveLimit || got.RequestMultiple != 0 {
+		t.Fatalf("sizing = %+v", got)
+	}
+}
+
+func TestApplyPodTemplatePodLevelDefaults(t *testing.T) {
+	podLimit := func(v string) *corev1.ResourceRequirements {
+		return &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(v)}}
+	}
+	for _, tt := range []struct {
+		name           string
+		pod            *corev1.PodSpec
+		request, limit string
+	}{
+		{"request falls back to the pod limit", &corev1.PodSpec{Containers: []corev1.Container{container("app", "", "")}, Resources: podLimit("1")}, "1", "1"},
+		{"request falls back to what containers request", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", ""), container("log", "", "")}, Resources: podLimit("1")}, "200m", "1"},
+		{"lower container limits still cap", &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "500m")}, Resources: podLimit("2")}, "100m", "500m"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := sized(cpuHPA(averageValue("100m")), tt.pod).Metrics[0].Sizing
+			if got == nil || got.Request != tt.request || got.Limit != tt.limit || got.LimitPartial {
+				t.Fatalf("sizing = %+v", got)
+			}
+		})
+	}
+}

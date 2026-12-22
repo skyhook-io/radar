@@ -73,6 +73,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/conditions"
+	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/hpadiag"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/ownership"
@@ -3205,10 +3206,11 @@ func hpaTargetPodSpec(cache *k8s.ResourceCache, hpa *autoscalingv2.HorizontalPod
 	if cache == nil {
 		return nil
 	}
-	ref, ns := hpa.Spec.ScaleTargetRef, hpa.Namespace
-	if group := resourceid.GroupFromAPIVersion(ref.APIVersion); group != "apps" {
+	target, ok := configrefs.HPAScaleTarget(hpa)
+	if !ok || target.Ref.Group != "apps" {
 		return nil
 	}
+	ref, ns := target.Ref, hpa.Namespace
 	switch ref.Kind {
 	case "Deployment":
 		if l := cache.Deployments(); l != nil {
@@ -3224,7 +3226,8 @@ func hpaTargetPodSpec(cache *k8s.ResourceCache, hpa *autoscalingv2.HorizontalPod
 		}
 	case "ReplicaSet":
 		if l := cache.ReplicaSets(); l != nil {
-			if o, err := l.ReplicaSets(ns).Get(ref.Name); err == nil {
+			// The cache strips resources from a historical ReplicaSet's template.
+			if o, err := l.ReplicaSets(ns).Get(ref.Name); err == nil && !k8score.IsHistoricalReplicaSet(o) {
 				return &o.Spec.Template.Spec
 			}
 		}
