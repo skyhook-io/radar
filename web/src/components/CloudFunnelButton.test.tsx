@@ -37,6 +37,8 @@ let client: QueryClient
 let lane: 'driver' | 'wizard'
 let deploymentMode: 'local' | 'in-cluster'
 let selfBody: Record<string, unknown>
+// What the Hub answers with; null means it can't be reached.
+let hubInfo: { freeTier?: string; assurances?: string[] } | null
 let discovery: { connected: { namespace: string; deployment: string; clusterUrl: string }[] }
 let discoveryStatus: number
 let flowState: 'idle' | 'awaiting_approval'
@@ -51,6 +53,7 @@ beforeEach(() => {
   lane = 'driver'
   deploymentMode = 'local'
   selfBody = { ownership: 'unknown' }
+  hubInfo = {}
   discovery = { connected: [] }
   discoveryStatus = 200
   flowState = 'idle'
@@ -71,11 +74,12 @@ beforeEach(() => {
       '/api/cloud/install/status': statusBody ?? { state: flowState },
       '/api/cloud/install/discover': discoveryStatus === 200 ? discovery : { error: 'Discovery failed' },
       '/api/cloud/install/prepare': { error: 'Not connected to cluster' },
-      '/api/connect/info': {},
+      '/api/connect/info': hubInfo,
       '/api/cloud/connect/self': selfBody,
     }
     if (!(url.pathname in bodies)) throw new Error(`Unexpected request: ${input}`)
     if (url.pathname.endsWith('/prepare') && prepareReply) return prepareReply.promise
+    if (url.pathname === '/api/connect/info' && !hubInfo) throw new TypeError('Failed to fetch')
     const status = url.pathname.endsWith('/prepare') ? 503 : url.pathname.endsWith('/discover') ? discoveryStatus : 200
     return new Response(JSON.stringify(bodies[url.pathname]), { status })
   }))
@@ -343,6 +347,78 @@ describe('Cloud connect preparation progress', () => {
   })
 })
 
+describe('Cloud dialog free-plan line', () => {
+  const served = {
+    freeTier: 'free up to 7 widgets',
+    assurances: ['Secure outbound-only tunnel', 'Free up to 7 widgets, no card required'],
+  }
+  const text = () => document.body.textContent ?? ''
+  const count = (needle: string) => text().toLowerCase().split(needle.toLowerCase()).length - 1
+  // Collapsed content stays mounted but inert, so only these are on screen.
+  const shownPricingLinks = () =>
+    Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href="https://radarhq.io/pricing"]')).filter((a) => !a.closest('[inert]'))
+  const line = () => shownPricingLinks()[0]?.closest('p')?.textContent
+  const infoSettled = () => until(() => expect(client.getQueryCache().findAll({ queryKey: ['cloud-connect-info'] }).at(-1)?.state.status).toMatch(/success|error/))
+
+  it("states the Hub's terms once, beside a pricing link that needs no expanding", async () => {
+    hubInfo = served
+    connection.state = 'connected'
+    await openDialog()
+    await until(() => expect(line()).toBe('Free up to 7 widgets, no card required See pricing →'))
+    expect(shownPricingLinks()).toHaveLength(1)
+    expect(shownPricingLinks()[0].target).toBe('_blank')
+    expect(count('free up to 7 widgets')).toBe(1)
+    expect(count('no card required')).toBe(1)
+    expect(text()).toContain('Secure outbound-only tunnel')
+  })
+
+  it.each([
+    ['cannot be reached', null],
+    ['predates the field', { assurances: ['Secure outbound-only tunnel', 'Free tier, no card required'] }],
+  ])('names no limit when the Hub %s', async (_when, info) => {
+    hubInfo = info
+    connection.state = 'connected'
+    await openDialog()
+    await infoSettled()
+    expect(line()).toBe('Free to start, no card required See pricing →')
+    expect(line()).not.toMatch(/\d/)
+    expect(count('no card required')).toBe(1)
+  })
+
+  it.each([
+    ['free for small teams, no credit card needed', 'Free for small teams, no credit card needed See pricing →'],
+    ['Free for small teams.', 'Free for small teams, no card required See pricing →'],
+  ])('reads naturally when the Hub words it as "%s"', async (freeTier, expected) => {
+    hubInfo = { freeTier }
+    await openDialog()
+    await until(() => expect(line()).toBe(expected))
+  })
+
+  it.each([
+    ["the Hub's terms", served, 'Free up to 7 widgets, no card required See pricing →'],
+    ['no limit when the Hub cannot be reached', null, 'Free to start, no card required See pricing →'],
+  ])('states %s for running it yourself', async (_what, info, expected) => {
+    hubInfo = info
+    await openDialog()
+    await act(async () => { button('Run Radar Cloud yourself')!.click() })
+    await until(() => expect(document.querySelector('a[href*="self-managed-signup"]')).not.toBeNull())
+    await infoSettled()
+    await until(() => expect(line()).toBe(expected))
+    expect(count('no card required')).toBe(1)
+    expect(count('free to start')).toBe(info ? 0 : 1)
+  })
+
+  it('leaves the ticks alone, without the line, for a cluster already in Radar Cloud', async () => {
+    hubInfo = served
+    connection.state = 'connected'
+    discovery.connected = [{ namespace: 'radar', deployment: 'radar', clusterUrl: 'https://cloud.example/clusters/one' }]
+    await openDialog()
+    await until(() => expect(text()).toContain('This cluster is already connected to Radar Cloud.'))
+    await until(() => expect(text()).toContain('Free up to 7 widgets, no card required'))
+    expect(shownPricingLinks()).toHaveLength(0)
+  })
+})
+
 describe('Cloud dialog opened from an in-context hint', () => {
   async function renderReady() {
     await render()
@@ -442,6 +518,7 @@ describe('Cloud dialog opened from an in-context hint', () => {
     // A feature dialog stays about the feature: no assurance ticks, so no
     // free-tier line, and nothing tucked behind a disclosure.
     expect(text).not.toContain('no card required')
+    expect(text).not.toContain('See pricing')
     expect(text).not.toContain('SOC 2')
   })
 })

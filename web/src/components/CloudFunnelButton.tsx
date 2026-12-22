@@ -17,12 +17,14 @@ import {
 import { cloudResourceUrl } from './cloudHints/cloudLinks'
 import {
   type Handoff,
+  PRICING_URL,
   exitFor,
   handoffForBlocked,
   handoffForPrepareError,
   isHandoffOutcome,
   signupUrlFor as buildSignupUrl,
 } from './cloudConnectHandoff'
+import { CloudFreePlanLine } from './CloudFreePlanLine'
 import { showApiError } from './ui/Toast'
 import { useConnection } from '../context/ConnectionContext'
 import {
@@ -91,7 +93,6 @@ const DEFAULT_ASSURANCES = [
 export { openCloudFunnel } from './cloudHints/cloudHints'
 const ABOUT_URL = 'https://radarhq.io/about'
 const BENCHMARK_URL = 'https://radarhq.io/benchmark'
-const PRICING_URL = 'https://radarhq.io/pricing'
 const SEEN_KEY = 'radar.cloudFunnel.seen'
 const PREPARE_MUTATION_KEY = ['cloud-install-prepare']
 // Unseen badge attention cue: noticeable finite burst shortly after mount, then
@@ -594,7 +595,7 @@ export function CloudFunnelButton() {
             </div>
             <ErrorBoundary resetKey="cloud-self" active={open} onDismiss={() => setOpen(false)}>
               <Suspense fallback={CLOUD_PANEL_FALLBACK}>
-                <SelfManagedStart appUrl={appUrl} tagUrl={tag} onBack={() => setSelfManaged(false)} />
+                <SelfManagedStart appUrl={appUrl} tagUrl={tag} freeTier={connectInfo.data?.freeTier} onBack={() => setSelfManaged(false)} />
               </Suspense>
             </ErrorBoundary>
           </>
@@ -604,7 +605,7 @@ export function CloudFunnelButton() {
               {shareSubject ? (
                 <ShareBody subject={shareSubject} connected={lane === 'driver' && !!alreadyConnected} />
               ) : (
-                <PitchBody lane={pitchLane} freeTier={connectInfo.data?.freeTier} />
+                <PitchBody lane={pitchLane} />
               )}
             </div>
             <ModalFooter
@@ -617,6 +618,7 @@ export function CloudFunnelButton() {
               prepareFailed={prepareFailed}
               // A prepare error's reason, kept on the pitch after its toast is gone.
               prepareError={handoff?.detail}
+              freeTier={connectInfo.data?.freeTier}
               assurances={connectInfo.data?.assurances}
               notice={connectInfo.data?.notice}
               self={inCluster && self.data ? { ...self.data, wizardUrl: self.data.wizardUrl && tag(self.data.wizardUrl) } : undefined}
@@ -646,6 +648,12 @@ export function CloudFunnelButton() {
 // the wording and can update it without a binary release.
 function assuranceItems(fromHub?: string[]): string[] {
   return fromHub?.length ? fromHub : DEFAULT_ASSURANCES
+}
+
+// Where CloudFreePlanLine shows, the tick that repeats it is dropped.
+function repeatsFreePlan(item: string, freeTier?: string): boolean {
+  const terms = freeTier?.trim().toLowerCase()
+  return /\bno (credit )?card\b/i.test(item) || (!!terms && item.toLowerCase().includes(terms))
 }
 
 function RadarSweep() {
@@ -680,6 +688,7 @@ function ModalFooter({
   driverBrowserUrl,
   prepareFailed,
   prepareError,
+  freeTier,
   assurances,
   notice,
   self,
@@ -704,6 +713,7 @@ function ModalFooter({
   prepareFailed: boolean
   prepareError?: string
   // Live copy from the Hub; undefined until (or unless) it arrives.
+  freeTier?: string
   assurances?: string[]
   notice?: string
   // Present only in-cluster: what this Radar knows about its own install.
@@ -728,7 +738,7 @@ function ModalFooter({
   // straight to that resource there.
   connectedIntent?: { label: string; href: string } | null
   // Opened to share one resource: the dialog stays about that, so it carries
-  // no assurance ticks.
+  // no free-plan line and no assurance ticks.
   quiet?: boolean
   onConnect: () => void
   onSelfManaged: () => void
@@ -746,6 +756,10 @@ function ModalFooter({
   // Until classification resolves we cannot know which lane applies, and a
   // fast click would escape to signup before we could route this install.
   const selfPending = selfLoading === true
+  // Not for a cluster that is already connected: beside "Open in Radar Cloud"
+  // it would read as that cluster's plan.
+  const showFreePlan = !quiet && !(lane === 'driver' && alreadyConnected)
+  const ticks = assuranceItems(assurances).filter((item) => !(showFreePlan && repeatsFreePlan(item, freeTier)))
   return (
     <div className="shrink-0 px-8 py-6 bg-theme-base border-t border-theme-border">
       {self && (self.ownership !== 'unknown' || nkp) && (
@@ -817,6 +831,7 @@ function ModalFooter({
           {connectedCount > 1 && <> {connectedCount - 1} more install{connectedCount > 2 ? 's' : ''} carry Cloud settings too.</>}
         </div>
       )}
+      {showFreePlan && <CloudFreePlanLine freeTier={freeTier} />}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
         {lane === 'driver' && alreadyConnected ? (
           // Another Hub is named, not linked: the link would open ours.
@@ -900,13 +915,11 @@ function ModalFooter({
           </a>
         </p>
       )}
-      {/* A 2-column grid, not flex-wrap: the long data-locality chip cannot
-          share a single row with the other three at this width, and flex
-          wrapping strands it as a 3+1 orphan. Two balanced columns read as a
-          designed layout at any chip length the Hub sends. */}
+      {/* A 2-column grid, not flex-wrap: the ticks don't fit one row at this
+          width, and columns keep them aligned at any length the Hub sends. */}
       {!quiet && (
         <div className="mt-5 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] text-theme-text-tertiary">
-          {assuranceItems(assurances).map((item) => (
+          {ticks.map((item) => (
             <span key={item} className="flex items-center gap-1">
               <Check className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
               {item}
@@ -961,14 +974,9 @@ function ShareBody({ subject, connected }: { subject: CloudHintSubject; connecte
 }
 
 // The detail sits behind a disclosure so the first screen stays short.
-function PitchBody({ lane, freeTier }: { lane: 'driver' | 'wizard'; freeTier?: string }) {
+function PitchBody({ lane }: { lane: 'driver' | 'wizard' }) {
   const [moreOpen, setMoreOpen] = useState(false)
   const moreId = useId()
-  // Hub-served prose fragment; the compiled fallback carries the same
-  // staleness trade as DEFAULT_ASSURANCES (rendered only when the Hub is
-  // unreachable or predates the field). The fallback names no limit, so it
-  // stays true whatever the Free plan's terms are when this binary runs.
-  const freeLine = freeTier || 'free to start'
   // lead is the scannable anchor (medium, primary); rest stays secondary.
   // Each bullet is one line at the dialog's width, so the first screen stays
   // skimmable. Alerts and investigations lead: they are the two things the
@@ -1045,8 +1053,8 @@ function PitchBody({ lane, freeTier }: { lane: 'driver' | 'wizard'; freeTier?: s
           <section>
             <h4 className="text-[12.5px] font-semibold text-theme-text-primary mb-0.5">What it costs</h4>
             <p className="text-[12px] leading-relaxed text-theme-text-secondary">
-              Radar Cloud is {freeLine}, including 100 investigations a month. Paid plans add more investigations,
-              with optional $1 overage, plus enterprise features like SSO and SCIM.{' '}
+              The Free plan includes 100 investigations a month. Paid plans add more, with optional $1 overage,
+              plus enterprise features like SSO and SCIM.{' '}
               <a href={PRICING_URL} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap text-theme-text-secondary underline underline-offset-2 hover:text-theme-text-primary">
                 See pricing →
               </a>
