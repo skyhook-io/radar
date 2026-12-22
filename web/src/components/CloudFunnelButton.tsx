@@ -960,11 +960,11 @@ function PitchBody({ lane, ticks }: { lane: 'driver' | 'wizard'; ticks: string[]
   // skimmable. Alerts and investigations lead: they are the two things the
   // OSS binary cannot do at all. Team, fleet and history follow.
   const highlights = [
-    { icon: Bell, lead: 'Alerts', rest: ' to Slack or any webhook' },
-    { icon: Sparkles, lead: 'AI investigations', rest: ': root cause with evidence' },
-    { icon: Users, lead: 'Your team', rest: ': share any view with a link' },
-    { icon: Globe, lead: 'Every cluster', rest: ' in one view' },
-    { icon: History, lead: 'History', rest: ' kept long after Kubernetes deletes it' },
+    { icon: Bell, lead: 'Alerts', rest: ' to Slack or any webhook. One per failure, not per crash-looping pod.' },
+    { icon: Sparkles, lead: 'AI investigations', rest: ': root cause with evidence, automatic on alerts or on demand' },
+    { icon: Users, lead: 'Your team', rest: ': share any view with just a link, scoped by your existing RBAC' },
+    { icon: Globe, lead: 'Every cluster', rest: ': the whole fleet in one view and one MCP endpoint' },
+    { icon: History, lead: 'History', rest: ': events and changes kept long after Kubernetes deletes them' },
   ]
   return (
     <div className="px-8 pt-7 pb-5">
@@ -981,7 +981,7 @@ function PitchBody({ lane, ticks }: { lane: 'driver' | 'wizard'; ticks: string[]
       </p>
       <ul className="space-y-2.5 mb-3">
         {highlights.map(({ icon: Icon, lead, rest }) => (
-          <li key={lead} className="flex items-start gap-2.5 text-[14px] leading-relaxed text-theme-text-secondary">
+          <li key={lead} className="flex items-start gap-2.5 text-[13px] leading-relaxed text-theme-text-secondary">
             <Icon className="w-4 h-4 shrink-0 mt-[3px] text-emerald-600 dark:text-emerald-400" />
             <span>
               <span className="font-medium text-theme-text-primary">{lead}</span>
