@@ -535,6 +535,10 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 		return "", 0, "", fmt.Errorf("no pods found matching selector")
 	}
 
+	if scheme == "" {
+		scheme = targetPortScheme(servicePortSpec, pods.Items)
+	}
+
 	// Headless services (ClusterIP=None) skip targetPort resolution (matches kubectl behavior)
 	if svc.Spec.ClusterIP == corev1.ClusterIPNone {
 		if serving := pfpkg.ServingPods(pods.Items); len(serving) > 0 {
@@ -561,6 +565,27 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 	}
 
 	return "", 0, "", fmt.Errorf("no running pod found (pods being deleted are skipped)")
+}
+
+// targetPortScheme infers a scheme from the port behind a Service port that says
+// nothing itself, such as 15432 in front of a container port named postgresql.
+func targetPortScheme(port corev1.ServicePort, pods []corev1.Pod) string {
+	for _, pod := range pods {
+		target, ok := k8score.ResolveServiceTargetPort(port, pod.Spec.Containers)
+		if !ok {
+			continue
+		}
+		name := port.Name
+		for _, container := range pod.Spec.Containers {
+			for _, p := range container.Ports {
+				if int(p.ContainerPort) == target && p.Name != "" {
+					name = p.Name
+				}
+			}
+		}
+		return k8score.InferPortScheme(name, "", int32(target))
+	}
+	return ""
 }
 
 // validatePodPort checks if the pod actually exposes the requested port and

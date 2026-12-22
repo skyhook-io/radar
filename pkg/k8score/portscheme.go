@@ -7,37 +7,40 @@ import "strings"
 const PortSchemeTCP = "tcp"
 
 // InferPortScheme guesses how to address a Kubernetes Service or Container
-// port from the strongest available signal:
-//
-//  1. appProtocol — the K8s-native hint, when it names a specific protocol
-//  2. port name   — common conventions (https, http, h2c, postgresql, tcp-redis)
-//  3. port number — well-known non-HTTP ports, then well-known web ports
+// port from its appProtocol, its name and its number.
 //
 // Returns "https", "http", PortSchemeTCP, or "" when no signal is strong enough.
 // Unknown ports are often web apps, so callers should still offer them as http
-// but not present that as a fact. A bare "tcp" appProtocol, name or prefix is
-// not evidence: dashboards and metrics endpoints are routinely declared that way.
+// but not present that as a fact. A bare "tcp" appProtocol or name is not
+// evidence: dashboards and metrics endpoints are routinely declared that way.
 func InferPortScheme(name, appProtocol string, port int32) string {
+	lname := strings.ToLower(strings.TrimSpace(name))
 	proto := strings.ToLower(strings.TrimSpace(appProtocol))
+	nonHTTP := IsNonHTTPPortName(lname) || IsNonHTTPPortNumber(port) && !hasWord(lname, webWords)
+
 	switch proto {
-	case "https":
+	case "https", "https2", "wss", "kubernetes.io/wss":
 		return "https"
-	case "http", "http2", "h2c", "grpc-web":
+	case "http", "ws", "kubernetes.io/ws", "grpc-web":
 		return "http"
-	}
-	if nonHTTPProtocols[proto] {
-		return PortSchemeTCP
+	case "http2", "h2c", "kubernetes.io/h2c":
+		// Also how gRPC ports are declared, so a gRPC name or number decides.
+		if nonHTTP {
+			return PortSchemeTCP
+		}
+		return "http"
 	}
 
-	lname := strings.ToLower(strings.TrimSpace(name))
 	switch {
+	// Ahead of a gRPC appProtocol: servers such as Argo CD's answer gRPC and
+	// their web UI on one port.
 	case strings.Contains(lname, "https"):
 		return "https"
-	case strings.Contains(lname, "http"), strings.Contains(lname, "h2c"):
+	case strings.Contains(lname, "http"), strings.Contains(lname, "h2c"), lname == "grpc-web":
 		return "http"
-	case namesNonHTTPProtocol(lname), nonHTTPPorts[port]:
+	case nonHTTP, nonHTTPProtocols[proto]:
 		return PortSchemeTCP
-	case proto == "tls", strings.Contains(lname, "tls"):
+	case proto == "tls", hasWord(lname, map[string]bool{"tls": true, "mtls": true}):
 		return "https"
 	}
 
@@ -51,28 +54,59 @@ func InferPortScheme(name, appProtocol string, port int32) string {
 	return ""
 }
 
-// namesNonHTTPProtocol matches a whole protocol name, with or without a
-// transport word ("tcp-redis", "mysql-tls"). It doesn't match on a prefix,
-// because "redis-exporter" and "kafka-ui" are web endpoints.
-func namesNonHTTPProtocol(lname string) bool {
+// IsNonHTTPPortName reports whether a port name states a protocol that isn't
+// HTTP: the protocol itself ("postgresql"), or as one word of a longer name
+// that also states a transport ("tcp-redis-sentinel", "kafka-tls") or is gRPC
+// ("grpc-api"). Other compounds don't count, because "kafka-connect" and
+// "redis-commander" serve HTTP.
+func IsNonHTTPPortName(name string) bool {
+	lname := strings.ToLower(strings.TrimSpace(name))
 	var rest []string
-	for _, part := range strings.Split(lname, "-") {
-		if part != "tcp" && part != "tls" && part != "ssl" {
-			rest = append(rest, part)
+	for _, word := range strings.Split(lname, "-") {
+		if !transportWords[word] {
+			rest = append(rest, word)
 		}
 	}
-	return nonHTTPProtocols[strings.Join(rest, "-")] || strings.HasSuffix(lname, "-grpc")
+	if nonHTTPProtocols[strings.Join(rest, "-")] {
+		return true
+	}
+	return hasWord(lname, nonHTTPProtocols) && !hasWord(lname, webWords) &&
+		(hasWord(lname, transportWords) || hasWord(lname, map[string]bool{"grpc": true}))
+}
+
+// IsNonHTTPPortNumber reports whether a port number is conventionally used by a
+// protocol that isn't HTTP.
+func IsNonHTTPPortNumber(port int32) bool {
+	return nonHTTPPorts[port]
+}
+
+func hasWord(lname string, words map[string]bool) bool {
+	for _, word := range strings.Split(lname, "-") {
+		if words[word] {
+			return true
+		}
+	}
+	return false
+}
+
+var transportWords = map[string]bool{"tcp": true, "tls": true, "mtls": true, "ssl": true}
+
+var webWords = map[string]bool{
+	"web": true, "ui": true, "dashboard": true, "console": true, "admin": true,
+	"metrics": true, "exporter": true, "gateway": true,
 }
 
 var nonHTTPProtocols = map[string]bool{
-	"grpc":     true,
+	"grpc": true, "grpcs": true,
 	"postgres": true, "postgresql": true, "pg": true, "pgbouncer": true,
 	"mysql": true, "mariadb": true, "mssql": true,
-	"redis": true, "valkey": true, "memcached": true,
+	"redis": true, "rediss": true, "valkey": true, "memcached": true,
 	"mongo": true, "mongodb": true, "cassandra": true, "cql": true,
-	"kafka": true, "amqp": true, "amqps": true, "mqtt": true, "mqtts": true, "nats": true, "zookeeper": true,
-	"smtp": true, "smtps": true, "imap": true, "imaps": true, "pop3": true,
+	"kafka": true, "amqp": true, "amqps": true, "rabbitmq": true, "mqtt": true, "mqtts": true, "nats": true, "zookeeper": true,
+	"smtp": true, "smtps": true, "imap": true, "imaps": true, "pop3": true, "pop3s": true,
 	"ssh": true, "sftp": true, "ftp": true, "ldap": true, "ldaps": true, "dns": true,
+	"elasticsearch-transport": true,
+	"clientstls":              true, // Strimzi's TLS Kafka listener
 }
 
 // Only numbers where a web app would be surprising. 7000, 7001 and 9000 are

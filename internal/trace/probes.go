@@ -14,6 +14,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/probe"
 )
 
@@ -940,40 +941,11 @@ func isHTTPProbablePort(name, appProtocol string, port int32) bool {
 	case "tls", "wss":
 		return true
 	}
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "grpc", "grpc-web", "h2", "h2c",
-		"postgres", "postgresql", "pg",
-		"mysql", "mariadb",
-		"redis", "valkey",
-		"mongo", "mongodb",
-		"kafka",
-		"amqp", "rabbitmq",
-		"smtp", "imap", "pop3",
-		"ssh", "ftp", "sftp",
-		"dns",
-		"udp", "tcp",
-		"mqtt",
-		"memcached",
-		"cassandra",
-		"elasticsearch-transport":
+	if nameLooksNonHTTP(name) || k8score.IsNonHTTPPortNumber(port) {
 		return false
 	}
 	switch port {
-	case 5432, 5433, // postgres
-		3306, 3307, // mysql / mariadb
-		6379, 6380, // redis
-		27017, 27018, 27019, // mongodb
-		9042,         // cassandra
-		9092,         // kafka
-		5672,         // amqp / rabbitmq
-		25, 465, 587, // smtp
-		22,         // ssh
-		21,         // ftp
-		53,         // dns
-		11211,      // memcached
-		1883, 8883, // mqtt
-		2181,       // zookeeper
-		7000, 7001: // misc TCP defaults
+	case 7000, 7001: // misc TCP defaults
 		return false
 	}
 	return true
@@ -1192,24 +1164,10 @@ func nameSaysHTTP(name string) bool {
 // opposed to the port number.
 func nameLooksNonHTTP(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "grpc", "grpc-web", "h2", "h2c",
-		"postgres", "postgresql", "pg",
-		"mysql", "mariadb",
-		"redis", "valkey",
-		"mongo", "mongodb",
-		"kafka",
-		"amqp", "rabbitmq",
-		"smtp", "imap", "pop3",
-		"ssh", "ftp", "sftp",
-		"dns",
-		"udp", "tcp",
-		"mqtt",
-		"memcached",
-		"cassandra",
-		"elasticsearch-transport":
+	case "grpc-web", "h2", "h2c", "udp", "tcp":
 		return true
 	}
-	return false
+	return k8score.IsNonHTTPPortName(name)
 }
 
 // portKey extracts the port number from a probe target so divergence
