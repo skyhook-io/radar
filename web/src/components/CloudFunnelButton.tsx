@@ -612,7 +612,7 @@ export function CloudFunnelButton() {
               {shareSubject ? (
                 <ShareBody subject={shareSubject} connected={lane === 'driver' && !!alreadyConnected} />
               ) : (
-                <PitchBody lane={pitchLane} ticks={ticks} />
+                <PitchBody ticks={ticks} />
               )}
             </div>
             <ModalFooter
@@ -952,7 +952,7 @@ function ShareBody({ subject, connected }: { subject: CloudHintSubject; connecte
 }
 
 // The detail sits behind a disclosure so the first screen stays short.
-function PitchBody({ lane, ticks }: { lane: 'driver' | 'wizard'; ticks: string[] }) {
+function PitchBody({ ticks }: { ticks: string[] }) {
   const [moreOpen, setMoreOpen] = useState(false)
   const moreId = useId()
   // lead is the scannable anchor (medium, primary); rest stays secondary.
@@ -1000,19 +1000,21 @@ function PitchBody({ lane, ticks }: { lane: 'driver' | 'wizard'; ticks: string[]
         className="flex items-center gap-1.5 mt-5 mb-3 text-[12.5px] text-theme-text-secondary underline underline-offset-2 decoration-theme-border hover:text-theme-text-primary transition-colors"
       >
         <CollapseChevron open={moreOpen} className="w-3.5 h-3.5" />
-        How it works, security and pricing
+        What it installs, stores and costs
       </button>
       <Collapse open={moreOpen}>
         <div id={moreId} className="pt-1 pb-3 pl-[18px] space-y-3.5">
           <section>
-            {/* No heading: the disclosure's own label already names this one. */}
+            <h4 className="text-[12.5px] font-semibold text-theme-text-primary mb-0.5">What it installs</h4>
             <p className="text-[12px] leading-relaxed text-theme-text-secondary">
-              {lane === 'driver'
-                ? "Setup runs here in the app: Radar is installed in your cluster and tunnels outward to Radar Cloud, so there's no ingress to open."
-                : "Radar runs in your cluster and tunnels outward to Radar Cloud, so there's no ingress to open."}{' '}
-              Live views are fetched from your cluster when someone opens them, within their permissions. Radar
-              Cloud stores event history, changes and investigation results, so you can go back in time to
-              debug.
+              Radar, in your cluster. It connects out to Radar Cloud, so there's no ingress to open.
+            </p>
+          </section>
+          <section>
+            <h4 className="text-[12.5px] font-semibold text-theme-text-primary mb-0.5">What it stores</h4>
+            <p className="text-[12px] leading-relaxed text-theme-text-secondary">
+              Event history, changes and investigation results. Live views are fetched from your cluster when
+              someone opens them, within their permissions.
             </p>
             <ul className="mt-2.5 space-y-1 text-[12px] leading-relaxed text-theme-text-secondary">
               {ticks.map((item) => (
@@ -1024,6 +1026,17 @@ function PitchBody({ lane, ticks }: { lane: 'driver' | 'wizard'; ticks: string[]
             </ul>
           </section>
           <section>
+            <h4 className="text-[12.5px] font-semibold text-theme-text-primary mb-0.5">What it costs</h4>
+            <p className="text-[12px] leading-relaxed text-theme-text-secondary">
+              Free includes every fleet feature, unlimited users and a monthly allowance of AI investigations.
+              Larger fleets pay by vCPU, not per user or per cluster. Enterprise adds more investigations, SSO and
+              SCIM, and priority support.{' '}
+              <a href={PRICING_URL} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap text-theme-text-secondary underline underline-offset-2 hover:text-theme-text-primary">
+                See pricing →
+              </a>
+            </p>
+          </section>
+          <section>
             <h4 className="text-[12.5px] font-semibold text-theme-text-primary mb-0.5">Investigations</h4>
             <p className="text-[12px] leading-relaxed text-theme-text-secondary">
               In our public benchmark, the same agent diagnosed faults 3× faster on average with Radar than with
@@ -1032,16 +1045,6 @@ function PitchBody({ lane, ticks }: { lane: 'driver' | 'wizard'; ticks: string[]
               key.{' '}
               <a href={BENCHMARK_URL} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap text-theme-text-secondary underline underline-offset-2 hover:text-theme-text-primary">
                 See the benchmarks →
-              </a>
-            </p>
-          </section>
-          <section>
-            <h4 className="text-[12.5px] font-semibold text-theme-text-primary mb-0.5">What it costs</h4>
-            <p className="text-[12px] leading-relaxed text-theme-text-secondary">
-              The Free plan includes 100 investigations a month. Paid plans add more, with optional $1 overage,
-              plus enterprise features like SSO and SCIM.{' '}
-              <a href={PRICING_URL} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap text-theme-text-secondary underline underline-offset-2 hover:text-theme-text-primary">
-                See pricing →
               </a>
             </p>
           </section>

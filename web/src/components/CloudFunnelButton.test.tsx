@@ -148,9 +148,8 @@ describe('Cloud dialog connection availability', () => {
     expect(button('Try again')).toBeUndefined()
     expect(requests).not.toContain('/api/cloud/install/discover')
     expect(requests).not.toContain('/api/cloud/install/prepare')
-    await act(async () => { button('How it works, security and pricing')!.click() })
-    expect(document.body.textContent).toContain('Radar runs in your cluster and tunnels outward to Radar Cloud')
-    expect(document.body.textContent).not.toContain('Setup runs here in the app')
+    await act(async () => { button('What it installs, stores and costs')!.click() })
+    expect(document.body.textContent).toContain('It connects out to Radar Cloud')
     expect(document.body.textContent).not.toContain('Nothing installs until you approve it.')
   })
 
@@ -372,7 +371,7 @@ describe('Cloud dialog free-plan line', () => {
     expect(count('no card required')).toBe(1)
     const tick = Array.from(document.querySelectorAll('li')).find((el) => el.textContent === 'Secure outbound-only tunnel')
     expect(tick?.closest('[inert]')).toBeTruthy()
-    await act(async () => { button('How it works, security and pricing')!.click() })
+    await act(async () => { button('What it installs, stores and costs')!.click() })
     expect(tick?.closest('[inert]')).toBeNull()
     expect(count('free up to 7 widgets')).toBe(1)
   })
@@ -388,6 +387,9 @@ describe('Cloud dialog free-plan line', () => {
     expect(line()).toBe('Free to start, no card required See pricing →')
     expect(line()).not.toMatch(/\d/)
     expect(count('no card required')).toBe(1)
+    const costs = Array.from(document.querySelectorAll('h4')).find((el) => el.textContent === 'What it costs')?.parentElement
+    expect(costs?.textContent).toContain('pay by vCPU')
+    expect(costs?.textContent).not.toMatch(/[\d$]/)
   })
 
   it.each([
