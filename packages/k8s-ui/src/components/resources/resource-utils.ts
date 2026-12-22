@@ -1266,6 +1266,22 @@ export function getReplicaSetOwner(rs: any): string | null {
   return null
 }
 
+/**
+ * Whether a list row belongs to the workload an `ownerKind`/`ownerName` link names.
+ * A Deployment's Pod points at its ReplicaSet, which the Deployment controller
+ * names `<deployment>-<pod-template-hash>` and whose hash it labels the Pod with.
+ * Matching both keeps out `api-gateway` (another Deployment) and an Argo Rollout
+ * also named `api`, whose Pods carry a different label.
+ */
+export function isOwnedByWorkload(resource: any, ownerKind: string, ownerName: string): boolean {
+  const refs: any[] = resource?.metadata?.ownerReferences ?? []
+  const hash = ownerKind === 'Deployment' ? resource?.metadata?.labels?.['pod-template-hash'] : undefined
+  return refs.some((ref) =>
+    (ref.kind === ownerKind && ref.name === ownerName) ||
+    (hash && ref.kind === 'ReplicaSet' && ref.name === `${ownerName}-${hash}`)
+  )
+}
+
 export function isReplicaSetActive(rs: any): boolean {
   const replicas = rs.spec?.replicas || 0
   return replicas > 0

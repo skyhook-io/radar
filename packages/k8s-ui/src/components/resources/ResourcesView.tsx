@@ -75,6 +75,7 @@ import {
   getWorkloadConditions,
   getReplicaSetOwner,
   isReplicaSetActive,
+  isOwnedByWorkload,
   getServiceStatus,
   getServicePorts,
   getServiceExternalIP,
@@ -6199,22 +6200,7 @@ export function ResourcesView({
 
     // Apply owner filter (e.g., ownerKind=DaemonSet, ownerName=app-caretta)
     if (ownerKind && ownerName) {
-      result = result.filter((r: any) => {
-        const ownerRefs = r.metadata?.ownerReferences || []
-
-        // For Deployment ownership: Pods are owned by ReplicaSets, not Deployments directly.
-        // ReplicaSets created by Deployments are named "<deployment-name>-<hash>".
-        if (ownerKind === 'Deployment') {
-          return ownerRefs.some((ref: any) =>
-            ref.kind === 'ReplicaSet' && ref.name.startsWith(ownerName + '-')
-          )
-        }
-
-        // Direct owner match for other kinds (DaemonSet, StatefulSet, Job, etc.)
-        return ownerRefs.some((ref: any) =>
-          ref.kind === ownerKind && ref.name === ownerName
-        )
-      })
+      result = result.filter((r: any) => isOwnedByWorkload(r, ownerKind, ownerName))
     }
 
     // Trivy findings are searched after the other filters, so rows they hide
