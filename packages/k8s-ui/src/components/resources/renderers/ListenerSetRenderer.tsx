@@ -2,10 +2,9 @@ import type { ReactNode } from 'react'
 import { Globe } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { staleConditionsNote } from '../../../utils/condition-generation'
-import { Badge } from '../../ui/Badge'
 import { AlertBanner, ConditionsSection, Property, PropertyList, Section } from '../../ui/drawer-components'
 import { failingListeners, getListenerSetStatus, listenerProblems, listenerSetGatewayRef, problemLine } from '../resource-utils-gateway'
-import { GatewayListeners, NamespacedRefBadge } from './GatewayListeners'
+import { ConditionBadge, GatewayListeners, NamespacedRefBadge } from './GatewayListeners'
 
 interface ListenerSetRendererProps {
   data: any
@@ -14,10 +13,8 @@ interface ListenerSetRendererProps {
 
 const MAX_LISTED_FAILURES = 5
 
-function ConditionBadge({ condition }: { condition: any }) {
-  const status = condition?.status === 'True' || condition?.status === 'False' ? condition.status : 'Unknown'
-  return <Badge severity={status === 'True' ? 'success' : status === 'False' ? 'error' : 'neutral'}>{status}</Badge>
-}
+/** Reasons for `Programmed=False` that only point at the listeners. */
+const LISTENER_REASONS = ['ListenersNotValid', 'Invalid', 'Pending']
 
 const failureLine = (listener: any) => <><span className="font-medium">{listener.name}</span>: {listenerProblems(listener).map(problemLine).join('; ')}</>
 
@@ -29,6 +26,7 @@ export function ListenerSetRenderer({ data, onNavigate }: ListenerSetRendererPro
   const programmed = conditions.find((c: any) => c.type === 'Programmed')
   const status = getListenerSetStatus(data)
   const failing = failingListeners(data)
+  const wholeSetFailed = programmed?.status === 'False' && !!programmed.reason && !LISTENER_REASONS.includes(programmed.reason)
   const gateway = listenerSetGatewayRef(data)
   const stale = staleConditionsNote([accepted, programmed].filter(Boolean), data.metadata?.generation)
   const reported = (condition: any, fallback: string): ReactNode => (
@@ -44,7 +42,7 @@ export function ListenerSetRenderer({ data, onNavigate }: ListenerSetRendererPro
         <AlertBanner variant="error" title="ListenerSet Not Accepted" message={reported(accepted, 'The controller has not accepted this ListenerSet.')}>
           {accepted.reason === 'NotAllowed' && (
             <p className="mt-1 text-xs text-theme-text-secondary">
-              Check the Gateway's <code>spec.allowedListeners</code>: by default a Gateway accepts no ListenerSets.
+              If the Gateway's class supports ListenerSets, check the Gateway's <code>spec.allowedListeners</code>: by default a Gateway accepts none.
             </p>
           )}
         </AlertBanner>
@@ -54,7 +52,7 @@ export function ListenerSetRenderer({ data, onNavigate }: ListenerSetRendererPro
           title="Waiting for a Controller"
           message="No controller has reported whether it accepts this ListenerSet. The Gateway it names may not exist, or its controller may not support ListenerSets."
         />
-      ) : failing.length > 0 ? (
+      ) : failing.length > 0 && !wholeSetFailed ? (
         <AlertBanner
           variant="warning"
           title={`${failing.length} of ${listeners.length} listeners failing`}

@@ -4,6 +4,7 @@ import type { ResourceRef } from '../../../types'
 import { BADGE_INACTIVE } from '../../../utils/badge-colors'
 import { gatewayCertificateResourceRef } from '../../../utils/gateway-references'
 import { Badge } from '../../ui/Badge'
+import { toneTextClass } from '../../ui/status-tone'
 import { ResourceRefBadge, Section } from '../../ui/drawer-components'
 import { failingListeners, isListenerFailing, listenerProblems, problemLine } from '../resource-utils-gateway'
 
@@ -17,6 +18,12 @@ export function NamespacedRefBadge({ resourceRef, namespace, onNavigate }: { res
       {resourceRef.namespace && resourceRef.namespace !== namespace && <Badge tone="note" size="sm">{resourceRef.namespace}</Badge>}
     </span>
   )
+}
+
+/** True, False or Unknown for one condition of a Gateway or a ListenerSet. */
+export function ConditionBadge({ condition }: { condition: any }) {
+  const status = condition?.status === 'True' || condition?.status === 'False' ? condition.status : 'Unknown'
+  return <Badge severity={status === 'True' ? 'success' : status === 'False' ? 'error' : 'neutral'}>{status}</Badge>
 }
 
 /** The listener cards of a Gateway or a ListenerSet. */
@@ -83,7 +90,7 @@ function ListenerCard({ listener, status, namespace, onNavigate }: { listener: a
       </div>
 
       {problems.length > 0 && (
-        <div className={clsx('mb-2 space-y-1 text-xs break-words', failing ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400')}>
+        <div className={clsx('mb-2 space-y-1 text-xs break-words', toneTextClass(failing ? 'unhealthy' : 'degraded'))}>
           {problems.map(problem => <p key={problem.type}>{problemLine(problem)}</p>)}
         </div>
       )}

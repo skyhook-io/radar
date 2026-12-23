@@ -4,6 +4,7 @@ import { staleConditionsNote } from '../../../utils/condition-generation'
 import { GATEWAY_API_GROUP, gatewayLocalResourceRef, gatewayParentResourceRef } from '../../../utils/gateway-references'
 import { Badge } from '../../ui/Badge'
 import { AlertBanner, ConditionsSection, KeyValueBadgeList, Property, PropertyList, ResourceRefBadge, Section } from '../../ui/drawer-components'
+import { isPolicyEffectFailure } from '../gateway-policy-status'
 import { policyFailures, problemLine, type PolicyFailure } from '../resource-utils-gateway'
 import { NamespacedRefBadge } from './GatewayListeners'
 
@@ -97,8 +98,11 @@ function PolicyBanner({ data }: { data: any }) {
   const failures = policyFailures(data)
   if (failures.length === 0) return null
 
-  const types = new Set(failures.map(f => f.type))
-  const title = types.has('Accepted') ? 'Policy Not Accepted' : types.has('ResolvedRefs') ? 'Unresolved References' : 'Policy Not Applied'
+  const failing = (type?: string) => ancestors.filter(a => (a.conditions || []).some((c: any) => isPolicyEffectFailure(c) && (!type || c.type === type))).length
+  const [verdict, count] = failing('Accepted') ? ['Policy Not Accepted', failing('Accepted')]
+    : failing('ResolvedRefs') ? ['Unresolved References', failing('ResolvedRefs')]
+      : ['Policy Not Applied', failing()]
+  const title = count === ancestors.length ? verdict : `${verdict} (${count} of ${ancestors.length})`
   const line = (f: PolicyFailure) => <><span className="font-medium">{f.ancestors.join(', ')}</span>: {problemLine(f)}</>
   const consequences = [...new Set(failures.map(f => CONSEQUENCES[f.reason]).filter(Boolean))]
   const stale = staleConditionsNote(ancestors.flatMap(a => a.conditions || []), data.metadata?.generation)

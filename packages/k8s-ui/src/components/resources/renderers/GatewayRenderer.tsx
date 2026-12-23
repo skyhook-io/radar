@@ -1,8 +1,7 @@
 import { Globe } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
-import { Badge } from '../../ui/Badge'
-import { GatewayListeners } from './GatewayListeners'
+import { ConditionBadge, GatewayListeners } from './GatewayListeners'
 
 interface GatewayRendererProps {
   data: any
@@ -18,9 +17,7 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
 
   const acceptedCond = conditions.find((c: any) => c.type === 'Accepted')
   const programmedCond = conditions.find((c: any) => c.type === 'Programmed')
-  const isAccepted = acceptedCond?.status === 'True'
   const isNotAccepted = acceptedCond?.status === 'False'
-  const isProgrammed = programmedCond?.status === 'True'
   const isNotProgrammed = programmedCond?.status === 'False'
 
   // Merge spec and status addresses for display
@@ -51,22 +48,8 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
           <Property label="Gateway Class" value={
             spec.gatewayClassName ? <ResourceLink name={spec.gatewayClassName} kind="gatewayclasses" onNavigate={onNavigate} /> : undefined
           } />
-          <Property
-            label="Accepted"
-            value={
-              <Badge severity={isAccepted ? 'success' : isNotAccepted ? 'error' : 'neutral'}>
-                {isAccepted ? 'True' : isNotAccepted ? 'False' : 'Unknown'}
-              </Badge>
-            }
-          />
-          <Property
-            label="Programmed"
-            value={
-              <Badge severity={isProgrammed ? 'success' : isNotProgrammed ? 'error' : 'neutral'}>
-                {isProgrammed ? 'True' : isNotProgrammed ? 'False' : 'Unknown'}
-              </Badge>
-            }
-          />
+          <Property label="Accepted" value={<ConditionBadge condition={acceptedCond} />} />
+          <Property label="Programmed" value={<ConditionBadge condition={programmedCond} />} />
         </PropertyList>
       </Section>
 

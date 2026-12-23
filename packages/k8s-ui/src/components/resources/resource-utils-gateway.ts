@@ -96,8 +96,12 @@ export interface PolicyFailure extends ConditionProblem {
  */
 export function policyFailures(data: any): PolicyFailure[] {
   const failures: PolicyFailure[] = []
-  for (const ancestor of list(data?.status?.ancestors)) {
-    const label = ancestorLabel(ancestor) || 'unnamed'
+  const ancestors = list(data?.status?.ancestors)
+  const labels = ancestors.map(a => ancestorLabel(a) || 'unnamed')
+  for (const [i, ancestor] of ancestors.entries()) {
+    // Two controllers can report on one Gateway.
+    const shared = labels.filter(l => l === labels[i]).length > 1 && ancestor?.controllerName
+    const label = shared ? `${labels[i]} (${ancestor.controllerName})` : labels[i]
     const failed = list(ancestor?.conditions).filter(isPolicyEffectFailure)
     const verdictFirst = [...failed.filter(c => c.type === 'Accepted'), ...failed.filter(c => c.type !== 'Accepted')]
     for (const problem of dropRepeats(verdictFirst.map(problemOf))) {

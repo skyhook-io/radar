@@ -62,12 +62,13 @@ describe('ListenerSet page', () => {
   const accepted = cond('Accepted', 'True')
 
   it.each([
-    ['refused', set([cond('Accepted', 'False', 'NotAllowed', 'not allowed by Gateway'), cond('Programmed', 'False', 'NotAllowed')], [deadStatus]), 0, ['NotAllowed: not allowed by Gateway', 'spec.allowedListeners']],
+    ['refused', set([cond('Accepted', 'False', 'NotAllowed', 'not allowed by Gateway'), cond('Programmed', 'False', 'NotAllowed')], [deadStatus]), 0, ['NotAllowed: not allowed by Gateway', "If the Gateway's class supports ListenerSets, check the Gateway's spec.allowedListeners"]],
     ['waiting', set([cond('Accepted', 'Unknown', 'Pending'), cond('Programmed', 'Unknown', 'Pending')]), 1, ['The Gateway it names may not exist']],
     ['without any status', set(undefined), 1, []],
     ['partly failing', set([accepted, cond('Programmed', 'True')], [workingStatus, deadStatus]), 2, ['1 of 2 listeners failinghttps: InvalidCertificateRef: Secret certs/store-tls does not exist.']],
     ['not programmed, with the failing listener named', set([accepted, cond('Programmed', 'False', 'ListenersNotValid')], [workingStatus, deadStatus]), 2, []],
     ['not programmed', set([accepted, cond('Programmed', 'False', 'AddressNotAssigned', 'no address')], [workingStatus]), 3, ['AddressNotAssigned: no address']],
+    ['not programmed for its own reason, with a failing listener too', set([accepted, cond('Programmed', 'False', 'AddressNotAssigned', 'no address')], [workingStatus, deadStatus]), 3, ['AddressNotAssigned: no address', 'Listeners (2) · 1 failing']],
     ['programmed', set([accepted, cond('Programmed', 'True')], [workingStatus]), -1, []],
   ])('%s: shows at most its own banner', (_name, data, banner, texts) => {
     const text = render(<ListenerSetRenderer data={data} onNavigate={onNavigate} />)
@@ -125,6 +126,16 @@ describe('BackendTLSPolicy page', () => {
     expect(text).not.toContain('Reported for generation')
     expect(follow('shop/ca')).toEqual({ kind: 'ConfigMap', group: '', namespace: 'shop', name: 'ca' })
     expect(follow('edge/admin')).toMatchObject({ kind: 'Gateway', namespace: 'edge', name: 'admin' })
+  })
+
+  it('says how many ancestors refused it, and which controller when two report on one Gateway', () => {
+    const front = gateway('front-door', 'shop')
+    const refused = { ...ancestor(front, cond('Accepted', 'False', 'Conflicted', '', 2)), controllerName: 'example.com/other' }
+    const unresolved = ancestor(gateway('admin', 'edge'), cond('Accepted', 'True'), cond('ResolvedRefs', 'False', 'InvalidKind', '', 2))
+    const text = render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(front, cond('Accepted', 'True')), refused, unresolved])} />)
+    expect(text).toContain('Policy Not Accepted (1 of 3)')
+    expect(text).toContain('shop/front-door (example.com/other): Conflicted')
+    expect(text).toContain('edge/admin: InvalidKind')
   })
 
   it('explains a conflict, and marks a report about an older spec', () => {
