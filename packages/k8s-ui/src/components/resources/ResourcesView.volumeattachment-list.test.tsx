@@ -65,6 +65,7 @@ describe('VolumeAttachment list order', () => {
     { ...attachment('b', 'pv-1', 'node-3'), status: { attached: false } },
     { ...attachment('c', 'pv-4', 'node-1'), status: { attached: true, attachError: failure } },
     { ...attachment('d', 'pv-2', 'node-4'), status: { attached: false, attachError: failure } },
+    { ...attachment('e', 'pv-5', 'node-5'), metadata: { name: 'e', uid: 'e', deletionTimestamp: '2026-12-23T07:05:00Z', finalizers: ['external-attacher/ebs-csi-aws-com'] }, status: { attached: true, detachError: failure } },
   ]
   const sortedBy = (column: string) => {
     const list = show(rows)
@@ -72,11 +73,11 @@ describe('VolumeAttachment list order', () => {
     return list.names().join('')
   }
   it('puts what needs a look first when sorted by status', () => {
-    expect(sortedBy('status')).toBe('dcba')
+    expect(sortedBy('status')).toBe('decba')
   })
   it('sorts by volume and by node', () => {
-    expect(sortedBy('volume')).toBe('bdac')
+    expect(sortedBy('volume')).toBe('bdace')
     act(() => root.unmount()); host.remove(); localStorage.clear()
-    expect(sortedBy('node')).toBe('cabd')
+    expect(sortedBy('node')).toBe('cabde')
   })
 })

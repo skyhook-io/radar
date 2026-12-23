@@ -24,7 +24,7 @@ export function VolumeAttachmentDeleteNotice({ resources, force = false }: { res
       {more > 0 && <p>and {more} more</p>}
       <p className="mt-1">{force
         ? "Force delete removes only Kubernetes' record. First check with the storage provider that the disk is detached. If it isn't, a new Pod may not start, or two nodes may write to the disk."
-        : deleting ? 'Deleting again changes nothing.' : 'A Pod that still uses the volume can lose access to it.'}</p>
+        : deleting ? `Deleting again changes nothing. To see why ${one ? "it is stuck, read the attachment's page" : "they are stuck, read each attachment's page"}.` : 'A Pod that still uses the volume can lose access to it.'}</p>
     </>}
   />
 }
