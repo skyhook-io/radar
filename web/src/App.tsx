@@ -1310,6 +1310,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   }>({ changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null })
   const cnpgInvalidationPendingRef = useRef(false)
   const veleroInvalidationPendingRef = useRef(false)
+  const longhornInvalidationPendingRef = useRef(false)
   const kagentInvalidationPendingRef = useRef(false)
   const gpusInvalidationPendingRef = useRef(false)
   const gpusDiscoveryInvalidationPendingRef = useRef(false)
@@ -1359,6 +1360,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
     if (event.group?.endsWith('.cnpg.io')) cnpgInvalidationPendingRef.current = true
     if (event.group === 'velero.io') veleroInvalidationPendingRef.current = true
+    if (event.group === 'longhorn.io') longhornInvalidationPendingRef.current = true
     if (event.group === 'api.kagent.dev' || event.kind === 'Namespace') kagentInvalidationPendingRef.current = true
     if (
       mainViewRef.current === 'gpus' &&
@@ -1433,6 +1435,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
           veleroInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['velero', 'workspace'] })
           queryClient.invalidateQueries({ queryKey: ['velero', 'schedule-activity'] })
+        }
+        if (longhornInvalidationPendingRef.current) {
+          longhornInvalidationPendingRef.current = false
+          queryClient.invalidateQueries({ queryKey: ['longhorn', 'workspace'] })
         }
         if (kagentInvalidationPendingRef.current) {
           kagentInvalidationPendingRef.current = false
