@@ -550,7 +550,7 @@ The Helm chart grants read access to common built-in Kubernetes kinds; Secrets, 
 | **Argo Workflows** | Workflow, WorkflowTemplate |
 | **[Reflector](docs/integrations.md#configmap-and-secret-reflection-reflector)** | ConfigMap/Secret reflection details, source and mirror relationships, recorded copy evidence |
 | **cert-manager** | Certificate, CertificateRequest, Order, Challenge, Issuer, ClusterIssuer |
-| **Gateway API** | Gateway, GatewayClass, HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute |
+| **Gateway API** | Gateway, GatewayClass, ListenerSet, HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute |
 | **Istio** | VirtualService, DestinationRule, Gateway, ServiceEntry, PeerAuthentication, AuthorizationPolicy |
 | **Traefik** | IngressRoute (with each rule's request path, backend readiness and certificate expiry), IngressRouteTCP, IngressRouteUDP, Middleware (with the routes that use it), MiddlewareTCP, TraefikService, ServersTransport, ServersTransportTCP, TLSOption, TLSStore |
 | **Contour** | HTTPProxy |

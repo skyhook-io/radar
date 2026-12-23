@@ -124,6 +124,8 @@ func referrerIndexSources() []runtime.Object {
 		u("gateway.networking.k8s.io/v1alpha2", "TCPRoute", "shop", "tcp", `{"spec":{"parentRefs":[{"name":"gw","namespace":"shared","sectionName":"tcp"}],"rules":[{"backendRefs":[{"name":"db","port":5432}]}]}}`),
 		u("gateway.networking.k8s.io/v1alpha2", "TLSRoute", "team", "tls", `{"spec":{"parentRefs":[{"name":"gw","namespace":"shared"}],"rules":[{"backendRefs":[{"name":"web","namespace":"shop"}]}]}}`),
 		u("gateway.networking.k8s.io/v1alpha2", "UDPRoute", "shared", "dns", `{"spec":{"parentRefs":[{"name":"gw"}],"rules":[{"backendRefs":[{"name":"dns"}]}]}}`),
+		u(gw, "ListenerSet", "team", "extra", `{"spec":{"parentRef":{"name":"gw","namespace":"shared"}}}`),
+		u(gw, "HTTPRoute", "shop", "via-set", `{"spec":{"parentRefs":[{"kind":"ListenerSet","name":"extra","namespace":"team"}]}}`),
 		u(gw, "Gateway", "shared", "gw", `{"spec":{"gatewayClassName":"public"}}`),
 		u(gw, "Gateway", "team", "edge", `{"spec":{"gatewayClassName":"public"}}`),
 

@@ -94,6 +94,8 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		"helm.toolkit.fluxcd.io/HelmRelease/reconcile":        {observe: false, scope: pkgactions.ScopeNamespaced},
 		"helm.toolkit.fluxcd.io/HelmRelease/resume":           {observe: false, scope: pkgactions.ScopeNamespaced},
 		"helm.toolkit.fluxcd.io/HelmRelease/suspend":          {observe: false, scope: pkgactions.ScopeNamespaced},
+		"external-secrets.io/ExternalSecret/sync":             {observe: false, scope: pkgactions.ScopeNamespaced},
+		"external-secrets.io/PushSecret/sync":                 {observe: false, scope: pkgactions.ScopeNamespaced},
 		"kueue.x-k8s.io/Workload/resume":                      {observe: false, scope: pkgactions.ScopeNamespaced},
 		"kueue.x-k8s.io/Workload/stop":                        {observe: false, scope: pkgactions.ScopeNamespaced},
 		"kustomize.toolkit.fluxcd.io/Kustomization/reconcile": {observe: false, scope: pkgactions.ScopeNamespaced},
