@@ -187,9 +187,16 @@ func TestCertificateRenewKeepsOtherStatus(t *testing.T) {
 			if len(prev.Warnings) != 0 {
 				t.Fatalf("warnings = %+v, want none for a ready private CA", prev.Warnings)
 			}
+			fake.ClearActions()
 			resp, err := executeCertificateRenew(t, call, prev)
 			if err != nil || resp.Outcome != pkgactions.OutcomeApplied || len(resp.Effects) != 1 {
 				t.Fatalf("execute = %+v, %v", resp, err)
+			}
+
+			for _, a := range fake.Actions() {
+				if a.GetVerb() == "list" || a.GetResource().Resource != "certificates" {
+					t.Fatalf("execute repeats a read made only for warnings: %s %s", a.GetVerb(), a.GetResource().Resource)
+				}
 			}
 
 			want := cert.DeepCopy()

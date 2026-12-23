@@ -22,8 +22,9 @@ func init() {
 }
 
 const (
-	certificateConditionsPath = "/status/conditions"
-	letsEncryptProductionHost = "acme-v02.api.letsencrypt.org"
+	certificateConditionsPath      = "/status/conditions"
+	letsEncryptProductionHost      = "acme-v02.api.letsencrypt.org"
+	certificateRenewWarningsBudget = 2 * time.Second
 )
 
 type preparedCertificateRenewState struct {
@@ -88,11 +89,16 @@ func registerCertificateRenewAction(e *Engine) error {
 			ChangeType: pkgactions.ChangeTypeUpdate,
 			Deltas:     []pkgactions.Delta{{Path: certificateConditionsPath, Before: before, After: "Issuing=True"}},
 		}}
+		var warnings []pkgactions.Warning
+		// Execute sets ExpectedUID and shows no warnings, so it skips their reads.
+		if call.ExpectedUID == "" {
+			warnings = certificateRenewWarnings(ctx, call, gvr, live)
+		}
 		return &PreparedAction{
 			Target:   target,
 			Summary:  fmt.Sprintf("Ask cert-manager to issue a new certificate for %s now. %s changes only if issuance succeeds.", targetDesc, certificateSecret(live)),
 			Changes:  changes,
-			Warnings: certificateRenewWarnings(ctx, call, gvr, live),
+			Warnings: warnings,
 			Preconditions: []Precondition{{
 				Object:          objRef,
 				Strategy:        PreconditionResourceVersion,
@@ -188,6 +194,8 @@ func certificateSecret(cert *unstructured.Unstructured) string {
 }
 
 func certificateRenewWarnings(ctx context.Context, call ActionCall, gvr schema.GroupVersionResource, cert *unstructured.Unstructured) []pkgactions.Warning {
+	ctx, cancel := context.WithTimeout(ctx, certificateRenewWarningsBudget)
+	defer cancel()
 	var out []pkgactions.Warning
 	warn := func(code, message string) {
 		out = append(out, pkgactions.Warning{Code: code, Severity: pkgactions.WarningSeverityWarn, Message: message})
