@@ -88,7 +88,8 @@ func AccountNodeScheduledRequests(nodeName string, pods []*corev1.Pod) (corev1.R
 	return scheduled, requestingPods
 }
 
-// NodeScheduled is what the non-terminal Pods bound to one Node request.
+// NodeScheduled is the non-terminal Pods bound to one Node: how many, and what
+// they request.
 type NodeScheduled struct {
 	CPU    resource.Quantity
 	Memory resource.Quantity
@@ -96,13 +97,14 @@ type NodeScheduled struct {
 }
 
 // AccountScheduledByNode is AccountNodeScheduledRequests for every Node at once,
-// CPU and memory only, in a single pass over pods.
+// CPU and memory only, in a single pass over pods. A Node with no such Pod has
+// no entry.
 func AccountScheduledByNode(pods []*corev1.Pod) map[string]*NodeScheduled {
 	return scheduledByNode(pods, true)
 }
 
 // CountScheduledByNode is AccountScheduledByNode's Pod counts alone, without
-// the cost of working out each Pod's requests.
+// the cost of working out each Pod's requests: CPU and Memory stay zero.
 func CountScheduledByNode(pods []*corev1.Pod) map[string]*NodeScheduled {
 	return scheduledByNode(pods, false)
 }

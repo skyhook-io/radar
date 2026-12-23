@@ -36,7 +36,7 @@ import type {
   ClusterChaosContext,
   NamespaceCollection,
   NodeAllocatedResources,
-  NodePodSums,
+  NodePodSumCoverage,
   TopNodeMetrics,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
@@ -4361,10 +4361,10 @@ export interface TopPodMetrics {
   containers?: ContainerResourceMetrics[]
 }
 
-/** Usage per node, and how complete its Pod counts and requests are (absent from an older Radar). */
+/** Usage per node, and how complete its Pod counts and requests are (absent unless asked for with podSums, and from an older Radar). */
 export interface TopNodes {
   nodes: TopNodeMetrics[];
-  sums?: NodePodSums;
+  sumCoverage?: NodePodSumCoverage;
 }
 
 // Fetch bulk metrics for pods (for CPU/Memory columns in resource table)
@@ -4387,6 +4387,17 @@ export function useTopPodMetrics(options?: {
   });
 }
 
+type TopNodesBody = TopNodeMetrics[] | ({ nodes: TopNodeMetrics[] } & NodePodSumCoverage);
+
+/** A Radar that predates coverage=1 ignores it and answers with a bare array. */
+export function topNodesFrom(body: TopNodesBody): TopNodes {
+  if (Array.isArray(body)) return { nodes: body };
+  return {
+    nodes: body.nodes,
+    sumCoverage: { certainty: body.certainty, podCoverage: body.podCoverage },
+  };
+}
+
 // Fetch bulk metrics for all nodes (for CPU/Memory columns in resource table).
 // podSums adds what each node's Pods request, which costs the server a pass over
 // every Pod's requests: ask only where it is shown.
@@ -4395,15 +4406,9 @@ export function useTopNodeMetrics(options?: { enabled?: boolean; podSums?: boole
   return useQuery<TopNodes>({
     queryKey: ["top-node-metrics", podSums],
     queryFn: async () => {
-      // A Radar that predates coverage=1 ignores it and answers with a bare array.
-      const body = await fetchJSON<
-        TopNodeMetrics[] | ({ nodes: TopNodeMetrics[] } & NodePodSums)
-      >(`/metrics/top/nodes${podSums ? "?coverage=1" : ""}`);
-      if (Array.isArray(body)) return { nodes: body };
-      return {
-        nodes: body.nodes,
-        sums: { certainty: body.certainty, podCoverage: body.podCoverage },
-      };
+      return topNodesFrom(
+        await fetchJSON<TopNodesBody>(`/metrics/top/nodes${podSums ? "?coverage=1" : ""}`),
+      );
     },
     enabled: options?.enabled ?? true,
     staleTime: 25000,

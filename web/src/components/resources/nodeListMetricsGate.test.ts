@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { topNodesFrom } from '../../api/client'
 import { nodeListMetricsGate, nodeListRows } from './nodeListMetricsGate'
 
 const gate = (counts: Parameters<typeof nodeListMetricsGate>[0], failed = false) => nodeListMetricsGate(counts, failed, 50_000)
@@ -29,14 +30,19 @@ describe('nodeListMetricsGate', () => {
   })
 })
 
-describe('nodeListRows', () => {
+describe('older Radar', () => {
   const nodes = [{ name: 'n1', cpu: 1, memory: 1, podCount: 9, cpuAllocatable: 4, memoryAllocatable: 4 }]
   const sums = { certainty: 'exact' as const, podCoverage: { status: 'complete' as const, scope: { type: 'all_namespaces' as const }, gaps: [] } }
+
+  it('is told by the shape of the answer', () => {
+    expect(topNodesFrom(nodes)).toEqual({ nodes })
+    expect(topNodesFrom({ nodes, ...sums })).toEqual({ nodes, sumCoverage: sums })
+  })
 
   it("drops an older Radar's cluster-wide Pod counts under a namespace filter, and keeps usage", () => {
     expect(nodeListRows({ nodes }, true)).toEqual([{ ...nodes[0], podCount: undefined }])
     expect(nodeListRows({ nodes }, false)).toEqual(nodes)
-    expect(nodeListRows({ nodes, sums }, true)).toEqual(nodes)
+    expect(nodeListRows({ nodes, sumCoverage: sums }, true)).toEqual(nodes)
     expect(nodeListRows(undefined, true)).toBeUndefined()
   })
 })

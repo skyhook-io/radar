@@ -4141,7 +4141,7 @@ func (s *Server) handleTopPods(w http.ResponseWriter, r *http.Request) {
 
 // handleTopResources returns ranked live metrics for agents and compact
 // diagnostics. It is intentionally separate from /metrics/top/{pods,nodes},
-// which back UI tables and preserve their unsorted array shape.
+// which back UI tables and answer unsorted.
 func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return

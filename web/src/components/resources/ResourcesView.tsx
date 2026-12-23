@@ -237,7 +237,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // limit yet at risk from a saturated node). A node runs Pods from every
   // namespace, so the Nodes table ignores the namespace filter, and its size
   // guard counts every namespace's Pods.
-  const viewingNodes = selectedKindName === 'nodes'
+  const viewingNodes = selectedKindName === 'nodes' && !selectedKind?.group
   const clusterCounts = useResourceCounts([], { enabled: viewingNodes })
   const nodeMetricsGate = viewingNodes
     ? nodeListMetricsGate(clusterCounts.data, clusterCounts.isError, SUMMARY_LIST_LIMIT)
@@ -459,7 +459,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       sidebarCategoryWorkspaces={sidebarCategoryWorkspaces}
       topPodMetrics={topPodMetrics}
       topNodeMetrics={nodeMetricsGate.enabled ? topNodeRows : undefined}
-      nodePodSums={nodeMetricsGate.enabled ? topNodes.data?.sums : undefined}
+      nodePodSumCoverage={nodeMetricsGate.enabled ? topNodes.data?.sumCoverage : undefined}
       nodeMetricsUnavailable={nodeMetricsUnavailable}
       certExpiry={certExpiry}
       storeProviders={storeProviders}

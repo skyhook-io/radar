@@ -32,6 +32,6 @@ export function nodeListMetricsGate(
  * cluster without saying so, which must not appear under a namespace filter.
  */
 export function nodeListRows(answer: TopNodes | undefined, namespaceSelected: boolean): TopNodes['nodes'] | undefined {
-  if (!answer || answer.sums || !namespaceSelected) return answer?.nodes
+  if (!answer || answer.sumCoverage || !namespaceSelected) return answer?.nodes
   return answer.nodes.map((node) => ({ ...node, podCount: undefined }))
 }

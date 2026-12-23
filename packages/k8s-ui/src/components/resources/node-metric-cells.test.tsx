@@ -1,10 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { NodePodSums, TopNodeMetrics } from '../../types'
+import type { NodePodSumCoverage, TopNodeMetrics } from '../../types'
 import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodeRequestedSortValue, nodeUsageLabel, readNode, type NodeMetricsState } from './node-metric-cells'
 
 const metrics: TopNodeMetrics = { name: 'n1', cpu: 1e9, memory: 1, podCount: 12, cpuRequest: 3e9, memoryRequest: 1, cpuAllocatable: 4e9, memoryAllocatable: 4 }
-const sums = (certainty: NodePodSums['certainty']): NodePodSums => ({
+const sums = (certainty: NodePodSumCoverage['certainty']): NodePodSumCoverage => ({
   certainty,
   podCoverage: certainty === 'exact'
     ? { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] }
@@ -79,7 +79,7 @@ describe('requested column', () => {
   it('shows a lower bound without a share', () => {
     expect(requested(metrics, partial)).toContain('at least 3000m')
     expect(requested(metrics, partial)).not.toContain('75%')
-    expect(requested({ ...metrics, cpuRequest: 0 }, partial)).toContain('None in scope')
+    expect(requested({ ...metrics, cpuRequest: 0 }, partial)).toContain('none by Pods you can read')
   })
 
   it('never shows zero when requests are not known', () => {
@@ -102,7 +102,8 @@ describe('Pods cell', () => {
   it('shows an exact count, a bound, or the reason there is none', () => {
     expect(pods(12, exact)).toContain('12 / 110')
     expect(pods(12, partial)).toContain('at least 12')
-    expect(pods(0, partial)).toContain('none observed in scope')
+    expect(pods(0, partial)).toContain('none you can read')
+    expect(pods(0, partial)).toContain('0 / 110')
     expect(pods(undefined, unknown)).toContain('permissions')
     expect(pods(undefined, partial)).not.toContain('unavailable')
     expect(pods(undefined, unknown)).not.toContain('0 / 110')

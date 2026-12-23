@@ -28,7 +28,7 @@ import { Input } from '../ui/Input'
 import { ColumnPickerList } from './ColumnPickerList'
 import { applyColumnOrder, sanitizeColumnOrder } from './column-order'
 import { orderResourceColumns, resolveColumnPins, sanitizePinnedColumns, toggleResourceColumnPin } from './column-pinning'
-import type { TopPodMetrics, TopNodeMetrics, NodePodSums, ContainerResourceMetrics } from '../../types'
+import type { TopPodMetrics, TopNodeMetrics, NodePodSumCoverage, ContainerResourceMetrics } from '../../types'
 import {
   Search,
   RefreshCw,
@@ -868,11 +868,11 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'name', label: 'Name' },
     { key: 'status', label: 'Status', width: 'w-44' },
     { key: 'roles', label: 'Roles', width: 'w-28', tooltip: 'Node roles from node-role.kubernetes.io/* labels. A node with no role label shows as worker.', dropOrder: 1 },
-    { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable. The line on the bar marks what Pods request.' },
-    { key: 'cpuRequested', label: 'CPU requested', width: 'w-36', tooltip: 'CPU requested by the Pods on the node, as a share of allocatable', defaultVisible: false },
-    { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable. The line on the bar marks what Pods request.' },
-    { key: 'memoryRequested', label: 'Memory requested', width: 'w-40', tooltip: 'Memory requested by the Pods on the node, as a share of allocatable', defaultVisible: false },
-    { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods on the node that have not finished / allocatable', dropOrder: 4 },
+    { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable. The line on the bar marks what Pods request, across all namespaces you can read. To sort by requests, show the CPU requested column.' },
+    { key: 'cpuRequested', label: 'CPU requested', width: 'w-36', tooltip: 'CPU requested by the Pods on the node, across all namespaces you can read. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
+    { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable. The line on the bar marks what Pods request, across all namespaces you can read. To sort by requests, show the Memory requested column.' },
+    { key: 'memoryRequested', label: 'Memory requested', width: 'w-40', tooltip: 'Memory requested by the Pods on the node, across all namespaces you can read. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
+    { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods on the node that have not finished / allocatable, across all namespaces you can read', dropOrder: 4 },
     { key: 'gpu', label: 'GPUs', width: 'w-28', tooltip: 'Allocatable GPUs', defaultVisible: false },
     { key: 'conditions', label: 'Conditions', width: 'w-40' },
     { key: 'taints', label: 'Taints', width: 'w-24', dropOrder: 2 },
@@ -3896,7 +3896,7 @@ interface ResourcesViewProps {
   topPodMetrics?: TopPodMetrics[]
   topNodeMetrics?: TopNodeMetrics[]
   /** How complete topNodeMetrics' Pod sums are; omit for a Radar that doesn't say. */
-  nodePodSums?: NodePodSums
+  nodePodSumCoverage?: NodePodSumCoverage
   /** Why topNodeMetrics isn't loaded, when it won't be. */
   nodeMetricsUnavailable?: string
   certExpiry?: Record<string, { expired?: boolean; daysLeft: number }>
@@ -4216,7 +4216,7 @@ export function ResourcesView({
   largeListGuard,
   topPodMetrics,
   topNodeMetrics,
-  nodePodSums,
+  nodePodSumCoverage,
   nodeMetricsUnavailable,
   certExpiry,
   certExpiryError,
@@ -4508,8 +4508,8 @@ export function ResourcesView({
         nodes.set(m.name, m)
       }
     }
-    return { pods, nodes, nodeState: { sums: nodePodSums, unavailable: nodeMetricsUnavailable } }
-  }, [topPodMetrics, topNodeMetrics, nodePodSums, nodeMetricsUnavailable])
+    return { pods, nodes, nodeState: { sums: nodePodSumCoverage, unavailable: nodeMetricsUnavailable } }
+  }, [topPodMetrics, topNodeMetrics, nodePodSumCoverage, nodeMetricsUnavailable])
 
   // User-defined label/annotation columns materialized as self-contained
   // ExtraColumns — appended after the built-ins and wired through the same

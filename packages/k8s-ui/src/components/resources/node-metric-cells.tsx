@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { NodePodSums, TopNodeMetrics } from '../../types'
+import type { NodePodSumCoverage, TopNodeMetrics } from '../../types'
 import { describeNodePodCoverage, formatExactRequestPercent } from '../../utils/node-requests'
 import { CertaintyGlyph } from '../facts/certainty'
 import { ResourceBar } from '../ui/ResourceBar'
@@ -11,7 +11,7 @@ export interface NodeMetricsState {
   /** Why the metrics were not loaded, when they won't be. */
   unavailable?: string
   /** Absent for a Radar that reports neither requests nor how complete its Pod counts are. */
-  sums?: NodePodSums
+  sums?: NodePodSumCoverage
 }
 
 type Requested =
@@ -30,9 +30,9 @@ export interface NodeReading {
   olderRadar?: boolean
 }
 
-const OLDER_RADAR_NOTE = "This cluster's Radar is too old to report requests in this list. Open a node to see them, or update Radar."
+const OLDER_RADAR_NOTE = "This cluster's Radar is too old to report requests in this list. Update Radar to see them."
 
-function sumsNote(sums: NodePodSums): string | undefined {
+function sumsNote(sums: NodePodSumCoverage): string | undefined {
   return sums.certainty === 'exact' ? undefined : describeNodePodCoverage(sums.certainty, sums.podCoverage)
 }
 
@@ -94,8 +94,12 @@ export function nodeUsageLabel(reading: NodeReading, format: (n: number) => stri
 /** The text NodeRequestedCell shows, for measuring its column. */
 export function nodeRequestedLabel({ requested, allocatable }: NodeReading, format: (n: number) => string): UsageLabel | null {
   if (!requested || requested.certainty === 'unknown') return null
-  if (requested.certainty === 'lower_bound') return { usage: `≥  ${requested.value > 0 ? format(requested.shown) : 'None in scope'}`, tag: '' }
+  if (requested.certainty === 'lower_bound') return { usage: `≥  ${format(requested.shown)}`, tag: '' }
   return { usage: formatExactRequestPercent(requested.value, allocatable) ?? '', tag: format(requested.value) }
+}
+
+function atLeast({ value, shown }: { value: number; shown: number }, format: (n: number) => string): string {
+  return value > 0 ? `at least ${format(shown)}` : 'none by Pods you can read'
 }
 
 function Missing() {
@@ -107,14 +111,13 @@ export function NodeRequestedCell({ label, reading, format }: { label: string; r
   if (!requested) return <Missing />
   if (requested.certainty === 'unknown') return <CertaintyGlyph certainty="unknown" title={`${label} requested: unavailable. ${requested.note}`} />
   if (requested.certainty === 'lower_bound') {
-    const amount = requested.value > 0 ? format(requested.shown) : undefined
     return (
       <span className="inline-flex min-w-0 items-center gap-1 text-sm text-theme-text-secondary">
         <CertaintyGlyph
           certainty="lower_bound"
-          title={`${label} requested: ${amount ? `at least ${amount}` : 'none observed in scope'}. ${requested.note ?? ''}`}
+          title={`${label} requested: ${atLeast(requested, format)}. ${requested.note ?? ''}`}
         />
-        <span className={amount ? 'font-mono tabular-nums' : 'truncate'}>{amount ?? 'None in scope'}</span>
+        <span className="font-mono tabular-nums">{format(requested.shown)}</span>
       </span>
     )
   }
@@ -139,9 +142,9 @@ function TooltipRow({ name, children }: { name: string; children: ReactNode }) {
 }
 
 export function NodeUsageCell({ label, reading, format }: { label: string; reading: NodeReading; format: (n: number) => string }) {
-  const { used, allocatable, requested, olderRadar } = reading
+  const { used, allocatable, requested } = reading
   if (!showsUsageBar(reading)) {
-    return requested?.certainty === 'unknown' && !olderRadar
+    return requested?.certainty === 'unknown' && !reading.olderRadar
       ? <CertaintyGlyph certainty="unknown" title={`${label}: unavailable. ${requested.note}`} />
       : <Missing />
   }
@@ -150,7 +153,7 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
   const requestedText = !requested || requested.certainty === 'unknown'
     ? 'Unavailable'
     : requested.certainty === 'lower_bound'
-      ? requested.value > 0 ? `at least ${format(requested.shown)}` : 'none in scope'
+      ? atLeast(requested, format)
       : `${format(requested.value)} (${formatExactRequestPercent(requested.value, allocatable)})`
   return (
     <ResourceBar
@@ -158,12 +161,12 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
       total={format(allocatable)}
       percent={percent}
       markerPercent={exact === undefined ? undefined : Math.min(100, (exact / allocatable) * 100)}
-      tooltip={olderRadar ? undefined : (
+      tooltip={(
         <div className="flex w-56 flex-col gap-1 whitespace-normal py-0.5 text-xs">
           <TooltipRow name={`${label} used`}>{used === undefined ? 'Unavailable' : `${format(used)} (${Math.round(percent!)}%)`}</TooltipRow>
           <TooltipRow name="Requested by Pods">{requestedText}</TooltipRow>
           <TooltipRow name="Allocatable">{format(allocatable)}</TooltipRow>
-          {used === undefined && <div className="text-theme-text-tertiary">metrics-server has no reading for this node.</div>}
+          {used === undefined && <div className="text-theme-text-tertiary">No usage reading from metrics-server.</div>}
           {requested?.note && <div className="text-theme-text-tertiary">{requested.note}</div>}
         </div>
       )}
@@ -181,8 +184,8 @@ export function NodePodsCell({ count, max, state }: { count: number | undefined;
   if (state.sums?.certainty === 'lower_bound') {
     return (
       <span className="inline-flex min-w-0 items-center gap-1 font-mono text-xs tabular-nums text-theme-text-secondary">
-        <CertaintyGlyph certainty="lower_bound" title={`Pods: ${count > 0 ? `at least ${count}` : 'none observed in scope'}. ${note ?? ''}`} />
-        {count > 0 ? <span>{count}{total !== undefined && ` / ${total}`}</span> : <span className="font-sans">None</span>}
+        <CertaintyGlyph certainty="lower_bound" title={`Pods: ${count > 0 ? `at least ${count}` : 'none you can read'}. ${note ?? ''}`} />
+        <span>{count}{total !== undefined && ` / ${total}`}</span>
       </span>
     )
   }

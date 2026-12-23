@@ -28,9 +28,9 @@ type TopMetricsOptions struct {
 	Namespace string
 	Sort      string
 	Limit     int
-	// AllPodsVisible says the caller may read every Pod. Without it, or when
-	// Radar collects Pods from only some namespaces, node rows omit podCount
-	// rather than report other people's Pods or an undercount.
+	// AllPodsVisible says the caller may read every Pod. Without it, or while
+	// Radar's own Pod store is loading or covers only some namespaces, node rows
+	// omit podCount rather than report other people's Pods or an undercount.
 	AllPodsVisible bool
 }
 
@@ -70,7 +70,7 @@ type TopMetricsItem struct {
 	CPUAllocatableMilli int64         `json:"cpuAllocatableMilli,omitempty"`
 	MemoryAllocatable   int64         `json:"memoryAllocatable,omitempty"`
 	MemoryAllocatableMi int64         `json:"memoryAllocatableMi,omitempty"`
-	PodCount            int           `json:"podCount,omitempty"`
+	PodCount            *int          `json:"podCount,omitempty"` // nil: not every Pod is readable
 	Ready               string        `json:"ready,omitempty"`
 	Status              string        `json:"status,omitempty"`
 	Restarts            int32         `json:"restarts,omitempty"`
@@ -272,10 +272,13 @@ func buildTopNodeItems(store *MetricsHistoryStore, cache *ResourceCache, allPods
 			continue
 		}
 		entry := TopMetricsItem{
-			Kind:     "Node",
-			Name:     node.Name,
-			PodCount: podCounts[node.Name],
-			Status:   nodeReadyStatus(node),
+			Kind:   "Node",
+			Name:   node.Name,
+			Status: nodeReadyStatus(node),
+		}
+		if allPods {
+			count := podCounts[node.Name]
+			entry.PodCount = &count
 		}
 		entry.CPU = m.CPU
 		entry.CPUMilli = nanoToMilli(m.CPU)
@@ -390,7 +393,6 @@ func topNodeMetricsOnly(m TopNodeMetrics) TopMetricsItem {
 		CPUMilli: nanoToMilli(m.CPU),
 		Memory:   m.Memory,
 		MemoryMi: bytesToMi(m.Memory),
-		PodCount: m.PodCount,
 		Status:   "Unknown",
 	}
 }

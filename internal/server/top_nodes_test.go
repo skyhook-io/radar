@@ -161,6 +161,44 @@ func TestTopNodes_RequestsAndPodCounts(t *testing.T) {
 	})
 }
 
+func TestTopResources_NodePodCountNeedsEveryPod(t *testing.T) {
+	useTestResourceCache(t, topNodesClient())
+	stop, err := k8s.InitTestNodeMetrics("busy", "idle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	counts := func(srv *Server, username string) map[string]*int {
+		req := httptest.NewRequest(http.MethodGet, "/api/metrics/top?kind=nodes", nil)
+		if username != "" {
+			req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: username}))
+		}
+		rr := httptest.NewRecorder()
+		srv.handleTopResources(rr, req)
+		var resp k8s.TopMetricsResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || len(resp.Items) != 2 {
+			t.Fatalf("%q: err=%v body=%s", username, err, rr.Body)
+		}
+		out := map[string]*int{}
+		for _, item := range resp.Items {
+			out[item.Name] = item.PodCount
+		}
+		return out
+	}
+
+	for name, got := range map[string]map[string]*int{
+		"no auth":         counts(&Server{}, ""),
+		"every namespace": counts(topNodesAuthServer("ann", nil, true), "ann"),
+	} {
+		if got["busy"] == nil || *got["busy"] != 2 || got["idle"] == nil || *got["idle"] != 0 {
+			t.Errorf("%s: podCounts = %v, want busy 2 and a stated 0 for idle", name, got)
+		}
+	}
+	if got := counts(topNodesAuthServer("bob", []string{"mine"}, true), "bob"); got["busy"] != nil || got["idle"] != nil {
+		t.Errorf("limited user got podCounts %v", got)
+	}
+}
+
 func TestTopNodes_RadarScopedPods(t *testing.T) {
 	client := topNodesClient()
 	for _, tc := range []struct {
@@ -233,6 +271,13 @@ func TestAccountScheduledByNodeMatchesSingleNode(t *testing.T) {
 		},
 		"overhead":  func(p *corev1.Pod) { p.Spec.Overhead = list("250m", "120Mi") },
 		"pod-level": func(p *corev1.Pod) { p.Spec.Resources = &corev1.ResourceRequirements{Requests: list("5", "6Gi")} },
+		"device-claim": func(p *corev1.Pod) {
+			quantity := resource.MustParse("2")
+			p.Status.NodeAllocatableResourceClaimStatuses = []corev1.NodeAllocatableResourceClaimStatus{{
+				ResourceClaimName: "claim",
+				Mapping:           []corev1.NodeAllocatableMappedResources{{Name: corev1.ResourceCPU, Quantity: &quantity}},
+			}}
+		},
 		"no-requests": func(p *corev1.Pod) {
 			p.Spec.Containers[0].Resources = corev1.ResourceRequirements{}
 		},
