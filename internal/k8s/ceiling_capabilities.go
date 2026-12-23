@@ -65,6 +65,7 @@ var ceilingCapabilityRules = []ceilingCapabilityRule{
 	{CapabilityOperate, []string{"helm.toolkit.fluxcd.io"}, []string{"helmreleases"}, []string{"get", "patch"}},
 	{CapabilityOperate, []string{"notification.toolkit.fluxcd.io"}, []string{"alerts"}, []string{"get", "patch"}},
 	{CapabilityOperate, []string{"kueue.x-k8s.io"}, []string{"workloads"}, []string{"get", "patch"}},
+	{CapabilityOperate, []string{"external-secrets.io"}, []string{"externalsecrets", "pushsecrets"}, []string{"get", "patch"}},
 	{CapabilityOperate, []string{"velero.io"}, []string{"backups"}, []string{"create"}},
 	{CapabilityOperate, []string{"velero.io"}, []string{"schedules"}, []string{"patch"}},
 	{CapabilityOperate, []string{"velero.io"}, []string{"deletebackuprequests"}, []string{"create"}},
