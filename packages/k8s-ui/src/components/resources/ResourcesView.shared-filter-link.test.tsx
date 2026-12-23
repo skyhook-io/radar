@@ -163,42 +163,51 @@ it('still filters by status where printer columns replaced the Status column', (
   expect(headers()).toContain('printer:Phase')
   expect(headers()).not.toContain('status')
   expect(rows()).toEqual(['up'])
-  expect(host!.textContent).not.toContain('not applied')
+  expect(host!.textContent).not.toContain('nothing to filter on')
 })
 
-it('says a filter is not applied on an empty list too', () => {
+it('does not blame a filter when the list itself is empty', () => {
   const { configmaps } = items
   items.configmaps = []
   try {
-    open('bogus:x|label%3Ateam:web')
-    expect([...host!.querySelectorAll('button')].map(b => b.textContent).filter(t => /bogus|team/.test(t!))).toEqual(['bogus: x (not applied here)', 'Label team: web'])
+    open('label%3Ateam:web')
+    expect(host!.textContent).toContain('Label team: web')
+    expect(host!.textContent).not.toContain('nothing to filter on')
   } finally { items.configmaps = configmaps }
 })
 
-it('still applies that status filter while no row has a status', () => {
+it('shows no rows for that status filter while no row has a status, and says why', () => {
   const widgets = items.widgets
   items.widgets = widgets.map(({ status: _, ...w }) => w)
   try {
     open(serializeColumnFilters({ status: ['Running'] }), 'widgets')
     expect(rows()).toEqual([])
-    expect(host!.textContent).toContain('status: Running')
-    expect(host!.textContent).not.toContain('not applied')
+    expect(host!.textContent).toContain('status: Running (nothing to filter on)')
   } finally { items.widgets = widgets }
 })
 
 it.each([
-  ['a column this list lacks, include', 'bogus:x', 'bogus: x (not applied'],
-  ['a column this list lacks, exclude', 'bogus:exclude:x', 'bogus: not x (not applied'],
-  ['a column that can’t be filtered', 'name:foo', 'name: foo (not applied here)'],
-  ['a status, on a kind that has none', 'status:Running', 'status: Running (not applied'],
-  ['a cut-off filter', 'label%3Ateam:', 'label:team: (not applied'],
-])('says so when a filter can’t be applied: %s', (_, filters, text) => {
+  ['a column this list lacks, include', 'bogus:x', 0, 'bogus: x (nothing to filter on)'],
+  ['a column this list lacks, exclude', 'bogus:exclude:x', 3, 'bogus: not x (nothing to filter on)'],
+  ['a label no row has', 'label%3Aowner:me', 0, 'Label owner: me (nothing to filter on)'],
+  ['a column that can’t be filtered', 'name:foo', 0, 'name: foo (nothing to filter on)'],
+  ['a cut-off filter', 'label%3Ateam:', 3, 'label:team: (not applied'],
+])('says so when a filter has nothing to work on: %s', (_, filters, count, text) => {
   open(filters)
-  expect(rows()).toHaveLength(3)
+  expect(rows()).toHaveLength(count)
   expect(host!.textContent).toContain(text)
-  click(button('not applied')!)
-  expect(host!.textContent).not.toContain('not applied')
+  click(button(text)!)
+  expect(rows()).toHaveLength(3)
+  expect(host!.textContent).not.toMatch(/not applied|nothing to filter on/)
   expect(window.location.search).not.toContain('filters')
+})
+
+it('closes the column’s menu when its filter is cleared from the chip', () => {
+  open(serializeColumnFilters({ 'label:team': ['web'] }))
+  click(host!.querySelector<HTMLElement>('th[data-column-key="label:team"] [data-column-filter-trigger]')!)
+  click(button('Label team: web')!)
+  expect(rows()).toHaveLength(3)
+  expect(headers()).not.toContain('label:team')
 })
 
 it('keeps the unreadable part of a link until it is dismissed or left', () => {

@@ -1,13 +1,14 @@
 import { clsx } from 'clsx'
 import { AlertTriangle, History, ListFilter, Tag, X } from 'lucide-react'
 import { parseCustomColumnKey } from '../../utils/custom-columns'
+import { Tooltip } from '../ui/Tooltip'
 import { PRINTER_COLUMN_PREFIX } from './printer-columns'
 
 export interface ActiveFilterBarProps {
   columnFilters: Record<string, string[]>
   columnFilterExcludes: Record<string, boolean>
-  /** Active column filters this list can't evaluate. They narrow nothing. */
-  notAppliedColumns?: ReadonlySet<string>
+  /** Active column filters no row has a value for. */
+  valuelessFilters?: ReadonlySet<string>
   /** Parts of a link's filters that couldn't be read at all. */
   unreadableFilters?: readonly string[]
   onClearUnreadable?: () => void
@@ -22,7 +23,7 @@ export interface ActiveFilterBarProps {
 }
 
 const FILTER_CHIP = 'flex items-center gap-1 px-2 py-1 text-xs selection selection-text rounded-md hover:selection-strong transition-colors'
-const NOT_APPLIED_CHIP = 'flex items-center gap-1 px-2 py-1 text-xs rounded-md border border-dashed border-theme-border bg-theme-elevated text-warning-text hover:bg-theme-hover transition-colors'
+const WARNING_CHIP = 'flex items-center gap-1 px-2 py-1 text-xs rounded-md border border-dashed border-theme-border bg-theme-elevated text-warning-text hover:bg-theme-hover transition-colors'
 
 function columnName(key: string): string {
   const custom = parseCustomColumnKey(key)
@@ -37,7 +38,7 @@ function decoded(part: string): string {
 export function ActiveFilterBar({
   columnFilters,
   columnFilterExcludes,
-  notAppliedColumns,
+  valuelessFilters,
   unreadableFilters = [],
   onClearUnreadable,
   problemFilters,
@@ -71,26 +72,30 @@ export function ActiveFilterBar({
         </span>
       )}
       {activeColEntries.map(([key, vals]) => {
-        const notApplied = notAppliedColumns?.has(key)
-        const Icon = notApplied ? AlertTriangle : ListFilter
-        return (
+        const valueless = valuelessFilters?.has(key)
+        const Icon = valueless ? AlertTriangle : ListFilter
+        const exclude = columnFilterExcludes[key]
+        const chip = (
           <button
             type="button"
             key={key}
             onClick={() => onClearColumn(key)}
-            className={notApplied ? NOT_APPLIED_CHIP : FILTER_CHIP}
+            className={valueless ? WARNING_CHIP : FILTER_CHIP}
           >
             <Icon className="w-3 h-3" />
             <span>
-              {columnName(key)}: {columnFilterExcludes[key] ? 'not ' : ''}{vals.join(', ')}
-              {notApplied && ' (not applied here)'}
+              {columnName(key)}: {exclude ? 'not ' : ''}{vals.join(', ')}
+              {valueless && ' (nothing to filter on)'}
             </span>
             <X className="w-3 h-3" />
           </button>
         )
+        return valueless
+          ? <Tooltip key={key} content={`No row in this list has a value to filter on for “${columnName(key)}”, so ${exclude ? 'this hides nothing' : 'no row matches'}.`}>{chip}</Tooltip>
+          : chip
       })}
       {unreadableFilters.length > 0 && (
-        <button type="button" onClick={onClearUnreadable} className={NOT_APPLIED_CHIP}>
+        <button type="button" onClick={onClearUnreadable} className={WARNING_CHIP}>
           <AlertTriangle className="w-3 h-3" />
           <span>{unreadableFilters.map(decoded).join(', ')} (not applied: this part of the link is incomplete)</span>
           <X className="w-3 h-3" />

@@ -58,16 +58,16 @@ describe('ActiveFilterBar', () => {
     expect(element.textContent).not.toContain('restored')
   })
 
-  it('names label, annotation and printer columns, and says which filters are not applied', async () => {
+  it('names label, annotation and printer columns, and marks the filters with nothing to work on', async () => {
     await render({
       columnFilters: { 'label:team': ['web'], 'annotation:x.io/tier': ['gold'], 'printer:Phase': ['Failed'] },
-      notAppliedColumns: new Set(['printer:Phase']),
+      valuelessFilters: new Set(['printer:Phase']),
       unreadableFilters: ['label%3Ateam:'],
     })
     expect([...element.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Label team: web',
       'Annotation x.io/tier: gold',
-      'Phase: Failed (not applied here)',
+      'Phase: Failed (nothing to filter on)',
       'label:team: (not applied: this part of the link is incomplete)',
     ])
   })

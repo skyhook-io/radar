@@ -4389,6 +4389,7 @@ export function ResourcesView({
 
   // Column filter helpers
   const clearColumnFilter = useCallback((key: string) => {
+    setOpenColumnFilter(null)
     setColumnFilters(prev => {
       const next = { ...prev }
       delete next[key]
@@ -5505,6 +5506,7 @@ export function ResourcesView({
     setRegexMode(false)
     setColumnFilters({})
     setColumnFilterExcludes({})
+    setOpenColumnFilter(null)
     setProblemFilters([])
     setLabelSelector('')
     setOwnerKind('')
@@ -6166,17 +6168,14 @@ export function ResourcesView({
 
   const isTrivyKind = selectedKind.group === TRIVY_GROUP
 
-  // Filters this list can't evaluate: not a filterable column of the kind (shown,
-  // or replaced by printer columns, as Status is), and no row has a value to
-  // compare. Including by one would hide every row and excluding by it would hide
-  // none, so neither is applied.
-  const notAppliedColumns = useMemo(() => {
+  // Active filters on something no row has a value for, so their chips can say
+  // why the list is empty (include) or unchanged (exclude).
+  const valuelessFilters = useMemo(() => {
     const cellFilterKind = getCellFilterKind(selectedKind.name, selectedKind.group)
-    const kindColumns = getColumnsForKind(selectedKind.name, selectedKind.group)
     return new Set(Object.keys(columnFilters).filter(key => {
-      if (!columnFilters[key].length || !resources || extraColumnsByKey.get(key)?.getFilterValue) return false
-      if (!SKIP_FILTER_COLUMNS.has(key) && !extraColumnsByKey.has(key) && kindColumns.some(c => c.key === key)) return false
-      return !resources.some((r: any) => getDisplayFilterValue(r, key, cellFilterKind))
+      if (!columnFilters[key].length || !resources?.length) return false
+      const read = extraColumnsByKey.get(key)?.getFilterValue ?? ((r: any) => getDisplayFilterValue(r, key, cellFilterKind))
+      return !resources.some(read)
     }))
   }, [columnFilters, extraColumnsByKey, resources, getDisplayFilterValue, selectedKind.name, selectedKind.group])
 
@@ -6211,7 +6210,7 @@ export function ResourcesView({
     // Apply column filters (generic, multi-select per column — OR within column, AND across columns)
     // Extra columns override the built-in getCellFilterValue
     // when the parent supplied a custom getFilterValue.
-    const activeColFilters = Object.entries(columnFilters).filter(([col, vals]) => vals.length > 0 && !notAppliedColumns.has(col))
+    const activeColFilters = Object.entries(columnFilters).filter(([, vals]) => vals.length > 0)
     if (activeColFilters.length > 0) {
       const cellFilterKind = getCellFilterKind(selectedKind.name, selectedKind.group)
       result = result.filter((r: any) =>
@@ -6384,7 +6383,7 @@ export function ResourcesView({
     }
 
     return { list: result, findings }
-  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, notAppliedColumns, problemFilters, showInactiveReplicaSets, labelSelector, ownerKind, ownerName, selectedKind.name, effectiveSortColumn, sortDirection, getSortValue, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
+  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerKind, ownerName, selectedKind.name, effectiveSortColumn, sortDirection, getSortValue, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
 
   // For nodes table: compute the majority minor version so outliers can be highlighted
   const majorityNodeMinorVersion = useMemo(() => {
@@ -7691,7 +7690,7 @@ export function ResourcesView({
           <ActiveFilterBar
             columnFilters={columnFilters}
             columnFilterExcludes={columnFilterExcludes}
-            notAppliedColumns={notAppliedColumns}
+            valuelessFilters={valuelessFilters}
             unreadableFilters={unreadableFilters}
             onClearUnreadable={clearUnreadableFilters}
             problemFilters={problemFilters}
@@ -7801,7 +7800,7 @@ export function ResourcesView({
               <ActiveFilterBar
                 columnFilters={columnFilters}
                 columnFilterExcludes={columnFilterExcludes}
-                notAppliedColumns={notAppliedColumns}
+                valuelessFilters={valuelessFilters}
                 unreadableFilters={unreadableFilters}
                 onClearUnreadable={clearUnreadableFilters}
                 problemFilters={problemFilters}
@@ -7950,7 +7949,6 @@ export function ResourcesView({
                                   onClick={(e) => {
                                     e.stopPropagation()
                                     clearColumnFilter(col.key)
-                                    setOpenColumnFilter(null)
                                   }}
                                   className="rounded-r px-0.5 py-0.5 -my-0.5 selection-strong selection-text hover:bg-skyhook-500/30 transition-colors"
                                   title="Clear filter"
@@ -8017,13 +8015,13 @@ export function ResourcesView({
                                     />
                                   </div>
                                   {activeFilterValues.length > 0 && (
-                                    <button onClick={() => { clearColumnFilter(col.key); setOpenColumnFilter(null) }} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 rounded transition-colors shrink-0">Clear</button>
+                                    <button onClick={() => clearColumnFilter(col.key)} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 rounded transition-colors shrink-0">Clear</button>
                                   )}
                                 </div>
                               ) : activeFilterValues.length > 0 ? (
                                 <div className="flex items-center justify-between px-3 py-1.5 border-b border-theme-border">
                                   <span className="text-xs font-medium text-theme-text-secondary">{col.label}</span>
-                                  <button onClick={() => { clearColumnFilter(col.key); setOpenColumnFilter(null) }} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 -mr-1 rounded transition-colors">Clear</button>
+                                  <button onClick={() => clearColumnFilter(col.key)} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 -mr-1 rounded transition-colors">Clear</button>
                                 </div>
                               ) : null}
                               <div className="py-1 max-h-64 overflow-y-auto">
