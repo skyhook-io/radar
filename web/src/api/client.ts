@@ -2266,7 +2266,11 @@ export interface VersionInfo {
    * because Radar can't write to its folder. Absent: Update Now works.
    */
   manualUpdate?: 'appimage' | 'package' | 'download';
+  /** A newer release with no file for this desktop install yet. */
+  pendingVersion?: string;
   error?: string;
+  /** Set here, not by the server, on a failed check: whether the last successful one offered an update. */
+  lastOffered?: boolean;
   productHuntLaunch?: { enabled: boolean; url: string; start: string; end: string };
 }
 
@@ -2313,11 +2317,24 @@ export async function triggerDailyUpdateCheck(
   })
 }
 
-function versionCheckQueryOptions(apiBase: string) {
+function keepLastOffer(previous: unknown, next: unknown): VersionInfo {
+  const [before, info] = [previous as VersionInfo | undefined, next as VersionInfo]
+  if (!before || !info.error) return info
+  return { ...info, lastOffered: before.error ? before.lastOffered : before.updateAvailable }
+}
+
+export function versionCheckQueryOptions(apiBase: string) {
   return {
     queryKey: ["version-check", apiBase],
     queryFn: () => fetchJSON<VersionInfo>('/version-check'),
+    structuralSharing: keepLastOffer,
     staleTime: 60 * 60 * 1000, // 1 hour
+    // A visible desktop window finds a pending release's files without a
+    // restart. A failed check can't say whether one is still pending.
+    refetchInterval: (query: { state: { data?: VersionInfo } }) => {
+      const info = query.state.data
+      return info?.installMethod === 'desktop' && (info.pendingVersion || info.error) ? 60 * 60 * 1000 : false as const
+    },
     retry: false, // Don't retry on failure
   };
 }
@@ -5162,7 +5179,7 @@ export interface AvailablePort {
   protocol: string;
   containerName?: string;
   name?: string;
-  scheme?: "http" | "https";
+  scheme?: "http" | "https" | "tcp";
 }
 
 export function useAvailablePorts(

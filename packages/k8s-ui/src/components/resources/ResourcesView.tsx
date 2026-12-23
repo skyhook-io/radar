@@ -59,7 +59,7 @@ import { ResourceBar } from '../ui/ResourceBar'
 import type { SelectedResource, APIResource, Capabilities } from '../../types'
 import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
 import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
-import { apiVersionToGroup, type NavigateToResource } from '../../utils/navigation'
+import { apiVersionToGroup, namespacesFromSearch, type NavigateToResource } from '../../utils/navigation'
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
 import { naturalSort } from '../../utils/natural-sort'
@@ -76,6 +76,8 @@ import {
   getWorkloadConditions,
   getReplicaSetOwner,
   isReplicaSetActive,
+  isOwnedByWorkload,
+  type WorkloadOwner,
   getServiceStatus,
   getServicePorts,
   getServiceExternalIP,
@@ -4180,6 +4182,23 @@ export function hasFilterIntent(search: string): boolean {
   return FILTER_INTENT_PARAMS.some((key) => params.has(key))
 }
 
+const OWNER_FILTER_PARAMS = ['ownerGroup', 'ownerKind', 'ownerName', 'ownerNamespace']
+
+/** The workload a link into the Pods list narrows it to. */
+function ownerFilterFromSearch(search: string): WorkloadOwner | null {
+  const params = new URLSearchParams(search)
+  const kind = params.get('ownerKind')
+  const name = params.get('ownerName')
+  if (!kind || !name) return null
+  // A link without ownerNamespace names the namespace only through the picker.
+  const picked = namespacesFromSearch(params)
+  return { group: params.get('ownerGroup') || '', kind, name, namespace: params.get('ownerNamespace') || (picked.length === 1 ? picked[0] : '') }
+}
+
+function isCorePods(kind: { name: string; group: string }): boolean {
+  return kind.name === 'pods' && !kind.group
+}
+
 // Get initial filters from URL
 function getInitialFiltersFromURL() {
   const params = new URLSearchParams(window.location.search)
@@ -4189,8 +4208,7 @@ function getInitialFiltersFromURL() {
     ...kindFiltersFromSearch(window.location.search),
     showInactive: params.get('showInactive') === 'true',
     labelSelector: params.get('labels') || '', // e.g., "app=caretta,version=v1"
-    ownerKind: params.get('ownerKind') || '', // e.g., "DaemonSet"
-    ownerName: params.get('ownerName') || '', // e.g., "app-caretta"
+    owner: ownerFilterFromSearch(window.location.search),
   }
   return result
 }
@@ -4363,8 +4381,10 @@ export function ResourcesView({
   const columnPickerRef = useRef<HTMLDivElement>(null)
   // Label/owner filtering for deep-linking from workload details
   const [labelSelector, setLabelSelector] = useState<string>(initialFilters.labelSelector)
-  const [ownerKind, setOwnerKind] = useState<string>(initialFilters.ownerKind)
-  const [ownerName, setOwnerName] = useState<string>(initialFilters.ownerName)
+  const [linkedOwner, setLinkedOwner] = useState<WorkloadOwner | null>(initialFilters.owner)
+  // The URL sync drops the owner once the list leaves Pods; until it has run,
+  // the next kind must not be filtered by it.
+  const ownerFilter = isCorePods(selectedKind) ? linkedOwner : null
 
   const [showCheckboxes, setShowCheckboxes] = useState(() => {
     try { return localStorage.getItem(CHECKBOX_VISIBILITY_KEY) === 'true' }
@@ -5268,6 +5288,23 @@ export function ResourcesView({
 
   // Sync state from URL when navigation occurs (e.g., deep linking from WorkloadRenderer)
   useEffect(() => {
+    const endSync = () => requestAnimationFrame(() => {
+      isSyncingFromURL.current = false
+    })
+    const newKind = getInitialKindFromURL(basePath, defaultKind, locationPathname, locationSearch)
+    // An owner filter belongs to the Pods list. Every way of leaving it (sidebar,
+    // search, a resource link) carries the query string here, so drop it here;
+    // the sync that follows reads the clean URL. Back still finds the Pods entry.
+    const params = new URLSearchParams(locationSearch ?? window.location.search)
+    if (!isCorePods(newKind) && OWNER_FILTER_PARAMS.some((key) => params.has(key))) {
+      for (const key of OWNER_FILTER_PARAMS) params.delete(key)
+      isInitialMount.current = false
+      isSyncingFromURL.current = true
+      navigate({ pathname: locationPathname ?? window.location.pathname, search: params.toString() }, { replace: true })
+      endSync()
+      return
+    }
+
     if (isInitialMount.current) {
       isInitialMount.current = false
       return
@@ -5277,7 +5314,6 @@ export function ResourcesView({
     isSyncingFromURL.current = true
 
     // Re-read URL params and update state
-    const newKind = getInitialKindFromURL(basePath, defaultKind, locationPathname, locationSearch)
     const newFilters = getInitialFiltersFromURL()
 
     // Update kind if it changed
@@ -5299,10 +5335,7 @@ export function ResourcesView({
     }
 
     // Update owner filter if it changed
-    if (newFilters.ownerKind !== ownerKind || newFilters.ownerName !== ownerName) {
-      setOwnerKind(newFilters.ownerKind)
-      setOwnerName(newFilters.ownerName)
-    }
+    if (JSON.stringify(newFilters.owner) !== JSON.stringify(linkedOwner)) setLinkedOwner(newFilters.owner)
 
     // A link into this list can carry a label filter, e.g. a schedule's runs.
     if (newFilters.labelSelector !== labelSelector) {
@@ -5349,9 +5382,7 @@ export function ResourcesView({
     }
 
     // Reset the flag after a tick to allow normal URL updates
-    requestAnimationFrame(() => {
-      isSyncingFromURL.current = false
-    })
+    endSync()
   }, [locationPathname, locationSearch, defaultKind, basePath]) // Re-run when injected URL path or search params change
 
   const navigate = useMemo(() => {
@@ -5390,6 +5421,7 @@ export function ResourcesView({
     } else {
       params.delete('apiGroup')
     }
+    if (!isCorePods(kindInfo)) for (const key of OWNER_FILTER_PARAMS) params.delete(key)
     if (search) {
       params.set('search', search)
     } else {
@@ -5467,8 +5499,7 @@ export function ResourcesView({
     setColumnFilterExcludes({})
     setProblemFilters([])
     setLabelSelector('')
-    setOwnerKind('')
-    setOwnerName('')
+    setLinkedOwner(null)
     setShowInactiveReplicaSets(false)
     // Filter-only URL params. Path + kind + namespace + other cross-view
     // params are out of scope here; the host's onClearNamespaces (and its
@@ -5607,8 +5638,6 @@ export function ResourcesView({
 
     if (countMatch) {
       if (selectedKind.name === countMatch.name && selectedKind.kind === countMatch.kind && selectedKind.group === countMatch.group) return
-      setOwnerKind('')
-      setOwnerName('')
       setSelectedKind({ name: countMatch.name, kind: countMatch.kind, group: countMatch.group })
       return
     }
@@ -5629,8 +5658,6 @@ export function ResourcesView({
 
     if (match) {
       if (selectedKind.name === match.name && selectedKind.kind === match.kind && selectedKind.group === match.group) return
-      setOwnerKind('')
-      setOwnerName('')
       setSelectedKind({ name: match.name, kind: match.kind, group: match.group })
     } else {
       // Last resort fallback: derive singular, preserve group from navigation
@@ -5639,8 +5666,6 @@ export function ResourcesView({
         : resourceKindLower.charAt(0).toUpperCase() + resourceKindLower.slice(1)
       const group = selectedResource.group ?? ''
       if (selectedKind.name === resourceKindLower && selectedKind.group === group) return
-      setOwnerKind('')
-      setOwnerName('')
       setSelectedKind({ name: resourceKindLower, kind: singular, group })
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -6201,24 +6226,9 @@ export function ResourcesView({
       })
     }
 
-    // Apply owner filter (e.g., ownerKind=DaemonSet, ownerName=app-caretta)
-    if (ownerKind && ownerName) {
-      result = result.filter((r: any) => {
-        const ownerRefs = r.metadata?.ownerReferences || []
-
-        // For Deployment ownership: Pods are owned by ReplicaSets, not Deployments directly.
-        // ReplicaSets created by Deployments are named "<deployment-name>-<hash>".
-        if (ownerKind === 'Deployment') {
-          return ownerRefs.some((ref: any) =>
-            ref.kind === 'ReplicaSet' && ref.name.startsWith(ownerName + '-')
-          )
-        }
-
-        // Direct owner match for other kinds (DaemonSet, StatefulSet, Job, etc.)
-        return ownerRefs.some((ref: any) =>
-          ref.kind === ownerKind && ref.name === ownerName
-        )
-      })
+    // Apply owner filter (a workload's View Pods link)
+    if (ownerFilter) {
+      result = result.filter((r: any) => isOwnedByWorkload(r, ownerFilter))
     }
 
     // Trivy findings are searched after the other filters, so rows they hide
@@ -6235,7 +6245,7 @@ export function ResourcesView({
     }
 
     return { list: result, findings }
-  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerKind, ownerName, selectedKind.name, selectedKind.group, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
+  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerFilter, selectedKind.name, selectedKind.group, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
 
   // The server lists objects in a different order on every read. Rows get their name order
   // here and every sort below is stable, so equal rows hold still on refresh.
@@ -6959,7 +6969,6 @@ export function ResourcesView({
   }, [resources, selectedKind.name])
 
   // Check if any filters are active
-  const hasOwnerFilter = ownerKind !== '' && ownerName !== ''
   // Namespace contribution gated on a host-wired clearer: without it the
   // Clear filters button can't drop the namespace, so showing it would be
   // a no-op for that case.
@@ -6968,7 +6977,7 @@ export function ResourcesView({
     (problemFilters.length > 0 ? 1 : 0) +
     (labelSelector ? 1 : 0) +
     (searchTerm || regexMode ? 1 : 0) +
-    (hasOwnerFilter ? 1 : 0) +
+    (ownerFilter ? 1 : 0) +
     (showInactiveReplicaSets ? 1 : 0) +
     (!!onClearNamespaces && namespaces.length > 0 ? 1 : 0)
   const hasAnyFilter = activeFilterCount > 0
@@ -7316,18 +7325,16 @@ export function ResourcesView({
           )}
 
           {/* Active filter badges — owner only (column filters shown on header, problems/labels on their buttons) */}
-          {hasOwnerFilter && (
+          {ownerFilter && (
             <span className={clsx('flex items-center gap-1 px-2 py-1 text-xs rounded', SEVERITY_BADGE.info)}>
-              {ownerKind}: {ownerName}
+              {ownerFilter.kind}: {ownerFilter.namespace && `${ownerFilter.namespace}/`}{ownerFilter.name}
               <button
                 onClick={() => {
-                  setOwnerKind('')
-                  setOwnerName('')
+                  setLinkedOwner(null)
                   // Route through `navigate` so onNavigate-suppressing hosts
                   // can opt out of the URL write.
                   const params = new URLSearchParams(window.location.search)
-                  params.delete('ownerKind')
-                  params.delete('ownerName')
+                  for (const key of OWNER_FILTER_PARAMS) params.delete(key)
                   navigate({ pathname: window.location.pathname, search: params.toString() }, { replace: true })
                 }}
                 className="hover:text-theme-text-primary"
