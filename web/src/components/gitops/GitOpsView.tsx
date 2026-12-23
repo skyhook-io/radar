@@ -92,7 +92,7 @@ import {
 import { useAPIResources, GITOPS_KINDS } from '../../api/apiResources'
 import { getApiBase } from '../../api/config'
 import { connectionHeaderValue } from '../../api/connectionBinding'
-import { combinedListStatus, lowerBound, narrowedByUserAccess } from '../../api/resourceLists'
+import { combinedListStatus, narrowedByUserAccess } from '../../api/resourceLists'
 import { useConnection } from '../../context/ConnectionContext'
 import { useRegisterShortcut } from '../../hooks/useKeyboardShortcuts'
 import { CodeViewer } from '../ui/CodeViewer'
@@ -196,7 +196,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   ), [apiResources])
 
   // Counts come from radar's /api/resource-counts. The extracted
-  // GitOpsTableView reads only the GitOps keys for mode tabs + empty-state
+  // GitOpsTableView reads only the GitOps keys for the empty-state
   // checks.
   const countsQuery = useQuery({
     queryKey: ['gitops-resource-counts', namespacesParam],
@@ -374,7 +374,6 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         error={rowsQuery.error}
         counts={countsQuery.data?.counts ?? {}}
         countsUnavailable={countsQuery.data?.unavailable}
-        countsPartial={Object.entries(countsQuery.data?.coverage ?? {}).filter(([, c]) => lowerBound(c)).map(([key]) => key)}
         freshnessSlot={
           <FreshnessControl
             mode="auto"
@@ -1177,7 +1176,6 @@ function normalizeDetailResource(kind: string, group: string, tool: 'argo' | 'fl
   const status = getGitOpsResourceStatus(kind, resource)
   return {
     id: `${group}/${kind}/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
-    mode: 'applications',
     tool,
     kindName: kind,
     kind: resource.kind ?? kind,
