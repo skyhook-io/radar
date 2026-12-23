@@ -1,0 +1,203 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/remotecommand"
+	k8sexec "k8s.io/client-go/util/exec"
+
+	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
+)
+
+// Runs the script over an invented /proc with a kill that only records.
+func TestStopDebugContainerScriptSignalsOnlyItsOwnContainer(t *testing.T) {
+	const own, app = "0::/", "0::/../cri-containerd-app.scope"
+	type process struct{ pid, mount, cgroup string }
+	debugger := process{"40", "debug", own}
+	for _, tc := range []struct {
+		name      string
+		nspid     string // of the script's own process; empty means its real PID
+		cgroup    string // of the script's own process
+		processes []process
+		want      []string
+	}{
+		{"shared process namespace", "", own, []process{{"1", "app", app}, {"7", "app", app}, debugger, {"41", "debug", own}}, []string{"40", "41"}},
+		{"two debug containers", "", own, []process{{"1", "app", app}, {"30", "other", "0::/../cri-containerd-other.scope"}, debugger}, []string{"40"}},
+		{"debug container in the app's mount namespace", "", own, []process{{"1", "debug", app}, {"7", "debug", app}, debugger}, []string{"40"}},
+		{"exiting app process that reports the root cgroup", "", own, []process{{"1", "app", own}, debugger}, []string{"40"}},
+		{"cgroup v1, first controller shared", "", "9:rdma:/\n1:cpu:/pod/debug", []process{{"1", "debug", "9:rdma:/\n1:cpu:/pod/app"}, {"40", "debug", "9:rdma:/\n1:cpu:/pod/debug"}}, []string{"40"}},
+		{"own process namespace", "", own, []process{{"1", "debug", own}}, []string{"1"}},
+		{"only the app is visible", "", own, []process{{"1", "app", app}}, nil},
+		{"/proc of a parent process namespace", "3033746 $$", own, []process{debugger}, nil},
+		{"/proc of an unrelated process namespace", "none", own, []process{debugger}, nil},
+		{"no cgroup record", "", "", []process{{"1", "debug", ""}, {"40", "debug", ""}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proc := t.TempDir()
+			write := func(path, content string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, mount := range []string{"app", "debug", "other"} {
+				write(filepath.Join(proc, "mounts", mount), "")
+			}
+			for _, p := range tc.processes {
+				if p.cgroup != "" {
+					p.cgroup += "\n"
+				}
+				write(filepath.Join(proc, p.pid, "cgroup"), p.cgroup)
+				if err := os.Mkdir(filepath.Join(proc, p.pid, "ns"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(proc, "mounts", p.mount), filepath.Join(proc, p.pid, "ns", "mnt")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(filepath.Join(proc, "own-cgroup"), tc.cgroup+"\n")
+			if tc.cgroup == "" {
+				write(filepath.Join(proc, "own-cgroup"), "")
+			}
+			nspid := tc.nspid
+			if nspid == "" {
+				nspid = "$$"
+			}
+			script := `kill() { echo "$1 $2"; }; sleep() { :; }
+mkdir -p "/proc/$$/ns" /proc/self; cp /proc/own-cgroup "/proc/$$/cgroup"; ln -s /proc/mounts/debug "/proc/$$/ns/mnt"
+printf 'Name:\tsh\nNSpid:\t%s\n' "` + nspid + `" > /proc/self/status
+` + stopDebugContainerScript
+			out, err := exec.Command("/bin/sh", "-c", strings.ReplaceAll(script, "/proc", proc)).Output()
+			var exit *exec.ExitError
+			if err != nil && !errors.As(err, &exit) {
+				t.Fatal(err)
+			}
+			var want []string
+			for _, signal := range []string{"-TERM", "-HUP", "-KILL"} {
+				for _, pid := range tc.want {
+					want = append(want, signal+" "+pid)
+				}
+			}
+			got := strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' })
+			if !slices.Equal(got, want) {
+				t.Fatalf("signals = %q, want %q", got, want)
+			}
+			if refused := exit != nil && exit.ExitCode() == stopDebugExitUnproven; refused != (len(tc.want) == 0) {
+				t.Fatalf("exit = %v", err)
+			}
+		})
+	}
+}
+
+func debuggedPod(state corev1.ContainerState) corev1.Pod {
+	return corev1.Pod{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api-0", UID: "reviewed"},
+		Spec: corev1.PodSpec{
+			Containers:          []corev1.Container{{Name: "api"}},
+			EphemeralContainers: []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug-1"}}},
+		},
+		Status: corev1.PodStatus{
+			ContainerStatuses:          []corev1.ContainerStatus{{Name: "api", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}},
+			EphemeralContainerStatuses: []corev1.ContainerStatus{{Name: "debug-1", State: state}},
+		},
+	}
+}
+
+func TestStopDebugContainer(t *testing.T) {
+	previous := stopDebugConfirmTimeout
+	stopDebugConfirmTimeout = 10 * time.Millisecond
+	defer func() { stopDebugConfirmTimeout = previous }()
+	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	ended := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}}
+	killed := k8sexec.CodeExitError{Err: errors.New("command terminated with exit code 137"), Code: 137}
+	const stop = `{"uid":"reviewed","container":"debug-1"}`
+
+	for _, tc := range []struct {
+		name        string
+		server      *Server
+		body        string
+		before      corev1.ContainerState
+		execErr     error
+		after       corev1.ContainerState
+		wantExec    bool
+		wantStatus  int
+		wantText    string
+		wantOutcome string
+	}{
+		{"ends", localServer(), stop, running, killed, ended, true, 200, `"status":"terminated"`, "success"},
+		{"ends, on a shared Radar without sign-in", &Server{listenAddress: "0.0.0.0"}, stop, running, killed, ended, true, 200, `"status":"terminated"`, "success"},
+		{"command succeeds but the container runs on", localServer(), stop, running, nil, running, true, 409, "still running: its main program ignored", "failed"},
+		{"connection lost and the container runs on", localServer(), stop, running, errors.New("stream reset"), running, true, 409, "the stop command failed: stream reset", "failed"},
+		{"connection lost but the container ended", localServer(), stop, running, errors.New("stream reset"), ended, true, 200, `"status":"terminated"`, "success"},
+		{"Kubernetes doesn't say that it ended", localServer(), stop, running, killed, corev1.ContainerState{}, true, 409, "debug-1 is still running", "failed"},
+		{"nothing provable", localServer(), stop, running, k8sexec.CodeExitError{Err: errors.New("exit 65"), Code: 65}, running, true, 409, "couldn't prove which processes belong to debug-1", "failed"},
+		{"no shell", localServer(), stop, running, errors.New(`exec: "/bin/sh": stat /bin/sh: no such file or directory`), running, true, 409, "its image has no shell", "failed"},
+		{"no shell, reported as an exit code", localServer(), stop, running, k8sexec.CodeExitError{Err: errors.New("exit 127"), Code: 127}, running, true, 409, "its image has no shell", "failed"},
+		{"no permission", localServer(), stop, running, apierrors.NewForbidden(corev1.Resource("pods/exec"), "api-0", errors.New("no")), running, true, 403, "needs permission to exec", "denied"},
+		{"the app's container", localServer(), `{"uid":"reviewed","container":"api"}`, running, nil, running, false, 400, "api is not a debug container of this Pod", "failed"},
+		{"unknown container", localServer(), `{"uid":"reviewed","container":"debug-2"}`, running, nil, running, false, 400, "debug-2 is not a debug container of this Pod", "failed"},
+		{"another Pod under the name", localServer(), `{"uid":"older","container":"debug-1"}`, running, nil, running, false, 409, `"error":"The Pod was replaced since you opened it.`, "failed"},
+		{"already ended", localServer(), stop, ended, nil, ended, false, 409, "debug-1 is not running", "failed"},
+		{"no Pod UID", localServer(), `{"container":"debug-1"}`, running, nil, running, false, 400, "uid and container are required", ""},
+		{"a command in the request", localServer(), `{"uid":"reviewed","container":"debug-1","command":"kill 1"}`, running, nil, running, false, 400, "invalid request body", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var execs []url.Values
+			tc.server.newExecutor = func(_ *rest.Config, u *url.URL) (remotecommand.Executor, error) {
+				execs = append(execs, u.Query())
+				return &fakeExecutor{t: t, respond: func(*testing.T, remotecommand.StreamOptions) error { return tc.execErr }}, nil
+			}
+			response, audit := servePodDebug(t, tc.server, "/debug/stop", tc.body, func(w http.ResponseWriter, _ *http.Request) {
+				state := tc.before
+				if len(execs) > 0 {
+					state = tc.after
+				}
+				_ = json.NewEncoder(w).Encode(debuggedPod(state))
+			})
+			if response.Code != tc.wantStatus || !strings.Contains(response.Body.String(), tc.wantText) {
+				t.Fatalf("response = %d %s", response.Code, response.Body)
+			}
+			if (len(execs) == 1) != tc.wantExec {
+				t.Fatalf("ran %d commands", len(execs))
+			}
+			if tc.wantExec && (execs[0].Get("container") != "debug-1" || !slices.Equal(execs[0]["command"], []string{"/bin/sh", "-c", stopDebugContainerScript})) {
+				t.Fatalf("exec = %v", execs[0])
+			}
+			if tc.wantOutcome == "" && audit != "" || tc.wantOutcome != "" && !strings.Contains(audit, `outcome="`+tc.wantOutcome+`" debugContainer="`) {
+				t.Fatalf("audit = %s, want outcome %s", audit, tc.wantOutcome)
+			}
+		})
+	}
+}
+
+func TestStopDebugContainerFollowsTerminalAccess(t *testing.T) {
+	previous := k8s.ForceDisableExec
+	k8s.ForceDisableExec = true
+	defer func() { k8s.ForceDisableExec = previous }()
+	server := &Server{listenAddress: "0.0.0.0", authConfig: auth.Config{Mode: "proxy"}}
+	response, _ := servePodDebug(t, server, "/debug/stop", `{"uid":"reviewed","container":"debug-1"}`, func(http.ResponseWriter, *http.Request) {
+		t.Error("reached the API server with exec disabled")
+	})
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("response = %d %s", response.Code, response.Body)
+	}
+}

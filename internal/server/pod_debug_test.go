@@ -28,8 +28,7 @@ const ephemeralUpdatePath = "/api/v1/namespaces/shop/pods/api-0/ephemeralcontain
 // accepts any further one.
 func postPodDebug(t *testing.T, s *Server, body string, refusals ...*metav1.Status) (response *httptest.ResponseRecorder, updates []corev1.Pod, audit string) {
 	t.Helper()
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+	response, audit = servePodDebug(t, s, "/debug", body, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && r.URL.Path == ephemeralUpdatePath {
 			var pod corev1.Pod
 			if err := json.NewDecoder(r.Body).Decode(&pod); err != nil {
@@ -49,6 +48,17 @@ func postPodDebug(t *testing.T, s *Server, body string, refusals ...*metav1.Stat
 			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
 			ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api-0"},
 		})
+	})
+	return response, updates, audit
+}
+
+// servePodDebug sends one request about Pod shop/api-0 through s's routes, with
+// kube as the API server behind them.
+func servePodDebug(t *testing.T, s *Server, path, body string, kube http.HandlerFunc) (response *httptest.ResponseRecorder, audit string) {
+	t.Helper()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		kube(w, r)
 	}))
 	defer api.Close()
 	config := &rest.Config{Host: api.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
@@ -71,7 +81,7 @@ func postPodDebug(t *testing.T, s *Server, body string, refusals ...*metav1.Stat
 	s.authConfig.Defaults()
 	router := chi.NewRouter()
 	s.setupAppRoutes(router)
-	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9280/api/pods/shop/api-0/debug", strings.NewReader(body))
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9280/api/pods/shop/api-0"+path, strings.NewReader(body))
 	request.Header.Set("Sec-Fetch-Site", "same-origin")
 	request.Header.Set("X-Forwarded-User", "alice") // read only with proxy sign-in
 	response = httptest.NewRecorder()
@@ -82,7 +92,7 @@ func postPodDebug(t *testing.T, s *Server, body string, refusals ...*metav1.Stat
 			audit += entry
 		}
 	}
-	return response, updates, audit
+	return response, audit
 }
 
 func apiRefusal(code int32, reason metav1.StatusReason, message string) *metav1.Status {

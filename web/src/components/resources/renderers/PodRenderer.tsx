@@ -1,5 +1,6 @@
 import { connectionHeaderValue } from '../../../api/connectionBinding'
 import { usePodDetailAccess } from '../PodDebugAction'
+import { StopDebugContainer } from '../StopDebugContainer'
 import { getApiBase } from '../../../api/config'
 import { SUBSTRATE_WORKER_POOL_LABEL } from '@skyhook-io/k8s-ui/components/resources/resource-utils-agent-runtimes'
 import { SubstrateWorkerPodContext } from '../../substrate/SubstrateWorkerPodContext'
@@ -100,6 +101,7 @@ export function PodRenderer({
   const nsCaps = useNamespacedCapabilities(namespace)
   const { canViewLogs, canPortForward } = nsCaps
   const { canExec, canOpenEphemeralTerminal } = usePodDetailAccess(data, nsCaps)
+  const { support: debugStop } = useRadarFeature('podDebugStop')
   const isLocal = useIsLocalDeployment()
   const showPortForward = canPortForward || !isLocal
 
@@ -279,6 +281,7 @@ export function PodRenderer({
         namespace, podName, containerName: name, containers: [name],
         debugSession: { podUID: data.metadata.uid, image, connectionId: connectionHeaderValue(), apiBase: getApiBase() },
       }) : undefined}
+      renderEphemeralActions={debugStop === 'supported' ? container => <StopDebugContainer pod={data.metadata} container={container} /> : undefined}
       onOpenLogsPanel={(params) => openLogsPanel(params)}
       renderPortAction={({ namespace: ns, podName: pod, port, protocol, disabled }) => (
         <PortForwardInlineButton

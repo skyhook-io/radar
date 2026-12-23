@@ -52,6 +52,7 @@ export const RADAR_FEATURES = {
   issueCorrelation: { label: 'Recent changes on an issue', flag: 'issueCorrelation', flagShippedWithEndpoint: true },
   podDebugAccess: { label: 'Pod debug access', flag: 'podDebugAccess', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   podDebugProfiles: { label: 'Permission profiles for Pod debugging', flag: 'podDebugProfiles', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  podDebugStop: { label: 'Stopping debug containers', flag: 'podDebugStop', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   podEnvironment: { label: 'Values from ConfigMaps and Secrets', minimumVersion: 'v1.9.0', flag: 'podEnvironment' },
   policyResource: { label: 'Policy results', minimumVersion: 'v1.10.0', flag: 'policyResource' },
   capacity: { label: 'Capacity views', minimumVersion: 'v1.9.0' },

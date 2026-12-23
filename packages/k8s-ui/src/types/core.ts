@@ -278,6 +278,7 @@ export interface FeatureCapabilities {
   podDebugAccess?: boolean
   /** POST /api/pods/{namespace}/{name}/debug accepts {profile} */
   podDebugProfiles?: boolean
+  podDebugStop?: boolean
   podEnvironment?: boolean
   policyResource?: boolean
   workloadHistory?: boolean

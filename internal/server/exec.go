@@ -848,6 +848,20 @@ func debugRefusedByPolicy(err error) bool {
 	return errors.As(err, &status) && debugAdmissionRefusal.MatchString(status.Status().Message)
 }
 
+func (s *Server) decodePodDebugBody(w http.ResponseWriter, r *http.Request, body any) bool {
+	err := decodeBoundedJSONBody(w, r, 4096, body)
+	if err == nil || errors.Is(err, io.EOF) {
+		return true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		s.writeError(w, http.StatusRequestEntityTooLarge, "debug request is too large")
+	} else {
+		s.writeError(w, http.StatusBadRequest, "invalid request body")
+	}
+	return false
+}
+
 // handleCreateDebugContainer creates an ephemeral debug container in a pod
 func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Request) {
 	if !s.requireExecEnabled(w) {
@@ -857,13 +871,7 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 	podName := chi.URLParam(r, "name")
 
 	var req DebugContainerRequest
-	if err := decodeBoundedJSONBody(w, r, 4096, &req); err != nil && !errors.Is(err, io.EOF) {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			s.writeError(w, http.StatusRequestEntityTooLarge, "debug request is too large")
-			return
-		}
-		s.writeError(w, http.StatusBadRequest, "invalid request body")
+	if !s.decodePodDebugBody(w, r, &req) {
 		return
 	}
 

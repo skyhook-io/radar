@@ -875,6 +875,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// Pod debug (ephemeral container)
 			r.Get("/pods/{namespace}/{name}/debug-access", s.bindWrite(s.handlePodDebugAccess))
 			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/debug", resourceactions.ActionPodDebug, s.execWrite(s.handleCreateDebugContainer))
+			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/debug/stop", resourceactions.ActionPodDebugStop, s.execWrite(s.handleStopDebugContainer))
 
 			// Node debug (privileged debug pod)
 			s.bindAction(r, http.MethodPost, "/nodes/{name}/debug", resourceactions.ActionNodeDebug, s.execWrite(s.handleNodeDebug))
@@ -1691,6 +1692,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		IssueCorrelation:             true,
 		PodDebugAccess:               true,
 		PodDebugProfiles:             true,
+		PodDebugStop:                 true,
 		PodEnvironment:               true,
 		PolicyResource:               true,
 		WorkloadHistory:              true,

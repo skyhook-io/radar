@@ -23,6 +23,14 @@ export function createPodDebugContainer(namespace: string, podName: string, conn
   )
 }
 
+export function stopPodDebugContainer(namespace: string, podName: string, connection: string | undefined, request: { uid: string; container: string }) {
+  return fetchJSON<{ container: string; status: 'terminated' }>(`/pods/${namespace}/${podName}/debug/stop`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...connectionHeaders(connection) },
+    body: JSON.stringify(request),
+  })
+}
+
 interface RefusedAttempt { message: string; rechecked: boolean }
 type PodDebugAccess = { exec?: boolean; refusedAttempt?: RefusedAttempt; reasonCode?: AccessReason } & ({ state: 'allowed'; image: string } | { state: 'unknown'; image?: string } | { state: 'denied' | 'unavailable' | 'check_failed' })
 

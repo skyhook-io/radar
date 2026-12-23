@@ -255,7 +255,7 @@ it('never sends a profile to a Radar that would ignore it, even from an open dra
 it('says that General outlives the terminal and is open to others', () => {
   render()
   click('Debug')
-  const warning = 'It keeps running after you close the terminal, and anyone who can exec into this Pod can use it.'
+  const warning = 'It keeps running after you close the terminal, until you stop it, and anyone who can exec into this Pod can use it.'
   expect(dialogText()).not.toContain(warning)
   chooseProfile('general')
   expect(dialogText()).toContain(warning)
