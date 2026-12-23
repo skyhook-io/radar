@@ -33,6 +33,7 @@ describe('getSkeletonYaml', () => {
     expect(parse(getSkeletonYaml('ScaledObject', 'keda.sh', { version: 'v1alpha1' })).apiVersion).toBe('keda.sh/v1alpha1')
     expect(parse(getSkeletonYaml('ScaledObject', 'keda.sh')).apiVersion).toBe('keda.sh/<version>')
     expect(parse(getSkeletonYaml('ScaledObject')).apiVersion).toBe('<group>/<version>')
+    expect(parse(getSkeletonYaml('ScaledObject', undefined, { version: 'v1alpha1' })).apiVersion).toBe('<group>/v1alpha1')
     expect(parse(getSkeletonYaml('Endpoints')).apiVersion).toBe('v1')
     expect(parse(getSkeletonYaml('ReplicationController', '', { version: 'v1' })).apiVersion).toBe('v1')
   })

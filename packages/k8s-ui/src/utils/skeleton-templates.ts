@@ -311,8 +311,7 @@ metadata:
 spec:
   # Namespaces to back up. "*", or leaving this out, backs up every one.
   includedNamespaces:
-    - <namespace-to-back-up>
-  ttl: 720h`,
+    - <namespace-to-back-up>`,
 
   'velero.io/Schedule': `apiVersion: velero.io/v1
 kind: Schedule
@@ -324,8 +323,7 @@ spec:
   template:
     # Namespaces to back up. "*", or leaving this out, backs up every one.
     includedNamespaces:
-      - <namespace-to-back-up>
-    ttl: 720h`,
+      - <namespace-to-back-up>`,
 
   'velero.io/Restore': `apiVersion: velero.io/v1
 kind: Restore

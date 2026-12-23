@@ -19,8 +19,8 @@ const NEEDS_QUOTES = /^(\d.*|true|false|yes|no|on|off|y|n|null)$/
  * placeholders for what is not known, rather than a guess. A starter is only used at the version it was written for.
  */
 export function getSkeletonYaml(kind: string, group?: string, { version, namespaced, namespace }: SkeletonOptions = {}): string {
-  // Neither named nor built in; a version still says it is core, whose apiVersion has no group.
-  const resolvedGroup = canonicalResourceGroup(kind, group) ?? (version ? '' : '<group>')
+  // An empty group with a version is a core kind outside the built-in table.
+  const resolvedGroup = canonicalResourceGroup(kind, group) ?? (group === '' && version ? '' : '<group>')
   const template = skeletonTemplates[`${resolvedGroup}/${kind}`]
   if (template && (!version || template.startsWith(`apiVersion: ${apiVersionOf(resolvedGroup, version)}\n`))) {
     if (!namespace) return template

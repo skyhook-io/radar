@@ -26,10 +26,9 @@ describe('starterFor', () => {
     expect(parse(starterYaml({ name: 'services', kind: 'Service', group: '' }, apiResources)).spec.ports).toHaveLength(1)
   })
 
-  it('finds the group of a link that does not name one', () => {
-    const starter = starterFor({ name: 'scaledobjects', kind: 'scaledobjects', group: '' }, apiResources)
-    expect(starter.kind).toBe('ScaledObject')
-    expect(parse(starter.yaml).apiVersion).toBe('keda.sh/v1alpha1')
+  it('does not borrow a group for a link that names none', () => {
+    const { yaml } = starterFor({ name: 'scaledobjects', kind: 'scaledobjects', group: '' }, apiResources)
+    expect(parse(yaml).apiVersion).toBe('<group>/<version>')
   })
 
   it('keeps a core kind on its own version and scope when a CRD shares its plural', () => {
@@ -43,10 +42,12 @@ describe('starterFor', () => {
   })
 
   it('fills the Velero installation placeholder only from an explicit namespace', () => {
-    const backups = { name: 'backups', kind: 'Backup', group: 'velero.io' }
-    const velero = [discovered('velero.io', 'v1', 'Backup', 'backups')]
-    expect(parse(starterYaml(backups, velero, { viewed: ['shop'] })).metadata.namespace).toBe('<velero-installation-namespace>')
-    expect(parse(starterYaml(backups, velero, { viewed: ['shop'], namespace: 'kommander' })).metadata.namespace).toBe('kommander')
+    for (const [name, kind] of [['backups', 'Backup'], ['volumesnapshotlocations', 'VolumeSnapshotLocation']]) {
+      const selected = { name, kind, group: 'velero.io' }
+      const velero = [discovered('velero.io', 'v1', kind, name)]
+      expect(parse(starterYaml(selected, velero, { viewed: ['shop'] })).metadata.namespace).toBe('<velero-installation-namespace>')
+      expect(parse(starterYaml(selected, velero, { viewed: ['shop'], namespace: 'kommander' })).metadata.namespace).toBe('kommander')
+    }
   })
 
   it('does not guess an apiVersion while a kind is not in discovery', () => {

@@ -23,7 +23,7 @@ function veleroKindList(Screen: ComponentType<VeleroScreenProps>, kind?: HostKin
             const create = kind && (() => {
               const selected = data.installations.find((i) => i.namespace === installation)
               const target = selected ?? (data.installations.length === 1 ? data.installations[0] : undefined)
-              onCreate(kind, target?.namespace ?? '<velero-installation-namespace>')
+              onCreate(kind, target?.namespace)
             })
             return <Screen data={data} installation={installation} onInstallation={setInstallation} onInspect={onInspect} inspected={inspected} onCreate={create} />
           }}

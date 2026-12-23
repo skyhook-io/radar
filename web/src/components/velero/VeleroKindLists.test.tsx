@@ -21,10 +21,10 @@ afterEach(() => vi.unstubAllGlobals())
 it.each([
   { kind: 'Backup', namespaces: ['velero'], target: 'velero' },
   { kind: 'Restore', namespaces: ['velero', 'kommander'], pick: 'kommander', target: 'kommander' },
-  { kind: 'Backup', namespaces: ['velero', 'kommander'], target: '<velero-installation-namespace>' },
+  { kind: 'Backup', namespaces: ['velero', 'kommander'], target: undefined },
   { kind: 'Schedule', namespaces: ['velero'], target: 'velero' },
-  { kind: 'Restore', namespaces: [], target: '<velero-installation-namespace>' },
-])('seeds the $kind draft with $target for $namespaces (selection $pick)', ({ kind, namespaces, pick, target }) => {
+  { kind: 'Restore', namespaces: [], target: undefined },
+])('asks to create a $kind in $target for $namespaces (selection $pick)', ({ kind, namespaces, pick, target }) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   state.namespaces = namespaces
   const host = document.createElement('div')
