@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { markDailyUpdateCheckAttempt, triggerDailyUpdateCheck, utcDay } from './client'
+import { markDailyUpdateCheckAttempt, triggerDailyUpdateCheck, utcDay, versionCheckQueryOptions, type VersionInfo } from './client'
 
 function memoryStorage() {
   const values = new Map<string, string>()
@@ -8,6 +8,18 @@ function memoryStorage() {
     setItem: (key: string, value: string) => values.set(key, value),
   }
 }
+
+describe('version check polling', () => {
+  const interval = (data?: Partial<VersionInfo>) =>
+    versionCheckQueryOptions('/api').refetchInterval({ state: { data: data as VersionInfo | undefined } })
+
+  it('checks again hourly only while a release has no desktop file yet', () => {
+    expect(interval()).toBe(false)
+    expect(interval({ latestVersion: '1.3.0', updateAvailable: true })).toBe(false)
+    expect(interval({ error: 'GitHub API returned 500' })).toBe(false)
+    expect(interval({ latestVersion: '1.2.3', pendingVersion: '1.3.0' })).toBe(60 * 60 * 1000)
+  })
+})
 
 describe('daily update checks', () => {
   it('uses UTC days', () => {

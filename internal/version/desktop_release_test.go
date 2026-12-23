@@ -170,7 +170,7 @@ func TestDesktopCheckFailsWhenReleasesCannotBeListed(t *testing.T) {
 	}
 }
 
-func TestDesktopRechecksSoonWhileAReleaseHasNoFile(t *testing.T) {
+func TestDesktopOffersAPendingReleaseOnceItsFilesExist(t *testing.T) {
 	gh := &fakeGitHub{latest: cliRelease("v1.24.2"), list: []*githubRelease{fullRelease("v1.24.1")}}
 	gh.start(t, "1.24.1", "darwin", "arm64", "")
 	age := func(by time.Duration) {
@@ -185,9 +185,9 @@ func TestDesktopRechecksSoonWhileAReleaseHasNoFile(t *testing.T) {
 		t.Fatalf("got %+v, want 1.24.2 pending", got)
 	}
 	gh.latest = fullRelease("v1.24.2")
-	age(pendingTTL - time.Minute)
+	age(cacheTTL - time.Minute)
 	if got := CheckForUpdate(context.Background()); got.UpdateAvail {
-		t.Fatal("rechecked before the pending result expired")
+		t.Fatal("a pending result must be cached for the usual hour")
 	}
 	age(2 * time.Minute)
 	if got := CheckForUpdate(context.Background()); !got.UpdateAvail || got.PendingVersion != "" {

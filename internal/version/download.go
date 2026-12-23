@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -63,8 +64,7 @@ func FetchDesktopUpdate(ctx context.Context) (*githubRelease, *githubAsset, erro
 			return release, asset, nil
 		}
 	}
-	return nil, nil, fmt.Errorf("no release newer than %s has a desktop build for %s/%s yet",
-		Current, desktopPlatform.os, desktopPlatform.arch)
+	return nil, nil, errors.New("no newer Radar is available for this computer yet")
 }
 
 // newestDesktopRelease returns latest when this desktop install can update to
@@ -74,8 +74,9 @@ func FetchDesktopUpdate(ctx context.Context) (*githubRelease, *githubAsset, erro
 //
 // A release is published with its CLI files first and its desktop files minutes
 // later, or never when a desktop build fails. Nothing above latest is
-// considered, so moving GitHub's "Latest" mark back to an older release
-// withdraws the newer one.
+// considered. To withdraw a release for good, delete it or mark it a
+// prerelease: one only passed over by moving GitHub's "Latest" mark back can be
+// picked again here once a later release is Latest.
 func newestDesktopRelease(ctx context.Context, latest *githubRelease) (*githubRelease, error) {
 	newer, err := isNewerVersion(latest.TagName, Current)
 	if err != nil {
@@ -159,7 +160,7 @@ func getGitHubJSON(ctx context.Context, url string, out any) error {
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden &&
 			(resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "") {
-			return fmt.Errorf("GitHub's request limit for this network was reached; try again within an hour")
+			return fmt.Errorf("GitHub's request limit for this network was reached; try again in up to an hour")
 		}
 		return fmt.Errorf("GitHub API returned %d", resp.StatusCode)
 	}

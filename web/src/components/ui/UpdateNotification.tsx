@@ -45,7 +45,8 @@ export function manualCheckToast(info: VersionInfo, cardShows: boolean): ManualC
   if (info.buildChannel === 'development') {
     return { message: `Latest Radar release: ${info.latestVersion}`, type: 'info', detail: 'You are running a development build.' }
   }
-  return { message: "You're up to date", type: 'success', detail: info.pendingVersion ? `Radar ${info.pendingVersion} isn't available for desktop yet` : `Radar ${info.currentVersion}` }
+  if (info.pendingVersion) return { message: 'No desktop update yet', type: 'info', detail: `Radar ${info.pendingVersion} isn't available for desktop yet` }
+  return { message: "You're up to date", type: 'success', detail: `Radar ${info.currentVersion}` }
 }
 
 export function UpdateNotification({ placement = 'floating' }: { placement?: 'floating' | 'settings' }) {
@@ -212,8 +213,9 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   }
 
   // A newer release can become installable between the offer and the click, so
-  // once the download has picked one, name that.
-  const targetVersion = (updating && updateStatus?.version) || versionInfo.latestVersion
+  // once the download has picked one, name that. After an error, Retry picks
+  // again, so name the current offer.
+  const targetVersion = (effectiveState !== 'error' && updating && updateStatus?.version) || versionInfo.latestVersion || updateStatus?.version
 
   const panel = shouldRender && (
     <div

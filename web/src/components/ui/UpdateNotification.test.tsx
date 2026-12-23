@@ -122,6 +122,20 @@ describe('UpdateNotification', () => {
     expect(html).toContain('1.3.1')
   })
 
+  it('names the release Retry would install after a failed update', () => {
+    installMethod = 'desktop'
+    latestVersion = '1.3.1'
+    updateStatus = { state: 'error', version: '1.3.0' }
+    const html = renderNotification()
+    expect(html).toContain('1.3.1')
+    expect(html).not.toContain('1.3.0 is')
+    // Nothing is offered while the check fails; the failed download still has a name.
+    latestVersion = undefined
+    updateAvailable = false
+    checkError = 'GitHub API returned 500'
+    expect(renderNotification()).toContain('1.3.0')
+  })
+
   it('suppresses the update popup for shared in-cluster viewers', () => {
     deploymentMode = 'in-cluster'
     expect(renderNotification()).toBe('')
@@ -140,8 +154,9 @@ describe('manualCheckToast', () => {
   })
 
   it('says when a newer release has no desktop file yet', () => {
-    expect(manualCheckToast(info({ latestVersion: '1.2.3', pendingVersion: '1.3.0' }), true)?.detail)
-      .toBe("Radar 1.3.0 isn't available for desktop yet")
+    expect(manualCheckToast(info({ latestVersion: '1.2.3', pendingVersion: '1.3.0' }), true)).toEqual({
+      message: 'No desktop update yet', type: 'info', detail: "Radar 1.3.0 isn't available for desktop yet",
+    })
     expect(manualCheckToast(info({ latestVersion: undefined, pendingVersion: '1.3.0', error: 'limit reached' }), true)?.type).toBe('info')
   })
 

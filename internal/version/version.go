@@ -40,7 +40,6 @@ var (
 	updateCache      = map[string]updateCacheEntry{}
 	cacheTTL         = 1 * time.Hour
 	errorTTL         = 5 * time.Minute
-	pendingTTL       = 15 * time.Minute
 	disabledByFlag   bool
 	lastManualResult *UpdateInfo
 )
@@ -288,11 +287,6 @@ func checkForUpdateCached(options checkOptions) *UpdateInfo {
 		ttl := cacheTTL
 		if entry.result != nil && entry.result.Error != "" {
 			ttl = errorTTL
-		}
-		// Desktop files usually follow within minutes. This wins over an error:
-		// GitHub's hourly request limit won't have reset after errorTTL.
-		if entry.result != nil && entry.result.PendingVersion != "" {
-			ttl = pendingTTL
 		}
 
 		if entry.result != nil && time.Since(entry.checkedAt) < ttl {
