@@ -227,6 +227,7 @@ export function SettingsDialog({
   const [saving, setSaving] = useState(false)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadFailedOn, setLoadFailedOn] = useState<string>()
   const [selectedSection, setSection] = useState<SettingsSectionId>('overview')
   const section: SettingsSectionId = costDisabled && selectedSection === 'cost' ? 'overview' : selectedSection
   const [confirmingClose, setConfirmingClose] = useState(false)
@@ -324,7 +325,7 @@ export function SettingsDialog({
   const metricsProfile = configData?.integrationProfiles?.metrics
   const metricsTarget = metricsProfile?.target
   // This form reads the cluster itself, which can fail until Radar is connected to it.
-  const metricsFormKey = `${discardGeneration}:${metricsReadOn}:${metricsTarget && clusterKey(metricsTarget)}`
+  const metricsFormKey = `${discardGeneration}:${metricsReadOn}`
   const metricsStatus = metricsProfile && showLocalStatus && section === 'prometheus' && !['error', 'target_changed'].includes(metricsProfile.state)
     ? <LocalIntegrationStatus kind="metrics" profile={metricsProfile} argo={argoStatusQuery} busy={integrationBusy} changedAt={connectionsChangedAt} />
     : undefined
@@ -353,6 +354,7 @@ export function SettingsDialog({
     setLocalDirty({ metrics: false, argocd: false, cost: false })
     setSaveMessage(null)
     setLoadError(null)
+    setLoadFailedOn(undefined)
     setConfirmingClose(false)
     pendingCloseActionRef.current = null
     setCostCredentialDirty(false)
@@ -369,18 +371,24 @@ export function SettingsDialog({
         if (controller.signal.aborted || getApiBase() !== settingsApiBase) return
         setConfigData(data)
         setProfilesFrom(connectionKey)
-        setMetricsReadOn(connectionId)
+        setMetricsReadOn(`${connectionId}:${data.integrationProfiles?.metrics.target.fingerprint}`)
         setEditedConfig({ ...data.file, prometheusUrl: data.effective.prometheusUrl })
       })
       .catch((err) => {
         if (controller.signal.aborted) return
         console.warn('[settings] Failed to load config:', err)
         setLoadError('Failed to load configuration.')
+        setLoadFailedOn(connectionKey)
       })
     return () => controller.abort()
     // Snapshot-on-open only; we don't want late diag updates to wipe staged edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isSwitching, nameChanges, targetChanges, settingsApiBase, draftFrozen, reloadVersion])
+
+  // Radar may not have been reachable yet: load again once the connection changes.
+  useEffect(() => {
+    if (loadFailedOn !== undefined && loadFailedOn !== connectionKey) setReloadVersion((version) => version + 1)
+  }, [loadFailedOn, connectionKey])
 
   // A local Radar also says which cluster is behind the name. Ask again whenever the
   // connection changes. If it is still the one these settings were loaded for, the
@@ -408,7 +416,7 @@ export function SettingsDialog({
         if (!target.fingerprint) throw new Error('the current cluster is not known yet')
         setConfigData((current) => current && { ...current, integrationProfiles: profiles })
         setProfilesFrom(connectionKey)
-        if (!metricsEdited) setMetricsReadOn(connectionId)
+        if (!metricsEdited) setMetricsReadOn(`${connectionId}:${target.fingerprint}`)
       })
       .catch((err) => {
         if (controller.signal.aborted) return

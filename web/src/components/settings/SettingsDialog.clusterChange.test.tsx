@@ -248,6 +248,31 @@ describe('Settings when the cluster name becomes known', () => {
     expect(clusterReads.length).toBe(reads)
   })
 
+  it('keeps a Metrics edit when the cluster can only be identified later', async () => {
+    served = { context: 'cluster-a', operationGeneration: 1, fingerprint: '' }
+    await openSettings()
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="metrics-edit"]')!.click())
+    const reads = clusterReads.length
+    served = { context: 'cluster-a', operationGeneration: 2 }
+    await connected('cluster-a', 2)
+    expect(target()).toBe('cluster-a 2')
+    expect(clusterReads.length).toBe(reads)
+  })
+
+  it('loads the settings once Radar can be reached', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    failing = true
+    await openSettings()
+    expect(text()).toContain('Configuration is unavailable')
+    await connected('cluster-a')
+    expect(configLoads()).toBe(2)
+    failing = false
+    await reconnect(2)
+    expect(text()).not.toContain('Configuration is unavailable')
+    await edit()
+    vi.restoreAllMocks()
+  })
+
   it('works the same when the name arrives before the configuration', async () => {
     held = []
     await openSettings()
