@@ -237,20 +237,22 @@ func describeExternalSecretSync(live *unstructured.Unstructured, spec map[string
 	if targetName, _, _ := unstructured.NestedString(spec, "target", "name"); targetName != "" {
 		target = strings.TrimSuffix(target, name) + targetName
 	}
-	switch policy, _, _ := unstructured.NestedString(spec, "target", "deletionPolicy"); policy {
-	case "Delete":
+	refreshPolicy, _, _ := unstructured.NestedString(spec, "refreshPolicy")
+	copiesKeys := secretHoldsProviderKeys(spec)
+	switch deletionPolicy, _, _ := unstructured.NestedString(spec, "target", "deletionPolicy"); {
+	case deletionPolicy == "Delete" && copiesKeys:
 		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Delete: keys the provider no longer has are removed from %s, and it is deleted if none are left.", target)))
-	case "Merge":
+	case deletionPolicy == "Delete":
+		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Delete: %s is deleted if the provider has none of its values left.", target)))
+	case deletionPolicy == "Merge" && copiesKeys:
 		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Merge: keys the provider no longer has are removed from %s.", target)))
-	default:
-		// A key listed in spec.data fails the sync when it is missing instead.
-		if copiesProviderKeys {
-			warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("dataFrom copies whatever keys the provider returns: keys it no longer returns are removed from %s.", target)))
-		}
+	case copiesKeys && copiesProviderKeys && refreshPolicy == "OnChange":
+		// With a refresh interval the next refresh removes them anyway. A key
+		// listed in spec.data fails the sync when it is missing instead.
+		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("refreshPolicy is OnChange, so nothing refreshes %s until a change or a request like this one. Keys that dataFrom no longer finds are then removed from it.", target)))
 	}
-	policy, _, _ := unstructured.NestedString(spec, "refreshPolicy")
 	windows, _, _ := unstructured.NestedSlice(spec, "syncWindows", "windows")
-	if (policy == "" || policy == "Periodic") && len(windows) > 0 {
+	if (refreshPolicy == "" || refreshPolicy == "Periodic") && len(windows) > 0 {
 		warnings = append(warnings, pkgactions.Warning{
 			Code:     "bypasses_sync_windows",
 			Severity: pkgactions.WarningSeverityWarn,
@@ -258,6 +260,18 @@ func describeExternalSecretSync(live *unstructured.Unstructured, spec map[string
 		})
 	}
 	return "Request a sync of " + formatTargetDesc("ExternalSecret", namespace, name), warnings
+}
+
+// secretHoldsProviderKeys reports whether the target's keys are the provider's.
+// With a data template they are the template's, and a value that is gone fails
+// the sync instead.
+func secretHoldsProviderKeys(spec map[string]any) bool {
+	if policy, _, _ := unstructured.NestedString(spec, "target", "creationPolicy"); policy == "None" {
+		return false
+	}
+	template, _ := readOptionalMapField(spec, "target", "template")
+	data, _ := template["data"].(map[string]any)
+	return len(data) == 0 || template["mergePolicy"] == "Merge" || template["templateFrom"] != nil
 }
 
 func describePushSecretSync(live *unstructured.Unstructured, spec map[string]any) (string, []pkgactions.Warning) {
