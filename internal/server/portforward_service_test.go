@@ -71,3 +71,17 @@ func TestFindPodForServiceSkipsAPodBeingDeleted(t *testing.T) {
 		})
 	}
 }
+
+func TestFindPodForServiceRefusesAnAlias(t *testing.T) {
+	client := fake.NewClientset(&corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "cart", Namespace: "shop"},
+		Spec: corev1.ServiceSpec{
+			Type: corev1.ServiceTypeExternalName, ExternalName: "cart.example.com",
+			Selector: map[string]string{"app": "cart"},
+			Ports:    []corev1.ServicePort{{Port: 80}},
+		},
+	}, backendPod("c-ready", true, false))
+	if pod, _, _, err := findPodForService(context.Background(), client, "shop", "cart", 80); err == nil {
+		t.Fatalf("picked Pod %s for a name that leads to cart.example.com", pod)
+	}
+}

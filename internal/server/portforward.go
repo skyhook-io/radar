@@ -499,6 +499,12 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 		return "", 0, "", fmt.Errorf("failed to get service: %w", err)
 	}
 
+	// Kubernetes ignores an ExternalName Service's selector, so its Pods are
+	// not what the name leads to.
+	if svc.Spec.Type == corev1.ServiceTypeExternalName {
+		return "", 0, "", fmt.Errorf("service is an alias for %s and has no pods of its own", svc.Spec.ExternalName)
+	}
+
 	if len(svc.Spec.Selector) == 0 {
 		return "", 0, "", fmt.Errorf("service has no selector")
 	}

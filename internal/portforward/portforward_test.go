@@ -209,6 +209,26 @@ func TestStartRefusesWhenAutoDisabled(t *testing.T) {
 	}
 }
 
+func TestStartPodUsesTheChosenPod(t *testing.T) {
+	m := prometheusManager()
+	t.Cleanup(m.Close)
+	got := ""
+	m.run = func(_ context.Context, _ kubernetes.Interface, _ *rest.Config, _, pod string, _, _ int, stop, ready chan struct{}) error {
+		got = pod
+		close(ready)
+		<-stop
+		return nil
+	}
+	h, err := m.StartPod(t.Context(), OwnerVelero, "monitoring", "prometheus", "prometheus-1", 9090)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Stop()
+	if got != "prometheus-1" {
+		t.Fatalf("forwarded to %q, want the Pod the caller chose", got)
+	}
+}
+
 func TestSameTargetStartsWhileFirstIsPending(t *testing.T) {
 	m := prometheusManager()
 	t.Cleanup(m.Close)
