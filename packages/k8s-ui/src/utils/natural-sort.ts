@@ -1,6 +1,9 @@
 // 'en' for everyone: names are identifiers, not words in the reader's language.
 const text = new Intl.Collator('en')
 
+// Kubernetes names use only these characters, which plain comparison puts in the same order, faster.
+const PLAIN = /^[ a-z0-9.-]*$/
+
 // Annotation columns can hold kilobytes of JSON. Values alike this far compare as they are.
 const KEY_LENGTH = 512
 
@@ -25,15 +28,16 @@ function sortKey(value: string): string {
  */
 export function naturalSort<T>(items: readonly T[], value: (item: T) => string | number, direction: 'asc' | 'desc' = 'asc'): T[] {
   const sign = direction === 'asc' ? 1 : -1
-  return items
-    .map((item) => {
-      const raw = value(item)
-      const string = String(raw)
-      return { item, raw, string, key: typeof raw === 'number' ? '' : sortKey(string.slice(0, KEY_LENGTH)) }
-    })
+  const keyed = items.map((item) => {
+    const raw = value(item)
+    const string = String(raw)
+    return { item, raw, string, key: typeof raw === 'number' ? '' : sortKey(string.slice(0, KEY_LENGTH)) }
+  })
+  const compare = keyed.every(({ key }) => PLAIN.test(key)) ? (a: string, b: string) => (a < b ? -1 : 1) : text.compare
+  return keyed
     .sort((a, b) => {
       if (typeof a.raw === 'number' && typeof b.raw === 'number') return sign * (a.raw - b.raw)
-      const order = a.key === b.key ? 0 : text.compare(a.key, b.key)
+      const order = a.key === b.key ? 0 : compare(a.key, b.key)
       if (order || a.string === b.string) return sign * order
       return sign * (a.string < b.string ? -1 : 1)
     })

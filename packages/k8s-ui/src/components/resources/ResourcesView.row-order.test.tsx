@@ -12,7 +12,7 @@ window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: 
 Element.prototype.scrollIntoView = vi.fn()
 let root: ReturnType<typeof createRoot> | undefined
 let host: HTMLDivElement
-afterEach(() => { act(() => root?.unmount()); root = undefined; host?.remove(); localStorage.clear(); window.history.replaceState(null, '', '/') })
+afterEach(() => { act(() => root?.unmount()); root = undefined; host?.remove(); onResourceClick.mockClear(); localStorage.clear(); window.history.replaceState(null, '', '/') })
 
 const KINDS = {
   pods: { group: '', version: 'v1', kind: 'Pod', name: 'pods', namespaced: true, isCrd: false, verbs: ['get', 'list'] },

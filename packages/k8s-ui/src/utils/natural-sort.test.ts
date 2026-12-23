@@ -40,6 +40,14 @@ describe('naturalSort', () => {
     }
   })
 
+  it('orders names the same way when another value in the list has other characters', () => {
+    const names = ['', 'a', 'a b', 'a-1', 'a-b', 'a.1', 'a.b', 'a0', 'a1', 'a9', 'a10', 'aa', 'b-10', 'b1', 'z']
+    for (let seed = 0; seed < 50; seed++) {
+      expect(naturalSort(shuffled(names, seed), (v) => v)).toEqual(names)
+      expect(naturalSort(shuffled([...names, 'É_1'], seed), (v) => v).filter((v) => v !== 'É_1')).toEqual(names)
+    }
+  })
+
   it('keeps equal items in the order given, in both directions, without changing the input', () => {
     const items = ['b1', 'a1', 'c1']
     expect(naturalSort(items, () => 'same')).toEqual(['b1', 'a1', 'c1'])
