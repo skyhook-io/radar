@@ -9,6 +9,9 @@ import { MultiSelectPicker } from '../ui/MultiSelectPicker'
 import { collectionAffectsPick, type NamespaceCollection } from '../../utils/namespace-collection'
 import { NamespaceCollectionChip } from './NamespaceCollectionChip'
 import { NamespaceCollectionDetails, COLLECTION_NOTE } from './NamespaceCollectionDetails'
+import { PinButton } from '../ui/PinButton'
+
+const NO_PINNED_NAMESPACES: string[] = []
 
 /**
  * Backend-reported namespace scope. Mirrors Radar's `/cluster/namespace-scope`
@@ -70,6 +73,10 @@ export interface NamespacePickerProps {
    * when the viewer can't act — the picker then says nothing about the list.
    */
   limitedListHelp?: ReactNode
+  /** Namespaces the host has pinned; they sort ahead of the rest. */
+  pinnedNamespaces?: string[]
+  /** Called when a row's pin toggle is pressed. Omit to hide pin controls. */
+  onTogglePinned?: (namespace: string) => void
 }
 
 /**
@@ -93,7 +100,7 @@ export interface NamespacePickerProps {
  * button, which switches to that namespace alone.
  */
 export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePickerProps>(function NamespacePicker(
-  { scope, onApply, loading = false, pending = false, disabled = false, disabledTooltip, className = '', variant = 'chip', label, limitedListHelp },
+  { scope, onApply, loading = false, pending = false, disabled = false, disabledTooltip, className = '', variant = 'chip', label, limitedListHelp, pinnedNamespaces = NO_PINNED_NAMESPACES, onTogglePinned },
   ref,
 ) {
   const [isOpen, setIsOpen] = useState(false)
@@ -110,6 +117,7 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
 
   const scopeActives = useMemo(() => scope?.actives ?? [], [scope?.actives])
   const activesKey = useMemo(() => [...scopeActives].sort().join(','), [scopeActives])
+  const pinnedSet = useMemo(() => new Set(pinnedNamespaces), [pinnedNamespaces])
 
   // Sync the draft with the server's view whenever it changes (initial load,
   // post-mutation refetch, eviction after RBAC drift).
@@ -137,8 +145,13 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
     // A pick the backend kept through a failed namespace load can be missing
     // from accessibleNamespaces; list it anyway so it can still be unchecked.
     const all = new Set([...(scope.accessibleNamespaces ?? []), ...scopeActives])
-    return [...all].sort((a, b) => a.localeCompare(b))
-  }, [scope, scopeActives])
+    const sorted = [...all].sort((a, b) => a.localeCompare(b))
+    if (pinnedSet.size === 0) return sorted
+    return [
+      ...sorted.filter((ns) => pinnedSet.has(ns)),
+      ...sorted.filter((ns) => !pinnedSet.has(ns)),
+    ]
+  }, [scope, scopeActives, pinnedSet])
   const deniedNamespaces = useMemo(() => new Set(scope?.deniedNamespaces ?? []), [scope?.deniedNamespaces])
 
   const filteredItems = useMemo(() => {
@@ -370,8 +383,8 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
                   {filteredItems.map(ns => {
                     const isChecked = draft.has(ns)
                     return (
-                      <li key={ns}>
-                        <label className="w-full flex items-center justify-between px-3 py-1.5 text-sm hover:bg-theme-hover text-left text-theme-text-primary cursor-pointer">
+                      <li key={ns} className="flex items-center hover:bg-theme-hover">
+                        <label className="flex-1 min-w-0 flex items-center justify-between px-3 py-1.5 text-sm text-left text-theme-text-primary cursor-pointer">
                           <span className="flex items-center gap-2 min-w-0">
                             <input
                               type="radio"
@@ -384,6 +397,14 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
                             {renderNamespaceMeta(ns)}
                           </span>
                         </label>
+                        {onTogglePinned && (
+                          <PinButton
+                            pinned={pinnedSet.has(ns)}
+                            label={pinnedSet.has(ns) ? `Unpin ${ns} from top` : `Pin ${ns} to top`}
+                            onClick={() => onTogglePinned(ns)}
+                            className="mr-1"
+                          />
+                        )}
                       </li>
                     )
                   })}
@@ -415,6 +436,8 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
                 clearAllDisabled={!canClearAll || activeCount === 0}
                 clearAllAriaLabel="Clear namespace selection"
                 renderItemMeta={renderNamespaceMeta}
+                pinnedItems={pinnedSet}
+                onTogglePinned={onTogglePinned}
               />
             )}
 
