@@ -725,8 +725,8 @@ func genericCRDConditionStatus(obj *unstructured.Unstructured) string {
 // failingConditionText names the first failing condition that shown doesn't
 // already name, or "" when none does. Unlike Issues it doesn't wait for the
 // controller to observe the latest generation: this is what the object records.
-// A Crossplane object keeps its failures even with spec.suspend set, which there
-// belongs to what it composes.
+// A paused Crossplane object keeps its failures even with spec.suspend set, which
+// there belongs to what it composes.
 func failingConditionText(obj *unstructured.Unstructured, shown string, pause resourcecontext.CrossplanePauseState) string {
 	if pause == "" && conditions.IsSuspended(obj) {
 		return ""
