@@ -14,6 +14,7 @@ import { FLUX_OPERATOR_GROUP, FLUX_OPERATOR_PLURALS, getFluxOperatorColumnValue,
 
 import type { ResourceCoverage } from '../../types/resource-coverage'
 import { resourceCoverageNotice, resourceEmptyMessage, resourceNarrowedNotice } from '../../utils/resource-coverage'
+import { describeNodePodCoverage } from '../../utils/node-requests'
 import React, { useState, useMemo, useEffect, useLayoutEffect, useCallback, useDeferredValue, useRef, useContext, useId } from 'react'
 import { createPortal } from 'react-dom'
 import { TableVirtuoso, type TableVirtuosoHandle } from 'react-virtuoso'
@@ -29,7 +30,7 @@ import { Input } from '../ui/Input'
 import { ColumnPickerList } from './ColumnPickerList'
 import { applyColumnOrder, sanitizeColumnOrder } from './column-order'
 import { orderResourceColumns, resolveColumnPins, sanitizePinnedColumns, toggleResourceColumnPin } from './column-pinning'
-import type { TopPodMetrics, TopNodeMetrics, ContainerResourceMetrics } from '../../types'
+import type { TopPodMetrics, TopNodeMetrics, NodePodSumCoverage, ContainerResourceMetrics } from '../../types'
 import {
   Search,
   RefreshCw,
@@ -57,6 +58,8 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
+import { CertaintyGlyph } from '../facts/certainty'
+import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeRequestsMark, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 import type { SelectedResource, APIResource, Capabilities } from '../../types'
 import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
 import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
@@ -299,7 +302,7 @@ export const SKIP_FILTER_COLUMNS = new Set([
   // columns: their cells draw from container statuses, metrics and resource
   // requests, getCellFilterValue has no case for them, and no Pod, Node or
   // Volcano Job carries a status or spec field of those names.
-  'containers', 'cpu', 'memory', 'gpu', 'pods',
+  'containers', 'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'gpu', 'pods',
 ])
 
 // Namespace/node cardinality scales with cluster size, not kind enum size;
@@ -444,7 +447,7 @@ const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
   'peerAddress', 'peerASN', 'myASN', 'bfdProfile', 'ebgpMultiHop', 'configComponent', 'configErrors',
   'name', 'namespace', 'age', 'status', 'ready', 'restarts', 'type', 'version',
   'desired', 'available', 'upToDate', 'lastSeen', 'count', 'reason', 'object',
-  'cpu', 'memory', 'containers',
+  'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'containers',
 ])
 
 // The header row is padded (TABLE_DENSITY.cellClass) around a `truncate` label, under table-layout:fixed with
@@ -455,6 +458,7 @@ const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
 const HEADER_PADDING_PX = TABLE_DENSITY.cellPaddingX
 const HEADER_SORT_AFFORDANCE_PX = 20 // gap-1 + the w-3.5 chevron / ArrowUpDown
 const HEADER_FILTER_AFFORDANCE_PX = 20 // gap-1 + the p-0.5 filter button
+const HEADER_MARK_PX = 20 // gap-1 + a CertaintyGlyph
 // Deliberately an upper bound on the rendered header font (DM Sans 500, 12px,
 // uppercase, tracking-wide): measured per-character widths across the curated
 // labels ranged 7.2–8.1px, so 8.2 never under-reserves. Over-reserving costs
@@ -875,11 +879,14 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'name', label: 'Name' },
     { key: 'status', label: 'Status', width: 'w-44' },
     { key: 'roles', label: 'Roles', width: 'w-28', tooltip: 'Node roles from node-role.kubernetes.io/* labels. A node with no role label shows as worker.', dropOrder: 1 },
-    { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable' },
-    { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable' },
-    { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods running / allocatable', dropOrder: 4 },
+    { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable. Sorts by the share in use. The line on the bar marks what the Pods on the node request, across all namespaces. It is left out when Radar can\'t add up every Pod. To sort by requests, use the CPU requested column.' },
+    { key: 'cpuRequested', label: 'CPU requested', width: 'w-36', tooltip: 'CPU requested by the Pods on the node, across all namespaces you can read. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
+    { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable. Sorts by the share in use. The line on the bar marks what the Pods on the node request, across all namespaces. It is left out when Radar can\'t add up every Pod. To sort by requests, turn on Memory requested under Configure columns.' },
+    { key: 'memoryRequested', label: 'Memory requested', width: 'w-40', tooltip: 'Memory requested by the Pods on the node, across all namespaces you can read. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
+    { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods on the node that have not finished / allocatable, across all namespaces you can read', dropOrder: 5 },
     { key: 'gpu', label: 'GPUs', width: 'w-28', tooltip: 'Allocatable GPUs', defaultVisible: false },
-    { key: 'conditions', label: 'Conditions', width: 'w-40' },
+    // Drops before Pods: Status already marks the same problems.
+    { key: 'conditions', label: 'Conditions', width: 'w-40', dropOrder: 4 },
     { key: 'taints', label: 'Taints', width: 'w-24', dropOrder: 2 },
     { key: 'version', label: 'Version', width: 'w-28', dropOrder: 3 },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -3759,8 +3766,8 @@ function filterHostExtras(
   })
 }
 
-// Columns the data can show on its own (see gpuInData).
-const DATA_SHOWN_COLUMNS = new Set(['gpu'])
+// Columns the data can show on its own (see columnsInData).
+const DATA_SHOWN_COLUMNS = new Set(['gpu', 'cpuRequested'])
 
 // localStorage helpers for column settings
 const COLUMN_SETTINGS_PREFIX = 'radar-columns-'
@@ -3851,9 +3858,10 @@ function clearColumnSettings(kind: string, group?: string) {
 interface MetricsLookup {
   pods: Map<string, TopPodMetrics>   // key: "namespace/name"
   nodes: Map<string, TopNodeMetrics> // key: node name
+  nodeState: NodeMetricsState
 }
 
-const MetricsContext = React.createContext<MetricsLookup>({ pods: new Map(), nodes: new Map() })
+const MetricsContext = React.createContext<MetricsLookup>({ pods: new Map(), nodes: new Map(), nodeState: {} })
 
 // Context for deeply nested sub-components (PodCell, SecretCell) to access injected platform data
 interface ResourcesViewData {
@@ -3927,6 +3935,10 @@ interface ResourcesViewProps {
   largeListGuard?: LargeListGuardState | null
   topPodMetrics?: TopPodMetrics[]
   topNodeMetrics?: TopNodeMetrics[]
+  /** How complete topNodeMetrics' Pod sums are; omit for a Radar that doesn't say. */
+  nodePodSumCoverage?: NodePodSumCoverage
+  /** Why topNodeMetrics did not load or, beside it, why its figures are old. */
+  nodeMetricsFailure?: string
   certExpiry?: Record<string, { expired?: boolean; daysLeft: number }>
   certExpiryError?: boolean
   // Provider type per SecretStore, keyed 'ns/name' and 'name' for the
@@ -4260,6 +4272,8 @@ export function ResourcesView({
   largeListGuard,
   topPodMetrics,
   topNodeMetrics,
+  nodePodSumCoverage,
+  nodeMetricsFailure,
   certExpiry,
   certExpiryError,
   storeProviders,
@@ -4553,8 +4567,8 @@ export function ResourcesView({
         nodes.set(m.name, m)
       }
     }
-    return { pods, nodes }
-  }, [topPodMetrics, topNodeMetrics])
+    return { pods, nodes, nodeState: { sums: nodePodSumCoverage, failure: nodeMetricsFailure } }
+  }, [topPodMetrics, topNodeMetrics, nodePodSumCoverage, nodeMetricsFailure])
 
   // User-defined label/annotation columns materialized as self-contained
   // ExtraColumns — appended after the built-ins and wired through the same
@@ -4759,7 +4773,7 @@ export function ResourcesView({
         const savedOrder = sanitizeColumnOrder(saved.order)
         // Older settings reorder only columns after Name. Convert once to a full order.
         setColumnOrder(Array.isArray(saved.pinned) ? savedOrder : applyColumnOrder(effective, savedOrder).map(column => column.key))
-        // A pin on a column the data shows (GPU) is kept; the column may be on screen.
+        // A pin on a column the data shows (GPU, CPU requested) is kept; the column may be on screen.
         setPinnedColumns(sanitizePinnedColumns(saved.pinned).filter(key => restoredVisible.has(key) || DATA_SHOWN_COLUMNS.has(key)))
       }
     } else {
@@ -5804,6 +5818,18 @@ export function ResourcesView({
     if (kindLower === 'nodes') return rows.some(r => hasNodeGpuPresence(r))
     return false
   }, [resources, selectedKind.name])
+  // CPU requested does the same while requests are known: an older Radar, or a
+  // user who can read no Pods, would get a column of question marks.
+  const viewingNodes = selectedKind.name.toLowerCase() === 'nodes'
+  const requestsInData = viewingNodes && !!nodePodSumCoverage && nodePodSumCoverage.certainty !== 'unknown'
+  // Built from booleans, not rows: a new set on every refetch would re-render every row.
+  const columnsInData = useMemo(
+    () => new Set([...(gpuInData ? ['gpu'] : []), ...(requestsInData ? ['cpuRequested'] : [])]),
+    [gpuInData, requestsInData],
+  )
+  const requestsMark = viewingNodes ? nodeRequestsMark(metricsLookup.nodeState, metricsLookup.nodes.size > 0) : undefined
+  const narrowedNotice = resourceNarrowedNotice(selectedQuery?.coverage)
+    ?? (nodePodSumCoverage && requestsMark?.certainty === 'lower_bound' ? describeNodePodCoverage('lower_bound', nodePodSumCoverage.podCoverage) : undefined)
 
   // Label/annotation keys present on the loaded rows — powers the
   // add-custom-column autocomplete so users don't type keys blind. Sampled
@@ -6171,7 +6197,7 @@ export function ResourcesView({
           return metricsLookup.pods.get(key)?.cpu ?? 0
         }
         if (kindLower === 'nodes') {
-          return metricsLookup.nodes.get(meta.name)?.cpu ?? 0
+          return nodeUsageSortValue(nodeReading(metricsLookup, resource, 'cpu'))
         }
         return 0
       }
@@ -6181,13 +6207,17 @@ export function ResourcesView({
           return metricsLookup.pods.get(key)?.memory ?? 0
         }
         if (kindLower === 'nodes') {
-          return metricsLookup.nodes.get(meta.name)?.memory ?? 0
+          return nodeUsageSortValue(nodeReading(metricsLookup, resource, 'memory'))
         }
         return 0
       }
+      case 'cpuRequested':
+        return nodeRequestedSortValue(nodeReading(metricsLookup, resource, 'cpu'))
+      case 'memoryRequested':
+        return nodeRequestedSortValue(nodeReading(metricsLookup, resource, 'memory'))
       case 'pods': {
         if (kindLower === 'nodes') {
-          return metricsLookup.nodes.get(meta.name)?.podCount ?? 0
+          return nodePodsSortValue(metricsLookup.nodes.get(meta.name))
         }
         return 0
       }
@@ -6628,12 +6658,10 @@ export function ResourcesView({
   // as soon as more than one namespace is in scope. Read from the pick, not
   // the rows, so it doesn't come and go as rows stream in.
   const singleNamespaceInScope = namespaces.length === 1
-  const dataShownColumns = useMemo(() => {
-    const shown = new Set<string>()
-    const kindLower = selectedKind.name.toLowerCase()
-    if (gpuInData && (kindLower === 'pods' || kindLower === 'nodes') && !hiddenColumns.has('gpu')) shown.add('gpu')
-    return shown
-  }, [gpuInData, selectedKind.name, hiddenColumns])
+  const dataShownColumns = useMemo(
+    () => new Set([...columnsInData].filter(key => !hiddenColumns.has(key))),
+    [columnsInData, hiddenColumns],
+  )
   // What the column picker shows as on: the saved choice, plus columns the data shows.
   const pickerVisibleColumns = useMemo(() => {
     if (!dataShownColumns.size) return visibleColumns
@@ -6671,7 +6699,7 @@ export function ResourcesView({
     // Turning a data-shown column back on while the data would show it just
     // lets the data decide again; only turning it on without such data makes
     // it a column the user keeps.
-    const keepShown = !shown && !(dataShown && gpuInData)
+    const keepShown = !shown && !columnsInData.has(colKey)
     setVisibleColumns(prev => {
       const next = new Set(prev)
       if (keepShown) next.add(colKey)
@@ -6687,7 +6715,7 @@ export function ResourcesView({
         return next
       })
     }
-  }, [pickerVisibleColumns, gpuInData])
+  }, [pickerVisibleColumns, columnsInData])
 
   // Automatic column widths (see column-sizing.ts for the rules). Content is
   // measured over every fetched item, not the filtered rows, so typing a search
@@ -6715,10 +6743,18 @@ export function ResourcesView({
     const usage = (kind: 'cpu' | 'memory'): CellWidth => (resource, measure) => usageLabelWidth(
       kindLower === 'pods'
         ? podUsageLabel(resource, metrics.pods.get(`${resource.metadata?.namespace}/${resource.metadata?.name}`), kind)
-        : nodeUsageLabel(metrics.nodes.get(resource.metadata?.name), kind),
+        : nodeUsageLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatNodeMemory),
       measure,
     )
-    const hostCellWidths = kindLower === 'pods' || kindLower === 'nodes' ? { cpu: usage('cpu'), memory: usage('memory') } : undefined
+    const requested = (kind: 'cpu' | 'memory'): CellWidth => (resource, measure) => usageLabelWidth(
+      nodeRequestedLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatNodeMemory),
+      measure,
+    )
+    const hostCellWidths: Record<string, CellWidth> | undefined = kindLower === 'pods'
+      ? { cpu: usage('cpu'), memory: usage('memory') }
+      : kindLower === 'nodes'
+        ? { cpu: usage('cpu'), memory: usage('memory'), cpuRequested: requested('cpu'), memoryRequested: requested('memory') }
+        : undefined
     const sized = cols.map(col => ({ key: col.key, sizing: col.sizing, growWeight: col.growWeight, getFilterValue: extras.get(col.key)?.getFilterValue }))
     const measured = measureColumnContent(rows, sized, { ...measuring.sizingKind, auditBadges: measuring.auditBadges, hostCellWidths })
     const flat: Record<string, number> = {}
@@ -6786,6 +6822,23 @@ export function ResourcesView({
     for (const [key, values] of Object.entries(columnFilters)) if (values?.length) keys.add(key)
     return keys
   }, [keptColumns, pinnedColumns, allColumns, fixedLeadingCount, effectiveSortColumn, openColumnFilter, columnFilters])
+  // ≥ goes only on headings whose figures are partial. ? also goes on a usage
+  // heading whose bars lack their requests line when no requested column shows,
+  // and on every heading once the figures are old.
+  const markCertainty = requestsMark?.certainty
+  const figuresFailed = !!metricsLookup.nodeState.failure
+  const podsCovered = !!nodePodSumCoverage
+  const markedHeadings = useMemo(() => {
+    const keys = new Set<string>()
+    if (!markCertainty) return keys
+    if (podsCovered || figuresFailed) keys.add('pods')
+    for (const [usage, requested] of [['cpu', 'cpuRequested'], ['memory', 'memoryRequested']]) {
+      const shown = columns.some(column => column.key === requested)
+      if (shown) keys.add(requested)
+      if (figuresFailed || (!shown && markCertainty === 'unknown')) keys.add(usage)
+    }
+    return keys
+  }, [markCertainty, figuresFailed, podsCovered, columns])
   const availableWidth = tableViewportWidth - leadingPinWidth
   // Held widths only carry over while nothing but the data changed.
   const layoutSignature = [datasetIdentity, availableWidth, columns.map(c => `${c.key}=${columnWidths[c.key] ?? ''}`).join(',')].join('\u0000')
@@ -6806,9 +6859,10 @@ export function ResourcesView({
     // while columns sat at their curated widths; a column shrunk right down to
     // its heading would cut it ("NO…"), so it keeps a few pixels in hand.
     const headerShrinkWidth = (col: Column) => getColumnHeaderWidth(col, extraColumnsByKey) + HEADER_SHRINK_SLACK_PX
+      + (markedHeadings.has(col.key) ? HEADER_MARK_PX : 0)
     const inputs: ColumnLayoutInput[] = columns.map(col => {
       const spec = columnSizingSpec(col)
-      const minWidth = getColumnMinWidth(col, extraColumnsByKey)
+      const minWidth = Math.max(getColumnMinWidth(col, extraColumnsByKey), markedHeadings.has(col.key) ? headerShrinkWidth(col) : 0)
       const isName = col.key === 'name'
       const floor = isName ? Math.max(NAME_MIN_PX, minWidth) : minWidth
       const content = contentWidths?.[col.key]
@@ -6866,7 +6920,7 @@ export function ResourcesView({
       : layoutColumns(laidOut, availableWidth, { mustFit: mustFitWindow })
     if (capName) widths.name = Math.min(widths.name, phoneNameCap)
     return { widths, dropped: new Set(dropped) as ReadonlySet<string> }
-  }, [columns, columnWidths, resizeFrozenWidths, contentWidths, availableWidth, layoutSignature, extraColumnsByKey, headerFontEpoch, phoneNameCap, mustFitWindow, undroppableColumns])
+  }, [columns, columnWidths, resizeFrozenWidths, contentWidths, availableWidth, layoutSignature, extraColumnsByKey, headerFontEpoch, phoneNameCap, mustFitWindow, undroppableColumns, markedHeadings])
   const columnLayoutWidths = columnLayout.widths
   const droppedColumns = columnLayout.dropped
   // What the table shows: the visible columns minus those hidden to fit.
@@ -7724,9 +7778,9 @@ export function ResourcesView({
           </div>
         )}
 
-        {!isLoading && !selectedQueryError && resourceNarrowedNotice(selectedQuery?.coverage) && (
+        {!isLoading && !selectedQueryError && narrowedNotice && (
           <div role="status" className="px-4 py-2 text-xs text-theme-text-tertiary border-b border-theme-border bg-theme-surface">
-            {resourceNarrowedNotice(selectedQuery?.coverage)}
+            {narrowedNotice}
           </div>
         )}
 
@@ -7942,6 +7996,7 @@ export function ResourcesView({
                           ) : (
                             <HeaderLabel label={col.label} />
                           )}
+                          {requestsMark && markedHeadings.has(col.key) && <CertaintyGlyph {...requestsMark} />}
                           {isSortable && (
                             <span className="text-theme-text-tertiary shrink-0">
                               {isSorted ? (
@@ -10102,6 +10157,11 @@ function formatMemoryShort(bytes: number): string {
   return `${Math.round(mib)}Mi`
 }
 
+// Tiny Pods can request less than 1 MiB on a node, which must not read as none.
+function formatNodeMemory(bytes: number): string {
+  return bytes > 0 && bytes < 1024 ** 2 ? `${Math.floor(bytes / 1024)}Ki` : formatMemoryShort(bytes)
+}
+
 // Bullet graph color logic for pod resource bars:
 // green when usage < request, yellow when above request, red when > 85% of limit
 function getBulletBarScheme(_usagePct: number, _markerPct: number | undefined): 'utilization' {
@@ -10169,12 +10229,8 @@ function podUsageLabel(resource: any, m: TopPodMetrics | undefined, kind: 'cpu' 
   return { usage: format(totalUsage), tag: mode === 'partial' ? `${unlimitedCount} unbounded` : 'no limit' }
 }
 
-function nodeUsageLabel(m: TopNodeMetrics | undefined, kind: 'cpu' | 'memory'): UsageLabel | null {
-  const used = kind === 'cpu' ? m?.cpu : m?.memory
-  const total = kind === 'cpu' ? m?.cpuAllocatable : m?.memoryAllocatable
-  if (!m || !used) return null
-  const format = kind === 'cpu' ? formatCPU : formatMemoryShort
-  return { used: format(used), total: format(total ?? 0), percent: `${Math.round(total ? (used / total) * 100 : 0)}%` }
+function nodeReading(metrics: MetricsLookup, resource: any, kind: 'cpu' | 'memory') {
+  return readNode(metrics.nodes.get(resource.metadata?.name), kind, metrics.nodeState)
 }
 
 interface PodAggregate {
@@ -10353,7 +10409,7 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
           </span>
           {problems.length > 0 && (
             <Tooltip content={problems.join(', ')}>
-              <span className={SEVERITY_TEXT[healthToSeverity(status.level ?? 'unknown')]}>
+              <span role="img" aria-label={problems.join(', ')} className={SEVERITY_TEXT[healthToSeverity(status.level ?? 'unknown')]}>
                 <AlertTriangle className="w-3.5 h-3.5" />
               </span>
             </Tooltip>
@@ -10396,32 +10452,25 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
         </span>
       )
     }
-    case 'cpu': {
-      const m = metrics.nodes.get(resource.metadata?.name)
-      if (!m || m.cpu === 0) return <span className="text-sm text-theme-text-tertiary">-</span>
-      const pct = m.cpuAllocatable > 0 ? (m.cpu / m.cpuAllocatable) * 100 : 0
-      return <ResourceBar used={formatCPU(m.cpu)} total={formatCPU(m.cpuAllocatable)} percent={pct} />
-    }
-    case 'memory': {
-      const m = metrics.nodes.get(resource.metadata?.name)
-      if (!m || m.memory === 0) return <span className="text-sm text-theme-text-tertiary">-</span>
-      const pct = m.memoryAllocatable > 0 ? (m.memory / m.memoryAllocatable) * 100 : 0
-      return <ResourceBar used={formatMemoryShort(m.memory)} total={formatMemoryShort(m.memoryAllocatable)} percent={pct} />
-    }
+    case 'cpu':
+      return <NodeUsageCell label="CPU" reading={nodeReading(metrics, resource, 'cpu')} format={formatCPU} />
+    case 'memory':
+      return <NodeUsageCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatNodeMemory} />
+    case 'cpuRequested':
+      return <NodeRequestedCell label="CPU" reading={nodeReading(metrics, resource, 'cpu')} format={formatCPU} />
+    case 'memoryRequested':
+      return <NodeRequestedCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatNodeMemory} />
     case 'pods': {
-      const m = metrics.nodes.get(resource.metadata?.name)
-      const allocatable = resource.status?.allocatable?.pods
-      // No metrics entry means the count wasn't loaded (e.g. node metrics are
-      // off while a namespace is selected), not that the node runs no Pods.
-      if (!m) return <span className="text-sm text-theme-text-tertiary font-mono">-</span>
-      const podCount = m.podCount ?? 0
-      if (!allocatable) return <span className="text-sm text-theme-text-tertiary font-mono">{podCount || '-'}</span>
       // Allocatable pods is a Quantity, so a 1000-pod node reports "1k" —
       // a raw-integer read would see 1 and peg the bar at 21600%.
-      const max = parseQuantityToNumber(allocatable)
-      if (!Number.isFinite(max) || max <= 0) return <span className="text-sm text-theme-text-tertiary font-mono">{podCount || '-'}</span>
-      const pct = (podCount / max) * 100
-      return <ResourceBar used={String(podCount)} total={String(max)} percent={pct} colorScheme="count" />
+      const allocatable = resource.status?.allocatable?.pods
+      return (
+        <NodePodsCell
+          metrics={metrics.nodes.get(resource.metadata?.name)}
+          max={allocatable ? parseQuantityToNumber(allocatable) : undefined}
+          state={metrics.nodeState}
+        />
+      )
     }
     case 'gpu':
       return <GpuResourceCell count={getNodeGpuCount(resource)} shared={getNodeSharedGpuLabel(resource)} />

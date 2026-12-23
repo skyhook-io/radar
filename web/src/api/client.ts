@@ -36,6 +36,8 @@ import type {
   ClusterChaosContext,
   NamespaceCollection,
   NodeAllocatedResources,
+  NodePodSumCoverage,
+  TopNodeMetrics,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
   WorkloadImageUpdate,
@@ -4387,13 +4389,12 @@ export interface TopPodMetrics {
   containers?: ContainerResourceMetrics[]
 }
 
-export interface TopNodeMetrics {
-  name: string;
-  cpu: number; // nanocores (usage)
-  memory: number; // bytes (usage)
-  podCount: number; // pods scheduled on this node
-  cpuAllocatable: number; // nanocores
-  memoryAllocatable: number; // bytes
+/** Usage per node, and how complete its Pod counts and requests are (absent unless asked for with podSums, and from an older Radar). */
+export interface TopNodes {
+  nodes: TopNodeMetrics[];
+  sumCoverage?: NodePodSumCoverage;
+  /** Why the user may not read nodes. */
+  refused?: string;
 }
 
 // Fetch bulk metrics for pods (for CPU/Memory columns in resource table)
@@ -4416,11 +4417,35 @@ export function useTopPodMetrics(options?: {
   });
 }
 
-// Fetch bulk metrics for all nodes (for CPU/Memory columns in resource table)
-export function useTopNodeMetrics(options?: { enabled?: boolean }) {
-  return useQuery<TopNodeMetrics[]>({
-    queryKey: ["top-node-metrics"],
-    queryFn: () => fetchJSON("/metrics/top/nodes"),
+type TopNodesBody = TopNodeMetrics[] | ({ nodes: TopNodeMetrics[] } & NodePodSumCoverage);
+
+/** A Radar that predates coverage=1 ignores it and answers with a bare array. */
+function topNodesFrom(body: TopNodesBody): TopNodes {
+  if (Array.isArray(body)) return { nodes: body };
+  return {
+    nodes: body.nodes,
+    sumCoverage: { certainty: body.certainty, podCoverage: body.podCoverage },
+  };
+}
+
+// Fetch bulk metrics for all nodes (for CPU/Memory columns in resource table).
+// podSums adds what each node's Pods request, which costs the server a pass over
+// every Pod's requests: ask only where it is shown.
+export function useTopNodeMetrics(options?: { enabled?: boolean; podSums?: boolean }) {
+  const podSums = options?.podSums ?? false;
+  return useQuery<TopNodes>({
+    queryKey: ["top-node-metrics", podSums],
+    queryFn: async () => {
+      try {
+        return topNodesFrom(
+          await fetchJSON<TopNodesBody>(`/metrics/top/nodes${podSums ? "?coverage=1" : ""}`),
+        );
+      } catch (error) {
+        // An answer, not an error: an error would keep figures this user may no longer read.
+        if (isForbiddenError(error)) return { nodes: [], refused: (error as Error).message };
+        throw error;
+      }
+    },
     enabled: options?.enabled ?? true,
     staleTime: 25000,
     refetchInterval: 30000,

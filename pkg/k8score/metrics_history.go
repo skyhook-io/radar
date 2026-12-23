@@ -93,7 +93,6 @@ type TopNodeMetrics struct {
 	CPU               int64     `json:"cpu"`
 	Memory            int64     `json:"memory"`
 	ObservedAt        time.Time `json:"observedAt,omitzero"`
-	PodCount          int       `json:"podCount"`
 	CPUAllocatable    int64     `json:"cpuAllocatable"`
 	MemoryAllocatable int64     `json:"memoryAllocatable"`
 }
