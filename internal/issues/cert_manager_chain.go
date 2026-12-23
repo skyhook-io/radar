@@ -37,9 +37,11 @@ type issuanceExplanation struct {
 	Blocker Ref
 	// Failed is set when cert-manager or the certificate authority recorded a
 	// failure, as opposed to an attempt that is still waiting.
-	Failed  bool
-	Message string
-	Action  string
+	Failed bool
+	// IssuerMissing is set when the issuer was looked for and doesn't exist.
+	IssuerMissing bool
+	Message       string
+	Action        string
 	// Attempt lists the request, order and challenge of this attempt.
 	Attempt []Ref
 }
@@ -308,6 +310,7 @@ func (c *certManagerChain) explainIssuer(cert *unstructured.Unstructured, ref is
 	})
 	if idx < 0 {
 		// The request stays the blocker: there is no issuer to link to.
+		out.IssuerMissing = true
 		out.Message = fmt.Sprintf("%s doesn't exist%s, so nothing can issue this certificate.", ref, where)
 		out.Action = fmt.Sprintf("Create %s, or change the Certificate's spec.issuerRef to an issuer that exists.", ref)
 		if ref.kind == "Issuer" {

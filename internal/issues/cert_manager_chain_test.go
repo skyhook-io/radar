@@ -346,10 +346,15 @@ func TestCertificateFirstIssuanceGrace(t *testing.T) {
 	set := func(c *certChain, value any, field string) {
 		_ = unstructured.SetNestedField(c.cert.Object, value, "status", field)
 	}
+	missingIssuer := func(c *certChain) {
+		c.request("web-1", "1", nil, approvedRequest, pendingRequest)
+		c.clusterIssuers = nil
+	}
 	for _, tc := range []struct {
 		name  string
 		age   time.Duration
 		build func(c *certChain)
+		deny  []string
 		want  bool
 	}{
 		{name: "just started", age: time.Minute},
@@ -362,13 +367,19 @@ func TestCertificateFirstIssuanceGrace(t *testing.T) {
 		{name: "challenge failed at once", age: time.Minute, build: func(c *certChain) {
 			c.challenge(c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", ""), "ch", "a.example.com", "invalid", "404", true)
 		}, want: true},
+		{name: "issuer doesn't exist", age: time.Minute, build: missingIssuer, want: true},
+		{name: "issuer the caller can't see", age: time.Minute, build: missingIssuer, deny: []string{"clusterissuers"}},
+		{name: "issuer not ready yet", age: time.Minute, build: func(c *certChain) {
+			missingIssuer(c)
+			c.clusterIssuers = []*unstructured.Unstructured{certObject(clusterIssuerGVR, "ClusterIssuer", "le", "ci", nil, map[string]any{}, nil, certCondition{typ: "Ready", status: "False"})}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCertChain("True", tc.age)
 			if tc.build != nil {
 				tc.build(c)
 			}
-			if got := Compose(c.provider(), certFilters()); (len(got) == 1) != tc.want {
+			if got := Compose(c.provider(), certFilters(tc.deny...)); (len(got) == 1) != tc.want {
 				t.Fatalf("want issue %v, got %+v", tc.want, got)
 			}
 		})

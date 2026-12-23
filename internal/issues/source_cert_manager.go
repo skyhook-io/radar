@@ -25,7 +25,8 @@ const (
 const factCertificateIssuance = "certificate_issuance_blocker"
 
 // certificateFirstIssuanceGrace is how long a Certificate that was never
-// issued may stay not ready, with no failure recorded, before it is an Issue.
+// issued may stay not ready, with no failure recorded and an issuer that
+// exists, before it is an Issue.
 // Issuers inside the cluster answer in seconds; an ACME domain check usually
 // passes within a few minutes, most of it DNS propagation. It matches the
 // grace a starting Pod gets.
@@ -50,7 +51,7 @@ func detectCertificateIssues(p Provider, f Filters, gvr schema.GroupVersionResou
 		explained := false
 		if u.GetDeletionTimestamp() == nil {
 			why, explained = chain.explain(u)
-			if !(explained && why.Failed) && firstIssuanceInProgress(u, condition, now) {
+			if !why.Failed && !why.IssuerMissing && firstIssuanceInProgress(u, condition, now) {
 				continue
 			}
 		}
