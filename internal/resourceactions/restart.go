@@ -140,7 +140,7 @@ func addWorkloadSpecInputs(inputs map[string]any, kind string, obj map[string]an
 		if err != nil {
 			return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/updateStrategy", err)
 		}
-		start, _, err := unstructured.NestedInt64(obj, "spec", "ordinals", "start")
+		start, _, err := readInt64Field(obj, "spec", "ordinals", "start")
 		if err != nil {
 			return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/ordinals/start", err)
 		}
