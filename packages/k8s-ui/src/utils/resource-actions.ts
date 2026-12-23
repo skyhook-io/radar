@@ -228,6 +228,11 @@ export function formatPreviewValue(value: unknown): string {
   }
 }
 
+/** Undoes JSON Pointer escaping for display: an annotation key's "/" arrives as "~1". */
+function readableFieldPath(path: string): string {
+  return path.replace(/~1/g, '/').replace(/~0/g, '~')
+}
+
 export function previewDeltaLines(preview: ResourceActionPreviewResponse | null | undefined): PreviewDeltaLine[] {
   if (!preview?.changes?.length) return []
   return preview.changes.flatMap((change) => {
@@ -236,7 +241,7 @@ export function previewDeltaLines(preview: ResourceActionPreviewResponse | null 
     return change.deltas.map((d) => ({
       object,
       changeType: change.changeType,
-      path: d.path,
+      path: readableFieldPath(d.path),
       before: d.before != null ? formatPreviewValue(d.before) : undefined,
       after: d.after != null ? formatPreviewValue(d.after) : undefined,
     }))
@@ -249,10 +254,11 @@ export function previewWrites(preview: ResourceActionPreviewResponse | null | un
     const summary = `${change.changeType} ${formatResourceActionObject(change.object)}`.trim()
     const detail = (change.deltas ?? [])
       .map((d) => {
-        if (d.before !== undefined && d.after !== undefined) return `${d.path}: ${formatPreviewValue(d.before)} -> ${formatPreviewValue(d.after)}`
-        if (d.after !== undefined) return `${d.path} = ${formatPreviewValue(d.after)}`
-        if (d.before !== undefined) return `${d.path}: ${formatPreviewValue(d.before)} -> unset`
-        return d.path
+        const path = readableFieldPath(d.path)
+        if (d.before !== undefined && d.after !== undefined) return `${path}: ${formatPreviewValue(d.before)} -> ${formatPreviewValue(d.after)}`
+        if (d.after !== undefined) return `${path} = ${formatPreviewValue(d.after)}`
+        if (d.before !== undefined) return `${path}: ${formatPreviewValue(d.before)} -> unset`
+        return path
       })
       .join('\n')
     return detail ? { summary, detail } : { summary }

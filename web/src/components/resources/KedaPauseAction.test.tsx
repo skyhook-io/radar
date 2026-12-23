@@ -69,7 +69,7 @@ function Harness({ data }: { data: KedaScaler }) {
     <ResourceActionsBar
       resource={{ kind: data.kind === 'ScaledJob' ? 'scaledjobs' : 'scaledobjects', group: 'keda.sh', namespace: 'shop', name: 'web-scaler' }}
       data={data}
-      objectActions={<KedaPauseAction scaler={data} adapter={adapter} />}
+      integrationActions={<KedaPauseAction scaler={data} adapter={adapter} />}
     />
   )
 }
@@ -208,6 +208,7 @@ describe('KedaPauseAction', () => {
     await open(scaler({ [REPLICAS]: '3' }), 'Set replicas…')
     expect(text()).toContain('Set replicas for web-scaler')
     expect(text()).toContain('Choose a different replica count')
+    await vi.waitFor(() => expect(text()).toContain('Current: 2 replicas'))
     expect(previews()).toEqual([])
     await act(async () => (document.querySelector('[aria-label="Increase replicas"]') as HTMLButtonElement).click())
     await vi.waitFor(() => expect(previews()).toEqual([{ replicas: 4 }]))

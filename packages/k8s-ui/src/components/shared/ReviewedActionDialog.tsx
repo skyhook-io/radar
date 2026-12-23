@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
+import { AlertBanner } from '../ui/AlertBanner'
 import { DialogPortal } from '../ui/DialogPortal'
 import { ActionConfirmContent } from './ActionConfirmDialog'
 import type {
@@ -441,9 +442,9 @@ export interface ReviewedActionDialogProps {
   notes?: ReactNode[]
   /** The host's own warnings, before the server's. */
   warnings?: string[]
-  /** A field-level GitOps warning. It replaces the server's coarser GitOps line. */
+  /** A field-level GitOps warning. Any value, null included, hides the server's coarser GitOps line. */
   guard?: ReactNode
-  /** Blocks confirm until the guard is satisfied. */
+  /** False blocks confirm, also while the guard is still loading. Omitted never blocks. */
   guardSatisfied?: boolean
   dialogClassName?: string
   children?: ReactNode
@@ -536,9 +537,7 @@ export function ReviewedActionContent({
           {showPreviewBlock && (
             <div className="space-y-2">
               {draft.reapproveNotice && (
-                <div className="rounded-lg border border-warning-border/60 bg-warning-bg/30 px-3 py-2 text-xs text-theme-text-primary">
-                  {draft.reapproveNotice}
-                </div>
+                <AlertBanner variant="warning" title="Changed since you reviewed it" message={draft.reapproveNotice} className="" />
               )}
               {draft.isPreviewing && <div className="text-xs text-theme-text-secondary">Preparing preview…</div>}
               {!draft.isPreviewing && deltas.length > 0 && (

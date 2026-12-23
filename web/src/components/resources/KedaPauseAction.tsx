@@ -227,7 +227,7 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
 
   const stepper = (
     <div className="space-y-2">
-      <ReplicaStepper value={replicas} current={slot === 'replicas' ? baseline : undefined} disabled={session.isExecuting} onChange={choose} />
+      <ReplicaStepper value={replicas} current={slot === 'replicas' ? current : undefined} disabled={session.isExecuting} onChange={choose} />
     </div>
   )
   return (

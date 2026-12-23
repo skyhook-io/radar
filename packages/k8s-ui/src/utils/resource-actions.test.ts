@@ -195,15 +195,18 @@ describe('preview formatting helpers', () => {
     ])
   })
 
-  it('reads a null value as an added or removed field', () => {
+  it('reads a null value as an added or removed field and unescapes the path', () => {
     const lines = previewDeltaLines({
       ...samplePreview,
       changes: [{ ...samplePreview.changes[0], deltas: [
         { path: '/metadata/annotations/a', before: null, after: 'true' },
-        { path: '/metadata/annotations/b', before: '3', after: null },
+        { path: '/metadata/annotations/example.com~1b~0c', before: '3', after: null },
       ] }],
     })
-    expect(lines.map(({ before, after }) => [before, after])).toEqual([[undefined, 'true'], ['3', undefined]])
+    expect(lines.map(({ path, before, after }) => [path, before, after])).toEqual([
+      ['/metadata/annotations/a', undefined, 'true'],
+      ['/metadata/annotations/example.com/b~c', '3', undefined],
+    ])
   })
 
   it('derives GitOps tool labels from group, formats plain-language incomplete reasons, and ignores known null/empty', () => {

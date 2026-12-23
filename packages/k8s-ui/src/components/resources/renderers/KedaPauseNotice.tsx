@@ -73,7 +73,7 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
         : { title: `Pause requested at ${replicaCount(held)}`, message: pending }
     }
     const switched = pause.scaleIn || pause.scaleOut
-      ? 'If the one-way pause was set first, KEDA 2.18 and 2.19 keep scaling until you resume and pause again. '
+      ? 'If the one-way pause was set first, KEDA 2.18 and 2.19 keep scaling until every pause annotation is removed and you pause again. '
       : ''
     if (held === undefined) {
       return {

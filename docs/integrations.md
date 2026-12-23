@@ -535,9 +535,11 @@ A ScaledObject's page offers **Pause…**. Keep the current replicas, or hold th
 | Pause at a count, or Set replicas | `paused-replicas: "N"`, and removes `paused` |
 | Resume | removes both |
 
-- Radar changes only these two annotations, in one write. KEDA then deletes or recreates its HPA and scales the workload. The page shows Pause requested or Resume requested until KEDA confirms it. If that stays, check that the KEDA operator is running.
+On a ScaledJob, KEDA reads only `paused`, so Radar writes only that one.
+
+- Radar changes only these annotations, in one write. KEDA acts on them later: for a ScaledObject it deletes or recreates its HPA and scales the workload, for a ScaledJob it stops or starts creating Jobs. Until KEDA reports the change, the page shows Pause requested or Resume requested. If that stays, check that the KEDA operator is running.
 - Radar shows one-way pauses but doesn't set or remove them. If one is set, Pause and Resume say what it means.
-- Resuming a ScaledJob can delete Jobs that are still running: KEDA deletes the Jobs it created before an edit made while paused, unless the rollout strategy is `gradual`. KEDA 2.13 and older delete all of its Jobs. Radar warns before you confirm.
+- Resuming a ScaledJob can delete Jobs that are still running: KEDA deletes the Jobs it created before an edit made while paused, unless the rollout strategy is `gradual`. KEDA 2.14.0 and older delete all of its Jobs. Radar warns before you confirm.
 - `paused` needs KEDA 2.12 for a ScaledObject and 2.11 for a ScaledJob. `paused-replicas` works on older versions too.
 - When Argo CD, Flux or Helm manages the object, the dialog says whether it can revert the change.
 

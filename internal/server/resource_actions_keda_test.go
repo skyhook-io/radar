@@ -112,6 +112,7 @@ func TestMountedD4KEDAPauseWritesOnePatch(t *testing.T) {
 			"Pause ScaledJob shop/worker. KEDA starts no new Jobs. Jobs already running continue."},
 		{"job resume", "ScaledJob", "resume", "", map[string]any{"paused": "True"}, `{"autoscaling.keda.sh/paused":null}`,
 			"Resume ScaledJob shop/worker. KEDA can start Jobs again right away."},
+		{"job resume leaves a count KEDA ignores there", "ScaledJob", "resume", "", map[string]any{"paused": "true", "paused-replicas": "3"}, `{"autoscaling.keda.sh/paused":null}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := newKEDAStub(t, kedaTestObject(tc.kind, "10", tc.annotations, nil))
@@ -149,12 +150,12 @@ func TestMountedD4KEDANoopSendsNoPatch(t *testing.T) {
 		annotations        map[string]any
 		summary            string
 	}{
-		{"ScaledObject", "pause", "", map[string]any{"paused": "yes"}, "ScaledObject shop/web-scaler is already paused"},
-		{"ScaledObject", "pause", `{"replicas":3}`, map[string]any{"paused-replicas": "3"}, "ScaledObject shop/web-scaler is already paused at 3 replicas"},
-		{"ScaledObject", "resume", "", nil, "ScaledObject shop/web-scaler is not paused"},
-		{"ScaledObject", "resume", "", map[string]any{"paused-scale-in": "true"}, "ScaledObject shop/web-scaler is not paused"},
-		{"ScaledJob", "pause", "", map[string]any{"paused": ""}, "ScaledJob shop/worker is already paused"},
-		{"ScaledJob", "resume", "", nil, "ScaledJob shop/worker is not paused"},
+		{"ScaledObject", "pause", "", map[string]any{"paused": "yes"}, "ScaledObject shop/web-scaler is already set to pause"},
+		{"ScaledObject", "pause", `{"replicas":3}`, map[string]any{"paused-replicas": "3"}, "ScaledObject shop/web-scaler is already set to pause at 3 replicas"},
+		{"ScaledObject", "resume", "", nil, "ScaledObject shop/web-scaler has no full pause to remove"},
+		{"ScaledJob", "pause", "", map[string]any{"paused": ""}, "ScaledJob shop/worker is already set to pause"},
+		{"ScaledJob", "resume", "", nil, "ScaledJob shop/worker has no pause to remove"},
+		{"ScaledJob", "resume", "", map[string]any{"paused-replicas": "3"}, "ScaledJob shop/worker has no pause to remove"},
 	} {
 		t.Run(tc.kind+" "+tc.verb+" "+tc.summary, func(t *testing.T) {
 			stub := newKEDAStub(t, kedaTestObject(tc.kind, "10", tc.annotations, nil))
@@ -219,6 +220,8 @@ func TestMountedD4KEDAWarnings(t *testing.T) {
 		{"hold at 0", "ScaledObject", "pause", `{"replicas":0}`, nil, nil, "holds_at_zero", "all Pods stop"},
 		{"keep", "ScaledObject", "pause", "", nil, nil, "", ""},
 		{"full pause during a one-way pause", "ScaledObject", "pause", "", map[string]any{"paused-scale-in": "true"}, nil, "one_way_pause", "KEDA 2.18 and 2.19 can ignore this pause while autoscaling.keda.sh/paused-scale-in is set"},
+		{"another count during a one-way pause", "ScaledObject", "pause", `{"replicas":3}`, map[string]any{"paused": "true", "paused-scale-in": "true"}, nil, "one_way_pause", "can ignore this pause"},
+		{"nothing to resume but a one-way pause", "ScaledObject", "resume", "", map[string]any{"paused-scale-in": "true"}, nil, "one_way_pause", "so KEDA still won't remove replicas in response to load."},
 		{"resume leaves a scale-out pause", "ScaledObject", "resume", "", map[string]any{"paused": "true", "paused-scale-out": "true"}, nil, "one_way_pause", "This doesn't remove autoscaling.keda.sh/paused-scale-out, so KEDA still won't add replicas in response to load."},
 		{"job resume", "ScaledJob", "resume", "", map[string]any{"paused": "true"}, nil, "resume_may_delete_jobs", "can delete Jobs that are still running"},
 		{"gradual job resume", "ScaledJob", "resume", "", map[string]any{"paused": "true"}, map[string]any{"rollout": map[string]any{"strategy": "gradual"}}, "", ""},

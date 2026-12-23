@@ -27,10 +27,16 @@ func init() {
 
 const maxKEDARefusalLen = 300
 
-// kedaPauseKeys are the annotations these actions write. A nil value in a
-// kedaPauseWrite removes the key.
-var kedaPauseKeys = []string{health.KEDAPausedAnnotation, health.KEDAPausedReplicasAnnotation}
+// kedaPauseKeys are the annotations these actions write. KEDA reads the count
+// only on a ScaledObject.
+func kedaPauseKeys(kind string) []string {
+	if kind == "ScaledJob" {
+		return []string{health.KEDAPausedAnnotation}
+	}
+	return []string{health.KEDAPausedAnnotation, health.KEDAPausedReplicasAnnotation}
+}
 
+// kedaPauseWrite holds the annotations to change. A nil value removes the key.
 type kedaPauseWrite map[string]*string
 
 type preparedKEDAPauseState struct {
@@ -97,7 +103,8 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 
 		annotations := live.GetAnnotations()
 		pause := health.KEDAPauseOf(live)
-		write := kedaPauseWriteFor(def.Key.Verb, hold, pause, annotations)
+		keys := kedaPauseKeys(def.Key.Kind)
+		write := kedaPauseWriteFor(def.Key.Verb, keys, hold, pause, annotations)
 		target := pkgactions.ResolvedTarget{
 			Namespace:  call.Target.Namespace,
 			Name:       call.Target.Name,
@@ -105,12 +112,12 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 			APIVersion: apiVersion,
 		}
 		objRef := targetObjectRef(apiVersion, def.Key.Kind, call.Target.Namespace, call.Target.Name, uid)
-		publicDeltas, digestDeltas := kedaPauseDeltas(write, annotations)
+		publicDeltas, digestDeltas := kedaPauseDeltas(keys, write, annotations)
 
 		// KEDA rewrites status on every poll, so the digest binds the spec and
 		// the pause annotations instead of the resourceVersion.
 		pauseAnnotations := map[string]any{}
-		for _, key := range append([]string{health.KEDAPausedScaleInAnnotation, health.KEDAPausedScaleOutAnnotation}, kedaPauseKeys...) {
+		for _, key := range append([]string{health.KEDAPausedScaleInAnnotation, health.KEDAPausedScaleOutAnnotation}, keys...) {
 			if v, ok := annotations[key]; ok {
 				pauseAnnotations[key] = v
 			}
@@ -176,8 +183,11 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 
 // kedaPauseWriteFor returns only the keys that have to change, so an empty
 // result means the object is already in the requested state.
-func kedaPauseWriteFor(verb string, hold *int32, pause health.KEDAPause, annotations map[string]string) kedaPauseWrite {
-	want := kedaPauseWrite{health.KEDAPausedAnnotation: nil, health.KEDAPausedReplicasAnnotation: nil}
+func kedaPauseWriteFor(verb string, keys []string, hold *int32, pause health.KEDAPause, annotations map[string]string) kedaPauseWrite {
+	want := kedaPauseWrite{}
+	for _, key := range keys {
+		want[key] = nil
+	}
 	if verb == "pause" {
 		if hold != nil {
 			count := strconv.Itoa(int(*hold))
@@ -190,7 +200,7 @@ func kedaPauseWriteFor(verb string, hold *int32, pause health.KEDAPause, annotat
 			want[health.KEDAPausedAnnotation] = &value
 		}
 	}
-	for _, key := range kedaPauseKeys {
+	for _, key := range keys {
 		have, ok := annotations[key]
 		if want[key] == nil && !ok || want[key] != nil && ok && have == *want[key] {
 			delete(want, key)
@@ -199,8 +209,8 @@ func kedaPauseWriteFor(verb string, hold *int32, pause health.KEDAPause, annotat
 	return want
 }
 
-func kedaPauseDeltas(write kedaPauseWrite, annotations map[string]string) (public, digest []pkgactions.Delta) {
-	for _, key := range kedaPauseKeys {
+func kedaPauseDeltas(keys []string, write kedaPauseWrite, annotations map[string]string) (public, digest []pkgactions.Delta) {
+	for _, key := range keys {
 		after, changes := write[key]
 		if !changes {
 			continue
@@ -249,17 +259,17 @@ func kedaPauseSummary(key ActionKey, targetDesc, workload string, pause health.K
 	switch key.ID() {
 	case pkgactions.ActionScaledJobPause:
 		if noop {
-			return targetDesc + " is already paused"
+			return targetDesc + " is already set to pause"
 		}
 		return "Pause " + targetDesc + ". KEDA starts no new Jobs. Jobs already running continue."
 	case pkgactions.ActionScaledJobResume:
 		if noop {
-			return targetDesc + " is not paused"
+			return targetDesc + " has no pause to remove"
 		}
 		return "Resume " + targetDesc + ". KEDA can start Jobs again right away."
 	case pkgactions.ActionScaledObjectResume:
 		if noop {
-			return targetDesc + " is not paused"
+			return targetDesc + " has no full pause to remove"
 		}
 		return fmt.Sprintf("Resume autoscaling for %s. KEDA recreates its HPA and can scale %s right away, up or down.", targetDesc, workload)
 	}
@@ -269,11 +279,11 @@ func kedaPauseSummary(key ActionKey, targetDesc, workload string, pause health.K
 	}
 	switch {
 	case hold != nil && noop:
-		return fmt.Sprintf("%s is already paused at %s", targetDesc, kedaReplicas(*hold))
+		return fmt.Sprintf("%s is already set to pause at %s", targetDesc, kedaReplicas(*hold))
 	case hold != nil:
 		return fmt.Sprintf("%s %s and hold %s at %s, whatever the load.", verb, targetDesc, workload, kedaReplicas(*hold))
 	case noop:
-		return targetDesc + " is already paused"
+		return targetDesc + " is already set to pause"
 	case pause.Full:
 		return fmt.Sprintf("%s %s. %s keeps the replicas it has now, even if that is 0.", verb, targetDesc, workload)
 	default:
@@ -282,14 +292,11 @@ func kedaPauseSummary(key ActionKey, targetDesc, workload string, pause health.K
 }
 
 func kedaPauseWarnings(key ActionKey, live *unstructured.Unstructured, pause health.KEDAPause, hold *int32, noop bool) []pkgactions.Warning {
-	if noop {
-		return nil
-	}
 	var out []pkgactions.Warning
 	warn := func(code, message string) {
 		out = append(out, pkgactions.Warning{Code: code, Severity: pkgactions.WarningSeverityWarn, Message: message})
 	}
-	if hold != nil && *hold == 0 {
+	if !noop && hold != nil && *hold == 0 {
 		warn("holds_at_zero", "At 0 replicas all Pods stop, and triggers can't start any until autoscaling is resumed.")
 	}
 	if pause.ScaleIn || pause.ScaleOut {
@@ -310,12 +317,12 @@ func kedaPauseWarnings(key ActionKey, live *unstructured.Unstructured, pause hea
 				effect = "won't add replicas"
 			}
 			warn("one_way_pause", fmt.Sprintf("This doesn't remove %s, so KEDA still %s in response to load.", names, effect))
-		} else if !pause.Full {
+		} else {
 			warn("one_way_pause", fmt.Sprintf("KEDA 2.18 and 2.19 can ignore this pause while %s is set, and keep scaling. There, remove that first and wait until the status is no longer paused.", names))
 		}
 	}
-	if key.ID() == pkgactions.ActionScaledJobResume && !kedaGradualRollout(live) {
-		warn("resume_may_delete_jobs", "Resuming can delete Jobs that are still running. KEDA deletes the Jobs it created before an edit made while paused. KEDA 2.13 and older delete all of this ScaledJob's Jobs.")
+	if !noop && key.ID() == pkgactions.ActionScaledJobResume && !kedaGradualRollout(live) {
+		warn("resume_may_delete_jobs", "Resuming can delete Jobs that are still running. KEDA deletes the Jobs it created before an edit made while paused. KEDA 2.14.0 and older delete all of this ScaledJob's Jobs.")
 	}
 	return out
 }

@@ -314,7 +314,7 @@ func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 					"type":        "integer",
 					"minimum":     minScaleReplicas,
 					"maximum":     maxScaleReplicas,
-					"description": "Replicas to hold while paused. Omit to keep the current count. 0 stops every Pod.",
+					"description": "Replicas to hold while paused. Omit to hold no fixed count: the workload keeps the replicas it has when KEDA pauses it. 0 stops every Pod.",
 				},
 			},
 			"additionalProperties": false,

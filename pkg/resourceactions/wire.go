@@ -435,7 +435,7 @@ type ScaleParams struct {
 }
 
 // KEDAPauseParams are the closed parameters for pausing a ScaledObject. Nil
-// Replicas keeps the current count.
+// Replicas holds no fixed count and clears one already set.
 type KEDAPauseParams struct {
 	Replicas *int32 `json:"replicas,omitempty"`
 }

@@ -653,7 +653,7 @@
           "additionalProperties": false,
           "properties": {
             "replicas": {
-              "description": "Replicas to hold while paused. Omit to keep the current count. 0 stops every Pod.",
+              "description": "Replicas to hold while paused. Omit to hold no fixed count: the workload keeps the replicas it has when KEDA pauses it. 0 stops every Pod.",
               "maximum": 10000,
               "minimum": 0,
               "type": "integer"
@@ -1299,7 +1299,7 @@
       "httpStatus": 409,
       "body": {
         "code": "preview_mismatch",
-        "message": "target state or intended change no longer matches preview digest",
+        "message": "This change no longer matches what was previewed. Review the new preview before you confirm.",
         "retry": "reapprove",
         "executionId": "exec-01J0000001",
         "dispatch": "not_dispatched"
