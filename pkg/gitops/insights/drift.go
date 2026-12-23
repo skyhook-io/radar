@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -75,18 +74,20 @@ func computeDriftFromLastApplied(live *unstructured.Unstructured, ignorePointers
 	if desiredSpec == nil && liveSpec == nil {
 		return nil
 	}
-	if builtinKind(desiredObj) == "Job" {
-		reconcileJobServerFields(desiredSpec, liveSpec, live.GetName(), string(live.GetUID()))
+	kind := builtinKind(desiredObj)
+	switch kind {
+	case "Job":
+		adoptJobServerFields(desiredSpec, liveSpec, live.GetName(), string(live.GetUID()))
+	case "CronJob":
+		dropNullCreationTimestamps(liveSpec)
 	}
 	entries := diffValues("spec", desiredSpec, liveSpec, nil)
 	// Strip server-assigned fields (clusterIP, nodeName, etc.) from the
 	// diff output regardless of what the user set. These are *runtime*-
 	// assigned values; the user can never predict them, and showing them
 	// as drift just trains operators to ignore the chip.
-	if kind, _ := live.Object["kind"].(string); kind != "" {
-		if serverAssigned := kindServerAssignedPaths[kind]; len(serverAssigned) > 0 {
-			entries = filterIgnoredPaths(entries, serverAssigned)
-		}
+	if serverAssigned := kindServerAssignedPaths[kind]; len(serverAssigned) > 0 {
+		entries = filterIgnoredPaths(entries, serverAssigned)
 	}
 	if len(ignorePointers) > 0 {
 		entries = filterIgnoredPaths(entries, ignorePointers)
@@ -282,15 +283,15 @@ func applyJobTemplateDefaults(spec map[string]any) {
 	applyPodTemplateDefaults(spec)
 }
 
-// reconcileJobServerFields removes from the comparison what the API server put
-// in a Job depending on the cluster: defaults that not every Kubernetes version
-// sets, and the selector and Pod labels generated from the Job's UID and name.
-func reconcileJobServerFields(desired, live map[string]any, name, uid string) {
-	if desired == nil || live == nil {
+// adoptJobServerFields fills in the Job fields whose value depends on the
+// cluster: defaults that not every Kubernetes version sets, and the selector
+// and Pod labels generated from the Job's UID and name.
+func adoptJobServerFields(desired, live map[string]any, name, uid string) {
+	if desired == nil {
 		return
 	}
 	replacement := "TerminatingOrFailed"
-	if !isNilish(desired["podFailurePolicy"]) {
+	if desired["podFailurePolicy"] != nil {
 		replacement = "Failed"
 	}
 	for key, value := range map[string]any{"manualSelector": false, "podReplacementPolicy": replacement} {
@@ -301,10 +302,10 @@ func reconcileJobServerFields(desired, live map[string]any, name, uid string) {
 	if live["manualSelector"] == true {
 		return
 	}
-	dropGeneratedLabels(desired, live, map[string]string{
+	adoptGeneratedLabels(desired, live, map[string]string{
 		"batch.kubernetes.io/controller-uid": uid,
 	}, "selector", "matchLabels")
-	dropGeneratedLabels(desired, live, map[string]string{
+	adoptGeneratedLabels(desired, live, map[string]string{
 		"batch.kubernetes.io/controller-uid": uid,
 		"controller-uid":                     uid,
 		"batch.kubernetes.io/job-name":       name,
@@ -312,21 +313,40 @@ func reconcileJobServerFields(desired, live map[string]any, name, uid string) {
 	}, "template", "metadata", "labels")
 }
 
-// dropGeneratedLabels removes the generated labels the manifest doesn't set
-// from the live side, along with any parent left empty.
-func dropGeneratedLabels(desired, live map[string]any, generated map[string]string, path ...string) {
-	desiredLabels, _, _ := unstructured.NestedMap(desired, path...)
+// adoptGeneratedLabels copies into desired each generated label the live object
+// carries with the generated value.
+func adoptGeneratedLabels(desired, live map[string]any, generated map[string]string, path ...string) {
+	liveLabels, _, _ := unstructured.NestedMap(live, path...)
 	for key, value := range generated {
-		labelPath := append(slices.Clone(path), key)
-		if got, _, _ := unstructured.NestedString(live, labelPath...); got == value && isNilish(desiredLabels[key]) {
-			unstructured.RemoveNestedField(live, labelPath...)
+		if liveLabels[key] != value {
+			continue
 		}
+		labels := desired
+		for _, segment := range path {
+			if labels[segment] == nil {
+				labels[segment] = map[string]any{}
+			}
+			child, ok := labels[segment].(map[string]any)
+			if !ok {
+				return
+			}
+			labels = child
+		}
+		setIfMissing(labels, key, value)
 	}
-	for i := len(path); i > 0; i-- {
-		if parent, _, _ := unstructured.NestedFieldNoCopy(live, path[:i]...); !isNilish(parent) {
-			return
+}
+
+// dropNullCreationTimestamps removes the null creationTimestamp that API
+// servers before 1.34 write into a CronJob's template metadata.
+func dropNullCreationTimestamps(cronJobSpec map[string]any) {
+	for _, path := range [][]string{
+		{"jobTemplate", "metadata"},
+		{"jobTemplate", "spec", "template", "metadata"},
+	} {
+		value, _, _ := unstructured.NestedFieldNoCopy(cronJobSpec, path...)
+		if metadata, ok := value.(map[string]any); ok && metadata["creationTimestamp"] == nil {
+			delete(metadata, "creationTimestamp")
 		}
-		unstructured.RemoveNestedField(live, path[:i]...)
 	}
 }
 
@@ -619,12 +639,7 @@ func isNilish(v any) bool {
 	}
 	switch val := v.(type) {
 	case map[string]any:
-		for _, field := range val {
-			if field != nil {
-				return false
-			}
-		}
-		return true
+		return len(val) == 0
 	case []any:
 		return len(val) == 0
 	case string:

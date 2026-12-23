@@ -511,12 +511,6 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 	// Pod template "metadata" gets dropped from comparison via isNilish
 	// when both sides have only an empty labels map. Set labels on both
 	// sides consistently for the workload kinds that ship them.
-	templateLiveBare := func(restartPolicy string) map[string]any {
-		return map[string]any{
-			"metadata": map[string]any{},
-			"spec":     podSpecLive(restartPolicy),
-		}
-	}
 	templateLiveLabeled := func(restartPolicy string) map[string]any {
 		return map[string]any{
 			"metadata": map[string]any{"labels": map[string]any{"app": "x"}},
@@ -589,7 +583,7 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 		},
 		{
 			kind:    "CronJob",
-			desired: `{"apiVersion":"batch/v1","kind":"CronJob","spec":{"schedule":"* * * * *","jobTemplate":{"spec":{"template":{"metadata":{},"spec":{"containers":[{"name":"c","image":"nginx"}],"restartPolicy":"Never"}}}}}}`,
+			desired: `{"apiVersion":"batch/v1","kind":"CronJob","spec":{"schedule":"* * * * *","jobTemplate":{"spec":{"template":{"spec":{"containers":[{"name":"c","image":"nginx"}],"restartPolicy":"Never"}}}}}}`,
 			liveSpec: map[string]any{
 				"schedule":                   "* * * * *",
 				"concurrencyPolicy":          "Allow",
@@ -597,7 +591,11 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 				"successfulJobsHistoryLimit": int64(3),
 				"suspend":                    false,
 				"jobTemplate": map[string]any{
-					"spec": map[string]any{"template": templateLiveBare("Never")},
+					"metadata": map[string]any{"creationTimestamp": nil},
+					"spec": map[string]any{"template": map[string]any{
+						"metadata": map[string]any{"creationTimestamp": nil},
+						"spec":     podSpecLive("Never"),
+					}},
 				},
 			},
 		},
@@ -735,6 +733,9 @@ func TestComputeDrift_JobSelectorAndLabels(t *testing.T) {
 	}{
 		{"nothing set in Git", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(nil), nil},
 		{"null labels in Git", `{"template":{"metadata":{"labels":null},"spec":{"restartPolicy":"Never"}}}`, live(nil), nil},
+		{"empty labels in Git", `{"template":{"metadata":{"labels":{}},"spec":{"restartPolicy":"Never"}}}`, live(nil), nil},
+		{"empty selector labels in Git", `{"selector":{"matchLabels":{}},"template":{"spec":{"restartPolicy":"Never"}}}`, live(nil), nil},
+		{"label removed outside Git", `{"template":{"metadata":{"labels":{"team":"ml"}},"spec":{"restartPolicy":"Never"}}}`, live(nil), []string{"spec.template.metadata.labels.team"}},
 		{"null metadata in Git", `{"template":{"metadata":null,"spec":{"restartPolicy":"Never"}}}`, live(nil), nil},
 		{"selector without the generated label in Git", `{"selector":{"matchLabels":{"app":"a"}},"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"selector": map[string]any{"matchLabels": map[string]any{"app": "a", "batch.kubernetes.io/controller-uid": "uid-1"}},
@@ -744,10 +745,10 @@ func TestComputeDrift_JobSelectorAndLabels(t *testing.T) {
 				"matchLabels":      map[string]any{"batch.kubernetes.io/controller-uid": "uid-1"},
 				"matchExpressions": []any{map[string]any{"key": "app", "operator": "DoesNotExist"}},
 			},
-		}), []string{"spec.selector"}},
+		}), []string{"spec.selector.matchExpressions"}},
 		{"label added outside Git", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"template": map[string]any{"spec": podSpec, "metadata": map[string]any{"labels": map[string]any{"job-name": "x", "team": "ml"}}},
-		}), []string{"spec.template.metadata"}},
+		}), []string{"spec.template.metadata.labels.team"}},
 		{"manual selector only in the cluster", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"manualSelector": true,
 			"selector":       map[string]any{"matchLabels": map[string]any{"app": "b"}},
