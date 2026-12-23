@@ -56,7 +56,8 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
-import { NodePodsCell, NodeRequestedCell, NodeRequestsMark, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
+import { CertaintyGlyph } from '../facts/certainty'
+import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeRequestsMark, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 import type { SelectedResource, APIResource, Capabilities } from '../../types'
 import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
 import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
@@ -450,6 +451,7 @@ const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
 const HEADER_PADDING_PX = TABLE_DENSITY.cellPaddingX
 const HEADER_SORT_AFFORDANCE_PX = 20 // gap-1 + the w-3.5 chevron / ArrowUpDown
 const HEADER_FILTER_AFFORDANCE_PX = 20 // gap-1 + the p-0.5 filter button
+const HEADER_MARK_PX = 20 // gap-1 + a CertaintyGlyph
 // Deliberately an upper bound on the rendered header font (DM Sans 500, 12px,
 // uppercase, tracking-wide): measured per-character widths across the curated
 // labels ranged 7.2–8.1px, so 8.2 never under-reserves. Over-reserving costs
@@ -3731,6 +3733,8 @@ function filterHostExtras(
 
 // Columns the data can show on its own (see columnsInData).
 const DATA_SHOWN_COLUMNS = new Set(['gpu', 'cpuRequested'])
+// Nodes columns whose bars mark requests, so their headings say when requests are missing.
+const REQUEST_MARKED_COLUMNS = new Set(['cpu', 'memory'])
 
 // localStorage helpers for column settings
 const COLUMN_SETTINGS_PREFIX = 'radar-columns-'
@@ -5729,18 +5733,24 @@ export function ResourcesView({
   // otherwise — a static default can't know whether the cluster, or the
   // namespaces picked, have any. The user's own choice wins either way: a
   // column they turned on stays, one they turned off stays off (hiddenColumns).
-  // CPU requested does the same while requests are known: an older Radar, or a
-  // user who can read no Pods, would get a column of question marks.
-  const requestsKnown = !!nodePodSumCoverage && nodePodSumCoverage.certainty !== 'unknown'
-  const columnsInData = useMemo(() => {
+  const gpuInData = useMemo(() => {
     const kindLower = selectedKind.name.toLowerCase()
     const rows = (resources as any[] | undefined) ?? []
-    const keys = new Set<string>()
-    if (kindLower === 'pods' && rows.some(r => hasPodGpuPresence(r))) keys.add('gpu')
-    if (kindLower === 'nodes' && rows.some(r => hasNodeGpuPresence(r))) keys.add('gpu')
-    if (kindLower === 'nodes' && requestsKnown) keys.add('cpuRequested')
-    return keys
-  }, [resources, selectedKind.name, requestsKnown])
+    if (kindLower === 'pods') return rows.some(r => hasPodGpuPresence(r))
+    if (kindLower === 'nodes') return rows.some(r => hasNodeGpuPresence(r))
+    return false
+  }, [resources, selectedKind.name])
+  // CPU requested does the same while requests are known: an older Radar, or a
+  // user who can read no Pods, would get a column of question marks.
+  const viewingNodes = selectedKind.name.toLowerCase() === 'nodes'
+  const requestsInData = viewingNodes && !!nodePodSumCoverage && nodePodSumCoverage.certainty !== 'unknown'
+  // Built from booleans, not rows: a new set on every refetch would re-render every row.
+  const columnsInData = useMemo(
+    () => new Set([gpuInData && 'gpu', requestsInData && 'cpuRequested'].filter(key => key !== false)),
+    [gpuInData, requestsInData],
+  )
+  const requestsMark = viewingNodes ? nodeRequestsMark(metricsLookup.nodeState, metricsLookup.nodes.size > 0) : undefined
+  const marksRequests = !!requestsMark
 
   // Label/annotation keys present on the loaded rows — powers the
   // add-custom-column autocomplete so users don't type keys blind. Sampled
@@ -6749,6 +6759,7 @@ export function ResourcesView({
     // while columns sat at their curated widths; a column shrunk right down to
     // its heading would cut it ("NO…"), so it keeps a few pixels in hand.
     const headerShrinkWidth = (col: Column) => getColumnHeaderWidth(col, extraColumnsByKey) + HEADER_SHRINK_SLACK_PX
+      + (marksRequests && REQUEST_MARKED_COLUMNS.has(col.key) ? HEADER_MARK_PX : 0)
     const inputs: ColumnLayoutInput[] = columns.map(col => {
       const spec = columnSizingSpec(col)
       const minWidth = getColumnMinWidth(col, extraColumnsByKey)
@@ -6809,7 +6820,7 @@ export function ResourcesView({
       : layoutColumns(laidOut, availableWidth, { mustFit: mustFitWindow })
     if (capName) widths.name = Math.min(widths.name, phoneNameCap)
     return { widths, dropped: new Set(dropped) as ReadonlySet<string> }
-  }, [columns, columnWidths, resizeFrozenWidths, contentWidths, availableWidth, layoutSignature, extraColumnsByKey, headerFontEpoch, phoneNameCap, mustFitWindow, undroppableColumns])
+  }, [columns, columnWidths, resizeFrozenWidths, contentWidths, availableWidth, layoutSignature, extraColumnsByKey, headerFontEpoch, phoneNameCap, mustFitWindow, undroppableColumns, marksRequests])
   const columnLayoutWidths = columnLayout.widths
   const droppedColumns = columnLayout.dropped
   // What the table shows: the visible columns minus those hidden to fit.
@@ -7859,9 +7870,7 @@ export function ResourcesView({
                           ) : (
                             <HeaderLabel label={col.label} />
                           )}
-                          {selectedKind.name.toLowerCase() === 'nodes' && (col.key === 'cpu' || col.key === 'memory') && (
-                            <NodeRequestsMark state={metricsLookup.nodeState} loaded={metricsLookup.nodes.size > 0} />
-                          )}
+                          {requestsMark && REQUEST_MARKED_COLUMNS.has(col.key) && <CertaintyGlyph {...requestsMark} />}
                           {isSortable && (
                             <span className="text-theme-text-tertiary shrink-0">
                               {isSorted ? (

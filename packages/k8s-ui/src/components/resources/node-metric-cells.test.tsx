@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { NodePodSumCoverage, TopNodeMetrics } from '../../types'
-import { NodePodsCell, NodeRequestedCell, NodeRequestsMark, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
+import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeRequestsMark, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 
 const metrics: TopNodeMetrics = { name: 'n1', cpu: 1e9, memory: 1, podCount: 12, cpuRequest: 3e9, memoryRequest: 1, cpuAllocatable: 4e9, memoryAllocatable: 4 }
 const sums = (certainty: NodePodSumCoverage['certainty']): NodePodSumCoverage => ({
@@ -25,16 +25,14 @@ const requested = (m: TopNodeMetrics | undefined, state: NodeMetricsState) => re
 const pods = (podCount: number | undefined, state: NodeMetricsState) => renderToStaticMarkup(<NodePodsCell metrics={{ ...metrics, podCount }} max={110} state={state} />)
 const withoutPods: TopNodeMetrics = { ...metrics, podCount: undefined, cpuRequest: undefined, memoryRequest: undefined }
 
-describe('NodeRequestsMark', () => {
-  const mark = (state: NodeMetricsState, loaded = true) => renderToStaticMarkup(<NodeRequestsMark state={state} loaded={loaded} />)
-
+describe('nodeRequestsMark', () => {
   it('says why requests are partial, unknown or old, and nothing otherwise', () => {
-    expect(mark(exact)).toBe('')
-    expect(mark({}, false)).toBe('')
-    expect(mark(partial)).toMatch(/aria-label="Requests are incomplete\. Pods .*">≥</)
-    expect(mark(unknown)).toMatch(/aria-label="[^"]*permissions[^"]*"[^>]*>\?</)
-    expect(mark({ ...exact, failure: 'Last refresh failed.' })).toMatch(/aria-label="Last refresh failed\.".*>\?</)
-    expect(mark({ failure: 'Radar could not load node metrics: refused' }, false)).toMatch(/aria-label="Radar could not load[^"]*"[^>]*>\?</)
+    expect(nodeRequestsMark(exact, true)).toBeUndefined()
+    expect(nodeRequestsMark({}, false)).toBeUndefined()
+    expect(nodeRequestsMark(partial, true)).toEqual({ certainty: 'lower_bound', title: expect.stringMatching(/^Requests are incomplete\. Pods /) })
+    expect(nodeRequestsMark(unknown, true)).toEqual({ certainty: 'unknown', title: expect.stringContaining('permissions') })
+    expect(nodeRequestsMark({ ...exact, failure: 'Last refresh failed.' }, true)).toEqual({ certainty: 'unknown', title: 'Last refresh failed.' })
+    expect(nodeRequestsMark({ failure: 'Radar could not load node metrics.' }, false)).toEqual({ certainty: 'unknown', title: 'Radar could not load node metrics.' })
   })
 })
 

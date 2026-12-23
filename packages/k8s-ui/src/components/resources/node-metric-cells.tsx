@@ -1,6 +1,6 @@
 import type { NodePodSumCoverage, TopNodeMetrics } from '../../types'
 import { describeNodePodCoverage, formatExactRequestPercent } from '../../utils/node-requests'
-import { CertaintyGlyph } from '../facts/certainty'
+import { CertaintyGlyph, type Certainty } from '../facts/certainty'
 import { ResourceBar } from '../ui/ResourceBar'
 import { openTooltipOnKeyboardFocusOnly, WithTooltip } from '../ui/Tooltip'
 import type { UsageLabel } from './column-content-width'
@@ -119,13 +119,13 @@ export function nodeRequestedLabel({ requested, allocatable }: NodeReading, form
   return { usage: formatExactRequestPercent(requested.value, allocatable) ?? '', tag: format(requested.value) }
 }
 
-/** Why requests are missing, partial or old for the whole list, beside the heading of a column that marks them. */
-export function NodeRequestsMark({ state, loaded }: { state: NodeMetricsState; loaded: boolean }) {
+/** Why requests are missing, partial or old for the whole list, for a CertaintyGlyph beside a heading. */
+export function nodeRequestsMark(state: NodeMetricsState, loaded: boolean): { certainty: Certainty; title: string } | undefined {
   const { requested } = readNode(loaded ? NO_REQUESTS : undefined, 'cpu', state)
-  if (!requested?.note) return null
+  if (!requested?.note) return undefined
   return requested.certainty === 'lower_bound'
-    ? <CertaintyGlyph certainty="lower_bound" title={`Requests are incomplete. ${requested.note}`} />
-    : <CertaintyGlyph certainty="unknown" title={requested.note} />
+    ? { certainty: 'lower_bound', title: `Requests are incomplete. ${requested.note}` }
+    : { certainty: 'unknown', title: requested.note }
 }
 
 function Missing() {

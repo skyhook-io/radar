@@ -23,16 +23,16 @@ let host: HTMLDivElement | undefined
 
 afterEach(() => { act(() => root?.unmount()); host?.remove(); root = undefined; host = undefined; localStorage.clear() })
 
-function render(namespaces: string[], items: any[], kind = pods, metrics = {}) {
+function render(namespaces: string[], items: any[], kind = pods, props = {}) {
   const view = <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 40 }}><KeyboardShortcutProvider><ResourcesView
     namespaces={namespaces}
     apiResources={[kind]}
     resourceCounts={{ [kind.kind]: items.length }}
     selectedKindQuery={{ isLoading: false, data: items, resourceName: kind.name, group: '' }}
-    {...metrics}
     locationPathname={`/resources/${kind.name}`}
     locationSearch=""
     onNavigate={() => {}}
+    {...props}
   /></KeyboardShortcutProvider></VirtuosoMockContext.Provider>
   if (!root) {
     host = document.createElement('div'); document.body.append(host); root = createRoot(host)
@@ -138,6 +138,32 @@ it('keeps CPU requested hidden once the user hides it', () => {
   renderNodes('lower_bound')
   expect(headerKeys()).not.toContain('cpuRequested')
   expect(JSON.parse(localStorage.getItem('radar-columns-nodes')!).hidden).toEqual(['cpuRequested'])
+})
+
+it('gives a marked heading room for its mark', () => {
+  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(500)
+  const headingWidth = () => parseInt(host!.querySelectorAll<HTMLTableColElement>('colgroup col')[headerKeys().indexOf('memory')].style.width, 10)
+  try {
+    render([], [node], nodes, { topNodeMetrics: [] })
+    const plain = headingWidth()
+    render([], [node], nodes, { topNodeMetrics: [], nodeMetricsFailure: 'refused' })
+    expect(headerMark('memory')).toBe('?')
+    expect(headingWidth()).toBeGreaterThanOrEqual(plain + 20)
+  } finally {
+    width.mockRestore()
+  }
+})
+
+it('re-renders only the changed row when the list refreshes', () => {
+  const renders: string[] = []
+  const probe = [{ key: 'probe', label: 'Probe', render: (r: any) => { renders.push(r.metadata.name); return 'x' } }]
+  const stable = { namespaces: [], apiResources: [pods], resourceCounts: { Pod: 3 }, extraLeadingColumns: probe, onNavigate: () => {} }
+  const items = ['p1', 'p2', 'p3'].map(name => pod(name, 'a'))
+  render([], items, pods, stable)
+  render([], items, pods, stable)
+  renders.length = 0
+  render([], [pod('p1', 'a'), ...items.slice(1)], pods, stable)
+  expect(renders).toEqual(['p1'])
 })
 
 it('makes room for CPU requested by hiding Conditions before Pods', () => {
