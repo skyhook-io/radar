@@ -119,6 +119,8 @@ type NodeFacts struct {
 	Taints []corev1.Taint
 	// NVSentinelTaints are the Taints NVSentinel applied to quarantine the node.
 	NVSentinelTaints []corev1.Taint
+	// Cordoned: the node is unschedulable. NVSentinelCordoned: NVSentinel did it.
+	Cordoned, NVSentinelCordoned bool
 	// Faulted: a known health monitor reports a fault, which has its own Issue.
 	Faulted bool
 }
@@ -435,6 +437,12 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			}
 			taintCause := taintToleranceCause(pod, reasons, nodes)
 			podTaintCause := taintToleranceCause(pod, reasons, nil)
+			if cordonCause, pointer := nvsentinelCordonCause(pod, reasons, nodes); cordonCause != "" {
+				if strings.Contains(taintCause, pointer) {
+					pointer = ""
+				}
+				taintCause = strings.TrimSpace(taintCause + " " + cordonCause + pointer)
+			}
 			detection := Detection{
 				Kind:                       "Pod",
 				Namespace:                  pod.Namespace,
@@ -665,6 +673,9 @@ type schedulingContext struct {
 	noNodes bool
 	// taintKeys, when set, are the taints an unnamed verdict stands for.
 	taintKeys []string
+	// recoverNodes, when set, are the only nodes a cordon or not-ready verdict
+	// may be acted on for; NVSentinel's cordon holds the others.
+	recoverNodes []string
 }
 
 func hasLaterFilterReason(reasons []SchedulingReason) bool {
@@ -869,7 +880,7 @@ func dominantReason(reasons []SchedulingReason, sc schedulingContext, eligible f
 // targetNodesAction words an earlier-filter blocker for nodes that may be the
 // pod's targets.
 func targetNodesAction(r SchedulingReason, sc schedulingContext) string {
-	if r.Class == SchedNodeUnschedulable {
+	if r.Class == SchedNodeUnschedulable && len(sc.recoverNodes) == 0 {
 		return "they're cordoned, not ready, or reserved by a taint — uncordon or recover one, or tolerate the reservation taint."
 	}
 	action := actionForSchedClass(r, sc)
@@ -943,6 +954,13 @@ func actionForSchedClass(r SchedulingReason, sc schedulingContext) string {
 	case SchedNoPorts:
 		return "The requested hostPort is taken on every candidate node — change the port, or free it."
 	case SchedNodeUnschedulable:
+		switch len(sc.recoverNodes) {
+		case 0:
+		case 1:
+			return fmt.Sprintf("Node %s is cordoned or not ready — uncordon or recover it.", sc.recoverNodes[0])
+		default:
+			return fmt.Sprintf("Node %s are cordoned or not ready — uncordon or recover one.", nodeNames(sc.recoverNodes))
+		}
 		return "Candidate nodes are unavailable (cordoned, not-ready, or reserved by a taint) — uncordon/recover a node, or tolerate the reservation taint."
 	}
 	return ""
@@ -1042,7 +1060,7 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 		}
 		if marks := quarantineMarks(taint.Key, taint.Value, targets); marks != "" {
 			quarantined = append(quarantined, fmt.Sprintf("Blocking taint %s marks a node %s. It isn't a valid target for a regular workload.%s",
-				name, marks, faultIssuePointer(taint, targets)))
+				name, marks, faultIssuePointer(heldByTaint(taint, targets))))
 			continue
 		}
 		lead := "Blocking taint " + name + "."
@@ -1374,7 +1392,9 @@ func schedulingNodeFacts(cache *ResourceCache) []NodeFacts {
 	for _, n := range nodeList {
 		facts = append(facts, NodeFacts{
 			Name: n.Name, Labels: n.Labels, Taints: n.Spec.Taints,
-			NVSentinelTaints: health.NVSentinelQuarantineTaints(n), Faulted: len(health.NodeFaults(n)) > 0,
+			NVSentinelTaints: health.NVSentinelQuarantineTaints(n),
+			Cordoned:         n.Spec.Unschedulable, NVSentinelCordoned: health.NVSentinelCordoned(n),
+			Faulted: len(health.NodeFaults(n)) > 0,
 		})
 	}
 	return facts

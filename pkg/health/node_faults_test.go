@@ -134,3 +134,32 @@ func TestNVSentinelQuarantineTaints(t *testing.T) {
 		}
 	}
 }
+
+func TestNVSentinelCordoned(t *testing.T) {
+	record := func(set map[string]string) map[string]string {
+		annotations := map[string]string{"quarantineHealthEvent": `[{"checkName":"GpuMemWatch"}]`, "quarantineHealthEventIsCordoned": "True"}
+		for k, v := range set {
+			annotations[k] = v
+		}
+		return annotations
+	}
+	for name, tt := range map[string]struct {
+		annotations map[string]string
+		schedulable bool
+		want        bool
+	}{
+		"cordoned by NVSentinel":     {annotations: record(nil), want: true},
+		"uncordoned since":           {annotations: record(nil), schedulable: true},
+		"a person's cordon":          {},
+		"quarantine by taint only":   {annotations: map[string]string{"quarantineHealthEvent": `[{"checkName":"GpuMemWatch"}]`}},
+		"quarantine ended":           {annotations: record(map[string]string{"quarantineHealthEvent": "[]"})},
+		"cordoned before NVSentinel": {annotations: record(map[string]string{"quarantineHealthEventCordonPreExisting": "True"})},
+		"dry run":                    {annotations: record(map[string]string{"quarantineHealthEventDryRun": "True"})},
+	} {
+		node := &corev1.Node{Spec: corev1.NodeSpec{Unschedulable: !tt.schedulable}}
+		node.Annotations = tt.annotations
+		if got := NVSentinelCordoned(node); got != tt.want {
+			t.Errorf("%s: %v, want %v", name, got, tt.want)
+		}
+	}
+}

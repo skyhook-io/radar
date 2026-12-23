@@ -146,6 +146,11 @@ const (
 	// nvsentinelAppliedTaintsAnnotation lists, as JSON, the taints of the
 	// current quarantine, including ones that were on the node before it.
 	nvsentinelAppliedTaintsAnnotation = "quarantineHealthEventAppliedTaints"
+	// nvsentinelCordonedAnnotation is "True" when the current quarantine
+	// cordons the node; nvsentinelCordonPreExistingAnnotation is set when the
+	// cordon was already there, and NVSentinel leaves that one in place.
+	nvsentinelCordonedAnnotation          = "quarantineHealthEventIsCordoned"
+	nvsentinelCordonPreExistingAnnotation = "quarantineHealthEventCordonPreExisting"
 	// nvsentinelStateLabel records NVSentinel's drain lifecycle state.
 	nvsentinelStateLabel = "dgxc.nvidia.com/nvsentinel-state"
 )
@@ -156,6 +161,14 @@ const (
 func NVSentinelQuarantineActive(annotations map[string]string) bool {
 	v := strings.TrimSpace(annotations[nvsentinelQuarantineAnnotation])
 	return v != "" && v != "[]" && annotations[nvsentinelDryRunAnnotation] != "True"
+}
+
+// NVSentinelCordoned reports whether the node's cordon is one NVSentinel applied
+// for its current quarantine, not a person's.
+func NVSentinelCordoned(node *corev1.Node) bool {
+	_, preExisting := node.Annotations[nvsentinelCordonPreExistingAnnotation]
+	return node.Spec.Unschedulable && NVSentinelQuarantineActive(node.Annotations) &&
+		node.Annotations[nvsentinelCordonedAnnotation] == "True" && !preExisting
 }
 
 // NVSentinelQuarantineTaints returns the taints the node carries now that

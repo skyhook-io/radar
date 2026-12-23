@@ -27,19 +27,49 @@ func quarantineMarks(key, value string, nodes []NodeFacts) string {
 
 const waitForHealthyCapacity = "the Pod waits for healthy capacity: a repaired node or a new one."
 
-// quarantineAction is the next step when a blocking taint is a quarantine mark,
-// or "" when none is. Tolerating that taint would put the Pod on a node its
-// monitor took out of service, so the advice for the other reasons stays and
-// the quarantine is only ever waited out.
+// cordonHolds reports whether the node's cordon keeps the Pod off it.
+func cordonHolds(pod *corev1.Pod, n NodeFacts) bool {
+	return n.Cordoned && !tolerates(pod.Spec.Tolerations, corev1.Taint{Key: corev1.TaintNodeUnschedulable, Effect: corev1.TaintEffectNoSchedule})
+}
+
+// nvsentinelCordons returns the nodes the Pod can't use because NVSentinel
+// cordoned them.
+func nvsentinelCordons(pod *corev1.Pod, nodes []NodeFacts) []NodeFacts {
+	var out []NodeFacts
+	for _, n := range nodes {
+		if n.NVSentinelCordoned && cordonHolds(pod, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func blockedByCordon(reasons []SchedulingReason) bool {
+	return slices.ContainsFunc(reasons, func(r SchedulingReason) bool {
+		return r.Class == SchedNodeUnschedulable && (r.TaintKey == "" || r.TaintKey == corev1.TaintNodeUnschedulable)
+	})
+}
+
+// quarantineAction is the next step when a blocking taint is a quarantine mark
+// or a blocking cordon is NVSentinel's, or "" when none is. Tolerating that
+// taint, or lifting that cordon, would put the Pod on a node its monitor took
+// out of service, so the advice for the other reasons stays and the quarantine
+// is only ever waited out.
 func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeFacts, nodesLoaded bool, sc schedulingContext) string {
-	if !slices.ContainsFunc(reasons, func(r SchedulingReason) bool { return r.Class == SchedUntoleratedTaint }) {
+	targets := placementNodes(pod, nodes)
+	cordons := nvsentinelCordons(pod, targets)
+	if len(targets) == 0 && !sc.selectorUnsatisfiable {
+		// The advice then allows for the rejected nodes being the Pod's targets.
+		cordons = nvsentinelCordons(pod, nodes)
+	}
+	if !slices.ContainsFunc(reasons, func(r SchedulingReason) bool { return r.Class == SchedUntoleratedTaint }) &&
+		(len(cordons) == 0 || !blockedByCordon(reasons)) {
 		return ""
 	}
 	var quarantine, ordinary []string
 	held, open := 0, 0
-	targets := placementNodes(pod, nodes)
 	for _, n := range targets {
-		quarantined, reserved := false, false
+		quarantined, reserved := n.NVSentinelCordoned && cordonHolds(pod, n), false
 		for _, t := range n.Taints {
 			if (t.Effect != corev1.TaintEffectNoSchedule && t.Effect != corev1.TaintEffectNoExecute) || tolerates(pod.Spec.Tolerations, t) {
 				continue
@@ -64,6 +94,14 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 	ordinary = slices.DeleteFunc(ordinary, func(key string) bool { return slices.Contains(quarantine, key) })
 	slices.Sort(ordinary)
 
+	if len(cordons) > 0 {
+		candidates := targets
+		if len(targets) == 0 {
+			candidates = nodes
+		}
+		sc.recoverNodes = recoverableNodes(pod, candidates)
+	}
+
 	var named []string
 	var rest []SchedulingReason
 	// Without nodes, a verdict naming only quarantine taints (and control-plane
@@ -77,6 +115,9 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 			if len(ordinary) > 0 {
 				sc.taintKeys = ordinary
 				rest = append(rest, r)
+			} else if len(sc.recoverNodes) > 0 {
+				r.Class = SchedNodeUnschedulable
+				rest = append(rest, r)
 			}
 		case r.Class == SchedUntoleratedTaint && !slices.Contains(ordinary, r.TaintKey) && quarantineMarks(r.TaintKey, r.TaintValue, nodes) != "":
 			named = appendNew(named, r.TaintKey)
@@ -85,7 +126,7 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 			rest = append(rest, r)
 		}
 	}
-	if !unnamed && len(named) == 0 {
+	if !unnamed && len(named) == 0 && len(cordons) == 0 {
 		return ""
 	}
 	if len(targets) > 0 {
@@ -102,8 +143,11 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 			return unschedulableAction(rest, sc)
 		}
 	}
+	if len(cordons) > 0 && len(sc.recoverNodes) == 0 {
+		rest = slices.DeleteFunc(rest, func(r SchedulingReason) bool { return r.Class == SchedNodeUnschedulable })
+	}
 	slices.Sort(named)
-	keep := leaveQuarantineTaints(named)
+	keep := strings.TrimSpace(leaveQuarantineTaints(named) + " " + leaveNVSentinelCordons(cordons))
 
 	if len(nodes) > 0 {
 		every = nodesLoaded && held > 0 && open == 0 && !slices.ContainsFunc(rest, func(r SchedulingReason) bool {
@@ -137,7 +181,71 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 	return action + " " + keep
 }
 
+// recoverableNodes returns the nodes no quarantine holds that a cordon or a
+// lifecycle taint such as not-ready keeps the Pod off.
+func recoverableNodes(pod *corev1.Pod, nodes []NodeFacts) []string {
+	var names []string
+	for _, n := range nodes {
+		unavailable, excluded := cordonHolds(pod, n), n.NVSentinelCordoned
+		for _, t := range n.Taints {
+			if (t.Effect != corev1.TaintEffectNoSchedule && t.Effect != corev1.TaintEffectNoExecute) || tolerates(pod.Spec.Tolerations, t) {
+				continue
+			}
+			excluded = excluded || isNodeRoleTaint(t.Key) || quarantineMarks(t.Key, t.Value, []NodeFacts{n}) != ""
+			unavailable = unavailable || isNodeLifecycleTaint(t.Key)
+		}
+		if unavailable && !excluded {
+			names = append(names, n.Name)
+		}
+	}
+	return names
+}
+
+// nodeNames words a list of nodes as "gpu-1" or "gpu-1 and 2 more".
+func nodeNames(names []string) string {
+	first := slices.Min(names)
+	if len(names) == 1 {
+		return first
+	}
+	return fmt.Sprintf("%s and %d more", first, len(names)-1)
+}
+
+func leaveNVSentinelCordons(nodes []NodeFacts) string {
+	switch len(nodes) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("Don't uncordon node %s until its fault is fixed: NVSentinel cordoned it and may cordon it again while the fault lasts.", nodes[0].Name)
+	}
+	return fmt.Sprintf("Don't uncordon node %s until their faults are fixed: NVSentinel cordoned them and may cordon them again while the faults last.", nodeNames(nodeFactNames(nodes)))
+}
+
+// nvsentinelCordonCause says which of the Pod's target nodes NVSentinel
+// cordoned, when the verdict names a cordon, and points to their fault Issues.
+func nvsentinelCordonCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeFacts) (cause, pointer string) {
+	cordons := nvsentinelCordons(pod, placementNodes(pod, nodes))
+	if len(cordons) == 0 || !blockedByCordon(reasons) {
+		return "", ""
+	}
+	verb := "is"
+	if len(cordons) > 1 {
+		verb = "are"
+	}
+	return fmt.Sprintf("Node %s %s cordoned by NVSentinel for a fault.", nodeNames(nodeFactNames(cordons)), verb), faultIssuePointer(cordons)
+}
+
+func nodeFactNames(nodes []NodeFacts) []string {
+	names := make([]string, len(nodes))
+	for i, n := range nodes {
+		names[i] = n.Name
+	}
+	return names
+}
+
 func leaveQuarantineTaints(keys []string) string {
+	if len(keys) == 0 {
+		return ""
+	}
 	word, them := "taint", "it keeps"
 	if len(keys) > 1 {
 		word, them = "taints", "they keep"
@@ -153,23 +261,32 @@ func quotedList(keys []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// faultIssuePointer names the nodes held by taint whose fault has its own Issue.
-func faultIssuePointer(taint corev1.Taint, targets []NodeFacts) string {
-	var names []string
+// heldByTaint keeps the nodes the quarantine taint marks.
+func heldByTaint(taint corev1.Taint, targets []NodeFacts) []NodeFacts {
+	var out []NodeFacts
 	for _, n := range targets {
-		if n.Faulted && quarantineMarks(taint.Key, taint.Value, []NodeFacts{n}) != "" && slices.ContainsFunc(n.Taints, func(t corev1.Taint) bool { return t.Key == taint.Key && t.Value == taint.Value }) {
+		if quarantineMarks(taint.Key, taint.Value, []NodeFacts{n}) != "" && slices.ContainsFunc(n.Taints, func(t corev1.Taint) bool { return t.Key == taint.Key && t.Value == taint.Value }) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// faultIssuePointer names the held nodes whose fault has its own Issue.
+func faultIssuePointer(held []NodeFacts) string {
+	var names []string
+	for _, n := range held {
+		if n.Faulted {
 			names = append(names, n.Name)
 		}
 	}
-	slices.Sort(names)
-	switch {
-	case len(names) == 0:
+	switch len(names) {
+	case 0:
 		return ""
-	case len(names) == 1:
+	case 1:
 		return fmt.Sprintf(" Node %s has a fault Issue with the details.", names[0])
-	default:
-		return fmt.Sprintf(" Node %s and %d more have fault Issues with the details.", names[0], len(names)-1)
 	}
+	return fmt.Sprintf(" Node %s have fault Issues with the details.", nodeNames(names))
 }
 
 func isNodeRoleTaint(key string) bool {
