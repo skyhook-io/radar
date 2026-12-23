@@ -142,6 +142,7 @@ export interface AdminNoteContext {
 // the ServiceAccount it runs as), and that the control plane can be run
 // in-house.
 export const SELF_HOSTED_DOCS_URL = 'https://radarhq.io/docs/cloud/self-hosted/'
+export const PRICING_URL = 'https://radarhq.io/pricing'
 const WHAT_IT_IS = [
   'What it is: Radar, the open-source Kubernetes tool, installed in the cluster as a Helm chart. It opens an outbound connection to a hosted control plane (nothing listens inbound); Radar Cloud users reach this Radar only through that connection, with the permissions of the ServiceAccount it runs as.',
   `If a hosted service is not an option, the same control plane can run in-house as Radar Cloud Self-Managed: ${SELF_HOSTED_DOCS_URL}`,
