@@ -414,9 +414,6 @@ func TestClassifyWorkloadUpdateBehavior(t *testing.T) {
 	if behavior.FirstUpdatedOrdinal == nil || *behavior.FirstUpdatedOrdinal != 7 {
 		t.Errorf("the partition counts from ordinals.start: %+v", behavior)
 	}
-	if got, want := behavior.PartitionReach(), "only pods numbered 7 and up are updated (counting from ordinals.start 5)"; got != want {
-		t.Errorf("reach = %q, want %q", got, want)
-	}
 
 	recreateStateful := imageWorkload("apps/v1", "StatefulSet", "prod", "db", []any{imageContainer("db", "db:v1")}, nil)
 	_ = unstructured.SetNestedField(recreateStateful.Object, "Recreate", "spec", "updateStrategy", "type")

@@ -288,7 +288,7 @@ func buildSetImagesWarnings(kind string, behavior k8score.WorkloadUpdateBehavior
 		return []pkgactions.Warning{{
 			Code:     "partitioned_rollout",
 			Severity: pkgactions.WarningSeverityWarn,
-			Message:  fmt.Sprintf("%s rolling update partition is %d; %s", kind, partition, behavior.PartitionReach()),
+			Message:  fmt.Sprintf("%s rolling update partition is %d; %s", kind, partition, partitionReach(behavior)),
 		}}
 	default:
 		return nil
@@ -306,6 +306,17 @@ func setImagesSummary(kind, namespace, name string, patchUpdates []k8score.Workl
 	return fmt.Sprintf("Update %d container images on %s %s/%s (%s)", len(patchUpdates), kind, namespace, name, implication)
 }
 
+func partitionReach(b k8score.WorkloadUpdateBehavior) string {
+	if b.Partition == nil || b.FirstUpdatedOrdinal == nil {
+		return "only some pods are updated"
+	}
+	reach := fmt.Sprintf("only pods numbered %d and up are updated", *b.FirstUpdatedOrdinal)
+	if start := *b.FirstUpdatedOrdinal - *b.Partition; start > 0 {
+		reach += fmt.Sprintf(" (counting from ordinals.start %d)", start)
+	}
+	return reach
+}
+
 func setImagesBehaviorLabel(behavior k8score.WorkloadUpdateBehavior) string {
 	switch behavior.Type {
 	case "paused":
@@ -315,7 +326,7 @@ func setImagesBehaviorLabel(behavior k8score.WorkloadUpdateBehavior) string {
 	case "onDelete":
 		return "OnDelete — pods update only when manually deleted"
 	case "partitioned":
-		return "partitioned rolling update — " + behavior.PartitionReach()
+		return "partitioned rolling update — " + partitionReach(behavior)
 	default:
 		return "rolling update"
 	}

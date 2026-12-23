@@ -644,7 +644,7 @@ func buildRollbackWarnings(kind string, behavior k8score.WorkloadUpdateBehavior)
 		warnings = append(warnings, pkgactions.Warning{
 			Code:     "partitioned_rollout",
 			Severity: pkgactions.WarningSeverityWarn,
-			Message:  fmt.Sprintf("%s rolling update partition is %d; rolling back stores the pod template, and %s", kind, partition, behavior.PartitionReach()),
+			Message:  fmt.Sprintf("%s rolling update partition is %d; rolling back stores the pod template, and %s", kind, partition, partitionReach(behavior)),
 		})
 	case "paused":
 		warnings = append(warnings, pkgactions.Warning{
@@ -665,7 +665,7 @@ func rollbackBehaviorLabel(behavior k8score.WorkloadUpdateBehavior) string {
 	case "onDelete":
 		return "OnDelete — stores template; existing pods update only when manually deleted"
 	case "partitioned":
-		return "partitioned rolling update — stores template; " + behavior.PartitionReach()
+		return "partitioned rolling update — stores template; " + partitionReach(behavior)
 	case string(rollouts.StrategyCanary):
 		return "canary strategy — controller handles rollout according to its policy"
 	case string(rollouts.StrategyBlueGreen):
