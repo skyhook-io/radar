@@ -14,7 +14,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/probe"
 )
 
@@ -668,7 +667,7 @@ func probeExternalNamePort(ctx context.Context, host, path string, p PortMap, va
 	}
 	var r probe.Result
 	switch {
-	case isHTTPProbablePort(p.Name, p.AppProtocol, p.Port) && isHTTPSPort(p.Name, p.AppProtocol, p.Port):
+	case isHTTPSPort(p.Name, p.AppProtocol, p.Port):
 		hctx, cancel := context.WithTimeout(ctx, extHTTPTimeout)
 		r = probe.HTTP(hctx, "https://"+hostPortForURL(host, p.Port, 443)+path, host, vantage)
 		cancel()
@@ -822,7 +821,7 @@ func probeService(ctx context.Context, h *Hop, vantage probe.Vantage, client kub
 					// handshake where -plaintext fails, so use -insecure there and the
 					// copyable reproducer does not mislead.
 					flag := "-plaintext"
-					if isHTTPSPort(p.Name, p.AppProtocol, p.Port) || strings.EqualFold(strings.TrimSpace(p.AppProtocol), "h2") || strings.Contains(strings.ToLower(p.Name), "tls") {
+					if isHTTPSPort(p.Name, p.AppProtocol, p.Port) || strings.EqualFold(strings.TrimSpace(p.AppProtocol), "h2") {
 						flag = "-insecure"
 					}
 					cmd += fmt.Sprintf("   # then: grpcurl %s localhost:%d list", flag, p.Port)
@@ -935,19 +934,46 @@ func isHTTPProbablePort(name, appProtocol string, port int32) bool {
 	if nameSaysHTTP(name) {
 		return true
 	}
-	lname := strings.ToLower(strings.TrimSpace(name))
-	if lname == "wss" {
+	// A name the TLS classifier reads as TLS ("tls", "wss") speaks HTTP over
+	// TLS - same rule as the appProtocol tier above.
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "tls", "wss":
 		return true
 	}
-	if nameLooksNonHTTP(name) || k8score.IsNonHTTPPort(name, port) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "grpc", "grpc-web", "h2", "h2c",
+		"postgres", "postgresql", "pg",
+		"mysql", "mariadb",
+		"redis", "valkey",
+		"mongo", "mongodb",
+		"kafka",
+		"amqp", "rabbitmq",
+		"smtp", "imap", "pop3",
+		"ssh", "ftp", "sftp",
+		"dns",
+		"udp", "tcp",
+		"mqtt",
+		"memcached",
+		"cassandra",
+		"elasticsearch-transport":
 		return false
 	}
-	// Otherwise a port named "tls" is taken to speak HTTP over TLS.
-	if lname == "tls" {
-		return true
-	}
 	switch port {
-	case 7000, 7001: // misc TCP defaults
+	case 5432, 5433, // postgres
+		3306, 3307, // mysql / mariadb
+		6379, 6380, // redis
+		27017, 27018, 27019, // mongodb
+		9042,         // cassandra
+		9092,         // kafka
+		5672,         // amqp / rabbitmq
+		25, 465, 587, // smtp
+		22,         // ssh
+		21,         // ftp
+		53,         // dns
+		11211,      // memcached
+		1883, 8883, // mqtt
+		2181,       // zookeeper
+		7000, 7001: // misc TCP defaults
 		return false
 	}
 	return true
@@ -1166,10 +1192,24 @@ func nameSaysHTTP(name string) bool {
 // opposed to the port number.
 func nameLooksNonHTTP(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "grpc-web", "h2", "h2c", "udp", "tcp":
+	case "grpc", "grpc-web", "h2", "h2c",
+		"postgres", "postgresql", "pg",
+		"mysql", "mariadb",
+		"redis", "valkey",
+		"mongo", "mongodb",
+		"kafka",
+		"amqp", "rabbitmq",
+		"smtp", "imap", "pop3",
+		"ssh", "ftp", "sftp",
+		"dns",
+		"udp", "tcp",
+		"mqtt",
+		"memcached",
+		"cassandra",
+		"elasticsearch-transport":
 		return true
 	}
-	return k8score.IsNonHTTPPortName(name)
+	return false
 }
 
 // portKey extracts the port number from a probe target so divergence
@@ -1229,7 +1269,7 @@ func isGRPCLike(name, appProtocol string) bool {
 	case "grpc", "grpc-web", "h2", "h2c":
 		return true
 	}
-	return k8score.IsNonHTTPPortName(name) && strings.Contains(strings.ToLower(name), "grpc")
+	return false
 }
 
 const maxPodsToProbe = 3
