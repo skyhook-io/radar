@@ -56,7 +56,7 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
-import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodeRequestedLabel, nodeRequestedSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
+import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodeRequestedLabel, nodeRequestedSortValue, nodeUsageLabel, readNode, type NodeMetricsState } from './node-metric-cells'
 import type { SelectedResource, APIResource, Capabilities } from '../../types'
 import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
 import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
@@ -6636,7 +6636,7 @@ export function ResourcesView({
     const usage = (kind: 'cpu' | 'memory'): CellWidth => (resource, measure) => usageLabelWidth(
       kindLower === 'pods'
         ? podUsageLabel(resource, metrics.pods.get(`${resource.metadata?.namespace}/${resource.metadata?.name}`), kind)
-        : nodeUsageLabel(metrics.nodes.get(resource.metadata?.name), kind),
+        : nodeUsageLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatMemoryShort),
       measure,
     )
     const requested = (kind: 'cpu' | 'memory'): CellWidth => (resource, measure) => usageLabelWidth(
@@ -10064,14 +10064,6 @@ function podUsageLabel(resource: any, m: TopPodMetrics | undefined, kind: 'cpu' 
     return { used: format(totalUsage), total: format(denom), percent: `${Math.round(denom > 0 ? (totalUsage / denom) * 100 : 0)}%` }
   }
   return { usage: format(totalUsage), tag: mode === 'partial' ? `${unlimitedCount} unbounded` : 'no limit' }
-}
-
-function nodeUsageLabel(m: TopNodeMetrics | undefined, kind: 'cpu' | 'memory'): UsageLabel | null {
-  const used = kind === 'cpu' ? m?.cpu : m?.memory
-  const total = kind === 'cpu' ? m?.cpuAllocatable : m?.memoryAllocatable
-  if (!m || (!used && m.cpuRequest === undefined)) return null
-  const format = kind === 'cpu' ? formatCPU : formatMemoryShort
-  return { used: used ? format(used) : '–', total: format(total ?? 0), percent: `${Math.round(total && used ? (used / total) * 100 : 0)}%` }
 }
 
 function nodeReading(metrics: MetricsLookup, resource: any, kind: 'cpu' | 'memory') {

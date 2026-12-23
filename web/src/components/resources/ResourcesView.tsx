@@ -339,7 +339,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const { data: topPodMetrics } = useTopPodMetrics({ enabled: topPodMetricsEnabled, namespaces })
   const topNodes = useTopNodeMetrics({ enabled: nodeMetricsGate.enabled, podSums: viewingNodes })
   const nodeMetricsUnavailable = nodeMetricsGate.unavailable ??
-    (topNodes.isError && !topNodes.data ? `Radar could not load node metrics: ${topNodes.error.message}` : undefined)
+    (topNodes.isError && !topNodes.data && !isStillLoadingError(topNodes.error) ? `Radar could not load node metrics: ${topNodes.error.message}` : undefined)
 
   // An ExternalSecret names a store; only the store says which backend it reads
   // from. Two list calls per page beat one lookup per row, and the column shows
@@ -458,7 +458,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       sidebarCategoryWorkspaces={sidebarCategoryWorkspaces}
       topPodMetrics={topPodMetrics}
       topNodeMetrics={nodeMetricsGate.enabled ? topNodes.data?.nodes : undefined}
-      nodePodSums={topNodes.data?.sums}
+      nodePodSums={nodeMetricsGate.enabled ? topNodes.data?.sums : undefined}
       nodeMetricsUnavailable={nodeMetricsUnavailable}
       certExpiry={certExpiry}
       storeProviders={storeProviders}

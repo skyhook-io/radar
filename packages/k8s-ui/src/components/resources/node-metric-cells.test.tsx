@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { NodePodSums, TopNodeMetrics } from '../../types'
-import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodeRequestedSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
+import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodeRequestedSortValue, nodeUsageLabel, readNode, type NodeMetricsState } from './node-metric-cells'
 
 const metrics: TopNodeMetrics = { name: 'n1', cpu: 1e9, memory: 1, podCount: 12, cpuRequest: 3e9, memoryRequest: 1, cpuAllocatable: 4e9, memoryAllocatable: 4 }
 const sums = (certainty: NodePodSums['certainty']): NodePodSums => ({
@@ -50,7 +50,25 @@ describe('Nodes list usage bar', () => {
   })
 })
 
+describe('usage column width', () => {
+  it('measures the bar whenever the cell draws one', () => {
+    expect(nodeUsageLabel(read(metrics, exact), format)).toEqual({ used: '1000m', total: '4000m', percent: '25%' })
+    const noSample = { ...withoutPods, cpu: 0 }
+    expect(nodeUsageLabel(read(noSample, unknown), format)).toEqual({ used: '–', total: '4000m', percent: '' })
+    expect(nodeUsageLabel(read(noSample, olderRadar), format)).toBeNull()
+    expect(nodeUsageLabel(read(undefined, overLimit), format)).toBeNull()
+  })
+})
+
 describe('requested column', () => {
+  it('never rounds a lower bound up to a value the Pods do not reach', () => {
+    const gib = (n: number) => `${(n / 1024 ** 3).toFixed(1)}Gi`
+    const m = { ...metrics, memoryRequest: 1090 * 1024 ** 2 }
+    const show = (state: NodeMetricsState) => renderToStaticMarkup(<NodeRequestedCell label="Memory" reading={readNode(m, 'memory', state)} format={gib} />)
+    expect(show(partial)).toContain('at least 1.0Gi')
+    expect(show(exact)).toContain('1.1Gi')
+  })
+
   it('shows the share and amount when exact, including a real zero', () => {
     expect(requested(metrics, exact)).toContain('75%')
     expect(requested(metrics, exact)).toContain('3000m')
@@ -85,6 +103,7 @@ describe('Pods cell', () => {
     expect(pods(12, partial)).toContain('at least 12')
     expect(pods(0, partial)).toContain('None in scope')
     expect(pods(undefined, unknown)).toContain('permissions')
+    expect(pods(undefined, partial)).not.toContain('unavailable')
     expect(pods(undefined, unknown)).not.toContain('0 / 110')
     expect(pods(12, olderRadar)).toContain('12 / 110')
   })

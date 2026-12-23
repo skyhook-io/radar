@@ -34,6 +34,17 @@ function sumsNote(sums: NodePodSums): string | undefined {
   return sums.certainty === 'exact' ? undefined : describeNodePodCoverage(sums.certainty, sums.podCoverage)
 }
 
+const MIB = 1024 ** 2
+const GIB = 1024 ** 3
+
+// Memory shows to a tenth of a GiB, or a whole MiB. A lower bound must not round
+// up past the sum it stands for.
+function floorToShownMemory(bytes: number): number {
+  if (bytes < MIB) return bytes
+  const step = bytes >= GIB ? GIB / 10 : MIB
+  return Math.floor(bytes / step) * step
+}
+
 export function readNode(m: TopNodeMetrics | undefined, kind: 'cpu' | 'memory', state: NodeMetricsState): NodeReading {
   const allocatable = (kind === 'cpu' ? m?.cpuAllocatable : m?.memoryAllocatable) ?? 0
   const used = (kind === 'cpu' ? m?.cpu : m?.memory) || undefined
@@ -49,7 +60,8 @@ export function readNode(m: TopNodeMetrics | undefined, kind: 'cpu' | 'memory', 
   if (state.sums.certainty === 'unknown' || request === undefined) {
     return { ...reading, requested: { certainty: 'unknown', note: sumsNote(state.sums) ?? 'Pods could not be read on this cluster.' } }
   }
-  return { ...reading, requested: { certainty: state.sums.certainty, value: request, note: sumsNote(state.sums) } }
+  const value = kind === 'memory' && state.sums.certainty === 'lower_bound' ? floorToShownMemory(request) : request
+  return { ...reading, requested: { certainty: state.sums.certainty, value, note: sumsNote(state.sums) } }
 }
 
 /**
@@ -62,9 +74,25 @@ export function nodeRequestedSortValue({ requested, allocatable }: NodeReading):
   return allocatable > 0 ? requested.value / allocatable : -1
 }
 
+function showsUsageBar({ used, allocatable, olderRadar }: NodeReading): boolean {
+  return allocatable > 0 && (used !== undefined || !olderRadar)
+}
+
+/** The text NodeUsageCell shows, for measuring its column. */
+export function nodeUsageLabel(reading: NodeReading, format: (n: number) => string): UsageLabel | null {
+  if (!showsUsageBar(reading)) return null
+  const { used, allocatable } = reading
+  return {
+    used: used === undefined ? '–' : format(used),
+    total: format(allocatable),
+    percent: used === undefined ? '' : `${Math.round((used / allocatable) * 100)}%`,
+  }
+}
+
+/** The text NodeRequestedCell shows, for measuring its column. */
 export function nodeRequestedLabel({ requested, allocatable }: NodeReading, format: (n: number) => string): UsageLabel | null {
   if (!requested || requested.certainty === 'unknown') return null
-  if (requested.certainty === 'lower_bound') return { usage: '≥  ', tag: requested.value > 0 ? format(requested.value) : 'None in scope' }
+  if (requested.certainty === 'lower_bound') return { usage: `≥  ${requested.value > 0 ? format(requested.value) : 'None in scope'}`, tag: '' }
   return { usage: formatExactRequestPercent(requested.value, allocatable) ?? '', tag: format(requested.value) }
 }
 
@@ -110,7 +138,7 @@ function TooltipRow({ name, children }: { name: string; children: ReactNode }) {
 
 export function NodeUsageCell({ label, reading, format }: { label: string; reading: NodeReading; format: (n: number) => string }) {
   const { used, allocatable, requested, olderRadar } = reading
-  if (!allocatable || (used === undefined && olderRadar)) {
+  if (!showsUsageBar(reading)) {
     return requested?.certainty === 'unknown' && !olderRadar
       ? <CertaintyGlyph certainty="unknown" title={`${label}: unavailable. ${requested.note}`} />
       : <Missing />
@@ -144,7 +172,8 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
 export function NodePodsCell({ count, max, state }: { count: number | undefined; max: number | undefined; state: NodeMetricsState }) {
   const note = state.unavailable ?? (state.sums && sumsNote(state.sums))
   if (count === undefined) {
-    return note ? <CertaintyGlyph certainty="unknown" title={`Pods: unavailable. ${note}`} /> : <Missing />
+    // Under any other certainty the node is only newer than the last answer.
+    return state.unavailable || state.sums?.certainty === 'unknown' ? <CertaintyGlyph certainty="unknown" title={`Pods: unavailable. ${note}`} /> : <Missing />
   }
   const total = max !== undefined && Number.isFinite(max) && max > 0 ? max : undefined
   if (state.sums?.certainty === 'lower_bound') {

@@ -144,7 +144,7 @@ func BuildTopMetrics(conn *Connection, opts TopMetricsOptions) TopMetricsRespons
 
 	switch opts.Kind {
 	case TopMetricsKindNodes:
-		resp.Items, resp.SkippedNoMetrics = buildTopNodeItems(store, cache, opts.AllPodsVisible && cache != nil && cache.KindNamespaces(k8score.Pods) == nil)
+		resp.Items, resp.SkippedNoMetrics = buildTopNodeItems(store, cache, opts.AllPodsVisible && cache != nil && cache.IsKindReady(k8score.Pods) && cache.KindNamespaces(k8score.Pods) == nil)
 	case TopMetricsKindWorkloads:
 		resp.Workloads = buildTopWorkloadItems(store, cache, opts.Namespace)
 	case TopMetricsKindPods:
