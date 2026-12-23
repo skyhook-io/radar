@@ -124,7 +124,7 @@ function getWorkloadProblems(status: any, spec: any, kind: string, rolloutExplai
 }
 
 function compactHPASummary(diagnosis: HPADiagnosis): string {
-  if (diagnosis.state === 'limited_max') {
+  if (diagnosis.state === 'limited_max' && !diagnosis.reasons?.some((r) => r.id === 'scale_down_stabilized')) {
     return `Wants more; capped at maxReplicas=${diagnosis.bounds.max}`
   }
   if (diagnosis.state === 'pinned') {

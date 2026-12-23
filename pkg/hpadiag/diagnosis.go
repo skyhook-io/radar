@@ -167,11 +167,18 @@ func Analyze(hpa *autoscalingv2.HorizontalPodAutoscaler) *Diagnosis {
 	}
 
 	// Waiting out the window explains the replica count only when nothing else
-	// holds it: at a bound, under a scaling policy (ScalingLimited), or with
+	// holds it: at the minimum, under a scaling policy (ScalingLimited), or with
 	// that direction disabled, it would stay the same once the window passed.
 	limited := conditions[autoscalingv2.ScalingLimited].Status == corev1.ConditionTrue
-	if cond, ok := conditions[autoscalingv2.AbleToScale]; ok && cond.Status == corev1.ConditionTrue && !stale && !limited {
+	if cond, ok := conditions[autoscalingv2.AbleToScale]; ok && cond.Status == corev1.ConditionTrue && !stale {
 		switch {
+		case cond.Reason == "ScaleDownStabilized" && d.hasReason(ReasonLimitedMax):
+			// Without spec.behavior the controller takes the window's highest
+			// recommendation first and cuts it to maxReplicas after, so a spike
+			// above the maximum reads as capped until it leaves the window. The
+			// latest recommendation is lower, but can be above the maximum too.
+			d.addConditionReason(ReasonScaleDownStabilized, cond, "HPA follows the highest recommendation in its scale-down stabilization window, and the latest one is lower")
+		case limited:
 		case cond.Reason == "ScaleDownStabilized" && hpa.Status.CurrentReplicas > min && !scalingDisabledFor(hpa, false):
 			d.addConditionReason(ReasonScaleDownStabilized, cond, "HPA wants fewer replicas but is waiting out its scale-down stabilization window")
 		case cond.Reason == "ScaleUpStabilized" && hpa.Status.CurrentReplicas < hpa.Spec.MaxReplicas && !scalingDisabledFor(hpa, true):
@@ -328,6 +335,9 @@ func summarizeState(d *Diagnosis) string {
 		return "HPA is missing current metric values"
 	case StateLimitedMax:
 		if d.Bounds.Max > 0 {
+			if d.hasReason(ReasonScaleDownStabilized) {
+				return fmt.Sprintf("HPA is at maxReplicas=%d; its latest recommendation is lower, but its scale-down stabilization window hasn't passed", d.Bounds.Max)
+			}
 			if controllerReportedMaxLimit(d) {
 				return fmt.Sprintf("HPA wants more replicas but is capped at maxReplicas=%d", d.Bounds.Max)
 			}
