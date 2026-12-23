@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { getApiBase } from '../../api/config'
 import { renderToString } from 'react-dom/server'
@@ -230,6 +230,11 @@ describe('Expanded metrics recovery and scope', () => {
 })
 
 describe('Mapped workload Metrics tab', () => {
+  // WorkloadView pulls in most of the app; load it once outside the per-test timeout.
+  beforeAll(async () => {
+    await import('../workload/WorkloadView')
+  }, 30_000)
+
   async function renderMapped(denied = false) {
     const { MetricsTabContent } = await import('../workload/WorkloadView')
     const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } })

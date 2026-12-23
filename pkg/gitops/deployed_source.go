@@ -706,10 +706,27 @@ func fluxSourceObjectURL(obj *unstructured.Unstructured) string {
 	case "Bucket":
 		endpoint, _, _ := unstructured.NestedString(obj.Object, "spec", "endpoint")
 		bucket, _, _ := unstructured.NestedString(obj.Object, "spec", "bucketName")
-		if endpoint == "" || bucket == "" {
+		endpoint = strings.TrimSpace(endpoint)
+		scheme, hostport, hasScheme := strings.Cut(endpoint, "://")
+		if !hasScheme {
+			scheme, hostport = "https", endpoint
+		}
+		// An "@" past the host is a credential with an unescaped delimiter,
+		// which can't be told apart from the host.
+		if i := strings.IndexAny(hostport, "/?#"); i >= 0 && strings.Contains(hostport[i:], "@") {
 			return ""
 		}
-		return redactDeploymentURL(strings.TrimRight(endpoint, "/") + "/" + bucket)
+		if i := strings.IndexAny(hostport, "?#"); i >= 0 {
+			hostport = hostport[:i]
+		}
+		if hostport == "" || bucket == "" {
+			return ""
+		}
+		redacted := redactDeploymentURL(scheme + "://" + strings.TrimRight(hostport, "/") + "/" + bucket)
+		if !hasScheme {
+			return strings.TrimPrefix(redacted, scheme+"://")
+		}
+		return redacted
 	default:
 		return ""
 	}
