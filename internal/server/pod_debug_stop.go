@@ -20,6 +20,7 @@ import (
 	k8sexec "k8s.io/client-go/util/exec"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/integration"
 )
 
 // stopDebugContainerScript ends the container it runs in. That container can
@@ -31,8 +32,8 @@ import (
 //   - Its cgroup. Not enough alone: an exiting process can report "/".
 //
 // That program could have joined the app's cgroup too, and exec follows it
-// there as well. Entering the app's mount namespace takes CAP_SYS_ADMIN (bit 21
-// of CapBnd), so where that is possible the cgroup must also name this
+// there as well. Entering the app's mount namespace needs CAP_SYS_ADMIN (bit 21
+// of CapBnd) over it, so where that is possible the cgroup must also name this
 // container, whose ID is $1.
 //
 // NSpid shows that /proc lists the process namespace kill acts in. Under a
@@ -65,7 +66,7 @@ exit 0
 const (
 	stopDebugExitUnproven = 65
 	stopDebugExecTimeout  = 10 * time.Second
-	stopDebugOtherWays    = "To end it, exit its main program through kubectl attach, or delete the Pod."
+	stopDebugOtherWays    = "To end it, exit its main program through kubectl attach, or delete the Pod, which also ends the app in it."
 )
 
 var stopDebugConfirmTimeout = 15 * time.Second
@@ -87,11 +88,9 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusBadRequest, "uid and container are required")
 		return
 	}
-	// Without this code the UI reads a 5xx as "may have happened".
-	nothingSent := map[string]string{"code": "unavailable"}
 	client, config := s.getClientForRequest(r), s.getConfigForRequest(r)
 	if client == nil || config == nil {
-		s.writeErrorFields(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection", nothingSent)
+		writeActionUnavailable(w, "cluster client not available — check cluster connection")
 		return
 	}
 	audit := auth.AuditActionDetails{Action: "stop_debug_container", Kind: "Pod", Namespace: namespace, Name: podName,
@@ -110,7 +109,8 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 			status = int(api.Status().Code)
 		default:
 			log.Printf("[exec] Failed to read Pod %s/%s before stopping %s: %v", namespace, podName, req.Container, err)
-			s.writeErrorFields(w, status, err.Error(), nothingSent)
+			// Without the code the UI reads a 5xx as a stop that may have happened.
+			s.writeErrorFields(w, status, err.Error(), map[string]string{"code": integration.ActionCodeUnavailable})
 			return
 		}
 		s.writeError(w, status, err.Error())
@@ -131,13 +131,13 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 	switch {
 	case isExecForbidden(execErr):
 		audit.Outcome = "denied"
-		s.writeError(w, http.StatusForbidden, fmt.Sprintf("Stopping a debug container needs permission to exec into the Pod: %v", execErr))
+		s.writeError(w, http.StatusForbidden, fmt.Sprintf("Radar stopped nothing: Kubernetes refused to run the stop command in the Pod: %v", execErr))
 		return
 	case exited && (exit.Code == 126 || exit.Code == 127), execErr != nil && isShellMissing(execErr.Error()):
 		s.writeError(w, http.StatusConflict, fmt.Sprintf("Radar can't stop %s because its image has no shell. %s", req.Container, stopDebugOtherWays))
 		return
 	case exited && exit.Code == stopDebugExitUnproven:
-		s.writeError(w, http.StatusConflict, fmt.Sprintf("Radar stopped nothing: it couldn't prove which processes belong to %s. %s", req.Container, stopDebugOtherWays))
+		s.writeError(w, http.StatusConflict, fmt.Sprintf("Radar stopped nothing: it couldn't tell which processes belong to %s. %s", req.Container, stopDebugOtherWays))
 		return
 	case upgradeRefusal(execErr) != "":
 		s.writeError(w, http.StatusConflict, fmt.Sprintf("Radar stopped nothing: it couldn't run a command in %s: %v", req.Container, execErr))

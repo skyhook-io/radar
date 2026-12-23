@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { observeConnectionStatus, resetConnectionBindingForTest } from '../../api/connectionBinding'
+import { debugContainerStoppedKey } from '../../api/podDebug'
 import { StopDebugContainer } from './StopDebugContainer'
 
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { context: 'test-context' } }) }))
@@ -55,12 +56,14 @@ it('names the container, stops it on the reviewed connection and refreshes the P
     await act(async () => {})
     expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
+  expect(client.getQueryData(debugContainerStoppedKey('reviewed', 'debug-1'))).toBe(true)
   expect(refresh).toHaveBeenCalledWith({ queryKey: ['resource', 'pods', 'demo', 'api'] })
 })
 
 it('stays open with the reason when the container was not stopped, and can try again', async () => {
   await confirmStop(answer(409, { error: 'debug-1 is still running: its main program ignored the stop signals.' }))
   await shows('The debug container was not stopped')
+  expect(client.getQueryData(debugContainerStoppedKey('reviewed', 'debug-1'))).toBeUndefined()
   expect(document.body.textContent).toContain('its main program ignored the stop signals')
   expect(button('Stop debug container').disabled).toBe(false)
 })

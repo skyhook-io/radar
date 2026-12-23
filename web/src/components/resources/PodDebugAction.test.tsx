@@ -252,13 +252,19 @@ it('never sends a profile to a Radar that would ignore it, even from an open dra
   expect(JSON.parse(fetch.mock.calls[0][1].body)).not.toHaveProperty('profile')
 })
 
-it('says that General outlives the terminal and is open to others', () => {
+it('says that the container outlives the terminal, and that General is open to others', () => {
   render()
   click('Debug')
-  const warning = 'It keeps running after you close the terminal, until you stop it, and anyone who can exec into this Pod can use it.'
-  expect(dialogText()).not.toContain(warning)
+  expect(dialogText()).toContain('It keeps running after you close the terminal, until you stop it.')
   chooseProfile('general')
-  expect(dialogText()).toContain(warning)
+  expect(dialogText()).toContain('It keeps running after you close the terminal, until you stop it, and anyone who can exec into this Pod can use it.')
+})
+
+it('does not promise a stop that this Radar lacks', () => {
+  profiles.current = { support: 'unsupported' }
+  render()
+  click('Debug')
+  expect(dialogText()).toContain('It keeps running after you close the terminal.')
 })
 
 it('warns that General reaches the node only for a Pod that shares its processes', () => {

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -129,6 +130,18 @@ printf 'Name:\tsh\nNSpid:\t%s\nCapBnd:\t%s\n' "` + nspid + `" "` + tc.cap + `" >
 	}
 }
 
+func TestStopDebugContainerScriptReadsSysAdmin(t *testing.T) {
+	_, pattern, _ := strings.Cut(stopDebugContainerScript, "case $cap in\n")
+	pattern, _, _ = strings.Cut(pattern, ") ;;")
+	for digit := range 16 {
+		capabilities := fmt.Sprintf("0000000000%x00000", digit)
+		err := exec.Command("/bin/sh", "-c", "case $1 in "+pattern+") ;; *) exit 1;; esac", "sh", capabilities).Run()
+		if without := err == nil; without != (digit&2 == 0) {
+			t.Errorf("CapBnd %s: read as without SYS_ADMIN = %v", capabilities, without)
+		}
+	}
+}
+
 func debuggedPod(state corev1.ContainerState) corev1.Pod {
 	return corev1.Pod{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
@@ -173,11 +186,11 @@ func TestStopDebugContainer(t *testing.T) {
 		{"Kubernetes doesn't say that it ended", localServer(), stop, running, killed, corev1.ContainerState{}, true, 504, "Kubernetes has not reported that it ended", "unknown"},
 		{"exec refused by a webhook", localServer(), stop, running, errors.New(`unable to upgrade connection: admission webhook "no-exec" denied the request: blocked`), running, true, 409, `Radar stopped nothing: it couldn't run a command in debug-1: unable to upgrade connection: admission webhook`, "failed"},
 		{"kubelet out of reach", localServer(), stop, running, errors.New("unable to upgrade connection: error dialing backend: timeout"), running, true, 409, "Radar stopped nothing", "failed"},
-		{"nothing provable", localServer(), stop, running, k8sexec.CodeExitError{Err: errors.New("exit 65"), Code: 65}, running, true, 409, "couldn't prove which processes belong to debug-1", "failed"},
+		{"nothing provable", localServer(), stop, running, k8sexec.CodeExitError{Err: errors.New("exit 65"), Code: 65}, running, true, 409, "couldn't tell which processes belong to debug-1", "failed"},
 		{"no shell", localServer(), stop, running, errors.New(`exec: "/bin/sh": stat /bin/sh: no such file or directory`), running, true, 409, "its image has no shell", "failed"},
 		{"no shell, exit code 127", localServer(), stop, running, k8sexec.CodeExitError{Err: errors.New("exit 127"), Code: 127}, running, true, 409, "its image has no shell", "failed"},
 		{"no shell, exit code 126", localServer(), stop, running, k8sexec.CodeExitError{Err: errors.New("exit 126"), Code: 126}, running, true, 409, "its image has no shell", "failed"},
-		{"no permission", localServer(), stop, running, apierrors.NewForbidden(corev1.Resource("pods/exec"), "api-0", errors.New("no")), running, true, 403, "needs permission to exec", "denied"},
+		{"no permission", localServer(), stop, running, apierrors.NewForbidden(corev1.Resource("pods/exec"), "api-0", errors.New("no")), running, true, 403, "Kubernetes refused to run the stop command", "denied"},
 		{"the app's container", localServer(), `{"uid":"reviewed","container":"api"}`, running, nil, running, false, 400, "api is not a debug container of this Pod", "failed"},
 		{"unknown container", localServer(), `{"uid":"reviewed","container":"debug-2"}`, running, nil, running, false, 400, "debug-2 is not a debug container of this Pod", "failed"},
 		{"another Pod under the name", localServer(), `{"uid":"older","container":"debug-1"}`, running, nil, running, false, 409, `"error":"The Pod was replaced since you opened it.`, "failed"},

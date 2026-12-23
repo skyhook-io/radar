@@ -23,6 +23,9 @@ export function createPodDebugContainer(namespace: string, podName: string, conn
   )
 }
 
+/** Set when Radar stopped the container, so a terminal still open in it can say so. */
+export const debugContainerStoppedKey = (podUID: string, container: string) => ['pod-debug-stopped', podUID, container]
+
 export function stopPodDebugContainer(namespace: string, podName: string, connection: string | undefined, request: { uid: string; container: string }) {
   return fetchJSON<{ container: string; status: 'terminated' }>(`/pods/${namespace}/${podName}/debug/stop`, {
     method: 'POST',

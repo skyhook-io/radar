@@ -5,7 +5,7 @@ import { ActionConfirmDialog } from '@skyhook-io/k8s-ui'
 import { actionDialogResult } from '../../api/actions'
 import { useRadarFeature } from '../../api/client'
 import { connectionHeaderValue } from '../../api/connectionBinding'
-import { stopPodDebugContainer } from '../../api/podDebug'
+import { debugContainerStoppedKey, stopPodDebugContainer } from '../../api/podDebug'
 import { usePodDebugContext } from './PodDebugPermission'
 
 export function StopDebugContainer({ pod, container }: { pod: { namespace: string; name: string; uid: string }; container: string }) {
@@ -18,7 +18,10 @@ export function StopDebugContainer({ pod, container }: { pod: { namespace: strin
   const stop = useMutation({
     mutationFn: () => stopPodDebugContainer(namespace, name, connection, { uid, container }),
     meta: { successMessage: 'Debug container stopped' },
-    onSuccess: () => setOpen(false),
+    onSuccess: () => {
+      client.setQueryData(debugContainerStoppedKey(uid, container), true)
+      setOpen(false)
+    },
     onSettled: () => client.invalidateQueries({ queryKey: ['resource', 'pods', namespace, name] }),
   })
   if (support !== 'supported' && !open) return null

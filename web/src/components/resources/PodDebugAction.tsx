@@ -105,6 +105,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
   const targets = eligibleTargets ?? []
   const context = usePodDebugContext()
   const profiles = useRadarFeature('podDebugProfiles')
+  const stoppable = useRadarFeature('podDebugStop').support === 'supported'
   const [draft, setDraft] = useState<{ target: string; image: string; profile: DebugProfile | ''; base: string; connection?: string; context?: string }>()
   const [result, setResult] = useState<ActionConfirmResult>()
   const submitting = useRef(false)
@@ -193,7 +194,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
       <Bug className="h-3.5 w-3.5" />{unverifiedReview ? recheckRequired ? 'Review debug refusal' : refused ? 'Review another debug attempt' : 'Review debug container' : failedContainer ? 'Start a debug container' : 'Debug'}
     </button>)}
     <ActionConfirmDialog open={!!draft} title="Debug Pod" context={draft?.context} writes={canReview ? [{ summary: `Update pods/ephemeralcontainers on ${namespace}/${name}` }] : []} subject={{ kind: 'Pod', namespace, name }}
-      effect={blockedMessage || (debugDenial ? debugDenial.reason ?? <PodDebugPermission namespace={namespace} name={name} /> : `Start an ephemeral container and open a terminal in it. Its entry stays on the Pod until the Pod is deleted.${draft?.profile === 'general' ? ' It keeps running after you close the terminal, until you stop it, and anyone who can exec into this Pod can use it.' : ''}`)}
+      effect={blockedMessage || (debugDenial ? debugDenial.reason ?? <PodDebugPermission namespace={namespace} name={name} /> : `Start an ephemeral container and open a terminal in it. Its entry stays on the Pod until the Pod is deleted. It keeps running after you close the terminal${stoppable ? ', until you stop it' : ''}${draft?.profile === 'general' ? ', and anyone who can exec into this Pod can use it' : ''}.`)}
       warnings={canReview && draft?.profile === 'general' && pod.spec.hostPID ? ['This Pod shares the node’s processes, so General can reach every process on the node and, through them, the node’s files.'] : []}
       onClose={() => {
         if (submitting.current) return
