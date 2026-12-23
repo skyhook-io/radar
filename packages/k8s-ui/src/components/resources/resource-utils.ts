@@ -1270,7 +1270,7 @@ export function getReplicaSetOwner(rs: any): string | null {
 export interface WorkloadOwner { kind: string; name: string; namespace: string }
 
 /**
- * Whether a list row belongs to a workload, judged from the row alone.
+ * Whether a list row belongs to a workload.
  * A Deployment's Pod points at its ReplicaSet, which the Deployment controller
  * names `<deployment>-<pod-template-hash>` and whose hash it labels the Pod with.
  * Matching both keeps out `api-gateway` (another Deployment) and an Argo Rollout

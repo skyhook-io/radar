@@ -18,6 +18,7 @@ const pod = (name: string, ownerKind: string, ownerName: string, labels: Record<
   spec: { containers: [{ name: 'c' }] },
   status: { phase: 'Running' },
 })
+const jobPod = pod('migrate-ggggg', 'Job', 'migrate')
 const pods = [
   pod('api-6d5f7c9b84-aaaaa', 'ReplicaSet', 'api-6d5f7c9b84', { 'pod-template-hash': '6d5f7c9b84' }),
   // A second revision mid-rollout belongs to the Deployment too.
@@ -28,6 +29,8 @@ const pods = [
   pod('api-standalone-eeeee', 'ReplicaSet', 'api-standalone'),
   pod('api-0', 'StatefulSet', 'api', { 'controller-revision-hash': 'api-1' }),
   pod('api-gateway-0', 'StatefulSet', 'api-gateway', { 'controller-revision-hash': 'api-gateway-1' }),
+  // Controlled by a Job, with the Deployment as a second owner.
+  { ...jobPod, metadata: { ...jobPod.metadata, ownerReferences: [...jobPod.metadata.ownerReferences, { apiVersion: 'apps/v1', kind: 'Deployment', name: 'api', uid: 'api' }] } },
   { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'api-bare', namespace: 'shop', uid: 'api-bare', labels: { 'pod-template-hash': '6d5f7c9b84' } }, spec: { containers: [{ name: 'c' }] }, status: { phase: 'Running' } },
 ]
 
@@ -38,7 +41,7 @@ afterEach(() => { act(() => root?.unmount()); host?.remove(); localStorage.clear
 const configMaps: APIResource = { ...kind, kind: 'ConfigMap', name: 'configmaps' }
 const settings = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'settings', namespace: 'shop', uid: 'cm' }, data: {} }
 
-async function show(plural: 'pods' | 'configmaps', search: string, onNavigate: (path: string, options?: { replace?: boolean }) => void = () => {}, linkedPodNames?: ReadonlySet<string>) {
+async function show(plural: 'pods' | 'configmaps', search: string, onNavigate: (path: string, options?: { replace?: boolean }) => void = () => {}) {
   window.history.replaceState(null, '', `/resources/${plural}${search}`)
   if (!host?.isConnected) { host = document.createElement('div'); document.body.append(host); root = createRoot(host) }
   await act(async () => root.render(
@@ -47,7 +50,7 @@ async function show(plural: 'pods' | 'configmaps', search: string, onNavigate: (
         <ResourcesView
           namespaces={['shop']} apiResources={[kind, configMaps]} resourceCounts={{ Pod: pods.length, ConfigMap: 1 }}
           selectedKindQuery={{ isLoading: false, data: plural === 'pods' ? pods : [settings], resourceName: plural, group: '' }}
-          locationPathname={`/resources/${plural}`} locationSearch={search} onNavigate={onNavigate} linkedPodNames={linkedPodNames}
+          locationPathname={`/resources/${plural}`} locationSearch={search} onNavigate={onNavigate}
         />
       </KeyboardShortcutProvider>
     </VirtuosoMockContext.Provider>,
@@ -88,14 +91,23 @@ describe('a workload link into the Pods list', () => {
     expect(listed()).toEqual(shopApi)
   })
 
-  it('lists the Pods the server names, whatever their owner is called', async () => {
-    const link = '?ownerKind=Deployment&ownerName=api&ownerNamespace=shop'
-    await show('pods', link, undefined, new Set(['api-standalone-eeeee', 'api-4c9d8b7f6d-fffff']))
-    expect(listed()).toEqual(['api-standalone-eeeee'])
-    await show('pods', link, undefined, new Set())
-    expect(listed()).toEqual([])
-    await show('pods', link)
-    expect(listed()).toEqual(shopApi)
+  it.each([
+    ['its own button', () => [...host.querySelectorAll('span')].find((s) => s.textContent === 'Deployment: shop/api')!.querySelector('button')!],
+    ['Clear filters', () => [...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Clear filters'))!],
+  ])('is removed from the list and the URL by %s', async (_, button) => {
+    const onNavigate = vi.fn()
+    await show('pods', '?ownerKind=Deployment&ownerName=api&ownerNamespace=shop&namespaces=shop', onNavigate)
+    await act(async () => button().click())
+    expect(chip()).toBeUndefined()
+    expect(listed()).toEqual(pods.map((p) => p.metadata.name))
+    expect(onNavigate).toHaveBeenLastCalledWith('/resources/pods?namespaces=shop', { replace: true })
+  })
+
+  it('is left out of the URL when the sidebar opens another kind', async () => {
+    const onNavigate = vi.fn()
+    await show('pods', '?ownerKind=Deployment&ownerName=api&ownerNamespace=shop&namespaces=shop', onNavigate)
+    await act(async () => [...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith('ConfigMap'))!.click())
+    expect(onNavigate.mock.calls.map(([path]) => path)).toEqual(['/resources/configmaps?namespaces=shop'])
   })
 
   it('is dropped from the URL on another kind, and Pods is unfiltered afterwards', async () => {

@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkScaleWorkloads, useAuditBadges, useIssues, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature, type WorkloadPodsResponse } from '../../api/client'
+import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkScaleWorkloads, useAuditBadges, useIssues, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature } from '../../api/client'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { isBadgeWorthy } from '../../utils/auditBadges'
 import { ISSUE_SEVERITY_RANK } from '@skyhook-io/k8s-ui'
@@ -298,22 +298,6 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       isStillLoadingError(error) ? 2000 : Math.min(1000 * 2 ** failureCount, 30000),
   })
 
-  // Which Pods a workload's View Pods link means. Keyed under the Pods list so
-  // whatever refreshes the list refreshes this alongside it. A failed read
-  // (workload deleted, no access) leaves the list to match by owner name.
-  const linkParams = new URLSearchParams(location.search)
-  const linked = ['ownerKind', 'ownerNamespace', 'ownerName'].map((key) => linkParams.get(key) ?? '')
-  const linkedPodsQuery = useQuery({
-    queryKey: ['resources', 'pods', 'of-workload', ...linked],
-    queryFn: ({ signal }) => fetchJSON<WorkloadPodsResponse>(`/workloads/${linked.map(encodeURIComponent).join('/')}/pods`, signal),
-    enabled: selectedKind?.name === 'pods' && !selectedKind.group && linked.every(Boolean),
-    staleTime: 30000,
-    refetchInterval: 120000,
-    retry: false,
-  })
-  const linkedPods = linkedPodsQuery.isError ? undefined : linkedPodsQuery.data?.pods
-  const linkedPodNames = useMemo(() => linkedPods && new Set(linkedPods.map((pod) => pod.name)), [linkedPods])
-
   // Map to ResourceQueryResult shape
   const refetchSelectedKind = selectedKindQuery.refetch
   const selectedKindQueryResult: ResourceQueryResult | undefined = useMemo(() => {
@@ -465,7 +449,6 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       largeListGuard={selectedKind && isListTooLargeError(selectedKindQuery.error)
         ? { kind: selectedKind.name, reason: 'too-many', count: typeof selectedKindQuery.error.data?.count === 'number' ? selectedKindQuery.error.data.count : undefined, limit: selectedKindRowLimit, namespaces }
         : largeListGuard}
-      linkedPodNames={linkedPodNames}
       onSelectedKindChange={setSelectedKind}
       sidebarCategoryWorkspaces={sidebarCategoryWorkspaces}
       topPodMetrics={topPodMetrics}

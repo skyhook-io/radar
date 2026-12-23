@@ -3891,8 +3891,6 @@ interface ResourcesViewProps {
   // so it must degrade to "Reconnecting…" when the stream drops.
   connectionState?: FreshnessConnection
   largeListGuard?: LargeListGuardState | null
-  /** Pods the server says belong to the workload named in the URL. While undefined, rows match by owner name. */
-  linkedPodNames?: ReadonlySet<string>
   topPodMetrics?: TopPodMetrics[]
   topNodeMetrics?: TopNodeMetrics[]
   certExpiry?: Record<string, { expired?: boolean; daysLeft: number }>
@@ -4226,7 +4224,6 @@ export function ResourcesView({
   selectedKindQuery: selectedKindQueryProp,
   connectionState,
   largeListGuard,
-  linkedPodNames,
   topPodMetrics,
   topNodeMetrics,
   certExpiry,
@@ -5420,6 +5417,7 @@ export function ResourcesView({
     } else {
       params.delete('apiGroup')
     }
+    if (!isCorePods(kindInfo)) for (const key of OWNER_FILTER_PARAMS) params.delete(key)
     if (search) {
       params.set('search', search)
     } else {
@@ -6226,9 +6224,7 @@ export function ResourcesView({
 
     // Apply owner filter (a workload's View Pods link)
     if (ownerFilter) {
-      result = result.filter((r: any) => linkedPodNames
-        ? r.metadata?.namespace === ownerFilter.namespace && linkedPodNames.has(r.metadata?.name)
-        : isOwnedByWorkload(r, ownerFilter))
+      result = result.filter((r: any) => isOwnedByWorkload(r, ownerFilter))
     }
 
     // Trivy findings are searched after the other filters, so rows they hide
@@ -6340,7 +6336,7 @@ export function ResourcesView({
     }
 
     return { list: result, findings }
-  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerFilter, linkedPodNames, selectedKind.name, effectiveSortColumn, sortDirection, getSortValue, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
+  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerFilter, selectedKind.name, effectiveSortColumn, sortDirection, getSortValue, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
 
   // For nodes table: compute the majority minor version so outliers can be highlighted
   const majorityNodeMinorVersion = useMemo(() => {
