@@ -13,36 +13,43 @@ export interface ArgoCDExternalLink {
 }
 
 /**
- * The links Argo CD shows for a resource's `link.argocd.argoproj.io/*`
- * annotations: each value is `url` or `title|url`, addresses that aren't http(s)
- * are dropped, titled links come first by title, the rest follow by address.
+ * Reads a resource's `link.argocd.argoproj.io/*` annotations as Argo CD does:
+ * each value is `url` or `title|url`, titled links come first by title, the rest
+ * follow by address.
  *
  * With exactly one `|` Argo CD always reads `title|url`, even when the title is
- * itself an address; with more, it opens the whole value. Where that leaves no
- * usable link (a titled address containing `|`, or an untitled one), Radar keeps
- * the reading that gives a valid address.
+ * itself an address; with more, it opens the whole value, which breaks a titled
+ * address that contains `|`. Radar opens that address instead.
+ *
+ * Radar is deliberately stricter about what may be a link: only `http://` and
+ * `https://` addresses. Other values come back in `text`, unparsed, to be shown
+ * without a link; Argo CD hides them.
  */
-export function argoCDExternalLinks(annotations: Record<string, string> | undefined | null): ArgoCDExternalLink[] {
+export function argoCDExternalLinks(annotations: Record<string, string> | undefined | null): {
+  links: ArgoCDExternalLink[]
+  text: { key: string; name: string; value: string }[]
+} {
   const links: ArgoCDExternalLink[] = []
+  const text: { key: string; name: string; value: string }[] = []
   for (const [key, value] of Object.entries(annotations ?? {})) {
-    if (!key.startsWith(ARGOCD_LINK_PREFIX)) continue
+    if (!key.startsWith(ARGOCD_LINK_PREFIX) || !value.trim()) continue
     const separator = value.indexOf('|')
-    const whole = parseHttpUrl(value)
-    const afterTitle = separator < 0 ? null : parseHttpUrl(value.slice(separator + 1))
-    const titled = afterTitle && (!whole || !value.includes('|', separator + 1))
-    const url = titled ? afterTitle : whole
-    if (!url) continue
-    links.push({
-      key,
-      title: (titled && value.slice(0, separator).trim()) || undefined,
-      address: (titled ? value.slice(separator + 1) : value).trim(),
-      url,
-    })
+    const whole = separator >= 0 && separator === value.lastIndexOf('|') ? null : parseHttpUrl(value)
+    const url = whole ?? (separator < 0 ? null : parseHttpUrl(value.slice(separator + 1)))
+    if (!url) {
+      text.push({ key, name: key.slice(ARGOCD_LINK_PREFIX.length), value: value.trim() })
+      continue
+    }
+    const title = whole ? '' : value.slice(0, separator).trim()
+    const address = (whole ? value : value.slice(separator + 1)).trim()
+    links.push({ key, title: title && title !== address ? title : undefined, address, url })
   }
-  return links.sort((a, b) =>
+  links.sort((a, b) =>
     Number(!a.title) - Number(!b.title)
     || compare(a.title ?? '', b.title ?? '')
     || compare(a.address, b.address))
+  text.sort((a, b) => compare(a.name, b.name))
+  return { links, text }
 }
 
 function compare(a: string, b: string): number {

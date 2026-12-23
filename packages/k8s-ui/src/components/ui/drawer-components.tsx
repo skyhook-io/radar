@@ -661,7 +661,8 @@ const A8R_TEXT_KEYS: Record<string, string> = {
 }
 
 // `https://grafana.example.com@other.example/` opens other.example, so the part
-// before the @ must not read as the destination.
+// before the @ must not read as the destination, and a link must not send
+// credentials it doesn't show.
 function addressWithoutUserInfo(url: URL): string {
   const shown = new URL(url)
   shown.username = ''
@@ -673,12 +674,13 @@ export function ExternalLinksSection({ data }: { data: any }) {
   const annotations = data.metadata?.annotations
   if (!annotations) return null
 
-  const links: Omit<ArgoCDExternalLink, 'address'>[] = argoCDExternalLinks(annotations)
-  const textProps: { label: string; value: string }[] = []
+  const argoCD = argoCDExternalLinks(annotations)
+  const links: Omit<ArgoCDExternalLink, 'address'>[] = [...argoCD.links]
+  const textProps: { key: string; label: string; value: string }[] = []
 
   for (const [key, label] of Object.entries(A8R_TEXT_KEYS)) {
     const val = annotations[key]?.trim()
-    if (val) textProps.push({ label, value: val })
+    if (val) textProps.push({ key, label, value: val })
   }
 
   // a8r.io allows a name here instead of an address, such as a chat channel.
@@ -687,16 +689,18 @@ export function ExternalLinksSection({ data }: { data: any }) {
     if (!val) continue
     const url = parseHttpUrl(val)
     if (url) links.push({ key, title: label, url })
-    else textProps.push({ label, value: val })
+    else textProps.push({ key, label, value: val })
   }
+
+  for (const { key, name, value } of argoCD.text) textProps.push({ key, label: name, value })
 
   if (links.length === 0 && textProps.length === 0) return null
 
   return (
     <Section title={`External Info (${links.length + textProps.length})`} icon={ExternalLink} defaultExpanded>
       <div className="space-y-2">
-        {textProps.map(({ label, value }) => (
-          <div key={label} className="text-sm break-words">
+        {textProps.map(({ key, label, value }) => (
+          <div key={key} className="text-sm break-words">
             <span className="text-theme-text-tertiary">{label}: </span>
             <span className="text-theme-text-primary">{value}</span>
           </div>
@@ -707,15 +711,15 @@ export function ExternalLinksSection({ data }: { data: any }) {
             <div key={key} className="text-sm">
               <Tooltip content={address}>
                 <a
-                  href={url.href}
+                  href={address}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="group inline-flex min-w-0 flex-wrap items-center gap-x-2 text-accent-text"
                 >
                   <span className="inline-flex min-w-0 max-w-full items-center gap-1">
-                    <span className="truncate group-hover:underline">{title ?? address}</span>
+                    <span className={clsx('group-hover:underline', title ? 'truncate' : 'break-all')}>{title ?? address}</span>
                     <ExternalLink className="w-3 h-3 shrink-0" aria-hidden />
-                  </span>
+                  </span>{' '}
                   {title && <span className="break-all text-xs text-theme-text-tertiary">{url.host}</span>}
                 </a>
               </Tooltip>

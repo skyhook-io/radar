@@ -3,7 +3,7 @@ import { argoCDExternalLinks } from './argocd-external-links'
 
 const P = 'link.argocd.argoproj.io/'
 const shown = (annotations: Record<string, string>) =>
-  argoCDExternalLinks(annotations).map(l => [l.title ?? l.url.href, l.url.href])
+  argoCDExternalLinks(annotations).links.map(l => [l.title ?? l.url.href, l.url.href])
 
 describe('argoCDExternalLinks', () => {
   it('reads url and title|url under any key with the prefix', () => {
@@ -41,22 +41,31 @@ describe('argoCDExternalLinks', () => {
     'example.com/foo',
     '/applications',
     'Title|',
-    '',
-  ])('drops %j', value => {
-    expect(argoCDExternalLinks({ [`${P}x`]: value })).toEqual([])
+    'https://example.com/retired|',
+    'https://example.com/?q=a|b',
+  ])('returns %j as text, never a link', value => {
+    expect(argoCDExternalLinks({ [`${P}x`]: value })).toEqual({ links: [], text: [{ key: `${P}x`, name: 'x', value: value.trim() }] })
+  })
+
+  it('ignores blank values', () => {
+    expect(argoCDExternalLinks({ [`${P}x`]: ' ' })).toEqual({ links: [], text: [] })
   })
 
   it('treats an empty title as untitled', () => {
     expect(shown({ [`${P}x`]: '|https://example.com/a' })).toEqual([['https://example.com/a', 'https://example.com/a']])
   })
 
+  it('treats a title that repeats the address as untitled', () => {
+    expect(argoCDExternalLinks({ [`${P}x`]: 'https://example.com/a|https://example.com/a' }).links[0].title).toBeUndefined()
+  })
+
   it('keeps an address that contains a pipe', () => {
     expect(shown({
       [`${P}x`]: 'Logs|https://logs.example.com/?q=a|b',
-      [`${P}y`]: 'https://logs.example.com/?q=c|d',
+      [`${P}y`]: 'https://logs.example.com/?q=c|d|e',
     })).toEqual([
       ['Logs', 'https://logs.example.com/?q=a|b'],
-      ['https://logs.example.com/?q=c|d', 'https://logs.example.com/?q=c|d'],
+      ['https://logs.example.com/?q=c|d|e', 'https://logs.example.com/?q=c|d|e'],
     ])
   })
 

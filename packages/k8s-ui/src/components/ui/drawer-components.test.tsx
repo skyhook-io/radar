@@ -748,9 +748,10 @@ describe('ExternalLinksSection', () => {
     expect(html).toContain('>runbooks.example.com<')
   })
 
-  it('names the host a link opens, not the user info before it', () => {
-    const { html } = render({ 'link.argocd.argoproj.io/x': 'https://grafana.example.com@other.example/login' })
+  it('drops user info from both the shown and the opened address', () => {
+    const { html, hrefs } = render({ 'link.argocd.argoproj.io/x': 'https://grafana.example.com@other.example/login' })
     expect(html).toContain('>https://other.example/login<')
+    expect(hrefs).toEqual(['https://other.example/login'])
   })
 
   it('shows a8r.io values that are not http(s) addresses as text', () => {
@@ -760,7 +761,9 @@ describe('ExternalLinksSection', () => {
     expect(html).toContain('javascript:alert(1)')
   })
 
-  it('renders nothing when the only annotation is an unsafe Argo CD link', () => {
-    expect(render({ 'link.argocd.argoproj.io/x': 'click me|javascript:alert(1)' }).html).toBe('')
+  it('shows an unsafe Argo CD value as text, without a link', () => {
+    const { html, hrefs } = render({ 'link.argocd.argoproj.io/x': 'click me|javascript:alert(1)' })
+    expect(hrefs).toEqual([])
+    expect(html).toContain('click me|javascript:alert(1)')
   })
 })
