@@ -86,6 +86,9 @@ describe('createViewMemory', () => {
     expect(createViewMemory('/api|ctx').sectionPath('timeline')).toBe('/timeline?activity=warnings')
     expect(createViewMemory('/api|other').sectionPath('timeline')).toBeUndefined()
 
+    for (const [key, value] of items) items.set(key, value + '&event=e1')
+    expect(createViewMemory('/api|ctx').sectionPath('timeline')).toBe('/timeline?activity=warnings')
+
     items.clear()
     expect(createViewMemory('/api|ctx').sectionPath('timeline')).toBeUndefined()
   })

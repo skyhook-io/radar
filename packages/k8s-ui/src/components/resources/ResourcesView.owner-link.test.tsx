@@ -38,7 +38,7 @@ afterEach(() => { act(() => root?.unmount()); host?.remove(); localStorage.clear
 const configMaps: APIResource = { ...kind, kind: 'ConfigMap', name: 'configmaps' }
 const settings = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'settings', namespace: 'shop', uid: 'cm' }, data: {} }
 
-async function show(plural: 'pods' | 'configmaps', search: string, onNavigate: (path: string, options?: { replace?: boolean }) => void = () => {}) {
+async function show(plural: 'pods' | 'configmaps', search: string, onNavigate: (path: string, options?: { replace?: boolean }) => void = () => {}, linkedPodNames?: ReadonlySet<string>) {
   window.history.replaceState(null, '', `/resources/${plural}${search}`)
   if (!host?.isConnected) { host = document.createElement('div'); document.body.append(host); root = createRoot(host) }
   await act(async () => root.render(
@@ -47,7 +47,7 @@ async function show(plural: 'pods' | 'configmaps', search: string, onNavigate: (
         <ResourcesView
           namespaces={['shop']} apiResources={[kind, configMaps]} resourceCounts={{ Pod: pods.length, ConfigMap: 1 }}
           selectedKindQuery={{ isLoading: false, data: plural === 'pods' ? pods : [settings], resourceName: plural, group: '' }}
-          locationPathname={`/resources/${plural}`} locationSearch={search} onNavigate={onNavigate}
+          locationPathname={`/resources/${plural}`} locationSearch={search} onNavigate={onNavigate} linkedPodNames={linkedPodNames}
         />
       </KeyboardShortcutProvider>
     </VirtuosoMockContext.Provider>,
@@ -85,6 +85,16 @@ describe('a workload link into the Pods list', () => {
     await show('configmaps', '')
     await show('pods', '?ownerKind=Deployment&ownerName=api&ownerNamespace=shop')
     expect(chip()).toBe('Deployment: shop/api')
+    expect(listed()).toEqual(shopApi)
+  })
+
+  it('lists the Pods the server names, whatever their owner is called', async () => {
+    const link = '?ownerKind=Deployment&ownerName=api&ownerNamespace=shop'
+    await show('pods', link, undefined, new Set(['api-standalone-eeeee', 'api-4c9d8b7f6d-fffff']))
+    expect(listed()).toEqual(['api-standalone-eeeee'])
+    await show('pods', link, undefined, new Set())
+    expect(listed()).toEqual([])
+    await show('pods', link)
     expect(listed()).toEqual(shopApi)
   })
 
