@@ -7,11 +7,27 @@ import { healthColors } from './resource-utils'
 // CERTIFICATE UTILITIES (cert-manager CRD)
 // ============================================================================
 
+// Matches how long the Issues engine waits before it reports a first issuance
+// (certificateFirstIssuanceGrace). One that takes longer is stuck.
+const FIRST_ISSUANCE_GRACE_MS = 5 * 60 * 1000
+
+export function isFirstCertificateIssuance(cert: any): boolean {
+  const { conditions = [], revision, failedIssuanceAttempts, lastFailureTime } = cert.status || {}
+  const ready = conditions.find((c: any) => c.type === 'Ready')
+  const issuing = conditions.find((c: any) => c.type === 'Issuing')
+  return ready?.status === 'False' && ready.reason === 'DoesNotExist' && issuing?.status !== 'False'
+    && !revision && !failedIssuanceAttempts && !lastFailureTime
+    && Date.now() - Date.parse(issuing?.lastTransitionTime || ready.lastTransitionTime) < FIRST_ISSUANCE_GRACE_MS
+}
+
 export function getCertificateStatus(cert: any): StatusBadge {
   const conditions = cert.status?.conditions || []
   const readyCond = conditions.find((c: any) => c.type === 'Ready')
   if (readyCond?.status === 'True') {
     return { text: 'Ready', color: healthColors.healthy, level: 'healthy' }
+  }
+  if (isFirstCertificateIssuance(cert)) {
+    return { text: 'Issuing', color: healthColors.degraded, level: 'degraded' }
   }
   if (readyCond?.status === 'False') {
     return { text: 'Not Ready', color: healthColors.unhealthy, level: 'unhealthy' }
@@ -61,9 +77,12 @@ export function getCertificateRequestStatus(cr: any): StatusBadge {
   const conditions = cr.status?.conditions || []
   const denied = conditions.find((c: any) => c.type === 'Denied' && c.status === 'True')
   if (denied) return { text: 'Denied', color: healthColors.unhealthy, level: 'unhealthy' }
+  const invalid = conditions.find((c: any) => c.type === 'InvalidRequest' && c.status === 'True')
+  if (invalid) return { text: 'Invalid', color: healthColors.unhealthy, level: 'unhealthy' }
 
   const ready = conditions.find((c: any) => c.type === 'Ready')
   if (ready?.status === 'True') return { text: 'Issued', color: healthColors.healthy, level: 'healthy' }
+  if (ready?.status === 'False' && ready.reason === 'Pending') return { text: 'Pending', color: healthColors.degraded, level: 'degraded' }
   if (ready?.status === 'False') return { text: ready.reason || 'Failed', color: healthColors.unhealthy, level: 'unhealthy' }
 
   const approved = conditions.find((c: any) => c.type === 'Approved' && c.status === 'True')

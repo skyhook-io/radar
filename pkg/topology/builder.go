@@ -5828,6 +5828,12 @@ func extractGenericStatus(resource *unstructured.Unstructured) HealthStatus {
 		for _, c := range conditions {
 			if cond, ok := c.(map[string]any); ok {
 				condType, _ := cond["type"].(string)
+				if condType == "NotReady" && cond["status"] == "True" {
+					if phase, _, _ := unstructured.NestedString(status, "phase"); strings.EqualFold(phase, "failed") || strings.EqualFold(phase, "error") {
+						return StatusUnhealthy
+					}
+					return StatusDegraded
+				}
 				if condType == "Ready" || condType == "Available" || condType == "Succeeded" {
 					switch cond["status"] {
 					case "True":
