@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
 import { setApiBase } from '../../api/config'
-import { NavCustomizationProvider } from '../../context/NavCustomization'
+import { NavCustomizationProvider, type DisabledFeature } from '../../context/NavCustomization'
 import { PrometheusCharts } from './PrometheusCharts'
 import { PrometheusChartsGrid } from './PrometheusChartsGrid'
 
@@ -58,20 +58,21 @@ async function mount(view: 'grid' | 'drawer', opts: { resource?: unknown; kind?:
   const host = document.createElement('div')
   const root = createRoot(host)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  await act(async () => {
+  const render = (next: { resource?: unknown; disabledFeatures?: DisabledFeature[] } = {}) => act(async () => {
     root.render(
       <MemoryRouter>
-        <NavCustomizationProvider value={undefined}>
+        <NavCustomizationProvider value={{ disabledFeatures: next.disabledFeatures }}>
           <QueryClientProvider client={client}>
-            <Charts kind={kind} namespace={kind === 'Node' ? '' : 'ml'} name="trainer" resource={opts.resource ?? gpuDeployment} {...(view === 'drawer' && { showEmptyState: true })} />
+            <Charts kind={kind} namespace={kind === 'Node' ? '' : 'ml'} name="trainer" resource={next.resource ?? opts.resource ?? gpuDeployment} {...(view === 'drawer' && { showEmptyState: true })} />
           </QueryClientProvider>
         </NavCustomizationProvider>
       </MemoryRouter>,
     )
   })
+  await render()
   await vi.waitFor(() => expect(resourceReads).toBeGreaterThan(0))
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
-  return { host, client, gpuRequests, unmount: () => { act(() => root.unmount()); client.clear() } }
+  return { host, client, render, gpuRequests, unmount: () => { act(() => root.unmount()); client.clear() } }
 }
 
 it('the full page asks for replaced Pods and says which Pods the charts cover', async () => {
@@ -271,13 +272,12 @@ it('a failed refresh does not claim the failed charts cover the workload history
 })
 
 it.each([
-  ['prometheus_unavailable', 'GPU telemetry query timed out.'],
-  ['access_denied', 'GPU telemetry query timed out.'],
-  ['scope_unprovable', 'More than one cluster writes to this store.'],
-])('%s is explained on the Node page, and left to the GPU activity strip elsewhere', async (status, text) => {
+  'prometheus_unavailable',
+  'access_denied',
+])('%s is explained on the Node page, and left to the GPU activity strip elsewhere', async (status) => {
   const node = await mount('grid', { ...gpuNode, gpu: () => json(failed(status)) })
   try {
-    expect(node.host.textContent!.split(text)).toHaveLength(3)
+    expect(node.host.textContent!.split('GPU telemetry query timed out.')).toHaveLength(3)
     expect(chartTitles(node.host)).toEqual(['CPU', 'Memory', 'GPU compute', 'GPU memory', 'Disk'])
   } finally {
     node.unmount()
@@ -292,6 +292,70 @@ it.each([
     }
   }
 })
+
+it.each([
+  ['a workload', {}],
+  ['a Node', gpuNode],
+])('a range whose cluster cannot be proven says so in both charts of %s', async (_, opts) => {
+  const m = await mount('grid', { ...opts, gpu: () => json(failed('scope_unprovable')) })
+  try {
+    expect(chartTitles(m.host)).toEqual(expect.arrayContaining(['GPU compute', 'GPU memory']))
+    expect(m.host.querySelectorAll('[data-cluster-scope="several_clusters"]')).toHaveLength(2)
+    expect(m.host.textContent).toContain('More than one cluster writes to this store.')
+    expect(m.host.textContent).not.toContain('Could not read GPU history')
+    expect(m.host.querySelector('[aria-label="GPU over time"]')?.textContent ?? '').not.toContain('Workload history')
+  } finally {
+    m.unmount()
+  }
+})
+
+it.each([
+  ['a workload', {}],
+  ['a Node', gpuNode],
+])('the drawer of %s says the cluster of a range cannot be proven', async (_, opts) => {
+  const m = await mount('drawer', { ...opts, gpu: () => json(failed('scope_unprovable')) })
+  try {
+    const tab = [...m.host.querySelectorAll('button')].find((button) => button.textContent === 'GPU memory')
+    expect(tab).toBeDefined()
+    await act(async () => { tab!.click() })
+    expect(m.host.querySelectorAll('[data-cluster-scope="several_clusters"]')).toHaveLength(1)
+  } finally {
+    m.unmount()
+  }
+})
+
+it('a failed refresh after an unproven cluster reports the failure', async () => {
+  let fail = false
+  const m = await mount('grid', { gpu: () => json(failed(fail ? 'query_failed' : 'scope_unprovable')) })
+  try {
+    fail = true
+    await act(async () => { await m.client.refetchQueries({ queryKey: ['gpu-history'] }) })
+    await vi.waitFor(() => expect(m.host.textContent).toContain('Could not read GPU history'))
+    expect(m.host.querySelector('[data-cluster-scope]')).toBeNull()
+  } finally {
+    m.unmount()
+  }
+})
+
+it.each([
+  ['the host turns GPUs off', { disabledFeatures: ['gpus' as const] }],
+  ['the workload stops requesting GPUs', { resource: workload({ cpu: '1' }) }],
+])('loaded or failed GPU charts go away when %s', async (_, change) => {
+  for (const view of ['grid', 'drawer'] as const) {
+    for (const body of [answer(), failed()]) {
+      const m = await mount(view, { gpu: () => json(body) })
+      try {
+        await vi.waitFor(() => expect(m.host.textContent).toContain('GPU compute'), 4000)
+        if (view === 'drawer') await act(async () => { [...m.host.querySelectorAll('button')].find((button) => button.textContent === 'GPU compute')!.click() })
+        await m.render(change)
+        expect(m.host.textContent).not.toContain('GPU')
+        if (view === 'drawer') expect(m.host.querySelector('button[aria-pressed="true"]')?.textContent).toBe('CPU')
+      } finally {
+        m.unmount()
+      }
+    }
+  }
+}, 10_000)
 
 it.each(['no_dcgm_series', 'no_series_for_target', 'no_gpu_requested'])('%s leaves the Node page without GPU charts', async (status) => {
   const m = await mount('grid', { ...gpuNode, gpu: () => json(failed(status)) })

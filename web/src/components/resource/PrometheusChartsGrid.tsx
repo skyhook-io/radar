@@ -213,7 +213,7 @@ export function PrometheusChartsGrid({
   }
   const disk = hasDisk ? findCategory("filesystem") : undefined;
   const gpuPanels = gpu.panels.map((panel) => (
-    <GPUHistoryChartPanel key={`gpu-${panel.metric}`} panel={panel} data={gpu.data} loading={gpu.loading} error={gpu.error} />
+    <GPUHistoryChartPanel key={`gpu-${panel.metric}`} panel={panel} data={gpu.data} scopeWithheld={gpu.scopeWithheld} loading={gpu.loading} error={gpu.error} />
   ));
   const chartPanels = disk ? [...primaryCats, { def: disk }] : primaryCats;
   const renderPanel = ({ def, refLines }: { def: CategoryDef; refLines?: ReferenceLine[] }) => (
@@ -241,7 +241,7 @@ export function PrometheusChartsGrid({
           gpuCharts={gpuPanels.length > 0 && <section aria-label="GPU over time">
             <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h3 className="text-sm font-semibold text-theme-text-primary">GPU</h3>
-              {!gpu.loading && !gpu.error && <HistoryNotice scope={gpu.data?.history} note={previousPodsSharingNote(gpu.data)} />}
+              {!gpu.loading && !gpu.error && !gpu.scopeWithheld && <HistoryNotice scope={gpu.data?.history} note={previousPodsSharingNote(gpu.data)} />}
             </div>
             <div className="metrics-chart-grid">{gpuPanels}</div>
           </section>}
@@ -416,9 +416,10 @@ function MetricsPanel({
   );
 }
 
-function GPUHistoryChartPanel({ panel, data, loading, error }: {
+function GPUHistoryChartPanel({ panel, data, scopeWithheld, loading, error }: {
   panel: GPUHistoryPanel;
   data: ReturnType<typeof useGPUHistory>["data"];
+  scopeWithheld: ReturnType<typeof useGPUHistory>["scopeWithheld"];
   loading: boolean;
   error: Error | null;
 }) {
@@ -433,7 +434,7 @@ function GPUHistoryChartPanel({ panel, data, loading, error }: {
         {!loading && !error && <GPUHistoryLatest chart={chart} />}
       </header>
       {loading ? <PanelLoading />
-        : error && isClusterScopeWithheld(data?.clusterScope) ? <ClusterScopeNote scope={data.clusterScope} />
+        : scopeWithheld ? <ClusterScopeNote scope={scopeWithheld} />
         : error ? <PanelError title="Could not read GPU history" message={error.message} />
         : chart && data && <GPUHistoryPlot panel={panel} chart={chart} data={data} layout="dashboard" />}
     </section>

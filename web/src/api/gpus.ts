@@ -603,15 +603,17 @@ export function useGPUHistoryTelemetry(
     ? `/prometheus/gpu/nodes/${encodeURIComponent(name)}`
     : `/prometheus/gpu/workloads/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`
   const params = new URLSearchParams({ range, ...(previousPods && { previousPods: 'true' }) })
-  return useQuery<GPUTelemetryResponse>({
+  const supported = gpusEnabled && support === 'supported'
+  const query = useQuery<GPUTelemetryResponse>({
     queryKey: ['gpu-history', base, path, previousPods, range, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchGPUTelemetry(`${path}?${params}`, signal, base)),
-    enabled: enabled && gpusEnabled && support === 'supported',
+    enabled: enabled && supported,
     staleTime: 30_000,
     refetchInterval: 60_000,
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === base && prevQuery?.queryKey[2] === path ? prev : undefined),
     retry: shouldRetryRadarQuery,
   })
+  return { ...query, supported }
 }
 
 // The efficiency advisory: read whenever the connected Radar advertises the

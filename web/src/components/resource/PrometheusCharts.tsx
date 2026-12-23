@@ -1,6 +1,7 @@
 import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from '../../api/prometheusCharts'
 import { useState, useMemo } from 'react'
 import { PaneLoader } from '@skyhook-io/k8s-ui/components/ui/PaneLoader'
+import { ClusterScopeNote } from '@skyhook-io/k8s-ui/components/ui/ClusterScopeNote'
 import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
 import { Loader2 } from 'lucide-react'
 import {
@@ -145,6 +146,7 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
     label: panel.label,
     content: gpu.loading ? <PaneLoader label="Loading metrics…" className="min-h-[240px]" />
       : gpu.error ? <p role="alert" className={`text-xs ${SEVERITY_TEXT.error}`}>Could not read GPU history: {gpu.error.message}</p>
+      : gpu.scopeWithheld ? <ClusterScopeNote scope={gpu.scopeWithheld} />
       : panel.chart && gpu.data && (
         <div className="space-y-4">
           <div className="flex items-baseline gap-3 text-xs text-theme-text-tertiary">

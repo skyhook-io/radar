@@ -1,4 +1,5 @@
 import { AreaChart, SeriesLegend, describePodCoverage, formatMetricValue } from '@skyhook-io/k8s-ui/components/charts'
+import { isClusterScopeWithheld, type ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { GPUTelemetryResponse } from '@skyhook-io/k8s-ui/types/gpu-telemetry'
 import { nodeHasDcgmGpuSignals, workloadRequestsDcgmGpu } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { useGPUHistoryTelemetry } from '../../api/gpus'
@@ -18,7 +19,7 @@ const PANELS: Omit<GPUHistoryPanel, 'chart'>[] = [
   { metric: 'memory', label: 'GPU memory', color: '#f472b6', fillColor: '#f472b622' },
 ]
 
-const UNREAD_STATES = new Set(['prometheus_unavailable', 'access_denied', 'scope_unprovable'])
+const UNREAD_STATES = new Set(['prometheus_unavailable', 'access_denied'])
 
 /** GPU charts over time for a GPU Node or a workload that requests GPUs; no panels, and no request, for anything else. */
 export function useGPUHistory({ kind, namespace, name, resource, range, enabled, previousPods = false, explainUnread = false }: {
@@ -31,19 +32,29 @@ export function useGPUHistory({ kind, namespace, name, resource, range, enabled,
   previousPods?: boolean
   /** No GPU activity strip on this screen says why there are no readings, so the panels do. */
   explainUnread?: boolean
-}) {
+}): {
+  data?: GPUTelemetryResponse
+  scopeWithheld?: ClusterScope
+  loading: boolean
+  error: Error | null
+  panels: GPUHistoryPanel[]
+} {
   const hasGpu = kind === 'Node' ? nodeHasDcgmGpuSignals(resource) : workloadRequestsDcgmGpu(resource)
   const query = useGPUHistoryTelemetry({ kind, namespace, name, range, previousPods }, enabled && hasGpu)
+  if (!hasGpu || !query.supported) return { panels: [], loading: false, error: null }
   const panels = PANELS.map((panel) => ({ ...panel, chart: gpuHistoryChart(query.data, panel.metric) }))
   // A retry clears the error of a read that never succeeded.
   const retrying = (query.isLoading || query.isPlaceholderData) && query.errorUpdateCount > 0
   const unread = explainUnread && UNREAD_STATES.has(query.data?.status ?? '')
+  // Checked over the whole range, so the strip's current reading can be fine when this is not.
+  const scopeWithheld = !query.error && isClusterScopeWithheld(query.data?.clusterScope) ? query.data.clusterScope : undefined
   return {
     data: query.data,
+    scopeWithheld,
     // The placeholder is the previous range's answer: it only says which charts to expect.
     loading: query.isPlaceholderData || retrying,
     error: query.isPlaceholderData ? null : query.error ?? (unread ? new Error(query.data?.reason) : null),
-    panels: retrying || unread || query.error ? panels : panels.filter((panel) => panel.chart),
+    panels: retrying || unread || scopeWithheld || query.error ? panels : panels.filter((panel) => panel.chart),
   }
 }
 
