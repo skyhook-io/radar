@@ -243,6 +243,13 @@ func TestGradeWorkloadWithPods_RetriedCompletedJobAndCronJob(t *testing.T) {
 			t.Fatalf("CronJob with healthy active Job = %+v, want neutral", got)
 		}
 	})
+	t.Run("latest run has no Pod", func(t *testing.T) {
+		job := &batchv1.Job{Status: batchv1.JobStatus{StartTime: &metav1.Time{Time: now.Add(-time.Hour)}}}
+		got := GradeCronJobWithJobs(cj, []*batchv1.Job{job}, nil, now)
+		if got != (WorkloadGrade{Level: LevelDegraded, Reason: "NoActivePods"}) {
+			t.Fatalf("CronJob with stalled latest Job = %+v, want degraded/NoActivePods", got)
+		}
+	})
 	gotCJ := GradeCronJobWithJobs(cj, []*batchv1.Job{completedJob}, map[types.UID][]*corev1.Pod{"j-1": {failedPod, succeededPod}}, now)
 	if gotCJ.Level != LevelNeutral {
 		t.Fatalf("CronJob with completed retried Job = %+v, want neutral", gotCJ)
@@ -393,6 +400,90 @@ func TestGradeSeparatesStartupFromFailure(t *testing.T) {
 		}
 		return r
 	}
+	argoReplicaFailure := func(phase string, available, updated int64, status string) *unstructured.Unstructured {
+		r := argo(old, phase, available)
+		r.Object["status"].(map[string]any)["updatedReplicas"] = updated
+		r.Object["status"].(map[string]any)["conditions"] = []any{
+			map[string]any{"type": "ReplicaFailure", "status": status, "reason": "FailedCreate"},
+		}
+		return r
+	}
+	startedJob := func(active, succeeded, failed int32) *batchv1.Job {
+		return &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(now.Add(-2 * old))},
+			Spec:       batchv1.JobSpec{Completions: i32(2)},
+			Status: batchv1.JobStatus{
+				StartTime: &metav1.Time{Time: now.Add(-old)}, Active: active, Succeeded: succeeded, Failed: failed,
+			},
+		}
+	}
+	finishedPod := func(phase corev1.PodPhase, finishedAgo time.Duration) *corev1.Pod {
+		return pod(old, false, func(p *corev1.Pod) {
+			p.Status.Phase = phase
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(now.Add(-finishedAgo))},
+			}}}
+		})
+	}
+	condition := func(kind corev1.PodConditionType, status corev1.ConditionStatus, age time.Duration) corev1.PodCondition {
+		return corev1.PodCondition{Type: kind, Status: status, LastTransitionTime: metav1.NewTime(now.Add(-age))}
+	}
+	waitingPod := func(age time.Duration, conditions ...corev1.PodCondition) *corev1.Pod {
+		return pod(age, false, func(p *corev1.Pod) {
+			p.Spec.NodeName = "worker"
+			p.Status.Phase = corev1.PodPending
+			p.Status.Conditions = conditions
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"},
+			}}}
+		})
+	}
+	suspended := startedJob(0, 0, 1)
+	suspend := true
+	suspended.Spec.Suspend = &suspend
+	paused := startedJob(0, 0, 1)
+	paused.Spec.Parallelism = i32(0)
+	initRunning := waitingPod(old)
+	initRunning.Spec.InitContainers = []corev1.Container{{Name: "init"}}
+	initRunning.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: "init", State: corev1.ContainerState{
+		Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now.Add(-30 * time.Minute))},
+	}}}
+	initRunning.Status.ContainerStatuses[0].State.Waiting.Reason = "PodInitializing"
+	initFinished := initRunning.DeepCopy()
+	initFinished.Status.InitContainerStatuses[0].State = corev1.ContainerState{
+		Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(now.Add(-recent))},
+	}
+	initFinished.Status.ContainerStatuses[0].State.Waiting.Reason = "ContainerCreating"
+	initPulling := initRunning.DeepCopy()
+	initPulling.Status.Conditions = []corev1.PodCondition{condition(corev1.PodReadyToStartContainers, corev1.ConditionTrue, old)}
+	initPulling.Status.InitContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}
+	initBlocked := initPulling.DeepCopy()
+	initBlocked.Status.Conditions[0].Status = corev1.ConditionFalse
+	sidecar := initRunning.DeepCopy()
+	sidecarPolicy := corev1.ContainerRestartPolicyAlways
+	started := true
+	sidecar.Spec.InitContainers[0].RestartPolicy = &sidecarPolicy
+	sidecar.Status.InitContainerStatuses[0].Started = &started
+	sidecar.Status.ContainerStatuses[0].State.Waiting.Reason = "ContainerCreating"
+	gated := pod(old, false, func(p *corev1.Pod) {
+		p.Status.Phase = corev1.PodPending
+		p.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "example.com/admission"}}
+	})
+	notStarted := startedJob(0, 0, 0)
+	notStarted.Status.StartTime = nil
+	resumed := startedJob(0, 0, 1)
+	resumed.Status.StartTime = &metav1.Time{Time: now.Add(-recent)}
+	backingOff := startedJob(0, 0, 7)
+	backingOff.Spec.BackoffLimit = i32(10)
+	var attempts []*corev1.Pod
+	for _, minutesAgo := range []time.Duration{23, 22, 21, 20, 18, 15, 9} {
+		p := finishedPod(corev1.PodFailed, minutesAgo*time.Minute)
+		p.CreationTimestamp = metav1.NewTime(now.Add(-minutesAgo*time.Minute - 5*time.Second))
+		attempts = append(attempts, p)
+	}
+	orphan := pod(old, true, failed)
+	orphan.Status.Conditions = append(orphan.Status.Conditions, condition(corev1.DisruptionTarget, corev1.ConditionTrue, recent))
+	running := startedJob(1, 0, 0)
 
 	for _, tt := range []struct {
 		name        string
@@ -438,6 +529,34 @@ func TestGradeSeparatesStartupFromFailure(t *testing.T) {
 		{"DaemonSet no controller acted on", unseenDaemonSet(old), nil, LevelUnhealthy, "NoneReady", false},
 		{"Job waiting for a node", job, []*corev1.Pod{pod(recent, false, unschedulable)}, LevelNeutral, "Running", true},
 		{"Job that can't be scheduled", job, []*corev1.Pod{pod(old, false, unschedulable)}, LevelUnhealthy, corev1.PodReasonUnschedulable, false},
+		{"Argo rejected Pods with old revision serving", argoReplicaFailure("Progressing", 3, 0, "True"), nil, LevelDegraded, "FailedCreate", false},
+		{"Argo rejected Pods with nothing serving", argoReplicaFailure("Progressing", 0, 0, "True"), nil, LevelUnhealthy, "FailedCreate", false},
+		{"Argo failure condition no longer true", argoReplicaFailure("Progressing", 3, 1, "False"), nil, LevelHealthy, "", true},
+		{"Argo recovered with old ReplicaSet failure", argoReplicaFailure("Progressing", 3, 3, "True"), nil, LevelHealthy, "", true},
+		{"Job replacement missing after a success", startedJob(0, 1, 0), []*corev1.Pod{finishedPod(corev1.PodSucceeded, 20*time.Minute)}, LevelDegraded, "NoActivePods", false},
+		{"Job retry never created", startedJob(0, 0, 1), []*corev1.Pod{finishedPod(corev1.PodFailed, 20*time.Minute)}, LevelDegraded, "NoActivePods", false},
+		{"Job first Pod never created", startedJob(0, 0, 0), []*corev1.Pod{}, LevelDegraded, "NoActivePods", false},
+		{"Job still backing off from last failure", backingOff, attempts, LevelNeutral, "Retrying", true},
+		{"Job with finished Pod deleted", startedJob(0, 1, 0), []*corev1.Pod{}, LevelNeutral, "Running", true},
+		{"Job with unreadable Pods", startedJob(0, 0, 1), nil, LevelNeutral, "Retrying", true},
+		{"Job missing one counted attempt", startedJob(0, 1, 1), []*corev1.Pod{finishedPod(corev1.PodSucceeded, 20*time.Minute)}, LevelNeutral, "Retrying", true},
+		{"Job Pod just failed before starting", startedJob(0, 0, 1), []*corev1.Pod{pod(recent, false, failed)}, LevelNeutral, "Retrying", true},
+		{"Job Pod just marked orphaned", startedJob(0, 0, 1), []*corev1.Pod{orphan}, LevelNeutral, "Retrying", true},
+		{"Job retry just resumed", resumed, []*corev1.Pod{finishedPod(corev1.PodFailed, 20*time.Minute)}, LevelNeutral, "Retrying", true},
+		{"Job never picked up by controller but has a visible Pod", notStarted, []*corev1.Pod{sidecar}, LevelUnknown, "", false},
+		{"Job suspended", suspended, nil, LevelNeutral, "Suspended", false},
+		{"Job parallelism zero", paused, nil, LevelNeutral, "Paused", false},
+		{"Job Pod sandbox still blocked", running, []*corev1.Pod{waitingPod(old, condition(corev1.PodReadyToStartContainers, corev1.ConditionFalse, old))}, LevelDegraded, "ContainerCreating", false},
+		{"Job Pod sandbox ready during slow pull", running, []*corev1.Pod{waitingPod(old, condition(corev1.PodReadyToStartContainers, corev1.ConditionTrue, old))}, LevelNeutral, "Running", true},
+		{"Job init container during slow pull", running, []*corev1.Pod{initPulling}, LevelNeutral, "Running", true},
+		{"Job init container with sandbox still blocked", running, []*corev1.Pod{initBlocked}, LevelDegraded, "PodInitializing", false},
+		{"Job Pod stuck beside a started native sidecar without sandbox status", running, []*corev1.Pod{sidecar}, LevelDegraded, "ContainerCreating", false},
+		{"Job Pod inside startup grace", running, []*corev1.Pod{waitingPod(recent)}, LevelNeutral, "Running", true},
+		{"Job Pod just scheduled after a gate", running, []*corev1.Pod{waitingPod(old, condition(corev1.PodScheduled, corev1.ConditionTrue, recent))}, LevelNeutral, "Running", true},
+		{"Job Pod just initialized", running, []*corev1.Pod{waitingPod(old, condition(corev1.PodInitialized, corev1.ConditionTrue, recent))}, LevelNeutral, "Running", true},
+		{"Job Pod just finished a long init container", running, []*corev1.Pod{initFinished}, LevelNeutral, "Running", true},
+		{"Job with long-running init container", running, []*corev1.Pod{initRunning}, LevelNeutral, "Running", true},
+		{"Job with a gated Pod", running, []*corev1.Pod{gated}, LevelNeutral, "Running", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := GradeWorkloadWithPods(tt.obj, tt.pods, now)
