@@ -113,7 +113,7 @@ func TestDesktopIsOfferedOnlyAReleaseItCanInstall(t *testing.T) {
 		{name: "checksums not uploaded yet", current: "1.24.1", goos: "linux", goarch: "amd64", latest: fullRelease("v1.24.2", desktopChecksums), list: older, want: "1.24.1", listCalls: 1},
 		{name: "file still uploading", current: "1.24.1", goos: "darwin", goarch: "arm64", latest: uploading, list: older, want: "1.24.1", listCalls: 1},
 		{name: "AppImage missing", current: "1.24.0", goos: "linux", goarch: "amd64", manual: "appimage", latest: fullRelease("v1.24.2", "AppImage"), list: older, want: "1.24.1", offered: true, listCalls: 1},
-		{name: "AppImage does not need the tarball", current: "1.24.1", goos: "linux", goarch: "amd64", manual: "appimage", latest: fullRelease("v1.24.2", "tar.gz"), want: "1.24.2", offered: true},
+		{name: "AppImage needs only its own file", current: "1.24.1", goos: "linux", goarch: "amd64", manual: "appimage", latest: fullRelease("v1.24.2", "tar.gz", desktopChecksums), want: "1.24.2", offered: true},
 		{name: "package install with only one package", current: "1.24.0", goos: "linux", goarch: "amd64", manual: "package", latest: fullRelease("v1.24.2", ".rpm"), list: older, want: "1.24.1", offered: true, listCalls: 1},
 		{name: "prereleases and drafts are not offered", current: "1.24.1", goos: "darwin", goarch: "arm64", latest: cliRelease("v1.24.2"), list: append([]*githubRelease{prerelease, draft}, older...), want: "1.24.1", listCalls: 1},
 		{name: "a release above Latest is not offered", current: "1.24.0", goos: "darwin", goarch: "arm64", latest: cliRelease("v1.24.2"), list: append([]*githubRelease{fullRelease("v1.25.0")}, older...), want: "1.24.1", offered: true, listCalls: 1},

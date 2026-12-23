@@ -410,17 +410,13 @@ func fetchLatestRelease(ctx context.Context, options checkOptions) *UpdateInfo {
 
 	latest := &release
 	if method == InstallDesktop && !IsDevelopmentBuild() {
-		// Files matter only for a release that would be offered.
-		if newer, err := isNewerVersion(release.TagName, Current); err == nil && newer {
-			latest, err = newestDesktopRelease(ctx, &release)
-			if err != nil {
-				result.Error = fmt.Sprintf("%s has no download for this desktop app yet, and looking for an earlier release failed: %v", release.TagName, err)
-				log.Printf("[version] %s", result.Error)
-				return result
-			}
-			if latest == nil {
-				return result
-			}
+		if latest, err = newestDesktopRelease(ctx, &release); err != nil {
+			result.Error = err.Error()
+			log.Printf("[version] %s", result.Error)
+			return result
+		}
+		if latest == nil {
+			return result
 		}
 	}
 

@@ -68,13 +68,17 @@ func FetchDesktopUpdate(ctx context.Context) (*githubRelease, *githubAsset, erro
 }
 
 // newestDesktopRelease returns latest when this desktop install can update to
-// it. A release is published with its CLI files first and its desktop files
+// it, or when it isn't newer than the running version anyway. A release is published with its CLI files first and its desktop files
 // minutes later, or never when a desktop build fails; until then it returns the
 // newest earlier stable release this install can use, or nil when there is none.
 // Nothing above latest is considered, so moving GitHub's "Latest" mark back to
 // an older release withdraws the newer one.
 func newestDesktopRelease(ctx context.Context, latest *githubRelease) (*githubRelease, error) {
-	if hasDesktopBuild(latest) {
+	newer, err := isNewerVersion(latest.TagName, Current)
+	if err != nil {
+		return nil, fmt.Errorf("version comparison failed: %w", err)
+	}
+	if !newer || hasDesktopBuild(latest) {
 		return latest, nil
 	}
 	limit, err := semver.NewVersion(latest.TagName)
@@ -84,7 +88,7 @@ func newestDesktopRelease(ctx context.Context, latest *githubRelease) (*githubRe
 
 	var releases []githubRelease
 	if err := getGitHubJSON(ctx, githubListURL, &releases); err != nil {
-		return nil, fmt.Errorf("list releases: %w", err)
+		return nil, fmt.Errorf("%s has no download for this desktop app yet, and looking for an earlier release failed: %w", latest.TagName, err)
 	}
 	var best *githubRelease
 	var bestVersion *semver.Version
@@ -110,11 +114,6 @@ func newestDesktopRelease(ctx context.Context, latest *githubRelease) (*githubRe
 // hasDesktopBuild reports whether release has the files this desktop install
 // updates with (see UpdateInfo.ManualUpdate).
 func hasDesktopBuild(release *githubRelease) bool {
-	// Uploaded after every other desktop file, and the updater can't verify a
-	// download without it.
-	if release.asset(desktopChecksums) == nil {
-		return false
-	}
 	linuxFile := func(ext string) bool {
 		return release.asset(desktopAssetName(release.TagName, desktopPlatform.os, desktopPlatform.arch, ext)) != nil
 	}
@@ -125,7 +124,9 @@ func hasDesktopBuild(release *githubRelease) bool {
 		// Radar doesn't know which of the two it was installed from.
 		return linuxFile("deb") && linuxFile("rpm")
 	default:
-		return FindDesktopAsset(release, desktopPlatform.os, desktopPlatform.arch) != nil
+		// The updater can't verify a download without the checksums, which are
+		// uploaded last.
+		return FindDesktopAsset(release, desktopPlatform.os, desktopPlatform.arch) != nil && release.asset(desktopChecksums) != nil
 	}
 }
 

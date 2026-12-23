@@ -191,7 +191,9 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
 
   // Shared in-cluster viewers get a persistent Home notice instead of a
   // floating action prompt they may not be able to act on.
-  const available = !!versionInfo?.updateAvailable && deploymentMode !== undefined && deploymentMode !== 'cloud'
+  // A download in hand stays on screen even if a later check fails or offers nothing.
+  const inHand = updateStatus?.state === 'downloading' || updateStatus?.state === 'ready' || updateStatus?.state === 'applying'
+  const available = (!!versionInfo?.updateAvailable || inHand) && deploymentMode !== undefined && deploymentMode !== 'cloud'
   const show = available && deploymentMode !== 'in-cluster' && (inSettings ? expanded : !dismissed && !launchHoldsCorner && !usagePromptShowing)
   // Presence outlives `show` by the menu exit so a dismiss fades the chip out
   // instead of snapping it away; the enter runs the same transition in reverse.
@@ -209,7 +211,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
 
   // A newer release can become installable between the offer and the click, so
   // once the download has picked one, name that.
-  const targetVersion = ((effectiveState === 'downloading' || effectiveState === 'ready' || effectiveState === 'applying') && updateStatus?.version) || versionInfo.latestVersion
+  const targetVersion = (inHand && updateStatus?.version) || versionInfo.latestVersion
 
   const panel = shouldRender && (
     <div

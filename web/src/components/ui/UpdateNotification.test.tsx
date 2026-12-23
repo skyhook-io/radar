@@ -6,6 +6,7 @@ let deploymentMode = 'local'
 let installMethod = 'direct'
 let manualUpdate: 'appimage' | 'package' | 'download' | undefined
 let applied = false
+let updateAvailable = true
 let updateStatus: { state: string; version?: string } | undefined
 
 vi.mock('../../api/client', () => ({
@@ -14,7 +15,7 @@ vi.mock('../../api/client', () => ({
     data: {
       currentVersion: '1.2.3',
       latestVersion: '1.3.0',
-      updateAvailable: true,
+      updateAvailable,
       installMethod,
       manualUpdate,
       releaseUrl: 'https://github.com/skyhook-io/radar/releases/tag/v1.3.0',
@@ -46,6 +47,7 @@ describe('UpdateNotification', () => {
     installMethod = 'direct'
     manualUpdate = undefined
     applied = false
+    updateAvailable = true
     updateStatus = undefined
   })
 
@@ -86,6 +88,13 @@ describe('UpdateNotification', () => {
     const html = renderNotification()
     expect(html).toContain('1.3.1')
     expect(html).not.toContain('1.3.0')
+  })
+
+  it('keeps the restart button for a finished download when a later check offers nothing', () => {
+    installMethod = 'desktop'
+    updateAvailable = false
+    updateStatus = { state: 'ready', version: '1.3.0' }
+    expect(renderNotification()).toContain('Restart Now')
   })
 
   it('suppresses the update popup for shared in-cluster viewers', () => {

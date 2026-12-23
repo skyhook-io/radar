@@ -75,6 +75,7 @@ func (u *Updater) StartDownload(parentCtx context.Context) error {
 
 	u.state = StateDownloading
 	u.progress = 0
+	u.version = ""
 	u.err = nil
 	u.assetPath = ""
 
