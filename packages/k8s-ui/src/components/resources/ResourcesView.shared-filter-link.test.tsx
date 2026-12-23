@@ -79,14 +79,36 @@ it.each([
 })
 
 it('drops the column with its filter, and leaves the saved columns alone', () => {
-  const saved = JSON.stringify({ visible: ['name', 'age'], widths: {}, known: ['name', 'namespace', 'age'], custom: [], pinned: [], hidden: [] })
-  localStorage.setItem('radar-columns-configmaps', saved)
+  const saved = { visible: ['name', 'age'], widths: { name: 333 }, custom: [], pinned: ['name'] }
+  localStorage.setItem('radar-columns-configmaps', JSON.stringify({ ...saved, known: ['name', 'namespace', 'keys', 'size', 'age'], hidden: [], widthsVersion: 2, kept: [] }))
   open(serializeColumnFilters({ 'label:team': ['web'] }))
   expect(headers()).toContain('label:team')
   click(button('Label team: web')!)
   expect(rows()).toHaveLength(3)
-  expect(headers()).not.toContain('label:team')
-  expect(settings() ?? '').not.toContain('label:team')
+  expect(headers()).toEqual(['name', 'age'])
+  expect(JSON.parse(settings()!)).toMatchObject(saved)
+  expect(settings()).not.toContain('label:team')
+})
+
+it('puts the column after the name and any pinned columns, and in its normal place once kept', () => {
+  const saved = { visible: ['name', 'namespace', 'keys', 'size', 'age'], widths: {}, custom: [], pinned: ['name', 'size'], known: ['name', 'namespace', 'keys', 'size', 'age'], hidden: [], widthsVersion: 2, kept: [] }
+  localStorage.setItem('radar-columns-configmaps', JSON.stringify(saved))
+  open(serializeColumnFilters({ 'label:team': ['web'] }))
+  expect(headers()).toEqual(['name', 'size', 'namespace', 'label:team', 'keys', 'age'])
+  click(host!.querySelector('button[aria-label="Configure columns"]')!)
+  click(button('Keep column')!)
+  expect(headers()).toEqual(['name', 'size', 'namespace', 'keys', 'age', 'label:team'])
+})
+
+it('says in the header why the column is there', () => {
+  vi.useFakeTimers()
+  try {
+    open(serializeColumnFilters({ 'label:team': ['web'] }))
+    const label = [...host!.querySelectorAll('th[data-column-key="label:team"] span')].find(el => el.textContent === 'team')!
+    act(() => { label.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Label: team. Shown while its filter is on; keep it from Configure columns.')
+  } finally { vi.useRealTimers() }
 })
 
 it('keeps an open filter menu open when its last value is unticked', () => {

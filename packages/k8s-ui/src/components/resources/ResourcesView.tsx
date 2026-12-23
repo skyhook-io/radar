@@ -4525,7 +4525,9 @@ export function ResourcesView({
   )
   // No sorting: a sort is a saved setting, and this column leaves with its filter.
   const filterOnlyColumns = useMemo(
-    () => filterOnlyColumnDefs.map((def): ExtraColumn => ({ ...buildCustomColumn(def), getSortValue: undefined })),
+    () => filterOnlyColumnDefs.map(buildCustomColumn).map((c): ExtraColumn => ({
+      ...c, getSortValue: undefined, tooltip: `${c.tooltip}. Shown while its filter is on; keep it from Configure columns.`,
+    })),
     [filterOnlyColumnDefs],
   )
   const filterOnlyColumnKeys = useMemo(() => new Set(filterOnlyColumns.map(c => c.key)), [filterOnlyColumns])
@@ -4556,7 +4558,14 @@ export function ResourcesView({
   const fixedLeadingCount = Math.max(0, definedColumns.findIndex(column => column.key === 'name'))
   const allColumns = useMemo(() => orderResourceColumns(definedColumns, columnOrder, pinnedColumns, fixedLeadingCount), [definedColumns, columnOrder, pinnedColumns, fixedLeadingCount])
 
-  const tableColumns = useMemo(() => filterOnlyColumns.length ? [...allColumns, ...filterOnlyColumns] : allColumns, [allColumns, filterOnlyColumns])
+  // Up front, where the reader sees what the filter matched, but never between pinned columns.
+  const tableColumns = useMemo(() => {
+    if (!filterOnlyColumns.length) return allColumns
+    const front = new Set(['name', 'namespace', ...pinnedColumns])
+    const rest = allColumns.findIndex((c, i) => i >= fixedLeadingCount && !front.has(c.key))
+    const at = rest < 0 ? allColumns.length : rest
+    return [...allColumns.slice(0, at), ...filterOnlyColumns, ...allColumns.slice(at)]
+  }, [allColumns, filterOnlyColumns, pinnedColumns, fixedLeadingCount])
 
   // The offered key set, and a stable signature for it. allColumns is a new
   // identity on every printer-column refetch; depending on the array itself
