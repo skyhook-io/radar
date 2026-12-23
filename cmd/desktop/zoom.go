@@ -1,0 +1,87 @@
+package main
+
+import (
+	"errors"
+	"io/fs"
+	"log"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// The zoom is a whole percentage in its own file, which exists only while the
+// zoom isn't 100%. It can't live in the page's storage alone: that belongs to
+// an address with a port in it, and the macOS web view needs the zoom before
+// it has a page.
+const (
+	desktopZoomFile = "desktop-zoom"
+
+	defaultZoom = 100
+	minZoom     = 50
+	maxZoom     = 200
+	zoomStep    = 10
+)
+
+func clampZoom(percent int) int { return max(minZoom, min(maxZoom, percent)) }
+
+func savedZoom(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return defaultZoom
+	}
+	percent, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		return defaultZoom
+	}
+	return clampZoom(percent)
+}
+
+func saveZoom(path string, percent int) error {
+	if percent != defaultZoom {
+		return writeDesktopState(path, strconv.Itoa(percent))
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (a *DesktopApp) loadZoom(path string) {
+	a.zoomPath, a.zoom = path, savedZoom(path)
+}
+
+func (a *DesktopApp) zoomBy(delta int) {
+	a.zoomMu.Lock()
+	defer a.zoomMu.Unlock()
+	if next := clampZoom(a.zoom + delta); next != a.zoom {
+		a.setZoomLocked(next)
+	}
+}
+
+// resetZoom saves even at 100%, which also clears a file Radar couldn't read.
+func (a *DesktopApp) resetZoom() {
+	a.zoomMu.Lock()
+	defer a.zoomMu.Unlock()
+	a.setZoomLocked(defaultZoom)
+}
+
+// refreshZoom gives a newly loaded page the current zoom.
+func (a *DesktopApp) refreshZoom() {
+	a.zoomMu.Lock()
+	defer a.zoomMu.Unlock()
+	a.applyZoom(a.zoom)
+}
+
+func (a *DesktopApp) setZoomLocked(percent int) {
+	a.zoom = percent
+	a.applyZoom(percent)
+	if err := saveZoom(a.zoomPath, percent); err != nil {
+		log.Printf("[desktop] Failed to save zoom: %v", err)
+	}
+}
+
+// zoomScript tells the page to scale itself (web/src/utils/desktop-zoom.ts).
+func zoomScript(percent int) string {
+	factor := strconv.FormatFloat(float64(percent)/100, 'f', -1, 64)
+	return "window.dispatchEvent(new CustomEvent('radar:desktop-zoom',{detail:" + factor + "}))"
+}

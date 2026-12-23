@@ -324,6 +324,7 @@ func main() {
 	windowTitle := formatWindowTitle(k8s.GetContextName())
 
 	desktopApp := NewDesktopApp(srv, timelineStoreCfg)
+	desktopApp.loadZoom(desktopStatePath(desktopZoomFile))
 	if desktopPortRemembered {
 		desktopApp.onWindowReady = func() {
 			go rememberDesktopPort(desktopPortPath(), desktopPort, srv.ActualPort(), portOwner, loopbackPortBindable)
