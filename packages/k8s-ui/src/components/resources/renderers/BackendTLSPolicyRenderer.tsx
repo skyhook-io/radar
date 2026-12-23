@@ -13,12 +13,12 @@ interface BackendTLSPolicyRendererProps {
   onNavigate?: (ref: ResourceRef) => void
 }
 
-/** What to do about a failure, and what it means until then. */
-function advice(reason: string, validation: any): string | undefined {
+/** What to do about a failure, and what it means until then for the ancestors that report it. */
+function advice(reason: string, reportedBy: string[], validation: any): string | undefined {
   if (reason === 'Conflicted') return "Another BackendTLSPolicy for the same target takes precedence, so this one isn't used for it."
   if (reason !== 'NoValidCACertificate') return undefined
   const usesConfigMap = (validation?.caCertificateRefs || []).some((ref: any) => ref.kind === 'ConfigMap')
-  return `${usesConfigMap ? 'Put the CA certificate in the ConfigMap under Trusted CA, in its ca.crt key, or name another ConfigMap. ' : ''}Until the policy has a valid CA certificate, expect requests to its targets to fail with a 5xx response.`
+  return `${usesConfigMap ? 'Put the CA certificate in the ConfigMap under Trusted CA, in its ca.crt key, or name another ConfigMap. ' : ''}Until the policy has a valid CA certificate, expect requests to its targets through ${reportedBy.join(', ')} to fail with a 5xx response.`
 }
 
 /** What a sectionName selects: a port on a Service, a listener on a Gateway or ListenerSet. */
@@ -112,7 +112,8 @@ function PolicyBanner({ data }: { data: any }) {
       : ['Policy Not Applied', failing()]
   const title = count === ancestors.length ? verdict : `${verdict} (${count} of ${ancestors.length} reports)`
   const line = (f: PolicyFailure) => <><span className="font-medium">{f.ancestors.join(', ')}</span>: {problemLine(f)}</>
-  const consequences = [...new Set(failures.map(f => advice(f.reason, data.spec?.validation)).filter((text): text is string => !!text))]
+  const reportedBy = (reason: string) => [...new Set(failures.filter(f => f.reason === reason).flatMap(f => f.ancestors))]
+  const consequences = [...new Set(failures.map(f => advice(f.reason, reportedBy(f.reason), data.spec?.validation)).filter((text): text is string => !!text))]
   const stale = staleConditionsNote(ancestors.flatMap(a => (a.conditions || []).filter(isPolicyEffectFailure)), data.metadata?.generation)
   return (
     <AlertBanner

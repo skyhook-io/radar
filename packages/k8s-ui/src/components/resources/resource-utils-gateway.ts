@@ -140,10 +140,17 @@ export function listenerSetGatewayRef(data: any): ResourceRef | undefined {
   return ref?.name ? gatewayParentResourceRef(ref, data?.metadata?.namespace || '') : undefined
 }
 
-/** `HTTPRoute`, or `Kind.group` for a kind outside the core and Gateway API groups. */
+const CORE_KINDS = ['Service', 'Secret', 'ConfigMap']
+
+/**
+ * The kind alone when its group is the expected one, else with the group. A
+ * grant whose group is wrong for its kind allows nothing, so it must not read
+ * like a right one.
+ */
 function kindLabel(kind: string | undefined, group: string | undefined): string {
   const name = kind || '?'
-  return !group || group === GATEWAY_API_GROUP ? name : `${name}.${group}`
+  if ((group ?? '') === (CORE_KINDS.includes(name) ? '' : GATEWAY_API_GROUP)) return name
+  return group ? `${name}.${group}` : `${name} (core group)`
 }
 
 function trustedCAText(validation: any): string {

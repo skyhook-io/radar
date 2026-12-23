@@ -130,6 +130,15 @@ describe('list columns', () => {
     expect(getGatewayApiColumnValue(grant, 'to')).toBe('any Service, Secret/api-cert')
   })
 
+  it('shows the group of a grant entry when it is not the one the kind belongs to', () => {
+    const swapped = object('ReferenceGrant', {
+      from: [{ group: '', kind: 'HTTPRoute', namespace: 'web' }, { group: 'example.com', kind: 'Edge', namespace: 'web' }],
+      to: [{ group: GROUP, kind: 'Service' }, { group: 'core', kind: 'Secret', name: 'api-cert' }],
+    })
+    expect(getGatewayApiColumnValue(swapped, 'from')).toBe('HTTPRoute (core group) in web, Edge.example.com in web')
+    expect(getGatewayApiColumnValue(swapped, 'to')).toBe(`any Service.${GROUP}, Secret.core/api-cert`)
+  })
+
   it('answers only for the exact group and kinds', () => {
     expect(getGatewayApiColumnValue(object('ListenerSet', {}, undefined, 'example.com/v1'), 'gateway')).toBeUndefined()
     expect(getGatewayApiColumnValue(object('XListenerSet', {}, undefined, 'gateway.networking.x-k8s.io/v1alpha1'), 'gateway')).toBeUndefined()

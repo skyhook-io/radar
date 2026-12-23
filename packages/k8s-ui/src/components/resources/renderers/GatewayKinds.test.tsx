@@ -167,7 +167,7 @@ describe('BackendTLSPolicy page', () => {
     const failed = [cond('Accepted', 'False', 'NoValidCACertificate', message, 2), cond('ResolvedRefs', 'False', 'InvalidCACertificateRef', message, 2)]
     const text = render(<BackendTLSPolicyRenderer data={policy({ caCertificateRefs: [{ group: '', kind: 'ConfigMap', name: 'ca' }] }, [ancestor(gateway('front-door', 'shop'), ...failed), ancestor(gateway('admin', 'edge'), ...failed)])} onNavigate={onNavigate} />)
     expect(text).toContain(`Policy Not Acceptedshop/front-door, edge/admin: NoValidCACertificate: ${message}`)
-    expect(text).toContain('fail with a 5xx response')
+    expect(text).toContain('through shop/front-door, edge/admin to fail with a 5xx response')
     expect(text).not.toContain('Reported for an earlier version')
     expect(follow('shop/ca')).toEqual({ kind: 'ConfigMap', group: '', namespace: 'shop', name: 'ca' })
     expect(follow('edge/admin')).toMatchObject({ kind: 'Gateway', namespace: 'edge', name: 'admin' })
@@ -181,6 +181,15 @@ describe('BackendTLSPolicy page', () => {
     expect(text).toContain('Policy Not Accepted (1 of 3 reports)')
     expect(text).toContain('shop/front-door (example.com/other): Conflicted')
     expect(text).toContain('edge/admin: InvalidKind')
+  })
+
+  it('expects failed requests only through the Gateway that refused the CA', () => {
+    const text = render(<BackendTLSPolicyRenderer data={policy({}, [
+      ancestor(gateway('front-door', 'shop'), cond('Accepted', 'True', 'Accepted', '', 2)),
+      ancestor(gateway('admin', 'edge'), cond('Accepted', 'False', 'NoValidCACertificate', '', 2)),
+    ])} />)
+    expect(text).toContain('Policy Not Accepted (1 of 2 reports)')
+    expect(text).toContain('through edge/admin to fail with a 5xx response')
   })
 
   it('says an accepted policy was not tested, and only then', () => {
