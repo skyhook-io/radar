@@ -192,7 +192,7 @@ func FindConditionWithStatus(obj *unstructured.Unstructured, wantStatus string, 
 //     ChartNotReady, ArtifactFailed
 //   - Argo/Crossplane: Reconciling, Creating
 //   - cert-manager: Issuing, Pending
-//   - KubeVirt:     UpdateInProgress
+//   - KubeVirt:     UpdateInProgress, UpgradeStarted
 //   - generic:      InProgress, Initializing, Waiting (NOT "Unknown" — ambiguous,
 //     not in-progress; it stays loud/unhealthy)
 var transientConditionReasons = map[string]bool{
@@ -205,6 +205,7 @@ var transientConditionReasons = map[string]bool{
 	"Creating":                 true,
 	"Issuing":                  true,
 	"UpdateInProgress":         true,
+	"UpgradeStarted":           true,
 	"Pending":                  true,
 	"InProgress":               true,
 	"Initializing":             true,

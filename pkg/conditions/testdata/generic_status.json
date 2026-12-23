@@ -1,7 +1,7 @@
 {
   "failingWhenFalse": ["Ready", "Available", "Healthy", "Health", "Synced", "Reconciled", "Released"],
   "failingWhenTrue": ["NotReady", "Degraded"],
-  "inProgressReasons": ["Progressing", "DependencyNotReady", "ReconciliationInProgress", "Reconciling", "Creating", "Issuing", "UpdateInProgress", "Pending", "InProgress", "Initializing", "Waiting"],
+  "inProgressReasons": ["Progressing", "DependencyNotReady", "ReconciliationInProgress", "Reconciling", "Creating", "Issuing", "UpdateInProgress", "UpgradeStarted", "Pending", "InProgress", "Initializing", "Waiting"],
   "completedReasons": ["PodCompleted", "Completed", "Succeeded", "GuestNotRunning", "PodTerminating", "PodNotExists"],
   "cases": [
     {"name": "running and ready", "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}, "text": "Running", "tone": "healthy", "issue": "", "summary": "Ready", "summaryIssue": ""},
