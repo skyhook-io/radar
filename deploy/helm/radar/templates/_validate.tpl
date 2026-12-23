@@ -228,6 +228,8 @@ error. Radar checks its own addresses fully at startup.
        so those switches change nothing there. */ -}}
 {{- $readsGranted := or (ne (toString (dig "mode" "none" (ternary $v.auth dict (kindIs "map" $v.auth)))) "none") (eq (toString (dig "enabled" false (ternary $v.cloud dict (kindIs "map" $v.cloud)))) "true") -}}
 {{- /* Every boolean in values.schema.json must be a real boolean: templates read any non-empty string as true. */ -}}
+{{- $enrollBlock := dig "enrollment" dict $cloudBlock -}}
+{{- $enrollBlock = ternary $enrollBlock dict (kindIs "map" $enrollBlock) -}}
 {{- $groups := list
       (list "" $v (list "rbacOnly" "showSecretsInLogs" "disableExec" "disableHelmWrite" "disableSelfUpgrade" "hideCloudHints"))
       (list "ingress." $v.ingress (list "enabled"))
@@ -244,6 +246,7 @@ error. Radar checks its own addresses fully at startup.
       (list "rbac." $v.rbac (ternary (concat (list "create" "helm" "secrets" "traffic" "podExec" "podLogs" "portForward" "metrics" "selfUpgrade" "viewNodeRuntime") (ternary list (list "viewRBAC" "viewWebhooks" "viewAdmissionPolicies") $readsGranted)) (list "create") $rbacRenders))
       (list "cloud." $v.cloud (ternary (concat (list "enabled") (ternary list (list "insecureSkipVerify") (and (kindIs "bool" $v.rbacOnly) $v.rbacOnly)) (ternary (list "systemRbac" "aiRbac") list $rbacRenders)) (list "enabled") (eq (toString (dig "enabled" false (ternary $v.cloud dict (kindIs "map" $v.cloud)))) "true")))
       (list "cloud.defaultRbac." (dig "defaultRbac" dict (ternary $v.cloud dict (kindIs "map" $v.cloud))) (list "create" "owner" "member" "viewer" "nodeOps"))
+      (list "cloud.enrollment.serviceAccountToken." (dig "serviceAccountToken" dict $enrollBlock) (list "enabled"))
       (list "mcp." $v.mcp (list "enabled" "execTools" "httpTools"))
       (list "mcp.oauth." (dig "oauth" dict (ternary $v.mcp dict (kindIs "map" $v.mcp))) (list "enabled"))
       (list "auth.oidc." (dig "oidc" dict (ternary $v.auth dict (kindIs "map" $v.auth))) (list "insecureSkipVerify" "backchannelLogout" "enablePKCE")) -}}
@@ -501,8 +504,8 @@ error. Radar checks its own addresses fully at startup.
 {{- if not $userToken -}}
 {{- $errs = append $errs "auth.userTokenServer needs auth.kubernetesCredentials=user-token: only calls made with a person's own token go there." -}}
 {{- end -}}
-{{- if and $releaseTag (semverCompare "<1.24.2-0" $version) -}}
-{{- $errs = append $errs (printf "auth.userTokenServer requires Radar 1.24.2 or later, but image.tag pins Radar %s, which would send people's calls to the API server instead. Unset image.tag to use the chart's version, or pin a later release." $version) -}}
+{{- if and $releaseTag (semverCompare "<1.25.0-0" $version) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer requires Radar 1.25.0 or later, but image.tag pins Radar %s, which would send people's calls to the API server instead. Unset image.tag to use the chart's version, or pin a later release." $version) -}}
 {{- end -}}
 {{- end -}}
 {{- if and (not $uts.set) (or $uts.anyCA $uts.keySet $uts.nameSet) -}}
@@ -703,6 +706,8 @@ error. Radar checks its own addresses fully at startup.
        address. A token or the verification flag does nothing without an
        address, so those matter only with Radar Cloud on. */ -}}
 {{- $enrolls := include "radar.cloudEnrollmentMode" . | eq "true" -}}
+{{- $enrollMap := ternary $v.cloud.enrollment dict (kindIs "map" $v.cloud.enrollment) -}}
+{{- $serviceAccountToken := (include "radar.cloudServiceAccountToken" . | fromJson).enabled -}}
 {{- $tokenMode := and $v.cloud.enabled (not $enrolls) -}}
 {{- if not $enrolls -}}
 {{- $_ := set $guarded "cloud-url" (list "cloud.url" "where Radar sends its Radar Cloud token" "move") -}}
@@ -711,6 +716,8 @@ error. Radar checks its own addresses fully at startup.
 {{- $_ := set $guarded "cloud-hub-url" (list "cloud.hubURL" "where Radar sends its enrollment key" "move") -}}
 {{- $_ := set $guarded "cloud-enrollment-key-file" (list "cloud.enrollment" "Radar's enrollment key" "Remove it. If Radar reads it now, also put that key in the Secret cloud.enrollment.existingSecret names, in the same upgrade.") -}}
 {{- end -}}
+{{- /* Radar refuses to start with the token file and any other way to join. */ -}}
+{{- $_ := set $guarded "cloud-enrollment-service-account-token-file" (list "cloud.enrollment.serviceAccountToken.enabled" "whether Radar joins with its ServiceAccount token" "Remove it. To join with the ServiceAccount token, set cloud.enrollment.serviceAccountToken.enabled=true instead, in the same upgrade.") -}}
 {{- if $v.cloud.enabled -}}
 {{- $_ := set $guarded "cloud-token" (list "cloud.token or cloud.existingSecret" "Radar's Radar Cloud token" (ternary "Remove it: with an enrollment key, Radar gets its token by enrolling. If Radar connects with this token now, set cloud.token, cloud.url and cloud.clusterName and remove cloud.enrollment instead, in the same upgrade." (ternary "Remove it. If Radar reads it now, also put that token under cloud.existingSecretKey in the Secret cloud.existingSecret names, in the same upgrade." "Remove it. If Radar reads it now, also set cloud.token to that token, in the same upgrade." (not (empty $v.cloud.existingSecret))) $enrolls)) -}}
 {{- $_ := set $guarded "cloud-insecure-skip-verify" (list "cloud.insecureSkipVerify" "whether Radar checks the tunnel's certificate") -}}
@@ -801,7 +808,7 @@ error. Radar checks its own addresses fully at startup.
 {{- if $tokenMode -}}
 {{- $chartFlags = list "cloud-url" -}}
 {{- else if $enrolls -}}
-{{- $chartFlags = list "cloud-hub-url" "cloud-enrollment-key-file" -}}
+{{- $chartFlags = list "cloud-hub-url" (ternary "cloud-enrollment-service-account-token-file" "cloud-enrollment-key-file" $serviceAccountToken) -}}
 {{- end -}}
 {{- /* Variables the chart sets itself, which a later entry of the same name
        would replace, even with an empty value. */ -}}
@@ -833,6 +840,7 @@ error. Radar checks its own addresses fully at startup.
       "RADAR_CLOUD_HUB_URL" "cloud-hub-url"
       "RADAR_CLOUD_TOKEN" "cloud-token"
       "RADAR_CLOUD_ENROLLMENT_KEY_FILE" "cloud-enrollment-key-file"
+      "RADAR_CLOUD_ENROLLMENT_SERVICE_ACCOUNT_TOKEN_FILE" "cloud-enrollment-service-account-token-file"
       "RADAR_CLOUD_INSECURE_SKIP_VERIFY" "cloud-insecure-skip-verify" -}}
 {{- range $envList -}}
 {{- if kindIs "map" . -}}
@@ -867,6 +875,42 @@ error. Radar checks its own addresses fully at startup.
 {{- else if has $name (list "RADAR_CLOUD_OWNER_ACCESS" "RADAR_CLOUD_OWNER_ACCESS_SETUP") -}}
 {{- $errs = append $errs (printf "env %s conflicts with cloud.defaultRbac.integrationWrite, which sets what Radar Cloud owners can change in integrations, along with the RBAC for it. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade." $name) -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* ServiceAccount token enrollment replaces every other way to join, so
+       a mix is refused instead of one silently winning. */ -}}
+{{- if $serviceAccountToken -}}
+{{- if not $v.cloud.enabled -}}
+{{- $errs = append $errs "cloud.enrollment.serviceAccountToken.enabled needs cloud.enabled=true: set it, or turn serviceAccountToken off" -}}
+{{- end -}}
+{{- if or $v.cloud.token $v.cloud.existingSecret $v.cloud.url -}}
+{{- $errs = append $errs "cloud.enrollment.serviceAccountToken.enabled cannot be combined with a cluster token: unset cloud.token, cloud.existingSecret and cloud.url, or turn serviceAccountToken off" -}}
+{{- end -}}
+{{- if or $enrollMap.key $enrollMap.existingSecret -}}
+{{- $errs = append $errs "cloud.enrollment.serviceAccountToken.enabled cannot be combined with an enrollment key: unset cloud.enrollment.key and cloud.enrollment.existingSecret, or turn serviceAccountToken off" -}}
+{{- end -}}
+{{- if dig "kubeconfigSecret" "name" "" (ternary $v.remoteCluster dict (kindIs "map" $v.remoteCluster)) -}}
+{{- $errs = append $errs "cloud.enrollment.serviceAccountToken.enabled cannot be used with remoteCluster.kubeconfigSecret: the ServiceAccount token proves which cluster Radar runs in, not the cluster it reads. Install Radar in the cluster it should show, or join with an enrollment key instead" -}}
+{{- end -}}
+{{- if not $v.cloud.hubURL -}}
+{{- $errs = append $errs "cloud.enrollment.serviceAccountToken.enabled needs cloud.hubURL: set it to the Hub's address, like https://hub.example.com" -}}
+{{- end -}}
+{{- /* Kubernetes expands $(VAR) in Radar's args but not in the projected
+       token's audience, which the chart builds from this value. */ -}}
+{{- if contains "$(" (toString $v.cloud.hubURL) -}}
+{{- $errs = append $errs "cloud.hubURL can't contain $(VAR) with cloud.enrollment.serviceAccountToken.enabled: the token's audience is built from the address as written, so the Hub would refuse it. Write the Hub's address out in full" -}}
+{{- end -}}
+{{- $nameKeys := list -}}
+{{- range $k := list "clusterName" "clusterNamePrefix" "clusterNameSuffix" -}}
+{{- if dig $k "" $v.cloud -}}
+{{- $nameKeys = append $nameKeys (printf "cloud.%s" $k) -}}
+{{- end -}}
+{{- end -}}
+{{- if $nameKeys -}}
+{{- $errs = append $errs (printf "%s cannot be used with cloud.enrollment.serviceAccountToken.enabled: the Hub names this cluster after its Cluster API cluster. Unset %s" (join ", " $nameKeys) (ternary "it" "them" (eq (len $nameKeys) 1))) -}}
+{{- end -}}
+{{- if and $releaseTag (semverCompare "<1.25.0-0" $version) -}}
+{{- $errs = append $errs (printf "cloud.enrollment.serviceAccountToken.enabled needs Radar 1.25.0 or later, but image.tag pins Radar %s. Unset image.tag to use the chart's version, or pin 1.25.0 or later." $version) -}}
 {{- end -}}
 {{- end -}}
 {{- $enroll := include "radar.cloudEnrollmentMode" . | eq "true" -}}
@@ -909,7 +953,7 @@ error. Radar checks its own addresses fully at startup.
 {{- $errs = append $errs "replicaCount must be 1 when Radar joins with cloud.enrollment: the Hub keeps one connection per cluster, so any other replica would only wait for it" -}}
 {{- end -}}
 {{- if $v.cloud.insecureSkipVerify -}}
-{{- $errs = append $errs "cloud.insecureSkipVerify cannot be used with cloud.enrollment: the enrollment key would be sent to an unverified server. Give the Hub's CA with cloud.caBundle instead" -}}
+{{- $errs = append $errs "cloud.insecureSkipVerify cannot be used with cloud.enrollment: the enrollment key or ServiceAccount token would be sent to an unverified server. Give the Hub's CA with cloud.caBundle instead" -}}
 {{- end -}}
 {{- /* Older images don't know the enrollment flags and refuse to start. */ -}}
 {{- if and $releaseTag (semverCompare "<1.18.2-0" $version) -}}

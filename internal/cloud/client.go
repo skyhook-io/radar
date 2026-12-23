@@ -149,6 +149,17 @@ func (c Config) validate() error {
 	return nil
 }
 
+// hubOrigin is the HTTPS origin of the Hub this Radar joins: the enrolled
+// API origin, or the origin of the token-mode WebSocket URL. It is the same
+// address the status page names the Hub from.
+func (cfg Config) hubOrigin() string {
+	if cfg.APIOrigin != "" {
+		return cfg.APIOrigin
+	}
+	origin, _ := HubOriginFromWebSocketURL(cfg.URL) // validate checked the URL
+	return origin
+}
+
 // Run connects to Radar Cloud and serves incoming streams until ctx is
 // cancelled. It reconnects with exponential backoff on disconnect; Run
 // returns only on context cancellation or unrecoverable config errors.
@@ -157,13 +168,10 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	if !cfg.Enrolled {
-		apiOrigin := cfg.APIOrigin
-		if apiOrigin == "" {
-			apiOrigin, _ = HubOriginFromWebSocketURL(cfg.URL) // validate checked the URL
-		}
 		// Verified even with InsecureSkipVerify: the answer picks the page's link.
-		setJoinHub(apiOrigin, hubTLSConfig(cfg.CA, false))
+		setJoinHub(cfg.hubOrigin(), hubTLSConfig(cfg.CA, false))
 	}
+	hubName := HubName(cfg.hubOrigin())
 
 	var sourcePoller *metricsSourcePoller
 	if cfg.OnMetricsSource != nil {
@@ -201,7 +209,7 @@ func Run(ctx context.Context, cfg Config) error {
 			return ctx.Err()
 		}
 
-		log.Printf("[cloud] dialing Radar Cloud: %s cluster=%s", HostOf(cfg.URL), cfg.ClusterID)
+		log.Printf("[cloud] dialing %s: %s cluster=%s", hubName, HostOf(cfg.URL), cfg.ClusterID)
 		advertised := cfg.SelfUpgradeAvailable != nil && cfg.SelfUpgradeAvailable()
 		admission := &tunnelAdmission{}
 		sess, err := dial(ctx, cfg, advertised, admission.handleText)
@@ -228,7 +236,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		failures = 0
 
-		log.Printf("[cloud] connected to Radar Cloud; serving streams")
+		log.Printf("[cloud] connected to %s; serving streams", hubName)
 		connectedAt := time.Now()
 		admission.connected()
 		publishHubAPI(cfg)
