@@ -2,6 +2,7 @@ package insights
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -683,6 +684,9 @@ func TestComputeDrift_JobDefaults(t *testing.T) {
 		{"work queue keeps completions unset", "Job", `{"parallelism":3}`, map[string]any{
 			"parallelism": int64(3), "completionMode": "NonIndexed", "backoffLimit": int64(6), "suspend": false,
 		}, nil},
+		{"cluster without the suspend field", "Job", `{"completions":1}`, map[string]any{
+			"parallelism": int64(1), "completions": int64(1), "completionMode": "NonIndexed", "backoffLimit": int64(6),
+		}, nil},
 		{"suspended outside Git", "Job", `{"completions":1}`, map[string]any{
 			"parallelism": int64(1), "completions": int64(1), "completionMode": "NonIndexed", "backoffLimit": int64(6), "suspend": true,
 		}, []string{"spec.suspend"}},
@@ -808,6 +812,24 @@ func TestComputeDrift_CronJobTemplateMetadata(t *testing.T) {
 				t.Errorf("drift paths = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestComputeDrift_LeavesLiveObjectUnchanged(t *testing.T) {
+	live := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "batch/v1", "kind": "CronJob",
+		"metadata": map[string]any{"name": "x", "annotations": map[string]any{
+			kubectlLastAppliedAnnotation: `{"apiVersion":"batch/v1","kind":"CronJob","spec":{"jobTemplate":{"spec":{"template":{}}}}}`,
+		}},
+		"spec": map[string]any{"jobTemplate": map[string]any{
+			"metadata": map[string]any{"creationTimestamp": nil},
+			"spec":     map[string]any{"template": map[string]any{"metadata": map[string]any{"creationTimestamp": nil}}},
+		}},
+	}}
+	before := live.DeepCopy()
+	computeDriftFromLastApplied(live, nil)
+	if !reflect.DeepEqual(live, before) {
+		t.Errorf("live object changed: %v", live.Object)
 	}
 }
 

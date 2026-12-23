@@ -70,7 +70,7 @@ func computeDriftFromLastApplied(live *unstructured.Unstructured, ignorePointers
 	// drift entries that operators have to mentally filter out.
 	desiredObj = applySchemeDefaults(desiredObj)
 	desiredSpec, _ := desiredObj["spec"].(map[string]any)
-	liveSpec, _, _ := unstructured.NestedMap(live.Object, "spec")
+	liveSpec, _, _ := unstructured.NestedMap(live.Object, "spec") // a deep copy, so normalizing it leaves live alone
 	if desiredSpec == nil && liveSpec == nil {
 		return nil
 	}
@@ -260,7 +260,6 @@ func applyJobSpecDefaults(spec map[string]any) {
 		setIfMissing(spec, "backoffLimit", int64(math.MaxInt32))
 	}
 	setIfMissing(spec, "completionMode", "NonIndexed")
-	setIfMissing(spec, "suspend", false)
 	applyJobTemplateDefaults(spec)
 }
 
@@ -294,7 +293,7 @@ func adoptJobServerFields(desired, live map[string]any, name, uid string) {
 	if desired["podFailurePolicy"] != nil {
 		replacement = "Failed"
 	}
-	for key, value := range map[string]any{"manualSelector": false, "podReplacementPolicy": replacement} {
+	for key, value := range map[string]any{"suspend": false, "manualSelector": false, "podReplacementPolicy": replacement} {
 		if !isNilish(live[key]) {
 			setIfMissing(desired, key, value)
 		}
