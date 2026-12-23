@@ -35,7 +35,9 @@ kind: ${kind}
 metadata:
   name: my-${kind.toLowerCase()}`
   const scope = (namespaced ?? builtin?.namespaced ?? true) ? `\n  namespace: ${yamlNamespace(namespace || 'default')}` : ''
-  return `${manifest}${scope}\nspec: <spec>`
+  return `${manifest}${scope}
+# Put this kind's own fields here. Not every kind has a spec.
+spec: <spec>`
 }
 
 function apiVersionOf(group: string, version: string): string {
