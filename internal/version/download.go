@@ -152,7 +152,8 @@ func getGitHubJSON(ctx context.Context, url string, out any) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusTooManyRequests || resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden &&
+			(resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "") {
 			return fmt.Errorf("GitHub's request limit for this network was reached; try again within an hour")
 		}
 		return fmt.Errorf("GitHub API returned %d", resp.StatusCode)

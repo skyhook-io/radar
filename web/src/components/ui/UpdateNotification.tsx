@@ -189,11 +189,18 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
     })
   }
 
+  // Determine what the current effective state is
+  // The updater is idle again once the new version is in place, before Radar
+  // restarts; the card keeps showing the restart rather than offering the
+  // update again.
+  const effectiveState: DesktopUpdateState = applyUpdate.isPending || applyUpdate.isSuccess ? 'applying' : updateStatus?.state ?? 'idle'
+
   // Shared in-cluster viewers get a persistent Home notice instead of a
   // floating action prompt they may not be able to act on.
-  // A download in hand stays on screen even if a later check fails or offers nothing.
-  const inHand = updateStatus?.state === 'downloading' || updateStatus?.state === 'ready' || updateStatus?.state === 'applying'
-  const available = (!!versionInfo?.updateAvailable || inHand) && deploymentMode !== undefined && deploymentMode !== 'cloud'
+  // A download in hand stays on screen when a later check fails. A check that
+  // succeeds and offers nothing means the release was withdrawn.
+  const inHand = effectiveState === 'downloading' || effectiveState === 'ready' || effectiveState === 'applying'
+  const available = (!!versionInfo?.updateAvailable || (inHand && !!versionInfo?.error)) && deploymentMode !== undefined && deploymentMode !== 'cloud'
   const show = available && deploymentMode !== 'in-cluster' && (inSettings ? expanded : !dismissed && !launchHoldsCorner && !usagePromptShowing)
   // Presence outlives `show` by the menu exit so a dismiss fades the chip out
   // instead of snapping it away; the enter runs the same transition in reverse.
@@ -202,12 +209,6 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   if ((!inSettings && !shouldRender) || (inSettings && !available) || !versionInfo) {
     return null
   }
-
-  // Determine what the current effective state is
-  // The updater is idle again once the new version is in place, before Radar
-  // restarts; the card keeps showing the restart rather than offering the
-  // update again.
-  const effectiveState: DesktopUpdateState = applyUpdate.isPending || applyUpdate.isSuccess ? 'applying' : updateStatus?.state ?? 'idle'
 
   // A newer release can become installable between the offer and the click, so
   // once the download has picked one, name that.
