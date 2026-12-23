@@ -1,4 +1,5 @@
 import { parseQuantity } from './format'
+import { resourceQuantitiesEqual } from './pod-resize'
 
 export interface PVCChange {
   label: string
@@ -6,6 +7,11 @@ export interface PVCChange {
   note?: string
   /** The condition reporting this change's current failure. Any other error condition on the claim is left over from an earlier attempt. */
   failure?: any
+}
+
+export interface PVCResize extends PVCChange {
+  /** The size being worked towards, when it is not the requested one. */
+  target?: string
 }
 
 // Issues applies the same rules for which error is current (pvcErrorIsCurrent in
@@ -19,28 +25,41 @@ function activeCondition(pvc: any, type: string): any {
 }
 
 /** Whether the first size is known to be larger than the second. */
-export function exceedsSize(size?: string, other?: string): boolean {
+function exceedsSize(size?: string, other?: string): boolean {
   const bytes = parseQuantity(size)
   const otherBytes = parseQuantity(other)
   return bytes !== null && otherBytes !== null && bytes > otherBytes
 }
 
 /** Where a claim's volume expansion stands, or undefined when none is under way. */
-export function getPVCResize(pvc: any): PVCChange | undefined {
+export function getPVCResize(pvc: any): PVCResize | undefined {
+  const change = describeResize(pvc)
+  const allocated = pvc?.status?.allocatedResources?.storage
+  if (!change || !exceedsSize(allocated, pvc.status.capacity?.storage) || resourceQuantitiesEqual(allocated, pvc.spec?.resources?.requests?.storage)) return change
+  return { ...change, target: allocated }
+}
+
+function describeResize(pvc: any): PVCChange | undefined {
   const status = pvc?.status
   const capacity = status?.capacity?.storage
   if (status?.phase !== 'Bound' || !capacity) return undefined
 
   const recordedStage: string | undefined = status.allocatedResourceStatuses?.storage
+  const lastControllerError = activeCondition(pvc, 'ControllerResizeError')
+  const lastNodeError = activeCondition(pvc, 'NodeResizeError')
+  // After a node rejects a size, the driver is asked about it again. A refusal
+  // then is newer than the node's error but leaves the stage as it was.
+  const refusedAgain = recordedStage === 'NodeResizeInfeasible' &&
+    Date.parse(lastControllerError?.lastTransitionTime) > Date.parse(lastNodeError?.lastTransitionTime)
   // A controller error can outlive the controller stage.
-  const controllerError = recordedStage?.startsWith('NodeResize') ? undefined : activeCondition(pvc, 'ControllerResizeError')
-  const nodeError = activeCondition(pvc, 'NodeResizeError')
+  const controllerError = recordedStage?.startsWith('NodeResize') && !refusedAgain ? undefined : lastControllerError
+  const nodeError = refusedAgain ? undefined : lastNodeError
   // A kubelet older than the API server finishes the resize but leaves its stage on the claim.
   const allocated = status.allocatedResources?.storage
   const finished = allocated && !exceedsSize(allocated, capacity) && !nodeError
-  const stage = finished ? undefined : recordedStage
+  const stage = refusedAgain ? 'ControllerResizeInProgress' : finished ? undefined : recordedStage
 
-  const sizeAdvice = `If the size is the problem, lower the request, but keep it above ${capacity}. ${SEE_ERROR}`
+  const sizeAdvice = `${SEE_ERROR} If it's about the size, lower the request, but keep it above ${capacity}.`
   const growing: PVCChange = { label: 'Growing the volume', severity: 'info', note: "If this lasts more than a few minutes, the claim's events may say why." }
   const waitingForNode: PVCChange = { label: 'Waiting for the node', severity: 'info', note: "Finishes once a running Pod uses this claim, usually within a minute or two. If it doesn't, start or restart the Pod." }
   const nodeFailed: PVCChange = { label: 'Failed on the node', severity: 'error', note: 'Pods may still see the old size. If this keeps failing, restart the Pod that uses this claim.', failure: nodeError }
@@ -96,7 +115,7 @@ export function getPVCClassChange(pvc: any): PVCChange | undefined {
     return {
       label: 'Change failed',
       severity: 'error',
-      note: earlier ? `This is the earlier change to ${earlier}. ${SEE_ERROR}` : `This may clear on its own. ${SEE_ERROR}`,
+      note: `${earlier ? `This is the earlier change to ${earlier}.` : 'This may clear on its own.'} The last recorded error is under Conditions.`,
       failure: error,
     }
   }

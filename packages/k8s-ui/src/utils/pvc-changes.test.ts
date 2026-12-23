@@ -23,6 +23,7 @@ function claim({ requested = '3Gi', capacity = '2Gi', stage, conditions, phase =
 describe('getPVCResize', () => {
   const controllerError = on('ControllerResizeError')
   const nodeError = on('NodeResizeError')
+  const laterControllerError = on('ControllerResizeError', { lastTransitionTime: '2026-12-01T10:05:00Z' })
 
   it.each([
     ['controller working', { stage: 'ControllerResizeInProgress', conditions: [on('Resizing')] }, 'Growing the volume', 'info', undefined],
@@ -38,6 +39,7 @@ describe('getPVCResize', () => {
     ['node failed, conditions only', { conditions: [nodeError] }, 'Failed on the node', 'error', nodeError],
     ['node rejected the size', { stage: 'NodeResizeInfeasible', conditions: [nodeError] }, 'Rejected on the node', 'error', nodeError],
     ['another node rejected a size the claim already has', { requested: '2Gi', stage: 'NodeResizeInfeasible', allocatedResources: { storage: '2Gi' }, conditions: [nodeError] }, 'Rejected on the node', 'error', nodeError],
+    ['driver refused again after the node rejected the size', { stage: 'NodeResizeInfeasible', conditions: [{ ...nodeError, lastTransitionTime: '2026-12-01T10:00:00Z' }, laterControllerError] }, 'Failed', 'error', laterControllerError],
     ['nothing reported', {}, 'Not started', 'neutral', undefined],
     ['a new request after a finished resize left its stage', { requested: '4Gi', stage: 'NodeResizePending', allocatedResources: { storage: '2Gi' } }, 'Not started', 'neutral', undefined],
     ['unknown stage', { stage: 'SomethingNew' }, 'SomethingNew', 'neutral', undefined],
@@ -99,7 +101,7 @@ describe('getPVCClassChange', () => {
     ['running after a rejected class', { requested: 'gold', state: 'InProgress', target: 'gold', error: 'InvalidArgument' }, 'Changing', 'info', undefined],
     ['removed while running', { state: 'InProgress', target: 'silver' }, 'Changing', 'info', 'Still changing to silver'],
     ['failed towards an earlier request', { requested: 'gold', state: 'InProgress', target: 'silver', error: 'Unavailable' }, 'Change failed', 'error', 'earlier change to silver'],
-    ['failed', { requested: 'gold', state: 'InProgress', target: 'gold', error: 'Internal' }, 'Change failed', 'error', 'may clear on its own'],
+    ['failed', { requested: 'gold', state: 'InProgress', target: 'gold', error: 'Internal' }, 'Change failed', 'error', 'The last recorded error is under Conditions.'],
     ['failed, no code reported', { requested: 'gold', state: 'InProgress', target: 'gold', error: true }, 'Change failed', 'error', 'may clear on its own'],
     ['failed after the class was removed', { state: 'InProgress', target: 'silver', error: 'Internal' }, 'Change failed', 'error', 'earlier change to silver'],
     ['rejected', { requested: 'bad', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'clear the class on this claim'],

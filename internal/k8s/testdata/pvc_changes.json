@@ -715,6 +715,345 @@
         }
       },
       "failing": ""
+    },
+    {
+      "name": "finished resize left a node stage",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "2Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "2Gi"
+          },
+          "allocatedResourceStatuses": {
+            "storage": "NodeResizePending"
+          }
+        }
+      },
+      "failing": ""
+    },
+    {
+      "name": "finished resize left a node stage and an old controller error",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "2Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "2Gi"
+          },
+          "conditions": [
+            {
+              "type": "ControllerResizeError",
+              "status": "True",
+              "message": "ControllerResizeError message"
+            }
+          ],
+          "allocatedResourceStatuses": {
+            "storage": "NodeResizePending"
+          }
+        }
+      },
+      "failing": ""
+    },
+    {
+      "name": "finished resize left a controller stage",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "2Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "2Gi"
+          },
+          "allocatedResourceStatuses": {
+            "storage": "ControllerResizeInProgress"
+          }
+        }
+      },
+      "failing": ""
+    },
+    {
+      "name": "new size requested after a finished resize left its stage",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "4Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "2Gi"
+          },
+          "conditions": [
+            {
+              "type": "ControllerResizeError",
+              "status": "True",
+              "message": "ControllerResizeError message"
+            }
+          ],
+          "allocatedResourceStatuses": {
+            "storage": "NodeResizePending"
+          }
+        }
+      },
+      "failing": ""
+    },
+    {
+      "name": "another node rejects a size the claim already has",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "2Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "2Gi"
+          },
+          "conditions": [
+            {
+              "type": "NodeResizeError",
+              "status": "True",
+              "message": "NodeResizeError message"
+            }
+          ],
+          "allocatedResourceStatuses": {
+            "storage": "NodeResizeInfeasible"
+          }
+        }
+      },
+      "failing": "NodeResizeError"
+    },
+    {
+      "name": "driver refuses the size again after a node rejected it",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "3Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "3Gi"
+          },
+          "conditions": [
+            {
+              "type": "NodeResizeError",
+              "status": "True",
+              "message": "NodeResizeError message",
+              "lastTransitionTime": "2026-12-01T10:00:00Z"
+            },
+            {
+              "type": "ControllerResizeError",
+              "status": "True",
+              "message": "ControllerResizeError message",
+              "lastTransitionTime": "2026-12-01T10:05:00Z"
+            }
+          ],
+          "allocatedResourceStatuses": {
+            "storage": "NodeResizeInfeasible"
+          }
+        }
+      },
+      "failing": "ControllerResizeError"
+    },
+    {
+      "name": "node rejects the size after an old controller error",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "3Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "3Gi"
+          },
+          "conditions": [
+            {
+              "type": "ControllerResizeError",
+              "status": "True",
+              "message": "ControllerResizeError message",
+              "lastTransitionTime": "2026-12-01T10:00:00Z"
+            },
+            {
+              "type": "NodeResizeError",
+              "status": "True",
+              "message": "NodeResizeError message",
+              "lastTransitionTime": "2026-12-01T10:05:00Z"
+            }
+          ],
+          "allocatedResourceStatuses": {
+            "storage": "NodeResizeInfeasible"
+          }
+        }
+      },
+      "failing": "NodeResizeError"
+    },
+    {
+      "name": "both errors at the same time after a node rejected the size",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "3Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "3Gi"
+          },
+          "conditions": [
+            {
+              "type": "ControllerResizeError",
+              "status": "True",
+              "message": "ControllerResizeError message",
+              "lastTransitionTime": "2026-12-01T10:00:00Z"
+            },
+            {
+              "type": "NodeResizeError",
+              "status": "True",
+              "message": "NodeResizeError message",
+              "lastTransitionTime": "2026-12-01T10:00:00Z"
+            }
+          ],
+          "allocatedResourceStatuses": {
+            "storage": "NodeResizeInfeasible"
+          }
+        }
+      },
+      "failing": "NodeResizeError"
+    },
+    {
+      "name": "both errors without times after a node rejected the size",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "3Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "3Gi"
+          },
+          "conditions": [
+            {
+              "type": "ControllerResizeError",
+              "status": "True",
+              "message": "ControllerResizeError message"
+            },
+            {
+              "type": "NodeResizeError",
+              "status": "True",
+              "message": "NodeResizeError message"
+            }
+          ],
+          "allocatedResourceStatuses": {
+            "storage": "NodeResizeInfeasible"
+          }
+        }
+      },
+      "failing": "NodeResizeError"
+    },
+    {
+      "name": "back to waiting for the node after the driver had refused again",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "3Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "3Gi"
+          },
+          "conditions": [
+            {
+              "type": "NodeResizeError",
+              "status": "True",
+              "message": "NodeResizeError message",
+              "lastTransitionTime": "2026-12-01T10:00:00Z"
+            },
+            {
+              "type": "ControllerResizeError",
+              "status": "True",
+              "message": "ControllerResizeError message",
+              "lastTransitionTime": "2026-12-01T10:05:00Z"
+            }
+          ],
+          "allocatedResourceStatuses": {
+            "storage": "NodeResizePending"
+          }
+        }
+      },
+      "failing": "NodeResizeError"
     }
   ]
 }
