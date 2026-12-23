@@ -283,7 +283,7 @@ describe("the panel's place", () => {
     window.innerWidth = 1024;
   });
 
-  it("follows the width the page really has when Radar Desktop scales it", () => {
+  it("follows the width the page really has when Radar Desktop scales it", async () => {
     const zoomTo = (zoom: number) =>
       act(() => {
         Object.defineProperty(document.body, "currentCSSZoom", {
@@ -299,5 +299,17 @@ describe("the panel's place", () => {
     expect(layout.panelNarrow).toBe(false);
     zoomTo(1.5);
     expect(layout.panelNarrow).toBe(true);
+
+    zoomTo(1 / 1.5);
+    await act(async () => root.unmount());
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () =>
+      root.render(
+        <DiagnoseProvider browserURLState={false}>
+          <Probe />
+        </DiagnoseProvider>,
+      ),
+    );
+    expect(layout.panelNarrow).toBe(false);
   });
 });

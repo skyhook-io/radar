@@ -19,7 +19,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   document.body.innerHTML = ''
-  delete (HTMLElement.prototype as { currentCSSZoom?: number }).currentCSSZoom
+  delete (document.body as { currentCSSZoom?: number }).currentCSSZoom
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -32,7 +32,7 @@ it.each([
   { zoom: 1.25, onScreen: { left: 600, top: 100, width: 800 } },
   { zoom: 2, onScreen: { left: 128, top: 106, width: 1280 } },
 ])('opens the search list under its box at a CSS zoom of $zoom', ({ zoom, onScreen }) => {
-  Object.defineProperty(HTMLElement.prototype, 'currentCSSZoom', { configurable: true, get: () => zoom })
+  Object.defineProperty(document.body, 'currentCSSZoom', { configurable: true, value: zoom })
   vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1440)
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 800, right: 1200, width: 400, top: 50, bottom: 90, height: 40 } as DOMRect)
   act(() => {
