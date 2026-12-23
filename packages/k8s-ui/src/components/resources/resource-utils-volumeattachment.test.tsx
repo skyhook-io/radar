@@ -157,6 +157,17 @@ describe('VolumeAttachmentDeleteNotice', () => {
     expect(notice([d])).toContain('pv-1 on node-1')
     expect(notice([d], true)).toContain('The disk can stay attached')
   })
+  it('keeps the detach warning when only some objects are being deleted', () => {
+    const live = attachment(); live.metadata.finalizers = ['external-attacher/ebs-csi-aws-com']
+    const gone = attachment(); startDetach(gone)
+    expect(notice([live, gone])).toContain('This asks the storage driver to detach these disks')
+    expect(notice([live, gone])).not.toContain('Deleting again')
+    expect(notice([live, attachment()])).toContain('This can detach these disks')
+  })
+  it('matches the finalizer of a driver name that ends in a symbol', () => {
+    const d = attachment(); d.spec.attacher = 'driver.'; d.metadata.finalizers = ['external-attacher/driver-X']
+    expect(notice([d])).toContain('This asks the storage driver')
+  })
   it('says nothing for other kinds', () => {
     expect(notice([pod, undefined])).toBe('')
     expect(notice([pod], true)).toBe('')
