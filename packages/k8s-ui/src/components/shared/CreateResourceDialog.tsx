@@ -62,7 +62,7 @@ export interface CreateResourceDialogProps {
   schemaLoader?: YamlSchemaLoader
   /** Receives the first result and the exact submitted manifest, after a successful write. */
   onCreated?: (result: ApplyResult, submittedYaml: string) => void
-  /** Start in strict create mode (e.g. a prefilled manifest that must not update an existing object). Importing a file switches to Apply. */
+  /** Start in strict create mode (e.g. a prefilled manifest that must not update an existing object). Importing a file over `initialYaml` switches to Apply. */
   initialMode?: 'apply' | 'create'
   /** Stay in `initialMode` with the Apply/Create choice and Force hidden, even after an import or a partial create (e.g. a new object that must only be created). */
   lockMode?: boolean

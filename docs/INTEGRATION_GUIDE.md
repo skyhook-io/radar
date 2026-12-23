@@ -122,6 +122,11 @@ workspace or actions. Document the surfaces actually supported in
   `ResourcesView.tsx`. `hasCuratedColumns` selects curated **or** printer columns,
   never both; don't inadvertently remove useful vendor fields. Reuse printer-column
   evaluation rather than writing another JSONPath parser.
+- [ ] For a kind people create by hand, add a Create starter in
+  `packages/k8s-ui/src/utils/skeleton-templates.ts`: small, valid, and with a
+  `<placeholder>` for whatever only the user can choose. Without one, Create opens
+  a bare manifest with `spec: <spec>`. Check it with
+  `make check-starters CONTEXT=<cluster that serves the kind>`, a server dry run.
 
 ### Workspace and resource hosts
 
