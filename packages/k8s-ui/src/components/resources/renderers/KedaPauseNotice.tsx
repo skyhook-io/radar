@@ -10,7 +10,9 @@ import {
   type KedaPause,
 } from '../resource-utils-keda'
 
-const CHECK_OPERATOR = 'This normally takes seconds. If it stays, check that the KEDA operator (usually keda-operator in the keda namespace) is running and watches this namespace.'
+const OPERATOR_RUNS = 'check that the KEDA operator (usually keda-operator in the keda namespace) is running and watches this namespace.'
+const CHECK_OPERATOR = `This normally takes seconds. If it stays, ${OPERATOR_RUNS}`
+const STUCK_OR_OPERATOR = `This normally takes seconds. If it stays while Last Active keeps updating, KEDA is scaling and only its status is out of date, a KEDA bug reported up to 2.20.1. Otherwise, ${OPERATOR_RUNS}`
 
 interface Notice {
   title: string
@@ -37,10 +39,10 @@ function pauseRequested(data: any, consequence: string): string {
 }
 
 function resumeRequested(data: any, consequence: string): Notice {
-  const leftover = KEDA_PAUSED_ANNOTATION in (data.metadata?.annotations ?? {})
-    ? `Some older KEDA versions pause on the ${KEDA_PAUSED_ANNOTATION} annotation whatever its value, so remove it.`
-    : 'No annotation pauses scaling any more.'
-  return { title: 'Resume requested', message: `KEDA still reports a pause, so it may not ${consequence}. ${leftover} ${CHECK_OPERATOR}` }
+  const next = KEDA_PAUSED_ANNOTATION in (data.metadata?.annotations ?? {})
+    ? `Some older KEDA versions pause on the ${KEDA_PAUSED_ANNOTATION} annotation whatever its value, so remove it. ${CHECK_OPERATOR}`
+    : `No annotation pauses scaling any more. ${data.status?.lastActiveTime && data.kind === 'ScaledObject' ? STUCK_OR_OPERATOR : CHECK_OPERATOR}`
+  return { title: 'Resume requested', message: `KEDA still reports a pause, so it may not ${consequence}. ${next}` }
 }
 
 function scaledJobNotice(data: any, pause: KedaPause): Notice | null {
@@ -82,7 +84,7 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
     if (!pause.replicasReported) {
       return {
         title: `Autoscaling paused, ${replicaCount(held)} requested`,
-        message: `KEDA isn't scaling this workload, but it hasn't recorded the requested count. Some KEDA versions, including 2.18 and 2.19, never record a count the workload already runs. Otherwise, if this stays, check that the KEDA operator is running and watches this namespace. ${switched}${resumeStep(data)}`,
+        message: `KEDA isn't scaling this workload, but it hasn't recorded the requested count. Some KEDA versions, including 2.18 and 2.19, can leave out a count the workload already runs. Otherwise, if this stays, check that the KEDA operator is running and watches this namespace. ${switched}${resumeStep(data)}`,
       }
     }
     return {
@@ -98,12 +100,12 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
   if (pause.scaleIn && pause.scaleOut) {
     return {
       title: 'Scale-in/out paused',
-      message: `KEDA neither adds nor removes replicas in response to load. It can still raise the workload to its minimum. ${resumeStep(data)}`,
+      message: `KEDA neither adds nor removes replicas in response to load, and triggers can't start Pods from 0. It can still raise a running workload to its minimum. ${resumeStep(data)}`,
     }
   }
   return pause.scaleIn
     ? { title: 'Scale-in paused', message: `KEDA can add replicas but won't remove them in response to load. ${resumeStep(data)}` }
-    : { title: 'Scale-out paused', message: `KEDA can remove replicas but won't add them in response to load. It can still raise the workload to its minimum. ${resumeStep(data)}` }
+    : { title: 'Scale-out paused', message: `KEDA can remove replicas but won't add them in response to load, and triggers can't start Pods from 0. It can still raise a running workload to its minimum. ${resumeStep(data)}` }
 }
 
 /** Explains a ScaledObject's or ScaledJob's pause state. Renders nothing when there is none. */

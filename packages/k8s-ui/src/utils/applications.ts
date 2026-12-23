@@ -1359,19 +1359,19 @@ function batchSignalForWorkload(workload: AppWorkload): BatchSignal | null {
       workload,
     };
   }
-  if (batch.suspended) {
-    return {
-      tone: "sky",
-      label: workload.kind === "ScaledJob" ? "scaling paused" : "schedule suspended",
-      detail: `${name} will not create new runs until resumed.`,
-      workload,
-    };
-  }
   if ((batch.activeRuns ?? 0) > 0) {
     return {
       tone: "sky",
       label: `${batch.activeRuns} running`,
       detail: `${name} currently has ${batch.activeRuns} active run${batch.activeRuns === 1 ? "" : "s"}.`,
+      workload,
+    };
+  }
+  if (batch.suspended) {
+    return {
+      tone: "sky",
+      label: workload.kind === "ScaledJob" ? "scaling paused" : "schedule suspended",
+      detail: `${name} will not create new runs until resumed.`,
       workload,
     };
   }

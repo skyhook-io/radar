@@ -26,7 +26,7 @@ type KEDAPause struct {
 	// or more. KEDA stops scaling but can't apply a count.
 	ReplicasUnreadable bool
 	// ReplicasReported is set when KEDA's status records the requested count.
-	// Some versions, including 2.18 and 2.19, never record one the workload
+	// Some versions, including 2.18 and 2.19, can leave out one the workload
 	// already runs.
 	ReplicasReported bool
 	// ScaleIn and ScaleOut stop one direction only.

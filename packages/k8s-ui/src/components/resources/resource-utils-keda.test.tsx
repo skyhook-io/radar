@@ -12,7 +12,7 @@ const vectors = JSON.parse(readFileSync(new URL('../../../../../pkg/health/testd
 
 const NO_PAUSE = { full: false, replicasUnreadable: false, replicasReported: false, scaleIn: false, scaleOut: false, reported: false, resumeRequested: false }
 
-function scaler(annotations: Record<string, string>, conditions: Record<string, string>, extra: { kind?: string; count?: number; hpaName?: string } = {}) {
+function scaler(annotations: Record<string, string>, conditions: Record<string, string>, extra: { kind?: string; count?: number; hpaName?: string; lastActiveTime?: string } = {}) {
   return {
     apiVersion: 'keda.sh/v1alpha1',
     kind: extra.kind ?? 'ScaledObject',
@@ -26,6 +26,7 @@ function scaler(annotations: Record<string, string>, conditions: Record<string, 
       conditions: Object.entries(conditions).map(([type, status]) => ({ type, status })),
       ...(extra.count === undefined ? {} : { pausedReplicaCount: extra.count }),
       ...(extra.hpaName === undefined ? {} : { hpaName: extra.hpaName }),
+      ...(extra.lastActiveTime === undefined ? {} : { lastActiveTime: extra.lastActiveTime }),
     },
   }
 }
@@ -92,11 +93,12 @@ describe('KEDA pause notice', () => {
     ['resume failed', scaler({}, { ...PAUSED, Ready: 'False' }), 'Resume requested<', "KEDA's last check failed, so the resume may not be in effect. The Ready condition has the reason."],
     ['one-way not confirmed', scaler({ 'paused-scale-in': 'true' }, RUNNING), 'Pause requested<', 'may still scale both ways'],
     ['scale-in', scaler({ 'paused-scale-in': 'true' }, PAUSED), 'Scale-in paused', "won't remove them in response to load"],
-    ['scale-out', scaler({ 'paused-scale-out': 'true' }, PAUSED), 'Scale-out paused', "won't add them in response to load. It can still raise the workload to its minimum."],
-    ['both directions', scaler({ 'paused-scale-in': 'true', 'paused-scale-out': 'true' }, PAUSED), 'Scale-in/out paused', 'neither adds nor removes replicas in response to load'],
+    ['scale-out', scaler({ 'paused-scale-out': 'true' }, PAUSED), 'Scale-out paused', "won't add them in response to load, and triggers can't start Pods from 0. It can still raise a running workload to its minimum."],
+    ['both directions', scaler({ 'paused-scale-in': 'true', 'paused-scale-out': 'true' }, PAUSED), 'Scale-in/out paused', "neither adds nor removes replicas in response to load, and triggers can't start Pods from 0"],
     ['full pause next to a one-way pause', scaler({ paused: 'true', 'paused-scale-in': 'true' }, PAUSED), 'Autoscaling paused<', 'KEDA 2.18 and 2.19 keep scaling until you resume and pause again. To resume, remove'],
     ['count next to a one-way pause', scaler({ 'paused-replicas': '3', 'paused-scale-in': 'true' }, PAUSED), '3 replicas requested', 'KEDA 2.18 and 2.19 keep scaling'],
-    ['resumed', scaler({}, PAUSED), 'Resume requested', 'may not be scaling. No annotation pauses scaling any more.'],
+    ['resumed', scaler({}, PAUSED), 'Resume requested', 'may not be scaling. No annotation pauses scaling any more. This normally takes seconds. If it stays, check'],
+    ['resumed, triggers seen', scaler({}, PAUSED, { lastActiveTime: '2026-12-23T10:00:00Z' }), 'Resume requested', 'If it stays while Last Active keeps updating, KEDA is scaling'],
     ['paused=false on an old KEDA', scaler({ paused: 'false' }, PAUSED), 'Resume requested', 'so remove it.'],
     ['job paused', scaler({ paused: 'true' }, PAUSED, { kind: 'ScaledJob' }), 'Paused<', 'Jobs already running continue'],
     ['job not confirmed', scaler({ paused: 'true' }, RUNNING, { kind: 'ScaledJob' }), 'Pause requested<', 'may still start Jobs'],
