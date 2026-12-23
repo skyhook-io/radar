@@ -33,20 +33,26 @@ type FalseCondition struct {
 	HasLastTransitionTime bool
 }
 
+// conditionSlices returns the object's own condition lists, v1beta2 first. They
+// are not copies, because list views read them many times per object: callers
+// must not modify them.
+func conditionSlices(obj *unstructured.Unstructured) [2][]any {
+	var out [2][]any
+	for i, path := range [2][]string{{"status", "v1beta2", "conditions"}, {"status", "conditions"}} {
+		if raw, ok, _ := unstructured.NestedFieldNoCopy(obj.Object, path...); ok {
+			out[i], _ = raw.([]any)
+		}
+	}
+	return out
+}
+
 // Find returns the first condition with the requested type. The v1beta2 shape
 // is checked first to match FindFalseCondition's established precedence.
 func Find(obj *unstructured.Unstructured, condType string) (State, bool) {
 	if obj == nil || condType == "" {
 		return State{}, false
 	}
-	condSlices := [][]any{}
-	if v1b2, ok, _ := unstructured.NestedSlice(obj.Object, "status", "v1beta2", "conditions"); ok {
-		condSlices = append(condSlices, v1b2)
-	}
-	if v1b1, ok, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); ok {
-		condSlices = append(condSlices, v1b1)
-	}
-	for _, conds := range condSlices {
+	for _, conds := range conditionSlices(obj) {
 		for _, raw := range conds {
 			condition, ok := raw.(map[string]any)
 			if !ok {
@@ -145,14 +151,7 @@ func FindConditionWithStatus(obj *unstructured.Unstructured, wantStatus string, 
 	if obj == nil {
 		return FalseCondition{}, false
 	}
-	condSlices := [][]any{}
-	if v1b2, ok, _ := unstructured.NestedSlice(obj.Object, "status", "v1beta2", "conditions"); ok {
-		condSlices = append(condSlices, v1b2)
-	}
-	if v1b1, ok, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); ok {
-		condSlices = append(condSlices, v1b1)
-	}
-	for _, conds := range condSlices {
+	for _, conds := range conditionSlices(obj) {
 		for _, c := range conds {
 			cond, ok := c.(map[string]any)
 			if !ok {

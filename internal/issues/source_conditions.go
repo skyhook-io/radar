@@ -192,8 +192,11 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				continue
 			}
 			if gvr.Group == strimziGroup && strimziReportsNotReady(kind) {
-				out = append(out, StrimziNotReadyIssues(gvr, u)...)
-				continue
+				found := StrimziNotReadyIssues(gvr, u)
+				out = append(out, found...)
+				if len(found) > 0 || kind != "KafkaTopic" {
+					continue
+				}
 			}
 			if gvr.Group == VolumeSnapshotGroup && kind == "VolumeSnapshot" {
 				out = append(out, VolumeSnapshotIssues(gvr, u)...)
@@ -237,7 +240,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				condition, ok = findActionableCondition(u, condTypes...)
 			}
 			failingStatus := "False"
-			if !ok {
+			if !ok && gvr.Group != strimziGroup {
 				failingStatus = "True"
 				condition, ok = findActionableConditionWithStatus(u, failingStatus, conditions.DefaultTrueConditionTypes...)
 			}

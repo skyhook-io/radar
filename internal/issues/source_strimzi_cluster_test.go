@@ -71,7 +71,7 @@ func TestStrimziNotReadyIssues(t *testing.T) {
 func TestStrimziNotReadyIsReportedForEveryKindThatWritesIt(t *testing.T) {
 	for kind, resource := range map[string]string{
 		"KafkaConnect": "kafkaconnects", "KafkaMirrorMaker2": "kafkamirrormaker2s", "KafkaBridge": "kafkabridges",
-		"KafkaUser": "kafkausers", "KafkaRebalance": "kafkarebalances",
+		"KafkaUser": "kafkausers", "KafkaRebalance": "kafkarebalances", "KafkaTopic": "kafkatopics",
 	} {
 		t.Run(kind, func(t *testing.T) {
 			u := strimziKafkaFixture()
@@ -94,6 +94,21 @@ func TestStrimziNotReadyIsReportedForEveryKindThatWritesIt(t *testing.T) {
 				t.Fatalf("paused %s raised %+v", kind, got)
 			}
 		})
+	}
+}
+
+func TestStrimziTopicReadyFalseIsStillReported(t *testing.T) {
+	u := strimziKafkaFixture()
+	u.SetKind("KafkaTopic")
+	_ = unstructured.SetNestedSlice(u.Object, []any{map[string]any{"type": "Ready", "status": "False", "reason": "NotSupported"}}, "status", "conditions")
+	gvr := schema.GroupVersionResource{Group: strimziGroup, Version: "v1", Resource: "kafkatopics"}
+	p := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {u}},
+		kinds:      map[schema.GroupVersionResource]string{gvr: "KafkaTopic"},
+		namespaced: map[schema.GroupVersionResource]bool{gvr: true},
+	}
+	if got := Compose(p, Filters{}); len(got) != 1 || got[0].Reason != "Ready: NotSupported" {
+		t.Fatalf("got %+v", got)
 	}
 }
 

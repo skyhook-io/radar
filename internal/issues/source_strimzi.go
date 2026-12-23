@@ -81,12 +81,13 @@ func StrimziConnectorIssues(gvr schema.GroupVersionResource, u *unstructured.Uns
 	return out
 }
 
-// strimziReportsNotReady lists the kinds Strimzi fails with NotReady=True and
-// never Ready=False. KafkaTopic uses Ready=False, KafkaConnector also carries
-// runtime state, and KafkaNodePool gets neither condition.
+// strimziReportsNotReady lists the kinds Strimzi fails with NotReady=True.
+// KafkaTopic does so in older releases and with Ready=False in current ones, so
+// it is also read generically. KafkaConnector also carries runtime state, and
+// KafkaNodePool gets neither condition.
 func strimziReportsNotReady(kind string) bool {
 	switch kind {
-	case "Kafka", "KafkaConnect", "KafkaMirrorMaker2", "KafkaBridge", "KafkaUser", "KafkaRebalance":
+	case "Kafka", "KafkaConnect", "KafkaMirrorMaker2", "KafkaBridge", "KafkaUser", "KafkaRebalance", "KafkaTopic":
 		return true
 	}
 	return false
