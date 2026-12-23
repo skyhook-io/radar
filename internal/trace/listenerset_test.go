@@ -80,7 +80,7 @@ func TestRouteTraceReachesTheGatewayOfItsListenerSet(t *testing.T) {
 	if ports := listenerPorts(up); len(ports) != 1 || ports[0] != 8443 || len(up.Config.Addresses) != 1 {
 		t.Errorf("config = %+v", up.Config)
 	}
-	if f := findingByCode(up.Findings, "gateway:through-listenerset"); f == nil || !strings.Contains(f.Message, "team/extra") {
+	if f := findingByCode(up.Findings, "listenerset:attached"); f == nil || !strings.Contains(f.Message, "team/extra") {
 		t.Errorf("findings = %+v", up.Findings)
 	}
 }
@@ -153,7 +153,7 @@ func TestGatewayTraceListsRoutesOfItsListenerSets(t *testing.T) {
 	if len(tr.Downstream) != 2 || tr.Downstream[1].Resource.Name != "web" {
 		t.Fatalf("downstream = %+v", tr.Downstream)
 	}
-	if f := findingByCode(tr.Downstream[1].Findings, "gateway:route-through-listenerset"); f == nil || !strings.Contains(f.Message, "team/extra") {
+	if f := findingByCode(tr.Downstream[1].Findings, "route:via-listenerset"); f == nil || !strings.Contains(f.Message, "team/extra") {
 		t.Errorf("route findings = %+v", tr.Downstream[1].Findings)
 	}
 	if f := findingByCode(tr.Downstream[0].Findings, "gateway:listenersets-not-attached"); f == nil || !strings.Contains(f.Message, "team/refused (Because)") {
@@ -197,9 +197,39 @@ func TestRouteTraceKeepsOnlyTheListenersTheRouteSelects(t *testing.T) {
 	}
 
 	tr := listenerSetTrace(t, nil, "HTTPRoute", "shop", "web", gatewayAllowing("All"), ls, routeWithParents("web", pinned("sectionName", "gone")))
-	if len(tr.Upstreams) != 1 || !findingCodePresent(tr.Upstreams[0].Findings, "listenerset:no-matching-listener") ||
-		findingCodePresent(tr.Upstreams[0].Findings, "gateway:through-listenerset") {
+	if len(tr.Upstreams) != 1 || !findingCodePresent(tr.Upstreams[0].Findings, "listenerset:no-matching-listener") || len(listenerPorts(tr.Upstreams[0])) != 0 {
 		t.Errorf("upstreams = %+v; want the unmatched listener reported", tr.Upstreams)
+	}
+	tr = listenerSetTrace(t, nil, "HTTPRoute", "shop", "web", gatewayAllowing("All"), ls, routeWithParents("web", pinned("sectionName", "a"), pinned("sectionName", "gone")))
+	if len(tr.Upstreams) != 1 || !findingCodePresent(tr.Upstreams[0].Findings, "listenerset:no-matching-listener") ||
+		!slices.Equal(listenerPorts(tr.Upstreams[0]), []int32{8443}) {
+		t.Errorf("upstreams = %+v; want one listener and the other parentRef reported", tr.Upstreams)
+	}
+}
+
+// Radar may not list ListenerSets: neither trace may call one missing or the
+// inventory whole.
+func TestTraceWhereListenerSetsCannotBeRead(t *testing.T) {
+	defer k8s.ResetTestState()
+	defer k8s.ResetTestDynamicState()
+	deps := cr5SetupDenying(t, "listenersets", fake.NewClientset(),
+		gatewayAllowing("All"), listenerSetObject("extra", "True"), routeWithParents("web", throughSet("extra")))
+
+	tr, err := BuildTraceWithOptions(context.Background(), deps, "HTTPRoute", "shop", "web", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.Upstreams) != 1 || !findingCodePresent(tr.Upstreams[0].Findings, "listenerset:unreadable") || tr.Verdict != VerdictUnknown {
+		t.Errorf("route trace: verdict %s, upstreams %+v", tr.Verdict, tr.Upstreams)
+	}
+
+	tr, err = BuildTraceWithOptions(context.Background(), deps, "Gateway", "infra", "front-door", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := findingByCode(tr.Downstream[0].Findings, "trace:attached-routes-incomplete")
+	if f == nil || !strings.Contains(f.Message, "every ListenerSet") || strings.Contains(f.Message, "route index") {
+		t.Errorf("Gateway trace: incomplete finding = %+v", f)
 	}
 }
 

@@ -1,13 +1,24 @@
 package vulnerabilities
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
@@ -151,5 +162,72 @@ func TestExposureDoesNotTellARestrictedCallerAboutAListenerSet(t *testing.T) {
 	noService := func(group, kind, ns string) bool { return kind != "ListenerSet" && kind != "Service" }
 	if gaps := mustIndex(src, noService, nil).gaps(); len(gaps) != 0 {
 		t.Fatalf("a namespace whose Services are hidden was named: %+v", gaps)
+	}
+}
+
+// Read from the caches: a ListenerSet Radar holds exposes the workload, and
+// one it may not list leaves the exposure unknown instead of absent.
+func TestReadExposureFollowsListenerSets(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		readFromCaches(t, listenerSetSources("All", "True"), denied)
+		got, gaps := readExposure(context.Background(), k8s.GetResourceCache(), k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery(), nil)
+		for _, g := range gaps {
+			if g.Kinds.Names[0].Group == configrefs.GatewayAPIGroup {
+				t.Errorf("denied %v: gap %+v before any route needs the ListenerSet", denied, g)
+			}
+		}
+		x := mustIndex(got, nil, nil)
+		routes := x.mustRoutes(appPod("shop", "web"))
+		if exposed := len(routes) == 1; exposed == denied {
+			t.Errorf("denied %v: routes %v", denied, routes)
+		}
+		if unread := got.listenerSetsUnread != ""; unread != denied || len(x.linkGaps) > 0 != denied {
+			t.Errorf("denied %v: unread %q, gaps %v", denied, got.listenerSetsUnread, x.linkGaps)
+		}
+		k8s.ResetTestState()
+		k8s.ResetTestDynamicState()
+	}
+}
+
+func readFromCaches(t *testing.T, src routeSources, denyListenerSets bool) {
+	t.Helper()
+	t.Cleanup(k8s.ResetTestState)
+	t.Cleanup(k8s.ResetTestDynamicState)
+	if err := k8s.InitTestResourceCache(fake.NewClientset(src.services[0])); err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[schema.GroupVersionResource]string{}
+	var served []k8s.APIResource
+	for kind, plural := range map[string]string{"Gateway": "gateways", "HTTPRoute": "httproutes", "ListenerSet": "listenersets"} {
+		kinds[schema.GroupVersionResource{Group: configrefs.GatewayAPIGroup, Version: "v1", Resource: plural}] = kind + "List"
+		served = append(served, k8s.APIResource{Group: configrefs.GatewayAPIGroup, Version: "v1", Kind: kind, Name: plural, Namespaced: true, IsCRD: true, Verbs: []string{"list", "watch"}})
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), kinds)
+	for gvr, listKind := range kinds {
+		for _, u := range slices.Concat(src.gateways, src.routes, src.listenerSets) {
+			if u.GetKind()+"List" != listKind {
+				continue
+			}
+			if _, err := client.Resource(gvr).Namespace(u.GetNamespace()).Create(context.Background(), u, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if denyListenerSets {
+		client.PrependReactor("list", "listenersets", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: configrefs.GatewayAPIGroup, Resource: "listenersets"}, "", nil)
+		})
+	}
+	if err := k8s.InitTestDynamicResourceCache(client, served); err != nil {
+		t.Fatal(err)
+	}
+	dynamic := k8s.GetDynamicResourceCache()
+	for gvr, listKind := range kinds {
+		if listKind == "ListenerSetList" && denyListenerSets {
+			continue
+		}
+		if err := dynamic.EnsureWatching(gvr); err != nil || !dynamic.WaitForSync(gvr, 5*time.Second) {
+			t.Fatalf("%s not synced: %v", gvr.Resource, err)
+		}
 	}
 }

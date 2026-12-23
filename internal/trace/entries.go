@@ -2024,17 +2024,32 @@ func (p *routeParents) gateway(id resourceid.Ref) (*unstructured.Unstructured, e
 	return r.gw, r.err
 }
 
-// listeners are the ones of listenerSet the route's parentRefs select.
-func (p *routeParents) listeners(listenerSet *unstructured.Unstructured) []GatewayListener {
+// listeners are the ones of listenerSet the route's parentRefs select. unmatched
+// is whether one of those parentRefs selects none.
+func (p *routeParents) listeners(listenerSet *unstructured.Unstructured) (selected []GatewayListener, unmatched bool) {
 	id := resourceid.NewRef("gateway.networking.k8s.io", "ListenerSet", listenerSet.GetNamespace(), listenerSet.GetName())
+	all := gatewayListeners(listenerSet)
+	matched := make([]bool, len(all))
 	parents, _, _ := unstructured.NestedSlice(p.route.Object, "spec", "parentRefs")
-	return slices.DeleteFunc(gatewayListeners(listenerSet), func(l GatewayListener) bool {
-		return !slices.ContainsFunc(parents, func(parent any) bool {
-			ref, ok := parent.(map[string]any)
-			return ok && configrefs.GatewayParentRefTarget(ref, p.route.GetNamespace()) == id &&
-				configrefs.GatewayParentRefSelectsListener(ref, l.Name, int64(l.Port))
-		})
-	})
+	for _, parent := range parents {
+		ref, ok := parent.(map[string]any)
+		if !ok || configrefs.GatewayParentRefTarget(ref, p.route.GetNamespace()) != id {
+			continue
+		}
+		matches := false
+		for i, l := range all {
+			if configrefs.GatewayParentRefSelectsListener(ref, l.Name, int64(l.Port)) {
+				matches, matched[i] = true, true
+			}
+		}
+		unmatched = unmatched || !matches
+	}
+	for i, l := range all {
+		if matched[i] {
+			selected = append(selected, l)
+		}
+	}
+	return selected, unmatched
 }
 
 // addGateway adds the hop for a parent Gateway. listenerSet is the one the
@@ -2060,17 +2075,19 @@ func (p *routeParents) addGateway(id resourceid.Ref, listenerSet *unstructured.U
 		// The Gateway is missing or unreadable, which its hop already says.
 		return
 	}
-	listeners := p.listeners(listenerSet)
-	finding := Finding{
-		Code:     "gateway:through-listenerset",
+	listeners, unmatched := p.listeners(listenerSet)
+	hop.Findings = append(hop.Findings, Finding{
+		Code:     "listenerset:attached",
 		Severity: SeverityInfo,
-		Message:  fmt.Sprintf("The route attaches through ListenerSet %s/%s, which adds listeners to this Gateway.", listenerSet.GetNamespace(), listenerSet.GetName()),
+		Message:  fmt.Sprintf("The route's parentRef names ListenerSet %s/%s, which adds listeners to this Gateway.", listenerSet.GetNamespace(), listenerSet.GetName()),
+	})
+	if unmatched {
+		hop.Findings = append(hop.Findings, Finding{
+			Code:     "listenerset:no-matching-listener",
+			Severity: SeverityWarning,
+			Message:  fmt.Sprintf("ListenerSet %s/%s has no listener matching the sectionName or port in one of this route's parentRefs, so the route gets no traffic through that parentRef.", listenerSet.GetNamespace(), listenerSet.GetName()),
+		})
 	}
-	if len(listeners) == 0 {
-		finding.Code, finding.Severity = "listenerset:no-matching-listener", SeverityWarning
-		finding.Message = fmt.Sprintf("The route's parentRef selects a listener that ListenerSet %s/%s doesn't have, so it gets no traffic through it.", listenerSet.GetNamespace(), listenerSet.GetName())
-	}
-	hop.Findings = append(hop.Findings, finding)
 	if c, _ := conditions.Find(listenerSet, "Programmed"); c.Status == "False" {
 		ref := ResourceRef{Group: "gateway.networking.k8s.io", Kind: "ListenerSet", Namespace: listenerSet.GetNamespace(), Name: listenerSet.GetName()}
 		hop.Findings = append(hop.Findings, Finding{
@@ -2251,14 +2268,21 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 		hops[0].Findings = append(hops[0].Findings, Finding{
 			Code:     "gateway:listenersets-not-attached",
 			Severity: SeverityInfo,
-			Message:  "ListenerSets that name this Gateway but aren't attached to it, so their routes aren't listed: " + listSome(listenerSets.notAttached, 5),
+			Message:  "ListenerSets that name this Gateway but aren't attached to it, so routes that reach it only through them aren't listed: " + listSome(listenerSets.notAttached, 5),
 		})
 	}
-	if !complete || !listenerSets.complete {
+	var unread []string
+	if !complete {
+		unread = append(unread, "The Gateway API route index isn't fully synced, so this list of attached routes may be incomplete.")
+	}
+	if !listenerSets.complete {
+		unread = append(unread, "Radar hasn't read every ListenerSet, so routes attached through one may be missing from this list.")
+	}
+	if len(unread) > 0 {
 		hops[0].Findings = append(hops[0].Findings, Finding{
 			Code:     "trace:attached-routes-incomplete",
 			Severity: SeverityInfo,
-			Message:  "The Gateway API route index isn't fully synced, so this list of attached routes may be incomplete.",
+			Message:  strings.Join(unread, " "),
 		})
 	}
 	// Routes in namespaces the caller can't read collapse into one anonymous
@@ -2282,11 +2306,14 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 			Findings: hopFindings(deps, ref.ResourceRef),
 		}
 		if len(ref.through) > 0 {
-			message := "Attached through ListenerSet " + listSome(ref.through, 5) + "."
+			message := "Its parentRef names ListenerSet " + listSome(ref.through, 5) + ", which adds listeners to this Gateway."
 			if !ref.direct {
-				message += " This trace tests the Gateway's own listeners, not the ListenerSet's; the route's trace tests those."
+				message += " This trace tests the Gateway's own listeners, not the ListenerSet's."
+				if ref.Kind == "HTTPRoute" || ref.Kind == "GRPCRoute" {
+					message += " The route's trace tests those."
+				}
 			}
-			hop.Findings = append(hop.Findings, Finding{Code: "gateway:route-through-listenerset", Severity: SeverityInfo, Message: message})
+			hop.Findings = append(hop.Findings, Finding{Code: "route:via-listenerset", Severity: SeverityInfo, Message: message})
 			sortFindingsBySeverity(hop.Findings)
 		}
 		// L4 routes are inventoried so the attachment list never claims

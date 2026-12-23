@@ -54,7 +54,9 @@ type Exposure struct {
 	// reaches every namespace, since a route, its Gateway and its backend
 	// can each sit in another namespace. A user_forbidden gap names the
 	// workload namespaces for which the caller can't read a route kind; it
-	// follows their access, never what exists.
+	// follows their access, never what exists. A ListenerSet or ReferenceGrant
+	// gap names the namespaces of the Services behind the routes that need
+	// one, not where the unread object is.
 	Gaps []resourceapi.Gap `json:"gaps,omitempty"`
 	// Unchecked are route kinds the cluster serves that Radar doesn't follow
 	// (an Istio VirtualService or Gateway, a Traefik IngressRoute, a Contour

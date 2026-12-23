@@ -14,6 +14,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/probe"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -21,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func waitFor(t *testing.T, check func() bool) {
@@ -1097,6 +1099,13 @@ func findRedactedHop(hops []Hop) *Hop {
 
 func cr5Setup(t *testing.T, typed *fake.Clientset, objs ...runtime.Object) Deps {
 	t.Helper()
+	return cr5SetupDenying(t, "", typed, objs...)
+}
+
+// cr5SetupDenying is cr5Setup with lists of one resource refused, so its
+// informer never syncs.
+func cr5SetupDenying(t *testing.T, denied string, typed *fake.Clientset, objs ...runtime.Object) Deps {
+	t.Helper()
 	if err := k8s.InitTestResourceCache(typed); err != nil {
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
@@ -1124,6 +1133,11 @@ func cr5Setup(t *testing.T, typed *fake.Clientset, objs ...runtime.Object) Deps 
 			t.Fatalf("create Gateway: %v", err)
 		}
 	}
+	if denied != "" {
+		dynClient.PrependReactor("list", denied, func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "gateway.networking.k8s.io", Resource: denied}, "", nil)
+		})
+	}
 	if err := k8s.InitTestDynamicResourceCache(dynClient, []k8s.APIResource{
 		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway", Name: "gateways", Namespaced: true, Verbs: []string{"list", "watch"}},
 		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute", Name: "httproutes", Namespaced: true, Verbs: []string{"list", "watch"}},
@@ -1133,6 +1147,9 @@ func cr5Setup(t *testing.T, typed *fake.Clientset, objs ...runtime.Object) Deps 
 	}
 	dynCache := k8s.GetDynamicResourceCache()
 	for _, gvr := range []schema.GroupVersionResource{gwGVR, routeGVR, setGVR} {
+		if gvr.Resource == denied {
+			continue
+		}
 		if err := dynCache.EnsureWatching(gvr); err != nil {
 			t.Fatalf("EnsureWatching %s: %v", gvr.Resource, err)
 		}
