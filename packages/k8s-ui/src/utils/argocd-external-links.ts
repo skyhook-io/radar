@@ -18,8 +18,8 @@ export interface ArgoCDExternalLink {
  * follow by address.
  *
  * With exactly one `|` Argo CD always reads `title|url`, even when the title is
- * itself an address; with more, it opens the whole value, which breaks a titled
- * address that contains `|`. Radar opens that address instead.
+ * itself an address; with more, it opens the whole value. Where that reading
+ * gives no address because the address itself contains `|`, Radar uses the other.
  *
  * Radar is deliberately stricter about what may be a link: only `http://` and
  * `https://` addresses. Other values come back in `text`, unparsed, to be shown
@@ -34,14 +34,16 @@ export function argoCDExternalLinks(annotations: Record<string, string> | undefi
   for (const [key, value] of Object.entries(annotations ?? {})) {
     if (!key.startsWith(ARGOCD_LINK_PREFIX) || !value.trim()) continue
     const separator = value.indexOf('|')
-    const whole = separator >= 0 && separator === value.lastIndexOf('|') ? null : parseHttpUrl(value)
-    const url = whole ?? (separator < 0 ? null : parseHttpUrl(value.slice(separator + 1)))
+    const whole = parseHttpUrl(value)
+    const afterTitle = separator < 0 ? null : parseHttpUrl(value.slice(separator + 1))
+    const titled = afterTitle && (!whole || separator === value.lastIndexOf('|'))
+    const url = titled ? afterTitle : whole
     if (!url) {
       text.push({ key, name: key.slice(ARGOCD_LINK_PREFIX.length), value: value.trim() })
       continue
     }
-    const title = whole ? '' : value.slice(0, separator).trim()
-    const address = (whole ? value : value.slice(separator + 1)).trim()
+    const title = titled ? value.slice(0, separator).trim() : ''
+    const address = (titled ? value.slice(separator + 1) : value).trim()
     links.push({ key, title: title && title !== address ? title : undefined, address, url })
   }
   links.sort((a, b) =>

@@ -709,7 +709,7 @@ export function ExternalLinksSection({ data }: { data: any }) {
           const address = addressWithoutUserInfo(url)
           return (
             <div key={key} className="text-sm">
-              <Tooltip content={address}>
+              <Tooltip content={address} disabled={!title}>
                 <a
                   href={address}
                   target="_blank"

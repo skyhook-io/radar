@@ -41,8 +41,6 @@ describe('argoCDExternalLinks', () => {
     'example.com/foo',
     '/applications',
     'Title|',
-    'https://example.com/retired|',
-    'https://example.com/?q=a|b',
   ])('returns %j as text, never a link', value => {
     expect(argoCDExternalLinks({ [`${P}x`]: value })).toEqual({ links: [], text: [{ key: `${P}x`, name: 'x', value: value.trim() }] })
   })
@@ -63,9 +61,11 @@ describe('argoCDExternalLinks', () => {
     expect(shown({
       [`${P}x`]: 'Logs|https://logs.example.com/?q=a|b',
       [`${P}y`]: 'https://logs.example.com/?q=c|d|e',
+      [`${P}z`]: 'https://logs.example.com/?q=error|warn',
     })).toEqual([
       ['Logs', 'https://logs.example.com/?q=a|b'],
       ['https://logs.example.com/?q=c|d|e', 'https://logs.example.com/?q=c|d|e'],
+      ['https://logs.example.com/?q=error|warn', 'https://logs.example.com/?q=error|warn'],
     ])
   })
 
