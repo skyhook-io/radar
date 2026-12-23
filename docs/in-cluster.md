@@ -526,7 +526,7 @@ When you debug a Pod, **Permission profile** sets what the debug container may d
 |---|---|---|
 | Automatic (default) | Nothing extra. If the restricted Pod Security Standard rejects that, the Restricted settings | Open a shell next to the container and check its network |
 | General | The root user and the `SYS_PTRACE` capability | Trace processes and read files (`/proc/1/root`) of a container that doesn't run as root |
-| Restricted | The target's non-root user if the Pod sets one, otherwise user `65532`. No capabilities, no privilege escalation and the runtime's default seccomp profile | Debug where a policy refuses the others, or in a Pod that sets `runAsNonRoot`. As the target's own user it can still read its files, and trace it unless the node restricts `ptrace` |
+| Restricted | The target's non-root user if the Pod sets one, otherwise user `65532`. No capabilities, no privilege escalation and the runtime's default seccomp profile | Debug where a policy refuses the others, or in a Pod that sets `runAsNonRoot`. If the Pod sets both the target's user and group, it can still read the target's files, and trace it unless the node restricts `ptrace` |
 
 Namespaces that enforce the baseline or restricted Pod Security Standard refuse General. Radar then shows the refusal and adds nothing to the Pod: it never falls back from a profile you chose. Unlike `kubectl debug --profile=general`, General always runs as root, because an added capability has no effect for a non-root user. In a Pod with `hostPID` it reaches every process on the node and, through them, the node's files. A profile doesn't add tools such as `strace`: choose an image that has them. Radar's log records each attempt with its profile and outcome.
 

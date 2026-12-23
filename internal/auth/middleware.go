@@ -262,7 +262,7 @@ type AuditActionDetails struct {
 	RequestedName string
 	SelectedUID   string
 	Node          string
-	Profile       string
+	Profile       string // permission profile of a debug container
 	// File is a file a write targets; Directory and Bytes describe it.
 	// Never the file's contents.
 	Directory string

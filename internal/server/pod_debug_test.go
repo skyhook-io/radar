@@ -20,9 +20,10 @@ import (
 
 const ephemeralUpdatePath = "/api/v1/namespaces/shop/pods/api-0/ephemeralcontainers"
 
-// postPodDebug sends one debug request to s. The API server it talks to answers
-// the ephemeral-container update with refusal, or accepts it when refusal is nil.
-func postPodDebug(t *testing.T, s *Server, body string, refusal *metav1.Status) (response *httptest.ResponseRecorder, updates []corev1.Pod, audit string) {
+// postPodDebug sends one debug request through s's routes. The API server behind
+// it answers the first ephemeral-container updates with refusals, in order, and
+// accepts any further one.
+func postPodDebug(t *testing.T, s *Server, body string, refusals ...*metav1.Status) (response *httptest.ResponseRecorder, updates []corev1.Pod, audit string) {
 	t.Helper()
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -32,7 +33,8 @@ func postPodDebug(t *testing.T, s *Server, body string, refusal *metav1.Status) 
 				t.Error(err)
 			}
 			updates = append(updates, pod)
-			if refusal != nil {
+			if len(updates) <= len(refusals) {
+				refusal := refusals[len(updates)-1]
 				w.WriteHeader(int(refusal.Code))
 				_ = json.NewEncoder(w).Encode(refusal)
 				return
@@ -56,11 +58,18 @@ func postPodDebug(t *testing.T, s *Server, body string, refusal *metav1.Status) 
 	previousLog := log.Writer()
 	log.SetOutput(&logs)
 	defer log.SetOutput(previousLog)
+	previousStatus := k8s.GetConnectionStatus()
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	defer k8s.PublishTestConnectionStatus(previousStatus)
 
+	s.authConfig.Defaults()
 	router := chi.NewRouter()
-	router.Post("/pods/{namespace}/{name}/debug", s.handleCreateDebugContainer)
+	s.setupAppRoutes(router)
+	request := httptest.NewRequest(http.MethodPost, "http://10.0.0.5:9280/api/pods/shop/api-0/debug", strings.NewReader(body))
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
 	response = httptest.NewRecorder()
-	router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/pods/shop/api-0/debug", strings.NewReader(body)))
+	router.ServeHTTP(response, request)
+	log.SetOutput(previousLog)
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if _, entry, found := strings.Cut(line, "[audit] "); found {
 			audit += entry
@@ -69,10 +78,11 @@ func postPodDebug(t *testing.T, s *Server, body string, refusal *metav1.Status) 
 	return response, updates, audit
 }
 
+func apiRefusal(code int32, reason metav1.StatusReason, message string) *metav1.Status {
+	return &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusFailure, Code: code, Reason: reason, Message: message}
+}
+
 func TestDebugContainerRefusals(t *testing.T) {
-	status := func(code int32, reason metav1.StatusReason, message string) *metav1.Status {
-		return &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusFailure, Code: code, Reason: reason, Message: message}
-	}
 	for _, tc := range []struct {
 		name        string
 		refusal     *metav1.Status
@@ -80,15 +90,15 @@ func TestDebugContainerRefusals(t *testing.T) {
 		wantPolicy  bool
 		wantOutcome string
 	}{
-		{"missing permission", status(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: User "u" cannot update resource "pods/ephemeralcontainers" in API group "" in the namespace "shop"`), 403, false, "denied"},
-		{"Radar's own refusal", status(403, metav1.StatusReasonForbidden, `u is not allowed to update this resource`), 403, false, "denied"},
-		{"Pod Security", status(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: violates PodSecurity "baseline:latest": non-default capabilities (container "debug-1" must not include "SYS_PTRACE" in securityContext.capabilities.add)`), 403, true, "denied"},
-		{"webhook answering 400", status(400, metav1.StatusReasonBadRequest, `admission webhook "validate.kyverno.svc-fail" denied the request: resource Pod/shop/api-0 was blocked`), 403, true, "denied"},
-		{"webhook answering 403", status(403, metav1.StatusReasonForbidden, `admission webhook "validation.gatekeeper.sh" denied the request: [no-ptrace] not allowed`), 403, true, "denied"},
-		{"ValidatingAdmissionPolicy", status(422, metav1.StatusReasonInvalid, `pods "api-0" is forbidden: ValidatingAdmissionPolicy 'no-root' with binding 'no-root' denied request: must set runAsNonRoot`), 403, true, "denied"},
-		{"OpenShift", status(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: unable to validate against any security context constraint: [provider "anyuid": Forbidden: not usable by user or serviceaccount]`), 403, true, "denied"},
-		{"invalid request", status(422, metav1.StatusReasonInvalid, `Pod "api-0" is invalid: spec.ephemeralContainers[0].targetContainerName: Not found: "gone"`), 400, false, "failed"},
-		{"webhook that didn't answer", status(500, metav1.StatusReasonInternalError, `Internal error occurred: failed calling webhook "validate.kyverno.svc-fail": context deadline exceeded`), 500, false, "unknown"},
+		{"missing permission", apiRefusal(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: User "u" cannot update resource "pods/ephemeralcontainers" in API group "" in the namespace "shop"`), 403, false, "denied"},
+		{"Radar's own refusal", apiRefusal(403, metav1.StatusReasonForbidden, `u is not allowed to update this resource`), 403, false, "denied"},
+		{"Pod Security", apiRefusal(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: violates PodSecurity "baseline:latest": non-default capabilities (container "debug-1" must not include "SYS_PTRACE" in securityContext.capabilities.add)`), 403, true, "denied"},
+		{"webhook answering 400", apiRefusal(400, metav1.StatusReasonBadRequest, `admission webhook "validate.kyverno.svc-fail" denied the request: resource Pod/shop/api-0 was blocked`), 403, true, "denied"},
+		{"webhook answering 403", apiRefusal(403, metav1.StatusReasonForbidden, `admission webhook "validation.gatekeeper.sh" denied the request: [no-ptrace] not allowed`), 403, true, "denied"},
+		{"ValidatingAdmissionPolicy", apiRefusal(422, metav1.StatusReasonInvalid, `pods "api-0" is forbidden: ValidatingAdmissionPolicy 'no-root' with binding 'no-root' denied request: must set runAsNonRoot`), 403, true, "denied"},
+		{"OpenShift", apiRefusal(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: unable to validate against any security context constraint: [provider "anyuid": Forbidden: not usable by user or serviceaccount]`), 403, true, "denied"},
+		{"invalid request", apiRefusal(422, metav1.StatusReasonInvalid, `Pod "api-0" is invalid: spec.ephemeralContainers[0].targetContainerName: Not found: "gone"`), 400, false, "failed"},
+		{"webhook that didn't answer", apiRefusal(500, metav1.StatusReasonInternalError, `Internal error occurred: failed calling webhook "validate.kyverno.svc-fail": context deadline exceeded`), 500, false, "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response, updates, audit := postPodDebug(t, &Server{}, `{"targetContainer":"api","profile":"general","returnImmediately":true}`, tc.refusal)
@@ -117,21 +127,24 @@ func TestDebugContainerProfileAndAudit(t *testing.T) {
 		name, body, wantAudit string
 		server                *Server
 		wantRoot              bool
+		refusals              []*metav1.Status
 	}{
-		{"automatic", `{"targetContainer":"api","returnImmediately":true}`, `profile="automatic"`, &Server{}, false},
-		{"general", `{"targetContainer":"api","profile":"general","returnImmediately":true}`, `profile="general"`, &Server{}, true},
-		{"general on a shared Radar without sign-in", `{"targetContainer":"api","profile":"general","returnImmediately":true}`, `profile="general"`, &Server{listenAddress: "0.0.0.0"}, true},
+		{"automatic", `{"targetContainer":"api","returnImmediately":true}`, `profile="automatic"`, &Server{}, false, nil},
+		{"automatic stepping down", `{"targetContainer":"api","returnImmediately":true}`, `profile="automatic (restricted)"`, &Server{}, false,
+			[]*metav1.Status{apiRefusal(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: violates PodSecurity "restricted:latest": runAsNonRoot != true`)}},
+		{"general", `{"targetContainer":"api","profile":"general","returnImmediately":true}`, `profile="general"`, &Server{}, true, nil},
+		{"general on a shared Radar without sign-in", `{"targetContainer":"api","profile":"general","returnImmediately":true}`, `profile="general"`, &Server{listenAddress: "0.0.0.0"}, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			response, updates, audit := postPodDebug(t, tc.server, tc.body, nil)
-			if response.Code != http.StatusOK || len(updates) != 1 {
+			response, updates, audit := postPodDebug(t, tc.server, tc.body, tc.refusals...)
+			if response.Code != http.StatusOK || len(updates) != 1+len(tc.refusals) {
 				t.Fatalf("response = %d %s, updates = %d", response.Code, response.Body, len(updates))
 			}
-			sc := updates[0].Spec.EphemeralContainers[0].SecurityContext
+			sc := updates[len(updates)-1].Spec.EphemeralContainers[0].SecurityContext
 			if root := sc != nil && sc.RunAsUser != nil && *sc.RunAsUser == 0; root != tc.wantRoot {
 				t.Fatalf("security context = %+v", sc)
 			}
-			want := `user="local-kubeconfig" groups=[] action="debug_container" path="/pods/shop/api-0/debug" kind="Pod" api_group="" ns="shop" name="api-0" container="api" variable="" source="ui" outcome="success" ` + tc.wantAudit
+			want := `user="local-kubeconfig" groups=[] action="debug_container" path="/api/pods/shop/api-0/debug" kind="Pod" api_group="" ns="shop" name="api-0" container="api" variable="" source="ui" outcome="success" ` + tc.wantAudit
 			if audit != want {
 				t.Fatalf("audit = %s\nwant    %s", audit, want)
 			}

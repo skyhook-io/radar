@@ -912,6 +912,9 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	audit.Outcome = "success"
+	if req.Profile == k8score.DebugProfileAutomatic && ec.SecurityContext != nil {
+		audit.Profile = "automatic (restricted)"
+	}
 
 	status := "pending"
 	if !req.ReturnImmediately {
