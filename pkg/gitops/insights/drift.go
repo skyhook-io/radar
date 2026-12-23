@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 // kubectlLastAppliedAnnotation is the annotation kubectl (and Argo's
@@ -67,19 +70,27 @@ func computeDriftFromLastApplied(live *unstructured.Unstructured, ignorePointers
 	// drift entries that operators have to mentally filter out.
 	desiredObj = applySchemeDefaults(desiredObj)
 	desiredSpec, _ := desiredObj["spec"].(map[string]any)
-	liveSpec, _, _ := unstructured.NestedMap(live.Object, "spec")
+	liveSpec, _, _ := unstructured.NestedMap(live.Object, "spec") // a deep copy, so normalizing it leaves live alone
 	if desiredSpec == nil && liveSpec == nil {
 		return nil
+	}
+	kind := builtinKind(desiredObj)
+	switch kind {
+	case "Job":
+		reconcileJobServerFields(desiredSpec, liveSpec, live.GetName(), string(live.GetUID()))
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "selector")
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "template", "metadata")
+	case "CronJob":
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "jobTemplate", "metadata")
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "jobTemplate", "spec", "template", "metadata")
 	}
 	entries := diffValues("spec", desiredSpec, liveSpec, nil)
 	// Strip server-assigned fields (clusterIP, nodeName, etc.) from the
 	// diff output regardless of what the user set. These are *runtime*-
 	// assigned values; the user can never predict them, and showing them
 	// as drift just trains operators to ignore the chip.
-	if kind, _ := live.Object["kind"].(string); kind != "" {
-		if serverAssigned := kindServerAssignedPaths[kind]; len(serverAssigned) > 0 {
-			entries = filterIgnoredPaths(entries, serverAssigned)
-		}
+	if serverAssigned := kindServerAssignedPaths[kind]; len(serverAssigned) > 0 {
+		entries = filterIgnoredPaths(entries, serverAssigned)
 	}
 	if len(ignorePointers) > 0 {
 		entries = filterIgnoredPaths(entries, ignorePointers)
@@ -118,7 +129,7 @@ func computeDriftFromLastApplied(live *unstructured.Unstructured, ignorePointers
 // Returns the input unchanged when the kind isn't in the defaults table —
 // CRDs and uncommon kinds keep the raw-diff behavior.
 func applySchemeDefaults(obj map[string]any) map[string]any {
-	kind, _ := obj["kind"].(string)
+	kind := builtinKind(obj)
 	defaulter, ok := kindDefaulters[kind]
 	if !ok {
 		return obj
@@ -136,6 +147,17 @@ func applySchemeDefaults(obj map[string]any) map[string]any {
 	}
 	defaulter(spec)
 	return obj
+}
+
+// builtinKind returns the object's kind when it is Kubernetes' own, and "" for
+// a CRD that shares the name, such as a Volcano Job or a Knative Service.
+func builtinKind(obj map[string]any) string {
+	kind, _ := obj["kind"].(string)
+	apiVersion, _ := obj["apiVersion"].(string)
+	if group, ok := resourceid.BuiltinGroup(kind); !ok || group != resourceid.GroupFromAPIVersion(apiVersion) {
+		return ""
+	}
+	return kind
 }
 
 // kindServerAssignedPaths lists fields the API server fills in at create
@@ -179,9 +201,8 @@ type specDefaulter func(spec map[string]any)
 // to the Pod template defaulter for spec.template.spec, which in turn
 // delegates to the Container defaulter for each container.
 //
-// Keys are bare Kind strings. K8s built-in kinds only — adding a CRD that
-// collides with a core kind (e.g. Knative `Service`, CAPI `Cluster`) requires
-// disambiguating by group, not just adding here.
+// Keys are bare Kind strings, looked up through builtinKind, so K8s built-in
+// kinds only.
 var kindDefaulters = map[string]specDefaulter{
 	"Deployment":  applyDeploymentSpecDefaults,
 	"StatefulSet": applyStatefulSetSpecDefaults,
@@ -204,7 +225,7 @@ func applyDeploymentSpecDefaults(spec map[string]any) {
 			"maxUnavailable": "25%",
 		},
 	})
-	applyPodTemplateDefaults(spec, "Always")
+	applyPodTemplateDefaults(spec)
 }
 
 func applyStatefulSetSpecDefaults(spec map[string]any) {
@@ -212,7 +233,7 @@ func applyStatefulSetSpecDefaults(spec map[string]any) {
 	setIfMissing(spec, "revisionHistoryLimit", int64(10))
 	setIfMissing(spec, "podManagementPolicy", "OrderedReady")
 	setIfMissing(spec, "updateStrategy", map[string]any{"type": "RollingUpdate"})
-	applyPodTemplateDefaults(spec, "Always")
+	applyPodTemplateDefaults(spec)
 }
 
 func applyDaemonSetSpecDefaults(spec map[string]any) {
@@ -221,22 +242,117 @@ func applyDaemonSetSpecDefaults(spec map[string]any) {
 		"type":          "RollingUpdate",
 		"rollingUpdate": map[string]any{"maxUnavailable": int64(1)},
 	})
-	applyPodTemplateDefaults(spec, "Always")
+	applyPodTemplateDefaults(spec)
 }
 
 func applyReplicaSetSpecDefaults(spec map[string]any) {
 	setIfMissing(spec, "replicas", int64(1))
-	applyPodTemplateDefaults(spec, "Always")
+	applyPodTemplateDefaults(spec)
 }
 
 func applyJobSpecDefaults(spec map[string]any) {
-	setIfMissing(spec, "backoffLimit", int64(6))
+	// completions stays unset when only parallelism is given: that Job is a
+	// work queue.
+	if isNilish(spec["parallelism"]) {
+		setIfMissing(spec, "completions", int64(1))
+	}
+	setIfMissing(spec, "parallelism", int64(1))
+	if isNilish(spec["backoffLimitPerIndex"]) {
+		setIfMissing(spec, "backoffLimit", int64(6))
+	} else {
+		setIfMissing(spec, "backoffLimit", int64(math.MaxInt32))
+	}
 	setIfMissing(spec, "completionMode", "NonIndexed")
-	// Job's Pod template can't use restartPolicy=Always (the K8s validator
-	// rejects it). The actual API server default for omitted restartPolicy
-	// on a Job is "Never". Pass it through so we don't fill in a value the
-	// API server would reject and the user obviously didn't choose.
-	applyPodTemplateDefaults(spec, "Never")
+	applyJobTemplateDefaults(spec)
+}
+
+// applyJobTemplateDefaults fills what the API server defaults in a Job spec
+// wherever it appears. In a CronJob's jobTemplate that is all it fills: the
+// Job-level defaults are applied only to the Jobs created from it.
+func applyJobTemplateDefaults(spec map[string]any) {
+	if policy, ok := spec["podFailurePolicy"].(map[string]any); ok {
+		rules, _ := policy["rules"].([]any)
+		for _, r := range rules {
+			rule, _ := r.(map[string]any)
+			conditions, _ := rule["onPodConditions"].([]any)
+			for _, c := range conditions {
+				if condition, ok := c.(map[string]any); ok {
+					setIfMissing(condition, "status", "True")
+				}
+			}
+		}
+	}
+	applyPodTemplateDefaults(spec)
+}
+
+// reconcileJobServerFields evens out the Job fields whose value depends on the
+// cluster: defaults that not every Kubernetes version sets, and the selector
+// and Pod labels generated from the Job's UID and name.
+func reconcileJobServerFields(desired, live map[string]any, name, uid string) {
+	if desired == nil {
+		return
+	}
+	replacement := "TerminatingOrFailed"
+	if desired["podFailurePolicy"] != nil {
+		replacement = "Failed"
+	}
+	for key, value := range map[string]any{"suspend": false, "manualSelector": false, "podReplacementPolicy": replacement} {
+		if !isNilish(live[key]) {
+			setIfMissing(desired, key, value)
+		}
+	}
+	if live["manualSelector"] == true {
+		return
+	}
+	generated := map[string]string{
+		"batch.kubernetes.io/controller-uid": uid,
+		"controller-uid":                     uid,
+	}
+	ignoreGeneratedLabels(desired, live, generated, "selector", "matchLabels")
+	generated["batch.kubernetes.io/job-name"] = name
+	generated["job-name"] = name
+	ignoreGeneratedLabels(desired, live, generated, "template", "metadata", "labels")
+}
+
+// ignoreGeneratedLabels keeps labels that carry their generated value, and that
+// Git doesn't mention, out of the diff. When Git declares no labels they come off
+// the live side, so any label left is still reported as part of an added map, the
+// path an ignore rule for that map expects.
+func ignoreGeneratedLabels(desired, live map[string]any, generated map[string]string, path ...string) {
+	d, _, _ := unstructured.NestedFieldNoCopy(desired, path...)
+	l, _, _ := unstructured.NestedFieldNoCopy(live, path...)
+	desiredLabels, _ := d.(map[string]any)
+	liveLabels, _ := l.(map[string]any)
+	for key, value := range generated {
+		if _, inGit := desiredLabels[key]; inGit || liveLabels[key] != value {
+			continue
+		}
+		if len(desiredLabels) == 0 {
+			delete(liveLabels, key)
+		} else {
+			desiredLabels[key] = value
+		}
+	}
+}
+
+// dropEmptyOnBothSides removes the map at path when neither side says anything
+// in it: empty labels or annotations, or the null creationTimestamp that API
+// servers before 1.34 write into template metadata.
+func dropEmptyOnBothSides(desired, live map[string]any, path ...string) {
+	if allNilishAt(desired, path) && allNilishAt(live, path) {
+		unstructured.RemoveNestedField(desired, path...)
+		unstructured.RemoveNestedField(live, path...)
+	}
+}
+
+func allNilishAt(spec map[string]any, path []string) bool {
+	fields, _, _ := unstructured.NestedMap(spec, path...)
+	for _, v := range fields {
+		if !isNilish(v) {
+			return false
+		}
+	}
+	return true
 }
 
 func applyCronJobSpecDefaults(spec map[string]any) {
@@ -250,7 +366,7 @@ func applyCronJobSpecDefaults(spec map[string]any) {
 	// proposition would be broken for CronJobs specifically.
 	if jt, ok := spec["jobTemplate"].(map[string]any); ok {
 		if js, ok := jt["spec"].(map[string]any); ok {
-			applyJobSpecDefaults(js)
+			applyJobTemplateDefaults(js)
 		}
 	}
 }
@@ -258,9 +374,7 @@ func applyCronJobSpecDefaults(spec map[string]any) {
 // applyPodTemplateDefaults walks spec.template.spec (the Pod template
 // inside a workload kind) and applies Pod-level + Container-level defaults.
 // Container defaults run per-element of spec.containers and spec.initContainers.
-// defaultRestartPolicy is parameterized so Job pod templates can use "Never"
-// instead of the long-running-workload default of "Always".
-func applyPodTemplateDefaults(spec map[string]any, defaultRestartPolicy string) {
+func applyPodTemplateDefaults(spec map[string]any) {
 	template, ok := spec["template"].(map[string]any)
 	if !ok {
 		return
@@ -269,18 +383,15 @@ func applyPodTemplateDefaults(spec map[string]any, defaultRestartPolicy string) 
 	if !ok {
 		return
 	}
-	applyPodSpecDefaultsWithRestart(podSpec, defaultRestartPolicy)
+	applyPodSpecDefaults(podSpec)
 }
 
-// applyPodSpecDefaults is the entry point for standalone Pods (no enclosing
-// workload kind). Standalone Pods default to restartPolicy=Always.
+// applyPodSpecDefaults fills Pod defaults. An omitted restartPolicy defaults to
+// Always for Jobs too: the API server then rejects it, so a stored Job whose
+// manifest omits the field had it set by something else.
 func applyPodSpecDefaults(spec map[string]any) {
-	applyPodSpecDefaultsWithRestart(spec, "Always")
-}
-
-func applyPodSpecDefaultsWithRestart(spec map[string]any, defaultRestartPolicy string) {
 	setIfMissing(spec, "dnsPolicy", "ClusterFirst")
-	setIfMissing(spec, "restartPolicy", defaultRestartPolicy)
+	setIfMissing(spec, "restartPolicy", "Always")
 	setIfMissing(spec, "schedulerName", "default-scheduler")
 	setIfMissing(spec, "securityContext", map[string]any{})
 	setIfMissing(spec, "terminationGracePeriodSeconds", int64(30))
