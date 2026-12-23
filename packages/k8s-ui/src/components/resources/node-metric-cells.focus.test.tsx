@@ -39,7 +39,7 @@ const cells: [string, ReactNode][] = [
   ['requested', <NodeRequestedCell label="CPU" reading={readNode(node, 'cpu', sums('exact'))} format={format} />],
   ['at least', <NodeRequestedCell label="CPU" reading={readNode(node, 'cpu', sums('lower_bound'))} format={format} />],
   ['unknown', <NodeRequestedCell label="CPU" reading={readNode(undefined, 'cpu', { failure: 'Not loaded.' })} format={format} />],
-  ['none in scope', <NodeRequestedCell label="CPU" reading={readNode({ ...node, cpuRequest: 0 }, 'cpu', sums('lower_bound'))} format={format} />],
+  ['none visible', <NodeRequestedCell label="CPU" reading={readNode({ ...node, cpuRequest: 0 }, 'cpu', sums('lower_bound'))} format={format} />],
 ]
 
 it.each(cells)('%s: the keyboard opens the tooltip', (_, cell) => expect(opensOnFocus(cell, true)).toBe(true))

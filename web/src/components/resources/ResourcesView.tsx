@@ -338,7 +338,8 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // Metrics
   const { data: topPodMetrics } = useTopPodMetrics({ enabled: topPodMetricsEnabled, namespaces })
   const topNodesRead = useTopNodeMetrics({ enabled: topNodeMetricsEnabled, podSums: viewingNodes })
-  // A read that stopped, because the Radar lost the feature it needs, keeps figures that never update.
+  // Nothing refreshes the figures of a read that stopped: an older Radar once a
+  // namespace is picked, or a Radar that lost the feature.
   const topNodes = topNodeMetricsEnabled ? topNodesRead : undefined
   const topNodesFailure = topNodes?.data
     ? topNodes.data.refused

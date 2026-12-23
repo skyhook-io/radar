@@ -131,13 +131,13 @@ describe('requested column', () => {
     expect(requested(metrics, partial)).not.toContain('75%')
   })
 
-  it("shows None in scope, not a bound of zero, when no readable Pod requests any", () => {
+  it("shows None visible, not a bound of zero, when no readable Pod requests any", () => {
     const none = { ...metrics, cpuRequest: 0 }
-    expect(requested(none, partial)).toContain('>None in scope</span>')
+    expect(requested(none, partial)).toContain('>None visible</span>')
     expect(requested(none, partial)).toContain('Requests and Pod counts cover only the 4 namespaces you can read.')
     expect(requested(none, partial)).not.toMatch(/≥|0m/)
     expect(usage(none, partial)).not.toContain('at least')
-    expect(nodeRequestedLabel(read(none, partial), format)).toEqual({ usage: 'None in scope', tag: '' })
+    expect(nodeRequestedLabel(read(none, partial), format)).toEqual({ usage: 'None visible', tag: '' })
     expect(requested(none, exact)).toContain('0%')
   })
 
@@ -171,7 +171,7 @@ describe('Pods cell', () => {
   it('shows an exact count, a bound, or the reason there is none', () => {
     expect(pods(12, exact)).toContain('12 / 110')
     expect(pods(12, partial)).toContain('at least 12')
-    expect(pods(0, partial)).toContain('>None in scope</span>')
+    expect(pods(0, partial)).toContain('>None visible</span>')
     expect(pods(0, partial)).not.toMatch(/≥|0 \/ 110/)
     expect(pods(0, exact)).toContain('0 / 110')
     expect(pods(undefined, unknown)).toContain('permissions')

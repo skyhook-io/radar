@@ -125,12 +125,31 @@ it('shows CPU requested by default while requests are known, and marks the headi
   expect(['cpu', 'cpuRequested', 'memory', 'pods'].map(headerMark)).toEqual([undefined, '≥', undefined, '≥'])
   renderNodes('lower_bound', 'Last refresh failed.')
   expect(['cpu', 'cpuRequested', 'memory', 'pods'].map(headerMark)).toEqual(['?', '?', '?', '?'])
+  renderNodes(undefined, 'Last refresh failed.')
+  expect(['cpu', 'memory', 'pods'].map(headerMark)).toEqual(['?', '?', '?'])
   for (const noRequests of ['unknown', undefined] as const) {
     renderNodes(noRequests)
     expect(headerKeys()).not.toContain('cpuRequested')
     // An older Radar's Pod counts are the cluster's own, not partial.
     expect(['cpu', 'memory', 'pods'].map(headerMark)).toEqual(['?', '?', noRequests && '?'])
   }
+})
+
+it('says above the Nodes list what partial requests cover, and only then', () => {
+  const notices = () => [...host!.querySelectorAll('[role=status]')].map(notice => notice.textContent)
+  renderNodes('lower_bound')
+  expect(notices()).toEqual(['Pods in some namespaces could not be read.'])
+  for (const [certainty, failure] of [['exact'], ['unknown'], [undefined], ['lower_bound', 'Last refresh failed.']] as const) {
+    renderNodes(certainty, failure)
+    expect(notices()).toEqual([])
+  }
+  // The list's own notice comes first, and the two never stack.
+  render([], [node], nodes, {
+    topNodeMetrics: [{ name: 'n1', cpu: 1, memory: 1, cpuRequest: 1, podCount: 1 }],
+    nodePodSumCoverage: { certainty: 'lower_bound', podCoverage: readable },
+    selectedKindQuery: { isLoading: false, data: [node], resourceName: 'nodes', group: '', coverage: { ...readable, narrowedBy: ['namespace_collection'], read: { type: 'namespaces', namespaces: { count: 1, names: ['a'] } } } },
+  })
+  expect(notices()).toEqual([expect.stringContaining('Radar collects this kind only in')])
 })
 
 it.each([['the keyboard', true], ['a click', false]])('focus on a heading mark from %s opens its tooltip: %s', (_, byKeyboard) => {

@@ -13,6 +13,7 @@ import { FLUX_OPERATOR_GROUP, FLUX_OPERATOR_PLURALS, getFluxOperatorColumnValue,
 
 import type { ResourceCoverage } from '../../types/resource-coverage'
 import { resourceCoverageNotice, resourceEmptyMessage, resourceNarrowedNotice } from '../../utils/resource-coverage'
+import { describeNodePodCoverage } from '../../utils/node-requests'
 import React, { useState, useMemo, useEffect, useLayoutEffect, useCallback, useDeferredValue, useRef, useContext, useId } from 'react'
 import { createPortal } from 'react-dom'
 import { TableVirtuoso, type TableVirtuosoHandle } from 'react-virtuoso'
@@ -5798,6 +5799,8 @@ export function ResourcesView({
     [gpuInData, requestsInData],
   )
   const requestsMark = viewingNodes ? nodeRequestsMark(metricsLookup.nodeState, metricsLookup.nodes.size > 0) : undefined
+  const narrowedNotice = resourceNarrowedNotice(selectedQuery?.coverage)
+    ?? (nodePodSumCoverage && requestsMark?.certainty === 'lower_bound' ? describeNodePodCoverage('lower_bound', nodePodSumCoverage.podCoverage) : undefined)
 
   // Label/annotation keys present on the loaded rows — powers the
   // add-custom-column autocomplete so users don't type keys blind. Sampled
@@ -7746,9 +7749,9 @@ export function ResourcesView({
           </div>
         )}
 
-        {!isLoading && !selectedQueryError && resourceNarrowedNotice(selectedQuery?.coverage) && (
+        {!isLoading && !selectedQueryError && narrowedNotice && (
           <div role="status" className="px-4 py-2 text-xs text-theme-text-tertiary border-b border-theme-border bg-theme-surface">
-            {resourceNarrowedNotice(selectedQuery?.coverage)}
+            {narrowedNotice}
           </div>
         )}
 

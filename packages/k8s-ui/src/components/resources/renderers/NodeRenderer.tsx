@@ -29,7 +29,7 @@ import type { DrainPlan } from '../../shared/DrainPlanDialog'
 import type { MetricsDataPoint, NodeAllocatedResources } from '../../../types/core'
 import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
-import { NoneInScope } from '../node-metric-cells'
+import { NoneVisible } from '../node-metric-cells'
 import { NodeGPUTelemetryStrip, type GPUTelemetryInput, type NodeGPUAdvisoryInput } from '../GPUTelemetryStrip'
 
 function trimTrailingPeriods(value: string): string {
@@ -360,7 +360,7 @@ function NodePodsCapacityCard({
     if (!Number.isFinite(podsNum) || podsNum <= 0) {
       body = (
         <div>
-          <NoneInScope of="Pods scheduled" note={coverageDetail} />
+          <NoneVisible of="Pods scheduled" note={coverageDetail} />
           <div className="text-[11px] text-theme-text-tertiary">{podsAllocFmt} alloc</div>
         </div>
       )
@@ -479,7 +479,7 @@ function NodeCapacityRequestedRow({
     const rawRequested = allocated.requests[resourceKey] ?? '0'
     const reqVal = parseValue(rawRequested)
     if (!Number.isFinite(reqVal) || reqVal <= 0) {
-      valueNode = <NoneInScope of={`${resourceLabel} requested`} note={coverageDetail} />
+      valueNode = <NoneVisible of={`${resourceLabel} requested`} note={coverageDetail} />
     } else {
       const lowerFmt = formatLowerBound(rawRequested)
       const lowerBoundTitle = coverageDetail

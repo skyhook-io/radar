@@ -37,7 +37,7 @@ function sumsNote(sums: NodePodSumCoverage): string | undefined {
 
 const joinNotes = (...notes: (string | undefined)[]) => notes.filter(Boolean).join(' ')
 
-const NONE_IN_SCOPE = 'None in scope'
+const NONE_VISIBLE = 'None visible'
 const NO_REQUESTS: TopNodeMetrics = { name: '', cpu: 0, memory: 0, cpuAllocatable: 0, memoryAllocatable: 0, cpuRequest: 0, memoryRequest: 0 }
 
 const KIB = 1024
@@ -115,7 +115,7 @@ export function nodeUsageLabel(reading: NodeReading, format: (n: number) => stri
 /** The text NodeRequestedCell shows, for measuring its column. */
 export function nodeRequestedLabel({ requested, allocatable }: NodeReading, format: (n: number) => string): UsageLabel | null {
   if (!requested || requested.certainty === 'unknown') return null
-  if (requested.certainty === 'lower_bound') return { usage: requested.value === 0 ? NONE_IN_SCOPE : `≥  ${format(requested.shown)}`, tag: '' }
+  if (requested.certainty === 'lower_bound') return { usage: requested.value === 0 ? NONE_VISIBLE : `≥  ${format(requested.shown)}`, tag: '' }
   return { usage: formatExactRequestPercent(requested.value, allocatable) ?? '', tag: format(requested.value) }
 }
 
@@ -133,11 +133,11 @@ function Missing() {
   return <span className="text-sm text-theme-text-tertiary">-</span>
 }
 
-export function NoneInScope({ of, note }: { of: string; note?: string }) {
-  const title = `${of}: none observed in scope. ${note ?? ''}`
+export function NoneVisible({ of, note }: { of: string; note?: string }) {
+  const title = `${of}: none visible. ${note ?? ''}`
   return (
     <WithTooltip tip={title}>
-      <span tabIndex={0} role="note" aria-label={title} onFocus={openTooltipOnKeyboardFocusOnly} className="cursor-help text-xs text-theme-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500">{NONE_IN_SCOPE}</span>
+      <span tabIndex={0} role="note" aria-label={title} onFocus={openTooltipOnKeyboardFocusOnly} className="cursor-help text-xs text-theme-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500">{NONE_VISIBLE}</span>
     </WithTooltip>
   )
 }
@@ -147,7 +147,7 @@ export function NodeRequestedCell({ label, reading, format }: { label: string; r
   if (!requested) return <Missing />
   if (requested.certainty === 'unknown') return <CertaintyGlyph certainty="unknown" title={`${label} requested: unavailable. ${requested.note}`} />
   if (requested.certainty === 'lower_bound') {
-    if (requested.value === 0) return <NoneInScope of={`${label} requested`} note={requested.note} />
+    if (requested.value === 0) return <NoneVisible of={`${label} requested`} note={requested.note} />
     return (
       <span className="inline-flex min-w-0 items-center gap-1 text-sm text-theme-text-secondary">
         <CertaintyGlyph
@@ -183,7 +183,7 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
   const requestedText = !requested || requested.certainty === 'unknown'
     ? 'Unavailable'
     : requested.certainty === 'lower_bound'
-      ? requested.value === 0 ? NONE_IN_SCOPE : `at least ${format(requested.shown)}`
+      ? requested.value === 0 ? NONE_VISIBLE : `at least ${format(requested.shown)}`
       : share(format(requested.value), formatExactRequestPercent(requested.value, allocatable))
   const rows = [
     [`${label} used`, used === undefined ? 'Unavailable' : share(format(used), percent === undefined ? null : `${Math.round(percent)}%`)],
@@ -223,7 +223,7 @@ export function NodePodsCell({ metrics, max, state }: { metrics: TopNodeMetrics 
   }
   const total = max !== undefined && Number.isFinite(max) && max > 0 ? max : undefined
   if (state.sums?.certainty === 'lower_bound') {
-    if (count === 0) return <NoneInScope of="Pods" note={note} />
+    if (count === 0) return <NoneVisible of="Pods" note={note} />
     return (
       <span className="inline-flex min-w-0 items-center gap-1 font-mono text-xs tabular-nums text-theme-text-secondary">
         <CertaintyGlyph certainty="lower_bound" title={`Pods: at least ${count}. ${note}`} />

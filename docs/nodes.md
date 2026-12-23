@@ -141,7 +141,7 @@ advertises `nodeAllocatedResources`:
   `status.allocatable` (preserving the `<1%` and `>100%` boundaries, with one
   decimal just below 100%);
   `lower_bound` renders a `≥` certainty glyph with floor-rounded quantities
-  (never rounding upward) and omits `%`, or `None in scope` when zero visible
+  (never rounding upward) and omits `%`, or `None visible` when zero visible
   requests were observed so a partial read never looks like an idle Node;
   `unknown`, fetch errors, or failed capability checks render `?` `Unavailable`
   with a coverage/error tooltip; in-flight capability/request loads show a `–`
@@ -177,11 +177,11 @@ array.
 - **CPU requested** shows by default while the Radar reports requests and any Pod
   is readable, and stays hidden once a user hides it. **Memory requested** is off
   by default. Exact values show and sort by the share of allocatable; lower bounds
-  show `≥`, or "None in scope" when no readable Pod requests any, and sort by
+  show `≥`, or "None visible" when no readable Pod requests any, and sort by
   amount; unknown shows `?` with the reason and sorts below zero.
 - When the table is short of room, **Conditions** hides before **Pods**, because
   **Status** marks the same problems.
-- **Pods** shows `≥` for a lower bound, "None in scope" when no Pod is readable,
+- **Pods** shows `≥` for a lower bound, "None visible" when no Pod is readable,
   and `?` when Pods were not added up.
 - After a failed refresh the last figures stay and the CPU, Memory and requested
   tooltips say when they last loaded. After a 403 they go.
@@ -190,6 +190,8 @@ array.
   **Pods**. When requests are unknown and a requested column does not show, `?`
   is on **CPU** or **Memory**, whose bars then have no line. After a failed
   refresh all of these show `?`, because usage is old too.
+- While the sums are partial, a line above the table says what they cover.
 - Selecting a namespace does not change any of these. An older Radar has no limit
   of its own, so the list asks it only when no namespace is selected and the
-  cluster has at most 50,000 Pods; until it is asked, the cells show `-`.
+  cluster has at most 50,000 Pods. Otherwise the cells show `-`, also when figures
+  were loaded before a namespace was selected.

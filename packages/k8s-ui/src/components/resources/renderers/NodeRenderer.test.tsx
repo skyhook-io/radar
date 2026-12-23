@@ -481,10 +481,10 @@ describe('NodeRenderer allocated extended resources', () => {
         }}
       />,
     )
-    expect(partialZeroHtml).toContain('None in scope')
+    expect(partialZeroHtml).toContain('None visible')
     expect(partialZeroHtml).not.toContain('≥')
-    expect(partialZeroHtml).toContain('CPU requested: none observed in scope. Pods in 2 namespaces aren&#x27;t visible to you.')
-    expect(partialZeroHtml).toContain('Memory requested: none observed in scope. Pods in 2 namespaces aren&#x27;t visible to you.')
+    expect(partialZeroHtml).toContain('CPU requested: none visible. Pods in 2 namespaces aren&#x27;t visible to you.')
+    expect(partialZeroHtml).toContain('Memory requested: none visible. Pods in 2 namespaces aren&#x27;t visible to you.')
     expect(partialZeroHtml).not.toContain('>0 cores<')
     expect(partialZeroHtml).not.toContain('>0 B<')
   })
@@ -1166,7 +1166,7 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(siHtml).toContain('/ 1000 alloc')
     expect(siHtml).toContain('scheduled · &lt;1%')
 
-    // Lower bound with visible pods shows >= N without implying an upper bound; zero visible pods shows None in scope (never 0).
+    // Lower bound with visible pods shows >= N without implying an upper bound; zero visible pods shows None visible (never 0).
     const lowerHtml = renderToStaticMarkup(
       <NodeRenderer
         data={node}
@@ -1211,7 +1211,7 @@ describe('NodeRenderer allocated extended resources', () => {
         }}
       />,
     )
-    expect(lowerZeroHtml).toContain('Pods scheduled: none observed in scope. Pods in 2 namespaces aren&#x27;t visible to you.')
+    expect(lowerZeroHtml).toContain('Pods scheduled: none visible. Pods in 2 namespaces aren&#x27;t visible to you.')
     expect(lowerZeroHtml).not.toContain('up to 110 more')
 
     // Unknown (RBAC denied) and unavailable (fetch error) show ? Unavailable and never fall back to relationships.pods.
