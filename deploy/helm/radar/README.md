@@ -1198,13 +1198,14 @@ Always granted (required for basic functionality):
 
 Upgrade impact also gets list-only access to CSIStorageCapacities, FlowSchemas, PriorityLevelConfigurations, and PodSecurityPolicies on clusters where those kinds are served. These reads inspect source-manifest evidence and do not add the kinds to Radar's resource browser.
 
-Lists, pages, search and AI reads of VolumeAttachments hide the values in `status.attachmentMetadata`, because some storage drivers put a connection password there. They can still be seen in these cases:
+When Radar runs in a cluster, its lists, pages, search and AI reads of VolumeAttachments hide the values in `status.attachmentMetadata`, because some storage drivers put a connection password there. A Radar on a person's machine shows them. In a cluster, they can still be seen in these cases:
 
-- Without sign-in or Radar Cloud, reviewing or saving YAML, an AI tool's apply or patch, and a chart template's `lookup` can return them. These work only if Radar's ServiceAccount may write: with `rbac.helm: true`, where everyone who can open Radar can already read every Secret, or with write rules you added yourself. With sign-in or Radar Cloud, they use the person's own Kubernetes permission.
+- Without sign-in or Radar Cloud, reviewing or saving YAML, an AI tool's apply or patch, and a chart template's `lookup` can return them. These work only if Radar's ServiceAccount may write attachments or, for `lookup`, Helm releases: with `rbac.helm: true`, where everyone who can open Radar can already read every Secret, or with write rules you added yourself. With sign-in or Radar Cloud, they use the person's own Kubernetes permission.
 - Radar 1.24.2 and older don't hide them. That matters for an `image.tag` pinned to such a version, and during the upgrade to this chart: an old Pod can have the new permission until it has stopped.
 - If your Prometheus collects `kube_volumeattachment_status_attachment_metadata` from kube-state-metrics, Radar's Prometheus queries can return them.
+- Anyone who can act as Radar's ServiceAccount can read them with `kubectl`. In Radar Cloud without `rbac.namespaces`, that includes owners and members by default (see Helm Write below).
 
-Radar Cloud's default roles don't include `volumeattachments`, because that grant would let a person read the values with `kubectl`; the optional `radar-helm` role (`rbac.helm: true`) does include it.
+Radar Cloud's default roles don't include `volumeattachments`, because that grant would let everyone, viewers included, read the values with `kubectl`; the optional `radar-helm` role (`rbac.helm: true`) does include it.
 
 ### Privileged Permissions (Opt-in)
 
