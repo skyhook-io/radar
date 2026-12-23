@@ -213,24 +213,16 @@ func GradeCronJobWithJobs(cj *batchv1.CronJob, selectedJobs []*batchv1.Job, pods
 		return WorkloadGrade{Level: LevelUnknown}
 	}
 	base := verdictGrade(Workload(cj, now))
-	var worst *WorkloadGrade
+	worst := base
 	for _, j := range selectedJobs {
 		if j == nil || j.Status.Active == 0 && (base.Reason == "Suspended" || laterRunSucceeded(cj, j)) {
 			continue
 		}
-		jg := GradeWorkloadWithPods(j, podsByJob[j.UID], now)
-		if !isImpaired(jg.Level) {
-			continue
-		}
-		if worst == nil || Rank(jg.Level) > Rank(worst.Level) {
-			cp := jg
-			worst = &cp
+		if grade := GradeWorkloadWithPods(j, podsByJob[j.UID], now); isImpaired(grade.Level) && Rank(grade.Level) > Rank(worst.Level) {
+			worst = grade
 		}
 	}
-	if worst != nil && Rank(worst.Level) > Rank(base.Level) {
-		return *worst
-	}
-	return base
+	return worst
 }
 
 // laterRunSucceeded reports whether a run scheduled after job succeeded, which

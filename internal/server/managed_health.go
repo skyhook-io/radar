@@ -279,9 +279,6 @@ func managedChildren[T metav1.Object](r *managedHealthRead, child managedHealthK
 }
 
 func (r *managedHealthRead) grade(obj metav1.Object) (grade health.WorkloadGrade, podsNotRead bool) {
-	if obj.GetUID() == "" {
-		return health.GradeWorkloadWithPods(obj, nil, r.now), true
-	}
 	complete := true
 	podsOf := func(parent metav1.Object) []*corev1.Pod {
 		return managedChildren[*corev1.Pod](r, managedHealthKind{"Pod", "", "pods"}, parent, &complete)
