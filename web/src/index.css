@@ -171,6 +171,9 @@ body {
    scaling the body, which scales vh too, so the window's height is divided
    back out. */
 html.radar-custom-titlebar body {
+  /* A page taller than the window lets scrollIntoView shift the whole app,
+     and with the overflow hidden nothing can scroll it back. */
+  min-height: 0;
   overflow: hidden;
 }
 html.radar-custom-titlebar #radar {
