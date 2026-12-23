@@ -387,23 +387,39 @@ func TestCertificateFirstIssuanceGrace(t *testing.T) {
 	}
 }
 
-func TestCertificateFirstIssuanceExplainsAWaitingPod(t *testing.T) {
-	c := newCertChain("True", time.Minute)
-	c.request("web-1", "1", nil, approvedRequest, pendingRequest)
-	p := c.provider()
-	p.secretProducer = map[string]secretProducerResult{"shop/web": {name: "web-tls", pods: []Ref{{Kind: "Pod", Namespace: "shop", Name: "web-0"}}}}
-	p.missingRefs = []k8s.Detection{{Kind: "Pod", Namespace: "shop", Name: "web-0", Severity: "critical", Reason: "Missing Secret", Message: `volume references Secret "web-tls" which does not exist`}}
-	f := certFilters()
-	f.Grouped = true
-	all := Compose(p, f)
-	cert := certificateIssue(t, all)
-	for _, i := range all {
-		if i.Kind == "Pod" && (i.IncidentParent == nil || i.IncidentParent.ID != cert.ID) {
-			t.Fatalf("the Pod's Issue lost its cause: %+v", i)
-		}
+func TestCertificateFirstIssuanceExplainsAMissingSecret(t *testing.T) {
+	missing := func(kind, namespace, secret string) k8s.Detection {
+		return k8s.Detection{Kind: kind, Namespace: namespace, Name: "web", Severity: "warning", Reason: "Missing Secret", Message: `references Secret "` + secret + `" which does not exist`}
 	}
-	if len(all) != 2 {
-		t.Fatalf("got %+v", all)
+	for _, tc := range []struct {
+		name string
+		row  k8s.Detection
+		want bool
+	}{
+		{"pod", missing("Pod", "shop", "web-tls"), true},
+		{"ingress", missing("Ingress", "shop", "web-tls"), true},
+		{"another secret", missing("Pod", "shop", "other"), false},
+		{"another namespace", missing("Pod", "blog", "web-tls"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCertChain("True", time.Minute)
+			c.cert.Object["spec"].(map[string]any)["secretName"] = "web-tls"
+			c.request("web-1", "1", nil, approvedRequest, pendingRequest)
+			p := c.provider()
+			p.missingRefs = []k8s.Detection{tc.row}
+			p.secretProducer = map[string]secretProducerResult{"shop/web": {name: "web-tls", pods: []Ref{{Kind: "Pod", Namespace: "shop", Name: "web"}}}}
+			f := certFilters()
+			f.Grouped = true
+			all := Compose(p, f)
+			if (len(all) == 2) != tc.want {
+				t.Fatalf("want the Certificate's Issue %v, got %+v", tc.want, all)
+			}
+			for _, i := range all {
+				if tc.name == "pod" && i.Kind == "Pod" && (i.IncidentParent == nil || i.IncidentParent.ID != certificateIssue(t, all).ID) {
+					t.Fatalf("the Pod's Issue lost its cause: %+v", i)
+				}
+			}
+		})
 	}
 }
 

@@ -39,7 +39,7 @@ import (
 // Reads that could not give a complete answer are recorded in unchecked: a
 // list error, a kind whose cache is still loading, and CRD discovery still
 // running (so kinds it will watch aren't watched yet).
-func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool, unchecked *uncheckedSet) []Issue {
+func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool, found []Issue, unchecked *uncheckedSet) []Issue {
 	syncs, _ := p.(dynamicReadinessProvider)
 	// A kind filter can't say whether a requested kind is a CRD discovery
 	// hasn't reached yet, so only an unfiltered request reports discovery.
@@ -177,7 +177,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		// Why a Certificate isn't issued is recorded on the objects of its
 		// issuance attempt, so it is read with them.
 		if gvr.Group == configrefs.CertManagerGroup && kind == "Certificate" {
-			out = append(out, detectCertificateIssues(p, f, gvr, items, time.Now())...)
+			out = append(out, detectCertificateIssues(p, f, gvr, items, found, time.Now())...)
 			continue
 		}
 

@@ -34,8 +34,8 @@ const certificateFirstIssuanceGrace = health.PodStartupGrace
 
 // detectCertificateIssues reports a Certificate that isn't ready, or whose
 // renewal failed, with the reason read from the objects of its current
-// issuance attempt.
-func detectCertificateIssues(p Provider, f Filters, gvr schema.GroupVersionResource, items []*unstructured.Unstructured, now time.Time) []Issue {
+// issuance attempt. found holds the Issues of the detectors that ran before.
+func detectCertificateIssues(p Provider, f Filters, gvr schema.GroupVersionResource, items []*unstructured.Unstructured, found []Issue, now time.Time) []Issue {
 	chain := newCertManagerChain(p, f)
 	var out []Issue
 	for _, u := range items {
@@ -51,7 +51,7 @@ func detectCertificateIssues(p Provider, f Filters, gvr schema.GroupVersionResou
 		explained := false
 		if u.GetDeletionTimestamp() == nil {
 			why, explained = chain.explain(u)
-			if !why.Failed && !why.IssuerMissing && firstIssuanceInProgress(u, condition, now) && !podsNeedCertificate(p, u) {
+			if !why.Failed && !why.IssuerMissing && firstIssuanceInProgress(u, condition, now) && !missedByAnIssue(found, u) {
 				continue
 			}
 		}
@@ -79,15 +79,14 @@ func detectCertificateIssues(p Provider, f Filters, gvr schema.GroupVersionResou
 	return out
 }
 
-// podsNeedCertificate reports whether a Pod references the Certificate's
-// Secret. A Pod blocked on it is an Issue already, and this one explains it.
-func podsNeedCertificate(p Provider, u *unstructured.Unstructured) bool {
-	sp, ok := p.(secretProducerProvider)
-	if !ok {
-		return false
-	}
-	_, pods := sp.PodsDependingOnSecretProducer(configrefs.CertManagerGroup, "Certificate", u.GetNamespace(), u.GetName())
-	return len(pods) > 0
+// missedByAnIssue reports whether an Issue already names the Certificate's
+// missing Secret, such as that of a Pod or an Ingress. On its own that Issue
+// advises creating the Secret by hand; the Certificate's tells the real cause.
+func missedByAnIssue(found []Issue, u *unstructured.Unstructured) bool {
+	secret, _, _ := unstructured.NestedString(u.Object, "spec", "secretName")
+	return slices.ContainsFunc(found, func(i Issue) bool {
+		return i.Namespace == u.GetNamespace() && symptomNamesSecret(i, secret)
+	})
 }
 
 func firstIssuanceInProgress(u *unstructured.Unstructured, ready conditions.FalseCondition, now time.Time) bool {
