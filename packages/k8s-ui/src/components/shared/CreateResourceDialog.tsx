@@ -130,6 +130,10 @@ export function CreateResourceDialog({
   useEffect(() => {
     yamlRef.current = yaml
   }, [yaml])
+  const modeRef = useRef({ mode, setBy: modeSetBy })
+  useEffect(() => {
+    modeRef.current = { mode, setBy: modeSetBy }
+  }, [mode, modeSetBy])
 
   const retireDeferredImports = useCallback(() => {
     importGeneration.current += 1
@@ -231,7 +235,8 @@ export function CreateResourceDialog({
         scheduleFrame(generation, () => {
           setStarter('')
           setYaml(content)
-          if (!lockMode && initialMode === 'create' && modeSetBy !== 'user') {
+          // Read now, not when the file was chosen: the user may have picked a mode since.
+          if (!lockMode && modeRef.current.mode === 'create' && modeRef.current.setBy !== 'user') {
             setMode('apply')
             setModeSetBy('import')
           }
@@ -253,7 +258,7 @@ export function CreateResourceDialog({
         })
       })
     },
-    [initialMode, lockMode, modeSetBy, scheduleFrame],
+    [lockMode, scheduleFrame],
   )
 
   const loadFiles = useCallback(

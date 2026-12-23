@@ -485,3 +485,20 @@ it.each([
     expect(await reviewedMode()).toMatchObject({ yaml: 'kind: Service\n', mode: 'create' })
   } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers() }
 })
+
+it('keeps a mode picked while the file is still being read', async () => {
+  vi.useFakeTimers()
+  const onPreview = vi.fn(async () => ({ documents: [], nonAtomic: true }))
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  let finishReading!: (text: string) => void
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="spec: <spec>" initialMode="create" onApply={vi.fn()} isApplying={false} onPreview={onPreview} />))
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(input, 'files', { value: [{ name: 'file.yaml', size: 16, text: () => new Promise<string>(resolve => { finishReading = resolve }) }] })
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => button('create')!.click())
+    await act(async () => { finishReading('kind: ConfigMap\n'); await vi.advanceTimersByTimeAsync(100) })
+    await act(async () => button('Review')!.click())
+    expect(onPreview).toHaveBeenCalledWith({ yaml: 'kind: ConfigMap\n', mode: 'create', force: false })
+  } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers() }
+})
