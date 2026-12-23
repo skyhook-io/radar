@@ -177,9 +177,12 @@ describe('executionDefinitionSummary', () => {
 
   it('flags failure rules that KEDA would send with a restart policy Kubernetes rejects', () => {
     const podFailurePolicy = { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [42] } }] }
-    const retry = (jobSpec: object, restartPolicy?: string) => executionDefinitionSummary('ScaledJob', {
+    const summary = (jobSpec: object, restartPolicy?: string) => executionDefinitionSummary('ScaledJob', {
       spec: { jobTargetRef: { ...jobSpec, template: { spec: { restartPolicy } } } },
-    })?.retry
+    })
+    const retry = (jobSpec: object, restartPolicy?: string) => summary(jobSpec, restartPolicy)?.retry
+    expect(summary({ podFailurePolicy })?.podFailureRules).toBeUndefined()
+    expect(summary({ podFailurePolicy }, 'Never')?.podFailureRules).toHaveLength(1)
     expect(retry({ podFailurePolicy })).toBe('Backoff limit 6 · restart OnFailure (Kubernetes rejects pod failure rules unless this is Never)')
     expect(retry({ podFailurePolicy }, 'Never')).toBe('Backoff limit 6 · restart Never')
     expect(retry({ backoffLimitPerIndex: 1 })).toBe("Backoff limit 1 per index · restart OnFailure (container restarts don't count toward the per-index limit)")

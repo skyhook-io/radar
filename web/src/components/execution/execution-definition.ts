@@ -79,9 +79,9 @@ function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): Exe
   const parallelism = Number(jobSpec.parallelism ?? 1)
   const completions = Number(jobSpec.completions ?? 1)
   const completionMode = jobSpec.completionMode || 'NonIndexed'
-  const podFailureRules = describePodFailureRules(jobSpec)
   const successRules = describeJobSuccessRules(jobSpec)
   const restartPolicy = podSpec.restartPolicy || defaultRestartPolicy
+  const podFailureRules = restartPolicy === 'Never' ? describePodFailureRules(jobSpec) : []
   let restartNote = ''
   if (restartPolicy !== 'Never') {
     // KEDA accepts this combination, but the API server then rejects every Job.
