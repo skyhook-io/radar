@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { customColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from './custom-columns'
+import { customColumnKey, parseCustomColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from './custom-columns'
 
 describe('customColumnKey', () => {
   it('encodes source and path', () => {
@@ -16,6 +16,19 @@ describe('customColumnKey', () => {
   it('distinguishes source for the same path', () => {
     expect(customColumnKey({ source: 'label', path: 'x' }))
       .not.toBe(customColumnKey({ source: 'annotation', path: 'x' }))
+  })
+})
+
+describe('parseCustomColumnKey', () => {
+  it.each([
+    { source: 'label', path: 'topology.kubernetes.io/zone' },
+    { source: 'annotation', path: 'odd:key' },
+  ] as const)('reads back what customColumnKey wrote: $path', (def) => {
+    expect(parseCustomColumnKey(customColumnKey(def))).toEqual(def)
+  })
+
+  it.each(['status', 'label', 'label:', 'label: x', 'printer:Ready', ':x', ''])('rejects %j', (key) => {
+    expect(parseCustomColumnKey(key)).toBeNull()
   })
 })
 

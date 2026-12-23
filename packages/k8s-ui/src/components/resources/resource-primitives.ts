@@ -162,6 +162,11 @@ export function parseColumnFilterExcludes(filtersParam: string | null): Record<s
   return Object.assign(Object.create(null) as Record<string, boolean>, Object.fromEntries(excludes))
 }
 
+/** The parts of a `filters` param that name no column or no value, such as a cut-off link's last one. */
+export function unreadableColumnFilters(filtersParam: string | null): string[] {
+  return (filtersParam ?? '').split('|').filter((pair) => pair.trim() && !parseColumnFilterPair(pair))
+}
+
 /** The Resources list's own filter params in the URL (the kind is in the path, `apiGroup` beside it). */
 export const RESOURCE_LIST_FILTER_PARAMS = ['search', 'regex', 'filters', 'problems', 'labels', 'ownerKind', 'ownerName', 'showInactive'] as const
 

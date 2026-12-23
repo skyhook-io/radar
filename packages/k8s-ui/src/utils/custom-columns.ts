@@ -12,10 +12,19 @@ export interface CustomColumnDef {
 
 // Stable identity used as the React key, ExtraColumn.key, visibility-set
 // membership, and dedupe key. Built-in column keys never use a `:` prefix, so
-// `label:`/`annotation:` can't collide with them. Build-only — never parsed
-// back into source+path, so a colon inside `path` is harmless.
+// `label:`/`annotation:` can't collide with them. It also travels in shared
+// links as a filter's column, so parseCustomColumnKey must keep reading it.
 export function customColumnKey(d: CustomColumnDef): string {
   return `${d.source}:${d.path}`
+}
+
+/** Inverse of customColumnKey; null when the key isn't a custom column's. */
+export function parseCustomColumnKey(key: string): CustomColumnDef | null {
+  const colon = key.indexOf(':')
+  const source = key.slice(0, colon)
+  const path = key.slice(colon + 1)
+  if ((source !== 'label' && source !== 'annotation') || !path || path !== path.trim()) return null
+  return { source, path }
 }
 
 export function readCustomColumnValue(resource: any, d: CustomColumnDef): string {

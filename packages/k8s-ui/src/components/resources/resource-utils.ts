@@ -35,6 +35,7 @@ export {
   RESOURCE_LIST_FILTER_PARAMS,
   kindFiltersFromSearch,
   columnFiltersParam,
+  unreadableColumnFilters,
   kindFiltersToSearch,
 } from './resource-primitives'
 import { pluralize } from '../../utils/pluralize'

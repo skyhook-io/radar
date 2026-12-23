@@ -1,9 +1,15 @@
 import { clsx } from 'clsx'
 import { AlertTriangle, History, ListFilter, Tag, X } from 'lucide-react'
+import { parseCustomColumnKey } from '../../utils/custom-columns'
 
 export interface ActiveFilterBarProps {
   columnFilters: Record<string, string[]>
   columnFilterExcludes: Record<string, boolean>
+  /** Active column filters this list can't evaluate. They narrow nothing. */
+  notAppliedColumns?: ReadonlySet<string>
+  /** Parts of a link's filters that couldn't be read at all. */
+  unreadableFilters?: readonly string[]
+  onClearUnreadable?: () => void
   problemFilters: string[]
   labelSelector: string
   onClearColumn: (key: string) => void
@@ -14,9 +20,21 @@ export interface ActiveFilterBarProps {
   className?: string
 }
 
+const FILTER_CHIP = 'flex items-center gap-1 px-2 py-1 text-xs selection selection-text rounded-md hover:selection-strong transition-colors'
+const NOT_APPLIED_CHIP = 'flex items-center gap-1 px-2 py-1 text-xs rounded-md border border-dashed border-theme-border bg-theme-elevated text-warning-text hover:bg-theme-hover transition-colors'
+
+function columnName(key: string): string {
+  const custom = parseCustomColumnKey(key)
+  if (!custom) return key
+  return `${custom.source === 'label' ? 'Label' : 'Annotation'} ${custom.path}`
+}
+
 export function ActiveFilterBar({
   columnFilters,
   columnFilterExcludes,
+  notAppliedColumns,
+  unreadableFilters = [],
+  onClearUnreadable,
   problemFilters,
   labelSelector,
   onClearColumn,
@@ -27,7 +45,7 @@ export function ActiveFilterBar({
   className,
 }: ActiveFilterBarProps) {
   const activeColEntries = Object.entries(columnFilters).filter(([, vals]) => vals.length > 0)
-  const hasChips = activeColEntries.length > 0 || problemFilters.length > 0 || !!labelSelector
+  const hasChips = activeColEntries.length > 0 || problemFilters.length > 0 || !!labelSelector || unreadableFilters.length > 0
   if (!hasChips && !restored) return null
 
   return (
@@ -47,18 +65,32 @@ export function ActiveFilterBar({
           )}
         </span>
       )}
-      {activeColEntries.map(([key, vals]) => (
-        <button
-          type="button"
-          key={key}
-          onClick={() => onClearColumn(key)}
-          className="flex items-center gap-1 px-2 py-1 text-xs selection selection-text rounded-md hover:selection-strong transition-colors"
-        >
-          <ListFilter className="w-3 h-3" />
-          <span>{key}: {columnFilterExcludes[key] ? 'not ' : ''}{vals.join(', ')}</span>
+      {activeColEntries.map(([key, vals]) => {
+        const notApplied = notAppliedColumns?.has(key)
+        const Icon = notApplied ? AlertTriangle : ListFilter
+        return (
+          <button
+            type="button"
+            key={key}
+            onClick={() => onClearColumn(key)}
+            className={notApplied ? NOT_APPLIED_CHIP : FILTER_CHIP}
+          >
+            <Icon className="w-3 h-3" />
+            <span>
+              {columnName(key)}: {columnFilterExcludes[key] ? 'not ' : ''}{vals.join(', ')}
+              {notApplied && ' (not applied: this list can’t filter by it)'}
+            </span>
+            <X className="w-3 h-3" />
+          </button>
+        )
+      })}
+      {unreadableFilters.length > 0 && (
+        <button type="button" onClick={onClearUnreadable} className={NOT_APPLIED_CHIP}>
+          <AlertTriangle className="w-3 h-3" />
+          <span>{unreadableFilters.join(', ')} (not applied: the link’s filter is incomplete)</span>
           <X className="w-3 h-3" />
         </button>
-      ))}
+      )}
       {problemFilters.length > 0 && (
         <button
           type="button"
