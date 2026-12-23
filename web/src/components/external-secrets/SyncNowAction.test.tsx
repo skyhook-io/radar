@@ -158,7 +158,7 @@ describe('SyncNowAction', () => {
 
   it('stays available under a ClusterExternalSecret, and says Last Sync may not change', async () => {
     stubFetch('ExternalSecret')
-    await render(object('ExternalSecret', { metadata: { ownerReferences: [{ kind: 'ClusterExternalSecret', name: 'shared', controller: true }] } }))
+    await render(object('ExternalSecret', { metadata: { ownerReferences: [{ apiVersion: 'external-secrets.io/v1', kind: 'ClusterExternalSecret', name: 'shared', controller: true }] } }))
     await vi.waitFor(() => expect(button()?.disabled).toBe(false))
     await act(async () => { button()!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
     await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(

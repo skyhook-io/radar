@@ -11,6 +11,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -219,11 +220,14 @@ func trueReadyReason(live map[string]any) string {
 
 func describeExternalSecretSync(live *unstructured.Unstructured, spec map[string]any) (string, []pkgactions.Warning) {
 	namespace, name := live.GetNamespace(), live.GetName()
+	summary := "Request a sync of " + formatTargetDesc("ExternalSecret", namespace, name)
+	if creationPolicy, _, _ := unstructured.NestedString(spec, "target", "creationPolicy"); creationPolicy == "None" {
+		return summary, nil // The operator writes no Secret.
+	}
+
 	// spec.data accepts a generatorRef too, but the operator ignores it there.
 	var generators []string
-	copiesProviderKeys := false
 	for _, entry := range mapSlice(spec, "dataFrom") {
-		copiesProviderKeys = copiesProviderKeys || entry["extract"] != nil || entry["find"] != nil
 		if generator := generatorDesc(entry, "sourceRef", "generatorRef"); generator != "" && !slices.Contains(generators, generator) {
 			generators = append(generators, generator)
 		}
@@ -238,21 +242,15 @@ func describeExternalSecretSync(live *unstructured.Unstructured, spec map[string
 		target = strings.TrimSuffix(target, name) + targetName
 	}
 	refreshPolicy, _, _ := unstructured.NestedString(spec, "refreshPolicy")
-	copiesKeys := secretHoldsProviderKeys(spec)
-	switch deletionPolicy, _, _ := unstructured.NestedString(spec, "target", "deletionPolicy"); {
-	case deletionPolicy == "Delete" && copiesKeys:
-		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Delete: keys the provider no longer has are removed from %s, and it is deleted if none are left.", target)))
+	deletionPolicy, _, _ := unstructured.NestedString(spec, "target", "deletionPolicy")
+	// Retain on a schedule needs no warning: the next refresh does the same.
+	switch {
 	case deletionPolicy == "Delete":
-		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Delete: %s is deleted if the provider has none of its values left.", target)))
-	case deletionPolicy == "Merge" && copiesKeys:
-		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Merge: keys the provider no longer has are removed from %s.", target)))
-	case copiesKeys && copiesProviderKeys && refreshPolicy == "OnChange":
-		// With a refresh interval the next refresh removes them anyway. A key
-		// listed in spec.data fails the sync when it is missing instead.
-		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("refreshPolicy is OnChange, so nothing refreshes %s until a change or a request like this one. Keys that dataFrom no longer finds are then removed from it.", target)))
-	}
-	if creationPolicy, _, _ := unstructured.NestedString(spec, "target", "creationPolicy"); creationPolicy == "Orphan" && refreshPolicy == "OnChange" {
-		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("creationPolicy is Orphan, so the operator leaves edits made to %s by hand until the next sync. This sync overwrites them.", target)))
+		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Delete: keys the provider no longer has can be removed from %s, which can be deleted if none are left.", target)))
+	case refreshPolicy == "OnChange":
+		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("refreshPolicy is OnChange, so %s keeps its current content until the spec changes or a request like this one. This sync replaces it with what the provider has now.", target)))
+	case deletionPolicy == "Merge":
+		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Merge: keys the provider no longer has can be removed from %s.", target)))
 	}
 	windows, _, _ := unstructured.NestedSlice(spec, "syncWindows", "windows")
 	if (refreshPolicy == "" || refreshPolicy == "Periodic") && len(windows) > 0 {
@@ -262,32 +260,21 @@ func describeExternalSecretSync(live *unstructured.Unstructured, spec map[string
 			Message:  "syncWindows limits when scheduled refreshes run. This sync runs now, even if they are blocked at the moment.",
 		})
 	}
-	return "Request a sync of " + formatTargetDesc("ExternalSecret", namespace, name), warnings
-}
-
-// secretHoldsProviderKeys reports whether the target's keys are the provider's.
-// With a data template they are the template's, and a value that is gone fails
-// the sync instead.
-func secretHoldsProviderKeys(spec map[string]any) bool {
-	if policy, _, _ := unstructured.NestedString(spec, "target", "creationPolicy"); policy == "None" {
-		return false
-	}
-	template, _ := readOptionalMapField(spec, "target", "template")
-	data, _ := template["data"].(map[string]any)
-	return len(data) == 0 || template["mergePolicy"] == "Merge" || template["templateFrom"] != nil
+	return summary, warnings
 }
 
 func describePushSecretSync(live *unstructured.Unstructured, spec map[string]any) (string, []pkgactions.Warning) {
+	namespace := live.GetNamespace()
 	keepsExisting := spec["updatePolicy"] == "IfNotExists"
 	secretName, _, _ := unstructured.NestedString(spec, "selector", "secret", "name")
 	generator := generatorDesc(spec, "selector", "generatorRef")
 
-	source := "the Secrets matching its label selector"
+	source := matchingDesc("Secret", namespace, spec, "selector", "secret", "selector")
 	switch {
 	case generator != "":
 		source = "a new value from " + generator
 	case secretName != "":
-		source = formatTargetDesc("Secret", live.GetNamespace(), secretName)
+		source = formatTargetDesc("Secret", namespace, secretName)
 	}
 	existing := "overwritten"
 	if keepsExisting {
@@ -301,15 +288,18 @@ func describePushSecretSync(live *unstructured.Unstructured, spec map[string]any
 			warnings[0].Message += fmt.Sprintf(" ClusterPushSecret %s removes the request at once. The operator can treat that as another change and push a second new value.", owner)
 		}
 	}
+	if generator != "" && keepsExisting {
+		warnings = append(warnings, newValueWarning(fmt.Sprintf("Generator %s makes a new value on every sync, even when the stored one is kept. With some generators, an earlier credential then stops working.", generator)))
+	}
 	if spec["deletionPolicy"] == "Delete" {
 		// The operator also records the entries it found in a store and left alone.
 		message := "deletionPolicy is Delete: entries recorded from earlier pushes are deleted from their stores if they are no longer part of the push. That can include entries that were already there, and stores this PushSecret no longer uses."
-		if secretName != "" {
+		if generator == "" && secretName != "" {
 			message += " If " + source + " no longer exists, all of them are deleted."
 		}
 		warnings = append(warnings, mayDeleteWarning(message))
 	}
-	return fmt.Sprintf("Push %s to %s now. Entries that already exist there are %s.", source, pushSecretStoresDesc(spec), existing), warnings
+	return fmt.Sprintf("Push %s to %s now. Entries that already exist there are %s.", source, pushSecretStoresDesc(namespace, spec), existing), warnings
 }
 
 // clusterPushSecretOwner names the ClusterPushSecret that created a PushSecret.
@@ -317,7 +307,7 @@ func describePushSecretSync(live *unstructured.Unstructured, spec map[string]any
 // annotation change, so one request can lead to two pushes.
 func clusterPushSecretOwner(live *unstructured.Unstructured) string {
 	owner := metav1.GetControllerOf(live)
-	if owner == nil || owner.Kind != "ClusterPushSecret" {
+	if owner == nil || owner.Kind != "ClusterPushSecret" || !strings.HasPrefix(owner.APIVersion, "external-secrets.io/") {
 		return ""
 	}
 	return owner.Name
@@ -327,7 +317,24 @@ func mayDeleteWarning(message string) pkgactions.Warning {
 	return pkgactions.Warning{Code: "may_delete_values", Severity: pkgactions.WarningSeverityWarn, Message: message}
 }
 
-func pushSecretStoresDesc(spec map[string]any) string {
+// matchingDesc describes the objects of a kind that a label selector picks.
+func matchingDesc(kind, namespace string, obj map[string]any, path ...string) string {
+	desc := "all " + kind + "s"
+	if namespace != "" {
+		desc += " in namespace " + namespace
+	}
+	raw, _ := readOptionalMapField(obj, path...)
+	var selector metav1.LabelSelector
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &selector); err != nil {
+		return desc + " matching its label selector"
+	}
+	if len(selector.MatchLabels)+len(selector.MatchExpressions) == 0 {
+		return desc
+	}
+	return desc + " with " + metav1.FormatLabelSelector(&selector)
+}
+
+func pushSecretStoresDesc(namespace string, spec map[string]any) string {
 	const maxNamed = 3
 	var stores []string
 	for _, ref := range mapSlice(spec, "secretStoreRefs") {
@@ -335,9 +342,15 @@ func pushSecretStoresDesc(spec map[string]any) string {
 		if kind == "" {
 			kind = "SecretStore"
 		}
-		desc := "the " + kind + "s matching its label selector"
-		if name, _ := ref["name"].(string); name != "" {
-			desc = kind + " " + name
+		name, _ := ref["name"].(string)
+		desc := kind + " " + name
+		// With both a selector and a name, the operator uses the selector.
+		if ref["labelSelector"] != nil {
+			storeNamespace := namespace
+			if kind == "ClusterSecretStore" {
+				storeNamespace = ""
+			}
+			desc = matchingDesc(kind, storeNamespace, ref, "labelSelector")
 		}
 		if !slices.Contains(stores, desc) {
 			stores = append(stores, desc)
@@ -360,7 +373,11 @@ func newValueWarnings(generators []string) []pkgactions.Warning {
 	if len(generators) > 1 {
 		message = fmt.Sprintf("Generators %s run again on every sync and usually return new values, which replace the current ones.", joinWithAnd(generators))
 	}
-	return []pkgactions.Warning{{Code: "generates_new_value", Severity: pkgactions.WarningSeverityWarn, Message: message}}
+	return []pkgactions.Warning{newValueWarning(message)}
+}
+
+func newValueWarning(message string) pkgactions.Warning {
+	return pkgactions.Warning{Code: "generates_new_value", Severity: pkgactions.WarningSeverityWarn, Message: message}
 }
 
 func generatorDesc(obj map[string]any, path ...string) string {

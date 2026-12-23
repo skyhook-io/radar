@@ -5,6 +5,7 @@ import {
   ReviewedActionDialog,
   Tooltip,
   getExternalSecretSyncNoEffectReason,
+  isApiGroup,
   objectActionClass,
   useReviewedActionSession,
 } from '@skyhook-io/k8s-ui'
@@ -26,7 +27,8 @@ const SYNC_KINDS = {
     // operator's status write then loses to that one, and a busy operator may
     // not see the request at all.
     hint: (resource: any): string | null => {
-      const owner = (resource.metadata?.ownerReferences ?? []).find((o: any) => o.controller && o.kind === 'ClusterExternalSecret')
+      const owner = (resource.metadata?.ownerReferences ?? []).find((o: any) =>
+        o.controller && o.kind === 'ClusterExternalSecret' && isApiGroup(o.apiVersion, 'external-secrets.io'))
       return owner ? `ClusterExternalSecret ${owner.name} manages this object and removes the request at once. The sync usually still runs, but Last Sync may not change.` : null
     },
   },
