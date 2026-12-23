@@ -4514,12 +4514,17 @@ export function ResourcesView({
   // Joined keys, so ticking another value of the same column re-renders no rows.
   const filterOnlyKeys = [...new Set([...Object.keys(columnFilters).filter(key => columnFilters[key].length > 0), openColumnFilter ?? ''])]
     .filter(key => !customColumnKeySet.has(key) && parseCustomColumnKey(key))
+    .sort()
     .join('\n')
   const filterOnlyColumnDefs = useMemo(
     () => filterOnlyKeys.split('\n').map(parseCustomColumnKey).filter(def => def !== null),
     [filterOnlyKeys],
   )
-  const filterOnlyColumns = useMemo(() => filterOnlyColumnDefs.map(buildCustomColumn), [filterOnlyColumnDefs])
+  // No sorting: a sort is a saved setting, and this column leaves with its filter.
+  const filterOnlyColumns = useMemo(
+    () => filterOnlyColumnDefs.map((def): ExtraColumn => ({ ...buildCustomColumn(def), getSortValue: undefined })),
+    [filterOnlyColumnDefs],
+  )
   const filterOnlyColumnKeys = useMemo(() => new Set(filterOnlyColumns.map(c => c.key)), [filterOnlyColumns])
 
   // Prepend extraLeadingColumns (host-injected leading columns) before
@@ -4579,8 +4584,8 @@ export function ResourcesView({
   // identity-keyed dependency a new value each time, and the apply effect below
   // would wipe whatever the user just sorted by on every render.
   const sortableColumnKeys = useMemo(
-    () => tableColumns.filter(c => isColumnSortable(c, extraColumnsByKey)).map(c => c.key).sort().join('\n'),
-    [tableColumns, extraColumnsByKey],
+    () => allColumns.filter(c => isColumnSortable(c, extraColumnsByKey)).map(c => c.key).sort().join('\n'),
+    [allColumns, extraColumnsByKey],
   )
 
   const canSortBy = useCallback(
@@ -5480,11 +5485,11 @@ export function ResourcesView({
 
   const unreadableFilters = unreadableColumnFilters(new URLSearchParams(locationSearch ?? window.location.search).get('filters'))
   const clearUnreadableFilters = () => {
-    const params = new URLSearchParams(window.location.search)
+    const params = new URLSearchParams(locationSearch ?? window.location.search)
     const filters = columnFiltersParam(columnFilters, columnFilterExcludes)
     if (filters) params.set('filters', filters)
     else params.delete('filters')
-    navigate({ pathname: window.location.pathname, search: params.toString() }, { replace: true })
+    navigate({ pathname: locationPathname ?? window.location.pathname, search: params.toString() }, { replace: true })
   }
 
   const clearAllFilters = useCallback(() => {
@@ -5961,10 +5966,8 @@ export function ResourcesView({
 
     setSortColumn(newColumn)
     setSortDirection(newDirection)
-    // A column that leaves with its filter must not replace the saved sort.
-    if (filterOnlyColumnKeys.has(column)) return
     saveSavedSort(selectedKind.name, selectedKind.group, newColumn && newDirection ? { column: newColumn, direction: newDirection } : null)
-  }, [sortColumn, sortDirection, canSortBy, filterOnlyColumnKeys, selectedKind.name, selectedKind.group])
+  }, [sortColumn, sortDirection, canSortBy, selectedKind.name, selectedKind.group])
 
   const getDisplayFilterValue = useCallback((resource: { metadata?: { namespace?: string; name?: string } }, column: string, kind: string): string => {
     if (column === 'status' && selectedKind.group === 'batch' && kind === 'cronjobs') {
@@ -6157,9 +6160,10 @@ export function ResourcesView({
 
   // Filters on a column this list doesn't have (another kind's or version's)
   // or can't filter by. Including by one would hide every row and excluding by
-  // it would hide none, so neither is applied.
+  // it would hide none, so neither is applied. Status is read from any kind,
+  // including one whose printer columns took its header's place.
   const notAppliedColumns = useMemo(() => new Set(Object.keys(columnFilters).filter(key => {
-    if (!columnFilters[key].length) return false
+    if (!columnFilters[key].length || key === 'status') return false
     if (SKIP_FILTER_COLUMNS.has(key)) return true
     const extra = extraColumnsByKey.get(key)
     return extra ? !extra.getFilterValue : !allColumns.some(c => c.key === key)

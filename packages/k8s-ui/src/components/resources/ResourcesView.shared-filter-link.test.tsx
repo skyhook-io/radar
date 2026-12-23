@@ -18,9 +18,12 @@ const item = (Kind: string, name: string, team?: string) => ({
   metadata: { name, namespace: 'a', uid: name, labels: team ? { team } : {}, annotations: { 'x.io/tier': team === 'web' ? 'gold' : 'tin' } },
   spec: {}, data: {},
 })
+const widget = (name: string, phase: string) => ({ apiVersion: 'x.io/v1', kind: 'Widget', metadata: { name, namespace: 'a', uid: name }, status: { phase } })
+const widgetTable = { kind: 'widgets', group: 'x.io', columns: [{ name: 'Phase', type: 'string' }], cells: { up: ['Running'], down: ['Failed'] } }
 const items: Record<string, any[]> = {
   configmaps: [item('ConfigMap', 'one', 'web'), item('ConfigMap', 'two', 'db'), item('ConfigMap', 'three')],
   services: [item('Service', 'svc', 'web')],
+  widgets: [widget('up', 'Running'), widget('down', 'Failed')],
 }
 
 let root: ReturnType<typeof createRoot> | undefined
@@ -32,20 +35,23 @@ afterEach(() => {
 
 let inAct = false
 function open(filters: string, plural = 'configmaps') {
-  window.history.replaceState(null, '', `/resources/${plural}${filters ? `?${new URLSearchParams({ filters })}` : ''}`)
+  const search = new URLSearchParams({ ...(plural === 'widgets' && { apiGroup: 'x.io' }), ...(filters && { filters }) })
+  window.history.replaceState(null, '', `/resources/${plural}?${search}`)
   render()
 }
 // The host renders whatever the address bar says, as the app's router does.
 function render() {
   const { pathname, search } = window.location
   const plural = pathname.split('/').pop()!
+  const group = plural === 'widgets' ? 'x.io' : ''
   if (!root) { host = document.createElement('div'); document.body.append(host); root = createRoot(host) }
   const draw = () => root!.render(
     <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 40 }}><KeyboardShortcutProvider><ResourcesView
       namespaces={[]}
-      apiResources={[kind('ConfigMap', 'configmaps'), kind('Service', 'services')]}
+      apiResources={[kind('ConfigMap', 'configmaps'), kind('Service', 'services'), { ...kind('Widget', 'widgets'), group: 'x.io', isCrd: true }]}
       resourceCounts={{ ConfigMap: 3, Service: 1 }}
-      selectedKindQuery={{ isLoading: false, data: items[plural], resourceName: plural, group: '' }}
+      selectedKindQuery={{ isLoading: false, data: items[plural], resourceName: plural, group }}
+      printerTable={plural === 'widgets' ? widgetTable : null}
       locationPathname={pathname}
       locationSearch={search}
       onNavigate={(path: string) => { window.history.replaceState(null, '', path); render() }}
@@ -54,7 +60,7 @@ function render() {
   if (inAct) draw()
   else { inAct = true; try { act(draw) } finally { inAct = false } }
 }
-const rows = () => [...host!.querySelectorAll('tbody td[data-column-key="name"]')].map(td => items.configmaps.concat(items.services).find(i => td.textContent?.includes(i.metadata.name))?.metadata.name)
+const rows = () => [...host!.querySelectorAll('tbody td[data-column-key="name"]')].map(td => items.configmaps.concat(items.services, items.widgets).find(i => td.textContent?.includes(i.metadata.name))?.metadata.name)
 const headers = () => [...host!.querySelectorAll<HTMLElement>('thead th[data-column-key]')].map(th => th.dataset.columnKey)
 const button = (text: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.includes(text))
 const click = (el: HTMLElement) => { inAct = true; try { act(() => el.click()) } finally { inAct = false } }
@@ -102,13 +108,21 @@ it('follows navigation between filters and kinds', () => {
   expect(headers()).toContain('label:team')
 })
 
-it('sorts by a borrowed column without replacing the saved sort', () => {
-  const mine = JSON.stringify({ column: 'name', direction: 'desc' })
-  localStorage.setItem('radar-sort-configmaps', mine)
+it('keeps the saved sort: a borrowed column can’t be sorted until it is kept', () => {
+  localStorage.setItem('radar-sort-configmaps', JSON.stringify({ column: 'name', direction: 'desc' }))
   open(serializeColumnFilters({ 'label:team': ['web', 'db'] }))
   click(host!.querySelector<HTMLElement>('th[data-column-key="label:team"]')!)
   expect(rows()).toEqual(['two', 'one'])
-  expect(localStorage.getItem('radar-sort-configmaps')).toBe(mine)
+  click(button('Label team: web, db')!)
+  expect(rows()).toEqual(['two', 'three', 'one'])
+})
+
+it('still filters by status where printer columns replaced the Status column', () => {
+  open(serializeColumnFilters({ status: ['Running'] }), 'widgets')
+  expect(headers()).toContain('printer:Phase')
+  expect(headers()).not.toContain('status')
+  expect(rows()).toEqual(['up'])
+  expect(host!.textContent).not.toContain('not applied')
 })
 
 it.each([
