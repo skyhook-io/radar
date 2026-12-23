@@ -31,10 +31,10 @@ func TestChecksumForMissingAsset(t *testing.T) {
 }
 
 // releaseWithAssets lists assets the way GitHub returns them: alphabetically.
-func releaseWithAssets(tag string, names ...string) *githubReleaseWithAssets {
-	r := &githubReleaseWithAssets{TagName: tag}
+func releaseWithAssets(tag string, names ...string) *githubRelease {
+	r := &githubRelease{TagName: tag}
 	for _, n := range names {
-		r.Assets = append(r.Assets, githubAsset{Name: n})
+		r.Assets = append(r.Assets, githubAsset{Name: n, State: "uploaded"})
 	}
 	return r
 }
