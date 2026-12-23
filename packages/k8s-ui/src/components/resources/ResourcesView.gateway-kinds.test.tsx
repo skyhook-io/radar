@@ -33,6 +33,7 @@ const listenerSet = {
 
 it.each([
   ['listenersets', 'ListenerSet', listenerSet, ['Programmed', 'front-door', '1 failing', 'HTTP:80', '3']],
+  ['gateways', 'Gateway', listenerSet, ['Programmed', '1 failing', 'HTTP:80', '3']],
   ['backendtlspolicies', 'BackendTLSPolicy', { spec: { targetRefs: [{ group: '', kind: 'Service', name: 'checkout', sectionName: 'https' }], validation: { hostname: 'api.example.com', wellKnownCACertificates: 'System' } } }, ['Not reported', 'checkout:https', 'api.example.com', 'System']],
   ['referencegrants', 'ReferenceGrant', { spec: { from: [{ group: GATEWAY_API, kind: 'HTTPRoute', namespace: 'web' }], to: [{ group: '', kind: 'Service' }] } }, ['HTTPRoute in web', 'any Service']],
 ])('fills the %s table', async (plural, kind, body, cells) => {

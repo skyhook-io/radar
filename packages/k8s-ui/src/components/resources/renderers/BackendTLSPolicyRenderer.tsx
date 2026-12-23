@@ -5,7 +5,7 @@ import { GATEWAY_API_GROUP, gatewayLocalResourceRef, gatewayParentResourceRef } 
 import { Badge } from '../../ui/Badge'
 import { AlertBanner, ConditionsSection, KeyValueBadgeList, Property, PropertyList, ResourceRefBadge, Section } from '../../ui/drawer-components'
 import { isPolicyEffectFailure } from '../gateway-policy-status'
-import { policyFailures, problemLine, type PolicyFailure } from '../resource-utils-gateway'
+import { getBackendTLSPolicyStatus, policyFailures, problemLine, type PolicyFailure } from '../resource-utils-gateway'
 import { NamespacedRefBadge } from './GatewayListeners'
 
 interface BackendTLSPolicyRendererProps {
@@ -13,9 +13,12 @@ interface BackendTLSPolicyRendererProps {
   onNavigate?: (ref: ResourceRef) => void
 }
 
-const CONSEQUENCES: Record<string, string> = {
-  NoValidCACertificate: 'The Gateway API requires these connections to fail with a 5xx response until the policy names a valid CA certificate.',
-  Conflicted: "Another BackendTLSPolicy for the same target takes precedence, so this one isn't used for it.",
+/** What to do about a failure, and what it means until then. */
+function advice(reason: string, validation: any): string | undefined {
+  if (reason === 'Conflicted') return "Another BackendTLSPolicy for the same target takes precedence, so this one isn't used for it."
+  if (reason !== 'NoValidCACertificate') return undefined
+  const usesConfigMap = (validation?.caCertificateRefs || []).some((ref: any) => ref.kind === 'ConfigMap')
+  return `${usesConfigMap ? 'Check that the ConfigMap under Trusted CA exists and holds the CA certificate in its ca.crt key. ' : ''}The Gateway API requires these connections to fail with a 5xx response until the policy names a valid CA certificate.`
 }
 
 /** What a sectionName selects: a port on a Service, a listener on a Gateway or ListenerSet. */
@@ -73,6 +76,11 @@ export function BackendTLSPolicyRenderer({ data, onNavigate }: BackendTLSPolicyR
 
       {ancestors.length > 0 && (
         <Section title={`Policy Status (${ancestors.length})`} defaultExpanded>
+          {getBackendTLSPolicyStatus(data).level === 'healthy' && (
+            <p className="mb-2 text-xs text-theme-text-secondary">
+              Accepted means the controller took these settings. It doesn't test the connection. If TLS still fails, check that the backend serves TLS on the port the route uses, that its certificate has a name listed under Certificate Must Match, and that the Trusted CA signed it.
+            </p>
+          )}
           <div className="space-y-2">
             {ancestors.map((ancestor: any, i: number) => (
               <AncestorCard key={i} ancestor={ancestor} targets={targets} namespace={namespace} generation={data.metadata?.generation} onNavigate={onNavigate} />
@@ -102,9 +110,9 @@ function PolicyBanner({ data }: { data: any }) {
   const [verdict, count] = failing('Accepted') ? ['Policy Not Accepted', failing('Accepted')]
     : failing('ResolvedRefs') ? ['Unresolved References', failing('ResolvedRefs')]
       : ['Policy Not Applied', failing()]
-  const title = count === ancestors.length ? verdict : `${verdict} (${count} of ${ancestors.length})`
+  const title = count === ancestors.length ? verdict : `${verdict} (${count} of ${ancestors.length} reports)`
   const line = (f: PolicyFailure) => <><span className="font-medium">{f.ancestors.join(', ')}</span>: {problemLine(f)}</>
-  const consequences = [...new Set(failures.map(f => CONSEQUENCES[f.reason]).filter(Boolean))]
+  const consequences = [...new Set(failures.map(f => advice(f.reason, data.spec?.validation)).filter((text): text is string => !!text))]
   const stale = staleConditionsNote(ancestors.flatMap(a => a.conditions || []), data.metadata?.generation)
   return (
     <AlertBanner
@@ -155,8 +163,8 @@ function AncestorCard({ ancestor, targets, namespace, generation, onNavigate }: 
         {known ? <NamespacedRefBadge resourceRef={known} namespace={namespace} onNavigate={onNavigate} />
           : resourceRef ? (
             <>
-              <ResourceRefBadge resourceRef={resourceRef} />
-              <span className="text-xs text-theme-text-tertiary">namespace not reported</span>
+              <span className="text-sm text-theme-text-primary break-all">{resourceRef.kind} {resourceRef.name}</span>
+              <span className="text-xs text-theme-text-tertiary">not linked: the controller didn't report its namespace</span>
             </>
           ) : <span className="text-sm text-theme-text-secondary">unnamed</span>}
         {ref.sectionName && <span className="text-xs text-theme-text-secondary">{sectionText(resourceRef ?? ref, ref.sectionName)}</span>}

@@ -1061,7 +1061,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
     { key: 'status', label: 'Status', width: 'w-28', tooltip: "Programmed = the controller reports configuration should take effect soon; traffic has not been tested. Accepted = the controller accepted this Gateway but has not reported Programmed. If it stays Accepted, check the Gateway's conditions and addresses." },
     { key: 'class', label: 'Class', width: 'w-36' },
-    { key: 'listeners', label: 'Listeners', width: 'w-40', tooltip: 'Protocol:Port for each listener' },
+    { key: 'listeners', label: 'Listeners', width: 'w-40', tooltip: 'Protocol:Port for each listener, and how many the controller reports as failing' },
     // attachedRoutes is reported per listener, so a route attached to several
     // listeners is counted once for each — the total is not a route count.
     { key: 'routes', label: 'Routes', width: 'w-20', tooltip: "Sum of route counts reported by listeners; one route can count more than once. If 0 is unexpected, check the routes' Gateway names, listener permissions, and controller status." },
@@ -1096,7 +1096,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   listenersets: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
-    { key: 'status', label: 'Status', width: 'w-28', tooltip: 'Programmed = the controller reports the set should take effect soon; traffic has not been tested. A set can read Programmed while one of its listeners fails: see Listeners.' },
+    { key: 'status', label: 'Status', width: 'w-28', tooltip: 'Programmed = the controller reports the set should take effect soon; traffic has not been tested. A set can read Programmed while one of its listeners fails: see Listeners. Not Programmed = accepted, but not applied.' },
     { key: 'gateway', label: 'Gateway', width: 'w-40', sizing: 'fit', tooltip: 'The Gateway these listeners are added to' },
     { key: 'listeners', label: 'Listeners', width: 'w-56', tooltip: 'Protocol:Port for each listener, and how many the controller reports as failing' },
     { key: 'routes', label: 'Routes', width: 'w-20', tooltip: 'Sum of route counts reported by listeners; one route can count more than once.' },
@@ -1105,7 +1105,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   backendtlspolicies: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
-    { key: 'status', label: 'Status', width: 'w-32', sizing: 'fit', tooltip: 'What controllers report across every Gateway using the policy. Not reported = no controller has reported; they usually do once a route sends traffic to a target.' },
+    { key: 'status', label: 'Status', width: 'w-32', sizing: 'fit', tooltip: 'What controllers report across every Gateway using the policy. Accepted = they took the settings; the TLS connection has not been tested. Not reported = no controller has reported; they usually do once a route sends traffic to a target.' },
     { key: 'targets', label: 'Targets', width: 'w-48', sizing: 'grow', tooltip: 'What the policy applies to, with the Service port name when it covers one port' },
     { key: 'hostname', label: 'Server Name', width: 'w-48', sizing: 'grow', tooltip: 'The TLS server name the Gateway sends to the backend' },
     { key: 'ca', label: 'Trusted CA', width: 'w-40', sizing: 'fit', tooltip: 'Which certificate authorities the Gateway trusts for these connections' },
@@ -8640,14 +8640,8 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
     const value = getGatewayApiColumnValue(resource, column)
     if (value !== undefined) {
       if (column === 'status') return <GenericCell resource={resource} column={column} />
-      const failing = column === 'listeners' ? failingListeners(resource).length : 0
-      if (failing === 0) return <TruncatedText text={value} className="text-sm text-theme-text-secondary" />
-      return (
-        <div className="flex min-w-0 items-center gap-1.5">
-          <Badge severity="warning" size="sm" className="shrink-0">{failing} failing</Badge>
-          <TruncatedText text={getGatewayListeners(resource)} className="text-sm text-theme-text-secondary" />
-        </div>
-      )
+      if (column === 'listeners') return <ListenersCell resource={resource} />
+      return <TruncatedText text={value} className="text-sm text-theme-text-secondary" />
     }
   }
   switch (kindLower) {
@@ -10630,6 +10624,17 @@ function StorageClassCell({ resource, column }: { resource: any; column: string 
 
 
 
+/** The listeners of a Gateway or a ListenerSet, led by how many are failing. */
+function ListenersCell({ resource }: { resource: any }) {
+  const failing = failingListeners(resource).length
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      {failing > 0 && <Badge severity="warning" size="sm" className="shrink-0">{failing} failing</Badge>}
+      <TruncatedText text={getGatewayListeners(resource)} className="text-sm text-theme-text-secondary" />
+    </div>
+  )
+}
+
 function GatewayCell({ resource, column }: { resource: any; column: string }) {
   switch (column) {
     case 'status': {
@@ -10642,14 +10647,8 @@ function GatewayCell({ resource, column }: { resource: any; column: string }) {
     }
     case 'class':
       return <span className="text-sm text-theme-text-secondary">{getGatewayClass(resource)}</span>
-    case 'listeners': {
-      const listeners = getGatewayListeners(resource)
-      return (
-        <Tooltip content={listeners}>
-          <span className="text-sm text-theme-text-secondary truncate block">{listeners}</span>
-        </Tooltip>
-      )
-    }
+    case 'listeners':
+      return <ListenersCell resource={resource} />
     case 'routes':
       return <span className="text-sm text-theme-text-secondary">{getGatewayAttachedRoutes(resource)}</span>
     case 'addresses': {

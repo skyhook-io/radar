@@ -58,7 +58,8 @@ describe('ListenerSet status', () => {
     ['refused', [cond('Accepted', 'False', 'NotAllowed', 'no'), cond('Programmed', 'False', 'NotAllowed')], { text: 'Not Accepted', level: 'unhealthy', reason: 'NotAllowed: no' }],
     ['untouched since creation', [cond('Accepted', 'Unknown', 'Pending', 'Waiting for controller')], { text: 'Pending', level: 'unknown', reason: 'Waiting for controller' }],
     ['without conditions', undefined, { text: 'Not reported', level: 'unknown' }],
-    ['accepted but not programmed', [cond('Accepted', 'True'), cond('Programmed', 'False', 'Invalid', 'bad')], { text: 'Accepted', level: 'degraded', reason: 'Invalid: bad' }],
+    ['accepted but not programmed', [cond('Accepted', 'True'), cond('Programmed', 'False', 'Invalid', 'bad')], { text: 'Not Programmed', level: 'degraded', reason: 'Invalid: bad' }],
+    ['accepted, with nothing said about programming', [cond('Accepted', 'True')], { text: 'Accepted', level: 'degraded' }],
   ])('%s', (_name, conditions, expected) => {
     expect(getListenerSetStatus(object('ListenerSet', {}, { conditions }))).toMatchObject(expected)
   })
@@ -105,7 +106,7 @@ describe('list columns', () => {
   })
 
   it.each([
-    [{ wellKnownCACertificates: 'System' }, 'System'],
+    [{ wellKnownCACertificates: 'System' }, 'System trust store'],
     [{ wellKnownCACertificates: 'example.com/corporate-ca' }, 'example.com/corporate-ca'],
     [{ caCertificateRefs: [{ group: '', kind: 'ConfigMap', name: 'ca' }] }, 'ConfigMap/ca'],
     [{ caCertificateRefs: [{ group: '', kind: 'ConfigMap', name: 'ca' }, { group: '', kind: 'Secret', name: 'b' }] }, 'ConfigMap/ca +1'],

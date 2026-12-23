@@ -5,8 +5,8 @@ export function isConditionStale(condition: ObservedCondition | undefined, gener
   return !!condition?.observedGeneration && !!generation && condition.observedGeneration < generation
 }
 
-/** Which generation the oldest stale condition describes, or undefined when all are current. */
+/** Says that a condition describes an earlier spec, or undefined when all are current. */
 export function staleConditionsNote(conditions: ObservedCondition[], generation?: number): string | undefined {
   const observed = conditions.filter(c => isConditionStale(c, generation)).map(c => c.observedGeneration as number)
-  return observed.length > 0 ? `Reported for generation ${Math.min(...observed)} (now ${generation})` : undefined
+  return observed.length > 0 ? `Reported for an earlier version of this object (generation ${Math.min(...observed)}, now ${generation}).` : undefined
 }

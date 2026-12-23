@@ -22,7 +22,7 @@ export function ReferenceGrantRenderer({ data, onNavigate }: ReferenceGrantRende
   return (
     <>
       <Section title={`From (${from.length})`} icon={ArrowRight}>
-        <p className="mb-2 text-xs text-theme-text-secondary">Objects of these kinds, in these namespaces, may refer to anything under To.</p>
+        <p className="mb-2 text-xs text-theme-text-secondary">Objects of these kinds, in these namespaces, may use what is listed under To. Without a grant, the Gateway API refuses a reference to a backend or certificate in another namespace.</p>
         <div className="space-y-2">
           {from.map((source: any, i: number) => (
             <div key={i} className="card-inner text-sm">
@@ -47,7 +47,7 @@ export function ReferenceGrantRenderer({ data, onNavigate }: ReferenceGrantRende
               <div key={i} className="card-inner text-sm">
                 {resourceRef
                   ? <ResourceRefBadge resourceRef={resourceRef} onClick={onNavigate} />
-                  : <Badge tone="note">any {target.kind || 'kind'}</Badge>}
+                  : <span className="font-medium text-theme-text-primary">Any {target.kind || 'kind'} in this namespace</span>}
                 <ApiGroup group={target.group} />
               </div>
             )
@@ -55,7 +55,7 @@ export function ReferenceGrantRenderer({ data, onNavigate }: ReferenceGrantRende
         </div>
       </Section>
 
-      <p className="text-xs text-theme-text-tertiary">A ReferenceGrant has no status, so this page can't tell whether anything uses it.</p>
+      <p className="text-xs text-theme-text-tertiary">A ReferenceGrant has no status, so this page can't tell whether anything uses it. To find out, look at the objects listed under From.</p>
     </>
   )
 }

@@ -44,6 +44,18 @@ describe('listener cards on a Gateway', () => {
     expect([...host.querySelectorAll('[role="img"]')].map(e => e.getAttribute('aria-label'))).toEqual(['Accepted', 'Failing'])
     expect(text).toContain('Attached Routes: 2')
     expect(follow('certs/store-tls')).toEqual({ kind: 'Secret', group: '', namespace: 'certs', name: 'store-tls' })
+    expect(text).toContain('1 of 2 listeners failinghttps: InvalidCertificateRef')
+  })
+
+  it.each([
+    [undefined, undefined, 'None allowed (default)'],
+    [{ namespaces: { from: 'None' } }, 0, 'None allowed'],
+    [{ namespaces: { from: 'Same' } }, 2, 'Allowed from: same namespace, 2 attached'],
+    [{ namespaces: { from: 'Selector' } }, 0, 'Allowed from: selected namespaces'],
+  ])('says which ListenerSets it allows: %j', (allowedListeners, attachedListenerSets, expected) => {
+    const text = render(<GatewayRenderer data={{ ...gateway, spec: { listeners: [http], allowedListeners }, status: { listeners: [workingStatus], attachedListenerSets } }} />)
+    expect(text).toContain(`ListenerSets${expected}`)
+    expect(text.includes('attached')).toBe(expected.includes('attached'))
   })
 
   it('leaves a healthy Gateway as it was', () => {
@@ -62,11 +74,12 @@ describe('ListenerSet page', () => {
   const accepted = cond('Accepted', 'True')
 
   it.each([
-    ['refused', set([cond('Accepted', 'False', 'NotAllowed', 'not allowed by Gateway'), cond('Programmed', 'False', 'NotAllowed')], [deadStatus]), 0, ['NotAllowed: not allowed by Gateway', "If the Gateway's class supports ListenerSets, check the Gateway's spec.allowedListeners"]],
-    ['waiting', set([cond('Accepted', 'Unknown', 'Pending'), cond('Programmed', 'Unknown', 'Pending')]), 1, ['The Gateway it names may not exist']],
+    ['refused', set([cond('Accepted', 'False', 'NotAllowed', 'not allowed by Gateway'), cond('Programmed', 'False', 'NotAllowed')], [deadStatus]), 0, ['NotAllowed: not allowed by Gateway', 'Open the Gateway and check which ListenerSets it allows (spec.allowedListeners): the default is none.']],
+    ['waiting', set([cond('Accepted', 'Unknown', 'Pending'), cond('Programmed', 'Unknown', 'Pending')]), 1, ['Open the Gateway: if it is missing, waiting too or not working, start there.']],
     ['without any status', set(undefined), 1, []],
     ['partly failing', set([accepted, cond('Programmed', 'True')], [workingStatus, deadStatus]), 2, ['1 of 2 listeners failinghttps: InvalidCertificateRef: Secret certs/store-tls does not exist.']],
     ['not programmed, with the failing listener named', set([accepted, cond('Programmed', 'False', 'ListenersNotValid')], [workingStatus, deadStatus]), 2, []],
+    ['not programmed because of a listener port', set([accepted, cond('Programmed', 'False', 'PortUnavailable')], [workingStatus, deadStatus]), 2, []],
     ['not programmed', set([accepted, cond('Programmed', 'False', 'AddressNotAssigned', 'no address')], [workingStatus]), 3, ['AddressNotAssigned: no address']],
     ['not programmed for its own reason, with a failing listener too', set([accepted, cond('Programmed', 'False', 'AddressNotAssigned', 'no address')], [workingStatus, deadStatus]), 3, ['AddressNotAssigned: no address', 'Listeners (2) · 1 failing']],
     ['programmed', set([accepted, cond('Programmed', 'True')], [workingStatus]), -1, []],
@@ -86,7 +99,7 @@ describe('ListenerSet page', () => {
   })
 
   it('says when the status describes an older spec', () => {
-    expect(render(<ListenerSetRenderer data={set([accepted, cond('Programmed', 'True')], [workingStatus], { generation: 2 })} />)).toContain('Reported for generation 1 (now 2)')
+    expect(render(<ListenerSetRenderer data={set([accepted, cond('Programmed', 'True')], [workingStatus], { generation: 2 })} />)).toContain('Reported for an earlier version of this object (generation 1, now 2).')
   })
 })
 
@@ -123,7 +136,7 @@ describe('BackendTLSPolicy page', () => {
     const text = render(<BackendTLSPolicyRenderer data={policy({ caCertificateRefs: [{ group: '', kind: 'ConfigMap', name: 'ca' }] }, [ancestor(gateway('front-door', 'shop'), ...failed), ancestor(gateway('admin', 'edge'), ...failed)])} onNavigate={onNavigate} />)
     expect(text).toContain(`Policy Not Acceptedshop/front-door, edge/admin: NoValidCACertificate: ${message}`)
     expect(text).toContain('fail with a 5xx response')
-    expect(text).not.toContain('Reported for generation')
+    expect(text).not.toContain('Reported for an earlier version')
     expect(follow('shop/ca')).toEqual({ kind: 'ConfigMap', group: '', namespace: 'shop', name: 'ca' })
     expect(follow('edge/admin')).toMatchObject({ kind: 'Gateway', namespace: 'edge', name: 'admin' })
   })
@@ -133,15 +146,29 @@ describe('BackendTLSPolicy page', () => {
     const refused = { ...ancestor(front, cond('Accepted', 'False', 'Conflicted', '', 2)), controllerName: 'example.com/other' }
     const unresolved = ancestor(gateway('admin', 'edge'), cond('Accepted', 'True'), cond('ResolvedRefs', 'False', 'InvalidKind', '', 2))
     const text = render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(front, cond('Accepted', 'True')), refused, unresolved])} />)
-    expect(text).toContain('Policy Not Accepted (1 of 3)')
+    expect(text).toContain('Policy Not Accepted (1 of 3 reports)')
     expect(text).toContain('shop/front-door (example.com/other): Conflicted')
     expect(text).toContain('edge/admin: InvalidKind')
+  })
+
+  it('says an accepted policy was not tested, and only then', () => {
+    const accepted = ancestor(gateway('front-door', 'shop'), cond('Accepted', 'True', 'Accepted', '', 2))
+    expect(render(<BackendTLSPolicyRenderer data={policy({}, [accepted])} />)).toContain("It doesn't test the connection.")
+    expect(render(<BackendTLSPolicyRenderer data={policy({}, [accepted, ancestor(gateway('admin', 'edge'), cond('Accepted', 'False', 'Invalid', '', 2))])} />)).not.toContain("It doesn't test the connection.")
+  })
+
+  it('mentions the ConfigMap key only when the policy uses a ConfigMap', () => {
+    const failed = ancestor(gateway('front-door', 'shop'), cond('Accepted', 'False', 'NoValidCACertificate', '', 2))
+    expect(render(<BackendTLSPolicyRenderer data={policy({ caCertificateRefs: [{ group: '', kind: 'ConfigMap', name: 'ca' }] }, [failed])} />)).toContain('ca.crt')
+    const text = render(<BackendTLSPolicyRenderer data={policy({ wellKnownCACertificates: 'System' }, [failed])} />)
+    expect(text).not.toContain('ca.crt')
+    expect(text).toContain('fail with a 5xx response')
   })
 
   it('explains a conflict, and marks a report about an older spec', () => {
     const text = render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(gateway('front-door', 'shop'), cond('Accepted', 'False', 'Conflicted'))])} />)
     expect(text).toContain('takes precedence')
-    expect(text).toContain('Reported for generation 1 (now 2)')
+    expect(text).toContain('Reported for an earlier version of this object (generation 1, now 2).')
   })
 
   // Istio reports the target Service and Gateways without a namespace; Envoy
@@ -151,7 +178,8 @@ describe('BackendTLSPolicy page', () => {
     expect(button('shop/checkout')).toBeDefined()
     expect(button('front-door')).toBeUndefined()
     expect(button('store')).toBeUndefined()
-    expect(text.match(/namespace not reported/g)).toHaveLength(2)
+    expect(text).toContain('Gateway front-doornot linked')
+    expect(text.match(/didn't report its namespace/g)).toHaveLength(2)
     expect(text).toContain('listener http')
   })
 
@@ -171,7 +199,7 @@ describe('ReferenceGrant page', () => {
       },
     }} />)
     expect(text).toContain('From (1)')
-    expect(text).toContain('In namespace shop:any ServiceAPI group "" (core)')
+    expect(text).toContain('In namespace shop:Any Service in this namespaceAPI group "" (core)')
     expect(text).toContain('API group core')
     expect(text).toContain('has no status')
     expect(follow('web')).toMatchObject({ kind: 'Namespace', name: 'web' })

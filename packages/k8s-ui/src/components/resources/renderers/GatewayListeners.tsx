@@ -5,8 +5,8 @@ import { BADGE_INACTIVE } from '../../../utils/badge-colors'
 import { gatewayCertificateResourceRef } from '../../../utils/gateway-references'
 import { Badge } from '../../ui/Badge'
 import { toneTextClass } from '../../ui/status-tone'
-import { ResourceRefBadge, Section } from '../../ui/drawer-components'
-import { failingListeners, isListenerFailing, listenerProblems, problemLine } from '../resource-utils-gateway'
+import { AlertBanner, ResourceRefBadge, Section } from '../../ui/drawer-components'
+import { allowedNamespacesText, failingListeners, isListenerFailing, listenerProblems, problemLine } from '../resource-utils-gateway'
 
 type Navigate = (ref: ResourceRef) => void
 
@@ -24,6 +24,28 @@ export function NamespacedRefBadge({ resourceRef, namespace, onNavigate }: { res
 export function ConditionBadge({ condition }: { condition: any }) {
   const status = condition?.status === 'True' || condition?.status === 'False' ? condition.status : 'Unknown'
   return <Badge severity={status === 'True' ? 'success' : status === 'False' ? 'error' : 'neutral'}>{status}</Badge>
+}
+
+const MAX_LISTED_FAILURES = 5
+const failureLine = (listener: any) => <><span className="font-medium">{listener.name}</span>: {listenerProblems(listener).map(problemLine).join('; ')}</>
+
+/** Names the listeners a controller reports as failing, or renders nothing. */
+export function FailingListenersBanner({ data }: { data: any }) {
+  const failing = failingListeners(data)
+  const total = (data.spec?.listeners || []).length
+  if (failing.length === 0) return null
+  return (
+    <AlertBanner
+      variant={failing.length < total ? 'warning' : 'error'}
+      title={`${failing.length} of ${total} listeners failing`}
+      message={failing.length === 1 ? failureLine(failing[0]) : undefined}
+      items={failing.length > 1 ? failing.slice(0, MAX_LISTED_FAILURES).map(failureLine) : undefined}
+    >
+      {failing.length > MAX_LISTED_FAILURES && (
+        <p className="mt-1 text-xs text-theme-text-secondary">+{failing.length - MAX_LISTED_FAILURES} more, each on its card below.</p>
+      )}
+    </AlertBanner>
+  )
 }
 
 /** The listener cards of a Gateway or a ListenerSet. */
@@ -64,7 +86,7 @@ function ListenerCard({ listener, status, namespace, onNavigate }: { listener: a
     <div className="card-inner-lg">
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-2">
-          {isTLS && <Lock className="w-3.5 h-3.5 text-green-400" />}
+          {isTLS && <Lock className="w-3.5 h-3.5 text-theme-text-tertiary" />}
           <span className="text-sm font-medium text-theme-text-primary">{listener.name}</span>
           <Badge protocol={listener.protocol} size="sm">
             {listener.protocol}:{listener.port}
@@ -123,7 +145,7 @@ function ListenerCard({ listener, status, namespace, onNavigate }: { listener: a
         {listener.allowedRoutes && (
           <div>
             <span className="text-theme-text-tertiary">Allowed Routes: </span>
-            <span>{listener.allowedRoutes.namespaces?.from || 'Same'}</span>
+            <span>{allowedNamespacesText(listener.allowedRoutes.namespaces?.from || 'Same')}</span>
           </div>
         )}
 

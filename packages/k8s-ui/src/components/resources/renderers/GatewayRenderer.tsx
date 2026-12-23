@@ -1,7 +1,8 @@
 import { Globe } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
-import { ConditionBadge, GatewayListeners } from './GatewayListeners'
+import { gatewayListenerSetsText } from '../resource-utils-gateway'
+import { ConditionBadge, FailingListenersBanner, GatewayListeners } from './GatewayListeners'
 
 interface GatewayRendererProps {
   data: any
@@ -42,6 +43,8 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
         />
       )}
 
+      <FailingListenersBanner data={data} />
+
       {/* Status section */}
       <Section title="Gateway" icon={Globe}>
         <PropertyList>
@@ -50,6 +53,7 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
           } />
           <Property label="Accepted" value={<ConditionBadge condition={acceptedCond} />} />
           <Property label="Programmed" value={<ConditionBadge condition={programmedCond} />} />
+          <Property label="ListenerSets" value={gatewayListenerSetsText(data)} />
         </PropertyList>
       </Section>
 

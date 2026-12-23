@@ -22,15 +22,29 @@ export function getListenerSetStatus(data: any): GatewayKindStatus {
   if (accepted?.status === 'False') {
     return { text: 'Not Accepted', level: 'unhealthy', color: healthColors.unhealthy, reason: problemLine(problemOf(accepted)) }
   }
+  const programmed = findCondition(data?.status?.conditions, 'Programmed')
+  if (accepted?.status === 'True' && programmed?.status === 'False') {
+    return { text: 'Not Programmed', level: 'degraded', color: healthColors.degraded, reason: problemLine(problemOf(programmed)) }
+  }
   const status = getGatewayStatus(data)
   if (status.level === 'unknown') {
     return { ...status, text: accepted?.reason || 'Not reported', reason: accepted?.message || 'No controller has reported on this ListenerSet.' }
   }
   if (status.level === 'degraded') {
-    const programmed = findCondition(data?.status?.conditions, 'Programmed')
     return { ...status, reason: programmed ? problemLine(problemOf(programmed)) : undefined }
   }
   return status
+}
+
+const NAMESPACES_TEXT: Record<string, string> = { Same: 'Same namespace', All: 'All namespaces', Selector: 'Selected namespaces' }
+export const allowedNamespacesText = (from: string): string => NAMESPACES_TEXT[from] ?? from
+
+/** Which ListenerSets a Gateway lets add listeners to it, and how many have. */
+export function gatewayListenerSetsText(gateway: any): string {
+  const from = gateway?.spec?.allowedListeners?.namespaces?.from
+  const attached = gateway?.status?.attachedListenerSets
+  return (!from ? 'None allowed (default)' : from === 'None' ? 'None allowed' : `Allowed from: ${allowedNamespacesText(from).toLowerCase()}`)
+    + (attached > 0 ? `, ${attached} attached` : '')
 }
 
 export function getBackendTLSPolicyStatus(data: any): GatewayKindStatus {
@@ -129,7 +143,7 @@ function trustedCAText(validation: any): string {
   if (refs.length > 0) {
     return `${refs[0]?.kind || '?'}/${refs[0]?.name || '?'}${refs.length > 1 ? ` +${refs.length - 1}` : ''}`
   }
-  return validation?.wellKnownCACertificates || 'Not set'
+  return validation?.wellKnownCACertificates === 'System' ? 'System trust store' : validation?.wellKnownCACertificates || 'Not set'
 }
 
 function policyTargetText(ref: any): string {
