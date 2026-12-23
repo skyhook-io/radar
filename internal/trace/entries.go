@@ -2076,28 +2076,29 @@ func (p *routeParents) addGateway(id resourceid.Ref, listenerSet *unstructured.U
 		return
 	}
 	listeners, unmatched := p.listeners(listenerSet)
+	ref := ResourceRef{Group: "gateway.networking.k8s.io", Kind: "ListenerSet", Namespace: listenerSet.GetNamespace(), Name: listenerSet.GetName()}
 	hop.Findings = append(hop.Findings, Finding{
 		Code:     "listenerset:attached",
 		Severity: SeverityInfo,
-		Message:  fmt.Sprintf("Via ListenerSet %s/%s, which the route's parentRef names. It adds listeners to this Gateway.", listenerSet.GetNamespace(), listenerSet.GetName()),
+		Message:  fmt.Sprintf("Via ListenerSet %s. ListenerSet %s/%s adds listeners (ports and hostnames) to this Gateway, and the route's parentRef names it.", ref.Name, ref.Namespace, ref.Name),
 	})
 	if unmatched {
 		hop.Findings = append(hop.Findings, Finding{
 			Code:     "listenerset:no-matching-listener",
 			Severity: SeverityWarning,
-			Message:  fmt.Sprintf("ListenerSet %s/%s has no listener matching the sectionName or port in one of this route's parentRefs, so the route gets no traffic through that parentRef.", listenerSet.GetNamespace(), listenerSet.GetName()),
+			Message:  fmt.Sprintf("No matching listener. A parentRef of this route asks for a sectionName or port that ListenerSet %s/%s doesn't have, so the route gets no traffic through that parentRef.", ref.Namespace, ref.Name),
+			Command:  reproducerForRef(ref),
 		})
 	}
 	if c, _ := conditions.Find(listenerSet, "Programmed"); c.Status != "True" {
-		ref := ResourceRef{Group: "gateway.networking.k8s.io", Kind: "ListenerSet", Namespace: listenerSet.GetNamespace(), Name: listenerSet.GetName()}
-		code, state := "listenerset:programming-unconfirmed", "accepted, but its controller hasn't confirmed that it is programmed"
+		code, message := "listenerset:programming-unconfirmed", "ListenerSet not confirmed as programmed. ListenerSet %s/%s is accepted, but its controller hasn't said its listeners are ready, so they may not serve the route"
 		if c.Status == "False" {
-			code, state = "listenerset:not-programmed", "accepted but not programmed"
+			code, message = "listenerset:not-programmed", "ListenerSet not programmed. ListenerSet %s/%s is accepted, but its listeners aren't ready, so they may not serve the route"
 		}
 		hop.Findings = append(hop.Findings, Finding{
 			Code:     code,
 			Severity: SeverityWarning,
-			Message: fmt.Sprintf("ListenerSet %s/%s is %s, so its listeners may not serve the route", ref.Namespace, ref.Name, state) +
+			Message: fmt.Sprintf(message, ref.Namespace, ref.Name) +
 				attachmentReason(configrefs.ListenerSetAttachment{Reason: c.Reason, Message: c.Message}),
 			Command: reproducerForRef(ref),
 		})
@@ -2114,14 +2115,14 @@ func (p *routeParents) gatewayHop(id resourceid.Ref, gw *unstructured.Unstructur
 	// verdict surfaces uncertainty rather than reporting the parent as missing.
 	switch {
 	case p.missing(p.gateways, id, gwErr):
-		namedBy := "parentRef"
+		message := fmt.Sprintf("parentRef points at Gateway %q in namespace %q which does not exist", id.Name, id.Namespace)
 		if listenerSet != nil {
-			namedBy = fmt.Sprintf("ListenerSet %s/%s", listenerSet.GetNamespace(), listenerSet.GetName())
+			message = fmt.Sprintf("Gateway doesn't exist. ListenerSet %s/%s points at Gateway %q in namespace %q, so the route gets no traffic through it.", listenerSet.GetNamespace(), listenerSet.GetName(), id.Name, id.Namespace)
 		}
 		hop.Findings = append(hop.Findings, Finding{
 			Code:     "gateway:missing-parent",
 			Severity: SeverityCritical,
-			Message:  fmt.Sprintf("%s points at Gateway %q in namespace %q which does not exist", namedBy, id.Name, id.Namespace),
+			Message:  message,
 			Command:  fmt.Sprintf("kubectl get gateway.gateway.networking.k8s.io -n %s", id.Namespace),
 		})
 	case gw == nil && gwErr != nil:
@@ -2151,7 +2152,7 @@ func (p *routeParents) addListenerSet(id resourceid.Ref) {
 		hop.Findings = append(hop.Findings, Finding{
 			Code:     "listenerset:missing-parent",
 			Severity: SeverityCritical,
-			Message:  fmt.Sprintf("parentRef points at ListenerSet %q in namespace %q which does not exist", id.Name, id.Namespace),
+			Message:  fmt.Sprintf("ListenerSet doesn't exist. The route's parentRef names ListenerSet %q in namespace %q, so the route gets no traffic through it.", id.Name, id.Namespace),
 			Command:  fmt.Sprintf("kubectl get listenerset.gateway.networking.k8s.io -n %s", id.Namespace),
 		})
 		p.hops = append(p.hops, hop)
@@ -2161,7 +2162,7 @@ func (p *routeParents) addListenerSet(id resourceid.Ref) {
 		hop.Findings = append(hop.Findings, Finding{
 			Code:     "listenerset:unreadable",
 			Severity: SeverityInfo,
-			Message:  "Radar couldn't read this ListenerSet, so the Gateway serving the route is unknown.",
+			Message:  "Radar couldn't read this ListenerSet. The Gateway serving the route is unknown.",
 		})
 		p.hops = append(p.hops, hop)
 		return
@@ -2191,12 +2192,12 @@ func (p *routeParents) addListenerSet(id resourceid.Ref) {
 	finding := Finding{
 		Code:     "listenerset:not-attached",
 		Severity: SeverityCritical,
-		Message:  "This ListenerSet isn't attached to its Gateway, so the route gets no traffic through it" + attachmentReason(attachment),
+		Message:  "Not attached to its Gateway. The route gets no traffic through this ListenerSet" + attachmentReason(attachment),
 		Command:  reproducerForRef(ref),
 	}
 	if attachment.State == configrefs.ListenerSetPending {
 		finding.Code, finding.Severity = "listenerset:pending", SeverityWarning
-		finding.Message = "No controller has accepted this ListenerSet yet, so the route may get no traffic through it" + attachmentReason(attachment)
+		finding.Message = "Not accepted by a controller yet. The route may get no traffic through this ListenerSet" + attachmentReason(attachment)
 	}
 	hop.Findings = append(hop.Findings, finding)
 	p.hops = append(p.hops, hop)
@@ -2272,7 +2273,7 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 		hops[0].Findings = append(hops[0].Findings, Finding{
 			Code:     "gateway:listenersets-not-attached",
 			Severity: SeverityInfo,
-			Message:  "ListenerSets that name this Gateway but aren't attached to it, so routes that reach it only through them aren't listed: " + listSome(listenerSets.notAttached, 5),
+			Message:  "Some ListenerSets aren't attached. They name this Gateway, and routes that use only them aren't listed: " + listSome(listenerSets.notAttached, 5),
 		})
 	}
 	var unread []string
@@ -2310,11 +2311,11 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 			Findings: hopFindings(deps, ref.ResourceRef),
 		}
 		if len(ref.through) > 0 {
-			message := "Via ListenerSet " + listSome(ref.through, 5) + ", which the route's parentRef names."
+			message := "Via " + countOf(len(ref.through), "ListenerSet") + ". The route's parentRefs name " + listSome(ref.through, 5) + "."
 			if !ref.direct {
-				message += " This trace tests the Gateway's own listeners, not the ListenerSet's."
+				message += " This trace tests only the Gateway's own listeners."
 				if ref.Kind == "HTTPRoute" || ref.Kind == "GRPCRoute" {
-					message += " The route's trace tests those."
+					message += " The route's own trace tests the ListenerSet listeners it uses."
 				}
 			}
 			hop.Findings = append(hop.Findings, Finding{Code: "route:via-listenerset", Severity: SeverityInfo, Message: message})

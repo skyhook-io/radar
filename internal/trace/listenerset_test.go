@@ -96,6 +96,16 @@ func TestRouteNamingTheGatewayAndItsListenerSetGetsOneHop(t *testing.T) {
 	}
 }
 
+// The graph and the banner show a message's first sentence only, cut at 46
+// characters, so the point has to fit there.
+func assertShortOpening(t *testing.T, f *Finding) {
+	t.Helper()
+	opening, _, found := strings.Cut(f.Message, ". ")
+	if !found || len(opening) > 46 {
+		t.Errorf("opening %q of %q doesn't fit the graph", opening, f.Message)
+	}
+}
+
 func TestRouteTraceSaysWhyAListenerSetLeadsNowhere(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -118,6 +128,7 @@ func TestRouteTraceSaysWhyAListenerSetLeadsNowhere(t *testing.T) {
 			if tr.Verdict != tc.verdict {
 				t.Errorf("verdict = %s, want %s", tr.Verdict, tc.verdict)
 			}
+			assertShortOpening(t, findingByCode(tr.Upstreams[0].Findings, tc.code))
 		})
 	}
 }
@@ -234,11 +245,11 @@ func TestTraceWhereListenerSetsCannotBeRead(t *testing.T) {
 }
 
 func TestRouteTraceWarnsUnlessItsListenerSetIsProgrammed(t *testing.T) {
-	for _, tc := range []struct{ status, code string }{
-		{"True", ""},
-		{"False", "listenerset:not-programmed"},
-		{"Unknown", "listenerset:programming-unconfirmed"},
-		{"", "listenerset:programming-unconfirmed"},
+	for _, tc := range []struct{ status, code, verdict string }{
+		{"True", "", VerdictHealthy},
+		{"False", "listenerset:not-programmed", VerdictDegraded},
+		{"Unknown", "listenerset:programming-unconfirmed", VerdictDegraded},
+		{"", "listenerset:programming-unconfirmed", VerdictDegraded},
 	} {
 		t.Run("Programmed="+tc.status, func(t *testing.T) {
 			ls := listenerSetObject("extra", "True")
@@ -256,9 +267,16 @@ func TestRouteTraceWarnsUnlessItsListenerSetIsProgrammed(t *testing.T) {
 				if (f != nil) != (code == tc.code) {
 					t.Errorf("%s present = %v; findings = %+v", code, f != nil, tr.Upstreams[0].Findings)
 				}
-				if f != nil && tc.status != "" && !strings.Contains(f.Message, "certificate not found") {
+				if f == nil {
+					continue
+				}
+				assertShortOpening(t, f)
+				if tc.status != "" && !strings.Contains(f.Message, "certificate not found") {
 					t.Errorf("message = %q", f.Message)
 				}
+			}
+			if tr.Verdict != tc.verdict {
+				t.Errorf("verdict = %s, want %s", tr.Verdict, tc.verdict)
 			}
 		})
 	}
