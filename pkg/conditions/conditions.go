@@ -22,6 +22,8 @@ type State struct {
 	Message string
 }
 
+// FalseCondition is a condition reporting a problem: a positive type that is
+// False, or a negative type (see DefaultTrueConditionTypes) that is True.
 type FalseCondition struct {
 	Type                  string
 	ObservedGeneration    int64
@@ -70,7 +72,27 @@ func Find(obj *unstructured.Unstructured, condType string) (State, bool) {
 // Crossplane/CNPG (Ready/Synced/Active/…), Cluster API (Ready/…, though CAPI has
 // its own curated checker).
 var DefaultFalseConditionTypes = []string{
-	"Ready", "Available", "Reconciled", "Healthy", "Synced", "Released",
+	"Ready", "Available", "Healthy", "Health", "Synced", "Reconciled", "Released",
+}
+
+// DefaultTrueConditionTypes are the types that report a failure when True.
+// NotReady is how Strimzi reports a failed reconciliation: it never writes
+// Ready=False on most of its kinds.
+var DefaultTrueConditionTypes = []string{"NotReady", "Degraded"}
+
+// completedReasons are the reasons a controller gives for Ready=False or
+// Available=False on work that ended well.
+var completedReasons = map[string]bool{"PodCompleted": true, "Completed": true, "Succeeded": true}
+
+// IsCompletedReadiness reports whether a False readiness condition is the
+// resting state of finished work. Both the phase and the reason must say so: a
+// Succeeded phase next to Ready=False/ReconcileFailed is still a failure.
+func IsCompletedReadiness(obj *unstructured.Unstructured, condType, reason string) bool {
+	if obj == nil || (condType != "Ready" && condType != "Available") || !completedReasons[reason] {
+		return false
+	}
+	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+	return phase == "Succeeded" || phase == "Complete" || phase == "Completed"
 }
 
 // FindFalseCondition walks an unstructured object's status.conditions (with a
@@ -92,11 +114,18 @@ func FindFalseCondition(obj *unstructured.Unstructured, condTypes ...string) (co
 }
 
 func FindFalseConditionWithTime(obj *unstructured.Unstructured, condTypes ...string) (FalseCondition, bool) {
-	if obj == nil {
-		return FalseCondition{}, false
-	}
 	if len(condTypes) == 0 {
 		condTypes = DefaultFalseConditionTypes
+	}
+	return FindConditionWithStatus(obj, "False", condTypes...)
+}
+
+// FindConditionWithStatus returns the first entry whose type is in condTypes
+// and whose status is wantStatus, reading the same slices in the same order as
+// FindFalseCondition.
+func FindConditionWithStatus(obj *unstructured.Unstructured, wantStatus string, condTypes ...string) (FalseCondition, bool) {
+	if obj == nil {
+		return FalseCondition{}, false
 	}
 	condSlices := [][]any{}
 	if v1b2, ok, _ := unstructured.NestedSlice(obj.Object, "status", "v1beta2", "conditions"); ok {
@@ -112,7 +141,7 @@ func FindFalseConditionWithTime(obj *unstructured.Unstructured, condTypes ...str
 				continue
 			}
 			ct, _ := cond["type"].(string)
-			if status, _ := cond["status"].(string); status != "False" {
+			if status, _ := cond["status"].(string); status != wantStatus {
 				continue
 			}
 			for _, wanted := range condTypes {

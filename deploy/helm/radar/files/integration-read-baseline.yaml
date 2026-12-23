@@ -150,6 +150,34 @@ entries:
     decision: withhold
     reason: "Connector configuration and failure traces can contain credentials; this detector adds no caller grants."
     source: "https://strimzi.io/docs/operators/1.2.0/configuring.html#type-KafkaConnector-reference"
+  - group: "kafka.strimzi.io"
+    resources: ["kafkamirrormaker2s"]
+    scope: Namespaced
+    collection: "strimzi"
+    decision: withhold
+    reason: "Mirror and client configuration can contain credentials; failure detection adds no caller grants."
+    source: "https://strimzi.io/docs/operators/1.2.0/configuring.html#type-KafkaMirrorMaker2-reference"
+  - group: "kafka.strimzi.io"
+    resources: ["kafkabridges"]
+    scope: Namespaced
+    collection: "strimzi"
+    decision: withhold
+    reason: "Client configuration can contain credentials; failure detection adds no caller grants."
+    source: "https://strimzi.io/docs/operators/1.2.0/configuring.html#type-KafkaBridge-reference"
+  - group: "kafka.strimzi.io"
+    resources: ["kafkausers"]
+    scope: Namespaced
+    collection: "strimzi"
+    decision: withhold
+    reason: "Principals and ACLs describe who can reach which data; failure detection adds no caller grants."
+    source: "https://strimzi.io/docs/operators/1.2.0/configuring.html#type-KafkaUser-reference"
+  - group: "kafka.strimzi.io"
+    resources: ["kafkarebalances"]
+    scope: Namespaced
+    collection: "strimzi"
+    decision: withhold
+    reason: "Withheld with the rest of the Strimzi group; failure detection adds no caller grants."
+    source: "https://strimzi.io/docs/operators/1.2.0/configuring.html#type-KafkaRebalance-reference"
   - group: ""
     resources: ["nodes","persistentvolumes"]
     scope: Cluster

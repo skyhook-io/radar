@@ -11,6 +11,7 @@ import { UPGRADE_PLAN_GROUP, getUpgradePlanStatus } from './resource-utils-upgra
 import { isApiGroup } from './resource-utils-cnpg'
 import { getKagentStatus, isKagentResource } from './resource-utils-kagent'
 import type { HealthLevel } from './resource-utils'
+import { isExpectedCrossplanePauseCondition } from './resource-utils-crossplane'
 import { getGatewayPolicyStatus } from './gateway-policy-status'
 
 /**
@@ -19,18 +20,23 @@ import { getGatewayPolicyStatus } from './gateway-policy-status'
  * drawer dispatch and the generic renderer, so a row cannot show one status
  * and its filter dropdown offer another.
  *
- * Two rules it enforces:
+ * Three rules it enforces:
+ *   - A failing condition outranks anything that reads as healthy. A phase says
+ *     what the object is doing, not whether it works: `Running` with
+ *     `Ready=False` is a problem, shown as `degraded` because the object's own
+ *     signals disagree. A suspended object, finished work and a reason that
+ *     means work in progress are expected, not failures.
  *   - Polarity is only claimed for a fixed set of condition types. Any other
  *     type is reported as text with an `unknown` tone —
  *     `ConfigurationCreateSuccess=True` is informative, but reading health out
  *     of an arbitrary condition name is a guess.
  *   - `Unknown` is not `False`. A condition the controller can't evaluate is
- *     not a failure.
+ *     not a failure, and not health either.
  *
- * The Go summarizer behind MCP (pkg/ai/context/summary_crd.go) derives this
- * separately and does not agree: it is conditions-first where this is
- * phase-first, and reads `Unknown` as false. They differ on, for example,
- * {phase: Running, Ready: False}.
+ * Issues (internal/issues) and the Go summarizer behind MCP
+ * (pkg/ai/context/summary_crd.go) derive this separately; all three run
+ * pkg/conditions/testdata/generic_status.json. The summarizer still reads
+ * `Unknown` as false.
  */
 export interface GenericStatus {
   /** Display text. Never empty when a GenericStatus is returned. */
@@ -44,6 +50,7 @@ export interface GenericStatus {
 const HEALTHY_PHASES = new Set([
   'Running', 'Active', 'Succeeded', 'Ready', 'Healthy', 'Available', 'Bound', 'Complete', 'Completed',
 ])
+const FINISHED_PHASES = new Set(['Succeeded', 'Complete', 'Completed'])
 const DEGRADED_PHASES = new Set([
   'Pending', 'Progressing', 'Unknown', 'Terminating', 'Waiting', 'Provisioning', 'Reconciling',
 ])
@@ -62,7 +69,25 @@ const UNHEALTHY_PHASES = new Set([
 export const KNOWN_POSITIVE_CONDITIONS = ['Ready', 'Available', 'Healthy', 'Health', 'Synced'] as const
 
 /** Condition types that mean trouble when True — the mirror of the set above. */
-export const KNOWN_NEGATIVE_CONDITIONS = ['Degraded', 'Warning', 'ScalingLimited'] as const
+export const KNOWN_NEGATIVE_CONDITIONS = ['NotReady', 'Degraded', 'Warning', 'ScalingLimited'] as const
+
+/** Failures when False. Reconciled and Released say little when True. */
+export const FAILING_WHEN_FALSE = [...KNOWN_POSITIVE_CONDITIONS, 'Reconciled', 'Released'] as const
+
+/**
+ * Failures when True. Warning and ScalingLimited are advisories that a healthy
+ * object can carry, so they don't outrank a healthy condition.
+ */
+export const FAILING_WHEN_TRUE = ['NotReady', 'Degraded'] as const
+
+/** Reasons for a False readiness on work that ended well (Go: conditions.IsCompletedReadiness). */
+export const COMPLETED_REASONS: ReadonlySet<string> = new Set(['PodCompleted', 'Completed', 'Succeeded'])
+
+/** Reasons that mean "not done yet" (Go: conditions.IsInProgressForIssues). */
+export const IN_PROGRESS_REASONS: ReadonlySet<string> = new Set([
+  'Progressing', 'DependencyNotReady', 'ReconciliationInProgress', 'Reconciling', 'Creating',
+  'Issuing', 'Pending', 'InProgress', 'Initializing', 'Waiting',
+])
 
 function conditionReason(cond: any): string | undefined {
   const reason = typeof cond?.reason === 'string' ? cond.reason.trim() : ''
@@ -92,6 +117,33 @@ function fromCondition(cond: any, polarityKnown: boolean): GenericStatus | null 
   // "Unknown" (or anything else): the controller could not determine this.
   // Not a failure — report it without a health claim.
   return { text: conditionReason(cond) || type, tone: 'unknown', reason: conditionMessage(cond) }
+}
+
+function findCondition(conditions: any[], type: string): any {
+  return conditions.find((c: any) => c?.type === type)
+}
+
+function getFailingStatus(resource: any, conditions: any[], phase: string): GenericStatus | null {
+  let healthySignal = HEALTHY_PHASES.has(phase)
+  for (const type of FAILING_WHEN_FALSE) {
+    const cond = findCondition(conditions, type)
+    if (cond?.status === 'True') healthySignal = true
+    if (cond?.status !== 'False' || isExpectedCrossplanePauseCondition(resource, cond)) continue
+    if ((type === 'Ready' || type === 'Available') && FINISHED_PHASES.has(phase) && COMPLETED_REASONS.has(conditionReason(cond) ?? '')) continue
+    const reason = conditionMessage(cond)
+    const text = conditionReason(cond) ?? `Not ${type}`
+    if (resource?.spec?.suspend === true) return { text, tone: 'neutral', reason }
+    const softened = healthySignal || IN_PROGRESS_REASONS.has(conditionReason(cond) ?? '')
+    return { text, tone: softened ? 'degraded' : 'unhealthy', reason }
+  }
+  for (const type of FAILING_WHEN_TRUE) {
+    const cond = findCondition(conditions, type)
+    if (cond?.status !== 'True') continue
+    const reason = conditionMessage(cond) ?? conditionReason(cond)
+    const text = type === 'NotReady' ? conditionReason(cond) ?? 'Not Ready' : type
+    return { text, tone: resource?.spec?.suspend === true ? 'neutral' : 'degraded', reason }
+  }
+  return null
 }
 
 /**
@@ -169,24 +221,33 @@ export function getGenericResourceStatus(resource: any): GenericStatus | null {
   if (policy) return policy
 
   const phase = typeof status.phase === 'string' ? status.phase.trim() : ''
+  const conditions = Array.isArray(status.conditions) ? status.conditions : []
+  const failing = getFailingStatus(resource, conditions, phase)
   if (phase) {
     const reason = typeof status.message === 'string' && status.message.trim()
       ? status.message.trim()
       : typeof status.reason === 'string' && status.reason.trim()
         ? status.reason.trim()
         : undefined
-    if (HEALTHY_PHASES.has(phase)) return { text: phase, tone: 'healthy' }
+    if (HEALTHY_PHASES.has(phase)) {
+      if (failing) return failing
+      const undetermined = FINISHED_PHASES.has(phase) ? undefined
+        : [findCondition(conditions, 'Ready'), findCondition(conditions, 'Available')].find(c => c?.status === 'Unknown')
+      if (undetermined) return { text: phase, tone: 'unknown', reason: conditionMessage(undetermined) ?? conditionReason(undetermined) }
+      return { text: phase, tone: 'healthy' }
+    }
     if (DEGRADED_PHASES.has(phase)) return { text: phase, tone: 'degraded', reason }
     if (UNHEALTHY_PHASES.has(phase)) return { text: phase, tone: 'unhealthy', reason }
     // An unrecognized phase does NOT short-circuit. Its health is unknown to
-    // us, so a Ready=False condition or a failed replica count below is the
+    // us, so a healthy condition or a failed replica count below is the
     // better answer; the phase text is kept as the last resort. Returning here
     // would hide a real failure behind an operator's private vocabulary.
   }
 
-  const conditions = Array.isArray(status.conditions) ? status.conditions : []
+  if (failing) return failing
+
   for (const type of KNOWN_POSITIVE_CONDITIONS) {
-    const match = conditions.find((c: any) => c?.type === type)
+    const match = findCondition(conditions, type)
     if (match) {
       const derived = fromCondition(match, true)
       if (derived) return derived

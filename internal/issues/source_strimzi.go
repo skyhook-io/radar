@@ -81,15 +81,23 @@ func StrimziConnectorIssues(gvr schema.GroupVersionResource, u *unstructured.Uns
 	return out
 }
 
-// StrimziKafkaIssues reports a Kafka that Strimzi marks NotReady. Strimzi
-// signals failure with NotReady=True and never sets Ready=False, so the generic
-// condition walk cannot see it. Only a status the operator wrote for the
-// current generation is assessed, and the condition's message is left out
-// because it can carry operator exception text. KafkaNodePools are not
-// assessed: Strimzi never writes Ready or NotReady on them.
-func StrimziKafkaIssues(gvr schema.GroupVersionResource, u *unstructured.Unstructured) []Issue {
+// strimziReportsNotReady lists the kinds Strimzi fails with NotReady=True and
+// never Ready=False. KafkaTopic uses Ready=False, KafkaConnector also carries
+// runtime state, and KafkaNodePool gets neither condition.
+func strimziReportsNotReady(kind string) bool {
+	switch kind {
+	case "Kafka", "KafkaConnect", "KafkaMirrorMaker2", "KafkaBridge", "KafkaUser", "KafkaRebalance":
+		return true
+	}
+	return false
+}
+
+// StrimziNotReadyIssues reports an object that Strimzi marks NotReady. Only a
+// status the operator wrote for the current generation is assessed, and the
+// condition's message is left out because it can carry operator exception text.
+func StrimziNotReadyIssues(gvr schema.GroupVersionResource, u *unstructured.Unstructured) []Issue {
 	kind := u.GetKind()
-	if kind != "Kafka" || !strimziStatusCurrent(u) {
+	if !strimziReportsNotReady(kind) || !strimziStatusCurrent(u) {
 		return nil
 	}
 	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")

@@ -191,8 +191,8 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				out = append(out, StrimziConnectorIssues(gvr, u)...)
 				continue
 			}
-			if gvr.Group == "kafka.strimzi.io" && kind == "Kafka" {
-				out = append(out, StrimziKafkaIssues(gvr, u)...)
+			if gvr.Group == strimziGroup && strimziReportsNotReady(kind) {
+				out = append(out, StrimziNotReadyIssues(gvr, u)...)
 				continue
 			}
 			if gvr.Group == VolumeSnapshotGroup && kind == "VolumeSnapshot" {
@@ -236,6 +236,11 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			} else if len(condTypes) > 0 {
 				condition, ok = findActionableCondition(u, condTypes...)
 			}
+			failingStatus := "False"
+			if !ok {
+				failingStatus = "True"
+				condition, ok = findActionableConditionWithStatus(u, failingStatus, conditions.DefaultTrueConditionTypes...)
+			}
 			if !ok {
 				continue
 			}
@@ -245,6 +250,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				severity = s
 			}
 			issReason := condTypeReason(condType, reason)
+			if reason == "" {
+				issReason = condType + "=" + failingStatus
+			}
 			issMsg := msg
 			// issueTransition anchors FirstSeen/LastSeen; timingTransition gates issue_timing.
 			// They start identical (FindFalseCondition's result) and only diverge
@@ -547,18 +555,25 @@ func findActionableCondition(u *unstructured.Unstructured, condTypes ...string) 
 	if len(condTypes) == 0 {
 		condTypes = conditions.DefaultFalseConditionTypes
 	}
+	return findActionableConditionWithStatus(u, "False", condTypes...)
+}
+
+// findActionableConditionWithStatus is findActionableCondition for condition
+// types that report a failure with the given status.
+func findActionableConditionWithStatus(u *unstructured.Unstructured, failingStatus string, condTypes ...string) (conditions.FalseCondition, bool) {
 	now := time.Now()
 	// Spec edits do not prove recovery. Keep older failures as a qualified fallback.
 	var stale, deleting conditions.FalseCondition
 	hasStale, hasDeletingFallback := false, false
 	for len(condTypes) > 0 {
-		condition, found := conditions.FindFalseConditionWithTime(u, condTypes...)
+		condition, found := conditions.FindConditionWithStatus(u, failingStatus, condTypes...)
 		if !found {
 			break
 		}
 		current, _ := conditions.Find(u, condition.Type)
 		paused := condition.Type == "Synced" && condition.Reason == "ReconcilePaused" && u.GetAnnotations()["crossplane.io/paused"] == "true"
-		if current.Status == "False" && !paused && !isTransientCRDCondition(u, condition.Reason) {
+		completed := conditions.IsCompletedReadiness(u, condition.Type, condition.Reason)
+		if current.Status == failingStatus && !paused && !completed && !isTransientCRDCondition(u, condition.Reason) {
 			isDeleting := condition.Type == "Ready" && condition.Reason == "Deleting"
 			deletion := u.GetDeletionTimestamp()
 			expectedDeletion := false

@@ -147,8 +147,13 @@ sidebar kind navigation stays available. The caller owns fetching and capability
 
 - [ ] Inspect generic detection in `internal/issues/source_conditions.go`, nearby
   integration-specific `source_*.go` and `pkg/conditions/` before adding a detector.
-  Generic Issues primarily inspect false Ready-family conditions; nested,
-  negative-polarity or phase-only status may need custom handling.
+  Generic Issues inspect false Ready-family conditions plus `NotReady=True` and
+  `Degraded=True`; nested, other negative-polarity or phase-only status may need
+  custom handling.
+- [ ] The generic table and drawer badge (`generic-status.ts`), generic Issues and
+  the MCP summary run the same cases in
+  `pkg/conditions/testdata/generic_status.json`. Change the file when a rule
+  changes: an object Issues reports must never read as healthy in the UI.
 - [ ] Check detector ownership and fallback suppression: avoid duplicate failures
   or the generic pass reintroducing warnings for intentional states. Don't suppress
   a whole API group when only some kinds are covered.

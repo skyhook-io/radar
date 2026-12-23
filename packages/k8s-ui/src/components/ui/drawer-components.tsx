@@ -290,6 +290,7 @@ const NEGATIVE_POLARITY_TYPES = new Set([
   'Fallback',
   // Operator-pattern CRDs (widespread)
   'Degraded',
+  'NotReady',
   'Failed',
 ])
 
