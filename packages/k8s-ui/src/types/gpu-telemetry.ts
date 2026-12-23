@@ -81,7 +81,7 @@ export interface GPUTelemetryResponse {
   end?: number
   stepSeconds?: number
   /** Which Pods a range read with previousPods covers. */
-  history?: { mode: 'workload-history' | 'current-pods'; reason?: string }
+  history?: { mode: 'workload-history' | 'current-pods' | 'unavailable'; reason?: string }
   /** Only on `available` answers. */
   observedPhysicalDeviceCount?: number
   pods?: number

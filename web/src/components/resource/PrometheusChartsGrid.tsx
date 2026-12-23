@@ -128,7 +128,7 @@ export function PrometheusChartsGrid({
     return list.length > 0 ? list : undefined;
   }, [kind, restartsQuery.data]);
 
-  const gpu = useGPUHistory({ kind, namespace, name, resource, range: timeRange, enabled: isConnected, previousPods: isWorkload });
+  const gpu = useGPUHistory({ kind, namespace, name, resource, range: timeRange, enabled: isConnected, previousPods: isWorkload, explainUnread: kind === "Node" });
 
   if (!isSupported) return null;
 
@@ -241,7 +241,7 @@ export function PrometheusChartsGrid({
           gpuCharts={gpuPanels.length > 0 && <section aria-label="GPU over time">
             <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h3 className="text-sm font-semibold text-theme-text-primary">GPU</h3>
-              {!gpu.loading && <HistoryNotice scope={gpu.data?.history} note={previousPodsSharingNote(gpu.data)} />}
+              {!gpu.loading && !gpu.error && <HistoryNotice scope={gpu.data?.history} note={previousPodsSharingNote(gpu.data)} />}
             </div>
             <div className="metrics-chart-grid">{gpuPanels}</div>
           </section>}
@@ -433,7 +433,8 @@ function GPUHistoryChartPanel({ panel, data, loading, error }: {
         {!loading && !error && <GPUHistoryLatest chart={chart} />}
       </header>
       {loading ? <PanelLoading />
-        : error ? <PanelError message={error.message} />
+        : error && isClusterScopeWithheld(data?.clusterScope) ? <ClusterScopeNote scope={data.clusterScope} />
+        : error ? <PanelError title="Could not read GPU history" message={error.message} />
         : chart && data && <GPUHistoryPlot panel={panel} chart={chart} data={data} layout="dashboard" />}
     </section>
   );
@@ -472,13 +473,13 @@ function PanelLoading() {
   );
 }
 
-function PanelError({ message }: { message: string }) {
+function PanelError({ title = "Query failed", message }: { title?: string; message: string }) {
   return (
     <div
       role="alert"
       className={`flex flex-1 flex-col items-center justify-center py-6 ${SEVERITY_TEXT.warning} text-xs px-3 text-center`}
     >
-      Query failed
+      {title}
       <Tooltip content={message} wrapperClassName="!block w-full">
         <span
           tabIndex={0}

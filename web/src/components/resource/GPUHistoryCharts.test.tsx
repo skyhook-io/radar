@@ -32,7 +32,7 @@ const answer = (patch: Record<string, unknown> = {}) => ({
   ...patch,
 })
 
-async function mount(view: 'grid' | 'drawer', opts: { resource?: unknown; kind?: string; features?: Record<string, boolean>; gpu?: () => Response } = {}) {
+async function mount(view: 'grid' | 'drawer', opts: { resource?: unknown; kind?: string; features?: Record<string, boolean>; gpu?: () => Response | Promise<Response> } = {}) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   setApiBase('/c/review/api')
   const gpuRequests: string[] = []
@@ -71,7 +71,7 @@ async function mount(view: 'grid' | 'drawer', opts: { resource?: unknown; kind?:
   })
   await vi.waitFor(() => expect(resourceReads).toBeGreaterThan(0))
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
-  return { host, gpuRequests, unmount: () => { act(() => root.unmount()); client.clear() } }
+  return { host, client, gpuRequests, unmount: () => { act(() => root.unmount()); client.clear() } }
 }
 
 it('the full page asks for replaced Pods and says which Pods the charts cover', async () => {
@@ -145,10 +145,100 @@ it('a GPU workload without readings gets no empty chart', async () => {
   }
 })
 
-it('a failed query is shown as a failure, not as no GPU data', async () => {
-  const m = await mount('grid', { gpu: () => json(answer({ status: 'query_failed', reason: 'GPU telemetry query timed out.', devices: [] })) })
+const failed = (status = 'query_failed') => answer({
+  status, reason: 'GPU telemetry query timed out.', devices: [], history: { mode: 'workload-history' },
+  ...(status === 'scope_unprovable' && { clusterScope: { state: 'several_clusters', note: 'More than one cluster writes to this store.' } }),
+})
+const gpuNode = { kind: 'Node', resource: { kind: 'Node', status: { capacity: { 'nvidia.com/gpu': '1' } } } }
+const chartTitles = (host: HTMLElement) => [...host.querySelectorAll('.metrics-chart h3')].map((h) => h.textContent)
+
+it.each([
+  ['a workload', {}],
+  ['a Node', gpuNode],
+])('a failed read of %s says so in place of both charts', async (_, opts) => {
+  const m = await mount('grid', { ...opts, gpu: () => json(failed()) })
   try {
-    await vi.waitFor(() => expect(m.host.textContent).toContain('GPU telemetry query timed out.'), 4000)
+    await vi.waitFor(() => expect(m.host.textContent!.split('Could not read GPU history')).toHaveLength(3), 4000)
+    expect(chartTitles(m.host)).toEqual(expect.arrayContaining(['GPU compute', 'GPU memory']))
+    expect(m.host.textContent).toContain('GPU telemetry query timed out.')
+    expect(m.host.querySelector('[aria-label="GPU over time"]')?.textContent ?? '').not.toContain('Workload history')
+  } finally {
+    m.unmount()
+  }
+})
+
+it('the drawer says a read failed under its GPU tabs', async () => {
+  const m = await mount('drawer', { gpu: () => json(failed()) })
+  try {
+    const tab = await vi.waitFor(() => {
+      const found = [...m.host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')].find((button) => button.textContent === 'GPU compute')
+      expect(found).toBeDefined()
+      return found!
+    }, 4000)
+    await act(async () => { tab.click() })
+    expect(m.host.textContent).toContain('Could not read GPU history: GPU telemetry query timed out.')
+  } finally {
+    m.unmount()
+  }
+})
+
+it.each(['grid', 'drawer'] as const)('the %s keeps its GPU charts in place while a failed read is retried', async (view) => {
+  let hang = false
+  const m = await mount(view, { gpu: () => (hang ? new Promise<Response>(() => {}) : json(failed())) })
+  try {
+    await vi.waitFor(() => expect(m.host.textContent).toContain('GPU compute'), 4000)
+    hang = true
+    await act(async () => { void m.client.refetchQueries({ queryKey: ['gpu-history'] }); await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(m.host.textContent).toContain('GPU compute')
+    expect(m.host.textContent).toContain('GPU memory')
+  } finally {
+    m.unmount()
+  }
+})
+
+it('a failed refresh does not claim the failed charts cover the workload history', async () => {
+  let fail = false
+  const m = await mount('grid', { gpu: () => json(fail ? failed() : answer({ history: { mode: 'workload-history' } })) })
+  try {
+    const gpu = () => m.host.querySelector('[aria-label="GPU over time"]')!.textContent
+    expect(gpu()).toContain('Workload history')
+    fail = true
+    await act(async () => { await m.client.refetchQueries({ queryKey: ['gpu-history'] }) })
+    await vi.waitFor(() => expect(gpu()).toContain('Could not read GPU history'))
+    expect(gpu()).not.toContain('Workload history')
+  } finally {
+    m.unmount()
+  }
+})
+
+it.each([
+  ['prometheus_unavailable', 'GPU telemetry query timed out.'],
+  ['access_denied', 'GPU telemetry query timed out.'],
+  ['scope_unprovable', 'More than one cluster writes to this store.'],
+])('%s is explained on the Node page, and left to the GPU activity strip elsewhere', async (status, text) => {
+  const node = await mount('grid', { ...gpuNode, gpu: () => json(failed(status)) })
+  try {
+    expect(node.host.textContent!.split(text)).toHaveLength(3)
+    expect(chartTitles(node.host)).toEqual(['CPU', 'Memory', 'GPU compute', 'GPU memory', 'Disk'])
+  } finally {
+    node.unmount()
+  }
+  for (const [view, opts] of [['grid', {}], ['drawer', {}], ['drawer', gpuNode]] as const) {
+    const m = await mount(view, { ...opts, gpu: () => json(failed(status)) })
+    try {
+      expect(m.gpuRequests).toHaveLength(1)
+      expect(m.host.textContent).not.toContain('GPU compute')
+    } finally {
+      m.unmount()
+    }
+  }
+})
+
+it.each(['no_dcgm_series', 'no_series_for_target', 'no_gpu_requested'])('%s leaves the Node page without GPU charts', async (status) => {
+  const m = await mount('grid', { ...gpuNode, gpu: () => json(failed(status)) })
+  try {
+    expect(m.gpuRequests).toHaveLength(1)
+    expect(chartTitles(m.host)).toEqual(['CPU', 'Memory', 'Disk'])
   } finally {
     m.unmount()
   }

@@ -18,8 +18,10 @@ const PANELS: Omit<GPUHistoryPanel, 'chart'>[] = [
   { metric: 'memory', label: 'GPU memory', color: '#f472b6', fillColor: '#f472b622' },
 ]
 
+const UNREAD_STATES = new Set(['prometheus_unavailable', 'access_denied', 'scope_unprovable'])
+
 /** GPU charts over time for a GPU Node or a workload that requests GPUs; no panels, and no request, for anything else. */
-export function useGPUHistory({ kind, namespace, name, resource, range, enabled, previousPods = false }: {
+export function useGPUHistory({ kind, namespace, name, resource, range, enabled, previousPods = false, explainUnread = false }: {
   kind: string
   namespace: string
   name: string
@@ -27,16 +29,21 @@ export function useGPUHistory({ kind, namespace, name, resource, range, enabled,
   range: PrometheusTimeRange
   enabled: boolean
   previousPods?: boolean
+  /** No GPU activity strip on this screen says why there are no readings, so the panels do. */
+  explainUnread?: boolean
 }) {
   const hasGpu = kind === 'Node' ? nodeHasDcgmGpuSignals(resource) : workloadRequestsDcgmGpu(resource)
   const query = useGPUHistoryTelemetry({ kind, namespace, name, range, previousPods }, enabled && hasGpu)
   const panels = PANELS.map((panel) => ({ ...panel, chart: gpuHistoryChart(query.data, panel.metric) }))
+  // A retry clears the error of a read that never succeeded.
+  const retrying = query.isLoading && query.errorUpdateCount > 0
+  const unread = explainUnread && UNREAD_STATES.has(query.data?.status ?? '')
   return {
     data: query.data,
     // The placeholder is the previous range's answer: it only says which charts to expect.
-    loading: query.isPlaceholderData,
-    error: query.isPlaceholderData ? null : query.error,
-    panels: query.error && !query.data ? panels : panels.filter((panel) => panel.chart),
+    loading: query.isPlaceholderData || retrying,
+    error: query.isPlaceholderData ? null : query.error ?? (unread ? new Error(query.data?.reason) : null),
+    panels: retrying || unread || (query.error && !query.data) ? panels : panels.filter((panel) => panel.chart),
   }
 }
 

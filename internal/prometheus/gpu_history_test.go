@@ -225,7 +225,6 @@ func TestGPUHistoryFallsBackToCurrentPods(t *testing.T) {
 	}{
 		"no cluster proof":   {&gpuHistoryBackend{noClusterLabel: true}, historyScopeRemedy},
 		"no ownership":       {&gpuHistoryBackend{noOwnership: true}, "Workload history needs retained kube-state-metrics Pod ownership"},
-		"ownership error":    {&gpuHistoryBackend{ownershipError: true}, "Historical ownership lookup failed"},
 		"unscoped GPU store": {&gpuHistoryBackend{noScopedDCGM: true}, historyNoSamplesReason},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -240,6 +239,20 @@ func TestGPUHistoryFallsBackToCurrentPods(t *testing.T) {
 				t.Fatalf("sharing = %q", resp.Devices[0].Sharing)
 			}
 		})
+	}
+}
+
+func TestGPUHistoryFailedOwnershipLookupIsAFailedRead(t *testing.T) {
+	backend := &gpuHistoryBackend{ownershipError: true}
+	resp := getGPUHistory(t, gpuHistoryRoutes(t, backend, nil), gpuHistoryPath)
+	if resp.Status != GPUTelemetryQueryFailed || !strings.HasPrefix(resp.Reason, "Historical ownership lookup failed") || resp.Devices == nil || len(resp.Devices) != 0 {
+		t.Fatalf("resp = %+v, want a failed read", resp)
+	}
+	if resp.History == nil || resp.History.Mode != "unavailable" {
+		t.Fatalf("history = %+v, want unavailable", resp.History)
+	}
+	if backend.seen("DCGM_FI_") {
+		t.Fatal("current Pods were read in place of the history")
 	}
 }
 

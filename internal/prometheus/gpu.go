@@ -583,10 +583,26 @@ func nodeHasGPUSignals(node *corev1.Node) bool {
 }
 
 // collectGPUWorkloadHistory reads a workload's range including replaced Pods
-// when plan proves the ownership for it, and its current Pods otherwise,
-// saying which on the response.
+// when plan proves the ownership for it, and its current Pods when there is no
+// such proof, saying which on the response. A lookup that failed proves neither,
+// so it is a failed read.
 func collectGPUWorkloadHistory(ctx context.Context, deps gpuDeps, target GPUTarget, opts gpuTelemetryOptions, plan workloadHistoryPlan) (GPUTelemetryResponse, error) {
 	reason := plan.reason
+	if plan.err != nil && deps.connectErr == nil && deps.q != nil {
+		if ctx.Err() != nil || portforward.IsMemberClosed(ctx, plan.err) || errors.Is(plan.err, errDiscoverySuperseded) {
+			return GPUTelemetryResponse{}, plan.err
+		}
+		errorlog.Record("prometheus", "warning", "GPU telemetry workload history lookup failed: %v", plan.err)
+		return GPUTelemetryResponse{
+			Status:      GPUTelemetryQueryFailed,
+			Reason:      reason,
+			Target:      target,
+			Schema:      GPUSchemaNone,
+			EvaluatedAt: time.Now().Unix(),
+			History:     &workloadMetricScope{Mode: "unavailable", Reason: reason},
+			Devices:     []GPUDeviceTelemetry{},
+		}, nil
+	}
 	if plan.history != nil {
 		withHistory := opts
 		withHistory.history = plan.history

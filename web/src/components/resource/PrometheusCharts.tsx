@@ -144,7 +144,7 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
     key: `gpu-${panel.metric}`,
     label: panel.label,
     content: gpu.loading ? <PaneLoader label="Loading metrics…" className="min-h-[240px]" />
-      : gpu.error ? <p role="alert" className={`text-xs ${SEVERITY_TEXT.error}`}>Failed to load metrics: {gpu.error.message}</p>
+      : gpu.error ? <p role="alert" className={`text-xs ${SEVERITY_TEXT.error}`}>Could not read GPU history: {gpu.error.message}</p>
       : panel.chart && gpu.data && (
         <div className="space-y-4">
           <div className="flex items-baseline gap-3 text-xs text-theme-text-tertiary">
