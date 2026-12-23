@@ -54,15 +54,31 @@ func (s *Server) resolveGPUPodRoots(r *http.Request, snap *gpuClusterSnapshot) (
 			continue
 		}
 		podRef := resourceid.Ref{Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name}
-		ownerView.Seed(ownership.Observe(podRef, pod))
-		chain := ownerView.ControllerChain(podRef)
 		rootRef := podRef
 		rootUID := pod.UID
-		if len(chain.Chain) > 1 {
-			rootRef = chain.Chain[len(chain.Chain)-1]
-			rootUID = ""
-			if root, _ := ownerView.References(rootRef); root.Present() {
-				rootUID = root.Read.Object.UID
+		// loft-sh/vcluster attaches host ownerReferences pointing to the vCluster's
+		// own host Service (preserving controller=true). Only bypass ControllerChain
+		// when the Pod's direct controller is a core Service so synced workloads do
+		// not collapse into one Service row, while preserving ordinary controller
+		// aggregation (e.g. mixed Deployments).
+		hasVClusterServiceController := false
+		if accelerators.PodVClusterTenant(pod) != nil {
+			for _, or := range pod.OwnerReferences {
+				if or.Controller != nil && *or.Controller && or.Kind == "Service" && (or.APIVersion == "v1" || or.APIVersion == "") {
+					hasVClusterServiceController = true
+					break
+				}
+			}
+		}
+		if !hasVClusterServiceController {
+			ownerView.Seed(ownership.Observe(podRef, pod))
+			chain := ownerView.ControllerChain(podRef)
+			if len(chain.Chain) > 1 {
+				rootRef = chain.Chain[len(chain.Chain)-1]
+				rootUID = ""
+				if root, _ := ownerView.References(rootRef); root.Present() {
+					rootUID = root.Read.Object.UID
+				}
 			}
 		}
 		roots[pod.Namespace+"/"+pod.Name] = GPUWorkloadRef{
@@ -187,18 +203,22 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		label    string
 	}
 	type agg struct {
-		ref       GPUWorkloadRef
-		pods      int
-		running   int
-		pending   int
-		unknown   int
-		reqs      map[reqKey]*GPUWorkloadRequestEntry
-		fracs     map[fracKey]int
-		kaiQueues map[string]struct{}
-		draClaims map[string]draClaimInfo
-		nodes     map[string]struct{}
-		issueSeen map[string]struct{}
-		issues    []gpus.AttentionItem
+		ref         GPUWorkloadRef
+		pods        int
+		running     int
+		pending     int
+		unknown     int
+		reqs        map[reqKey]*GPUWorkloadRequestEntry
+		fracs       map[fracKey]int
+		kaiQueues   map[string]struct{}
+		draClaims   map[string]draClaimInfo
+		nodes       map[string]struct{}
+		issueSeen   map[string]struct{}
+		issues      []gpus.AttentionItem
+		vclusters   map[string]accelerators.VClusterRef
+		nonVCluster bool
+		tenantNS    map[string]struct{}
+		tenantNames map[string]struct{}
 	}
 	byRoot := map[string]*agg{}
 
@@ -226,14 +246,17 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		a, exists := byRoot[rootKey]
 		if !exists {
 			a = &agg{
-				ref:       root,
-				reqs:      map[reqKey]*GPUWorkloadRequestEntry{},
-				fracs:     map[fracKey]int{},
-				kaiQueues: map[string]struct{}{},
-				draClaims: map[string]draClaimInfo{},
-				nodes:     map[string]struct{}{},
-				issueSeen: map[string]struct{}{},
-				issues:    []gpus.AttentionItem{},
+				ref:         root,
+				reqs:        map[reqKey]*GPUWorkloadRequestEntry{},
+				fracs:       map[fracKey]int{},
+				kaiQueues:   map[string]struct{}{},
+				draClaims:   map[string]draClaimInfo{},
+				nodes:       map[string]struct{}{},
+				issueSeen:   map[string]struct{}{},
+				issues:      []gpus.AttentionItem{},
+				vclusters:   map[string]accelerators.VClusterRef{},
+				tenantNS:    map[string]struct{}{},
+				tenantNames: map[string]struct{}{},
 			}
 			byRoot[rootKey] = a
 			for _, inp := range issuesBySubject[rootKey] {
@@ -258,6 +281,21 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 		}
 		if pod.Spec.NodeName != "" {
 			a.nodes[pod.Spec.NodeName] = struct{}{}
+		}
+		if vc := accelerators.PodVClusterTenant(pod); vc != nil {
+			a.vclusters[vc.ID] = accelerators.VClusterRef{
+				ID:            vc.ID,
+				Name:          vc.Name,
+				HostNamespace: vc.HostNamespace,
+			}
+			if vc.TenantNamespace != "" {
+				a.tenantNS[vc.TenantNamespace] = struct{}{}
+			}
+			if vc.TenantName != "" {
+				a.tenantNames[vc.TenantName] = struct{}{}
+			}
+		} else {
+			a.nonVCluster = true
 		}
 		for _, inp := range issuesBySubject[gpus.SubjectKey("", "Pod", pod.Namespace, pod.Name)] {
 			dk := gpus.AttentionDedupKey(inp.Item)
@@ -424,6 +462,45 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			}
 		}
 		kueueWL := kueueByOwner[kueueOwnerKey(rootKey, a.ref.uid)]
+		var vclusterAttr *GPUVClusterAttribution
+		var allVClusters []accelerators.VClusterRef
+		if len(a.vclusters) > 0 {
+			allVClusters = make([]accelerators.VClusterRef, 0, len(a.vclusters))
+			for _, ref := range a.vclusters {
+				allVClusters = append(allVClusters, ref)
+			}
+			sortVClusterRefs(allVClusters)
+			if len(allVClusters) == 1 && !a.nonVCluster {
+				only := allVClusters[0]
+				vclusterAttr = &GPUVClusterAttribution{
+					ID:            only.ID,
+					Name:          only.Name,
+					HostNamespace: only.HostNamespace,
+				}
+				if len(a.tenantNS) == 1 {
+					for ns := range a.tenantNS {
+						vclusterAttr.TenantNamespace = ns
+					}
+				}
+				if len(a.tenantNames) == 1 {
+					for name := range a.tenantNames {
+						vclusterAttr.TenantName = name
+					}
+				}
+			} else {
+				vclusterAttr = &GPUVClusterAttribution{
+					Mixed:               true,
+					IncludesNonVCluster: a.nonVCluster,
+				}
+			}
+		}
+		var allTenantNS, allTenantNames []string
+		for ns := range a.tenantNS {
+			allTenantNS = append(allTenantNS, ns)
+		}
+		for name := range a.tenantNames {
+			allTenantNames = append(allTenantNames, name)
+		}
 		rows = append(rows, GPUWorkloadRow{
 			ID:                 rootKey,
 			Ref:                a.ref,
@@ -441,7 +518,11 @@ func aggregateGPUWorkloads(snap *gpuClusterSnapshot, podRoots map[string]GPUWork
 			KueueWorkload:      kueueWL.name,
 			KueueWorkloadUID:   kueueWL.uid,
 			KAIQueue:           kaiQueue,
+			VCluster:           vclusterAttr,
 			allNodes:           allNodes,
+			allVClusters:       allVClusters,
+			allTenantNS:        allTenantNS,
+			allTenantNames:     allTenantNames,
 		})
 	}
 
@@ -584,7 +665,70 @@ func workloadMatchesSearch(row GPUWorkloadRow, q string) bool {
 			return true
 		}
 	}
+	if row.VCluster != nil {
+		if strings.Contains(strings.ToLower(row.VCluster.Name), q) ||
+			strings.Contains(strings.ToLower(row.VCluster.HostNamespace), q) ||
+			strings.Contains(strings.ToLower(row.VCluster.TenantNamespace), q) ||
+			strings.Contains(strings.ToLower(row.VCluster.TenantName), q) ||
+			strings.Contains(strings.ToLower(row.VCluster.ID), q) {
+			return true
+		}
+	}
+	for _, vc := range row.allVClusters {
+		if strings.Contains(strings.ToLower(vc.Name), q) ||
+			strings.Contains(strings.ToLower(vc.HostNamespace), q) ||
+			strings.Contains(strings.ToLower(vc.ID), q) {
+			return true
+		}
+	}
+	for _, ns := range row.allTenantNS {
+		if strings.Contains(strings.ToLower(ns), q) {
+			return true
+		}
+	}
+	for _, name := range row.allTenantNames {
+		if strings.Contains(strings.ToLower(name), q) {
+			return true
+		}
+	}
 	return false
+}
+
+func sortVClusterRefs(refs []accelerators.VClusterRef) {
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].Name != refs[j].Name {
+			return refs[i].Name < refs[j].Name
+		}
+		if refs[i].HostNamespace != refs[j].HostNamespace {
+			return refs[i].HostNamespace < refs[j].HostNamespace
+		}
+		return refs[i].ID < refs[j].ID
+	})
+}
+
+func collectVisibleVClusters(rows []GPUWorkloadRow) []accelerators.VClusterRef {
+	seen := map[string]accelerators.VClusterRef{}
+	for _, r := range rows {
+		if r.VCluster != nil && !r.VCluster.Mixed && r.VCluster.ID != "" {
+			seen[r.VCluster.ID] = accelerators.VClusterRef{
+				ID:            r.VCluster.ID,
+				Name:          r.VCluster.Name,
+				HostNamespace: r.VCluster.HostNamespace,
+			}
+		}
+	}
+	out := make([]accelerators.VClusterRef, 0, len(seen))
+	for _, vc := range seen {
+		out = append(out, vc)
+	}
+	sortVClusterRefs(out)
+	return out
+}
+
+func workloadMatchesVCluster(row GPUWorkloadRow, vclusterID string) bool {
+	// Only match pure single-vCluster rows so filtering by a tenant never
+	// returns a mixed host workload's combined requests or telemetry.
+	return row.VCluster != nil && !row.VCluster.Mixed && row.VCluster.ID == vclusterID
 }
 
 // draExtendedClaimVisible reports whether the exact implicit ResourceClaim

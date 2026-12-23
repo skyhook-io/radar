@@ -291,6 +291,22 @@ export interface GPUFractionalRequestEntry {
   pods: number
 }
 
+export interface GPUVClusterRef {
+  id: string
+  name: string
+  hostNamespace: string
+}
+
+export interface GPUVClusterAttribution {
+  id?: string
+  name?: string
+  hostNamespace?: string
+  tenantNamespace?: string
+  tenantName?: string
+  mixed?: boolean
+  includesNonVCluster?: boolean
+}
+
 export interface GPUWorkloadRow {
   id: string
   ref: GPUWorkloadRef
@@ -310,6 +326,7 @@ export interface GPUWorkloadRow {
   /** Absent from an older Radar. */
   kueueWorkloadUid?: string
   kaiQueue?: string
+  vcluster?: GPUVClusterAttribution
 }
 
 export interface GPUWorkloadsResponse {
@@ -323,6 +340,7 @@ export interface GPUWorkloadsResponse {
   offset: number
   hasMore: boolean
   classes: AcceleratorClass[]
+  vclusters?: GPUVClusterRef[]
   selectedNamespaces: string[]
   forcedNamespace?: string
   unresolvedDemand?: boolean
@@ -415,7 +433,7 @@ export function useGPUDevices(
 }
 
 export function useGPUWorkloads(
-  params: { namespaces: string[]; classId?: string; q?: string; limit?: number; offset?: number },
+  params: { namespaces: string[]; classId?: string; vcluster?: string; q?: string; limit?: number; offset?: number },
   options?: { enabled?: boolean },
 ) {
   const gpusEnabled = useGPUsFeatureEnabled()
@@ -423,16 +441,18 @@ export function useGPUWorkloads(
   const base = getApiBase()
   const nsKey = [...params.namespaces].sort().join(',')
   const classId = params.classId?.trim() || ''
+  const vcluster = params.vcluster?.trim() || ''
   const q = params.q?.trim() || ''
   const limit = params.limit ?? 50
   const offset = params.offset ?? 0
   return useQuery<GPUWorkloadsResponse>({
-    queryKey: ['gpus', 'workloads', base, nsKey, classId, q, limit, offset, ...gatedKey],
+    queryKey: ['gpus', 'workloads', base, nsKey, classId, vcluster, q, limit, offset, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() => {
         const qs = new URLSearchParams()
         if (nsKey) qs.set('namespaces', nsKey)
         if (classId) qs.set('class', classId)
+        if (vcluster) qs.set('vcluster', vcluster)
         if (q) qs.set('q', q)
         qs.set('limit', String(limit))
         qs.set('offset', String(offset))
@@ -445,9 +465,10 @@ export function useGPUWorkloads(
       prevQuery?.queryKey[2] === base &&
       prevQuery?.queryKey[3] === nsKey &&
       prevQuery?.queryKey[4] === classId &&
-      prevQuery?.queryKey[5] === q &&
-      prevQuery?.queryKey[6] === limit &&
-      prevQuery?.queryKey[7] === offset
+      prevQuery?.queryKey[5] === vcluster &&
+      prevQuery?.queryKey[6] === q &&
+      prevQuery?.queryKey[7] === limit &&
+      prevQuery?.queryKey[8] === offset
         ? prev
         : undefined,
     retry: shouldRetryRadarQuery,

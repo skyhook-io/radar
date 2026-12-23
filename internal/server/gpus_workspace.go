@@ -226,6 +226,20 @@ type GPUFractionalRequestEntry struct {
 	Pods     int                                `json:"pods"`
 }
 
+// GPUVClusterAttribution carries host-side vCluster sync metadata for a
+// workload row. Populated only when contributing Pods carry vcluster.loft.sh
+// sync labels; Mixed is true when Pods under one host root span multiple
+// vClusters or mix vCluster and non-vCluster Pods.
+type GPUVClusterAttribution struct {
+	ID                  string `json:"id,omitempty"`
+	Name                string `json:"name,omitempty"`
+	HostNamespace       string `json:"hostNamespace,omitempty"`
+	TenantNamespace     string `json:"tenantNamespace,omitempty"`
+	TenantName          string `json:"tenantName,omitempty"`
+	Mixed               bool   `json:"mixed,omitempty"`
+	IncludesNonVCluster bool   `json:"includesNonVCluster,omitempty"`
+}
+
 // GPUWorkloadRow is one aggregated root workload in /gpus/workloads.
 // Nodes carries a sorted preview of up to 5 bound node names while NodeCount
 // reports all distinct bound nodes (and ?q= searches the full node set).
@@ -250,8 +264,12 @@ type GPUWorkloadRow struct {
 	KueueWorkloadUID types.UID `json:"kueueWorkloadUid,omitempty"`
 	// KAIQueue names the single kai.scheduler/queue label shared by the root's
 	// Pods; omitted when none or when Pods disagree on queue.
-	KAIQueue string `json:"kaiQueue,omitempty"`
-	allNodes []string
+	KAIQueue       string                  `json:"kaiQueue,omitempty"`
+	VCluster       *GPUVClusterAttribution `json:"vcluster,omitempty"`
+	allNodes       []string
+	allVClusters   []accelerators.VClusterRef
+	allTenantNS    []string
+	allTenantNames []string
 }
 
 // GPUWorkloadsResponse is GET /api/gpus/workloads.
@@ -266,6 +284,7 @@ type GPUWorkloadsResponse struct {
 	Offset             int                                 `json:"offset"`
 	HasMore            bool                                `json:"hasMore"`
 	Classes            []gpus.AcceleratorClass             `json:"classes"`
+	VClusters          []accelerators.VClusterRef          `json:"vclusters"`
 	SelectedNamespaces []string                            `json:"selectedNamespaces"`
 	ForcedNamespace    string                              `json:"forcedNamespace,omitempty"`
 	UnresolvedDemand   bool                                `json:"unresolvedDemand,omitempty"`
@@ -1075,6 +1094,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	classFilter := strings.TrimSpace(q.Get("class"))
+	vclusterFilter := strings.TrimSpace(q.Get("vcluster"))
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	limit, offset := parseGPUPagination(q.Get("limit"), q.Get("offset"))
 
@@ -1100,6 +1120,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 			Offset:             offset,
 			HasMore:            false,
 			Classes:            []gpus.AcceleratorClass{},
+			VClusters:          []accelerators.VClusterRef{},
 			SelectedNamespaces: nonNilStrings(selectedNamespaces),
 			ForcedNamespace:    snap.forcedNamespace,
 			UnresolvedDemand:   undiscoveredUnresolved,
@@ -1123,9 +1144,16 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 	// requests, or nodes from unselected namespaces.
 	visibleTotal := countResolvedWorkloadsInNamespaces(snap.resolvedRoots, nil)
 	scopedRows := aggregateGPUWorkloads(snap, snap.resolvedRoots, selectedNamespaces)
+	// Compute the vCluster filter catalog AFTER namespace/RBAC restriction and
+	// BEFORE ?vcluster= / ?class= / ?q= filtering and pagination so the filter
+	// menu reflects every vCluster in the caller's visible scope.
+	vclusters := collectVisibleVClusters(scopedRows)
 	filtered := make([]GPUWorkloadRow, 0, len(scopedRows))
 	for _, row := range scopedRows {
 		if classFilter != "" && !workloadMatchesClass(row, classFilter, classResourceKey) {
+			continue
+		}
+		if vclusterFilter != "" && !workloadMatchesVCluster(row, vclusterFilter) {
 			continue
 		}
 		if search != "" && !workloadMatchesSearch(row, search) {
@@ -1151,6 +1179,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 		Offset:             offset,
 		HasMore:            hasMore,
 		Classes:            snap.model.Classes,
+		VClusters:          vclusters,
 		SelectedNamespaces: nonNilStrings(selectedNamespaces),
 		ForcedNamespace:    snap.forcedNamespace,
 		UnresolvedDemand:   scopedPodUnresolved,

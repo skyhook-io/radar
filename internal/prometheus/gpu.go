@@ -202,10 +202,13 @@ type GPUTarget struct {
 // GPUPodRef identifies a Kubernetes Pod associated with a GPU reading or
 // co-resident list. Verification strength is carried by the enclosing field
 // (e.g. GPUDeviceTelemetry.Provenance); UID presence alone does not imply uid_verified.
+// VCluster is populated only on UID-verified, live-placement-matched host Pods
+// that the caller is authorized to read.
 type GPUPodRef struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	UID       string `json:"uid,omitempty"`
+	Namespace string                       `json:"namespace"`
+	Name      string                       `json:"name"`
+	UID       string                       `json:"uid,omitempty"`
+	VCluster  *accelerators.VClusterTenant `json:"vcluster,omitempty"`
 }
 
 // GPUSamplePoint is one timestamped observation on a GPU device (returned only
@@ -1552,12 +1555,41 @@ func (c *gpuNormalizeCtx) buildDevice(
 		dev.Provenance = prov
 		dev.AttributionMismatch = mismatch
 		if prov != GPUProvenanceDeviceOnly && !mismatch {
-			dev.Pod = &GPUPodRef{
+			podRef := &GPUPodRef{
 				Namespace: latestAttr.namespace,
 				Name:      latestAttr.pod,
 				UID:       latestAttr.podUID,
 			}
-			dev.ReadingScope = GPUReadingScopePod
+			// For vCluster-synced Pods, require strict UID verification, positive
+			// live-node placement agreement, and a known non-shared mode before
+			// attributing pod-scoped telemetry or vCluster metadata. If a vCluster
+			// Pod is observed on an unrecognized node or with unknown sharing
+			// (which could mask a time-sliced or HAMi card), fail closed to
+			// device_only so fleet projection never renders shared-device
+			// utilization as tenant-specific.
+			var vclusterPod *corev1.Pod
+			if c.cache != nil && c.cache.Pods() != nil {
+				if pod, err := c.cache.Pods().Pods(latestAttr.namespace).Get(latestAttr.pod); err == nil && pod != nil && (latestAttr.podUID == "" || string(pod.UID) == latestAttr.podUID) {
+					if accelerators.PodVClusterTenant(pod) != nil {
+						vclusterPod = pod
+					}
+				}
+			}
+			if vclusterPod != nil {
+				if obs.node == "" || !c.liveNodes[obs.node] || dev.Sharing == accelerators.SharingUnknown || vclusterPod.Spec.NodeName != obs.node {
+					dev.Provenance = GPUProvenanceDeviceOnly
+					dev.ReadingScope = GPUReadingScopeDevice
+				} else {
+					if prov == GPUProvenanceUIDVerified {
+						podRef.VCluster = accelerators.PodVClusterTenant(vclusterPod)
+					}
+					dev.Pod = podRef
+					dev.ReadingScope = GPUReadingScopePod
+				}
+			} else {
+				dev.Pod = podRef
+				dev.ReadingScope = GPUReadingScopePod
+			}
 		}
 	}
 

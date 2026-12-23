@@ -6,6 +6,7 @@ import {
   RadarUpgradeNote,
   StatusDot,
   SearchBox,
+  Tooltip,
   TruncatedText,
   formatUpdatedAgo,
   pluralNoun,
@@ -80,6 +81,7 @@ function GPUWorkloadsList({
 }: GPUWorkloadsProps & { onStartAction: StartRowAction }) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
+  const vclusterFilter = params.get('vcluster') ?? ''
   const localNamespace = (params.get('ns') ?? '').trim()
   const localScopeAll = !localNamespace && params.get('scope') === 'all'
   const [search, setSearch] = useState('')
@@ -91,7 +93,7 @@ function GPUWorkloadsList({
     [localNamespace, localScopeAll, namespaces],
   )
 
-  const scopeKey = `${[...effectiveNamespaces].sort().join(',')}\0${classFilter}`
+  const scopeKey = `${[...effectiveNamespaces].sort().join(',')}\0${classFilter}\0${vclusterFilter}`
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey)
   let offset = offsetState
   if (prevScopeKey !== scopeKey) {
@@ -103,6 +105,7 @@ function GPUWorkloadsList({
   const query = useGPUWorkloads({
     namespaces: effectiveNamespaces,
     classId: classFilter || undefined,
+    vcluster: vclusterFilter || undefined,
     q: debouncedSearch.trim() || undefined,
     limit: PAGE_SIZE,
     offset,
@@ -115,6 +118,19 @@ function GPUWorkloadsList({
     setParams(next, { replace: true })
     setOffset(0)
   }
+
+  const setVClusterFilter = (nextId: string) => {
+    const next = new URLSearchParams(params)
+    if (nextId) {
+      next.set('vcluster', nextId)
+    } else {
+      next.delete('vcluster')
+    }
+    setParams(next, { replace: true })
+    setOffset(0)
+  }
+
+  const clearVClusterFilter = () => setVClusterFilter('')
 
   const clearLocalScope = () => {
     const next = new URLSearchParams(params)
@@ -143,6 +159,49 @@ function GPUWorkloadsList({
     () => data?.classes.find((c) => c.id === classFilter),
     [data?.classes, classFilter],
   )
+  // Server emits vclusters: [] on Radar versions supporting ?vcluster= filtering;
+  // absence of the field indicates an older Radar backend that ignores ?vcluster=.
+  const vclusterFilterSupported = data ? Array.isArray(data.vclusters) : true
+  const rawVClusters = useMemo(() => data?.vclusters ?? [], [data?.vclusters])
+  // Retain the last vCluster catalog for the same API base + namespace scope so
+  // typing in SearchBox or switching filters does not unmount the dropdown.
+  const catalogScopeKey = `${getApiBase()}\0${[...effectiveNamespaces].sort().join(',')}`
+  const [cachedCatalog, setCachedCatalog] = useState<{ scope: string; items: typeof rawVClusters }>({
+    scope: catalogScopeKey,
+    items: [],
+  })
+  if (cachedCatalog.scope !== catalogScopeKey) {
+    setCachedCatalog({ scope: catalogScopeKey, items: data?.vclusters ?? [] })
+  } else if (data && Array.isArray(data.vclusters) && data.vclusters !== cachedCatalog.items) {
+    setCachedCatalog({ scope: catalogScopeKey, items: data.vclusters })
+  }
+  const vclusters = useMemo(
+    () =>
+      data && Array.isArray(data.vclusters)
+        ? rawVClusters
+        : cachedCatalog.scope === catalogScopeKey
+          ? cachedCatalog.items
+          : [],
+    [data, rawVClusters, cachedCatalog, catalogScopeKey],
+  )
+  const duplicateVClusterNames = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const vc of vclusters) {
+      counts.set(vc.name, (counts.get(vc.name) ?? 0) + 1)
+    }
+    return new Set([...counts.entries()].filter(([, n]) => n > 1).map(([name]) => name))
+  }, [vclusters])
+  const formatVClusterLabel = (vc: { id?: string; name?: string; hostNamespace?: string }) => {
+    if (!vc.name) return vc.id ?? ''
+    if (vc.hostNamespace && duplicateVClusterNames.has(vc.name)) {
+      return `${vc.name} (${vc.hostNamespace})`
+    }
+    return vc.name
+  }
+  const activeVCluster = useMemo(
+    () => vclusters.find((vc) => vc.id === vclusterFilter),
+    [vclusters, vclusterFilter],
+  )
   const loadError = useRetriableLoadError(query, `${getApiBase()}\0${scopeKey}\0${search}\0${offset}`)
   if (query.isError && !data && query.error instanceof RadarFeatureUnsupportedError) {
     return (
@@ -153,6 +212,8 @@ function GPUWorkloadsList({
   }
   const singleNamespacePicked = effectiveNamespaces.length === 1
 
+  const showVClusterSelect = vclusterFilterSupported && (vclusters.length > 0 || Boolean(vclusterFilter))
+
   const chips = [
     ...(localNamespace
       ? [{ label: `Namespace: ${localNamespace}`, onClear: clearLocalScope }]
@@ -161,6 +222,14 @@ function GPUWorkloadsList({
         : namespaceChip(namespaces, onClearNamespaces)),
     ...(classFilter
       ? [{ label: `Class: ${activeClass?.product ?? classFilter}`, onClear: clearClassFilter }]
+      : []),
+    ...(vclusterFilter && vclusterFilterSupported && !showVClusterSelect
+      ? [
+          {
+            label: `vCluster: ${activeVCluster ? formatVClusterLabel(activeVCluster) : vclusterFilter}`,
+            onClear: clearVClusterFilter,
+          },
+        ]
       : []),
   ]
 
@@ -211,7 +280,8 @@ function GPUWorkloadsList({
     selectedNamespacesReadable &&
     !data.unresolvedDemand &&
     !search.trim() &&
-    !classFilter
+    !classFilter &&
+    !vclusterFilter
   ) {
     const nsText =
       effectiveNamespaces.length === 1
@@ -247,22 +317,60 @@ function GPUWorkloadsList({
     {
       header: 'Workload',
       width: showTelemetry ? (singleNamespacePicked ? '36%' : '25%') : singleNamespacePicked ? '40%' : '26%',
-      cell: (row) => (
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Badge kind={row.ref.kind} size="sm" className="shrink-0">
-              {row.ref.kind}
-            </Badge>
-            <TruncatedText text={row.ref.name} className="font-medium text-theme-text-primary" />
+      cell: (row) => {
+        const tenantTarget =
+          row.vcluster && !row.vcluster.mixed
+            ? row.vcluster.tenantNamespace && row.vcluster.tenantName
+              ? `${row.vcluster.tenantNamespace}/${row.vcluster.tenantName}`
+              : row.vcluster.tenantNamespace
+                ? `namespace ${row.vcluster.tenantNamespace}`
+                : row.vcluster.tenantName ?? ''
+            : ''
+        return (
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Badge kind={row.ref.kind} size="sm" className="shrink-0">
+                {row.ref.kind}
+              </Badge>
+              <TruncatedText text={row.ref.name} className="min-w-0 font-medium text-theme-text-primary" />
+            </div>
+            {(row.vcluster?.mixed || row.vcluster?.name || tenantTarget) && (
+              <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-theme-text-tertiary">
+                {row.vcluster?.mixed ? (
+                  <span className="max-w-full rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary [overflow-wrap:anywhere]">
+                    {row.vcluster.includesNonVCluster ? 'Mixed (vCluster + host)' : 'Mixed vClusters'}
+                  </span>
+                ) : row.vcluster?.name ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (row.vcluster?.id) {
+                        setVClusterFilter(row.vcluster.id)
+                      }
+                    }}
+                    aria-label={`Filter by vCluster ${row.vcluster.hostNamespace ? `${row.vcluster.hostNamespace}/` : ''}${row.vcluster.name}`}
+                    className="max-w-full rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-left text-[11px] font-medium text-theme-text-primary hover:bg-theme-hover [overflow-wrap:anywhere]"
+                  >
+                    vCluster: {formatVClusterLabel(row.vcluster)}
+                  </button>
+                ) : null}
+                {tenantTarget && (
+                  <span className="min-w-0 max-w-full font-mono text-[11px] text-theme-text-tertiary [overflow-wrap:anywhere]">
+                    {tenantTarget}
+                  </span>
+                )}
+              </div>
+            )}
+            {row.kaiQueue && (
+              <Sub>KAI queue: {row.kaiQueue}</Sub>
+            )}
+            {row.issues.length > 0 && (
+              <Sub>{row.issues[0].title}</Sub>
+            )}
           </div>
-          {row.kaiQueue && (
-            <Sub>KAI queue: {row.kaiQueue}</Sub>
-          )}
-          {row.issues.length > 0 && (
-            <Sub>{row.issues[0].title}</Sub>
-          )}
-        </div>
-      ),
+        )
+      },
     },
     ...(!singleNamespacePicked
       ? [
@@ -383,7 +491,7 @@ function GPUWorkloadsList({
   const claimsIncomplete = Boolean(
     claimsCoverage?.state && INCOMPLETE_COVERAGE_STATES.has(claimsCoverage.state),
   )
-  const hasFilters = Boolean(search.trim() || classFilter)
+  const hasFilters = Boolean(search.trim() || classFilter || vclusterFilter)
   const emptyWorkloadsMessage =
     podsCoverage?.state === 'syncing' || claimsCoverage?.state === 'syncing'
       ? 'GPU workloads are still syncing — Pods or DRA ResourceClaims are still loading.'
@@ -436,6 +544,19 @@ function GPUWorkloadsList({
         </Notice>
       )}
 
+      {vclusterFilter && !vclusterFilterSupported && (
+        <Notice>
+          <span>This Radar backend does not support vCluster filtering yet; showing all visible workloads. </span>
+          <button
+            type="button"
+            onClick={() => setVClusterFilter('')}
+            className="underline font-medium hover:text-theme-text-primary"
+          >
+            Clear filter
+          </button>
+        </Notice>
+      )}
+
       <div className="flex flex-wrap items-center gap-2.5">
         <SearchBox
           value={search}
@@ -449,6 +570,32 @@ function GPUWorkloadsList({
           ariaLabel="Filter GPU workloads"
           className="w-full max-w-xs"
         />
+        {showVClusterSelect && (
+          <Tooltip
+            content={
+              vclusterFilter
+                ? `vCluster: ${activeVCluster ? formatVClusterLabel(activeVCluster) : vclusterFilter}`
+                : 'Filter by vCluster'
+            }
+          >
+            <select
+              aria-label="Filter by vCluster"
+              value={vclusterFilter}
+              onChange={(e) => setVClusterFilter(e.target.value)}
+              className="h-8 min-w-0 max-w-[220px] truncate rounded-md border border-theme-border bg-theme-surface px-2.5 text-xs text-theme-text-primary focus:border-accent focus:outline-none"
+            >
+              <option value="">All vClusters</option>
+              {vclusters.map((vc) => (
+                <option key={vc.id} value={vc.id}>
+                  {formatVClusterLabel(vc)}
+                </option>
+              ))}
+              {vclusterFilter && !activeVCluster && (
+                <option value={vclusterFilter}>{vclusterFilter}</option>
+              )}
+            </select>
+          </Tooltip>
+        )}
         <FilterChips chips={chips} />
         {data && data.total > 0 && data.items.length > 0 && (
           <span className="ml-auto text-xs text-theme-text-tertiary">
