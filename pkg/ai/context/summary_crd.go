@@ -672,12 +672,6 @@ func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.C
 		} else if available, found := conditions.Find(obj, "Available"); found {
 			s.Ready = available.Status
 		}
-		if synced, found := conditions.Find(obj, "Synced"); found && synced.Status == "False" && synced.Reason != "ReconcilePaused" {
-			s.Issue = synced.Reason
-			if s.Issue == "" {
-				s.Issue = "NotSynced"
-			}
-		}
 	}
 
 	// Gateway API policies (GEP-713) report per-ancestor, at
@@ -687,19 +681,91 @@ func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.C
 	// should read one it has never heard of.
 	if status, ok := gatewayPolicyStatus(obj); ok {
 		s.Status = status
+		s.Issue = failingConditionText(obj, status, pause)
 		return s
 	}
 
-	// Try status.conditions — most CRDs follow this convention
-	s.Status = extractReadyCondition(obj)
-
-	// Try status.phase as fallback
+	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+	s.Status = genericCRDConditionStatus(obj)
 	if s.Status == "" {
-		phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
 		s.Status = phase
 	}
+	if s.Status == "" {
+		s.Status = failingConditionText(obj, "", pause)
+	}
+	if s.Status == "" {
+		s.Status = extractReadyCondition(obj)
+	}
+	// A failure the status text doesn't already name: Ready=True with
+	// Synced=False means the last change was not applied.
+	s.Issue = failingConditionText(obj, s.Status, pause)
 
 	return s
+}
+
+// genericCRDConditionStatus reads the conditions that describe readiness, and
+// returns "" when none does. A condition whose polarity Radar doesn't know
+// (Progressing=False on a settled object) says less than the phase.
+func genericCRDConditionStatus(obj *unstructured.Unstructured) string {
+	if notReady, _ := conditions.Find(obj, "NotReady"); notReady.Status == "True" {
+		return failingText("NotReady", "True", notReady.Reason)
+	}
+	for _, condType := range []string{"Ready", "Available", "Synced"} {
+		cond, found := conditions.Find(obj, condType)
+		if !found {
+			continue
+		}
+		if conditions.IsCompletedReadiness(obj, condType, cond.Reason) {
+			return ""
+		}
+		if cond.Status == "True" {
+			return condType
+		}
+		return failingText(condType, "False", cond.Reason)
+	}
+	if failed, _ := conditions.Find(obj, "Failed"); failed.Status == "True" {
+		return failingText("Failed", "True", failed.Reason)
+	}
+	return ""
+}
+
+// failingConditionText names the first failing condition that shown doesn't
+// already name, or "" when none does. Unlike Issues it doesn't wait for the
+// controller to observe the latest generation: this is what the object records.
+// A paused Crossplane object keeps its failures even with spec.suspend set, which
+// there belongs to what it composes.
+func failingConditionText(obj *unstructured.Unstructured, shown string, pause resourcecontext.CrossplanePauseState) string {
+	if pause == "" && conditions.IsSuspended(obj) {
+		return ""
+	}
+	failing := func(condTypes []string, status string) string {
+		for _, condType := range condTypes {
+			cond, _ := conditions.Find(obj, condType)
+			paused := condType == "Synced" && cond.Reason == "ReconcilePaused"
+			if cond.Status == status && !paused && !conditions.IsInProgressForIssues(cond.Reason) && !conditions.IsCompletedReadiness(obj, condType, cond.Reason) {
+				if text := failingText(condType, status, cond.Reason); text != shown {
+					return text
+				}
+			}
+		}
+		return ""
+	}
+	if text := failing(conditions.DefaultFalseConditionTypes, "False"); text != "" {
+		return text
+	}
+	return failing(conditions.DefaultTrueConditionTypes, "True")
+}
+
+func failingText(condType, status, reason string) string {
+	switch {
+	case condType == "Degraded":
+		return condType
+	case reason != "":
+		return reason
+	case status == "True":
+		return condType
+	}
+	return "Not" + condType
 }
 
 // gatewayPolicyStatus summarizes a Gateway API PolicyStatus, aggregated across
