@@ -153,6 +153,32 @@ func TestTopNodes_RequestsAndPodCounts(t *testing.T) {
 		}
 	})
 
+	t.Run("more Pods than one answer adds up: usage and the reason, no sums", func(t *testing.T) {
+		stop, err := k8s.InitTestNodeMetrics("busy", "idle")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stop)
+		limit := maxSummedPods
+		t.Cleanup(func() { maxSummedPods = limit })
+
+		maxSummedPods = 4
+		resp, rows := decodeTopNodes(t, getTopNodes(t, &Server{}, "", "?coverage=1"))
+		if resp.Certainty != capacityapi.CertaintyExact {
+			t.Fatalf("at the limit: certainty = %q", resp.Certainty)
+		}
+		assertTopNode(t, rows["busy"], 2, 2500, 4*gib)
+
+		maxSummedPods = 3
+		resp, rows = decodeTopNodes(t, getTopNodes(t, &Server{}, "", "?coverage=1"))
+		if resp.Certainty != capacityapi.CertaintyUnknown || len(resp.PodCoverage.Gaps) != 1 || resp.PodCoverage.Gaps[0].Code != readreason.ListTooLarge {
+			t.Fatalf("over the limit: %+v", resp)
+		}
+		if row := rows["busy"]; row.PodCount != nil || row.CPURequest != nil || row.MemoryRequest != nil || row.CPU == 0 || row.CPUAllocatable == 0 {
+			t.Fatalf("over the limit: row = %+v", row)
+		}
+	})
+
 	t.Run("user who cannot list nodes", func(t *testing.T) {
 		srv := topNodesAuthServer("eve", nil, false)
 		if rr := getTopNodes(t, srv, "eve", "?coverage=1"); rr.Code != http.StatusForbidden {

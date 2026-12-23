@@ -16,7 +16,8 @@ const exact: NodeMetricsState = { sums: sums('exact') }
 const partial: NodeMetricsState = { sums: sums('lower_bound') }
 const unknown: NodeMetricsState = { sums: sums('unknown') }
 const olderRadar: NodeMetricsState = {}
-const overLimit: NodeMetricsState = { unavailable: 'Too many Pods.' }
+const notLoaded: NodeMetricsState = { unavailable: 'Not loaded.' }
+const overLimit: NodeMetricsState = { sums: { certainty: 'unknown', podCoverage: { status: 'partial', scope: { type: 'all_namespaces' }, gaps: [{ code: 'list_too_large' }] } } }
 const format = (n: number) => `${Math.round(n / 1e6)}m`
 const read = (m: TopNodeMetrics | undefined, state: NodeMetricsState) => readNode(m, 'cpu', state)
 const usage = (m: TopNodeMetrics | undefined, state: NodeMetricsState) => renderToStaticMarkup(<NodeUsageCell label="CPU" reading={read(m, state)} format={format} />)
@@ -54,7 +55,7 @@ describe('Nodes list usage bar', () => {
   })
 
   it('names the reason when the list did not load', () => {
-    expect(usage(undefined, overLimit)).toContain('Too many Pods.')
+    expect(usage(undefined, notLoaded)).toContain('Not loaded.')
   })
 })
 
@@ -64,7 +65,7 @@ describe('usage column width', () => {
     const noSample = { ...withoutPods, cpu: 0 }
     expect(nodeUsageLabel(read(noSample, unknown), format)).toEqual({ used: '–', total: '4000m', percent: '' })
     expect(nodeUsageLabel(read(noSample, olderRadar), format)).toBeNull()
-    expect(nodeUsageLabel(read(undefined, overLimit), format)).toBeNull()
+    expect(nodeUsageLabel(read(undefined, notLoaded), format)).toBeNull()
   })
 })
 
@@ -91,7 +92,7 @@ describe('requested column', () => {
   })
 
   it('never shows zero when requests are not known', () => {
-    for (const [m, state, reason] of [[withoutPods, unknown, 'permissions'], [withoutPods, olderRadar, 'too old'], [undefined, overLimit, 'Too many Pods.']] as const) {
+    for (const [m, state, reason] of [[withoutPods, unknown, 'permissions'], [withoutPods, olderRadar, 'too old'], [withoutPods, overLimit, 'too many pods'], [undefined, notLoaded, 'Not loaded.']] as const) {
       const html = requested(m, state)
       expect(html).toContain(reason)
       expect(html).not.toMatch(/\b0(m|%)/)
@@ -113,10 +114,9 @@ describe('Pods cell', () => {
     expect(pods(0, partial)).toContain('at least 0.')
     expect(pods(0, partial)).toContain('0 / 110')
     expect(pods(undefined, unknown)).toContain('permissions')
+    expect(pods(undefined, overLimit)).toContain('too many pods')
     expect(pods(undefined, partial)).not.toContain('unavailable')
     expect(pods(undefined, unknown)).not.toContain('0 / 110')
     expect(pods(12, olderRadar)).toContain('12 / 110')
-    expect(pods(undefined, olderRadar)).toContain('too old to say which Pods it counted')
-    expect(renderToStaticMarkup(<NodePodsCell metrics={undefined} max={110} state={olderRadar} />)).not.toContain('too old')
   })
 })

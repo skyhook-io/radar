@@ -362,6 +362,8 @@ type FeatureCapabilities struct {
 	OpenObserveLinks bool `json:"openobserveLinks"`
 	// GET /api/nodes/{name}/allocated — per-node scheduled resource requests with Pod visibility coverage.
 	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
+	// GET /api/metrics/top/nodes?coverage=1 — the same sums for every Node, with a Pod limit of its own.
+	TopNodesCoverage bool `json:"topNodesCoverage"`
 	// GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}.
 	GPUTelemetry bool `json:"gpuTelemetry"`
 	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.

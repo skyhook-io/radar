@@ -1748,6 +1748,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ConstrainedImpersonation:     true,
 		ResourceDeleteAccess:         true,
 		NodeAllocatedResources:       true,
+		TopNodesCoverage:             true,
 		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,

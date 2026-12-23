@@ -30,7 +30,6 @@ export interface NodeReading {
   olderRadar?: boolean
 }
 
-const OLDER_RADAR_PODS_NOTE = "This cluster's Radar is too old to say which Pods it counted. Update Radar to see this."
 const OLDER_RADAR_NOTE = "This cluster's Radar is too old to report requests in this list. Update Radar to see them."
 
 function sumsNote(sums: NodePodSumCoverage): string | undefined {
@@ -179,9 +178,9 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
 
 export function NodePodsCell({ metrics, max, state }: { metrics: TopNodeMetrics | undefined; max: number | undefined; state: NodeMetricsState }) {
   const count = metrics?.podCount
-  const note = state.unavailable ?? (state.sums ? sumsNote(state.sums) : metrics && OLDER_RADAR_PODS_NOTE)
+  const note = state.unavailable ?? (state.sums && sumsNote(state.sums))
   if (count === undefined) {
-    const unknown = state.unavailable || state.sums?.certainty === 'unknown' || (metrics && !state.sums)
+    const unknown = state.unavailable || state.sums?.certainty === 'unknown'
     return unknown ? <CertaintyGlyph certainty="unknown" title={`Pods: unavailable. ${note}`} /> : <Missing />
   }
   const total = max !== undefined && Number.isFinite(max) && max > 0 ? max : undefined

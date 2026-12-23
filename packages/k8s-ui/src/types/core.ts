@@ -338,6 +338,7 @@ export interface FeatureCapabilities {
   constrainedImpersonation?: boolean // capabilities.impersonation and capabilities.reasons
   resourceDeleteAccess?: boolean // GET /api/resources/{kind}/{namespace}/{name}/delete-access
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
+  topNodesCoverage?: boolean // GET /api/metrics/top/nodes?coverage=1
   gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}
   gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
   gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory

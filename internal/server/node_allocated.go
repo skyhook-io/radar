@@ -173,7 +173,7 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 	}
 	pods, ok := cache.ReadablePodsByNode(nodeName, read.namespaces)
 	if !ok {
-		return unknownResponse(read.unloaded().coverage)
+		return unknownResponse(read.unread(readreason.KindSyncPending).coverage)
 	}
 
 	scheduled, requestingPods := capacity.AccountNodeScheduledRequests(nodeName, pods)
@@ -199,11 +199,12 @@ type nodePodRead struct {
 	coverage   resourceapi.Coverage
 }
 
-// unloaded is read's answer when the Pod stores turned out not to be ready.
-func (read nodePodRead) unloaded() nodePodRead {
+// unread is read's answer when its Pods were not added up after all, with code
+// as the reason.
+func (read nodePodRead) unread(code readreason.Code) nodePodRead {
 	return nodePodRead{
 		certainty: capacityapi.CertaintyUnknown,
-		coverage:  unreadPodCoverage(read.coverage.Scope, read.coverage.NarrowedBy, readreason.KindSyncPending),
+		coverage:  unreadPodCoverage(read.coverage.Scope, read.coverage.NarrowedBy, code),
 	}
 }
 

@@ -160,11 +160,13 @@ readable Pods) beside live usage: `{nodes, certainty, podCoverage}`, where
 It is gated on `list nodes` (403; the bare array below answers `[]`), sums the
 Pods `/api/resources/pods` would show the caller, and ignores the namespace
 picker. `cpuRequest` (nanocores), `memoryRequest` (bytes) and `podCount` are
-`0` when the readable Pods add up to nothing, and absent when no Pod could be
-read. Without `coverage=1` the answer is a bare array carrying the caller's
-visible Pod count and no requests, because it cannot say that a sum is partial.
-A Radar that predates the parameter ignores it and answers with the array, which
-is how the UI tells.
+`0` when the readable Pods add up to nothing, and absent when `certainty` is
+`unknown`. One answer adds up at most 50,000 Pods: above that it returns usage
+only, with a `list_too_large` gap. Without `coverage=1` the answer is a bare
+array carrying the caller's visible Pod count and no requests, because it cannot
+say that a sum is partial. A Radar with the envelope advertises
+`topNodesCoverage`. An older one ignores the parameter and answers with the
+array.
 
 - The **CPU** and **Memory** bars mark exact requests with a line, capped at the
   end of the bar; the tooltip lists used, requested and allocatable. A Node with
@@ -174,8 +176,7 @@ is how the UI tells.
   show and sort by the share of allocatable; lower bounds show `≥` (`≥ 0m` when no
   readable Pod requests any) and sort by amount; unknown shows `?` with the
   reason and sorts below zero.
-- **Pods** shows `≥` for a lower bound and `?` when Pods could not be read.
-- Above 50,000 Pods in the cluster the list does not load any of these and each
-  cell shows `?` with that reason. Selecting a namespace does not change them.
-  An older Radar's Pod counts, which don't say what they cover, show `?` while a
-  namespace is selected or when Pods could not be counted.
+- **Pods** shows `≥` for a lower bound and `?` when Pods were not added up.
+- Selecting a namespace does not change any of these. An older Radar has no limit
+  of its own, so the list asks it only when no namespace is selected and the
+  cluster has at most 50,000 Pods.

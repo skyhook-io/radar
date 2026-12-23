@@ -11,11 +11,16 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
+// maxSummedPods is the most Pods one coverage=1 answer adds up. The Nodes list
+// polls it, and every poll adds them up again.
+var maxSummedPods = resourceListHardLimit
+
 // topNode is one Node's usage plus what the Pods the caller can read request
-// there. PodCount and the requests are absent when no Pod could be read.
+// there. PodCount and the requests are absent when no Pod was added up.
 type topNode struct {
 	k8s.TopNodeMetrics
 	PodCount      *int   `json:"podCount,omitempty"`
@@ -36,9 +41,10 @@ type TopNodesResponse struct {
 //
 // It is gated on `list nodes`. Pod counts and requests are summed only from
 // Pods the caller can read (planNodePodRead) and ignore the namespace picker.
-// With coverage=1 the answer is a TopNodesResponse. Without it, it is a bare
-// array, which has nowhere to say that a sum is partial, so it carries the
-// visible Pod count but no requests.
+// With coverage=1 the answer is a TopNodesResponse; over maxSummedPods it keeps
+// usage and gives list_too_large instead of the sums. Without coverage=1 it is
+// a bare array, which has nowhere to say that a sum is partial, so it carries
+// the visible Pod count but no requests.
 func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
@@ -81,11 +87,13 @@ func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 	var scheduled map[string]*capacity.NodeScheduled
 	if read.certainty != capacityapi.CertaintyUnknown {
 		if pods, ok := readablePods(cache, read.namespaces); !ok {
-			read = read.unloaded()
-		} else if withCoverage {
-			scheduled = capacity.AccountScheduledByNode(pods)
-		} else {
+			read = read.unread(readreason.KindSyncPending)
+		} else if !withCoverage {
 			scheduled = capacity.CountScheduledByNode(pods)
+		} else if len(pods) > maxSummedPods {
+			read = read.unread(readreason.ListTooLarge)
+		} else {
+			scheduled = capacity.AccountScheduledByNode(pods)
 		}
 	}
 	if readCache(conn) != cache {
