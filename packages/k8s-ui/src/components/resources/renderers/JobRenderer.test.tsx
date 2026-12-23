@@ -121,6 +121,8 @@ describe('Job suspension banner', () => {
 })
 
 describe('Job retries and indexes', () => {
+  const row = (label: string, value: string) => `>${label}</span><span class="text-theme-text-primary flex-1 min-w-0 break-words">${value}</span>`
+
   it('reports a per-index Job without the stored overall-limit placeholder or a computed remainder', () => {
     const html = renderToStaticMarkup(<JobRenderer data={{
       ...job,
@@ -132,9 +134,11 @@ describe('Job retries and indexes', () => {
       status: { active: 1, succeeded: 2, failed: 3, completedIndexes: '0,2', failedIndexes: '1,3' },
     }} />)
     expect(html).toContain('3 pods failed — backoff limit 1 per index')
-    expect(html).toContain('1, 3 (2 of 5)')
-    expect(html).toContain('Max Failed Indexes')
-    expect(html).toContain('Exit code 42 → fail the index without more retries')
+    expect(html).toContain(row('Completions', '2 of 5 · indexes 0, 2'))
+    expect(html).toContain(row('Failed Indexes', '1, 3'))
+    expect(html).toContain(row('Pods', '1 active · 3 failed'))
+    expect(html).toContain(row('Backoff Limit', '1 per index, up to 3 failed indexes'))
+    expect(html).toContain('Exit code 42 → fail this index, no retry')
     expect(html).toContain('Index 0 succeeds')
     expect(html).not.toContain('21474836')
     expect(html).not.toContain('remaining')
@@ -142,8 +146,26 @@ describe('Job retries and indexes', () => {
 
   it('shows zero parallelism and leaves index and policy rows off an ordinary Job', () => {
     const html = renderToStaticMarkup(<JobRenderer data={{ ...job, spec: { parallelism: 0, completions: 3, backoffLimit: 6 } }} />)
-    expect(html).toMatch(/Parallelism<\/span><span[^>]*>0</)
+    expect(html).toContain(row('Completions', '0 of 3'))
+    expect(html).toContain(row('Pods', '0 active'))
+    expect(html).toContain(row('Parallelism', '0'))
+    expect(html).toContain(row('Backoff Limit', '6'))
     expect(html).not.toContain('Indexes')
     expect(html).not.toContain('Rules')
+  })
+
+  it.each([
+    ['has no target for a work queue', { parallelism: 3 }, { active: 2, succeeded: 1 }, '1 succeeded, no target (work queue)', '2 active'],
+    ['needs one success when only parallelism 1 is set', { parallelism: 1 }, { active: 1 }, '0 of 1', '1 active'],
+    ['shows no pods for a suspended Job', { suspend: true, completions: 3 }, {}, '0 of 3', undefined],
+    ['keeps failed pods of a suspended Job', { suspend: true, completions: 3 }, { failed: 1 }, '0 of 3', '1 failed'],
+    ['does not list the indexes when all are complete', { completions: 2 }, { succeeded: 2, completedIndexes: '0,1', failedIndexes: '', conditions: [{ type: 'Complete', status: 'True' }] }, '2 of 2', undefined],
+    ['names one completed index', { completions: 2 }, { succeeded: 1, failed: 2, completedIndexes: '1', conditions: [{ type: 'Failed', status: 'True' }] }, '1 of 2 · index 1', '2 failed'],
+  ])('%s', (_, spec, status, completions, pods) => {
+    const html = renderToStaticMarkup(<JobRenderer data={{ ...job, spec, status }} />)
+    expect(html).toContain(row('Completions', completions))
+    if (pods) expect(html).toContain(row('Pods', pods))
+    else expect(html).not.toContain('>Pods<')
+    expect(html).not.toContain('Failed Indexes')
   })
 })

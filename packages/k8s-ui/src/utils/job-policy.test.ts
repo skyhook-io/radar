@@ -20,11 +20,13 @@ describe('formatJobIndexes', () => {
     expect(formatJobIndexes('1,3-5,7', 10)).toBe('1, 3-5, 7 (5 of 10)')
     expect(formatJobIndexes('', 10)).toBe('None')
     expect(formatJobIndexes(undefined, 10)).toBeUndefined()
+    expect(formatJobIndexes('1,3-5,7')).toBe('1, 3-5, 7')
   })
 
   it('shortens a long list but counts all of it', () => {
-    const text = formatJobIndexes(Array.from({ length: 500 }, (_, i) => i * 2).join(','), 1000)
-    expect(text).toMatch(/36, 38, … \(500 of 1000\)$/)
+    const every2nd = Array.from({ length: 500 }, (_, i) => i * 2).join(',')
+    expect(formatJobIndexes(every2nd, 1000)).toMatch(/36, 38, … \(500 of 1000\)$/)
+    expect(formatJobIndexes(every2nd)).toMatch(/36, 38, … \(500 in total\)$/)
   })
 })
 
@@ -36,10 +38,10 @@ describe('describePodFailureRules', () => {
       { action: 'Ignore', onPodConditions: [{ type: 'DisruptionTarget', status: 'True' }] },
       { action: 'Count', onPodConditions: [{ type: 'ConfigIssue', status: '' }, { type: 'Ready', status: 'False' }] },
     ] } })).toEqual([
-      'bad-config: Exit code 1, 2 or 42 in container main → fail the whole Job',
-      'Any non-zero exit code except 5 → fail the index without more retries',
-      'Pod disrupted, such as by eviction or preemption (DisruptionTarget) → retry without counting the failure',
-      'Pod condition ConfigIssue is True or Pod condition Ready is False → count toward the backoff limit',
+      'bad-config: Exit code 1, 2 or 42 (main) → fail the whole Job',
+      'Any non-zero exit code except 5 → fail this index, no retry',
+      'Pod evicted or preempted → retry, not counted',
+      'Pod condition ConfigIssue is True or Pod condition Ready is False → count toward the limit',
     ])
     expect(describePodFailureRules({})).toEqual([])
   })

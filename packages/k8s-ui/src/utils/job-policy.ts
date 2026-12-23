@@ -26,7 +26,8 @@ export function formatJobBackoffLimit(jobSpec: any): string {
 /**
  * `1, 3-5 (4 of 10)` from the compressed `1,3-5` in status.failedIndexes or
  * status.completedIndexes; `None` when the controller recorded an empty list
- * and undefined when it recorded nothing.
+ * and undefined when it recorded nothing. Without `completions` the count is
+ * left out unless the list is cut short.
  */
 export function formatJobIndexes(indexes: string | null | undefined, completions?: number): string | undefined {
   if (indexes == null) return undefined
@@ -36,8 +37,10 @@ export function formatJobIndexes(indexes: string | null | undefined, completions
     const [first, last = first] = range.split('-').map(Number)
     return sum + last - first + 1
   }, 0)
-  const listed = ranges.slice(0, MAX_INDEX_RANGES).join(', ')
-  return `${listed}${ranges.length > MAX_INDEX_RANGES ? ', …' : ''} (${total}${completions != null ? ` of ${completions}` : ''})`
+  const cut = ranges.length > MAX_INDEX_RANGES
+  const listed = `${ranges.slice(0, MAX_INDEX_RANGES).join(', ')}${cut ? ', …' : ''}`
+  if (completions != null) return `${listed} (${total} of ${completions})`
+  return cut ? `${listed} (${total} in total)` : listed
 }
 
 /** One line per podFailurePolicy rule, in the order the Job controller tries them. */
@@ -65,14 +68,14 @@ export function describeJobSuccessRules(jobSpec: any): string[] {
 function describeExitCodes({ operator, values = [], containerName }: { operator: string; values?: number[]; containerName?: string }): string {
   const list = values.length > 1 ? `${values.slice(0, -1).join(', ')} or ${values[values.length - 1]}` : String(values[0])
   const codes = operator === 'NotIn' ? `Any non-zero exit code except ${list}` : `Exit code ${list}`
-  return containerName ? `${codes} in container ${containerName}` : codes
+  return containerName ? `${codes} (${containerName})` : codes
 }
 
 function describePodConditions(conditions: { type: string; status?: string }[]): string {
   return conditions
     .map(({ type, status }) => {
       const expected = status || 'True'
-      return type === 'DisruptionTarget' && expected === 'True' ? 'Pod disrupted, such as by eviction or preemption (DisruptionTarget)' : `Pod condition ${type} is ${expected}`
+      return type === 'DisruptionTarget' && expected === 'True' ? 'Pod evicted or preempted' : `Pod condition ${type} is ${expected}`
     })
     .join(' or ')
 }
@@ -80,9 +83,9 @@ function describePodConditions(conditions: { type: string; status?: string }[]):
 function describeFailureAction(action: string): string {
   switch (action) {
     case 'FailJob': return 'fail the whole Job'
-    case 'FailIndex': return 'fail the index without more retries'
-    case 'Ignore': return 'retry without counting the failure'
-    case 'Count': return 'count toward the backoff limit'
+    case 'FailIndex': return 'fail this index, no retry'
+    case 'Ignore': return 'retry, not counted'
+    case 'Count': return 'count toward the limit'
     default: return action
   }
 }
