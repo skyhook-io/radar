@@ -50,7 +50,7 @@ describe('listener cards on a Gateway', () => {
   it.each([
     [undefined, undefined, 'None allowed (default)'],
     [{ namespaces: { from: 'None' } }, 0, 'None allowed'],
-    [{ namespaces: { from: 'Same' } }, 2, 'Allowed from: same namespace, 2 attached'],
+    [{ namespaces: { from: 'Same' } }, 2, 'Allowed from: same namespace, 2 attached; their listeners are on their own pages'],
     [{ namespaces: { from: 'Selector' } }, 0, 'Allowed from: selected namespaces'],
   ])('says which ListenerSets it allows: %j', (allowedListeners, attachedListenerSets, expected) => {
     const text = render(<GatewayRenderer data={{ ...gateway, spec: { listeners: [http], allowedListeners }, status: { listeners: [workingStatus], attachedListenerSets } }} />)
@@ -74,8 +74,9 @@ describe('ListenerSet page', () => {
   const accepted = cond('Accepted', 'True')
 
   it.each([
-    ['refused', set([cond('Accepted', 'False', 'NotAllowed', 'not allowed by Gateway'), cond('Programmed', 'False', 'NotAllowed')], [deadStatus]), 0, ['NotAllowed: not allowed by Gateway', 'Open the Gateway and check which ListenerSets it allows (spec.allowedListeners): the default is none.']],
-    ['waiting', set([cond('Accepted', 'Unknown', 'Pending'), cond('Programmed', 'Unknown', 'Pending')]), 1, ['Open the Gateway: if it is missing, waiting too or not working, start there.']],
+    ['refused', set([cond('Accepted', 'False', 'NotAllowed', 'not allowed by Gateway'), cond('Programmed', 'False', 'NotAllowed')], [deadStatus]), 0, ['NotAllowed: not allowed by Gateway', 'To allow this set, change spec.allowedListeners.namespaces.from on the Gateway to Same, All or Selector.']],
+    ['refused because of its listeners, with the failing one named', set([cond('Accepted', 'False', 'ListenersNotValid', 'No valid listeners'), cond('Programmed', 'False', 'ListenersNotValid')], [deadStatus]), 2, ['https: InvalidCertificateRef']],
+    ['waiting', set([cond('Accepted', 'Unknown', 'Pending'), cond('Programmed', 'Unknown', 'Pending')]), 1, ['Open the Gateway: if it is missing, waiting too or not working, start there and check its GatewayClass.']],
     ['without any status', set(undefined), 1, []],
     ['partly failing', set([accepted, cond('Programmed', 'True')], [workingStatus, deadStatus]), 2, ['1 of 2 listeners failinghttps: InvalidCertificateRef: Secret certs/store-tls does not exist.']],
     ['not programmed, with the failing listener named', set([accepted, cond('Programmed', 'False', 'ListenersNotValid')], [workingStatus, deadStatus]), 2, []],
@@ -171,6 +172,12 @@ describe('BackendTLSPolicy page', () => {
     expect(text).toContain('Reported for an earlier version of this object (generation 1, now 2).')
   })
 
+  it("doesn't call a current failure old because another report is", () => {
+    const text = render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(gateway('front-door', 'shop'), cond('Accepted', 'False', 'Invalid', '', 2)), ancestor(gateway('admin', 'edge'), cond('Accepted', 'True'))])} />)
+    expect(text.match(/Reported for an earlier version/g)).toHaveLength(1)
+    expect(text.indexOf('Reported for an earlier version')).toBeGreaterThan(text.indexOf('Policy Status (2)'))
+  })
+
   // Istio reports the target Service and Gateways without a namespace; Envoy
   // Gateway copies the route's parentRef, which usually omits it too.
   it('links the target Service, but not a Gateway whose namespace was not reported', () => {
@@ -195,7 +202,7 @@ describe('ReferenceGrant page', () => {
       metadata: { name: 'g', namespace: 'shop' },
       spec: {
         from: [{ group: GROUP, kind: 'HTTPRoute', namespace: 'web' }],
-        to: [{ group: '', kind: 'Service' }, { group: 'core', kind: 'Secret', name: 'api-cert' }],
+        to: [{ group: '', kind: 'Service' }, { group: '', kind: 'Secret', name: 'web-cert' }, { group: 'core', kind: 'Secret', name: 'api-cert' }],
       },
     }} />)
     expect(text).toContain('From (1)')
@@ -203,7 +210,8 @@ describe('ReferenceGrant page', () => {
     expect(text).toContain('API group core')
     expect(text).toContain('has no status')
     expect(follow('web')).toMatchObject({ kind: 'Namespace', name: 'web' })
-    expect(follow('shop/api-cert')).toEqual({ kind: 'Secret', group: 'core', namespace: 'shop', name: 'api-cert' })
+    expect(button('shop/web-cert')).toBeDefined()
+    expect(button('shop/api-cert')).toBeUndefined()
   })
 })
 

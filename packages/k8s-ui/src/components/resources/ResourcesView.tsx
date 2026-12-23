@@ -1061,7 +1061,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
     { key: 'status', label: 'Status', width: 'w-28', tooltip: "Programmed = the controller reports configuration should take effect soon; traffic has not been tested. Accepted = the controller accepted this Gateway but has not reported Programmed. If it stays Accepted, check the Gateway's conditions and addresses." },
     { key: 'class', label: 'Class', width: 'w-36' },
-    { key: 'listeners', label: 'Listeners', width: 'w-40', tooltip: 'Protocol:Port for each listener, and how many the controller reports as failing' },
+    { key: 'listeners', label: 'Listeners', width: 'w-40', sizing: 'fit', tooltip: 'Protocol:Port for each listener, and how many the controller reports as failing' },
     // attachedRoutes is reported per listener, so a route attached to several
     // listeners is counted once for each — the total is not a route count.
     { key: 'routes', label: 'Routes', width: 'w-20', tooltip: "Sum of route counts reported by listeners; one route can count more than once. If 0 is unexpected, check the routes' Gateway names, listener permissions, and controller status." },
@@ -1096,9 +1096,9 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   listenersets: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
-    { key: 'status', label: 'Status', width: 'w-28', tooltip: 'Programmed = the controller reports the set should take effect soon; traffic has not been tested. A set can read Programmed while one of its listeners fails: see Listeners. Not Programmed = accepted, but not applied.' },
+    { key: 'status', label: 'Status', width: 'w-28', sizing: 'fit', tooltip: 'Programmed = the controller reports the set should take effect soon; traffic has not been tested. A set can read Programmed while one of its listeners fails: see Listeners. Not Programmed = accepted, but not applied.' },
     { key: 'gateway', label: 'Gateway', width: 'w-40', sizing: 'fit', tooltip: 'The Gateway these listeners are added to' },
-    { key: 'listeners', label: 'Listeners', width: 'w-56', tooltip: 'Protocol:Port for each listener, and how many the controller reports as failing' },
+    { key: 'listeners', label: 'Listeners', width: 'w-40', sizing: 'fit', tooltip: 'Protocol:Port for each listener, and how many the controller reports as failing' },
     { key: 'routes', label: 'Routes', width: 'w-20', tooltip: 'Sum of route counts reported by listeners; one route can count more than once.' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],

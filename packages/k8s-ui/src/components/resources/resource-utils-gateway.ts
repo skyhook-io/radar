@@ -44,7 +44,7 @@ export function gatewayListenerSetsText(gateway: any): string {
   const from = gateway?.spec?.allowedListeners?.namespaces?.from
   const attached = gateway?.status?.attachedListenerSets
   return (!from ? 'None allowed (default)' : from === 'None' ? 'None allowed' : `Allowed from: ${allowedNamespacesText(from).toLowerCase()}`)
-    + (attached > 0 ? `, ${attached} attached` : '')
+    + (attached === 1 ? ', 1 attached; its listeners are on its own page' : attached > 1 ? `, ${attached} attached; their listeners are on their own pages` : '')
 }
 
 export function getBackendTLSPolicyStatus(data: any): GatewayKindStatus {

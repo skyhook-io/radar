@@ -46,7 +46,7 @@ export function ReferenceGrantRenderer({ data, onNavigate }: ReferenceGrantRende
             return (
               <div key={i} className="card-inner text-sm">
                 {resourceRef
-                  ? <ResourceRefBadge resourceRef={resourceRef} onClick={onNavigate} />
+                  ? <ResourceRefBadge resourceRef={resourceRef} onClick={target.group === 'core' ? undefined : onNavigate} />
                   : <span className="font-medium text-theme-text-primary">Any {target.kind || 'kind'} in this namespace</span>}
                 <ApiGroup group={target.group} />
               </div>

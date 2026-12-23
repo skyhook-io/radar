@@ -21,6 +21,8 @@ export function ListenerSetRenderer({ data, onNavigate }: ListenerSetRendererPro
   const programmed = conditions.find((c: any) => c.type === 'Programmed')
   const status = getListenerSetStatus(data)
   const wholeSetFailed = programmed?.status === 'False' && !!programmed.reason && !LISTENER_REASONS.includes(programmed.reason)
+  const listenersFailed = failingListeners(data).length > 0 && status.level !== 'unknown' &&
+    (accepted?.status === 'False' ? accepted.reason === 'ListenersNotValid' : !wholeSetFailed)
   const gateway = listenerSetGatewayRef(data)
   const stale = staleConditionsNote([accepted, programmed].filter(Boolean), data.metadata?.generation)
   const reported = (condition: any, fallback: string): ReactNode => (
@@ -32,11 +34,13 @@ export function ListenerSetRenderer({ data, onNavigate }: ListenerSetRendererPro
 
   return (
     <>
-      {status.level === 'unhealthy' ? (
+      {listenersFailed ? (
+        <FailingListenersBanner data={data} />
+      ) : status.level === 'unhealthy' ? (
         <AlertBanner variant="error" title="ListenerSet Not Accepted" message={reported(accepted, 'The controller has not accepted this ListenerSet.')}>
           {accepted.reason === 'NotAllowed' && (
             <p className="mt-1 text-xs text-theme-text-secondary">
-              Open the Gateway and check which ListenerSets it allows (<code>spec.allowedListeners</code>): the default is none. Its class must support ListenerSets too.
+              The Gateway decides this, and by default it allows none. To allow this set, change <code>spec.allowedListeners.namespaces.from</code> on the Gateway to Same, All or Selector.
             </p>
           )}
         </AlertBanner>
@@ -44,10 +48,8 @@ export function ListenerSetRenderer({ data, onNavigate }: ListenerSetRendererPro
         <AlertBanner
           variant="unknown"
           title="Waiting for a Controller"
-          message="No controller has reported whether it accepts this ListenerSet. Open the Gateway: if it is missing, waiting too or not working, start there. Otherwise its controller may not support ListenerSets."
+          message="No controller has reported whether it accepts this ListenerSet. Open the Gateway: if it is missing, waiting too or not working, start there and check its GatewayClass. Otherwise its controller may not support ListenerSets."
         />
-      ) : failingListeners(data).length > 0 && !wholeSetFailed ? (
-        <FailingListenersBanner data={data} />
       ) : programmed?.status === 'False' ? (
         <AlertBanner variant="warning" title="ListenerSet Not Programmed" message={reported(programmed, 'The controller has not applied these listeners yet.')} />
       ) : null}
