@@ -4511,11 +4511,14 @@ export function ResourcesView({
   // everything about it, so the table shows it while the filter is on. Kept
   // out of allColumns, which feeds the user's saved column settings. An open
   // filter menu holds it too, so clearing its last value doesn't close the menu.
-  const filterOnlyColumnDefs = useMemo(() => {
-    const keys = new Set(Object.keys(columnFilters).filter(key => columnFilters[key].length > 0))
-    if (openColumnFilter) keys.add(openColumnFilter)
-    return [...keys].filter(key => !customColumnKeySet.has(key)).map(parseCustomColumnKey).filter(def => def !== null)
-  }, [columnFilters, openColumnFilter, customColumnKeySet])
+  // Joined keys, so ticking another value of the same column re-renders no rows.
+  const filterOnlyKeys = [...new Set([...Object.keys(columnFilters).filter(key => columnFilters[key].length > 0), openColumnFilter ?? ''])]
+    .filter(key => !customColumnKeySet.has(key) && parseCustomColumnKey(key))
+    .join('\n')
+  const filterOnlyColumnDefs = useMemo(
+    () => filterOnlyKeys.split('\n').map(parseCustomColumnKey).filter(def => def !== null),
+    [filterOnlyKeys],
+  )
   const filterOnlyColumns = useMemo(() => filterOnlyColumnDefs.map(buildCustomColumn), [filterOnlyColumnDefs])
   const filterOnlyColumnKeys = useMemo(() => new Set(filterOnlyColumns.map(c => c.key)), [filterOnlyColumns])
 
