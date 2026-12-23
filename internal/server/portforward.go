@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,7 +42,7 @@ type PortForwardSession struct {
 	ListenAddress string    `json:"listenAddress"`         // "127.0.0.1" or "0.0.0.0"
 	ServiceName   string    `json:"serviceName,omitempty"` // If forwarding to a service
 	ServicePort   int       `json:"servicePort,omitempty"` // Original service port the user picked, when service-resolved (PodPort holds the resolved container port)
-	Scheme        string    `json:"scheme,omitempty"`      // "https", "http", or "" if unknown
+	Scheme        string    `json:"scheme,omitempty"`      // "https", "http", "tcp" (known not HTTP), or "" if unknown
 	StartedAt     time.Time `json:"startedAt"`
 	Status        string    `json:"status"` // "running", "stopped", "error"
 	Error         string    `json:"error,omitempty"`
@@ -479,8 +480,7 @@ func (m *PortForwardManager) runPortForward(ctx context.Context, session *PortFo
 
 // findPodForService resolves a service port to a backing pod and the container target port.
 // It returns the pod name, the resolved container port to forward to, and the
-// inferred URL scheme ("https"/"http"/"") guessed from the matching service
-// port's appProtocol/name/number.
+// inferred scheme (see servicePortScheme).
 // This follows the same resolution logic as kubectl port-forward:
 //   - Headless services (ClusterIP=None): use the service port directly
 //   - Integer targetPort: use the targetPort value (defaults to service port if unset)
@@ -505,16 +505,10 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 
 	// Find the matching service port entry
 	var servicePortSpec corev1.ServicePort
-	var scheme string
 	found := false
 	for _, port := range svc.Spec.Ports {
 		if int(port.Port) == servicePort {
 			servicePortSpec = port
-			appProto := ""
-			if port.AppProtocol != nil {
-				appProto = *port.AppProtocol
-			}
-			scheme = k8score.InferPortScheme(port.Name, appProto, port.Port)
 			found = true
 			break
 		}
@@ -534,6 +528,8 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 	if len(pods.Items) == 0 {
 		return "", 0, "", fmt.Errorf("no pods found matching selector")
 	}
+
+	scheme := servicePortScheme(svc, servicePortSpec, pods.Items)
 
 	// Headless services (ClusterIP=None) skip targetPort resolution (matches kubectl behavior)
 	if svc.Spec.ClusterIP == corev1.ClusterIPNone {
@@ -563,8 +559,60 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 	return "", 0, "", fmt.Errorf("no running pod found (pods being deleted are skipped)")
 }
 
+// servicePortScheme infers a scheme from the Service port and the container port
+// the tunnel reaches, names before numbers. A container port named exactly http
+// or https comes before the Service port's name, because the tunnel bypasses any
+// TLS terminated in front of the Service. An appProtocol that names a protocol
+// describes the pod, so it stands.
+func servicePortScheme(svc *corev1.Service, port corev1.ServicePort, pods []corev1.Pod) string {
+	appProtocol := ""
+	if port.AppProtocol != nil {
+		appProtocol = *port.AppProtocol
+	}
+	if port.Name == "grpc-web" { // serves browsers, even in front of a container port named grpc
+		return k8score.InferPortScheme(port.Name, appProtocol, port.Port)
+	}
+	scheme := k8score.InferPortScheme(port.Name, appProtocol, 0)
+	if svc.Spec.ClusterIP == corev1.ClusterIPNone {
+		port.TargetPort = intstr.FromInt32(port.Port)
+	}
+	for _, pod := range pfpkg.ServingPods(pods) {
+		target, ok := k8score.ResolveServiceTargetPort(port, pod.Spec.Containers)
+		if !ok {
+			continue
+		}
+		name := port.TargetPort.StrVal
+		if name == "" {
+			name = containerPortName(pod, target)
+		}
+		if (name == "http" || name == "https") && k8score.InferPortScheme("", appProtocol, 0) == "" {
+			return name
+		}
+		return cmp.Or(
+			scheme,
+			k8score.InferPortScheme(name, "", 0),
+			k8score.InferPortScheme("", "", port.Port),
+			k8score.InferPortScheme("", "", int32(target)),
+		)
+	}
+	return scheme
+}
+
+// containerPortName reads TCP ports only: the tunnel is TCP, and a UDP port can
+// share its number, as http3 does with https.
+func containerPortName(pod *corev1.Pod, port int) string {
+	for _, container := range pod.Spec.Containers {
+		for _, p := range container.Ports {
+			if int(p.ContainerPort) == port && (p.Protocol == "" || p.Protocol == corev1.ProtocolTCP) {
+				return p.Name
+			}
+		}
+	}
+	return ""
+}
+
 // validatePodPort checks if the pod actually exposes the requested port and
-// returns the URL scheme inferred from the matching container port.
+// returns the scheme inferred from the matching container port.
 // Uses the caller-supplied impersonated client so the pod read is subject
 // to the user's K8s RBAC.
 func validatePodPort(ctx context.Context, client kubernetes.Interface, namespace, podName string, port int) (string, error) {
@@ -600,7 +648,7 @@ func validatePodPort(ctx context.Context, client kubernetes.Interface, namespace
 }
 
 // podPortScheme finds the container port matching `port` and returns the
-// inferred URL scheme. Second return is false if no container exposes the port.
+// inferred scheme. Second return is false if no container exposes the port.
 // ContainerPort has no AppProtocol field (unlike ServicePort), so we infer
 // from name + number only.
 func podPortScheme(pod *corev1.Pod, port int) (string, bool) {
@@ -660,7 +708,7 @@ type AvailablePort struct {
 	Protocol      string `json:"protocol"`
 	ContainerName string `json:"containerName"`
 	Name          string `json:"name,omitempty"`   // Named port
-	Scheme        string `json:"scheme,omitempty"` // "https", "http", or "" if unknown
+	Scheme        string `json:"scheme,omitempty"` // "https", "http", "tcp" (known not HTTP), or "" if unknown
 }
 
 // AvailablePortsResponse is the response for the available ports endpoint
