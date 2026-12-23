@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,7 @@ const (
 	OwnerCost       Owner = "cost"
 	OwnerArgoCD     Owner = "argocd"
 	OwnerSubstrate  Owner = "substrate"
+	OwnerVelero     Owner = "velero"
 	// EstablishTimeout lets compound discovery flows budget for each managed tunnel attempt.
 	EstablishTimeout = 10 * time.Second
 )
@@ -32,6 +34,20 @@ const (
 // ErrAutoDisabled is returned instead of opening a forward when the operator
 // turned automatic port-forwarding off (--disable-auto-port-forward).
 var ErrAutoDisabled = errors.New("automatic port-forwarding is turned off")
+
+// A port-forward can be refused at any of its steps: reading the Service,
+// listing its Pods, or creating pods/portforward. The API server's Forbidden
+// message names the verb and resource that was refused.
+var forbiddenOperationRe = regexp.MustCompile(`cannot (\w+) resource "([^"]+)"`)
+
+// DeniedGrant is the grant a Forbidden port-forward error names, or "" when
+// the message does not say.
+func DeniedGrant(err error) string {
+	if m := forbiddenOperationRe.FindStringSubmatch(err.Error()); m != nil {
+		return m[1] + " " + m[2]
+	}
+	return ""
+}
 
 type managerError string
 
@@ -166,6 +182,12 @@ func (m *Manager) Close() {
 // returns leaves the tunnel running. targetPort is the port on the selected Pod.
 // The caller stops the handle, and closing the manager stops every tunnel it opened.
 func (m *Manager) Start(ctx context.Context, owner Owner, namespace, service string, targetPort int) (*Handle, error) {
+	return m.StartPod(ctx, owner, namespace, service, "", targetPort)
+}
+
+// StartPod is Start to a Pod of the service the caller already chose, such as
+// the one a named target port was resolved against.
+func (m *Manager) StartPod(ctx context.Context, owner Owner, namespace, service, pod string, targetPort int) (*Handle, error) {
 	if AutoDisabled() {
 		return nil, ErrAutoDisabled
 	}
@@ -193,14 +215,14 @@ func (m *Manager) Start(ctx context.Context, owner Owner, namespace, service str
 	}
 	m.forwards[h] = struct{}{}
 	m.mu.Unlock()
-	handle, err := m.establish(ctx, h, targetPort)
+	handle, err := m.establish(ctx, h, pod, targetPort)
 	if err != nil && m.Closed() {
 		return nil, ErrClosed
 	}
 	return handle, err
 }
 
-func (m *Manager) establish(ctx context.Context, h *Handle, targetPort int) (*Handle, error) {
+func (m *Manager) establish(ctx context.Context, h *Handle, pod string, targetPort int) (*Handle, error) {
 	defer func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -209,13 +231,16 @@ func (m *Manager) establish(ctx context.Context, h *Handle, targetPort int) (*Ha
 		}
 	}()
 	ns, svc := h.info.Namespace, h.info.ServiceName
-	lookup, cancel := context.WithCancel(ctx)
-	detach := context.AfterFunc(m.lifetime, cancel)
-	pod, err := pfpkg.FindPodForService(lookup, m.client, ns, svc)
-	detach()
-	cancel()
-	if err != nil {
-		return nil, fmt.Errorf("failed to find pod for service %s: %w", svc, err)
+	if pod == "" {
+		lookup, cancel := context.WithCancel(ctx)
+		detach := context.AfterFunc(m.lifetime, cancel)
+		found, err := pfpkg.FindPodForService(lookup, m.client, ns, svc)
+		detach()
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("failed to find pod for service %s: %w", svc, err)
+		}
+		pod = found
 	}
 	port, err := pfpkg.FindFreePort()
 	if err != nil {

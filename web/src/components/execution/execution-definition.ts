@@ -1,3 +1,4 @@
+import { describeJobSuccessRules, describePodFailureRules, formatJobRetryLimits, POD_FAILURE_RULES_NOTE } from '@skyhook-io/k8s-ui/utils/job-policy'
 import { formatCPUString, formatMemoryString } from '@skyhook-io/k8s-ui/utils/format'
 
 export interface ExecutionUnitSummary {
@@ -18,6 +19,9 @@ export interface ExecutionDefinitionSummary {
   imagePullSecrets: string[]
   serviceAccount: string
   retry: string
+  podFailureRules?: string[]
+  podFailureNote?: string
+  successRules?: string[]
   deadline?: string
   ttlAfterFinished?: string
   parallelism?: string
@@ -34,7 +38,7 @@ export function executionDefinitionSummary(kind: string, resource: any): Executi
       return kubernetesJobSummary(resource.spec?.jobTemplate?.spec ?? {})
     case 'scaledjob':
     case 'scaledjobs':
-      return kubernetesJobSummary(resource.spec?.jobTargetRef ?? {})
+      return kubernetesJobSummary(resource.spec?.jobTargetRef ?? {}, 'OnFailure')
     case 'cronworkflow':
     case 'cronworkflows':
       return argoWorkflowSummary(resource.spec?.workflowSpec ?? {})
@@ -60,7 +64,8 @@ export function executionDefinitionDiffers(current: ExecutionDefinitionSummary |
   return current != null && captured != null && executionDefinitionFingerprint(current) !== executionDefinitionFingerprint(captured)
 }
 
-function kubernetesJobSummary(jobSpec: any): ExecutionDefinitionSummary {
+// KEDA creates Jobs with OnFailure when a ScaledJob sets no restart policy.
+function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): ExecutionDefinitionSummary {
   const podSpec = jobSpec.template?.spec ?? {}
   const containers = Array.isArray(podSpec.containers) ? podSpec.containers : []
   const initContainers = Array.isArray(podSpec.initContainers) ? podSpec.initContainers : []
@@ -74,6 +79,9 @@ function kubernetesJobSummary(jobSpec: any): ExecutionDefinitionSummary {
   const parallelism = Number(jobSpec.parallelism ?? 1)
   const completions = Number(jobSpec.completions ?? 1)
   const completionMode = jobSpec.completionMode || 'NonIndexed'
+  const restartPolicy = podSpec.restartPolicy || defaultRestartPolicy
+  const podFailureRules = describePodFailureRules(jobSpec)
+  const successRules = describeJobSuccessRules(jobSpec)
   return {
     shape: `Pod · ${shapeParts.join(' · ')}`,
     units,
@@ -82,7 +90,9 @@ function kubernetesJobSummary(jobSpec: any): ExecutionDefinitionSummary {
     secrets: dependencies.secrets,
     imagePullSecrets: pullSecretNames(podSpec),
     serviceAccount: podSpec.serviceAccountName || 'default',
-    retry: `Backoff limit ${jobSpec.backoffLimit ?? 6} · restart ${podSpec.restartPolicy || 'Never'}`,
+    retry: `Backoff limit ${formatJobRetryLimits({ ...jobSpec, template: { spec: { restartPolicy } } })} · restart ${restartPolicy}`,
+    ...(podFailureRules.length > 0 ? { podFailureRules, podFailureNote: restartPolicy === 'Never' ? POD_FAILURE_RULES_NOTE : 'Kubernetes rejects these unless the restart policy is Never.' } : {}),
+    ...(successRules.length > 0 ? { successRules } : {}),
     ...(jobSpec.activeDeadlineSeconds != null ? { deadline: `${jobSpec.activeDeadlineSeconds}s` } : {}),
     ...(jobSpec.ttlSecondsAfterFinished != null ? { ttlAfterFinished: `${jobSpec.ttlSecondsAfterFinished}s` } : {}),
     parallelism: `${parallelism} parallel · ${completions} ${completions === 1 ? 'completion' : 'completions'} · ${completionMode}`,
