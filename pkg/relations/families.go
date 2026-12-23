@@ -1,6 +1,7 @@
 package relations
 
 import (
+	"slices"
 	"strings"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -25,6 +26,7 @@ var (
 	kindSecret       = resourceid.GroupKind{Kind: "Secret"}
 	kindScaledObject = resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledObject"}
 	kindGateway      = resourceid.GroupKind{Group: configrefs.GatewayAPIGroup, Kind: "Gateway"}
+	kindListenerSet  = resourceid.GroupKind{Group: configrefs.GatewayAPIGroup, Kind: "ListenerSet"}
 	kindCertificate  = resourceid.GroupKind{Group: configrefs.CertManagerGroup, Kind: "Certificate"}
 )
 
@@ -160,18 +162,27 @@ var CertificateSecrets = &Family{
 	},
 }
 
-// GatewayParents is the family of the Gateways a Gateway API route attaches
-// to, which may be in another namespace.
+// GatewayParents is the family of the Gateways and ListenerSets a Gateway API
+// route attaches to, and of the Gateway a ListenerSet adds listeners to, each
+// possibly in another namespace. A route naming a ListenerSet declares only
+// that; the Gateway behind it is the ListenerSet's own declaration.
 var GatewayParents = &Family{
 	ReferrersIndex: referrersIndex("gatewayParents"),
 	Name:           "gatewayParents",
-	Projection:     project("routes-to", true, "Gateways", "Backends"),
-	Sources:        gatewayRoutes,
-	Targets:        []resourceid.GroupKind{kindGateway},
+	Projection:     project("routes-to", true, "Gateways", "Backends").whenTarget(kindListenerSet, "routes-to", true, "RoutedFrom", "Backends"),
+	Sources:        append(slices.Clone(gatewayRoutes), Source{Kind: kindListenerSet, Targets: []resourceid.GroupKind{kindGateway}}),
+	Targets:        []resourceid.GroupKind{kindGateway, kindListenerSet},
 	CrossNamespace: true,
 	Declared: func(obj runtime.Object, visit func(Declaration)) error {
+		if u, ok := unstructuredOf(obj, kindListenerSet); ok {
+			if r, ok := configrefs.ListenerSetGateway(u); ok {
+				visitPathRef(visit, r)
+			}
+			return nil
+		}
 		if u, ok := obj.(*unstructured.Unstructured); ok {
 			configrefs.VisitGatewayRouteParents(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
+			configrefs.VisitGatewayRouteListenerSets(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
 		}
 		return nil
 	},
