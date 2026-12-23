@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -71,10 +72,10 @@ func TestOwnerScoping(t *testing.T) {
 func TestCloseDuringEstablishmentStopsUnpublishedForward(t *testing.T) {
 	m := prometheusManager()
 	started, release, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	m.run = func(_ context.Context, _ kubernetes.Interface, _ *rest.Config, _, _ string, _, _ int, stop, ready chan struct{}) error {
+	m.run = func(_ context.Context, _ kubernetes.Interface, _ *rest.Config, _, _ string, _ int, stop <-chan struct{}, ready chan<- int) error {
 		close(started)
 		<-release
-		close(ready)
+		ready <- 1
 		<-stop
 		close(stopped)
 		return nil
@@ -130,8 +131,8 @@ func TestForwardDoneOnStopAndUnexpectedExit(t *testing.T) {
 	m := prometheusManager()
 	t.Cleanup(m.Close)
 	podGone := make(chan struct{})
-	m.run = func(_ context.Context, _ kubernetes.Interface, _ *rest.Config, _, _ string, _, _ int, stopCh chan struct{}, readyCh chan struct{}) error {
-		close(readyCh)
+	m.run = func(_ context.Context, _ kubernetes.Interface, _ *rest.Config, _, _ string, _ int, stopCh <-chan struct{}, readyCh chan<- int) error {
+		readyCh <- 1
 		select {
 		case <-stopCh:
 			return nil
@@ -213,9 +214,9 @@ func TestStartPodUsesTheChosenPod(t *testing.T) {
 	m := prometheusManager()
 	t.Cleanup(m.Close)
 	got := ""
-	m.run = func(_ context.Context, _ kubernetes.Interface, _ *rest.Config, _, pod string, _, _ int, stop, ready chan struct{}) error {
+	m.run = func(_ context.Context, _ kubernetes.Interface, _ *rest.Config, _, pod string, _ int, stop <-chan struct{}, ready chan<- int) error {
 		got = pod
-		close(ready)
+		ready <- 1
 		<-stop
 		return nil
 	}
@@ -234,7 +235,7 @@ func TestSameTargetStartsWhileFirstIsPending(t *testing.T) {
 	t.Cleanup(m.Close)
 	firstStarted, readyFirst := make(chan struct{}), make(chan struct{})
 	var runs atomic.Int32
-	m.run = func(_ context.Context, _ kubernetes.Interface, _ *rest.Config, _, _ string, _, _ int, stop, ready chan struct{}) error {
+	m.run = func(_ context.Context, _ kubernetes.Interface, _ *rest.Config, _, _ string, _ int, stop <-chan struct{}, ready chan<- int) error {
 		if runs.Add(1) == 1 {
 			close(firstStarted)
 			select {
@@ -243,7 +244,7 @@ func TestSameTargetStartsWhileFirstIsPending(t *testing.T) {
 				return nil
 			}
 		}
-		close(ready)
+		ready <- 1
 		<-stop
 		return nil
 	}
@@ -374,6 +375,48 @@ func TestSameTargetStartsIndependentTunnels(t *testing.T) {
 	}
 }
 
+func TestForwardHoldsItsPortWhereverLocalhostLeads(t *testing.T) {
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "from the pod") }))
+	defer service.Close()
+	cfg := forwardtest.Server(t, forwardtest.ServeTunnelTo(service.Listener.Addr().String()))
+	m := NewManager(kubernetes.NewForConfigOrDie(cfg), cfg, "ctx")
+	defer m.Close()
+	h, err := m.Start(t.Context(), OwnerArgoCD, "ns", "svc", 8080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Stop()
+	client := http.Client{Timeout: 5 * time.Second}
+	port := strconv.Itoa(h.Info().LocalPort)
+	if want := "http://localhost:" + port; h.Address() != want {
+		t.Fatalf("address %q, want %q", h.Address(), want)
+	}
+	for _, address := range []string{"127.0.0.1", "::1"} {
+		free, err := net.Listen("tcp", net.JoinHostPort(address, "0"))
+		if err != nil && address == "::1" {
+			t.Logf("no ::1 here: %v", err)
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		free.Close()
+		if other, err := net.Listen("tcp", net.JoinHostPort(address, port)); err == nil {
+			other.Close()
+			t.Errorf("another program can listen on %s, port %s", address, port)
+		}
+		resp, err := client.Get("http://" + net.JoinHostPort(address, port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(body) != "from the pod" {
+			t.Errorf("%s answered %q", address, body)
+		}
+	}
+}
+
 func TestStalledUpgradeEndsWithAttempt(t *testing.T) {
 	for _, tt := range []struct{ method, end string }{
 		{"GET", "close"}, {"POST", "close"}, {"GET", "timeout"}, {"POST", "caller"},
@@ -396,9 +439,9 @@ func TestStalledUpgradeEndsWithAttempt(t *testing.T) {
 			m := NewManager(kubernetes.NewForConfigOrDie(cfg), cfg, "ctx")
 			defer m.Close()
 			run := m.run
-			m.run = func(ctx context.Context, c kubernetes.Interface, cfg *rest.Config, ns, pod string, local, remote int, stop, ready chan struct{}) error {
+			m.run = func(ctx context.Context, c kubernetes.Interface, cfg *rest.Config, ns, pod string, remote int, stop <-chan struct{}, ready chan<- int) error {
 				defer close(exited)
-				return run(ctx, c, cfg, ns, pod, local, remote, stop, ready)
+				return run(ctx, c, cfg, ns, pod, remote, stop, ready)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()

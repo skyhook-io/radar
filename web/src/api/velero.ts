@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import type { VeleroScheduleActivityResponse, VeleroWorkspaceResponse } from '@skyhook-io/k8s-ui'
-import { apiFetch, fetchJSON, useRadarFeature } from './client'
-import { readErrorBody } from './httpErrors'
-import { getApiBase } from './config'
+import { ApiError, apiFetch, fetchJSON, useRadarFeature } from './client'
+import { httpStatusMessage, readErrorBody, readErrorResponse } from './httpErrors'
+import { apiUrl, getApiBase } from './config'
 import { shouldRetryRadarQuery } from './radarFeatures'
 
 // /api/velero/workspace
@@ -272,6 +272,25 @@ export function useVeleroRunContents(kind: 'backups' | 'restores', namespace: st
 
 export function useVeleroRunLog(kind: 'backups' | 'restores', namespace: string, name: string, levels: string, q: string) {
   return useVeleroRunArtifact<VeleroRunLogResponse>(kind, namespace, name, 'log', new URLSearchParams({ levels, q }))
+}
+
+/** A run's whole log as a file; the tab's filters don't apply to it. */
+export async function fetchVeleroRunLogFile(kind: 'backups' | 'restores', namespace: string, name: string): Promise<Blob> {
+  const path = `/velero/${kind}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/log/download`
+  const response = await apiFetch(apiUrl(path), { method: 'POST', cache: 'no-store' })
+  if (!response.ok) {
+    const { body, unknownRoute } = await readErrorResponse(response)
+    throw new ApiError(body.error || httpStatusMessage(response.status, response.statusText), response.status, body, { unknownRoute })
+  }
+  // A sign-in proxy can answer an expired session with its own page and a 200.
+  if (!response.headers.get('Content-Type')?.toLowerCase().startsWith('text/plain')) {
+    throw new Error('Radar got a web page instead of the log. Reload the page and sign in again.')
+  }
+  return response.blob()
+}
+
+export function veleroRunLogFilename(kind: 'backups' | 'restores', name: string): string {
+  return `velero-${kind === 'backups' ? 'backup' : 'restore'}-${name}.log`
 }
 
 export interface VeleroVolumeDetails {

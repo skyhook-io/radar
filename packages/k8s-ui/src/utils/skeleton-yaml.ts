@@ -1,235 +1,51 @@
-// Skeleton YAML templates for common Kubernetes resource kinds.
-// Used by the Create Resource dialog to pre-fill the editor.
+import { CORE_RESOURCES, canonicalResourceGroup } from './api-resources'
+import { skeletonTemplates } from './skeleton-templates'
 
-const skeletons: Record<string, string> = {
-  Pod: `apiVersion: v1
-kind: Pod
-metadata:
-  name: my-pod
-  namespace: default
-spec:
-  containers:
-    - name: app
-      image: nginx:latest
-      ports:
-        - containerPort: 80`,
-
-  Deployment: `apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: my-deployment
-  namespace: default
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: my-deployment
-  template:
-    metadata:
-      labels:
-        app: my-deployment
-    spec:
-      containers:
-        - name: app
-          image: nginx:latest
-          ports:
-            - containerPort: 80`,
-
-  Service: `apiVersion: v1
-kind: Service
-metadata:
-  name: my-service
-  namespace: default
-spec:
-  selector:
-    app: my-app
-  ports:
-    - port: 80
-      targetPort: 80
-  type: ClusterIP`,
-
-  EndpointSlice: `apiVersion: discovery.k8s.io/v1
-kind: EndpointSlice
-metadata:
-  name: my-service-1
-  namespace: default
-  labels:
-    kubernetes.io/service-name: my-service
-addressType: IPv4
-ports:
-  - name: http
-    protocol: TCP
-    port: 80
-endpoints:
-  - addresses:
-      - 10.0.0.10
-    conditions:
-      ready: true
-      serving: true`,
-
-  ConfigMap: `apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: my-configmap
-  namespace: default
-data:
-  key: value`,
-
-  Secret: `apiVersion: v1
-kind: Secret
-metadata:
-  name: my-secret
-  namespace: default
-type: Opaque
-stringData:
-  key: value`,
-
-  Namespace: `apiVersion: v1
-kind: Namespace
-metadata:
-  name: my-namespace`,
-
-  Job: `apiVersion: batch/v1
-kind: Job
-metadata:
-  name: my-job
-  namespace: default
-spec:
-  template:
-    spec:
-      containers:
-        - name: job
-          image: busybox:latest
-          command: ["echo", "hello"]
-      restartPolicy: Never
-  backoffLimit: 3`,
-
-  CronJob: `apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: my-cronjob
-  namespace: default
-spec:
-  schedule: "*/5 * * * *"
-  jobTemplate:
-    spec:
-      template:
-        spec:
-          containers:
-            - name: job
-              image: busybox:latest
-              command: ["echo", "hello"]
-          restartPolicy: Never`,
-
-  Ingress: `apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: my-ingress
-  namespace: default
-spec:
-  rules:
-    - host: example.com
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: my-service
-                port:
-                  number: 80`,
-
-  PersistentVolumeClaim: `apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: my-pvc
-  namespace: default
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 1Gi`,
-
-  ServiceAccount: `apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: my-service-account
-  namespace: default`,
-
-  StatefulSet: `apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: my-statefulset
-  namespace: default
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: my-statefulset
-  serviceName: my-statefulset
-  template:
-    metadata:
-      labels:
-        app: my-statefulset
-    spec:
-      containers:
-        - name: app
-          image: nginx:latest
-          ports:
-            - containerPort: 80`,
-
-  DaemonSet: `apiVersion: apps/v1
-kind: DaemonSet
-metadata:
-  name: my-daemonset
-  namespace: default
-spec:
-  selector:
-    matchLabels:
-      app: my-daemonset
-  template:
-    metadata:
-      labels:
-        app: my-daemonset
-    spec:
-      containers:
-        - name: app
-          image: nginx:latest`,
+export interface SkeletonOptions {
+  /** The version the cluster serves, such as `v1`. Without it: the starter's or built-in kind's own. */
+  version?: string
+  /** Whether the kind is namespaced, from discovery. Without it: as built in, else true. Starters have their own scope. */
+  namespaced?: boolean
+  /** The namespace to create in. Without it: the starter's own, else `default`. */
+  namespace?: string
 }
 
-// Keyed by group as well as kind: CloudNativePG and Cluster API both name a
-// kind Cluster.
-const groupSkeletons: Record<string, string> = {
-  'postgresql.cnpg.io/Cluster': `apiVersion: postgresql.cnpg.io/v1
-kind: Cluster
-metadata:
-  name: my-cluster
-  namespace: default
-spec:
-  instances: 3
-  storage:
-    size: 1Gi`,
-}
+// Namespace names that YAML would otherwise read as a number, boolean or null.
+const NEEDS_QUOTES = /^(\d.*|true|false|yes|no|on|off|y|n|null)$/
 
-// Returns skeleton YAML for a known kind, or a generic template for unknown kinds.
-export function getSkeletonYaml(kind: string, group?: string): string {
-  const grouped = group ? groupSkeletons[`${group}/${kind}`] : undefined
-  if (grouped) return grouped
-  const skeleton = skeletons[kind]
-  if (skeleton) return skeleton
-
-  // For unknown/CRD kinds, provide a minimal template
-  let apiVersion = 'v1'
-  if (group) {
-    apiVersion = `${group}/v1`
+/**
+ * Starter YAML for a kind. Pass what discovery says about it: a starter is only
+ * used at the version it was written for. Any other kind gets a bare manifest
+ * with `<group>` and `<version>` for what is not known, and `spec: <spec>`,
+ * because some policy kinds read a missing spec as "deny everything".
+ */
+export function getSkeletonYaml(kind: string, group?: string, { version, namespaced, namespace }: SkeletonOptions = {}): string {
+  // An empty group with a version is a core kind outside the built-in table.
+  const resolvedGroup = canonicalResourceGroup(kind, group) ?? (group === '' && version ? '' : '<group>')
+  const template = skeletonTemplates[`${resolvedGroup}/${kind}`]
+  if (template && (!version || template.startsWith(`apiVersion: ${apiVersionOf(resolvedGroup, version)}\n`))) {
+    if (!namespace) return template
+    return template.replace(/^ {2}namespace: .*$/m, () => `  namespace: ${yamlNamespace(namespace)}`)
   }
 
-  return `apiVersion: ${apiVersion}
+  const builtin = CORE_RESOURCES.find(r => r.kind === kind && r.group === resolvedGroup)
+  const apiVersion = apiVersionOf(resolvedGroup, version ?? builtin?.version ?? (resolvedGroup ? '<version>' : 'v1'))
+  const manifest = `apiVersion: ${apiVersion}
 kind: ${kind}
 metadata:
-  name: my-${kind.toLowerCase()}
-  namespace: default`
+  name: my-${kind.toLowerCase()}`
+  const scope = (namespaced ?? builtin?.namespaced ?? true) ? `\n  namespace: ${yamlNamespace(namespace || 'default')}` : ''
+  return `${manifest}${scope}
+# Put this kind's own fields here. Not every kind has a spec.
+spec: <spec>`
+}
+
+function apiVersionOf(group: string, version: string): string {
+  return group ? `${group}/${version}` : version
+}
+
+function yamlNamespace(namespace: string): string {
+  return NEEDS_QUOTES.test(namespace) ? JSON.stringify(namespace) : namespace
 }
 
 // Strips cluster-managed metadata from a resource YAML for duplication.

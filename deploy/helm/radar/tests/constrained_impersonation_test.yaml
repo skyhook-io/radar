@@ -122,6 +122,31 @@ tests:
   # Document order without rbac.namespaces: 0 cluster role, 1 its binding,
   # 2 read, 3 its binding, then one ClusterRole per capability: 4 operate,
   # 5 edit, 6 shell, 7 secrets, 8 helm, 9 nodes, 10 node-debug.
+  - it: reads what a certificate renewal warns about
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: ["cert-manager.io"]
+            resources: ["clusterissuers"]
+            verbs: ["impersonate-on:user-info:get"]
+      - documentIndex: 2
+        contains:
+          path: rules
+          content:
+            apiGroups: ["cert-manager.io"]
+            resources: ["issuers"]
+            verbs: ["impersonate-on:user-info:get"]
+      - documentIndex: 2
+        contains:
+          path: rules
+          content:
+            apiGroups: ["cert-manager.io"]
+            resources: ["certificates"]
+            verbs: ["impersonate-on:user-info:list"]
+
   - it: read lists logs but no Secrets, terminal, proxy or wildcard
     template: templates/clusterrole-impersonation.yaml
     asserts:
@@ -211,12 +236,17 @@ tests:
   - it: leaves integration reads out when Radar doesn't collect them
     template: templates/clusterrole-impersonation.yaml
     set:
+      rbac.crdGroups.certManager: false
       rbac.crdGroups.velero: false
     asserts:
+      - documentIndex: 0
+        notMatchRegex:
+          path: rules[*].apiGroups[*]
+          pattern: "cert-manager"
       - documentIndex: 2
         notMatchRegex:
           path: rules[*].apiGroups[*]
-          pattern: "^velero\\.io$"
+          pattern: "^velero\\.io$|cert-manager"
 
   - it: renders every capability role with a stable name, even with no grants
     template: templates/clusterrole-impersonation.yaml
@@ -315,6 +345,20 @@ tests:
         contains:
           path: rules
           content:
+            apiGroups: ["cert-manager.io"]
+            resources: ["certificates"]
+            verbs: ["impersonate-on:user-info:get"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["cert-manager.io"]
+            resources: ["certificates/status"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:update"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
             apiGroups: ["external-secrets.io"]
             resources: ["externalsecrets", "pushsecrets"]
             verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
@@ -327,6 +371,7 @@ tests:
     template: templates/clusterrole-impersonation.yaml
     set:
       rbac.crdGroups.argo: false
+      rbac.crdGroups.certManager: false
       rbac.crdGroups.flux: false
       rbac.crdGroups.velero: false
       rbac.crdGroups.cloudnativePg: false
@@ -336,7 +381,7 @@ tests:
       - documentIndex: 4
         notMatchRegex:
           path: rules[*].apiGroups[*]
-          pattern: "argoproj|fluxcd|velero|cnpg|kueue|external-secrets"
+          pattern: "argoproj|cert-manager|fluxcd|velero|cnpg|kueue|external-secrets"
 
   - it: edit is operate plus every write verb on the catalogue and the collected CRD groups
     template: templates/clusterrole-impersonation.yaml
