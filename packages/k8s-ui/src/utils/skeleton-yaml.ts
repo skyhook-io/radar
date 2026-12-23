@@ -2,11 +2,11 @@ import { CORE_RESOURCES, canonicalResourceGroup } from './api-resources'
 import { skeletonTemplates } from './skeleton-templates'
 
 export interface SkeletonOptions {
-  /** The version the cluster serves for this kind. */
+  /** The version the cluster serves, such as `v1`. Without it: the starter's or built-in kind's own. */
   version?: string
-  /** Whether the kind is namespaced, from discovery. */
+  /** Whether the kind is namespaced, from discovery. Without it: as built in, else true. Starters have their own scope. */
   namespaced?: boolean
-  /** The namespace to create in. */
+  /** The namespace to create in, and of a binding's service account. Without it: the starter's own, else `default`. */
   namespace?: string
 }
 
