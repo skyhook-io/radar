@@ -2,6 +2,7 @@ package trace
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -131,6 +132,16 @@ func TestRouteTraceDoesNotNameHiddenParents(t *testing.T) {
 	tr = listenerSetTrace(t, []string{"shop", "team"}, "HTTPRoute", "shop", "web", objs...)
 	assertRedactedAggregate(t, findRedactedHop(tr.Upstreams), "1 parent Gateway")
 	assertNoIdentityLeak(t, tr, "front-door", "infra")
+
+	rejected := listenerSetObject("extra", "False")
+	rejected.Object["status"] = map[string]any{"conditions": []any{map[string]any{
+		"type": "Accepted", "status": "False", "reason": "NotAllowed", "message": "not allowed by Gateway infra/front-door"}}}
+	tr = listenerSetTrace(t, []string{"shop", "team"}, "HTTPRoute", "shop", "web",
+		gatewayAllowing("All"), rejected, routeWithParents("web", throughSet("extra")))
+	if len(tr.Upstreams) != 1 || !findingCodePresent(tr.Upstreams[0].Findings, "listenerset:not-attached") {
+		t.Fatalf("upstreams = %+v", tr.Upstreams)
+	}
+	assertNoIdentityLeak(t, tr, "front-door", "infra")
 }
 
 func TestGatewayTraceListsRoutesOfItsListenerSets(t *testing.T) {
@@ -157,20 +168,31 @@ func TestGatewayTraceListsRoutesOfItsListenerSets(t *testing.T) {
 	assertNoIdentityLeak(t, tr, "extra", "refused", "team")
 }
 
-func TestRouteTraceShowsTheIssuesOfItsAttachedListenerSet(t *testing.T) {
+func TestRouteTraceKeepsOnlyTheListenersTheRouteSelects(t *testing.T) {
 	ls := listenerSetObject("extra", "True")
-	ls.Object["status"] = map[string]any{"conditions": []any{
-		map[string]any{"type": "Accepted", "status": "True"},
-		map[string]any{"type": "Ready", "status": "False", "reason": "Invalid", "message": "certificate not found", "lastTransitionTime": "2020-01-01T00:00:00Z"},
-	}}
-	tr := listenerSetTrace(t, nil, "HTTPRoute", "shop", "web", gatewayAllowing("All"), ls, routeWithParents("web", throughSet("extra")))
-	if len(tr.Upstreams) != 1 {
-		t.Fatalf("upstreams = %+v", tr.Upstreams)
+	_ = unstructured.SetNestedSlice(ls.Object, []any{
+		map[string]any{"name": "a", "port": int64(8443), "protocol": "HTTPS"},
+		map[string]any{"name": "b", "port": int64(9443), "protocol": "HTTPS"},
+		map[string]any{"name": "c", "port": int64(9444), "protocol": "HTTPS"},
+	}, "spec", "listeners")
+	pinned := func(key string, value any) map[string]any {
+		ref := throughSet("extra")
+		ref[key] = value
+		return ref
 	}
-	for _, f := range tr.Upstreams[0].Findings {
-		if f.Resource != nil && f.Resource.Kind == "ListenerSet" && f.Resource.Name == "extra" {
-			return
+	for _, tc := range []struct {
+		name    string
+		parents []any
+		want    []int32
+	}{
+		{"whole set", []any{throughSet("extra")}, []int32{8443, 9443, 9444}},
+		{"sectionName", []any{pinned("sectionName", "b")}, []int32{9443}},
+		{"port", []any{pinned("port", int64(8443))}, []int32{8443}},
+		{"two parentRefs", []any{pinned("sectionName", "a"), pinned("port", int64(9444))}, []int32{8443, 9444}},
+	} {
+		tr := listenerSetTrace(t, nil, "HTTPRoute", "shop", "web", gatewayAllowing("All"), ls, routeWithParents("web", tc.parents...))
+		if len(tr.Upstreams) != 1 || !slices.Equal(listenerPorts(tr.Upstreams[0]), tc.want) {
+			t.Errorf("%s: upstreams = %+v; want ports %v", tc.name, tr.Upstreams, tc.want)
 		}
 	}
-	t.Errorf("findings = %+v; want the ListenerSet's own issue", tr.Upstreams[0].Findings)
 }

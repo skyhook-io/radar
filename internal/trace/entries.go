@@ -1960,7 +1960,7 @@ func routeParentGateways(deps Deps, route *unstructured.Unstructured) []Hop {
 	if !ok {
 		return nil
 	}
-	p := &routeParents{deps: deps, gateways: gvr, byGateway: map[resourceid.Ref]int{}, hiddenGateways: map[resourceid.Ref]bool{}}
+	p := &routeParents{deps: deps, route: route, gateways: gvr, reads: map[resourceid.Ref]gatewayRead{}, byGateway: map[resourceid.Ref]int{}, hiddenGateways: map[resourceid.Ref]bool{}}
 	configrefs.VisitGatewayRouteParents(route, func(ref configrefs.PathRef) {
 		p.addGateway(ref.Ref, nil)
 	})
@@ -1997,13 +1997,43 @@ func routeParentGateways(deps Deps, route *unstructured.Unstructured) []Hop {
 	return p.hops
 }
 
+type gatewayRead struct {
+	gw  *unstructured.Unstructured
+	err error
+}
+
 type routeParents struct {
 	deps     Deps
+	route    *unstructured.Unstructured
 	gateways schema.GroupVersionResource
-	hops     []Hop
+	// reads holds each Gateway once read: a read can wait for its cache.
+	reads map[resourceid.Ref]gatewayRead
+	hops  []Hop
 	// byGateway is each Gateway's position in hops.
 	byGateway      map[resourceid.Ref]int
 	hiddenGateways map[resourceid.Ref]bool
+}
+
+func (p *routeParents) gateway(id resourceid.Ref) (*unstructured.Unstructured, error) {
+	r, ok := p.reads[id]
+	if !ok {
+		r.gw, r.err = p.deps.Dynamic.Get(p.gateways, id.Namespace, id.Name)
+		p.reads[id] = r
+	}
+	return r.gw, r.err
+}
+
+// listeners are the ones of listenerSet the route's parentRefs select.
+func (p *routeParents) listeners(listenerSet *unstructured.Unstructured) []GatewayListener {
+	id := resourceid.NewRef("gateway.networking.k8s.io", "ListenerSet", listenerSet.GetNamespace(), listenerSet.GetName())
+	parents, _, _ := unstructured.NestedSlice(p.route.Object, "spec", "parentRefs")
+	return slices.DeleteFunc(gatewayListeners(listenerSet), func(l GatewayListener) bool {
+		return !slices.ContainsFunc(parents, func(parent any) bool {
+			ref, ok := parent.(map[string]any)
+			return ok && configrefs.GatewayParentRefTarget(ref, p.route.GetNamespace()) == id &&
+				configrefs.GatewayParentRefSelectsListener(ref, l.Name, int64(l.Port))
+		})
+	})
 }
 
 // addGateway adds the hop for a parent Gateway. listenerSet is the one the
@@ -2016,7 +2046,7 @@ func (p *routeParents) addGateway(id resourceid.Ref, listenerSet *unstructured.U
 	}
 	i, found := p.byGateway[id]
 	if !found {
-		gw, err := p.deps.Dynamic.Get(p.gateways, id.Namespace, id.Name)
+		gw, err := p.gateway(id)
 		i = len(p.hops)
 		p.byGateway[id] = i
 		p.hops = append(p.hops, p.gatewayHop(id, gw, err, listenerSet))
@@ -2034,16 +2064,8 @@ func (p *routeParents) addGateway(id resourceid.Ref, listenerSet *unstructured.U
 		Severity: SeverityInfo,
 		Message:  fmt.Sprintf("The route attaches through ListenerSet %s/%s, which adds listeners to this Gateway.", listenerSet.GetNamespace(), listenerSet.GetName()),
 	})
-	// An attached ListenerSet has no hop of its own, so its issues show here.
-	ref := ResourceRef{Group: "gateway.networking.k8s.io", Kind: "ListenerSet", Namespace: listenerSet.GetNamespace(), Name: listenerSet.GetName()}
-	for _, f := range hopFindings(p.deps, ref) {
-		if f.Resource == nil {
-			f.Resource = &ref
-		}
-		hop.Findings = append(hop.Findings, f)
-	}
 	sortFindingsBySeverity(hop.Findings)
-	hop.Config.Listeners = append(hop.Config.Listeners, gatewayListeners(listenerSet)...)
+	hop.Config.Listeners = append(hop.Config.Listeners, p.listeners(listenerSet)...)
 }
 
 func (p *routeParents) gatewayHop(id resourceid.Ref, gw *unstructured.Unstructured, gwErr error, listenerSet *unstructured.Unstructured) Hop {
@@ -2111,7 +2133,7 @@ func (p *routeParents) addListenerSet(id resourceid.Ref) {
 	if ok {
 		attachment = configrefs.ListenerSetAcceptance(ls)
 		if p.deps.NamespaceAllowed(gateway.Ref.Namespace) {
-			gw, err := p.deps.Dynamic.Get(p.gateways, gateway.Ref.Namespace, gateway.Ref.Name)
+			gw, err := p.gateway(gateway.Ref)
 			if p.missing(p.gateways, gateway.Ref, err) {
 				p.addGateway(gateway.Ref, ls)
 				return
@@ -2119,6 +2141,9 @@ func (p *routeParents) addListenerSet(id resourceid.Ref) {
 			if gw != nil {
 				attachment = configrefs.ListenerSetAttachmentTo(ls, gw)
 			}
+		} else {
+			// Controllers name the Gateway in this message.
+			attachment.Message = ""
 		}
 	}
 	if attachment.State == configrefs.ListenerSetAttached {

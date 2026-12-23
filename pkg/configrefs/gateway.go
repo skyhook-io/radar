@@ -62,6 +62,21 @@ func GatewayParentRefTarget(ref map[string]any, namespace string) resourceid.Ref
 	return resourceid.Ref{Group: gatewayRefGroup(ref), Kind: gatewayRefKind(ref), Namespace: GatewayRefNamespace(ref, namespace), Name: name}
 }
 
+// GatewayParentRefSelectsListener reports whether a parentRef attaches to the
+// listener of its parent with this name and port: its sectionName and port,
+// where set, must match. It doesn't say the listener accepts the route.
+func GatewayParentRefSelectsListener(ref map[string]any, name string, port int64) bool {
+	if section, _ := ref["sectionName"].(string); section != "" && section != name {
+		return false
+	}
+	want, pinned := ref["port"]
+	if !pinned {
+		return true
+	}
+	p, ok := gatewayPortValue(want)
+	return ok && p == port
+}
+
 // GatewayRefNamespace returns the reference's namespace, defaulting to the route's.
 func GatewayRefNamespace(ref map[string]any, routeNamespace string) string {
 	if ns, _ := ref["namespace"].(string); ns != "" {
