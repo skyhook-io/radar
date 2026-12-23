@@ -36,6 +36,8 @@ func TestInferPortScheme(t *testing.T) {
 		{"name tls-grpc", "tls-grpc", "", 0, "tcp"},
 		{"name grpc on a web port", "grpc", "", 8080, "tcp"},
 		{"name grpc-api on a web port", "grpc-api", "", 8080, "tcp"},
+		{"name http with a TLS appProtocol", "http", "tls", 8443, "https"},
+		{"name http-tls", "http-tls", "", 9000, "https"},
 		{"name http2-grpc", "http2-grpc", "", 9000, "tcp"},
 		{"name grpcs-api", "grpcs-api", "", 8443, "tcp"},
 		{"name http2 on the gRPC port", "http2", "", 50051, "tcp"},

@@ -38,10 +38,10 @@ func InferPortScheme(name, appProtocol string, port int32) string {
 	// gRPC and their web UI on one port.
 	case nonHTTP, nonHTTPProtocols[proto] && !namesWebEndpoint(lname):
 		return PortSchemeTCP
-	case strings.Contains(lname, "http"), strings.Contains(lname, "h2c"), lname == "grpc-web":
-		return "http"
 	case proto == "tls", hasWord(lname, map[string]bool{"tls": true, "mtls": true}):
 		return "https"
+	case strings.Contains(lname, "http"), strings.Contains(lname, "h2c"), lname == "grpc-web":
+		return "http"
 	}
 
 	switch port {

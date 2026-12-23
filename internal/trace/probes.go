@@ -935,14 +935,14 @@ func isHTTPProbablePort(name, appProtocol string, port int32) bool {
 	if nameSaysHTTP(name) {
 		return true
 	}
+	if nameLooksNonHTTP(name) || k8score.IsNonHTTPPort(name, port) {
+		return false
+	}
 	// A name the TLS classifier reads as TLS ("tls", "wss") speaks HTTP over
 	// TLS - same rule as the appProtocol tier above.
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "tls", "wss":
 		return true
-	}
-	if nameLooksNonHTTP(name) || k8score.IsNonHTTPPort(name, port) {
-		return false
 	}
 	switch port {
 	case 7000, 7001: // misc TCP defaults
@@ -1227,7 +1227,7 @@ func isGRPCLike(name, appProtocol string) bool {
 	case "grpc", "grpc-web", "h2", "h2c":
 		return true
 	}
-	return false
+	return k8score.IsNonHTTPPortName(name) && strings.Contains(strings.ToLower(name), "grpc")
 }
 
 const maxPodsToProbe = 3

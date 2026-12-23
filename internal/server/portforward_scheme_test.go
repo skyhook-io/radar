@@ -16,6 +16,7 @@ func TestFindPodForServiceScheme(t *testing.T) {
 		pod.Spec.Containers[0].Ports = ports
 		return pod
 	}
+	proto := func(p string) *string { return &p }
 	cases := []struct {
 		name     string
 		headless bool
@@ -31,6 +32,12 @@ func TestFindPodForServiceScheme(t *testing.T) {
 		{name: "Service port name wins", port: corev1.ServicePort{Name: "http", Port: 80, TargetPort: intstr.FromInt32(5432)}, pod: declares(), want: "http"},
 		{name: "Service port number is the last resort", port: corev1.ServicePort{Port: 80, TargetPort: intstr.FromInt32(8265)}, pod: declares(corev1.ContainerPort{Name: "dashboard", ContainerPort: 8265}), want: "http"},
 		{name: "unnamed container port keeps the Service port name", port: corev1.ServicePort{Name: "metrics", Port: 9092}, pod: declares(corev1.ContainerPort{ContainerPort: 9092}), want: ""},
+		{name: "TLS appProtocol on a database", port: corev1.ServicePort{Port: 5432, AppProtocol: proto("tls")}, pod: declares(), want: "tcp"},
+		{name: "tls name in front of Redis", port: corev1.ServicePort{Name: "tls", Port: 6380}, pod: declares(), want: "tcp"},
+		{name: "tls name in front of a named database", port: corev1.ServicePort{Name: "tls", Port: 7777}, pod: declares(corev1.ContainerPort{Name: "redis", ContainerPort: 7777}), want: "tcp"},
+		{name: "h2c appProtocol in front of gRPC", port: corev1.ServicePort{Port: 9000, AppProtocol: proto("kubernetes.io/h2c"), TargetPort: intstr.FromString("grpc")}, pod: declares(corev1.ContainerPort{Name: "grpc", ContainerPort: 7777}), want: "tcp"},
+		{name: "http3 on the same number over UDP", port: corev1.ServicePort{Port: 9000, TargetPort: intstr.FromInt32(7777)}, pod: declares(
+			corev1.ContainerPort{Name: "http3", ContainerPort: 7777, Protocol: corev1.ProtocolUDP}, corev1.ContainerPort{Name: "https", ContainerPort: 7777}), want: "https"},
 		{name: "headless ignores the target port", headless: true, port: corev1.ServicePort{Port: 9000, TargetPort: intstr.FromInt32(5432)}, pod: declares(), want: ""},
 	}
 	for _, tc := range cases {
