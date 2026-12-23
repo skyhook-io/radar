@@ -31,6 +31,7 @@ func TestCodeWireValues(t *testing.T) {
 		ObjectNotFound:             "object_not_found",
 		LegacyGroupOnly:            "legacy_group_only",
 		ListTooLarge:               "list_too_large",
+		ResponseTruncated:          "response_truncated",
 		FilterEvalFailed:           "filter_eval_failed",
 		FindingsScanIncomplete:     "findings_scan_incomplete",
 		ClusterConnecting:          "cluster_connecting",
