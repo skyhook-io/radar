@@ -138,8 +138,8 @@ advertises `nodeAllocatedResources`:
 - **CPU and Memory cards** show a `Requested` row alongside live metrics-server
   `In Use` usage (and still display `Requested` when metrics-server is
   unavailable). `exact` shows the formatted quantity and `%` of
-  `status.allocatable` (preserving the `<1%` and `>100%` boundaries, and showing one decimal just
-  below 100%);
+  `status.allocatable` (preserving the `<1%` and `>100%` boundaries, with one
+  decimal just below 100%);
   `lower_bound` renders a `≥` certainty glyph with floor-rounded quantities
   (never rounding upward) and omits `%`, or `None in scope` when zero visible
   requests were observed so a partial read never looks like an idle Node;
@@ -180,7 +180,7 @@ array.
   show `≥`, or "None in scope" when no readable Pod requests any, and sort by
   amount; unknown shows `?` with the reason and sorts below zero.
 - When the table is short of room, **Conditions** hides before **Pods**, because
-  **Status** marks the same problems. It stays while Status is hidden.
+  **Status** marks the same problems.
 - **Pods** shows `≥` for a lower bound, "None in scope" when no Pod is readable,
   and `?` when Pods were not added up.
 - After a failed refresh the last figures stay and the CPU, Memory and requested

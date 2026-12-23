@@ -132,6 +132,21 @@ it('shows CPU requested by default while requests are known, and marks the headi
   }
 })
 
+it.each([['the keyboard', true], ['a click', false]])('focus on a heading mark from %s opens its tooltip: %s', (_, byKeyboard) => {
+  renderNodes('lower_bound')
+  const mark = host!.querySelector<HTMLElement>('th[data-column-key="cpuRequested"] [role=note]')!
+  const matches = mark.matches.bind(mark)
+  mark.matches = ((selector: string) => (selector === ':focus-visible' ? byKeyboard : matches(selector))) as typeof mark.matches
+  vi.useFakeTimers()
+  try {
+    act(() => mark.focus())
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(document.querySelector('[role=tooltip]') !== null).toBe(byKeyboard)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('keeps CPU requested hidden once the user hides it', () => {
   renderNodes('exact')
   act(() => { host!.querySelector<HTMLButtonElement>('button[aria-label="Configure columns"]')!.click() })
@@ -179,21 +194,8 @@ it('makes room for CPU requested by hiding Conditions before Pods', () => {
   }
 })
 
-it('names a node problem on the Status icon for the keyboard and screen readers', () => {
+it('names a node problem on the Status icon for screen readers', () => {
   render([], [{ ...node, status: { conditions: [{ type: 'Ready', status: 'True' }, { type: 'DiskPressure', status: 'True' }] } }], nodes, {})
-  const icon = host!.querySelector<HTMLElement>('tbody [role=note][tabindex="0"]')!
+  const icon = host!.querySelector<HTMLElement>('tbody [role=img]')!
   expect(icon.getAttribute('aria-label')).toMatch(/disk ?pressure/i)
-})
-
-it('keeps Conditions when Status, which marks the same problems, is hidden', () => {
-  localStorage.setItem('radar-columns-nodes', JSON.stringify({
-    visible: ['name', 'cpu', 'memory', 'pods', 'conditions', 'age'], hidden: ['status'],
-  }))
-  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(820)
-  try {
-    renderNodes('exact')
-    expect(headerKeys()).toEqual(['name', 'cpu', 'cpuRequested', 'memory', 'conditions', 'age'])
-  } finally {
-    width.mockRestore()
-  }
 })

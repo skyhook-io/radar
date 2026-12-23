@@ -70,7 +70,8 @@ export function describeNodePodCoverage(
   }
   const readable = coverage.read?.namespaces?.count
   if (coverage.narrowedBy?.includes('user_access') && readable) {
-    return `Counts only Pods in the ${pluralize(readable, 'namespace')} you can read${tail}.`
+    const which = coverage.narrowedBy.includes('namespace_collection') ? 'that you can read and Radar collects' : 'you can read'
+    return `Counts only Pods in the ${pluralize(readable, 'namespace')} ${which}${tail}.`
   }
   if (coverage.narrowedBy?.includes('user_access') || gapCode === 'user_forbidden' || gapCode === 'user_namespace_not_visible') {
     return `Pods in other namespaces aren't visible to you${tail}.`

@@ -200,7 +200,7 @@ import { formatRelativeAgeTime, parseQuantityToNumber } from '../../utils/format
 import { type CustomColumnDef, type CustomColumnSource, customColumnKey, parseCustomColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from '../../utils/custom-columns'
 import { isRolloutActivityVisible } from '../../utils/workload-rollout'
 import { FreshnessControl, type FreshnessConnection } from '../ui/FreshnessControl'
-import { openTooltipOnKeyboardFocusOnly, Tooltip } from '../ui/Tooltip'
+import { Tooltip } from '../ui/Tooltip'
 import { TruncatedText } from '../ui/TruncatedText'
 import { type ColumnLayoutInput, type ColumnSizingMode, computeColumnLayout, layoutColumns, rememberWidths } from './column-sizing'
 import { TABLE_DENSITY } from '../ui/table-density'
@@ -6788,10 +6788,8 @@ export function ResourcesView({
     if (effectiveSortColumn) keys.add(effectiveSortColumn)
     if (openColumnFilter) keys.add(openColumnFilter)
     for (const [key, values] of Object.entries(columnFilters)) if (values?.length) keys.add(key)
-    // Conditions may hide only because Status marks the same problems.
-    if (!columns.some(column => column.key === 'status')) keys.add('conditions')
     return keys
-  }, [keptColumns, pinnedColumns, allColumns, fixedLeadingCount, effectiveSortColumn, openColumnFilter, columnFilters, columns])
+  }, [keptColumns, pinnedColumns, allColumns, fixedLeadingCount, effectiveSortColumn, openColumnFilter, columnFilters])
   // The requests mark goes on the requested column where it shows, otherwise on
   // the usage column, whose bars mark requests. Old figures are old in both.
   const marksRequests = !!requestsMark
@@ -10368,7 +10366,7 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
           </span>
           {problems.length > 0 && (
             <Tooltip content={problems.join(', ')}>
-              <span tabIndex={0} role="note" aria-label={problems.join(', ')} onFocus={openTooltipOnKeyboardFocusOnly} className={clsx(SEVERITY_TEXT[healthToSeverity(status.level ?? 'unknown')], 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500')}>
+              <span role="img" aria-label={problems.join(', ')} className={SEVERITY_TEXT[healthToSeverity(status.level ?? 'unknown')]}>
                 <AlertTriangle className="w-3.5 h-3.5" />
               </span>
             </Tooltip>

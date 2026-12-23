@@ -44,6 +44,11 @@ describe('nodeRequestsMark', () => {
   })
 })
 
+it('does not blame the user alone when Radar collects fewer namespaces than they can read', () => {
+  const both: NodeMetricsState = { sums: { ...partial.sums!, podCoverage: { ...partial.sums!.podCoverage, narrowedBy: ['user_access', 'namespace_collection'] } } }
+  expect(nodeRequestsMark(both, true)?.title).toBe('Requests are incomplete. Counts only Pods in the 4 namespaces that you can read and Radar collects.')
+})
+
 describe('Nodes list usage bar', () => {
   it('marks exact requests, and caps an overcommitted node at the end of the bar', () => {
     expect(usage(metrics, exact)).toContain('data-marker-percent="75"')
