@@ -16,8 +16,8 @@ import (
 
 const (
 	ReasonCertificateRenewalFailed   = "CertificateRenewalFailed"
-	ReasonCertificateIssuanceFailed  = "IssuanceFailed"
-	ReasonCertificateIssuanceWaiting = "IssuanceWaiting"
+	ReasonCertificateIssuanceFailed  = "CertificateIssuanceFailed"
+	ReasonCertificateIssuanceWaiting = "CertificateIssuanceWaiting"
 )
 
 // factCertificateIssuance links a Certificate's Issue to the object its
@@ -51,7 +51,7 @@ func detectCertificateIssues(p Provider, f Filters, gvr schema.GroupVersionResou
 		explained := false
 		if u.GetDeletionTimestamp() == nil {
 			why, explained = chain.explain(u)
-			if !why.Failed && !why.IssuerMissing && firstIssuanceInProgress(u, condition, now) && !missedByAnIssue(found, u) {
+			if !why.Failed && !why.IssuerMissing && firstIssuanceInProgress(u, condition, now) && !missedByAnIssue(found, u, f) {
 				continue
 			}
 		}
@@ -79,13 +79,19 @@ func detectCertificateIssues(p Provider, f Filters, gvr schema.GroupVersionResou
 	return out
 }
 
-// missedByAnIssue reports whether an Issue already names the Certificate's
-// missing Secret, such as that of a Pod or an Ingress. On its own that Issue
-// advises creating the Secret by hand; the Certificate's tells the real cause.
-func missedByAnIssue(found []Issue, u *unstructured.Unstructured) bool {
+// missedByAnIssue reports whether an Issue the caller will see already names
+// the Certificate's missing Secret, such as that of a Pod or an Ingress. On its
+// own that Issue advises creating the Secret by hand; the Certificate's tells
+// the real cause. An Issue withheld from the caller doesn't count: the
+// Certificate's early Issue would give it away.
+func missedByAnIssue(found []Issue, u *unstructured.Unstructured, f Filters) bool {
 	secret, _, _ := unstructured.NestedString(u.Object, "spec", "secretName")
 	return slices.ContainsFunc(found, func(i Issue) bool {
-		return i.Namespace == u.GetNamespace() && symptomNamesSecret(i, secret)
+		if i.Namespace != u.GetNamespace() || !symptomNamesSecret(i, secret) {
+			return false
+		}
+		shown := applyCallerAccess([]Issue{i}, f, nil)
+		return len(shown) == 1 && symptomNamesSecret(shown[0], secret)
 	})
 }
 

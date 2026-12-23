@@ -201,10 +201,7 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	// RBAC gating on the underlying resource, and dedup that compares child
 	// symptoms against parent rollups across member pods — both need the flat
 	// rows, so they run BEFORE grouping and BEFORE the public filters.
-	out = applyClusterScopedAccess(out, f)
-	out = applySubjectAccess(out, f.CanReadSubject)
-	out = applyOwnerAccess(out, f)
-	out = applyEvidenceAccess(out, f.CanReadEvidence, f.AllowUnfilteredEvidence, f.OnEvidenceWithheld)
+	out = applyCallerAccess(out, f, f.OnEvidenceWithheld)
 	out = redactUnreadableRelatedRefs(out, f.CanReadRelated)
 	out = foldCertificateRequests(out)
 	out = dedupePodSchedulingOverProblem(out)
@@ -247,6 +244,15 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	stats.Unchecked = unchecked.list()
 	stats.schedulingAvailability = schedulingAvailability
 	return out, stats
+}
+
+// applyCallerAccess drops the rows the caller may not see and reduces those
+// they may see only in part.
+func applyCallerAccess(list []Issue, f Filters, onWithheld func(Issue)) []Issue {
+	list = applyClusterScopedAccess(list, f)
+	list = applySubjectAccess(list, f.CanReadSubject)
+	list = applyOwnerAccess(list, f)
+	return applyEvidenceAccess(list, f.CanReadEvidence, f.AllowUnfilteredEvidence, onWithheld)
 }
 
 // MergeExternalIssues adds already-shaped issue rows from handler-owned data

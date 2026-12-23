@@ -17,7 +17,7 @@ export function isFirstCertificateIssuance(cert: any): boolean {
   const issuing = conditions.find((c: any) => c.type === 'Issuing')
   return ready?.status === 'False' && ready.reason === 'DoesNotExist' && issuing?.status !== 'False'
     && !revision && !failedIssuanceAttempts && !lastFailureTime
-    && Date.now() - Date.parse((issuing ?? ready).lastTransitionTime) < FIRST_ISSUANCE_GRACE_MS
+    && Date.now() - Date.parse(issuing?.lastTransitionTime || ready.lastTransitionTime) < FIRST_ISSUANCE_GRACE_MS
 }
 
 export function getCertificateStatus(cert: any): StatusBadge {

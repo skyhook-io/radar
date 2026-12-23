@@ -186,7 +186,19 @@ func TestCertificateIssueNamesWhereIssuanceStopped(t *testing.T) {
 		{name: "challenge errored, order still pending", issuing: "True", build: func(c *certChain) {
 			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
 			c.challenge(o, "ch-a", "a.example.com", "errored", "unexpected non-ACME API error: timeout", false)
-		}, reason: ReasonCertificateIssuanceFailed, blocker: "Challenge/ch-a", want: []string{"non-ACME API error: timeout"}, action: `delete CertificateRequest "web-1"`},
+		}, reason: ReasonCertificateIssuanceFailed, blocker: "Challenge/ch-a", want: []string{"non-ACME API error: timeout"}, action: `Fix what is reported. If the Order stays "pending" for more than a few minutes, cert-manager won't retry on its own: delete CertificateRequest "web-1"`},
+		{name: "challenge invalid, order still pending", issuing: "True", build: func(c *certChain) {
+			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
+			c.challenge(o, "ch-a", "a.example.com", "invalid", "404 from a.example.com", true)
+		}, reason: ReasonCertificateIssuanceFailed, blocker: "Challenge/ch-a", want: []string{"404 from"}, action: `(the full path ends with the spec.token of Challenge "ch-a"). If the Order stays "pending"`},
+		{name: "challenge rate limited, order still pending", issuing: "True", build: func(c *certChain) {
+			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
+			c.challenge(o, "ch-a", "a.example.com", "errored", "429 urn:ietf:params:acme:error:rateLimited: slow down", false)
+		}, reason: ReasonCertificateIssuanceFailed, blocker: "Challenge/ch-a", want: []string{"slow down"}, action: "Retrying before the rate limit ends fails again and makes the wait longer. If the Order is still \"pending\" after it ends, delete"},
+		{name: "challenge errored, order finalizing", issuing: "True", build: func(c *certChain) {
+			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "processing", "")
+			c.challenge(o, "ch-a", "a.example.com", "errored", "context deadline exceeded", true)
+		}, reason: ReasonCertificateIssuanceWaiting, blocker: "Order/web-1-order", want: []string{"domain checks passed"}, not: []string{"deadline"}, action: "Read the events of Order"},
 		{name: "challenge waiting", issuing: "True", build: func(c *certChain) {
 			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
 			c.challenge(o, "ch-a", "a.example.com", "pending", "", true)
@@ -411,6 +423,8 @@ func TestCertificateFirstIssuanceExplainsAMissingSecret(t *testing.T) {
 	missing := func(kind, namespace, secret string) k8s.Detection {
 		return k8s.Detection{Kind: kind, Namespace: namespace, Name: "web", Severity: "warning", Reason: "Missing Secret", Message: `references Secret "` + secret + `" which does not exist`}
 	}
+	withheld := missing("Canary", "shop", "web-tls")
+	withheld.RequiredReads = []EvidenceRead{{Resource: "secrets", Namespace: "shop", Verb: "list"}}
 	for _, tc := range []struct {
 		name string
 		row  k8s.Detection
@@ -420,6 +434,7 @@ func TestCertificateFirstIssuanceExplainsAMissingSecret(t *testing.T) {
 		{"ingress", missing("Ingress", "shop", "web-tls"), true},
 		{"another secret", missing("Pod", "shop", "other"), false},
 		{"another namespace", missing("Pod", "blog", "web-tls"), false},
+		{"withheld from the caller", withheld, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCertChain("True", time.Minute)
@@ -428,10 +443,10 @@ func TestCertificateFirstIssuanceExplainsAMissingSecret(t *testing.T) {
 			p := c.provider()
 			p.missingRefs = []k8s.Detection{tc.row}
 			p.secretProducer = map[string]secretProducerResult{"shop/web": {name: "web-tls", pods: []Ref{{Kind: "Pod", Namespace: "shop", Name: "web"}}}}
-			f := certFilters()
+			f := certFilters("secrets")
 			f.Grouped = true
 			all := Compose(p, f)
-			if (len(all) == 2) != tc.want {
+			if slices.ContainsFunc(all, func(i Issue) bool { return i.Kind == "Certificate" }) != tc.want {
 				t.Fatalf("want the Certificate's Issue %v, got %+v", tc.want, all)
 			}
 			for _, i := range all {

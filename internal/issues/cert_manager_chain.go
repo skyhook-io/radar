@@ -227,7 +227,7 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 		out.Message = withReport("An approval policy denied this certificate", denied.Message)
 		// A retry can fail on the old denial before cert-manager replaces the
 		// request, so after a policy change it has to go first.
-		out.Action = fmt.Sprintf("Change the Certificate to meet the policy, and cert-manager tries again right away. If you change the policy instead, delete CertificateRequest %q, then run: %s", req.GetName(), renewCommand(cert))
+		out.Action = fmt.Sprintf("Change the Certificate to meet the policy, and cert-manager tries again right away. If you change the policy instead, delete CertificateRequest %q, then %s", req.GetName(), renewStep(cert))
 		return out, true
 	}
 	if invalid, _ := conditions.Find(req, "InvalidRequest"); invalid.Status == "True" {
@@ -353,11 +353,11 @@ func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, 
 	}
 	orderFailed := acmeFailed(state)
 	if len(open) > 0 {
-		if chState, _, _ := unstructured.NestedString(open[0].Object, "status", "state"); acmeFailed(chState) {
-			c.explainChallenge(cert, open, true, out)
-			if !orderFailed {
-				out.Action = fmt.Sprintf("Fix what is reported. If the Order stays %q for more than a few minutes, cert-manager won't retry on its own: delete CertificateRequest %q to start a new attempt.", cmp.Or(state, "pending"), out.Attempt[0].Name)
-			}
+		chState, _, _ := unstructured.NestedString(open[0].Object, "status", "state")
+		// cert-manager can give up on a domain check that the certificate
+		// authority still accepts; the Order then moves on without it.
+		if acmeFailed(chState) && state != "ready" && state != "processing" {
+			c.explainChallenge(cert, open, state, out)
 			return true
 		}
 	}
@@ -371,7 +371,7 @@ func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, 
 		issuerNote = issuerGapNote(gap, ref, cert)
 	}
 	if len(open) > 0 && (state == "pending" || state == "") {
-		c.explainChallenge(cert, open, false, out)
+		c.explainChallenge(cert, open, state, out)
 		return true
 	}
 	reason, _, _ := unstructured.NestedString(order.Object, "status", "reason")
@@ -405,7 +405,7 @@ func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, 
 	return true
 }
 
-func (c *certManagerChain) explainChallenge(cert *unstructured.Unstructured, open []*unstructured.Unstructured, failed bool, out *issuanceExplanation) {
+func (c *certManagerChain) explainChallenge(cert *unstructured.Unstructured, open []*unstructured.Unstructured, orderState string, out *issuanceExplanation) {
 	ch := open[0]
 	domain, _, _ := unstructured.NestedString(ch.Object, "spec", "dnsName")
 	checkedDomain := domain
@@ -416,19 +416,26 @@ func (c *certManagerChain) explainChallenge(cert *unstructured.Unstructured, ope
 	reason, _, _ := unstructured.NestedString(ch.Object, "status", "reason")
 	presented, _, _ := unstructured.NestedBool(ch.Object, "status", "presented")
 	out.Blocker = chainRef(ch, configrefs.CertManagerACMEGroup, "Challenge")
-	out.Failed = failed
+	state, _, _ := unstructured.NestedString(ch.Object, "status", "state")
+	out.Failed = acmeFailed(state)
 
 	fix := "Fix what is reported"
-	switch method {
-	case "HTTP-01":
-		fix = fmt.Sprintf("Make sure %s resolves to this cluster in public DNS and http://%s/.well-known/acme-challenge/ is reachable on port 80, both from the internet and from the cert-manager Pod", checkedDomain, checkedDomain)
-	case "DNS-01":
+	switch {
+	case state == "errored":
+		// The check itself couldn't run; the domain may be set up correctly.
+	case method == "HTTP-01":
+		fix = fmt.Sprintf("Make sure %s resolves to this cluster in public DNS and that requests under http://%s/.well-known/acme-challenge/ reach this cluster on port 80, both from the internet and from the cert-manager Pod (the full path ends with the spec.token of Challenge %q)", checkedDomain, checkedDomain, ch.GetName())
+	case method == "DNS-01":
 		fix = fmt.Sprintf("Make sure cert-manager can create the TXT record _acme-challenge.%s and that public DNS returns it", checkedDomain)
 	}
 	switch {
-	case failed:
+	case out.Failed:
+		retry := retryAdvice(cert, reason)
+		if !acmeFailed(orderState) {
+			retry = stalledOrderAdvice(cmp.Or(orderState, "pending"), out.Attempt[0].Name, reason)
+		}
 		out.Message = withReport(fmt.Sprintf("The domain check for %s failed", domain), reason)
-		out.Action = fix + ". " + retryAdvice(cert, reason)
+		out.Action = fix + ". " + retry
 	case reason == "":
 		out.Message = fmt.Sprintf("The domain check for %s hasn't finished, and cert-manager gives no reason.", domain)
 		out.Action = fmt.Sprintf("Read the events of Challenge %q and the cert-manager controller's logs.", ch.GetName())
@@ -520,14 +527,30 @@ func issuerGapNote(gap chainGap, ref issuerRef, cert *unstructured.Unstructured)
 // retryAdvice doesn't name a time: how long cert-manager waits after a
 // failure is configurable.
 func retryAdvice(cert *unstructured.Unstructured, reported string) string {
-	if strings.Contains(reported, "rateLimited") {
-		return "cert-manager retries on its own, by default after an hour and then less often. Retrying before the rate limit ends fails again and makes the wait longer."
+	if rateLimited(reported) {
+		return "cert-manager retries on its own, by default after an hour and then less often. " + rateLimitNote
 	}
-	return "cert-manager retries on its own, by default after an hour and then less often; to retry now, run: " + renewCommand(cert)
+	return "cert-manager retries on its own, by default after an hour and then less often; to retry now, " + renewStep(cert)
 }
 
-func renewCommand(cert *unstructured.Unstructured) string {
-	return fmt.Sprintf("cmctl renew %s -n %s", cert.GetName(), cert.GetNamespace())
+// stalledOrderAdvice is for a failed domain check whose Order hasn't failed:
+// cert-manager retries only once the Order has.
+func stalledOrderAdvice(state, request, reported string) string {
+	restart := fmt.Sprintf("delete CertificateRequest %q to start a new attempt.", request)
+	if rateLimited(reported) {
+		return rateLimitNote + fmt.Sprintf(" If the Order is still %q after it ends, ", state) + restart
+	}
+	return fmt.Sprintf("If the Order stays %q for more than a few minutes, cert-manager won't retry on its own: ", state) + restart
+}
+
+const rateLimitNote = "Retrying before the rate limit ends fails again and makes the wait longer."
+
+func rateLimited(reported string) bool {
+	return strings.Contains(reported, "rateLimited")
+}
+
+func renewStep(cert *unstructured.Unstructured) string {
+	return fmt.Sprintf("run this against the certificate's cluster: cmctl renew %s -n %s", cert.GetName(), cert.GetNamespace())
 }
 
 // withReport ends a sentence with what the controller reported.

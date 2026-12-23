@@ -1,6 +1,6 @@
 import { ShoppingCart, AlertTriangle, Globe, Shield } from 'lucide-react'
 import { clsx } from 'clsx'
-import { Section, PropertyList, Property, ConditionsSection } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { BADGE_INACTIVE } from '../../../utils/badge-colors'
 
 function getOrderStateBadge(state: string): { color: string; text: string } {
@@ -32,11 +32,12 @@ export function OrderRenderer({ data }: { data: any }) {
   const authorizations = status.authorizations || []
 
   const isError = state === 'invalid' || state === 'expired' || state === 'errored'
+  const showAlert = !useOperationalIssuesShown() && isError
 
   return (
     <>
       {/* Problem detection alert */}
-      {isError && (
+      {showAlert && (
         <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-lg">
           <div className="flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-red-400 mt-0.5 shrink-0" />
@@ -61,6 +62,7 @@ export function OrderRenderer({ data }: { data: any }) {
               </span>
             }
           />
+          {status.reason && !showAlert && <Property label="Reason" value={status.reason} />}
           {status.url && <Property label="ACME URL" value={status.url} />}
         </PropertyList>
       </Section>

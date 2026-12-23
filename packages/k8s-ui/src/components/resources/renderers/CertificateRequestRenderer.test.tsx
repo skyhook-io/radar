@@ -3,6 +3,7 @@ import { renderToString } from 'react-dom/server'
 import { CertificateRenderer } from './CertificateRenderer'
 import { CertificateRequestRenderer } from './CertificateRequestRenderer'
 import { OrderRenderer } from './OrderRenderer'
+import { ChallengeRenderer } from './ChallengeRenderer'
 import { CertificateCell } from './certmanager-cells'
 import { getCertificateRequestStatus } from '../resource-utils-certmanager'
 import { getResourceStatus } from '../../shared/ResourceRendererDispatch'
@@ -45,6 +46,15 @@ it('shows an Order issuer without a kind as an Issuer', () => {
   expect(html).not.toContain('ClusterIssuer')
 })
 
+it.each([['Order', OrderRenderer], ['Challenge', ChallengeRenderer]])('shows a failed %s once, and keeps its reason beside an Issue', (kind, Renderer) => {
+  const page = <Renderer data={{ metadata: { name: 'x' }, spec: {}, status: { state: 'invalid', reason: '404 from the domain' } }} />
+  const alone = renderToString(page)
+  const withIssue = renderToString(<OperationalIssuesShownContext.Provider value={true}>{page}</OperationalIssuesShownContext.Provider>)
+  expect(alone).toContain(`${kind} <!-- -->Invalid`)
+  expect(withIssue).not.toContain(`${kind} <!-- -->Invalid`)
+  for (const html of [alone, withIssue]) expect(html.split('404 from the domain').length).toBe(2)
+})
+
 describe('Certificate readiness', () => {
   const certificate = (status: object = {}, issuing = 'True', minutes = 1) => ({
     apiVersion: 'cert-manager.io/v1',
@@ -82,6 +92,12 @@ describe('Certificate readiness', () => {
     expect(html).not.toContain('Certificate is being issued')
     expect(header(data)).toMatchObject({ text: 'Not Ready', level: 'unhealthy' })
     expect(cell(data)).toContain('Not Ready')
+  })
+
+  it('is timed from Ready when Issuing has no time', () => {
+    const data = certificate()
+    delete (data.status.conditions[1] as { lastTransitionTime?: string }).lastTransitionTime
+    expect(header(data)).toMatchObject({ text: 'Issuing' })
   })
 
   it('gives way to an Issue', () => {
