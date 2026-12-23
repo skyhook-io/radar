@@ -26,7 +26,7 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
 
   const controllerError = activeCondition(pvc, 'ControllerResizeError')
   const nodeError = activeCondition(pvc, 'NodeResizeError')
-  const growing: PVCChange = { label: 'Growing the volume', severity: 'info' }
+  const growing: PVCChange = { label: 'Growing the volume', severity: 'info', note: "If this lasts more than a few minutes, the claim's events may say why." }
   const waitingForNode: PVCChange = { label: 'Waiting for the node', severity: 'info', note: "Finishes once a running Pod uses this claim, usually within a minute or two. If it doesn't, start or restart the Pod." }
   const nodeFailed: PVCChange = { label: 'Failed on the node', severity: 'error', note: 'Pods may still see the old size. If this keeps failing, restart the Pod that uses this claim.', failure: nodeError }
 
@@ -97,12 +97,13 @@ export function getPVCClassChange(pvc: any): PVCChange | undefined {
     if (!state || !error) return undefined
     return { label: 'Change cancelled', severity: 'neutral', note: 'The request was removed. The error under Conditions is an old one.' }
   }
+  if (state === 'Infeasible' && target === requested) {
+    const instead = !current ? ', or clear the class on this claim' : current !== requested ? `, or go back to ${current}` : ''
+    return { label: 'Rejected by the storage driver', severity: 'error', note: `Choose another class${instead}.`, failure: error }
+  }
   if (requested === current) return undefined
   if (state === 'Pending') {
     return { label: "Can't start yet", severity: 'warning', note: `Usually this means no VolumeAttributesClass named ${requested} exists. Create it or fix the name.` }
-  }
-  if (state === 'Infeasible' && target === requested) {
-    return { label: 'Rejected by the storage driver', severity: 'error', note: current ? `Choose another class, or go back to ${current}.` : 'Choose another class, or clear the class on this claim.', failure: error }
   }
   return { label: 'Not started', severity: 'neutral', note: 'No storage controller has picked this up yet. If that lasts more than a few minutes, the storage driver may not support changing classes.' }
 }

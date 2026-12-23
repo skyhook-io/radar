@@ -2127,8 +2127,8 @@ func pvcErrorIsCurrent(pvc *corev1.PersistentVolumeClaim, cond corev1.Persistent
 			// InvalidArgument on this attempt would have made the status Infeasible.
 			return cond.Reason != "InvalidArgument"
 		case corev1.PersistentVolumeClaimModifyVolumeInfeasible:
-			requested, inUse := pvc.Spec.VolumeAttributesClassName, pvc.Status.CurrentVolumeAttributesClassName
-			return requested != nil && *requested == change.TargetVolumeAttributesClassName && (inUse == nil || *inUse != *requested)
+			requested := pvc.Spec.VolumeAttributesClassName
+			return requested != nil && *requested == change.TargetVolumeAttributesClassName
 		}
 		return true
 	}

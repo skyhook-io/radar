@@ -430,7 +430,7 @@
           "currentVolumeAttributesClassName": "bad"
         }
       },
-      "failing": ""
+      "failing": "ModifyVolumeError"
     },
     {
       "name": "class change failing",

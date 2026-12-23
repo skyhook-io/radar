@@ -52,6 +52,10 @@ describe('getPVCResize', () => {
     expect(change?.failure).toBeUndefined()
   })
 
+  it('points to events while growing, because a driver that times out leaves nothing on the claim', () => {
+    expect(getPVCResize(claim({ stage: 'ControllerResizeInProgress', conditions: [on('Resizing')] }))?.note).toContain('events')
+  })
+
   it('says how far the request can be lowered only when the controller stage failed', () => {
     expect(getPVCResize(claim({ stage: 'ControllerResizeInProgress', conditions: [controllerError] }))?.note).toContain('keep it above 2Gi')
     expect(getPVCResize(claim({ stage: 'ControllerResizeInfeasible', conditions: [controllerError] }))?.note).toContain('keep it above 2Gi')
@@ -94,6 +98,7 @@ describe('getPVCClassChange', () => {
     ['failed, no code reported', { requested: 'gold', state: 'InProgress', target: 'gold', error: true }, 'Change failed', 'error', 'choose another class'],
     ['failed after the class was removed', { state: 'InProgress', target: 'silver', error: 'Internal' }, 'Change failed', 'error', 'earlier change to silver'],
     ['rejected', { requested: 'bad', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'clear the class on this claim'],
+    ['the class in use is rejected', { requested: 'gold', current: 'gold', state: 'Infeasible', target: 'gold', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'Choose another class.'],
     ['rejected while another class is in use', { requested: 'bad', current: 'gold', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'go back to gold'],
     ['removed after a rejection', { state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Change cancelled', 'neutral', 'is an old one'],
     ['removed while waiting, after a rejection', { state: 'Pending', target: 'bad', error: 'InvalidArgument' }, 'Change cancelled', 'neutral', 'is an old one'],
