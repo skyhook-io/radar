@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { getGenericResourceStatus } from './generic-status'
 import { getCellFilterValue } from './resource-utils'
 import { resourceToYaml } from '../../utils/yaml'
-import { getVolumeAttachmentColumnValue, getVolumeAttachmentError, getVolumeAttachmentSearchFields, getVolumeAttachmentStatus } from './resource-utils-volumeattachment'
+import { getVolumeAttachmentColumnValue, getVolumeAttachmentError, getVolumeAttachmentSearchFields, getVolumeAttachmentSortValue, getVolumeAttachmentStatus } from './resource-utils-volumeattachment'
 import { VolumeAttachmentDeleteNotice } from '../ui/VolumeAttachmentDeleteNotice'
 import { VolumeAttachmentRenderer } from './renderers/VolumeAttachmentRenderer'
 
@@ -37,6 +37,7 @@ describe('getVolumeAttachmentStatus', () => {
     expect(getVolumeAttachmentError(d)?.message).toBe(reason)
     const generic = getGenericResourceStatus(d)
     expect([generic?.text, generic?.reason]).toEqual([text, reason])
+    expect(getVolumeAttachmentSortValue(d, 'status')).toBeGreaterThanOrEqual(0)
   })
 })
 
@@ -73,6 +74,7 @@ describe('VolumeAttachmentRenderer', () => {
     expect(html).toMatch(/<button[^>]*>[^<]*(<[^>]*>)*node-1/)
     expect(html).toContain('Driver metadata (1)')
     expect(html).toContain('/dev/xvdaa')
+    expect(html).toContain('Attached doesn&#x27;t mean the node is up.')
     expect(html).not.toContain('Radar hides these values')
     expect(html).not.toContain('>Yes<')
     expect(html).not.toContain('failed')
@@ -90,6 +92,7 @@ describe('VolumeAttachmentRenderer', () => {
     expect(attach).toContain('Last attach attempt failed, ')
     expect(attach).toContain('pv-1&quot; not found')
     expect(attach).toContain('ebs.csi.aws.com retries while its controller runs.')
+    expect(attach).toContain('controller Pod, often in kube-system')
     expect(attach).toContain('Attach requested')
     const detach = render(d => { startDetach(d); d.status.detachError = failure })
     expect(detach).toContain('Last detach attempt failed, ')
@@ -100,19 +103,21 @@ describe('VolumeAttachmentRenderer', () => {
     expect(attached).toContain('Last attach attempt failed, ')
     expect(attached).toContain('Kubernetes still counts the volume as attached, but the driver may not.')
     expect(attached).not.toContain('retries')
+    expect(attached).not.toContain('mean the node is up')
   })
   it('does not call a pending attach a failure', () => {
     const html = render(d => { d.status = { attached: false } })
     expect(html).toContain('Not attached yet')
     expect(html).toContain('reported a result yet.')
-    expect(html).toContain('check that its controller runs.')
+    expect(html).toContain('controller Pod runs, often in kube-system.')
+    expect(html).not.toContain('mean the node is up')
     expect(html).not.toContain('Force delete')
     expect(html).not.toContain('failed')
   })
   it('warns about force delete when a detach has no reported error', () => {
     const html = render(d => { startDetach(d); d.status = { attached: false, attachError: failure } })
     expect(html).toContain('Detaching')
-    expect(html).toContain('Not confirmed')
+    expect(html).toContain('Never confirmed by the driver')
     expect(html).toContain('Last attach error')
     expect(html).toContain('pv-1&quot; not found')
     expect(html).toContain('Force delete removes only this record')
@@ -123,8 +128,8 @@ describe('VolumeAttachmentRenderer', () => {
     expect(html).toContain('Last detach error')
     expect(html).not.toContain('attempt failed')
     expect(html).toContain('Deletion requested')
-    expect(html).not.toContain('controller runs')
-    expect(html).not.toContain('Not confirmed')
+    expect(html).not.toContain('controller Pod')
+    expect(html).not.toContain('Never confirmed')
   })
 })
 

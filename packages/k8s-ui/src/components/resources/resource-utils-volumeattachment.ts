@@ -55,6 +55,14 @@ export function getVolumeAttachmentColumnValue(data: any, column: string): strin
   }
 }
 
+const STATUS_BY_URGENCY = ['Attach failed', 'Detach failed', 'Attached, error', 'Detaching', 'Deleting', 'Not attached yet', 'Not reported', 'Attached']
+
+/** Status sorts by urgency, so what needs a look comes first. */
+export function getVolumeAttachmentSortValue(data: any, column: string): string | number | undefined {
+  const value = getVolumeAttachmentColumnValue(data, column)
+  return column === 'status' && value !== undefined ? STATUS_BY_URGENCY.indexOf(value) : value
+}
+
 /** What a plain list search matches besides the name, which is a hash. Empty for other kinds. */
 export function getVolumeAttachmentSearchFields(data: any): string[] {
   if (!isVolumeAttachment(data)) return []

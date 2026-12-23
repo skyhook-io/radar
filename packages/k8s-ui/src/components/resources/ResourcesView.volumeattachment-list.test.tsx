@@ -25,7 +25,7 @@ let root: ReturnType<typeof createRoot>
 let host: HTMLDivElement
 afterEach(() => { act(() => root?.unmount()); host?.remove(); localStorage.clear(); window.history.replaceState(null, '', '/') })
 
-function firstMatch(search: string, regex = false): string | undefined {
+function show(data: any[], search = '', regex = false) {
   const selected = vi.fn()
   const locationSearch = `?apiGroup=${group}&search=${encodeURIComponent(search)}${regex ? '&regex=true' : ''}`
   window.history.replaceState(null, '', `/resources/volumeattachments${locationSearch}`)
@@ -33,17 +33,18 @@ function firstMatch(search: string, regex = false): string | undefined {
   act(() => root.render(<KeyboardShortcutProvider><ResourcesView
     namespaces={[]}
     apiResources={[kind]}
-    resourceCounts={{ VolumeAttachment: 2 }}
-    selectedKindQuery={{ isLoading: false, data: [kept, skipped], resourceName: 'volumeattachments', group }}
+    resourceCounts={{ VolumeAttachment: data.length }}
+    selectedKindQuery={{ isLoading: false, data, resourceName: 'volumeattachments', group }}
     locationPathname="/resources/volumeattachments"
     locationSearch={locationSearch}
     onNavigate={() => {}}
     onResourceClick={selected}
   /></KeyboardShortcutProvider>))
-  act(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })))
-  act(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
-  return selected.mock.calls[0]?.[0].name
+  const press = (key: string) => act(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })))
+  return { names: () => data.map(() => { press('j'); press('Enter'); return selected.mock.lastCall?.[0].name }) }
 }
+
+const firstMatch = (search: string, regex = false) => show([kept, skipped], search, regex).names()[0]
 
 describe('VolumeAttachment list search', () => {
   it('finds an attachment by its volume', () => {
@@ -54,5 +55,28 @@ describe('VolumeAttachment list search', () => {
   })
   it('keeps regex on names, so a pattern can leave an attachment out', () => {
     expect(firstMatch('^(?!csi-a-skip$).+$', true)).toBe(kept.metadata.name)
+  })
+})
+
+describe('VolumeAttachment list order', () => {
+  const failure = { message: 'not found' }
+  const rows = [
+    { ...attachment('a', 'pv-3', 'node-2'), status: { attached: true } },
+    { ...attachment('b', 'pv-1', 'node-3'), status: { attached: false } },
+    { ...attachment('c', 'pv-4', 'node-1'), status: { attached: true, attachError: failure } },
+    { ...attachment('d', 'pv-2', 'node-4'), status: { attached: false, attachError: failure } },
+  ]
+  const sortedBy = (column: string) => {
+    const list = show(rows)
+    act(() => host.querySelector<HTMLElement>(`th[data-column-key="${column}"]`)!.click())
+    return list.names().join('')
+  }
+  it('puts what needs a look first when sorted by status', () => {
+    expect(sortedBy('status')).toBe('dcba')
+  })
+  it('sorts by volume and by node', () => {
+    expect(sortedBy('volume')).toBe('bdac')
+    act(() => root.unmount()); host.remove(); localStorage.clear()
+    expect(sortedBy('node')).toBe('cabd')
   })
 })

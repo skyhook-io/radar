@@ -17,7 +17,7 @@ export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNa
   const stillAttached = attached === true && !deletedAt
   const detaching = !!deletedAt && isHeldByAttacher(data)
   const forceDelete = 'Force delete removes only this record; the disk can stay attached to the node.'
-  const retries = `${spec.attacher} retries while its controller runs. If the error doesn't say what to fix, check that controller's logs. Some cloud providers run it outside the cluster.`
+  const retries = `${spec.attacher} retries while its controller runs. If the error doesn't say what to fix, look for the driver's controller Pod, often in kube-system, and read the logs of its csi-attacher container. Some cloud providers run it outside the cluster.`
   const metadata = Object.entries(data.status?.attachmentMetadata ?? {})
   return <>
     {error && <AlertBanner
@@ -29,7 +29,7 @@ export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNa
     <Section title="Volume Attachment" icon={HardDrive} defaultExpanded>
       <PropertyList>
         <Property label="Status" value={<Badge severity={healthToSeverity(state.level)}>{state.text}</Badge>} />
-        {detaching && <Property label="Attached" value={attached === true ? 'Yes' : 'Not confirmed'} />}
+        {detaching && <Property label="Attached" value={attached === true ? 'Yes' : 'Never confirmed by the driver'} />}
         {deletedAt && data.status?.attachError?.message && <Property label="Last attach error" value={data.status.attachError.message} />}
         {deletedAt && !detaching && data.status?.detachError?.message && <Property label="Last detach error" value={data.status.detachError.message} />}
         <Property label="Volume" value={volume ? <ResourceLink kind="persistentvolumes" name={volume} onNavigate={onNavigate} /> : 'Inline volume'} />
@@ -41,8 +41,9 @@ export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNa
       {!error && (deletedAt || attached === false) && <p className="mt-3 text-xs text-theme-text-tertiary">
         {deletedAt && !detaching
           ? "The storage driver doesn't hold this record any more, or never did. Something else does: see the finalizers in the YAML."
-          : <>{detaching ? "The storage driver hasn't reported an error." : "The storage driver hasn't reported a result yet."} If this takes more than a few minutes, check that its controller runs.{detaching && ` ${forceDelete}`}</>}
+          : <>{detaching ? "The storage driver hasn't reported an error." : "The storage driver hasn't reported a result yet."} If this takes more than a few minutes, check that the driver's controller Pod runs, often in kube-system.{detaching && ` ${forceDelete}`}</>}
       </p>}
+      {!error && stillAttached && <p className="mt-3 text-xs text-theme-text-tertiary">Attached doesn't mean the node is up. If a Pod on another node waits for this volume, check this node first.</p>}
     </Section>
     {metadata.length > 0 && <Section title={`Driver metadata (${metadata.length})`} icon={Database} defaultExpanded={false}>
       <PropertyList>
