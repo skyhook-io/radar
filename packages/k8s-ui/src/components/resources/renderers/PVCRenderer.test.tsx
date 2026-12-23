@@ -128,7 +128,7 @@ describe('PVCRenderer', () => {
   it('shows the requested class with the current one while they differ', () => {
     const rejected = render({ volumeAttributesClassName: 'bad' }, { modifyVolumeStatus: { status: 'Infeasible', targetVolumeAttributesClassName: 'bad' } })
     expect(rejected).toContain('In use: none')
-    expect(rejected).toContain('Kubernetes gave no reason.')
+    expect(rejected).toContain('See Conditions for the reason.')
     const settled = render({ volumeAttributesClassName: 'gold' }, { currentVolumeAttributesClassName: 'gold' })
     expect(settled).toContain('gold')
     expect(settled).not.toContain('In use:')
@@ -138,6 +138,8 @@ describe('PVCRenderer', () => {
     const running = { allocatedResources: { storage: '4Gi' }, allocatedResourceStatuses: { storage: 'NodeResizePending' } }
     expect(render(grow, running)).toContain('Resizing To')
     expect(render({ resources: { requests: { storage: '4Gi' } } }, running)).not.toContain('Resizing To')
+    // Left from an earlier resize that the driver rounded up; the new one has not started.
+    expect(render(grow, { allocatedResources: { storage: '1500Mi' } })).not.toContain('Resizing To')
   })
 
   it('adds no rows to a settled claim', () => {

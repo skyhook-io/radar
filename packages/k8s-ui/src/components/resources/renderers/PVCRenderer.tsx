@@ -49,7 +49,7 @@ function ChangeState({ change }: { change: PVCChange }) {
 
 function ChangeFailedBanner({ title, change }: { title: string; change?: PVCChange }) {
   if (change?.severity !== 'error') return null
-  return <AlertBanner variant="error" title={title} message={change.failure?.message || 'Kubernetes gave no reason.'} />
+  return <AlertBanner variant="error" title={title} message={change.failure?.message || 'See Conditions for the reason.'} />
 }
 
 export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProps) {
@@ -128,7 +128,7 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
           />
           <Property label="Capacity" value={status.capacity?.storage} />
           <Property label="Requested" value={spec.resources?.requests?.storage} />
-          {resize && allocated && !resourceQuantitiesEqual(allocated, status.capacity?.storage) && !resourceQuantitiesEqual(allocated, spec.resources?.requests?.storage) && (
+          {status.allocatedResourceStatuses?.storage && allocated && !resourceQuantitiesEqual(allocated, spec.resources?.requests?.storage) && (
             <Property
               label={
                 <Tooltip content="The size the current resize is working towards, when it differs from the request. Storage quota counts the larger of the two." position="right">

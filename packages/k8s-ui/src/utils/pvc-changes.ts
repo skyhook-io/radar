@@ -86,7 +86,7 @@ export function getPVCClassChange(pvc: any): PVCChange | undefined {
     return {
       label: 'Change failed',
       severity: 'error',
-      note: earlier ? `This is the earlier change to ${earlier}. Kubernetes keeps trying it.` : `This may clear on its own. If it doesn't, choose another class. ${SEE_ERROR}`,
+      note: earlier ? `This is the earlier change to ${earlier}. ${SEE_ERROR}` : `This may clear on its own. If it doesn't, choose another class. ${SEE_ERROR}`,
       failure: error,
     }
   }
