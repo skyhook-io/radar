@@ -38,6 +38,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.74.0
+	github.com/prometheus/prometheus v0.316.0
 	github.com/skyhook-io/radar/pkg v0.0.0
 	github.com/skyhook-io/redact v0.2.0
 	github.com/wailsapp/wails/v2 v2.17.1
@@ -51,7 +52,7 @@ require (
 	golang.org/x/time v0.16.0
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
-	helm.sh/helm/v3 v3.22.1
+	helm.sh/helm/v3 v3.22.2
 	k8s.io/api v0.37.4
 	k8s.io/apiextensions-apiserver v0.37.4
 	k8s.io/apimachinery v0.37.4
@@ -179,7 +180,6 @@ require (
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect
 	github.com/prometheus/procfs v0.22.0 // indirect
-	github.com/prometheus/prometheus v0.316.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/robfig/cron v1.2.0 // indirect
