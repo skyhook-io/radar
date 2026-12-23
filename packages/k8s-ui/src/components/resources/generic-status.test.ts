@@ -1,7 +1,40 @@
 import { describe, expect, it } from 'vitest'
-import { getGenericResourceStatus } from './generic-status'
+import vectors from '../../../../../pkg/conditions/testdata/generic_status.json'
+import { COMPLETED_REASONS, FAILING_WHEN_FALSE, FAILING_WHEN_TRUE, IN_PROGRESS_REASONS, getGenericResourceStatus } from './generic-status'
 
 const withStatus = (status: any) => ({ status })
+
+describe('a paused Crossplane object whose spec suspends', () => {
+  it('keeps a failure the pause does not explain', () => {
+    expect(getGenericResourceStatus({
+      metadata: { annotations: { 'crossplane.io/paused': 'true' } },
+      spec: { suspend: true },
+      status: { conditions: [
+        { type: 'Synced', status: 'False', reason: 'ReconcilePaused' },
+        { type: 'Ready', status: 'False', reason: 'Unavailable' },
+      ] },
+    })).toMatchObject({ text: 'Unavailable', tone: 'unhealthy' })
+  })
+})
+
+describe('vectors shared with Issues and the MCP summarizer', () => {
+  it('uses the same vocabulary as pkg/conditions', () => {
+    expect(FAILING_WHEN_FALSE).toEqual(vectors.failingWhenFalse)
+    expect(FAILING_WHEN_TRUE).toEqual(vectors.failingWhenTrue)
+    expect([...COMPLETED_REASONS].sort()).toEqual([...vectors.completedReasons].sort())
+    expect([...IN_PROGRESS_REASONS].sort()).toEqual([...vectors.inProgressReasons].sort())
+  })
+
+  it.each(vectors.cases)('$name → $text ($tone)', ({ spec, status, text, tone }: any) => {
+    expect(getGenericResourceStatus({ spec, status })).toMatchObject({ text, tone })
+  })
+
+  it('never reads as healthy when Issues reports the object', () => {
+    for (const c of vectors.cases as any[]) {
+      if (c.issue) expect(getGenericResourceStatus({ spec: c.spec, status: c.status })?.tone, c.name).toMatch(/^(degraded|unhealthy)$/)
+    }
+  })
+})
 
 describe('getGenericResourceStatus', () => {
   describe('phase', () => {
@@ -20,14 +53,24 @@ describe('getGenericResourceStatus', () => {
         .toMatchObject({ text: 'Failed', tone: 'unhealthy' })
     })
 
-    // The cell and drawer ladders both painted any unrecognized phase red,
-    // so every operator-specific phase name read as an outage.
-    it('prefers a known phase over conditions', () => {
-      const s = getGenericResourceStatus(withStatus({
+    it('lets a failing condition outrank a healthy phase and keeps its message', () => {
+      expect(getGenericResourceStatus(withStatus({
         phase: 'Running',
-        conditions: [{ type: 'Ready', status: 'False' }],
-      }))
-      expect(s).toEqual({ text: 'Running', tone: 'healthy' })
+        conditions: [{ type: 'Ready', status: 'False', message: 'probe failing' }],
+      }))).toEqual({ text: 'Not Ready', tone: 'degraded', reason: 'probe failing' })
+    })
+
+    it('makes no health claim for a healthy phase whose readiness is Unknown', () => {
+      expect(getGenericResourceStatus(withStatus({
+        phase: 'Running',
+        conditions: [{ type: 'Ready', status: 'Unknown', message: 'node unreachable' }],
+      }))).toEqual({ text: 'Running', tone: 'unknown', reason: 'node unreachable' })
+    })
+
+    it('keeps an unsettled or failed phase ahead of conditions', () => {
+      const conditions = [{ type: 'Ready', status: 'False', reason: 'X' }]
+      expect(getGenericResourceStatus(withStatus({ phase: 'Provisioning', conditions }))).toMatchObject({ text: 'Provisioning', tone: 'degraded' })
+      expect(getGenericResourceStatus(withStatus({ phase: 'Failed', conditions }))).toMatchObject({ text: 'Failed', tone: 'unhealthy' })
     })
 
     // An unrecognized phase says nothing about health, so a condition or a
@@ -81,8 +124,8 @@ describe('getGenericResourceStatus', () => {
 
     it('resolves Ready ahead of Available regardless of array order', () => {
       expect(getGenericResourceStatus(withStatus({
-        conditions: [{ type: 'Available', status: 'False' }, { type: 'Ready', status: 'True' }],
-      }))).toEqual({ text: 'Ready', tone: 'healthy' })
+        conditions: [{ type: 'Available', status: 'False', reason: 'A' }, { type: 'Ready', status: 'False', reason: 'R' }],
+      }))).toMatchObject({ text: 'R', tone: 'unhealthy' })
     })
 
     // Progressing=False is the resting state of a settled resource; the drawer

@@ -132,7 +132,7 @@ func TestStrimziConnectorCompositionRouting(t *testing.T) {
 		gvr.Group = group
 		p := &fakeProvider{dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {strimziConnectorFixture()}}, kinds: map[schema.GroupVersionResource]string{gvr: "KafkaConnector"}, namespaced: map[schema.GroupVersionResource]bool{gvr: true}}
 		got := Compose(p, Filters{})
-		if (len(got) == 1) != (group == "kafka.strimzi.io") {
+		if len(got) != 1 || strings.HasPrefix(got[0].Reason, "Strimzi") != (group == "kafka.strimzi.io") {
 			t.Fatalf("wrong group dispatch: %s %+v", group, got)
 		}
 		if got = Compose(p, Filters{Kinds: []string{"Pod"}}); len(got) != 0 {
