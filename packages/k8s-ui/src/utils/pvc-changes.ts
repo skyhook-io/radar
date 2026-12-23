@@ -18,25 +18,32 @@ function activeCondition(pvc: any, type: string): any {
   return Array.isArray(conditions) ? conditions.find((c: any) => c?.type === type && c.status === 'True') : undefined
 }
 
+/** Whether the first size is known to be larger than the second. */
+export function exceedsSize(size?: string, other?: string): boolean {
+  const bytes = parseQuantity(size)
+  const otherBytes = parseQuantity(other)
+  return bytes !== null && otherBytes !== null && bytes > otherBytes
+}
+
 /** Where a claim's volume expansion stands, or undefined when none is under way. */
 export function getPVCResize(pvc: any): PVCChange | undefined {
   const status = pvc?.status
   const capacity = status?.capacity?.storage
   if (status?.phase !== 'Bound' || !capacity) return undefined
 
-  const controllerError = activeCondition(pvc, 'ControllerResizeError')
+  const recordedStage: string | undefined = status.allocatedResourceStatuses?.storage
+  const onNode = recordedStage?.startsWith('NodeResize')
+  // A controller error can outlive the controller stage.
+  const controllerError = onNode ? undefined : activeCondition(pvc, 'ControllerResizeError')
   const nodeError = activeCondition(pvc, 'NodeResizeError')
-  const requestedBytes = parseQuantity(pvc.spec?.resources?.requests?.storage)
-  const capacityBytes = parseQuantity(capacity)
-  const comparable = requestedBytes !== null && capacityBytes !== null
   // A kubelet older than the API server finishes the resize but leaves its stage on the claim.
-  if (comparable && requestedBytes <= capacityBytes && !controllerError && !nodeError) return undefined
+  const allocated = status.allocatedResources?.storage
+  const stage = onNode && allocated && !exceedsSize(allocated, capacity) ? undefined : recordedStage
 
   const growing: PVCChange = { label: 'Growing the volume', severity: 'info', note: "If this lasts more than a few minutes, the claim's events may say why." }
   const waitingForNode: PVCChange = { label: 'Waiting for the node', severity: 'info', note: "Finishes once a running Pod uses this claim, usually within a minute or two. If it doesn't, start or restart the Pod." }
   const nodeFailed: PVCChange = { label: 'Failed on the node', severity: 'error', note: 'Pods may still see the old size. If this keeps failing, restart the Pod that uses this claim.', failure: nodeError }
 
-  const stage = status.allocatedResourceStatuses?.storage
   switch (stage) {
     case 'ControllerResizeInProgress':
       // The driver refusing with most codes leaves the stage in progress, so only the condition tells.
@@ -45,7 +52,6 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
         : growing
     case 'ControllerResizeInfeasible':
       return { label: 'Rejected by the storage driver', severity: 'error', note: `Lower the request to a size the driver accepts, but keep it above ${capacity}.`, failure: controllerError }
-    // A controller error can outlive the controller stage, so node stages ignore it.
     case 'NodeResizePending':
       return nodeError ? nodeFailed : waitingForNode
     case 'NodeResizeInProgress':
@@ -55,7 +61,7 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
   }
   if (stage) {
     const failure = nodeError ?? controllerError
-    return { label: String(stage), severity: failure ? 'error' : 'neutral', failure }
+    return { label: stage, severity: failure ? 'error' : 'neutral', failure }
   }
 
   // Kubernetes before 1.32 reports no stage, only conditions.
@@ -63,7 +69,7 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
   if (controllerError) return { label: 'Failed', severity: 'error', note: `This may clear on its own. ${SEE_ERROR}`, failure: controllerError }
   if (activeCondition(pvc, 'FileSystemResizePending')) return waitingForNode
   if (activeCondition(pvc, 'Resizing')) return growing
-  if (comparable) {
+  if (exceedsSize(pvc.spec?.resources?.requests?.storage, capacity)) {
     return { label: 'Not started', severity: 'neutral', note: "No storage controller has picked this up yet. If that lasts more than a few minutes, the storage driver may not support resizing. The claim's events may say why." }
   }
   return undefined
@@ -89,7 +95,7 @@ export function getPVCClassChange(pvc: any): PVCChange | undefined {
     return {
       label: 'Change failed',
       severity: 'error',
-      note: earlier ? `This is the earlier change to ${earlier}. ${SEE_ERROR}` : `This may clear on its own. If it doesn't, choose another class. ${SEE_ERROR}`,
+      note: earlier ? `This is the earlier change to ${earlier}. ${SEE_ERROR}` : `This may clear on its own. ${SEE_ERROR}`,
       failure: error,
     }
   }

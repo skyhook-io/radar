@@ -5,7 +5,7 @@ import { Section, PropertyList, Property, ConditionsSection, AlertBanner, Resour
 import { Badge } from '../../ui/Badge'
 import { Tooltip } from '../../ui/Tooltip'
 import { resourceQuantitiesEqual } from '../../../utils/pod-resize'
-import { getPVCClassChange, getPVCResize, type PVCChange } from '../../../utils/pvc-changes'
+import { exceedsSize, getPVCClassChange, getPVCResize, type PVCChange } from '../../../utils/pvc-changes'
 import { formatAge } from '../resource-utils'
 
 interface PVCRendererProps {
@@ -128,7 +128,7 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
           />
           <Property label="Capacity" value={status.capacity?.storage} />
           <Property label="Requested" value={spec.resources?.requests?.storage} />
-          {status.allocatedResourceStatuses?.storage && allocated && !resourceQuantitiesEqual(allocated, spec.resources?.requests?.storage) && (
+          {exceedsSize(allocated, status.capacity?.storage) && !resourceQuantitiesEqual(allocated, spec.resources?.requests?.storage) && (
             <Property
               label={
                 <Tooltip content="The size the current resize is working towards, when it differs from the request. Storage quota counts the larger of the two." position="right">

@@ -76,7 +76,7 @@ export function PersistentVolumeRenderer({ data, onNavigate }: PersistentVolumeR
             }
           />
           <Property label="Phase Changed" value={<TimeValue timestamp={status.lastPhaseTransitionTime} fallback="Not reported" />} />
-          <Property label="Message" value={status.message} />
+          <Property label="Message" value={isFailed && !operationalIssuesShown ? undefined : status.message} />
           <Property label="Capacity" value={spec.capacity?.storage} />
           <Property label="Access Modes" value={formatAccessModes(spec.accessModes)} />
           <Property label="Volume Mode" value={spec.volumeMode} />
