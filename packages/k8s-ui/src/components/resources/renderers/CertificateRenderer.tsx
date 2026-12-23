@@ -35,6 +35,8 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
   const isReady = readyCond?.status === 'True'
   const isNotReady = readyCond?.status === 'False'
   const operationalIssuesShown = useOperationalIssuesShown()
+  const isFirstIssuance = isNotReady && readyCond.reason === 'DoesNotExist' && !status.revision && !failedIssuanceAttempts && !lastFailureTime
+    && conditions.find((c: any) => c.type === 'Issuing')?.status !== 'False'
 
   const notAfter = status.notAfter
   const notBefore = status.notBefore
@@ -72,9 +74,9 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
       {/* Problem detection alerts */}
       {isNotReady && !operationalIssuesShown && (
         <AlertBanner
-          variant="error"
-          title="Certificate Not Ready"
-          message={<>{readyCond.reason && <span className="font-medium">{readyCond.reason}: </span>}{readyCond.message || 'The certificate is not in a ready state.'}</>}
+          variant={isFirstIssuance ? 'info' : 'error'}
+          title={isFirstIssuance ? 'Certificate is being issued' : 'Certificate Not Ready'}
+          message={<>{!isFirstIssuance && readyCond.reason && <span className="font-medium">{readyCond.reason}: </span>}{readyCond.message || 'The certificate is not in a ready state.'}</>}
         />
       )}
 

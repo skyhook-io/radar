@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
+import { CertificateRenderer } from './CertificateRenderer'
 import { CertificateRequestRenderer } from './CertificateRequestRenderer'
 import { OrderRenderer } from './OrderRenderer'
 import { getCertificateRequestStatus } from '../resource-utils-certmanager'
+import { OperationalIssuesShownContext } from '../../ui/drawer-components'
 
 const request = (reason?: string) => ({
   metadata: { name: 'web-1', namespace: 'shop' },
@@ -39,4 +41,39 @@ it('shows an Order issuer without a kind as an Issuer', () => {
   const html = renderToString(<OrderRenderer data={{ metadata: { name: 'o' }, spec: { issuerRef: { name: 'le' } }, status: { state: 'pending' } }} />)
   expect(html).toContain('>Issuer<')
   expect(html).not.toContain('ClusterIssuer')
+})
+
+describe('Certificate banner', () => {
+  const certificate = (status: object = {}, issuing = 'True') => ({
+    metadata: { name: 'web', namespace: 'shop' },
+    spec: { secretName: 'web-tls', issuerRef: { name: 'le' } },
+    status: {
+      conditions: ['Ready', 'Issuing'].map((type) => ({ type, status: type === 'Ready' ? 'False' : issuing, reason: 'DoesNotExist', message: 'Issuing certificate as Secret does not exist' })),
+      ...status,
+    },
+  })
+
+  it('is calm during a first issuance', () => {
+    const html = renderToString(<CertificateRenderer data={certificate()} />)
+    expect(html).toContain('Certificate is being issued')
+    expect(html).not.toContain('Certificate Not Ready')
+  })
+
+  it.each([
+    ['failed once', certificate({ failedIssuanceAttempts: 1 })],
+    ['has a failure time', certificate({ lastFailureTime: '2026-01-01T00:00:00Z' })],
+    ['was issued before', certificate({ revision: 1 })],
+    ['is not being issued', certificate({}, 'False')],
+  ])('is an error when the certificate %s', (_, data) => {
+    const html = renderToString(<CertificateRenderer data={data} />)
+    expect(html).toContain('Certificate Not Ready')
+    expect(html).not.toContain('Certificate is being issued')
+  })
+
+  it('gives way to an Issue', () => {
+    const html = renderToString(
+      <OperationalIssuesShownContext.Provider value={true}><CertificateRenderer data={certificate()} /></OperationalIssuesShownContext.Provider>,
+    )
+    expect(html).not.toContain('Certificate is being issued')
+  })
 })
