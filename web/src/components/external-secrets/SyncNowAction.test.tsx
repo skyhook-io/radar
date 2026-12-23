@@ -162,7 +162,7 @@ describe('SyncNowAction', () => {
     await vi.waitFor(() => expect(button()?.disabled).toBe(false))
     await act(async () => { button()!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
     await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-      'ClusterExternalSecret shared manages this object. The sync runs, but the operator may not update Last Sync.',
+      'ClusterExternalSecret shared manages this object and removes the request at once. The sync usually still runs, but Last Sync may not change.',
     ))
   })
 

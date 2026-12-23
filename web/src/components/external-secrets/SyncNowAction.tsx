@@ -22,11 +22,12 @@ const SYNC_KINDS = {
     // click unless the preview has a warning.
     autoExecuteIfClean: true,
     noEffectReason: getExternalSecretSyncNoEffectReason,
-    // The ClusterExternalSecret puts the object back as it was while the sync
-    // runs, and the operator's own status write then loses to that one.
+    // The ClusterExternalSecret puts the object back as it was at once. The
+    // operator's status write then loses to that one, and a busy operator may
+    // not see the request at all.
     hint: (resource: any): string | null => {
       const owner = (resource.metadata?.ownerReferences ?? []).find((o: any) => o.controller && o.kind === 'ClusterExternalSecret')
-      return owner ? `ClusterExternalSecret ${owner.name} manages this object. The sync runs, but the operator may not update Last Sync.` : null
+      return owner ? `ClusterExternalSecret ${owner.name} manages this object and removes the request at once. The sync usually still runs, but Last Sync may not change.` : null
     },
   },
   PushSecret: {

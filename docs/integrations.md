@@ -1274,8 +1274,9 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 - A PushSecret always asks, because it writes to the provider. The dialog names the source and stores, says whether existing entries are overwritten, and warns when `deletionPolicy: Delete` can delete pushed values.
 - With the default `deletionPolicy: Retain`, a key that disappears from a `dataFrom` source is still removed from the Secret, without a warning, as the next refresh would do.
 - The button is disabled, with the reason, where a sync would change nothing. That is an ExternalSecret that has synced and has `refreshPolicy: CreatedOnce` or `refreshInterval` 0 (unless `refreshPolicy: OnChange`), where the operator ignores requests, or `spec.target.immutable`, where it never changes the Secret.
+- In two cases Radar refuses although the operator would accept: at interval 0 with operator 0.10 or older, and with `CreatedOnce` or interval 0 when the first sync found nothing in the provider and created no Secret. Set the annotation with kubectl there.
 - A requested sync runs even inside a `syncWindows` deny window, which only holds back scheduled refreshes.
-- On an ExternalSecret that a ClusterExternalSecret created, the sync runs, but the operator may not update Last Sync: the ClusterExternalSecret restores the object at the same moment, and the operator's status write is lost. To sync every namespace and see it recorded, set the annotation on the ClusterExternalSecret itself.
+- On an ExternalSecret that a ClusterExternalSecret created, the sync usually runs, but Last Sync may not change: the ClusterExternalSecret restores the object at once, so the operator's status write is lost, and a busy operator can miss the request. To sync every namespace and see it recorded, set the annotation on the ClusterExternalSecret itself.
 - The time comes from Radar's clock. If it runs more than ten seconds ahead of the operator's, a completed request can still show as not completed.
 
 **ClusterExternalSecret Detail View:**
