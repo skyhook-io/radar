@@ -6,6 +6,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CapabilitiesProvider } from '../../../contexts/CapabilitiesContext'
 import { WorkloadRenderer } from './WorkloadRenderer'
+import type { ResourceRef } from '../../../types'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -44,7 +45,7 @@ afterEach(async () => {
   onlineManager.setOnline(wasOnline)
 })
 
-async function render(canPatchInNamespace: boolean, reason?: 'radar_ceiling' | 'user_denied') {
+async function render(canPatchInNamespace: boolean, reason?: 'radar_ceiling' | 'user_denied', scaleBlockedBy?: ResourceRef[]) {
   const refusal = reason && {
     reasons: { 'workloadWrites.deployments': reason },
     needs: reason === 'radar_ceiling' ? { 'workloadWrites.deployments': { capabilities: ['operate'], namespace: 'shop' } } : undefined,
@@ -56,7 +57,7 @@ async function render(canPatchInNamespace: boolean, reason?: 'radar_ceiling' | '
       <QueryClientProvider client={client}>
         <CapabilitiesProvider>
           <MemoryRouter>
-            <WorkloadRenderer kind="deployments" data={deployment} />
+            <WorkloadRenderer kind="deployments" data={deployment} scaleBlockedBy={scaleBlockedBy} />
             <Search />
           </MemoryRouter>
         </CapabilitiesProvider>
@@ -97,4 +98,10 @@ it('links View Pods to the workload and its namespace', async () => {
   await act(async () => [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('View Pods'))!.click())
   const params = new URLSearchParams(host.querySelector('output')!.textContent!)
   expect(Object.fromEntries(params)).toEqual({ ownerGroup: 'apps', ownerKind: 'Deployment', ownerName: 'api', ownerNamespace: 'shop', namespace: 'shop' })
+})
+
+it('keeps reading the HPA, whose stabilization wait ends without a change event', async () => {
+  await render(true, undefined, [{ kind: 'HorizontalPodAutoscaler', group: 'autoscaling', namespace: 'shop', name: 'api' }])
+  const query = client.getQueryCache().find({ queryKey: ['resource', 'horizontalpodautoscalers', 'shop', 'api', 'autoscaling'] })
+  expect(query?.observers[0].options.refetchInterval).toBe(15_000)
 })

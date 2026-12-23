@@ -101,6 +101,8 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
       },
       enabled: Boolean(ref.kind && ref.name),
       staleTime: 10000,
+      // A stabilization wait starts and ends without an SSE change event.
+      refetchInterval: 15_000,
       retry: false,
     })),
   })
