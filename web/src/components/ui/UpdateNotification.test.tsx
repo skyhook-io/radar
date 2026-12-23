@@ -142,6 +142,7 @@ describe('manualCheckToast', () => {
   it('says when a newer release has no desktop file yet', () => {
     expect(manualCheckToast(info({ latestVersion: '1.2.3', pendingVersion: '1.3.0' }), true)?.detail)
       .toBe("Radar 1.3.0 isn't available for desktop yet")
+    expect(manualCheckToast(info({ latestVersion: undefined, pendingVersion: '1.3.0', error: 'limit reached' }), true)?.type).toBe('info')
   })
 
   it('still answers when there is nothing to update to, or the check failed', () => {

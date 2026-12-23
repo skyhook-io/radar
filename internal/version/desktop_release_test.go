@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 var desktopFiles = []string{
@@ -114,6 +115,7 @@ func TestDesktopIsOfferedOnlyAReleaseItCanInstall(t *testing.T) {
 		{name: "file still uploading", current: "1.24.1", goos: "darwin", goarch: "arm64", latest: uploading, list: older, want: "1.24.1", listCalls: 1},
 		{name: "AppImage missing", current: "1.24.0", goos: "linux", goarch: "amd64", manual: "appimage", latest: fullRelease("v1.24.2", "AppImage"), list: older, want: "1.24.1", offered: true, listCalls: 1},
 		{name: "AppImage needs only its own file", current: "1.24.1", goos: "linux", goarch: "amd64", manual: "appimage", latest: fullRelease("v1.24.2", "tar.gz", desktopChecksums), want: "1.24.2", offered: true},
+		{name: "a manual download does not need the checksums", current: "1.24.1", goos: "windows", goarch: "amd64", manual: "download", latest: fullRelease("v1.24.2", desktopChecksums), want: "1.24.2", offered: true},
 		{name: "package install with only one package", current: "1.24.0", goos: "linux", goarch: "amd64", manual: "package", latest: fullRelease("v1.24.2", ".rpm"), list: older, want: "1.24.1", offered: true, listCalls: 1},
 		{name: "prereleases and drafts are not offered", current: "1.24.1", goos: "darwin", goarch: "arm64", latest: cliRelease("v1.24.2"), list: append([]*githubRelease{prerelease, draft}, older...), want: "1.24.1", listCalls: 1},
 		{name: "a release above Latest is not offered", current: "1.24.0", goos: "darwin", goarch: "arm64", latest: cliRelease("v1.24.2"), list: append([]*githubRelease{fullRelease("v1.25.0")}, older...), want: "1.24.1", offered: true, listCalls: 1},
@@ -160,11 +162,36 @@ func TestDesktopCheckFailsWhenReleasesCannotBeListed(t *testing.T) {
 	gh.start(t, "1.24.0", "darwin", "arm64", "")
 
 	got := CheckForUpdate(context.Background())
-	if got.UpdateAvail || got.LatestVersion != "" || !strings.Contains(got.Error, "request limit") {
+	if got.UpdateAvail || got.LatestVersion != "" || got.PendingVersion != "1.24.2" || !strings.Contains(got.Error, "request limit") {
 		t.Errorf("got %+v, want an error naming the request limit and no offer", got)
 	}
 	if release, _, err := FetchDesktopUpdate(context.Background()); err == nil || !strings.Contains(err.Error(), "request limit") {
 		t.Errorf("the updater found %+v, %v; want the request limit error", release, err)
+	}
+}
+
+func TestDesktopRechecksSoonWhileAReleaseHasNoFile(t *testing.T) {
+	gh := &fakeGitHub{latest: cliRelease("v1.24.2"), list: []*githubRelease{fullRelease("v1.24.1")}}
+	gh.start(t, "1.24.1", "darwin", "arm64", "")
+	age := func(by time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		entry := updateCache[""]
+		entry.checkedAt = entry.checkedAt.Add(-by)
+		updateCache[""] = entry
+	}
+
+	if got := CheckForUpdate(context.Background()); got.UpdateAvail || got.PendingVersion != "1.24.2" {
+		t.Fatalf("got %+v, want 1.24.2 pending", got)
+	}
+	gh.latest = fullRelease("v1.24.2")
+	age(pendingTTL - time.Minute)
+	if got := CheckForUpdate(context.Background()); got.UpdateAvail {
+		t.Fatal("rechecked before the pending result expired")
+	}
+	age(2 * time.Minute)
+	if got := CheckForUpdate(context.Background()); !got.UpdateAvail || got.PendingVersion != "" {
+		t.Fatalf("got %+v, want 1.24.2 offered once its files exist", got)
 	}
 }
 

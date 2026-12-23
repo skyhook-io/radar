@@ -2320,6 +2320,8 @@ function versionCheckQueryOptions(apiBase: string) {
     queryKey: ["version-check", apiBase],
     queryFn: () => fetchJSON<VersionInfo>('/version-check'),
     staleTime: 60 * 60 * 1000, // 1 hour
+    // The desktop files of a pending release usually follow within minutes.
+    refetchInterval: (query: { state: { data?: VersionInfo } }) => query.state.data?.pendingVersion ? 15 * 60 * 1000 : false as const,
     retry: false, // Don't retry on failure
   };
 }

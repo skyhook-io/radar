@@ -40,6 +40,7 @@ var (
 	updateCache      = map[string]updateCacheEntry{}
 	cacheTTL         = 1 * time.Hour
 	errorTTL         = 5 * time.Minute
+	pendingTTL       = 15 * time.Minute
 	disabledByFlag   bool
 	lastManualResult *UpdateInfo
 )
@@ -78,7 +79,8 @@ type UpdateInfo struct {
 	// in-app updater works.
 	ManualUpdate string `json:"manualUpdate,omitempty"`
 	// PendingVersion is a newer release that has no file for this desktop
-	// install yet; LatestVersion is then the newest one it can use.
+	// install yet. LatestVersion is then the newest one it can use, or empty
+	// when there is none or Error says it couldn't be looked up.
 	PendingVersion string `json:"pendingVersion,omitempty"`
 	Error          string `json:"error,omitempty"`
 	// Added by WithProductHuntLaunch, not by the lookup.
@@ -287,6 +289,11 @@ func checkForUpdateCached(options checkOptions) *UpdateInfo {
 		if entry.result != nil && entry.result.Error != "" {
 			ttl = errorTTL
 		}
+		// Desktop files usually follow within minutes. This wins over an error:
+		// GitHub's hourly request limit won't have reset after errorTTL.
+		if entry.result != nil && entry.result.PendingVersion != "" {
+			ttl = pendingTTL
+		}
 
 		if entry.result != nil && time.Since(entry.checkedAt) < ttl {
 			result := *entry.result
@@ -413,13 +420,14 @@ func fetchLatestRelease(ctx context.Context, options checkOptions) *UpdateInfo {
 
 	latest := &release
 	if method == InstallDesktop && !IsDevelopmentBuild() {
-		if latest, err = newestDesktopRelease(ctx, &release); err != nil {
+		latest, err = newestDesktopRelease(ctx, &release)
+		if newer, _ := isNewerVersion(release.TagName, Current); newer && (latest == nil || latest.TagName != release.TagName) {
+			result.PendingVersion = strings.TrimPrefix(release.TagName, "v")
+		}
+		if err != nil {
 			result.Error = err.Error()
 			log.Printf("[version] %s", result.Error)
 			return result
-		}
-		if latest == nil || latest.TagName != release.TagName {
-			result.PendingVersion = strings.TrimPrefix(release.TagName, "v")
 		}
 		if latest == nil {
 			return result

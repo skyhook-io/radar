@@ -39,6 +39,7 @@ type ManualCheckToast = { message: string; type: 'info' | 'success' | 'error'; d
 // update card, which shares the toast's corner, so the toast only says so when
 // something else holds that corner and the card waits.
 export function manualCheckToast(info: VersionInfo, cardShows: boolean): ManualCheckToast | null {
+  if (info.error && info.pendingVersion) return { message: "Couldn't check for desktop updates right now", type: 'info', detail: info.error }
   if (info.error) return { message: 'Could not check for updates', type: 'error', detail: info.error }
   if (info.updateAvailable) return cardShows ? null : { message: `Radar ${info.latestVersion} is available`, type: 'info' }
   if (info.buildChannel === 'development') {

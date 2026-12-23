@@ -1706,7 +1706,8 @@ none containing your resources, logs or events. They go to Skyhook unless noted:
   release-only lookups when fetching release metadata.
   Radar Desktop offers a release only once its file for your platform is
   published. When the newest release has none, it reads Radar's public release
-  list from `api.github.com` to find the newest one that does. **Update Now**
+  list from `api.github.com` to find the newest one that does, and checks again
+  after 15 minutes instead of an hour. **Update Now**
   also reads the release from `api.github.com`, and the update check falls back
   to it when `releases.skyhook.io` can't be reached.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.

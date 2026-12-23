@@ -126,6 +126,8 @@ func hasDesktopBuild(release *githubRelease) bool {
 	case "package":
 		// Radar doesn't know which of the two it was installed from.
 		return linuxFile("deb") && linuxFile("rpm")
+	case "download":
+		return FindDesktopAsset(release, desktopPlatform.os, desktopPlatform.arch) != nil
 	default:
 		// The updater can't verify a download without the checksums, which are
 		// uploaded last.
