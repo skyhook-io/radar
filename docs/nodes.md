@@ -180,7 +180,7 @@ array.
 - **Pods** shows `≥` for a lower bound, "None in scope" when no Pod is readable,
   and `?` when Pods were not added up.
 - After a failed refresh the last figures stay and the CPU, Memory and requested
-  tooltips say when they are from. After a 403 they go.
+  tooltips say when they last loaded. After a 403 they go.
 - Selecting a namespace does not change any of these. An older Radar has no limit
   of its own, so the list asks it only when no namespace is selected and the
   cluster has at most 50,000 Pods; until it is asked, the cells show `-`.

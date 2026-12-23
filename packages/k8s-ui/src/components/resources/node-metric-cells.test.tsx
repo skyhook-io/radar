@@ -54,6 +54,12 @@ describe('Nodes list usage bar', () => {
     expect(nodeUsageLabel(read({ ...metrics, cpuAllocatable: 0 }, exact), format)).toEqual({ used: '1000m', total: '0m', percent: '' })
   })
 
+  it('gives the keyboard and screen readers what the tooltip says', () => {
+    expect(usage(metrics, exact)).toMatch(/tabindex="0" role="note" aria-label="CPU used: 1000m \(25%\)\. Requested by Pods: 3000m \(75%\)\. Allocatable: 4000m\."/)
+    expect(usage({ ...withoutPods, cpu: 0 }, unknown)).toMatch(/aria-label="CPU used: Unavailable\. Requested by Pods: Unavailable\. .*No usage reading from metrics-server\. .*permissions/)
+    expect(requested(metrics, exact)).toContain('aria-label="CPU: 3000m requested of 4000m allocatable"')
+  })
+
   it('names the reason when the list did not load', () => {
     expect(usage(undefined, notLoaded)).toContain('Not loaded.')
   })
@@ -87,6 +93,7 @@ describe('requested column', () => {
     expect(show(partial)).toContain('at least 1.0Gi')
     expect(show(exact)).toContain('1.1Gi')
     expect(nodeRequestedSortValue(readNode(m, 'memory', partial))).toBe(1090 * 1024 ** 2)
+    expect(readNode({ ...metrics, memoryRequest: 512 * 1024 + 9 }, 'memory', partial).requested).toMatchObject({ shown: 512 * 1024 })
   })
 
   it('shows the share and amount when exact, including a real zero', () => {
@@ -111,7 +118,7 @@ describe('requested column', () => {
   })
 
   it('adds why the figures are old to every note', () => {
-    const stale = 'Last refresh failed; figures from 10:31.'
+    const stale = 'Last refresh failed. Figures last loaded at 10:31.'
     for (const state of [exact, partial, unknown, olderRadar]) {
       expect(read(metrics, { ...state, failure: stale }).requested?.note).toContain(stale)
       expect(read(metrics, state).requested?.note ?? '').not.toContain(stale)

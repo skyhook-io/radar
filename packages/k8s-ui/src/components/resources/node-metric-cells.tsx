@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react'
 import type { NodePodSumCoverage, TopNodeMetrics } from '../../types'
 import { describeNodePodCoverage, formatExactRequestPercent } from '../../utils/node-requests'
 import { CertaintyGlyph } from '../facts/certainty'
@@ -40,13 +39,14 @@ const joinNotes = (...notes: (string | undefined)[]) => notes.filter(Boolean).jo
 
 const NONE_IN_SCOPE = 'None in scope'
 
+const KIB = 1024
 const MIB = 1024 ** 2
 const GIB = 1024 ** 3
 
-// Memory shows to a tenth of a GiB, or a whole MiB. A lower bound must not round
-// up past the sum it stands for.
+// Memory shows to a tenth of a GiB, a whole MiB or, below that, a whole KiB. A
+// lower bound must not round up past the sum it stands for.
 function floorToShownMemory(bytes: number): number {
-  const step = bytes >= GIB ? GIB / 10 : MIB
+  const step = bytes >= GIB ? GIB / 10 : bytes >= MIB ? MIB : KIB
   return Math.floor(bytes / step) * step
 }
 
@@ -126,7 +126,7 @@ function NoneInScope({ of, note }: { of: string; note?: string }) {
   const title = `${of}: none observed in scope. ${note ?? ''}`
   return (
     <WithTooltip tip={title}>
-      <span tabIndex={0} role="note" aria-label={title} className="cursor-help text-xs text-theme-text-tertiary">{NONE_IN_SCOPE}</span>
+      <span tabIndex={0} role="note" aria-label={title} className="cursor-help text-xs text-theme-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500">{NONE_IN_SCOPE}</span>
     </WithTooltip>
   )
 }
@@ -148,22 +148,14 @@ export function NodeRequestedCell({ label, reading, format }: { label: string; r
     )
   }
   const percent = formatExactRequestPercent(requested.value, allocatable)
+  const title = `${format(requested.value)} requested${percent ? ` of ${format(allocatable)} allocatable` : ''}${requested.note ? `. ${requested.note}` : ''}`
   return (
-    <WithTooltip tip={`${format(requested.value)} requested${percent ? ` of ${format(allocatable)} allocatable` : ''}${requested.note ? `. ${requested.note}` : ''}`}>
-      <span className="inline-flex min-w-0 items-baseline gap-1.5 font-mono tabular-nums">
+    <WithTooltip tip={title}>
+      <span tabIndex={0} role="note" aria-label={`${label}: ${title}`} className="inline-flex min-w-0 items-baseline gap-1.5 font-mono tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500">
         {percent && <span className="text-sm text-theme-text-secondary">{percent}</span>}
         <span className="text-[10px] text-theme-text-tertiary">{format(requested.value)}</span>
       </span>
     </WithTooltip>
-  )
-}
-
-function TooltipRow({ name, children }: { name: string; children: ReactNode }) {
-  return (
-    <div className="flex items-baseline justify-between gap-4">
-      <span className="text-theme-text-tertiary">{name}</span>
-      <span className="font-mono tabular-nums text-theme-text-primary">{children}</span>
-    </div>
   )
 }
 
@@ -182,19 +174,28 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
     : requested.certainty === 'lower_bound'
       ? requested.value === 0 ? NONE_IN_SCOPE : `at least ${format(requested.shown)}`
       : share(format(requested.value), formatExactRequestPercent(requested.value, allocatable))
+  const rows = [
+    [`${label} used`, used === undefined ? 'Unavailable' : share(format(used), percent === undefined ? null : `${Math.round(percent)}%`)],
+    ['Requested by Pods', requestedText],
+    ['Allocatable', format(allocatable)],
+  ]
+  const notes = [used === undefined && 'No usage reading from metrics-server.', requested?.note].filter(Boolean)
   return (
     <ResourceBar
       used={used === undefined ? '–' : format(used)}
       total={format(allocatable)}
       percent={percent}
       markerPercent={exact === undefined ? undefined : Math.min(100, (exact / allocatable) * 100)}
+      tooltipLabel={[...rows.map(([name, value]) => `${name}: ${value}.`), ...notes].join(' ')}
       tooltip={(
         <div className="flex w-56 flex-col gap-1 whitespace-normal py-0.5 text-xs">
-          <TooltipRow name={`${label} used`}>{used === undefined ? 'Unavailable' : share(format(used), percent === undefined ? null : `${Math.round(percent)}%`)}</TooltipRow>
-          <TooltipRow name="Requested by Pods">{requestedText}</TooltipRow>
-          <TooltipRow name="Allocatable">{format(allocatable)}</TooltipRow>
-          {used === undefined && <div className="text-theme-text-tertiary">No usage reading from metrics-server.</div>}
-          {requested?.note && <div className="text-theme-text-tertiary">{requested.note}</div>}
+          {rows.map(([name, value]) => (
+            <div key={name} className="flex items-baseline justify-between gap-4">
+              <span className="text-theme-text-tertiary">{name}</span>
+              <span className="font-mono tabular-nums text-theme-text-primary">{value}</span>
+            </div>
+          ))}
+          {notes.map((note) => <div key={note as string} className="text-theme-text-tertiary">{note}</div>)}
         </div>
       )}
     />

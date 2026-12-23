@@ -344,7 +344,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const nodeMetricsFailure = topNodesFailure
     ? `Radar could not load node metrics: ${topNodesFailure}`
     : topNodes.isRefetchError
-      ? `Last refresh failed; figures from ${formatBoundaryTime(topNodes.dataUpdatedAt)}.`
+      ? `Last refresh failed. Figures last loaded at ${formatBoundaryTime(topNodes.dataUpdatedAt)}.`
       : undefined
 
   // An ExternalSecret names a store; only the store says which backend it reads

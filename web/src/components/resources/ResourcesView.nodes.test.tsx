@@ -111,7 +111,7 @@ it('says when figures are old, and drops them when a refresh is refused, until o
   await openNodes({ topNodesCoverage: true }, 9, [])
   expect(table).toMatchObject(loaded)
   await refresh(500)
-  expect(table).toMatchObject({ ...loaded, nodeMetricsFailure: expect.stringMatching(/^Last refresh failed; figures from .*\d\d.*\.$/) })
+  expect(table).toMatchObject({ ...loaded, nodeMetricsFailure: expect.stringMatching(/^Last refresh failed\. Figures last loaded at .*\d\d.*\.$/) })
   await refresh(403)
   expect(table).toMatchObject(gone)
   await refresh(500)

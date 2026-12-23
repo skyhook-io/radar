@@ -6636,11 +6636,11 @@ export function ResourcesView({
     const usage = (kind: 'cpu' | 'memory'): CellWidth => (resource, measure) => usageLabelWidth(
       kindLower === 'pods'
         ? podUsageLabel(resource, metrics.pods.get(`${resource.metadata?.namespace}/${resource.metadata?.name}`), kind)
-        : nodeUsageLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatMemoryShort),
+        : nodeUsageLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatNodeMemory),
       measure,
     )
     const requested = (kind: 'cpu' | 'memory'): CellWidth => (resource, measure) => usageLabelWidth(
-      nodeRequestedLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatMemoryShort),
+      nodeRequestedLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatNodeMemory),
       measure,
     )
     const hostCellWidths: Record<string, CellWidth> | undefined = kindLower === 'pods'
@@ -9999,6 +9999,11 @@ function formatMemoryShort(bytes: number): string {
   return `${Math.round(mib)}Mi`
 }
 
+// Tiny Pods can request less than 1 MiB on a node, which must not read as none.
+function formatNodeMemory(bytes: number): string {
+  return bytes > 0 && bytes < 1024 ** 2 ? `${Math.floor(bytes / 1024)}Ki` : formatMemoryShort(bytes)
+}
+
 // Bullet graph color logic for pod resource bars:
 // green when usage < request, yellow when above request, red when > 85% of limit
 function getBulletBarScheme(_usagePct: number, _markerPct: number | undefined): 'utilization' {
@@ -10292,11 +10297,11 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
     case 'cpu':
       return <NodeUsageCell label="CPU" reading={nodeReading(metrics, resource, 'cpu')} format={formatCPU} />
     case 'memory':
-      return <NodeUsageCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatMemoryShort} />
+      return <NodeUsageCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatNodeMemory} />
     case 'cpuRequested':
       return <NodeRequestedCell label="CPU" reading={nodeReading(metrics, resource, 'cpu')} format={formatCPU} />
     case 'memoryRequested':
-      return <NodeRequestedCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatMemoryShort} />
+      return <NodeRequestedCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatNodeMemory} />
     case 'pods': {
       // Allocatable pods is a Quantity, so a 1000-pod node reports "1k" —
       // a raw-integer read would see 1 and peg the bar at 21600%.

@@ -25,6 +25,8 @@ interface ResourceBarProps {
   markerPercent?: number
   /** Optional tooltip content shown on hover */
   tooltip?: ReactNode
+  /** The tooltip as plain text. Lets the keyboard reach a stacked bar's tooltip. */
+  tooltipLabel?: string
   /** Layout: "stacked" (default — numbers row above the track) or "inline"
    *  (one row: label · track · percent) for dense cards. Inline requires
    *  `label` and omits the used/total numbers row — put them in `tooltip`. */
@@ -57,6 +59,7 @@ export function ResourceBar({
   colorScheme = 'utilization',
   markerPercent,
   tooltip,
+  tooltipLabel,
   layout = 'stacked',
   label,
 }: ResourceBarProps) {
@@ -96,7 +99,10 @@ export function ResourceBar({
         </span>
       </div>
     ) : (
-      <div className={clsx('flex flex-col gap-0.5 min-w-0', tooltip && 'w-full')}>
+      <div
+        className={clsx('flex flex-col gap-0.5 min-w-0', tooltip && 'w-full', tooltipLabel && 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500')}
+        {...(tooltipLabel ? { tabIndex: 0, role: 'note', 'aria-label': tooltipLabel } : undefined)}
+      >
         <div className="flex items-baseline justify-between gap-1">
           <span className="text-xs font-mono text-theme-text-secondary truncate">
             {used} / {total}
