@@ -38,7 +38,7 @@ import {
 } from '../cost/source'
 import { costSourceApplyLabel, pendingSectionLabels, pendingSections, shouldShowSettingsFooter, showsSubstrateSection } from './settings-state'
 import { PrometheusConfigField } from './PrometheusConfigField'
-import { LocalConnectionSettings, clusterKey, isOtherCluster, type ConnectionResponse, type IntegrationProfiles, type IntegrationKind } from './LocalConnectionSettings'
+import { LocalConnectionSettings, isOtherCluster, type ConnectionResponse, type IntegrationProfiles, type IntegrationKind } from './LocalConnectionSettings'
 import { LocalIntegrationStatus } from './LocalIntegrationStatus'
 import { MetricsBackendSwitch } from './MetricsBackendSwitch'
 import { LocalConfigurationDetails, SavedClusterConnections, PreviousIntegrationSettingsNotice } from './LocalConfigurationDetails'
@@ -941,7 +941,7 @@ export function SettingsDialog({
               locked={!canEditConfig}
             >
               <CostSection
-                integration={configData?.integrationProfiles ? <LocalConnectionSettings key={`${discardGeneration}:${clusterKey(configData.integrationProfiles.cost.target)}`} kind="cost" profiles={configData.integrationProfiles} onChange={connectionsChanged} onDirtyChange={costDirtyChange} onBusyChange={costBusyChange}
+                integration={configData?.integrationProfiles ? <LocalConnectionSettings key={discardGeneration} kind="cost" profiles={configData.integrationProfiles} onChange={connectionsChanged} onDirtyChange={costDirtyChange} onBusyChange={costBusyChange}
                   status={showLocalStatus && section === 'cost' && !['error', 'target_changed'].includes(configData.integrationProfiles.cost.state) ? <LocalIntegrationStatus kind="cost" profile={configData.integrationProfiles.cost} argo={argoStatusQuery} busy={integrationBusy} changedAt={connectionsChangedAt} /> : undefined} /> : undefined}
                 currency={editedConfig.opencostCurrency ?? ''}
                 source={editedConfig.costSource ?? 'auto'}
@@ -986,7 +986,7 @@ export function SettingsDialog({
               live
               locked={!canEditConfig}
             >
-              {configData?.integrationProfiles ? <LocalConnectionSettings key={`${discardGeneration}:${clusterKey(configData.integrationProfiles.argocd.target)}`} kind="argocd" profiles={configData.integrationProfiles} cliSession={configData.argoCdCliSession} onChange={connectionsChanged} onDirtyChange={argoDirtyChange} onBusyChange={argoBusyChange}
+              {configData?.integrationProfiles ? <LocalConnectionSettings key={discardGeneration} kind="argocd" profiles={configData.integrationProfiles} cliSession={configData.argoCdCliSession} onChange={connectionsChanged} onDirtyChange={argoDirtyChange} onBusyChange={argoBusyChange}
                 status={showLocalStatus && section === 'argocd' && !['error', 'target_changed'].includes(configData.integrationProfiles.argocd.state) ? <LocalIntegrationStatus kind="argocd" profile={configData.integrationProfiles.argocd} argo={argoStatusQuery} busy={integrationBusy} changedAt={connectionsChangedAt} /> : undefined} /> : <ArgoCDConfigField
                 url={editedConfig.argoCdUrl ?? ''}
                 insecureTls={editedConfig.argoCdInsecureTls ?? false}

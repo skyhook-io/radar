@@ -186,8 +186,12 @@ describe('OpenObserve setup', () => {
     type(field('Address'), 'https://oo.example.com')
     expect(button('Save changes')?.disabled).toBe(true)
     expect(container.textContent).toContain('You can save once Radar knows which cluster this is.')
-    replies['GET /integrations/openobserve'] = [{ body: unmatched }]
+    replies['GET /integrations/openobserve'] = [{ status: 500, body: { error: 'Radar is restarting' } }, { body: unmatched }]
+    await click(button('Check again'))
+    expect(container.textContent).toContain('The last check failed: Radar is restarting')
+    expect(field('Address').value).toBe('https://oo.example.com')
     act(() => button('Check again')!.click())
+    expect(container.textContent).not.toContain('The last check failed')
     expect(button('Checking…')?.disabled).toBe(true)
     await flush()
     expect(container.textContent).not.toContain('which cluster this is')

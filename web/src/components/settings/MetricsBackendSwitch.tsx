@@ -149,6 +149,7 @@ export function MetricsBackendSwitch({
             locked={locked}
             status={active === 'openobserve' ? status : undefined}
             checking={reading}
+            checkError={loadError}
             onCheckAgain={() => setRetry((n) => n + 1)}
             onStateChange={(next) => {
               setData(next)

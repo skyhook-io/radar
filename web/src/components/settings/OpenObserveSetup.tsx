@@ -61,6 +61,7 @@ export function OpenObserveSetup({
   locked = false,
   status,
   checking = false,
+  checkError,
   onCheckAgain,
   onStateChange,
   onChanged,
@@ -72,6 +73,7 @@ export function OpenObserveSetup({
   status?: ReactNode
   /** The cluster is being read again after onCheckAgain. */
   checking?: boolean
+  checkError?: string
   onCheckAgain: () => void
   onStateChange: (state: OpenObserveState) => void
   onChanged: () => void
@@ -309,6 +311,7 @@ export function OpenObserveSetup({
         {!cluster.uid && (
           <p role="status" className="pt-2 text-xs text-theme-text-secondary">
             You can save once Radar knows which cluster this is.{' '}
+            {checkError && !checking && <>The last check failed: {checkError} </>}
             <button type="button" disabled={checking} onClick={onCheckAgain} className="text-accent-text hover:underline">
               {checking ? 'Checking…' : 'Check again'}
             </button>

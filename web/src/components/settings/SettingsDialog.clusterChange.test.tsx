@@ -8,6 +8,7 @@ import { ConnectionProvider, useConnection } from '../../context/ConnectionConte
 import { ContextSwitchProvider, useContextSwitch } from '../../context/ContextSwitchContext'
 import { resetConnectionBindingForTest } from '../../api/connectionBinding'
 import { parseContextName } from '../../utils/context-name'
+import { LocalConnectionSettings, type IntegrationProfiles } from './LocalConnectionSettings'
 import { SettingsDialog, type SettingsSectionId } from './SettingsDialog'
 
 vi.mock('../../api/client', async (original) => ({
@@ -99,11 +100,12 @@ let container: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 let client: QueryClient
 
-let savedArgo = { revision: '1', url: '' }
+type Kind = 'metrics' | 'argocd' | 'cost'
+let saved: Record<Kind, { revision: string; url: string }>
 function profilesFor({ context, operationGeneration, fingerprint = context }: typeof served) {
   const target = { binding: context, context, fingerprint, clientGeneration: 1, operationGeneration, identity: { server: `https://${context}` } }
-  const profile = { target, revision: '1', state: 'saved', mode: 'auto', url: '', headerKeys: [], envHeaderKeys: [], headersManaged: false, secretSet: false, insecureTls: false, clusterId: '' }
-  return { metrics: profile, argocd: { ...profile, ...savedArgo }, cost: profile }
+  const profile = { target, revision: '1', state: fingerprint ? 'saved' : 'error', error: fingerprint ? undefined : 'cannot read Kubernetes CA trust file', mode: 'auto', url: '', headerKeys: [], envHeaderKeys: [], headersManaged: false, secretSet: false, insecureTls: false, clusterId: '' }
+  return { metrics: { ...profile, ...saved.metrics }, argocd: { ...profile, ...saved.argocd }, cost: { ...profile, ...saved.cost } }
 }
 
 beforeEach(() => {
@@ -113,7 +115,7 @@ beforeEach(() => {
   openedOn = 'advanced'
   requests = []
   saves = []
-  savedArgo = { revision: '1', url: '' }
+  saved = { metrics: { revision: '1', url: '' }, argocd: { revision: '1', url: '' }, cost: { revision: '1', url: '' } }
   failing = false
   aiAvailable = false
   openObserve = undefined
@@ -133,13 +135,13 @@ beforeEach(() => {
       return Response.json({ outcome: 'saved', notes: {} })
     }
     if (init?.method === 'PUT') {
-      const { target, url: address } = JSON.parse(String(init.body))
-      const current = target.fingerprint === (served.fingerprint ?? served.context) && target.operationGeneration === served.operationGeneration
+      const { kind, target, revision, url: address } = JSON.parse(String(init.body)) as { kind: Kind; target: { fingerprint: string; operationGeneration: number }; revision: string; url: string }
+      const current = target.fingerprint === (served.fingerprint ?? served.context) && target.operationGeneration === served.operationGeneration && revision === saved[kind].revision
       saves.push({ address, status: current ? 200 : 409 })
       if (held) await new Promise<void>((resolve) => held!.push(resolve))
       if (!current) return Response.json({ error: 'cluster settings changed; reload Settings and try again' }, { status: 409 })
-      savedArgo = { revision: '2', url: address }
-      return Response.json({ profiles: { ...profiles, argocd: { ...profiles.argocd, ...savedArgo } }, connections: [] })
+      saved[kind] = { revision: '2', url: address }
+      return Response.json({ profiles: profilesFor(served), connections: [] })
     }
     requests.push(url)
     if (failing) return Response.json({ error: 'not now' }, { status: 500 })
@@ -216,9 +218,11 @@ const readOnlySwitch = () => document.querySelector<HTMLButtonElement>('[role="s
 const saveButton = () => [...document.querySelectorAll('button')].find((button) => button.textContent === 'Save startup settings')
 const configLoads = () => requests.filter((url) => url.endsWith('/config')).length
 const targetReads = () => requests.filter((url) => url.endsWith('/integrations/connections')).length
-const argo = () => document.querySelector('[data-testid="argocd"]')!
+const form = (kind: Kind) => document.querySelector(`[data-testid="${kind}"]`)!
+const argo = () => form('argocd')
 const target = () => argo()?.querySelector('output')?.textContent
-const argoAddress = () => argo().querySelector<HTMLInputElement>('input:not([type="password"]):not([type="checkbox"])')!
+const address = (kind: Kind) => form(kind).querySelector<HTMLInputElement>('input:not([type="password"]):not([type="checkbox"])')!
+const argoAddress = () => address('argocd')
 const selectedTab = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent
 const text = () => document.body.textContent ?? ''
 
@@ -239,7 +243,8 @@ async function editOpenObserve() {
   await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((choice) => choice.textContent?.includes('OpenObserve'))!.click())
   await type(openObserveForm().querySelector('input')!, 'https://oo.example.com')
 }
-const saveArgo = () => act(async () => [...argo().querySelectorAll('button')].find((button) => button.textContent === 'Save changes')!.click())
+const press = (kind: Kind, label: string) => act(async () => [...form(kind).querySelectorAll('button')].find((button) => button.textContent === label)!.click())
+const saveArgo = () => press('argocd', 'Save changes')
 
 async function edit() {
   await act(async () => readOnlySwitch().click())
@@ -282,6 +287,98 @@ describe('Settings when the cluster name becomes known', () => {
     const reads = clusterReads.length
     await connected('cluster-a')
     expect(clusterReads.length).toBe(reads)
+  })
+
+  describe.each([
+    { kind: 'argocd', section: 'argocd' },
+    { kind: 'cost', section: 'cost' },
+    { kind: 'metrics', section: 'prometheus' },
+  ] as const)('with a $kind edit made before the cluster could be identified', ({ kind, section }) => {
+    beforeEach(async () => {
+      openObserve = { readable: true, writes: [] }
+      served = { context: 'cluster-a', operationGeneration: 1, fingerprint: '' }
+      saved[kind] = { revision: '1', url: 'https://old.example.com' }
+      await openSettings(section)
+      expect(form(kind).textContent).toContain('Settings unavailable')
+      await press(kind, 'Use a different connection')
+      await type(address(kind), 'https://new.example.com')
+      served = { context: 'cluster-a', operationGeneration: 1 }
+      await connected('cluster-a')
+      expect(address(kind).value).toBe('https://new.example.com')
+    })
+
+    it('saves it', async () => {
+      await press(kind, 'Save changes')
+      await act(async () => [...document.querySelectorAll('button')].find((button) => button.textContent === 'Replace connection')!.click())
+      expect(saves).toEqual([{ address: 'https://new.example.com', status: 200 }])
+    })
+
+    it('goes back to the saved settings when it is discarded', async () => {
+      await press(kind, 'Discard')
+      expect(form(kind).textContent).not.toContain('Settings unavailable')
+      expect(address(kind).value).toBe('https://old.example.com')
+    })
+  })
+
+  it('shows the Prometheus settings beside an OpenObserve edit once the cluster is identified', async () => {
+    openObserve = { readable: false, writes: [] }
+    served = { context: 'cluster-a', operationGeneration: 1, fingerprint: '' }
+    await openSettings('prometheus')
+    await editOpenObserve()
+    expect(form('metrics').textContent).toContain('Settings unavailable')
+    served = { context: 'cluster-a', operationGeneration: 2 }
+    await connected('cluster-a', 2)
+    expect(openObserveForm().querySelector('input')!.value).toBe('https://oo.example.com')
+    expect(form('metrics').textContent).not.toContain('Settings unavailable')
+  })
+
+  it('takes an address set for this launch once the cluster is identified', async () => {
+    served = { context: 'cluster-a', operationGeneration: 1, fingerprint: '' }
+    await openSettings('argocd')
+    saved.argocd = { revision: '1', url: 'https://flag.example.com' }
+    served = { context: 'cluster-a', operationGeneration: 1 }
+    await connected('cluster-a')
+    expect(argoAddress().value).toBe('https://flag.example.com')
+    expect(argo().textContent).not.toContain('Unsaved changes')
+  })
+
+  it('does not save an Argo CD edit over settings saved elsewhere', async () => {
+    await openSettings('argocd')
+    await connected('cluster-a')
+    await typeArgoAddress('https://argocd.example.com')
+    saved.argocd = { revision: '2', url: 'https://elsewhere.example.com' }
+    await reconnect(2)
+    await saveArgo()
+    expect(saves).toEqual([{ address: 'https://argocd.example.com', status: 409 }])
+    expect(argoAddress().value).toBe('https://argocd.example.com')
+  })
+
+  it.each([
+    { cluster: 'another', fingerprint: 'rebuilt' },
+    { cluster: 'an unknown', fingerprint: '' },
+  ])('does not save an edit to $cluster cluster whose settings reach the form', async ({ fingerprint }) => {
+    const show = () => act(async () => root.render(
+      <LocalConnectionSettings kind="argocd" profiles={profilesFor(served) as unknown as IntegrationProfiles} onChange={vi.fn()} onDirtyChange={vi.fn()} />,
+    ))
+    await show()
+    await typeArgoAddress('https://argocd.example.com')
+    served = { context: 'cluster-a', operationGeneration: 2, fingerprint }
+    await show()
+    await saveArgo()
+    expect(saves).toEqual([{ address: 'https://argocd.example.com', status: 409 }])
+  })
+
+  it('no longer asks to discard an Argo CD edit that can be saved again', async () => {
+    await openSettings('argocd')
+    await connected('cluster-a')
+    await typeArgoAddress('https://argocd.example.com')
+    served = { context: 'cluster-a', operationGeneration: 2 }
+    await saveArgo()
+    expect(argo().textContent).toContain('reload Settings and try again')
+    await connected('cluster-a', 2)
+    expect(argo().textContent).not.toContain('reload Settings and try again')
+    await saveArgo()
+    expect(saves.map((save) => save.status)).toEqual([409, 200])
   })
 
   it('keeps a Metrics edit when the cluster can only be identified later', async () => {

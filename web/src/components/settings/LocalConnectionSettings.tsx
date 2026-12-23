@@ -40,7 +40,6 @@ interface Target {
   identity: TargetIdentity
 }
 // Reconnecting to a cluster changes its target's generations, not the cluster.
-export const clusterKey = (target: Target) => `${target.binding}:${target.fingerprint}`
 // A part Radar could not read is empty, which says nothing about the cluster.
 export const isOtherCluster = (from: Target, to: Target) =>
   (['binding', 'fingerprint'] as const).some((part) => from[part] && to[part] && from[part] !== to[part])
@@ -306,30 +305,29 @@ export function LocalConnectionSettings({
     }
   }, [busy, pending, task])
   useEffect(() => {
-    if (
-      !dirty &&
-      task === 'main' &&
-      profiles[kind].revision !== snapshot[kind].revision
-    ) {
+    // While the saved settings are unchanged, a draft started from them can be
+    // saved through the newest connection to the same cluster.
+    const { target, revision } = profiles[kind]
+    const from = snapshot[kind].target
+    const reconnected =
+      revision === snapshot[kind].revision &&
+      !!target.fingerprint &&
+      !isOtherCluster(from, target) &&
+      (['fingerprint', 'clientGeneration', 'operationGeneration'] as const).some((part) => target[part] !== from[part])
+    // An earlier refusal told the user to discard this draft.
+    if (reconnected) setError('')
+    if (!dirty && task === 'main' && (reconnected || revision !== snapshot[kind].revision)) {
       setSnapshot(profiles)
       resetDraft(profiles[kind])
       return
     }
-    // A draft keeps the settings it was started from. While those are still the
-    // saved ones for the same cluster, it can be saved through the newest connection.
-    const { target, revision } = profiles[kind]
-    const reconnected =
-      revision === snapshot[kind].revision &&
-      clusterKey(target) === clusterKey(snapshot[kind].target) &&
-      (target.clientGeneration !== snapshot[kind].target.clientGeneration ||
-        target.operationGeneration !== snapshot[kind].target.operationGeneration)
     if (
       reconnected ||
       (Object.keys(profiles) as IntegrationKind[]).some(
         (k) => k !== kind && profiles[k] !== snapshot[k]
       )
     ) {
-      setSnapshot({ ...profiles, [kind]: reconnected ? { ...snapshot[kind], target } : snapshot[kind] })
+      setSnapshot(reconnected ? profiles : { ...profiles, [kind]: snapshot[kind] })
     }
   }, [profiles, snapshot, kind, dirty, task])
   const leaveTask = () => {
