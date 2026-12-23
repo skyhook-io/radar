@@ -7,11 +7,24 @@ import { healthColors } from './resource-utils'
 // CERTIFICATE UTILITIES (cert-manager CRD)
 // ============================================================================
 
+// A certificate that was never issued, with no failed attempt, is in progress.
+// The Issues engine waits a few minutes before it reports one.
+export function isFirstCertificateIssuance(cert: any): boolean {
+  const { conditions = [], revision, failedIssuanceAttempts, lastFailureTime } = cert.status || {}
+  const ready = conditions.find((c: any) => c.type === 'Ready')
+  const issuing = conditions.find((c: any) => c.type === 'Issuing')
+  return ready?.status === 'False' && ready.reason === 'DoesNotExist' && issuing?.status !== 'False'
+    && !revision && !failedIssuanceAttempts && !lastFailureTime
+}
+
 export function getCertificateStatus(cert: any): StatusBadge {
   const conditions = cert.status?.conditions || []
   const readyCond = conditions.find((c: any) => c.type === 'Ready')
   if (readyCond?.status === 'True') {
     return { text: 'Ready', color: healthColors.healthy, level: 'healthy' }
+  }
+  if (isFirstCertificateIssuance(cert)) {
+    return { text: 'Issuing', color: healthColors.degraded, level: 'degraded' }
   }
   if (readyCond?.status === 'False') {
     return { text: 'Not Ready', color: healthColors.unhealthy, level: 'unhealthy' }

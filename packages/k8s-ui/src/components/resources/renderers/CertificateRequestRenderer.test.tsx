@@ -3,7 +3,9 @@ import { renderToString } from 'react-dom/server'
 import { CertificateRenderer } from './CertificateRenderer'
 import { CertificateRequestRenderer } from './CertificateRequestRenderer'
 import { OrderRenderer } from './OrderRenderer'
+import { CertificateCell } from './certmanager-cells'
 import { getCertificateRequestStatus } from '../resource-utils-certmanager'
+import { getResourceStatus } from '../../shared/ResourceRendererDispatch'
 import { OperationalIssuesShownContext } from '../../ui/drawer-components'
 
 const request = (reason?: string) => ({
@@ -43,8 +45,9 @@ it('shows an Order issuer without a kind as an Issuer', () => {
   expect(html).not.toContain('ClusterIssuer')
 })
 
-describe('Certificate banner', () => {
+describe('Certificate readiness', () => {
   const certificate = (status: object = {}, issuing = 'True') => ({
+    apiVersion: 'cert-manager.io/v1',
     metadata: { name: 'web', namespace: 'shop' },
     spec: { secretName: 'web-tls', issuerRef: { name: 'le' } },
     status: {
@@ -53,10 +56,17 @@ describe('Certificate banner', () => {
     },
   })
 
-  it('is calm during a first issuance', () => {
+  const header = (data: object) => getResourceStatus('certificates', data)
+  const cell = (data: object) => renderToString(<CertificateCell resource={data} column="status" />)
+
+  it('is in progress everywhere during a first issuance', () => {
     const html = renderToString(<CertificateRenderer data={certificate()} />)
     expect(html).toContain('Certificate is being issued')
-    expect(html).not.toContain('Certificate Not Ready')
+    expect(html).toContain('>Issuing</span>')
+    expect(html).not.toContain('Not Ready')
+    expect(html).not.toContain('status-red')
+    expect(header(certificate())).toMatchObject({ text: 'Issuing', level: 'degraded' })
+    expect(cell(certificate())).toContain('Issuing')
   })
 
   it.each([
@@ -67,7 +77,10 @@ describe('Certificate banner', () => {
   ])('is an error when the certificate %s', (_, data) => {
     const html = renderToString(<CertificateRenderer data={data} />)
     expect(html).toContain('Certificate Not Ready')
+    expect(html).toContain('status-red')
     expect(html).not.toContain('Certificate is being issued')
+    expect(header(data)).toMatchObject({ text: 'Not Ready', level: 'unhealthy' })
+    expect(cell(data)).toContain('Not Ready')
   })
 
   it('gives way to an Issue', () => {

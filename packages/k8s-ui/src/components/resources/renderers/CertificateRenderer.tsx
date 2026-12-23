@@ -2,6 +2,7 @@ import { Shield, Clock, Globe, Key } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOperationalIssuesShown} from '../../ui/drawer-components'
 import { pluralize } from '../../../utils/pluralize'
+import { isFirstCertificateIssuance } from '../resource-utils-certmanager'
 
 interface CertificateRendererProps {
   data: any
@@ -35,8 +36,7 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
   const isReady = readyCond?.status === 'True'
   const isNotReady = readyCond?.status === 'False'
   const operationalIssuesShown = useOperationalIssuesShown()
-  const isFirstIssuance = isNotReady && readyCond.reason === 'DoesNotExist' && !status.revision && !failedIssuanceAttempts && !lastFailureTime
-    && conditions.find((c: any) => c.type === 'Issuing')?.status !== 'False'
+  const isFirstIssuance = isFirstCertificateIssuance(data)
 
   const notAfter = status.notAfter
   const notBefore = status.notBefore
@@ -123,9 +123,11 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
                   'badge',
                   isReady
                     ? 'status-green'
-                    : 'status-red'
+                    : isFirstIssuance
+                      ? 'status-amber'
+                      : 'status-red'
                 )}>
-                  {isReady ? 'Ready' : 'Not Ready'}
+                  {isReady ? 'Ready' : isFirstIssuance ? 'Issuing' : 'Not Ready'}
                 </span>
                 {spec.isCA && (
                   <span className="badge status-purple">
