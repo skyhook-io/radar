@@ -17,6 +17,13 @@ entries:
     decision: withhold
     reason: "Pod templates can contain inline container credentials; relationship collection adds no caller grants, and native visibility adds no default caller grant."
     source: "k8s.io/api/core/v1 (PodTemplate.template.spec.containers[].env)"
+  - group: "storage.k8s.io"
+    resources: ["volumeattachments"]
+    scope: Cluster
+    collection: ""
+    decision: withhold
+    reason: "status.attachmentMetadata holds whatever the storage driver returns, and some drivers return a connection password. Radar hides those values, but a grant would also let the caller read them with kubectl."
+    source: "k8s.io/api/storage/v1 (VolumeAttachment)"
   - group: "eks.amazonaws.com"
     resources: ["nodeclasses"]
     scope: Cluster

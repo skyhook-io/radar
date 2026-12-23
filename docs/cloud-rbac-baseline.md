@@ -46,6 +46,7 @@ can see its namespace, apart from the few kinds Radar checks exactly, as
 | Resources withheld by this add-on | Why / effect |
 |---|---|
 | Kubernetes PodTemplate | Pod templates can contain inline container credentials. Relationship collection adds no caller grants, and native visibility adds no default caller grant. |
+| Kubernetes VolumeAttachment | `status.attachmentMetadata` holds whatever the storage driver returns, and some drivers return a connection password. Radar in the cluster hides those values, but a grant would also let the caller read them with `kubectl`. Radar checks this kind exactly, so withholding it also hides it inside Radar. |
 | Knative JobSink | Newly collected relationship dependency; no default caller grant pending review of inline Job configuration. |
 | OpenTelemetry Collector and Instrumentation | Collector configuration and instrumentation environment values can contain inline credentials. Native visibility adds no default caller grants. |
 | Flagger Canary and MetricTemplate | Canary webhook metadata and MetricTemplate provider headers may contain inline credentials. Collection is separately opt-in; native visibility adds no default caller grants. |

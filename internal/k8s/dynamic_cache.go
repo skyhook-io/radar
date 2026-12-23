@@ -115,6 +115,7 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			ObjectReadSyncWait:          dynamicObjectReadSyncWait,
 			WatchEmptyKindsLazily:       true,
 			SkipValueInterning:          IsCredentialBearingDynamicGVR,
+			HideAttachmentMetadata:      RunsAsServer(),
 			DebugEvents:                 DebugEvents,
 		}
 		conn.configureDynamicCallbacks(&cfg)

@@ -1343,6 +1343,21 @@ describe('CSI VolumeSnapshot exact group', () => {
   })
 })
 
+describe('VolumeAttachment exact group', () => {
+  const attachment = {apiVersion: 'storage.k8s.io/v1', kind: 'VolumeAttachment', metadata: {name: 'csi-1'}, spec: {attacher: 'ebs.csi.aws.com', nodeName: 'node-1', source: {persistentVolumeName: 'pv-1'}}, status: {attached: true}}
+  it('renders the Kubernetes kind and its status', () => {
+    expect(getResourceStatus('volumeattachments', attachment)?.text).toBe('Attached')
+    expect(renderKind('volumeattachments', attachment)).toContain('Attacher')
+  })
+  it('keeps the Longhorn kind of the same name on the generic view', () => {
+    const longhorn = {apiVersion: 'longhorn.io/v1beta2', kind: 'VolumeAttachment', metadata: {name: 'pvc-1', namespace: 'longhorn-system'}, spec: {volume: 'longhorn-sentinel', attachmentTickets: {}}, status: {attached: true}}
+    const html = renderKind('volumeattachments', longhorn, 'longhorn-system')
+    expect(html).toContain('longhorn-sentinel')
+    expect(html).not.toContain('Attacher')
+    expect(getResourceStatus('volumeattachments', longhorn)?.text).not.toBe('Attached')
+  })
+})
+
 it('keeps foreign customresourcedefinitions on generic renderer and status', () => {
   const data = { apiVersion: 'foreign.io/v1', kind: 'CustomResourceDefinition', metadata: { name: 'foreign' }, spec: { example: 'generic-sentinel' }, status: { conditions: [{ type: 'Established', status: 'True' }] } }
   const html = renderToString(<ResourceRendererDispatch resource={{ kind: 'customresourcedefinitions', name: 'foreign', namespace: '' }} data={data} onCopy={() => {}} copied={null} showCommonSections={false} />)

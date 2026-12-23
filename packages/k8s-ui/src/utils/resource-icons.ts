@@ -127,6 +127,7 @@ const KIND_ICON_MAP: Record<string, LucideIcon> = {
   pvc: HardDrive,
   persistentvolume: Cylinder,
   storageclass: Database,
+  volumeattachment: HardDrive,
 
   // Cluster
   node: Cpu,

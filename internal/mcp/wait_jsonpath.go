@@ -5,7 +5,9 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/jsonpath"
@@ -50,6 +52,9 @@ func (j *waitJSONPath) evaluate(obj *unstructured.Unstructured) (met bool, obser
 	// The whole status tells what a secret is. A condition that could see one
 	// could be used to guess it.
 	clean := map[string]any{"apiVersion": obj.GetAPIVersion(), "kind": obj.GetKind(), "status": runtime.DeepCopyJSONValue(status)}
+	if k8s.RunsAsServer() {
+		k8score.HideAttachmentMetadata(&unstructured.Unstructured{Object: clean})
+	}
 	aicontext.RedactObject(clean)
 	results, e := j.parser.FindResults(map[string]any{"status": clean["status"]})
 	if e != nil {
