@@ -6,6 +6,7 @@ import { triggerBlobDownload } from '@skyhook-io/k8s-ui/utils/download'
 import { useRadarFeature } from '../../api/client'
 import { fetchVeleroRunLogFile, useVeleroRunContents, useVeleroRunLog, veleroRunLogFilename, type VeleroLogLevel } from '../../api/velero'
 import { useDesktopBlobDownload } from '../../hooks/useDesktopDownload'
+import { useToast } from '../ui/Toast'
 import { Notice, SectionTable, Segments } from '../workspace/layout'
 
 type RunProps = { kind: 'backups' | 'restores'; namespace: string; name: string }
@@ -84,9 +85,14 @@ export function VeleroRunLog({ kind, namespace, name }: RunProps) {
   const count = (level: VeleroLogLevel) => data ? `${data.partial ? '≥' : ''}${data.counts[level]}` : undefined
   const { support, guard } = useRadarFeature('veleroLogDownload')
   const desktopDownload = useDesktopBlobDownload()
+  const { showSuccess } = useToast()
   const download = useMutation({
     mutationFn: () => guard(() => fetchVeleroRunLogFile(kind, namespace, name)),
-    onSuccess: (file) => triggerBlobDownload(file, veleroRunLogFilename(kind, name), desktopDownload),
+    onSuccess: (file) => {
+      const filename = veleroRunLogFilename(kind, name)
+      triggerBlobDownload(file, filename, desktopDownload)
+      if (!desktopDownload) showSuccess('Log download started', `Saving ${filename}. Check your browser Downloads.`)
+    },
     meta: { errorMessage: 'Could not download the log' },
   })
   // Every filter is its own request, so this remembers that the log has lines
@@ -106,7 +112,7 @@ export function VeleroRunLog({ kind, namespace, name }: RunProps) {
       <input aria-label="Search log" placeholder="Search log text" className={inputClass} value={text} onChange={(e) => setText(e.target.value)} />
       <button type="submit" className="btn-secondary px-3 py-1.5 text-sm">Search</button>
       <label className="flex items-center gap-2 text-sm text-theme-text-secondary"><input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} />Wrap lines</label>
-      {downloadable && <Tooltip content="Saves every line, whatever the filters here, with the same secrets hidden as in this tab.">
+      {downloadable && <Tooltip content="Saves the whole log, not just the lines shown here, with the same secrets hidden.">
         <button type="button" disabled={download.isPending} className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-sm" onClick={() => download.mutate()}>
           <Download aria-hidden="true" className="h-4 w-4" />{download.isPending ? 'Downloading…' : 'Download log'}
         </button>
@@ -114,7 +120,7 @@ export function VeleroRunLog({ kind, namespace, name }: RunProps) {
     </form>
     {query.error && <ArtifactError error={query.error} hasData={!!data} retry={() => void query.refetch()} />}
     {query.isPending && <p className="text-sm text-theme-text-secondary">Loading log…</p>}
-    {data?.partial && <Notice>Counts and search cover the first {(data.decodedBytes / (1 << 20)).toFixed(2)} MiB of decoded log ({data.limit}). Later lines were not read.{downloadable && data.limit === '64 KiB line limit' && ' Download log includes longer lines, up to 1 MiB.'}</Notice>}
+    {data?.partial && <Notice>Counts and search cover the first {(data.decodedBytes / (1 << 20)).toFixed(2)} MiB of decoded log ({data.limit}). Later lines were not read.{downloadable && (data.limit === '64 KiB line limit' ? ' Download log continues past this point, unless a line is over 1 MiB.' : ' Download log stops at the same point.')}</Notice>}
     {kind === 'restores' && <p className="text-xs text-theme-text-secondary">Velero stores a restore’s log when its main pass ends. Failures it records after that, such as failed post-restore hooks, are in the Overview’s messages, not here.</p>}
     {data?.truncated && <Notice>Showing the first {pluralize(data.lines.length, 'matching line')}. Counts and search cover {data.partial ? 'the decoded prefix' : 'the whole log'}.{downloadable && !data.partial && ' Download log saves every line.'}</Notice>}
     {data && <SectionTable

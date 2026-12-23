@@ -318,6 +318,7 @@ describe('Download log', () => {
     expect(init.method).toBe('POST')
     expect(saved[0].file).toBe(name)
     expect(await saved[0].blob.text()).toBe('level=info msg=everything\n')
+    expect(document.body.textContent).toContain(`Saving ${name}. Check your browser Downloads.`)
   })
 
   it('is disabled while the file is on its way', async () => {
@@ -361,18 +362,21 @@ describe('Download log', () => {
     expect(await (desktopSaveBlob.mock.calls[0][0] as Blob).text()).toBe('level=info msg=ok\n')
     expect(saved).toHaveLength(0)
     await settle(() => document.body.textContent!.includes('File saved'))
+    expect(document.body.textContent).not.toContain('Log download started')
   })
 
   it('says beside each cut what the file has that the tab does not', async () => {
     const every = 'Download log saves every line.'
-    const longer = 'Download log includes longer lines, up to 1 MiB.'
+    const further = 'Download log continues past this point, unless a line is over 1 MiB.'
+    const same = 'Download log stops at the same point.'
     await open({ truncated: true })
     expect(host.textContent).toContain(`Counts and search cover the whole log. ${every}`)
-    for (const [limit, includes] of [['64 KiB line limit', true], ['64 MiB decoded limit', false]] as const) {
+    for (const [limit, continues] of [['64 KiB line limit', true], ['64 MiB decoded limit', false], ['16 MiB compressed limit', false]] as const) {
       await mount(null)
       client.clear()
       await open({ partial: true, truncated: true, limit })
-      expect(host.textContent!.includes(longer)).toBe(includes)
+      expect(host.textContent!.includes(further)).toBe(continues)
+      expect(host.textContent!.includes(same)).toBe(!continues)
       expect(host.textContent).not.toContain(every)
     }
   })
