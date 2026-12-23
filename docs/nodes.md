@@ -3,6 +3,7 @@
 This cross-surface contract is implemented in `pkg/health/node_lifecycle.go` and mirrored for raw-node UI in `packages/k8s-ui/src/utils/node-lifecycle.ts`. Shared fixtures compare complete results.
 
 - Active removal requires `ToBeDeletedByClusterAutoscaler:NoSchedule`, `karpenter.sh/disrupted:NoSchedule`, or deletion. A soft autoscaler candidate does not explain readiness loss.
+- The SageMaker HyperPod label `sagemaker.amazonaws.com/node-health-status` reads as **Pending replacement (HyperPod)** (`UnschedulablePendingReplacement`) or **Pending reboot (HyperPod)** (`UnschedulablePendingReboot`), amber, with `pending: replacement|reboot`. A pending replacement counts as Removing; a pending reboot does not, because the same node comes back. The label says a repair is due, not that it started: HyperPod acts only with automatic node recovery on, AWS documents a `NoSchedule` taint but no eviction, and the label carries no time. So cordon, uncordon and drain stay available on both, readiness loss stays a problem, and neither raises Removal delayed. An active removal marker or deletion takes over the state. The label's other values change nothing.
 - Readiness loss is expected only after a trustworthy removal start; earlier failures and unknown timing remain actionable. CA records Unix seconds; deletion also dates removal. Karpenter's marker alone supplies no start.
 - Memory/disk/PID pressure remains critical independently. NetworkUnavailable warns after two minutes; missing/future transition times establish no grace. Known removals warn at 10 minutes and become critical at 30.
 - Plain cordon is amber, names no actor and raises no issue. Confirm maintenance finished before uncordoning. GKE host maintenance or upgrades do not establish removal. Kubernetes 1.38's opt-in `DrainInProgress` / `Drained` conditions do not change the node lifecycle label (it stays `Cordoned` because an uncordon outside kubectl or an interrupted drain can leave stale drain conditions behind); on the Node page, active drain conditions and `KubectlDrainFailed` appear as a separate timestamped report alongside the cordon banner, and the drawer conditions list tones them amber.
@@ -32,7 +33,7 @@ NVSentinel writes conditions only for fatal health events; EKS sets its conditio
 
 Critical faults point at the reviewed `core/Node/cordon` action (omitted once the node is unschedulable) and, for NVSentinel and EKS faults, `core/Node/drain` (omitted while NVSentinel's node-drainer owns evacuation: an active quarantine whose `dgxc.nvidia.com/nvsentinel-state` label is not `drain-failed` or `drain-stopped`; a dry-run quarantine or terminal `drain-failed`/`drain-stopped` state keeps the pointer); see [Issue pointers](resource-actions.md#issue-pointers).
 
-The GPUs Devices list offers the same reviewed Cordon, Uncordon and Drain on every GPU node row, with the safety rules above enforced both in the UI and server-side by the reviewed actions: Drain is disabled and refused while NVSentinel owns evacuation (`drain-failed` and `drain-stopped` allow manual drain), and every entry is disabled and refused on a node being removed, but Drain is not limited to NVSentinel and EKS faults or to faulted nodes. See [GPUs](gpus.md).
+The GPUs Devices list offers the same reviewed Cordon, Uncordon and Drain on every GPU node row, with the safety rules above enforced both in the UI and server-side by the reviewed actions: Drain is disabled and refused while NVSentinel owns evacuation (`drain-failed` and `drain-stopped` allow manual drain), and every entry is disabled and refused on a node being removed (a pending HyperPod replacement keeps them), but Drain is not limited to NVSentinel and EKS faults or to faulted nodes. See [GPUs](gpus.md).
 
 Wherever Radar colors conditions (the Node page, Diagnose evidence), a listed condition in its fault status reads as a fault (critical in red and counted as failing, warning in amber) and in its other boolean status as healthy (`Unknown` reads as unknown, not recovered); `packages/k8s-ui/src/utils/node-faults.ts` mirrors the table and is checked against the same file. Faults do not change the node's status chip. Capacity above allocatable is shown on the Node page as a neutral fact ("2 of 8 not allocatable").
 
@@ -82,7 +83,7 @@ Node view; a native name-valued Event UID does not prove a Node incarnation.
 
 UI/REST/MCP share a read-only current pod/PDB estimate. MCP `get_resource include=drain-plan` returns at most 100 pods with total/truncation, complete summary counts and explicit options. Read errors and incomplete budget checks are visible.
 
-It is not an eviction history or progress measure. DaemonSet/static/completed pods are *skipped by the estimate*; controller-specific do-not-disrupt/safe-to-evict policies are unevaluated. Known removal hides scheduling actions and uncordon advice.
+It is not an eviction history or progress measure. DaemonSet/static/completed pods are *skipped by the estimate*; controller-specific do-not-disrupt/safe-to-evict policies are unevaluated. Known removal, other than a pending HyperPod replacement, hides scheduling actions and uncordon advice.
 
 ## Drain completion
 

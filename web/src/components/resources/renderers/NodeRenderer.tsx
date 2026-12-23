@@ -20,7 +20,7 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
   const nodeName = data.metadata?.name
   const nodeUid = data.metadata?.uid
   const lifecycle = getNodeLifecycle(data)
-  const removalPlan = useNodeRemovalPlan(nodeName, lifecycle.removing)
+  const removalPlan = useNodeRemovalPlan(nodeName, lifecycle.removing && !lifecycle.pending)
   const allocatedQuery = useNodeAllocated(nodeName, nodeUid)
   const hasDcgmGpus = nodeHasDcgmGpuSignals(data)
   const gpuQuery = useNodeGPUTelemetry(nodeName, hasDcgmGpus)

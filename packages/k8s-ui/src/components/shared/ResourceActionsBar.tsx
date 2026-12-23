@@ -476,6 +476,7 @@ export function ResourceActionsBar({
     )
   }
 
+  const nodeLifecycle = getNodeLifecycle(data)
   const isRunning = kind === 'pods' ? data?.status?.phase === 'Running' : true
   const containers = data?.spec?.containers?.map((c: any) => c.name) || []
   const logContainers = getLogContainerNames(data)
@@ -612,7 +613,7 @@ export function ResourceActionsBar({
             </button>
           )}
 
-          {canNodeWrite && !getNodeLifecycle(data).removing && (
+          {canNodeWrite && (!nodeLifecycle.removing || nodeLifecycle.pending) && (
             <>
               {data?.spec?.unschedulable ? (
                 onUncordonNode && (

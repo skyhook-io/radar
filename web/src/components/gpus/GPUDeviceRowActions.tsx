@@ -67,6 +67,12 @@ export interface DeviceActionEntry {
 
 const disabled = (disabledReason: string) => ({ disabled: true, disabledReason })
 
+// A node only waiting for replacement has no remover at work yet, so it keeps its actions.
+function beingRemoved(node: NodeObject | undefined): boolean {
+  const lifecycle = node && getNodeLifecycle(node)
+  return !!lifecycle?.removing && !lifecycle.pending
+}
+
 const REMOVING_REASON = 'This node is being removed; its remover keeps Pods off it and drains it.'
 // A second drain would race NVSentinel's own node-drainer.
 const QUARANTINED_REASON = 'NVSentinel quarantined this node; its node-drainer evacuates it.'
@@ -79,7 +85,7 @@ export function deviceRowActionEntries(input: DeviceActionInput): DeviceActionEn
   const actions = ([toggle, 'drain'] as const).filter((a) => input.supported[a])
   const replaced = isReplaced(input.rowUid, data?.metadata?.uid)
   // Removal and quarantine are read from the node, so they only apply once it is.
-  const removing = !!data && getNodeLifecycle(data).removing
+  const removing = beingRemoved(data)
   const quarantined = !!data && nvsentinelDrainOwned(data.metadata?.annotations, data.metadata?.labels)
 
   return actions.map((action) => {
@@ -133,7 +139,7 @@ export function useNodeTarget(row: GPUDeviceRow, nodeReadOnly: boolean, adapter:
     resource,
     quarantined: nvsentinelQuarantineActive(resource.data?.metadata?.annotations),
     drainOwnedByNVSentinel: nvsentinelDrainOwned(resource.data?.metadata?.annotations, resource.data?.metadata?.labels),
-    removing: !!resource.data && getNodeLifecycle(resource.data).removing,
+    removing: beingRemoved(resource.data),
     locator,
     // The session follows whatever node now has the name, so a refusal
     // because it was replaced stays on screen; the run itself binds `uid`.

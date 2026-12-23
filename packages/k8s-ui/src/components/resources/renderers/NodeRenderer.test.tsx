@@ -115,6 +115,17 @@ describe('NodeRenderer removal advice', () => {
     expect(html).not.toContain('Uncordon')
     expect(html).toContain('Pod and disruption-budget checks are not available')
   })
+  it.each([
+    ['UnschedulablePendingReplacement', 'Pending replacement (HyperPod)', 'drain the node'],
+    ['UnschedulablePendingReboot', 'Pending reboot (HyperPod)', 'comes back afterwards'],
+  ])('names HyperPod on a node labeled %s, and keeps the cordon banner', (value, title, advice) => {
+    const data = { ...node, metadata: { ...node.metadata, labels: { 'sagemaker.amazonaws.com/node-health-status': value } }, spec: { unschedulable: true } }
+    const html = renderToStaticMarkup(<NodeRenderer data={data} />)
+    expect(html).toContain(title)
+    expect(html).toContain(advice)
+    expect(html).toContain('who cordoned it is not recorded')
+    expect(html).not.toContain('marked for removal')
+  })
   it('does not assert who caused a bare cordon', () => {
     const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, spec: { unschedulable: true } }} />)
     expect(html).toContain('Cordoned')

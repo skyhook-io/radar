@@ -836,6 +836,7 @@ export function NodeRenderer({
   const problems = getNodeProblems(data, lifecycle)
   const hasProblems = problems.length > 0
   const isCordoned = !!spec.unschedulable
+  const activeRemoval = lifecycle.removing && !lifecycle.pending
   const nodeConditions: any[] = status.conditions || []
   const drainInProgressCond = nodeConditions.find((c: any) => c.type === 'DrainInProgress' && c.status === 'True')
   const drainedCond = nodeConditions.find((c: any) => c.type === 'Drained' && c.status === 'True')
@@ -908,7 +909,17 @@ export function NodeRenderer({
         <AlertBanner variant={lifecycle.level === 'unhealthy' ? 'error' : 'warning'} title="Issues Detected" items={problems} />
       )}
 
-      {lifecycle.removing ? (
+      {lifecycle.pending && (
+        <AlertBanner
+          variant={lifecycle.level === 'unhealthy' ? 'error' : 'warning'}
+          title={lifecycle.label}
+          message={lifecycle.pending === 'replacement'
+            ? 'This node is labeled for replacement by SageMaker HyperPod, after a failed health check or by hand. HyperPod replaces it only when automatic node recovery is on, and replacing it destroys its local volumes. AWS does not document moving running Pods off first, so drain the node if they need to stop cleanly.'
+            : 'This node is labeled for a reboot by SageMaker HyperPod, after a failed health check or by hand. HyperPod reboots it only when automatic node recovery is on. The node comes back afterwards, but Pods running here are interrupted.'}
+        />
+      )}
+
+      {activeRemoval ? (
         <AlertBanner
           variant={lifecycle.level === 'unhealthy' ? 'error' : lifecycle.level === 'degraded' ? 'warning' : 'info'}
           title={lifecycle.delayed ? `${lifecycle.label} — taking longer than expected` : lifecycle.label}
@@ -956,7 +967,7 @@ export function NodeRenderer({
         />
       ) : null}
 
-      {!lifecycle.removing && isCordoned && (drainInProgressCond || drainedCond || drainFailedCond) && (() => {
+      {!activeRemoval && isCordoned && (drainInProgressCond || drainedCond || drainFailedCond) && (() => {
         const formatCondTime = (cond: any) =>
           cond?.lastTransitionTime ? `reported ${formatRelativeAgeTime(cond.lastTransitionTime)}` : 'timestamp not reported'
         if (drainInProgressCond) {
