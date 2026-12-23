@@ -7,6 +7,7 @@ import {
   useDebouncedValue,
   CollapseChevron,
   EmptyState,
+  ExternalLinksSection,
   FetchResult,
   StatusDot,
   mapHealthToTone,
@@ -304,6 +305,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
           headline="Run history unavailable"
           body={runsErrorMessage}
         />
+        <ExternalLinksSection data={resource} variant="card" />
       </div>
     )
   }
@@ -518,6 +520,8 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
                   )}
                 </div>
               </section>
+
+              <ExternalLinksSection data={resource} variant="card" />
 
               {selectedRun && !memberCollection && (
                 <RunActivityPanel run={selectedRun} resource={selectedResource} workflowExecution={workflowExecution} />

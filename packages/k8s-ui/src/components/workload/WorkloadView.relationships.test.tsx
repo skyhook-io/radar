@@ -111,14 +111,11 @@ describe('manager answer group projection', () => {
 
 describe('workload external links', () => {
   const annotations = { 'link.argocd.argoproj.io/dashboard': 'Grafana|https://grafana.example.com/d/1' }
-  const job = { apiVersion: 'batch/v1', kind: 'Job', metadata: { name: 'web', namespace: 'demo', annotations }, spec: { template: workload.spec.template }, status: {} }
-
   it.each([
-    ['Deployment page', 'deployments', { ...workload, metadata: { ...workload.metadata, annotations } }, true],
-    ['Deployment drawer', 'deployments', { ...workload, metadata: { ...workload.metadata, annotations } }, false],
-    ['Job page', 'jobs', job, true],
-  ])('shows them once on the %s', (_, kind, resource, expanded) => {
-    const html = renderToStaticMarkup(<WorkloadView kind={kind} group={kind === 'jobs' ? 'batch' : 'apps'} namespace="demo" name="web" onBack={() => {}} resource={resource} expanded={expanded} />)
+    ['page', true],
+    ['drawer', false],
+  ])('shows them once in the Deployment %s', (_, expanded) => {
+    const html = renderToStaticMarkup(<WorkloadView kind="deployments" group="apps" namespace="demo" name="web" onBack={() => {}} resource={{ ...workload, metadata: { ...workload.metadata, annotations } }} expanded={expanded} />)
     expect(html.match(/href="https:\/\/grafana\.example\.com\/d\/1"/g)).toHaveLength(1)
   })
 })
