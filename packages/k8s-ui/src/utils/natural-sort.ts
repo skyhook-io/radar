@@ -10,7 +10,7 @@ const KEY_LENGTH = 512
 // end in six base-36 characters: vmss00000a follows vmss000009, and in a Windows pool
 // named win1, akswin100000a follows akswin1000009.
 function sortKey(value: string): string {
-  return value.replace(/(?:vmss|\baks[a-z0-9]{1,6})0[a-z0-9]{5}(?![a-z0-9])|0\d+|[1-9]\d*/gi, (run) => {
+  return value.replace(/(?:vmss|\baks[a-z0-9]{1,6})00[a-z0-9]{4}(?![a-z0-9])|0\d+|[1-9]\d*/gi, (run) => {
     if (!/^[1-9]/.test(run)) return run
     const eights = Math.floor((run.length - 1) / 8)
     return '9'.repeat(eights) + (run.length - eights * 8) + run
