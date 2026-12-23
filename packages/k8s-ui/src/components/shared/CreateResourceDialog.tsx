@@ -321,7 +321,7 @@ export function CreateResourceDialog({
       setError('YAML content is required')
       return
     }
-    const submitted = yaml.replace(/(^|\s)#.*$/gm, '')
+    const submitted = yaml.replace(/(^|\s)#.*/gm, '')
     const unfilled = rejectPlaceholders
       ? [...new Set(initialYaml.match(/<[a-z][a-z-]*>/g))].filter(placeholder => submitted.includes(placeholder))
       : []

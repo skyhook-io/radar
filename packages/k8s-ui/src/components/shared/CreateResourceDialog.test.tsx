@@ -8,8 +8,8 @@ vi.mock('../ui/YamlEditor', () => ({
 }))
 vi.mock('../ui/YamlReview', () => ({
   reviewedResourceVersionsForPreview: () => ({}),
-  YamlReview: ({ onApply, onBack, applyLabel }: { onApply: () => void; onBack: () => void; applyLabel: string }) => (
-    <><button type="button" onClick={onApply}>{applyLabel}</button><button type="button" onClick={onBack}>Back to YAML</button></>
+  YamlReview: ({ onApply, onBack, applyLabel, offersApply }: { onApply: () => void; onBack: () => void; applyLabel: string; offersApply?: boolean }) => (
+    <>{offersApply && 'Apply is offered'}<button type="button" onClick={onApply}>{applyLabel}</button><button type="button" onClick={onBack}>Back to YAML</button></>
   ),
 }))
 
@@ -66,6 +66,7 @@ describe('CreateResourceDialog lockMode', () => {
     expect(document.querySelector('[aria-label="Apply mode"]')).toBeNull()
 
     await act(async () => button('Review')!.click())
+    expect(document.body.textContent).not.toContain('Apply is offered')
     await act(async () => button('Create reviewed resources')!.click())
 
     expect(document.body.textContent).toContain('This dialog only creates')
@@ -112,6 +113,7 @@ it('keeps ordinary Apply, Force and unlocked partial-create recovery', async () 
   await act(async () => force.click())
   await act(async () => button('Review')!.click())
   expect(onPreview).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'apply', force: true }))
+  expect(document.body.textContent).toContain('Apply is offered')
   await act(async () => button('Back to YAML')!.click())
   await act(async () => button('create')!.click())
   await act(async () => button('Review')!.click())
