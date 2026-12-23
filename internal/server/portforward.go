@@ -590,10 +590,12 @@ func servicePortScheme(svc *corev1.Service, port corev1.ServicePort, pods []core
 	return scheme
 }
 
+// containerPortName skips UDP, which can share a number with the TCP port the
+// tunnel reaches, as http3 does with https.
 func containerPortName(pod *corev1.Pod, port int) string {
 	for _, container := range pod.Spec.Containers {
 		for _, p := range container.Ports {
-			if int(p.ContainerPort) == port {
+			if int(p.ContainerPort) == port && p.Protocol != corev1.ProtocolUDP {
 				return p.Name
 			}
 		}
