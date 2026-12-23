@@ -591,7 +591,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 |-----|-------|----------|-------------|------------|
 | GatewayClass | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | Gateway | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
-| ListenerSet | `gateway.networking.k8s.io/v1` | Yes | — | — |
+| ListenerSet | `gateway.networking.k8s.io/v1` | Yes | Yes | — |
 | HTTPRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | GRPCRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | TCPRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
