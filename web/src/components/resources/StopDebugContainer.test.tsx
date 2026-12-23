@@ -7,6 +7,8 @@ import { observeConnectionStatus, resetConnectionBindingForTest } from '../../ap
 import { StopDebugContainer } from './StopDebugContainer'
 
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { context: 'test-context' } }) }))
+const feature = vi.hoisted(() => ({ support: 'supported' }))
+vi.mock('../../api/client', async original => ({ ...await original<typeof import('../../api/client')>(), useRadarFeature: () => ({ ...feature }) }))
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 let root: Root
@@ -17,13 +19,15 @@ beforeEach(() => {
   const host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  act(() => root.render(<QueryClientProvider client={client}><StopDebugContainer pod={{ namespace: 'demo', name: 'api', uid: 'reviewed' }} container="debug-1" /></QueryClientProvider>))
+  render()
 })
+const render = () => act(() => root.render(<QueryClientProvider client={client}><StopDebugContainer pod={{ namespace: 'demo', name: 'api', uid: 'reviewed' }} container="debug-1" /></QueryClientProvider>))
 afterEach(() => {
   act(() => root.unmount())
   document.body.replaceChildren()
   resetConnectionBindingForTest()
   vi.unstubAllGlobals()
+  feature.support = 'supported'
 })
 const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === label)!
 async function confirmStop(answer: () => Promise<Response>) {
@@ -65,4 +69,10 @@ it('says so when the outcome is unknown', async () => {
   await confirmStop(answer(504, { error: 'Radar tried to stop debug-1, but Kubernetes has not reported that it ended.' }))
   await shows('Radar could not confirm whether the debug container stopped')
   expect(document.body.textContent).toContain('Kubernetes has not reported that it ended')
+})
+
+it.each(['unsupported', 'unknown'])('offers no Stop when the server support is %s', support => {
+  feature.support = support
+  render()
+  expect(document.querySelectorAll('button')).toHaveLength(0)
 })

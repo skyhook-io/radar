@@ -31,15 +31,15 @@ import (
 //   - Its cgroup. Not enough alone: an exiting process can report "/".
 //
 // That program could have joined the app's cgroup too, and exec follows it
-// there as well. Entering a mount namespace takes CAP_SYS_ADMIN (bit 21 of
-// CapBnd), so where that is possible the cgroup must also name this container,
-// whose ID is $1.
+// there as well. Entering the app's mount namespace takes CAP_SYS_ADMIN (bit 21
+// of CapBnd), so where that is possible the cgroup must also name this
+// container, whose ID is $1.
 //
 // NSpid shows that /proc lists the process namespace kill acts in. Under a
 // /proc from another one, the same number is a different process.
 //
-// An interactive shell ignores TERM but not HUP. TERM goes first so that a
-// tracer such as strace detaches from the app before its container ends.
+// An interactive shell ignores TERM but not HUP. TERM goes first so that strace
+// or gdb detaches from the app before its container ends.
 const stopDebugContainerScript = `
 cg() { c=; while read -r l; do c="$c$l;"; done < "/proc/$1/cgroup"; }
 signal() {
@@ -87,9 +87,11 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusBadRequest, "uid and container are required")
 		return
 	}
+	// Without this code the UI reads a 5xx as "may have happened".
+	nothingSent := map[string]string{"code": "unavailable"}
 	client, config := s.getClientForRequest(r), s.getConfigForRequest(r)
 	if client == nil || config == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
+		s.writeErrorFields(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection", nothingSent)
 		return
 	}
 	audit := auth.AuditActionDetails{Action: "stop_debug_container", Kind: "Pod", Namespace: namespace, Name: podName,
@@ -108,6 +110,8 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 			status = int(api.Status().Code)
 		default:
 			log.Printf("[exec] Failed to read Pod %s/%s before stopping %s: %v", namespace, podName, req.Container, err)
+			s.writeErrorFields(w, status, err.Error(), nothingSent)
+			return
 		}
 		s.writeError(w, status, err.Error())
 		return
@@ -135,6 +139,9 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 	case exited && exit.Code == stopDebugExitUnproven:
 		s.writeError(w, http.StatusConflict, fmt.Sprintf("Radar stopped nothing: it couldn't prove which processes belong to %s. %s", req.Container, stopDebugOtherWays))
 		return
+	case upgradeRefusal(execErr) != "":
+		s.writeError(w, http.StatusConflict, fmt.Sprintf("Radar stopped nothing: it couldn't run a command in %s: %v", req.Container, execErr))
+		return
 	}
 
 	// The script dies with its container, so its result says nothing. Only
@@ -153,7 +160,7 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 	}
 	log.Printf("[exec] Debug container %s in %s/%s not confirmed as stopped: exec: %v, read: %v", req.Container, namespace, podName, execErr, err)
 	if err == nil && execErr == nil {
-		s.writeError(w, http.StatusConflict, fmt.Sprintf("%s is still running: its main program ignored the stop signals. Other programs and terminals in it were ended. %s", req.Container, stopDebugOtherWays))
+		s.writeError(w, http.StatusConflict, fmt.Sprintf("%s is still running. Its main program may ignore stop signals; other programs and terminals in it were ended. %s", req.Container, stopDebugOtherWays))
 		return
 	}
 	audit.Outcome = "unknown"

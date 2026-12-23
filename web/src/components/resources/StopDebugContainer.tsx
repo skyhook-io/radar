@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Square } from 'lucide-react'
 import { ActionConfirmDialog } from '@skyhook-io/k8s-ui'
 import { actionDialogResult } from '../../api/actions'
+import { useRadarFeature } from '../../api/client'
 import { connectionHeaderValue } from '../../api/connectionBinding'
 import { stopPodDebugContainer } from '../../api/podDebug'
 import { usePodDebugContext } from './PodDebugPermission'
@@ -10,6 +11,7 @@ import { usePodDebugContext } from './PodDebugPermission'
 export function StopDebugContainer({ pod, container }: { pod: { namespace: string; name: string; uid: string }; container: string }) {
   const { namespace, name, uid } = pod
   const context = usePodDebugContext()
+  const { support } = useRadarFeature('podDebugStop')
   const client = useQueryClient()
   const [open, setOpen] = useState(false)
   const [connection, setConnection] = useState<string>()
@@ -19,6 +21,7 @@ export function StopDebugContainer({ pod, container }: { pod: { namespace: strin
     onSuccess: () => setOpen(false),
     onSettled: () => client.invalidateQueries({ queryKey: ['resource', 'pods', namespace, name] }),
   })
+  if (support !== 'supported' && !open) return null
   return <>
     <button type="button" className="btn-secondary flex shrink-0 items-center gap-1.5 px-2 py-1 text-xs" aria-label={`Stop ${container}`}
       onClick={() => { stop.reset(); setConnection(connectionHeaderValue()); setOpen(true) }}>

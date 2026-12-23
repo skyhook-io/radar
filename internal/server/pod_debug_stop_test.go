@@ -38,23 +38,27 @@ func TestStopDebugContainerScriptSignalsOnlyItsOwnContainer(t *testing.T) {
 		cgroup    string // of the script's own process
 		processes []process
 		want      []string
+		leaves    string // process that moves to the app's cgroup after the first signal
+		killFails bool
 	}{
-		{"shared process namespace", "", general, "debugid", own, []process{{"1", "app", app}, {"7", "app", app}, debugger, {"41", "debug", own}}, []string{"40", "41"}},
-		{"two debug containers", "", general, "debugid", own, []process{{"1", "app", app}, {"30", "other", "0::/../cri-containerd-other.scope"}, debugger}, []string{"40"}},
-		{"debug container in the app's mount namespace", "", general, "debugid", own, []process{{"1", "debug", app}, {"7", "debug", app}, debugger}, []string{"40"}},
-		{"exiting app process that reports the root cgroup", "", general, "debugid", own, []process{{"1", "app", own}, debugger}, []string{"40"}},
-		{"cgroup v1, first controller shared", "", general, "debugid", "9:rdma:/\n1:cpu:/pod/debug", []process{{"1", "debug", "9:rdma:/\n1:cpu:/pod/app"}, {"40", "debug", "9:rdma:/\n1:cpu:/pod/debug"}}, []string{"40"}},
-		{"own process namespace", "", general, "debugid", own, []process{{"1", "debug", own}}, []string{"1"}},
-		{"only the app is visible", "", general, "debugid", own, []process{{"1", "app", app}}, nil},
-		{"/proc of a parent process namespace", "3033746 $$", general, "debugid", own, []process{debugger}, nil},
-		{"/proc of an unrelated process namespace", "none", general, "debugid", own, []process{debugger}, nil},
-		{"no cgroup record", "", general, "debugid", "", []process{{"1", "debug", ""}, {"40", "debug", ""}}, nil},
-		{"privileged", "", privileged, "debugid", hostDebug, []process{{"1", "app", hostApp}, {"40", "debug", hostDebug}}, []string{"40"}},
-		{"privileged, in the app's mount namespace and cgroup", "", privileged, "debugid", hostApp, []process{{"1", "debug", hostApp}, {"40", "debug", hostApp}}, nil},
-		{"privileged, in the app's mount namespace, cgroup and cgroup namespace", "", privileged, "debugid", own, []process{{"1", "debug", own}, {"40", "debug", own}}, nil},
-		{"SYS_ADMIN alone, in the app's mount namespace and cgroup", "", sysAdmin, "debugid", hostApp, []process{{"1", "debug", hostApp}}, nil},
-		{"privileged, ID unknown", "", privileged, "", hostApp, []process{{"1", "debug", hostApp}}, nil},
-		{"capabilities unknown", "", "", "debugid", hostApp, []process{{"1", "debug", hostApp}}, nil},
+		{"shared process namespace", "", general, "debugid", own, []process{{"1", "app", app}, {"7", "app", app}, debugger, {"41", "debug", own}}, []string{"40", "41"}, "", false},
+		{"two debug containers", "", general, "debugid", own, []process{{"1", "app", app}, {"30", "other", "0::/../cri-containerd-other.scope"}, debugger}, []string{"40"}, "", false},
+		{"debug container in the app's mount namespace", "", general, "debugid", own, []process{{"1", "debug", app}, {"7", "debug", app}, debugger}, []string{"40"}, "", false},
+		{"exiting app process that reports the root cgroup", "", general, "debugid", own, []process{{"1", "app", own}, debugger}, []string{"40"}, "", false},
+		{"cgroup v1, first controller shared", "", general, "debugid", "9:rdma:/\n1:cpu:/pod/debug", []process{{"1", "debug", "9:rdma:/\n1:cpu:/pod/app"}, {"40", "debug", "9:rdma:/\n1:cpu:/pod/debug"}}, []string{"40"}, "", false},
+		{"own process namespace", "", general, "debugid", own, []process{{"1", "debug", own}}, []string{"1"}, "", false},
+		{"only the app is visible", "", general, "debugid", own, []process{{"1", "app", app}}, nil, "", false},
+		{"/proc of a parent process namespace", "3033746 $$", general, "debugid", own, []process{debugger}, nil, "", false},
+		{"/proc of an unrelated process namespace", "none", general, "debugid", own, []process{debugger}, nil, "", false},
+		{"no cgroup record", "", general, "debugid", "", []process{{"1", "debug", ""}, {"40", "debug", ""}}, nil, "", false},
+		{"privileged", "", privileged, "debugid", hostDebug, []process{{"1", "app", hostApp}, {"40", "debug", hostDebug}}, []string{"40"}, "", false},
+		{"privileged, in the app's mount namespace and cgroup", "", privileged, "debugid", hostApp, []process{{"1", "debug", hostApp}, {"40", "debug", hostApp}}, nil, "", false},
+		{"privileged, in the app's mount namespace, cgroup and cgroup namespace", "", privileged, "debugid", own, []process{{"1", "debug", own}, {"40", "debug", own}}, nil, "", false},
+		{"SYS_ADMIN alone, in the app's mount namespace and cgroup", "", sysAdmin, "debugid", hostApp, []process{{"1", "debug", hostApp}}, nil, "", false},
+		{"privileged, ID unknown", "", privileged, "", hostApp, []process{{"1", "debug", hostApp}}, nil, "", false},
+		{"capabilities unknown", "", "", "debugid", hostApp, []process{{"1", "debug", hostApp}}, nil, "", false},
+		{"PID that no longer belongs to the container", "", general, "debugid", own, []process{{"1", "app", app}, {"30", "debug", own}, debugger}, []string{"30", "40"}, "30", false},
+		{"no permission to signal", "", general, "debugid", own, []process{debugger}, nil, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			proc := t.TempDir()
@@ -90,7 +94,14 @@ func TestStopDebugContainerScriptSignalsOnlyItsOwnContainer(t *testing.T) {
 			if nspid == "" {
 				nspid = "$$"
 			}
-			script := `kill() { echo "$1 $2"; }; sleep() { :; }
+			kill, sleep := `echo "$1 $2"`, ":"
+			if tc.killFails {
+				kill = "return 1"
+			}
+			if tc.leaves != "" {
+				sleep = `echo "` + app + `" > /proc/` + tc.leaves + "/cgroup"
+			}
+			script := `kill() { ` + kill + `; }; sleep() { ` + sleep + `; }
 mkdir -p "/proc/$$/ns" /proc/self; cp /proc/own-cgroup "/proc/$$/cgroup"; ln -s /proc/mounts/debug "/proc/$$/ns/mnt"
 printf 'Name:\tsh\nNSpid:\t%s\nCapBnd:\t%s\n' "` + nspid + `" "` + tc.cap + `" > /proc/self/status
 ` + stopDebugContainerScript
@@ -102,7 +113,9 @@ printf 'Name:\tsh\nNSpid:\t%s\nCapBnd:\t%s\n' "` + nspid + `" "` + tc.cap + `" >
 			var want []string
 			for _, signal := range []string{"-TERM", "-HUP", "-KILL"} {
 				for _, pid := range tc.want {
-					want = append(want, signal+" "+pid)
+					if signal == "-TERM" || pid != tc.leaves {
+						want = append(want, signal+" "+pid)
+					}
 				}
 			}
 			got := strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' })
@@ -154,10 +167,12 @@ func TestStopDebugContainer(t *testing.T) {
 	}{
 		{"ends", localServer(), stop, running, killed, ended, true, 200, `"status":"terminated"`, "success"},
 		{"ends, on a shared Radar without sign-in", &Server{listenAddress: "0.0.0.0"}, stop, running, killed, ended, true, 200, `"status":"terminated"`, "success"},
-		{"command succeeds but the container runs on", localServer(), stop, running, nil, running, true, 409, "still running: its main program ignored", "failed"},
+		{"command succeeds but the container runs on", localServer(), stop, running, nil, running, true, 409, "debug-1 is still running. Its main program may ignore stop signals", "failed"},
 		{"connection lost and the container runs on", localServer(), stop, running, errors.New("stream reset"), running, true, 504, "Kubernetes has not reported that it ended", "unknown"},
 		{"connection lost but the container ended", localServer(), stop, running, errors.New("stream reset"), ended, true, 200, `"status":"terminated"`, "success"},
 		{"Kubernetes doesn't say that it ended", localServer(), stop, running, killed, corev1.ContainerState{}, true, 504, "Kubernetes has not reported that it ended", "unknown"},
+		{"exec refused by a webhook", localServer(), stop, running, errors.New(`unable to upgrade connection: admission webhook "no-exec" denied the request: blocked`), running, true, 409, `Radar stopped nothing: it couldn't run a command in debug-1: unable to upgrade connection: admission webhook`, "failed"},
+		{"kubelet out of reach", localServer(), stop, running, errors.New("unable to upgrade connection: error dialing backend: timeout"), running, true, 409, "Radar stopped nothing", "failed"},
 		{"nothing provable", localServer(), stop, running, k8sexec.CodeExitError{Err: errors.New("exit 65"), Code: 65}, running, true, 409, "couldn't prove which processes belong to debug-1", "failed"},
 		{"no shell", localServer(), stop, running, errors.New(`exec: "/bin/sh": stat /bin/sh: no such file or directory`), running, true, 409, "its image has no shell", "failed"},
 		{"no shell, exit code 127", localServer(), stop, running, k8sexec.CodeExitError{Err: errors.New("exit 127"), Code: 127}, running, true, 409, "its image has no shell", "failed"},
@@ -233,6 +248,9 @@ func TestStopDebugContainerWhenThePodCannotBeRead(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(debuggedPod(corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}))
 			})
+			if response.Code == 500 && !strings.Contains(response.Body.String(), `"code":"unavailable"`) {
+				t.Fatalf("the UI would read %s as a stop that may have happened", response.Body)
+			}
 			if response.Code != tc.wantStatus || ran != tc.afterExec || !strings.Contains(audit, `outcome="`+tc.wantOutcome+`"`) {
 				t.Fatalf("response = %d %s, ran = %v, audit = %s", response.Code, response.Body, ran, audit)
 			}
