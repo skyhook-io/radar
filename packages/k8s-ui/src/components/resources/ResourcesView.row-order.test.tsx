@@ -17,6 +17,8 @@ afterEach(() => { act(() => root?.unmount()); root = undefined; host?.remove(); 
 const KINDS = {
   pods: { group: '', version: 'v1', kind: 'Pod', name: 'pods', namespaced: true, isCrd: false, verbs: ['get', 'list'] },
   configmaps: { group: '', version: 'v1', kind: 'ConfigMap', name: 'configmaps', namespaced: true, isCrd: false, verbs: ['get', 'list'] },
+  externalsecrets: { group: 'external-secrets.io', version: 'v1', kind: 'ExternalSecret', name: 'externalsecrets', namespaced: true, isCrd: true, verbs: ['get', 'list'] },
+  pushsecrets: { group: 'external-secrets.io', version: 'v1alpha1', kind: 'PushSecret', name: 'pushsecrets', namespaced: true, isCrd: true, verbs: ['get', 'list'] },
   vulnerabilityreports: { group: 'aquasecurity.github.io', version: 'v1alpha1', kind: 'VulnerabilityReport', name: 'vulnerabilityreports', namespaced: true, isCrd: true, verbs: ['get', 'list'] },
 } satisfies Record<string, APIResource>
 
@@ -92,6 +94,18 @@ describe('resource table row order', () => {
       await show('configmaps', order.map((i) => configMap(objects[i][0], objects[i][1])))
       expect(rowTexts().map((text) => text.match(/app-.*-prod/)?.[0])).toEqual(expected)
     }
+  })
+
+  it.each(['externalsecrets', 'pushsecrets'] as const)('sorts %s by the time of their last sync, never synced as the oldest', async (kind) => {
+    const synced = (name: string, minutesAgo?: number) => ({
+      apiVersion: `external-secrets.io/${KINDS[kind].version}`, kind: KINDS[kind].kind, metadata: { name, namespace: 'demo' }, spec: {},
+      status: minutesAgo === undefined ? {} : { refreshTime: new Date(Date.now() - minutesAgo * 60_000).toISOString() },
+    })
+    // Shown as 9m, 30m, 2h and "-", which is neither their number nor their text order.
+    const rows = [synced('web-1', 30), synced('web-2'), synced('web-3', 120), synced('web-4', 9)]
+    localStorage.setItem(`radar-sort-${kind}`, JSON.stringify({ column: 'lastSync', direction: 'asc' }))
+    await show(kind, rows, '?apiGroup=external-secrets.io')
+    expect(rowNames()).toEqual(['web-2', 'web-3', 'web-1', 'web-4'])
   })
 
   it('keeps searched rows in place across refreshes', async () => {
