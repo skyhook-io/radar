@@ -131,7 +131,12 @@ describe('HPARenderer', () => {
     expect(html).toContain('10% per 1m or 2 pods per 90s, whichever allows less · stabilization window 10m')
     expect(html.match(/default\)/g)).toHaveLength(1)
     expect(html).not.toContain('unless changed there')
-    expect(withBehavior({ scaleDown: { selectPolicy: 'Disabled' } })).toContain('Disabled')
+    expect(html).toContain('Scaling down follows the highest recommendation within its window.')
+    expect(html).not.toContain('Scaling up follows')
+    const disabled = withBehavior({ scaleUp: { stabilizationWindowSeconds: 120, policies: [] }, scaleDown: { selectPolicy: 'Disabled' } })
+    expect(disabled).toContain('Disabled')
+    expect(disabled).toContain('Scaling up follows the lowest recommendation within its window.')
+    expect(disabled).not.toContain('Scaling down follows')
   })
 
   it('describes the rule the controller applies without spec.behavior, not the policies it would default', () => {
@@ -142,7 +147,7 @@ describe('HPARenderer', () => {
     expect(html).not.toContain('per 15s')
     expect(html).not.toContain('window none')
     expect(html).toContain('follows the highest recommendation from its window, up or down')
-    expect(html).not.toContain('scaling up the lowest')
+    expect(html).not.toContain('Scaling up follows')
   })
 
   it('labels every value that equals its default once behavior is set', () => {

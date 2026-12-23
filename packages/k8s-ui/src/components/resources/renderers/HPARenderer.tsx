@@ -243,20 +243,22 @@ function HPABehaviorSection({ behavior }: { behavior?: any }) {
     )
     return <Property label={direction === 'scaleUp' ? 'Scale up' : 'Scale down'} value={value} />
   }
-  const scaleDown = behavior?.scaleDown
-  const controllerWindow = scaleDown?.selectPolicy !== 'Disabled' && scaleDown?.stabilizationWindowSeconds === undefined
+  const waits = (direction: 'scaleUp' | 'scaleDown') =>
+    behavior?.[direction]?.selectPolicy !== 'Disabled' && (behavior?.[direction]?.stabilizationWindowSeconds ?? DEFAULT_WINDOW[direction]) > 0
+  const controllerWindow = waits('scaleDown') && behavior?.scaleDown?.stabilizationWindowSeconds === undefined
+  const notes = [
+    !behavior && 'Each check follows the highest recommendation from its window, up or down: after a spike, replicas can keep rising, and drop only once the spike is older than the window.',
+    behavior && waits('scaleDown') && 'Scaling down follows the highest recommendation within its window.',
+    behavior && waits('scaleUp') && 'Scaling up follows the lowest recommendation within its window.',
+    controllerWindow && 'This HPA sets no scale-down window, so the cluster\'s HPA controller decides it: 5m unless changed there.',
+  ].filter(Boolean)
   return (
     <Section title="Behavior" defaultExpanded={true}>
       <PropertyList>
         {row('scaleUp')}
         {row('scaleDown')}
       </PropertyList>
-      <div className="mt-1 text-xs text-theme-text-tertiary">
-        {behavior
-          ? 'Within its window, scaling down follows the highest recent recommendation and scaling up the lowest.'
-          : 'Each check follows the highest recommendation from its window, up or down: after a spike, replicas can keep rising, and drop only once the spike is older than the window.'}
-        {controllerWindow && ' This HPA sets no scale-down window, so the cluster\'s HPA controller decides it: 5m unless changed there.'}
-      </div>
+      {notes.length > 0 && <div className="mt-1 text-xs text-theme-text-tertiary">{notes.join(' ')}</div>}
     </Section>
   )
 }
