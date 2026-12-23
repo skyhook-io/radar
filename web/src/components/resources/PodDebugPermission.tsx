@@ -1,6 +1,6 @@
 import { connectionHeaderValue } from '../../api/connectionBinding'
 import { useConnection } from '../../context/ConnectionContext'
-import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
+import { useSharedServiceAccount } from '../../contexts/CapabilitiesContext'
 
 export function usePodDebugContext() {
   const { connection } = useConnection()
@@ -15,7 +15,6 @@ export function PodDebugPermissionScope({ pod }: { pod?: { namespace: string; na
 }
 
 export function PodDebugPermission({ namespace, name }: { namespace: string; name: string }) {
-  const { username, authEnabled, deployment } = useCapabilitiesContext()
-  const sharedServiceAccount = !username && !authEnabled && deployment?.mode === 'in-cluster'
+  const sharedServiceAccount = useSharedServiceAccount()
   return <>Ask your cluster admin {sharedServiceAccount ? 'to grant Radar’s ServiceAccount access' : 'for access'} to <PodDebugPermissionScope pod={{ namespace, name }} />.</>
 }

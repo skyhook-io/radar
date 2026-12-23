@@ -37,6 +37,10 @@ export const RESOURCE_ACTION_IDS = {
   cronJobTrigger: 'batch/CronJob/trigger',
   certificateRenew: 'cert-manager.io/Certificate/renew',
   podEvict: 'core/Pod/evict',
+  scaledObjectPause: 'keda.sh/ScaledObject/pause',
+  scaledObjectResume: 'keda.sh/ScaledObject/resume',
+  scaledJobPause: 'keda.sh/ScaledJob/pause',
+  scaledJobResume: 'keda.sh/ScaledJob/resume',
   kueueWorkloadStop: 'kueue.x-k8s.io/Workload/stop',
   kueueWorkloadResume: 'kueue.x-k8s.io/Workload/resume',
   externalSecretSync: 'external-secrets.io/ExternalSecret/sync',
@@ -235,9 +239,8 @@ export function formatPreviewValue(value: unknown): string {
 function formatDelta(d: ResourceActionDelta): { path: string; before?: string; after?: string } {
   return {
     path: d.path.replace(/~1/g, '/').replace(/~0/g, '~'),
-    // Null beside a generated value can mean "not shown", so it isn't given as the old value.
-    before: d.before === undefined || (d.before === null && d.after === GENERATED_AT_EXECUTE) ? undefined : formatPreviewValue(d.before),
-    after: d.after === undefined ? undefined : formatPreviewValue(d.after),
+    before: d.before == null ? undefined : formatPreviewValue(d.before),
+    after: d.after == null ? undefined : formatPreviewValue(d.after),
   }
 }
 

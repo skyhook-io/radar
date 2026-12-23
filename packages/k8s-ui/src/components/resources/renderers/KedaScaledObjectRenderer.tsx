@@ -86,7 +86,7 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
             return getScaledObjectTarget(data)
           })()} />
           <Property label="Target API" value={data.spec?.scaleTargetRef?.apiVersion || 'apps/v1'} />
-          <Property label="Replicas" value={getScaledObjectReplicas(data)} />
+          <Property label="Replica range" value={getScaledObjectReplicas(data)} />
           <Property label="Polling Interval" value={`${getScaledObjectPollingInterval(data)}s`} />
           <Property label="Cooldown Period" value={`${getScaledObjectCooldownPeriod(data)}s`} />
           <Property label="Generated HPA" value={(() => {

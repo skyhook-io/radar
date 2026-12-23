@@ -67,6 +67,7 @@ var ceilingCapabilityRules = []ceilingCapabilityRule{
 	{CapabilityOperate, []string{"cert-manager.io"}, []string{"certificates"}, []string{"get"}},
 	{CapabilityOperate, []string{"cert-manager.io"}, []string{"certificates/status"}, []string{"update"}},
 	{CapabilityOperate, []string{"kueue.x-k8s.io"}, []string{"workloads"}, []string{"get", "patch"}},
+	{CapabilityOperate, []string{"keda.sh"}, []string{"scaledobjects", "scaledjobs"}, []string{"get", "patch"}},
 	{CapabilityOperate, []string{"external-secrets.io"}, []string{"externalsecrets", "pushsecrets"}, []string{"get", "patch"}},
 	{CapabilityOperate, []string{"velero.io"}, []string{"backups"}, []string{"create"}},
 	{CapabilityOperate, []string{"velero.io"}, []string{"schedules"}, []string{"patch"}},

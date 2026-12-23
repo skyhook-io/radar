@@ -15,6 +15,7 @@ const (
 	FamilyArgoWorkflows    Family = "argo-workflows"
 	FamilyCertManager      Family = "cert-manager"
 	FamilyFluxCD           Family = "fluxcd"
+	FamilyKEDA             Family = "keda"
 	FamilyKueue            Family = "kueue"
 	FamilyExternalSecrets  Family = "external-secrets"
 	FamilyNode             Family = "node"
@@ -56,6 +57,10 @@ const (
 	ActionFluxHelmReleaseReconcile    ActionID = "helm.toolkit.fluxcd.io/HelmRelease/reconcile"
 	ActionFluxHelmReleaseResume       ActionID = "helm.toolkit.fluxcd.io/HelmRelease/resume"
 	ActionFluxHelmReleaseSuspend      ActionID = "helm.toolkit.fluxcd.io/HelmRelease/suspend"
+	ActionScaledJobPause              ActionID = "keda.sh/ScaledJob/pause"
+	ActionScaledJobResume             ActionID = "keda.sh/ScaledJob/resume"
+	ActionScaledObjectPause           ActionID = "keda.sh/ScaledObject/pause"
+	ActionScaledObjectResume          ActionID = "keda.sh/ScaledObject/resume"
 	ActionKueueWorkloadResume         ActionID = "kueue.x-k8s.io/Workload/resume"
 	ActionKueueWorkloadStop           ActionID = "kueue.x-k8s.io/Workload/stop"
 	ActionFluxKustomizationReconcile  ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/reconcile"
@@ -89,6 +94,7 @@ const (
 	paramSchemaRollback
 	paramSchemaSetImages
 	paramSchemaDrain
+	paramSchemaKEDAPause
 )
 
 type catalogSpec struct {
@@ -147,6 +153,10 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionFluxHelmReleaseReconcile, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionScaledJobPause, actionVersion: 1, family: FamilyKEDA, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionScaledJobResume, actionVersion: 1, family: FamilyKEDA, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionScaledObjectPause, actionVersion: 1, family: FamilyKEDA, scope: ScopeNamespaced, schema: paramSchemaKEDAPause, observe: false},
+	{id: ActionScaledObjectResume, actionVersion: 1, family: FamilyKEDA, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionKueueWorkloadResume, actionVersion: 1, family: FamilyKueue, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionKueueWorkloadStop, actionVersion: 1, family: FamilyKueue, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxKustomizationReconcile, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
@@ -301,6 +311,19 @@ func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 			"properties": map[string]any{
 				"force":              map[string]any{"type": "boolean"},
 				"deleteEmptyDirData": map[string]any{"type": "boolean"},
+			},
+			"additionalProperties": false,
+		}
+	case paramSchemaKEDAPause:
+		return map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"replicas": map[string]any{
+					"type":        "integer",
+					"minimum":     minScaleReplicas,
+					"maximum":     maxScaleReplicas,
+					"description": "Replicas to hold while paused. Omit to hold no fixed count: the workload keeps the replicas it has when KEDA pauses it. 0 stops every Pod.",
+				},
 			},
 			"additionalProperties": false,
 		}

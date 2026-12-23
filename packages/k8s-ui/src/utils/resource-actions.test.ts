@@ -66,8 +66,8 @@ describe('deriveResourceActionId', () => {
     expect(deriveResourceActionId(input)).toBeNull()
   })
 
-  it('covers all 24 known resource action IDs', () => {
-    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(24)
+  it('covers all 28 known resource action IDs', () => {
+    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(28)
     expect(RESOURCE_ACTION_IDS.nodeCordon).toBe('core/Node/cordon')
     expect(RESOURCE_ACTION_IDS.nodeUncordon).toBe('core/Node/uncordon')
     expect(RESOURCE_ACTION_IDS.nodeDrain).toBe('core/Node/drain')
@@ -200,6 +200,20 @@ describe('preview formatting helpers', () => {
     ])
     expect(facts.notes).toEqual([
       'Could not check GitOps ownership (you may not list it).',
+    ])
+  })
+
+  it('reads a null value as an added or removed field and unescapes the path', () => {
+    const lines = previewDeltaLines({
+      ...samplePreview,
+      changes: [{ ...samplePreview.changes[0], deltas: [
+        { path: '/metadata/annotations/a', before: null, after: 'true' },
+        { path: '/metadata/annotations/example.com~1b~0c', before: '3', after: null },
+      ] }],
+    })
+    expect(lines.map(({ path, before, after }) => [path, before, after])).toEqual([
+      ['/metadata/annotations/a', undefined, 'true'],
+      ['/metadata/annotations/example.com/b~c', '3', undefined],
     ])
   })
 
