@@ -68,6 +68,9 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 	}
 	var quarantine, ordinary []string
 	held, open := 0, 0
+	// Nodes with a role taint, such as the control plane's, aren't candidates
+	// unless the Pod targets nothing else.
+	rolesOnly := len(targets) > 0 && !slices.ContainsFunc(targets, func(n NodeFacts) bool { return !hasNodeRoleTaint(n) })
 	for _, n := range targets {
 		quarantined, reserved := n.NVSentinelCordoned && cordonHolds(pod, n), false
 		for _, t := range n.Taints {
@@ -78,9 +81,9 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 			case quarantineMarks(t.Key, t.Value, []NodeFacts{n}) != "":
 				quarantined = true
 				quarantine = appendNew(quarantine, t.Key)
-			case isNodeRoleTaint(t.Key):
+			case isNodeRoleTaint(t.Key) && !rolesOnly:
 				reserved = true
-			case !isNodeLifecycleTaint(t.Key):
+			case isNodeRoleTaint(t.Key), !isNodeLifecycleTaint(t.Key):
 				ordinary = appendNew(ordinary, t.Key)
 			}
 		}
@@ -99,7 +102,7 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 		if len(targets) == 0 {
 			candidates = nodes
 		}
-		sc.recoverNodes = recoverableNodes(pod, candidates)
+		sc.recoverNodes = recoverableNodes(pod, candidates, rolesOnly)
 	}
 
 	var named []string
@@ -122,6 +125,9 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 		case r.Class == SchedUntoleratedTaint && !slices.Contains(ordinary, r.TaintKey) && quarantineMarks(r.TaintKey, r.TaintValue, nodes) != "":
 			named = appendNew(named, r.TaintKey)
 		default:
+			if r.TaintKey != "" && slices.Contains(ordinary, r.TaintKey) {
+				r.Class = SchedUntoleratedTaint
+			}
 			every = every && r.Class == SchedNodeUnschedulable && isNodeRoleTaint(r.TaintKey)
 			rest = append(rest, r)
 		}
@@ -183,7 +189,7 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 
 // recoverableNodes returns the nodes no quarantine holds that a cordon or a
 // lifecycle taint such as not-ready keeps the Pod off.
-func recoverableNodes(pod *corev1.Pod, nodes []NodeFacts) []string {
+func recoverableNodes(pod *corev1.Pod, nodes []NodeFacts, rolesOnly bool) []string {
 	var names []string
 	for _, n := range nodes {
 		unavailable, excluded := cordonHolds(pod, n), n.NVSentinelCordoned
@@ -191,8 +197,9 @@ func recoverableNodes(pod *corev1.Pod, nodes []NodeFacts) []string {
 			if (t.Effect != corev1.TaintEffectNoSchedule && t.Effect != corev1.TaintEffectNoExecute) || tolerates(pod.Spec.Tolerations, t) {
 				continue
 			}
-			excluded = excluded || isNodeRoleTaint(t.Key) || quarantineMarks(t.Key, t.Value, []NodeFacts{n}) != ""
-			unavailable = unavailable || isNodeLifecycleTaint(t.Key)
+			role := isNodeRoleTaint(t.Key)
+			excluded = excluded || (role && !rolesOnly) || quarantineMarks(t.Key, t.Value, []NodeFacts{n}) != ""
+			unavailable = unavailable || (isNodeLifecycleTaint(t.Key) && !role)
 		}
 		if unavailable && !excluded {
 			names = append(names, n.Name)
@@ -291,6 +298,10 @@ func faultIssuePointer(held []NodeFacts) string {
 
 func isNodeRoleTaint(key string) bool {
 	return strings.HasPrefix(key, "node-role.kubernetes.io/")
+}
+
+func hasNodeRoleTaint(n NodeFacts) bool {
+	return slices.ContainsFunc(n.Taints, func(t corev1.Taint) bool { return isNodeRoleTaint(t.Key) })
 }
 
 func appendNew(list []string, s string) []string {

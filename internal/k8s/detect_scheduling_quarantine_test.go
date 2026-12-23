@@ -294,3 +294,45 @@ func TestDiagnoseUnschedulable_UnnamedTaintWithoutNodes(t *testing.T) {
 		})
 	}
 }
+
+func TestDiagnoseUnschedulable_ControlPlaneBesideQuarantine(t *testing.T) {
+	const role = "node-role.kubernetes.io/control-plane"
+	taint := func(key, value string) corev1.Taint {
+		return corev1.Taint{Key: key, Value: value, Effect: corev1.TaintEffectNoSchedule}
+	}
+	cp := map[string]string{role: ""}
+	tainted := NodeFacts{Name: "cp-1", Labels: cp, Taints: []corev1.Taint{taint(role, ""), taint("nvidia.com/gpu-error", "true")}}
+	cordoned := NodeFacts{Name: "cp-1", Labels: cp, Cordoned: true, NVSentinelCordoned: true, Taints: []corev1.Taint{taint(role, "")}}
+	healthy := NodeFacts{Name: "cp-2", Labels: cp, Taints: []corev1.Taint{taint(role, "")}}
+	workerTainted := NodeFacts{Name: "gpu-1", Taints: []corev1.Taint{taint("nvidia.com/gpu-error", "true")}}
+	workerCordoned := NodeFacts{Name: "gpu-1", Cordoned: true, NVSentinelCordoned: true}
+	const (
+		tolerate = `Add a toleration for taint "node-role.kubernetes.io/control-plane", or remove it from the target nodes. `
+		unnamed  = "0/2 nodes are available: 2 node(s) had untolerated taint(s)."
+		named    = "0/2 nodes are available: 1 node(s) had untolerated taint {nvidia.com/gpu-error: true}, 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }."
+		cordon   = "0/2 nodes are available: 1 node(s) had untolerated taint(s), 1 node(s) were unschedulable."
+		cordonNm = "0/2 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 1 node(s) were unschedulable."
+	)
+	for _, tt := range []struct {
+		name, verdict string
+		selector      map[string]string
+		nodes         []NodeFacts
+		want          string
+	}{
+		{"selected, beside a quarantine taint", unnamed, cp, []NodeFacts{tainted, healthy}, tolerate + leaveTaint("nvidia.com/gpu-error")},
+		{"selected, beside a quarantine taint, named", named, cp, []NodeFacts{tainted, healthy}, tolerate + leaveTaint("nvidia.com/gpu-error")},
+		{"selected, beside NVSentinel's cordon", cordon, cp, []NodeFacts{cordoned, healthy}, tolerate + leaveCordon("cp-1")},
+		{"selected, beside NVSentinel's cordon, named", cordonNm, cp, []NodeFacts{cordoned, healthy}, tolerate + leaveCordon("cp-1")},
+		{"selected and cordoned by a person, beside NVSentinel's cordon", "0/2 nodes are available: 2 node(s) were unschedulable.", cp,
+			[]NodeFacts{cordoned, {Name: "cp-2", Labels: cp, Cordoned: true, Taints: healthy.Taints}},
+			"Node cp-2 is cordoned or not ready — uncordon or recover it. " + leaveCordon("cp-1")},
+		{"not asked for, beside a quarantine taint", unnamed, nil, []NodeFacts{workerTainted, healthy}, leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity},
+		{"not asked for, beside NVSentinel's cordon", cordon, nil, []NodeFacts{workerCordoned, healthy}, leaveCordon("gpu-1") + " " + waitsForCapacity},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, got := diagnoseUnschedulable(&corev1.Pod{Spec: corev1.PodSpec{NodeSelector: tt.selector}}, tt.verdict, tt.nodes); got != tt.want {
+				t.Errorf("got  %q\nwant %q", got, tt.want)
+			}
+		})
+	}
+}
