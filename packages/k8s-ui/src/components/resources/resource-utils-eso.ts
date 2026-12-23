@@ -276,12 +276,12 @@ export function getExternalSecretLastSync(resource: any): string {
   return formatAge(refreshTime)
 }
 
-function mappingStore(resource: any, source: any): string | undefined {
+function mappingStore(resource: any, source: any): ReturnType<typeof getExternalSecretStore> | undefined {
   const ref = source.sourceRef?.storeRef
   if (!ref?.name) return
   const store = getExternalSecretStore(resource)
   const kind = ref.kind || 'SecretStore'
-  if (store.name !== ref.name || store.kind !== kind) return `${kind}/${ref.name}`
+  if (store.name !== ref.name || store.kind !== kind) return { kind, name: ref.name }
 }
 
 export function getExternalSecretDataMappings(resource: any): Array<{
@@ -289,7 +289,7 @@ export function getExternalSecretDataMappings(resource: any): Array<{
   remoteKey: string
   remoteProperty?: string
   remoteVersion?: string
-  store?: string
+  store?: ReturnType<typeof getExternalSecretStore>
 }> {
   const data = resource.spec?.data || []
   return data.map((d: any) => ({
@@ -304,7 +304,7 @@ export function getExternalSecretDataMappings(resource: any): Array<{
 export function getExternalSecretDataFromSources(resource: any): Array<{
   type: string
   details: string
-  store?: string
+  store?: ReturnType<typeof getExternalSecretStore>
 }> {
   const dataFrom = resource.spec?.dataFrom || []
   return dataFrom.map((df: any) => {

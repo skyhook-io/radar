@@ -226,8 +226,8 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
                 ))}
                 {retry && (
                   <div className="mt-1 text-xs text-theme-text-secondary">
-                    Retries: {[
-                      retry.attempts === 0 ? 'disabled' : retry.attempts != null && `up to ${retry.attempts}`,
+                    Retries: {retry.attempts === 0 ? 'disabled' : [
+                      retry.attempts != null && `up to ${retry.attempts}`,
                       retry.codes?.length > 0 && `HTTP ${retry.codes.join(', ')}`,
                       retry.backoff && `backoff ${retry.backoff}`,
                     ].filter(Boolean).join(' · ') || 'gateway defaults'}

@@ -30,6 +30,11 @@ export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRende
   const refreshPolicy = data.spec?.refreshPolicy
   const targetTemplate = data.spec?.target?.template
 
+  const overrideLink = (ref: typeof store) => (
+    <ResourceLink name={ref.name} kind={ref.kind} group="external-secrets.io" label={`${ref.kind}/${ref.name}`}
+      namespace={ref.kind === 'ClusterSecretStore' ? '' : data.metadata?.namespace} onNavigate={onNavigate} />
+  )
+
   // Problem detection
   const readyCond = conditions.find((c: any) => c.type === 'Ready')
   const isNotReady = readyCond?.status === 'False'
@@ -118,7 +123,7 @@ export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRende
                     <td className="py-1.5 pr-3 text-theme-text-primary font-mono text-xs">{mapping.secretKey || '-'}</td>
                     <td className="py-1.5 pr-3 text-theme-text-secondary font-mono text-xs break-all">
                       {mapping.remoteKey || '-'}
-                      {mapping.store && <div className="text-theme-text-tertiary">{mapping.store}</div>}
+                      {mapping.store && <div className="text-theme-text-tertiary">{overrideLink(mapping.store)}</div>}
                     </td>
                     <td className="py-1.5 text-theme-text-secondary text-xs">
                       {mapping.remoteProperty || '-'}
@@ -140,11 +145,11 @@ export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRende
           <div className="space-y-1">
             {dataFromSources.map((source, i) => (
               <div key={i} className="card-inner">
-                <div className="flex items-center gap-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="badge-sm bg-theme-hover text-theme-text-secondary">
                     {source.type}
                   </span>
-                  {source.store && <span className="text-xs break-all">{source.store}</span>}
+                  {source.store && <span className="text-xs text-theme-text-secondary break-all">{overrideLink(source.store)}</span>}
                   {source.details && (
                     <span className="text-theme-text-tertiary text-xs font-mono break-all">{source.details}</span>
                   )}

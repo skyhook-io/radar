@@ -1090,7 +1090,11 @@ func extractReadyCondition(obj *unstructured.Unstructured) string {
 		if ok {
 			condType, _ := cond["type"].(string)
 			condStatus, _ := cond["status"].(string)
-			bestStatus = conditionStatusText(condType, condStatus, "")
+			var reason string
+			if condStatus == "Unknown" {
+				reason, _ = cond["reason"].(string)
+			}
+			bestStatus = conditionStatusText(condType, condStatus, reason)
 		}
 	}
 
