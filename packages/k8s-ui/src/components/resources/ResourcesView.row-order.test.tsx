@@ -83,6 +83,17 @@ describe('resource table row order', () => {
     }
   })
 
+  it.each(['asc', 'desc'] as const)('sorts by Name and then namespace, %s', async (direction) => {
+    localStorage.setItem('radar-sort-configmaps', JSON.stringify({ column: 'name', direction }))
+    const objects = [['app-2', 'team-2-prod'], ['app-2', 'team-10-prod'], ['app-10', 'team-1-prod']]
+    const expected = objects.map((object) => object.join(''))
+    if (direction === 'desc') expected.reverse()
+    for (const order of [[2, 0, 1], [1, 2, 0]]) {
+      await show('configmaps', order.map((i) => configMap(objects[i][0], objects[i][1])))
+      expect(rowTexts().map((text) => text.match(/app-.*-prod/)?.[0])).toEqual(expected)
+    }
+  })
+
   it('keeps searched rows in place across refreshes', async () => {
     localStorage.setItem('radar-sort-pods', JSON.stringify({ column: 'status', direction: 'asc' }))
     for (const read of reads) {

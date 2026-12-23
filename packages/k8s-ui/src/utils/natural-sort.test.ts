@@ -28,6 +28,7 @@ describe('naturalSort', () => {
     ['timestamps', ['2026-01-05T09:00:00Z', '2026-01-05T10:00:00Z', '2026-01-11T09:05:00Z', '2026-11-01T00:00:00Z']],
     ['numbers of any length', ['id-9', 'id-99999999', 'id-100000000', 'id-9999999999999999', 'id-10000000000000000', `id-${'1'.repeat(300)}`, `id-${'1'.repeat(301)}`]],
     ['case and accents', ['', 'api', 'Api', 'cafe-2', 'café-2', 'café-10', 'web-2', 'Web-2', 'web-10', 'Web-10']],
+    ['case without accents', ['api', 'Api', 'web_2', 'web-2', 'Web-2', 'web-10']],
     ['long values that differ only near the end', ['a', 'b', 'c'].map((end) => 'x1'.repeat(1000) + end)],
     ['one text in two encodings', ['e\u0301-1', '\u00e9-1']],
     ['number values', [-1, 0, 2.5, 9, 10]],

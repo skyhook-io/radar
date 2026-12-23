@@ -6265,7 +6265,8 @@ export function ResourcesView({
       // curated plural on the generic reader used by its cells and filters.
       const sortKind = getCellFilterKind(selectedKind.name, selectedKind.group)
       const keyOf = extra?.getSortValue ?? ((r: any) => getSortValue(r, effectiveSortColumn, sortKind))
-      result = naturalSort(result, keyOf, sortDirection)
+      if (extra || effectiveSortColumn !== 'name') result = naturalSort(result, keyOf, sortDirection)
+      else if (sortDirection === 'desc') result = [...result].reverse()
     } else {
       // Default sort by kind. Rows are already in name order, which every kind not listed keeps.
       const kindLower = normalizeKindToPlural(selectedKind.name, selectedKind.group)

@@ -1,7 +1,7 @@
 // 'en' for everyone: names are identifiers, not words in the reader's language.
 const text = new Intl.Collator('en')
 
-// Kubernetes names use only these characters, which plain comparison puts in the same order, faster.
+// Most Kubernetes names use only these characters, which plain comparison puts in the same order, faster.
 const PLAIN = /^[ a-z0-9.-]*$/
 
 // Annotation columns can hold kilobytes of JSON. Values alike this far compare as they are.
