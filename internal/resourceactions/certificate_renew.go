@@ -223,7 +223,7 @@ func certificateRenewWarnings(ctx context.Context, call ActionCall, cert *unstru
 		warn("secret_shared", certificateSecret(cert)+" holds a certificate issued for another Certificate. If that one still uses it, this renewal replaces its certificate.")
 	}
 	if policy, _, _ := unstructured.NestedString(cert.Object, "spec", "privateKey", "rotationPolicy"); policy == "Never" {
-		warn("private_key_reused", "The new certificate keeps the private key now in "+certificateSecret(cert)+", because spec.privateKey.rotationPolicy is Never. If that key leaked, change the policy to Always first.")
+		warn("private_key_reused", "If "+certificateSecret(cert)+" already has a private key, the new certificate keeps it, because spec.privateKey.rotationPolicy is Never. If that key leaked, change the policy to Always first.")
 	}
 	return out
 }

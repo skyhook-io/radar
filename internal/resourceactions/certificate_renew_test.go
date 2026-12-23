@@ -462,7 +462,7 @@ func TestCertificateRenewWarnings(t *testing.T) {
 			issuer: issuerForRenewTest("Issuer", "shop", "ca", "True", nil),
 			want: []string{
 				"secret_shared: Secret web-tls holds a certificate issued for another Certificate. If that one still uses it, this renewal replaces its certificate.",
-				"private_key_reused: The new certificate keeps the private key now in Secret web-tls, because spec.privateKey.rotationPolicy is Never. If that key leaked, change the policy to Always first.",
+				"private_key_reused: If Secret web-tls already has a private key, the new certificate keeps it, because spec.privateKey.rotationPolicy is Never. If that key leaked, change the policy to Always first.",
 			},
 		},
 	} {
