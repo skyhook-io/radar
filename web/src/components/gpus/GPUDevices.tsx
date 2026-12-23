@@ -28,7 +28,7 @@ import {
   useRetriableLoadError,
 } from './shared'
 import { GPUDeviceRowActions, useGPUDeviceActionDialog, type StartDeviceAction } from './GPUDeviceRowActions'
-import { ComputeCell, MemoryCell, deviceTelemetryCell, sortByTelemetry, useTelemetrySort } from './telemetryCells'
+import { ComputeCell, MemoryCell, deviceTelemetryCell, useTelemetrySort, type TelemetrySort } from './telemetryCells'
 
 const PAGE_SIZE = 50
 
@@ -73,15 +73,20 @@ function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps
     setParams(next, { replace: true })
   }
 
+  const telemetry = useGPUFleetTelemetry([], { nodesOnly: true })
+  const showTelemetry = telemetry.supported
+  const [picked, pickSort] = useState<TelemetrySort | null>(null)
   const query = useGPUDevices({
     classId: classFilter || undefined,
     q: search || undefined,
+    sort: telemetry.sortsLists ? picked ?? undefined : undefined,
     limit: PAGE_SIZE,
     offset,
   })
-  const telemetry = useGPUFleetTelemetry([], { nodesOnly: true })
-  const showTelemetry = telemetry.supported
-  const telemetrySort = useTelemetrySort(showTelemetry)
+  const telemetrySort = useTelemetrySort(picked, telemetry, query, (sort) => {
+    pickSort(sort)
+    setOffset(0)
+  })
 
   const clearClassFilter = () => {
     const next = new URLSearchParams(params)
@@ -353,7 +358,7 @@ function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps
         <div>
           <h1 className="text-lg font-semibold text-theme-text-primary">GPU devices</h1>
           <div className="mt-0.5 text-xs text-theme-text-tertiary">
-            Cluster-wide node inventory grouped by accelerator class, {telemetrySort.sort ? 'sorted within each class' : 'ordered problems first'}.
+            Cluster-wide node inventory grouped by accelerator class, {telemetrySort.applied ? 'sorted within each class' : 'ordered problems first'}.
           </div>
         </div>
         {query.dataUpdatedAt > 0 && (
@@ -409,7 +414,7 @@ function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps
         {data && data.total > 0 && data.items.length > 0 && (
           <span className="ml-auto text-xs text-theme-text-tertiary">
             {pageRangeText({ offset: data.offset, count: data.items.length, total: data.total })}
-            {telemetrySort.sort && data.total > data.items.length && ' · sorted within this page'}
+            {telemetrySort.unavailable && ' · not sorted, live readings are unavailable'}
           </span>
         )}
       </div>
@@ -462,7 +467,7 @@ function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps
                 </span>
               }
               columns={columns}
-              rows={sortByTelemetry(group.rows, telemetrySort.sort, (row) => deviceTelemetryCell(row, telemetry))}
+              rows={telemetrySort.order(group.rows, (row) => deviceTelemetryCell(row, telemetry))}
               rowKey={(r) => r.id}
               rowResource={(r) => {
                 if (!data?.nodeReadOnly && r.nodeAccessible && r.nodeName) {

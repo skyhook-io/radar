@@ -2,11 +2,13 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import fixture from '../../../../internal/server/testdata/gpu_cell_values.json'
 import type { GPUDeviceRow, GPUFleetTelemetryResponse, GPUWorkloadRow } from '../../api/gpus'
 import {
   ComputeCell,
   MemoryCell,
   deviceTelemetryCell,
+  telemetryValue,
   workloadTelemetryCell,
   type TelemetryCell,
 } from './telemetryCells'
@@ -89,6 +91,20 @@ const fleet = (over: Partial<GPUFleetTelemetryResponse> = {}): GPUFleetTelemetry
 })
 
 const ready = (data: GPUFleetTelemetryResponse) => ({ data, isPending: false, error: null })
+
+describe('the number a cell shows', () => {
+  // Radar sorts whole lists by these numbers; TestGPUCellValuesMatchSharedVectors runs the same file.
+  type Vector = { name: string; row: object; telemetry?: object; compute: number | null; memory: number | null }
+  const readings = (v: Vector) => ready({ ...fixture.telemetry, ...v.telemetry } as unknown as GPUFleetTelemetryResponse)
+  it.each([
+    ...(fixture.devices as Vector[]).map((v) => ({ ...v, list: 'devices', cell: deviceTelemetryCell(v.row as GPUDeviceRow, readings(v)) })),
+    ...(fixture.workloads as Vector[]).map((v) => ({ ...v, list: 'workloads', cell: workloadTelemetryCell(v.row as GPUWorkloadRow, readings(v)) })),
+  ])('$list: $name', ({ cell, compute, memory }) => {
+    expect(telemetryValue(cell, 'compute') ?? null).toBe(compute)
+    expect(telemetryValue(cell, 'memory') ?? null).toBe(memory)
+    if (compute === null) expect(text(cell)!.split('|')[0]).not.toMatch(/\d%/)
+  })
+})
 
 describe('deviceTelemetryCell', () => {
   it('shows the mean over reporting GPUs against the Node count', () => {

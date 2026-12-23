@@ -38,7 +38,7 @@ import {
   pageRangeText,
   useRetriableLoadError,
 } from './shared'
-import { ComputeCell, MemoryCell, workloadTelemetryCell, sortByTelemetry, useTelemetrySort } from './telemetryCells'
+import { ComputeCell, MemoryCell, workloadTelemetryCell, useTelemetrySort, type TelemetrySort } from './telemetryCells'
 
 const PAGE_SIZE = 50
 
@@ -100,16 +100,21 @@ function GPUWorkloadsList({
     offset = 0
   }
 
+  const telemetry = useGPUFleetTelemetry(effectiveNamespaces)
+  const showTelemetry = telemetry.supported
+  const [picked, pickSort] = useState<TelemetrySort | null>(null)
   const query = useGPUWorkloads({
     namespaces: effectiveNamespaces,
     classId: classFilter || undefined,
     q: debouncedSearch.trim() || undefined,
+    sort: telemetry.sortsLists ? picked ?? undefined : undefined,
     limit: PAGE_SIZE,
     offset,
   })
-  const telemetry = useGPUFleetTelemetry(effectiveNamespaces)
-  const showTelemetry = telemetry.supported
-  const telemetrySort = useTelemetrySort(showTelemetry)
+  const telemetrySort = useTelemetrySort(picked, telemetry, query, (sort) => {
+    pickSort(sort)
+    setOffset(0)
+  })
 
   const clearClassFilter = () => {
     const next = new URLSearchParams(params)
@@ -456,7 +461,7 @@ function GPUWorkloadsList({
         {data && data.total > 0 && data.items.length > 0 && (
           <span className="ml-auto text-xs text-theme-text-tertiary">
             {pageRangeText({ offset: data.offset, count: data.items.length, total: data.total })}
-            {telemetrySort.sort && data.total > data.items.length && ' · sorted within this page'}
+            {telemetrySort.unavailable && ' · not sorted, live readings are unavailable'}
           </span>
         )}
       </div>
@@ -475,7 +480,7 @@ function GPUWorkloadsList({
       ) : (
         <SectionTable
           columns={columns}
-          rows={sortByTelemetry(data?.items ?? [], telemetrySort.sort, (row) => workloadTelemetryCell(row, telemetry))}
+          rows={telemetrySort.order(data?.items ?? [], (row) => workloadTelemetryCell(row, telemetry))}
           rowKey={(r) => r.id}
           rowResource={(r) => ({
             kind: r.ref.kind,

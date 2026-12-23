@@ -182,6 +182,7 @@ type GPUDevicesResponse struct {
 	UnresolvedDemand bool                                `json:"unresolvedDemand,omitempty"`
 	NodeReadOnly     bool                                `json:"nodeReadOnly,omitempty"`
 	SliceReadOnly    bool                                `json:"sliceReadOnly,omitempty"`
+	Sort             *GPUListSort                        `json:"sort,omitempty"`
 }
 
 // GPUWorkloadRequestEntry carries one unit-honest accelerator request on a workload.
@@ -270,6 +271,7 @@ type GPUWorkloadsResponse struct {
 	ForcedNamespace    string                              `json:"forcedNamespace,omitempty"`
 	UnresolvedDemand   bool                                `json:"unresolvedDemand,omitempty"`
 	Coverage           map[string]integration.KindCoverage `json:"coverage"`
+	Sort               *GPUListSort                        `json:"sort,omitempty"`
 }
 
 type gpuClusterSnapshot struct {
@@ -952,11 +954,16 @@ func compactGPUCoverage(src map[string]integration.KindCoverage) map[string]inte
 	return out
 }
 
-// handleGPUsDevices serves GET /api/gpus/devices?class=&q=&limit=&offset=:
+// handleGPUsDevices serves GET /api/gpus/devices?class=&q=&sort=&dir=&limit=&offset=:
 // bounded searchable/paginated node/device rows grouped by class on the UI,
-// ordered problems first.
+// ordered problems first, or by a live reading inside each class (?sort=).
 func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
+		return
+	}
+	sortBy, invalid := parseGPUListSort(r.URL.Query())
+	if invalid != "" {
+		s.writeError(w, http.StatusBadRequest, invalid)
 		return
 	}
 	// Devices only renders Node-level issues on DeviceRows and uses Classes solely
@@ -1008,6 +1015,14 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 		}
 		filtered = append(filtered, dev)
 	}
+	if sortBy != nil {
+		if readings := s.gpuSortReadings(r, snap, nil, true); readings != nil {
+			readings.sortDevices(filtered, *sortBy)
+			sortBy.EvaluatedAt = readings.evaluatedAt
+		} else {
+			sortBy = nil
+		}
+	}
 
 	total := len(filtered)
 	page, hasMore := slicePage(filtered, offset, limit)
@@ -1038,10 +1053,11 @@ func (s *Server) handleGPUsDevices(w http.ResponseWriter, r *http.Request) {
 		UnresolvedDemand: unresolvedDemand,
 		NodeReadOnly:     nodeReadOnly,
 		SliceReadOnly:    sliceReadOnly,
+		Sort:             sortBy,
 	})
 }
 
-// handleGPUsWorkloads serves GET /api/gpus/workloads?namespaces=&class=&q=&limit=&offset=:
+// handleGPUsWorkloads serves GET /api/gpus/workloads?namespaces=&class=&q=&sort=&dir=&limit=&offset=:
 // bounded searchable/paginated root GPU workloads, applying the Namespace
 // Picker and resolving Pod owners via exact per-hop access-aware
 // ControllerChain resolution so each Pod is counted once and unreadable
@@ -1051,6 +1067,11 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	sortBy, invalid := parseGPUListSort(q)
+	if invalid != "" {
+		s.writeError(w, http.StatusBadRequest, invalid)
+		return
+	}
 	requestedNamespaces := parseNamespaces(q)
 	// Workloads only renders workload rows and uses Classes as a filter catalog;
 	// skip Overview attention folding, DeviceRow materialization, and Node/out-of-scope
@@ -1133,6 +1154,14 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 		}
 		filtered = append(filtered, row)
 	}
+	if sortBy != nil {
+		if readings := s.gpuSortReadings(r, snap, selectedNamespaces, false); readings != nil {
+			readings.sortWorkloads(filtered, *sortBy)
+			sortBy.EvaluatedAt = readings.evaluatedAt
+		} else {
+			sortBy = nil
+		}
+	}
 
 	total := len(filtered)
 	page, hasMore := slicePage(filtered, offset, limit)
@@ -1155,6 +1184,7 @@ func (s *Server) handleGPUsWorkloads(w http.ResponseWriter, r *http.Request) {
 		ForcedNamespace:    snap.forcedNamespace,
 		UnresolvedDemand:   scopedPodUnresolved,
 		Coverage:           snap.coverage,
+		Sort:               sortBy,
 	})
 }
 

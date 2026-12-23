@@ -207,18 +207,6 @@ describe('GPUDevices telemetry sort', () => {
     expect(names()).toEqual(['busy-1', 'warm-1', 'zero-1', 'other-1'])
   })
 
-  it('says a sort covers only this page when there are more pages', () => {
-    render()
-    clickHeader('Compute')
-    expect(container.textContent).not.toContain('sorted within this page')
-    response = { ...response, total: 240, hasMore: true }
-    render()
-    expect(container.textContent).toContain('Showing 1–5 of 240 · sorted within this page')
-    clickHeader('Compute')
-    clickHeader('Compute')
-    expect(container.textContent).not.toContain('sorted within this page')
-  })
-
   it('drops the sort with the columns on a Radar without telemetry', () => {
     render()
     clickHeader('Compute')
@@ -227,7 +215,6 @@ describe('GPUDevices telemetry sort', () => {
     render()
     expect(header('Compute')).toBeUndefined()
     expect(names()[0]).toBe('silent-1')
-    expect(container.textContent).not.toContain('sorted within this page')
   })
 })
 

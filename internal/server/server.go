@@ -1757,6 +1757,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		GPUAdvisory:                  true,
 		GPUAdvisoryFleet:             true,
 		GPUFleetTelemetry:            true,
+		GPUTelemetrySort:             true,
 		ServingMetrics:               true,
 	}
 }
