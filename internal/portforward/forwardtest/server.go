@@ -63,8 +63,10 @@ func ServeTunnelTo(address string) http.HandlerFunc {
 					_, _ = errorStream.Write([]byte(err.Error()))
 					return
 				}
-				defer target.Close()
-				go func() { _, _ = io.Copy(target, stream) }()
+				go func() {
+					defer target.Close()
+					_, _ = io.Copy(target, stream)
+				}()
 				_, _ = io.Copy(stream, target)
 			}()
 		})

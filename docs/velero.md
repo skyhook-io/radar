@@ -174,14 +174,28 @@ A Backup or Restore's error and warning text is not on the object: **Show 9 erro
 
 ## Reaching the object store
 
-Velero signs a download link for the address it uses itself. When that address is a Service in the connected cluster, such as `http://minio.minio.svc:9000`, a Radar only you can reach fetches the file through a port-forward. That is a Radar on your machine with a loopback listener, no sign-in and no Radar Cloud connection; every other Radar dials the link's address.
+Velero signs a download link for the address it uses itself. When that address is a Service in the connected cluster, such as `http://minio.minio.svc:9000`, a Radar only you can reach fetches the file through a port-forward, with nothing to set up. That is a Radar on your machine with a loopback listener, no sign-in and no Radar Cloud connection.
 
+Every other Radar dials the link's address. One running in the same cluster normally resolves a Service name itself. One on your machine with sign-in, a shared listener or a Radar Cloud connection does not, and needs an address it can reach.
+
+**When Radar cannot use the address**, the error names it and says what to do. For a store on Velero's AWS plugin (S3, MinIO and compatible), give the storage location an address Radar can reach:
+
+```yaml
+spec:
+  config:
+    s3Url: http://minio.minio.svc:9000
+    publicUrl: https://minio.example.com
+```
+
+Velero then puts that address in every download link, for the `velero` CLI too. The Azure and GCP plugins have no such setting and refuse a location that carries it. A store's certificate has to be current, issued for the link's host and signed by an authority trusted where Radar runs; Radar does not use the storage location's `caCert` or `insecureSkipTLSVerify`.
+
+How the port-forward works:
+
+- **Permissions.** `get services`, `list pods` and `create pods/portforward` in the store's namespace.
 - **Which links.** The host is read as Velero's own Pod resolves it: `<service>.<namespace>.svc`, `<service>.<namespace>.svc.cluster.local`, `<service>.<namespace>`, or `<service>` in Velero's namespace. The Service has to exist, expose the link's port and select a running Pod; an `ExternalName` Service or one without a selector is not forwarded to. A two-label address such as `http://minio.corp` is therefore read as Service `minio` in namespace `corp` when there is one. IP addresses, Pod host names and custom cluster domains are dialed directly.
 - **What changes.** Only where the connection goes. The link, its `Host`, the TLS server name and the certificate check stay as they were, since the signature covers the host.
-- **Order.** The port-forward comes first, because every cluster shares these names and a VPN can lead to another cluster's store. If it cannot be opened, or nothing answers through it, Radar dials the link's address as well.
-- **Cost.** Each read, meaning each opened tab, changed filter or search, opens one port-forward and closes it when the download ends. It needs `get services`, `list pods` and `create pods/portforward` in the store's namespace. `--disable-auto-port-forward` turns it off (see [Automatic port-forwarding](configuration.md#automatic-port-forwarding)).
-
-When Radar cannot use the address, the error names it. For a store on Velero's AWS plugin (S3, MinIO and compatible), set `publicUrl` in the storage location's `config` to an address Radar can reach. The Azure and GCP plugins have no such setting and refuse a location that carries it. A store's certificate has to be current, issued for the link's host and trusted where Radar runs; Radar does not read the storage location's `caCert` or `insecureSkipTLSVerify`.
+- **Order.** The port-forward comes first, because every cluster shares these names and a VPN can lead to another cluster's store. If it cannot be opened, or gives no usable answer, Radar dials the link's address as well. Both share one 30-second limit.
+- **Cost.** Each read, meaning each opened tab, changed filter or search, opens one port-forward and closes it when the download ends. `--disable-auto-port-forward` turns it off (see [Automatic port-forwarding](configuration.md#automatic-port-forwarding)).
 
 Direct downloads (run messages, contents, log and volume records) enforce the destination policy at dial time on the resolved IP, so a DNS change cannot bypass it. Link-local (`169.254.0.0/16`, `fe80::/10`), unspecified and multicast addresses are always refused. Loopback is allowed only in local mode with a loopback listener, for a laptop's object-store port-forward; shared listeners and in-cluster Radar refuse it. Private addresses remain allowed for stores such as MinIO. Downloads use no proxy and follow no redirect. A refusal returns 503 with a destination-policy explanation and no signed URL.
 

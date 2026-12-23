@@ -499,12 +499,11 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 		return "", 0, "", fmt.Errorf("failed to get service: %w", err)
 	}
 
-	// Kubernetes ignores an ExternalName Service's selector, so its Pods are
-	// not what the name leads to.
-	if svc.Spec.Type == corev1.ServiceTypeExternalName {
-		return "", 0, "", fmt.Errorf("service is an alias for %s and has no pods of its own", svc.Spec.ExternalName)
-	}
+	return findPodForServicePort(ctx, client, svc, servicePort)
+}
 
+// findPodForServicePort is findPodForService for a Service already read.
+func findPodForServicePort(ctx context.Context, client kubernetes.Interface, svc *corev1.Service, servicePort int) (string, int, string, error) {
 	if len(svc.Spec.Selector) == 0 {
 		return "", 0, "", fmt.Errorf("service has no selector")
 	}
@@ -530,7 +529,7 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 	}
 
 	// Find pods matching selector
-	pods, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
+	pods, err := client.CoreV1().Pods(svc.Namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.Set(svc.Spec.Selector).String(),
 	})
 	if err != nil {

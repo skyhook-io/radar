@@ -8,12 +8,15 @@ import (
 	"log"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -55,7 +58,8 @@ func veleroLinkHost(link *url.URL) (host string, port int, ok bool) {
 		number = map[string]string{"http": "80", "https": "443"}[link.Scheme]
 	}
 	parsed, err := strconv.ParseUint(number, 10, 16)
-	valid := net.ParseIP(host) != nil || len(validation.IsDNS1123Subdomain(strings.TrimSuffix(host, "."))) == 0
+	name := strings.ReplaceAll(strings.TrimSuffix(host, "."), "_", "-")
+	valid := net.ParseIP(host) != nil || len(validation.IsDNS1123Subdomain(name)) == 0
 	return host, int(parsed), err == nil && parsed > 0 && valid
 }
 
@@ -95,59 +99,87 @@ func (s *Server) veleroPrivateListener() bool {
 	return !k8s.RunsAsServer() && !s.sharedListener()
 }
 
-// forwardToVeleroStore opens a port-forward to the Service a link's host
-// names. Without one, blocked says why; it is empty when the host names no
-// Service Radar would forward to. With authentication on, Radar's identity,
-// which opens the tunnel, is not the caller's.
-func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection, veleroNamespace, rawURL string) (forward *portforward.Handle, blocked string) {
-	if !s.veleroPrivateListener() || s.authConfig.Enabled() {
-		return nil, ""
-	}
-	link, err := url.Parse(rawURL)
-	if err != nil {
-		return nil, ""
-	}
-	svc, ok := veleroStoreServiceFor(link, veleroNamespace)
-	if !ok {
-		return nil, ""
-	}
-	if portforward.AutoDisabled() {
-		return nil, portforward.ErrAutoDisabled.Error() + ", see --disable-auto-port-forward"
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, portforward.EstablishTimeout)
-	defer cancel()
-	pod, port, _, err := findPodForService(ctx, conn.ClientInterface(), svc.namespace, svc.name, svc.port)
-	if err == nil {
-		if forward, err = conn.PortForwards().StartPod(ctx, portforward.OwnerVelero, svc.namespace, svc.name, pod, port); err == nil {
-			return forward, ""
-		}
-	}
-	grant := portforward.DeniedGrant(err)
-	switch {
-	case apierrors.IsNotFound(err) && !svc.serviceOnly:
-		return nil, ""
-	case apierrors.IsNotFound(err):
-		return nil, fmt.Sprintf("the cluster has no Service %s in namespace %s", svc.name, svc.namespace)
-	case grant != "":
-		return nil, fmt.Sprintf("it needs %s in namespace %s", grant, svc.namespace)
-	case ctx.Err() != nil:
-		return nil, fmt.Sprintf("it did not open within %d seconds", int(portforward.EstablishTimeout.Seconds()))
-	}
-	return nil, err.Error()
-}
-
-// veleroForwardBlocked is a direct download that got no answer where a
-// port-forward could not help either.
+// veleroForwardBlocked is why a port-forward could not carry a download, in
+// words that follow "Radar could not reach it directly, and".
 type veleroForwardBlocked struct {
-	direct error
 	reason string
+	step   string
+	// ownAddress marks a cause that a different address for Radar gets around.
+	ownAddress bool
+	direct     error
 }
 
 func (e *veleroForwardBlocked) Error() string {
 	return e.direct.Error() + "; port-forward: " + e.reason
 }
 func (e *veleroForwardBlocked) Unwrap() error { return e.direct }
+
+// forwardToVeleroStore opens a port-forward to the Service a link's host
+// names. Both results are nil when the host names no Service Radar would
+// forward to. With authentication on, Radar's identity, which opens the
+// tunnel, is not the caller's.
+func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection, veleroNamespace, rawURL string) (*portforward.Handle, *veleroForwardBlocked) {
+	if !s.veleroPrivateListener() || s.authConfig.Enabled() {
+		return nil, nil
+	}
+	link, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, nil
+	}
+	target, ok := veleroStoreServiceFor(link, veleroNamespace)
+	if !ok {
+		return nil, nil
+	}
+	if portforward.AutoDisabled() {
+		return nil, &veleroForwardBlocked{reason: portforward.ErrAutoDisabled.Error(), step: "Turn it back on", ownAddress: true}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, portforward.EstablishTimeout)
+	defer cancel()
+	failed := func(err error) *veleroForwardBlocked {
+		if grant := portforward.DeniedGrant(err); grant != "" {
+			return &veleroForwardBlocked{reason: fmt.Sprintf("a port-forward to it needs %s in namespace %s, which your cluster access does not allow", grant, target.namespace), step: "Ask for that access", ownAddress: true}
+		}
+		reason := "a port-forward to it failed: " + err.Error()
+		if ctx.Err() != nil {
+			reason = fmt.Sprintf("a port-forward to it did not open within %d seconds", int(portforward.EstablishTimeout.Seconds()))
+		}
+		return &veleroForwardBlocked{reason: reason, step: "Try again", ownAddress: true}
+	}
+
+	client := conn.ClientInterface()
+	svc, err := client.CoreV1().Services(target.namespace).Get(ctx, target.name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		if !target.serviceOnly {
+			return nil, nil
+		}
+		return nil, &veleroForwardBlocked{reason: fmt.Sprintf("the cluster has no Service %s in namespace %s", target.name, target.namespace), step: veleroCorrectAddress}
+	}
+	if err != nil {
+		return nil, failed(err)
+	}
+	// Kubernetes ignores an ExternalName Service's selector, so the Pods it
+	// matches are not what the name leads to.
+	if svc.Spec.Type == corev1.ServiceTypeExternalName || len(svc.Spec.Selector) == 0 {
+		return nil, &veleroForwardBlocked{reason: fmt.Sprintf("Service %s has no Pods of its own to forward to", target.name), step: veleroMakeReachable, ownAddress: true}
+	}
+	if !slices.ContainsFunc(svc.Spec.Ports, func(p corev1.ServicePort) bool { return int(p.Port) == target.port }) {
+		return nil, &veleroForwardBlocked{reason: fmt.Sprintf("Service %s has no port %d", target.name, target.port), step: veleroCorrectAddress}
+	}
+	pod, port, _, err := findPodForServicePort(ctx, client, svc, target.port)
+	if err != nil {
+		// Only a failed read wraps a cause; the rest is about the Pods it found.
+		if errors.Unwrap(err) == nil {
+			return nil, &veleroForwardBlocked{reason: fmt.Sprintf("Service %s has no running Pod that serves port %d", target.name, target.port), step: "Check that the object store is running"}
+		}
+		return nil, failed(err)
+	}
+	forward, err := conn.PortForwards().StartPod(ctx, portforward.OwnerVelero, target.namespace, target.name, pod, port)
+	if err != nil {
+		return nil, failed(err)
+	}
+	return forward, nil
+}
 
 // fetchFromVeleroStore downloads and decodes one of Velero's files. A Service
 // name goes through a port-forward first: every cluster shares those names, so
@@ -156,24 +188,28 @@ func (e *veleroForwardBlocked) Unwrap() error { return e.direct }
 func (s *Server) fetchFromVeleroStore(ctx context.Context, veleroNamespace, rawURL string, compressedLimit, decodedLimit int64, decode func(io.Reader) (any, error)) (any, error) {
 	conn := k8s.BoundOrCurrent(ctx)
 	forward, blocked := s.forwardToVeleroStore(ctx, conn, veleroNamespace, rawURL)
+	// Both attempts share one limit, so the answer still fits in the request.
+	ctx, cancel := context.WithTimeout(ctx, veleroFetchTimeout)
+	defer cancel()
 	if forward != nil {
 		defer forward.Stop()
 		result, err := fetchVeleroArtifact(ctx, rawURL, veleroForwardDial(forward.Info().LocalPort), compressedLimit, decodedLimit, decode)
 		// A tunnel opens before its Pod is contacted, so a store that listens
 		// only on its Pod's address shows up here, and a direct dial may still
-		// reach it. After a timeout there is no time left for one.
-		if !errors.Is(err, errStorageUnreachable) || veleroTimedOut(err) {
+		// reach it.
+		if !errors.Is(err, errStorageUnreachable) || ctx.Err() != nil {
 			return result, err
 		}
-		blocked = "it opened, but nothing answered through it"
-		log.Printf("[velero] No answer from the object store through a port-forward: %s", sanitizeForLog(err.Error()))
+		blocked = &veleroForwardBlocked{reason: "a port-forward to it opened but got no usable answer", step: "Check that the object store is running and that the address has the right port and scheme"}
+		log.Printf("[velero] No usable answer from the object store through a port-forward: %s", sanitizeForLog(err.Error()))
 	}
-	if blocked != "" && conn.PortForwards().Closed() {
+	if blocked != nil && conn.PortForwards().Closed() {
 		return nil, errVeleroConnectionChanged
 	}
 	result, err := fetchVeleroArtifact(ctx, rawURL, veleroPolicyDial(s.veleroDownloadPolicy()), compressedLimit, decodedLimit, decode)
-	if blocked != "" && errors.Is(err, errStorageUnreachable) {
-		err = &veleroForwardBlocked{direct: err, reason: blocked}
+	if blocked != nil && errors.Is(err, errStorageUnreachable) {
+		blocked.direct = err
+		return result, blocked
 	}
 	return result, err
 }
@@ -183,13 +219,19 @@ func veleroTimedOut(err error) bool {
 	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
+const (
+	veleroCorrectAddress = "Correct the address in the storage location's config"
+	veleroMakeReachable  = "Make the object store reachable from where Radar runs"
+)
+
 // veleroLinkWording is what a failure may say about the link: where it points,
-// never its path or query, and what to do when Radar cannot use that address.
-func veleroLinkWording(rawURL string) (address, remedy string) {
-	address, remedy = "an address that is not a valid host name", "The object store has to be reachable from where Radar runs."
+// never its path or query, and the setting that gives Radar an address of its
+// own, to append to a step.
+func veleroLinkWording(rawURL string) (address, orOwnAddress string) {
+	address = "an address that is not a valid host name"
 	link, err := url.Parse(rawURL)
 	if err != nil {
-		return address, remedy
+		return address, ""
 	}
 	if _, _, ok := veleroLinkHost(link); ok {
 		address = strings.ToLower(link.Host)
@@ -197,9 +239,9 @@ func veleroLinkWording(rawURL string) (address, remedy string) {
 	// publicUrl belongs to Velero's AWS plugin. The Azure and GCP plugins
 	// refuse a storage location that has it, which stops its backups.
 	if link.Query().Has("X-Amz-Signature") {
-		remedy = "If Radar cannot use that address from where it runs, set publicUrl in the storage location's config to one it can."
+		orOwnAddress = ", or set publicUrl in the storage location's config to an address Radar can reach"
 	}
-	return address, remedy
+	return address, orOwnAddress
 }
 
 // veleroBody remembers why the transfer ended early, which the decoders above

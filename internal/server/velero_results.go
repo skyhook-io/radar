@@ -354,8 +354,9 @@ func veleroFetchMessage(err error) string {
 
 func veleroArtifactFetchMessage(err error, artifact, rawURL string) string {
 	link := "Velero returned a link to the " + artifact
-	address, remedy := veleroLinkWording(rawURL)
+	address, orOwnAddress := veleroLinkWording(rawURL)
 	pointing := "Velero's link to the " + artifact + " points at " + address
+	checkStore := "Check that the object store is running and reachable from where Radar runs" + orOwnAddress + "."
 	file := "a Velero " + artifact + " file"
 	if artifact == "messages" {
 		file = "a results file"
@@ -370,15 +371,18 @@ func veleroArtifactFetchMessage(err error, artifact, rawURL string) string {
 	case errors.Is(err, errVeleroCompressedLimit), errors.Is(err, errVeleroDecodedLimit):
 		return "The Velero file exceeds Radar’s download or decoded size limit; its complete counts could not be read."
 	case errors.As(err, &blocked):
-		return pointing + ", which Radar could not reach directly or through a port-forward (" + blocked.reason + "). " + remedy
+		if !blocked.ownAddress {
+			orOwnAddress = ""
+		}
+		return pointing + ". Radar could not reach it directly, and " + blocked.reason + ". " + blocked.step + orOwnAddress + "."
 	case errors.Is(err, errStorageUnreachable) && errors.As(err, &unresolved):
-		return pointing + ", a name Radar could not resolve. " + remedy
+		return pointing + ", a name Radar could not resolve. " + veleroMakeReachable + orOwnAddress + "."
 	case errors.Is(err, errStorageUnreachable):
-		return pointing + ", which did not answer. " + remedy
+		return pointing + ", which did not answer. " + checkStore
 	case errors.Is(err, errStorageUntrusted):
-		return pointing + ", whose certificate Radar could not verify. It must be current, issued for that name and trusted where Radar runs. " + remedy
+		return pointing + ", whose certificate Radar could not verify. It must be current, issued for that name and signed by an authority trusted where Radar runs. Radar does not use the storage location's caCert or insecureSkipTLSVerify."
 	case errors.Is(err, errStoragePlainHTTP):
-		return pointing + ", which answered without TLS although the link uses https. Correct the scheme of that address in the storage location's config."
+		return "Velero's link to the " + artifact + " uses https, but the object store at " + address + " does not use TLS. Change that address to http in the storage location's config."
 	case errors.Is(err, errStorageInterrupted) && veleroTimedOut(err):
 		return link + fmt.Sprintf(", but the file did not arrive within Radar's %d-second limit.", int(veleroFetchTimeout.Seconds()))
 	case errors.Is(err, errStorageInterrupted):
@@ -394,7 +398,7 @@ func veleroArtifactFetchMessage(err error, artifact, rawURL string) string {
 	case errors.Is(err, errMalformedURL):
 		return link + " that Radar could not parse."
 	default:
-		return link + ", but Radar could not read it. " + remedy
+		return link + ", but Radar could not read it. " + checkStore
 	}
 }
 
