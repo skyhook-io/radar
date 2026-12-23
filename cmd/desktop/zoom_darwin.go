@@ -11,12 +11,10 @@ package main
 
 static void setPageZoom(double factor) {
 	dispatch_async(dispatch_get_main_queue(), ^{
-		if (@available(macOS 11.0, *)) {
-			for (NSWindow *window in [NSApp windows]) {
-				for (NSView *view in [[window contentView] subviews]) {
-					if ([view isKindOfClass:[WKWebView class]]) {
-						[(WKWebView *)view setPageZoom:factor];
-					}
+		for (NSWindow *window in [NSApp windows]) {
+			for (NSView *view in [[window contentView] subviews]) {
+				if ([view isKindOfClass:[WKWebView class]]) {
+					[(WKWebView *)view setPageZoom:factor];
 				}
 			}
 		}
@@ -25,11 +23,7 @@ static void setPageZoom(double factor) {
 */
 import "C"
 
-const pageScalesItself = false
-
-// setWebViewZoom uses the web view's own zoom, which lasts across pages. In a
-// page scaled with CSS, menus placed at measured positions land away from
-// their button.
+// setWebViewZoom uses WKWebView's own zoom, which lasts across pages.
 func (a *DesktopApp) setWebViewZoom(percent int) {
 	C.setPageZoom(C.double(float64(percent) / 100))
 }

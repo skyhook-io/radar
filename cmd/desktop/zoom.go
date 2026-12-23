@@ -5,13 +5,14 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 )
 
 // The zoom is a whole percentage in its own file, which exists only while the
 // zoom isn't 100%. The page's storage can't hold it: that belongs to an address
-// with a port in it, and the macOS web view needs the zoom before it has a page.
+// with a port in it, and a web view that zooms itself needs it before any page.
 const (
 	desktopZoomFile = "desktop-zoom"
 
@@ -20,6 +21,11 @@ const (
 	maxZoom     = 200
 	zoomStep    = 10
 )
+
+// The web view's own zoom is better where Desktop can reach it: in a page
+// scaled with CSS, menus placed at measured positions land away from their
+// button.
+const pageScalesItself = goruntime.GOOS == "windows"
 
 func clampZoom(percent int) int { return max(minZoom, min(maxZoom, percent)) }
 
@@ -58,9 +64,7 @@ func (a *DesktopApp) currentZoom() int {
 func (a *DesktopApp) zoomBy(delta int) {
 	a.zoomMu.Lock()
 	defer a.zoomMu.Unlock()
-	if next := clampZoom(a.zoom + delta); next != a.zoom {
-		a.setZoomLocked(next)
-	}
+	a.setZoomLocked(clampZoom(a.zoom + delta))
 }
 
 // resetZoom saves even at 100%, which also clears a file Radar couldn't read.
@@ -77,9 +81,6 @@ func (a *DesktopApp) setZoomLocked(percent int) {
 		log.Printf("[desktop] Failed to save zoom: %v", err)
 	}
 }
-
-// Where the page scales itself (web/src/utils/desktop-zoom.ts), it gets the
-// zoom from its address when it loads and from an event when it changes.
 
 func zoomFactor(percent int) string {
 	return strconv.FormatFloat(float64(percent)/100, 'f', -1, 64)

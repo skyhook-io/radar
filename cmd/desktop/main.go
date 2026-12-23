@@ -23,6 +23,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/linux"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	"k8s.io/klog/v2"
@@ -399,6 +400,10 @@ func main() {
 				Message: aboutText(version),
 			},
 		},
+
+		// Ctrl+wheel would zoom WebView2 on top of the saved zoom, out of reach
+		// of Reset Zoom.
+		Windows: &windows.Options{IsZoomControlEnabled: false},
 
 		Linux: &linux.Options{
 			ProgramName:      "radar",

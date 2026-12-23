@@ -16,10 +16,8 @@ type RedirectHandler struct {
 	namespace  string   // initial namespace filter (empty = all)
 	namespaces []string // initial namespace filters from --namespaces
 
-	// zoom is set where the page scales itself. The webview comes through here
-	// on every start and View → Reload, which makes this the one place that
-	// reaches a page before it draws; OnDomReady can wait on the page's
-	// long-lived requests.
+	// zoom is set where the page scales itself. Every start and View → Reload
+	// comes through here, so the page knows its zoom before it draws.
 	zoom func() int
 }
 

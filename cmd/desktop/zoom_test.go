@@ -116,8 +116,8 @@ func TestZoomStopsAtLimits(t *testing.T) {
 		want         []int
 		wantFile     string
 	}{
-		{"200", "Zoom In", nil, "200"},
-		{"50", "Zoom Out", nil, "50"},
+		{"200", "Zoom In", []int{200}, "200\n"},
+		{"50", "Zoom Out", []int{50}, "50\n"},
 		{"195", "Zoom In", []int{200}, "200\n"},
 	} {
 		path := zoomFile(t, tc.saved)
@@ -132,7 +132,7 @@ func TestZoomStopsAtLimits(t *testing.T) {
 	}
 }
 
-// Menu clicks arrive on separate goroutines.
+// Menu clicks can arrive on separate goroutines.
 func TestConcurrentZoomKeepsEveryStep(t *testing.T) {
 	path := filepath.Join(t.TempDir(), desktopZoomFile)
 	app := startZoomApp(t, path)

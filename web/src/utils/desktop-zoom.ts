@@ -3,15 +3,16 @@ import { createTabStorage } from './tabStorage'
 
 const ZOOM_KEY = 'radar-desktop-zoom'
 
-// Radar Desktop owns the zoom and saves it (cmd/desktop/zoom.go). Its Windows
-// and Linux web views can't be zoomed from outside, so there the page scales
-// itself: Desktop puts the zoom in the address it opens and sends an event when
-// it changes. The tab's copy is for the page reloading itself.
+// Radar Desktop owns the zoom and saves it (cmd/desktop/zoom.go). On Windows it
+// can't zoom the running web view, so the page scales itself: Desktop puts the
+// zoom in the address it opens and sends an event when it changes. The tab's
+// copy is for the page reloading itself.
 export function installDesktopZoom() {
   const tab = createTabStorage()
   const applyZoom = (zoom: number) => {
     document.body.style.zoom = zoom === 1 ? '' : String(zoom)
     document.body.style.setProperty('--radar-zoom', String(zoom))
+    document.documentElement.classList.toggle('radar-zoomed-in', zoom > 1)
     tab.set(ZOOM_KEY, String(zoom))
   }
 

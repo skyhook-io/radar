@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { installDesktopZoom, installDesktopZoomShortcuts, zoomMenuItem } from './desktop-zoom'
@@ -26,6 +29,7 @@ afterEach(() => {
   sessionStorage.clear()
   window.history.replaceState(null, '', '/')
   document.body.removeAttribute('style')
+  document.documentElement.removeAttribute('class')
   document.body.innerHTML = ''
   delete (window as unknown as { chrome?: unknown }).chrome
 })
@@ -115,5 +119,26 @@ describe('installDesktopZoom', () => {
     installDesktopZoom()
     expect(applied()).toEqual(['', ''])
     expect(window.location.hash).toBe('#logs')
+  })
+})
+
+// Zooming the body scales vh with it. The title bar rules only apply on Windows,
+// the one place the page scales itself.
+describe('window heights in a zoomed page', () => {
+  it('divide the zoom back out', () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../index.css'), 'utf8')
+    const heights = [...css.matchAll(/html\.radar-custom-titlebar[^{]*\{[^}]*\}/g)]
+      .flatMap(([rule]) => rule.match(/height:[^;]*vh[^;]*/g) ?? [])
+    expect(heights).toHaveLength(3)
+    for (const height of heights) expect(height).toContain('100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h)')
+  })
+
+  it('has dialogs capped only while zoomed in', () => {
+    installDesktopZoom()
+    const zoomedIn = [0.9, 1.2, 1].map((zoom) => {
+      window.dispatchEvent(new CustomEvent('radar:desktop-zoom', { detail: zoom }))
+      return document.documentElement.classList.contains('radar-zoomed-in')
+    })
+    expect(zoomedIn).toEqual([false, true, false])
   })
 })
