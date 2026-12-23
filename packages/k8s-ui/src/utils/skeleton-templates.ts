@@ -355,9 +355,11 @@ metadata:
 spec:
   cluster:
     name: <cluster-name>
-  # barmanObjectStore or volumeSnapshot, as the Cluster is set up. A backup
-  # plugin also needs its name, in pluginConfiguration.
-  method: <backup-method>`,
+  # barmanObjectStore, volumeSnapshot or plugin, as the Cluster is set up.
+  method: <backup-method>
+  # plugin also needs the plugin's name, such as Barman Cloud's:
+  # pluginConfiguration:
+  #   name: barman-cloud.cloudnative-pg.io`,
 
   'postgresql.cnpg.io/ScheduledBackup': `apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
@@ -369,9 +371,11 @@ spec:
   schedule: "0 0 3 * * *"
   cluster:
     name: <cluster-name>
-  # barmanObjectStore or volumeSnapshot, as the Cluster is set up. A backup
-  # plugin also needs its name, in pluginConfiguration.
-  method: <backup-method>`,
+  # barmanObjectStore, volumeSnapshot or plugin, as the Cluster is set up.
+  method: <backup-method>
+  # plugin also needs the plugin's name, such as Barman Cloud's:
+  # pluginConfiguration:
+  #   name: barman-cloud.cloudnative-pg.io`,
 
   'postgresql.cnpg.io/Pooler': `apiVersion: postgresql.cnpg.io/v1
 kind: Pooler

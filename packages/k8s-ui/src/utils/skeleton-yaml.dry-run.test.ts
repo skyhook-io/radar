@@ -20,7 +20,7 @@ it.skipIf(!context)('every starter the cluster serves passes a server dry run', 
   const starters = Object.entries(skeletonTemplates)
   const checked = starters.filter(isServed)
   expect(checked.length, `no starter kinds found: ${discovery.stderr}`).toBeGreaterThan(0)
-  console.log(`checked: ${checked.map(([key]) => key).join(', ')}\nnot served here: ${starters.filter(s => !isServed(s)).map(([key]) => key).join(', ') || 'none'}`)
+  console.log(`checked: ${checked.map(([key]) => key).join(', ')}\nnot listed by the cluster: ${starters.filter(s => !isServed(s)).map(([key]) => key).join(', ') || 'none'}\n${discovery.stderr}`)
 
   const manifests = checked.map(([, template]) =>
     template.replace(/^( {2}namespace): .*$/m, '$1: default').replace('<backup-method>', 'barmanObjectStore').replace('<endpoint-ip>', '10.0.0.10').replace(/<[a-z-]+>/g, 'default'))
