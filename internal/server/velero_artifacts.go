@@ -490,6 +490,7 @@ func decodeVeleroLogFile(reader io.Reader) (any, error) {
 var (
 	veleroLogFileSlots        = make(chan struct{}, 4)
 	veleroLogFileSendDeadline = 2 * time.Minute
+	veleroLogFileBodyDeadline = 5 * time.Second
 )
 
 // handleVeleroRunLogDownload saves a run's whole log, whatever the tab's
@@ -499,6 +500,19 @@ func (s *Server) handleVeleroRunLogDownload(w http.ResponseWriter, r *http.Reque
 	run, ok := s.openVeleroRun(w, r, "log")
 	if !ok {
 		return
+	}
+	// net/http waits for the rest of a request body before it sends an answer,
+	// so a client that announces one and never sends it would keep its slot. A
+	// request without a body gets no read deadline: it would end r.Context().
+	if r.ContentLength != 0 {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(veleroLogFileBodyDeadline))
+		if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, 4<<10)); err != nil {
+			w.Header().Set("Connection", "close")
+			s.writeError(w, http.StatusBadRequest, "This download takes no request body.")
+			return
+		}
+		_ = rc.SetReadDeadline(time.Time{})
 	}
 	select {
 	case veleroLogFileSlots <- struct{}{}:

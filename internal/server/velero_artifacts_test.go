@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -15,6 +17,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -544,8 +547,9 @@ func veleroLogServer(t *testing.T, store http.HandlerFunc) http.Handler {
 	dyn.PrependReactor("get", "downloadrequests", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "velero.io/v1", "kind": "DownloadRequest", "status": map[string]any{"downloadURL": storage.URL}}}, nil
 	})
+	var created atomic.Int32
 	dyn.PrependReactor("create", "downloadrequests", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		a.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured).SetName("nightly-generated")
+		a.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured).SetName(fmt.Sprintf("nightly-%d", created.Add(1)))
 		return false, nil, nil
 	})
 	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{{Group: veleroGroup, Version: "v1", Kind: "DownloadRequest", Name: "downloadrequests", Namespaced: true, IsCRD: true}}); err != nil {
@@ -738,6 +742,51 @@ func TestVeleroLogDownloadsAreBounded(t *testing.T) {
 	next := httptest.NewRecorder()
 	if serve(next, path); next.Code != http.StatusOK {
 		t.Fatalf("the next download: %d %s", next.Code, next.Body)
+	}
+}
+
+func TestVeleroLogDownloadIsNotHeldByAnUnsentBody(t *testing.T) {
+	saved := veleroLogFileBodyDeadline
+	veleroLogFileBodyDeadline = time.Second
+	t.Cleanup(func() { veleroLogFileBodyDeadline = saved })
+	stored := strings.Repeat("level=info msg=ok\n", 2000)
+	radar := httptest.NewServer(veleroLogServer(t, storedLog(t, stored)))
+	t.Cleanup(radar.Close)
+	const path = "/api/velero/backups/velero/nightly/log/download"
+	var stuck []net.Conn
+	for range cap(veleroLogFileSlots) + 2 {
+		conn, err := net.Dial("tcp", radar.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: 10\r\n\r\n", path, radar.Listener.Addr())
+		stuck = append(stuck, conn)
+	}
+	time.Sleep(200 * time.Millisecond)
+	for _, body := range []string{"", "{}"} {
+		resp, err := radar.Client().Post(radar.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(got) != stored {
+			t.Errorf("body %q beside the stuck requests: status %d, %d bytes", body, resp.StatusCode, len(got))
+		}
+	}
+	for i, conn := range stuck {
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("stuck request %d got no answer: %v", i+1, err)
+		}
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("stuck request %d: status %d", i+1, resp.StatusCode)
+		}
+	}
+	if held := len(veleroLogFileSlots); held != 0 {
+		t.Errorf("%d slots still taken", held)
 	}
 }
 

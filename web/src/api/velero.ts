@@ -283,7 +283,7 @@ export async function fetchVeleroRunLogFile(kind: 'backups' | 'restores', namesp
     throw new ApiError(body.error || httpStatusMessage(response.status, response.statusText), response.status, body, { unknownRoute })
   }
   // A sign-in proxy can answer an expired session with its own page and a 200.
-  if (!response.headers.get('Content-Type')?.startsWith('text/plain')) {
+  if (!response.headers.get('Content-Type')?.toLowerCase().startsWith('text/plain')) {
     throw new Error('Radar got a web page instead of the log. Reload the page and sign in again.')
   }
   return response.blob()
