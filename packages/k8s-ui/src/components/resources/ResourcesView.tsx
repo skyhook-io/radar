@@ -4178,7 +4178,7 @@ export function hasFilterIntent(search: string): boolean {
   return FILTER_INTENT_PARAMS.some((key) => params.has(key))
 }
 
-const OWNER_FILTER_PARAMS = ['ownerKind', 'ownerName', 'ownerNamespace']
+const OWNER_FILTER_PARAMS = ['ownerGroup', 'ownerKind', 'ownerName', 'ownerNamespace']
 
 /** The workload a link into the Pods list narrows it to. */
 function ownerFilterFromSearch(search: string): WorkloadOwner | null {
@@ -4188,7 +4188,7 @@ function ownerFilterFromSearch(search: string): WorkloadOwner | null {
   if (!kind || !name) return null
   // A link without ownerNamespace names the namespace only through the picker.
   const picked = namespacesFromSearch(params)
-  return { kind, name, namespace: params.get('ownerNamespace') || (picked.length === 1 ? picked[0] : '') }
+  return { group: params.get('ownerGroup') || '', kind, name, namespace: params.get('ownerNamespace') || (picked.length === 1 ? picked[0] : '') }
 }
 
 function isCorePods(kind: { name: string; group: string }): boolean {

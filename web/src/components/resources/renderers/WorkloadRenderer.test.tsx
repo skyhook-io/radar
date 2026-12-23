@@ -96,5 +96,5 @@ it('links View Pods to the workload and its namespace', async () => {
   await render(false)
   await act(async () => [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('View Pods'))!.click())
   const params = new URLSearchParams(host.querySelector('output')!.textContent!)
-  expect(Object.fromEntries(params)).toEqual({ ownerKind: 'Deployment', ownerName: 'api', ownerNamespace: 'shop', namespace: 'shop' })
+  expect(Object.fromEntries(params)).toEqual({ ownerGroup: 'apps', ownerKind: 'Deployment', ownerName: 'api', ownerNamespace: 'shop', namespace: 'shop' })
 })

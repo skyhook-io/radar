@@ -31,7 +31,7 @@ export function readListFilters(search: string, kind: HostKind): { columns: Colu
   if (labelSelector) ignored.push({ label: `Labels: ${labelSelector}`, params: ['labels'] })
   const ownerKind = params.get('ownerKind')
   const ownerName = params.get('ownerName')
-  if (ownerKind || ownerName) ignored.push({ label: `Owner: ${[ownerKind, ownerName].filter(Boolean).join('/')}`, params: ['ownerKind', 'ownerName', 'ownerNamespace'] })
+  if (ownerKind || ownerName) ignored.push({ label: `Owner: ${[ownerKind, ownerName].filter(Boolean).join('/')}`, params: ['ownerGroup', 'ownerKind', 'ownerName', 'ownerNamespace'] })
   if (problemFilters.length > 0) ignored.push({ label: `Problems: ${problemFilters.join(', ')}`, params: ['problems'] })
   if (params.get('regex') === 'true') ignored.push({ label: 'Regex search', params: ['regex'] })
   return { columns, ignored }

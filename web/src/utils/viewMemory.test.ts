@@ -21,7 +21,7 @@ describe('createViewMemory', () => {
 
   it("forgets a workload's View Pods filter but keeps the list's own", () => {
     const memory = createViewMemory('/api|ctx')
-    memory.record('resources', '/resources/pods', '?ownerKind=Deployment&ownerName=api&ownerNamespace=shop&problems=failed')
+    memory.record('resources', '/resources/pods', '?ownerGroup=apps&ownerKind=Deployment&ownerName=api&ownerNamespace=shop&problems=failed')
 
     expect(memory.sectionPath('resources')).toBe('/resources/pods?problems=failed')
   })
