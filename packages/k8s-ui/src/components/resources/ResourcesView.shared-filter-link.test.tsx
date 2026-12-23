@@ -100,6 +100,16 @@ it('puts the column after the name and any pinned columns, and in its normal pla
   expect(headers()).toEqual(['name', 'size', 'namespace', 'keys', 'age', 'label:team'])
 })
 
+it('follows the name when the reader has moved another column ahead of it, and keeps their order', () => {
+  const order = ['age', 'name', 'namespace', 'keys', 'size']
+  localStorage.setItem('radar-columns-configmaps', JSON.stringify({ visible: order, widths: {}, custom: [], pinned: [], order, known: order, hidden: [], widthsVersion: 2, kept: [] }))
+  open(serializeColumnFilters({ 'label:team': ['web'] }))
+  expect(headers()).toEqual(['age', 'name', 'namespace', 'label:team', 'keys', 'size'])
+  click(button('Label team: web')!)
+  expect(headers()).toEqual(order)
+  expect(JSON.parse(settings()!).order).toEqual(order)
+})
+
 it('says in the header why the column is there', () => {
   vi.useFakeTimers()
   try {
@@ -107,7 +117,7 @@ it('says in the header why the column is there', () => {
     const label = [...host!.querySelectorAll('th[data-column-key="label:team"] span')].find(el => el.textContent === 'team')!
     act(() => { label.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
     act(() => { vi.advanceTimersByTime(1000) })
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Label: team. Shown while its filter is on; keep it from Configure columns.')
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Label: team. Shown while its filter is on. To keep it, open Configure columns.')
   } finally { vi.useRealTimers() }
 })
 
