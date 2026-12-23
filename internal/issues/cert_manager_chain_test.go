@@ -212,6 +212,10 @@ func TestCertificateIssueNamesWhereIssuanceStopped(t *testing.T) {
 			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
 			c.challenge(o, "ch-a", "a.example.com", "pending", "no such host", true)
 		}, reason: ReasonCertificateIssuanceWaiting, blocker: "Order/web-1-order", want: []string{`You don't have access to Challenges in namespace "shop"`}, not: []string{"no such host", "a.example.com", "ch-a"}},
+		{name: "order pending, no open challenge", issuing: "True", build: func(c *certChain) {
+			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
+			c.challenge(o, "ch-a", "a.example.com", "valid", "", true)
+		}, reason: ReasonCertificateIssuanceWaiting, blocker: "Order/web-1-order", want: []string{"still pending"}, not: []string{"checks passed"}, action: "Read the events of Order"},
 		{name: "order without challenges", issuing: "True", build: func(c *certChain) {
 			c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
 		}, reason: ReasonCertificateIssuanceWaiting, blocker: "Order/web-1-order", want: []string{"hasn't started the domain checks"}, action: "events of Order"},
@@ -311,6 +315,16 @@ func TestCertificateIssueQuotesTheFailureOverALeftoverRequest(t *testing.T) {
 				t.Fatalf("%+v", got)
 			}
 		})
+	}
+}
+
+func TestCertificateIssueDoesNotCallASuccessAFailure(t *testing.T) {
+	c := newCertChain("False", time.Hour)
+	issuing := c.cert.Object["status"].(map[string]any)["conditions"].([]any)[1].(map[string]any)
+	issuing["reason"], issuing["message"] = "Issued", "The certificate has been successfully issued"
+	got := certificateIssue(t, Compose(c.provider(), certFilters()))
+	if got.Reason != "Ready: DoesNotExist" || strings.Contains(got.Message, "failed") {
+		t.Fatalf("%+v", got)
 	}
 }
 

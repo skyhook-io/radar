@@ -208,7 +208,8 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 	if req == nil {
 		ref := issuerRefOf(cert)
 		switch {
-		case issuing.Status == "False":
+		// With server-side apply, cert-manager records a success this way too.
+		case issuing.Status == "False" && issuing.Reason != "Issued":
 			return issuanceExplanation{
 				Failed:  true,
 				Message: withReport("The last attempt to issue this certificate failed", issuing.Message) + gapNote(gap, "CertificateRequests", cert.GetNamespace()),
@@ -406,7 +407,7 @@ func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, 
 		out.Message = "The certificate authority hasn't confirmed yet that you control the domains on this certificate." + note
 		out.Action = fmt.Sprintf("Check the Challenges of Order %q, or ask someone who can read them.", order.GetName())
 	case len(challenges.items) > 0:
-		out.Message = "The domain checks passed; the certificate authority hasn't finished the order yet."
+		out.Message = "The order with the certificate authority is still pending."
 		out.Action = fmt.Sprintf("Read the events of Order %q and the cert-manager controller's logs.", order.GetName())
 	default:
 		out.Message = "cert-manager hasn't started the domain checks for this certificate." + issuerNote
