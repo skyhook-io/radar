@@ -336,3 +336,21 @@ func TestDiagnoseUnschedulable_ControlPlaneBesideQuarantine(t *testing.T) {
 		})
 	}
 }
+
+func TestDiagnoseUnschedulable_NotReadyBesideQuarantineTaint(t *testing.T) {
+	nodes := []NodeFacts{
+		{Name: "gpu-1", Taints: []corev1.Taint{{Key: "nvidia.com/gpu-error", Value: "true", Effect: corev1.TaintEffectNoSchedule}}},
+		{Name: "gpu-2", Taints: []corev1.Taint{{Key: corev1.TaintNodeNotReady, Effect: corev1.TaintEffectNoSchedule}}},
+	}
+	want := "Node gpu-2 is cordoned or not ready — uncordon or recover it. " + leaveTaint("nvidia.com/gpu-error")
+	for name, verdict := range map[string]string{
+		"not named": "0/2 nodes are available: 2 node(s) had untolerated taint(s).",
+		"named":     "0/2 nodes are available: 1 node(s) had untolerated taint {nvidia.com/gpu-error: true}, 1 node(s) had untolerated taint {node.kubernetes.io/not-ready: }.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, got := diagnoseUnschedulable(&corev1.Pod{}, verdict, nodes); got != want {
+				t.Errorf("got  %q\nwant %q", got, want)
+			}
+		})
+	}
+}

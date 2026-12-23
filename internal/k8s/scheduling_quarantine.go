@@ -117,7 +117,7 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 	ordinary = slices.DeleteFunc(ordinary, func(key string) bool { return slices.Contains(quarantine, key) })
 	slices.Sort(ordinary)
 
-	if len(cordons) > 0 {
+	if held > 0 || len(cordons) > 0 {
 		candidates := targets
 		if len(targets) == 0 {
 			candidates = nodes

@@ -675,7 +675,7 @@ type schedulingContext struct {
 	// taintKeys, when set, are the taints an unnamed verdict stands for.
 	taintKeys []string
 	// recoverNodes, when set, are the only nodes a cordon or not-ready verdict
-	// may be acted on for; NVSentinel's cordon holds the others.
+	// may be acted on for; a quarantine holds the others.
 	recoverNodes []string
 }
 
