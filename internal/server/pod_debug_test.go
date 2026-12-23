@@ -98,6 +98,7 @@ func TestDebugContainerRefusals(t *testing.T) {
 		wantOutcome string
 	}{
 		{"missing permission", apiRefusal(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: User "u" cannot update resource "pods/ephemeralcontainers" in API group "" in the namespace "shop"`), 403, false, "denied"},
+		{"missing permission, with an authorizer's words", apiRefusal(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: User "u" cannot update resource "pods/ephemeralcontainers" in API group "" in the namespace "shop": admission webhook "x" denied the request`), 403, false, "denied"},
 		{"Radar's own refusal", apiRefusal(403, metav1.StatusReasonForbidden, `u is not allowed to update this resource`), 403, false, "denied"},
 		{"Pod Security", apiRefusal(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: violates PodSecurity "baseline:latest": non-default capabilities (container "debug-1" must not include "SYS_PTRACE" in securityContext.capabilities.add)`), 403, true, "denied"},
 		{"webhook answering 400", apiRefusal(400, metav1.StatusReasonBadRequest, `admission webhook "validate.kyverno.svc-fail" denied the request: resource Pod/shop/api-0 was blocked`), 403, true, "denied"},

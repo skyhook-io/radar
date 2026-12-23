@@ -839,9 +839,14 @@ type DebugContainerResponse struct {
 	Status        string `json:"status"`
 }
 
+var debugAdmissionRefusal = regexp.MustCompile(`^(?:pods "[^"]+" is forbidden: )?(?:violates PodSecurity "|admission webhook "[^"\n]+" denied the request|ValidatingAdmissionPolicy '[^'\n]+'(?: with binding '[^'\n]*')? denied request|unable to validate against any security context constraint)`)
+
 // A policy picks the HTTP status of its refusal, so the refusal is recognized by
-// the API server's wording.
-var debugAdmissionRefusal = regexp.MustCompile(`violates PodSecurity "|admission webhook "[^"\n]+" denied the request|ValidatingAdmissionPolicy '[^'\n]+'(?: with binding '[^'\n]*')? denied request|against any security context constraint`)
+// how the API server's message starts. The rest can quote anyone's text.
+func debugRefusedByPolicy(err error) bool {
+	var status apierrors.APIStatus
+	return errors.As(err, &status) && debugAdmissionRefusal.MatchString(status.Status().Message)
+}
 
 // handleCreateDebugContainer creates an ephemeral debug container in a pod
 func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Request) {
@@ -895,7 +900,7 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 	}
 	if err != nil {
 		errMsg := err.Error()
-		if ec != nil && debugAdmissionRefusal.MatchString(errMsg) {
+		if debugRefusedByPolicy(err) {
 			audit.Outcome = "denied"
 			s.writeErrorFields(w, http.StatusForbidden, errMsg, map[string]string{"error_code": "admission_denied"})
 			return

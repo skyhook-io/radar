@@ -234,13 +234,19 @@ it('stays usable when this Radar refuses General without sign-in', async () => {
   expect(review.clearRefusal).not.toHaveBeenCalled()
 })
 
-it('offers no profile on a Radar that would ignore it', () => {
-  profiles.current = { support: 'unsupported', upgrade: { feature: 'Permission profiles for Pod debugging' } }
+it('drops the chosen profile once the connected Radar would ignore it', async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ containerName: 'debug-1', status: 'pending' })))
+  vi.stubGlobal('fetch', fetch)
   render()
   click('Debug')
+  chooseProfile('general')
+  profiles.current = { support: 'unsupported', upgrade: { feature: 'Permission profiles for Pod debugging' } }
+  act(() => root.render(<QueryClientProvider client={client}><DockProvider><PodDebugAction pod={pod} defaultImage="mirror.example/debug" /><Tabs /></DockProvider></QueryClientProvider>))
+  expect(profileSelect().value).toBe('')
   expect(profileSelect().disabled).toBe(true)
   expect(dialogText()).toContain('Permission profiles for Pod debugging')
-  expect(startButton().disabled).toBe(false)
+  await act(async () => { click('Start debug container') })
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).not.toHaveProperty('profile')
 })
 
 it('warns that General reaches the node only for a Pod that shares its processes', () => {
