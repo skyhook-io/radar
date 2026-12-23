@@ -1699,13 +1699,16 @@ output) for plain text. URLs, tokens, and suggested commands remain unstyled.
 ### What Radar sends
 
 Until you connect a cluster to Cloud, Radar makes these outbound requests,
-all to Skyhook, none containing your resources, logs or events:
+none containing your resources, logs or events. They go to Skyhook unless noted:
 
 - **Update check** — to `releases.skyhook.io`, with the Radar version, OS/arch,
   install method, whether it is running locally or in-cluster, and the
   installation timestamp when Radar can determine it. Radar caches the release
   result for one hour. Development builds skip the browser relay and use
   release-only lookups when fetching release metadata.
+  When that host can't be reached, or the newest release has no file for your
+  Radar Desktop install, Radar reads the releases from `api.github.com`.
+  **Update Now** in Radar Desktop downloads from GitHub.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
   current terms shown in it. It names which kind of setup footer the dialog
@@ -1741,9 +1744,8 @@ Disable automatic version checks with `--no-version-check`,
 including Desktop launched from Finder or the Dock. These controls stop both
 automatic release lookups and the in-cluster browser relay. Desktop's Help >
 Check for Updates remains available and makes one fresh lookup when clicked,
-including when automatic checks are disabled. It reports an available update,
-an up-to-date installation or a lookup failure, and leaves the automatic-check
-setting unchanged. `DO_NOT_TRACK` does not
+including when automatic checks are disabled. It reports what it found and
+leaves the automatic-check setting unchanged. `DO_NOT_TRACK` does not
 change version checks; [usage stats](usage-stats.md) are controlled separately.
 
 For Helm deployments, use the chart's existing environment-variable support:

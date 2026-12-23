@@ -1,11 +1,26 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   initNavigationMap,
   resetNavigationMap,
 } from '@skyhook-io/k8s-ui/utils/navigation'
-import { relatedResourcePath, resourcePath, withCrossViewParams, writeViewParams } from './navigation'
+import { openExternal, relatedResourcePath, resourcePath, withCrossViewParams, writeViewParams } from './navigation'
 
 afterEach(resetNavigationMap)
+
+describe('openExternal', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each([
+    ['the desktop endpoint is unavailable', () => Promise.resolve({ ok: false })],
+    ['the request fails', () => Promise.reject(new Error('offline'))],
+  ])('opens an isolated tab when %s', async (_, fetchResult) => {
+    const open = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(fetchResult))
+    vi.stubGlobal('window', { open })
+    openExternal('https://example.com/')
+    await vi.waitFor(() => expect(open).toHaveBeenCalledWith('https://example.com/', '_blank', 'noopener,noreferrer'))
+  })
+})
 
 describe('resource navigation paths', () => {
   it('routes the native PodGroup by its scheduling API group', () => {
