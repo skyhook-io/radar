@@ -31,7 +31,7 @@ type externalSecretsSyncSpec struct {
 	resource string
 	// noEffect returns why a sync request would change nothing, or "".
 	noEffect func(live map[string]any, spec map[string]any) string
-	describe func(namespace, name string, spec map[string]any) (string, []pkgactions.Warning)
+	describe func(live *unstructured.Unstructured, spec map[string]any) (string, []pkgactions.Warning)
 }
 
 type preparedExternalSecretsSyncState struct {
@@ -118,7 +118,12 @@ func buildExternalSecretsSyncAction(e *Engine, sync externalSecretsSyncSpec) (Ac
 				Deltas:     []pkgactions.Delta{{Path: ptr, Before: nil, After: after}},
 			}}
 		}
-		summary, warnings := sync.describe(call.Target.Namespace, call.Target.Name, spec)
+		summary, warnings := sync.describe(live, spec)
+		operation := map[string]any{"operation": "sync", "specHash": specHash}
+		// A warning depends on this owner, so a change of owner needs a new review.
+		if owner := clusterPushSecretOwner(live); owner != "" {
+			operation["clusterPushSecret"] = owner
+		}
 
 		return &PreparedAction{
 			Target:   target,
@@ -131,10 +136,7 @@ func buildExternalSecretsSyncAction(e *Engine, sync externalSecretsSyncSpec) (Ac
 				UID:             uid,
 				ResourceVersion: live.GetResourceVersion(),
 			}},
-			DigestInput: buildDigestInput(def, target, map[string]any{}, change(nil), map[string]any{
-				"operation": "sync",
-				"specHash":  specHash,
-			}),
+			DigestInput:  buildDigestInput(def, target, map[string]any{}, change(nil), operation),
 			TargetObject: live,
 			State: preparedExternalSecretsSyncState{
 				gvr:              gvr,
@@ -215,10 +217,13 @@ func trueReadyReason(live map[string]any) string {
 	return ""
 }
 
-func describeExternalSecretSync(namespace, name string, spec map[string]any) (string, []pkgactions.Warning) {
+func describeExternalSecretSync(live *unstructured.Unstructured, spec map[string]any) (string, []pkgactions.Warning) {
+	namespace, name := live.GetNamespace(), live.GetName()
 	// spec.data accepts a generatorRef too, but the operator ignores it there.
 	var generators []string
+	copiesProviderKeys := false
 	for _, entry := range mapSlice(spec, "dataFrom") {
+		copiesProviderKeys = copiesProviderKeys || entry["extract"] != nil || entry["find"] != nil
 		if generator := generatorDesc(entry, "sourceRef", "generatorRef"); generator != "" && !slices.Contains(generators, generator) {
 			generators = append(generators, generator)
 		}
@@ -237,11 +242,25 @@ func describeExternalSecretSync(namespace, name string, spec map[string]any) (st
 		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Delete: keys the provider no longer has are removed from %s, and it is deleted if none are left.", target)))
 	case "Merge":
 		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Merge: keys the provider no longer has are removed from %s.", target)))
+	default:
+		// A key listed in spec.data fails the sync when it is missing instead.
+		if copiesProviderKeys {
+			warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("dataFrom copies whatever keys the provider returns: keys it no longer returns are removed from %s.", target)))
+		}
+	}
+	policy, _, _ := unstructured.NestedString(spec, "refreshPolicy")
+	windows, _, _ := unstructured.NestedSlice(spec, "syncWindows", "windows")
+	if (policy == "" || policy == "Periodic") && len(windows) > 0 {
+		warnings = append(warnings, pkgactions.Warning{
+			Code:     "bypasses_sync_windows",
+			Severity: pkgactions.WarningSeverityWarn,
+			Message:  "syncWindows limits when scheduled refreshes run. This sync runs now, even if they are blocked at the moment.",
+		})
 	}
 	return "Request a sync of " + formatTargetDesc("ExternalSecret", namespace, name), warnings
 }
 
-func describePushSecretSync(namespace, _ string, spec map[string]any) (string, []pkgactions.Warning) {
+func describePushSecretSync(live *unstructured.Unstructured, spec map[string]any) (string, []pkgactions.Warning) {
 	keepsExisting := spec["updatePolicy"] == "IfNotExists"
 	secretName, _, _ := unstructured.NestedString(spec, "selector", "secret", "name")
 	generator := generatorDesc(spec, "selector", "generatorRef")
@@ -251,25 +270,40 @@ func describePushSecretSync(namespace, _ string, spec map[string]any) (string, [
 	case generator != "":
 		source = "a new value from " + generator
 	case secretName != "":
-		source = formatTargetDesc("Secret", namespace, secretName)
+		source = formatTargetDesc("Secret", live.GetNamespace(), secretName)
 	}
 	existing := "overwritten"
 	if keepsExisting {
-		existing = "kept"
+		existing = "not overwritten"
 	}
 
 	var warnings []pkgactions.Warning
 	if generator != "" && !keepsExisting {
 		warnings = newValueWarnings([]string{generator})
+		if owner := clusterPushSecretOwner(live); owner != "" {
+			warnings[0].Message += fmt.Sprintf(" ClusterPushSecret %s removes the request at once. The operator can treat that as another change and push a second new value.", owner)
+		}
 	}
 	if spec["deletionPolicy"] == "Delete" {
-		message := "deletionPolicy is Delete: values this PushSecret wrote earlier are deleted from the provider if they are no longer part of the push"
+		// The operator also records the entries it found in a store and left alone.
+		message := "deletionPolicy is Delete: entries recorded from earlier pushes are deleted from their stores if they are no longer part of the push. That can include entries that were already there, and stores this PushSecret no longer uses."
 		if secretName != "" {
-			message += ", and all of them if " + source + " no longer exists"
+			message += " If " + source + " no longer exists, all of them are deleted."
 		}
-		warnings = append(warnings, mayDeleteWarning(message+"."))
+		warnings = append(warnings, mayDeleteWarning(message))
 	}
 	return fmt.Sprintf("Push %s to %s now. Entries that already exist there are %s.", source, pushSecretStoresDesc(spec), existing), warnings
+}
+
+// clusterPushSecretOwner names the ClusterPushSecret that created a PushSecret.
+// It puts the object's annotations back at once, and the operator pushes for any
+// annotation change, so one request can lead to two pushes.
+func clusterPushSecretOwner(live *unstructured.Unstructured) string {
+	owner := metav1.GetControllerOf(live)
+	if owner == nil || owner.Kind != "ClusterPushSecret" {
+		return ""
+	}
+	return owner.Name
 }
 
 func mayDeleteWarning(message string) pkgactions.Warning {

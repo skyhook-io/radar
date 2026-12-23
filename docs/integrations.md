@@ -1270,13 +1270,15 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 
 **Sync now** (ExternalSecret and PushSecret) asks the operator for a sync at once, by writing the time to the `external-secrets.io/force-sync` annotation. Radar says "requested"; the result comes from the object's status.
 - It needs `get` and `patch` on the object. Without them there is no button.
-- For an ExternalSecret one click sends the request. Radar asks first when a generator would replace the current value, or when `deletionPolicy` is `Delete` or `Merge`, because a sync then removes what the provider no longer has.
-- A PushSecret always asks, because it writes to the provider. The dialog names the source and stores, says whether existing entries are overwritten, and warns when `deletionPolicy: Delete` can delete pushed values.
-- With the default `deletionPolicy: Retain`, a key that disappears from a `dataFrom` source is still removed from the Secret, without a warning, as the next refresh would do.
+- For an ExternalSecret one click sends the request. Radar asks first when a generator would replace the current value, when the sync can remove keys the provider no longer has (`deletionPolicy` `Delete` or `Merge`, or a `dataFrom` source that copies whatever keys it finds), or when `syncWindows` is set, because a requested sync ignores the windows.
+- A PushSecret always asks, because it writes to the provider. The dialog names the source and stores, says whether existing entries are overwritten, and warns when `deletionPolicy: Delete` can delete entries from a provider, or when a generator makes a new value.
 - The button is disabled, with the reason, where a sync would change nothing. That is an ExternalSecret that has synced and has `refreshPolicy: CreatedOnce` or `refreshInterval` 0 (unless `refreshPolicy: OnChange`), where the operator ignores requests, or `spec.target.immutable`, where it never changes the Secret.
-- In two cases Radar refuses although the operator would accept: at interval 0 with operator 0.10 or older, and with `CreatedOnce` or interval 0 when the first sync found nothing in the provider and created no Secret. Set the annotation with kubectl there.
-- A requested sync runs even inside a `syncWindows` deny window, which only holds back scheduled refreshes.
+- In a few rare cases Radar refuses although the operator would act on the request. Set the annotation with kubectl there:
+  - interval 0 with operator 0.10 or older
+  - `CreatedOnce`, interval 0 or an immutable target, when the first sync found nothing in the provider and created no Secret
+  - an immutable target, when its Secret was deleted by hand (`creationPolicy: Orphan`) or the provider no longer has the value (`deletionPolicy: Delete`)
 - On an ExternalSecret that a ClusterExternalSecret created, the sync usually runs, but Last Sync may not change: the ClusterExternalSecret restores the object at once, so the operator's status write is lost, and a busy operator can miss the request. To sync every namespace and see it recorded, set the annotation on the ClusterExternalSecret itself.
+- On a PushSecret that a ClusterPushSecret created, one request can push twice, because the ClusterPushSecret removes the request and the operator treats that as another change. The dialog says so when a generator would then make a second new value.
 - The time comes from Radar's clock. If it runs more than ten seconds ahead of the operator's, a completed request can still show as not completed.
 
 **ClusterExternalSecret Detail View:**

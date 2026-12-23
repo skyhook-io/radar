@@ -2,7 +2,6 @@
 
 import type { StatusBadge } from './resource-utils'
 import { healthColors, formatAge } from './resource-utils'
-import { parseSpecDuration } from '../../utils/node-activity'
 
 // ============================================================================
 // PROVIDER DETECTION
@@ -371,11 +370,11 @@ function trueReadyReason(resource: any): string | undefined {
   return ready && (ready.reason ?? '')
 }
 
+// Go's duration syntax, which is what the server and the operator parse.
+const GO_DURATION = /^[+-]?(?:0|(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+)$/
+
 function isZeroOrNegativeDuration(value: unknown): boolean {
-  if (typeof value !== 'string') return false
-  const unsigned = value.replace(/^[+-]/, '')
-  const ms = unsigned === '0' ? 0 : parseSpecDuration(unsigned)
-  return ms !== undefined && (ms === 0 || value.startsWith('-'))
+  return typeof value === 'string' && GO_DURATION.test(value) && (value.startsWith('-') || !/[1-9]/.test(value))
 }
 
 /** Why a sync request would change nothing on this ExternalSecret, or null when
