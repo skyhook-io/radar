@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,11 +108,11 @@ func (t openTunnel) SetIdleTimeout(time.Duration)       {}
 func (t openTunnel) RemoveStreams(...httpstream.Stream) {}
 
 func TestForwardNeverSharesItsPort(t *testing.T) {
-	for _, held := range loopbackAddresses() {
+	for _, held := range []string{"127.0.0.1", "::1"} {
 		t.Run(held, func(t *testing.T) {
 			other, err := net.Listen("tcp", net.JoinHostPort(held, "0"))
 			if err != nil {
-				t.Fatal(err)
+				t.Skipf("no %s here: %v", held, err)
 			}
 			defer other.Close()
 			stop, ready := make(chan struct{}), make(chan int, 1)
@@ -132,5 +133,36 @@ func TestForwardNeverSharesItsPort(t *testing.T) {
 				t.Fatal("the forward neither failed nor became ready")
 			}
 		})
+	}
+}
+
+func TestLoopbackAddresses(t *testing.T) {
+	v4 := &net.IPNet{IP: net.IPv4(127, 0, 0, 1), Mask: net.CIDRMask(8, 32)}
+	v6 := &net.IPNet{IP: net.IPv6loopback, Mask: net.CIDRMask(128, 128)}
+	other := &net.IPNet{IP: net.ParseIP("fe80::1"), Mask: net.CIDRMask(64, 128)}
+	both := []string{"127.0.0.1", "::1"}
+	for name, tc := range map[string]struct {
+		machine []net.Addr
+		err     error
+		want    []string
+	}{
+		"has ::1":       {[]net.Addr{v4, v6}, nil, both},
+		"has no ::1":    {[]net.Addr{v4, other}, nil, []string{"127.0.0.1"}},
+		"lookup failed": {nil, errors.New("too many open files"), both},
+	} {
+		if got := loopbackAddresses(tc.machine, tc.err); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestForwardReportsNothingAfterItEnds(t *testing.T) {
+	for range 200 {
+		stop, ready := make(chan struct{}), make(chan int, 1)
+		close(stop)
+		if err := forwardPort(openTunnel{make(chan bool)}, 0, 80, stop, ready); err != nil {
+			t.Fatal(err)
+		}
+		close(ready)
 	}
 }

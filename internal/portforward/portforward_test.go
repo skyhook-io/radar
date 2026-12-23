@@ -386,6 +386,7 @@ func TestForwardHoldsItsPortWhereverLocalhostLeads(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Stop()
+	client := http.Client{Timeout: 5 * time.Second}
 	port := strconv.Itoa(h.Info().LocalPort)
 	if want := "http://localhost:" + port; h.Address() != want {
 		t.Fatalf("address %q, want %q", h.Address(), want)
@@ -400,7 +401,7 @@ func TestForwardHoldsItsPortWhereverLocalhostLeads(t *testing.T) {
 			other.Close()
 			t.Errorf("another program can listen on %s, port %s", address, port)
 		}
-		resp, err := http.Get("http://" + net.JoinHostPort(address, port))
+		resp, err := client.Get("http://" + net.JoinHostPort(address, port))
 		if err != nil {
 			t.Fatal(err)
 		}
