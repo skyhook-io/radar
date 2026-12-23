@@ -174,6 +174,11 @@ describe('container lifecycle hooks', () => {
       expect(html).not.toContain(NOTHING_SET)
     }
   })
+
+  it('keeps the line breaks of a multi-line script', () => {
+    const html = renderContainerSpecs({ lifecycle: { preStop: { exec: { command: ['sh', '-c', '# drain\nsleep 2\n'] } } } })
+    expect(html).toMatch(/<div class="[^"]*whitespace-pre-wrap[^"]*"><span[^>]*>preStop hook: <\/span><code[^>]*>Exec sh -c # drain\nsleep 2\n<\/code>/)
+  })
 })
 
 describe('container with nothing set', () => {
