@@ -49,7 +49,7 @@ func FetchDesktopUpdate(ctx context.Context) (*githubRelease, *githubAsset, erro
 
 	var latest githubRelease
 	if err := getGitHubJSON(ctx, githubURL, &latest); err != nil {
-		return nil, nil, fmt.Errorf("fetch release: %w", err)
+		return nil, nil, err
 	}
 	release, err := newestDesktopRelease(ctx, &latest)
 	if err != nil {

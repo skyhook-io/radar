@@ -1704,13 +1704,13 @@ none containing your resources, logs or events. They go to Skyhook unless noted:
   installation timestamp when Radar can determine it. Radar caches the release
   result for one hour. Development builds skip the browser relay and use
   release-only lookups when fetching release metadata.
-  Radar Desktop offers a release only once its file for your platform is
-  published. When the newest release has none, it reads Radar's public release
-  list from `api.github.com` to find the newest one that does, and a visible
-  window checks again every hour. **Update Now** also reads the release from
-  `api.github.com`, then downloads the file and its checksums from
-  `github.com`. The update check falls back to `api.github.com` when
-  `releases.skyhook.io` can't be reached.
+  Radar Desktop offers a release only once every file your kind of install
+  needs is published. When the newest release lacks one, it reads Radar's public
+  release list from `api.github.com` to find the newest release that has them.
+  Then, and after a failed check, a visible window checks again every hour.
+  **Update Now** also reads the release from `api.github.com`, then downloads
+  the file and its checksums from `github.com`. The update check falls back to
+  `api.github.com` when `releases.skyhook.io` can't be reached.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
   current terms shown in it. It names which kind of setup footer the dialog

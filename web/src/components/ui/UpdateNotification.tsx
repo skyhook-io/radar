@@ -214,8 +214,9 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
 
   // A newer release can become installable between the offer and the click, so
   // once the download has picked one, name that. After an error, Retry picks
-  // again, so name the current offer.
-  const targetVersion = (effectiveState !== 'error' && updating && updateStatus?.version) || versionInfo.latestVersion || updateStatus?.version
+  // again, so name the current offer, if there is one.
+  const targetVersion = (effectiveState !== 'error' && updating && updateStatus?.version) || versionInfo.latestVersion
+  const failedWithoutOffer = effectiveState === 'error' && !versionInfo.updateAvailable
 
   const panel = shouldRender && (
     <div
@@ -236,7 +237,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
         </div>
         <div className="flex-1 min-w-0">
           <h4 className="text-sm font-medium text-theme-text-primary pr-6">
-            <UpdateTitle state={effectiveState} />
+            {failedWithoutOffer ? 'Update Failed' : <UpdateTitle state={effectiveState} />}
           </h4>
           <p className="text-xs text-theme-text-secondary mt-1">
             {targetVersion && <>Radar {targetVersion} is available.{' '}</>}
@@ -348,7 +349,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
     }}>
       <button ref={triggerRef} type="button" className={triggerClass} aria-expanded={expanded} aria-controls={panelId} onClick={() => setExpanded(value => !value)}>
         <Download aria-hidden="true" className="h-4 w-4" />
-        Update available
+        {failedWithoutOffer ? 'Update failed' : 'Update available'}
       </button>
       {panel}
     </div>

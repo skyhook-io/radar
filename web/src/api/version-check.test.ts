@@ -1,4 +1,6 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { markDailyUpdateCheckAttempt, triggerDailyUpdateCheck, utcDay, versionCheckQueryOptions, type VersionInfo } from './client'
 
 function memoryStorage() {
@@ -13,11 +15,36 @@ describe('version check polling', () => {
   const interval = (data?: Partial<VersionInfo>) =>
     versionCheckQueryOptions('/api').refetchInterval({ state: { data: data as VersionInfo | undefined } })
 
-  it('checks again hourly only while a release has no desktop file yet', () => {
+  it('checks again hourly on desktop while a release has no file yet or the check failed', () => {
+    const hour = 60 * 60 * 1000
     expect(interval()).toBe(false)
-    expect(interval({ latestVersion: '1.3.0', updateAvailable: true })).toBe(false)
-    expect(interval({ error: 'GitHub API returned 500' })).toBe(false)
-    expect(interval({ latestVersion: '1.2.3', pendingVersion: '1.3.0' })).toBe(60 * 60 * 1000)
+    expect(interval({ installMethod: 'desktop', latestVersion: '1.2.3', pendingVersion: '1.3.0' })).toBe(hour)
+    expect(interval({ installMethod: 'desktop', error: 'GitHub API returned 500' })).toBe(hour)
+    expect(interval({ installMethod: 'desktop', latestVersion: '1.3.0', updateAvailable: true })).toBe(false)
+    expect(interval({ installMethod: 'homebrew', error: 'GitHub API returned 500' })).toBe(false)
+  })
+
+  it('finds the files of a pending release after a failed check in between', async () => {
+    vi.useFakeTimers()
+    const answers: Partial<VersionInfo>[] = [
+      { installMethod: 'desktop', latestVersion: '1.2.3', pendingVersion: '1.3.0' },
+      { installMethod: 'desktop', error: 'GitHub API returned 500' },
+      { installMethod: 'desktop', latestVersion: '1.3.0', updateAvailable: true },
+    ]
+    const queryFn = vi.fn(async () => answers[Math.min(queryFn.mock.calls.length, answers.length) - 1] as VersionInfo)
+    const client = new QueryClient()
+    const observer = new QueryObserver(client, { ...versionCheckQueryOptions('/api'), queryFn })
+    const stop = observer.subscribe(() => {})
+    try {
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000 + 1000)
+      expect(observer.getCurrentResult().data?.updateAvailable).toBe(true)
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60 * 1000)
+      expect(queryFn).toHaveBeenCalledTimes(3)
+    } finally {
+      stop()
+      client.clear()
+      vi.useRealTimers()
+    }
   })
 })
 

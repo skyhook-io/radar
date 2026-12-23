@@ -52,7 +52,7 @@ export function AboutDialog({
   const version = current?.version.replace(/^v/, '') ?? ''
   const status = versionInfo?.updateAvailable
     ? `Radar ${versionInfo.latestVersion?.replace(/^v/, '')} is available`
-    : versionInfo?.pendingVersion
+    : versionInfo?.pendingVersion && !versionInfo.error
       ? `Radar ${versionInfo.pendingVersion} isn't available for desktop yet`
       : versionInfo?.latestVersion && channel === 'stable'
         ? "You're up to date"

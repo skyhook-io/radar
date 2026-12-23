@@ -103,12 +103,15 @@ describe('UpdateNotification', () => {
     expect(renderNotification()).toBe('')
     checkError = 'GitHub API returned 500'
     expect(renderNotification()).toContain('Restart Now')
-    // It failed before a release was picked.
+    // A failed download with no current offer says so, whether or not it had picked a release.
     latestVersion = undefined
-    updateStatus = { state: 'error' }
-    const html = renderNotification()
-    expect(html).toContain('Retry')
-    expect(html).not.toContain('is available')
+    for (const version of [undefined, '1.3.0']) {
+      updateStatus = { state: 'error', version }
+      const html = renderNotification()
+      expect(html).toContain('Update Failed')
+      expect(html).toContain('Retry')
+      expect(html).not.toMatch(/is available|Update Available/)
+    }
   })
 
   it('keeps naming the downloaded version while Radar restarts', () => {
@@ -129,11 +132,6 @@ describe('UpdateNotification', () => {
     const html = renderNotification()
     expect(html).toContain('1.3.1')
     expect(html).not.toContain('1.3.0 is')
-    // Nothing is offered while the check fails; the failed download still has a name.
-    latestVersion = undefined
-    updateAvailable = false
-    checkError = 'GitHub API returned 500'
-    expect(renderNotification()).toContain('1.3.0')
   })
 
   it('suppresses the update popup for shared in-cluster viewers', () => {
