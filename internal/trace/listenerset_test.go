@@ -14,6 +14,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/probe"
 )
 
 func gatewayAllowing(from string) *unstructured.Unstructured {
@@ -196,48 +197,52 @@ func TestGatewayTraceListsRoutesOfItsListenerSets(t *testing.T) {
 }
 
 // A Gateway's trace shows a capped number of routes. Those a ListenerSet brings
-// don't displace the ones that name the Gateway, and routes the caller can't
-// read are counted without displacing any.
+// don't displace the ones that name the Gateway or change its verdict, and
+// routes the caller can't read are counted without displacing any.
 func TestGatewayTraceKeepsDirectRoutesUnderTheCap(t *testing.T) {
 	gateway := map[string]any{"name": "front-door", "namespace": "infra"}
 	for _, tc := range []struct {
 		name, namespace string
 		parent          map[string]any
+		cut             string
 		truncated       bool
+		verdict         string
 		hidden          string
 	}{
-		{"through a ListenerSet", "shop", throughSet("extra"), true, ""},
-		{"through a ListenerSet, unreadable", "hidden", throughSet("extra"), false, "25 HTTPRoutes"},
-		{"direct, unreadable", "hidden", gateway, false, "25 HTTPRoutes"},
+		{"through a ListenerSet", "shop", throughSet("extra"), "Showing 20 of 23 ", false, VerdictHealthy, ""},
+		{"direct", "shop", gateway, "Showing 20 of 23 ", true, VerdictUnknown, ""},
+		{"through a ListenerSet, unreadable", "hidden", throughSet("extra"), "", false, VerdictUnknown, "22 HTTPRoutes"},
+		{"direct, unreadable", "hidden", gateway, "", false, VerdictUnknown, "22 HTTPRoutes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			direct := []string{"web-1", "web-2", "web-3"}
-			objs := []runtime.Object{gatewayAllowing("All"), listenerSetObject("extra", "True")}
-			for _, name := range direct {
-				objs = append(objs, routeWithParents(name, gateway))
-			}
-			for i := range gatewayRouteCap + 5 {
+			objs := []runtime.Object{gatewayAllowing("All"), listenerSetObject("extra", "True"), routeWithParents("a-web", gateway)}
+			for i := range gatewayRouteCap + 2 {
 				route := routeWithParents(fmt.Sprintf("a%02d", i), tc.parent)
 				route.SetNamespace(tc.namespace)
 				objs = append(objs, route)
 			}
 			tr := listenerSetTrace(t, []string{"infra", "team", "shop"}, "Gateway", "infra", "front-door", objs...)
-			for i, name := range direct {
-				if got := tr.Downstream[i+1].Resource.Name; got != name {
-					t.Errorf("route %d = %q, want %q, which names the Gateway", i+1, got, name)
+			if !slices.ContainsFunc(tr.Downstream, func(h Hop) bool { return h.Resource.Name == "a-web" }) {
+				t.Errorf("the readable route naming the Gateway was pushed out: %+v", tr.Downstream)
+			}
+			cut, counted := "", ""
+			for _, h := range tr.Downstream[1:] {
+				if h.Resource.Kind == "Routes" {
+					cut = h.Findings[0].Message
+				} else if h.Resource.Name == "" {
+					counted = h.Findings[0].Message
 				}
 			}
-			cut := slices.ContainsFunc(tr.Downstream, func(h Hop) bool {
-				return h.Resource.Kind == "Routes" && strings.HasPrefix(h.Findings[0].Message, "Showing 20 of 28 ")
-			})
-			if tr.Truncated != tc.truncated || cut != tc.truncated {
-				t.Errorf("truncated = %v, want %v", tr.Truncated, tc.truncated)
+			if (cut != "") != (tc.cut != "") || !strings.HasPrefix(cut, tc.cut) || tr.Truncated != tc.truncated {
+				t.Errorf("cut = %q, truncated = %v; want %q, %v", cut, tr.Truncated, tc.cut, tc.truncated)
 			}
-			counted := slices.ContainsFunc(tr.Downstream, func(h Hop) bool {
-				return h.Resource.Kind == "HTTPRoute" && h.Resource.Name == "" && strings.Contains(h.Findings[0].Message, tc.hidden)
-			})
-			if counted != (tc.hidden != "") {
-				t.Errorf("unreadable routes counted = %v: %+v", counted, tr.Downstream)
+			if (counted != "") != (tc.hidden != "") || !strings.Contains(counted, tc.hidden) {
+				t.Errorf("unreadable routes = %q, want %q", counted, tc.hidden)
+			}
+			tr.Downstream[0].Probes = []probe.Result{{Layer: probe.LayerHTTP, Path: probe.PathData, Port: 80, OK: true, Tone: probe.ToneHealthy, Detail: "HTTP 200"}}
+			computeCoverage(tr)
+			if got := CoverageVerdict(tr); got != tc.verdict {
+				t.Errorf("verdict once the listener answers = %s, want %s", got, tc.verdict)
 			}
 		})
 	}
@@ -327,6 +332,42 @@ func TestGatewayTraceListsItsOwnRoutesWhenTheListenerSetReadTakesAllItsTime(t *t
 			f := findingByCode(tr.Downstream[0].Findings, "trace:attached-routes-incomplete")
 			if f == nil || !strings.Contains(f.Message, "every ListenerSet") || strings.Contains(f.Message, "route index") {
 				t.Errorf("incomplete finding = %+v", f)
+			}
+		})
+	}
+}
+
+// A Gateway that takes no ListenerSet doesn't wait for them, and nothing is
+// missing from its routes. It names the refused ones once they are read.
+func TestGatewayTraceDoesNotWaitForListenerSetsItsGatewayRefuses(t *testing.T) {
+	for _, from := range []string{"", "None"} {
+		t.Run("from="+from, func(t *testing.T) {
+			t.Cleanup(k8s.ResetTestState)
+			t.Cleanup(k8s.ResetTestDynamicState)
+			gw := gatewayAllowing(from)
+			if from == "" {
+				unstructured.RemoveNestedField(gw.Object, "spec", "allowedListeners")
+			}
+			var listed atomic.Bool
+			deps := cr5SetupUnread(t, "listenersets", func() error {
+				listed.Store(true)
+				return errors.New("too slow")
+			}, fake.NewClientset(), gw, listenerSetObject("extra", "True"),
+				routeWithParents("web", map[string]any{"name": "front-door", "namespace": "infra"}))
+			tr, err := BuildTraceWithOptions(context.Background(), deps, "Gateway", "infra", "front-door", Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if listed.Load() {
+				t.Error("the trace read ListenerSets")
+			}
+			if tr.Verdict != VerdictHealthy || len(tr.Downstream) != 2 || tr.Downstream[1].Resource.Name != "web" || len(tr.Downstream[0].Findings) != 0 {
+				t.Errorf("verdict = %s, downstream = %+v", tr.Verdict, tr.Downstream)
+			}
+
+			tr = listenerSetTrace(t, nil, "Gateway", "infra", "front-door", gw, listenerSetObject("extra", "True"))
+			if f := findingByCode(tr.Downstream[0].Findings, "gateway:listenersets-not-attached"); f == nil || !strings.Contains(f.Message, "team/extra (NotAllowed)") {
+				t.Errorf("with every ListenerSet read, Gateway findings = %+v", tr.Downstream[0].Findings)
 			}
 		})
 	}

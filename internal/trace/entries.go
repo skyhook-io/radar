@@ -2139,7 +2139,7 @@ func (p *routeParents) gatewayHop(id resourceid.Ref, gw *unstructured.Unstructur
 
 func (p *routeParents) addListenerSet(ctx context.Context, id resourceid.Ref) {
 	ref := resourceRefFor(id)
-	hop := Hop{Resource: ref, Edge: "ListenerSet->Route", Findings: hopFindings(p.deps, ref)}
+	hop := Hop{Resource: ref, Edge: "ListenerSet->Route"}
 	var ls *unstructured.Unstructured
 	var err error
 	gvr, served := p.deps.Discovery.GetGVRWithGroup("ListenerSet", "gateway.networking.k8s.io")
@@ -2150,7 +2150,7 @@ func (p *routeParents) addListenerSet(ctx context.Context, id resourceid.Ref) {
 	}
 	switch {
 	case served && p.missing(gvr, id, err):
-		hop.Findings = append(hop.Findings, Finding{
+		hop.Findings = append(hopFindings(p.deps, ref), Finding{
 			Code:     "listenerset:missing-parent",
 			Severity: SeverityCritical,
 			Message:  fmt.Sprintf("ListenerSet doesn't exist. The route's parentRef names ListenerSet %q in namespace %q, so the route gets no traffic through it.", id.Name, id.Namespace),
@@ -2160,7 +2160,7 @@ func (p *routeParents) addListenerSet(ctx context.Context, id resourceid.Ref) {
 		return
 	case ls == nil:
 		hop.Meta = map[string]any{"endpointSource": "unknown"}
-		hop.Findings = append(hop.Findings, Finding{
+		hop.Findings = append(hopFindings(p.deps, ref), Finding{
 			Code:     "listenerset:unreadable",
 			Severity: SeverityInfo,
 			Message:  "Radar couldn't read this ListenerSet. The Gateway serving the route is unknown.",
@@ -2203,7 +2203,7 @@ func (p *routeParents) addListenerSet(ctx context.Context, id resourceid.Ref) {
 		finding.Code, finding.Severity = "listenerset:pending", SeverityWarning
 		finding.Message = "Not accepted by a controller yet. The route may get no traffic through this ListenerSet" + attachmentReason(attachment)
 	}
-	hop.Findings = append(hop.Findings, finding)
+	hop.Findings = append(hopFindings(p.deps, ref), finding)
 	p.hops = append(p.hops, hop)
 }
 
@@ -2288,7 +2288,8 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 	// The ListenerSet read can use up the trace's time, so the routes naming
 	// the Gateway itself get their hops before it. They also sort first, so
 	// the second call only adds the routes behind them.
-	addHops(attachedRoutes(deps, gw, routes.items, nil).routes)
+	own := attachedRoutes(deps, gw, routes.items, nil)
+	addHops(own.routes)
 	listenerSets := gatewayListenerSets(ctx, deps, gw)
 	attached := attachedRoutes(deps, gw, routes.items, listenerSets.attached)
 	addHops(attached.routes)
@@ -2369,7 +2370,9 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 		))
 	}
 	if attached.total > len(attached.routes) {
-		t.Truncated = true
+		// This trace tests only the Gateway's own listeners, so leaving out a
+		// route attached through a ListenerSet leaves nothing untested.
+		t.Truncated = own.total > len(own.routes)
 		hops = append(hops, Hop{
 			Resource: ResourceRef{Kind: "Routes"},
 			Edge:     "Gateway->Routes",
@@ -2465,6 +2468,12 @@ func gatewayListenerSets(ctx context.Context, deps Deps, gw *unstructured.Unstru
 	}
 	if deps.Dynamic == nil || ctx.Err() != nil {
 		out.complete = false
+		return out
+	}
+	// A Gateway that takes no ListenerSets has no routes through them, so it
+	// doesn't wait for a read that isn't complete.
+	from, _, _ := unstructured.NestedString(gw.Object, "spec", "allowedListeners", "namespaces", "from")
+	if (from == "" || from == "None") && !deps.Dynamic.IsClusterWideSynced(gvr) {
 		return out
 	}
 	id := resourceid.NewRef("gateway.networking.k8s.io", "Gateway", gw.GetNamespace(), gw.GetName())
