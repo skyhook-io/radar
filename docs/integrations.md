@@ -685,10 +685,10 @@ TLS references resolve local Secret names and delegated `namespace/name` names c
 - Subject, DNS names, issuer reference
 - Renewal time and last failure
 
-**Renew now:** asks cert-manager for a new certificate at once, as `cmctl renew` does. The dialog shows what changes and what could go wrong, such as an authority's rate limits, an issuer that isn't ready, or a private key that stays the same. The current certificate stays in use until a new one is issued.
+**Renew now:** asks cert-manager for a new certificate at once, as `cmctl renew` does. The dialog shows what changes and what could go wrong, such as an authority's rate limits, an issuer that isn't ready, or a private key that stays the same. A working certificate stays in use until the new one is issued.
 - It needs `get` on the Certificate and `update` on `certificates/status`, which cert-manager's default roles give to `edit` and `admin`. Without them there is no button.
 - Radar says "Renewal requested" while cert-manager works. Whether it worked shows in the Certificate's own status: a new revision and new dates, or a failed attempt and its reason.
-- The button is disabled while cert-manager is already issuing. A renewal does nothing until that attempt ends, and Radar can't cancel one. If the attempt is stuck, follow the Certificate's Issue.
+- The button is disabled while cert-manager is already issuing. A renewal does nothing until that attempt ends, and Radar can't cancel one. If the attempt doesn't end, look at the Certificate's newest CertificateRequest. While the current certificate still works, there may be no Issue about it.
 - It is off on a [shared Radar without sign-in](authentication.md#without-authentication).
 - With `rotationPolicy` unset, cert-manager older than 1.18 keeps the private key. The dialog warns only when the policy is set to `Never`.
 

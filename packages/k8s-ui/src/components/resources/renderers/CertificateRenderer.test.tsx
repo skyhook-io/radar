@@ -13,7 +13,7 @@ function render(ready: string, issuing?: { status: string; reason: string }) {
 
 describe('CertificateRenderer renewal request', () => {
   const requested = 'Waiting for cert-manager to issue a new certificate.'
-  const kept = 'The current one stays in use until then.'
+  const kept = 'The current one stays in use until then. If it takes long, the newest CertificateRequest says why.'
 
   it('says a requested renewal is running', () => {
     const html = render('True', { status: 'True', reason: 'ManuallyTriggered' })
@@ -25,6 +25,20 @@ describe('CertificateRenderer renewal request', () => {
     const html = render('False', { status: 'True', reason: 'ManuallyTriggered' })
     expect(html).toContain(requested)
     expect(html).not.toContain(kept)
+  })
+
+  it('leaves the first issuance to its own banner', () => {
+    const now = new Date().toISOString()
+    const html = renderToStaticMarkup(<CertificateRenderer data={{
+      metadata: { namespace: 'shop', name: 'web-tls', creationTimestamp: now },
+      spec: { secretName: 'web-tls', issuerRef: { name: 'ca' } },
+      status: { conditions: [
+        { type: 'Ready', status: 'False', reason: 'DoesNotExist', lastTransitionTime: now },
+        { type: 'Issuing', status: 'True', reason: 'ManuallyTriggered', lastTransitionTime: now },
+      ] },
+    }} />)
+    expect(html).toContain('being issued')
+    expect(html).not.toContain('Renewal requested')
   })
 
   it.each([

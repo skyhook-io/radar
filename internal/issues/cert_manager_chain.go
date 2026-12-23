@@ -557,9 +557,13 @@ func stalledOrderAdvice(state, request, reported string) string {
 const rateLimitNote = "Retrying before the rate limit ends fails again and makes the wait longer."
 
 // CertificateRateLimitNote is the retry advice for a certificate failure whose
-// reported message says the authority's rate limit refused it.
+// reported message says the authority's rate limit refused it, and false for
+// any other failure.
 func CertificateRateLimitNote(reported string) (string, bool) {
-	return rateLimitNote, rateLimited(reported)
+	if !rateLimited(reported) {
+		return "", false
+	}
+	return rateLimitNote, true
 }
 
 func rateLimited(reported string) bool {

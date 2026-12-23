@@ -71,12 +71,12 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
 
   return (
     <>
-      {isCertificateRenewalRequested(data) && (
+      {isCertificateRenewalRequested(data) && !isFirstIssuance && (
         <AlertBanner
           variant="info"
           icon={Clock}
           title="Renewal requested"
-          message={`Waiting for cert-manager to issue a new certificate.${isReady ? ' The current one stays in use until then.' : ''}`}
+          message={`Waiting for cert-manager to issue a new certificate.${isReady ? ' The current one stays in use until then. If it takes long, the newest CertificateRequest says why.' : ''}`}
         />
       )}
 
