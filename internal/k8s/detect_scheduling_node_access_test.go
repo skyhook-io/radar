@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,12 +103,9 @@ func TestDetectSchedulingProblems_NodeFactsRequireListNodes(t *testing.T) {
 			if got := p.KarpenterPoolProvisioning != nil || p.KarpenterPinnedPool != nil; got != tt.karpenter {
 				t.Fatalf("Karpenter diagnosis = %v, want %v", got, tt.karpenter)
 			}
-			message, reads, denied := p.Message, p.RequiredReads, p.Degraded
-			if tt.karpenter {
-				message, reads, denied = p.Degraded.Message, p.Degraded.RequiredReads, p.Degraded.Degraded
-			}
-			if !strings.Contains(message, tt.withNodes) || !requiresNodes(reads) {
-				t.Errorf("with Nodes: message = %q reads = %+v, want %q behind list nodes", message, reads, tt.withNodes)
+			withNodes, denied := told(p, "nodes"), told(p)
+			if withNodes == nil || !strings.Contains(withNodes.Message, tt.withNodes) || !requiresNodes(withNodes.RequiredReads) {
+				t.Errorf("with Nodes: %+v, want message %q behind list nodes", withNodes, tt.withNodes)
 			}
 			if denied == nil {
 				t.Fatal("no form for a caller who can't list Nodes")
@@ -116,6 +114,79 @@ func TestDetectSchedulingProblems_NodeFactsRequireListNodes(t *testing.T) {
 				t.Errorf("without Nodes: %+v, want message %q and action %q", denied, tt.denied, tt.deniedAdvice)
 			}
 		})
+	}
+}
+
+// told is the form of d a caller who can list only the given cluster-scoped
+// resources gets.
+func told(d Detection, resources ...string) *issuesapi.DegradedFinding {
+	form := &issuesapi.DegradedFinding{Message: d.Message, Cause: d.Cause, Action: d.Action, RequiredReads: d.RequiredReads, Degraded: d.Degraded}
+	for form != nil && slices.ContainsFunc(form.RequiredReads, func(r issuesapi.EvidenceRead) bool { return !slices.Contains(resources, r.Resource) }) {
+		form = form.Degraded
+	}
+	return form
+}
+
+func TestDetectSchedulingProblems_VolumePlacementRequiresListPersistentVolumes(t *testing.T) {
+	defer ResetTestState()
+	pv := &corev1.PersistentVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "pv-1"},
+		Spec: corev1.PersistentVolumeSpec{NodeAffinity: &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"a"}}}}},
+		}}},
+	}
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "db"},
+		Spec:       corev1.PersistentVolumeClaimSpec{VolumeName: "pv-1"},
+		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+	}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Spec: corev1.NodeSpec{Taints: []corev1.Taint{{Key: "dedicated", Value: "gpu", Effect: corev1.TaintEffectNoSchedule}}}}
+	pod := func(name, verdict string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "db", UID: types.UID(name)},
+			Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data"}}}}},
+			Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+				Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: verdict,
+			}}},
+		}
+	}
+	if err := InitTestResourceCache(fake.NewClientset(node, pv, pvc,
+		pod("volume", "0/2 nodes are available: 2 node(s) didn't match PersistentVolume's node affinity."),
+		pod("tainted", "0/2 nodes are available: 1 node(s) had untolerated taint(s), 1 node(s) didn't match PersistentVolume's node affinity."),
+	)); err != nil {
+		t.Fatal(err)
+	}
+	problems := DetectSchedulingProblems(GetResourceCache(), "db")
+
+	const (
+		where      = `PVC "data": PersistentVolume pv-1 only attaches on nodes with zone=a; `
+		taintCause = "Blocking taint dedicated=gpu:NoSchedule. This Pod has no toleration for it."
+	)
+	for _, tt := range []struct {
+		pod, summary, nodeCause string
+	}{
+		{"volume", "2 node(s) volume node-affinity conflict (0/2 nodes available)", ""},
+		{"tainted", "1 node(s) untolerated taint, 1 node(s) volume node-affinity conflict (0/2 nodes available)", taintCause},
+	} {
+		p, ok := detectionFor(problems, tt.pod)
+		if !ok {
+			t.Fatalf("no detection for %s", tt.pod)
+		}
+		for _, caller := range []struct {
+			reads          []string
+			message, cause string
+		}{
+			{nil, tt.summary, ""},
+			{[]string{"nodes"}, tt.summary, tt.nodeCause},
+			{[]string{"persistentvolumes"}, where + tt.summary, ""},
+			{[]string{"nodes", "persistentvolumes"}, where + tt.summary, tt.nodeCause},
+		} {
+			got := told(p, caller.reads...)
+			if got == nil || got.Message != caller.message || got.Cause != caller.cause || got.Action != p.Action {
+				t.Errorf("%s with %v: got %+v, want message %q cause %q", tt.pod, caller.reads, got, caller.message, caller.cause)
+			}
+		}
 	}
 }
 
