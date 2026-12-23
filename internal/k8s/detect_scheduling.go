@@ -2053,9 +2053,12 @@ func detectPostBindProblems(cache *ResourceCache, namespace string, now time.Tim
 			OwnerKind:         ownerKind,
 			OwnerName:         ownerName,
 		}
+		// Every row carries its form without Nodes: a workload's rows fold into
+		// one that takes any member's reads but only its representative's form.
+		detection.Degraded = &issuesapi.DegradedFinding{Message: detection.Message, Cause: cause, Action: action, KeepSubjectOnset: true}
 		if fromNode {
 			detection.RequiredReads = listNodesRead
-			detection.Degraded = &issuesapi.DegradedFinding{Message: detection.Message, KeepSubjectOnset: true}
+			detection.Degraded.Cause, detection.Degraded.Action = "", ""
 		}
 		setDetectionOnset(&detection, now, onset)
 		problems = append(problems, detection)
