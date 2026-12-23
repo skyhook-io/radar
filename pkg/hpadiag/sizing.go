@@ -180,9 +180,17 @@ func podResourceSums(pod *corev1.PodSpec, name corev1.ResourceName, container st
 	}
 	podLimit, hasPodLimit := pod.Resources.Limits[name]
 	hasPodLimit = hasPodLimit && !podLimit.IsZero()
-	request = podLevelRequest(pod, name)
-	if request == nil && hasPodLimit {
-		request = &podLimit
+	podRequest := podLevelRequest(pod, name)
+	if podRequest == nil && hasPodLimit {
+		podRequest = &podLimit
+	}
+	_, explicit := pod.Resources.Requests[name]
+	if explicit || len(pod.Resources.Limits) > 0 {
+		request = podRequest
+	} else if request != nil && podRequest.Cmp(*request) != 0 {
+		// Without a pod-level value for this resource, Kubernetes versions
+		// differ on what they count, so only an amount they agree on is shown.
+		request = nil
 	}
 	// Containers stay capped by their own limits, so the lower cap applies.
 	if hasPodLimit && (limit == nil || podLimit.Cmp(*limit) < 0) {
