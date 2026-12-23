@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { getPVCClassChange, getPVCResize } from './pvc-changes'
+
+const shared = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../internal/k8s/testdata/pvc_changes.json', import.meta.url)), 'utf8'))
 
 const on = (type: string, extra: Record<string, unknown> = {}) => ({ type, status: 'True', message: `${type} message`, ...extra })
 
@@ -23,15 +27,15 @@ describe('getPVCResize', () => {
   it.each([
     ['controller working', { stage: 'ControllerResizeInProgress', conditions: [on('Resizing')] }, 'Growing the volume', 'info', undefined],
     ['controller working, conditions only', { conditions: [on('Resizing')] }, 'Growing the volume', 'info', undefined],
-    ['controller failed and retrying', { stage: 'ControllerResizeInProgress', conditions: [on('Resizing'), controllerError] }, 'Failed, retrying', 'error', controllerError],
-    ['controller failed, conditions only', { conditions: [on('Resizing'), controllerError] }, 'Failed, retrying', 'error', controllerError],
+    ['controller failed and retrying', { stage: 'ControllerResizeInProgress', conditions: [on('Resizing'), controllerError] }, 'Failed', 'error', controllerError],
+    ['controller failed, conditions only', { conditions: [on('Resizing'), controllerError] }, 'Failed', 'error', controllerError],
     ['driver rejected the size', { stage: 'ControllerResizeInfeasible', conditions: [controllerError] }, 'Rejected by the storage driver', 'error', controllerError],
     ['waiting for the node', { stage: 'NodeResizePending', conditions: [on('FileSystemResizePending')] }, 'Waiting for the node', 'info', undefined],
     ['waiting for the node, conditions only', { conditions: [on('FileSystemResizePending')] }, 'Waiting for the node', 'info', undefined],
     ['node working', { stage: 'NodeResizeInProgress' }, 'Finishing on the node', 'info', undefined],
-    ['node failed and retrying', { stage: 'NodeResizeInProgress', conditions: [nodeError] }, 'Failed on the node, retrying', 'error', nodeError],
-    ['node failed, retry not picked up yet', { stage: 'NodeResizePending', conditions: [nodeError] }, 'Failed on the node, retrying', 'error', nodeError],
-    ['node failed, conditions only', { conditions: [nodeError] }, 'Failed on the node, retrying', 'error', nodeError],
+    ['node failed and retrying', { stage: 'NodeResizeInProgress', conditions: [nodeError] }, 'Failed on the node', 'error', nodeError],
+    ['node failed, retry not picked up yet', { stage: 'NodeResizePending', conditions: [nodeError] }, 'Failed on the node', 'error', nodeError],
+    ['node failed, conditions only', { conditions: [nodeError] }, 'Failed on the node', 'error', nodeError],
     ['node rejected the size', { stage: 'NodeResizeInfeasible', conditions: [nodeError] }, 'Rejected on the node', 'error', nodeError],
     ['nothing reported', {}, 'Not started', 'neutral', undefined],
     ['unknown stage', { stage: 'SomethingNew' }, 'SomethingNew', 'neutral', undefined],
@@ -48,10 +52,10 @@ describe('getPVCResize', () => {
     expect(change?.failure).toBeUndefined()
   })
 
-  it('says how far the request can be lowered only while the controller stage has failed', () => {
-    expect(getPVCResize(claim({ stage: 'ControllerResizeInProgress', conditions: [controllerError] }))?.note).toContain('must stay above 2Gi')
-    expect(getPVCResize(claim({ stage: 'ControllerResizeInfeasible', conditions: [controllerError] }))?.note).toContain('must stay above 2Gi')
-    expect(getPVCResize(claim({ stage: 'NodeResizeInfeasible', conditions: [nodeError] }))?.note).not.toContain('lower the request')
+  it('says how far the request can be lowered only when the controller stage failed', () => {
+    expect(getPVCResize(claim({ stage: 'ControllerResizeInProgress', conditions: [controllerError] }))?.note).toContain('keep it above 2Gi')
+    expect(getPVCResize(claim({ stage: 'ControllerResizeInfeasible', conditions: [controllerError] }))?.note).toContain('keep it above 2Gi')
+    expect(getPVCResize(claim({ stage: 'NodeResizeInfeasible', conditions: [nodeError] }))?.note).toBe('Pods still see 2Gi.')
   })
 
   it.each([
@@ -79,18 +83,18 @@ describe('getPVCClassChange', () => {
   })
 
   it.each([
-    ['class not found', { requested: 'gold', state: 'Pending' }, 'Waiting', 'warning', 'no VolumeAttributesClass named gold exists'],
-    ['class not found after another attempt', { requested: 'gold', state: 'Pending', target: 'bad', error: 'InvalidArgument' }, 'Waiting', 'warning', 'named gold'],
+    ['class not found', { requested: 'gold', state: 'Pending' }, "Can't start yet", 'warning', 'no VolumeAttributesClass named gold exists'],
+    ['class not found after another attempt', { requested: 'gold', state: 'Pending', target: 'bad', error: 'InvalidArgument' }, "Can't start yet", 'warning', 'named gold'],
     ['running', { requested: 'gold', state: 'InProgress', target: 'gold' }, 'Changing', 'info', undefined],
     ['running towards an earlier request', { requested: 'gold', state: 'InProgress', target: 'silver' }, 'Changing', 'info', 'change to silver first'],
     ['running after a rejected class', { requested: 'gold', state: 'InProgress', target: 'gold', error: 'InvalidArgument' }, 'Changing', 'info', undefined],
     ['removed while running', { state: 'InProgress', target: 'silver' }, 'Changing', 'info', 'change to silver first'],
-    ['unconfirmed', { requested: 'gold', state: 'InProgress', target: 'gold', error: 'DeadlineExceeded' }, 'Not confirmed, retrying', 'warning', "hasn't confirmed the change."],
-    ['unconfirmed, towards an earlier request', { requested: 'gold', state: 'InProgress', target: 'silver', error: 'Unavailable' }, 'Not confirmed, retrying', 'warning', 'change to silver first'],
-    ['failed', { requested: 'gold', state: 'InProgress', target: 'gold', error: 'Internal' }, 'Failed, retrying', 'error', undefined],
-    ['failed, no code reported', { requested: 'gold', state: 'InProgress', target: 'gold', error: true }, 'Failed, retrying', 'error', undefined],
-    ['failed after the class was removed', { state: 'InProgress', target: 'silver', error: 'Internal' }, 'Failed, retrying', 'error', 'change to silver first'],
-    ['rejected', { requested: 'bad', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'Choose another class'],
+    ['failed towards an earlier request', { requested: 'gold', state: 'InProgress', target: 'silver', error: 'Unavailable' }, 'Failed', 'error', 'change to silver first'],
+    ['failed', { requested: 'gold', state: 'InProgress', target: 'gold', error: 'Internal' }, 'Failed', 'error', 'choose another class'],
+    ['failed, no code reported', { requested: 'gold', state: 'InProgress', target: 'gold', error: true }, 'Failed', 'error', 'choose another class'],
+    ['failed after the class was removed', { state: 'InProgress', target: 'silver', error: 'Internal' }, 'Failed', 'error', 'change to silver first'],
+    ['rejected', { requested: 'bad', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'or remove this one'],
+    ['rejected while another class is in use', { requested: 'bad', current: 'gold', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'go back to gold'],
     ['removed after a rejection', { state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Cancelled', 'neutral', 'The request for bad was removed.'],
     ['removed while waiting, old target', { state: 'Pending', target: 'bad' }, 'Cancelled', 'neutral', 'The request was removed.'],
     ['another class chosen after a rejection', { requested: 'gold', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Not started', 'neutral', 'may not support'],
@@ -101,7 +105,7 @@ describe('getPVCClassChange', () => {
     expect(change).toMatchObject({ label, severity })
     if (note) expect(change?.note).toContain(note)
     else expect(change?.note).toBeUndefined()
-    expect(Boolean(change?.failure)).toBe(severity === 'error' || (severity === 'warning' && label !== 'Waiting'))
+    expect(Boolean(change?.failure)).toBe(severity === 'error')
   })
 
   it.each([
@@ -112,4 +116,9 @@ describe('getPVCClassChange', () => {
   ])('reports nothing for %s', (_, input) => {
     expect(getPVCClassChange(withClass(input))).toBeUndefined()
   })
+})
+
+it.each(shared.cases as any[])('names the same current failure as Issues: $name', ({ claim: pvc, failing }) => {
+  const failures = [getPVCResize(pvc), getPVCClassChange(pvc)].map((change) => change?.failure?.type).filter(Boolean)
+  expect(failures).toEqual(failing ? [failing] : [])
 })

@@ -73,29 +73,42 @@ func TestGitOpsAddFrameIsGatedPerClient(t *testing.T) {
 	}
 }
 
+// Claim and volume updates stream without a diff, and still only to clients
+// that can list the kind there.
 func TestStorageUpdateFramesAreGatedPerClient(t *testing.T) {
 	reads := func(resources ...string) func(group, resource, namespace, verb string) bool {
 		return func(group, resource, _, verb string) bool {
 			return group == "" && verb == "list" && slices.Contains(resources, resource)
 		}
 	}
+	claim := k8s.ResourceChange{Kind: "PersistentVolumeClaim", Namespace: "apps", Name: "data", Operation: "update", Resource: "persistentvolumeclaims"}
+	volume := k8s.ResourceChange{Kind: "PersistentVolume", Name: "pv-1", Operation: "update", Resource: "persistentvolumes"}
 	cases := []struct {
-		name                  string
-		client                ClientInfo
-		wantClaim, wantVolume bool
+		name   string
+		client ClientInfo
+		want   []string
 	}{
-		{"reads both", ClientInfo{Authorize: reads("persistentvolumeclaims", "persistentvolumes")}, true, true},
-		{"reads claims in the namespace but not volumes", ClientInfo{Namespaces: []string{"apps"}, Authorize: reads("persistentvolumeclaims")}, true, false},
-		{"reads claims in another namespace", ClientInfo{Namespaces: []string{"other"}, Authorize: reads("persistentvolumeclaims")}, false, false},
-		{"reads neither", ClientInfo{Authorize: reads("pods")}, false, false},
+		{"reads both", ClientInfo{Authorize: reads("persistentvolumeclaims", "persistentvolumes")}, []string{"data", "pv-1"}},
+		{"reads claims in the namespace but not volumes", ClientInfo{Namespaces: []string{"apps"}, Authorize: reads("persistentvolumeclaims")}, []string{"data"}},
+		{"reads claims in another namespace", ClientInfo{Namespaces: []string{"other"}, Authorize: reads("persistentvolumeclaims")}, nil},
+		{"reads neither", ClientInfo{Authorize: reads("pods")}, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := clientCanSeeChange(tc.client, "apps", "", "persistentvolumeclaims", "PersistentVolumeClaim"); got != tc.wantClaim {
-				t.Errorf("claim frame sent = %v, want %v", got, tc.wantClaim)
+			frames := make(chan SSEEvent, 2)
+			b := &SSEBroadcaster{clients: map[chan SSEEvent]ClientInfo{frames: tc.client}}
+			for _, change := range []k8s.ResourceChange{claim, volume} {
+				if streamsChangeFrame(change) {
+					b.broadcastResourceChange(SSEEvent{Event: change.Name}, change.Namespace, "", change.Resource, change.Kind)
+				}
 			}
-			if got := clientCanSeeChange(tc.client, "", "", "persistentvolumes", "PersistentVolume"); got != tc.wantVolume {
-				t.Errorf("volume frame sent = %v, want %v", got, tc.wantVolume)
+			close(frames)
+			var got []string
+			for frame := range frames {
+				got = append(got, frame.Event)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("frames sent for %v, want %v", got, tc.want)
 			}
 		})
 	}

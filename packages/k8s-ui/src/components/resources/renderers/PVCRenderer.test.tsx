@@ -116,39 +116,34 @@ describe('PVCRenderer', () => {
     expect(html).not.toContain('Resize failed')
   })
 
-  it('warns, without failing, while a class change is unconfirmed', () => {
-    const html = render({ volumeAttributesClassName: 'gold' }, {
-      modifyVolumeStatus: { status: 'InProgress', targetVolumeAttributesClassName: 'gold' },
-      conditions: [{ type: 'ModifyVolumeError', status: 'True', reason: 'DeadlineExceeded' }],
-    })
-    expect(html).toContain('Not confirmed, retrying')
-    expect(html).toContain('bg-amber-500/25')
-    expect(html).not.toContain('failing')
-    expect(html).not.toContain('Class change failed')
-  })
-
   it('leaves the alarm to Issues when they are shown but keeps the row', () => {
     const alone = render(grow, failedResize)
     expect(alone).toContain('Resize failed')
     expect(alone.match(/volume is optimizing/g)).toHaveLength(2)
     const withIssues = render(grow, failedResize, true)
     expect(withIssues).not.toContain('Resize failed')
-    expect(withIssues).toContain('Failed, retrying')
-    expect(withIssues).toContain('must stay above 2Gi')
-    expect(withIssues).toContain('Allocated')
+    expect(withIssues).toContain('keep it above 2Gi')
   })
 
   it('shows the requested class with the current one while they differ', () => {
     const rejected = render({ volumeAttributesClassName: 'bad' }, { modifyVolumeStatus: { status: 'Infeasible', targetVolumeAttributesClassName: 'bad' } })
-    expect(rejected).toContain('Current: none')
+    expect(rejected).toContain('In use: none')
     expect(rejected).toContain('Kubernetes gave no reason.')
     const settled = render({ volumeAttributesClassName: 'gold' }, { currentVolumeAttributesClassName: 'gold' })
     expect(settled).toContain('gold')
-    expect(settled).not.toContain('Current:')
+    expect(settled).not.toContain('In use:')
+  })
+
+  it('names the size being worked towards only when it is not the requested one', () => {
+    const running = { allocatedResources: { storage: '4Gi' }, allocatedResourceStatuses: { storage: 'NodeResizePending' } }
+    expect(render(grow, running)).toContain('Resizing To')
+    expect(render({ resources: { requests: { storage: '4Gi' } } }, running)).not.toContain('Resizing To')
   })
 
   it('adds no rows to a settled claim', () => {
-    const html = render({ resources: { requests: { storage: '2Gi' } } }, { allocatedResources: { storage: '2Gi' } })
-    for (const label of ['Allocated', 'Resize', 'Attributes Class']) expect(html).not.toContain(label)
+    const request = { resources: { requests: { storage: '1500Mi' } } }
+    // A driver that rounds up can leave the allocated size below the capacity for good.
+    const html = render(request, { allocatedResources: { storage: '1500Mi' } })
+    for (const label of ['Resiz', 'Attributes Class']) expect(html).not.toContain(label)
   })
 })

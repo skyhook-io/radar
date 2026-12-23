@@ -2091,27 +2091,51 @@ type pvcResizeDetection struct {
 
 func pvcResizeProblem(pvc *corev1.PersistentVolumeClaim) pvcResizeDetection {
 	for _, cond := range pvc.Status.Conditions {
-		if cond.Status != corev1.ConditionTrue {
+		if cond.Status != corev1.ConditionTrue || !pvcErrorIsCurrent(pvc, cond) {
 			continue
 		}
-		switch string(cond.Type) {
-		case "ControllerResizeError", "ModifyVolumeError":
-			return pvcResizeDetection{
-				reason:             string(cond.Type),
-				message:            cond.Message,
-				severity:           "critical",
-				lastTransitionTime: cond.LastTransitionTime,
-			}
-		case "NodeResizeError":
-			return pvcResizeDetection{
-				reason:             string(cond.Type),
-				message:            cond.Message,
-				severity:           "critical",
-				lastTransitionTime: cond.LastTransitionTime,
-			}
+		return pvcResizeDetection{
+			reason:             string(cond.Type),
+			message:            cond.Message,
+			severity:           "critical",
+			lastTransitionTime: cond.LastTransitionTime,
 		}
 	}
 	return pvcResizeDetection{}
+}
+
+// pvcErrorIsCurrent reports whether cond is an error from the resize or class
+// change the claim is in now. Kubernetes keeps these conditions after it moves
+// on, so the claim's status decides. pvc-changes.ts applies the same rules to
+// the claim's page, and testdata/pvc_changes.json holds the cases for both.
+func pvcErrorIsCurrent(pvc *corev1.PersistentVolumeClaim, cond corev1.PersistentVolumeClaimCondition) bool {
+	switch cond.Type {
+	case corev1.PersistentVolumeClaimNodeResizeError:
+		return true
+	case corev1.PersistentVolumeClaimControllerResizeError:
+		switch pvc.Status.AllocatedResourceStatuses[corev1.ResourceStorage] {
+		case corev1.PersistentVolumeClaimNodeResizePending, corev1.PersistentVolumeClaimNodeResizeInProgress, corev1.PersistentVolumeClaimNodeResizeInfeasible:
+			return false
+		}
+		return true
+	case corev1.PersistentVolumeClaimVolumeModifyVolumeError:
+		change := pvc.Status.ModifyVolumeStatus
+		if change == nil {
+			return false
+		}
+		switch change.Status {
+		case corev1.PersistentVolumeClaimModifyVolumePending:
+			return false
+		case corev1.PersistentVolumeClaimModifyVolumeInProgress:
+			// InvalidArgument on this attempt would have made the status Infeasible.
+			return cond.Reason != "InvalidArgument"
+		case corev1.PersistentVolumeClaimModifyVolumeInfeasible:
+			requested := pvc.Spec.VolumeAttributesClassName
+			return requested != nil && *requested == change.TargetVolumeAttributesClassName
+		}
+		return true
+	}
+	return false
 }
 
 // pvcAwaitsFirstConsumer reports whether a Pending PVC is bound to a

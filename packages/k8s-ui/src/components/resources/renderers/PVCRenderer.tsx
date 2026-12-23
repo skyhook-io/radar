@@ -35,9 +35,7 @@ function pvcConditionTone(condition: any, changes: (PVCChange | undefined)[]): C
   if (PROGRESS_CONDITIONS.has(condition?.type)) return 'neutral'
   if (!ERROR_CONDITIONS.has(condition?.type)) return undefined
   if (condition.status !== 'True') return condition.status === 'False' ? 'ok' : 'unknown'
-  const change = changes.find((c) => c?.failure === condition)
-  if (!change) return 'neutral'
-  return change.severity === 'warning' ? 'warning' : 'fail'
+  return changes.some((c) => c?.failure === condition) ? 'fail' : 'neutral'
 }
 
 function ChangeState({ change }: { change: PVCChange }) {
@@ -94,7 +92,7 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
       {!operationalIssuesShown && (
         <>
           <ChangeFailedBanner title="Resize failed" change={resize} />
-          <ChangeFailedBanner title="Class change failed" change={classChange} />
+          <ChangeFailedBanner title="Attributes class change failed" change={classChange} />
         </>
       )}
 
@@ -130,11 +128,11 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
           />
           <Property label="Capacity" value={status.capacity?.storage} />
           <Property label="Requested" value={spec.resources?.requests?.storage} />
-          {allocated && !resourceQuantitiesEqual(allocated, status.capacity?.storage) && (
+          {resize && allocated && !resourceQuantitiesEqual(allocated, status.capacity?.storage) && !resourceQuantitiesEqual(allocated, spec.resources?.requests?.storage) && (
             <Property
               label={
-                <Tooltip content="The size the current resize is working towards. Storage quota counts this or the request, whichever is larger." position="right">
-                  <span className="border-b border-dotted border-theme-text-tertiary cursor-help">Allocated</span>
+                <Tooltip content="The size the current resize is working towards, when it differs from the request. Storage quota counts the larger of the two." position="right">
+                  <span className="border-b border-dotted border-theme-text-tertiary cursor-help">Resizing To</span>
                 </Tooltip>
               }
               value={allocated}
@@ -148,14 +146,10 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
             <Property label="Attributes Class" value={
               <span>
                 <span className="break-words">{requestedClass || (classChange ? 'None' : currentClass)}</span>
-                {classChange && (
-                  <span className="mt-1 block">
-                    <ChangeState change={classChange} />
-                    {(requestedClass || '') !== (currentClass || '') && (
-                      <span className="mt-1 block text-xs text-theme-text-secondary break-words">Current: {currentClass || 'none'}</span>
-                    )}
-                  </span>
+                {classChange && (requestedClass || '') !== (currentClass || '') && (
+                  <span className="block text-xs text-theme-text-secondary break-words">In use: {currentClass || 'none'}</span>
                 )}
+                {classChange && <span className="mt-1 block"><ChangeState change={classChange} /></span>}
               </span>
             } />
           )}

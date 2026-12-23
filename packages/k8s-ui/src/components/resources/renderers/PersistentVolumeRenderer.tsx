@@ -59,12 +59,19 @@ export function PersistentVolumeRenderer({ data, onNavigate }: PersistentVolumeR
           <Property
             label="Phase"
             value={
-              <span className={clsx(
-                (phase === 'Bound' || phase === 'Available') && 'text-green-400',
-                phase === 'Released' && 'text-yellow-400',
-                phase === 'Failed' && 'text-red-400',
-              )}>
-                {phase}
+              <span>
+                <span className={clsx(
+                  (phase === 'Bound' || phase === 'Available') && 'text-green-400',
+                  phase === 'Released' && 'text-yellow-400',
+                  phase === 'Failed' && 'text-red-400',
+                )}>
+                  {phase}
+                </span>
+                {isFailed && (
+                  <span className="mt-1 block text-xs text-theme-text-secondary">
+                    Kubernetes couldn't clean up this volume after its claim was deleted. The disk may still exist.
+                  </span>
+                )}
               </span>
             }
           />
