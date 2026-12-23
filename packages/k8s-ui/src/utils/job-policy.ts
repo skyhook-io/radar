@@ -7,7 +7,7 @@ const DEFAULT_BACKOFF_LIMIT = 6
 const MAX_INDEX_RANGES = 20
 
 export const POD_FAILURE_RULES_NOTE = 'The first matching rule applies. Other failures count toward the backoff limit.'
-export const JOB_SUCCESS_RULES_NOTE = 'Meeting any one rule completes the Job, unless it fails first.'
+export const JOB_SUCCESS_RULES_NOTE = 'Meeting any one rule completes the Job. A failure that ends the Job takes precedence.'
 
 /**
  * A Job's retry limit: `6`, `1 per index`, `1 per index, 10 in total` or
@@ -47,14 +47,15 @@ export function describePodFailureRules(jobSpec: any): string[] {
   })
 }
 
-/** One line per successPolicy rule; meeting any one completes the Job, unless it fails first. */
+/** One line per successPolicy rule. */
 export function describeJobSuccessRules(jobSpec: any): string[] {
   const rules: any[] = jobSpec?.successPolicy?.rules ?? []
   return rules.map(({ succeededIndexes, succeededCount }) => {
     if (succeededIndexes == null) return `Any ${succeededCount} ${pluralNoun(succeededCount, 'index', 'indexes')} ${succeededCount === 1 ? 'succeeds' : 'succeed'}`
     const indexes = String(succeededIndexes).split(',').join(', ')
+    if (/^\d+$/.test(indexes)) return `Index ${indexes} succeeds`
     if (succeededCount != null) return `At least ${succeededCount} of indexes ${indexes} ${succeededCount === 1 ? 'succeeds' : 'succeed'}`
-    return /^\d+$/.test(indexes) ? `Index ${indexes} succeeds` : `All of indexes ${indexes} succeed`
+    return `All of indexes ${indexes} succeed`
   })
 }
 

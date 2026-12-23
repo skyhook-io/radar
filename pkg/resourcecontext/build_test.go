@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -721,7 +722,7 @@ func TestBuild_JobAndCronJobSummary(t *testing.T) {
 	if rc.JobSummary == nil {
 		t.Fatal("JobSummary: got nil")
 	}
-	if rc.JobSummary.Completions != 5 || rc.JobSummary.Parallelism != 2 || rc.JobSummary.BackoffLimit != 3 || rc.JobSummary.BackoffLimitPerIndex == nil || *rc.JobSummary.BackoffLimitPerIndex != 1 || !rc.JobSummary.Suspended {
+	if rc.JobSummary.Completions != 5 || rc.JobSummary.Parallelism != 2 || rc.JobSummary.BackoffLimit == nil || *rc.JobSummary.BackoffLimit != 3 || rc.JobSummary.BackoffLimitPerIndex == nil || *rc.JobSummary.BackoffLimitPerIndex != 1 || !rc.JobSummary.Suspended {
 		t.Errorf("JobSummary: got %+v", rc.JobSummary)
 	}
 
@@ -2575,5 +2576,27 @@ func TestBuild_StatusSummaryRedactsKagentConditionURLs(t *testing.T) {
 	other := fixtureContext(context.Background(), server("example.com/v1"), nil, Options{Tier: TierBasic, AccessChecker: allowAllChecker{}})
 	if got := other.StatusSummary.Conditions[0].Message; !strings.Contains(got, "user:***@") {
 		t.Errorf("another group's message changed: %q", got)
+	}
+}
+
+func TestJobSummaryBackoffLimit(t *testing.T) {
+	limit := func(v int32) *int32 { return &v }
+	for _, tc := range []struct {
+		name string
+		spec batchv1.JobSpec
+		want string
+	}{
+		{"default", batchv1.JobSpec{}, `{"completions":1,"parallelism":1,"backoffLimit":6}`},
+		{"explicit zero", batchv1.JobSpec{BackoffLimit: limit(0)}, `{"completions":1,"parallelism":1,"backoffLimit":0}`},
+		{"zero with a per-index limit", batchv1.JobSpec{BackoffLimit: limit(0), BackoffLimitPerIndex: limit(2)}, `{"completions":1,"parallelism":1,"backoffLimit":0,"backoffLimitPerIndex":2}`},
+		{"per-index limit only", batchv1.JobSpec{BackoffLimit: limit(math.MaxInt32), BackoffLimitPerIndex: limit(0)}, `{"completions":1,"parallelism":1,"backoffLimitPerIndex":0}`},
+	} {
+		got, err := json.Marshal(buildJobSummary(&batchv1.Job{Spec: tc.spec}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
 	}
 }

@@ -48,11 +48,13 @@ describe('describeJobSuccessRules', () => {
   it('distinguishes all, some and any indexes', () => {
     expect(describeJobSuccessRules({ successPolicy: { rules: [
       { succeededIndexes: '0' },
+      { succeededIndexes: '7', succeededCount: 1 },
       { succeededIndexes: '0-2,5' },
       { succeededIndexes: '0-4', succeededCount: 3 },
       { succeededCount: 1 },
     ] } })).toEqual([
       'Index 0 succeeds',
+      'Index 7 succeeds',
       'All of indexes 0-2, 5 succeed',
       'At least 3 of indexes 0-4 succeed',
       'Any 1 index succeeds',

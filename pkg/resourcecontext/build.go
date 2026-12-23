@@ -3,6 +3,7 @@ package resourcecontext
 import (
 	"cmp"
 	"context"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -1126,15 +1127,19 @@ func buildJobSummary(obj runtime.Object) *JobSummary {
 		return nil
 	}
 	out := &JobSummary{
-		Active:       job.Status.Active,
-		Succeeded:    job.Status.Succeeded,
-		Failed:       job.Status.Failed,
-		Completions:  int32OrDefault(job.Spec.Completions, 1),
-		Parallelism:  int32OrDefault(job.Spec.Parallelism, 1),
-		BackoffLimit: int32OrDefault(job.Spec.BackoffLimit, 6),
-		Suspended:    boolOrFalse(job.Spec.Suspend),
+		Active:      job.Status.Active,
+		Succeeded:   job.Status.Succeeded,
+		Failed:      job.Status.Failed,
+		Completions: int32OrDefault(job.Spec.Completions, 1),
+		Parallelism: int32OrDefault(job.Spec.Parallelism, 1),
+		Suspended:   boolOrFalse(job.Spec.Suspend),
 
 		BackoffLimitPerIndex: job.Spec.BackoffLimitPerIndex,
+	}
+	// The API server stores MaxInt32 when only the per-index limit is set.
+	limit := int32OrDefault(job.Spec.BackoffLimit, 6)
+	if job.Spec.BackoffLimitPerIndex == nil || limit != math.MaxInt32 {
+		out.BackoffLimit = &limit
 	}
 	return out
 }
