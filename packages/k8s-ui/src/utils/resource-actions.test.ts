@@ -66,8 +66,8 @@ describe('deriveResourceActionId', () => {
     expect(deriveResourceActionId(input)).toBeNull()
   })
 
-  it('covers all 22 known resource action IDs', () => {
-    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(22)
+  it('covers all 24 known resource action IDs', () => {
+    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(24)
     expect(RESOURCE_ACTION_IDS.nodeCordon).toBe('core/Node/cordon')
     expect(RESOURCE_ACTION_IDS.nodeUncordon).toBe('core/Node/uncordon')
     expect(RESOURCE_ACTION_IDS.nodeDrain).toBe('core/Node/drain')
@@ -186,6 +186,14 @@ describe('preview formatting helpers', () => {
     expect(previewWrites(samplePreview)).toEqual([
       { summary: 'update Deployment prod/api', detail: '/spec/replicas: 2 -> 5' },
     ])
+    const generatedPreview = (before: unknown) => ({
+      ...samplePreview,
+      changes: [{ ...samplePreview.changes[0], deltas: [{ path: '/metadata/annotations/example.com~1at', before, after: '<generated-at-execute>' }] }],
+    })
+    const generated = (before: unknown) => previewDeltaLines(generatedPreview(before))[0]
+    expect(previewWrites(generatedPreview(null))[0].detail).toBe('/metadata/annotations/example.com/at = the time you confirm')
+    expect(generated(null)).toMatchObject({ path: '/metadata/annotations/example.com/at', before: undefined, after: 'the time you confirm' })
+    expect(generated('2026-01-01T00:00:00Z')).toMatchObject({ before: '2026-01-01T00:00:00Z', after: 'the time you confirm' })
     const facts = previewFactItems(samplePreview.facts)
     expect(facts.warnings).toEqual([
       'Managed by HorizontalPodAutoscaler prod/api-hpa',

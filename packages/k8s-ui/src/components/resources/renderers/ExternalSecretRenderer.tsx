@@ -1,6 +1,7 @@
 import { KeyRound, RefreshCw, CloudCog } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { TimeValue } from '../../ui/ScheduleValue'
+import { SyncRequestedProperty } from './SyncRequestedProperty'
 import {
   getExternalSecretStatus,
   getExternalSecretStore,
@@ -10,6 +11,7 @@ import {
   getExternalSecretTargetDeletionPolicy,
   getExternalSecretDataMappings,
   getExternalSecretDataFromSources,
+  getExternalSecretSyncNoEffectReason,
 } from '../resource-utils-eso'
 
 interface ExternalSecretRendererProps {
@@ -48,6 +50,7 @@ export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRende
         <PropertyList>
           <Property label="Status" value={esStatus.text} />
           <Property label="Last Sync" value={<TimeValue timestamp={data.status?.refreshTime} />} />
+          <SyncRequestedProperty resource={data} noEffectReason={getExternalSecretSyncNoEffectReason(data)} />
           <Property label="Refresh Interval" value={getExternalSecretRefreshInterval(data)} />
           <Property label="Target Secret" value={(() => {
             const targetName = getExternalSecretTargetName(data)

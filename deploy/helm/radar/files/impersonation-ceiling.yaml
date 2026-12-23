@@ -347,6 +347,12 @@ capabilities:
       resources: ["workloads"]
       verbs: [get, patch]
       collection: kueue
+    # External Secrets Operator Sync now, which reads the object and patches its
+    # force-sync annotation (internal/resourceactions/external_secrets_sync.go).
+    - groups: ["external-secrets.io"]
+      resources: ["externalsecrets", "pushsecrets"]
+      verbs: [get, patch]
+      collection: externalSecrets
     # Velero Back up now, schedule pause/resume, delete backup
     # (internal/server/velero_backup_now.go:163, internal/server/velero_schedule_pause.go,
     # internal/server/velero_delete.go:160).

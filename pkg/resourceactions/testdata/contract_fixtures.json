@@ -592,6 +592,32 @@
         "observe": false
       },
       {
+        "id": "external-secrets.io/ExternalSecret/sync",
+        "actionVersion": 1,
+        "family": "external-secrets",
+        "verb": "sync",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "external-secrets.io/PushSecret/sync",
+        "actionVersion": 1,
+        "family": "external-secrets",
+        "verb": "sync",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "helm.toolkit.fluxcd.io/HelmRelease/reconcile",
         "actionVersion": 1,
         "family": "fluxcd",
