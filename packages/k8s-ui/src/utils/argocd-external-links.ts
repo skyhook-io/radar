@@ -21,7 +21,8 @@ export interface ArgoCDExternalLink {
  * itself an address; with more, it opens the whole value. Where that reading
  * gives no address because the address itself contains `|`, Radar uses the other.
  * An untitled address counts as containing a lone `|` only in its query or
- * fragment, so a title's own address never stands in for an unusable one.
+ * fragment, so a title that is a plain address doesn't stand in for an unusable
+ * one.
  *
  * Radar is deliberately stricter about what may be a link: only `http://` and
  * `https://` addresses. Other values come back in `text`, unparsed, to be shown

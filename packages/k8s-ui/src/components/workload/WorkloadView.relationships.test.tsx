@@ -118,4 +118,10 @@ describe('workload external links', () => {
     const html = renderToStaticMarkup(<WorkloadView kind="deployments" group="apps" namespace="demo" name="web" onBack={() => {}} resource={{ ...workload, metadata: { ...workload.metadata, annotations } }} expanded={expanded} />)
     expect(html.match(/href="https:\/\/grafana\.example\.com\/d\/1"/g)).toHaveLength(1)
   })
+
+  it('shows them once on a Job page whose host brings no overview of its own', () => {
+    const job = { apiVersion: 'batch/v1', kind: 'Job', metadata: { name: 'web', namespace: 'demo', annotations }, spec: { template: workload.spec.template }, status: {} }
+    const html = renderToStaticMarkup(<WorkloadView kind="jobs" group="batch" namespace="demo" name="web" onBack={() => {}} resource={job} expanded />)
+    expect(html.match(/href="https:\/\/grafana\.example\.com\/d\/1"/g)).toHaveLength(1)
+  })
 })

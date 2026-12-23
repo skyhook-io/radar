@@ -2865,6 +2865,7 @@ function WorkloadOverviewTab({
           </div>
 
           <div className="min-w-0 space-y-4">
+            <ExternalLinksSection data={resource} variant="card" />
             <ActivityCard
               events={events}
               updates={updates}
