@@ -5689,7 +5689,7 @@ func hpaNodeHealth(hpa *autoscalingv2.HorizontalPodAutoscaler) HealthStatus {
 	case hpadiag.StateLimitedMax, hpadiag.StateMetricsIncomplete:
 		return StatusDegraded
 	case hpadiag.StateLimitedMin, hpadiag.StateScaledToZero, hpadiag.StateDisabled,
-		hpadiag.StatePinned, hpadiag.StateStabilized:
+		hpadiag.StatePinned, hpadiag.StateStabilized, hpadiag.StateScaleUpStabilized:
 		// neutral is this vocabulary's "intentional/idle" (types.go), and the
 		// shipped TS mapping puts exactly these states there.
 		return StatusNeutral
@@ -5921,18 +5921,10 @@ func extractNodeStatus(node corev1.Node) HealthStatus {
 	return healthLevelToStatus(health.NodeLifecycle(&node, time.Now()).Level)
 }
 
-// extractKedaScaledObjectStatus reads conditions and annotations from a KEDA ScaledObject
+// extractKedaScaledObjectStatus reads the pause state and conditions of a KEDA ScaledObject
 func extractKedaScaledObjectStatus(so unstructured.Unstructured) HealthStatus {
-	// Check for Paused annotation (two variants). Paused = an operator
-	// deliberately froze autoscaling — intentional, so neutral (sky), not amber.
-	annotations := so.GetAnnotations()
-	if annotations != nil {
-		if paused, ok := annotations["autoscaling.keda.sh/paused"]; ok && paused == "true" {
-			return StatusNeutral
-		}
-		if _, ok := annotations["autoscaling.keda.sh/paused-replicas"]; ok {
-			return StatusNeutral
-		}
+	if v, ok := health.KEDAScalerVerdict(&so); ok {
+		return healthLevelToStatus(v.Level)
 	}
 
 	conditions, found, _ := unstructured.NestedSlice(so.Object, "status", "conditions")
@@ -5940,25 +5932,18 @@ func extractKedaScaledObjectStatus(so unstructured.Unstructured) HealthStatus {
 		return StatusUnknown
 	}
 
-	var activeCond, readyCond, fallbackCond map[string]any
+	var activeCond, readyCond map[string]any
 	for _, c := range conditions {
 		cond, ok := c.(map[string]any)
 		if !ok {
 			continue
 		}
 		switch cond["type"] {
-		case "Fallback":
-			fallbackCond = cond
 		case "Ready":
 			readyCond = cond
 		case "Active":
 			activeCond = cond
 		}
-	}
-
-	// Fallback active means triggers are failing
-	if fallbackCond != nil && fallbackCond["status"] == "True" {
-		return StatusUnhealthy
 	}
 
 	// Ready=False means ScaledObject is not operational
@@ -5985,8 +5970,12 @@ func extractKedaScaledObjectStatus(so unstructured.Unstructured) HealthStatus {
 	return StatusUnknown
 }
 
-// extractKedaScaledJobStatus reads conditions from a KEDA ScaledJob
+// extractKedaScaledJobStatus reads the pause state and conditions of a KEDA ScaledJob
 func extractKedaScaledJobStatus(sj unstructured.Unstructured) HealthStatus {
+	if v, ok := health.KEDAScalerVerdict(&sj); ok {
+		return healthLevelToStatus(v.Level)
+	}
+
 	conditions, found, _ := unstructured.NestedSlice(sj.Object, "status", "conditions")
 	if !found {
 		return StatusUnknown
