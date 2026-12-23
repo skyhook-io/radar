@@ -1,6 +1,7 @@
 package topology
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -45,6 +46,48 @@ func TestRelatedResourcesReachTheGatewayThroughAListenerSet(t *testing.T) {
 	}
 	if rel := projectionAnswer(t, s, svc, all, all); !slices.Equal(rel.Gateways, []ResourceRef{gwRef}) || !slices.Equal(rel.Routes, []ResourceRef{routeRef}) {
 		t.Errorf("Service: gateways %v, routes %v", rel.Gateways, rel.Routes)
+	}
+}
+
+// The routes a Gateway's ListenerSets bring share one limit with those naming
+// the Gateway, and one found both ways counts once.
+func TestAGatewaysRoutesShareOneLimit(t *testing.T) {
+	const group = "gateway.networking.k8s.io"
+	toGateway := map[string]any{"name": "edge", "namespace": "infra"}
+	toSet := func(name string) any {
+		return map[string]any{"kind": "ListenerSet", "name": name, "namespace": "team"}
+	}
+	gw, _, _, _ := listenerSetFixtures()
+	objs := []runtime.Object{gw}
+	for _, name := range []string{"one", "two"} {
+		objs = append(objs, projectionCR(group, "ListenerSet", "team", name, map[string]any{"spec": map[string]any{"parentRef": toGateway}}))
+	}
+	route := func(name string, parents ...any) {
+		objs = append(objs, projectionCR(group, "HTTPRoute", "shop", name, map[string]any{"spec": map[string]any{"parentRefs": parents}}))
+	}
+	route("z-direct", toGateway)
+	route("everywhere", toGateway, toSet("one"), toSet("two"))
+	const each = 300
+	for i := range each {
+		route(fmt.Sprintf("a%03d", i), toSet("one"))
+		route(fmt.Sprintf("b%03d", i), toSet("two"))
+	}
+	s := newProjectionSession(t, objs...)
+	captured, ok := relations.CaptureSubject(s, projectionRef(gw), gw)
+	if !ok {
+		t.Fatal("capture failed")
+	}
+	all := ownership.Unrestricted()
+	rel, extras := RelationsAnswerWithExtras(captured, all, all, ownership.NewView(captured, all), projectionRef(gw), gw, nil, nil)
+	if len(rel.Backends) != relations.DefaultLimit {
+		t.Errorf("listed %d, want %d", len(rel.Backends), relations.DefaultLimit)
+	}
+	if !slices.ContainsFunc(rel.Backends, func(r ResourceRef) bool { return r.Name == "z-direct" }) {
+		t.Error("the route naming the Gateway was left out")
+	}
+	// Two ListenerSets, two routes naming the Gateway and each set's own.
+	if c := extras.Fields["Backends"]; !c.Truncated || c.Total != 2+2+2*each {
+		t.Errorf("coverage = %+v", c)
 	}
 }
 
@@ -108,6 +151,7 @@ func TestListenerSetHealth(t *testing.T) {
 		{nil, StatusUnknown},
 		{[]any{cond("Accepted", "Unknown"), cond("Programmed", "Unknown")}, StatusUnknown},
 		{[]any{cond("Accepted", "False")}, StatusUnhealthy},
+		{[]any{cond("Accepted", "False"), cond("Programmed", "True")}, StatusUnhealthy},
 		{[]any{cond("Accepted", "True"), cond("Programmed", "False")}, StatusDegraded},
 		{[]any{cond("Accepted", "True"), cond("Programmed", "True")}, StatusHealthy},
 	} {

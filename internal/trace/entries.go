@@ -1711,7 +1711,7 @@ func traceRouteEntry(ctx context.Context, deps Deps, t *Trace, kind string) {
 		))
 	}
 	t.Downstream = hops
-	t.Upstreams = routeParentGateways(deps, route)
+	t.Upstreams = routeParentGateways(ctx, deps, route)
 }
 
 // routeConfig captures the route's hostnames + per-rule match/backend
@@ -1953,7 +1953,7 @@ func routeBackends(route *unstructured.Unstructured) []ResourceRef {
 // a ListenerSet carries that ListenerSet's listeners, since those are the only
 // ones the route attaches to. A ListenerSet gets a hop of its own only where no
 // Gateway can be shown for it: it is missing, unreadable or not attached.
-func routeParentGateways(deps Deps, route *unstructured.Unstructured) []Hop {
+func routeParentGateways(ctx context.Context, deps Deps, route *unstructured.Unstructured) []Hop {
 	if deps.Discovery == nil || deps.Dynamic == nil {
 		return nil
 	}
@@ -1976,7 +1976,7 @@ func routeParentGateways(deps Deps, route *unstructured.Unstructured) []Hop {
 			hiddenListenerSets[ref.Ref] = true
 			return
 		}
-		p.addListenerSet(ref.Ref)
+		p.addListenerSet(ctx, ref.Ref)
 	})
 	// Parents outside the caller's scope still register in the trace (so the
 	// route doesn't read as orphaned), but only as anonymous aggregates: their
@@ -2138,13 +2138,15 @@ func (p *routeParents) gatewayHop(id resourceid.Ref, gw *unstructured.Unstructur
 	return hop
 }
 
-func (p *routeParents) addListenerSet(id resourceid.Ref) {
+func (p *routeParents) addListenerSet(ctx context.Context, id resourceid.Ref) {
 	ref := resourceRefFor(id)
 	hop := Hop{Resource: ref, Edge: "ListenerSet->Route", Findings: hopFindings(p.deps, ref)}
 	var ls *unstructured.Unstructured
 	var err error
 	gvr, served := p.deps.Discovery.GetGVRWithGroup("ListenerSet", "gateway.networking.k8s.io")
-	if served {
+	// The read can wait for its cache, so it isn't started once the trace's
+	// time is spent.
+	if served && ctx.Err() == nil {
 		ls, err = p.deps.Dynamic.Get(gvr, id.Namespace, id.Name)
 	}
 	switch {
@@ -2267,8 +2269,8 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 		Config:   gatewayConfig(gw),
 	}}
 
-	listenerSets := gatewayListenerSets(deps, gw)
-	attached, total, complete := attachedRoutes(deps, gw, listenerSets.attached)
+	listenerSets := gatewayListenerSets(ctx, deps, gw)
+	attached := attachedRoutes(deps, gw, listenerSets.attached)
 	if n := len(listenerSets.notAttached); n > 0 {
 		hops[0].Findings = append(hops[0].Findings, Finding{
 			Code:     "gateway:listenersets-not-attached",
@@ -2277,7 +2279,7 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 		})
 	}
 	var unread []string
-	if !complete {
+	if !attached.complete {
 		unread = append(unread, "The Gateway API route index isn't fully synced, so this list of attached routes may be incomplete.")
 	}
 	if !listenerSets.complete {
@@ -2296,14 +2298,9 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 	// exist (and how many), but a route's name + namespace are exactly the
 	// data their RBAC can't read, so identities stay behind the boundary
 	// along with the routes' findings.
-	outOfScope := map[string]int{}
-	for _, ref := range attached {
+	for _, ref := range attached.routes {
 		if ctx.Err() != nil {
 			break // total budget exhausted - stop fanning out, return what we have
-		}
-		if !deps.NamespaceAllowed(ref.Namespace) {
-			outOfScope[ref.Kind]++
-			continue
 		}
 		hop := Hop{
 			Resource: ref.ResourceRef,
@@ -2342,7 +2339,7 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 		hops = append(hops, hop)
 	}
 	for _, kind := range gatewayRouteKinds {
-		if n := outOfScope[kind]; n > 0 {
+		if n := attached.hidden[kind]; n > 0 {
 			hops = append(hops, redactedAggregateHop(
 				ResourceRef{Group: "gateway.networking.k8s.io", Kind: kind},
 				"Gateway->"+kind,
@@ -2357,7 +2354,7 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 			fmt.Sprintf("This Gateway has listeners from %s in namespaces outside your access. Routes attached through them are not shown.", countOf(n, "ListenerSet")),
 		))
 	}
-	if total > len(attached) {
+	if attached.total > len(attached.routes) {
 		t.Truncated = true
 		hops = append(hops, Hop{
 			Resource: ResourceRef{Kind: "Routes"},
@@ -2365,7 +2362,7 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 			Findings: []Finding{{
 				Code:     "gateway:routes-truncated",
 				Severity: SeverityInfo,
-				Message:  fmt.Sprintf("Showing %d of %d attached routes; cap protects response size on shared gateways", len(attached), total),
+				Message:  fmt.Sprintf("Showing %d of %d attached routes; cap protects response size on shared gateways", len(attached.routes), attached.total),
 			}},
 		})
 	}
@@ -2445,7 +2442,7 @@ type gatewayListenerSetsRead struct {
 	complete bool
 }
 
-func gatewayListenerSets(deps Deps, gw *unstructured.Unstructured) gatewayListenerSetsRead {
+func gatewayListenerSets(ctx context.Context, deps Deps, gw *unstructured.Unstructured) gatewayListenerSetsRead {
 	out := gatewayListenerSetsRead{attached: map[resourceid.Ref]bool{}, complete: true}
 	if deps.Discovery == nil {
 		out.complete = false
@@ -2455,7 +2452,7 @@ func gatewayListenerSets(deps Deps, gw *unstructured.Unstructured) gatewayListen
 	if !ok {
 		return out
 	}
-	if deps.Dynamic == nil {
+	if deps.Dynamic == nil || ctx.Err() != nil {
 		out.complete = false
 		return out
 	}
@@ -2522,19 +2519,28 @@ type attachedRoute struct {
 	through []string
 }
 
+// attachedRoutesRead is the routes attached to a Gateway.
+type attachedRoutesRead struct {
+	// routes are the first gatewayRouteCap of the total the caller may read.
+	routes []attachedRoute
+	total  int
+	// hidden counts the others per kind.
+	hidden map[string]int
+	// complete is whether the enumeration was authoritative: false means the
+	// route index wasn't a synced cluster-wide snapshot, so routes may be
+	// missing and the caller must flag the inventory as possibly incomplete.
+	complete bool
+}
+
 // attachedRoutes enumerates every route attached to the Gateway, by name or
-// through one of listenerSets. The third return value reports whether the
-// enumeration was authoritative: false means the route index wasn't a synced
-// cluster-wide snapshot, so routes may be missing and the caller must flag the
-// inventory as possibly incomplete.
-func attachedRoutes(deps Deps, gw *unstructured.Unstructured, listenerSets map[resourceid.Ref]bool) ([]attachedRoute, int, bool) {
+// through one of listenerSets.
+func attachedRoutes(deps Deps, gw *unstructured.Unstructured, listenerSets map[resourceid.Ref]bool) attachedRoutesRead {
 	if deps.Discovery == nil {
 		// Discovery failed to init - we can't resolve any route GVR, so the
 		// inventory is unreadable, not empty. Never claim completeness.
-		return nil, 0, false
+		return attachedRoutesRead{}
 	}
-	var all []attachedRoute
-	complete := true
+	out := attachedRoutesRead{hidden: map[string]int{}, complete: true}
 	for _, kind := range gatewayRouteKinds {
 		gvr, ok := deps.Discovery.GetGVRWithGroup(kind, "gateway.networking.k8s.io")
 		if !ok {
@@ -2543,18 +2549,22 @@ func attachedRoutes(deps Deps, gw *unstructured.Unstructured, listenerSets map[r
 		}
 		if deps.Dynamic == nil {
 			// Kind exists but can't be read - the inventory is incomplete.
-			complete = false
+			out.complete = false
 			continue
 		}
 		routes := listAttachments(deps, gvr, gw.GetNamespace())
 		// A non-empty snapshot is not a complete index (see
 		// routeUpstreamsForService) - only a synced cluster-wide informer can
 		// back the claim "these are ALL the attached routes".
-		complete = complete && deps.Dynamic.IsClusterWideSynced(gvr)
+		out.complete = out.complete && deps.Dynamic.IsClusterWideSynced(gvr)
 		for _, r := range routes {
 			direct, through := routeAttachment(r, gw.GetNamespace(), gw.GetName(), listenerSets)
-			if direct || len(through) > 0 {
-				all = append(all, attachedRoute{
+			switch {
+			case !direct && len(through) == 0:
+			case !deps.NamespaceAllowed(r.GetNamespace()):
+				out.hidden[kind]++
+			default:
+				out.routes = append(out.routes, attachedRoute{
 					ResourceRef: ResourceRef{Group: "gateway.networking.k8s.io", Kind: kind, Namespace: r.GetNamespace(), Name: r.GetName()},
 					direct:      direct,
 					through:     through,
@@ -2562,11 +2572,12 @@ func attachedRoutes(deps Deps, gw *unstructured.Unstructured, listenerSets map[r
 			}
 		}
 	}
-	sortRefs(all)
-	if len(all) > gatewayRouteCap {
-		return all[:gatewayRouteCap], len(all), complete
+	sortRefs(out.routes)
+	out.total = len(out.routes)
+	if out.total > gatewayRouteCap {
+		out.routes = out.routes[:gatewayRouteCap]
 	}
-	return all, len(all), complete
+	return out
 }
 
 // routeAttachment is how a route names a Gateway: itself, and through which of
@@ -2632,11 +2643,15 @@ func hopKindPrecedence(kind string) int {
 	return 100
 }
 
-// sortRefs orders attached routes by (Kind, Namespace, Name) so the
-// trace's attached-routes list is stable across polls - without
-// it, map iteration order leaks into the rendered output.
+// sortRefs orders attached routes by (Kind, Namespace, Name), those naming the
+// Gateway itself first, so the trace's attached-routes list is stable across
+// polls - without it, map iteration order leaks into the rendered output - and
+// its cap drops the routes a ListenerSet brings before them.
 func sortRefs(refs []attachedRoute) {
 	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].direct != refs[j].direct {
+			return refs[i].direct
+		}
 		if refs[i].Kind != refs[j].Kind {
 			return refs[i].Kind < refs[j].Kind
 		}

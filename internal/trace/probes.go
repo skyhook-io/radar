@@ -568,7 +568,11 @@ func probeHop(ctx context.Context, h *Hop, vantage probe.Vantage, client kuberne
 		return []probe.Result{probe.Skipped(probe.LayerTCP, "", vantage,
 			"route has no own address; reachability lives on parent Gateway and backend Service")}
 	case "ListenerSet":
-		// Only one no Gateway serves has a hop of its own.
+		if h.Resource.Name == "" {
+			// The ones outside the caller's access, attached or not.
+			return nil
+		}
+		// Only one no Gateway serves has a named hop.
 		return []probe.Result{probe.Skipped(probe.LayerTCP, "", vantage,
 			"ListenerSet has no own address; its listeners are served by its Gateway once attached")}
 	case "TCPRoute", "TLSRoute":

@@ -207,27 +207,42 @@ var listenerSetKind = resourceid.GroupKind{Group: "gateway.networking.k8s.io", K
 // to, and a Gateway to the routes attached through its ListenerSets. v is the
 // caller's: a ListenerSet they can't read isn't followed, and the family's
 // coverage already says it was withheld.
-func (n *neighborhood) throughListenerSets(v *relations.View, subject resourceid.Ref, obj runtime.Object) {
+func (n *neighborhood) throughListenerSets(session relations.Session, v *relations.View, subject resourceid.Ref, obj runtime.Object) {
 	gk := subject.GroupKind()
 	switch {
 	case gk == resourceid.GroupKind{Group: "gateway.networking.k8s.io", Kind: "Gateway"}:
-		// answer has already found the ones naming the Gateway.
+		// answer has already linked what names the Gateway itself, up to the
+		// limit. The routes its ListenerSets bring share that limit, so
+		// everything is counted before any is left out.
+		all := relations.NewView(session, n.access).WithLimit(0)
+		found := map[resourceid.Ref]bool{}
 		var listenerSets []resourceid.Ref
-		for r := range n.nodes {
-			if r.GroupKind() == listenerSetKind {
-				listenerSets = append(listenerSets, r)
+		for _, r := range all.Referrers(relations.GatewayParents, subject, obj).Referrers {
+			found[r.Ref] = true
+			if r.Ref.GroupKind() == listenerSetKind {
+				listenerSets = append(listenerSets, r.Ref)
 			}
 		}
 		slices.SortFunc(listenerSets, func(a, b resourceid.Ref) int { return cmp.Compare(a.Key(), b.Key()) })
+		cover := func(c relations.Coverage) {
+			n.cover(relations.GatewayParents.Name, c)
+			n.extras.cover("Backends", c)
+		}
 		for _, listenerSet := range listenerSets {
-			routes := v.Referrers(relations.GatewayParents, listenerSet, nil)
-			n.cover(relations.GatewayParents.Name, routes.Coverage)
-			n.extras.cover("Backends", routes.Coverage)
+			routes := all.Referrers(relations.GatewayParents, listenerSet, nil)
+			cover(routes.Coverage)
 			for _, route := range routes.Referrers {
-				if e, ok := edgeFor(relations.GatewayParents, route.Ref, subject); ok {
+				if found[route.Ref] {
+					continue
+				}
+				found[route.Ref] = true
+				if e, ok := edgeFor(relations.GatewayParents, route.Ref, subject); ok && len(found) <= n.limit {
 					n.edge(route.Ref, subject, e)
 				}
 			}
+		}
+		if len(found) > n.limit {
+			cover(relations.Coverage{Truncated: true, Total: len(found)})
 		}
 	case relations.GatewayParents.Covers(gk) && gk != listenerSetKind:
 		for _, gateway := range n.listenerSetGateways(v, v.References(relations.GatewayParents, subject, obj), "Gateways") {

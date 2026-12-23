@@ -5705,8 +5705,11 @@ func getGatewayHealth(gw *unstructured.Unstructured) HealthStatus {
 // no controller has decided on is unknown: the CRD defaults its conditions to
 // Unknown, which a controller without ListenerSet support never changes.
 func listenerSetHealth(ls *unstructured.Unstructured) HealthStatus {
-	if configrefs.ListenerSetAcceptance(ls).State == configrefs.ListenerSetPending {
+	switch configrefs.ListenerSetAcceptance(ls).State {
+	case configrefs.ListenerSetPending:
 		return StatusUnknown
+	case configrefs.ListenerSetRejected:
+		return StatusUnhealthy
 	}
 	return getGatewayHealth(ls)
 }

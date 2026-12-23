@@ -1951,6 +1951,16 @@ func TestProbeHop_L4RouteSkips(t *testing.T) {
 	}
 }
 
+// A ListenerSet outside the caller's access may be attached, so its hop gets no
+// note about waiting to be.
+func TestProbeHop_ListenerSetSkips(t *testing.T) {
+	for name, want := range map[string]int{"extra": 1, "": 0} {
+		if out := probeHop(context.Background(), &Hop{Resource: ResourceRef{Kind: "ListenerSet", Name: name}}, probe.VantageLocal, nil, "/"); len(out) != want {
+			t.Errorf("%q: want %d results, got %+v", name, want, out)
+		}
+	}
+}
+
 // TestSanitizeHTTPPath_Contract pins the exported sanitizer's semantics -
 // internal/reachability's probe-path normalization delegates to it, so the
 // ""-for-empty return (no "/" defaulting) is load-bearing for callers that

@@ -2,6 +2,7 @@ package trace
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -177,6 +178,65 @@ func TestGatewayTraceListsRoutesOfItsListenerSets(t *testing.T) {
 	tr = listenerSetTrace(t, []string{"infra", "shop"}, "Gateway", "infra", "front-door", objs...)
 	assertRedactedAggregate(t, findRedactedHop(tr.Downstream), "1 ListenerSet")
 	assertNoIdentityLeak(t, tr, "extra", "refused", "team")
+}
+
+// A Gateway's trace shows a capped number of routes. Those a ListenerSet brings
+// don't displace the ones that name the Gateway, and routes the caller can't
+// read are counted without displacing any.
+func TestGatewayTraceKeepsDirectRoutesUnderTheCap(t *testing.T) {
+	gateway := map[string]any{"name": "front-door", "namespace": "infra"}
+	for _, tc := range []struct {
+		name, namespace string
+		parent          map[string]any
+		truncated       bool
+		hidden          string
+	}{
+		{"through a ListenerSet", "shop", throughSet("extra"), true, ""},
+		{"through a ListenerSet, unreadable", "hidden", throughSet("extra"), false, "20 HTTPRoutes"},
+		{"direct, unreadable", "hidden", gateway, false, "20 HTTPRoutes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objs := []runtime.Object{gatewayAllowing("All"), listenerSetObject("extra", "True"), routeWithParents("web", gateway)}
+			for i := range gatewayRouteCap {
+				route := routeWithParents(fmt.Sprintf("a%02d", i), tc.parent)
+				route.SetNamespace(tc.namespace)
+				objs = append(objs, route)
+			}
+			tr := listenerSetTrace(t, []string{"infra", "team", "shop"}, "Gateway", "infra", "front-door", objs...)
+			if !slices.ContainsFunc(tr.Downstream, func(h Hop) bool { return h.Resource.Name == "web" }) {
+				t.Errorf("the readable route naming the Gateway was pushed out: %+v", tr.Downstream)
+			}
+			if tr.Truncated != tc.truncated {
+				t.Errorf("truncated = %v, want %v", tr.Truncated, tc.truncated)
+			}
+			counted := slices.ContainsFunc(tr.Downstream, func(h Hop) bool {
+				return h.Resource.Kind == "HTTPRoute" && h.Resource.Name == "" && strings.Contains(h.Findings[0].Message, tc.hidden)
+			})
+			if counted != (tc.hidden != "") {
+				t.Errorf("unreadable routes counted = %v: %+v", counted, tr.Downstream)
+			}
+		})
+	}
+}
+
+// A read can wait for its cache, so none starts once the trace's time is spent:
+// the ListenerSet reads as not read, never as missing.
+func TestListenerSetsAreNotReadOnceTheTraceIsOutOfTime(t *testing.T) {
+	defer k8s.ResetTestState()
+	defer k8s.ResetTestDynamicState()
+	gw := gatewayAllowing("All")
+	route := routeWithParents("web", throughSet("extra"), map[string]any{"name": "front-door", "namespace": "infra"})
+	deps := cr5Setup(t, fake.NewClientset(), gw, listenerSetObject("extra", "True"), route)
+	spent, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	hops := routeParentGateways(spent, deps, route)
+	if len(hops) != 2 || hops[0].Resource.Kind != "Gateway" || hops[1].Resource.Kind != "ListenerSet" || !slices.ContainsFunc(hops[1].Findings, func(f Finding) bool { return f.Code == "listenerset:unreadable" }) {
+		t.Errorf("hops = %+v", hops)
+	}
+	if sets := gatewayListenerSets(spent, deps, gw); sets.complete || len(sets.attached) != 0 {
+		t.Errorf("ListenerSets of the Gateway = %+v", sets)
+	}
 }
 
 func TestRouteTraceKeepsOnlyTheListenersTheRouteSelects(t *testing.T) {
