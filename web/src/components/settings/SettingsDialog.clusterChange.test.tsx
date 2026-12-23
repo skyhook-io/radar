@@ -38,12 +38,17 @@ vi.mock('./MyPermissionsDialog', () => ({ MyPermissionsContent: () => null }))
 vi.mock('./PrivacySection', () => ({ PrivacySection: () => null }))
 vi.mock('./SubstrateSettings', () => ({ SubstrateSettings: () => null }))
 vi.mock('./LocalIntegrationStatus', () => ({ LocalIntegrationStatus: () => null }))
-vi.mock('./MetricsBackendSwitch', () => ({
-  MetricsBackendSwitch: ({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) => {
+vi.mock('./MetricsBackendSwitch', async (original) => {
+  const actual = await original<typeof import('./MetricsBackendSwitch')>()
+  const Stub = ({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) => {
     useEffect(() => { clusterReads.push(served.context) }, [])
     return <button data-testid="metrics-edit" onClick={() => onDirtyChange?.(true)} />
-  },
-}))
+  }
+  return {
+    MetricsBackendSwitch: (props: Parameters<typeof actual.MetricsBackendSwitch>[0]) =>
+      openObserve ? <actual.MetricsBackendSwitch {...props} /> : <Stub onDirtyChange={props.onDirtyChange} />,
+  }
+})
 vi.mock('./LocalConnectionSettings', async (original) => {
   const actual = await original<typeof import('./LocalConnectionSettings')>()
   return {
@@ -71,6 +76,8 @@ let substrateOn: string | undefined
 let openedOn: SettingsSectionId = 'advanced'
 let requests: string[] = []
 let saves: { address: string; status: number }[] = []
+// Set to use the real Metrics form: whether the cluster's ID can be read, and which clusters a save reached.
+let openObserve: { readable: boolean; writes: string[] } | undefined
 let failing = false
 let management = 'local'
 // Each time the Metrics form starts and reads the cluster.
@@ -97,6 +104,7 @@ beforeEach(() => {
   saves = []
   savedArgo = { revision: '1', url: '' }
   failing = false
+  openObserve = undefined
   management = 'local'
   clusterReads = []
   held = undefined
@@ -104,6 +112,14 @@ beforeEach(() => {
     // The tab hears its status from the event stream here, not from the poll.
     if (url.includes('/connection?')) return new Promise(() => {})
     const profiles = profilesFor(served)
+    if (openObserve && url.includes('/integrations/openobserve')) {
+      const uid = `uid-${served.fingerprint ?? served.context}`
+      if (init?.method !== 'POST') return Response.json({ connection: null, cluster: openObserve.readable ? { uid } : { error: 'not connected yet' } })
+      const { clusterUid } = JSON.parse(String(init.body))
+      if (clusterUid && clusterUid !== uid) return Response.json({ error: 'Radar switched to another cluster' }, { status: 409 })
+      openObserve.writes.push(uid)
+      return Response.json({ outcome: 'saved', notes: {} })
+    }
     if (init?.method === 'PUT') {
       const { target, url: address } = JSON.parse(String(init.body))
       const current = target.fingerprint === (served.fingerprint ?? served.context) && target.operationGeneration === served.operationGeneration
@@ -197,11 +213,19 @@ const text = () => document.body.textContent ?? ''
 async function wait(seconds: number) {
   for (let i = 0; i < seconds; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
 }
-async function typeArgoAddress(value: string) {
+async function type(input: HTMLInputElement, value: string) {
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(argoAddress(), value)
-    argoAddress().dispatchEvent(new Event('input', { bubbles: true }))
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
   })
+}
+const typeArgoAddress = (value: string) => type(argoAddress(), value)
+const openObserveForm = () => document.querySelector('[aria-label="OpenObserve connection settings"]')!
+const pressOpenObserve = (label: string) =>
+  act(async () => [...openObserveForm().querySelectorAll('button')].find((button) => button.textContent === label)!.click())
+async function editOpenObserve() {
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((choice) => choice.textContent?.includes('OpenObserve'))!.click())
+  await type(openObserveForm().querySelector('input')!, 'https://oo.example.com')
 }
 const saveArgo = () => act(async () => [...argo().querySelectorAll('button')].find((button) => button.textContent === 'Save changes')!.click())
 
@@ -415,6 +439,39 @@ describe('Settings when the same cluster reconnects', () => {
     await act(async () => answers.forEach((answer) => answer()))
     expect(target()).toBe('cluster-a 2')
     expect(argoAddress().value).toBe('https://argocd.example.com')
+  })
+})
+
+describe('Settings with an OpenObserve edit made before the cluster was known', () => {
+  beforeEach(async () => {
+    openObserve = { readable: false, writes: [] }
+    await openSettings('prometheus')
+    await editOpenObserve()
+  })
+
+  it('saves it once the same cluster is connected and known', async () => {
+    openObserve!.readable = true
+    await connected('cluster-a')
+    await pressOpenObserve('Save changes')
+    expect(openObserve!.writes).toEqual([])
+    await pressOpenObserve('Check again')
+    await pressOpenObserve('Save changes')
+    expect(openObserve!.writes).toEqual(['uid-cluster-a'])
+  })
+
+  it('never saves it to a cluster that took the place of this one', async () => {
+    openObserve!.readable = true
+    served = { context: 'cluster-a', operationGeneration: 2, fingerprint: 'rebuilt' }
+    await pressOpenObserve('Save changes')
+    served = { context: 'cluster-a', operationGeneration: 1 }
+    await connected('cluster-a')
+    await pressOpenObserve('Check again')
+    served = { context: 'cluster-a', operationGeneration: 2, fingerprint: 'rebuilt' }
+    await pressOpenObserve('Save changes')
+    expect(openObserveForm().textContent).toContain('Radar switched to another cluster')
+    expect(openObserve!.writes).toEqual([])
+    await reconnect(2)
+    expect(text()).toContain(frozenNotice)
   })
 })
 

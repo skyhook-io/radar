@@ -60,6 +60,8 @@ export function OpenObserveSetup({
   state,
   locked = false,
   status,
+  checking = false,
+  onCheckAgain,
   onStateChange,
   onChanged,
   onDirtyChange,
@@ -68,6 +70,9 @@ export function OpenObserveSetup({
   state: OpenObserveState
   locked?: boolean
   status?: ReactNode
+  /** The cluster is being read again after onCheckAgain. */
+  checking?: boolean
+  onCheckAgain: () => void
   onStateChange: (state: OpenObserveState) => void
   onChanged: () => void
   onDirtyChange?: (dirty: boolean) => void
@@ -134,8 +139,9 @@ export function OpenObserveSetup({
   })
 
   const submit = (body: OpenObserveSetupRequest) => run(async () => {
+    if (!cluster.uid) return
     setResult(null)
-    const response = await setupOpenObserve(cluster.uid ? { ...body, clusterUid: cluster.uid } : body)
+    const response = await setupOpenObserve({ ...body, clusterUid: cluster.uid })
     if (!mounted.current) return
     if (response.outcome === 'saved') {
       setResult({ kind: 'saved', notes: response.notes })
@@ -293,13 +299,21 @@ export function OpenObserveSetup({
         <FormSaveActions
           dirty={dirty}
           busy={busy}
-          canSave={dirty || result?.kind === 'confirm' || (!!connection && !match)}
+          canSave={!!cluster.uid && (dirty || result?.kind === 'confirm' || (!!connection && !match))}
           saveLabel={result?.kind === 'confirm' ? `Confirm '${result.suggestion.value}' and save` : !dirty && connection && !match ? 'Use for this cluster' : 'Save changes'}
           onSave={testAndSave}
           onDiscard={discard}
           feedback={result?.kind === 'saved' ? { tone: 'success', message: 'Saved' } : undefined}
           error={result?.kind === 'error' ? result.message : undefined}
         />
+        {!cluster.uid && (
+          <p role="status" className="pt-2 text-xs text-theme-text-secondary">
+            You can save once Radar knows which cluster this is.{' '}
+            <button type="button" disabled={checking} onClick={onCheckAgain} className="text-accent-text hover:underline">
+              {checking ? 'Checking…' : 'Check again'}
+            </button>
+          </p>
+        )}
         <Collapse open={notes.length > 0}>
           <ul className="space-y-0.5 pt-2 text-xs text-theme-text-secondary">
             {notes.map((note) => <li key={note}>{note}</li>)}
