@@ -16,6 +16,7 @@ import {
   type GitOpsWrite,
   type GitOpsWriteGuard,
 } from '../../utils/gitops-write-guard'
+import { partitionReach } from '../../utils/workload-rollout'
 import { GitOpsWriteWarning } from './GitOpsWriteWarning'
 import type { GitOpsOwnerRef } from '../../utils/gitops-owner'
 
@@ -157,8 +158,10 @@ export function describeImageUpdateBehavior(
       return 'This controller uses Recreate. Existing Pods are stopped before replacement Pods start.'
     case 'onDelete':
       return 'This controller uses OnDelete. Existing Pods keep running until they are deleted.'
-    case 'partitioned':
-      return `Only StatefulSet Pods with ordinal ${behavior.partition ?? 0} or higher update automatically.`
+    case 'partitioned': {
+      const partition = behavior.partition ?? 0
+      return `This StatefulSet has an update partition: ${partitionReach(partition, (behavior.firstUpdatedOrdinal ?? partition) - partition)}.`
+    }
     case 'canary':
       return behavior.gated
         ? 'Saving starts a new Argo canary using the Rollout’s configured steps.'

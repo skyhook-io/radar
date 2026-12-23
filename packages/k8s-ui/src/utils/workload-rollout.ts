@@ -164,6 +164,15 @@ function deploymentActivity(resource: any): WorkloadRolloutActivity {
     : merge(base, 'progressing', true, 'Rolling out', replicaDetail(updated, desired, available))
 }
 
+/**
+ * Which pods a StatefulSet's partitioned rolling update changes. The partition
+ * counts replicas, so pod numbers start at ordinals.start.
+ */
+export function partitionReach(partition: number, ordinalsStart = 0): string {
+  const counting = ordinalsStart > 0 ? ` (counting from ordinals.start ${ordinalsStart})` : ''
+  return `only pods numbered ${ordinalsStart + partition} and up are updated${counting}`
+}
+
 function statefulSetActivity(resource: any): WorkloadRolloutActivity {
   const spec = resource?.spec || {}
   const status = resource?.status || {}

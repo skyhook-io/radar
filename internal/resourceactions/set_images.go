@@ -288,7 +288,7 @@ func buildSetImagesWarnings(kind string, behavior k8score.WorkloadUpdateBehavior
 		return []pkgactions.Warning{{
 			Code:     "partitioned_rollout",
 			Severity: pkgactions.WarningSeverityWarn,
-			Message:  fmt.Sprintf("%s rolling update partition is %d; only pods with ordinal >= %d will be updated", kind, partition, partition),
+			Message:  fmt.Sprintf("%s rolling update partition is %d; %s", kind, partition, behavior.PartitionReach()),
 		}}
 	default:
 		return nil
@@ -315,11 +315,7 @@ func setImagesBehaviorLabel(behavior k8score.WorkloadUpdateBehavior) string {
 	case "onDelete":
 		return "OnDelete — pods update only when manually deleted"
 	case "partitioned":
-		partition := int64(0)
-		if behavior.Partition != nil {
-			partition = *behavior.Partition
-		}
-		return fmt.Sprintf("partitioned rolling update — ordinal >= %d", partition)
+		return "partitioned rolling update — " + behavior.PartitionReach()
 	default:
 		return "rolling update"
 	}

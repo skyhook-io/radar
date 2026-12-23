@@ -48,10 +48,25 @@ type WorkloadImageTarget struct {
 }
 
 type WorkloadUpdateBehavior struct {
-	Type        string `json:"type"`
-	Partition   *int64 `json:"partition,omitempty"`
-	AutoPromote *bool  `json:"autoPromote,omitempty"`
-	Gated       *bool  `json:"gated,omitempty"`
+	Type      string `json:"type"`
+	Partition *int64 `json:"partition,omitempty"`
+	// FirstUpdatedOrdinal is the lowest pod number a partitioned rolling update
+	// reaches. The partition counts replicas, so it starts at ordinals.start.
+	FirstUpdatedOrdinal *int64 `json:"firstUpdatedOrdinal,omitempty"`
+	AutoPromote         *bool  `json:"autoPromote,omitempty"`
+	Gated               *bool  `json:"gated,omitempty"`
+}
+
+// PartitionReach says which pods a partitioned rolling update changes.
+func (b WorkloadUpdateBehavior) PartitionReach() string {
+	if b.Partition == nil || b.FirstUpdatedOrdinal == nil {
+		return "only some pods are updated"
+	}
+	reach := fmt.Sprintf("only pods numbered %d and up are updated", *b.FirstUpdatedOrdinal)
+	if start := *b.FirstUpdatedOrdinal - *b.Partition; start > 0 {
+		reach += fmt.Sprintf(" (counting from ordinals.start %d)", start)
+	}
+	return reach
 }
 
 type WorkloadImageInventory struct {
@@ -586,7 +601,9 @@ func classifyWorkloadUpdateBehavior(normalizedKind string, root *unstructured.Un
 		}
 		partition, found, _ := unstructured.NestedInt64(root.Object, "spec", "updateStrategy", "rollingUpdate", "partition")
 		if found && partition > 0 {
-			return WorkloadUpdateBehavior{Type: "partitioned", Partition: &partition}
+			start, _, _ := unstructured.NestedInt64(root.Object, "spec", "ordinals", "start")
+			first := start + partition
+			return WorkloadUpdateBehavior{Type: "partitioned", Partition: &partition, FirstUpdatedOrdinal: &first}
 		}
 		return WorkloadUpdateBehavior{Type: "rolling"}
 	case "rollouts":

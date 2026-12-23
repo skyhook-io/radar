@@ -99,6 +99,8 @@ export type WorkloadUpdateBehaviorType =
 export interface WorkloadUpdateBehavior {
   type: WorkloadUpdateBehaviorType
   partition?: number
+  /** The lowest pod number a partitioned rolling update reaches: spec.ordinals.start + partition. Absent from older Radar. */
+  firstUpdatedOrdinal?: number
   autoPromote?: boolean
   gated?: boolean
 }

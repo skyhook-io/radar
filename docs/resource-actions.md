@@ -49,7 +49,7 @@ Preview `warnings` entries have shape `{"code": "...", "severity": "warn", "mess
 | `workload_paused` | The target `Deployment` or `Rollout` is paused; updating images or rolling back stores the pod template without starting a rollout until resumed. |
 | `recreate_strategy` | The target `Deployment` uses the `Recreate` strategy; existing pods will be terminated before new pods are created. |
 | `on_delete_strategy` | The target `StatefulSet` or `DaemonSet` uses the `OnDelete` update strategy; existing pods will not update until manually deleted. |
-| `partitioned_rollout` | The target `StatefulSet` rolling update partition is positive; only pods with ordinal `>= partition` will be updated. |
+| `partitioned_rollout` | The target `StatefulSet` rolling update partition is positive; only pods with ordinal `>= spec.ordinals.start + partition` will be updated (`ordinals.start` is 0 unless set). |
 
 Actions with `preview.detail` include the following.
 
@@ -62,7 +62,7 @@ Actions with `preview.detail` include the following.
     - `imageChanges` (`Array<{container, before, after}>`, sorted by `container` across `containers` and `initContainers`, capped at 16 items): named container image transitions. Both `before` and `after` are strings, with `""` representing an added container (`before: ""`), a removed container (`after: ""`), or an unset image. `changes[].deltas` includes in-place image transitions at the same container name and array index, and `detail.imageChanges` includes all named container image transitions including additions, removals, and reordered containers.
     - `changedAnnotationKeys` (`string[]`, sorted, capped at 16 items): changed non-kept Deployment annotation keys (values are omitted).
 - **`apps/StatefulSet/rollback`, `apps/DaemonSet/rollback`**:
-  - Always present: `revision` (integer), `controllerRevisionName` (string), `controllerRevisionUid` (string), and `behavior` (`{type, partition?}`). `partition` applies to a partitioned StatefulSet rolling update.
+  - Always present: `revision` (integer), `controllerRevisionName` (string), `controllerRevisionUid` (string), and `behavior` (`{type, partition?, firstUpdatedOrdinal?}`). `partition` applies to a partitioned StatefulSet rolling update; `firstUpdatedOrdinal` is the lowest pod number it updates.
   - Optional (omitted when empty or on no-op): `changedSections` (`string[]`, sorted, capped at 16 items) and `imageChanges` (`Array<{container, before, after}>`, sorted, capped at 16 items).
 - **`argoproj.io/Rollout/rollback`**:
   - Always present: `revision` (integer), `replicaSetName` (string), `replicaSetUid` (string), `behavior` (`{type}` — `canary`, `blueGreen`, `paused`, or `rolling`; omits forward-rollout `gated` and `autoPromote` flags because Argo Rollouts may fast-track rollbacks).
@@ -70,7 +70,7 @@ Actions with `preview.detail` include the following.
 - **`apps/Deployment/set-images`, `apps/StatefulSet/set-images`, `apps/DaemonSet/set-images`**:
   - Always present:
     - `imageChanges` (`Array<{type, name, before, after}>`, sorted by `(type, name)`): every requested `"container"` and `"initContainer"` image transition, including unchanged no-op entries (`before == after`).
-    - `behavior` (`{type, partition?, autoPromote?, gated?}`): classified rollout update behavior (`rolling`, `paused`, `recreate`, `onDelete`, or `partitioned` with `partition`).
+    - `behavior` (`{type, partition?, firstUpdatedOrdinal?, autoPromote?, gated?}`): classified rollout update behavior (`rolling`, `paused`, `recreate`, `onDelete`, or `partitioned` with `partition` and `firstUpdatedOrdinal`).
 - **`core/Node/drain`**: the drain plan, the same JSON `POST /api/nodes/{name}/drain-plan` returns for the same options (`node`, `generatedAt`, `estimate`, `options`, `summary`, `pods[]` with per-pod `outcome` `evict` / `skip` / `may-block` and `reason`, `pdbsEvaluated`, `pdbError?`). See [nodes.md](nodes.md#drain-evidence).
 - **`core/Pod/evict`**:
   - Always present: `pdbChecked` (boolean, `true` when namespace PDBs were listed and evaluated under the caller's client, `false` when the Pod bypasses PDBs or PDB listing failed).

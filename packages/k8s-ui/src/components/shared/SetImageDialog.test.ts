@@ -63,7 +63,10 @@ describe('describeImageUpdateBehavior', () => {
     )
     expect(
       describeImageUpdateBehavior({ type: 'partitioned', partition: 3 }),
-    ).toContain('ordinal 3 or higher')
+    ).toContain('only pods numbered 3 and up are updated.')
+    expect(
+      describeImageUpdateBehavior({ type: 'partitioned', partition: 3, firstUpdatedOrdinal: 8 }),
+    ).toContain('only pods numbered 8 and up are updated (counting from ordinals.start 5).')
   })
 
   it('describes Argo promotion behavior from the Rollout strategy', () => {
