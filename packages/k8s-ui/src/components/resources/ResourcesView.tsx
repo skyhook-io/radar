@@ -5746,7 +5746,7 @@ export function ResourcesView({
   const requestsInData = viewingNodes && !!nodePodSumCoverage && nodePodSumCoverage.certainty !== 'unknown'
   // Built from booleans, not rows: a new set on every refetch would re-render every row.
   const columnsInData = useMemo(
-    () => new Set([gpuInData && 'gpu', requestsInData && 'cpuRequested'].filter(key => key !== false)),
+    () => new Set([...(gpuInData ? ['gpu'] : []), ...(requestsInData ? ['cpuRequested'] : [])]),
     [gpuInData, requestsInData],
   )
   const requestsMark = viewingNodes ? nodeRequestsMark(metricsLookup.nodeState, metricsLookup.nodes.size > 0) : undefined
