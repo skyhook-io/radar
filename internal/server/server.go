@@ -3194,10 +3194,8 @@ func hpaDiagnosisFor(ctx context.Context, cache *k8s.ResourceCache, resource any
 	if !ok {
 		return nil
 	}
-	d := hpadiag.Analyze(hpa)
 	spec, source := hpaPodSpec(ctx, cache, hpa)
-	hpadiag.ApplyPodSpec(d, hpa, spec, source)
-	return d
+	return hpadiag.AnalyzeWithPodSpec(hpa, spec, source)
 }
 
 // hpaPodSpec is the pod spec an HPA's metrics are compared with: the scale

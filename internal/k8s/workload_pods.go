@@ -449,7 +449,8 @@ func ControllerMatchesIdentity(owner *metav1.OwnerReference, kind, name, group s
 
 // WorkloadTemplateSpec is a workload's own Pod template spec, read from the
 // cache and shared with it, so callers must not modify it. Nil when the
-// workload or its template can't be read there.
+// workload or its template can't be read there. The cache trims resources and
+// more from the template of a Deployment's scaled-to-zero ReplicaSet.
 func WorkloadTemplateSpec(cache *ResourceCache, kind, namespace, name string) *corev1.PodSpec {
 	canonical := CanonicalWorkloadKind(kind)
 	if canonical == "" || cache == nil || cache.ResourceCache == nil {

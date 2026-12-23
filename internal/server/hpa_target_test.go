@@ -95,7 +95,7 @@ func TestHPADiagnosisReadsTheNewestLivePod(t *testing.T) {
 		terminating,
 		pod("evicted", 1, corev1.PodFailed, container("api", "9")),
 		pod("newest", 2, corev1.PodRunning, container("api", "100m"), container("istio-proxy", "100m")),
-		pod("older", 3, corev1.PodRunning, container("api", "50m")),
+		pod("a-older", 3, corev1.PodRunning, container("api", "50m")),
 	))
 	utilization := int32(80)
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{

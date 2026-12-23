@@ -167,6 +167,6 @@ describe('HPARenderer', () => {
     const container = sized({ source: 'template', container: 'app', request: '100m', targetAmount: '103m', requestMultiple: 1.03 })
     expect(container).toContain('Container app in the pod template: request 100m · limit none')
     expect(container).toContain('Target 103m per container ≈ 1.03× the request')
-    expect(sized({ source: 'template', limitPartial: true })).toContain('Pod template: request none · limit not set on every container')
+    expect(sized({ source: 'template', requestPartial: true })).toContain('Pod template: request not set on every container · limit none')
   })
 })
