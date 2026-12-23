@@ -164,6 +164,10 @@ func TestCertificateIssueNamesWhereIssuanceStopped(t *testing.T) {
 			c.request("web-1", "1", nil, approvedRequest, pendingRequest)
 			c.clusterIssuers = []*unstructured.Unstructured{certObject(clusterIssuerGVR, "ClusterIssuer", "le", "ci", nil, map[string]any{}, nil, certCondition{typ: "Ready", status: "False", message: `Get "https://admin:hunter2secret@acme.example.com": refused`})}
 		}, reason: ReasonCertificateIssuanceWaiting, blocker: "ClusterIssuer/le", want: []string{"@acme.example.com"}, not: []string{"hunter2secret"}},
+		{name: "issuer's report holds a password on its own line", issuing: "True", build: func(c *certChain) {
+			c.request("web-1", "1", nil, approvedRequest, pendingRequest)
+			c.clusterIssuers = []*unstructured.Unstructured{certObject(clusterIssuerGVR, "ClusterIssuer", "le", "ci", nil, map[string]any{}, nil, certCondition{typ: "Ready", status: "False", message: "login failed: password:\nhunter2secret"})}
+		}, reason: ReasonCertificateIssuanceWaiting, blocker: "ClusterIssuer/le", want: []string{"login failed"}, not: []string{"hunter2secret"}},
 		{name: "issuer unreadable", issuing: "True", denied: []string{"clusterissuers"}, build: func(c *certChain) {
 			c.request("web-1", "1", nil, approvedRequest, pendingRequest)
 			c.clusterIssuers = []*unstructured.Unstructured{certObject(clusterIssuerGVR, "ClusterIssuer", "le", "ci", nil, map[string]any{}, nil, certCondition{typ: "Ready", status: "False", reason: "ErrInitIssuer", message: "account key rejected"})}

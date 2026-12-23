@@ -435,9 +435,9 @@ func (c *certManagerChain) explainChallenge(cert *unstructured.Unstructured, ope
 	case state == "errored":
 		// The check itself couldn't run; the domain may be set up correctly.
 	case method == "HTTP-01":
-		fix = fmt.Sprintf("Make sure %s resolves to this cluster in public DNS and that requests under http://%s/.well-known/acme-challenge/ reach this cluster on port 80, both from the internet and from the cert-manager Pod (the full path ends with the spec.token of Challenge %q)", checkedDomain, checkedDomain, ch.GetName())
+		fix = fmt.Sprintf("Make sure %s resolves to this cluster and that requests under http://%s/.well-known/acme-challenge/ reach it on port 80, both from the certificate authority the issuer uses (for a public one, from the internet) and from the cert-manager Pod, which normally checks first (the full path ends with the spec.token of Challenge %q)", checkedDomain, checkedDomain, ch.GetName())
 	case method == "DNS-01":
-		fix = fmt.Sprintf("Make sure cert-manager can create the TXT record _acme-challenge.%s and that public DNS returns it", checkedDomain)
+		fix = fmt.Sprintf("Make sure cert-manager can create the TXT record _acme-challenge.%s and that the certificate authority can look it up (for a public one, in public DNS)", checkedDomain)
 	}
 	switch {
 	case out.Failed:
@@ -577,10 +577,13 @@ func withReport(sentence, reported string) string {
 }
 
 // quoteReport shortens a controller's message for a sentence. It hides known
-// secrets itself: GitOps pages show Issue text without redacting it.
+// secrets itself, because GitOps and resource pages show Issue text without
+// redacting it: once in the original lines, where a private key is found whole,
+// and once joined, where a value from the next line sits beside its name.
 func quoteReport(message string) string {
 	const limit = 500
 	message = strings.Join(strings.Fields(aicontext.RedactKnownSecrets(message)), " ")
+	message = aicontext.RedactKnownSecrets(message)
 	if runes := []rune(message); len(runes) > limit {
 		return string(runes[:limit]) + "…"
 	}
