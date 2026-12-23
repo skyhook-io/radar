@@ -41,10 +41,12 @@ vi.mock('./LocalIntegrationStatus', () => ({ LocalIntegrationStatus: () => null 
 vi.mock('./MetricsBackendSwitch', () => ({ MetricsBackendSwitch: () => null }))
 vi.mock('./LocalConnectionSettings', () => ({
   integrationNames: { metrics: 'Metrics', argocd: 'Argo CD', cost: 'Cost' },
-  LocalConnectionSettings: ({ kind, profiles, onDirtyChange }: { kind: 'argocd' | 'cost'; profiles: ReturnType<typeof profilesFor>; onDirtyChange: (dirty: boolean) => void }) => <>
+  LocalConnectionSettings: ({ kind, profiles, onDirtyChange, onBusyChange }: { kind: 'argocd' | 'cost'; profiles: ReturnType<typeof profilesFor>; onDirtyChange: (dirty: boolean) => void; onBusyChange: (busy: boolean) => void }) => <>
     <output data-testid={`${kind}-target`}>{`${profiles[kind].target.context} ${profiles[kind].target.operationGeneration}`}</output>
     <button data-testid={`${kind}-edit`} onClick={() => onDirtyChange(true)} />
     <button data-testid={`${kind}-undo`} onClick={() => onDirtyChange(false)} />
+    <button data-testid={`${kind}-send`} onClick={() => onBusyChange(true)} />
+    <button data-testid={`${kind}-answered`} onClick={() => onBusyChange(false)} />
   </>,
 }))
 vi.mock('../ui/UpdateNotification', () => ({ UpdateNotification: () => null }))
@@ -247,6 +249,16 @@ describe('Settings when the same cluster reconnects', () => {
     expect(target()).toBe('cluster-a 2')
   })
 
+  it('does not interrupt an integration request', async () => {
+    await openSettings()
+    await connected('cluster-a')
+    await press('argocd-send')
+    await reconnect(2)
+    expect(target()).toBe('cluster-a 1')
+    await press('argocd-answered')
+    expect(target()).toBe('cluster-a 2')
+  })
+
   it('leaves an integration edit alone when it starts while the new target is being fetched', async () => {
     await openSettings()
     await connected('cluster-a')
@@ -294,7 +306,7 @@ describe('Settings when the cluster changes', () => {
     expect(selectedTab()).toBe('Overview')
   })
 
-  it('notices it across a restart of Radar', async () => {
+  it('notices it when the name goes missing in between', async () => {
     await openSettings()
     await connected('cluster-a')
     await edit()

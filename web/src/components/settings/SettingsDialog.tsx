@@ -152,7 +152,7 @@ function normalizeStartup(c: Config) {
 const localIntegrationCaption = 'Saved for this cluster · applies when you save, no restart.'
 
 // Counts the times another cluster took this one's place. The name is empty until
-// the tab first hears it, and while Radar restarts; learning it is not a change.
+// the tab first hears it; learning it is not a change.
 function useClusterChanges(context: string): number {
   const [known, setKnown] = useState({ context, changes: 0 })
   if (context && context !== known.context) {
