@@ -290,7 +290,8 @@ func (r *managedHealthRead) grade(obj metav1.Object, kind string) (grade health.
 		jobs := health.ActiveOrLatestJobsForCronJob(cj, managedChildren[*batchv1.Job](r, managedHealthKind{"Job", "batch", "jobs"}, cj, kind, &complete))
 		pods := make(map[types.UID][]*corev1.Pod, len(jobs))
 		for _, job := range jobs {
-			if grade := health.Workload(job, r.now); grade.Reason != "Completed" {
+			skipped := cj.Spec.Suspend != nil && *cj.Spec.Suspend && job.Status.Active == 0
+			if grade := health.Workload(job, r.now); !skipped && grade.Reason != "Completed" {
 				pods[job.UID] = podsOf(job, "Job")
 			}
 		}
@@ -306,11 +307,18 @@ func (r *managedHealthRead) grade(obj metav1.Object, kind string) (grade health.
 		rollingOut := health.WorkloadRollout(obj).Active
 		rs := managedChildren[*appsv1.ReplicaSet](r, managedHealthKind{"ReplicaSet", "apps", "replicasets"}, obj, kind, &complete)
 		for _, owner := range rs {
-			if owner == nil || owner.DeletionTimestamp != nil ||
-				(!rollingOut && owner.Spec.Replicas != nil && *owner.Spec.Replicas <= 0) {
+			if owner == nil || owner.DeletionTimestamp != nil {
 				continue
 			}
-			pods = append(pods, podsOf(owner, "ReplicaSet")...)
+			scaledDown := owner.Spec.Replicas != nil && *owner.Spec.Replicas <= 0
+			if scaledDown && !rollingOut {
+				continue
+			}
+			for _, pod := range podsOf(owner, "ReplicaSet") {
+				if !scaledDown || pod.DeletionTimestamp != nil {
+					pods = append(pods, pod)
+				}
+			}
 		}
 	case *batchv1.Job:
 		if grade := health.Workload(o, r.now); grade.Reason != "Completed" {

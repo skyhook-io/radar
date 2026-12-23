@@ -262,6 +262,18 @@ func TestGradeWorkloadWithPods_RetriedCompletedJobAndCronJob(t *testing.T) {
 		t.Fatalf("CronJob with terminally failed Job = %+v, want unhealthy", gotCJFail)
 	}
 
+	olderFailure := failedJob.DeepCopy()
+	olderFailure.CreationTimestamp = metav1.NewTime(lastSched.Add(-time.Hour))
+	succeeded := metav1.NewTime(lastSched.Add(time.Minute))
+	recovered := cj.DeepCopy()
+	recovered.Status.LastSuccessfulTime = &succeeded
+	if got := GradeCronJobWithJobs(recovered, []*batchv1.Job{olderFailure}, nil, now); got.Level != LevelNeutral {
+		t.Fatalf("CronJob whose later run succeeded = %+v, want neutral", got)
+	}
+	if got := GradeCronJobWithJobs(cj, []*batchv1.Job{olderFailure}, nil, now); got.Level != LevelUnhealthy {
+		t.Fatalf("CronJob with no later success = %+v, want unhealthy", got)
+	}
+
 	suspend := true
 	suspended := cj.DeepCopy()
 	suspended.Spec.Suspend = &suspend
@@ -332,6 +344,9 @@ func TestGradeSeparatesStartupFromFailure(t *testing.T) {
 	unschedulable := func(p *corev1.Pod) {
 		p.Status.Phase = corev1.PodPending
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}
+	}
+	readySince := func(d time.Duration) func(*corev1.Pod) {
+		return func(p *corev1.Pod) { p.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-d)) }
 	}
 	failed := func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed }
 	unseenDaemonSet := func(age time.Duration) *appsv1.DaemonSet {
@@ -405,12 +420,16 @@ func TestGradeSeparatesStartupFromFailure(t *testing.T) {
 		{"Argo Rollout no controller acted on", argo(old, "", 0), nil, LevelUnhealthy, "NoneReady", false},
 		{"Argo rolling out", argo(old, "Progressing", 2), []*corev1.Pod{pod(old, true, nil), pod(recent, false, nil)}, LevelNeutral, "Starting", true},
 		{"Argo progressing with nothing serving", argo(old, "Progressing", 0), []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "NoneReady", false},
-		{"Argo paused and serving", argo(old, "Paused", 3), []*corev1.Pod{pod(old, true, nil)}, LevelNeutral, "Paused", false},
+		{"Argo paused and serving", argo(old, "Paused", 3), []*corev1.Pod{pod(old, true, nil)}, LevelHealthy, "", false},
 		{"Argo paused with nothing serving", argo(old, "Paused", 0), []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "NoneReady", false},
 		{"Argo paused below capacity", argo(old, "Paused", 1), []*corev1.Pod{pod(old, true, nil), pod(old, false, nil)}, LevelDegraded, "PartiallyReady", false},
 		{"Argo failed revision with nothing serving", argo(old, "Degraded", 0), []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "RolloutStalled", false},
 		{"Job past its deadline, Pods stopping", failingJob, []*corev1.Pod{pod(old, true, nil)}, LevelUnhealthy, "DeadlineExceeded", false},
 		{"Job between attempts", &batchv1.Job{Status: batchv1.JobStatus{Failed: 1}}, []*corev1.Pod{pod(recent, false, failed)}, LevelNeutral, "Retrying", true},
+		{"Job with some completions between attempts", &batchv1.Job{Spec: batchv1.JobSpec{Completions: i32(2)}, Status: batchv1.JobStatus{Succeeded: 1, Failed: 1}}, nil, LevelNeutral, "Retrying", true},
+		{"Job just created", &batchv1.Job{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(now)}}, nil, LevelNeutral, "Starting", true},
+		{"new Pod just became ready", deployment(old, 4, 3, 4), []*corev1.Pod{pod(old, true, nil), pod(recent, true, readySince(time.Second))}, LevelNeutral, "Starting", true},
+		{"new Pod ready, another never created", deployment(old, 5, 4, 4), []*corev1.Pod{pod(old, true, nil), pod(4*time.Minute, true, readySince(3*time.Minute))}, LevelDegraded, "PartiallyReady", false},
 		{"DaemonSet just installed", unseenDaemonSet(recent), nil, LevelNeutral, "Starting", true},
 		{"DaemonSet no controller acted on", unseenDaemonSet(old), nil, LevelUnhealthy, "NoneReady", false},
 		{"Job waiting for a node", job, []*corev1.Pod{pod(recent, false, unschedulable)}, LevelNeutral, "Running", true},

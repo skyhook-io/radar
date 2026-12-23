@@ -135,29 +135,48 @@ func gradeJob(job *batchv1.Job, base Verdict, activePods []*corev1.Pod, now time
 	if failure != "" {
 		return WorkloadGrade{Level: LevelUnhealthy, Reason: failure}
 	}
-	if base.Level == LevelUnhealthy {
+	switch {
+	case base.Level != LevelUnhealthy && base.Level != LevelUnknown:
+	case job.Status.Failed > 0:
 		return WorkloadGrade{Level: LevelNeutral, Reason: "Retrying", Progressing: true}
+	case job.Status.Succeeded > 0:
+		return WorkloadGrade{Level: LevelNeutral, Reason: "Running", Progressing: true}
+	case now.Sub(job.CreationTimestamp.Time) <= PodStartupGrace:
+		return WorkloadGrade{Level: LevelNeutral, Reason: "Starting", Progressing: true}
 	}
 	grade.Progressing = base.Reason == "Running"
 	return grade
 }
 
+// justReady is how long after becoming ready a Pod may still be missing from its
+// workload's available count (status lag, minReadySeconds).
+const justReady = time.Minute
+
 // podsStarting reports whether new Pods can account for a replica shortfall: at
-// least one is inside the startup grace, and none is unready past it. During a
-// rollout a Pod on its way out counts too, since its replacement waits for it.
+// least one is inside the startup grace and not counted yet, and none is unready
+// past it. During a rollout a Pod on its way out counts too, since its
+// replacement waits for it.
 func podsStarting(pods []*corev1.Pod, rollingOut bool, now time.Time) bool {
 	starting := false
 	for _, pod := range pods {
-		switch {
-		case pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed:
-		case pod.DeletionTimestamp != nil:
+		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if pod.DeletionTimestamp != nil {
 			starting = starting || rollingOut && !IsStuckTerminating(pod, now)
-		case now.Sub(pod.CreationTimestamp.Time) <= PodStartupGrace:
-			starting = true
-		case !slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+			continue
+		}
+		isNew := now.Sub(pod.CreationTimestamp.Time) <= PodStartupGrace
+		ready := slices.IndexFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
 			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-		}):
-			return false
+		})
+		if ready < 0 {
+			if !isNew {
+				return false
+			}
+			starting = true
+		} else if isNew && now.Sub(pod.Status.Conditions[ready].LastTransitionTime.Time) <= justReady {
+			starting = true
 		}
 	}
 	return starting
@@ -172,10 +191,6 @@ func argoRolloutBaseVerdict(r *unstructured.Unstructured, rollout WorkloadRollou
 	case "degraded", "error", "failed", "aborted":
 		// Defer to active child Pod failure or RolloutStalled so Pod causes surface directly.
 		return Verdict{Level: LevelNeutral, Reason: phase}
-	case "paused":
-		if rollout.Available >= rollout.Desired {
-			return Verdict{Level: LevelNeutral, Reason: "Paused"}
-		}
 	}
 	// With no phase the controller has never acted, so there is no lag to forgive.
 	converging := phase != "" && rollout.Phase == RolloutApplying
@@ -194,7 +209,7 @@ func GradeCronJobWithJobs(cj *batchv1.CronJob, selectedJobs []*batchv1.Job, pods
 	base := verdictGrade(Workload(cj, now))
 	var worst *WorkloadGrade
 	for _, j := range selectedJobs {
-		if j == nil || base.Reason == "Suspended" && j.Status.Active == 0 {
+		if j == nil || j.Status.Active == 0 && (base.Reason == "Suspended" || laterRunSucceeded(cj, j)) {
 			continue
 		}
 		jg := GradeWorkloadWithPods(j, podsByJob[j.UID], now)
@@ -210,6 +225,14 @@ func GradeCronJobWithJobs(cj *batchv1.CronJob, selectedJobs []*batchv1.Job, pods
 		return *worst
 	}
 	return base
+}
+
+// laterRunSucceeded reports whether a run scheduled after job succeeded, which
+// history limits can leave as the only trace of a newer Job.
+func laterRunSucceeded(cj *batchv1.CronJob, job *batchv1.Job) bool {
+	scheduled, succeeded := cj.Status.LastScheduleTime, cj.Status.LastSuccessfulTime
+	return scheduled != nil && succeeded != nil &&
+		scheduled.After(job.CreationTimestamp.Time) && !succeeded.Before(scheduled)
 }
 
 // fatalPodReason returns the failure of the first failing Pod by name, or "".
