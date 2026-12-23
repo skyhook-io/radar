@@ -77,8 +77,8 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
   const keepsExisting = data.spec?.updatePolicy === 'IfNotExists'
   const whenSourceIsGone = source?.type === 'secret'
     ? isPushedOnce(data)
-      ? ' Once the source Secret is gone, operator 2.4.1 or newer does the same at the next requested sync or change to this PushSecret.'
-      : ' Operator 2.4.1 or newer does the same when the source Secret is gone.'
+      ? ' Once the source Secret is gone, operator 2.4.1 or newer also asks for removal at the next requested sync or change to this PushSecret.'
+      : ' Operator 2.4.1 or newer also asks for removal when the source Secret is gone.'
     : source?.type === 'selector' ? ' If no Secret matches the labels at the next sync, the entries stay, and deleting this PushSecret no longer removes them.' : ''
 
   return (
@@ -136,7 +136,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
             ? "IfNotExists: writes an entry only if the provider doesn't have it yet. Later changes to the source don't update it."
             : "Replace: overwrites entries that already exist in the provider. Some providers refuse entries that the operator didn't create."} />
           <Property label="Deletion Policy" value={data.spec?.deletionPolicy === 'Delete'
-            ? `Delete: the operator asks the provider to remove recorded entries, even ones that were there before, when this PushSecret is deleted or no longer produces them; some providers keep entries the operator didn't create.${whenSourceIsGone}`
+            ? `Delete: the operator asks the provider to remove recorded entries, even ones older than this PushSecret, when this PushSecret is deleted or no longer produces them; some providers keep entries the operator didn't create.${whenSourceIsGone}`
             : 'None: pushed entries stay in the provider when this PushSecret or its source is deleted'} />
         </PropertyList>
       </Section>

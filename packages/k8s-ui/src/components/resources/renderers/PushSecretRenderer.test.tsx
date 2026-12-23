@@ -80,14 +80,14 @@ describe('PushSecretRenderer', () => {
     expect(defaults).toContain('None: pushed entries stay in the provider when this PushSecret or its source is deleted')
     const other = text(pushSecret({ spec: { updatePolicy: 'IfNotExists', deletionPolicy: 'Delete' } }))
     expect(other).toContain('IfNotExists: writes an entry only if')
-    expect(other).toContain('Delete: the operator asks the provider to remove recorded entries, even ones that were there before')
+    expect(other).toContain('Delete: the operator asks the provider to remove recorded entries, even ones older than this PushSecret, when')
   })
 
   it('says what a missing source does to entries under Delete, per kind of source', () => {
     const page = (spec: any) => text(pushSecret({ spec: { deletionPolicy: 'Delete', ...spec } }))
-    expect(page({})).toContain('Operator 2.4.1 or newer does the same when the source Secret is gone.')
-    expect(page({ refreshInterval: '0s' })).toContain('Once the source Secret is gone, operator 2.4.1 or newer does the same at the next requested sync')
-    expect(page({ selector: { secret: { selector: { matchLabels: { team: 'shop' } } } } })).toContain('the entries stay, and deleting this PushSecret no longer removes them.')
+    expect(page({})).toContain('Operator 2.4.1 or newer also asks for removal when the source Secret is gone.')
+    expect(page({ refreshInterval: '0s' })).toContain('Once the source Secret is gone, operator 2.4.1 or newer also asks for removal at the next requested sync')
+    expect(page({ selector: { secret: { selector: { matchLabels: { team: 'shop' } } } } })).toContain('If no Secret matches the labels at the next sync, the entries stay, and deleting this PushSecret no longer removes them.')
     expect(page({ selector: { generatorRef: { kind: 'Password', name: 'gen' } } })).toMatch(/keep entries the operator didn(&#x27;|')t create\. Conditions/)
   })
 
