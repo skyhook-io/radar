@@ -4365,6 +4365,8 @@ export interface TopPodMetrics {
 export interface TopNodes {
   nodes: TopNodeMetrics[];
   sumCoverage?: NodePodSumCoverage;
+  /** Why the user may not read nodes. */
+  refused?: string;
 }
 
 // Fetch bulk metrics for pods (for CPU/Memory columns in resource table)
@@ -4406,9 +4408,15 @@ export function useTopNodeMetrics(options?: { enabled?: boolean; podSums?: boole
   return useQuery<TopNodes>({
     queryKey: ["top-node-metrics", podSums],
     queryFn: async () => {
-      return topNodesFrom(
-        await fetchJSON<TopNodesBody>(`/metrics/top/nodes${podSums ? "?coverage=1" : ""}`),
-      );
+      try {
+        return topNodesFrom(
+          await fetchJSON<TopNodesBody>(`/metrics/top/nodes${podSums ? "?coverage=1" : ""}`),
+        );
+      } catch (error) {
+        // An answer, not an error: an error would keep figures this user may no longer read.
+        if (isForbiddenError(error)) return { nodes: [], refused: (error as Error).message };
+        throw error;
+      }
     },
     enabled: options?.enabled ?? true,
     staleTime: 25000,

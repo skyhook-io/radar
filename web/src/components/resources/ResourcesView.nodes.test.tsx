@@ -22,13 +22,13 @@ const complete = { status: 'complete', scope: { type: 'all_namespaces' }, gaps: 
 const answer = { nodes: [{ name: 'n1', cpu: 1, memory: 1, podCount: 9, cpuRequest: 2, memoryRequest: 2, cpuAllocatable: 4, memoryAllocatable: 4 }], certainty: 'exact', podCoverage: complete }
 
 let requested: URL[]
-let refused: boolean
+let failure: number | undefined
 let root: ReturnType<typeof createRoot>
 let client: QueryClient
 
 beforeEach(() => {
   requested = []
-  refused = false
+  failure = undefined
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
   Element.prototype.scrollIntoView = vi.fn()
   root = createRoot(document.createElement('div'))
@@ -57,7 +57,7 @@ async function openNodes(features: Record<string, boolean>, pods: number, namesp
     ])
     if (url.pathname.endsWith('/capabilities')) return json({ workloadWrites: {}, features })
     if (url.pathname.endsWith('/resource-counts')) return json({ counts: { Pod: pods, Node: 1 }, coverage: { Pod: complete, Node: complete } })
-    if (url.pathname.endsWith('/metrics/top/nodes') && refused) return Promise.resolve(new Response('{"error":"insufficient permissions to list nodes"}', { status: 403 }))
+    if (url.pathname.endsWith('/metrics/top/nodes') && failure) return Promise.resolve(new Response(`{"error":"refused with ${failure}"}`, { status: failure }))
     if (url.pathname.endsWith('/metrics/top/nodes') && url.searchParams.get('coverage')) return json(answer)
     if (url.pathname.includes('/metrics/')) return json([])
     if (url.pathname.includes('/resources/')) return json({ items: [], coverage: complete })
@@ -99,13 +99,22 @@ it('does not make the Pods list pay for sums it does not show', async () => {
   expect((await openNodes({ topNodesCoverage: true }, 9, [], 'pods')).topNodes).toEqual([''])
 })
 
-it('drops the figures when a refresh is refused', async () => {
+it('drops the figures when a refresh is refused, until one succeeds', async () => {
+  const refresh = async (status?: number) => {
+    failure = status
+    await act(async () => { await client.refetchQueries({ queryKey: ['top-node-metrics'] }) })
+    await settle()
+  }
+  const loaded = { topNodeMetrics: answer.nodes, nodePodSumCoverage: { certainty: 'exact' }, nodeMetricsUnavailable: undefined }
+  const gone = { topNodeMetrics: [], nodePodSumCoverage: undefined, nodeMetricsUnavailable: expect.stringContaining('refused with 403') }
   await openNodes({ topNodesCoverage: true }, 9, [])
-  expect(table).toMatchObject({ topNodeMetrics: answer.nodes, nodePodSumCoverage: { certainty: 'exact' }, nodeMetricsUnavailable: undefined })
-
-  refused = true
-  await act(async () => { await client.refetchQueries({ queryKey: ['top-node-metrics'] }) })
-  await settle()
-  expect(table).toMatchObject({ topNodeMetrics: undefined, nodePodSumCoverage: undefined })
-  expect(table.nodeMetricsUnavailable).toContain('insufficient permissions to list nodes')
+  expect(table).toMatchObject(loaded)
+  await refresh(500)
+  expect(table).toMatchObject(loaded)
+  await refresh(403)
+  expect(table).toMatchObject(gone)
+  await refresh(500)
+  expect(table).toMatchObject(gone)
+  await refresh()
+  expect(table).toMatchObject(loaded)
 })

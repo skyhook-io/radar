@@ -337,11 +337,10 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // Metrics
   const { data: topPodMetrics } = useTopPodMetrics({ enabled: topPodMetricsEnabled, namespaces })
   const topNodes = useTopNodeMetrics({ enabled: topNodeMetricsEnabled, podSums: viewingNodes })
-  // A refused refresh leaves the last answer in the query, which this user may no longer read.
-  const topNodesAnswer = isForbiddenError(topNodes.error) ? undefined : topNodes.data
-  const nodeMetricsUnavailable = topNodes.isError && !topNodesAnswer && !isStillLoadingError(topNodes.error)
-    ? `Radar could not load node metrics: ${topNodes.error.message}`
-    : undefined
+  const topNodesFailure = topNodes.data
+    ? topNodes.data.refused
+    : topNodes.isError && !isStillLoadingError(topNodes.error) ? topNodes.error.message : undefined
+  const nodeMetricsUnavailable = topNodesFailure && `Radar could not load node metrics: ${topNodesFailure}`
 
   // An ExternalSecret names a store; only the store says which backend it reads
   // from. Two list calls per page beat one lookup per row, and the column shows
@@ -459,8 +458,8 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       onSelectedKindChange={setSelectedKind}
       sidebarCategoryWorkspaces={sidebarCategoryWorkspaces}
       topPodMetrics={topPodMetrics}
-      topNodeMetrics={topNodesAnswer?.nodes}
-      nodePodSumCoverage={topNodesAnswer?.sumCoverage}
+      topNodeMetrics={topNodes.data?.nodes}
+      nodePodSumCoverage={topNodes.data?.sumCoverage}
       nodeMetricsUnavailable={nodeMetricsUnavailable}
       certExpiry={certExpiry}
       storeProviders={storeProviders}
