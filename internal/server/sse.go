@@ -496,6 +496,11 @@ func streamsChangeFrame(change k8s.ResourceChange) bool {
 		return true
 	case change.Operation == "add":
 		return change.Kind == "Pod" || gitopsChangeGroups[change.Group]
+	case change.Operation == "update":
+		// Their open pages show resize steps and error messages that no diff
+		// covers. Adding those to the claim diff would put a timeline row on
+		// every retry.
+		return change.Kind == "PersistentVolumeClaim" || change.Kind == "PersistentVolume"
 	}
 	return false
 }

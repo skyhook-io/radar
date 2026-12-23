@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo, type ReactNode } from 'react'
 import { Search } from 'lucide-react'
-import { Input } from '@skyhook-io/k8s-ui'
+import { Input, naturalSort } from '@skyhook-io/k8s-ui'
 
 export function LargeClusterNamespacePicker({ namespaces, error, onSelect, ranked = false, renderMeta }: {
   namespaces: { name: string }[] | undefined
@@ -22,7 +22,7 @@ export function LargeClusterNamespacePicker({ namespaces, error, onSelect, ranke
   const sorted = useMemo(() => {
     if (!namespaces) return []
     if (ranked) return namespaces
-    return [...namespaces].sort((a, b) => a.name.localeCompare(b.name))
+    return naturalSort(namespaces, (ns) => ns.name)
   }, [namespaces, ranked])
 
   const filtered = useMemo(() => {

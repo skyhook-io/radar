@@ -716,6 +716,8 @@ export function exposureGapSentence(gaps: VulnerabilityGap[] | undefined): strin
     let where = ''
     if (ns?.extent === 'unknown') where = ' in some namespaces'
     else if (ns && ns.extent === undefined) where = ` in ${ns.count} ${ns.count === 1 ? 'namespace' : 'namespaces'}`
+    // A ListenerSet gap names the workloads' namespaces, not the ListenerSet's.
+    if (where && g.kinds?.names?.some((k) => k.kind === 'ListenerSet')) where = ` used by routes to workloads${where}`
     return `${kinds}${where}`
   }))])
   // user_forbidden: route kinds the caller can't read for these workloads' namespaces.
