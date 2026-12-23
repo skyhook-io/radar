@@ -126,7 +126,7 @@ function findCondition(conditions: any[], type: string): any {
 function getFailingStatus(resource: any, conditions: any[], phase: string): GenericStatus | null {
   const paused = findCondition(conditions, 'Paused')
   const pausedByUser = paused?.status === 'True' && paused.reason === 'PausedByUser'
-    && ['ReadinessGatesNotReady', 'ContainersNotReady'].includes(findCondition(conditions, 'Ready')?.reason)
+    && findCondition(conditions, 'Ready')?.reason === 'ReadinessGatesNotReady'
   const suspended = pausedByUser || resource?.spec?.suspend === true
   let healthySignal = HEALTHY_PHASES.has(phase)
   // Kept as a fallback: a failure further down says more than "not done yet".

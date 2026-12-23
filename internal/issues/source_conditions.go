@@ -948,8 +948,8 @@ func toString(v any) string {
 	}
 }
 
-// isTransientCRDCondition reports whether a False Ready/Available condition on
-// a CRD object should be suppressed as in-flight rather than emitted as a
+// isTransientCRDCondition reports whether a failing condition on a CRD object
+// should be suppressed as in-flight rather than emitted as a
 // failure. Three independent signals, any of which means "not a real problem":
 //
 //  1. The condition reason is in-progress per conditions.IsInProgressForIssues
@@ -960,7 +960,8 @@ func toString(v any) string {
 //     diverges from the health-display transient set.
 //  2. spec.suspend == true — the object is intentionally paused (Flux
 //     Kustomization/HelmRelease, Argo with suspend, suspended CronJob-style
-//     CRDs); a paused object reporting not-Ready is expected.
+//     CRDs), or a user paused its VM; a paused object reporting not-Ready is
+//     expected.
 //  3. status.observedGeneration < metadata.generation — the controller has not
 //     yet reconciled the current spec, so the stale condition reflects the old
 //     generation, not the live state.
