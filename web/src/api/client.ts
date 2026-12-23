@@ -1066,6 +1066,9 @@ export function useResourceIssues(
   rootObservation?: string,
 ) {
   const clusterScoped = !namespace;
+  // Each of these reads scans the whole cluster, so only a kind that rarely
+  // changes gets one per change.
+  const followsChanges = !clusterScoped || (kind === "persistentvolumes" && !group);
   const pathNs = clusterScoped ? "_" : encodeURIComponent(namespace);
   const params = new URLSearchParams();
   if (group) params.set("group", group);
@@ -1104,7 +1107,7 @@ export function useResourceIssues(
       prior.rootObservation = rootObservation;
       return;
     }
-    if (clusterScoped || !enabled || !kind || !name || query.error instanceof RadarFeatureUnsupportedError ||
+    if (!followsChanges || !enabled || !kind || !name || query.error instanceof RadarFeatureUnsupportedError ||
       rootObservation === undefined || prior.rootObservation === rootObservation) return;
 
     // Keep the rootObservation out of the query key, and bound Compose requests even
@@ -1117,7 +1120,7 @@ export function useResourceIssues(
         refetchType: focusManager.isFocused() ? 'active' : 'none' });
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [identity, rootObservation, enabled, kind, name, clusterScoped, queryClient, query.error, query.dataUpdatedAt, queryKey]);
+  }, [identity, rootObservation, enabled, kind, name, followsChanges, queryClient, query.error, query.dataUpdatedAt, queryKey]);
   return query;
 }
 

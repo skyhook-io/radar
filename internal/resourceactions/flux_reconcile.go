@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -87,17 +85,9 @@ func buildFluxReconcileAction(e *Engine, fk gitops.FluxKindEntry) (ActionDefinit
 			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to hash target spec", err)
 		}
 
-		var priorRequestedAt string
-		rawAnn, found, err := unstructured.NestedFieldNoCopy(live.Object, fluxReconcileAnnotationPath...)
+		priorRequestedAt, err := readRequestAnnotation(live, fluxReconcileAnnotationPath, targetDesc)
 		if err != nil {
-			return nil, ErrActionNotApplicable(targetDesc+" has an unreadable "+ptr+" annotation", err)
-		}
-		if found && rawAnn != nil {
-			prev, ok := rawAnn.(string)
-			if !ok {
-				return nil, ErrActionNotApplicable(targetDesc+" has an unreadable "+ptr+" annotation", fmt.Errorf("expected string, got %T", rawAnn))
-			}
-			priorRequestedAt = prev
+			return nil, err
 		}
 
 		target := pkgactions.ResolvedTarget{
@@ -123,7 +113,7 @@ func buildFluxReconcileAction(e *Engine, fk gitops.FluxKindEntry) (ActionDefinit
 			Changes: []pkgactions.Change{{
 				Object:     objRef,
 				ChangeType: pkgactions.ChangeTypeUpdate,
-				Deltas:     []pkgactions.Delta{{Path: ptr, Before: nil, After: "<generated-at-execute>"}},
+				Deltas:     []pkgactions.Delta{{Path: ptr, Before: nil, After: generatedAtExecute}},
 			}},
 			Preconditions: []Precondition{{
 				Object:          objRef,
@@ -145,7 +135,7 @@ func buildFluxReconcileAction(e *Engine, fk gitops.FluxKindEntry) (ActionDefinit
 	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, _ string, pres []Precondition, _ string) (*ExecuteResult, error) {
 		st := prepared.State.(preparedFluxReconcileState)
 		pre := pres[0]
-		requestedAt := nextFluxReconcileTimestamp(call.Now, st.priorRequestedAt)
+		requestedAt := nextRequestTimestamp(call.Now, st.priorRequestedAt)
 		patch := gitops.FluxReconcilePatch(requestedAt)
 		meta := patch["metadata"].(map[string]any)
 		meta["uid"] = pre.UID
@@ -161,7 +151,7 @@ func buildFluxReconcileAction(e *Engine, fk gitops.FluxKindEntry) (ActionDefinit
 		if err != nil {
 			return nil, ClassifyRVGuardedWriteError(err, targetDesc)
 		}
-		if !confirmFluxReconcileStored(updated, st.targetUID, requestedAt) {
+		if !confirmRequestAnnotationStored(updated, fluxReconcileAnnotationPath, st.targetUID, requestedAt) {
 			return nil, ErrDispatchUnknown("Kubernetes accepted the write for "+targetDesc+" but did not confirm the expected reconcile request annotation", nil)
 		}
 		return &ExecuteResult{
@@ -171,20 +161,4 @@ func buildFluxReconcileAction(e *Engine, fk gitops.FluxKindEntry) (ActionDefinit
 	}
 
 	return def, nil
-}
-
-func nextFluxReconcileTimestamp(now time.Time, prior string) string {
-	ts := now.UTC().Format(time.RFC3339Nano)
-	if ts == prior {
-		ts = now.UTC().Add(time.Nanosecond).Format(time.RFC3339Nano)
-	}
-	return ts
-}
-
-func confirmFluxReconcileStored(updated *unstructured.Unstructured, expectedUID, wantRequestedAt string) bool {
-	if updated == nil || string(updated.GetUID()) != expectedUID {
-		return false
-	}
-	got, found, err := unstructured.NestedString(updated.Object, fluxReconcileAnnotationPath...)
-	return err == nil && found && got == wantRequestedAt
 }
