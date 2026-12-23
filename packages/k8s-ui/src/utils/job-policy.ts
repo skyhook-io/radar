@@ -67,15 +67,15 @@ export function describeJobSuccessRules(jobSpec: any): string[] {
 
 function describeExitCodes({ operator, values = [], containerName }: { operator: string; values?: number[]; containerName?: string }): string {
   const list = values.length > 1 ? `${values.slice(0, -1).join(', ')} or ${values[values.length - 1]}` : String(values[0])
-  const codes = operator === 'NotIn' ? `Any non-zero exit code except ${list}` : `Exit code ${list}`
-  return containerName ? `${codes} (${containerName})` : codes
+  const container = containerName ? ` in ${containerName}` : ''
+  return operator === 'NotIn' ? `Any non-zero exit code${container} except ${list}` : `Exit code ${list}${container}`
 }
 
 function describePodConditions(conditions: { type: string; status?: string }[]): string {
   return conditions
     .map(({ type, status }) => {
       const expected = status || 'True'
-      return type === 'DisruptionTarget' && expected === 'True' ? 'Pod evicted or preempted' : `Pod condition ${type} is ${expected}`
+      return type === 'DisruptionTarget' && expected === 'True' ? 'Pod disrupted, such as drained or preempted' : `Pod condition ${type} is ${expected}`
     })
     .join(' or ')
 }

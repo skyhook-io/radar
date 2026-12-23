@@ -34,13 +34,13 @@ describe('describePodFailureRules', () => {
   it('describes each rule in order', () => {
     expect(describePodFailureRules({ podFailurePolicy: { rules: [
       { action: 'FailJob', name: 'bad-config', onExitCodes: { containerName: 'main', operator: 'In', values: [1, 2, 42] } },
-      { action: 'FailIndex', onExitCodes: { operator: 'NotIn', values: [5] } },
+      { action: 'FailIndex', onExitCodes: { containerName: 'sidecar', operator: 'NotIn', values: [5] } },
       { action: 'Ignore', onPodConditions: [{ type: 'DisruptionTarget', status: 'True' }] },
       { action: 'Count', onPodConditions: [{ type: 'ConfigIssue', status: '' }, { type: 'Ready', status: 'False' }] },
     ] } })).toEqual([
-      'bad-config: Exit code 1, 2 or 42 (main) → fail the whole Job',
-      'Any non-zero exit code except 5 → fail this index, no retry',
-      'Pod evicted or preempted → retry, not counted',
+      'bad-config: Exit code 1, 2 or 42 in main → fail the whole Job',
+      'Any non-zero exit code in sidecar except 5 → fail this index, no retry',
+      'Pod disrupted, such as drained or preempted → retry, not counted',
       'Pod condition ConfigIssue is True or Pod condition Ready is False → count toward the limit',
     ])
     expect(describePodFailureRules({})).toEqual([])
