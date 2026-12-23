@@ -2319,7 +2319,7 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 		if len(ref.through) > 0 {
 			message := "Via "
 			if !ref.direct {
-				message = "Not tested here: attached only through "
+				message = "Not tested here, only via "
 			}
 			message += countOf(len(ref.through), "ListenerSet") + ". The route's parentRefs name " + listSome(ref.through, 5) + "."
 			if !ref.direct {

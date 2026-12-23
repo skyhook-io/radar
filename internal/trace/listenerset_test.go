@@ -257,7 +257,7 @@ func TestGatewayVerdictCountsOnlyDirectRoutesAsUntested(t *testing.T) {
 		note    string
 		verdict string
 	}{
-		{"only through a ListenerSet", []any{throughSet("extra")}, "Not tested here: attached only through 1 ListenerSet. ", VerdictHealthy},
+		{"only through a ListenerSet", []any{throughSet("extra")}, "Not tested here, only via 1 ListenerSet. ", VerdictHealthy},
 		{"both", []any{gateway, throughSet("extra")}, "Via 1 ListenerSet. ", VerdictUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -267,9 +267,11 @@ func TestGatewayVerdictCountsOnlyDirectRoutesAsUntested(t *testing.T) {
 				t.Fatalf("downstream = %+v", tr.Downstream)
 			}
 			route := &tr.Downstream[1]
-			if f := findingByCode(route.Findings, "route:via-listenerset"); f == nil || !strings.HasPrefix(f.Message, tc.note) {
-				t.Errorf("route findings = %+v, want a note starting %q", route.Findings, tc.note)
+			f := findingByCode(route.Findings, "route:via-listenerset")
+			if f == nil || !strings.HasPrefix(f.Message, tc.note) {
+				t.Fatalf("route findings = %+v, want a note starting %q", route.Findings, tc.note)
 			}
+			assertShortOpening(t, f)
 			tr.Downstream[0].Probes = []probe.Result{{Layer: probe.LayerHTTP, Path: probe.PathData, Port: 80, OK: true, Tone: probe.ToneHealthy, Detail: "HTTP 200"}}
 			route.Probes = probeHop(context.Background(), route, probe.VantageInCluster, nil, "/")
 			computeCoverage(tr)
