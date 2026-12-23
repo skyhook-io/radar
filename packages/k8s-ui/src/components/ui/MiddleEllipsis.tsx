@@ -123,11 +123,15 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
       // settles — the wrong truncation then sticks. Divide out the cumulative
       // ancestor scaleX to recover the unscaled (still subpixel) layout width.
       // With no transform the scale is 1 and this is a no-op, so the just-fits
-      // subpixel precision noted above is preserved. CSS zoom, which Radar
-      // Desktop uses on Windows, scales the same width.
-      const scaleX = cumulativeScaleX(node) * (node.currentCSSZoom ?? 1)
+      // subpixel precision noted above is preserved.
+      const scaleX = cumulativeScaleX(node)
       const width = scaleX > 0 ? rawWidth / scaleX : rawWidth
       const cs = window.getComputedStyle(node)
+      // CSS zoom (Radar Desktop on Windows) scales the width but not the computed
+      // font size. Measure at the zoomed size: dividing the width instead leaves
+      // names that fit up to 0.4px too wide, since glyph widths don't scale evenly.
+      const zoom = node.currentCSSZoom ?? 1
+      const fontSize = zoom === 1 ? cs.fontSize : `${parseFloat(cs.fontSize) * zoom}px`
       // Include fontStyle in the shorthand so italic faces measure correctly.
       // Reset to the default before assigning on the shared context: if the
       // assignment silently fails (malformed family quoting, exotic computed
@@ -136,8 +140,8 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
       // stayed at the default when we didn't ask for it, bail to full-text
       // render (clipped by overflow:hidden) rather than over-truncate.
       ctx.font = '10px sans-serif'
-      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
-      if (ctx.font === '10px sans-serif' && cs.fontSize !== '10px') {
+      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${fontSize} ${cs.fontFamily}`
+      if (ctx.font === '10px sans-serif' && fontSize !== '10px') {
         setDisplay(text)
         return
       }

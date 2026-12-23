@@ -179,14 +179,17 @@ describe('MiddleEllipsis shared resources', () => {
   it.each([
     { zoom: 0.8, width: 100, shown: 'ten-chars!' },
     { zoom: 0.8, width: 90, shown: 'ten-…ars!' },
+    { zoom: 1.5, width: 100, shown: 'ten-chars!' },
     { zoom: 1.5, width: 90, shown: 'ten-…ars!' },
-  ])('fits text to the unzoomed width: $width px at CSS zoom $zoom', async ({ zoom, width, shown }) => {
-    HTMLCanvasElement.prototype.getContext = vi.fn(() => makeMockCtx()) as unknown as typeof HTMLCanvasElement.prototype.getContext
+  ])('measures text at the zoomed size: $width px at CSS zoom $zoom', async ({ zoom, width, shown }) => {
+    const ctx = { font: '', measureText: (s: string) => ({ width: (s.length * parseFloat(ctx.font.match(/([\d.]+)px/)![1])) }) }
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: width * zoom } as DOMRect)
     Object.defineProperty(HTMLElement.prototype, 'currentCSSZoom', { configurable: true, get: () => zoom })
     try {
       const { MiddleEllipsis } = await import('./MiddleEllipsis')
       host = document.createElement('div')
+      host.style.font = '10px Inter'
       document.body.appendChild(host)
       root = createRoot(host)
       act(() => root!.render(<MiddleEllipsis text="ten-chars!" />))
