@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CapabilitiesProvider } from '../../../contexts/CapabilitiesContext'
@@ -20,6 +20,10 @@ const deployment = {
   metadata: { namespace: 'shop', name: 'api', uid: 'dep-1' },
   spec: { replicas: 2 },
   status: { replicas: 2, readyReplicas: 2, availableReplicas: 2, updatedReplicas: 2 },
+}
+
+function Search() {
+  return <output>{useLocation().search}</output>
 }
 
 const writes = (deployments: boolean) => ({ deployments, daemonSets: false, statefulSets: false, rollouts: false })
@@ -53,6 +57,7 @@ async function render(canPatchInNamespace: boolean, reason?: 'radar_ceiling' | '
         <CapabilitiesProvider>
           <MemoryRouter>
             <WorkloadRenderer kind="deployments" data={deployment} />
+            <Search />
           </MemoryRouter>
         </CapabilitiesProvider>
       </QueryClientProvider>,
@@ -85,4 +90,11 @@ describe('WorkloadRenderer Scale', () => {
     expect(scaleButton()?.disabled).toBe(true)
     expect(scaleButton()?.getAttribute('aria-label')).toBe("Can't scale: Not enabled for Radar on this cluster: needs operate in shop.")
   })
+})
+
+it('links View Pods to the workload and its namespace', async () => {
+  await render(false)
+  await act(async () => [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('View Pods'))!.click())
+  const params = new URLSearchParams(host.querySelector('output')!.textContent!)
+  expect(Object.fromEntries(params)).toEqual({ ownerGroup: 'apps', ownerKind: 'Deployment', ownerName: 'api', ownerNamespace: 'shop', namespace: 'shop' })
 })

@@ -1117,6 +1117,25 @@ export interface HPAMetricSummary {
   current?: string
   target?: string
   status: string
+  /** Resource metrics: the target beside the scale target's pod requests and limits. Absent from older Radar. */
+  sizing?: HPAMetricSizing
+}
+
+/** One pod's effective requests and limits. Per pod for a Resource metric, for `container` alone for a ContainerResource metric. */
+export interface HPAMetricSizing {
+  /** The scale target's newest live pod, or its pod template when it has no live pod. */
+  source: 'pod' | 'template'
+  container?: string
+  /** Absent when nothing sets a request, or when only some containers do and the total is unknown (requestPartial). Same for limit. */
+  request?: string
+  requestPartial?: boolean
+  limit?: string
+  limitPartial?: boolean
+  /** A percentage target is rounded. Absent when it has no request to apply to. */
+  targetAmount?: string
+  requestMultiple?: number
+  /** Absent also when the limit is unknown. */
+  targetAtOrAboveLimit?: boolean
 }
 
 /** Current findings from one bounded local inventory, independent of parent health.
