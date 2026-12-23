@@ -100,12 +100,12 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
   if (pause.scaleIn && pause.scaleOut) {
     return {
       title: 'Scale-in/out paused',
-      message: `KEDA neither adds nor removes replicas in response to load, and triggers can't start Pods from 0. It can still raise the workload to its minimum, but not from 0 while a trigger is active. ${resumeStep(data)}`,
+      message: `KEDA neither adds nor removes replicas in response to load, and triggers can't start Pods from 0. It can still raise the workload to its minimum, but not from 0 while a trigger is active or when idleReplicaCount is set. ${resumeStep(data)}`,
     }
   }
   return pause.scaleIn
     ? { title: 'Scale-in paused', message: `KEDA can add replicas but won't remove them in response to load. ${resumeStep(data)}` }
-    : { title: 'Scale-out paused', message: `KEDA can remove replicas but won't add them in response to load, and triggers can't start Pods from 0. It can still raise the workload to its minimum, but not from 0 while a trigger is active. ${resumeStep(data)}` }
+    : { title: 'Scale-out paused', message: `KEDA can remove replicas but won't add them in response to load, and triggers can't start Pods from 0. It can still raise the workload to its minimum, but not from 0 while a trigger is active or when idleReplicaCount is set. ${resumeStep(data)}` }
 }
 
 /** Explains a ScaledObject's or ScaledJob's pause state. Renders nothing when there is none. */
