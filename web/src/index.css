@@ -167,16 +167,18 @@ body {
 }
 
 /* The Windows desktop app draws its own title bar above the app shell
-   (desktop/WindowsTitleBar.tsx); the shell gives up that height. */
+   (desktop/WindowsTitleBar.tsx); the shell gives up that height. It zooms by
+   scaling the body, which scales vh too, so the window's height is divided
+   back out. */
 html.radar-custom-titlebar body {
   overflow: hidden;
 }
 html.radar-custom-titlebar #radar {
   margin-top: var(--radar-titlebar-h);
-  height: calc(100vh - var(--radar-titlebar-h));
+  height: calc(100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h));
 }
 html.radar-custom-titlebar #radar .h-screen {
-  height: calc(100vh - var(--radar-titlebar-h));
+  height: calc(100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h));
 }
 /* Full-window overlays (dialogs, fullscreen views) start below the title bar
    so their own top controls stay reachable. */
