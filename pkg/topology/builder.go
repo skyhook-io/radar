@@ -5689,7 +5689,7 @@ func hpaNodeHealth(hpa *autoscalingv2.HorizontalPodAutoscaler) HealthStatus {
 	case hpadiag.StateLimitedMax, hpadiag.StateMetricsIncomplete:
 		return StatusDegraded
 	case hpadiag.StateLimitedMin, hpadiag.StateScaledToZero, hpadiag.StateDisabled,
-		hpadiag.StatePinned, hpadiag.StateStabilized:
+		hpadiag.StatePinned, hpadiag.StateStabilized, hpadiag.StateScaleUpStabilized:
 		// neutral is this vocabulary's "intentional/idle" (types.go), and the
 		// shipped TS mapping puts exactly these states there.
 		return StatusNeutral

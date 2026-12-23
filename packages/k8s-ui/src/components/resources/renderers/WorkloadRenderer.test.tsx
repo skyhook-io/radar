@@ -255,6 +255,33 @@ describe('WorkloadRenderer', () => {
     expect(html).toContain('px-2 py-1.5')
   })
 
+  it('does not say an HPA wants more when its latest recommendation may be below the maximum', () => {
+    const summary = 'HPA is capped at maxReplicas=5, following the highest recommendation in its scale-down stabilization window'
+    const html = renderToString(
+      <WorkloadRenderer
+        kind="deployments"
+        data={deployment}
+        onScale={async () => {}}
+        scaleBlockedBy={[{ kind: 'HorizontalPodAutoscaler', namespace: 'prod', name: 'api' }]}
+        scalerDiagnostics={[
+          {
+            ref: { kind: 'HorizontalPodAutoscaler', namespace: 'prod', name: 'api' },
+            diagnosis: {
+              state: 'limited_max',
+              summary,
+              target: { kind: 'Deployment', name: 'api' },
+              bounds: { min: 2, max: 5, current: 5, desired: 5 },
+              reasons: [{ id: 'limited_max', message: 'HPA is capped at maxReplicas=5' }, { id: 'scale_down_stabilized', message: 'waiting' }],
+            },
+          },
+        ]}
+      />,
+    )
+
+    expect(html).toContain(summary)
+    expect(html).not.toContain('Wants more')
+  })
+
   it('uses compact missing-metrics copy in workload autoscaler context', () => {
     const html = renderToString(
       <WorkloadRenderer
