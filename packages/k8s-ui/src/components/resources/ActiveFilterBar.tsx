@@ -91,7 +91,7 @@ export function ActiveFilterBar({
           </button>
         )
         return valueless
-          ? <Tooltip key={key} content={`No row in this list has a value to filter on for “${columnName(key)}”, so ${exclude ? 'this hides nothing' : 'no row matches'}.`}>{chip}</Tooltip>
+          ? <Tooltip key={key} content={`This list has nothing to filter on for “${columnName(key)}”, so ${exclude ? 'this hides nothing' : 'no row matches'}.`}>{chip}</Tooltip>
           : chip
       })}
       {unreadableFilters.length > 0 && (

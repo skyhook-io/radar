@@ -4389,7 +4389,7 @@ export function ResourcesView({
 
   // Column filter helpers
   const clearColumnFilter = useCallback((key: string) => {
-    setOpenColumnFilter(null)
+    setOpenColumnFilter(open => open === key ? null : open)
     setColumnFilters(prev => {
       const next = { ...prev }
       delete next[key]

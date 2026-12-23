@@ -202,12 +202,32 @@ it.each([
   expect(window.location.search).not.toContain('filters')
 })
 
-it('closes the column’s menu when its filter is cleared from the chip', () => {
+it.each(['Label team: web', 'Clear filters'])('closes the column’s menu when its filter is cleared with %s', text => {
   open(serializeColumnFilters({ 'label:team': ['web'] }))
   click(host!.querySelector<HTMLElement>('th[data-column-key="label:team"] [data-column-filter-trigger]')!)
-  click(button('Label team: web')!)
+  click(button(text)!)
   expect(rows()).toHaveLength(3)
   expect(headers()).not.toContain('label:team')
+})
+
+it('leaves another column’s menu open when a filter is cleared', () => {
+  open(serializeColumnFilters({ namespace: ['a'], 'label:team': ['web'] }))
+  click(host!.querySelector<HTMLElement>('th[data-column-key="label:team"] [data-column-filter-trigger]')!)
+  click(button('namespace: a')!)
+  expect(host!.querySelector('th[data-column-key="label:team"]')!.textContent).toContain('Include')
+})
+
+it.each([
+  ['bogus:x', 'This list has nothing to filter on for “bogus”, so no row matches.'],
+  ['bogus:exclude:x', 'This list has nothing to filter on for “bogus”, so this hides nothing.'],
+])('gives the reason in the chip’s tooltip: %s', (filters, reason) => {
+  vi.useFakeTimers()
+  try {
+    open(filters)
+    act(() => { button('nothing to filter on')!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(reason)
+  } finally { vi.useRealTimers() }
 })
 
 it('keeps the unreadable part of a link until it is dismissed or left', () => {
