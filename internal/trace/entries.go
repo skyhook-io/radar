@@ -2079,7 +2079,7 @@ func (p *routeParents) addGateway(id resourceid.Ref, listenerSet *unstructured.U
 	hop.Findings = append(hop.Findings, Finding{
 		Code:     "listenerset:attached",
 		Severity: SeverityInfo,
-		Message:  fmt.Sprintf("The route's parentRef names ListenerSet %s/%s, which adds listeners to this Gateway.", listenerSet.GetNamespace(), listenerSet.GetName()),
+		Message:  fmt.Sprintf("Via ListenerSet %s/%s, which the route's parentRef names. It adds listeners to this Gateway.", listenerSet.GetNamespace(), listenerSet.GetName()),
 	})
 	if unmatched {
 		hop.Findings = append(hop.Findings, Finding{
@@ -2306,7 +2306,7 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 			Findings: hopFindings(deps, ref.ResourceRef),
 		}
 		if len(ref.through) > 0 {
-			message := "Its parentRef names ListenerSet " + listSome(ref.through, 5) + ", which adds listeners to this Gateway."
+			message := "Via ListenerSet " + listSome(ref.through, 5) + ", which the route's parentRef names."
 			if !ref.direct {
 				message += " This trace tests the Gateway's own listeners, not the ListenerSet's."
 				if ref.Kind == "HTTPRoute" || ref.Kind == "GRPCRoute" {
