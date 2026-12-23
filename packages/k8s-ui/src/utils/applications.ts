@@ -1360,10 +1360,11 @@ function batchSignalForWorkload(workload: AppWorkload): BatchSignal | null {
     };
   }
   if ((batch.activeRuns ?? 0) > 0) {
+    const active = `${batch.activeRuns} active run${batch.activeRuns === 1 ? "" : "s"}`;
     return {
       tone: "sky",
-      label: `${batch.activeRuns} running`,
-      detail: `${name} currently has ${batch.activeRuns} active run${batch.activeRuns === 1 ? "" : "s"}.`,
+      label: active,
+      detail: `${name} currently has ${active}.`,
       workload,
     };
   }
@@ -1701,7 +1702,7 @@ function batchSignalRank(signal: BatchSignal): number {
     case "amber":
       return 5;
     case "sky":
-      return batch?.suspended && !batch.activeRuns ? 3 : 4;
+      return batch?.activeRuns || batch?.latestRunPhase === "Active" ? 4 : 3;
     case "emerald":
       return 2;
     default:
