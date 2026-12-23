@@ -51,6 +51,15 @@ function makeMockCtx(rejectFont?: (font: string) => boolean) {
   } as unknown as CanvasRenderingContext2D
 }
 
+// The ghost is as wide as its text at 10px per character; a wrapper is boxWidth
+// wide. scale stands for anything that enlarges both: zoom or a transform.
+function mockLayout(boxWidth: (el: Element) => number, scale = 1) {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const isGhost = this.getAttribute('aria-hidden') === 'true'
+    return { width: (isGhost ? this.textContent!.length * 10 : boxWidth(this)) * scale } as DOMRect
+  })
+}
+
 let root: Root | undefined
 let host: HTMLDivElement | undefined
 let origResizeObserver: typeof globalThis.ResizeObserver | undefined
@@ -84,10 +93,7 @@ describe('MiddleEllipsis shared resources', () => {
     HTMLCanvasElement.prototype.getContext = getContextSpy as unknown as typeof HTMLCanvasElement.prototype.getContext
 
     const widths = new WeakMap<Element, number>()
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const w = widths.get(this) ?? 60
-      return { width: w, height: 16, top: 0, left: 0, right: w, bottom: 16, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
-    })
+    mockLayout((el) => widths.get(el) ?? 60)
 
     const { MiddleEllipsis } = await import('./MiddleEllipsis')
 
@@ -144,9 +150,7 @@ describe('MiddleEllipsis shared resources', () => {
     const ctx = makeMockCtx((font) => font.includes('BrokenFont'))
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext
 
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
-      { width: 60, height: 16, top: 0, left: 0, right: 60, bottom: 16, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
-    )
+    mockLayout(() => 60)
 
     const { MiddleEllipsis } = await import('./MiddleEllipsis')
 
@@ -176,28 +180,33 @@ describe('MiddleEllipsis shared resources', () => {
     expect(wrappers[1].lastElementChild?.textContent).toBe('second-element-falls-back')
   })
 
-  it.each([
-    { zoom: 0.8, width: 100, shown: 'ten-chars!' },
-    { zoom: 0.8, width: 90, shown: 'ten-…ars!' },
-    { zoom: 1.5, width: 100, shown: 'ten-chars!' },
-    { zoom: 1.5, width: 90, shown: 'ten-…ars!' },
-  ])('measures text at the zoomed size: $width px at CSS zoom $zoom', async ({ zoom, width, shown }) => {
-    const ctx = { font: '', measureText: (s: string) => ({ width: (s.length * parseFloat(ctx.font.match(/([\d.]+)px/)![1])) }) }
+  it.each([0.5, 0.97, 1, 1.5])('fits text to its box when both are drawn at %s times their size', async (scale) => {
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => makeMockCtx()) as unknown as typeof HTMLCanvasElement.prototype.getContext
+    const widths = new WeakMap<Element, number>()
+    mockLayout((el) => widths.get(el) ?? 95, scale)
+    const { MiddleEllipsis } = await import('./MiddleEllipsis')
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    act(() => root!.render(<MiddleEllipsis text="ten-chars!" />))
+    const wrapper = host.querySelector('span')!
+    expect(wrapper.lastElementChild?.textContent).toBe('ten-…ars!')
+    widths.set(wrapper, 100)
+    act(() => MockResizeObserver.instances[0].trigger(wrapper))
+    expect(wrapper.lastElementChild?.textContent).toBe('ten-chars!')
+  })
+
+  it('shows a name in full when its box is exactly as wide, even if the canvas measures it wider', async () => {
+    const ctx = makeMockCtx()
+    ctx.measureText = (s: string) => ({ width: s.length * 10.02 }) as TextMetrics
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext
-    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: width * zoom } as DOMRect)
-    Object.defineProperty(HTMLElement.prototype, 'currentCSSZoom', { configurable: true, get: () => zoom })
-    try {
-      const { MiddleEllipsis } = await import('./MiddleEllipsis')
-      host = document.createElement('div')
-      host.style.font = '10px Inter'
-      document.body.appendChild(host)
-      root = createRoot(host)
-      act(() => root!.render(<MiddleEllipsis text="ten-chars!" />))
-      expect(host.querySelector('span > span:last-child')?.textContent).toBe(shown)
-    } finally {
-      rect.mockRestore()
-      delete (HTMLElement.prototype as { currentCSSZoom?: number }).currentCSSZoom
-    }
+    mockLayout(() => 100)
+    const { MiddleEllipsis } = await import('./MiddleEllipsis')
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    act(() => root!.render(<MiddleEllipsis text="ten-chars!" />))
+    expect(host.querySelector('span')?.lastElementChild?.textContent).toBe('ten-chars!')
   })
 
   it('unmounts cleanly when ResizeObserver omits unobserve (minimal test stubs)', async () => {
@@ -226,9 +235,7 @@ describe('MiddleEllipsis shared resources', () => {
       .mockReturnValue(makeMockCtx())
     HTMLCanvasElement.prototype.getContext = getContextSpy as unknown as typeof HTMLCanvasElement.prototype.getContext
 
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
-      { width: 60, height: 16, top: 0, left: 0, right: 60, bottom: 16, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
-    )
+    mockLayout(() => 60)
 
     const { MiddleEllipsis } = await import('./MiddleEllipsis')
 
@@ -257,10 +264,7 @@ describe('MiddleEllipsis shared resources', () => {
   it('isolates exceptions in one observer entry so sibling entries in the same batch still resize', async () => {
     HTMLCanvasElement.prototype.getContext = vi.fn(() => makeMockCtx()) as unknown as typeof HTMLCanvasElement.prototype.getContext
     const widths = new WeakMap<Element, number>()
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const w = widths.get(this) ?? 60
-      return { width: w, height: 16, top: 0, left: 0, right: w, bottom: 16, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
-    })
+    mockLayout((el) => widths.get(el) ?? 60)
     const errSpy = typeof reportError === 'function'
       ? vi.spyOn(globalThis, 'reportError').mockImplementation(() => {})
       : vi.spyOn(console, 'error').mockImplementation(() => {})

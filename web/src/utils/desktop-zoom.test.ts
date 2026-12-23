@@ -116,6 +116,13 @@ describe('installDesktopZoom', () => {
     expect(sessionStorage.getItem(ZOOM_KEY)).toBe('1')
   })
 
+  // 200% to 50% and 50% to 200% within one run.
+  it.each(['0.25', '4'])('restores %s times the zoom Desktop started at', (copy) => {
+    sessionStorage.setItem(ZOOM_KEY, copy)
+    installDesktopZoom()
+    expect(applied()).toEqual([copy, copy])
+  })
+
   it.each(['', 'abc', '0', '5'])('leaves the page alone when the tab holds %j', (copy) => {
     sessionStorage.setItem(ZOOM_KEY, copy)
     installDesktopZoom()

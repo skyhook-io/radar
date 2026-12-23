@@ -104,34 +104,28 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
       return
     }
 
+    const show = (next: string) => {
+      setDisplay(next)
+      const truncated = next !== text
+      if (truncated !== lastReportedTruncated.current) {
+        lastReportedTruncated.current = truncated
+        onTruncatedChange?.(truncated)
+      }
+    }
+
     const recompute = () => {
-      // Use subpixel width (`getBoundingClientRect`) rather than the
-      // pixel-rounded `clientWidth`. measureText returns subpixel widths,
-      // and when the full text is JUST under the available space — say
-      // ctx.measureText says 173.4px and clientWidth rounds to 173 — the
-      // integer comparison decides we don't fit and middle-truncates a
-      // name that visually would have rendered fine.
-      const rawWidth = node.getBoundingClientRect().width
-      if (rawWidth <= 0) return
-      // getBoundingClientRect() returns the *rendered* width, which a CSS
-      // transform on this node or any ancestor scales — e.g. the `scale()` in a
-      // menu/popup/dialog entry animation. Measuring during that animation
-      // compares a visually-shrunk container against unscaled canvas text
-      // (measureText is transform-independent) and middle-truncates a name that
-      // actually fits. Worse, a transform never changes the layout box, so the
-      // ResizeObserver below doesn't fire to re-measure once the animation
-      // settles — the wrong truncation then sticks. Divide out the cumulative
-      // ancestor scaleX to recover the unscaled (still subpixel) layout width.
-      // With no transform the scale is 1 and this is a no-op, so the just-fits
-      // subpixel precision noted above is preserved.
-      const scaleX = cumulativeScaleX(node)
-      const width = scaleX > 0 ? rawWidth / scaleX : rawWidth
+      const width = node.getBoundingClientRect().width
+      if (width <= 0) return
+      // The ghost is the full text as the browser laid it out, so it decides
+      // whether the text fits. A canvas width differs by a fraction of a pixel
+      // under browser zoom, display scaling or CSS zoom, and that is enough to
+      // shorten a name whose box is exactly as wide as the name.
+      const fullWidth = node.firstElementChild!.getBoundingClientRect().width
+      if (fullWidth <= width) {
+        show(text)
+        return
+      }
       const cs = window.getComputedStyle(node)
-      // CSS zoom (Radar Desktop on Windows) scales the width but not the computed
-      // font size. Measure at the zoomed size: dividing the width instead leaves
-      // names that fit up to 0.4px too wide, since glyph widths don't scale evenly.
-      const zoom = node.currentCSSZoom ?? 1
-      const fontSize = zoom === 1 ? cs.fontSize : `${parseFloat(cs.fontSize) * zoom}px`
       // Include fontStyle in the shorthand so italic faces measure correctly.
       // Reset to the default before assigning on the shared context: if the
       // assignment silently fails (malformed family quoting, exotic computed
@@ -140,18 +134,14 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
       // stayed at the default when we didn't ask for it, bail to full-text
       // render (clipped by overflow:hidden) rather than over-truncate.
       ctx.font = '10px sans-serif'
-      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${fontSize} ${cs.fontFamily}`
-      if (ctx.font === '10px sans-serif' && fontSize !== '10px') {
+      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+      if (ctx.font === '10px sans-serif' && cs.fontSize !== '10px') {
         setDisplay(text)
         return
       }
-      const next = fitMiddleTruncate(text, width, ctx)
-      setDisplay(next)
-      const truncated = next !== text
-      if (truncated !== lastReportedTruncated.current) {
-        lastReportedTruncated.current = truncated
-        onTruncatedChange?.(truncated)
-      }
+      // Both rects carry any zoom and any ancestor transform (a menu's scale()
+      // entry animation); the canvas knows neither, so convert with their ratio.
+      show(fitMiddleTruncate(text, width * (ctx.measureText(text).width / fullWidth), ctx))
     }
 
     recompute()
@@ -189,29 +179,6 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
       </span>
     </span>
   )
-}
-
-// Cumulative horizontal scale applied to `el` by CSS transforms on it and its
-// ancestors. Used to convert a transform-scaled getBoundingClientRect() width
-// back to the unscaled layout width, so a `scale()` entry animation on an
-// ancestor (menu/popup/dialog) can't make text middle-truncate when it would
-// otherwise fit. Reads the computed transform matrix's scaleX (`a`) at each
-// level — exact for the scale()/translate() animations this guards against
-// (no rotation, where `a` would fold in cos θ). Returns 1 when nothing in the
-// chain is transformed, making the caller a no-op in the common case.
-function cumulativeScaleX(el: HTMLElement | null): number {
-  let scale = 1
-  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
-    const t = window.getComputedStyle(cur).transform
-    if (t && t !== 'none') {
-      try {
-        scale *= new DOMMatrixReadOnly(t).a
-      } catch {
-        // Unparseable transform value — skip this level rather than throw.
-      }
-    }
-  }
-  return scale
 }
 
 // Binary-search the largest `n` such that `prefix(n) + … + suffix(n)` fits
