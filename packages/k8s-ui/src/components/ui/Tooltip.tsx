@@ -1,4 +1,4 @@
-import { Fragment, ReactNode, useState, useRef, useEffect, useCallback } from 'react'
+import { Fragment, type FocusEvent, ReactNode, useState, useRef, useEffect, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { clsx } from 'clsx'
 import { computeTooltipPosition } from './tooltip-position'
@@ -293,6 +293,11 @@ export function Tooltip({
 }
 
 /** Simple wrapper that adds tooltip to any element - use for quick migrations from title="" */
+/** onFocus for a trigger inside a clickable row: the click's own focus must not reopen the tooltip it just closed. */
+export function openTooltipOnKeyboardFocusOnly(event: FocusEvent<HTMLElement>) {
+  if (!event.currentTarget.matches(':focus-visible')) event.stopPropagation()
+}
+
 export function WithTooltip({
   tip,
   children,

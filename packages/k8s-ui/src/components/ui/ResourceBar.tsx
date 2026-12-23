@@ -1,6 +1,6 @@
 import { clsx } from 'clsx'
 import { type ReactNode } from 'react'
-import { Tooltip } from './Tooltip'
+import { openTooltipOnKeyboardFocusOnly, Tooltip } from './Tooltip'
 
 type ColorScheme = 'utilization' | 'count' | 'quiet'
 
@@ -101,7 +101,7 @@ export function ResourceBar({
     ) : (
       <div
         className={clsx('flex flex-col gap-0.5 min-w-0', tooltip && 'w-full', tooltipLabel && 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500')}
-        {...(tooltipLabel ? { tabIndex: 0, role: 'note', 'aria-label': tooltipLabel } : undefined)}
+        {...(tooltipLabel ? { tabIndex: 0, role: 'note', 'aria-label': tooltipLabel, onFocus: openTooltipOnKeyboardFocusOnly } : undefined)}
       >
         <div className="flex items-baseline justify-between gap-1">
           <span className="text-xs font-mono text-theme-text-secondary truncate">

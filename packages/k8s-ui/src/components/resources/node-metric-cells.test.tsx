@@ -57,7 +57,7 @@ describe('Nodes list usage bar', () => {
   it('gives the keyboard and screen readers what the tooltip says', () => {
     expect(usage(metrics, exact)).toMatch(/tabindex="0" role="note" aria-label="CPU used: 1000m \(25%\)\. Requested by Pods: 3000m \(75%\)\. Allocatable: 4000m\."/)
     expect(usage({ ...withoutPods, cpu: 0 }, unknown)).toMatch(/aria-label="CPU used: Unavailable\. Requested by Pods: Unavailable\. .*No usage reading from metrics-server\. .*permissions/)
-    expect(requested(metrics, exact)).toContain('aria-label="CPU: 3000m requested of 4000m allocatable"')
+    expect(requested(metrics, exact)).toContain('aria-label="CPU: 75%, 3000m requested of 4000m allocatable"')
   })
 
   it('names the reason when the list did not load', () => {

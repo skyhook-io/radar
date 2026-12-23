@@ -2,7 +2,7 @@ import type { NodePodSumCoverage, TopNodeMetrics } from '../../types'
 import { describeNodePodCoverage, formatExactRequestPercent } from '../../utils/node-requests'
 import { CertaintyGlyph } from '../facts/certainty'
 import { ResourceBar } from '../ui/ResourceBar'
-import { WithTooltip } from '../ui/Tooltip'
+import { openTooltipOnKeyboardFocusOnly, WithTooltip } from '../ui/Tooltip'
 import type { UsageLabel } from './column-content-width'
 
 /** What is known about the Nodes list's metrics as a whole. */
@@ -126,7 +126,7 @@ function NoneInScope({ of, note }: { of: string; note?: string }) {
   const title = `${of}: none observed in scope. ${note ?? ''}`
   return (
     <WithTooltip tip={title}>
-      <span tabIndex={0} role="note" aria-label={title} className="cursor-help text-xs text-theme-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500">{NONE_IN_SCOPE}</span>
+      <span tabIndex={0} role="note" aria-label={title} onFocus={openTooltipOnKeyboardFocusOnly} className="cursor-help text-xs text-theme-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500">{NONE_IN_SCOPE}</span>
     </WithTooltip>
   )
 }
@@ -151,7 +151,7 @@ export function NodeRequestedCell({ label, reading, format }: { label: string; r
   const title = `${format(requested.value)} requested${percent ? ` of ${format(allocatable)} allocatable` : ''}${requested.note ? `. ${requested.note}` : ''}`
   return (
     <WithTooltip tip={title}>
-      <span tabIndex={0} role="note" aria-label={`${label}: ${title}`} className="inline-flex min-w-0 items-baseline gap-1.5 font-mono tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500">
+      <span tabIndex={0} role="note" aria-label={`${label}: ${percent ? `${percent}, ` : ''}${title}`} onFocus={openTooltipOnKeyboardFocusOnly} className="inline-flex min-w-0 items-baseline gap-1.5 font-mono tabular-nums focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500">
         {percent && <span className="text-sm text-theme-text-secondary">{percent}</span>}
         <span className="text-[10px] text-theme-text-tertiary">{format(requested.value)}</span>
       </span>
