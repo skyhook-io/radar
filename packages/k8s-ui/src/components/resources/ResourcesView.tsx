@@ -393,9 +393,6 @@ const TAILWIND_WIDTH_TO_PX: Record<string, number> = {
   'w-72': 288, 'w-80': 320, 'w-96': 384,
 }
 
-// Shared, so a list with nothing unapplied doesn't re-filter its rows when a column is pinned or moved.
-const NO_COLUMNS: ReadonlySet<string> = new Set()
-
 const COMPARE_COLUMN_WIDTH = 36
 const COMPARE_COLUMN_STYLE: React.CSSProperties = {
   width: COMPARE_COLUMN_WIDTH,
@@ -6169,18 +6166,19 @@ export function ResourcesView({
 
   const isTrivyKind = selectedKind.group === TRIVY_GROUP
 
-  // Filters this list can't evaluate: not one of its filterable columns, and no
-  // row has a value to compare. Including by one would hide every row and
-  // excluding by it would hide none, so neither is applied.
+  // Filters this list can't evaluate: not a filterable column of the kind (shown,
+  // or replaced by printer columns, as Status is), and no row has a value to
+  // compare. Including by one would hide every row and excluding by it would hide
+  // none, so neither is applied.
   const notAppliedColumns = useMemo(() => {
     const cellFilterKind = getCellFilterKind(selectedKind.name, selectedKind.group)
-    const keys = Object.keys(columnFilters).filter(key => {
-      if (!columnFilters[key].length || !resources?.length || extraColumnsByKey.get(key)?.getFilterValue) return false
-      if (!SKIP_FILTER_COLUMNS.has(key) && !extraColumnsByKey.has(key) && allColumns.some(c => c.key === key)) return false
+    const kindColumns = getColumnsForKind(selectedKind.name, selectedKind.group)
+    return new Set(Object.keys(columnFilters).filter(key => {
+      if (!columnFilters[key].length || !resources || extraColumnsByKey.get(key)?.getFilterValue) return false
+      if (!SKIP_FILTER_COLUMNS.has(key) && !extraColumnsByKey.has(key) && kindColumns.some(c => c.key === key)) return false
       return !resources.some((r: any) => getDisplayFilterValue(r, key, cellFilterKind))
-    })
-    return keys.length ? new Set(keys) : NO_COLUMNS
-  }, [columnFilters, extraColumnsByKey, allColumns, resources, getDisplayFilterValue, selectedKind.name, selectedKind.group])
+    }))
+  }, [columnFilters, extraColumnsByKey, resources, getDisplayFilterValue, selectedKind.name, selectedKind.group])
 
   // Filter resources by search term, status, problems, and sort
   const { list: filteredResources, findings: findingsSearch } = useMemo((): { list: any[]; findings: TrivyFindingsSearch | null } => {
@@ -7468,6 +7466,14 @@ export function ResourcesView({
                 {/* Column list scrolls; the add-column footer stays pinned so
                     its input isn't pushed below the fold on kinds with many columns. */}
                 <div className="overflow-y-auto flex-1 min-h-0">
+                {filterOnlyColumnDefs.map(def => (
+                  <div key={customColumnKey(def)} className="px-3 py-1 flex items-center gap-2 text-xs text-theme-text-secondary">
+                    <span className="min-w-0 flex-1 break-words">{def.source === 'label' ? 'Label' : 'Annotation'} {def.path} is shown while its filter is on.</span>
+                    <button type="button" onClick={() => addCustomColumn(def)} className="shrink-0 text-theme-text-primary underline underline-offset-2">
+                      Keep column
+                    </button>
+                  </div>
+                ))}
                 <ColumnPickerList
                   columns={allColumns}
                   visibleColumns={pickerVisibleColumns}
@@ -7482,14 +7488,6 @@ export function ResourcesView({
                 </div>
                 {/* Add a label/annotation column */}
                 <div className="shrink-0 border-t border-theme-border pt-2 px-3 pb-1">
-                  {filterOnlyColumnDefs.map(def => (
-                    <div key={customColumnKey(def)} className="mb-2 flex items-center gap-2 text-xs text-theme-text-secondary">
-                      <span className="min-w-0 flex-1 break-words">{def.source === 'label' ? 'Label' : 'Annotation'} {def.path} is shown while its filter is on.</span>
-                      <button type="button" onClick={() => addCustomColumn(def)} className="shrink-0 text-theme-text-primary underline underline-offset-2">
-                        Keep column
-                      </button>
-                    </div>
-                  ))}
                   <div className="flex items-center gap-1 mb-1.5">
                     {(['label', 'annotation'] as CustomColumnSource[]).map(src => (
                       <button

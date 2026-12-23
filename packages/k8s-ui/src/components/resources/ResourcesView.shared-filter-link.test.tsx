@@ -166,6 +166,26 @@ it('still filters by status where printer columns replaced the Status column', (
   expect(host!.textContent).not.toContain('not applied')
 })
 
+it('says a filter is not applied on an empty list too', () => {
+  const { configmaps } = items
+  items.configmaps = []
+  try {
+    open('bogus:x|label%3Ateam:web')
+    expect([...host!.querySelectorAll('button')].map(b => b.textContent).filter(t => /bogus|team/.test(t!))).toEqual(['bogus: x (not applied here)', 'Label team: web'])
+  } finally { items.configmaps = configmaps }
+})
+
+it('still applies that status filter while no row has a status', () => {
+  const widgets = items.widgets
+  items.widgets = widgets.map(({ status: _, ...w }) => w)
+  try {
+    open(serializeColumnFilters({ status: ['Running'] }), 'widgets')
+    expect(rows()).toEqual([])
+    expect(host!.textContent).toContain('status: Running')
+    expect(host!.textContent).not.toContain('not applied')
+  } finally { items.widgets = widgets }
+})
+
 it.each([
   ['a column this list lacks, include', 'bogus:x', 'bogus: x (not applied'],
   ['a column this list lacks, exclude', 'bogus:exclude:x', 'bogus: not x (not applied'],
