@@ -39,7 +39,7 @@ import (
 // Reads that could not give a complete answer are recorded in unchecked: a
 // list error, a kind whose cache is still loading, and CRD discovery still
 // running (so kinds it will watch aren't watched yet).
-func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool, unchecked *uncheckedSet) []Issue {
+func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool, found []Issue, unchecked *uncheckedSet) []Issue {
 	syncs, _ := p.(dynamicReadinessProvider)
 	// A kind filter can't say whether a requested kind is a CRD discovery
 	// hasn't reached yet, so only an unfiltered request reports discovery.
@@ -63,6 +63,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		"Backup":                wantVeleroRejections,
 		"Restore":               wantVeleroRejections,
 	}
+	// A Certificate's issue covers its request, order and challenges, and
+	// matches a filter on their kinds.
+	wantCertificateAttempt := wantKind["certificaterequest"] || wantKind["order"] || wantKind["challenge"]
 	var out []Issue
 	for _, gvr := range gvrs {
 		kind := p.KindForGVR(gvr)
@@ -79,7 +82,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		// "Pod"/"pod" and CRD-typed "MyResource"/"myresource" both
 		// compare equal.
 		kagentImpactInput := gvr.Group == kagent.Group && wantKind["agent"] && (kind == kagent.KindModelConfig || kind == kagent.KindRemoteMCPServer)
-		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput {
+		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput && !(wantCertificateAttempt && gvr.Group == configrefs.CertManagerGroup && kind == "Certificate") {
 			continue
 		}
 		clusterScoped, _, _ := classifyDynamicScope(p, gvr, kind)
@@ -170,6 +173,12 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		}
 		if gvr.Group == agentSandboxExtensionsGroup && kind == "SandboxWarmPool" {
 			out = append(out, detectWarmPoolTemplateMissing(p, gvr, items)...)
+		}
+		// Why a Certificate isn't issued is recorded on the objects of its
+		// issuance attempt, so it is read with them.
+		if gvr.Group == configrefs.CertManagerGroup && kind == "Certificate" {
+			out = append(out, detectCertificateIssues(p, f, gvr, items, found, time.Now())...)
+			continue
 		}
 
 		for _, u := range items {
@@ -318,10 +327,6 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 
 func detectCuratedConditionIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured) []Issue {
 	switch gvr.Group {
-	case "cert-manager.io":
-		if kind == "Certificate" {
-			return detectCertificateRenewalFailure(gvr, u, time.Now())
-		}
 	case "flagger.app":
 		if kind == "Canary" {
 			return detectFlaggerCanaryIssues(gvr, u)
