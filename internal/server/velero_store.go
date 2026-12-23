@@ -171,7 +171,7 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 		if apierrors.IsForbidden(err) {
 			return nil, &veleroForwardBlocked{
 				reason:     "it could not check for a Service of that name: your cluster access does not allow get services in namespace " + target.namespace,
-				step:       "Ask for that access",
+				step:       "If it is a Service in this cluster, ask for that access; otherwise make the object store reachable from where Radar runs",
 				ownAddress: true,
 			}
 		}
