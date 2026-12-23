@@ -680,7 +680,7 @@ func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.C
 	// should read one it has never heard of.
 	if status, ok := gatewayPolicyStatus(obj); ok {
 		s.Status = status
-		s.Issue = failingConditionText(obj, pause, status)
+		s.Issue = failingConditionText(obj, status)
 		return s
 	}
 
@@ -690,14 +690,14 @@ func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.C
 		s.Status = phase
 	}
 	if s.Status == "" {
-		s.Status = failingConditionText(obj, pause, "")
+		s.Status = failingConditionText(obj, "")
 	}
 	if s.Status == "" {
 		s.Status = extractReadyCondition(obj)
 	}
 	// A failure the status text doesn't already name: Ready=True with
 	// Synced=False means the last change was not applied.
-	s.Issue = failingConditionText(obj, pause, s.Status)
+	s.Issue = failingConditionText(obj, s.Status)
 
 	return s
 }
@@ -725,14 +725,14 @@ func genericCRDConditionStatus(obj *unstructured.Unstructured) string {
 // failingConditionText names the first failing condition that shown doesn't
 // already name, or "" when none does. Unlike Issues it doesn't wait for the
 // controller to observe the latest generation: this is what the object records.
-func failingConditionText(obj *unstructured.Unstructured, pause resourcecontext.CrossplanePauseState, shown string) string {
+func failingConditionText(obj *unstructured.Unstructured, shown string) string {
 	if suspended, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend"); suspended {
 		return ""
 	}
 	failing := func(condTypes []string, status string) string {
 		for _, condType := range condTypes {
 			cond, _ := conditions.Find(obj, condType)
-			paused := pause != "" && condType == "Synced" && cond.Reason == "ReconcilePaused"
+			paused := condType == "Synced" && cond.Reason == "ReconcilePaused"
 			if cond.Status == status && !paused && !conditions.IsInProgressForIssues(cond.Reason) && !conditions.IsCompletedReadiness(obj, condType, cond.Reason) {
 				if text := failingText(condType, status, cond.Reason); text != shown {
 					return text

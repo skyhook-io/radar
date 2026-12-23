@@ -33,8 +33,8 @@ func TestCrossplanePauseSummary(t *testing.T) {
 				{"independent sync error while unavailable", "true", "False", "False", "ReconcileError", resourcecontext.CrossplanePauseRequested, "ReconcileError"},
 				{"independent sync no reason", "true", "True", "False", "", resourcecontext.CrossplanePauseRequested, "NotSynced"},
 				{"intent only", "true", "", "", "", resourcecontext.CrossplanePauseRequested, ""},
-				{"not exact", "True", "True", "False", "ReconcilePaused", "", "ReconcilePaused"},
-				{"no intent", "", "True", "False", "ReconcilePaused", "", "ReconcilePaused"},
+				{"not exact", "True", "True", "False", "ReconcilePaused", "", ""},
+				{"no intent", "", "True", "False", "ReconcilePaused", "", ""},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					conds := []any{}

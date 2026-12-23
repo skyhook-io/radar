@@ -1,7 +1,7 @@
 {
   "failingWhenFalse": ["Ready", "Available", "Healthy", "Health", "Synced", "Reconciled", "Released"],
   "failingWhenTrue": ["NotReady", "Degraded"],
-  "inProgressReasons": ["Progressing", "DependencyNotReady", "ReconciliationInProgress", "Reconciling", "Creating", "Issuing", "Pending", "InProgress", "Initializing", "Waiting"],
+  "inProgressReasons": ["Progressing", "DependencyNotReady", "ReconciliationInProgress", "Reconciling", "Creating", "Issuing", "DeploymentInProgress", "UpdateInProgress", "Pending", "InProgress", "Initializing", "Waiting"],
   "completedReasons": ["PodCompleted", "Completed", "Succeeded"],
   "cases": [
     {"name": "running and ready", "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}, "text": "Running", "tone": "healthy", "issue": "", "summary": "Ready", "summaryIssue": ""},
@@ -13,6 +13,7 @@
     {"name": "health condition false", "status": {"conditions": [{"type": "Health", "status": "False", "reason": "UnsupportedMachineType"}]}, "text": "UnsupportedMachineType", "tone": "unhealthy", "issue": "Health: UnsupportedMachineType", "summary": "UnsupportedMachineType", "summaryIssue": ""},
     {"name": "starting: progressing reason", "status": {"conditions": [{"type": "Ready", "status": "False", "reason": "Initializing"}]}, "text": "Initializing", "tone": "degraded", "issue": "", "summary": "Initializing", "summaryIssue": ""},
     {"name": "starting: healthy phase and progressing reason", "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "False", "reason": "Progressing"}]}, "text": "Progressing", "tone": "degraded", "issue": "", "summary": "Progressing", "summaryIssue": ""},
+    {"name": "degraded only while upgrading", "status": {"conditions": [{"type": "Available", "status": "True", "reason": "UpdateInProgress"}, {"type": "Progressing", "status": "True", "reason": "UpdateInProgress"}, {"type": "Degraded", "status": "True", "reason": "UpdateInProgress"}]}, "text": "Degraded", "tone": "degraded", "issue": "", "summary": "Available", "summaryIssue": ""},
     {"name": "a real failure behind a readiness still in progress", "status": {"conditions": [{"type": "Ready", "status": "False", "reason": "Creating"}, {"type": "Synced", "status": "False", "reason": "ReconcileError"}]}, "text": "ReconcileError", "tone": "unhealthy", "issue": "Synced: ReconcileError", "summary": "Creating", "summaryIssue": "ReconcileError"},
     {"name": "two failures", "status": {"conditions": [{"type": "Ready", "status": "False", "reason": "Unavailable"}, {"type": "Synced", "status": "False", "reason": "ReconcileError"}]}, "text": "Unavailable", "tone": "unhealthy", "issue": "Ready: Unavailable", "summary": "Unavailable", "summaryIssue": "ReconcileError"},
     {"name": "ready while availability is unknown", "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}, {"type": "Available", "status": "Unknown"}]}, "text": "Running", "tone": "healthy", "issue": "", "summary": "Ready", "summaryIssue": ""},

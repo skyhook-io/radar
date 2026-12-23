@@ -86,7 +86,7 @@ export const COMPLETED_REASONS: ReadonlySet<string> = new Set(['PodCompleted', '
 /** Reasons that mean "not done yet" (Go: conditions.IsInProgressForIssues). */
 export const IN_PROGRESS_REASONS: ReadonlySet<string> = new Set([
   'Progressing', 'DependencyNotReady', 'ReconciliationInProgress', 'Reconciling', 'Creating',
-  'Issuing', 'Pending', 'InProgress', 'Initializing', 'Waiting',
+  'Issuing', 'DeploymentInProgress', 'UpdateInProgress', 'Pending', 'InProgress', 'Initializing', 'Waiting',
 ])
 
 function conditionReason(cond: any): string | undefined {
