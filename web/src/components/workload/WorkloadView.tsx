@@ -377,10 +377,10 @@ interface ImageTargetOwnershipContext {
   response: ResourceWithRelationships<Record<string, unknown>>
 }
 
-// rolloutActionAccess is the capabilities endpoint's verdict for the actions
-// that may write the Rollout's workloadRef target rather than the Rollout.
 const issuingCertificateInterval = (cert: any) => (isCertificateIssuing(cert) ? 15_000 : undefined)
 
+// rolloutActionAccess is the capabilities endpoint's verdict for the actions
+// that may write the Rollout's workloadRef target rather than the Rollout.
 function rolloutActionAccess(caps: RolloutCapabilities) {
   const access: Partial<Record<'setImage' | 'restart' | 'rollback', { allowed: boolean; reason?: AccessReason }>> = {}
   for (const action of ['setImage', 'restart', 'rollback'] as const) {
