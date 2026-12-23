@@ -852,7 +852,12 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 	podName := chi.URLParam(r, "name")
 
 	var req DebugContainerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+	if err := decodeBoundedJSONBody(w, r, 4096, &req); err != nil && !errors.Is(err, io.EOF) {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			s.writeError(w, http.StatusRequestEntityTooLarge, "debug request is too large")
+			return
+		}
 		s.writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}

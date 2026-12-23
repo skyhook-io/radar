@@ -212,3 +212,20 @@ func TestDebugContainerGeneralNeedsSignInWhenShared(t *testing.T) {
 		})
 	}
 }
+
+func TestDebugContainerRefusesUnusableBody(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantStatus int
+	}{
+		{"unknown field", `{"targetContainer":"api","privileged":true}`, http.StatusBadRequest},
+		{"oversized", `{"targetContainer":"api","profile":"` + strings.Repeat("x", 8192) + `"}`, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, updates, audit := postPodDebug(t, localServer(), tc.body)
+			if response.Code != tc.wantStatus || len(updates) != 0 || audit != "" {
+				t.Fatalf("response = %d %s, updates = %d, audit = %s", response.Code, response.Body, len(updates), audit)
+			}
+		})
+	}
+}
