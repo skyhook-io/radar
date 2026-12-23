@@ -77,9 +77,12 @@ func computeDriftFromLastApplied(live *unstructured.Unstructured, ignorePointers
 	kind := builtinKind(desiredObj)
 	switch kind {
 	case "Job":
-		adoptJobServerFields(desiredSpec, liveSpec, live.GetName(), string(live.GetUID()))
+		reconcileJobServerFields(desiredSpec, liveSpec, live.GetName(), string(live.GetUID()))
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "selector")
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "template", "metadata")
 	case "CronJob":
-		clearEmptyTemplateMetadata(desiredSpec, liveSpec)
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "jobTemplate", "metadata")
+		dropEmptyOnBothSides(desiredSpec, liveSpec, "jobTemplate", "spec", "template", "metadata")
 	}
 	entries := diffValues("spec", desiredSpec, liveSpec, nil)
 	// Strip server-assigned fields (clusterIP, nodeName, etc.) from the
@@ -282,10 +285,10 @@ func applyJobTemplateDefaults(spec map[string]any) {
 	applyPodTemplateDefaults(spec)
 }
 
-// adoptJobServerFields fills in the Job fields whose value depends on the
+// reconcileJobServerFields evens out the Job fields whose value depends on the
 // cluster: defaults that not every Kubernetes version sets, and the selector
 // and Pod labels generated from the Job's UID and name.
-func adoptJobServerFields(desired, live map[string]any, name, uid string) {
+func reconcileJobServerFields(desired, live map[string]any, name, uid string) {
 	if desired == nil {
 		return
 	}
@@ -305,47 +308,40 @@ func adoptJobServerFields(desired, live map[string]any, name, uid string) {
 		"batch.kubernetes.io/controller-uid": uid,
 		"controller-uid":                     uid,
 	}
-	adoptGeneratedLabels(desired, live, generated, "selector", "matchLabels")
+	ignoreGeneratedLabels(desired, live, generated, "selector", "matchLabels")
 	generated["batch.kubernetes.io/job-name"] = name
 	generated["job-name"] = name
-	adoptGeneratedLabels(desired, live, generated, "template", "metadata", "labels")
+	ignoreGeneratedLabels(desired, live, generated, "template", "metadata", "labels")
 }
 
-// adoptGeneratedLabels copies into desired each generated label the live object
-// carries with the generated value.
-func adoptGeneratedLabels(desired, live map[string]any, generated map[string]string, path ...string) {
-	liveLabels, _, _ := unstructured.NestedMap(live, path...)
+// ignoreGeneratedLabels keeps labels that carry their generated value, and that
+// Git doesn't mention, out of the diff. When Git declares no labels they come off
+// the live side, so any label left is still reported as part of an added map, the
+// path an ignore rule for that map expects.
+func ignoreGeneratedLabels(desired, live map[string]any, generated map[string]string, path ...string) {
+	d, _, _ := unstructured.NestedFieldNoCopy(desired, path...)
+	l, _, _ := unstructured.NestedFieldNoCopy(live, path...)
+	desiredLabels, _ := d.(map[string]any)
+	liveLabels, _ := l.(map[string]any)
 	for key, value := range generated {
 		if liveLabels[key] != value {
 			continue
 		}
-		labels := desired
-		for _, segment := range path {
-			if labels[segment] == nil {
-				labels[segment] = map[string]any{}
-			}
-			child, ok := labels[segment].(map[string]any)
-			if !ok {
-				return
-			}
-			labels = child
+		if len(desiredLabels) == 0 {
+			delete(liveLabels, key)
+		} else {
+			setIfMissing(desiredLabels, key, value)
 		}
-		setIfMissing(labels, key, value)
 	}
 }
 
-// clearEmptyTemplateMetadata drops a CronJob template's metadata when neither
-// side says anything in it: empty labels or annotations, or the null
-// creationTimestamp that API servers before 1.34 write there.
-func clearEmptyTemplateMetadata(desired, live map[string]any) {
-	for _, path := range [][]string{
-		{"jobTemplate", "metadata"},
-		{"jobTemplate", "spec", "template", "metadata"},
-	} {
-		if allNilishAt(desired, path) && allNilishAt(live, path) {
-			unstructured.RemoveNestedField(desired, path...)
-			unstructured.RemoveNestedField(live, path...)
-		}
+// dropEmptyOnBothSides removes the map at path when neither side says anything
+// in it: empty labels or annotations, or the null creationTimestamp that API
+// servers before 1.34 write into template metadata.
+func dropEmptyOnBothSides(desired, live map[string]any, path ...string) {
+	if allNilishAt(desired, path) && allNilishAt(live, path) {
+		unstructured.RemoveNestedField(desired, path...)
+		unstructured.RemoveNestedField(live, path...)
 	}
 }
 

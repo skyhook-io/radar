@@ -640,7 +640,7 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 	}
 }
 
-func jobDriftPaths(apiVersion, kind, desiredSpec string, liveSpec map[string]any) []string {
+func jobDriftPaths(apiVersion, kind, desiredSpec string, liveSpec map[string]any, ignorePointers ...string) []string {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": apiVersion,
 		"kind":       kind,
@@ -650,7 +650,7 @@ func jobDriftPaths(apiVersion, kind, desiredSpec string, liveSpec map[string]any
 		"spec": liveSpec,
 	}}
 	var paths []string
-	if drift := computeDriftFromLastApplied(obj, nil); drift != nil {
+	if drift := computeDriftFromLastApplied(obj, ignorePointers); drift != nil {
 		for _, e := range drift.Entries {
 			paths = append(paths, e.Path)
 		}
@@ -749,15 +749,21 @@ func TestComputeDrift_JobSelectorAndLabels(t *testing.T) {
 				"matchLabels":      map[string]any{"batch.kubernetes.io/controller-uid": "uid-1"},
 				"matchExpressions": []any{map[string]any{"key": "app", "operator": "DoesNotExist"}},
 			},
-		}), []string{"spec.selector.matchExpressions"}},
+		}), []string{"spec.selector"}},
 		{"unprefixed selector from an older cluster", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"selector": map[string]any{"matchLabels": map[string]any{"controller-uid": "uid-1"}},
 		}), nil},
 		{"job-name added to the selector", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"selector": map[string]any{"matchLabels": map[string]any{"batch.kubernetes.io/controller-uid": "uid-1", "job-name": "x"}},
-		}), []string{"spec.selector.matchLabels.job-name"}},
+		}), []string{"spec.selector"}},
 		{"label added outside Git", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"template": map[string]any{"spec": podSpec, "metadata": map[string]any{"labels": map[string]any{"job-name": "x", "team": "ml"}}},
+		}), []string{"spec.template.metadata"}},
+		{"empty-valued label added outside Git", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"template": map[string]any{"spec": podSpec, "metadata": map[string]any{"labels": map[string]any{"job-name": "x", "restricted": ""}}},
+		}), []string{"spec.template.metadata"}},
+		{"label added next to labels in Git", `{"template":{"metadata":{"labels":{"app":"a"}},"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"template": map[string]any{"spec": podSpec, "metadata": map[string]any{"labels": map[string]any{"job-name": "x", "app": "a", "team": "ml"}}},
 		}), []string{"spec.template.metadata.labels.team"}},
 		{"manual selector only in the cluster", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"manualSelector": true,
@@ -812,6 +818,31 @@ func TestComputeDrift_CronJobTemplateMetadata(t *testing.T) {
 				t.Errorf("drift paths = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestComputeDrift_JobLabelIgnoreRules(t *testing.T) {
+	live := func(labels map[string]any) map[string]any {
+		labels["job-name"] = "x"
+		return map[string]any{
+			"parallelism": int64(1), "completions": int64(1), "completionMode": "NonIndexed", "backoffLimit": int64(6),
+			"template": map[string]any{"metadata": map[string]any{"labels": labels}, "spec": map[string]any{
+				"dnsPolicy": "ClusterFirst", "restartPolicy": "Never", "schedulerName": "default-scheduler", "terminationGracePeriodSeconds": int64(30),
+			}},
+		}
+	}
+	for _, tc := range []struct {
+		name, desired string
+		labels        map[string]any
+		want          []string
+	}{
+		{"another label than the ignored one added", `{"template":{"spec":{"restartPolicy":"Never"}}}`,
+			map[string]any{"app": "a", "app.kubernetes.io/name": "a"}, []string{"spec.template.metadata"}},
+		{"ignored label removed", `{"template":{"metadata":{"labels":{"app":"a"}},"spec":{"restartPolicy":"Never"}}}`, map[string]any{}, nil},
+	} {
+		if got := jobDriftPaths("batch/v1", "Job", tc.desired, live(tc.labels), "/spec/template/metadata/labels/app"); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: drift paths = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
