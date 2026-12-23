@@ -169,7 +169,7 @@ function deploymentActivity(resource: any): WorkloadRolloutActivity {
  * counts replicas, so pod numbers start at ordinals.start.
  */
 export function partitionReach(partition: number, ordinalsStart = 0): string {
-  const counting = ordinalsStart > 0 ? ` (counting from ordinals.start ${ordinalsStart})` : ''
+  const counting = ordinalsStart > 0 ? `, counting from ordinals.start ${ordinalsStart}` : ''
   return `only pods numbered ${ordinalsStart + partition} and up are updated${counting}`
 }
 

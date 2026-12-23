@@ -51,8 +51,8 @@ type WorkloadUpdateBehavior struct {
 	Type      string `json:"type"`
 	Partition *int64 `json:"partition,omitempty"`
 	// FirstUpdatedOrdinal is the lowest pod number a partitioned rolling update
-	// changes: spec.ordinals.start + Partition. With few replicas no pod has a
-	// number that high. Nil for every other type.
+	// changes: spec.ordinals.start + Partition. When Partition >= replicas no
+	// pod has a number that high. Nil for every other type.
 	FirstUpdatedOrdinal *int64 `json:"firstUpdatedOrdinal,omitempty"`
 	AutoPromote         *bool  `json:"autoPromote,omitempty"`
 	Gated               *bool  `json:"gated,omitempty"`

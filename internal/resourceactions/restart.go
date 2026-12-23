@@ -140,15 +140,15 @@ func addWorkloadSpecInputs(inputs map[string]any, kind string, obj map[string]an
 		if err != nil {
 			return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/updateStrategy", err)
 		}
-		ordinals, err := readOptionalMapField(obj, "spec", "ordinals")
+		start, _, err := unstructured.NestedInt64(obj, "spec", "ordinals", "start")
 		if err != nil {
-			return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/ordinals", err)
+			return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/ordinals/start", err)
 		}
 		inputs["replicas"] = replicas
 		inputs["updateStrategy"] = updateStrategy
-		if len(ordinals) > 0 {
-			// A partition counts from ordinals.start, so the preview names pods by it.
-			inputs["ordinals"] = ordinals
+		if start > 0 {
+			// Set-images and rollback previews name the pods a partition updates by it.
+			inputs["ordinalsStart"] = start
 		}
 	case "DaemonSet":
 		updateStrategy, err := readOptionalMapField(obj, "spec", "updateStrategy")

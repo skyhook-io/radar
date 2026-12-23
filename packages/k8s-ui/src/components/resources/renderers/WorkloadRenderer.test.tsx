@@ -193,7 +193,7 @@ describe('WorkloadRenderer', () => {
 
     expect(strategy(partitioned(3))).toContain('Update Partition 3: only pods numbered 3 and up are updated')
     // The partition counts replicas from the first ordinal, not from zero.
-    expect(strategy({ ...partitioned(3), ordinals: { start: 5 } })).toMatch(/only pods numbered 8 and up are updated \(counting from ordinals\.start 5\).*First Pod Number 5/)
+    expect(strategy({ ...partitioned(3), ordinals: { start: 5 } })).toMatch(/only pods numbered 8 and up are updated, counting from ordinals\.start 5.*First Pod Number 5/)
     expect(strategy(partitioned(5))).toContain('5: no pods are updated')
     expect(strategy(partitioned(0))).not.toContain('Update Partition')
     expect(strategy(partitioned(3, 'OnDelete'))).not.toContain('Update Partition')

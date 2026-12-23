@@ -312,7 +312,7 @@ func partitionReach(b k8score.WorkloadUpdateBehavior) string {
 	}
 	reach := fmt.Sprintf("only pods numbered %d and up are updated", *b.FirstUpdatedOrdinal)
 	if start := *b.FirstUpdatedOrdinal - *b.Partition; start > 0 {
-		reach += fmt.Sprintf(" (counting from ordinals.start %d)", start)
+		reach += fmt.Sprintf(", counting from ordinals.start %d", start)
 	}
 	return reach
 }
