@@ -52,10 +52,11 @@ export function UserMenu({ variant = 'topbar', pinned = true }: UserMenuProps = 
     return null
   }
 
-  const displayName = authMe.displayName?.trim() || authMe.username
-  const initials = displayName
-    .split('@')[0]
-    .split(/[\s._-]+/)
+  const configuredDisplayName = authMe.displayName?.trim()
+  const displayName = configuredDisplayName || authMe.username
+  const railLabel = configuredDisplayName || authMe.username.split('@')[0]
+  const initials = railLabel
+    .split(/[\s._@-]+/)
     .slice(0, 2)
     .map(s => s[0]?.toUpperCase() || '')
     .join('')
@@ -79,7 +80,7 @@ export function UserMenu({ variant = 'topbar', pinned = true }: UserMenuProps = 
           )}
         >
           <span className="flex w-10 shrink-0 items-center justify-center">{avatar}</span>
-          <span className={clsx('pr-3 truncate', !pinned && 'opacity-0')}>{displayName.split('@')[0]}</span>
+          <span className={clsx('pr-3 truncate', !pinned && 'opacity-0')}>{railLabel}</span>
         </button>
         </Tooltip>
       ) : (

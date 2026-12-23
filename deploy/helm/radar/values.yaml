@@ -638,7 +638,7 @@ auth:
     usernameClaim: ""
     # Optional ID token claim shown as the signed-in user's name in Radar's
     # UI. Empty shows the Kubernetes username. It never affects impersonation
-    # or RBAC, and a missing claim falls back to the Kubernetes username.
+    # or RBAC, and a missing/blank/overlong claim falls back to the Kubernetes username.
     displayNameClaim: ""
     groupsClaim: "groups"
     # OAuth2 scopes requested at authorization. Defaults to

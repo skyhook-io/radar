@@ -929,6 +929,12 @@ func TestHandleCallback_Matrix(t *testing.T) {
 		{name: "non-string display name claim falls back to the username", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "sub", OIDCDisplayNameClaim: "name"}, setup: func(f *fakeIDP) {
 			f.claims = fmt.Sprintf(`{"iss":%q,"aud":"radar","sub":"s1","name":["Alice"],"exp":%d}`, f.issuer, future)
 		}, wantStatus: http.StatusFound, wantUser: "s1"},
+		{name: "display name at the length limit is kept", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "sub", OIDCDisplayNameClaim: "name"}, setup: func(f *fakeIDP) {
+			f.claims = fmt.Sprintf(`{"iss":%q,"aud":"radar","sub":"s1","name":%q,"exp":%d}`, f.issuer, strings.Repeat("A", oidcDisplayNameLimit), future)
+		}, wantStatus: http.StatusFound, wantUser: "s1", wantDisplayName: strings.Repeat("A", oidcDisplayNameLimit)},
+		{name: "oversized display name falls back without refusing sign-in", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "sub", OIDCDisplayNameClaim: "name"}, setup: func(f *fakeIDP) {
+			f.claims = fmt.Sprintf(`{"iss":%q,"aud":"radar","sub":"s1","name":%q,"exp":%d}`, f.issuer, strings.Repeat("A", oidcDisplayNameLimit+1), future)
+		}, wantStatus: http.StatusFound, wantUser: "s1"},
 		{name: "configured username claim missing does not fall back", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "upn"},
 			wantStatus: http.StatusBadRequest},
 		{name: "configured username claim not a string", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "upn"}, setup: func(f *fakeIDP) {

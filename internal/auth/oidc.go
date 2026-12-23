@@ -585,7 +585,7 @@ func (h *OIDCHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 	displayName := oidcDisplayName(claims, h.cfg.OIDCDisplayNameClaim)
 	if h.cfg.OIDCDisplayNameClaim != "" && displayName == "" {
-		log.Printf("[oidc] Display-name claim %q is missing, empty, or not a string; showing the Kubernetes username", h.cfg.OIDCDisplayNameClaim)
+		log.Printf("[oidc] Display-name claim %q is missing, empty, too long, or not a string; showing the Kubernetes username", h.cfg.OIDCDisplayNameClaim)
 	}
 
 	// Extract groups from configured claim
@@ -905,8 +905,12 @@ func oidcUsername(claims map[string]any, claim string) (string, string, error) {
 	return username, claim, nil
 }
 
+// oidcDisplayNameLimit caps the optional display label so an oversized
+// claim cannot bloat the signed session cookie or make sign-in fail.
+const oidcDisplayNameLimit = 128
+
 // oidcDisplayName returns the optional UI-only display name from the
-// configured claim. Missing, non-string, or whitespace-only values leave it
+// configured claim. Missing, non-string, blank, or overlong values leave it
 // empty so the interface falls back to the Kubernetes username; display
 // claims never fail sign-in and are never used for impersonation or RBAC.
 func oidcDisplayName(claims map[string]any, claim string) string {
@@ -917,5 +921,9 @@ func oidcDisplayName(claims map[string]any, claim string) string {
 	if !ok {
 		return ""
 	}
-	return strings.TrimSpace(value)
+	value = strings.TrimSpace(value)
+	if len([]rune(value)) > oidcDisplayNameLimit {
+		return ""
+	}
+	return value
 }

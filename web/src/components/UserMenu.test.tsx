@@ -56,6 +56,14 @@ describe('UserMenu display name', () => {
     expect(html).not.toContain(state.authMe!.username)
   })
 
+  it('keeps the full explicit display name in the rail when it contains @', () => {
+    state.authMe = { ...state.authMe!, displayName: 'alice@corp.example' }
+    const html = renderToStaticMarkup(<UserMenu variant="rail" pinned />)
+    expect(html).toContain(
+      '<span class="pr-3 truncate">alice@corp.example</span>',
+    )
+  })
+
   it('falls back to the username when no display name is present', () => {
     state.authMe = { ...state.authMe!, displayName: undefined }
     const html = renderToStaticMarkup(<UserMenu variant="rail" pinned />)
