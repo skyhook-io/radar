@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -185,6 +186,8 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			before       any
 			after        any
 			digestParams = map[string]any{}
+			inputs       map[string]any
+			warnings     []pkgactions.Warning
 			summary      string
 		)
 		if sp.scale {
@@ -202,6 +205,16 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 				before = int64(1)
 			}
 			summary = scalarScaleSummary(def.Key.Kind, call.Target.Namespace, call.Target.Name, before.(int64), int64(scaleParams.Replicas))
+			if def.ID == pkgactions.ActionStatefulSetScale {
+				var sts appsv1.StatefulSet
+				if err := runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, &sts); err != nil {
+					return nil, ErrActionNotApplicable(targetDesc+" could not be read as a StatefulSet", err)
+				}
+				if claims := scaleDownClaims(&sts, int64(scaleParams.Replicas)); len(claims) > 0 {
+					inputs = map[string]any{"deletedClaims": claims}
+					warnings = ScaleDownClaimWarnings(ctx, call.Client, &sts, int64(scaleParams.Replicas))
+				}
+			}
 		} else {
 			after = sp.boolTarget
 			val, found, readErr := readBoolField(live.Object, sp.fieldPath...)
@@ -238,8 +251,9 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			Target:        target,
 			Summary:       summary,
 			Changes:       changes,
+			Warnings:      warnings,
 			Preconditions: []Precondition{pre},
-			DigestInput:   buildDigestInput(def, target, digestParams, changes, nil),
+			DigestInput:   buildDigestInput(def, target, digestParams, changes, inputs),
 			Noop:          before == after,
 			TargetObject:  live,
 			State: preparedScalarState{

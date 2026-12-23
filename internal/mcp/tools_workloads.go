@@ -19,6 +19,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
@@ -174,11 +175,12 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if kind == "daemonsets" {
 			return nil, nil, fmt.Errorf("scaling is not supported for DaemonSets (only Deployments and StatefulSets)")
 		}
+		warnings := scaleDownClaimWarnings(ctx, dynClient, kind, input.Namespace, input.Name, *input.Replicas)
 		updated, err := k8s.ScaleWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Replicas, dynClient)
 		if err != nil {
 			return nil, nil, fmt.Errorf("scale failed: %w", err)
 		}
-		return toJSONResult(map[string]any{
+		resp := map[string]any{
 			"next":     fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
 			"status":   "ok",
 			"message":  fmt.Sprintf("Scaled %s %s/%s to %d replicas", kind, input.Namespace, input.Name, *input.Replicas),
@@ -191,7 +193,11 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 			"namespace": updated.GetNamespace(),
 			"name":      updated.GetName(),
 			"scaledAt":  time.Now().UTC(),
-		})
+		}
+		if len(warnings) > 0 {
+			resp["warnings"] = warnings
+		}
+		return toJSONResult(resp)
 
 	case "rollback":
 		if input.Revision == nil {
@@ -575,6 +581,24 @@ func addMCPWorkloadLogEmptyMetadata(response map[string]any, metadata mcpWorkloa
 	if metadata.Command != "" {
 		response["command"] = metadata.Command
 	}
+}
+
+// scaleDownClaimWarnings reads the current count from the cache, so scaling
+// still works for callers who may only patch.
+func scaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, kind, namespace, name string, replicas int32) []string {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
+	if kind != "statefulsets" || cache == nil || cache.StatefulSets() == nil {
+		return nil
+	}
+	sts, err := cache.StatefulSets().StatefulSets(namespace).Get(name)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, w := range resourceactions.ScaleDownClaimWarnings(ctx, client, sts, int64(replicas)) {
+		out = append(out, w.Message)
+	}
+	return out
 }
 
 const schedulingBlockerReadBudget = 250 * time.Millisecond
