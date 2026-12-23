@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/timeline"
 )
 
@@ -62,6 +63,19 @@ func TestZoomSurvivesRestart(t *testing.T) {
 	second.click("Zoom Out")
 	if want := []int{110}; !reflect.DeepEqual(second.applied, want) {
 		t.Fatalf("applied after a restart = %v, want %v", second.applied, want)
+	}
+}
+
+func TestStartupRestoresTheZoom(t *testing.T) {
+	if pageScalesItself {
+		t.Skip("WebView2 starts at the saved zoom, from the window options")
+	}
+	app := startZoomApp(t, zoomFile(t, "130"))
+	app.srv = &server.Server{}
+	app.startup(t.Context())
+	t.Cleanup(stopNativeMouseMonitor)
+	if want := []int{130}; !reflect.DeepEqual(app.applied, want) {
+		t.Fatalf("applied at startup = %v, want %v", app.applied, want)
 	}
 }
 

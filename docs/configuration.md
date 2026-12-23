@@ -307,8 +307,10 @@ View → Zoom In, Zoom Out and Reset Zoom change the size of the whole app, from
 50% to 200%. Radar Desktop keeps the zoom after a reload, a cluster switch and a
 restart, as a whole percentage in `~/.radar/desktop-zoom`. Reset Zoom (Cmd+0, or
 Ctrl+0 on Linux and Windows) goes back to 100% and deletes the file. On Windows,
-menus and tooltips can open away from their button after a zoom change, until
-Radar Desktop restarts. Radar in a browser uses the browser's own zoom.
+menus and tooltips can open away from their button after any zoom change,
+including Reset Zoom, until Radar Desktop restarts. After a start at a high zoom,
+the sidebar can also stay icons-only until then. Radar in a browser uses the
+browser's own zoom.
 
 ## Linux desktop rendering
 
