@@ -39,6 +39,7 @@ export {
   kindFiltersToSearch,
 } from './resource-primitives'
 import { pluralize } from '../../utils/pluralize'
+import { apiVersionToGroup } from '../../utils/navigation'
 import type { WorkloadPodInfo } from '../../types/core'
 import { getArgoRolloutStepNumber, getObservedGeneration, getRolloutStatus, getWorkloadRolloutActivity, isArgoRolloutResource, isRolloutActivityVisible, rolloutActivityBadge, type WorkloadRolloutActivity } from '../../utils/workload-rollout'
 export { getRolloutStatus } from '../../utils/workload-rollout'
@@ -1265,6 +1266,29 @@ export function getReplicaSetOwner(rs: any): string | null {
     return `${owner.kind}/${owner.name}`
   }
   return null
+}
+
+/** A workload named by a link; `group` and `namespace` are '' when the link doesn't say. */
+export interface WorkloadOwner { group: string; kind: string; name: string; namespace: string }
+
+/**
+ * Whether a list row belongs to a workload.
+ * A Deployment's Pod points at its ReplicaSet, which the Deployment controller
+ * names `<deployment>-<pod-template-hash>` and whose hash it labels the Pod with.
+ * Matching both keeps out `api-gateway` (another Deployment) and an Argo Rollout
+ * also named `api`, whose Pods carry a different label.
+ * Kinds repeat across API groups (OpenKruise has its own StatefulSet), so the
+ * controller must be in the link's group; a Deployment's ReplicaSets share its
+ * group. A link without a group matches by kind and name.
+ */
+export function isOwnedByWorkload(resource: any, owner: WorkloadOwner): boolean {
+  if (owner.namespace && resource?.metadata?.namespace !== owner.namespace) return false
+  const controller = resource?.metadata?.ownerReferences?.find((ref: any) => ref.controller)
+  if (!controller) return false
+  if (owner.group && apiVersionToGroup(controller.apiVersion) !== owner.group) return false
+  if (controller.kind === owner.kind && controller.name === owner.name) return true
+  const hash = resource.metadata.labels?.['pod-template-hash']
+  return owner.kind === 'Deployment' && !!hash && controller.kind === 'ReplicaSet' && controller.name === `${owner.name}-${hash}`
 }
 
 export function isReplicaSetActive(rs: any): boolean {
