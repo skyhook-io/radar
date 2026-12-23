@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,7 +17,7 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-func nodeDebugTestRouter(t *testing.T, handler http.HandlerFunc) http.Handler {
+func nodeDebugTestRouter(t *testing.T, s *Server, handler http.HandlerFunc) http.Handler {
 	t.Helper()
 	api := httptest.NewServer(handler)
 	t.Cleanup(api.Close)
@@ -28,7 +29,6 @@ func nodeDebugTestRouter(t *testing.T, handler http.HandlerFunc) http.Handler {
 	previousStatus := k8s.GetConnectionStatus()
 	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
 	t.Cleanup(func() { k8s.SetTestClient(previousClient); k8s.PublishTestConnectionStatus(previousStatus) })
-	s := &Server{}
 	router := chi.NewRouter()
 	router.Post("/nodes/{name}/debug", s.handleNodeDebug)
 	router.Delete("/nodes/{name}/debug", s.handleNodeDebugCleanup)
@@ -36,7 +36,7 @@ func nodeDebugTestRouter(t *testing.T, handler http.HandlerFunc) http.Handler {
 }
 
 func TestNodeDebugResponseUID(t *testing.T) {
-	router := nodeDebugTestRouter(t, func(w http.ResponseWriter, r *http.Request) {
+	router := nodeDebugTestRouter(t, localServer(), func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method {
 		case http.MethodPost:
@@ -67,6 +67,47 @@ func TestNodeDebugResponseUID(t *testing.T) {
 	}
 }
 
+func TestNodeDebugNeedsSignInWhenShared(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		server  *Server
+		refused bool
+	}{
+		{"local", localServer(), false},
+		{"shared with sign-in", &Server{listenAddress: "0.0.0.0", authConfig: auth.Config{Mode: "proxy"}}, false},
+		{"shared without sign-in", &Server{listenAddress: "0.0.0.0"}, true},
+		{"Cloud tunnel without sign-in", &Server{listenAddress: "127.0.0.1", cloudConnectCfg: CloudConnectConfig{CloudTunnelConfigured: true}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			creates, deletes := 0, 0
+			router := nodeDebugTestRouter(t, tc.server, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method {
+				case http.MethodPost:
+					creates++
+				case http.MethodDelete:
+					deletes++
+				}
+				json.NewEncoder(w).Encode(corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodRunning}})
+			})
+			create := httptest.NewRecorder()
+			router.ServeHTTP(create, httptest.NewRequest(http.MethodPost, "/nodes/node-a/debug", nil))
+			if tc.refused {
+				if create.Code != http.StatusForbidden || !strings.Contains(create.Body.String(), `"error_code":"sign_in_required"`) || creates != 0 {
+					t.Fatalf("create = %d %s, creates = %d", create.Code, create.Body, creates)
+				}
+			} else if create.Code != http.StatusOK || creates != 1 {
+				t.Fatalf("create = %d %s, creates = %d", create.Code, create.Body, creates)
+			}
+			cleanup := httptest.NewRecorder()
+			router.ServeHTTP(cleanup, httptest.NewRequest(http.MethodDelete, "/nodes/node-a/debug?namespace=default&podName=pod-a&uid=fdde0bca-d4df-4263-bf04-88ce73cc90c1", nil))
+			if cleanup.Code != http.StatusOK || deletes != 1 {
+				t.Fatalf("cleanup = %d %s, deletes = %d", cleanup.Code, cleanup.Body, deletes)
+			}
+		})
+	}
+}
+
 func TestNodeDebugCleanupIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name, query    string
@@ -83,7 +124,7 @@ func TestNodeDebugCleanupIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := 0
-			router := nodeDebugTestRouter(t, func(w http.ResponseWriter, r *http.Request) {
+			router := nodeDebugTestRouter(t, localServer(), func(w http.ResponseWriter, r *http.Request) {
 				requests++
 				if r.Method != http.MethodDelete || r.URL.Path != "/api/v1/namespaces/default/pods/pod-a" {
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
@@ -133,7 +174,7 @@ func TestNodeDebugCleanupRejectsMalformedIdentityBeforeClientAccess(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := 0
-			router := nodeDebugTestRouter(t, func(w http.ResponseWriter, r *http.Request) { requests++; w.WriteHeader(http.StatusOK) })
+			router := nodeDebugTestRouter(t, localServer(), func(w http.ResponseWriter, r *http.Request) { requests++; w.WriteHeader(http.StatusOK) })
 			query := url.Values{"namespace": {tc.namespace}, "podName": {tc.podName}, "uid": {tc.uid}}.Encode()
 			for _, noClient := range []bool{false, true} {
 				if noClient {

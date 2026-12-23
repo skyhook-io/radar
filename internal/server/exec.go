@@ -365,6 +365,16 @@ func (s *Server) requireExecEnabled(w http.ResponseWriter) bool {
 	return true
 }
 
+// requireSignInWhenShared rejects debugging that can reach the node when anyone
+// on the network can use this Radar.
+func (s *Server) requireSignInWhenShared(w http.ResponseWriter, subject, advice string) bool {
+	if s.authConfig.Enabled() || !s.sharedListener() {
+		return true
+	}
+	s.writeErrorCode(w, http.StatusForbidden, "sign_in_required", subject+" needs sign-in: this Radar can be reached by anyone on its network."+advice)
+	return false
+}
+
 // handlePodExec handles WebSocket connections for pod exec
 func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
 	if !s.requireExecEnabled(w) {
@@ -725,7 +735,7 @@ type NodeDebugResponse struct {
 
 // handleNodeDebug creates a privileged debug pod on a node
 func (s *Server) handleNodeDebug(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) {
+	if !s.requireExecEnabled(w) || !s.requireSignInWhenShared(w, "Node debug", "") {
 		return
 	}
 	if !s.requireConnected(w) {
@@ -883,9 +893,8 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 	defer func() { auth.AuditLogAction(r, audit) }()
 
 	// In a Pod with hostPID, General reaches the node.
-	if req.Profile == k8score.DebugProfileGeneral && !s.authConfig.Enabled() && s.sharedListener() {
+	if req.Profile == k8score.DebugProfileGeneral && !s.requireSignInWhenShared(w, "General", " Choose another profile.") {
 		audit.Outcome = "denied"
-		s.writeErrorCode(w, http.StatusForbidden, "sign_in_required", "General needs sign-in: this Radar can be reached by anyone on its network. Choose another profile.")
 		return
 	}
 
