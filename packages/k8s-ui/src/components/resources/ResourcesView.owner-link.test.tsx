@@ -92,7 +92,7 @@ describe('the owner filter of a workload link', () => {
   const eventually = (check: () => void) => vi.waitFor(async () => { await act(async () => { await new Promise((r) => setTimeout(r, 20)) }); check() }, { timeout: 10_000 })
   const table = () => host.querySelector('table')?.textContent ?? ''
 
-  it('applies to an open list and is dropped when another kind is chosen', async () => {
+  it('applies to an open Pods list and never to another kind', async () => {
     window.history.replaceState(null, '', '/resources/configmaps?namespaces=shop')
     host = document.createElement('div'); document.body.append(host); root = createRoot(host)
     await act(async () => root.render(<Host />))
@@ -101,11 +101,18 @@ describe('the owner filter of a workload link', () => {
     await eventually(() => expect(table()).toContain('api-6d5f7c9b84-aaaaa'))
     expect(table()).not.toContain('api-gateway')
 
-    const sidebarKind = [...host.querySelectorAll('button')].find((b) => /^ConfigMap/.test(b.textContent ?? ''))!
-    act(() => sidebarKind.click())
+    const chip = () => host.textContent!.includes('Deployment: api')
+    expect(chip()).toBe(true)
+    // A link that keeps the query string, as the omnibar's do.
+    act(() => go('/resources/configmaps?ownerKind=Deployment&ownerName=api&namespaces=shop'))
     await eventually(() => expect(table()).toContain('settings'))
-    expect(window.location.pathname).toBe('/resources/configmaps')
-    expect(new URLSearchParams(window.location.search).has('ownerName')).toBe(false)
-    expect(window.location.search).toContain('namespaces=shop')
+    expect(chip()).toBe(false)
+
+    const pick = (label: string) => act(() => [...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith(label))!.click())
+    pick('Pod')
+    await eventually(() => expect(table()).toContain('api-6d5f7c9b84-aaaaa'))
+    expect(table()).not.toContain('api-gateway')
+    pick('ConfigMap')
+    await eventually(() => expect(table()).toContain('settings'))
   }, 30_000)
 })

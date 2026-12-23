@@ -4362,6 +4362,9 @@ export function ResourcesView({
   const [labelSelector, setLabelSelector] = useState<string>(initialFilters.labelSelector)
   const [ownerKind, setOwnerKind] = useState<string>(initialFilters.ownerKind)
   const [ownerName, setOwnerName] = useState<string>(initialFilters.ownerName)
+  // Only Pods are linked to by owner. The params stay in the URL across a kind
+  // switch, and on any other kind they would empty the list.
+  const hasOwnerFilter = ownerKind !== '' && ownerName !== '' && selectedKind.name === 'pods' && !selectedKind.group
 
   const [showCheckboxes, setShowCheckboxes] = useState(() => {
     try { return localStorage.getItem(CHECKBOX_VISIBILITY_KEY) === 'true' }
@@ -5428,12 +5431,6 @@ export function ResourcesView({
     }
 
     const newPath = `${basePath}/${kindInfo.name}`
-    // The owner filter comes from a link into one kind; carried to another it
-    // would leave that list empty.
-    if (!window.location.pathname.endsWith(newPath)) {
-      params.delete('ownerKind')
-      params.delete('ownerName')
-    }
     const queryStr = params.toString()
 
     // No-op guard: if the target URL already matches the address bar, skip the
@@ -6205,7 +6202,7 @@ export function ResourcesView({
     }
 
     // Apply owner filter (e.g., ownerKind=DaemonSet, ownerName=app-caretta)
-    if (ownerKind && ownerName) {
+    if (hasOwnerFilter) {
       result = result.filter((r: any) => isOwnedByWorkload(r, ownerKind, ownerName))
     }
 
@@ -6318,7 +6315,7 @@ export function ResourcesView({
     }
 
     return { list: result, findings }
-  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerKind, ownerName, selectedKind.name, effectiveSortColumn, sortDirection, getSortValue, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
+  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, hasOwnerFilter, ownerKind, ownerName, selectedKind.name, effectiveSortColumn, sortDirection, getSortValue, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
 
   // For nodes table: compute the majority minor version so outliers can be highlighted
   const majorityNodeMinorVersion = useMemo(() => {
@@ -6956,7 +6953,6 @@ export function ResourcesView({
   }, [resources, selectedKind.name])
 
   // Check if any filters are active
-  const hasOwnerFilter = ownerKind !== '' && ownerName !== ''
   // Namespace contribution gated on a host-wired clearer: without it the
   // Clear filters button can't drop the namespace, so showing it would be
   // a no-op for that case.
