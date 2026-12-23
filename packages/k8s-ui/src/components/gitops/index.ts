@@ -1,7 +1,6 @@
 export { GitOpsStatusBadge, SyncStatusBadge, HealthStatusBadge } from './GitOpsStatusBadge'
 export { SyncCountdown, IntervalDisplay } from './SyncCountdown'
 export { ManagedResourcesList, InventoryCount } from './ManagedResourcesList'
-export { GitOpsActions, SyncButton, SuspendToggle } from './GitOpsActions'
 export { GitOpsTreeGraph, mergeGitOpsTrees, MERGED_NODE_SOURCE_KEY } from './tree'
 export type { MergedNodeSource } from './tree'
 export { gitOpsFilterSet, hasGitOpsTreeFilters, matchesGitOpsTreeFilters } from './tree'
@@ -25,7 +24,6 @@ export type {
   GitOpsTableViewProps,
   GitOpsRow,
   GitOpsRowAction,
-  GitOpsMode,
   GitOpsViewMode,
   SortKey,
   DestinationFilter,
