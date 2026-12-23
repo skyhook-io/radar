@@ -21,6 +21,7 @@
   "radar_kind_not_collected": "radar_config",
   "radar_namespace_not_collected": "radar_config",
   "read_error": "retry",
+  "response_truncated": "none",
   "user_forbidden": "user_access",
   "user_namespace_not_visible": "change_request",
   "user_no_namespace_access": "user_access",

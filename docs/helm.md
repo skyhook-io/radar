@@ -229,3 +229,13 @@ MCP can't register sources. An MCP install needs a source already configured for
 Radar (locally, `helm repo add NAME URL`). A version change needs a confirmed
 source on the release; a same-version values change can reuse a complete stored
 chart.
+
+## Workload health per release
+
+`GET /api/workloads/managed-health` answers "are the workloads this release installed healthy?" for every release at once. It takes no parameters and is advertised by `features.managedWorkloadHealth`.
+
+- **Grouping:** Deployments, StatefulSets, DaemonSets, Jobs, CronJobs and Argo Rollouts are grouped by the `meta.helm.sh/release-*` annotations Helm puts on them. Workloads without them are left out, and so are workloads controlled by another one in the answer. No Secret is read.
+- **Each row** has the release under `owners.helm`, the worst `level`, how many workloads were `checked`, `notHealthy` and `notGraded`, and the `worst` workload with its reason.
+- **Levels:** `unhealthy`, `degraded`, `progressing`, `healthy`, `neutral` (scaled to zero, completed, suspended) and `unknown`. `progressing` is a rollout or Job still running, which the per-resource health scale reports as neutral.
+- **Pods count too:** a Deployment that still reports itself available is `degraded` when one of its current Pods can't start. A CronJob is graded by its active Jobs, or its latest one.
+- **Access:** each kind needs the caller's own list permission, cluster-wide or per namespace. When Pods or ReplicaSets are denied, workloads are graded from their own status. `coverage` names every kind that was denied, not checked or still loading, so a missing row never reads as healthy. The answer is capped at 1 MiB and says so with `response_truncated`.
