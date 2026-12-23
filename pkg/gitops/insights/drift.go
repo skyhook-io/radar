@@ -79,7 +79,8 @@ func computeDriftFromLastApplied(live *unstructured.Unstructured, ignorePointers
 	case "Job":
 		adoptJobServerFields(desiredSpec, liveSpec, live.GetName(), string(live.GetUID()))
 	case "CronJob":
-		dropNullCreationTimestamps(liveSpec)
+		dropEmptyTemplateMetadata(desiredSpec)
+		dropEmptyTemplateMetadata(liveSpec)
 	}
 	entries := diffValues("spec", desiredSpec, liveSpec, nil)
 	// Strip server-assigned fields (clusterIP, nodeName, etc.) from the
@@ -302,15 +303,14 @@ func adoptJobServerFields(desired, live map[string]any, name, uid string) {
 	if live["manualSelector"] == true {
 		return
 	}
-	adoptGeneratedLabels(desired, live, map[string]string{
-		"batch.kubernetes.io/controller-uid": uid,
-	}, "selector", "matchLabels")
-	adoptGeneratedLabels(desired, live, map[string]string{
+	generated := map[string]string{
 		"batch.kubernetes.io/controller-uid": uid,
 		"controller-uid":                     uid,
 		"batch.kubernetes.io/job-name":       name,
 		"job-name":                           name,
-	}, "template", "metadata", "labels")
+	}
+	adoptGeneratedLabels(desired, live, generated, "selector", "matchLabels")
+	adoptGeneratedLabels(desired, live, generated, "template", "metadata", "labels")
 }
 
 // adoptGeneratedLabels copies into desired each generated label the live object
@@ -336,16 +336,20 @@ func adoptGeneratedLabels(desired, live map[string]any, generated map[string]str
 	}
 }
 
-// dropNullCreationTimestamps removes the null creationTimestamp that API
-// servers before 1.34 write into a CronJob's template metadata.
-func dropNullCreationTimestamps(cronJobSpec map[string]any) {
+// dropEmptyTemplateMetadata removes metadata keys that hold nothing from a
+// CronJob's templates: empty labels or annotations, and the null
+// creationTimestamp that API servers before 1.34 write there.
+func dropEmptyTemplateMetadata(cronJobSpec map[string]any) {
 	for _, path := range [][]string{
 		{"jobTemplate", "metadata"},
 		{"jobTemplate", "spec", "template", "metadata"},
 	} {
 		value, _, _ := unstructured.NestedFieldNoCopy(cronJobSpec, path...)
-		if metadata, ok := value.(map[string]any); ok && metadata["creationTimestamp"] == nil {
-			delete(metadata, "creationTimestamp")
+		metadata, _ := value.(map[string]any)
+		for key, field := range metadata {
+			if isNilish(field) {
+				delete(metadata, key)
+			}
 		}
 	}
 }

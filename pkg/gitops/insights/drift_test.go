@@ -746,6 +746,9 @@ func TestComputeDrift_JobSelectorAndLabels(t *testing.T) {
 				"matchExpressions": []any{map[string]any{"key": "app", "operator": "DoesNotExist"}},
 			},
 		}), []string{"spec.selector.matchExpressions"}},
+		{"unprefixed selector from an older cluster", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"selector": map[string]any{"matchLabels": map[string]any{"controller-uid": "uid-1"}},
+		}), nil},
 		{"label added outside Git", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"template": map[string]any{"spec": podSpec, "metadata": map[string]any{"labels": map[string]any{"job-name": "x", "team": "ml"}}},
 		}), []string{"spec.template.metadata.labels.team"}},
@@ -764,6 +767,42 @@ func TestComputeDrift_JobSelectorAndLabels(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := jobDriftPaths("batch/v1", "Job", tc.desired, tc.live); !slices.Equal(got, tc.want) {
 				t.Errorf("drift paths = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestComputeDrift_CronJobTemplateMetadata(t *testing.T) {
+	const emptyInGit = `{"creationTimestamp":null,"labels":{},"annotations":{}}`
+	cases := []struct {
+		name    string
+		desired string
+		live    any
+		want    []string
+	}{
+		{"empty in Git, absent live", emptyInGit, nil, nil},
+		{"empty in Git, null timestamp live", emptyInGit, map[string]any{"creationTimestamp": nil}, nil},
+		{"absent in Git, null timestamp live", `null`, map[string]any{"creationTimestamp": nil}, nil},
+		{"label added outside Git", emptyInGit, map[string]any{"labels": map[string]any{"team": "ml"}}, []string{"metadata"}},
+		{"label removed outside Git", `{"labels":{"team":"ml"}}`, map[string]any{"creationTimestamp": nil}, []string{"metadata"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			desired := `{"schedule":"0 3 * * *","jobTemplate":{"metadata":` + tc.desired + `,"spec":{"suspend":true,"template":{"metadata":` + tc.desired + `}}}}`
+			got := jobDriftPaths("batch/v1", "CronJob", desired, map[string]any{
+				"schedule": "0 3 * * *", "concurrencyPolicy": "Allow", "suspend": false,
+				"failedJobsHistoryLimit": int64(1), "successfulJobsHistoryLimit": int64(3),
+				"jobTemplate": map[string]any{"metadata": tc.live, "spec": map[string]any{
+					"suspend": true, "template": map[string]any{"metadata": tc.live},
+				}},
+			})
+			var want []string
+			for _, path := range tc.want {
+				want = append(want, "spec.jobTemplate."+path, "spec.jobTemplate.spec.template."+path)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("drift paths = %v, want %v", got, want)
 			}
 		})
 	}
