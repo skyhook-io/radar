@@ -472,6 +472,13 @@ entries:
     decision: grant
     reason: "Operational configuration and status; full inline configuration is intentionally readable."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
+  - group: "gateway.networking.k8s.io"
+    resources: ["backendtlspolicies"]
+    scope: Namespaced
+    collection: "gatewayApi"
+    decision: grant
+    reason: "Targets, server names, CA references and controller status. No dedicated credential field: CA certificates are referenced, not inline. spec.options is free-form string pairs."
+    source: "https://github.com/kubernetes-sigs/gateway-api/blob/v1.7.0/apis/v1/backendtlspolicy_types.go"
   - group: "helm.crossplane.io"
     resources: ["providerconfigs"]
     scope: Cluster

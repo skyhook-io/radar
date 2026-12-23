@@ -571,7 +571,13 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
   <br><em>Gateway API in Topology View — GatewayClass → Gateway → HTTPRoute → Service traffic path</em>
 </p>
 
-**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions.
+**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions. A listener the controller reports as failing is named with its reason at the top of the page and on its card, and counted in the list, unless the report is about an earlier version of the Gateway. "ListenerSets" says which ListenerSets the Gateway allows and how many are attached; the API's default is none.
+
+**ListenerSet Detail View:** Whether its Gateway accepted it and why not, the linked Gateway, and the same listener cards as a Gateway. A controller can report the set as Programmed while one of its listeners is dead, so failing listeners are counted from each listener's own conditions, on the page and in the list. A set no controller has reported on reads "Waiting for a Controller". After an edit, a report on the earlier version isn't used: the set reads "Pending", and its listeners don't count as failing, until the controller reports again. The page still shows the last report, marked as old. Route counts, and the number of attached ListenerSets on a Gateway, are always the last reported ones, also after an edit.
+
+**BackendTLSPolicy Detail View:** The Services it applies to (one port or all), the server name, the names the backend's certificate must match, and the trusted CA. Policy Status shows each Gateway's (or other ancestor's) answer; a failure several of them report is shown once, with their names. A Gateway is linked only when the controller reported its namespace. "Not reported" means no controller has written a status, which usually means no route uses a target as a backend. "Accepted" means the controller took the settings, not that a TLS connection was tested. Reports on an earlier version of the policy read "Pending", as for a ListenerSet. When only some are old and the current ones accept the policy, it reads "Accepted (1/2)" in grey: an old report can stay after its controller was removed. A `v1alpha2` policy, whose fields have other names, gets the generic page and reads "See YAML" in the list.
+
+**ReferenceGrant Detail View:** Which kinds in which namespaces may refer to what in this one. A target without a name reads "Any Service in this namespace", and API groups are shown as written, since a wrong group never matches. A ReferenceGrant has no status, so Radar shows no health for it.
 
 **GatewayClass Detail View:** Controller name, description, parameters reference, and status conditions.
 
@@ -585,12 +591,14 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 |-----|-------|----------|-------------|------------|
 | GatewayClass | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | Gateway | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
-| ListenerSet | `gateway.networking.k8s.io/v1` | Yes | — | — |
+| ListenerSet | `gateway.networking.k8s.io/v1` | Yes | Yes | — |
 | HTTPRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | GRPCRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | TCPRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
 | TLSRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
 | UDPRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
+| BackendTLSPolicy | `gateway.networking.k8s.io/v1` | — | Yes | — |
+| ReferenceGrant | `gateway.networking.k8s.io/v1`, `v1beta1` | — | Yes | — |
 
 ---
 
