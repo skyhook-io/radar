@@ -44,7 +44,7 @@ interface ContainerStatus {
 const DEBUG_PROFILES: { value: DebugProfile | ''; label: string; hint: string }[] = [
   { value: '', label: 'Automatic', hint: 'Standard permissions, or restricted ones where the namespace requires them. Choose General to trace processes or read files of a container that doesn’t run as root.' },
   { value: 'general', label: 'General', hint: 'Runs as root and can trace processes and read the target container’s files. The image must include the tools, such as strace.' },
-  { value: 'restricted', label: 'Restricted', hint: 'Runs as a non-root user with no extra permissions. Choose it when a policy refuses the others or the Pod must not run as root.' },
+  { value: 'restricted', label: 'Restricted', hint: 'Runs with no extra permissions as a non-root user, the target’s own if the Pod sets one. Choose it when a policy refuses the others or the Pod must not run as root.' },
 ]
 
 export function runningPodDebugTargets(pod: PodDebugTarget): string[] | undefined {
