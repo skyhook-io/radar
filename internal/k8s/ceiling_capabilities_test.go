@@ -196,6 +196,8 @@ func TestCeilingNeedFor(t *testing.T) {
 		{"velero back up now", authv1.ResourceAttributes{Verb: "create", Group: "velero.io", Resource: "backups", Namespace: "velero"}, "operate in velero", true},
 		{"kueue stop", authv1.ResourceAttributes{Verb: "patch", Group: "kueue.x-k8s.io", Resource: "workloads", Namespace: "shop"}, "operate in shop", true},
 		{"kueue stop preview read", authv1.ResourceAttributes{Verb: "get", Group: "kueue.x-k8s.io", Resource: "workloads", Namespace: "shop"}, "operate in shop", true},
+		{"external secret sync", authv1.ResourceAttributes{Verb: "patch", Group: "external-secrets.io", Resource: "externalsecrets", Namespace: "shop"}, "operate in shop", true},
+		{"push secret sync preview read", authv1.ResourceAttributes{Verb: "get", Group: "external-secrets.io", Resource: "pushsecrets", Namespace: "shop"}, "operate in shop", true},
 		{"pod evict", authv1.ResourceAttributes{Verb: "create", Resource: "pods", Subresource: "eviction", Namespace: "shop"}, "operate in shop", true},
 		{"probe", authv1.ResourceAttributes{Verb: "get", Resource: "services", Subresource: "proxy", Namespace: "shop"}, "operate in shop", true},
 		{"yaml apply", authv1.ResourceAttributes{Verb: "patch", Resource: "configmaps", Namespace: "shop"}, "edit in shop", true},
