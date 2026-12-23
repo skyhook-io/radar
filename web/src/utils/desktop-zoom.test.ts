@@ -34,6 +34,12 @@ afterEach(() => {
   delete (window as unknown as { chrome?: unknown }).chrome
 })
 
+function inWebView2() {
+  const postMessage = vi.fn()
+  ;(window as unknown as { chrome: unknown }).chrome = { webview: { postMessage } }
+  return postMessage
+}
+
 describe('zoomMenuItem', () => {
   it('maps Ctrl+= / Ctrl++ to Zoom In and Ctrl+- / Ctrl+_ to Zoom Out', () => {
     expect(zoomMenuItem(key('='))).toBe('View/Zoom In')
@@ -55,8 +61,7 @@ describe('installDesktopZoomShortcuts', () => {
     target.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true, bubbles: true, cancelable: true }))
 
   it('runs the menu item inside WebView2, but not from a terminal', () => {
-    const postMessage = vi.fn()
-    ;(window as unknown as { chrome: unknown }).chrome = { webview: { postMessage } }
+    const postMessage = inWebView2()
     installDesktopZoomShortcuts()
 
     press(document.body, '=')
@@ -82,6 +87,9 @@ describe('installDesktopZoomShortcuts', () => {
 describe('installDesktopZoom', () => {
   const send = (zoom: number) => window.dispatchEvent(new CustomEvent('radar:desktop-zoom', { detail: zoom }))
   const applied = () => [document.body.style.zoom, document.body.style.getPropertyValue('--radar-zoom')]
+  beforeEach(() => {
+    inWebView2()
+  })
 
   it('opens at the zoom in the address and removes it from there', () => {
     window.history.replaceState(null, '', '/?namespace=team-a#desktop-zoom=1.3')
@@ -114,6 +122,14 @@ describe('installDesktopZoom', () => {
     expect(applied()).toEqual(['', ''])
   })
 
+  it('does nothing in a browser', () => {
+    delete (window as unknown as { chrome?: unknown }).chrome
+    window.history.replaceState(null, '', '/#desktop-zoom=2')
+    installDesktopZoom()
+    send(1.5)
+    expect(applied()).toEqual(['', ''])
+  })
+
   it('leaves a page Desktop did not open alone', () => {
     window.history.replaceState(null, '', '/resources/pods#logs')
     installDesktopZoom()
@@ -134,6 +150,7 @@ describe('window heights in a zoomed page', () => {
   })
 
   it('has dialogs capped only while zoomed in', () => {
+    inWebView2()
     installDesktopZoom()
     const zoomedIn = [0.9, 1.2, 1].map((zoom) => {
       window.dispatchEvent(new CustomEvent('radar:desktop-zoom', { detail: zoom }))

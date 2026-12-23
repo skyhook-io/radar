@@ -180,7 +180,9 @@ html.radar-custom-titlebar #radar {
 html.radar-custom-titlebar #radar .h-screen {
   height: calc(100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h));
 }
-html.radar-custom-titlebar.radar-zoomed-in :is(.dialog, [aria-modal="true"]) {
+/* Only dialogs that scroll inside: in the others a cap would push the buttons
+   out below it. */
+html.radar-custom-titlebar.radar-zoomed-in :is(.dialog, [aria-modal="true"]):is(.flex-col, .overflow-y-auto) {
   max-height: calc(100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h) - 2rem);
 }
 /* Full-window overlays (dialogs, fullscreen views) start below the title bar

@@ -8,6 +8,7 @@ const ZOOM_KEY = 'radar-desktop-zoom'
 // zoom in the address it opens and sends an event when it changes. The tab's
 // copy is for the page reloading itself.
 export function installDesktopZoom() {
+  if (!hasDesktopMenu()) return
   const tab = createTabStorage()
   const applyZoom = (zoom: number) => {
     document.body.style.zoom = zoom === 1 ? '' : String(zoom)

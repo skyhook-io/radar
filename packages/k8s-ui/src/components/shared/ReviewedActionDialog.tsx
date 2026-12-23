@@ -574,7 +574,7 @@ export function ReviewedActionDialog(props: ReviewedActionDialogProps) {
       open={draft.open}
       onClose={props.session.close}
       closable={!draft.isExecuting}
-      className={props.dialogClassName ?? 'w-full max-w-xl'}
+      className={`flex flex-col ${props.dialogClassName ?? 'w-full max-w-xl'}`}
       ariaLabelledBy={titleId}
     >
       <ReviewedActionContent {...props} titleId={titleId} />

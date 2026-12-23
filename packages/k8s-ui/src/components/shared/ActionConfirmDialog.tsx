@@ -277,7 +277,7 @@ export function ActionConfirmDialog({
       open={open}
       onClose={onClose}
       closable={!isLoading}
-      className={size === 'wide' ? 'w-full max-w-4xl' : 'w-full max-w-xl'}
+      className={size === 'wide' ? 'flex w-full max-w-4xl flex-col' : 'flex w-full max-w-xl flex-col'}
       ariaLabelledBy={titleId}
     >
       <ActionConfirmContent
