@@ -1,24 +1,34 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { ResourcesView as Table } from '@skyhook-io/k8s-ui'
 import { ResourcesView } from './ResourcesView'
 
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected', context: 'test' } }) }))
 vi.mock('../dock', () => ({ useOpenLogs: () => () => {}, useOpenWorkloadLogs: () => () => {} }))
 vi.mock('../../context/RadarUpgradeHost', () => ({ useRadarUpgradeHost: () => ({}) }))
+let table: ComponentProps<typeof Table>
+vi.mock('@skyhook-io/k8s-ui', async (original) => {
+  const actual = await original<typeof import('@skyhook-io/k8s-ui')>()
+  return { ...actual, ResourcesView: (props: typeof table) => { table = props; return <actual.ResourcesView {...props} /> } }
+})
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
 const complete = { status: 'complete', scope: { type: 'all_namespaces' }, gaps: [] }
 
+const answer = { nodes: [{ name: 'n1', cpu: 1, memory: 1, podCount: 9, cpuRequest: 2, memoryRequest: 2, cpuAllocatable: 4, memoryAllocatable: 4 }], certainty: 'exact', podCoverage: complete }
+
 let requested: URL[]
+let refused: boolean
 let root: ReturnType<typeof createRoot>
 let client: QueryClient
 
 beforeEach(() => {
   requested = []
+  refused = false
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
   Element.prototype.scrollIntoView = vi.fn()
   root = createRoot(document.createElement('div'))
@@ -32,6 +42,10 @@ afterEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 })
 
+async function settle() {
+  for (let i = 0; i < 6; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+}
+
 async function openNodes(features: Record<string, boolean>, pods: number, namespaces: string[], kind = 'nodes') {
   const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }))
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
@@ -43,6 +57,8 @@ async function openNodes(features: Record<string, boolean>, pods: number, namesp
     ])
     if (url.pathname.endsWith('/capabilities')) return json({ workloadWrites: {}, features })
     if (url.pathname.endsWith('/resource-counts')) return json({ counts: { Pod: pods, Node: 1 }, coverage: { Pod: complete, Node: complete } })
+    if (url.pathname.endsWith('/metrics/top/nodes') && refused) return Promise.resolve(new Response('{"error":"insufficient permissions to list nodes"}', { status: 403 }))
+    if (url.pathname.endsWith('/metrics/top/nodes') && url.searchParams.get('coverage')) return json(answer)
     if (url.pathname.includes('/metrics/')) return json([])
     if (url.pathname.includes('/resources/')) return json({ items: [], coverage: complete })
     return json({})
@@ -56,7 +72,7 @@ async function openNodes(features: Record<string, boolean>, pods: number, namesp
       </QueryClientProvider>,
     )
   })
-  for (let i = 0; i < 6; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+  await settle()
   return {
     topNodes: requested.filter((url) => url.pathname.endsWith('/metrics/top/nodes')).map((url) => url.search),
     counts: requested.filter((url) => url.pathname.endsWith('/resource-counts')).map((url) => url.searchParams.get('namespaces')),
@@ -81,4 +97,15 @@ it('does not ask an older Radar above the limit', async () => {
 
 it('does not make the Pods list pay for sums it does not show', async () => {
   expect((await openNodes({ topNodesCoverage: true }, 9, [], 'pods')).topNodes).toEqual([''])
+})
+
+it('drops the figures when a refresh is refused', async () => {
+  await openNodes({ topNodesCoverage: true }, 9, [])
+  expect(table).toMatchObject({ topNodeMetrics: answer.nodes, nodePodSumCoverage: { certainty: 'exact' }, nodeMetricsUnavailable: undefined })
+
+  refused = true
+  await act(async () => { await client.refetchQueries({ queryKey: ['top-node-metrics'] }) })
+  await settle()
+  expect(table).toMatchObject({ topNodeMetrics: undefined, nodePodSumCoverage: undefined })
+  expect(table.nodeMetricsUnavailable).toContain('insufficient permissions to list nodes')
 })

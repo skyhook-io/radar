@@ -45,7 +45,7 @@ export function describeNodePodCoverage(
       case 'kind_sync_timed_out':
         return 'Pods are still loading on this cluster.'
       case 'list_too_large':
-        return 'There are too many pods to add up for every node in one list. Open a node to see its requests.'
+        return 'There are too many pods to add up for every node in one list. Open a node to see its pods and requests.'
       default:
         return 'Pods could not be read on this cluster.'
     }

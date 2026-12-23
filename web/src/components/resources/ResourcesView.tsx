@@ -337,7 +337,9 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // Metrics
   const { data: topPodMetrics } = useTopPodMetrics({ enabled: topPodMetricsEnabled, namespaces })
   const topNodes = useTopNodeMetrics({ enabled: topNodeMetricsEnabled, podSums: viewingNodes })
-  const nodeMetricsUnavailable = topNodes.isError && !topNodes.data && !isStillLoadingError(topNodes.error)
+  // A refused refresh leaves the last answer in the query, which this user may no longer read.
+  const topNodesAnswer = isForbiddenError(topNodes.error) ? undefined : topNodes.data
+  const nodeMetricsUnavailable = topNodes.isError && !topNodesAnswer && !isStillLoadingError(topNodes.error)
     ? `Radar could not load node metrics: ${topNodes.error.message}`
     : undefined
 
@@ -457,8 +459,8 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       onSelectedKindChange={setSelectedKind}
       sidebarCategoryWorkspaces={sidebarCategoryWorkspaces}
       topPodMetrics={topPodMetrics}
-      topNodeMetrics={topNodes.data?.nodes}
-      nodePodSumCoverage={topNodes.data?.sumCoverage}
+      topNodeMetrics={topNodesAnswer?.nodes}
+      nodePodSumCoverage={topNodesAnswer?.sumCoverage}
       nodeMetricsUnavailable={nodeMetricsUnavailable}
       certExpiry={certExpiry}
       storeProviders={storeProviders}

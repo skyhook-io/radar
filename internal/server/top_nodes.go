@@ -84,16 +84,19 @@ func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	read := s.planNodePodRead(r, cache)
+	if withCoverage && read.certainty != capacityapi.CertaintyUnknown {
+		if count, ok := cache.ReadableCount(k8score.Pods, read.namespaces); ok && count > maxSummedPods {
+			read = read.unread(readreason.ListTooLarge)
+		}
+	}
 	var scheduled map[string]*capacity.NodeScheduled
 	if read.certainty != capacityapi.CertaintyUnknown {
 		if pods, ok := readablePods(cache, read.namespaces); !ok {
 			read = read.unread(readreason.KindSyncPending)
-		} else if !withCoverage {
-			scheduled = capacity.CountScheduledByNode(pods)
-		} else if len(pods) > maxSummedPods {
-			read = read.unread(readreason.ListTooLarge)
-		} else {
+		} else if withCoverage {
 			scheduled = capacity.AccountScheduledByNode(pods)
+		} else {
+			scheduled = capacity.CountScheduledByNode(pods)
 		}
 	}
 	if readCache(conn) != cache {
