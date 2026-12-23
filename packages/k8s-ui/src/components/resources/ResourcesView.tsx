@@ -1096,7 +1096,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   listenersets: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
-    { key: 'status', label: 'Status', width: 'w-28', sizing: 'fit', tooltip: 'Programmed = the controller reports the set should take effect soon; traffic has not been tested. A set can read Programmed while one of its listeners fails: see Listeners. Not Programmed = accepted, but not applied.' },
+    { key: 'status', label: 'Status', width: 'w-36', sizing: 'fit', tooltip: 'Programmed = the controller reports the set should take effect soon; traffic has not been tested. A set can read Programmed while one of its listeners fails: see Listeners. Not Programmed = accepted, but not applied.' },
     { key: 'gateway', label: 'Gateway', width: 'w-40', sizing: 'fit', tooltip: 'The Gateway these listeners are added to' },
     { key: 'listeners', label: 'Listeners', width: 'w-40', sizing: 'fit', tooltip: 'Protocol:Port for each listener, and how many the controller reports as failing' },
     { key: 'routes', label: 'Routes', width: 'w-20', tooltip: 'Sum of route counts reported by listeners; one route can count more than once.' },
