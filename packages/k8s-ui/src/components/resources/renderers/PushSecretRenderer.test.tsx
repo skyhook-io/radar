@@ -59,8 +59,20 @@ describe('PushSecretRenderer', () => {
     expect(defaults).toContain('Replace: overwrites entries')
     expect(defaults).toContain('None: pushed entries stay')
     const other = text(pushSecret({ spec: { updatePolicy: 'IfNotExists', deletionPolicy: 'Delete' } }))
-    expect(other).toContain('IfNotExists: keeps entries')
+    expect(other).toContain('IfNotExists: writes an entry only if')
     expect(other).toContain('Delete: recorded entries are removed')
+  })
+
+  it('mentions a missing source only where the operator then removes entries', () => {
+    const page = (spec: any) => text(pushSecret({ spec: { deletionPolicy: 'Delete', ...spec } }))
+    expect(page({})).toContain('when the source Secret is gone')
+    for (const spec of [
+      { refreshInterval: '0s' },
+      { selector: { secret: { selector: { matchLabels: { team: 'shop' } } } } },
+      { selector: { generatorRef: { kind: 'Password', name: 'gen' } } },
+    ]) {
+      expect(page(spec)).toContain('their mapping is deleted. That can include')
+    }
   })
 
   it('says when a changed source is not pushed on its own', () => {
@@ -119,10 +131,11 @@ describe('PushSecretRenderer', () => {
   it('shows a failed push, a deleted source and a pending request', () => {
     const failed = text(pushSecret({ status: { conditions: [{ type: 'Ready', status: 'False', reason: 'Errored', message: 'could not write' }] } }))
     expect(failed).toContain('PushSecret Not Synced could not write')
-    expect(failed).toContain('Status Errored')
+    expect(failed).toContain("Status Errored The full error is in the operator&#x27;s log.")
     const gone = text(pushSecret({ status: { conditions: [{ type: 'Ready', status: 'False', reason: 'SourceDeleted', message: 'source secret deleted' }] } }))
     expect(gone).toContain('Source Secret Deleted source secret deleted')
     expect(gone).toContain('Status Source deleted')
+    expect(gone).not.toContain('log')
     expect(text(pushSecret({ annotations: { 'external-secrets.io/force-sync': at(12) } }))).toContain('Sync Requested 12s ago, not completed yet')
   })
 

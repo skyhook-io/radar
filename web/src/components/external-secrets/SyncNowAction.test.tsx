@@ -75,7 +75,7 @@ describe('SyncNowAction', () => {
       if (url.endsWith('/preview')) {
         return Response.json({
           actionId, actionVersion: 1, target, previewedAs: { user: 'alice' },
-          summary: kind === 'PushSecret' ? 'Push Secret shop/db to SecretStore aws now. Entries that already exist there are overwritten.' : 'Request a sync of ExternalSecret shop/db',
+          summary: kind === 'PushSecret' ? 'Push Secret shop/db to SecretStore aws now. Entries that already exist there are overwritten, unless the provider refuses entries the operator didn\'t create.' : 'Request a sync of ExternalSecret shop/db',
           changes: [], facts: {},
           warnings: warnings.map((message) => ({ code: 'generates_new_value', severity: 'warn', message })),
           fromPreview: { digest: `v1:sha256:${'a'.repeat(64)}`, actionVersion: 1, apiVersion: target.apiVersion, preconditions: [{}] },
@@ -118,7 +118,7 @@ describe('SyncNowAction', () => {
     stubFetch('PushSecret')
     await render(object('PushSecret'))
     await click()
-    await vi.waitFor(() => expect(dialog()?.textContent).toContain('Entries that already exist there are overwritten.'))
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain('Entries that already exist there are overwritten, unless the provider refuses entries the operator didn\'t create.'))
     expect(dialog()?.textContent).toContain('Sync PushSecret db')
     expect(calls.some((url) => url.endsWith('/execute'))).toBe(false)
   })

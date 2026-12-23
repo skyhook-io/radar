@@ -478,6 +478,12 @@ describe('ResourceRendererDispatch — colliding plurals fall through', () => {
     expect(renderCollidingKind(kind, apiVersion)).toContain(COLLISION_PROBE)
   })
 
+  it('renders the PushSecret page for an external-secrets.io pushsecrets', () => {
+    const html = renderCollidingKind('pushsecrets', 'external-secrets.io/v1alpha1')
+    expect(html).toContain('Source and Destination')
+    expect(html).not.toContain(COLLISION_PROBE)
+  })
+
   // A Velero BackupRepository must reach its own renderer, not the generic one.
   // It raises BackupRepositoryNotReady, and the reason Velero recorded is only
   // on the dedicated page.

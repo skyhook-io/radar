@@ -151,7 +151,7 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 		},
 		{
 			name: "PushSecret replaces by default", describe: describePushSecretSync, spec: pushSpec(nil),
-			summary: "Push Secret shop/db to SecretStore aws now. Entries that already exist there are overwritten.",
+			summary: "Push Secret shop/db to SecretStore aws now. Entries that already exist there are overwritten, unless the provider refuses entries the operator didn't create.",
 		},
 		{
 			name: "PushSecret keeps existing values", describe: describePushSecretSync,
@@ -161,7 +161,7 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 		{
 			name: "PushSecret that deletes", describe: describePushSecretSync,
 			spec:     pushSpec(map[string]any{"deletionPolicy": "Delete"}),
-			summary:  "Push Secret shop/db to SecretStore aws now. Entries that already exist there are overwritten.",
+			summary:  "Push Secret shop/db to SecretStore aws now. Entries that already exist there are overwritten, unless the provider refuses entries the operator didn't create.",
 			warnings: []string{mayDelete + " If Secret shop/db no longer exists, all of them are deleted."},
 		},
 		{
@@ -174,7 +174,7 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 				},
 				"deletionPolicy": "Delete",
 			}),
-			summary:  "Push all Secrets in namespace shop with push=yes to all SecretStores in namespace shop with env=prod and all ClusterSecretStores now. Entries that already exist there are overwritten.",
+			summary:  "Push all Secrets in namespace shop with push=yes to all SecretStores in namespace shop with env=prod and all ClusterSecretStores now. Entries that already exist there are overwritten, unless the provider refuses entries the operator didn't create.",
 			warnings: []string{mayDelete},
 		},
 		{
@@ -182,24 +182,24 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 			spec: pushSpec(map[string]any{"secretStoreRefs": []any{
 				store("", "a"), store("ClusterSecretStore", "b"), store("", "c"), store("", "d"), store("", "e"), store("", "a"),
 			}}),
-			summary: "Push Secret shop/db to SecretStore a, ClusterSecretStore b, SecretStore c and 2 more now. Entries that already exist there are overwritten.",
+			summary: "Push Secret shop/db to SecretStore a, ClusterSecretStore b, SecretStore c and 2 more now. Entries that already exist there are overwritten, unless the provider refuses entries the operator didn't create.",
 		},
 		{
 			name: "PushSecret from a generator", describe: describePushSecretSync,
 			spec:     pushSpec(map[string]any{"selector": generatorRef("gen")}),
-			summary:  "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are overwritten.",
+			summary:  "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are overwritten, unless the provider refuses entries the operator didn't create.",
 			warnings: []string{newValue},
 		},
 		{
 			name: "PushSecret from a generator, under a ClusterPushSecret", describe: describePushSecretSync,
 			spec: pushSpec(map[string]any{"selector": generatorRef("gen")}), owner: "ClusterPushSecret",
-			summary:  "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are overwritten.",
+			summary:  "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are overwritten, unless the provider refuses entries the operator didn't create.",
 			warnings: []string{newValue + " ClusterPushSecret shared removes the request at once. The operator can treat that as another change and push a second new value."},
 		},
 		{
 			name: "PushSecret from a generator, under something else", describe: describePushSecretSync,
 			spec: pushSpec(map[string]any{"selector": generatorRef("gen")}), owner: "Application",
-			summary:  "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are overwritten.",
+			summary:  "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are overwritten, unless the provider refuses entries the operator didn't create.",
 			warnings: []string{newValue},
 		},
 		{

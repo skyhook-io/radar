@@ -73,6 +73,8 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
   const recorded = getPushSecretRecordedKeys(data)
   const template = getPushSecretTemplate(data)
   const sourceDeleted = readyCond?.reason === 'SourceDeleted'
+  const failed = readyCond?.status === 'False' && !sourceDeleted
+  const removesWhenSourceGone = source?.type === 'secret' && !isPushedOnce(data)
 
   return (
     <>
@@ -86,7 +88,12 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
 
       <Section title="Sync Status" icon={RefreshCw} defaultExpanded>
         <PropertyList>
-          <Property label="Status" value={getPushSecretStatus(data).text} />
+          <Property label="Status" value={(
+            <span>
+              {getPushSecretStatus(data).text}
+              {failed && <span className="mt-0.5 block text-xs text-theme-text-secondary">The full error is in the operator's log.</span>}
+            </span>
+          )} />
           <Property label="Last Sync" value={<TimeValue timestamp={data.status?.refreshTime} />} />
           <SyncRequestedProperty resource={data} />
           <Property label="Refresh Interval" value={(
@@ -94,7 +101,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
               {getExternalSecretRefreshInterval(data)}
               {isPushedOnce(data) && (
                 <span className="mt-0.5 block text-xs text-theme-text-secondary">
-                  Pushed once. After that, a changed source is pushed only when this PushSecret changes or a sync is requested.
+                  Pushed once. After that, the operator runs it again only when this PushSecret changes or a sync is requested.
                 </span>
               )}
             </span>
@@ -120,10 +127,10 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
             </div>
           )} />
           <Property label="Update Policy" value={data.spec?.updatePolicy === 'IfNotExists'
-            ? 'IfNotExists: keeps entries that already exist in the provider'
-            : 'Replace: overwrites entries that already exist in the provider'} />
+            ? "IfNotExists: writes an entry only if the provider doesn't have it yet. Later changes to the source don't update it."
+            : "Replace: overwrites entries that already exist in the provider. Some providers refuse entries that the operator didn't create."} />
           <Property label="Deletion Policy" value={data.spec?.deletionPolicy === 'Delete'
-            ? 'Delete: recorded entries are removed from the provider when this PushSecret or their mapping is deleted, and by newer operators when the source Secret is gone'
+            ? `Delete: recorded entries are removed from the provider when this PushSecret or their mapping is deleted${removesWhenSourceGone ? ', and by newer operators when the source Secret is gone' : ''}. That can include entries that existed before this PushSecret.`
             : 'None: pushed entries stay in the provider when this PushSecret is deleted'} />
         </PropertyList>
       </Section>
