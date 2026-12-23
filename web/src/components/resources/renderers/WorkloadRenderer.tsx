@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { WorkloadRenderer as BaseWorkloadRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/WorkloadRenderer'
 import { useNavigate } from 'react-router-dom'
-import { useScaleWorkload, fetchJSON } from '../../../api/client'
+import { useScaleWorkload, fetchJSON, goneRecheckInterval, isForbiddenError } from '../../../api/client'
 import { useResourceActionAdapter } from '../../../api/resourceActions'
 import { useRBACSubject } from '../../../api/rbac'
 import { usePolicyResource } from '../../../api/policy'
@@ -101,6 +101,9 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
       },
       enabled: Boolean(ref.kind && ref.name),
       staleTime: 10000,
+      // A stabilization wait can start or end without an SSE change event.
+      refetchInterval: (query: { state: { data?: unknown; error: unknown } }) =>
+        goneRecheckInterval(query, isForbiddenError(query.state.error) || !query.state.data ? undefined : 15_000),
       retry: false,
     })),
   })

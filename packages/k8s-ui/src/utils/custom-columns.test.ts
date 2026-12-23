@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { customColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from './custom-columns'
+import { customColumnKey, parseCustomColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from './custom-columns'
 
 describe('customColumnKey', () => {
   it('encodes source and path', () => {
@@ -19,7 +19,24 @@ describe('customColumnKey', () => {
   })
 })
 
+describe('parseCustomColumnKey', () => {
+  it.each([
+    { source: 'label', path: 'topology.kubernetes.io/zone' },
+    { source: 'annotation', path: 'odd:key' },
+  ] as const)('reads back what customColumnKey wrote: $path', (def) => {
+    expect(parseCustomColumnKey(customColumnKey(def))).toEqual(def)
+  })
+
+  it.each(['status', 'label', 'labels', 'annotations', 'label:', 'label: x', 'printer:Ready', ':x', ''])('rejects %j', (key) => {
+    expect(parseCustomColumnKey(key)).toBeNull()
+  })
+})
+
 describe('readCustomColumnValue', () => {
+  it('never reads inherited object properties', () => {
+    expect(readCustomColumnValue({ metadata: { labels: { app: 'web' } } }, { source: 'label', path: 'constructor' })).toBe('')
+  })
+
   const res = (meta: any) => ({ metadata: meta })
 
   it('reads a label value', () => {
