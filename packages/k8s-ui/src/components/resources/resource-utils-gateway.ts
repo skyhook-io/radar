@@ -87,7 +87,8 @@ export function getBackendTLSPolicyStatus(data: any): GatewayKindStatus {
   const status = getGatewayPolicyStatus({ status: { ancestors } })
   if (!status) return { text: 'Not reported', level: 'unknown', color: healthColors.unknown, reason: 'No controller has reported on this policy.' }
   const old = oldPolicyReports(data)
-  if (old && status.text.startsWith('Pending') && !status.reason) {
+  const unexplained = status.tone === 'degraded' && status.text.startsWith('Pending') && !status.reason
+  if (old && unexplained) {
     // An entry can outlive its controller, so "Pending" could stay for good.
     // Not green either: that controller, if it still runs, may refuse the policy.
     const current = ancestors.filter(a => a.conditions.length > 0)
@@ -95,7 +96,8 @@ export function getBackendTLSPolicyStatus(data: any): GatewayKindStatus {
     const text = now?.tone === 'healthy' ? `${now.text} (${current.length}/${reported.length})` : status.text
     return { text, level: 'unknown', color: healthColors.unknown, reason: old.text }
   }
-  return { text: status.text, level: status.tone, color: healthColors[status.tone], reason: status.reason }
+  const reason = unexplained ? staleConditionsNote(reported.flatMap(a => list(a?.conditions)), data?.metadata?.generation) : status.reason
+  return { text: status.text, level: status.tone, color: healthColors[status.tone], reason }
 }
 
 /** What to say about the policy's old reports, or undefined when it has none. */

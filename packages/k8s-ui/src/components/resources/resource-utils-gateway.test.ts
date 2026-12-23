@@ -62,14 +62,21 @@ describe('listener failures', () => {
     ['accepted, old accepted, old refused', 'Accepted (1/3)', 'unknown', '2 of 3 reports are from before the last edit'],
     ['accepted, accepted, old refused', 'Accepted (2/3)', 'unknown', '1 of 3 reports is from before the last edit'],
     ['refused, old accepted', 'Invalid (1/2)', 'unhealthy', 'why'],
+    ['refusedUnexplained, old accepted', 'PendingApproval (1/2)', 'unhealthy', ''],
     ['waiting, old accepted', 'Pending (1/2)', 'degraded', 'why'],
     ['old accepted, old refused', 'Pending (2/2)', 'unknown', 'Reported for an earlier version of this object (generation 1, now 2).'],
   ])('reads the reports "%s" as %s', (reports, text, level, reason) => {
-    const conditions: Record<string, any> = { accepted: cond('Accepted', 'True'), refused: cond('Accepted', 'False', 'Invalid', 'why'), waiting: cond('Accepted', 'False', 'Pending', 'why') }
+    const conditions: Record<string, any> = { accepted: cond('Accepted', 'True'), refused: cond('Accepted', 'False', 'Invalid', 'why'), refusedUnexplained: cond('Accepted', 'False', 'PendingApproval'), waiting: cond('Accepted', 'False', 'Pending', 'why') }
     const ancestors = reports.split(', ').map((report, i) => ({
       ancestorRef: { name: `gw-${i}` }, conditions: [{ ...conditions[report.replace('old ', '')], observedGeneration: report.startsWith('old ') ? 1 : 2 }],
     }))
     expect(getBackendTLSPolicyStatus({ ...object('BackendTLSPolicy', {}, { ancestors }), metadata: { name: 'x', generation: 2 } })).toMatchObject({ text, level, reason })
+  })
+
+  it('says that the verdict is old when only another condition is current', () => {
+    const conditions = [{ ...cond('Accepted', 'True'), observedGeneration: 1 }, { ...cond('ResolvedRefs', 'True'), observedGeneration: 2 }]
+    expect(getBackendTLSPolicyStatus({ ...object('BackendTLSPolicy', {}, { ancestors: [{ ancestorRef: { name: 'gw' }, conditions }] }), metadata: { name: 'x', generation: 2 } }))
+      .toMatchObject({ text: 'Pending', level: 'degraded', reason: 'Reported for an earlier version of this object (generation 1, now 2).' })
   })
 
   it('gives the cause and leaves out "see other conditions"', () => {

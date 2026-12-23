@@ -101,6 +101,11 @@ describe('listener cards on a Gateway', () => {
     expect(host.querySelector('[role="img"]')!.className).toContain(mark)
   })
 
+  it('gives no tick to a listener accepted only for an older spec, though another condition is current', () => {
+    render(<GatewayRenderer data={{ ...gateway, metadata: { ...gateway.metadata, generation: 2 }, spec: { listeners: [http] }, status: { listeners: [{ ...workingStatus, conditions: [cond('Accepted', 'True'), cond('Programmed', 'True', 'Programmed', '', 2)] }] } }} />)
+    expect(host.querySelector('[role="img"]')!.getAttribute('aria-label')).toBe('Not accepted yet')
+  })
+
   it('names the namespaces and route kinds a listener allows', () => {
     const allowedRoutes = { namespaces: { from: 'Selector', selector: { matchLabels: { team: 'shop' } } }, kinds: [{ kind: 'HTTPRoute' }, { kind: 'GRPCRoute' }] }
     const text = render(<GatewayRenderer data={{ ...gateway, spec: { listeners: [{ ...http, allowedRoutes }] } }} />)

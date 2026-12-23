@@ -112,7 +112,7 @@ function PolicyBanner({ data }: { data: any }) {
         <AlertBanner
           variant="unknown"
           title={old.text}
-          message="Every other report is about the current policy. An old one is replaced when its controller sees the edit, and can stay if that controller was removed or no longer uses this policy. Old reports are marked below."
+          message="An old report is replaced when its controller sees the edit, and can stay if that controller was removed or no longer uses this policy. Old reports are marked below."
         />
       )
     }

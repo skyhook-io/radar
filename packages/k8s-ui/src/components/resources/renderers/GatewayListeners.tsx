@@ -101,7 +101,7 @@ function ListenerCard({ listener, status, namespace, generation, onNavigate }: {
   const mark = failing ? { symbol: '\u2717', label: 'Failing', color: 'status-red' }
     : accepted?.status === 'True' ? { symbol: '\u2713', label: 'Accepted', color: 'status-green' }
       : oldNote ? { symbol: '?', label: 'No report on the latest change yet', color: BADGE_INACTIVE }
-        : accepted ? { symbol: '?', label: 'Not accepted yet', color: BADGE_INACTIVE }
+        : status?.conditions?.some((c: any) => c.type === 'Accepted') ? { symbol: '?', label: 'Not accepted yet', color: BADGE_INACTIVE }
           : null
 
   return (
