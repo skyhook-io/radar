@@ -97,7 +97,7 @@ var completedReasons = map[string]bool{
 // IsSuspended reports whether someone asked for the object to stop, so not
 // being ready is expected. KubeVirt records a user's pause as a condition that
 // fails the pod's readiness gate. Kubernetes gives that reason only when every
-// container is ready, so any other one is a problem the pause doesn't explain.
+// container is ready; any other reason may be a real problem, so it stays visible.
 func IsSuspended(obj *unstructured.Unstructured) bool {
 	if obj == nil {
 		return false
