@@ -39,6 +39,11 @@ interface Target {
   operationGeneration: number
   identity: TargetIdentity
 }
+// Reconnecting to a cluster changes its target's generations, not the cluster.
+export const clusterKey = (target: Target) => `${target.binding}:${target.fingerprint}`
+// A part Radar could not read is empty, which says nothing about the cluster.
+export const isOtherCluster = (from: Target, to: Target) =>
+  (['binding', 'fingerprint'] as const).some((part) => from[part] && to[part] && from[part] !== to[part])
 export interface StoredConnection {
   revision: string
   binding: string
@@ -308,12 +313,23 @@ export function LocalConnectionSettings({
     ) {
       setSnapshot(profiles)
       resetDraft(profiles[kind])
-    } else if (
+      return
+    }
+    // A draft keeps the settings it was started from. While those are still the
+    // saved ones for the same cluster, it can be saved through the newest connection.
+    const { target, revision } = profiles[kind]
+    const reconnected =
+      revision === snapshot[kind].revision &&
+      clusterKey(target) === clusterKey(snapshot[kind].target) &&
+      (target.clientGeneration !== snapshot[kind].target.clientGeneration ||
+        target.operationGeneration !== snapshot[kind].target.operationGeneration)
+    if (
+      reconnected ||
       (Object.keys(profiles) as IntegrationKind[]).some(
         (k) => k !== kind && profiles[k] !== snapshot[k]
       )
     ) {
-      setSnapshot({ ...profiles, [kind]: snapshot[kind] })
+      setSnapshot({ ...profiles, [kind]: reconnected ? { ...snapshot[kind], target } : snapshot[kind] })
     }
   }, [profiles, snapshot, kind, dirty, task])
   const leaveTask = () => {

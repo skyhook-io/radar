@@ -33,39 +33,46 @@ vi.mock('../diagnose/DiagnoseContext', () => ({
 }))
 vi.mock('../cloudHints/cloudHints', () => ({ useCloudHintsEnabled: () => false }))
 vi.mock('../../api/apiResources', () => ({ useAPIResources: () => ({ data: [] }) }))
-vi.mock('../../api/substrateWorkspace', () => ({ useSubstrateConnection: () => ({ data: { view: 'local', saved: substrateSaved }, isFetched: true }) }))
+vi.mock('../../api/substrateWorkspace', () => ({ useSubstrateConnection: () => ({ data: { view: 'local', saved: substrateOn !== undefined, target: { context: substrateOn } }, isFetched: true }) }))
 vi.mock('./MyPermissionsDialog', () => ({ MyPermissionsContent: () => null }))
 vi.mock('./PrivacySection', () => ({ PrivacySection: () => null }))
 vi.mock('./SubstrateSettings', () => ({ SubstrateSettings: () => null }))
 vi.mock('./LocalIntegrationStatus', () => ({ LocalIntegrationStatus: () => null }))
 vi.mock('./MetricsBackendSwitch', () => ({
-  MetricsBackendSwitch: () => {
+  MetricsBackendSwitch: ({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) => {
     useEffect(() => { clusterReads.push(served.context) }, [])
-    return null
+    return <button data-testid="metrics-edit" onClick={() => onDirtyChange?.(true)} />
   },
 }))
-vi.mock('./LocalConnectionSettings', () => ({
-  integrationNames: { metrics: 'Metrics', argocd: 'Argo CD', cost: 'Cost' },
-  LocalConnectionSettings: ({ kind, profiles, onDirtyChange, onBusyChange }: { kind: 'argocd' | 'cost'; profiles: ReturnType<typeof profilesFor>; onDirtyChange: (dirty: boolean) => void; onBusyChange: (busy: boolean) => void }) => <>
-    <output data-testid={`${kind}-target`}>{`${profiles[kind].target.context} ${profiles[kind].target.operationGeneration}`}</output>
-    <button data-testid={`${kind}-edit`} onClick={() => onDirtyChange(true)} />
-    <button data-testid={`${kind}-undo`} onClick={() => onDirtyChange(false)} />
-    <button data-testid={`${kind}-send`} onClick={() => onBusyChange(true)} />
-    <button data-testid={`${kind}-answered`} onClick={() => onBusyChange(false)} />
-  </>,
-}))
+vi.mock('./LocalConnectionSettings', async (original) => {
+  const actual = await original<typeof import('./LocalConnectionSettings')>()
+  return {
+    ...actual,
+    LocalConnectionSettings: (props: Parameters<typeof actual.LocalConnectionSettings>[0]) => {
+      const { context, operationGeneration } = props.profiles[props.kind].target
+      return <section data-testid={props.kind}>
+        <output>{`${context} ${operationGeneration}`}</output>
+        <actual.LocalConnectionSettings {...props} />
+      </section>
+    },
+  }
+})
 vi.mock('../ui/UpdateNotification', () => ({ UpdateNotification: () => null }))
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
 const frozenNotice = 'The cluster changed while you had unsaved edits.'
 // What the server answers for: the cluster it points at, and how often it reconnected.
-let served = { context: 'cluster-a', operationGeneration: 1 }
+let served: { context: string; operationGeneration: number; fingerprint?: string } = { context: 'cluster-a', operationGeneration: 1 }
 // The browser's cached answer for the cluster, which every reconnect clears.
 let clusterInfo: { context: string } | undefined
-let substrateSaved = false
+// The cluster whose leftover Agent Substrate connection the browser last read.
+let substrateOn: string | undefined
 let openedOn: SettingsSectionId = 'advanced'
 let requests: string[] = []
+let saves: { address: string; status: number }[] = []
+let failing = false
+let management = 'local'
 // Each time the Metrics form starts and reads the cluster.
 let clusterReads: string[] = []
 let held: Array<() => void> | undefined
@@ -74,27 +81,43 @@ let container: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 let client: QueryClient
 
-function profilesFor(target: typeof served) {
+let savedArgo = { revision: '1', url: '' }
+function profilesFor({ context, operationGeneration, fingerprint = context }: typeof served) {
+  const target = { binding: context, context, fingerprint, clientGeneration: 1, operationGeneration, identity: { server: `https://${context}` } }
   const profile = { target, revision: '1', state: 'saved', mode: 'auto', url: '', headerKeys: [], envHeaderKeys: [], headersManaged: false, secretSet: false, insecureTls: false, clusterId: '' }
-  return { metrics: profile, argocd: profile, cost: profile }
+  return { metrics: profile, argocd: { ...profile, ...savedArgo }, cost: profile }
 }
 
 beforeEach(() => {
   served = { context: 'cluster-a', operationGeneration: 1 }
   clusterInfo = undefined
-  substrateSaved = false
+  substrateOn = undefined
   openedOn = 'advanced'
   requests = []
+  saves = []
+  savedArgo = { revision: '1', url: '' }
+  failing = false
+  management = 'local'
   clusterReads = []
   held = undefined
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     // The tab hears its status from the event stream here, not from the poll.
     if (url.includes('/connection?')) return new Promise(() => {})
-    requests.push(url)
     const profiles = profilesFor(served)
+    if (init?.method === 'PUT') {
+      const { target, url: address } = JSON.parse(String(init.body))
+      const current = target.fingerprint === (served.fingerprint ?? served.context) && target.operationGeneration === served.operationGeneration
+      saves.push({ address, status: current ? 200 : 409 })
+      if (held) await new Promise<void>((resolve) => held!.push(resolve))
+      if (!current) return Response.json({ error: 'cluster settings changed; reload Settings and try again' }, { status: 409 })
+      savedArgo = { revision: '2', url: address }
+      return Response.json({ profiles: { ...profiles, argocd: { ...profiles.argocd, ...savedArgo } }, connections: [] })
+    }
+    requests.push(url)
+    if (failing) return Response.json({ error: 'not now' }, { status: 500 })
     if (held) await new Promise<void>((resolve) => held!.push(resolve))
     return url.endsWith('/config')
-      ? Response.json({ file: {}, effective: {}, isDesktop: false, management: 'local', integrationProfiles: profiles })
+      ? Response.json({ file: {}, effective: {}, isDesktop: false, ...(management === 'local' ? { management, integrationProfiles: profiles } : { management }) })
       : Response.json({ profiles, connections: [] })
   }))
   container = document.createElement('div')
@@ -143,7 +166,7 @@ async function hear(status: Status) {
 }
 // Radar serves this cluster on a new connection, and the tab hears of it.
 async function connected(context: string, generation = served.operationGeneration) {
-  served = { context, operationGeneration: generation }
+  served = { fingerprint: context === served.context ? served.fingerprint : undefined, context, operationGeneration: generation }
   await hear({ state: 'connected', context, connectionId: `id-${generation}` })
   clusterInfo = { context }
   await openSettings()
@@ -158,14 +181,23 @@ async function reconnect(generation: number) {
 const startSwitch = (context: string) => act(async () => tab.startSwitch(parseContextName(context)))
 const endSwitch = () => act(async () => tab.endSwitch())
 const release = () => act(async () => { const waiting = held!; held = undefined; waiting.forEach((answer) => answer()) })
-const press = (id: string) => act(async () => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click())
 
 const readOnlySwitch = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Read-only MCP"]')!
 const saveButton = () => [...document.querySelectorAll('button')].find((button) => button.textContent === 'Save startup settings')
 const configLoads = () => requests.filter((url) => url.endsWith('/config')).length
-const target = () => document.querySelector('[data-testid="argocd-target"]')?.textContent
+const argo = () => document.querySelector('[data-testid="argocd"]')!
+const target = () => argo()?.querySelector('output')?.textContent
+const argoAddress = () => argo().querySelector<HTMLInputElement>('input:not([type="password"]):not([type="checkbox"])')!
 const selectedTab = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent
 const text = () => document.body.textContent ?? ''
+
+async function typeArgoAddress(value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(argoAddress(), value)
+    argoAddress().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+const saveArgo = () => act(async () => [...argo().querySelectorAll('button')].find((button) => button.textContent === 'Save changes')!.click())
 
 async function edit() {
   await act(async () => readOnlySwitch().click())
@@ -200,6 +232,14 @@ describe('Settings when the cluster name becomes known', () => {
     const connectedReads = clusterReads.length
     await openSettings()
     expect(clusterReads.length).toBe(connectedReads)
+  })
+
+  it('does not start the Metrics form over while it has an edit', async () => {
+    await openSettings()
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="metrics-edit"]')!.click())
+    const reads = clusterReads.length
+    await connected('cluster-a')
+    expect(clusterReads.length).toBe(reads)
   })
 
   it('works the same when the name arrives before the configuration', async () => {
@@ -238,11 +278,11 @@ describe('Settings when the same cluster reconnects', () => {
   })
 
   it('stays on a leftover Agent Substrate connection that was just disconnected', async () => {
-    substrateSaved = true
+    substrateOn = 'cluster-a'
     await openSettings('substrate')
     await connected('cluster-a')
     expect(selectedTab()).toBe('Agent Substrate')
-    substrateSaved = false
+    substrateOn = undefined
     await reconnect(2)
     expect(selectedTab()).toBe('Agent Substrate')
     await connected('cluster-b', 3)
@@ -258,34 +298,70 @@ describe('Settings when the same cluster reconnects', () => {
     expect(target()).toBe('cluster-a 2')
   })
 
-  it('leaves an integration edit on its target until the edit is gone', async () => {
+  it('keeps an integration edit, which can then be saved', async () => {
     await openSettings()
     await connected('cluster-a')
-    await press('argocd-edit')
+    await typeArgoAddress('https://argocd.example.com')
     await reconnect(2)
-    expect(target()).toBe('cluster-a 1')
-    await press('argocd-undo')
-    expect(target()).toBe('cluster-a 2')
+    expect(argoAddress().value).toBe('https://argocd.example.com')
+    await saveArgo()
+    expect(saves).toEqual([{ address: 'https://argocd.example.com', status: 200 }])
   })
 
-  it('does not interrupt an integration request', async () => {
-    await openSettings()
-    await connected('cluster-a')
-    await press('argocd-send')
-    await reconnect(2)
-    expect(target()).toBe('cluster-a 1')
-    await press('argocd-answered')
-    expect(target()).toBe('cluster-a 2')
-  })
-
-  it('leaves an integration edit alone when it starts while the new target is being fetched', async () => {
+  it('keeps an integration edit that starts while the new target is being fetched', async () => {
     await openSettings()
     await connected('cluster-a')
     held = []
     await reconnect(2)
-    await press('argocd-edit')
+    await typeArgoAddress('https://argocd.example.com')
     await release()
+    await saveArgo()
+    expect(saves).toEqual([{ address: 'https://argocd.example.com', status: 200 }])
+  })
+
+  it('takes the new target after a failed attempt, before it is connected again', async () => {
+    await openSettings()
+    await connected('cluster-a')
+    await hear({ state: 'disconnected', context: 'cluster-a', error: 'timeout' })
+    await typeArgoAddress('https://argocd.example.com')
+    await hear({ state: 'connecting', context: 'cluster-a' })
+    served = { context: 'cluster-a', operationGeneration: 2 }
+    await hear({ state: 'disconnected', context: 'cluster-a', error: 'timeout' })
+    await saveArgo()
+    expect(saves).toEqual([{ address: 'https://argocd.example.com', status: 200 }])
+  })
+
+  it('asks again when the new target could not be fetched', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await openSettings()
+      await connected('cluster-a')
+      failing = true
+      await reconnect(2)
+      expect(target()).toBe('cluster-a 1')
+      failing = false
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect(target()).toBe('cluster-a 2')
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('does not interrupt a save', async () => {
+    await openSettings()
+    await connected('cluster-a')
+    await typeArgoAddress('https://argocd.example.com')
+    held = []
+    await saveArgo()
+    const answers = held
+    held = undefined
+    await reconnect(2)
     expect(target()).toBe('cluster-a 1')
+    await act(async () => answers.forEach((answer) => answer()))
+    expect(target()).toBe('cluster-a 2')
+    expect(argoAddress().value).toBe('https://argocd.example.com')
   })
 })
 
@@ -305,6 +381,54 @@ describe('Settings when the cluster changes', () => {
     expect(target()).toBe('cluster-b 2')
   })
 
+  it('freezes an unsaved edit when the same name now means another cluster', async () => {
+    await openSettings()
+    await connected('cluster-a')
+    await typeArgoAddress('https://argocd.example.com')
+    served = { context: 'cluster-a', operationGeneration: 2, fingerprint: 'rebuilt' }
+    await reconnect(2)
+    expect(text()).toContain(frozenNotice)
+    expect(target()).toBe('cluster-a 1')
+    expect(saves).toEqual([])
+  })
+
+  it('loads the settings again when the same name now means another cluster', async () => {
+    await openSettings()
+    await connected('cluster-a')
+    served = { context: 'cluster-a', operationGeneration: 2, fingerprint: 'rebuilt' }
+    await reconnect(2)
+    expect(configLoads()).toBe(2)
+    expect(text()).not.toContain(frozenNotice)
+    expect(target()).toBe('cluster-a 2')
+  })
+
+  it('freezes an unsaved edit when the first name to arrive is already another cluster', async () => {
+    await openSettings()
+    await edit()
+    await connected('cluster-b', 2)
+    expect(text()).toContain(frozenNotice)
+    expect(saveButton()?.disabled).toBe(true)
+  })
+
+  it('freezes an unsaved edit when another cluster follows one that could not be identified', async () => {
+    served = { context: 'cluster-a', operationGeneration: 1, fingerprint: '' }
+    await openSettings()
+    await edit()
+    await connected('cluster-b', 2)
+    expect(text()).toContain(frozenNotice)
+  })
+
+  it('keeps an unsaved edit when the cluster can only be identified later', async () => {
+    served = { context: 'cluster-a', operationGeneration: 1, fingerprint: '' }
+    await openSettings()
+    await edit()
+    served = { context: 'cluster-a', operationGeneration: 2 }
+    await connected('cluster-a', 2)
+    expect(text()).not.toContain(frozenNotice)
+    expect(saveButton()?.disabled).toBe(false)
+    expect(target()).toBe('cluster-a 2')
+  })
+
   it("loads the new cluster's settings", async () => {
     await openSettings()
     await connected('cluster-a')
@@ -315,12 +439,12 @@ describe('Settings when the cluster changes', () => {
   })
 
   it("leaves the old cluster's Agent Substrate connection behind", async () => {
-    substrateSaved = true
+    substrateOn = 'cluster-a'
     await openSettings('substrate')
     await connected('cluster-a')
     expect(selectedTab()).toBe('Agent Substrate')
     await connected('cluster-b', 2)
-    substrateSaved = false
+    substrateOn = undefined
     await openSettings()
     expect(selectedTab()).toBe('Overview')
   })
@@ -382,5 +506,19 @@ describe('Settings when the cluster changes', () => {
     expect(text()).not.toContain(frozenNotice)
     expect(saveButton()?.disabled).toBe(false)
     expect(target()).toBe('cluster-b 3')
+  })
+
+  // Connected to Radar Cloud, a Radar on a kubeconfig can switch but has no per-cluster targets.
+  it('freezes an unsaved edit on a Radar without per-cluster targets, but not when the name arrives late', async () => {
+    management = 'cloud'
+    await openSettings()
+    await edit()
+    await connected('cluster-a')
+    await reconnect(2)
+    expect(text()).not.toContain(frozenNotice)
+    expect(saveButton()?.disabled).toBe(false)
+    await connected('cluster-b', 3)
+    expect(text()).toContain(frozenNotice)
+    expect(requests.some((url) => url.endsWith('/integrations/connections'))).toBe(false)
   })
 })
