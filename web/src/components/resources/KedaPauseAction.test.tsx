@@ -253,6 +253,18 @@ describe('KedaPauseAction', () => {
     expect(previews()).toEqual([{ replicas: 2 }])
   })
 
+  it('does not start from a count that is out of date', async () => {
+    await open(scaler(), 'Pause…')
+    await vi.waitFor(() => expect(text()).toContain('Keep current replicas (2 now)'))
+    await press('Cancel')
+    replicas = 6
+    await client.invalidateQueries({ refetchType: 'none' })
+    await open(scaler({ [PAUSED]: 'true' }), 'Set replicas…')
+    await vi.waitFor(() => expect(text()).toContain('Current: 6 replicas'))
+    await vi.waitFor(() => expect(buttons('Set replicas')[0].disabled).toBe(false))
+    expect(previews()).toEqual([{}, { replicas: 6 }])
+  })
+
   it('asks for a count when the running one is unreadable', async () => {
     replicas = undefined
     await open(scaler({ [PAUSED]: 'true' }), 'Set replicas…')
