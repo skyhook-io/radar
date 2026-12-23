@@ -153,6 +153,47 @@ describe('executionDefinitionSummary', () => {
     expect(executionDefinitionDiffers(captured, changed)).toBe(true)
   })
 
+  it('matches a per-index CronJob template to the run the API server defaulted', () => {
+    const template = { spec: { restartPolicy: 'Never', containers: [{ name: 'worker', image: 'example/worker:v1' }] } }
+    const spec = {
+      completions: 3,
+      completionMode: 'Indexed',
+      backoffLimitPerIndex: 1,
+      maxFailedIndexes: 2,
+      podFailurePolicy: { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [42] } }] },
+      template,
+    }
+    const current = executionDefinitionSummary('CronJob', { spec: { jobTemplate: { spec } } })
+    const run = executionDefinitionSummary('Job', { spec: { ...spec, parallelism: 1, backoffLimit: 2147483647, podReplacementPolicy: 'Failed' } })
+
+    expect(executionDefinitionDiffers(current, run)).toBe(false)
+    expect(run).toMatchObject({
+      retry: 'Backoff limit 1 per index, stops early above 2 failed indexes · restart Never',
+      podFailureRules: ['Exit code 42 → fail the whole Job'],
+    })
+    expect(executionDefinitionDiffers(current, executionDefinitionSummary('Job', { spec: { ...spec, backoffLimitPerIndex: 2, backoffLimit: 2147483647 } }))).toBe(true)
+  })
+
+  it('matches a per-index ScaledJob without a restart policy to the run KEDA created', () => {
+    const current = executionDefinitionSummary('ScaledJob', { spec: { jobTargetRef: { backoffLimitPerIndex: 1 } } })
+    const run = executionDefinitionSummary('Job', { spec: { backoffLimitPerIndex: 1, backoffLimit: 2147483647, template: { spec: { restartPolicy: 'OnFailure' } } } })
+    expect(executionDefinitionDiffers(current, run)).toBe(false)
+  })
+
+  it('says when Kubernetes would reject the failure rules a ScaledJob declares', () => {
+    const podFailurePolicy = { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [42] } }] }
+    const definition = (jobSpec: object, restartPolicy?: string) => executionDefinitionSummary('ScaledJob', {
+      spec: { jobTargetRef: { ...jobSpec, template: { spec: { restartPolicy } } } },
+    })
+    expect(definition({ podFailurePolicy }, 'Never')?.podFailureNote).toContain('the first matching rule applies')
+    const rejected = definition({ podFailurePolicy })
+    expect(rejected?.podFailureRules).toEqual(['Exit code 42 → fail the whole Job'])
+    expect(rejected?.podFailureNote).toBe('Kubernetes rejects these unless the restart policy is Never.')
+    const olderRun = executionDefinitionSummary('Job', { spec: { backoffLimit: 6, template: { spec: { restartPolicy: 'OnFailure' } } } })
+    expect(executionDefinitionDiffers(definition({}), olderRun)).toBe(false)
+    expect(executionDefinitionDiffers(rejected, olderRun)).toBe(true)
+  })
+
   it('reads a ScaledJob embedded Job target', () => {
     const summary = executionDefinitionSummary('ScaledJob', {
       spec: {
@@ -167,7 +208,7 @@ describe('executionDefinitionSummary', () => {
     expect(summary).toMatchObject({
       shape: 'Pod · 1 container',
       serviceAccount: 'worker',
-      retry: 'Backoff limit 2 · restart Never',
+      retry: 'Backoff limit 2 · restart OnFailure',
       deadline: '90s',
       units: [{ image: 'example/worker:v4' }],
     })

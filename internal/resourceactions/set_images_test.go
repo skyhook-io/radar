@@ -200,6 +200,20 @@ func TestSetImagesPreviewBehaviorWarningsAndDigestInvariants(t *testing.T) {
 	if len(pStsPart.Warnings) != 1 || pStsPart.Warnings[0].Code != "partitioned_rollout" {
 		t.Fatalf("partitioned StatefulSet warnings = %+v, want partitioned_rollout", pStsPart.Warnings)
 	}
+	stsOrdinals := stsPartition.DeepCopy()
+	_ = unstructured.SetNestedField(stsOrdinals.Object, int64(5), "spec", "ordinals", "start")
+	const reach = "only pods numbered 7 and up are updated, counting from ordinals.start 5"
+	if p := preview(stsDef, stsOrdinals, `{"updates":[{"type":"container","name":"db","image":"postgres:17"}]}`); len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0].Message, reach) || !strings.Contains(p.Summary, reach) {
+		t.Fatalf("summary = %q, warnings = %+v, want %q in both", p.Summary, p.Warnings, reach)
+	} else if p.FromPreview.Digest == pStsPart.FromPreview.Digest {
+		t.Fatal("ordinals.start decides which pods a partition updates, but did not change the digest")
+	} else if detail, err := json.Marshal(p.Detail); err != nil || !strings.Contains(string(detail), `"firstUpdatedOrdinal":7`) {
+		t.Fatalf("detail = %s, error = %v", detail, err)
+	}
+	_ = unstructured.SetNestedField(stsOrdinals.Object, int64(0), "spec", "ordinals", "start")
+	if p := preview(stsDef, stsOrdinals, `{"updates":[{"type":"container","name":"db","image":"postgres:17"}]}`); p.FromPreview.Digest != pStsPart.FromPreview.Digest {
+		t.Fatal("ordinals.start 0 is the default, but changed the digest")
+	}
 	stsOnDelete := stsPartition.DeepCopy()
 	_ = unstructured.SetNestedMap(stsOnDelete.Object, map[string]any{"type": "OnDelete"}, "spec", "updateStrategy")
 	pStsOD := preview(stsDef, stsOnDelete, `{"updates":[{"type":"container","name":"db","image":"postgres:17"}]}`)

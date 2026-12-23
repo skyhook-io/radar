@@ -1563,7 +1563,7 @@ export function getJobStatus(job: any): StatusBadge {
 }
 
 export function getJobCompletions(job: any): { succeeded: number; total: number } {
-  const completions = job.spec?.completions || 1
+  const completions = job.spec?.completions ?? 1
   const succeeded = job.status?.succeeded || 0
   return { succeeded, total: completions }
 }

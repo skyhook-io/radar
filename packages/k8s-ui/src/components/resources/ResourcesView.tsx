@@ -64,6 +64,7 @@ import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-er
 import { apiVersionToGroup, namespacesFromSearch, type NavigateToResource } from '../../utils/navigation'
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
+import { naturalSort } from '../../utils/natural-sort'
 import {
   getPodStatus,
   getPodRestarts,
@@ -357,7 +358,8 @@ type BulkResourceItem = { kind: string; group?: string; namespace: string; name:
 export interface ExtraColumn extends Column {
   /** Cell content for this column. Receives the resource row. */
   render: (resource: any) => React.ReactNode
-  /** Sort key extractor. Falls back to localeCompare on render output. */
+  /** Sort value. Text sorts naturally (web-2 before web-10), so return decimals as numbers.
+   *  Equal rows stay in name order. */
   getSortValue?: (resource: any) => string | number
   /** Filter value extractor used by the column-filter dropdown's
    *  unique-values pull. Falls back to row not being filterable. */
@@ -430,6 +432,8 @@ function phonePinnedLeft(compareMode: boolean | undefined, showCheckbox: boolean
   const left = column === 'compare' ? 0 : column === 'checkbox' ? compare : compare + checkbox
   return { '--pin-left': `${left}px` } as React.CSSProperties
 }
+
+const rowName = (r: any): string => `${r.metadata?.name ?? ''} ${r.metadata?.namespace ?? ''}`
 
 // Built-in sortable keys. Hoisted so getColumnMinWidth can reserve room for the
 // sort icon without the header render and the width math drifting apart.
@@ -1128,7 +1132,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   scaledobjects: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
-    { key: 'status', label: 'Status', width: 'w-24' },
+    { key: 'status', label: 'Status', width: 'w-36' },
     { key: 'target', label: 'Target', width: 'w-48', tooltip: 'Scale target workload' },
     { key: 'replicas', label: 'Replicas', width: 'w-28', tooltip: 'Min-Max replica range' },
     { key: 'triggerTypes', label: 'Trigger Types', width: 'w-40' },
@@ -1565,7 +1569,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   scaledjobs: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
-    { key: 'status', label: 'Status', width: 'w-24' },
+    { key: 'status', label: 'Status', width: 'w-36' },
     { key: 'target', label: 'Job Target', width: 'w-48' },
     { key: 'strategy', label: 'Strategy', width: 'w-28', tooltip: 'Controls how queue length and running or pending Jobs determine how many new Jobs KEDA creates' },
     { key: 'triggerTypes', label: 'Trigger Types', width: 'w-40' },
@@ -6235,7 +6239,7 @@ export function ResourcesView({
   }, [columnFilters, extraColumnsByKey, resources, getDisplayFilterValue, selectedKind.name, selectedKind.group])
 
   // Filter resources by search term, status, problems, and sort
-  const { list: filteredResources, findings: findingsSearch } = useMemo((): { list: any[]; findings: TrivyFindingsSearch | null } => {
+  const { list: matchingResources, findings: findingsSearch } = useMemo((): { list: any[]; findings: TrivyFindingsSearch | null } => {
     if (!tableActive || !resources) return { list: [], findings: null }
 
     let result = resources
@@ -6327,6 +6331,16 @@ export function ResourcesView({
       )
     }
 
+    return { list: result, findings }
+  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerFilter, selectedKind.name, selectedKind.group, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
+
+  // The server lists objects in a different order on every read. Rows get their name order
+  // here and every sort below is stable, so equal rows hold still on refresh.
+  const namedResources = useMemo(() => naturalSort(matchingResources, rowName), [matchingResources])
+
+  const filteredResources = useMemo(() => {
+    let result = namedResources
+
     // Apply custom sorting if set. Extra columns override
     // the built-in getSortValue for their key.
     if (effectiveSortColumn && sortDirection) {
@@ -6338,31 +6352,20 @@ export function ResourcesView({
       // curated plural on the generic reader used by its cells and filters.
       const sortKind = getCellFilterKind(selectedKind.name, selectedKind.group)
       const keyOf = extra?.getSortValue ?? ((r: any) => getSortValue(r, effectiveSortColumn, sortKind))
-      // Derived once per row, not once per comparison: a sort visits O(n log n)
-      // pairs, and the status key now runs a per-kind status derivation.
-      const decorated = result.map((r: any) => ({ r, k: keyOf(r) }))
-      decorated.sort((a, b) => {
-        let comparison = 0
-        if (typeof a.k === 'number' && typeof b.k === 'number') {
-          comparison = a.k - b.k
-        } else {
-          comparison = String(a.k).localeCompare(String(b.k))
-        }
-        return sortDirection === 'desc' ? -comparison : comparison
-      })
-      result = decorated.map(d => d.r)
+      if (extra || effectiveSortColumn !== 'name') result = naturalSort(result, keyOf, sortDirection)
+      else if (sortDirection === 'desc') result = [...result].reverse()
     } else {
-      // Default sort by kind
+      // Default sort by kind. Rows are already in name order, which every kind not listed keeps.
       const kindLower = normalizeKindToPlural(selectedKind.name, selectedKind.group)
 
       if (kindLower === 'pods') {
-        // Completed pods at bottom, then sort by name for stability across refreshes
+        // Completed pods at bottom
         result = [...result].sort((a: any, b: any) => {
           const aCompleted = a.status?.phase === 'Succeeded'
           const bCompleted = b.status?.phase === 'Succeeded'
           if (aCompleted && !bCompleted) return 1
           if (!aCompleted && bCompleted) return -1
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
       } else if (kindLower === 'daemonsets') {
         // DaemonSets with 0 desired (empty/inactive) at bottom, then sort by ready desc
@@ -6382,16 +6385,15 @@ export function ResourcesView({
           if (!aHealthy && bHealthy) return -1
           if (aHealthy && !bHealthy) return 1
 
-          // Finally sort by name
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
       } else if (kindLower === 'events') {
-        // Events: most recently seen first, name tiebreaker for same-timestamp stability
+        // Events: most recently seen first
         result = [...result].sort((a: any, b: any) => {
           const aTime = new Date(a.lastTimestamp || a.metadata?.creationTimestamp || 0).getTime()
           const bTime = new Date(b.lastTimestamp || b.metadata?.creationTimestamp || 0).getTime()
           if (bTime !== aTime) return bTime - aTime
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
       } else if (['deployments', 'statefulsets', 'replicasets'].includes(kindLower)) {
         // Workloads: unhealthy first, scaled-to-zero at bottom
@@ -6411,19 +6413,13 @@ export function ResourcesView({
           if (!aHealthy && bHealthy) return -1
           if (aHealthy && !bHealthy) return 1
 
-          // Finally sort by name
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
-      } else {
-        // All other kinds: sort by name for stability across refreshes
-        result = [...result].sort((a: any, b: any) =>
-          (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
-        )
       }
     }
 
-    return { list: result, findings }
-  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerFilter, selectedKind.name, effectiveSortColumn, sortDirection, getSortValue, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
+    return result
+  }, [namedResources, selectedKind.name, selectedKind.group, effectiveSortColumn, sortDirection, getSortValue, extraColumnsByKey])
 
   // For nodes table: compute the majority minor version so outliers can be highlighted
   const majorityNodeMinorVersion = useMemo(() => {
