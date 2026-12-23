@@ -196,6 +196,12 @@ func TestAnalyzeWithPodSpecSkipsAmountsTooLargeToCompare(t *testing.T) {
 			}
 		})
 	}
+	// A float64 holds this request, but not its milli-CPUs.
+	percent := int32(100)
+	share := autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: &percent}
+	if s := sized(cpuHPA(share), &corev1.PodSpec{Containers: []corev1.Container{container("app", "1e306", "")}}).Metrics[0].Sizing; s != nil {
+		t.Errorf("sizing = %+v", s)
+	}
 }
 
 func TestAnalyzeWithPodSpecZeroLimitIsNoLimit(t *testing.T) {

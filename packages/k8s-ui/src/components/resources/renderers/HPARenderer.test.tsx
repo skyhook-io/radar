@@ -159,7 +159,7 @@ describe('HPARenderer', () => {
     expect(html).toContain('100% per 15s (Kubernetes default) · stabilization window 5m (controller default) · tolerance 5%')
   })
 
-  it('labels no default on a scale-down window the HPA sets, which only a person can write', () => {
+  it('labels no default on a scale-down window the HPA sets, which the API server never fills in', () => {
     expect(withBehavior({ scaleDown: { stabilizationWindowSeconds: 300 } })).toMatch(/stabilization window 5m(?! \()/)
   })
 

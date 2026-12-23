@@ -756,9 +756,6 @@ export function WorkloadView({
     refetch: refetchResource,
   } = useResourceWithRelationships<any>(apiKind, namespace, name, rest.group, {
     pollPendingOwnership: rest.active !== false,
-    // An HPA is compared with its target's newest pod, and a new or resized pod
-    // sends no event for the HPA. The controller itself checks every 15s.
-    refetchInterval: apiKind === 'horizontalpodautoscalers' && rest.active !== false ? 15_000 : undefined,
   })
   const resource = resourceResponse?.resource
   const relationships = resourceResponse?.relationships

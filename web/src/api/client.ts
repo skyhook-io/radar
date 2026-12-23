@@ -3535,14 +3535,13 @@ export function useResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { cacheScope?: string; pollPendingOwnership?: boolean; refetchInterval?: number },
+  options?: { cacheScope?: string; pollPendingOwnership?: boolean },
 ) {
   const client = useQueryClient();
   const cacheScope = options?.cacheScope;
-  const refetchInterval = options?.refetchInterval;
   const resourceOptions = useMemo(
-    () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope, refetchInterval }),
-    [kind, namespace, name, group, cacheScope, refetchInterval],
+    () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope }),
+    [kind, namespace, name, group, cacheScope],
   );
   const query = useQuery<ResourceWithRelationships<T>>({ ...resourceOptions, refetchIntervalInBackground: false });
   const { refetch } = query;

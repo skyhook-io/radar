@@ -116,7 +116,7 @@ func AnalyzeWithPodSpec(hpa *autoscalingv2.HorizontalPodAutoscaler, spec *corev1
 			continue
 		}
 		sizing.TargetAtOrAboveLimit = true
-		of, detail := "the newest pod", "Usage normally stays within the limit, so pods with this limit are unlikely to make this metric add replicas."
+		of, detail := "the newest pod", "Usage normally stays within the limit, so this metric is unlikely to add replicas while pods have this limit."
 		if source == SpecFromTemplate {
 			of = "the pod template"
 			detail += " Radar found no pod to read, and pods can differ from their template: injected sidecars, LimitRange defaults and VPA change them."
