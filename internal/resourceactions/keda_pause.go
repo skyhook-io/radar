@@ -271,6 +271,10 @@ func kedaPauseSummary(key ActionKey, targetDesc, workload string, pause health.K
 		if noop {
 			return targetDesc + " has no full pause to remove"
 		}
+		// The one_way_pause warning says how KEDA can scale then.
+		if pause.ScaleIn || pause.ScaleOut {
+			return fmt.Sprintf("Resume autoscaling for %s. KEDA recreates its HPA for %s.", targetDesc, workload)
+		}
 		return fmt.Sprintf("Resume autoscaling for %s. KEDA recreates its HPA and can scale %s right away, up or down.", targetDesc, workload)
 	}
 	verb := "Pause autoscaling for"

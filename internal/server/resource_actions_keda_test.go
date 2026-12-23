@@ -108,6 +108,8 @@ func TestMountedD4KEDAPauseWritesOnePatch(t *testing.T) {
 		{"paused=false does not pause", "ScaledObject", "pause", "", map[string]any{"paused": "false"}, `{"autoscaling.keda.sh/paused":"true"}`, ""},
 		{"resume", "ScaledObject", "resume", "", map[string]any{"paused": "yes", "paused-replicas": "three"}, `{"autoscaling.keda.sh/paused":null,"autoscaling.keda.sh/paused-replicas":null}`,
 			"Resume autoscaling for ScaledObject shop/web-scaler. KEDA recreates its HPA and can scale Deployment web right away, up or down."},
+		{"resume next to a one-way pause", "ScaledObject", "resume", "", map[string]any{"paused": "true", "paused-scale-in": "true"}, `{"autoscaling.keda.sh/paused":null}`,
+			"Resume autoscaling for ScaledObject shop/web-scaler. KEDA recreates its HPA for Deployment web."},
 		{"job pause", "ScaledJob", "pause", "", nil, `{"autoscaling.keda.sh/paused":"true"}`,
 			"Pause ScaledJob shop/worker. KEDA starts no new Jobs. Jobs already running continue."},
 		{"job resume", "ScaledJob", "resume", "", map[string]any{"paused": "True"}, `{"autoscaling.keda.sh/paused":null}`,
