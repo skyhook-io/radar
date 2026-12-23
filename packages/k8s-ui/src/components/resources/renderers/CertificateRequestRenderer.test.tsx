@@ -107,3 +107,12 @@ describe('Certificate readiness', () => {
     expect(html).not.toContain('Certificate is being issued')
   })
 })
+
+it('keeps an unreported denial and drops the banner when Issues report it', () => {
+  const denied = { type: 'Denied', status: 'True', reason: 'Policy', message: 'wildcards are not allowed' }
+  const page = <CertificateRequestRenderer data={{ ...request(), status: { conditions: [denied] } }} />
+  expect(renderToString(page)).toContain('Certificate request was denied')
+  const covered = renderToString(<OperationalIssuesShownContext.Provider value={true}>{page}</OperationalIssuesShownContext.Provider>)
+  expect(covered).not.toContain('Certificate request was denied')
+  expect(covered).toContain(denied.message)
+})

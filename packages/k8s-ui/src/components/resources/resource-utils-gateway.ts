@@ -251,3 +251,15 @@ export function getGatewayApiColumnValue(resource: any, column: string): string 
   }
   return undefined
 }
+
+export function sessionPersistenceText(session: any): string {
+  // Gateway API 1.7 moved sessionName and cookieConfig into header and cookie.
+  const cookie = session.cookie ?? session.cookieConfig
+  return [
+    session.type ?? 'Cookie',
+    session.header?.name ?? cookie?.name ?? session.sessionName,
+    cookie?.lifetimeType,
+    cookie?.path && `path ${cookie.path}`,
+    session.absoluteTimeout && `absolute timeout ${session.absoluteTimeout}`,
+  ].filter(Boolean).join(' · ')
+}

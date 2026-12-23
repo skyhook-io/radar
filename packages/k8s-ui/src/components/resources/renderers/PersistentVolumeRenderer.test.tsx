@@ -1,4 +1,9 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { refToSelectedResource } from '../../../utils/navigation'
+import { PVCRenderer } from './PVCRenderer'
+import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { OperationalIssuesShownContext } from '../../ui/drawer-components'
 import { PersistentVolumeRenderer } from './PersistentVolumeRenderer'
@@ -41,4 +46,27 @@ describe('PersistentVolumeRenderer', () => {
   it('still warns about a released volume when Issues are shown', () => {
     expect(render({ phase: 'Released' }, true)).toContain('PV is released but not yet available or reclaimed')
   })
+})
+
+it.each([PersistentVolumeRenderer, PVCRenderer])('links the cluster-scoped attributes class in %s', async Renderer => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const element = document.createElement('div')
+  const root = createRoot(element)
+  const onNavigate = vi.fn(refToSelectedResource)
+  const data = { metadata: { namespace: 'shop' }, spec: { volumeAttributesClassName: 'gold' },
+    status: { phase: 'Bound', currentVolumeAttributesClassName: 'silver', modifyVolumeStatus: { status: 'InProgress', targetVolumeAttributesClassName: 'gold' } } }
+  try {
+    await act(async () => root.render(<Renderer data={data} onNavigate={onNavigate} />))
+    for (const name of Renderer === PVCRenderer ? ['gold', 'silver'] : ['gold']) {
+      const link = [...element.querySelectorAll('button')].find(b => b.textContent === name)
+      expect(link).toBeDefined()
+      link!.click()
+      expect(onNavigate).toHaveLastReturnedWith({ name, kind: 'volumeattributesclasses', group: 'storage.k8s.io', namespace: '' })
+    }
+    await act(async () => root.render(<Renderer data={{ metadata: {}, spec: {}, status: {} }} onNavigate={onNavigate} />))
+    expect(element.textContent).not.toContain('Attributes Class')
+  } finally {
+    await act(async () => root.unmount())
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false })
+  }
 })

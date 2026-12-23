@@ -640,10 +640,7 @@ func summarizeCustomResourceDefinition(obj *unstructured.Unstructured) *Resource
 			s.Issue = namesIssue
 			return s
 		}
-		s.Status = estCond.Reason
-		if s.Status == "" {
-			s.Status = "NotEstablished"
-		}
+		s.Status = conditionStatusText("Established", estCond.Status, estCond.Reason)
 		if estCond.Status == "False" {
 			s.Issue = s.Status
 		}
@@ -718,10 +715,7 @@ func genericCRDConditionStatus(obj *unstructured.Unstructured) string {
 		if conditions.IsCompletedReadiness(obj, condType, cond.Reason) {
 			return ""
 		}
-		if cond.Status == "True" {
-			return condType
-		}
-		return failingText(condType, "False", cond.Reason)
+		return conditionStatusText(condType, cond.Status, cond.Reason)
 	}
 	if failed, _ := conditions.Find(obj, "Failed"); failed.Status == "True" {
 		return failingText("Failed", "True", failed.Reason)
@@ -754,6 +748,23 @@ func failingConditionText(obj *unstructured.Unstructured, shown string, pause re
 		return text
 	}
 	return failing(conditions.DefaultTrueConditionTypes, "True")
+}
+
+func conditionStatusText(condType, status, reason string) string {
+	switch status {
+	case "True":
+		return condType
+	case "False":
+		if reason != "" {
+			return reason
+		}
+		return "Not" + condType
+	default:
+		if reason != "" {
+			return condType + "=Unknown (" + reason + ")"
+		}
+		return condType + "=Unknown"
+	}
 }
 
 func failingText(condType, status, reason string) string {
@@ -1068,16 +1079,8 @@ func extractReadyCondition(obj *unstructured.Unstructured) string {
 		p, known := priority[condType]
 		if known && p < bestPriority {
 			bestPriority = p
-			if condStatus == "True" {
-				bestStatus = condType
-			} else {
-				reason, _ := cond["reason"].(string)
-				if reason != "" {
-					bestStatus = reason
-				} else {
-					bestStatus = "Not" + condType
-				}
-			}
+			reason, _ := cond["reason"].(string)
+			bestStatus = conditionStatusText(condType, condStatus, reason)
 		}
 	}
 
@@ -1087,11 +1090,7 @@ func extractReadyCondition(obj *unstructured.Unstructured) string {
 		if ok {
 			condType, _ := cond["type"].(string)
 			condStatus, _ := cond["status"].(string)
-			if condStatus == "True" {
-				bestStatus = condType
-			} else {
-				bestStatus = "Not" + condType
-			}
+			bestStatus = conditionStatusText(condType, condStatus, "")
 		}
 	}
 
@@ -1798,16 +1797,8 @@ func extractCAPICondition(obj *unstructured.Unstructured) string {
 		p, known := priority[condType]
 		if known && p < bestPriority {
 			bestPriority = p
-			if condStatus == "True" {
-				bestStatus = condType
-			} else {
-				reason, _ := cond["reason"].(string)
-				if reason != "" {
-					bestStatus = reason
-				} else {
-					bestStatus = "Not" + condType
-				}
-			}
+			reason, _ := cond["reason"].(string)
+			bestStatus = conditionStatusText(condType, condStatus, reason)
 		}
 	}
 
@@ -1860,14 +1851,8 @@ func extractConditionByType(obj *unstructured.Unstructured, conditionType string
 			continue
 		}
 		condStatus, _ := cond["status"].(string)
-		if condStatus == "True" {
-			return conditionType
-		}
 		reason, _ := cond["reason"].(string)
-		if reason != "" {
-			return reason
-		}
-		return "Not" + conditionType
+		return conditionStatusText(conditionType, condStatus, reason)
 	}
 	return ""
 }

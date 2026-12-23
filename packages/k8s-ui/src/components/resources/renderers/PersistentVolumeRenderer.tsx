@@ -96,7 +96,9 @@ export function PersistentVolumeRenderer({ data, onNavigate }: PersistentVolumeR
           <Property label="Storage Class" value={
             spec.storageClassName ? <ResourceLink name={spec.storageClassName} kind="storageclasses" namespace="" onNavigate={onNavigate} /> : undefined
           } />
-          <Property label="Attributes Class" value={spec.volumeAttributesClassName} />
+          <Property label="Attributes Class" value={spec.volumeAttributesClassName && (
+            <ResourceLink name={spec.volumeAttributesClassName} kind="volumeattributesclasses" group="storage.k8s.io" onNavigate={onNavigate} />
+          )} />
         </PropertyList>
       </Section>
 

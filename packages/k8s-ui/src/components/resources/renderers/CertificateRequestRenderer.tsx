@@ -40,7 +40,7 @@ export function CertificateRequestRenderer({ data }: CertificateRequestRendererP
         />
       )}
 
-      {isDenied && (
+      {isDenied && !operationalIssuesShown && (
         <AlertBanner
           variant="error"
           title="Certificate request was denied"

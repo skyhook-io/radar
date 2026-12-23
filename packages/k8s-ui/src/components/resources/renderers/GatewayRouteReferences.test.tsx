@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { renderToStaticMarkup } from 'react-dom/server'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
@@ -59,5 +60,33 @@ describe('Gateway route reference navigation', () => {
       await act(async () => root.unmount())
       Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false })
     }
+  })
+})
+
+describe('Gateway rule settings', () => {
+  const text = (Renderer: typeof GRPCRouteRenderer, rule: object) =>
+    renderToStaticMarkup(<Renderer data={{ metadata: {}, spec: { rules: [rule] } }} />).replace(/<[^>]+>/g, ' ')
+
+  it('shows per-request limits, retry count, codes and backoff', () => {
+    const html = text(HTTPRouteRenderer, {
+      timeouts: { request: '0s', backendRequest: '750ms' },
+      retry: { codes: [502, 503], attempts: 2, backoff: '50ms' },
+    })
+    expect(html).toContain('Request timeout: 0s (disabled or maximum)')
+    expect(html).toContain('Backend request timeout: 750ms')
+    expect(html).toContain('Retries: up to 2 · HTTP 502, 503 · backoff 50ms')
+    expect(text(HTTPRouteRenderer, { retry: { attempts: 0 } })).toContain('Retries: disabled')
+    expect(text(HTTPRouteRenderer, { retry: {} })).toContain('Retries: gateway defaults')
+    expect(text(HTTPRouteRenderer, { timeouts: { backendRequest: '0ms' } })).toContain('Backend request timeout: 0ms (disabled or maximum)')
+  })
+
+  it.each([HTTPRouteRenderer, GRPCRouteRenderer])('keeps session details on the rule in %s', Renderer => {
+    expect(text(Renderer, {})).not.toMatch(/Session persistence|timeout:|Retries:/)
+    expect(text(Renderer, { sessionPersistence: { sessionName: 'sid', cookieConfig: { lifetimeType: 'Permanent' }, absoluteTimeout: '1h' } }))
+      .toContain('Session persistence: Cookie · sid · Permanent · absolute timeout 1h')
+    expect(text(Renderer, { sessionPersistence: { type: 'Header', header: { name: 'X-Session' } } }))
+      .toContain('Session persistence: Header · X-Session')
+    expect(text(Renderer, { sessionPersistence: { cookie: { name: 'cart', path: '/shop' } } }))
+      .toContain('Session persistence: Cookie · cart · path /shop')
   })
 })

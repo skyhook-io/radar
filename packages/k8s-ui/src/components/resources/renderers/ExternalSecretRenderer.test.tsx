@@ -47,3 +47,30 @@ describe('ExternalSecretRenderer sync request', () => {
       .toContain('3d ago, has no effect refreshPolicy is CreatedOnce')
   })
 })
+
+it('shows non-periodic refresh and immutable targets only when configured', () => {
+  for (const refreshPolicy of ['OnChange', 'CreatedOnce']) {
+    const html = text({ spec: { refreshPolicy, target: { immutable: true } } })
+    expect(html).toContain(`Refresh Policy ${refreshPolicy}`)
+    expect(html).toContain('Immutable Yes')
+    expect(html).not.toContain('Refresh Interval')
+  }
+  for (const spec of [{}, { refreshPolicy: 'Periodic', target: { immutable: false } }]) {
+    expect(text({ spec })).not.toMatch(/Refresh Policy|Immutable/)
+    expect(text({ spec })).toContain('Refresh Interval 1h')
+  }
+})
+
+it('identifies only store overrides, including same-name stores of different scopes', () => {
+  const html = text({ spec: {
+    secretStoreRef: { name: 'shop' },
+    data: [
+      { secretKey: 'one', remoteRef: { key: 'first' } },
+      { secretKey: 'two', remoteRef: { key: 'second' }, sourceRef: { storeRef: { name: 'shop', kind: 'SecretStore' } } },
+      { secretKey: 'three', remoteRef: { key: 'third' }, sourceRef: { storeRef: { name: 'shop', kind: 'ClusterSecretStore' } } },
+    ],
+    dataFrom: [{ extract: { key: 'db' }, sourceRef: { storeRef: { name: 'vault' } } }],
+  } })
+  expect(html).toContain('one first - two second - three third ClusterSecretStore/shop')
+  expect(html).toContain('extract SecretStore/vault db')
+})

@@ -1,5 +1,7 @@
 import { Globe, ArrowRight, Network, Filter } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceRefBadge, useOperationalIssuesShown } from '../../ui/drawer-components'
+import { parseSpecDuration } from '../../../utils/node-activity'
+import { sessionPersistenceText } from '../resource-utils-gateway'
 import { Badge } from '../../ui/Badge'
 import type { ResourceRef } from '../../../types'
 import { gatewayBackendResourceRef, gatewayParentResourceRef } from '../../../utils/gateway-references'
@@ -125,6 +127,7 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
             const matches = rule.matches || []
             const backendRefs = rule.backendRefs || []
             const filters = rule.filters || []
+            const { timeouts, retry } = rule
             const totalWeight = backendRefs.reduce((sum: number, b: any) => sum + (b.weight ?? 1), 0)
             const hasWeights = backendRefs.length > 1 && backendRefs.some((b: any) => b.weight !== undefined)
             const multiBackend = backendRefs.length > 1
@@ -212,6 +215,29 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
                     })
                   )}
                 </div>
+
+                {[
+                  ['Request timeout', timeouts?.request],
+                  ['Backend request timeout', timeouts?.backendRequest],
+                ].map(([label, value]) => value && (
+                  <div key={label} className="mt-1 text-xs text-theme-text-secondary">
+                    {label}: {value}{parseSpecDuration(value) === 0 && ' (disabled or maximum)'}
+                  </div>
+                ))}
+                {retry && (
+                  <div className="mt-1 text-xs text-theme-text-secondary">
+                    Retries: {[
+                      retry.attempts === 0 ? 'disabled' : retry.attempts != null && `up to ${retry.attempts}`,
+                      retry.codes?.length > 0 && `HTTP ${retry.codes.join(', ')}`,
+                      retry.backoff && `backoff ${retry.backoff}`,
+                    ].filter(Boolean).join(' · ') || 'gateway defaults'}
+                  </div>
+                )}
+                {rule.sessionPersistence && (
+                  <div className="mt-1 text-xs text-theme-text-secondary break-words">
+                    Session persistence: {sessionPersistenceText(rule.sessionPersistence)}
+                  </div>
+                )}
 
                 {/* Filters inline */}
                 {filters.length > 0 && (
