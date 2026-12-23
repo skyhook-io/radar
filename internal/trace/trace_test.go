@@ -3,6 +3,7 @@ package trace
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1101,19 +1102,37 @@ func cr5Setup(t *testing.T, typed *fake.Clientset, objs ...runtime.Object) Deps 
 	}
 	routeGVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
 	gwGVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}
+	setGVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "listenersets"}
+	var gateways []*unstructured.Unstructured
+	objs = slices.DeleteFunc(slices.Clone(objs), func(o runtime.Object) bool {
+		u, ok := o.(*unstructured.Unstructured)
+		if ok && u.GetKind() == "Gateway" {
+			gateways = append(gateways, u)
+			return true
+		}
+		return false
+	})
 	dynClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
 		runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{gwGVR: "GatewayList", routeGVR: "HTTPRouteList"},
+		map[schema.GroupVersionResource]string{gwGVR: "GatewayList", routeGVR: "HTTPRouteList", setGVR: "ListenerSetList"},
 		objs...,
 	)
+	// The fake's tracker files a Gateway under a wrongly guessed plural, so
+	// Gateways go in by resource.
+	for _, gw := range gateways {
+		if _, err := dynClient.Resource(gwGVR).Namespace(gw.GetNamespace()).Create(context.Background(), gw, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("create Gateway: %v", err)
+		}
+	}
 	if err := k8s.InitTestDynamicResourceCache(dynClient, []k8s.APIResource{
 		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway", Name: "gateways", Namespaced: true, Verbs: []string{"list", "watch"}},
 		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute", Name: "httproutes", Namespaced: true, Verbs: []string{"list", "watch"}},
+		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "ListenerSet", Name: "listenersets", Namespaced: true, Verbs: []string{"list", "watch"}},
 	}); err != nil {
 		t.Fatalf("InitTestDynamicResourceCache: %v", err)
 	}
 	dynCache := k8s.GetDynamicResourceCache()
-	for _, gvr := range []schema.GroupVersionResource{gwGVR, routeGVR} {
+	for _, gvr := range []schema.GroupVersionResource{gwGVR, routeGVR, setGVR} {
 		if err := dynCache.EnsureWatching(gvr); err != nil {
 			t.Fatalf("EnsureWatching %s: %v", gvr.Resource, err)
 		}
@@ -1247,7 +1266,7 @@ func TestAttachedRoutes_UnreadableIndexNotComplete(t *testing.T) {
 	deps := cr5Setup(t, fake.NewClientset())
 	deps.Dynamic = nil
 
-	refs, total, complete := attachedRoutes(deps, gatewayObject("gw", "ns"))
+	refs, total, complete := attachedRoutes(deps, gatewayObject("gw", "ns"), nil)
 	if len(refs) != 0 || total != 0 {
 		t.Errorf("unreadable index should list nothing, got refs=%v total=%d", refs, total)
 	}

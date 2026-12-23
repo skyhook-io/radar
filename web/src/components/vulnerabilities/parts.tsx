@@ -707,6 +707,11 @@ function listWords(words: string[]): string {
   return words.length <= 1 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`
 }
 
+function describeWorkloadNamespaces(gaps: VulnerabilityGap[]): string {
+  const count = new Set(gaps.flatMap((g) => g.namespaces?.names ?? [])).size
+  return `${count} ${count === 1 ? 'namespace' : 'namespaces'}`
+}
+
 /** The sentence for route kinds Radar couldn't read, or null when none. */
 export function exposureGapSentence(gaps: VulnerabilityGap[] | undefined): string | null {
   if (!gaps || gaps.length === 0) return null
@@ -720,9 +725,12 @@ export function exposureGapSentence(gaps: VulnerabilityGap[] | undefined): strin
   }))])
   // user_forbidden: route kinds the caller can't read for these workloads' namespaces.
   const hidden = gaps.filter((g) => g.code === 'user_forbidden')
-  const unread = gaps.filter((g) => g.code !== 'user_forbidden')
+  // object_not_found: a route names an object that isn't there, so nothing was refused or unread.
+  const missing = gaps.filter((g) => g.code === 'object_not_found')
+  const unread = gaps.filter((g) => g.code !== 'user_forbidden' && g.code !== 'object_not_found')
   const sentences: string[] = []
   if (unread.length) sentences.push(`Radar couldn't read ${describe(unread)}, so some workloads may be exposed without the mark.`)
+  if (missing.length) sentences.push(`Some routes to workloads in ${describeWorkloadNamespaces(missing)} name ${listWords([...new Set(missing.flatMap((g) => (g.kinds?.names ?? []).map((k) => pluralKind(k.kind))))])} Radar can't find, so those workloads read Exposure unknown.`)
   if (hidden.length) {
     const kinds = listWords([...new Set(hidden.flatMap((g) => (g.kinds?.names ?? []).map((k) => pluralKind(k.kind))))])
     const namespaces = new Set(hidden.flatMap((g) => g.namespaces?.names ?? []))

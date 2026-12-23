@@ -466,7 +466,7 @@ function sortEventsForRendering(events: TimelineEvent[]): TimelineEvent[] {
 // then workloads, then their generated children (ReplicaSet/Pod), config last.
 // Applied at EVERY depth so a Job's Pods sort the same way a root's children do.
 const CHILD_SORT_KIND_PRIORITY: Record<string, number> = {
-  Service: 1, Gateway: 1, HTTPRoute: 2, GRPCRoute: 2, TCPRoute: 2, TLSRoute: 2, UDPRoute: 2,
+  Service: 1, Gateway: 1, ListenerSet: 1, HTTPRoute: 2, GRPCRoute: 2, TCPRoute: 2, TLSRoute: 2, UDPRoute: 2,
   Deployment: 2, Rollout: 2, StatefulSet: 2, DaemonSet: 2,
   Job: 3, CronJob: 3,
   ReplicaSet: 3, Pod: 4, ConfigMap: 5, Secret: 5,
@@ -760,8 +760,11 @@ export function buildResourceHierarchy(options: HierarchyOptions): ResourceLane[
         const sourceKind = parseLaneId(sourceId)!.kind
         const targetKind = parseLaneId(targetId)!.kind
 
-        // Gateway→Route: Gateway is parent of Route
-        if (sourceKind === 'Gateway' && (targetKind === 'HTTPRoute' || targetKind === 'GRPCRoute' || targetKind === 'TCPRoute' || targetKind === 'TLSRoute' || targetKind === 'UDPRoute')) {
+        // Gateway→ListenerSet→Route: each is the parent of the next
+        if (sourceKind === 'Gateway' && targetKind === 'ListenerSet') {
+          link(targetId, sourceId, targetExists)
+        }
+        else if ((sourceKind === 'Gateway' || sourceKind === 'ListenerSet') && (targetKind === 'HTTPRoute' || targetKind === 'GRPCRoute' || targetKind === 'TCPRoute' || targetKind === 'TLSRoute' || targetKind === 'UDPRoute')) {
           link(targetId, sourceId, targetExists)
         }
         // Route→Service: reverse (Service is representative, like Ingress)
@@ -814,7 +817,7 @@ export function buildResourceHierarchy(options: HierarchyOptions): ResourceLane[
     // Only include primary resource kinds in app label grouping
     const appLabelEligibleKinds = new Set([
       'Service', 'Deployment', 'Rollout', 'StatefulSet', 'DaemonSet',
-      'Job', 'CronJob', 'Ingress', 'Gateway', 'HTTPRoute', 'GRPCRoute',
+      'Job', 'CronJob', 'Ingress', 'Gateway', 'ListenerSet', 'HTTPRoute', 'GRPCRoute',
       'TCPRoute', 'TLSRoute', 'UDPRoute', 'ConfigMap', 'Secret',
       'Application', 'Kustomization', 'HelmRelease', 'GitRepository',
       'Workflow', 'CronWorkflow',
@@ -845,7 +848,7 @@ export function buildResourceHierarchy(options: HierarchyOptions): ResourceLane[
       if (laneIds.length < 2) continue
 
       const kindPriority: Record<string, number> = {
-        Service: 1, Ingress: 2, Gateway: 2,
+        Service: 1, Ingress: 2, Gateway: 2, ListenerSet: 2,
         HTTPRoute: 2, GRPCRoute: 2, TCPRoute: 2, TLSRoute: 2, UDPRoute: 2,
         Deployment: 3, Rollout: 3, StatefulSet: 3, DaemonSet: 3,
         Job: 4, CronJob: 4, Workflow: 4, CronWorkflow: 4,

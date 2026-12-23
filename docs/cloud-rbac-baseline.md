@@ -47,6 +47,7 @@ can see its namespace, apart from the few kinds Radar checks exactly, as
 |---|---|
 | Kubernetes PodTemplate | Pod templates can contain inline container credentials. Relationship collection adds no caller grants, and native visibility adds no default caller grant. |
 | Knative JobSink | Newly collected relationship dependency; no default caller grant pending review of inline Job configuration. |
+| Gateway API ListenerSet | Newly followed from a route to its Gateway; no default caller grant pending review. It holds listener configuration, as the readable Gateway does, and no credentials. Vulnerability exposure checks the kind exactly, so there a route attached only through a ListenerSet reads as unknown. |
 | OpenTelemetry Collector and Instrumentation | Collector configuration and instrumentation environment values can contain inline credentials. Native visibility adds no default caller grants. |
 | Flagger Canary and MetricTemplate | Canary webhook metadata and MetricTemplate provider headers may contain inline credentials. Collection is separately opt-in; native visibility adds no default caller grants. |
 | k3s HelmChart and HelmChartConfig | `spec.valuesContent` and `spec.set` may contain inline credentials. Collection is separately opt-in; native visibility adds no default caller grants. |

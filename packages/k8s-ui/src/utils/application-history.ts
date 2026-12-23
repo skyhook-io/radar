@@ -40,6 +40,7 @@ const RELATED_RUNTIME_KINDS = new Set([
   'Service',
   'Ingress',
   'Gateway',
+  'ListenerSet',
   'HTTPRoute',
   'GRPCRoute',
   'TCPRoute',

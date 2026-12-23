@@ -48,6 +48,20 @@ func GatewayParentIsGateway(ref map[string]any) bool {
 	return (!hasGroup || group == GatewayAPIGroup) && (kind == "" || kind == "Gateway")
 }
 
+// GatewayParentIsListenerSet reports whether a route parentRef names a
+// ListenerSet, which carries more listeners for the Gateway its own parentRef
+// names.
+func GatewayParentIsListenerSet(ref map[string]any) bool {
+	return gatewayRefGroup(ref) == GatewayAPIGroup && gatewayRefKind(ref) == "ListenerSet"
+}
+
+// GatewayParentRefTarget is the object a parentRef names, after Gateway API
+// defaulting. namespace is the referring object's own.
+func GatewayParentRefTarget(ref map[string]any, namespace string) resourceid.Ref {
+	name, _ := ref["name"].(string)
+	return resourceid.Ref{Group: gatewayRefGroup(ref), Kind: gatewayRefKind(ref), Namespace: GatewayRefNamespace(ref, namespace), Name: name}
+}
+
 // GatewayRefNamespace returns the reference's namespace, defaulting to the route's.
 func GatewayRefNamespace(ref map[string]any, routeNamespace string) string {
 	if ns, _ := ref["namespace"].(string); ns != "" {
@@ -202,8 +216,9 @@ func gatewayPortValue(v any) (int64, bool) {
 // GatewayRouteKinds are the Gateway API route kinds.
 var GatewayRouteKinds = []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"}
 
-// GatewayRouteParents returns the Gateways a route's parentRefs attach it to,
-// in their namespaces.
+// GatewayRouteParents returns the Gateways a route's parentRefs name directly,
+// in their namespaces. A parent that is a ListenerSet is left out: see
+// VisitGatewayRouteListenerSets.
 func GatewayRouteParents(route *unstructured.Unstructured) []PathRef {
 	var refs []PathRef
 	VisitGatewayRouteParents(route, func(ref PathRef) { refs = append(refs, ref) })
@@ -221,6 +236,88 @@ func VisitGatewayRouteParents(route *unstructured.Unstructured, visit func(PathR
 		}
 		visit(PathRef{Ref: resourceid.Ref{Group: GatewayAPIGroup, Kind: "Gateway", Namespace: GatewayRefNamespace(m, route.GetNamespace()), Name: name}, Path: "spec.parentRefs[]"})
 	}
+}
+
+// VisitGatewayRouteListenerSets visits the ListenerSets a route's parentRefs
+// name. Such a route attaches to the ListenerSet's listeners only, which are
+// served by the Gateway ListenerSetGateway returns.
+func VisitGatewayRouteListenerSets(route *unstructured.Unstructured, visit func(PathRef)) {
+	parents, _, _ := borrowedSlice(route.Object, "spec", "parentRefs")
+	for _, p := range parents {
+		m, _ := p.(map[string]any)
+		if m == nil || !GatewayParentIsListenerSet(m) {
+			continue
+		}
+		if ref := GatewayParentRefTarget(m, route.GetNamespace()); ref.Name != "" {
+			visit(PathRef{Ref: ref, Path: "spec.parentRefs[]"})
+		}
+	}
+}
+
+// ListenerSetGateway returns the Gateway a ListenerSet's parentRef names,
+// which may be in another namespace. It says nothing about whether the Gateway
+// takes the ListenerSet: see ListenerSetAttachmentTo.
+func ListenerSetGateway(listenerSet *unstructured.Unstructured) (PathRef, bool) {
+	ref, _, _ := unstructured.NestedMap(listenerSet.Object, "spec", "parentRef")
+	if ref == nil || !GatewayParentIsGateway(ref) {
+		return PathRef{}, false
+	}
+	target := GatewayParentRefTarget(ref, listenerSet.GetNamespace())
+	return PathRef{Ref: target, Path: "spec.parentRef"}, target.Name != ""
+}
+
+// ListenerSetState is whether a Gateway takes a ListenerSet's listeners.
+type ListenerSetState uint8
+
+const (
+	// ListenerSetPending: no controller has decided yet.
+	ListenerSetPending ListenerSetState = iota
+	ListenerSetAttached
+	ListenerSetRejected
+)
+
+// ListenerSetAttachment is a ListenerSet's state on its Gateway, with the
+// controller's reason and message when it gave them.
+type ListenerSetAttachment struct {
+	State   ListenerSetState
+	Reason  string
+	Message string
+}
+
+// ListenerSetAttachmentTo reports whether gateway, the one the ListenerSet's
+// parentRef names, takes its listeners. That needs both the Gateway's
+// spec.allowedListeners, which allows none by default, and the controller's
+// Accepted=True. A namespace selector isn't evaluated here: the controller's
+// answer stands for it.
+func ListenerSetAttachmentTo(listenerSet, gateway *unstructured.Unstructured) ListenerSetAttachment {
+	from, _, _ := unstructured.NestedString(gateway.Object, "spec", "allowedListeners", "namespaces", "from")
+	if from == "" || from == "None" || from == "Same" && listenerSet.GetNamespace() != gateway.GetNamespace() {
+		return ListenerSetAttachment{State: ListenerSetRejected, Reason: "NotAllowed", Message: "the Gateway's spec.allowedListeners doesn't allow ListenerSets from this namespace"}
+	}
+	return ListenerSetAcceptance(listenerSet)
+}
+
+// ListenerSetAcceptance is what the controller says of a ListenerSet, whether
+// or not its Gateway can be read.
+func ListenerSetAcceptance(listenerSet *unstructured.Unstructured) ListenerSetAttachment {
+	conditions, _, _ := unstructured.NestedSlice(listenerSet.Object, "status", "conditions")
+	for _, c := range conditions {
+		m, _ := c.(map[string]any)
+		if m["type"] != "Accepted" {
+			continue
+		}
+		var out ListenerSetAttachment
+		out.Reason, _ = m["reason"].(string)
+		out.Message, _ = m["message"].(string)
+		switch m["status"] {
+		case "True":
+			out.State = ListenerSetAttached
+		case "False":
+			out.State = ListenerSetRejected
+		}
+		return out
+	}
+	return ListenerSetAttachment{}
 }
 
 // GatewayRouteBackendServices returns the Services a route's rules send

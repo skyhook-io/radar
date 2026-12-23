@@ -650,7 +650,7 @@ function calculateInterestingnessWithBreakdown(lane: ResourceLane): ScoreBreakdo
     GitRepository: 52, OCIRepository: 52, HelmRepository: 52, // FluxCD sources
     // Core workloads
     Deployment: 50, Rollout: 50, StatefulSet: 50, DaemonSet: 50,
-    Service: 45, Ingress: 45, Gateway: 45,
+    Service: 45, Ingress: 45, Gateway: 45, ListenerSet: 44,
     HTTPRoute: 42, GRPCRoute: 42, TCPRoute: 42, TLSRoute: 42, UDPRoute: 42,
     Job: 40, CronJob: 40, Workflow: 40, CronWorkflow: 40,
     Pod: 30,

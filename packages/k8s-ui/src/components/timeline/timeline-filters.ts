@@ -169,6 +169,7 @@ export const TIMELINE_RESOURCE_KINDS = [
   'ConfigMap',
   'Ingress',
   'Gateway',
+  'ListenerSet',
   'HTTPRoute',
   'GRPCRoute',
   'TCPRoute',

@@ -253,6 +253,7 @@ export const NODE_DIMENSIONS: Record<
   Internet: { width: 120, height: 52 },
   Ingress: { width: 300, height: 84 },
   Gateway: { width: 300, height: 84 },
+  ListenerSet: { width: 300, height: 84 },
   HTTPRoute: { width: 300, height: 84 },
   GRPCRoute: { width: 300, height: 84 },
   TCPRoute: { width: 300, height: 84 },
@@ -480,7 +481,8 @@ export function baseSubtitle(kind: NodeKind, nodeData: Record<string, unknown>):
     }
     case "Ingress":
       return (nodeData.hostname as string) || "No host";
-    case "Gateway": {
+    case "Gateway":
+    case "ListenerSet": {
       const listeners = (nodeData.listenerCount as number) || 0;
       const addresses = nodeData.addresses as string[];
       const addr = addresses?.length ? addresses[0] : "";

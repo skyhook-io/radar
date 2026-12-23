@@ -49,8 +49,10 @@ Probes run from wherever Radar is running - your laptop or inside the cluster - 
 |------|------------------|-----------|
 | **Service** | Service → selected pods | every Ingress / HTTPRoute / GRPCRoute referencing this Service |
 | **Ingress** | Ingress → backend Services → pods of the first backend | none (external entry) |
-| **HTTPRoute / GRPCRoute** | Route → backend Services → pods of the first backend | every parent `Gateway` from `parentRefs` |
-| **Gateway** | Gateway → attached routes (capped at 20) | none |
+| **HTTPRoute / GRPCRoute** | Route → backend Services → pods of the first backend | every parent `Gateway`, named by `parentRefs` or by the `ListenerSet` a `parentRef` names |
+| **Gateway** | Gateway → attached routes, those attached through its `ListenerSet`s included (capped at 20) | none |
+
+A route attached through a ListenerSet gets the Gateway's hop with the ListenerSet's listeners, the only ones it attaches to. The ListenerSet has a hop of its own only when it leads to no Gateway: it doesn't exist, can't be read, or isn't attached, which takes both the Gateway's `spec.allowedListeners` (none by default) and `Accepted=True` from the controller. A Gateway's trace names the ListenerSets that aren't attached. A ListenerSet or Gateway outside the caller's namespaces is only counted, and a hidden ListenerSet isn't followed.
 
 Other network surfaces in the topology (Traefik IngressRoute, Istio VirtualService, Knative) are deliberately out of scope today - they would each need their own resolution logic and aren't reached by the same `parentRefs` / `backendRefs` shape.
 

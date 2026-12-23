@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -12,12 +13,14 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/probe"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 type networkingIngress = networkingv1.Ingress
@@ -1944,98 +1947,206 @@ func routeBackends(route *unstructured.Unstructured) []ResourceRef {
 	return out
 }
 
+// routeParentGateways is a hop per Gateway the route is served by, named by a
+// parentRef or by the ListenerSet a parentRef names. A Gateway reached through
+// a ListenerSet carries that ListenerSet's listeners, since those are the only
+// ones the route attaches to. A ListenerSet gets a hop of its own only where no
+// Gateway can be shown for it: it is missing, unreadable or not attached.
 func routeParentGateways(deps Deps, route *unstructured.Unstructured) []Hop {
-	parents, found, _ := unstructured.NestedSlice(route.Object, "spec", "parentRefs")
-	if !found {
-		return nil
-	}
-	if deps.Discovery == nil {
+	if deps.Discovery == nil || deps.Dynamic == nil {
 		return nil
 	}
 	gvr, ok := deps.Discovery.GetGVRWithGroup("Gateway", "gateway.networking.k8s.io")
 	if !ok {
 		return nil
 	}
-	if deps.Dynamic == nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	var out []Hop
-	outOfScope := 0
-	for _, p := range parents {
-		pm, ok := p.(map[string]any)
-		if !ok {
-			continue
+	p := &routeParents{deps: deps, gateways: gvr, byGateway: map[resourceid.Ref]int{}, hiddenGateways: map[resourceid.Ref]bool{}}
+	configrefs.VisitGatewayRouteParents(route, func(ref configrefs.PathRef) {
+		p.addGateway(ref.Ref, nil)
+	})
+	hiddenListenerSets := map[resourceid.Ref]bool{}
+	seen := map[resourceid.Ref]bool{}
+	configrefs.VisitGatewayRouteListenerSets(route, func(ref configrefs.PathRef) {
+		if seen[ref.Ref] {
+			return
 		}
-		if !configrefs.GatewayParentIsGateway(pm) {
-			continue
+		seen[ref.Ref] = true
+		if !deps.NamespaceAllowed(ref.Ref.Namespace) {
+			hiddenListenerSets[ref.Ref] = true
+			return
 		}
-		name, _ := pm["name"].(string)
-		ns := configrefs.GatewayRefNamespace(pm, route.GetNamespace())
-		key := ns + "/" + name
-		if name == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		ref := ResourceRef{Group: "gateway.networking.k8s.io", Kind: "Gateway", Namespace: ns, Name: name}
-		// A parent Gateway outside the caller's scope still registers in the
-		// trace (so the route doesn't read as orphaned), but only via the
-		// anonymous aggregate appended after the loop - its name + namespace
-		// are data the caller's RBAC can't read, so naming it here would
-		// leak them. Config + probes + findings are redacted with it.
-		if !deps.NamespaceAllowed(ns) {
-			outOfScope++
-			continue
-		}
-		gw, gwErr := deps.Dynamic.Get(gvr, ns, name)
-		findings := hopFindings(deps, ref)
-		// Only escalate to "missing-parent" on a confirmed NotFound. The
-		// dynamic cache wraps its own sentinel rather than apimachinery's
-		// StatusError, so check both: apierrors.IsNotFound for the direct
-		// apiserver path, errors.Is(k8score.ErrResourceNotFound) for the
-		// cache-miss path. Any other error (RBAC denial, transient
-		// failure) marks the hop unverifiable instead so the verdict
-		// layer surfaces uncertainty rather than reporting the parent
-		// as missing.
-		meta := map[string]any{}
-		switch {
-		case errors.Is(gwErr, k8score.ErrResourceNotFound), apierrors.IsNotFound(gwErr):
-			findings = append(findings, Finding{
-				Code:     "gateway:missing-parent",
-				Severity: SeverityCritical,
-				Message:  fmt.Sprintf("parentRef points at Gateway %q in namespace %q which does not exist", name, ns),
-				Command:  fmt.Sprintf("kubectl get gateway.gateway.networking.k8s.io -n %s", ns),
-			})
-		case gw == nil && gwErr != nil:
-			// Existence of the Gateway is undetermined. Mark the hop
-			// unverifiable so the verdict reads "can't be verified"
-			// rather than implying a clean state.
-			meta["endpointSource"] = "unknown"
-		}
-		hop := Hop{
-			Resource: ref,
-			Edge:     "Gateway->Route",
-			Findings: findings,
-		}
-		if len(meta) > 0 {
-			hop.Meta = meta
-		}
-		// Config drives probeGateway (listeners + addresses → TCP / TLS).
-		// Omitting it left upstream Gateway hops outside the active layer
-		// even though ?probe=true walks them.
-		if gw != nil {
-			hop.Config = gatewayConfig(gw)
-		}
-		out = append(out, hop)
-	}
-	if outOfScope > 0 {
-		out = append(out, redactedAggregateHop(
+		p.addListenerSet(ref.Ref)
+	})
+	// Parents outside the caller's scope still register in the trace (so the
+	// route doesn't read as orphaned), but only as anonymous aggregates: their
+	// names and namespaces are data the caller's RBAC can't read.
+	if n := len(p.hiddenGateways); n > 0 {
+		p.hops = append(p.hops, redactedAggregateHop(
 			ResourceRef{Group: "gateway.networking.k8s.io", Kind: "Gateway"},
 			"Gateway->Route",
-			fmt.Sprintf("This route is attached to %s in namespaces outside your access. Identities, config, and probe results are not shown.", countOf(outOfScope, "parent Gateway")),
+			fmt.Sprintf("This route is attached to %s in namespaces outside your access. Identities, config, and probe results are not shown.", countOf(n, "parent Gateway")),
 		))
 	}
-	return out
+	if n := len(hiddenListenerSets); n > 0 {
+		p.hops = append(p.hops, redactedAggregateHop(
+			ResourceRef{Group: "gateway.networking.k8s.io", Kind: "ListenerSet"},
+			"ListenerSet->Route",
+			fmt.Sprintf("This route attaches through %s in namespaces outside your access, so the Gateway serving it can't be shown.", countOf(n, "ListenerSet")),
+		))
+	}
+	return p.hops
+}
+
+type routeParents struct {
+	deps     Deps
+	gateways schema.GroupVersionResource
+	hops     []Hop
+	// byGateway is each Gateway's position in hops.
+	byGateway      map[resourceid.Ref]int
+	hiddenGateways map[resourceid.Ref]bool
+}
+
+// addGateway adds the hop for a parent Gateway. listenerSet is the one the
+// route attaches through, nil when it names the Gateway itself; a route may do
+// both, and the Gateway is still one hop.
+func (p *routeParents) addGateway(id resourceid.Ref, listenerSet *unstructured.Unstructured) {
+	if !p.deps.NamespaceAllowed(id.Namespace) {
+		p.hiddenGateways[id] = true
+		return
+	}
+	i, found := p.byGateway[id]
+	if !found {
+		gw, err := p.deps.Dynamic.Get(p.gateways, id.Namespace, id.Name)
+		i = len(p.hops)
+		p.byGateway[id] = i
+		p.hops = append(p.hops, p.gatewayHop(id, gw, err, listenerSet))
+	}
+	if listenerSet == nil {
+		return
+	}
+	hop := &p.hops[i]
+	hop.Findings = append(hop.Findings, Finding{
+		Code:     "gateway:through-listenerset",
+		Severity: SeverityInfo,
+		Message:  fmt.Sprintf("The route attaches through ListenerSet %s/%s, which adds listeners to this Gateway.", listenerSet.GetNamespace(), listenerSet.GetName()),
+	})
+	sortFindingsBySeverity(hop.Findings)
+	if hop.Config != nil {
+		hop.Config.Listeners = append(hop.Config.Listeners, gatewayListeners(listenerSet)...)
+	}
+}
+
+func (p *routeParents) gatewayHop(id resourceid.Ref, gw *unstructured.Unstructured, gwErr error, listenerSet *unstructured.Unstructured) Hop {
+	ref := resourceRefFor(id)
+	hop := Hop{Resource: ref, Edge: "Gateway->Route", Findings: hopFindings(p.deps, ref)}
+	// Only a confirmed NotFound is "missing-parent"; any other error (RBAC
+	// denial, transient failure) marks the hop unverifiable instead, so the
+	// verdict surfaces uncertainty rather than reporting the parent as missing.
+	switch {
+	case confirmedNotFound(gwErr):
+		namedBy := "parentRef"
+		if listenerSet != nil {
+			namedBy = fmt.Sprintf("ListenerSet %s/%s", listenerSet.GetNamespace(), listenerSet.GetName())
+		}
+		hop.Findings = append(hop.Findings, Finding{
+			Code:     "gateway:missing-parent",
+			Severity: SeverityCritical,
+			Message:  fmt.Sprintf("%s points at Gateway %q in namespace %q which does not exist", namedBy, id.Name, id.Namespace),
+			Command:  fmt.Sprintf("kubectl get gateway.gateway.networking.k8s.io -n %s", id.Namespace),
+		})
+	case gw == nil && gwErr != nil:
+		hop.Meta = map[string]any{"endpointSource": "unknown"}
+	}
+	// Config drives probeGateway (listeners + addresses → TCP / TLS).
+	// Omitting it left upstream Gateway hops outside the active layer
+	// even though ?probe=true walks them.
+	hop.Config = gatewayConfig(gw)
+	if hop.Config != nil && listenerSet != nil {
+		hop.Config.Listeners = nil
+	}
+	return hop
+}
+
+func (p *routeParents) addListenerSet(id resourceid.Ref) {
+	ref := resourceRefFor(id)
+	hop := Hop{Resource: ref, Edge: "ListenerSet->Route", Findings: hopFindings(p.deps, ref)}
+	var ls *unstructured.Unstructured
+	var err error
+	gvr, served := p.deps.Discovery.GetGVRWithGroup("ListenerSet", "gateway.networking.k8s.io")
+	if served {
+		ls, err = p.deps.Dynamic.Get(gvr, id.Namespace, id.Name)
+	}
+	switch {
+	case confirmedNotFound(err):
+		hop.Findings = append(hop.Findings, Finding{
+			Code:     "listenerset:missing-parent",
+			Severity: SeverityCritical,
+			Message:  fmt.Sprintf("parentRef points at ListenerSet %q in namespace %q which does not exist", id.Name, id.Namespace),
+			Command:  fmt.Sprintf("kubectl get listenerset.gateway.networking.k8s.io -n %s", id.Namespace),
+		})
+		p.hops = append(p.hops, hop)
+		return
+	case ls == nil:
+		hop.Meta = map[string]any{"endpointSource": "unknown"}
+		hop.Findings = append(hop.Findings, Finding{
+			Code:     "listenerset:unreadable",
+			Severity: SeverityInfo,
+			Message:  "Radar couldn't read this ListenerSet, so the Gateway serving the route is unknown.",
+		})
+		p.hops = append(p.hops, hop)
+		return
+	}
+	gateway, ok := configrefs.ListenerSetGateway(ls)
+	attachment := configrefs.ListenerSetAttachment{State: configrefs.ListenerSetRejected, Reason: "Invalid", Message: "its parentRef doesn't name a Gateway"}
+	if ok {
+		attachment = configrefs.ListenerSetAcceptance(ls)
+		if p.deps.NamespaceAllowed(gateway.Ref.Namespace) {
+			gw, err := p.deps.Dynamic.Get(p.gateways, gateway.Ref.Namespace, gateway.Ref.Name)
+			if gw == nil && confirmedNotFound(err) {
+				p.addGateway(gateway.Ref, ls)
+				return
+			}
+			if gw != nil {
+				attachment = configrefs.ListenerSetAttachmentTo(ls, gw)
+			}
+		}
+	}
+	if attachment.State == configrefs.ListenerSetAttached {
+		p.addGateway(gateway.Ref, ls)
+		return
+	}
+	finding := Finding{
+		Code:     "listenerset:not-attached",
+		Severity: SeverityCritical,
+		Message:  "This ListenerSet isn't attached to its Gateway, so the route gets no traffic through it" + attachmentReason(attachment),
+		Command:  reproducerForRef(ref),
+	}
+	if attachment.State == configrefs.ListenerSetPending {
+		finding.Code, finding.Severity = "listenerset:pending", SeverityWarning
+		finding.Message = "No controller has accepted this ListenerSet yet, so the route may get no traffic through it" + attachmentReason(attachment)
+	}
+	hop.Findings = append(hop.Findings, finding)
+	p.hops = append(p.hops, hop)
+}
+
+func attachmentReason(a configrefs.ListenerSetAttachment) string {
+	switch {
+	case a.Reason != "" && a.Message != "":
+		return ": " + a.Reason + " - " + a.Message
+	case a.Reason+a.Message != "":
+		return ": " + a.Reason + a.Message
+	}
+	return ""
+}
+
+func resourceRefFor(r resourceid.Ref) ResourceRef {
+	return ResourceRef{Group: r.Group, Kind: r.Kind, Namespace: r.Namespace, Name: r.Name}
+}
+
+// confirmedNotFound accepts both NotFound shapes: the dynamic cache wraps its
+// own sentinel on a miss, and a direct apiserver read returns a StatusError.
+func confirmedNotFound(err error) bool {
+	return errors.Is(err, k8score.ErrResourceNotFound) || apierrors.IsNotFound(err)
 }
 
 // traceGatewayEntry: a Gateway's downstream is its attached routes as
@@ -2075,8 +2186,16 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 		Config:   gatewayConfig(gw),
 	}}
 
-	attached, total, complete := attachedRoutes(deps, gw)
-	if !complete {
+	listenerSets := gatewayListenerSets(deps, gw)
+	attached, total, complete := attachedRoutes(deps, gw, listenerSets.attached)
+	if n := len(listenerSets.notAttached); n > 0 {
+		hops[0].Findings = append(hops[0].Findings, Finding{
+			Code:     "gateway:listenersets-not-attached",
+			Severity: SeverityInfo,
+			Message:  "ListenerSets that name this Gateway but aren't attached to it, so their routes aren't listed: " + listSome(listenerSets.notAttached, 5),
+		})
+	}
+	if !complete || !listenerSets.complete {
 		hops[0].Findings = append(hops[0].Findings, Finding{
 			Code:     "trace:attached-routes-incomplete",
 			Severity: SeverityInfo,
@@ -2099,17 +2218,28 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 			continue
 		}
 		hop := Hop{
-			Resource: ref,
+			Resource: ref.ResourceRef,
 			Edge:     "Gateway->" + ref.Kind,
-			Findings: hopFindings(deps, ref),
+			Findings: hopFindings(deps, ref.ResourceRef),
+		}
+		if len(ref.through) > 0 {
+			message := "Attached through ListenerSet " + listSome(ref.through, 5) + "."
+			if !ref.direct {
+				message += " This trace tests the Gateway's own listeners, not the ListenerSet's; the route's trace tests those."
+			}
+			hop.Findings = append(hop.Findings, Finding{Code: "gateway:route-through-listenerset", Severity: SeverityInfo, Message: message})
+			sortFindingsBySeverity(hop.Findings)
 		}
 		// L4 routes are inventoried so the attachment list never claims
 		// HTTP-only completeness, but radar doesn't walk their backends or
 		// probe them - say so instead of leaving an unexplained bare hop.
 		if ref.Kind == "TCPRoute" || ref.Kind == "TLSRoute" || ref.Kind == "UDPRoute" {
 			listener := "The Gateway listener's TCP reachability is still probed."
-			if ref.Kind == "UDPRoute" {
+			switch {
+			case ref.Kind == "UDPRoute":
 				listener = "UDP listeners aren't probed either."
+			case !ref.direct:
+				listener = "Its listener isn't probed either."
 			}
 			hop.Findings = append(hop.Findings, Finding{
 				Code:     "gateway:l4-route-not-traced",
@@ -2128,6 +2258,13 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 				fmt.Sprintf("This Gateway has %s attached from namespaces outside your access. Identities and findings are not shown.", countOf(n, kind)),
 			))
 		}
+	}
+	if n := listenerSets.hidden; n > 0 {
+		hops = append(hops, redactedAggregateHop(
+			ResourceRef{Group: "gateway.networking.k8s.io", Kind: "ListenerSet"},
+			"Gateway->ListenerSet",
+			fmt.Sprintf("This Gateway has listeners from %s in namespaces outside your access. Routes attached through them are not shown.", countOf(n, "ListenerSet")),
+		))
 	}
 	if total > len(attached) {
 		t.Truncated = true
@@ -2151,8 +2288,24 @@ func gatewayConfig(gw *unstructured.Unstructured) *HopConfig {
 	if gw == nil {
 		return nil
 	}
-	c := &HopConfig{}
-	listeners, _, _ := unstructured.NestedSlice(gw.Object, "spec", "listeners")
+	c := &HopConfig{Listeners: gatewayListeners(gw)}
+	addresses, _, _ := unstructured.NestedSlice(gw.Object, "status", "addresses")
+	for _, a := range addresses {
+		am, ok := a.(map[string]any)
+		if !ok {
+			continue
+		}
+		if v, ok := am["value"].(string); ok && v != "" {
+			c.Addresses = append(c.Addresses, v)
+		}
+	}
+	return c
+}
+
+// gatewayListeners are the listeners a Gateway or ListenerSet declares.
+func gatewayListeners(obj *unstructured.Unstructured) []GatewayListener {
+	var out []GatewayListener
+	listeners, _, _ := unstructured.NestedSlice(obj.Object, "spec", "listeners")
 	for _, l := range listeners {
 		lm, ok := l.(map[string]any)
 		if !ok {
@@ -2178,19 +2331,9 @@ func gatewayConfig(gw *unstructured.Unstructured) *HopConfig {
 		if v, ok := lm["hostname"].(string); ok {
 			gl.Hostname = v
 		}
-		c.Listeners = append(c.Listeners, gl)
+		out = append(out, gl)
 	}
-	addresses, _, _ := unstructured.NestedSlice(gw.Object, "status", "addresses")
-	for _, a := range addresses {
-		am, ok := a.(map[string]any)
-		if !ok {
-			continue
-		}
-		if v, ok := am["value"].(string); ok && v != "" {
-			c.Addresses = append(c.Addresses, v)
-		}
-	}
-	return c
+	return out
 }
 
 // gatewayRouteKinds is the full set of Gateway API route kinds radar
@@ -2199,17 +2342,107 @@ func gatewayConfig(gw *unstructured.Unstructured) *HopConfig {
 // backends aren't traced (see the l4-route note in traceGatewayEntry).
 var gatewayRouteKinds = []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"}
 
-// attachedRoutes enumerates every route attached to the Gateway. The third
-// return value reports whether the enumeration was authoritative: false means
-// the route index wasn't a synced cluster-wide snapshot, so routes may be
-// missing and the caller must flag the inventory as possibly incomplete.
-func attachedRoutes(deps Deps, gw *unstructured.Unstructured) ([]ResourceRef, int, bool) {
+// gatewayListenerSetsRead is what a Gateway's trace knows of the ListenerSets
+// naming the Gateway.
+type gatewayListenerSetsRead struct {
+	// attached are the attached ones the caller may see.
+	attached map[resourceid.Ref]bool
+	// notAttached describes the others the caller may see, with the reason.
+	notAttached []string
+	// hidden counts attached ones outside the caller's access.
+	hidden   int
+	complete bool
+}
+
+func gatewayListenerSets(deps Deps, gw *unstructured.Unstructured) gatewayListenerSetsRead {
+	out := gatewayListenerSetsRead{attached: map[resourceid.Ref]bool{}, complete: true}
+	if deps.Discovery == nil {
+		out.complete = false
+		return out
+	}
+	gvr, ok := deps.Discovery.GetGVRWithGroup("ListenerSet", "gateway.networking.k8s.io")
+	if !ok {
+		return out
+	}
+	if deps.Dynamic == nil {
+		out.complete = false
+		return out
+	}
+	id := resourceid.NewRef("gateway.networking.k8s.io", "Gateway", gw.GetNamespace(), gw.GetName())
+	for _, ls := range listAttachments(deps, gvr, gw.GetNamespace()) {
+		parent, ok := configrefs.ListenerSetGateway(ls)
+		if !ok || parent.Ref != id {
+			continue
+		}
+		attachment := configrefs.ListenerSetAttachmentTo(ls, gw)
+		isAttached := attachment.State == configrefs.ListenerSetAttached
+		switch {
+		case !deps.NamespaceAllowed(ls.GetNamespace()):
+			// One that isn't attached serves nothing here, so there is nothing
+			// to account for.
+			if isAttached {
+				out.hidden++
+			}
+		case isAttached:
+			out.attached[resourceid.NewRef("gateway.networking.k8s.io", "ListenerSet", ls.GetNamespace(), ls.GetName())] = true
+		default:
+			reason := attachment.Reason
+			if reason == "" {
+				reason = "no status yet"
+			}
+			out.notAttached = append(out.notAttached, fmt.Sprintf("%s/%s (%s)", ls.GetNamespace(), ls.GetName(), reason))
+		}
+	}
+	sort.Strings(out.notAttached)
+	out.complete = deps.Dynamic.IsClusterWideSynced(gvr)
+	return out
+}
+
+// listAttachments lists the objects of a kind that can attach to a Gateway
+// from any namespace. Same fallback ladder as routeUpstreamsForService:
+// ListWatched is the union of every running informer (best case); if it's
+// empty or the watch cache isn't ready, try cluster-wide then the Gateway's
+// namespace. The namespace-only fallback alone would silently miss
+// cross-namespace attachments.
+func listAttachments(deps Deps, gvr schema.GroupVersionResource, gatewayNamespace string) []*unstructured.Unstructured {
+	if items, err := deps.Dynamic.ListWatched(gvr); err == nil && len(items) > 0 {
+		return items
+	}
+	if items, err := deps.Dynamic.List(gvr, ""); err == nil && len(items) > 0 {
+		return items
+	}
+	items, _ := deps.Dynamic.List(gvr, gatewayNamespace)
+	return items
+}
+
+// listSome joins items, naming at most limit of them.
+func listSome(items []string, limit int) string {
+	if len(items) <= limit {
+		return strings.Join(items, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(items[:limit], ", "), len(items)-limit)
+}
+
+type attachedRoute struct {
+	ResourceRef
+	// direct is whether the route names the Gateway itself; through are the
+	// attached ListenerSets it names.
+	direct  bool
+	through []string
+}
+
+// attachedRoutes enumerates every route attached to the Gateway, by name or
+// through one of listenerSets. The third return value reports whether the
+// enumeration was authoritative: false means the route index wasn't a synced
+// cluster-wide snapshot, so routes may be missing and the caller must flag the
+// inventory as possibly incomplete.
+func attachedRoutes(deps Deps, gw *unstructured.Unstructured, listenerSets map[resourceid.Ref]bool) ([]attachedRoute, int, bool) {
 	if deps.Discovery == nil {
 		// Discovery failed to init - we can't resolve any route GVR, so the
 		// inventory is unreadable, not empty. Never claim completeness.
 		return nil, 0, false
 	}
-	var all []ResourceRef
+	var all []attachedRoute
 	complete := true
 	for _, kind := range gatewayRouteKinds {
 		gvr, ok := deps.Discovery.GetGVRWithGroup(kind, "gateway.networking.k8s.io")
@@ -2222,27 +2455,19 @@ func attachedRoutes(deps Deps, gw *unstructured.Unstructured) ([]ResourceRef, in
 			complete = false
 			continue
 		}
-		// Same fallback ladder as routeUpstreamsForService: ListWatched is
-		// the union of every running informer (best case); if it's empty or
-		// the watch cache isn't ready, try cluster-wide then the Gateway's
-		// namespace. A Gateway can have cross-namespace Routes attach to
-		// it, so the namespace-only fallback alone would silently miss them.
-		routes, err := deps.Dynamic.ListWatched(gvr)
-		if err != nil || len(routes) == 0 {
-			if routes2, err2 := deps.Dynamic.List(gvr, ""); err2 == nil && len(routes2) > 0 {
-				routes = routes2
-			} else {
-				routes3, _ := deps.Dynamic.List(gvr, gw.GetNamespace())
-				routes = routes3
-			}
-		}
+		routes := listAttachments(deps, gvr, gw.GetNamespace())
 		// A non-empty snapshot is not a complete index (see
 		// routeUpstreamsForService) - only a synced cluster-wide informer can
 		// back the claim "these are ALL the attached routes".
 		complete = complete && deps.Dynamic.IsClusterWideSynced(gvr)
 		for _, r := range routes {
-			if routeAttachedToGateway(r, gw.GetNamespace(), gw.GetName()) {
-				all = append(all, ResourceRef{Group: "gateway.networking.k8s.io", Kind: kind, Namespace: r.GetNamespace(), Name: r.GetName()})
+			direct, through := routeAttachment(r, gw.GetNamespace(), gw.GetName(), listenerSets)
+			if direct || len(through) > 0 {
+				all = append(all, attachedRoute{
+					ResourceRef: ResourceRef{Group: "gateway.networking.k8s.io", Kind: kind, Namespace: r.GetNamespace(), Name: r.GetName()},
+					direct:      direct,
+					through:     through,
+				})
 			}
 		}
 	}
@@ -2253,26 +2478,19 @@ func attachedRoutes(deps Deps, gw *unstructured.Unstructured) ([]ResourceRef, in
 	return all, len(all), complete
 }
 
-func routeAttachedToGateway(route *unstructured.Unstructured, gwNS, gwName string) bool {
-	parents, found, _ := unstructured.NestedSlice(route.Object, "spec", "parentRefs")
-	if !found {
-		return false
-	}
-	for _, p := range parents {
-		pm, ok := p.(map[string]any)
-		if !ok {
-			continue
+// routeAttachment is how a route names a Gateway: itself, and through which of
+// the Gateway's listenerSets.
+func routeAttachment(route *unstructured.Unstructured, gwNS, gwName string, listenerSets map[resourceid.Ref]bool) (direct bool, through []string) {
+	configrefs.VisitGatewayRouteParents(route, func(p configrefs.PathRef) {
+		direct = direct || p.Ref.Namespace == gwNS && p.Ref.Name == gwName
+	})
+	configrefs.VisitGatewayRouteListenerSets(route, func(p configrefs.PathRef) {
+		name := p.Ref.Namespace + "/" + p.Ref.Name
+		if listenerSets[p.Ref] && !slices.Contains(through, name) {
+			through = append(through, name)
 		}
-		if !configrefs.GatewayParentIsGateway(pm) {
-			continue
-		}
-		name, _ := pm["name"].(string)
-		ns := configrefs.GatewayRefNamespace(pm, route.GetNamespace())
-		if name == gwName && ns == gwNS {
-			return true
-		}
-	}
-	return false
+	})
+	return direct, through
 }
 
 func refForService(svc *corev1.Service) ResourceRef {
@@ -2323,10 +2541,10 @@ func hopKindPrecedence(kind string) int {
 	return 100
 }
 
-// sortRefs orders a slice of ResourceRef by (Kind, Namespace, Name) so the
-// trace's attached-routes / upstream lists are stable across polls - without
+// sortRefs orders attached routes by (Kind, Namespace, Name) so the
+// trace's attached-routes list is stable across polls - without
 // it, map iteration order leaks into the rendered output.
-func sortRefs(refs []ResourceRef) {
+func sortRefs(refs []attachedRoute) {
 	sort.Slice(refs, func(i, j int) bool {
 		if refs[i].Kind != refs[j].Kind {
 			return refs[i].Kind < refs[j].Kind
