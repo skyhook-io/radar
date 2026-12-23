@@ -114,12 +114,12 @@ export function ResourceBar({
   // Tooltip's wrapper is inline-flex: it sizes the row to its content (hence
   // w-full on the row, or the track collapses to the labels' width) and it is
   // inline-level, so the block div keeps sibling bars stacked instead of
-  // sharing one line. align-top drops the baseline gap below it, which would
-  // set these bars lower than ones without a tooltip.
+  // sharing one line. align-top drops the baseline gap above a stacked bar,
+  // which would set it lower than one without a tooltip.
   if (tooltip) {
     return (
       <div className="min-w-0">
-        <Tooltip content={tooltip} delay={200} position="top" wrapperClassName="w-full min-w-0 align-top">
+        <Tooltip content={tooltip} delay={200} position="top" wrapperClassName={clsx('w-full min-w-0', layout === 'stacked' && 'align-top')}>
           {bar}
         </Tooltip>
       </div>
