@@ -765,6 +765,7 @@ func TestComputeDrift_JobSelectorAndLabels(t *testing.T) {
 		{"label added next to labels in Git", `{"template":{"metadata":{"labels":{"app":"a"}},"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"template": map[string]any{"spec": podSpec, "metadata": map[string]any{"labels": map[string]any{"job-name": "x", "app": "a", "team": "ml"}}},
 		}), []string{"spec.template.metadata.labels.team"}},
+		{"generated label emptied in Git", `{"template":{"metadata":{"labels":{"job-name":""}},"spec":{"restartPolicy":"Never"}}}`, live(nil), []string{"spec.template.metadata.labels.job-name"}},
 		{"manual selector only in the cluster", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"manualSelector": true,
 			"selector":       map[string]any{"matchLabels": map[string]any{"app": "b"}},

@@ -324,13 +324,13 @@ func ignoreGeneratedLabels(desired, live map[string]any, generated map[string]st
 	desiredLabels, _ := d.(map[string]any)
 	liveLabels, _ := l.(map[string]any)
 	for key, value := range generated {
-		if liveLabels[key] != value {
+		if _, inGit := desiredLabels[key]; inGit || liveLabels[key] != value {
 			continue
 		}
 		if len(desiredLabels) == 0 {
 			delete(liveLabels, key)
 		} else {
-			setIfMissing(desiredLabels, key, value)
+			desiredLabels[key] = value
 		}
 	}
 }
