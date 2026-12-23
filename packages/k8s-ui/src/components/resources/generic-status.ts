@@ -9,6 +9,8 @@ import { getOpenTelemetryCollectorStatus, getOpenTelemetryInstrumentationStatus 
 import { getFlaggerCanaryStatus } from './resource-utils-flagger'
 import { K3S_HELM_GROUP, getK3sHelmChartStatus } from './resource-utils-k3s'
 import { UPGRADE_PLAN_GROUP, getUpgradePlanStatus } from './resource-utils-upgrade-plan'
+import { getBackendTLSPolicyStatus, getListenerSetStatus } from './resource-utils-gateway'
+import { GATEWAY_API_GROUP } from '../../utils/gateway-references'
 import { isApiGroup } from './resource-utils-cnpg'
 import { getKagentStatus, isKagentResource } from './resource-utils-kagent'
 import type { HealthLevel } from './resource-utils'
@@ -231,6 +233,11 @@ export function getGenericResourceStatus(resource: any): GenericStatus | null {
   if (isApiGroup(resource?.apiVersion, UPGRADE_PLAN_GROUP) && resource.kind === 'Plan') {
     const native = getUpgradePlanStatus(resource)
     return { text: native.text, tone: native.level }
+  }
+  if (isApiGroup(resource?.apiVersion, GATEWAY_API_GROUP)) {
+    const native = resource.kind === 'ListenerSet' ? getListenerSetStatus(resource)
+      : resource.kind === 'BackendTLSPolicy' ? getBackendTLSPolicyStatus(resource) : null
+    if (native) return { text: native.text, tone: native.level, reason: native.reason }
   }
   const status = resource?.status
   if (!status || typeof status !== 'object') return null

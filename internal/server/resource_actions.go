@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,7 +106,27 @@ func (s *Server) requiresAuthenticatedIdentity(r *http.Request) bool {
 		cloud.IsAuthenticatedTunnelRequest(r.Context())
 }
 
-func (s *Server) enforceResourceActionCaller(r *http.Request, execute bool) (pkgactions.CallerIdentity, *resourceactions.Error) {
+func (s *Server) resourceActionNeedsSignIn(r *http.Request, def resourceactions.ActionDefinition) bool {
+	return def.SignInWhenShared && s.sharedListener() && !s.requiresAuthenticatedIdentity(r)
+}
+
+// offeredResourceActionIDs lists the actions this Radar carries out for the
+// request, so a UI doesn't offer one that every call would refuse.
+func (s *Server) offeredResourceActionIDs(r *http.Request) []pkgactions.ActionID {
+	engine := s.resourceActionEngine()
+	return slices.DeleteFunc(engine.ActionIDs(), func(id pkgactions.ActionID) bool {
+		def, ok := engine.Lookup(id)
+		return !ok || s.resourceActionNeedsSignIn(r, def)
+	})
+}
+
+func (s *Server) enforceResourceActionCaller(r *http.Request, def resourceactions.ActionDefinition, execute bool) (pkgactions.CallerIdentity, *resourceactions.Error) {
+	if s.resourceActionNeedsSignIn(r, def) {
+		return pkgactions.CallerIdentity{}, resourceactions.ErrIdentityRequired(
+			http.StatusForbidden,
+			"This Radar has no sign-in, so it can't tell who is asking. Turn on sign-in to use this action.",
+		)
+	}
 	user := auth.UserFromContext(r.Context())
 	if !s.requiresAuthenticatedIdentity(r) {
 		if user != nil && strings.TrimSpace(user.Username) != "" {
@@ -235,7 +256,7 @@ func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Reque
 		s.writeResourceActionError(w, resourceactions.ErrInvalidRequest(err.Error()))
 		return
 	}
-	if _, actionErr = s.enforceResourceActionCaller(r, false); actionErr != nil {
+	if _, actionErr = s.enforceResourceActionCaller(r, def, false); actionErr != nil {
 		s.writeResourceActionError(w, actionErr)
 		return
 	}
@@ -273,7 +294,7 @@ func (s *Server) handleResourceActionPreview(w http.ResponseWriter, r *http.Requ
 		s.writeResourceActionError(w, actionErr)
 		return
 	}
-	caller, actionErr := s.enforceResourceActionCaller(r, false)
+	caller, actionErr := s.enforceResourceActionCaller(r, def, false)
 	if actionErr != nil {
 		s.writeResourceActionError(w, actionErr)
 		return
@@ -324,7 +345,7 @@ func (s *Server) handleResourceActionExecute(w http.ResponseWriter, r *http.Requ
 	}
 	defer func() { auth.AuditLogAction(r, audit) }()
 
-	caller, actionErr := s.enforceResourceActionCaller(r, true)
+	caller, actionErr := s.enforceResourceActionCaller(r, def, true)
 	if actionErr != nil {
 		s.writeResourceActionError(w, actionErr.WithExecutionID(req.ExecutionID))
 		return
@@ -366,7 +387,7 @@ func (s *Server) handleResourceActionObserve(w http.ResponseWriter, r *http.Requ
 		s.writeResourceActionError(w, actionErr)
 		return
 	}
-	caller, actionErr := s.enforceResourceActionCaller(r, false)
+	caller, actionErr := s.enforceResourceActionCaller(r, def, false)
 	if actionErr != nil {
 		s.writeResourceActionError(w, actionErr.WithExecutionID(req.ExecutionID))
 		return

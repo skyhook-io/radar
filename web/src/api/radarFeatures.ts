@@ -51,6 +51,8 @@ export const RADAR_FEATURES = {
   // An older Radar serves the route and ignores ?correlate=.
   issueCorrelation: { label: 'Recent changes on an issue', flag: 'issueCorrelation', flagShippedWithEndpoint: true },
   podDebugAccess: { label: 'Pod debug access', flag: 'podDebugAccess', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  podDebugProfiles: { label: 'Permission profiles for Pod debugging', flag: 'podDebugProfiles', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  podDebugStop: { label: 'Stopping debug containers', flag: 'podDebugStop', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   podEnvironment: { label: 'Values from ConfigMaps and Secrets', minimumVersion: 'v1.9.0', flag: 'podEnvironment' },
   policyResource: { label: 'Policy results', minimumVersion: 'v1.10.0', flag: 'policyResource' },
   capacity: { label: 'Capacity views', minimumVersion: 'v1.9.0' },
@@ -142,6 +144,7 @@ export const RADAR_FEATURES = {
   // Requested rows and marks Accelerator Requested as "Needs newer Radar"
   // rather than fabricating 0 or hitting a 404.
   nodeAllocatedResources: { label: 'Node allocated resources', flag: 'nodeAllocatedResources', flagShippedWithEndpoint: true },
+  topNodesCoverage: { label: 'Requests in the Nodes list', flag: 'topNodesCoverage', flagShippedWithEndpoint: true },
   gpuTelemetry: { label: 'GPU metrics', flag: 'gpuTelemetry', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gpuWorkspace: { label: 'GPUs workspace', flag: 'gpuWorkspace', flagShippedWithEndpoint: true },
   gpuAdvisory: { label: 'GPU efficiency advisories', flag: 'gpuAdvisory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },

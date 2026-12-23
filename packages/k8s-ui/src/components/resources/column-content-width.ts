@@ -14,6 +14,7 @@ import {
   getContainerSquareStates,
   getFluxHelmReleaseMessage,
   getGatewayClassDescription,
+  getGatewayListeners,
   getHPATarget,
   getIngressHosts,
   getIngressRules,
@@ -29,6 +30,7 @@ import {
   getWorkloadProblems,
 } from './resource-utils'
 import { getArgoApplicationHealth, getArgoApplicationSync } from './resource-utils-argo'
+import { failingListeners, getGatewayApiColumnValue } from './resource-utils-gateway'
 import { getResourceSlicePool } from './resource-utils-dra'
 import { getGitRepositoryUrl, getHelmRepositoryUrl, getOCIRepositoryUrl } from './resource-utils-flux'
 import {
@@ -244,6 +246,14 @@ const kindStatusBadge = (plural: string): CellWidth => badge(r => getCellFilterV
 // from getCellFilterValue's text: other text, or a badge's padding around it.
 // Keyed `${plural}:${column}`.
 const workloadImages = text(r => workloadImagesText(getWorkloadImages(r)))
+const gatewayApiText = (column: string): CellWidth => text(r => getGatewayApiColumnValue(r, column))
+// The listeners, after a "1 failing" badge when there is one.
+const LISTENERS_GAP_PX = 6
+const gatewayListeners: CellWidth = (r, measure, limit) => {
+  const failing = failingListeners(r).length
+  const failingBadge = failing > 0 ? measure(`${failing} failing`, 'badge', limit) + BADGE_CHROME_PX + LISTENERS_GAP_PX : 0
+  return failingBadge + measure(getGatewayListeners(r), 'body', limit)
+}
 const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'events:message': text(r => r.message),
   'events:object': text(r => r.involvedObject ? `${r.involvedObject.kind}/${r.involvedObject.name}` : '-'),
@@ -272,6 +282,10 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'applications:repo': text(getArgoApplicationRepo),
   'appprojects:description': text(getArgoAppProjectDescription),
   'gatewayclasses:description': text(getGatewayClassDescription),
+  'backendtlspolicies:targets': gatewayApiText('targets'),
+  'backendtlspolicies:hostname': gatewayApiText('hostname'),
+  'referencegrants:from': gatewayApiText('from'),
+  'referencegrants:to': gatewayApiText('to'),
   'priorityclasses:description': text(r => r.description),
 
   // fit
@@ -301,6 +315,12 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'applications:sync': badge(r => getArgoApplicationSync(r).status),
   'applications:health': badge(r => getArgoApplicationHealth(r).status),
   'backups:expiry': text(getBackupExpiry),
+  'gateways:listeners': gatewayListeners,
+  'listenersets:status': kindStatusBadge('listenersets'),
+  'listenersets:gateway': gatewayApiText('gateway'),
+  'listenersets:listeners': gatewayListeners,
+  'backendtlspolicies:status': kindStatusBadge('backendtlspolicies'),
+  'backendtlspolicies:ca': gatewayApiText('ca'),
   // A CAPI Machine's node is status.nodeRef, not the Pod-style spec.nodeName.
   'machines:node': text(getMachineNodeRef),
 }

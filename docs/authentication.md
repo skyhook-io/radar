@@ -215,6 +215,7 @@ Two things still hold on a shared listener without authentication:
 2. **Radar grants no more than its Kubernetes identity.** It gives no access to
    the machine or process it runs in:
    - Agent Substrate API reads are off: without sign-in, Radar cannot tell who is asking, and it never lends its own access;
+   - renewing a cert-manager Certificate is off: anyone who reaches Radar could use up a certificate authority's rate limit;
    - Velero downloads open no port-forward to a store inside the cluster;
    - the host local terminal is unavailable;
    - profiling is off unless `RADAR_PPROF` turns it on;
@@ -224,6 +225,16 @@ Two things still hold on a shared listener without authentication:
      configured for;
    - connecting the cluster to Radar Cloud, which outlasts the request, needs an
      explicit acknowledgement.
+
+**Pod Debug** needs `create pods/exec` and `update pods/ephemeralcontainers`.
+The chart's default values don't give them to Radar's ServiceAccount; binding
+them, or `rbac.helm: true`, does, and a kubeconfig identity may already have
+them. Everyone who reaches Radar can then start a debug container, with the
+Automatic or Restricted profile only: Radar refuses General here, since in a Pod
+with `hostPID` it can read the node's files and trace its processes. Everyone
+who can open a terminal in a running debug container can also stop it, whoever
+started it. Radar refuses to start node debug here too. `--disable-exec` turns
+all of this off. Removing a node debug Pod works in every case.
 
 **Before turning sign-in off**, or disconnecting a release from Radar Cloud,
 check two Helm values. With sign-in and Radar Cloud off, everyone who reaches

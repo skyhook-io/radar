@@ -72,6 +72,7 @@ import (
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/conditions"
 	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/hpadiag"
@@ -878,6 +879,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// Pod debug (ephemeral container)
 			r.Get("/pods/{namespace}/{name}/debug-access", s.bindWrite(s.handlePodDebugAccess))
 			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/debug", resourceactions.ActionPodDebug, s.execWrite(s.handleCreateDebugContainer))
+			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/debug/stop", resourceactions.ActionPodDebugStop, s.execWrite(s.handleStopDebugContainer))
 
 			// Node debug (privileged debug pod)
 			s.bindAction(r, http.MethodPost, "/nodes/{name}/debug", resourceactions.ActionNodeDebug, s.execWrite(s.handleNodeDebug))
@@ -1693,6 +1695,8 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ResourceActiveChaos:          true,
 		IssueCorrelation:             true,
 		PodDebugAccess:               true,
+		PodDebugProfiles:             true,
+		PodDebugStop:                 true,
 		PodEnvironment:               true,
 		PolicyResource:               true,
 		WorkloadHistory:              true,
@@ -1752,6 +1756,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ConstrainedImpersonation:     true,
 		ResourceDeleteAccess:         true,
 		NodeAllocatedResources:       true,
+		TopNodesCoverage:             true,
 		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
@@ -1806,7 +1811,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.Features = advertisedFeatures()
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,
-		Actions:         s.resourceActionEngine().ActionIDs(),
+		Actions:         s.offeredResourceActionIDs(r),
 	}
 	// handlePodFileUpload and handlePodFileEdit refuse in Radar Cloud; hide
 	// the controls to match.
@@ -1815,6 +1820,9 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.SubstrateLocalConnection = s.substrateLocal()
 	caps.AuthEnabled = s.authConfig.Enabled()
 	caps.ConfigManagement = s.configManagement()
+	if s.nodeDebugNeedsSignIn() {
+		caps.NodeDebug = new(bool)
+	}
 	status, _ := s.localTerminalUnavailable(r)
 	caps.LocalTerminal = status == 0
 	caps.LocalShell = "posix"
@@ -4181,90 +4189,9 @@ func (s *Server) handleTopPods(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, result)
 }
 
-// handleTopNodes returns the latest metrics for all nodes (bulk endpoint for table view)
-func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnected(w) {
-		return
-	}
-	if !s.canRead(r, "", "nodes", "", "list") {
-		s.writeJSON(w, []k8s.TopNodeMetrics{})
-		return
-	}
-
-	conn := k8s.BoundOrCurrent(r.Context())
-	// Build metrics lookup (may be empty if metrics-server is unavailable)
-	metricsMap := make(map[string]*k8s.TopNodeMetrics)
-	if store := conn.MetricsHistory(); store != nil {
-		raw := store.GetAllNodeMetricsLatest()
-		for i := range raw {
-			metricsMap[raw[i].Name] = &raw[i]
-		}
-	}
-
-	// Count running pods per node
-	cache := conn.ResourceCache()
-	podCounts := make(map[string]int)
-	if cache != nil {
-		if podLister := cache.Pods(); podLister != nil {
-			pods, err := podLister.List(labels.Everything())
-			if err != nil {
-				log.Printf("[metrics] Failed to list pods for node pod counts: %v", err)
-			} else {
-				for _, pod := range pods {
-					if pod.Spec.NodeName != "" && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
-						podCounts[pod.Spec.NodeName]++
-					}
-				}
-			}
-		}
-	}
-
-	// List all nodes from cache
-	var nodes []*corev1.Node
-	if cache != nil {
-		if nodeLister := cache.Nodes(); nodeLister != nil {
-			var err error
-			nodes, err = nodeLister.List(labels.Everything())
-			if err != nil {
-				log.Printf("[metrics] Failed to list nodes: %v", err)
-				s.writeError(w, http.StatusInternalServerError, "Failed to list nodes")
-				return
-			}
-		}
-	}
-	if len(nodes) == 0 {
-		s.writeJSON(w, []k8s.TopNodeMetrics{})
-		return
-	}
-
-	result := make([]k8s.TopNodeMetrics, 0, len(nodes))
-	for _, node := range nodes {
-		entry := k8s.TopNodeMetrics{Name: node.Name}
-
-		if m, ok := metricsMap[node.Name]; ok {
-			entry.CPU = m.CPU
-			entry.Memory = m.Memory
-			entry.ObservedAt = m.ObservedAt
-		}
-
-		entry.PodCount = podCounts[node.Name]
-
-		if cpu := node.Status.Allocatable[corev1.ResourceCPU]; !cpu.IsZero() {
-			entry.CPUAllocatable = cpu.MilliValue() * 1000000 // millicores to nanocores
-		}
-		if mem := node.Status.Allocatable[corev1.ResourceMemory]; !mem.IsZero() {
-			entry.MemoryAllocatable = mem.Value()
-		}
-
-		result = append(result, entry)
-	}
-
-	s.writeJSON(w, result)
-}
-
 // handleTopResources returns ranked live metrics for agents and compact
 // diagnostics. It is intentionally separate from /metrics/top/{pods,nodes},
-// which back UI tables and preserve their unsorted array shape.
+// which back UI tables and answer unsorted.
 func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
@@ -4291,6 +4218,8 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		cache := readCache(conn)
+		opts.AllPodsVisible = cache != nil && s.planNodePodRead(r, cache).certainty == capacityapi.CertaintyExact
 		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}

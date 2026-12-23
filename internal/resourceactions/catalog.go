@@ -6,6 +6,7 @@ import (
 
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
 	velerosvc "github.com/skyhook-io/radar/internal/velero"
+	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
@@ -25,6 +26,7 @@ const (
 	FamilyCronJob           Family = pkgactions.FamilyCronJob
 	FamilyRolloutDelivery   Family = pkgactions.FamilyRolloutDelivery
 	FamilyArgoWorkflows     Family = pkgactions.FamilyArgoWorkflows
+	FamilyCertManager       Family = pkgactions.FamilyCertManager
 	FamilyArgoCD            Family = "argocd"
 	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
 	FamilyKueue             Family = pkgactions.FamilyKueue
@@ -93,6 +95,7 @@ const (
 	// Pod interactive, debug, file, env, and port-forward sessions.
 	ActionPodExec              ActionID = "core/Pod/exec"
 	ActionPodDebug             ActionID = "core/Pod/debug"
+	ActionPodDebugStop         ActionID = "core/Pod/debug-stop"
 	ActionPodUploadFile        ActionID = "core/Pod/upload-file"
 	ActionPodEditFile          ActionID = "core/Pod/edit-file"
 	ActionPodSaveFile          ActionID = "core/Pod/save-file"
@@ -203,6 +206,7 @@ func registerExistingCatalog(r *Registry) error {
 		Group: rollouts.GVR.Group,
 		Kind:  "Rollout",
 	}
+	certificateTarget := resourceid.GroupKind{Group: configrefs.CertManagerGroup, Kind: "Certificate"}
 	workflowTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Workflow"}
 	workflowTemplateTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "WorkflowTemplate"}
 	kueueWorkloadTarget := resourceid.GroupKind{Group: "kueue.x-k8s.io", Kind: "Workload"}
@@ -237,6 +241,9 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop"),
 		catalogEntry(FamilyArgoWorkflows, workflowTemplateTarget, "submit"),
 
+		// cert-manager Certificate renewal (1).
+		catalogEntry(FamilyCertManager, certificateTarget, "renew"),
+
 		// Kueue Workload activation (2).
 		catalogEntry(FamilyKueue, kueueWorkloadTarget, "stop"),
 		catalogEntry(FamilyKueue, kueueWorkloadTarget, "resume"),
@@ -270,9 +277,10 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyNode, nodeTarget, "debug"),
 		catalogEntry(FamilyNode, nodeTarget, "debug-cleanup"),
 
-		// Pod interactive, debug, file, env, and port-forward sessions (8) + Pod eviction (1).
+		// Pod interactive, debug, file, env, and port-forward sessions (9) + Pod eviction (1).
 		catalogEntry(FamilyPodSession, podTarget, "exec"),
 		catalogEntry(FamilyPodSession, podTarget, "debug"),
+		catalogEntry(FamilyPodSession, podTarget, "debug-stop"),
 		catalogEntry(FamilyPodSession, podTarget, "upload-file"),
 		catalogEntry(FamilyPodSession, podTarget, "edit-file"),
 		catalogEntry(FamilyPodSession, podTarget, "save-file"),

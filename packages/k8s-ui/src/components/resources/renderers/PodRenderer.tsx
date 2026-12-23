@@ -106,6 +106,8 @@ interface PodRendererProps {
   // Dock actions
   onOpenTerminal?: (params: { namespace: string; podName: string; podUID?: string; containerName: string; containers: string[] }) => void
   onOpenEphemeralTerminal?: (name: string, image: string) => void
+  /** Further actions on a running debug container, beside Open terminal. */
+  renderEphemeralActions?: (name: string) => ReactNode
   onOpenLogsPanel?: (params: { namespace: string; podName: string; containers: string[]; containerName?: string; initContainers?: string[] }) => void
   // Port forward render prop
   renderPortAction?: (props: { namespace: string; podName: string; port: number; protocol: string; disabled?: boolean }) => ReactNode
@@ -341,6 +343,7 @@ export function PodRenderer({
   canPortForward,
   onOpenTerminal,
   onOpenEphemeralTerminal,
+  renderEphemeralActions,
   onOpenLogsPanel,
   renderPortAction,
   metrics,
@@ -916,6 +919,7 @@ export function PodRenderer({
                 aria-label={`Open terminal in ${container.name}`} onClick={() => onOpenEphemeralTerminal(container.name, container.image)}>
                 <TerminalIcon className="h-3.5 w-3.5" />Open terminal
               </button>
+              {renderEphemeralActions?.(container.name)}
             </div>
           ))}</div>
         </Section>

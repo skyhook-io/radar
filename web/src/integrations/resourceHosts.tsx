@@ -3,6 +3,7 @@ import { type WorkloadExtraTab } from '@skyhook-io/k8s-ui'
 import type { RenderDiagnoseAction } from '../context/DiagnoseCustomization'
 import { apiVersionToGroup } from '../utils/navigation'
 import type { SelectedResource } from '../types'
+import { certManagerResourceHost } from '../components/cert-manager/host'
 import { cnpgResourceHost } from '../components/cnpg/host'
 import { veleroResourceHost } from '../components/velero/host'
 import { substrateResourceHost } from '../components/substrate/host'
@@ -71,6 +72,7 @@ export const resourceHosts: readonly ResourceHost[] = [
     resources: [{ name: 'localqueues', group: 'kueue.x-k8s.io' }],
     detailSlots: () => ({ renderStatusBadge: (resource: any) => <LocalQueueStatusBadge data={resource} /> }),
   },
+  certManagerResourceHost,
   { id: 'opentelemetry', renderers: { OpenTelemetryCollectorRenderer } },
   { id: 'ray', renderers: { RayJobRenderer, RayServiceRenderer, RayClusterRenderer } },
   { id: 'capacity', renderers: { KarpenterNodePoolRenderer } },

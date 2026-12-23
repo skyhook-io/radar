@@ -7,11 +7,13 @@ import { getMetalLBColumnValue } from './resource-utils-metallb'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
 import { getK3sHelmChartColumnValue } from './resource-utils-k3s'
 import { getUpgradePlanColumnValue } from './resource-utils-upgrade-plan'
+import { getGatewayApiColumnValue } from './resource-utils-gateway'
 import { FLUX_OPERATOR_GROUP, getFluxOperatorColumnValue, getFluxOperatorStatus } from './resource-utils-flux-operator'
 // Utility functions for resource display in tables
 
 import { getNodeLifecycle } from '../../utils/node-lifecycle'
 import { effectivePolicyTypeNames } from '../../utils/network-policy'
+import { GATEWAY_API_GROUP } from '../../utils/gateway-references'
 import { formatCPUString, formatMemoryString, formatBytes, splitCamelCase } from '../../utils/format'
 import {
   type HealthLevel,
@@ -2105,8 +2107,6 @@ export function getGatewayClassDescription(gc: any): string {
 // GATEWAY API ROUTE UTILITIES (shared by HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute)
 // ============================================================================
 
-const GATEWAY_API_GROUP = 'gateway.networking.k8s.io'
-
 /**
  * Whether a status report describes a parent the spec still asks for.
  *
@@ -2501,6 +2501,8 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
   if (kagentValue !== undefined) return String(kagentValue)
   const planValue = getUpgradePlanColumnValue(resource, column)
   if (planValue !== undefined) return planValue
+  const gatewayApiValue = getGatewayApiColumnValue(resource, column)
+  if (gatewayApiValue !== undefined) return gatewayApiValue
   if (_isApiGroup(resource?.apiVersion, FLUX_OPERATOR_GROUP)) {
     if (column === 'status') return getFluxOperatorStatus(resource).text
     const fluxOperatorValue = getFluxOperatorColumnValue(kind.toLowerCase(), resource, column)

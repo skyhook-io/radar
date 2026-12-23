@@ -174,13 +174,13 @@ func TestCertificateIssueNamesWhereIssuanceStopped(t *testing.T) {
 		}, reason: ReasonCertificateIssuanceWaiting, blocker: "CertificateRequest/web-1", want: []string{"Waiting on certificate issuance", "You don't have access to ClusterIssuers,"}, not: []string{"account key rejected", "doesn't exist", "isn't ready"}},
 		{name: "denied request", issuing: "True", build: func(c *certChain) {
 			c.request("web-1", "1", nil, certCondition{typ: "Denied", status: "True", reason: "policy", message: "wildcards are not allowed"}, certCondition{typ: "Ready", status: "False", reason: "Denied"})
-		}, reason: ReasonCertificateIssuanceFailed, blocker: "CertificateRequest/web-1", want: []string{"denied", "wildcards are not allowed"}, action: `delete CertificateRequest "web-1"`},
+		}, reason: ReasonCertificateIssuanceFailed, blocker: "CertificateRequest/web-1", want: []string{"denied", "wildcards are not allowed"}, action: `delete CertificateRequest "web-1", then run this against the certificate's cluster: cmctl renew web -n shop`},
 		{name: "invalid request", issuing: "False", build: func(c *certChain) {
 			c.request("web-1", "1", nil, certCondition{typ: "InvalidRequest", status: "True", message: "usages differ"})
 		}, reason: ReasonCertificateIssuanceFailed, blocker: "CertificateRequest/web-1", want: []string{"invalid", "usages differ"}},
 		{name: "request failed", issuing: "False", build: func(c *certChain) {
 			c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "False", reason: "Failed", message: "vault said no"})
-		}, reason: ReasonCertificateIssuanceFailed, blocker: "CertificateRequest/web-1", want: []string{"vault said no"}, action: "cmctl renew web -n shop"},
+		}, reason: ReasonCertificateIssuanceFailed, blocker: "CertificateRequest/web-1", want: []string{"vault said no"}, action: "cmctl renew web -n shop (or use Renew now on the Certificate's page in Radar, if it is offered)"},
 		{name: "order rejected", issuing: "False", build: func(c *certChain) {
 			r := c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "False", reason: "Failed", message: `order is in "errored" state`})
 			c.order(r, "errored", "forbidden by policy")
@@ -274,6 +274,9 @@ func TestCertificateIssueNamesWhereIssuanceStopped(t *testing.T) {
 				}
 				if got.Action == "" || !strings.Contains(got.Action, tc.action) {
 					t.Errorf("action %q lacks %q", got.Action, tc.action)
+				}
+				if strings.Contains(got.Action, "Renew now") && (tc.reason == ReasonCertificateIssuanceWaiting || strings.Contains(got.Action, "delete CertificateRequest")) {
+					t.Errorf("action %q names Renew now where renewing isn't the next step", got.Action)
 				}
 				for _, not := range tc.not {
 					if strings.Contains(got.Message+got.Action, not) {
@@ -515,14 +518,14 @@ func TestCertificateFirstIssuanceExplainsAMissingSecret(t *testing.T) {
 }
 
 func TestCertificateRetryAdviceRespectsRateLimits(t *testing.T) {
-	for reason, wantCommand := range map[string]bool{
+	for reason, wantRetry := range map[string]bool{
 		"429 urn:ietf:params:acme:error:rateLimited: too many certificates already issued": false,
 		"400 urn:ietf:params:acme:error:rejectedIdentifier: forbidden by policy":           true,
 	} {
 		c := newCertChain("False", time.Hour)
 		c.order(c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "False", reason: "Failed", message: "order failed"}), "errored", reason)
 		got := certificateIssue(t, Compose(c.provider(), certFilters()))
-		if strings.Contains(got.Action, "cmctl renew") != wantCommand || got.Cause != got.Message {
+		if strings.Contains(got.Action, "cmctl renew") != wantRetry || strings.Contains(got.Action, "Renew now") != wantRetry || got.Cause != got.Message {
 			t.Fatalf("%+v", got)
 		}
 	}

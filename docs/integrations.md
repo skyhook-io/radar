@@ -571,7 +571,13 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
   <br><em>Gateway API in Topology View — GatewayClass → Gateway → HTTPRoute → Service traffic path</em>
 </p>
 
-**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions.
+**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions. A listener the controller reports as failing is named with its reason at the top of the page and on its card, and counted in the list, unless the report is about an earlier version of the Gateway. "ListenerSets" says which ListenerSets the Gateway allows and how many are attached; the API's default is none.
+
+**ListenerSet Detail View:** Whether its Gateway accepted it and why not, the linked Gateway, and the same listener cards as a Gateway. A controller can report the set as Programmed while one of its listeners is dead, so failing listeners are counted from each listener's own conditions, on the page and in the list. A set no controller has reported on reads "Waiting for a Controller". After an edit, a report on the earlier version isn't used: the set reads "Pending", and its listeners don't count as failing, until the controller reports again. The page still shows the last report, marked as old. Route counts, and the number of attached ListenerSets on a Gateway, are always the last reported ones, also after an edit.
+
+**BackendTLSPolicy Detail View:** The Services it applies to (one port or all), the server name, the names the backend's certificate must match, and the trusted CA. Policy Status shows each Gateway's (or other ancestor's) answer; a failure several of them report is shown once, with their names. A Gateway is linked only when the controller reported its namespace. "Not reported" means no controller has written a status, which usually means no route uses a target as a backend. "Accepted" means the controller took the settings, not that a TLS connection was tested. Reports on an earlier version of the policy read "Pending", as for a ListenerSet. When only some are old and the current ones accept the policy, it reads "Accepted (1/2)" in grey: an old report can stay after its controller was removed. A `v1alpha2` policy, whose fields have other names, gets the generic page and reads "See YAML" in the list.
+
+**ReferenceGrant Detail View:** Which kinds in which namespaces may refer to what in this one. A target without a name reads "Any Service in this namespace", and API groups are shown as written, since a wrong group never matches. A ReferenceGrant has no status, so Radar shows no health for it.
 
 **GatewayClass Detail View:** Controller name, description, parameters reference, and status conditions.
 
@@ -585,12 +591,14 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 |-----|-------|----------|-------------|------------|
 | GatewayClass | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | Gateway | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
-| ListenerSet | `gateway.networking.k8s.io/v1` | Yes | — | — |
+| ListenerSet | `gateway.networking.k8s.io/v1` | Yes | Yes | — |
 | HTTPRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | GRPCRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | TCPRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
 | TLSRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
 | UDPRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
+| BackendTLSPolicy | `gateway.networking.k8s.io/v1` | — | Yes | — |
+| ReferenceGrant | `gateway.networking.k8s.io/v1`, `v1beta1` | — | Yes | — |
 
 ---
 
@@ -711,6 +719,16 @@ TLS references resolve local Secret names and delegated `namespace/name` names c
 - Validity period with progress bar (green → yellow → red as expiry approaches)
 - Subject, DNS names, issuer reference
 - Renewal time and last failure
+
+**Renew now:** asks cert-manager for a new certificate at once, as `cmctl renew` does. The dialog shows what changes and what could go wrong, such as an authority's rate limits, an issuer that isn't ready, or a private key that stays the same. A working certificate stays in use until the new one is issued.
+- It needs `get` on the Certificate and `update` on `certificates/status`, which cert-manager's default roles give to `edit` and `admin`. Without them there is no button.
+- Radar says "Renewal requested" while cert-manager works. Whether it worked shows in the Certificate's own status: a new revision and new dates, or a failed attempt and its reason.
+- If the renewal of a working certificate fails, cert-manager tries again only when that certificate is due. Failures add up until one attempt succeeds: each one doubles the wait between automatic retries, up to 32 hours by default.
+- The button is disabled while cert-manager is already issuing. A renewal does nothing until that attempt ends, and Radar can't cancel one. If the attempt doesn't end, look at the Certificate's events and its newest CertificateRequest. While the current certificate still works, there may be no Issue about it.
+- If an approval policy denied the last request, delete that CertificateRequest before you renew. Otherwise the renewal can fail on the old denial.
+- It is off on a [shared Radar without sign-in](authentication.md#without-authentication).
+- Before you renew because a private key leaked, set `spec.privateKey.rotationPolicy` to `Always`. With `Never`, and before cert-manager 1.18 also with no policy set, the new certificate keeps the old key. The dialog warns in both cases.
+- cert-manager doesn't issue on its own for a second Certificate that uses the same Secret, but a renewal does, and replaces what the Secret holds. The dialog names the other Certificates if you can list them.
 
 **Stuck certificates:** when a Certificate isn't ready, or its renewal failed, its Issue says where the current attempt stopped, quotes what the controller or certificate authority reported there, names and links that object, and gives the next step. Radar follows the attempt from the Certificate to its CertificateRequest, the Issuer or ClusterIssuer, and for ACME the Order and Challenge.
 
