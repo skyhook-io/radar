@@ -3,6 +3,7 @@ package hpadiag
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -13,41 +14,49 @@ import (
 	"github.com/skyhook-io/radar/pkg/rightsizing"
 )
 
-// ReasonTargetAboveLimit: a resource metric's target per pod is at or above
-// the limit in the pod template. The template is not proof about running pods:
-// a rollout, an in-place resize, VPA or an injected sidecar can make them
-// differ, so the reason never says the target can't be reached.
-const ReasonTargetAboveLimit ReasonID = "target_above_limit"
+// ReasonTargetAtOrAboveLimit: a resource metric's target is at or above the
+// limit of the pod it is compared with. One pod is not proof about all of
+// them: a rollout, an in-place resize or VPA can make them differ, so the
+// reason never says the target can't be reached.
+const ReasonTargetAtOrAboveLimit ReasonID = "target_at_or_above_limit"
 
-// MetricSizing sets a resource metric's target beside the pods' own requests
-// and limits, read from the scale target's pod template: per pod for a
-// Resource metric, for Container alone for a ContainerResource metric.
-// Request and Limit are empty when a container leaves them unset: the sum is
-// then unknown.
+// SpecSource says where the requests and limits in a MetricSizing come from.
+type SpecSource string
+
+const (
+	// SpecFromPod: the scale target's newest live pod, admission changes included.
+	SpecFromPod SpecSource = "pod"
+	// SpecFromTemplate: the scale target's pod template, when no pod could be read.
+	SpecFromTemplate SpecSource = "template"
+)
+
+// MetricSizing sets a resource metric's target beside the requests and limits
+// it works against. For a Resource metric every amount is per pod; for a
+// ContainerResource metric it is for Container alone.
 type MetricSizing struct {
-	Container string `json:"container,omitempty"`
-	Request   string `json:"request,omitempty"`
-	Limit     string `json:"limit,omitempty"`
-	// LimitPartial: some containers set a limit and others don't, so usage
-	// isn't capped as a whole.
-	LimitPartial bool `json:"limitPartial,omitempty"`
-	// TargetPerPod is the target as a quantity per pod: the AverageValue, or
-	// the Utilization percentage of the request.
-	TargetPerPod string `json:"targetPerPod,omitempty"`
-	// RequestMultiple is TargetPerPod over Request, rounded to two decimals.
+	Source    SpecSource `json:"source"`
+	Container string     `json:"container,omitempty"`
+	// Request and Limit are empty when nothing sets one, and when only some
+	// containers do: RequestPartial or LimitPartial then says the total is
+	// unknown.
+	Request        string `json:"request,omitempty"`
+	RequestPartial bool   `json:"requestPartial,omitempty"`
+	Limit          string `json:"limit,omitempty"`
+	LimitPartial   bool   `json:"limitPartial,omitempty"`
+	// TargetAmount is the target as a quantity: the AverageValue, or the
+	// Utilization percentage of Request.
+	TargetAmount string `json:"targetAmount,omitempty"`
+	// RequestMultiple is TargetAmount over Request, rounded to two decimals.
 	RequestMultiple float64 `json:"requestMultiple,omitempty"`
-	// AboveLimit: the target per pod is at or above Limit.
-	AboveLimit bool `json:"aboveLimit,omitempty"`
+	// TargetAtOrAboveLimit compares the exact amounts, not the rounded text.
+	TargetAtOrAboveLimit bool `json:"targetAtOrAboveLimit,omitempty"`
 }
 
-// ApplyPodTemplate fills Sizing on the Resource and ContainerResource metrics
-// of d from the scale target's pod spec, and adds ReasonTargetAboveLimit for
-// each metric whose target is at or above the template's limit. Requests and
-// limits are summed over containers and restartable init containers
-// (sidecars), as the HPA controller sums requests; for a Resource metric,
-// pod-level resources are applied on top, as they bound the whole pod.
-func ApplyPodTemplate(d *Diagnosis, hpa *autoscalingv2.HorizontalPodAutoscaler, pod *corev1.PodSpec) {
-	if d == nil || hpa == nil || pod == nil {
+// ApplyPodSpec fills Sizing on the Resource and ContainerResource metrics of d
+// from a pod spec of the scale target, and adds ReasonTargetAtOrAboveLimit for
+// each metric whose target is at or above the limit. A nil spec changes nothing.
+func ApplyPodSpec(d *Diagnosis, hpa *autoscalingv2.HorizontalPodAutoscaler, spec *corev1.PodSpec, source SpecSource) {
+	if d == nil || hpa == nil || spec == nil {
 		return
 	}
 	for i, metric := range hpa.Spec.Metrics {
@@ -65,50 +74,66 @@ func ApplyPodTemplate(d *Diagnosis, hpa *autoscalingv2.HorizontalPodAutoscaler, 
 		default:
 			continue
 		}
-		request, limit, limitPartial := podResourceSums(pod, name, container)
-		sizing := &MetricSizing{Container: container, LimitPartial: limitPartial}
+		sums := sumResources(spec, name, container)
+		request, limit := sums.request, sums.limit
+		if request == nil && limit == nil && !sums.requestPartial && !sums.limitPartial {
+			continue
+		}
+		sizing := &MetricSizing{Source: source, Container: container, RequestPartial: sums.requestPartial, LimitPartial: sums.limitPartial}
+		d.Metrics[i].Sizing = sizing
 		if request != nil {
 			sizing.Request = request.String()
 		}
 		if limit != nil {
 			sizing.Limit = limit.String()
 		}
-		var perPod *resource.Quantity
-		var perPodText string
+		var amount *resource.Quantity
+		var amountText string
 		switch {
 		case target.Type == autoscalingv2.AverageValueMetricType && target.AverageValue != nil:
 			// Quantity.Cmp can rewrite its receiver, and this one is in the informer cache.
-			perPod = new(target.AverageValue.DeepCopy())
-			perPodText = perPod.String()
+			amount = new(target.AverageValue.DeepCopy())
+			amountText = amount.String()
 		case target.Type == autoscalingv2.UtilizationMetricType && target.AverageUtilization != nil && request != nil && !request.IsZero():
-			perPod = shareOf(*request, *target.AverageUtilization)
-			perPodText = formatShare(*perPod, name)
+			amount = shareOf(*request, *target.AverageUtilization)
+			amountText = formatShare(*amount, name)
 		}
-		if perPod != nil {
-			sizing.TargetPerPod = perPodText
-			if request != nil && !request.IsZero() {
-				// JSON has no infinity, and a target can be any positive quantity.
-				if m := math.Round(perPod.AsApproximateFloat64()/request.AsApproximateFloat64()*100) / 100; !math.IsInf(m, 0) {
-					sizing.RequestMultiple = m
-				}
-			}
-			if limit != nil && perPod.Cmp(*limit) >= 0 {
-				sizing.AboveLimit = true
-				whose := "the pod template's limit"
-				if container != "" {
-					whose = fmt.Sprintf("container %s's limit in the pod template", container)
-				}
-				d.Reasons = append(d.Reasons, Reason{
-					ID:      ReasonTargetAboveLimit,
-					Message: fmt.Sprintf("%s target (%s) is at or above %s (%s)", d.Metrics[i].Name, perPodText, whose, limit.String()),
-					Detail:  "Usage normally stays within the limit, so this metric is unlikely to add replicas. Running pods can differ from the template, for example during a rollout.",
-				})
+		if amount == nil || !finite(*amount) {
+			continue
+		}
+		sizing.TargetAmount = amountText
+		if request != nil && !request.IsZero() {
+			// JSON has no infinity or NaN.
+			if m := math.Round(amount.AsApproximateFloat64()/request.AsApproximateFloat64()*100) / 100; !math.IsInf(m, 0) && !math.IsNaN(m) {
+				sizing.RequestMultiple = m
 			}
 		}
-		if sizing.Request != "" || sizing.Limit != "" || sizing.LimitPartial {
-			d.Metrics[i].Sizing = sizing
+		if limit == nil || amount.Cmp(*limit) < 0 {
+			continue
 		}
+		sizing.TargetAtOrAboveLimit = true
+		of, detail := "the newest pod", "Usage normally stays within the limit, so this metric is unlikely to add replicas."
+		if source == SpecFromTemplate {
+			of = "the pod template"
+			detail += " Radar found no pod to read, and pods can differ from their template: injected sidecars, LimitRange defaults and VPA change them."
+		}
+		whose := of + "'s limit"
+		if container != "" {
+			whose = fmt.Sprintf("container %s's limit in %s", container, of)
+		}
+		d.Reasons = append(d.Reasons, Reason{
+			ID:      ReasonTargetAtOrAboveLimit,
+			Message: fmt.Sprintf("%s target (%s) is at or above %s (%s)", d.Metrics[i].Name, amountText, whose, limit.String()),
+			Detail:  detail,
+		})
 	}
+}
+
+// finite reports whether q fits a float64. Cmp and Add write a quantity out in
+// full, so one like 1e1000000000, which the API server accepts, would take the
+// process's memory.
+func finite(q resource.Quantity) bool {
+	return !math.IsInf(q.AsApproximateFloat64(), 0)
 }
 
 // shareOf is percent of q, exactly: integer arithmetic on milli-units drops
@@ -134,69 +159,67 @@ func formatShare(q resource.Quantity, name corev1.ResourceName) string {
 	return q.String()
 }
 
-// podResourceSums: the request and limit of one container, or their sums over
-// the pod's containers and sidecars with pod-level resources applied. A value
-// is nil when it can't be known from the template; limitPartial is set when
-// some containers have a limit and others don't. A limit of 0 is no limit.
-func podResourceSums(pod *corev1.PodSpec, name corev1.ResourceName, container string) (request, limit *resource.Quantity, limitPartial bool) {
-	containers := append([]corev1.Container(nil), pod.Containers...)
-	for _, c := range pod.InitContainers {
-		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
-			containers = append(containers, c)
+type resourceSums struct {
+	request, limit *resource.Quantity
+	// Some containers set one and others don't, so the total is unknown.
+	requestPartial, limitPartial bool
+}
+
+// sumResources is the request and limit of one container, or their totals over
+// the pod's containers and sidecars, as the HPA controller adds up requests,
+// with pod-level resources applied. A limit of 0 is no limit.
+func sumResources(spec *corev1.PodSpec, name corev1.ResourceName, container string) (s resourceSums) {
+	lists := []corev1.ResourceList{}
+	if spec.Resources != nil {
+		lists = append(lists, spec.Resources.Requests, spec.Resources.Limits)
+	}
+	for _, containers := range [][]corev1.Container{spec.Containers, spec.InitContainers} {
+		for _, c := range containers {
+			lists = append(lists, c.Resources.Requests, c.Resources.Limits)
 		}
 	}
-	var req, lim resource.Quantity
+	if slices.ContainsFunc(lists, func(l corev1.ResourceList) bool { return !finite(l[name]) }) {
+		return s
+	}
+
+	var request, limit resource.Quantity
 	total, withRequest, withLimit := 0, 0, 0
-	for _, c := range containers {
+	for c := range rightsizing.RuntimeContainers(spec) {
 		if container != "" && c.Name != container {
 			continue
 		}
 		total++
-		if q, ok := c.Resources.Requests[name]; ok {
-			req.Add(q)
-			withRequest++
-		} else if q, ok := c.Resources.Limits[name]; ok {
-			// Kubernetes defaults an unset request to the limit.
-			req.Add(q)
+		if q, ok := rightsizing.EffectiveContainerRequests(c.Resources)[name]; ok {
+			request.Add(q)
 			withRequest++
 		}
 		if q, ok := c.Resources.Limits[name]; ok && !q.IsZero() {
-			lim.Add(q)
+			limit.Add(q)
 			withLimit++
 		}
 	}
-	if total == 0 {
-		return nil, nil, false
+	if withRequest > 0 && withRequest == total {
+		s.request = &request
 	}
-	if withRequest == total {
-		request = &req
+	if withLimit > 0 && withLimit == total {
+		s.limit = &limit
 	}
-	if withLimit == total {
-		limit = &lim
+	s.requestPartial = withRequest > 0 && s.request == nil
+	s.limitPartial = withLimit > 0 && s.limit == nil
+	if container != "" || spec.Resources == nil || len(spec.Resources.Requests)+len(spec.Resources.Limits) == 0 {
+		return s
 	}
-	limitPartial = withLimit > 0 && withLimit < total
-	if container != "" || pod.Resources == nil || len(pod.Resources.Requests)+len(pod.Resources.Limits) == 0 {
-		return request, limit, limitPartial
-	}
-	podLimit, hasPodLimit := pod.Resources.Limits[name]
-	hasPodLimit = hasPodLimit && !podLimit.IsZero()
-	podRequest := podLevelRequest(pod, name)
-	if podRequest == nil && hasPodLimit {
-		podRequest = &podLimit
-	}
-	_, explicit := pod.Resources.Requests[name]
-	if explicit || len(pod.Resources.Limits) > 0 {
-		request = podRequest
-	} else if request != nil && podRequest.Cmp(*request) != 0 {
-		// Without a pod-level value for this resource, Kubernetes versions
-		// differ on what they count, so only an amount they agree on is shown.
-		request = nil
+
+	podLimit := spec.Resources.Limits[name]
+	s.request, s.requestPartial = podLevelRequest(spec, name), false
+	if s.request == nil && !podLimit.IsZero() {
+		s.request = &podLimit
 	}
 	// Containers stay capped by their own limits, so the lower cap applies.
-	if hasPodLimit && (limit == nil || podLimit.Cmp(*limit) < 0) {
-		limit = &podLimit
+	if !podLimit.IsZero() && (s.limit == nil || podLimit.Cmp(*s.limit) < 0) {
+		s.limit, s.limitPartial = &podLimit, false
 	}
-	return request, limit, limitPartial && limit == nil
+	return s
 }
 
 // podLevelRequest is the request the HPA controller reads from a pod that sets
@@ -206,10 +229,14 @@ func podLevelRequest(spec *corev1.PodSpec, name corev1.ResourceName) *resource.Q
 	pod := &corev1.Pod{Spec: *spec.DeepCopy()}
 	for _, containers := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
 		for i := range containers {
-			containers[i].Resources.Requests = rightsizing.EffectiveContainerRequests(containers[i].Resources)
+			request, ok := rightsizing.EffectiveContainerRequests(containers[i].Resources)[name]
+			containers[i].Resources.Requests = nil
+			if ok {
+				containers[i].Resources.Requests = corev1.ResourceList{name: request}
+			}
 		}
 	}
-	if q, ok := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})[name]; ok {
+	if q, ok := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{ExcludeOverhead: true})[name]; ok {
 		return &q
 	}
 	return nil

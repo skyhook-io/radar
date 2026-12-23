@@ -127,9 +127,9 @@ describe('HPARenderer', () => {
       scaleUp: { stabilizationWindowSeconds: 0, selectPolicy: 'Max', policies: [{ type: 'Pods', value: 1, periodSeconds: 60 }] },
       scaleDown: { stabilizationWindowSeconds: 600, selectPolicy: 'Min', policies: [{ type: 'Percent', value: 10, periodSeconds: 60 }, { type: 'Pods', value: 2, periodSeconds: 90 }] },
     })
-    expect(html).toContain('1 pod per 1m · stabilization window none')
+    expect(html).toContain('1 pod per 1m · stabilization window none (Kubernetes default)')
     expect(html).toContain('10% per 1m or 2 pods per 90s, whichever allows less · stabilization window 10m')
-    expect(html).not.toContain('default)')
+    expect(html.match(/default\)/g)).toHaveLength(1)
     expect(html).not.toContain('unless changed there')
     expect(withBehavior({ scaleDown: { selectPolicy: 'Disabled' } })).toContain('Disabled')
   })
@@ -145,28 +145,28 @@ describe('HPARenderer', () => {
     expect(html).not.toContain('scaling up the lowest')
   })
 
-  it('labels what the API server and the controller fill in when behavior is set in part', () => {
+  it('labels every value that equals its default once behavior is set', () => {
     const html = withBehavior({
       scaleUp: { stabilizationWindowSeconds: 0, selectPolicy: 'Max', policies: [{ type: 'Pods', value: 4, periodSeconds: 15 }, { type: 'Percent', value: 100, periodSeconds: 15 }] },
       scaleDown: { selectPolicy: 'Max', policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }], tolerance: '50m' },
     })
-    expect(html).toContain('4 pods per 15s or 100% per 15s, whichever allows more')
-    expect(html).toContain('100% per 15s · stabilization window 5m (controller default) · tolerance 5%')
+    expect(html).toContain('4 pods per 15s or 100% per 15s, whichever allows more (Kubernetes default) · stabilization window none (Kubernetes default)')
+    expect(html).toContain('100% per 15s (Kubernetes default) · stabilization window 5m (controller default) · tolerance 5%')
   })
 
-  it('sets a resource target beside the pod template request and limit', () => {
+  it('sets a resource target beside the pod it was compared with', () => {
     const sized = (sizing: any) => text(baseHPA, {
       state: 'limited_min', summary: 'Held at the minimum', target: {}, bounds: { min: 2, max: 4, current: 2, desired: 2 },
       metrics: [{ type: 'Resource', name: 'cpu', current: '8m', target: '1200m', status: 'ok', sizing }],
     })
-    const under = sized({ request: '100m', limit: '2', targetPerPod: '1200m', requestMultiple: 12 })
-    expect(under).toContain('Pod template: request 100m · limit 2')
+    const under = sized({ source: 'pod', request: '100m', limit: '2', targetAmount: '1200m', requestMultiple: 12 })
+    expect(under).toContain('Newest pod: request 100m · limit 2')
     expect(under).toContain('Target 1200m per pod ≈ 12× the request')
     expect(under).not.toContain('at or above the limit')
-    expect(sized({ request: '100m', limit: '1', targetPerPod: '1200m', requestMultiple: 12, aboveLimit: true })).toContain('target at or above the limit')
-    const container = sized({ container: 'app', request: '100m', targetPerPod: '103m', requestMultiple: 1.03 })
+    expect(sized({ source: 'pod', request: '100m', limit: '1', targetAmount: '1200m', requestMultiple: 12, targetAtOrAboveLimit: true })).toContain('target at or above the limit')
+    const container = sized({ source: 'template', container: 'app', request: '100m', targetAmount: '103m', requestMultiple: 1.03 })
     expect(container).toContain('Container app in the pod template: request 100m · limit none')
     expect(container).toContain('Target 103m per container ≈ 1.03× the request')
-    expect(sized({ limitPartial: true })).toContain('Pod template: request not set on every container · limit not set on every container')
+    expect(sized({ source: 'template', limitPartial: true })).toContain('Pod template: request none · limit not set on every container')
   })
 })

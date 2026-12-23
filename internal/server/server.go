@@ -3189,50 +3189,45 @@ func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter, r *http.Reques
 	return false
 }
 
-func hpaDiagnosisFor(cache *k8s.ResourceCache, resource any) *hpadiag.Diagnosis {
+func hpaDiagnosisFor(ctx context.Context, cache *k8s.ResourceCache, resource any) *hpadiag.Diagnosis {
 	hpa, ok := resource.(*autoscalingv2.HorizontalPodAutoscaler)
 	if !ok {
 		return nil
 	}
 	d := hpadiag.Analyze(hpa)
-	hpadiag.ApplyPodTemplate(d, hpa, hpaTargetPodSpec(cache, hpa))
+	spec, source := hpaPodSpec(ctx, cache, hpa)
+	hpadiag.ApplyPodSpec(d, hpa, spec, source)
 	return d
 }
 
-// hpaTargetPodSpec is the pod template of the HPA's scale target, read from
-// the cache in the HPA's own namespace, which the caller was admitted to.
-// Nil for other kinds, or when the target isn't cached.
-func hpaTargetPodSpec(cache *k8s.ResourceCache, hpa *autoscalingv2.HorizontalPodAutoscaler) *corev1.PodSpec {
-	if cache == nil {
-		return nil
-	}
+// hpaPodSpec is the pod spec an HPA's metrics are compared with: the scale
+// target's newest live pod, as the controller reads requests from pods, or the
+// target's template when there is none. Both are read from the cache in the
+// HPA's own namespace, which the caller was admitted to. Nil for other target
+// kinds, or when the target isn't cached.
+func hpaPodSpec(ctx context.Context, cache *k8s.ResourceCache, hpa *autoscalingv2.HorizontalPodAutoscaler) (*corev1.PodSpec, hpadiag.SpecSource) {
 	target, ok := configrefs.HPAScaleTarget(hpa)
-	if !ok || target.Ref.Group != "apps" {
-		return nil
+	if !ok || target.Ref.Group != "apps" || !slices.Contains([]string{"Deployment", "StatefulSet", "ReplicaSet"}, target.Ref.Kind) {
+		return nil, ""
 	}
-	ref, ns := target.Ref, hpa.Namespace
-	switch ref.Kind {
-	case "Deployment":
-		if l := cache.Deployments(); l != nil {
-			if o, err := l.Deployments(ns).Get(ref.Name); err == nil {
-				return &o.Spec.Template.Spec
-			}
-		}
-	case "StatefulSet":
-		if l := cache.StatefulSets(); l != nil {
-			if o, err := l.StatefulSets(ns).Get(ref.Name); err == nil {
-				return &o.Spec.Template.Spec
-			}
-		}
-	case "ReplicaSet":
-		if l := cache.ReplicaSets(); l != nil {
-			// The cache strips resources from a historical ReplicaSet's template.
-			if o, err := l.ReplicaSets(ns).Get(ref.Name); err == nil && !k8score.IsHistoricalReplicaSet(o) {
-				return &o.Spec.Template.Spec
-			}
+	kind, name := target.Ref.Kind, target.Ref.Name
+	var newest *corev1.Pod
+	// A read that fails leaves no pods, and the answer names the template.
+	pods, _ := k8s.WorkloadPods(ctx, cache, kind, hpa.Namespace, name)
+	for _, p := range pods {
+		live := p.DeletionTimestamp == nil && p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed
+		if live && (newest == nil || p.CreationTimestamp.After(newest.CreationTimestamp.Time)) {
+			newest = p
 		}
 	}
-	return nil
+	if newest != nil {
+		return &newest.Spec, hpadiag.SpecFromPod
+	}
+	if kind == "ReplicaSet" {
+		// The cache strips resources from the template of one scaled to zero.
+		return nil, ""
+	}
+	return k8s.WorkloadTemplateSpec(cache, kind, hpa.Namespace, name), hpadiag.SpecFromTemplate
 }
 
 func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
@@ -3388,7 +3383,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		if !objectOnly {
 			read.Relationships = s.relationshipsFor(r, resource)
 			read.RelatedFindings = issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
-			read.HPADiagnosis = hpaDiagnosisFor(cache, resource)
+			read.HPADiagnosis = hpaDiagnosisFor(r.Context(), cache, resource)
 		}
 		if readCache(conn) != cache {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
@@ -3636,7 +3631,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		RelatedFindings: issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
 		Resource:        resource,
 		Relationships:   s.relationshipsFor(r, resource),
-		HPADiagnosis:    hpaDiagnosisFor(cache, resource),
+		HPADiagnosis:    hpaDiagnosisFor(r.Context(), cache, resource),
 	}
 
 	if secret, ok := resource.(*corev1.Secret); ok {

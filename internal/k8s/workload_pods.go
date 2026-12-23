@@ -447,7 +447,10 @@ func ControllerMatchesIdentity(owner *metav1.OwnerReference, kind, name, group s
 	return err == nil && gv.Group == group
 }
 
-func workloadTemplateSpec(cache *ResourceCache, kind, namespace, name string) *corev1.PodSpec {
+// WorkloadTemplateSpec is a workload's own Pod template spec, read from the
+// cache and shared with it, so callers must not modify it. Nil when the
+// workload or its template can't be read there.
+func WorkloadTemplateSpec(cache *ResourceCache, kind, namespace, name string) *corev1.PodSpec {
 	canonical := CanonicalWorkloadKind(kind)
 	if canonical == "" || cache == nil || cache.ResourceCache == nil {
 		return nil
@@ -505,7 +508,7 @@ func workloadTemplateSpec(cache *ResourceCache, kind, namespace, name string) *c
 // template can't be read from the cache: a Workflow, a Rollout that references
 // another workload's template, or an absent object.
 func WorkloadTemplateContainers(cache *ResourceCache, kind, namespace, name string) ([]string, bool) {
-	spec := workloadTemplateSpec(cache, kind, namespace, name)
+	spec := WorkloadTemplateSpec(cache, kind, namespace, name)
 	if spec == nil {
 		return nil, false
 	}
@@ -522,7 +525,7 @@ func WorkloadTemplateContainers(cache *ResourceCache, kind, namespace, name stri
 // WorkloadTemplateImages returns the declared image string per container and
 // init container in a workload's own Pod template, read from the cache.
 func WorkloadTemplateImages(cache *ResourceCache, kind, namespace, name string) (map[string]string, bool) {
-	spec := workloadTemplateSpec(cache, kind, namespace, name)
+	spec := WorkloadTemplateSpec(cache, kind, namespace, name)
 	if spec == nil {
 		return nil, false
 	}

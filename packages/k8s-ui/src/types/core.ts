@@ -1120,17 +1120,19 @@ export interface HPAMetricSummary {
   sizing?: HPAMetricSizing
 }
 
-/** Read from the scale target's pod template, which running pods can differ from. Empty request or limit means a container leaves it unset, so the pod sum is unknown. */
+/** Per pod for a Resource metric, for `container` alone for a ContainerResource metric. */
 export interface HPAMetricSizing {
-  /** Set for a ContainerResource metric: the values are that container's, not the pod's. */
+  /** The scale target's newest live pod, or its pod template when no pod could be read. */
+  source: 'pod' | 'template'
   container?: string
+  /** Empty when nothing sets a request, or only some containers do (requestPartial). Same for limit. */
   request?: string
+  requestPartial?: boolean
   limit?: string
-  /** Some containers set a limit and others don't, so usage isn't capped as a whole. */
   limitPartial?: boolean
-  targetPerPod?: string
+  targetAmount?: string
   requestMultiple?: number
-  aboveLimit?: boolean
+  targetAtOrAboveLimit?: boolean
 }
 
 /** Current findings from one bounded local inventory, independent of parent health.

@@ -36,22 +36,22 @@ func averageValue(v string) autoscalingv2.MetricTarget {
 
 func sized(hpa *autoscalingv2.HorizontalPodAutoscaler, pod *corev1.PodSpec) *Diagnosis {
 	d := Analyze(hpa)
-	ApplyPodTemplate(d, hpa, pod)
+	ApplyPodSpec(d, hpa, pod, SpecFromPod)
 	return d
 }
 
-func TestApplyPodTemplateAverageValueFarAboveRequest(t *testing.T) {
+func TestApplyPodSpecAverageValueFarAboveRequest(t *testing.T) {
 	d := sized(cpuHPA(averageValue("1200m")), &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "2")}})
 	got := d.Metrics[0].Sizing
-	if got == nil || got.Request != "100m" || got.Limit != "2" || got.TargetPerPod != "1200m" || got.RequestMultiple != 12 || got.AboveLimit {
+	if got == nil || got.Request != "100m" || got.Limit != "2" || got.TargetAmount != "1200m" || got.RequestMultiple != 12 || got.TargetAtOrAboveLimit {
 		t.Fatalf("sizing = %+v", got)
 	}
-	if d.hasReason(ReasonTargetAboveLimit) {
+	if d.hasReason(ReasonTargetAtOrAboveLimit) {
 		t.Errorf("a target under the limit is reachable: %+v", d.Reasons)
 	}
 }
 
-func TestApplyPodTemplateTargetAtOrAboveLimit(t *testing.T) {
+func TestApplyPodSpecTargetAtOrAboveLimit(t *testing.T) {
 	pod := &corev1.PodSpec{
 		Containers: []corev1.Container{container("app", "100m", "500m")},
 		InitContainers: []corev1.Container{container("init", "1", "1"), func() corev1.Container {
@@ -64,35 +64,35 @@ func TestApplyPodTemplateTargetAtOrAboveLimit(t *testing.T) {
 	d := sized(cpuHPA(averageValue("1")), pod)
 	got := d.Metrics[0].Sizing
 	// Sidecars count; a plain init container doesn't.
-	if got == nil || got.Request != "150m" || got.Limit != "1" || !got.AboveLimit {
+	if got == nil || got.Request != "150m" || got.Limit != "1" || !got.TargetAtOrAboveLimit {
 		t.Fatalf("sizing = %+v", got)
 	}
-	if !d.hasReason(ReasonTargetAboveLimit) {
-		t.Errorf("missing %s: %+v", ReasonTargetAboveLimit, d.Reasons)
+	if !d.hasReason(ReasonTargetAtOrAboveLimit) {
+		t.Errorf("missing %s: %+v", ReasonTargetAtOrAboveLimit, d.Reasons)
 	}
 }
 
-func TestApplyPodTemplateUtilization(t *testing.T) {
+func TestApplyPodSpecUtilization(t *testing.T) {
 	u := int32(150)
 	d := sized(cpuHPA(autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: &u}), &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", "")}})
 	got := d.Metrics[0].Sizing
 	// No limit: nothing caps usage.
-	if got == nil || got.TargetPerPod != "300m" || got.RequestMultiple != 1.5 || got.Limit != "" || got.AboveLimit {
+	if got == nil || got.TargetAmount != "300m" || got.RequestMultiple != 1.5 || got.Limit != "" || got.TargetAtOrAboveLimit {
 		t.Fatalf("sizing = %+v", got)
 	}
 }
 
-func TestApplyPodTemplateUnknownSums(t *testing.T) {
+func TestApplyPodSpecUnknownSums(t *testing.T) {
 	d := sized(cpuHPA(averageValue("1")), &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "500m"), container("log", "", "")}})
-	if got := d.Metrics[0].Sizing; got == nil || got.Request != "" || got.Limit != "" || !got.LimitPartial || d.hasReason(ReasonTargetAboveLimit) {
-		t.Fatalf("a container without request or limit makes both sums unknown, the limit partial: %+v", got)
+	if got := d.Metrics[0].Sizing; got == nil || got.Request != "" || !got.RequestPartial || got.Limit != "" || !got.LimitPartial || d.hasReason(ReasonTargetAtOrAboveLimit) {
+		t.Fatalf("a container without request or limit makes both sums unknown: %+v", got)
 	}
 	if d := sized(cpuHPA(averageValue("1")), nil); d.Metrics[0].Sizing != nil {
-		t.Fatalf("no pod template: %+v", d.Metrics[0].Sizing)
+		t.Fatalf("no pod spec: %+v", d.Metrics[0].Sizing)
 	}
 }
 
-func TestApplyPodTemplatePodLevelResources(t *testing.T) {
+func TestApplyPodSpecPodLevelResources(t *testing.T) {
 	pod := &corev1.PodSpec{
 		Containers: []corev1.Container{container("app", "", ""), container("log", "", "")},
 		Resources: &corev1.ResourceRequirements{
@@ -101,12 +101,12 @@ func TestApplyPodTemplatePodLevelResources(t *testing.T) {
 		},
 	}
 	got := sized(cpuHPA(averageValue("1")), pod).Metrics[0].Sizing
-	if got == nil || got.Request != "200m" || got.Limit != "1" || got.LimitPartial || !got.AboveLimit || got.RequestMultiple != 5 {
+	if got == nil || got.Request != "200m" || got.Limit != "1" || got.LimitPartial || !got.TargetAtOrAboveLimit || got.RequestMultiple != 5 {
 		t.Fatalf("pod-level resources bound the pod: %+v", got)
 	}
 }
 
-func TestApplyPodTemplateContainerResource(t *testing.T) {
+func TestApplyPodSpecContainerResource(t *testing.T) {
 	q := resource.MustParse("300m")
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
 		MaxReplicas: 3,
@@ -119,19 +119,19 @@ func TestApplyPodTemplateContainerResource(t *testing.T) {
 		Resources:  &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}},
 	}
 	got := sized(hpa, pod).Metrics[0].Sizing
-	if got == nil || got.Container != "app" || got.Request != "150m" || got.Limit != "250m" || !got.AboveLimit || got.RequestMultiple != 2 {
+	if got == nil || got.Container != "app" || got.Request != "150m" || got.Limit != "250m" || !got.TargetAtOrAboveLimit || got.RequestMultiple != 2 {
 		t.Fatalf("one container, pod-level values ignored: %+v", got)
 	}
 }
 
-func TestApplyPodTemplateKeepsMultiplesNearOne(t *testing.T) {
+func TestApplyPodSpecKeepsMultiplesNearOne(t *testing.T) {
 	got := sized(cpuHPA(averageValue("103m")), &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "")}}).Metrics[0].Sizing
 	if got == nil || got.RequestMultiple != 1.03 {
 		t.Fatalf("sizing = %+v", got)
 	}
 }
 
-func TestApplyPodTemplateUtilizationTargets(t *testing.T) {
+func TestApplyPodSpecUtilizationTargets(t *testing.T) {
 	for _, tt := range []struct {
 		name           corev1.ResourceName
 		percent        int32
@@ -155,33 +155,56 @@ func TestApplyPodTemplateUtilizationTargets(t *testing.T) {
 				Limits:   corev1.ResourceList{tt.name: resource.MustParse(tt.limit)},
 			}}}}
 			got := sized(hpa, pod).Metrics[0].Sizing
-			if got == nil || got.TargetPerPod != tt.target || got.RequestMultiple != tt.multiple || got.AboveLimit != tt.aboveLimit {
+			if got == nil || got.TargetAmount != tt.target || got.RequestMultiple != tt.multiple || got.TargetAtOrAboveLimit != tt.aboveLimit {
 				t.Fatalf("sizing = %+v", got)
 			}
 		})
 	}
 }
 
-func TestApplyPodTemplateLeavesTheHPAUntouched(t *testing.T) {
-	hpa := cpuHPA(averageValue("1e309"))
+func TestApplyPodSpecLeavesTheHPAUntouched(t *testing.T) {
+	hpa := cpuHPA(averageValue("1Gi"))
+	hpa.Spec.Metrics[0].Resource.Name = corev1.ResourceMemory
 	before := hpa.DeepCopy()
-	d := sized(hpa, &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "1e30")}})
+	got := sized(hpa, &corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{
+		Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1.5Gi")},
+	}}}}).Metrics[0].Sizing
+	if got == nil || got.TargetAtOrAboveLimit {
+		t.Fatalf("sizing = %+v", got)
+	}
 	if !reflect.DeepEqual(before, hpa) {
 		t.Error("the comparison changed the HPA, which the informer cache shares")
 	}
-	if _, err := json.Marshal(d); err != nil || !d.Metrics[0].Sizing.AboveLimit {
-		t.Fatalf("marshal: %v, sizing = %+v", err, d.Metrics[0].Sizing)
+}
+
+func TestApplyPodSpecSkipsAmountsTooLargeToCompare(t *testing.T) {
+	const huge = "1e1000000000"
+	for name, tt := range map[string]struct{ target, request, limit string }{
+		"target":           {huge, "100m", "1"},
+		"request":          {"1", huge, "1"},
+		"limit":            {"1", "100m", huge},
+		"all, just finite": {"1e308", "1e308", "1e308"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := sized(cpuHPA(averageValue(tt.target)), &corev1.PodSpec{Containers: []corev1.Container{container("app", tt.request, tt.limit), container("log", tt.request, tt.limit)}})
+			if d.hasReason(ReasonTargetAtOrAboveLimit) {
+				t.Errorf("reasons = %+v", d.Reasons)
+			}
+			if _, err := json.Marshal(d); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
 
-func TestApplyPodTemplateZeroLimitIsNoLimit(t *testing.T) {
+func TestApplyPodSpecZeroLimitIsNoLimit(t *testing.T) {
 	got := sized(cpuHPA(averageValue("100m")), &corev1.PodSpec{Containers: []corev1.Container{container("app", "0", "0")}}).Metrics[0].Sizing
-	if got == nil || got.Limit != "" || got.AboveLimit || got.RequestMultiple != 0 {
+	if got == nil || got.Limit != "" || got.TargetAtOrAboveLimit || got.RequestMultiple != 0 {
 		t.Fatalf("sizing = %+v", got)
 	}
 }
 
-func TestApplyPodTemplatePodLevelDefaults(t *testing.T) {
+func TestApplyPodSpecPodLevelDefaults(t *testing.T) {
 	podLimit := func(v string) *corev1.ResourceRequirements {
 		return &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(v)}}
 	}
@@ -195,8 +218,8 @@ func TestApplyPodTemplatePodLevelDefaults(t *testing.T) {
 		{"request falls back to what containers request", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", ""), container("log", "", "")}, Resources: podLimit("1")}, "200m", "1"},
 		{"the largest init container counts", &corev1.PodSpec{InitContainers: []corev1.Container{container("init", "500m", "")}, Containers: []corev1.Container{container("app", "200m", "")}, Resources: podLimit("1")}, "500m", "1"},
 		{"a pod limit on another resource still counts init containers", &corev1.PodSpec{InitContainers: []corev1.Container{container("init", "500m", "1")}, Containers: []corev1.Container{container("app", "200m", "1")}, Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}}, "500m", "1"},
-		{"a partial sum is not the pod's request", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", "1"), {Name: "log"}}, Resources: memoryRequest}, "", ""},
-		{"a complete sum is, beside a pod request for another resource", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", "1")}, Resources: memoryRequest}, "200m", "1"},
+		{"a pod request for another resource counts what containers request", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", "1"), {Name: "log"}}, Resources: memoryRequest}, "200m", ""},
+		{"and the largest init container", &corev1.PodSpec{InitContainers: []corev1.Container{container("init", "500m", "")}, Containers: []corev1.Container{container("app", "200m", "1")}, Resources: memoryRequest}, "500m", "1"},
 		{"lower container limits still cap", &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "500m")}, Resources: podLimit("2")}, "100m", "500m"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

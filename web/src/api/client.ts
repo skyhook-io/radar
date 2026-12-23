@@ -3446,8 +3446,8 @@ export function refetchOnResourceEvents(
 
 /**
  * Whether a ['resource', …] query holds an autoscaler whose scale target is in
- * the batch: an HPA's diagnosis compares its metrics with the target's pod
- * template, so an edit to the target alone changes the answer.
+ * the batch: an HPA's diagnosis compares its metrics with the target's pods, so
+ * a change to the target alone changes the answer.
  */
 export function scalesChangedObject(
   query: { queryKey: readonly unknown[]; state: { data: unknown; error: unknown } },

@@ -173,31 +173,30 @@ function HPAObjectMetricSource({ object, namespace, onNavigate, showMetric = fal
 }
 
 function HPAMetricSizingLine({ sizing }: { sizing: HPAMetricSizing }) {
-  const limit = sizing.limit || (sizing.limitPartial ? 'not set on every container' : 'none')
+  const amount = (value?: string, partial?: boolean) => value || (partial ? 'not set on every container' : 'none')
+  const from = sizing.source === 'pod' ? 'newest pod' : 'pod template'
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-theme-text-secondary">
       <span>
-        {sizing.container ? `Container ${sizing.container} in the pod template` : 'Pod template'}: request {sizing.request || 'not set on every container'} · limit {limit}
+        {sizing.container ? `Container ${sizing.container} in the ${from}` : `${from[0].toUpperCase()}${from.slice(1)}`}: request {amount(sizing.request, sizing.requestPartial)} · limit {amount(sizing.limit, sizing.limitPartial)}
       </span>
-      {sizing.targetPerPod && (
+      {sizing.targetAmount && (
         <span className="text-theme-text-tertiary">
-          Target {sizing.targetPerPod} per {sizing.container ? 'container' : 'pod'}
+          Target {sizing.targetAmount} per {sizing.container ? 'container' : 'pod'}
           {sizing.requestMultiple !== undefined && <> ≈ {sizing.requestMultiple}× the request</>}
         </span>
       )}
-      {sizing.aboveLimit && <Badge severity="warning" size="sm">target at or above the limit</Badge>}
+      {sizing.targetAtOrAboveLimit && <Badge severity="warning" size="sm">target at or above the limit</Badge>}
     </div>
   )
 }
 
-// What the API server fills in for a direction or field that a set
-// spec.behavior leaves out. Without spec.behavior the controller doesn't use
-// these policies: see UNSET_BEHAVIOR. The scale-down window is the
-// controller's own setting, which Radar can't read; 5m is its default.
-const BEHAVIOR_DEFAULTS = {
-  scaleUp: { stabilizationWindowSeconds: 0, policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }, { type: 'Pods', value: 4, periodSeconds: 15 }] },
-  scaleDown: { stabilizationWindowSeconds: 300, policies: [{ type: 'Percent', value: 100, periodSeconds: 15 }] },
-} as const
+// Once spec.behavior is set, the API server fills in whatever it leaves out, so
+// a stored default can't be told from the same value written by hand. The
+// scale-down window is the exception: it stays the controller's own setting,
+// which Radar can't read; 5m is its default.
+const DEFAULT_POLICIES = { scaleUp: ['100% per 15s', '4 pods per 15s'], scaleDown: ['100% per 15s'] }
+const DEFAULT_WINDOW = { scaleUp: 0, scaleDown: 300 }
 
 const UNSET_BEHAVIOR = {
   scaleUp: 'At each check, up to double the replicas, or up to 4 if that is more',
@@ -209,11 +208,6 @@ const seconds = (s: number) => (s >= 60 && s % 60 === 0 ? `${s / 60}m` : `${s}s`
 function formatPolicy(p: { type: string; value: number; periodSeconds: number }): string {
   const amount = p.type === 'Percent' ? `${p.value}%` : `${p.value} pod${p.value === 1 ? '' : 's'}`
   return `${amount} per ${seconds(p.periodSeconds)}`
-}
-
-function formatPolicies(policies: readonly { type: string; value: number; periodSeconds: number }[], selectPolicy?: string): string {
-  const list = policies.map(formatPolicy).join(' or ')
-  return policies.length > 1 ? `${list}, whichever allows ${selectPolicy === 'Min' ? 'less' : 'more'}` : list
 }
 
 // Tolerance is a ratio the API server writes as a quantity: 0.05 comes back as "50m".
@@ -229,16 +223,19 @@ function Defaulted({ by = 'Kubernetes' }: { by?: string }) {
 function HPABehaviorSection({ behavior }: { behavior?: any }) {
   const row = (direction: 'scaleUp' | 'scaleDown') => {
     const set = behavior?.[direction] ?? {}
-    const defaults = BEHAVIOR_DEFAULTS[direction]
-    const window = set.stabilizationWindowSeconds ?? defaults.stabilizationWindowSeconds
+    const policies: string[] = (set.policies ?? []).map(formatPolicy)
+    const rule = !behavior ? UNSET_BEHAVIOR[direction]
+      : policies.length > 1 ? `${policies.join(' or ')}, whichever allows ${set.selectPolicy === 'Min' ? 'less' : 'more'}`
+      : policies[0]
+    const defaultRule = !behavior || (set.selectPolicy !== 'Min' && [...policies].sort().join() === DEFAULT_POLICIES[direction].join())
+    const window = set.stabilizationWindowSeconds ?? DEFAULT_WINDOW[direction]
     const value = set.selectPolicy === 'Disabled' ? 'Disabled' : (
       <span>
-        {!behavior ? UNSET_BEHAVIOR[direction] : formatPolicies(set.policies?.length ? set.policies : defaults.policies, set.selectPolicy)}
-        {!set.policies?.length && <Defaulted />}
+        {rule}{defaultRule && <Defaulted />}
         {/* Without spec.behavior one window covers both directions; it is shown on scale-down. */}
         {(behavior || direction === 'scaleDown') && <>
           {' · '}stabilization window {window > 0 ? seconds(window) : 'none'}
-          {set.stabilizationWindowSeconds === undefined && <Defaulted by={direction === 'scaleDown' ? 'controller' : undefined} />}
+          {window === DEFAULT_WINDOW[direction] && <Defaulted by={set.stabilizationWindowSeconds === undefined ? 'controller' : undefined} />}
         </>}
         {/* Unset tolerance means the controller's own setting, which Radar can't read. */}
         {set.tolerance !== undefined && <> · tolerance {formatTolerance(set.tolerance)}</>}
