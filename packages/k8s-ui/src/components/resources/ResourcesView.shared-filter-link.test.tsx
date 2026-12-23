@@ -128,7 +128,7 @@ it('still filters by status where printer columns replaced the Status column', (
 it.each([
   ['a column this list lacks, include', 'bogus:x', 'bogus: x (not applied'],
   ['a column this list lacks, exclude', 'bogus:exclude:x', 'bogus: not x (not applied'],
-  ['a raw field that is no column', 'kind:Other', 'kind: Other (not applied'],
+  ['a status, on a kind that has none', 'status:Running', 'status: Running (not applied'],
   ['a cut-off filter', 'label%3Ateam:', 'label:team: (not applied'],
 ])('says so when a filter can’t be applied: %s', (_, filters, text) => {
   open(filters)

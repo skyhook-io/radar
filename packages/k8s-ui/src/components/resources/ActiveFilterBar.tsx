@@ -91,7 +91,7 @@ export function ActiveFilterBar({
       {unreadableFilters.length > 0 && (
         <button type="button" onClick={onClearUnreadable} className={NOT_APPLIED_CHIP}>
           <AlertTriangle className="w-3 h-3" />
-          <span>{unreadableFilters.map(decoded).join(', ')} (not applied: the link’s filter is incomplete)</span>
+          <span>{unreadableFilters.map(decoded).join(', ')} (not applied: this part of the link is incomplete)</span>
           <X className="w-3 h-3" />
         </button>
       )}

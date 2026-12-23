@@ -4513,7 +4513,7 @@ export function ResourcesView({
   // filter menu holds it too, so clearing its last value doesn't close the menu.
   // Joined keys, so ticking another value of the same column re-renders no rows.
   const filterOnlyKeys = [...new Set([...Object.keys(columnFilters).filter(key => columnFilters[key].length > 0), openColumnFilter ?? ''])]
-    .filter(key => !customColumnKeySet.has(key) && parseCustomColumnKey(key))
+    .filter(key => !customColumnKeySet.has(key) && !extraLeadingColumns?.some(c => c.key === key) && parseCustomColumnKey(key))
     .sort()
     .join('\n')
   const filterOnlyColumnDefs = useMemo(
@@ -6158,16 +6158,17 @@ export function ResourcesView({
 
   const isTrivyKind = selectedKind.group === TRIVY_GROUP
 
-  // Filters on a column this list doesn't have (another kind's or version's)
-  // or can't filter by. Including by one would hide every row and excluding by
-  // it would hide none, so neither is applied. Status is read from any kind,
-  // including one whose printer columns took its header's place.
-  const notAppliedColumns = useMemo(() => new Set(Object.keys(columnFilters).filter(key => {
-    if (!columnFilters[key].length || key === 'status') return false
-    if (SKIP_FILTER_COLUMNS.has(key)) return true
-    const extra = extraColumnsByKey.get(key)
-    return extra ? !extra.getFilterValue : !allColumns.some(c => c.key === key)
-  })), [columnFilters, extraColumnsByKey, allColumns])
+  // Filters this list can't evaluate: not one of its filterable columns, and no
+  // row has a value to compare. Including by one would hide every row and
+  // excluding by it would hide none, so neither is applied.
+  const notAppliedColumns = useMemo(() => {
+    const cellFilterKind = getCellFilterKind(selectedKind.name, selectedKind.group)
+    return new Set(Object.keys(columnFilters).filter(key => {
+      if (!columnFilters[key].length || !resources?.length || extraColumnsByKey.get(key)?.getFilterValue) return false
+      if (!SKIP_FILTER_COLUMNS.has(key) && !extraColumnsByKey.has(key) && allColumns.some(c => c.key === key)) return false
+      return !resources.some((r: any) => getDisplayFilterValue(r, key, cellFilterKind))
+    }))
+  }, [columnFilters, extraColumnsByKey, allColumns, resources, getDisplayFilterValue, selectedKind.name, selectedKind.group])
 
   // Filter resources by search term, status, problems, and sort
   const { list: filteredResources, findings: findingsSearch } = useMemo((): { list: any[]; findings: TrivyFindingsSearch | null } => {
