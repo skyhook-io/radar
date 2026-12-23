@@ -349,7 +349,14 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 	}
 	var problems []Detection
 	now := time.Now()
+	// A store still loading can't show that a NodePool has no node. Readiness is
+	// read first, so a load that finishes in between isn't taken as complete.
+	nodesLoaded := cache.IsKindReady(k8score.Nodes)
 	nodes := schedulingNodeFacts(cache)
+	var allNodes []NodeFacts
+	if nodesLoaded {
+		allNodes = nodes
+	}
 	// Lazy (and shared across namespaces when scope is provided): most sweeps
 	// have zero unschedulable pods, and loading NodePools or activity history
 	// is only worth it once a candidate pod appears.
@@ -418,7 +425,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			if vol == nil && len(pools) > 0 {
 				karpenterProv = matchKarpenterProvisioning(pod, reasons, pools, karpenterLaunchFailures)
 				if karpenterProv == nil {
-					karpenterPinned, karpenterPinnedCheckedNodes = matchKarpenterPinnedPoolBlocker(pod, total, reasons, nodes, pools)
+					karpenterPinned, karpenterPinnedCheckedNodes = matchKarpenterPinnedPoolBlocker(pod, total, reasons, allNodes, pools)
 				}
 			}
 			taintCause := taintToleranceCause(pod, reasons, nodes)
