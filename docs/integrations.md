@@ -472,7 +472,7 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
 - Polling interval and cooldown period
 - Trigger list with type and metadata
 - Generated HPA name
-- Pause state detection (supports all 3 annotation variants)
+- Pause state, and whether KEDA has confirmed it (see [Pause states](#keda-pause-states))
 
 <p align="center">
   <img src="screenshots/integrations/keda-scaledobject-detail.png" alt="ScaledObject Detail" width="800">
@@ -481,6 +481,7 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
 
 **ScaledJob Detail View:**
 - Status conditions
+- Pause state, and whether KEDA has confirmed it
 - Job target reference
 - Scaling strategy (default, custom, accurate, eager)
 - Success/failure limits
@@ -498,6 +499,27 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
   <img src="screenshots/integrations/keda-scaledobjects-list.png" alt="ScaledObject List" width="800">
   <br><em>ScaledObject Resource Browser — Status, target workload, trigger count, and replica range</em>
 </p>
+
+### KEDA pause states
+
+Radar reads KEDA's pause annotations the way KEDA does. The resource list, detail pages, topology and AI summaries all use the same rule.
+
+| Annotation (`autoscaling.keda.sh/…`) | Effect |
+|---|---|
+| `paused` | Stops scaling and keeps the current replicas. A ScaledJob starts no new Jobs. |
+| `paused-replicas: "N"` | Stops scaling and holds the workload at N. It pauses whatever its value, even next to `paused: "false"`. ScaledObject only. |
+| `paused-scale-in`, `paused-scale-out` | Stop one direction only (KEDA 2.18 and later). ScaledObject only. |
+
+A value that isn't a boolean, such as `yes` or an empty string, counts as true for `paused` and the two one-way annotations.
+
+| Status | Meaning |
+|---|---|
+| Paused | KEDA confirmed the pause. AI summaries add a held count: `Paused at 3 replicas`. |
+| Scale-in paused, Scale-out paused, Scale-in/out paused | KEDA confirmed a one-way pause. |
+| Pause requested | The annotation is set, but KEDA's status doesn't confirm it yet. |
+| Resume requested | No annotation pauses scaling any more, but KEDA still reports `Paused=True`. |
+
+`Ready=False` always shows the failure instead of the pause, and an active fallback shows instead of a one-way pause. The detail page explains the pause in both cases. KEDA 2.17 and older sometimes keep `Paused=True` after a resume, which reads as Resume requested.
 
 ### Supported CRDs
 

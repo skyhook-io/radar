@@ -1119,7 +1119,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   scaledobjects: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
-    { key: 'status', label: 'Status', width: 'w-24' },
+    { key: 'status', label: 'Status', width: 'w-36' },
     { key: 'target', label: 'Target', width: 'w-48', tooltip: 'Scale target workload' },
     { key: 'replicas', label: 'Replicas', width: 'w-28', tooltip: 'Min-Max replica range' },
     { key: 'triggerTypes', label: 'Trigger Types', width: 'w-40' },
@@ -1556,7 +1556,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   scaledjobs: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
-    { key: 'status', label: 'Status', width: 'w-24' },
+    { key: 'status', label: 'Status', width: 'w-36' },
     { key: 'target', label: 'Job Target', width: 'w-48' },
     { key: 'strategy', label: 'Strategy', width: 'w-28', tooltip: 'Controls how queue length and running or pending Jobs determine how many new Jobs KEDA creates' },
     { key: 'triggerTypes', label: 'Trigger Types', width: 'w-40' },

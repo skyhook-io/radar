@@ -5915,18 +5915,10 @@ func extractNodeStatus(node corev1.Node) HealthStatus {
 	return healthLevelToStatus(health.NodeLifecycle(&node, time.Now()).Level)
 }
 
-// extractKedaScaledObjectStatus reads conditions and annotations from a KEDA ScaledObject
+// extractKedaScaledObjectStatus reads the pause state and conditions of a KEDA ScaledObject
 func extractKedaScaledObjectStatus(so unstructured.Unstructured) HealthStatus {
-	// Check for Paused annotation (two variants). Paused = an operator
-	// deliberately froze autoscaling — intentional, so neutral (sky), not amber.
-	annotations := so.GetAnnotations()
-	if annotations != nil {
-		if paused, ok := annotations["autoscaling.keda.sh/paused"]; ok && paused == "true" {
-			return StatusNeutral
-		}
-		if _, ok := annotations["autoscaling.keda.sh/paused-replicas"]; ok {
-			return StatusNeutral
-		}
+	if v, ok := health.KEDAPauseVerdict(&so); ok {
+		return healthLevelToStatus(v.Level)
 	}
 
 	conditions, found, _ := unstructured.NestedSlice(so.Object, "status", "conditions")
@@ -5979,8 +5971,12 @@ func extractKedaScaledObjectStatus(so unstructured.Unstructured) HealthStatus {
 	return StatusUnknown
 }
 
-// extractKedaScaledJobStatus reads conditions from a KEDA ScaledJob
+// extractKedaScaledJobStatus reads the pause state and conditions of a KEDA ScaledJob
 func extractKedaScaledJobStatus(sj unstructured.Unstructured) HealthStatus {
+	if v, ok := health.KEDAPauseVerdict(&sj); ok {
+		return healthLevelToStatus(v.Level)
+	}
+
 	conditions, found, _ := unstructured.NestedSlice(sj.Object, "status", "conditions")
 	if !found {
 		return StatusUnknown

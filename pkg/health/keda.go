@@ -1,0 +1,124 @@
+package health
+
+import (
+	"strconv"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/pkg/conditions"
+)
+
+const (
+	KEDAPausedAnnotation         = "autoscaling.keda.sh/paused"
+	KEDAPausedReplicasAnnotation = "autoscaling.keda.sh/paused-replicas"
+	KEDAPausedScaleInAnnotation  = "autoscaling.keda.sh/paused-scale-in"
+	KEDAPausedScaleOutAnnotation = "autoscaling.keda.sh/paused-scale-out"
+)
+
+// KEDAPause is the pause a ScaledObject or ScaledJob asks for in its
+// annotations, and whether KEDA's status confirms it.
+type KEDAPause struct {
+	// Full stops scaling in both directions.
+	Full bool
+	// Replicas is the count KEDA is asked to hold. Nil keeps the current count.
+	Replicas *int32
+	// ReplicasUnreadable is set when the annotation is not a whole number of 0
+	// or more. KEDA stops scaling but can't apply a count.
+	ReplicasUnreadable bool
+	// ScaleIn and ScaleOut stop one direction only.
+	ScaleIn, ScaleOut bool
+	// Reported is set when KEDA's status confirms the requested pause. A failed
+	// check never confirms one: KEDA reports Paused before it has finished.
+	Reported bool
+	// ResumeRequested is set when no annotation pauses scaling any more but
+	// KEDA still reports a pause.
+	ResumeRequested bool
+}
+
+// KEDAPauseOf applies KEDA's own annotation rules. It returns the zero value
+// for anything but a keda.sh ScaledObject or ScaledJob.
+func KEDAPauseOf(u *unstructured.Unstructured) KEDAPause {
+	var p KEDAPause
+	if u == nil || u.GroupVersionKind().Group != "keda.sh" {
+		return p
+	}
+	kind := u.GetKind()
+	if kind != "ScaledObject" && kind != "ScaledJob" {
+		return p
+	}
+
+	annotations := u.GetAnnotations()
+	p.Full = kedaBoolAnnotation(annotations, KEDAPausedAnnotation)
+	if kind == "ScaledObject" {
+		// The key alone pauses, whatever its value, and wins over paused: "false".
+		if raw, ok := annotations[KEDAPausedReplicasAnnotation]; ok {
+			p.Full = true
+			if n, err := strconv.ParseInt(raw, 10, 32); err == nil && n >= 0 {
+				count := int32(n)
+				p.Replicas = &count
+			} else {
+				p.ReplicasUnreadable = true
+			}
+		}
+		p.ScaleIn = kedaBoolAnnotation(annotations, KEDAPausedScaleInAnnotation)
+		p.ScaleOut = kedaBoolAnnotation(annotations, KEDAPausedScaleOutAnnotation)
+	}
+
+	// KEDA sets the same Paused=True for a full and a one-way pause.
+	paused := kedaConditionStatus(u, "Paused") == "True"
+	failed := kedaConditionStatus(u, "Ready") == "False"
+	switch {
+	case p.Replicas != nil:
+		held, found, _ := unstructured.NestedInt64(u.Object, "status", "pausedReplicaCount")
+		p.Reported = !failed && found && held == int64(*p.Replicas)
+	case p.Full || p.ScaleIn || p.ScaleOut:
+		p.Reported = !failed && paused
+	default:
+		p.ResumeRequested = paused
+	}
+	return p
+}
+
+// KEDAPauseVerdict returns the pause state to show, or false when the object's
+// own conditions should decide. A failed check outranks any pause, and an
+// active fallback outranks a one-way pause.
+func KEDAPauseVerdict(u *unstructured.Unstructured) (Verdict, bool) {
+	p := KEDAPauseOf(u)
+	reason := ""
+	switch {
+	case p == (KEDAPause{}) || kedaConditionStatus(u, "Ready") == "False":
+		return Verdict{}, false
+	case p.Full && p.Reported:
+		reason = "Paused"
+	case p.Full:
+		reason = "Pause requested"
+	case kedaConditionStatus(u, "Fallback") == "True":
+		return Verdict{}, false
+	case p.ResumeRequested:
+		reason = "Resume requested"
+	case !p.Reported:
+		reason = "Pause requested"
+	case p.ScaleIn && p.ScaleOut:
+		reason = "Scale-in/out paused"
+	case p.ScaleIn:
+		reason = "Scale-in paused"
+	default:
+		reason = "Scale-out paused"
+	}
+	return Verdict{Level: LevelNeutral, Reason: reason}, true
+}
+
+// kedaBoolAnnotation reads a value KEDA can't parse as true.
+func kedaBoolAnnotation(annotations map[string]string, key string) bool {
+	raw, ok := annotations[key]
+	if !ok {
+		return false
+	}
+	value, err := strconv.ParseBool(raw)
+	return err != nil || value
+}
+
+func kedaConditionStatus(u *unstructured.Unstructured, conditionType string) string {
+	state, _ := conditions.Find(u, conditionType)
+	return state.Status
+}

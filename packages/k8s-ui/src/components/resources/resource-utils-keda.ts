@@ -2,6 +2,8 @@
 
 import type { StatusBadge } from './resource-utils'
 import { healthColors } from './resource-utils'
+import { isApiGroup } from './resource-utils-cnpg'
+import type { ConditionTone } from '../ui/drawer-components'
 
 // ============================================================================
 // SHARED HELPERS
@@ -16,23 +18,119 @@ function extractTriggerTypes(resource: any): string {
 }
 
 // ============================================================================
+// PAUSE STATE — mirrors pkg/health/keda.go, shared vectors in
+// pkg/health/testdata/keda.json
+// ============================================================================
+
+export const KEDA_PAUSED_ANNOTATION = 'autoscaling.keda.sh/paused'
+export const KEDA_PAUSED_REPLICAS_ANNOTATION = 'autoscaling.keda.sh/paused-replicas'
+export const KEDA_PAUSED_SCALE_IN_ANNOTATION = 'autoscaling.keda.sh/paused-scale-in'
+export const KEDA_PAUSED_SCALE_OUT_ANNOTATION = 'autoscaling.keda.sh/paused-scale-out'
+
+export interface KedaPause {
+  /** Stops scaling in both directions. */
+  full: boolean
+  /** Count KEDA is asked to hold. Undefined keeps the current count. */
+  replicas?: number
+  /** The count annotation isn't a whole number of 0 or more. */
+  replicasUnreadable: boolean
+  scaleIn: boolean
+  scaleOut: boolean
+  /** KEDA's status confirms the requested pause. A failed check never confirms one: KEDA reports Paused before it has finished. */
+  reported: boolean
+  /** No annotation pauses scaling any more, but KEDA still reports a pause. */
+  resumeRequested: boolean
+}
+
+function conditionStatus(resource: any, type: string): string | undefined {
+  return resource?.status?.conditions?.find((c: any) => c?.type === type)?.status
+}
+
+export function kedaCheckFailed(resource: any): boolean {
+  return conditionStatus(resource, 'Ready') === 'False'
+}
+
+/** The values KEDA (Go's strconv.ParseBool) reads as false. It counts anything it can't parse as true. */
+const FALSE_VALUES = new Set(['0', 'f', 'F', 'false', 'False', 'FALSE'])
+
+export function getKedaPause(resource: any): KedaPause {
+  const pause: KedaPause = { full: false, replicasUnreadable: false, scaleIn: false, scaleOut: false, reported: false, resumeRequested: false }
+  if (!isApiGroup(resource?.apiVersion, 'keda.sh')) return pause
+  if (resource.kind !== 'ScaledObject' && resource.kind !== 'ScaledJob') return pause
+
+  const annotations: Record<string, string> = resource.metadata?.annotations ?? {}
+  const isSet = (key: string) => key in annotations && !FALSE_VALUES.has(annotations[key])
+  pause.full = isSet(KEDA_PAUSED_ANNOTATION)
+  if (resource.kind === 'ScaledObject') {
+    // The key alone pauses, whatever its value, and wins over paused: "false".
+    if (KEDA_PAUSED_REPLICAS_ANNOTATION in annotations) {
+      pause.full = true
+      const raw = annotations[KEDA_PAUSED_REPLICAS_ANNOTATION]
+      const count = /^[+-]?\d+$/.test(raw) ? Number(raw) : NaN
+      if (count >= 0 && count <= 2147483647) pause.replicas = Math.abs(count)
+      else pause.replicasUnreadable = true
+    }
+    pause.scaleIn = isSet(KEDA_PAUSED_SCALE_IN_ANNOTATION)
+    pause.scaleOut = isSet(KEDA_PAUSED_SCALE_OUT_ANNOTATION)
+  }
+
+  // KEDA sets the same Paused=True for a full and a one-way pause.
+  const paused = conditionStatus(resource, 'Paused') === 'True'
+  const failed = kedaCheckFailed(resource)
+  if (pause.replicas !== undefined) pause.reported = !failed && resource.status?.pausedReplicaCount === pause.replicas
+  else if (pause.full || pause.scaleIn || pause.scaleOut) pause.reported = !failed && paused
+  else pause.resumeRequested = paused
+  return pause
+}
+
+/**
+ * The pause state to show, or null when the object's own conditions should
+ * decide. A failed check outranks any pause, and an active fallback outranks a
+ * one-way pause.
+ */
+export function getKedaPauseStatus(resource: any): StatusBadge | null {
+  const pause = getKedaPause(resource)
+  const badge = (text: string): StatusBadge => ({ text, color: healthColors.neutral, level: 'neutral' })
+  const oneWay = pause.scaleIn || pause.scaleOut
+  if (!pause.full && !oneWay && !pause.resumeRequested) return null
+  if (kedaCheckFailed(resource)) return null
+  if (pause.full) return badge(pause.reported ? 'Paused' : 'Pause requested')
+  if (conditionStatus(resource, 'Fallback') === 'True') return null
+  if (pause.resumeRequested) return badge('Resume requested')
+  if (!pause.reported) return badge('Pause requested')
+  if (pause.scaleIn && pause.scaleOut) return badge('Scale-in/out paused')
+  return badge(pause.scaleIn ? 'Scale-in paused' : 'Scale-out paused')
+}
+
+/** KEDA has acted on a full pause, so it no longer updates its scaling conditions. */
+export function kedaScalingStopped(resource: any): boolean {
+  return getKedaPause(resource).full && conditionStatus(resource, 'Paused') === 'True'
+}
+
+/**
+ * Condition tones for a ScaledObject or ScaledJob. Not being paused and having
+ * no active trigger are resting states, and the scaling conditions keep their
+ * last values during a full pause.
+ */
+export function kedaConditionTone(resource: any): (condition: any) => ConditionTone | undefined {
+  const stopped = kedaScalingStopped(resource)
+  return (condition) => {
+    if (condition?.type === 'Paused') return 'neutral'
+    if (condition?.type === 'Active' && condition.status === 'False') return 'neutral'
+    if (stopped && ['Active', 'HPAActive', 'Fallback'].includes(condition?.type)) return 'neutral'
+    return undefined
+  }
+}
+
+// ============================================================================
 // KEDA SCALEDOBJECT UTILITIES
 // ============================================================================
 
 export function getScaledObjectStatus(resource: any): StatusBadge {
+  const pause = getKedaPauseStatus(resource)
+  if (pause) return pause
+
   const conditions = resource.status?.conditions || []
-
-  // Check for paused state (3 annotation variants)
-  const annotations = resource.metadata?.annotations || {}
-  const isPaused = annotations['autoscaling.keda.sh/paused'] === 'true' ||
-    annotations['autoscaling.keda.sh/paused-replicas'] !== undefined ||
-    conditions.some((c: any) => c.type === 'Paused' && c.status === 'True')
-
-  if (isPaused) {
-    // Paused = operator deliberately froze autoscaling — intentional, sky/neutral
-    // (like Idle), not amber.
-    return { text: 'Paused', color: healthColors.neutral, level: 'neutral' }
-  }
 
   // Check Fallback condition
   const fallbackCond = conditions.find((c: any) => c.type === 'Fallback')
@@ -121,6 +219,9 @@ export function getScaledObjectCooldownPeriod(resource: any): number {
 // ============================================================================
 
 export function getScaledJobStatus(resource: any): StatusBadge {
+  const pause = getKedaPauseStatus(resource)
+  if (pause) return pause
+
   const conditions = resource.status?.conditions || []
 
   const readyCond = conditions.find((c: any) => c.type === 'Ready')

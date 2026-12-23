@@ -9,6 +9,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/conditions"
 	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/csr"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/karpenter"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
@@ -1123,16 +1124,7 @@ func summarizeKedaScaledObject(obj *unstructured.Unstructured) *ResourceSummary 
 		Age:       age(obj.GetCreationTimestamp().Time),
 	}
 
-	// Check paused annotation
-	annotations := obj.GetAnnotations()
-	if annotations != nil {
-		if paused, ok := annotations["autoscaling.keda.sh/paused"]; ok && paused == "true" {
-			s.Status = "Paused"
-		}
-	}
-	if s.Status == "" {
-		s.Status = extractReadyCondition(obj)
-	}
+	s.Status = kedaScalerStatus(obj)
 
 	// Target ref
 	if apiVersion, kind, name, ok := configrefs.KEDAScaleTarget(obj); ok {
@@ -1163,6 +1155,21 @@ func summarizeKedaScaledObject(obj *unstructured.Unstructured) *ResourceSummary 
 	return s
 }
 
+func kedaScalerStatus(obj *unstructured.Unstructured) string {
+	verdict, paused := health.KEDAPauseVerdict(obj)
+	if !paused {
+		return extractReadyCondition(obj)
+	}
+	held := health.KEDAPauseOf(obj).Replicas
+	if held == nil {
+		return verdict.Reason
+	}
+	if *held == 1 {
+		return verdict.Reason + " at 1 replica"
+	}
+	return fmt.Sprintf("%s at %d replicas", verdict.Reason, *held)
+}
+
 func summarizeKedaScaledJob(obj *unstructured.Unstructured) *ResourceSummary {
 	s := &ResourceSummary{
 		Kind:      "ScaledJob",
@@ -1171,7 +1178,7 @@ func summarizeKedaScaledJob(obj *unstructured.Unstructured) *ResourceSummary {
 		Age:       age(obj.GetCreationTimestamp().Time),
 	}
 
-	s.Status = extractReadyCondition(obj)
+	s.Status = kedaScalerStatus(obj)
 
 	// Job target
 	targetName, _, _ := unstructured.NestedString(obj.Object, "spec", "jobTargetRef", "name")

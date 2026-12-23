@@ -11,7 +11,11 @@ import {
   getScaledObjectHpaName,
   getScaledObjectPollingInterval,
   getScaledObjectCooldownPeriod,
+  getKedaPause,
+  kedaConditionTone,
+  kedaScalingStopped,
 } from '../resource-utils-keda'
+import { KedaPauseNotice } from './KedaPauseNotice'
 
 function summarizeScalingPolicies(policies: any[] | undefined, periodSeconds?: number): string {
   if (!policies || policies.length === 0) return '-'
@@ -35,9 +39,9 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
   const soStatus = getScaledObjectStatus(data)
   const triggers = getScaledObjectTriggers(data)
   const fallback = data.spec?.fallback
+  const pause = getKedaPause(data)
 
   // Problem detection
-  const isPaused = soStatus.text === 'Paused'
   const isFallback = soStatus.text === 'Fallback'
   const isNotReady = soStatus.level === 'unhealthy'
   const operationalIssuesShown = useOperationalIssuesShown()
@@ -62,13 +66,7 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
           message={readyCond?.message || 'The ScaledObject is not in a ready state.'}
         />
       )}
-      {isPaused && (
-        <AlertBanner
-          variant="info"
-          title="Scaling Paused"
-          message="Autoscaling is paused via annotation. This is intentional — resume by removing the paused annotation."
-        />
-      )}
+      <KedaPauseNotice data={data} />
 
       {/* Scaling section */}
       <Section title="Scaling" icon={Cpu}>
@@ -95,6 +93,10 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
           <Property label="Generated HPA" value={(() => {
             const hpaName = getScaledObjectHpaName(data)
             if (hpaName && hpaName !== '-') {
+              // KEDA keeps status.hpaName after deleting the HPA. KEDA 2.18 and
+              // 2.19 recreate the HPA to hold a set count.
+              if (kedaScalingStopped(data)) return `${hpaName} (${pause.reported && pause.replicas === undefined ? 'deleted while paused' : 'may be deleted while paused'})`
+              if (pause.resumeRequested) return `${hpaName} (may not be recreated yet)`
               return <ResourceLink name={hpaName} kind="horizontalpodautoscalers" namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />
             }
             return hpaName
@@ -188,7 +190,7 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
         </Section>
       )}
 
-      <ConditionsSection conditions={conditions} />
+      <ConditionsSection conditions={conditions} getConditionTone={kedaConditionTone(data)} />
     </>
   )
 }

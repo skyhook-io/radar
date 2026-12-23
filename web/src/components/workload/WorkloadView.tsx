@@ -52,6 +52,8 @@ import {
   type WorkloadImageTarget,
 } from '@skyhook-io/k8s-ui'
 import type { ServicePortRenderProps } from '@skyhook-io/k8s-ui/components/resources/renderers/ServiceRenderer'
+import { KedaPauseNotice } from '@skyhook-io/k8s-ui/components/resources/renderers/KedaPauseNotice'
+import { getKedaPause } from '@skyhook-io/k8s-ui/components/resources/resource-utils-keda'
 import { isJobSetV1Alpha2 } from '@skyhook-io/k8s-ui/components/resources/resource-utils-jobset-lws'
 import { isCoreNode as isCoreNodeObject } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
 import { SUBSTRATE_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-agent-runtimes'
@@ -788,6 +790,8 @@ export function WorkloadView({
   const { support: gpuTelemetrySupport } = useRadarFeature('gpuTelemetry')
   const batchKind = pluralToKind(apiKind)
   const batchExecution = supportsBatchExecution(batchKind, apiKind, effectiveGroup, resource?.apiVersion)
+  const kedaPause = getKedaPause(resource)
+  const showKedaPause = kedaPause.full || kedaPause.resumeRequested
   const batchRunsQuery = useWorkloadRuns(apiKind, namespace, name, expanded && batchExecution, {
     refetchActive: true,
     clusterScoped: batchKind === 'ClusterWorkflowTemplate',
@@ -1608,10 +1612,11 @@ export function WorkloadView({
               resource={res}
               selectedRunKey={selectedRunKey}
               leadContent={
-                workloadSource ? (
+                workloadSource || showKedaPause ? (
                   <>
                     {leadContent}
-                    <WorkloadSourceSection state={workloadSource} variant="card" />
+                    {showKedaPause && <KedaPauseNotice data={res} className="" />}
+                    {workloadSource && <WorkloadSourceSection state={workloadSource} variant="card" />}
                   </>
                 ) : (
                   leadContent
