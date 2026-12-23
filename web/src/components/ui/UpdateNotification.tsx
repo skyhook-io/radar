@@ -200,9 +200,10 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   // Shared in-cluster viewers get a persistent Home notice instead of a
   // floating action prompt they may not be able to act on.
   // A download in hand, or its error, stays on screen when a later check fails.
-  // A check that succeeds and offers nothing means the release was withdrawn.
+  // A check that succeeds and offers nothing means the release was withdrawn,
+  // and a failed check after that must not bring it back.
   const updating = effectiveState !== 'idle'
-  const available = (!!versionInfo?.updateAvailable || (updating && !!versionInfo?.error)) && deploymentMode !== undefined && deploymentMode !== 'cloud'
+  const available = (!!versionInfo?.updateAvailable || (updating && !!versionInfo?.error && versionInfo.lastOffered !== false)) && deploymentMode !== undefined && deploymentMode !== 'cloud'
   const show = available && deploymentMode !== 'in-cluster' && (inSettings ? expanded : !dismissed && !launchHoldsCorner && !usagePromptShowing)
   // Presence outlives `show` by the menu exit so a dismiss fades the chip out
   // instead of snapping it away; the enter runs the same transition in reverse.

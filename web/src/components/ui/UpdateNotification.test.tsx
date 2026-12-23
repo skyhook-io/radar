@@ -9,6 +9,7 @@ let applied = false
 let updateAvailable = true
 let latestVersion: string | undefined = '1.3.0'
 let checkError: string | undefined
+let lastOffered: boolean | undefined
 let updateStatus: { state: string; version?: string } | undefined
 
 vi.mock('../../api/client', () => ({
@@ -19,6 +20,7 @@ vi.mock('../../api/client', () => ({
       latestVersion,
       updateAvailable,
       error: checkError,
+      lastOffered,
       installMethod,
       manualUpdate,
       releaseUrl: 'https://github.com/skyhook-io/radar/releases/tag/v1.3.0',
@@ -53,6 +55,7 @@ describe('UpdateNotification', () => {
     updateAvailable = true
     latestVersion = '1.3.0'
     checkError = undefined
+    lastOffered = undefined
     updateStatus = undefined
   })
 
@@ -102,6 +105,9 @@ describe('UpdateNotification', () => {
     // The check succeeded: the release was withdrawn.
     expect(renderNotification()).toBe('')
     checkError = 'GitHub API returned 500'
+    lastOffered = false
+    expect(renderNotification()).toBe('')
+    lastOffered = true
     expect(renderNotification()).toContain('Restart Now')
     // A failed download with no current offer says so, whether or not it had picked a release.
     latestVersion = undefined

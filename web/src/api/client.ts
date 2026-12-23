@@ -2269,6 +2269,8 @@ export interface VersionInfo {
   /** A newer release with no file for this desktop install yet. */
   pendingVersion?: string;
   error?: string;
+  /** Set here, not by the server, on a failed check: whether the last successful one offered an update. */
+  lastOffered?: boolean;
   productHuntLaunch?: { enabled: boolean; url: string; start: string; end: string };
 }
 
@@ -2315,10 +2317,17 @@ export async function triggerDailyUpdateCheck(
   })
 }
 
+function keepLastOffer(previous: unknown, next: unknown): VersionInfo {
+  const [before, info] = [previous as VersionInfo | undefined, next as VersionInfo]
+  if (!before || !info.error) return info
+  return { ...info, lastOffered: before.error ? before.lastOffered : before.updateAvailable }
+}
+
 export function versionCheckQueryOptions(apiBase: string) {
   return {
     queryKey: ["version-check", apiBase],
     queryFn: () => fetchJSON<VersionInfo>('/version-check'),
+    structuralSharing: keepLastOffer,
     staleTime: 60 * 60 * 1000, // 1 hour
     // A visible desktop window finds a pending release's files without a
     // restart. A failed check can't say whether one is still pending.

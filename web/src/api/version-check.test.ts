@@ -48,6 +48,31 @@ describe('version check polling', () => {
   })
 })
 
+describe('the last offer across failed checks', () => {
+  it('is dropped by a check that offers nothing, until a new offer', () => {
+    const client = new QueryClient()
+    const key = ['version-check', '/api']
+    const stop = new QueryObserver(client, { ...versionCheckQueryOptions('/api'), enabled: false }).subscribe(() => {})
+    // The manual check writes its result the same way.
+    const after = (info: Partial<VersionInfo>) => {
+      client.setQueryData(key, info)
+      return client.getQueryData<VersionInfo>(key)?.lastOffered
+    }
+    const failed = { updateAvailable: false, error: 'GitHub API returned 500' }
+    expect(after(failed)).toBeUndefined()
+    after({ updateAvailable: true, latestVersion: '1.3.0' })
+    expect(after(failed)).toBe(true)
+    expect(after(failed)).toBe(true)
+    after({ updateAvailable: false, latestVersion: '1.2.3' })
+    expect(after(failed)).toBe(false)
+    expect(after(failed)).toBe(false)
+    after({ updateAvailable: true, latestVersion: '1.3.1' })
+    expect(after(failed)).toBe(true)
+    stop()
+    client.clear()
+  })
+})
+
 describe('daily update checks', () => {
   it('uses UTC days', () => {
     expect(utcDay(new Date('2026-08-29T23:59:59-07:00'))).toBe('2026-08-30')
