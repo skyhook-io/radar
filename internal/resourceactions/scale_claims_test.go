@@ -77,7 +77,7 @@ func TestStatefulSetScaleDownWarnsAboutDeletedClaims(t *testing.T) {
 			spec: map[string]any{"replicas": int64(12), "volumeClaimTemplates": templates, "persistentVolumeClaimRetentionPolicy": deleteOnScale}},
 		{name: "a count far beyond the claims", replicas: 3, claims: all, want: "removed pods: data-db-3, wal-db-3. What happens",
 			spec: map[string]any{"replicas": int64(math.MaxInt32), "volumeClaimTemplates": templates, "persistentVolumeClaimRetentionPolicy": deleteOnScale}},
-		{name: "no claim exists yet", replicas: 3,
+		{name: "no claim exists yet", replicas: 3, want: "removed pods. Radar found none right now. What happens",
 			spec: map[string]any{"replicas": int64(4), "volumeClaimTemplates": templates, "persistentVolumeClaimRetentionPolicy": deleteOnScale}},
 		{name: "scale up", replicas: 5, claims: all,
 			spec: map[string]any{"replicas": int64(4), "volumeClaimTemplates": templates, "persistentVolumeClaimRetentionPolicy": deleteOnScale}},

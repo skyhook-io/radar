@@ -16,9 +16,12 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -175,7 +178,6 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if kind == "daemonsets" {
 			return nil, nil, fmt.Errorf("scaling is not supported for DaemonSets (only Deployments and StatefulSets)")
 		}
-		warnings := scaleDownClaimWarnings(ctx, dynClient, kind, input.Namespace, input.Name, *input.Replicas)
 		updated, err := k8s.ScaleWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Replicas, dynClient)
 		if err != nil {
 			return nil, nil, fmt.Errorf("scale failed: %w", err)
@@ -194,7 +196,7 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 			"name":      updated.GetName(),
 			"scaledAt":  time.Now().UTC(),
 		}
-		if len(warnings) > 0 {
+		if warnings := scaleDownClaimWarnings(ctx, dynClient, updated, *input.Replicas); len(warnings) > 0 {
 			resp["warnings"] = warnings
 		}
 		return toJSONResult(resp)
@@ -583,19 +585,15 @@ func addMCPWorkloadLogEmptyMetadata(response map[string]any, metadata mcpWorkloa
 	}
 }
 
-// scaleDownClaimWarnings reads the current count from the cache, so scaling
-// still works for callers who may only patch.
-func scaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, kind, namespace, name string, replicas int32) []string {
-	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
-	if kind != "statefulsets" || cache == nil || cache.StatefulSets() == nil {
-		return nil
-	}
-	sts, err := cache.StatefulSets().StatefulSets(namespace).Get(name)
-	if err != nil {
+// scaleDownClaimWarnings takes the object the patch returned: its policy is the
+// one Kubernetes applies, and its status still counts the Pods from before the write.
+func scaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, updated *unstructured.Unstructured, replicas int32) []string {
+	var sts appsv1.StatefulSet
+	if updated.GetKind() != "StatefulSet" || runtime.DefaultUnstructuredConverter.FromUnstructured(updated.Object, &sts) != nil {
 		return nil
 	}
 	var out []string
-	for _, w := range resourceactions.ScaleDownClaimWarnings(ctx, client, sts, int64(replicas)) {
+	for _, w := range resourceactions.ScaleDownClaimWarnings(ctx, client, &sts, int64(sts.Status.Replicas), int64(replicas)) {
 		out = append(out, w.Message)
 	}
 	return out

@@ -19,31 +19,28 @@ import (
 
 const (
 	maxNamedClaims        = 5
-	scaleDownClaimsBudget = 5 * time.Second
+	scaleDownClaimsBudget = 2 * time.Second
 )
 
 // deletedClaimOrdinals returns the pod numbers, from first up to but not
-// including end, whose claims Kubernetes deletes when sts scales to replicas.
-func deletedClaimOrdinals(sts *appsv1.StatefulSet, replicas int64) (first, end int64) {
+// including end, whose claims Kubernetes deletes when sts scales from current to replicas.
+func deletedClaimOrdinals(sts *appsv1.StatefulSet, current, replicas int64) (first, end int64) {
 	policy := sts.Spec.PersistentVolumeClaimRetentionPolicy
 	if policy == nil || policy.WhenScaled != appsv1.DeletePersistentVolumeClaimRetentionPolicyType || len(sts.Spec.VolumeClaimTemplates) == 0 {
 		return 0, 0
 	}
-	current, start := int64(1), int64(0)
-	if sts.Spec.Replicas != nil {
-		current = int64(*sts.Spec.Replicas)
-	}
+	start := int64(0)
 	if sts.Spec.Ordinals != nil {
 		start = int64(sts.Spec.Ordinals.Start)
 	}
 	return start + replicas, start + current
 }
 
-// ScaleDownClaimWarnings warns when scaling sts to replicas deletes claims, and
-// returns nil when none that exist would be. It lists claims with the caller's own
-// client and warns without names when that fails.
-func ScaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, sts *appsv1.StatefulSet, replicas int64) []pkgactions.Warning {
-	first, end := deletedClaimOrdinals(sts, replicas)
+// ScaleDownClaimWarnings warns when scaling sts from current to replicas deletes
+// claims. It names the ones the caller's own client can list, and still warns when
+// that fails or finds none, because a claim can appear before the scale does.
+func ScaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, sts *appsv1.StatefulSet, current, replicas int64) []pkgactions.Warning {
+	first, end := deletedClaimOrdinals(sts, current, replicas)
 	if first >= end {
 		return nil
 	}
@@ -66,9 +63,6 @@ func ScaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, sts *
 				}
 			}
 		}
-		if count == 0 {
-			return nil
-		}
 		var names []string
 		for _, ordinal := range slices.Sorted(maps.Keys(claims)) {
 			names = append(names, claims[ordinal]...)
@@ -78,6 +72,9 @@ func ScaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, sts *
 			which += fmt.Sprintf(" and %d more", count-maxNamedClaims)
 		}
 		which += "."
+		if count == 0 {
+			which = ". Radar found none right now."
+		}
 	}
 	return []pkgactions.Warning{{
 		Code:     "deletes_pvcs",
