@@ -29,7 +29,7 @@ func InferPortScheme(name, appProtocol string, port int32) string {
 		// fall through
 	case strings.Contains(lname, "https"), strings.Contains(lname, "tls"):
 		return "https"
-	case strings.Contains(lname, "http"), strings.Contains(lname, "h2c"):
+	case strings.Contains(lname, "http"), strings.Contains(lname, "h2c"), lname == "grpc-web":
 		return "http"
 	}
 
