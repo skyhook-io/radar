@@ -314,7 +314,7 @@ export function SettingsDialog({
   const settingsBusy = saving || costCurrencySaving || integrationBusy || storageBusy || substrateBusy
   const nameChanges = useNameChanges(connection.context)
   const [targetChanges, setTargetChanges] = useState(0)
-  const [profilesRetry, setProfilesRetry] = useState(0)
+  const [profilesRetry, setProfilesRetry] = useState({ connection: '', tries: 0 })
   const settingsScope = `${settingsApiBase}:${nameChanges}:${targetChanges}`
   const metricsDraft = useRef({ open, scope: settingsScope, dirty: false })
   const [draftFrozen, setDraftFrozen] = useState(false)
@@ -388,6 +388,7 @@ export function SettingsDialog({
   // through an earlier connection.
   const profilesStale = showLocalStatus && profilesFrom !== connectionKey && !integrationBusy
   const metricsEdited = localDirty.metrics
+  const profilesTries = profilesRetry.connection === connectionKey ? profilesRetry.tries : 0
   useEffect(() => {
     if (!profilesStale || !metricsTarget) return
     const controller = new AbortController()
@@ -412,13 +413,14 @@ export function SettingsDialog({
       .catch((err) => {
         if (controller.signal.aborted) return
         console.warn('[settings] Failed to refresh integration settings:', err)
-        retry = setTimeout(() => setProfilesRetry((count) => count + 1), 5000)
+        if (profilesTries >= 5) return
+        retry = setTimeout(() => setProfilesRetry({ connection: connectionKey, tries: profilesTries + 1 }), 5000)
       })
     return () => {
       controller.abort()
       clearTimeout(retry)
     }
-  }, [profilesStale, metricsTarget, connectionKey, connectionId, metricsEdited, profilesRetry])
+  }, [profilesStale, metricsTarget, connectionKey, connectionId, metricsEdited, profilesTries])
 
   useEffect(() => {
     if (open) setSection(initialSection)

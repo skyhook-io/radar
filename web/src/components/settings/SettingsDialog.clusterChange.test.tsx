@@ -142,7 +142,7 @@ function Tab() {
   return null
 }
 
-async function openSettings(section = openedOn) {
+async function openSettings(section = openedOn, open = true) {
   openedOn = section
   await act(async () => {
     root.render(
@@ -151,7 +151,7 @@ async function openSettings(section = openedOn) {
           <ContextSwitchProvider>
             <Tab />
             <NavCustomizationProvider value={{}}>
-              <SettingsDialog open onClose={vi.fn()} initialSection={section} />
+              <SettingsDialog open={open} onClose={vi.fn()} initialSection={section} />
             </NavCustomizationProvider>
           </ContextSwitchProvider>
         </ConnectionProvider>
@@ -159,6 +159,8 @@ async function openSettings(section = openedOn) {
     )
   })
 }
+
+const closeSettings = () => openSettings(openedOn, false)
 
 type Status = Parameters<typeof tab.updateFromSSE>[0]
 async function hear(status: Status) {
@@ -185,12 +187,16 @@ const release = () => act(async () => { const waiting = held!; held = undefined;
 const readOnlySwitch = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Read-only MCP"]')!
 const saveButton = () => [...document.querySelectorAll('button')].find((button) => button.textContent === 'Save startup settings')
 const configLoads = () => requests.filter((url) => url.endsWith('/config')).length
+const targetReads = () => requests.filter((url) => url.endsWith('/integrations/connections')).length
 const argo = () => document.querySelector('[data-testid="argocd"]')!
 const target = () => argo()?.querySelector('output')?.textContent
 const argoAddress = () => argo().querySelector<HTMLInputElement>('input:not([type="password"]):not([type="checkbox"])')!
 const selectedTab = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent
 const text = () => document.body.textContent ?? ''
 
+async function wait(seconds: number) {
+  for (let i = 0; i < seconds; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+}
 async function typeArgoAddress(value: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(argoAddress(), value)
@@ -331,22 +337,44 @@ describe('Settings when the same cluster reconnects', () => {
     expect(saves).toEqual([{ address: 'https://argocd.example.com', status: 200 }])
   })
 
-  it('asks again when the new target could not be fetched', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
+  describe('and the new target cannot be fetched', () => {
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
       await openSettings()
       await connected('cluster-a')
       failing = true
       await reconnect(2)
       expect(target()).toBe('cluster-a 1')
-      failing = false
-      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
-      expect(target()).toBe('cluster-a 2')
-    } finally {
+    })
+    afterEach(() => {
       vi.useRealTimers()
       vi.restoreAllMocks()
-    }
+    })
+
+    it('asks again', async () => {
+      failing = false
+      await wait(5)
+      expect(target()).toBe('cluster-a 2')
+    })
+
+    it('gives up after a few tries, until the next connection', async () => {
+      await wait(30)
+      const reads = targetReads()
+      await wait(60)
+      expect(targetReads()).toBe(reads)
+      await reconnect(3)
+      failing = false
+      await wait(5)
+      expect(target()).toBe('cluster-a 3')
+    })
+
+    it('stops asking when Settings closes', async () => {
+      const reads = targetReads()
+      await closeSettings()
+      await wait(60)
+      expect(targetReads()).toBe(reads)
+    })
   })
 
   it('does not interrupt a save', async () => {
@@ -390,6 +418,11 @@ describe('Settings when the cluster changes', () => {
     expect(text()).toContain(frozenNotice)
     expect(target()).toBe('cluster-a 1')
     expect(saves).toEqual([])
+    const loads = requests.length
+    await reconnect(3)
+    expect(requests.length).toBe(loads)
+    expect(text()).toContain(frozenNotice)
+    expect(argoAddress().value).toBe('https://argocd.example.com')
   })
 
   it('loads the settings again when the same name now means another cluster', async () => {
