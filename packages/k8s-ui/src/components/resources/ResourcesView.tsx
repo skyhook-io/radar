@@ -353,7 +353,8 @@ type BulkResourceItem = { kind: string; group?: string; namespace: string; name:
 export interface ExtraColumn extends Column {
   /** Cell content for this column. Receives the resource row. */
   render: (resource: any) => React.ReactNode
-  /** Sort value. Text sorts naturally (web-2 before web-10); equal rows stay in name order. */
+  /** Sort value. Text sorts naturally (web-2 before web-10), so return decimals as numbers.
+   *  Equal rows stay in name order. */
   getSortValue?: (resource: any) => string | number
   /** Filter value extractor used by the column-filter dropdown's
    *  unique-values pull. Falls back to row not being filterable. */
