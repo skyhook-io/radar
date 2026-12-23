@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { workspace } from './velero.fixtures'
-import { VeleroBackupsKindList, VeleroRestoresKindList, VeleroSchedulesKindList } from './VeleroKindLists'
+import { VeleroBackupsKindList, VeleroRestoresKindList } from './VeleroKindLists'
 
 const state = vi.hoisted(() => ({ namespaces: [] as string[] }))
 vi.mock('../../api/velero', () => ({
@@ -22,14 +22,13 @@ it.each([
   { kind: 'Backup', namespaces: ['velero'], target: 'velero' },
   { kind: 'Restore', namespaces: ['velero', 'kommander'], pick: 'kommander', target: 'kommander' },
   { kind: 'Backup', namespaces: ['velero', 'kommander'], target: undefined },
-  { kind: 'Schedule', namespaces: ['velero'], target: 'velero' },
   { kind: 'Restore', namespaces: [], target: undefined },
 ])('asks to create a $kind in $target for $namespaces (selection $pick)', ({ kind, namespaces, pick, target }) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   state.namespaces = namespaces
   const host = document.createElement('div')
   const root = createRoot(host)
-  const List = { Backup: VeleroBackupsKindList, Restore: VeleroRestoresKindList, Schedule: VeleroSchedulesKindList }[kind]!
+  const List = kind === 'Backup' ? VeleroBackupsKindList : VeleroRestoresKindList
   const create = vi.fn()
   const click = (label: string) => {
     const button = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === label)

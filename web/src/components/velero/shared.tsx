@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
-import { Archive, Plus } from 'lucide-react'
+import { Archive } from 'lucide-react'
 import {
   PaneLoader,
   RadarUpgradeAction,
@@ -224,16 +224,6 @@ export function VeleroWorkspaceHeader({ title, data, installation, onInstallatio
         </div>
       )}
     </WorkspaceHeader>
-  )
-}
-
-export function CreateButton({ onCreate, label }: { onCreate?: () => void; label: string }) {
-  if (!onCreate) return null
-  return (
-    <button type="button" onClick={onCreate} className="btn-secondary ml-auto inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium">
-      <Plus className="h-3.5 w-3.5" aria-hidden />
-      Create {label}
-    </button>
   )
 }
 

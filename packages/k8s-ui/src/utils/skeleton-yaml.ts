@@ -14,9 +14,10 @@ export interface SkeletonOptions {
 const NEEDS_QUOTES = /^(\d.*|true|false|yes|no|on|off|y|n|null)$/
 
 /**
- * Starter YAML for a kind. Pass what discovery says about it: without a
- * version, a kind that has no starter gets `<group>` and `<version>`
- * placeholders for what is not known, rather than a guess. A starter is only used at the version it was written for.
+ * Starter YAML for a kind. Pass what discovery says about it: a starter is only
+ * used at the version it was written for. Any other kind gets a bare manifest
+ * with `<group>` and `<version>` for what is not known, and `spec: <spec>`,
+ * because some policy kinds read a missing spec as "deny everything".
  */
 export function getSkeletonYaml(kind: string, group?: string, { version, namespaced, namespace }: SkeletonOptions = {}): string {
   // An empty group with a version is a core kind outside the built-in table.
@@ -33,9 +34,8 @@ export function getSkeletonYaml(kind: string, group?: string, { version, namespa
 kind: ${kind}
 metadata:
   name: my-${kind.toLowerCase()}`
-  return (namespaced ?? builtin?.namespaced ?? true)
-    ? `${manifest}\n  namespace: ${yamlNamespace(namespace || 'default')}`
-    : manifest
+  const scope = (namespaced ?? builtin?.namespaced ?? true) ? `\n  namespace: ${yamlNamespace(namespace || 'default')}` : ''
+  return `${manifest}${scope}\nspec: <spec>`
 }
 
 function apiVersionOf(group: string, version: string): string {

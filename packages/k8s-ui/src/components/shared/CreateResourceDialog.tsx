@@ -61,9 +61,9 @@ export interface CreateResourceDialogProps {
   schemaLoader?: YamlSchemaLoader
   /** Receives the first result and the exact submitted manifest, after a successful write. */
   onCreated?: (result: ApplyResult, submittedYaml: string) => void
-  /** Start in strict create mode (e.g. a prefilled manifest that must not update an existing object). */
+  /** Start in strict create mode (e.g. a prefilled manifest that must not update an existing object). Importing a file switches to Apply. */
   initialMode?: 'apply' | 'create'
-  /** Stay in `initialMode` with the Apply/Create choice and Force hidden, even after a partial create (e.g. a new object that must only be created). */
+  /** Stay in `initialMode` with the Apply/Create choice and Force hidden, even after an import or a partial create (e.g. a new object that must only be created). */
   lockMode?: boolean
   /** Refuse to submit while a `<placeholder>` from `initialYaml` is still in the manifest. */
   rejectPlaceholders?: boolean
@@ -221,6 +221,7 @@ export function CreateResourceDialog({
       scheduleFrame(generation, () => {
         scheduleFrame(generation, () => {
           setYaml(content)
+          if (!lockMode) setMode('apply')
           // Clearing it in this same callback would batch it into the very
           // render that blocks, retiring the status while the editor is still
           // unusable. Wait for a frame to arrive on time instead: that is the
@@ -239,7 +240,7 @@ export function CreateResourceDialog({
         })
       })
     },
-    [scheduleFrame],
+    [lockMode, scheduleFrame],
   )
 
   const loadFiles = useCallback(

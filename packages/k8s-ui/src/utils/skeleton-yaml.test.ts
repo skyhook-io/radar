@@ -26,6 +26,7 @@ describe('getSkeletonYaml', () => {
       apiVersion: `${group}/${version}`,
       kind,
       metadata: { name: `my-${kind.toLowerCase()}`, namespace: 'default' },
+      spec: '<spec>',
     })
   })
 
@@ -41,7 +42,7 @@ describe('getSkeletonYaml', () => {
   it('falls back to a bare manifest when the cluster serves another version than the starter’s', () => {
     const manifest = parse(getSkeletonYaml('HorizontalPodAutoscaler', 'autoscaling', { version: 'v1', namespaced: true }))
     expect(manifest.apiVersion).toBe('autoscaling/v1')
-    expect(manifest.spec).toBeUndefined()
+    expect(manifest.spec).toBe('<spec>')
   })
 
   it('names a namespace only for namespaced kinds', () => {

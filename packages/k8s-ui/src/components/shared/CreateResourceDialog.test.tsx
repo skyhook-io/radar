@@ -362,3 +362,22 @@ it('refuses a starter until its placeholders are filled, and leaves other angle 
     expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ yaml: filled }))
   } finally { await act(async () => root.unmount()); host.remove() }
 })
+
+it.each([false, true])('imports a file as Apply unless the mode is locked (locked=%s)', async lockMode => {
+  vi.useFakeTimers()
+  const onPreview = vi.fn(async () => ({ documents: [], nonAtomic: true }))
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="kind: ConfigMap" initialMode="create" lockMode={lockMode} onApply={vi.fn()} isApplying={false} onPreview={onPreview} />))
+    const bundle = 'kind: ConfigMap\n---\nkind: Service\n'
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(input, 'files', { value: [{ name: 'bundle.yaml', size: bundle.length, text: async () => bundle }] })
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(100) // the import lands two animation frames later
+    })
+    expect(document.querySelector('textarea')!.value).toBe(bundle)
+    await act(async () => button('Review')!.click())
+    expect(onPreview).toHaveBeenCalledWith({ yaml: bundle, mode: lockMode ? 'create' : 'apply', force: false })
+  } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers() }
+})

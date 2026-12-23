@@ -16,7 +16,7 @@ const starterYaml = (...args: Parameters<typeof starterFor>) => starterFor(...ar
 describe('starterFor', () => {
   it('takes the kind, version and scope from discovery', () => {
     expect(parse(starterYaml({ name: 'scaledobjects', kind: 'scaledobjects', group: 'keda.sh' }, apiResources, { viewed: ['shop'] })))
-      .toEqual({ apiVersion: 'keda.sh/v1alpha1', kind: 'ScaledObject', metadata: { name: 'my-scaledobject', namespace: 'shop' } })
+      .toEqual({ apiVersion: 'keda.sh/v1alpha1', kind: 'ScaledObject', metadata: { name: 'my-scaledobject', namespace: 'shop' }, spec: '<spec>' })
     expect(parse(starterYaml({ name: 'clusterissuers', kind: 'ClusterIssuer', group: 'cert-manager.io' }, apiResources, { viewed: ['shop'] })).metadata)
       .toEqual({ name: 'my-clusterissuer' })
   })
@@ -34,7 +34,7 @@ describe('starterFor', () => {
   it('keeps a core kind on its own version and scope when a CRD shares its plural', () => {
     const colliding = [discovered('example.org', 'v1alpha1', 'Endpoints', 'endpoints', false), discovered('', 'v1', 'Endpoints', 'endpoints')]
     expect(parse(starterYaml({ name: 'endpoints', kind: 'Endpoints', group: '' }, colliding)))
-      .toEqual({ apiVersion: 'v1', kind: 'Endpoints', metadata: { name: 'my-endpoints', namespace: 'default' } })
+      .toEqual({ apiVersion: 'v1', kind: 'Endpoints', metadata: { name: 'my-endpoints', namespace: 'default' }, spec: '<spec>' })
   })
 
   it.each([[[], 'default'], [['shop'], 'shop'], [['shop', 'web'], 'default']])('viewing %j creates in %s', (viewed, expected) => {

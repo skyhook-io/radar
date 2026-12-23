@@ -22,7 +22,7 @@ import { useMemo } from 'react'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { ScreenBody, SectionTable, Sub, type TableColumn } from '../workspace/layout'
 import { coverageEmpty } from '../workspace/coverage'
-import { CreateButton, VELERO_WIDE, VeleroCoverageNotice, VeleroName, VeleroWorkspaceHeader, WholeNames, inInstallation, veleroResource, type VeleroScreenProps } from './shared'
+import { VELERO_WIDE, VeleroCoverageNotice, VeleroName, VeleroWorkspaceHeader, WholeNames, inInstallation, veleroResource, type VeleroScreenProps } from './shared'
 
 /**
  * The schedule's last run: the newest one Velero keeps, with the newest
@@ -170,7 +170,7 @@ export function NextRunCell({ s }: { s: VeleroScheduleReading }) {
  * Every schedule read against Velero's controller rules: its state, next run
  * and last run. The Velero Schedule kind's list.
  */
-export function VeleroSchedules({ data, installation, onInstallation, onInspect, inspected, onCreate }: VeleroScreenProps) {
+export function VeleroSchedules({ data, installation, onInstallation, onInspect, inspected }: VeleroScreenProps) {
   const multi = data.installations.length > 1
   const schedules = useMemo(() => inInstallation(data.schedules, installation), [data.schedules, installation])
   const zone = sharedZone(schedules)
@@ -238,11 +238,8 @@ export function VeleroSchedules({ data, installation, onInstallation, onInspect,
       <VeleroWorkspaceHeader title="Schedules" data={data} installation={installation} onInstallation={onInstallation} />
       <ScreenBody>
         <VeleroCoverageNotice data={data} kinds={['schedules', 'backups']} />
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="text-xs text-theme-text-tertiary">{schedules.length} {schedules.length === 1 ? 'schedule' : 'schedules'}</span>
-          <CreateButton onCreate={onCreate} label="schedule" />
-        </div>
         <SectionTable
+          subtitle={`${schedules.length} ${schedules.length === 1 ? 'schedule' : 'schedules'}`}
           columns={columns}
           rows={schedules}
           rowKey={(s) => `${s.namespace}/${s.name}`}
