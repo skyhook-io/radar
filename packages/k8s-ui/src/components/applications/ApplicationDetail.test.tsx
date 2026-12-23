@@ -821,6 +821,25 @@ describe("ApplicationDetail shell", () => {
     expect(html).not.toContain("canary/checkout-api");
   });
 
+  it("ranks a paused batch workload above its last success but below a blocked or failed run", () => {
+    const row = (kind: string, name: string, latestRunPhase: string) => ({
+      kind, name, namespace: "prod", workload_class: "job" as const, health: "neutral", ready: 0, desired: 0, restarts: 0,
+      batch: { suspended: true, retainedRuns: 1, latestRunPhase },
+    });
+    const html = renderDetail({ app: { key: "batch", name: "batch", health: "neutral", workload_class: "job", workloads: [
+      row("ScaledJob", "paused-worker", "Succeeded"),
+      row("CronJob", "suspended-cron", "Succeeded"),
+      row("ScaledJob", "blocked-worker", "Scheduling blocked"),
+      row("CronJob", "failed-cron", "Failed"),
+    ] } });
+    const matrix = html.split("<tbody>")[1].split("<tr").slice(1);
+    const status = (name: string) => matrix.find((tr) => tr.includes(name))?.match(/Paused|Suspended|Scheduling blocked|Failed|Succeeded/)?.[0];
+    expect(status("paused-worker")).toBe("Paused");
+    expect(status("suspended-cron")).toBe("Suspended");
+    expect(status("blocked-worker")).toBe("Scheduling blocked");
+    expect(status("failed-cron")).toBe("Failed");
+  });
+
   it("shows batch activity and injected operational issues on the application overview", () => {
     const batchApp: AppRow = {
       key: "app:prod:batch",

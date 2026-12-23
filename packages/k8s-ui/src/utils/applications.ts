@@ -1332,7 +1332,7 @@ export function batchActivityForApp(app: AppRow): AppBatchActivity[] {
     );
 }
 
-export function batchSignalForApp(app: AppRow): BatchSignal | null {
+export function batchSignalForApp(app: Pick<AppRow, "workloads">): BatchSignal | null {
   let best: BatchSignal | null = null;
   for (const workload of app.workloads || []) {
     const signal = batchSignalForWorkload(workload);
@@ -1359,19 +1359,20 @@ function batchSignalForWorkload(workload: AppWorkload): BatchSignal | null {
       workload,
     };
   }
-  if (batch.suspended) {
+  if ((batch.activeRuns ?? 0) > 0) {
+    const active = `${batch.activeRuns} active run${batch.activeRuns === 1 ? "" : "s"}`;
     return {
       tone: "sky",
-      label: "schedule suspended",
-      detail: `${name} will not create new runs until resumed.`,
+      label: active,
+      detail: `${name} currently has ${active}.`,
       workload,
     };
   }
-  if ((batch.activeRuns ?? 0) > 0) {
+  if (batch.suspended) {
     return {
       tone: "sky",
-      label: `${batch.activeRuns} running`,
-      detail: `${name} currently has ${batch.activeRuns} active run${batch.activeRuns === 1 ? "" : "s"}.`,
+      label: workload.kind === "ScaledJob" ? "scaling paused" : "schedule suspended",
+      detail: `${name} will not create new runs until resumed.`,
       workload,
     };
   }
@@ -1437,6 +1438,19 @@ export function batchRuntimeForApp(app: AppRow): AppBatchRuntime {
         : `${blocked.length} batch workloads are scheduling blocked.`;
     return { label: "Scheduling blocked", health: "degraded", detail };
   }
+  if (
+    activity.length > 0 &&
+    activity.every((item) => item.workload.batch?.suspended)
+  ) {
+    const paused = activity.every((item) => item.workload.kind === "ScaledJob");
+    return {
+      label: paused ? "Paused" : "Suspended",
+      health: "neutral",
+      detail: paused
+        ? "KEDA starts no new Jobs while paused."
+        : "All batch launchers are suspended.",
+    };
+  }
   const latest = [...activity].sort(
     (a, b) => batchActivityTimestamp(b) - batchActivityTimestamp(a),
   )[0];
@@ -1447,16 +1461,6 @@ export function batchRuntimeForApp(app: AppRow): AppBatchRuntime {
       detail: latest.latestRunName
         ? `Latest retained run: ${latest.latestRunName}`
         : "The latest retained run succeeded.",
-    };
-  }
-  if (
-    activity.length > 0 &&
-    activity.every((item) => item.workload.batch?.suspended)
-  ) {
-    return {
-      label: "Suspended",
-      health: "neutral",
-      detail: "All batch launchers are suspended.",
     };
   }
   if (activity.some((item) => item.retainedRuns > 0)) {
@@ -1656,7 +1660,7 @@ function batchActivityForWorkload(
       workload,
       tone: "sky",
       rank: 30,
-      label: "Schedule suspended",
+      label: workload.kind === "ScaledJob" ? "Scaling paused" : "Schedule suspended",
       detail: `${name} will not create new runs until resumed.`,
       latestRunName: batch.latestRunName,
       latestRunPhase: latestPhase,
@@ -1691,13 +1695,14 @@ function batchActivityForWorkload(
 }
 
 function batchSignalRank(signal: BatchSignal): number {
+  const batch = signal.workload.batch;
   switch (signal.tone) {
     case "rose":
-      return 5;
+      return 6;
     case "amber":
-      return 4;
+      return 5;
     case "sky":
-      return 3;
+      return batch?.activeRuns || batch?.latestRunPhase === "Active" ? 4 : 3;
     case "emerald":
       return 2;
     default:

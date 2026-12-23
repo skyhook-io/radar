@@ -37,6 +37,7 @@ export {
   RESOURCE_LIST_FILTER_PARAMS,
   kindFiltersFromSearch,
   columnFiltersParam,
+  unreadableColumnFilters,
   kindFiltersToSearch,
 } from './resource-primitives'
 import { pluralize } from '../../utils/pluralize'
@@ -1564,7 +1565,7 @@ export function getJobStatus(job: any): StatusBadge {
 }
 
 export function getJobCompletions(job: any): { succeeded: number; total: number } {
-  const completions = job.spec?.completions || 1
+  const completions = job.spec?.completions ?? 1
   const succeeded = job.status?.succeeded || 0
   return { succeeded, total: completions }
 }

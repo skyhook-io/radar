@@ -46,6 +46,7 @@ describe("hpaBadgeSeverity", () => {
     disabled: "info",
     pinned: "info",
     stabilized: "info",
+    scale_up_stabilized: "info",
     metrics_unavailable: "error",
     unable_to_scale: "error",
     stale: "neutral",
