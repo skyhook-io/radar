@@ -5,7 +5,7 @@ import { BADGE_INACTIVE } from '../../../utils/badge-colors'
 import { gatewayCertificateResourceRef } from '../../../utils/gateway-references'
 import { Badge } from '../../ui/Badge'
 import { ResourceRefBadge, Section } from '../../ui/drawer-components'
-import { isListenerFailing, listenerProblems, problemLine } from '../resource-utils-gateway'
+import { failingListeners, isListenerFailing, listenerProblems, problemLine } from '../resource-utils-gateway'
 
 type Navigate = (ref: ResourceRef) => void
 
@@ -20,13 +20,11 @@ export function NamespacedRefBadge({ resourceRef, namespace, onNavigate }: { res
 }
 
 /** The listener cards of a Gateway or a ListenerSet. */
-export function GatewayListeners({ listeners, statusListeners, namespace, onNavigate }: {
-  listeners: any[]
-  statusListeners: any[]
-  namespace: string
-  onNavigate?: Navigate
-}) {
-  const failing = statusListeners.filter(isListenerFailing).length
+export function GatewayListeners({ data, onNavigate }: { data: any; onNavigate?: Navigate }) {
+  const listeners = data.spec?.listeners || []
+  const statusListeners = data.status?.listeners || []
+  const namespace = data.metadata?.namespace || ''
+  const failing = failingListeners(data).length
   return (
     <Section title={`Listeners (${listeners.length})${failing > 0 ? ` · ${failing} failing` : ''}`} icon={Radio} defaultExpanded>
       <div className="space-y-3">

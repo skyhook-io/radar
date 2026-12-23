@@ -13,8 +13,6 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
   const spec = data.spec || {}
   const status = data.status || {}
   const conditions = status.conditions || []
-  const listeners = spec.listeners || []
-  const statusListeners = status.listeners || []
   const statusAddresses = status.addresses || []
   const specAddresses = spec.addresses || []
 
@@ -86,7 +84,7 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
         </Section>
       )}
 
-      <GatewayListeners listeners={listeners} statusListeners={statusListeners} namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />
+      <GatewayListeners data={data} onNavigate={onNavigate} />
 
       {/* Conditions */}
       <ConditionsSection conditions={conditions} />

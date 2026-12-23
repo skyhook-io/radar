@@ -78,7 +78,7 @@ export function ListenerSetRenderer({ data, onNavigate }: ListenerSetRendererPro
         </PropertyList>
       </Section>
 
-      <GatewayListeners listeners={listeners} statusListeners={data.status?.listeners || []} namespace={namespace} onNavigate={onNavigate} />
+      <GatewayListeners data={data} onNavigate={onNavigate} />
 
       <ConditionsSection conditions={conditions} />
     </>

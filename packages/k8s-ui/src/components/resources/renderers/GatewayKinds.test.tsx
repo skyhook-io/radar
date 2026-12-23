@@ -77,7 +77,9 @@ describe('ListenerSet page', () => {
   })
 
   it('lists the first five failing listeners and counts the rest', () => {
-    const text = render(<ListenerSetRenderer data={set([accepted, cond('Programmed', 'True')], Array.from({ length: 7 }, (_, i) => ({ ...deadStatus, name: `l${i}` })))} />)
+    const names = Array.from({ length: 7 }, (_, i) => `l${i}`)
+    const data = set([accepted, cond('Programmed', 'True')], names.map(name => ({ ...deadStatus, name })))
+    const text = render(<ListenerSetRenderer data={{ ...data, spec: { listeners: names.map(name => ({ ...https, name })) } }} />)
     expect(host.querySelectorAll('li')).toHaveLength(5)
     expect(text).toContain('+2 more')
   })

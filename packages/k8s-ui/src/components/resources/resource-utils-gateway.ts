@@ -54,9 +54,13 @@ export function isListenerFailing(listenerStatus: any): boolean {
     || isFailed(findCondition(conditions, 'Programmed'))
 }
 
-/** The status entries of the listeners the controller reports as failing. */
+/**
+ * Status entries of the listeners the controller reports as failing. A listener
+ * removed from the spec keeps its entry until the controller catches up, and doesn't count.
+ */
 export function failingListeners(data: any): any[] {
-  return list(data?.status?.listeners).filter(isListenerFailing)
+  const names = new Set(list(data?.spec?.listeners).map((l: any) => l?.name))
+  return list(data?.status?.listeners).filter((l: any) => names.has(l?.name) && isListenerFailing(l))
 }
 
 /**

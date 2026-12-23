@@ -21,9 +21,10 @@ const noCertificate = {
 
 describe('listener failures', () => {
   it('finds a dead listener in a set whose own conditions are all True', () => {
-    const set = object('ListenerSet', {}, { conditions: [cond('Accepted', 'True'), cond('Programmed', 'True')], listeners: [working, noCertificate] })
+    const set = object('ListenerSet', { listeners: [{ name: 'http' }, { name: 'https' }] }, { conditions: [cond('Accepted', 'True'), cond('Programmed', 'True')], listeners: [working, noCertificate] })
     expect(getListenerSetStatus(set)).toMatchObject({ text: 'Programmed', level: 'healthy' })
     expect(failingListeners(set)).toEqual([noCertificate])
+    expect(failingListeners({ ...set, spec: { listeners: [{ name: 'http' }] } }), 'a removed listener').toEqual([])
   })
 
   it.each([
