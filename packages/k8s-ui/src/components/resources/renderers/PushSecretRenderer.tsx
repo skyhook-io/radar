@@ -77,9 +77,9 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
   const keepsExisting = data.spec?.updatePolicy === 'IfNotExists'
   const whenSourceIsGone = source?.type === 'secret'
     ? isPushedOnce(data)
-      ? ' Once the source Secret is gone, operator 2.4.1 or newer also removes them at the next requested sync or change to this PushSecret.'
-      : ' Operator 2.4.1 or newer also removes them when the source Secret is gone.'
-    : source?.type === 'selector' ? ' If no Secret matches the labels, they stay and the operator forgets them.' : ''
+      ? ' Once the source Secret is gone, operator 2.4.1 or newer does the same at the next requested sync or change to this PushSecret.'
+      : ' Operator 2.4.1 or newer does the same when the source Secret is gone.'
+    : source?.type === 'selector' ? ' If no Secret matches the labels at the next sync, the entries stay, and deleting this PushSecret no longer removes them.' : ''
 
   return (
     <>
@@ -136,7 +136,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
             ? "IfNotExists: writes an entry only if the provider doesn't have it yet. Later changes to the source don't update it."
             : "Replace: overwrites entries that already exist in the provider. Some providers refuse entries that the operator didn't create."} />
           <Property label="Deletion Policy" value={data.spec?.deletionPolicy === 'Delete'
-            ? `Delete: recorded entries, possibly older than this PushSecret, are removed from the provider when it is deleted or no longer produces them.${whenSourceIsGone}`
+            ? `Delete: the operator asks the provider to remove recorded entries, even ones that were there before, when this PushSecret is deleted or no longer produces them; some providers keep entries the operator didn't create.${whenSourceIsGone}`
             : 'None: pushed entries stay in the provider when this PushSecret or its source is deleted'} />
         </PropertyList>
       </Section>
@@ -175,7 +175,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
               <div key={i} className="card-inner">
                 <PropertyList>
                   <Property label="Keys" value={rule.keyPattern ? <>Matching <span className="font-mono text-xs break-all">{rule.keyPattern}</span></> : 'All keys'} />
-                  <Property label="Pushed As" value={rule.remoteKey ? <>One JSON value in <span className="font-mono text-xs break-all">{rule.remoteKey}</span></> : 'One entry per key'} />
+                  <Property label="Pushed As" value={rule.remoteKey ? <>One entry at <span className="font-mono text-xs break-all">{rule.remoteKey}</span></> : 'One entry per key'} />
                   {rule.store && <Property label="Store" value={<StoreRef store={rule.store} namespace={namespace} onNavigate={onNavigate} />} />}
                   {rule.rewrites > 0 && <Property label="Renaming" value={pluralize(rule.rewrites, 'rewrite rule')} />}
                 </PropertyList>

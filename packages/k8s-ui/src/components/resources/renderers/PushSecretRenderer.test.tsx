@@ -77,18 +77,18 @@ describe('PushSecretRenderer', () => {
   it('explains both policies', () => {
     const defaults = text(pushSecret({ spec: { updatePolicy: undefined, deletionPolicy: undefined } }))
     expect(defaults).toContain('Replace: overwrites entries')
-    expect(defaults).toContain('None: pushed entries stay')
+    expect(defaults).toContain('None: pushed entries stay in the provider when this PushSecret or its source is deleted')
     const other = text(pushSecret({ spec: { updatePolicy: 'IfNotExists', deletionPolicy: 'Delete' } }))
     expect(other).toContain('IfNotExists: writes an entry only if')
-    expect(other).toContain('Delete: recorded entries, possibly older than this PushSecret, are removed')
+    expect(other).toContain('Delete: the operator asks the provider to remove recorded entries, even ones that were there before')
   })
 
   it('says what a missing source does to entries under Delete, per kind of source', () => {
     const page = (spec: any) => text(pushSecret({ spec: { deletionPolicy: 'Delete', ...spec } }))
-    expect(page({})).toContain('also removes them when the source Secret is gone.')
-    expect(page({ refreshInterval: '0s' })).toContain('Once the source Secret is gone, operator 2.4.1 or newer also removes them at the next requested sync')
-    expect(page({ selector: { secret: { selector: { matchLabels: { team: 'shop' } } } } })).toContain('If no Secret matches the labels, they stay')
-    expect(page({ selector: { generatorRef: { kind: 'Password', name: 'gen' } } })).toMatch(/no longer produces them\. Conditions/)
+    expect(page({})).toContain('Operator 2.4.1 or newer does the same when the source Secret is gone.')
+    expect(page({ refreshInterval: '0s' })).toContain('Once the source Secret is gone, operator 2.4.1 or newer does the same at the next requested sync')
+    expect(page({ selector: { secret: { selector: { matchLabels: { team: 'shop' } } } } })).toContain('the entries stay, and deleting this PushSecret no longer removes them.')
+    expect(page({ selector: { generatorRef: { kind: 'Password', name: 'gen' } } })).toMatch(/keep entries the operator didn(&#x27;|')t create\. Conditions/)
   })
 
   it('says when a changed source is not pushed on its own', () => {
@@ -113,7 +113,7 @@ describe('PushSecretRenderer', () => {
     ] } }))
     expect(page).toContain('Bulk Rules (2)')
     expect(page).toContain('Keys Matching ^DB_ Pushed As One entry per key Store aws SecretStore Renaming 1 rewrite rule')
-    expect(page).toContain('Keys All keys Pushed As One JSON value in shop/config')
+    expect(page).toContain('Keys All keys Pushed As One entry at shop/config')
   })
 
   it('folds a long list of recorded entries', () => {
@@ -164,6 +164,7 @@ describe('PushSecretRenderer', () => {
     expect(gone).not.toContain('log')
     const requested = { 'external-secrets.io/force-sync': at(12) }
     expect(text(pushSecret({ annotations: requested }))).toContain('Sync Requested 12s ago, not completed yet')
+    expect(text(pushSecret({ annotations: requested, status: { conditions: [{ type: 'Ready', status: 'False', reason: 'Errored' }] } }))).toContain('Sync Requested')
     expect(text(pushSecret({ annotations: requested, status: { conditions: [{ type: 'Ready', status: 'False', reason: 'SourceDeleted' }] } }))).not.toContain('Sync Requested')
   })
 
