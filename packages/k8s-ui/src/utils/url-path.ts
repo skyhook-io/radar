@@ -21,15 +21,16 @@ export function normalizeURLForComparison(value: string): string | null {
 }
 
 /**
- * Parses an absolute http(s) URL. Every other scheme returns null, so untrusted
- * text can be linked only through the result: `javascript:` values and git
- * addresses (`git@host:o/r`, `ssh://`, `oci://`) never become an href.
+ * Parses an `http://` or `https://` address. Everything else returns null, so
+ * untrusted text can be linked only through the result: `javascript:` values,
+ * git addresses (`git@host:o/r`, `ssh://`, `oci://`) and text the URL parser
+ * would repair into an address (`http:500`) never become an href.
  */
 export function parseHttpUrl(value: string | undefined | null): URL | null {
-  if (!value) return null
+  const trimmed = value?.trim() ?? ''
+  if (!/^https?:\/\//i.test(trimmed)) return null
   try {
-    const url = new URL(value.trim())
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null
+    return new URL(trimmed)
   } catch {
     return null
   }

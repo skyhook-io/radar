@@ -59,4 +59,21 @@ describe('argoCDExternalLinks', () => {
       ['https://logs.example.com/?q=c|d', 'https://logs.example.com/?q=c|d'],
     ])
   })
+
+  it('reads two addresses joined by one pipe as a title and an address', () => {
+    expect(shown({ [`${P}x`]: 'https://a.example.com/|https://b.example.com/' }))
+      .toEqual([['https://a.example.com/', 'https://b.example.com/']])
+  })
+
+  it('opens the whole value when it is an address with several pipes', () => {
+    const value = 'https://logs.example.com/?q=a|https://docs.example.com/|b'
+    expect(shown({ [`${P}x`]: value })).toEqual([[value, value]])
+  })
+
+  it('sorts untitled links by the address as written', () => {
+    expect(shown({
+      [`${P}a`]: 'https://a.example.com:443/',
+      [`${P}b`]: 'https://a.example.com/z',
+    }).map(([, href]) => href)).toEqual(['https://a.example.com/z', 'https://a.example.com/'])
+  })
 })

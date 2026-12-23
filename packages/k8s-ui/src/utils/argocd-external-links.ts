@@ -7,6 +7,8 @@ export interface ArgoCDExternalLink {
   key: string
   /** Undefined when the annotation holds only an address. */
   title?: string
+  /** The address as written, which Argo CD sorts by. */
+  address: string
   url: URL
 }
 
@@ -15,23 +17,32 @@ export interface ArgoCDExternalLink {
  * annotations: each value is `url` or `title|url`, addresses that aren't http(s)
  * are dropped, titled links come first by title, the rest follow by address.
  *
- * Only the first `|` separates a title, so an address may contain more of them.
- * Argo CD drops or breaks those links; Radar keeps them working.
+ * With exactly one `|` Argo CD always reads `title|url`, even when the title is
+ * itself an address; with more, it opens the whole value. Where that leaves no
+ * usable link (a titled address containing `|`, or an untitled one), Radar keeps
+ * the reading that gives a valid address.
  */
 export function argoCDExternalLinks(annotations: Record<string, string> | undefined | null): ArgoCDExternalLink[] {
   const links: ArgoCDExternalLink[] = []
   for (const [key, value] of Object.entries(annotations ?? {})) {
     if (!key.startsWith(ARGOCD_LINK_PREFIX)) continue
     const separator = value.indexOf('|')
-    const titledURL = separator < 0 ? null : parseHttpUrl(value.slice(separator + 1))
-    const url = titledURL ?? parseHttpUrl(value)
+    const whole = parseHttpUrl(value)
+    const afterTitle = separator < 0 ? null : parseHttpUrl(value.slice(separator + 1))
+    const titled = afterTitle && (!whole || !value.includes('|', separator + 1))
+    const url = titled ? afterTitle : whole
     if (!url) continue
-    links.push({ key, title: (titledURL && value.slice(0, separator).trim()) || undefined, url })
+    links.push({
+      key,
+      title: (titled && value.slice(0, separator).trim()) || undefined,
+      address: (titled ? value.slice(separator + 1) : value).trim(),
+      url,
+    })
   }
   return links.sort((a, b) =>
     Number(!a.title) - Number(!b.title)
     || compare(a.title ?? '', b.title ?? '')
-    || compare(a.url.href, b.url.href))
+    || compare(a.address, b.address))
 }
 
 function compare(a: string, b: string): number {

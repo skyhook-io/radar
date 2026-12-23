@@ -12,7 +12,7 @@ import { getEffectiveResources } from '../../utils/extended-resources'
 import { getNodeFaultConditionTone } from '../../utils/node-faults'
 import { Tooltip } from './Tooltip'
 import { MiddleEllipsis } from './MiddleEllipsis'
-import { argoCDExternalLinks } from '../../utils/argocd-external-links'
+import { argoCDExternalLinks, type ArgoCDExternalLink } from '../../utils/argocd-external-links'
 import { parseHttpUrl } from '../../utils/url-path'
 import { getKindColorClass } from '../ui/Badge'
 import { hasResourceRequirementsDiff } from '../../utils/pod-resize'
@@ -673,7 +673,7 @@ export function ExternalLinksSection({ data }: { data: any }) {
   const annotations = data.metadata?.annotations
   if (!annotations) return null
 
-  const links: { key: string; title?: string; url: URL }[] = argoCDExternalLinks(annotations)
+  const links: Omit<ArgoCDExternalLink, 'address'>[] = argoCDExternalLinks(annotations)
   const textProps: { label: string; value: string }[] = []
 
   for (const [key, label] of Object.entries(A8R_TEXT_KEYS)) {
@@ -710,11 +710,13 @@ export function ExternalLinksSection({ data }: { data: any }) {
                   href={url.href}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="group inline-flex min-w-0 items-center gap-1 text-accent-text"
+                  className="group inline-flex min-w-0 flex-wrap items-center gap-x-2 text-accent-text"
                 >
-                  <span className="truncate group-hover:underline">{title ?? address}</span>
-                  <ExternalLink className="w-3 h-3 shrink-0" aria-hidden />
-                  {title && <span className="ml-1 truncate text-xs text-theme-text-tertiary">{url.host}</span>}
+                  <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                    <span className="truncate group-hover:underline">{title ?? address}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" aria-hidden />
+                  </span>
+                  {title && <span className="break-all text-xs text-theme-text-tertiary">{url.host}</span>}
                 </a>
               </Tooltip>
             </div>
