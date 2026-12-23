@@ -101,6 +101,8 @@ describe('UpdateNotification', () => {
     expect(renderNotification()).toBe('')
     checkError = 'GitHub API returned 500'
     expect(renderNotification()).toContain('Restart Now')
+    updateStatus = { state: 'error', version: '1.3.0' }
+    expect(renderNotification()).toContain('Retry')
   })
 
   it('keeps naming the downloaded version while Radar restarts', () => {
@@ -129,6 +131,11 @@ describe('manualCheckToast', () => {
 
   it('announces a found update when the card is held back', () => {
     expect(manualCheckToast(info({ updateAvailable: true }), false)?.message).toBe('Radar 1.3.0 is available')
+  })
+
+  it('says when a newer release has no desktop file yet', () => {
+    expect(manualCheckToast(info({ latestVersion: '1.2.3', pendingVersion: '1.3.0' }), true)?.detail)
+      .toBe("Radar 1.3.0 isn't available for desktop yet")
   })
 
   it('still answers when there is nothing to update to, or the check failed', () => {

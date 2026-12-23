@@ -1706,7 +1706,9 @@ none containing your resources, logs or events. They go to Skyhook unless noted:
   release-only lookups when fetching release metadata.
   Radar Desktop offers a release only once its file for your platform is
   published. When the newest release has none, it reads Radar's public release
-  list from `api.github.com` to find the newest one that does.
+  list from `api.github.com` to find the newest one that does. **Update Now**
+  also reads the release from `api.github.com`, and the update check falls back
+  to it when `releases.skyhook.io` can't be reached.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
   current terms shown in it. It names which kind of setup footer the dialog

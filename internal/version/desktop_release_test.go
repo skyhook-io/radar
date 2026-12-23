@@ -128,6 +128,9 @@ func TestDesktopIsOfferedOnlyAReleaseItCanInstall(t *testing.T) {
 			if got.Error != "" || got.LatestVersion != tc.want || got.UpdateAvail != tc.offered {
 				t.Fatalf("got %q offered=%v error=%q, want %q offered=%v", got.LatestVersion, got.UpdateAvail, got.Error, tc.want, tc.offered)
 			}
+			if pending := map[bool]string{true: "1.24.2"}[tc.listCalls > 0]; got.PendingVersion != pending {
+				t.Errorf("pending version %q, want %q", got.PendingVersion, pending)
+			}
 			if tc.offered && got.ReleaseURL != "https://example.test/v"+tc.want {
 				t.Errorf("release URL %q does not match the offered version", got.ReleaseURL)
 			}

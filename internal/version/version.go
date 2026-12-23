@@ -77,7 +77,10 @@ type UpdateInfo struct {
 	// manager) or "download" (Radar can't write to its folder). Empty: the
 	// in-app updater works.
 	ManualUpdate string `json:"manualUpdate,omitempty"`
-	Error        string `json:"error,omitempty"`
+	// PendingVersion is a newer release that has no file for this desktop
+	// install yet; LatestVersion is then the newest one it can use.
+	PendingVersion string `json:"pendingVersion,omitempty"`
+	Error          string `json:"error,omitempty"`
 	// Added by WithProductHuntLaunch, not by the lookup.
 	ProductHuntLaunch *launchday.Launch `json:"productHuntLaunch,omitempty"`
 }
@@ -414,6 +417,9 @@ func fetchLatestRelease(ctx context.Context, options checkOptions) *UpdateInfo {
 			result.Error = err.Error()
 			log.Printf("[version] %s", result.Error)
 			return result
+		}
+		if latest != &release {
+			result.PendingVersion = strings.TrimPrefix(release.TagName, "v")
 		}
 		if latest == nil {
 			return result

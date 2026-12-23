@@ -2266,6 +2266,8 @@ export interface VersionInfo {
    * because Radar can't write to its folder. Absent: Update Now works.
    */
   manualUpdate?: 'appimage' | 'package' | 'download';
+  /** A newer release with no file for this desktop install yet. */
+  pendingVersion?: string;
   error?: string;
   productHuntLaunch?: { enabled: boolean; url: string; start: string; end: string };
 }

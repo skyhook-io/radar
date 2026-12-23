@@ -44,7 +44,7 @@ export function manualCheckToast(info: VersionInfo, cardShows: boolean): ManualC
   if (info.buildChannel === 'development') {
     return { message: `Latest Radar release: ${info.latestVersion}`, type: 'info', detail: 'You are running a development build.' }
   }
-  return { message: "You're up to date", type: 'success', detail: `Radar ${info.currentVersion}` }
+  return { message: "You're up to date", type: 'success', detail: info.pendingVersion ? `Radar ${info.pendingVersion} isn't available for desktop yet` : `Radar ${info.currentVersion}` }
 }
 
 export function UpdateNotification({ placement = 'floating' }: { placement?: 'floating' | 'settings' }) {
@@ -197,10 +197,10 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
 
   // Shared in-cluster viewers get a persistent Home notice instead of a
   // floating action prompt they may not be able to act on.
-  // A download in hand stays on screen when a later check fails. A check that
-  // succeeds and offers nothing means the release was withdrawn.
-  const inHand = effectiveState === 'downloading' || effectiveState === 'ready' || effectiveState === 'applying'
-  const available = (!!versionInfo?.updateAvailable || (inHand && !!versionInfo?.error)) && deploymentMode !== undefined && deploymentMode !== 'cloud'
+  // A download in hand, or its error, stays on screen when a later check fails.
+  // A check that succeeds and offers nothing means the release was withdrawn.
+  const downloadVersion = effectiveState !== 'idle' ? updateStatus?.version : undefined
+  const available = (!!versionInfo?.updateAvailable || (!!downloadVersion && !!versionInfo?.error)) && deploymentMode !== undefined && deploymentMode !== 'cloud'
   const show = available && deploymentMode !== 'in-cluster' && (inSettings ? expanded : !dismissed && !launchHoldsCorner && !usagePromptShowing)
   // Presence outlives `show` by the menu exit so a dismiss fades the chip out
   // instead of snapping it away; the enter runs the same transition in reverse.
@@ -212,7 +212,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
 
   // A newer release can become installable between the offer and the click, so
   // once the download has picked one, name that.
-  const targetVersion = (inHand && updateStatus?.version) || versionInfo.latestVersion
+  const targetVersion = downloadVersion || versionInfo.latestVersion
 
   const panel = shouldRender && (
     <div

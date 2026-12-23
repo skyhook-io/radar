@@ -68,11 +68,14 @@ func FetchDesktopUpdate(ctx context.Context) (*githubRelease, *githubAsset, erro
 }
 
 // newestDesktopRelease returns latest when this desktop install can update to
-// it, or when it isn't newer than the running version anyway. A release is published with its CLI files first and its desktop files
-// minutes later, or never when a desktop build fails; until then it returns the
-// newest earlier stable release this install can use, or nil when there is none.
-// Nothing above latest is considered, so moving GitHub's "Latest" mark back to
-// an older release withdraws the newer one.
+// it, or when it isn't newer than the running version anyway. Otherwise it
+// returns the newest earlier stable release this install can use, or nil when
+// there is none.
+//
+// A release is published with its CLI files first and its desktop files minutes
+// later, or never when a desktop build fails. Nothing above latest is
+// considered, so moving GitHub's "Latest" mark back to an older release
+// withdraws the newer one.
 func newestDesktopRelease(ctx context.Context, latest *githubRelease) (*githubRelease, error) {
 	newer, err := isNewerVersion(latest.TagName, Current)
 	if err != nil {
