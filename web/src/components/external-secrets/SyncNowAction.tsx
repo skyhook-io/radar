@@ -5,6 +5,7 @@ import {
   ReviewedActionDialog,
   Tooltip,
   getExternalSecretSyncNoEffectReason,
+  isApiGroup,
   objectActionClass,
   useReviewedActionSession,
 } from '@skyhook-io/k8s-ui'
@@ -14,7 +15,8 @@ import { checkResourceActionAccess, useResourceActionAdapter } from '../../api/r
 import { ACCESS_STALE_MS, radarRefusalCopy } from '../resources/KueueWorkloadActiveAction'
 
 function controllerOf(resource: any, kind: string): { name: string } | undefined {
-  return (resource.metadata?.ownerReferences ?? []).find((owner: any) => owner.controller && owner.kind === kind)
+  return (resource.metadata?.ownerReferences ?? []).find((owner: any) =>
+    owner.controller && owner.kind === kind && isApiGroup(owner.apiVersion, 'external-secrets.io'))
 }
 
 const SYNC_KINDS = {

@@ -472,7 +472,7 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
 - Polling interval and cooldown period
 - Trigger list with type and metadata
 - Generated HPA name
-- Pause state detection (supports all 3 annotation variants)
+- Pause state, and whether KEDA has confirmed it (see [Pause states](#keda-pause-states))
 
 <p align="center">
   <img src="screenshots/integrations/keda-scaledobject-detail.png" alt="ScaledObject Detail" width="800">
@@ -481,6 +481,7 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
 
 **ScaledJob Detail View:**
 - Status conditions
+- Pause state, and whether KEDA has confirmed it
 - Job target reference
 - Scaling strategy (default, custom, accurate, eager)
 - Success/failure limits
@@ -498,6 +499,31 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
   <img src="screenshots/integrations/keda-scaledobjects-list.png" alt="ScaledObject List" width="800">
   <br><em>ScaledObject Resource Browser — Status, target workload, trigger count, and replica range</em>
 </p>
+
+### KEDA pause states
+
+Radar reads KEDA's pause annotations the way KEDA does. The resource list, detail pages, topology and AI summaries all use the same rule. Applications uses it for ScaledJobs: a confirmed pause shows as Paused unless the latest Job is running, failed or can't be scheduled.
+
+| Annotation (`autoscaling.keda.sh/…`) | Effect |
+|---|---|
+| `paused` | Stops scaling and keeps the current replicas. A ScaledJob starts no new Jobs. |
+| `paused-replicas: "N"` | Stops scaling and holds the workload at N. It pauses whatever its value, even next to `paused: "false"`. ScaledObject only. |
+| `paused-scale-in`, `paused-scale-out` | Stop one direction only (KEDA 2.18 and later). During a scale-out pause triggers can't start Pods from 0. KEDA can still raise the workload to its minimum, but not from 0 while a trigger is active or when `idleReplicaCount` is set. ScaledObject only. |
+
+A value that isn't a boolean, such as `yes` or an empty string, counts as true for `paused` and the two one-way annotations. KEDA 2.12 pauses on `paused` whatever its value, even `"false"`; Radar follows the newer rule.
+
+| Status | Meaning |
+|---|---|
+| Paused | KEDA confirmed the pause. AI summaries add a held count: `Paused at 3 replicas`, or `Paused, 3 replicas requested` while KEDA's status doesn't record that count. Some KEDA versions, including 2.18 and 2.19, can leave out a count the workload already runs. |
+| Scale-in paused, Scale-out paused, Scale-in/out paused | KEDA confirmed a one-way pause. |
+| Pause requested | The annotation is set, but KEDA's status doesn't confirm it yet. AI summaries add a requested count. |
+| Resume requested | No annotation pauses scaling any more, but KEDA still reports `Paused=True`. |
+
+`Ready=False` shows the failure instead of the pause, and an active fallback shows as Fallback. Once KEDA reports a full pause, Radar ignores the Fallback condition, because a fallback no longer changes the replica count. The detail page explains the pause in every case.
+
+KEDA sets the same `Paused=True` for a full and a one-way pause, so switching between them reads as confirmed before KEDA has acted. On KEDA 2.18 and 2.19, going from a one-way pause to `paused: "true"` never takes effect, whether you add it or replace the one-way annotation: KEDA keeps scaling and its HPA stays. Remove both annotations, wait until the status is no longer paused, then set `paused: "true"` again.
+
+KEDA sometimes keeps `Paused=True` after a resume although it is acting on its triggers again ([kedacore/keda#6982](https://github.com/kedacore/keda/issues/6982), reported up to 2.20.1). Radar shows Resume requested there. If the ScaledObject's Last Active keeps updating, KEDA is checking its triggers; its HPA shows the current scaling.
 
 ### Supported CRDs
 
@@ -1257,7 +1283,7 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 **Limitations**:
 - **A backup's phase is not its restorability.** A `Completed` backup can sit on an Unavailable storage location or be past its TTL. The BackupStorageLocation page shows stored and restorable counts. Unavailable means it cannot restore now; expired means Velero intends to delete it, so Radar excludes it even if garbage collection has not run yet. A backup counts against a location by its `spec.storageLocation`, which Velero fills when it first processes the backup; one Velero has not processed yet counts against none.
 - **Stalled-run detection depends on the phase.** `WaitingForPluginOperations` is measured against Velero's `spec.itemOperationTimeout`. For `InProgress` and `Finalizing`, that duration is only a yardstick because Velero defines no deadline. Radar reports the distinction and elapsed time without guessing at a cause. If the field is absent, Radar uses Velero's built-in four-hour default; a controller-level override is not visible in the resource.
-- **Fetching run messages needs a live controller and reachable storage.** Radar creates a `DownloadRequest` and follows Velero's pre-signed object-storage URL. A stopped controller or a URL unreachable from Radar returns an explicit error; configure the storage location's `publicUrl` when needed. Contents and log tabs use the same mechanism, with explicit size limits and coverage (see [Velero pages](velero.md#contents-and-log)). The Volumes tab adds the durable volume record and UID-matched current PodVolumeBackup/Restore and DataUpload/Download operations, with per-kind coverage and optional node-agent context; see [Volumes](velero.md#volumes).
+- **Fetching run messages needs a live controller and reachable storage.** Radar creates a `DownloadRequest` and follows Velero's pre-signed object-storage URL. A stopped controller or a URL unreachable from Radar returns an explicit error. A Radar only you can reach uses a port-forward when the URL names a Service in the cluster; otherwise set `publicUrl` on a storage location of Velero's AWS plugin (see [Reaching the object store](velero.md#reaching-the-object-store)). Contents and log tabs use the same mechanism, with explicit size limits and coverage (see [Velero pages](velero.md#contents-and-log)). The Volumes tab adds the durable volume record and UID-matched current PodVolumeBackup/Restore and DataUpload/Download operations, with per-kind coverage and optional node-agent context; see [Volumes](velero.md#volumes).
 
 ---
 
@@ -1287,13 +1313,13 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 
 **Sync now** (ExternalSecret and PushSecret) asks the operator for a sync at once, by writing the time to the `external-secrets.io/force-sync` annotation. Radar says "requested"; the result comes from the object's status.
 - It needs `get` and `patch` on the object. Without them there is no button.
-- For an ExternalSecret one click sends the request. Radar asks first when a generator would replace the current value, when `deletionPolicy` is `Delete` or `Merge`, because a sync then removes what the provider no longer has, or when `syncWindows` is set, because a requested sync ignores the windows.
-- With the default `deletionPolicy: Retain`, a key that disappears from a `dataFrom` source is still removed from the Secret. With `creationPolicy: Orphan`, a sync overwrites edits made to the Secret by hand. Scheduled refreshes do both, so Radar asks first only with `refreshPolicy: OnChange`, where nothing but a change or a request refreshes the Secret.
-- A PushSecret always asks, because it writes to the provider. The dialog names the source and stores, says whether existing entries are overwritten, and warns when `deletionPolicy: Delete` can delete entries from a provider, or when a generator makes a new value.
+- For an ExternalSecret one click sends the request. Radar asks first when the sync can lose something: a generator would replace the current value, `deletionPolicy` is `Delete` or `Merge`, or `refreshPolicy` is `OnChange`, where nothing else refreshes the Secret. It also asks when `syncWindows` is set, because a requested sync ignores the windows.
+- On a schedule with the default `deletionPolicy: Retain`, one click is enough. The sync still removes a key that disappeared from a `dataFrom` source, and with `creationPolicy: Orphan` it overwrites edits made by hand, as the next refresh would.
+- A PushSecret always asks, because it writes to the provider. The dialog names the source and stores, says whether existing entries are overwritten, and warns when `deletionPolicy: Delete` can delete entries from a provider or a generator makes a new value.
 - The button is disabled, with the reason, where a sync would change nothing. That is an ExternalSecret that has synced and has `refreshPolicy: CreatedOnce` or `refreshInterval` 0 (unless `refreshPolicy: OnChange`), where the operator ignores requests, or `spec.target.immutable`, where it never changes the Secret.
 - In a few rare cases Radar refuses although the operator would act on the request. Set the annotation with kubectl there:
   - interval 0 with operator 0.10 or older
-  - `CreatedOnce`, interval 0 or an immutable target, when the first sync found nothing in the provider and created no Secret
+  - `CreatedOnce`, interval 0 or an immutable target, when the first sync found nothing in the provider and created no Secret. For the first two with `creationPolicy: Orphan`, the operator ignores the annotation too: switch to `refreshPolicy: OnChange`
   - an immutable target, when its Secret was deleted by hand (`creationPolicy: Orphan`) or the provider no longer has the value (`deletionPolicy: Delete`)
 - On an ExternalSecret that a ClusterExternalSecret created, the sync usually runs, but Last Sync may not change: the ClusterExternalSecret restores the object at once, so the operator's status write is lost, and a busy operator can miss the request. To sync every namespace and see it recorded, set the annotation on the ClusterExternalSecret itself (operator 0.20.4 or newer).
 - On a PushSecret that a ClusterPushSecret created, one request can push twice, because the ClusterPushSecret removes the request and the operator treats that as another change. The dialog says so when a generator would then make a second new value.

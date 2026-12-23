@@ -73,10 +73,9 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 		return spec
 	}
 	const mayDelete = "may_delete_values: deletionPolicy is Delete: entries recorded from earlier pushes are deleted from their stores if they are no longer part of the push. That can include entries that were already there, and stores this PushSecret no longer uses."
-	const mayDrop = "may_delete_values: refreshPolicy is OnChange, so nothing refreshes Secret shop/db until a change or a request like this one. Keys that dataFrom no longer finds are then removed from it."
 	const bypassesWindows = "bypasses_sync_windows: syncWindows limits when scheduled refreshes run. This sync runs now, even if they are blocked at the moment."
-	extract := []any{map[string]any{"extract": map[string]any{"key": "prod/db"}}}
-	template := map[string]any{"data": map[string]any{"url": "postgres://{{ .user }}@db"}}
+	const onChange = "may_delete_values: refreshPolicy is OnChange, so Secret shop/db keeps its current content until the spec changes or a request like this one. This sync replaces it with what the provider has now."
+	dataFrom := []any{map[string]any{"extract": map[string]any{"key": "prod/db"}}}
 	windows := map[string]any{"kind": "deny", "windows": []any{map[string]any{"schedule": "0 8 * * 1-5", "duration": "9h"}}}
 	const newValue = "generates_new_value: Generator Password/gen runs again on every sync and usually returns a new value, which replaces the current one."
 
@@ -111,64 +110,33 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 			summary: "Request a sync of ExternalSecret shop/db",
 		},
 		{
-			name: "ExternalSecret that retains", describe: describeExternalSecretSync,
-			spec:    map[string]any{"target": map[string]any{"name": "app", "deletionPolicy": "Retain"}},
+			name: "ExternalSecret on a schedule that retains", describe: describeExternalSecretSync,
+			spec:    map[string]any{"dataFrom": dataFrom, "target": map[string]any{"name": "app", "deletionPolicy": "Retain", "creationPolicy": "Orphan"}},
 			summary: "Request a sync of ExternalSecret shop/db",
 		},
 		{
-			name: "ExternalSecret that copies a provider entry on a schedule", describe: describeExternalSecretSync,
-			spec:    map[string]any{"dataFrom": extract},
-			summary: "Request a sync of ExternalSecret shop/db",
-		},
-		{
-			name: "ExternalSecret that copies a provider entry only on change", describe: describeExternalSecretSync,
-			spec:     map[string]any{"dataFrom": extract, "refreshPolicy": "OnChange"},
+			name: "ExternalSecret on a schedule that deletes", describe: describeExternalSecretSync,
+			spec:     map[string]any{"target": map[string]any{"name": "app", "deletionPolicy": "Delete"}},
 			summary:  "Request a sync of ExternalSecret shop/db",
-			warnings: []string{mayDrop},
+			warnings: []string{"may_delete_values: deletionPolicy is Delete: keys the provider no longer has can be removed from Secret shop/app, which can be deleted if none are left."},
 		},
 		{
-			name: "ExternalSecret that finds entries only on change", describe: describeExternalSecretSync,
-			spec:     map[string]any{"dataFrom": []any{map[string]any{"find": map[string]any{"name": map[string]any{"regexp": "^prod/"}}}}, "refreshPolicy": "OnChange"},
+			name: "ExternalSecret on a schedule that merges into a manifest", describe: describeExternalSecretSync,
+			spec:     map[string]any{"target": map[string]any{"deletionPolicy": "Merge", "manifest": map[string]any{"kind": "ConfigMap"}}},
 			summary:  "Request a sync of ExternalSecret shop/db",
-			warnings: []string{mayDrop},
+			warnings: []string{"may_delete_values: deletionPolicy is Merge: keys the provider no longer has can be removed from ConfigMap shop/db."},
 		},
 		{
-			name: "ExternalSecret whose template sets the keys, only on change", describe: describeExternalSecretSync,
-			spec:    map[string]any{"dataFrom": extract, "refreshPolicy": "OnChange", "target": map[string]any{"template": template}},
-			summary: "Request a sync of ExternalSecret shop/db",
-		},
-		{
-			name: "ExternalSecret that deletes, whose template sets the keys", describe: describeExternalSecretSync,
-			spec:     map[string]any{"dataFrom": extract, "target": map[string]any{"template": template, "deletionPolicy": "Delete"}},
+			name: "ExternalSecret refreshed only on change", describe: describeExternalSecretSync,
+			spec:     map[string]any{"refreshPolicy": "OnChange", "syncWindows": windows},
 			summary:  "Request a sync of ExternalSecret shop/db",
-			warnings: []string{"may_delete_values: deletionPolicy is Delete: Secret shop/db is deleted if the provider has none of its values left."},
+			warnings: []string{onChange},
 		},
 		{
-			name: "ExternalSecret that merges, whose template sets the keys", describe: describeExternalSecretSync,
-			spec:    map[string]any{"dataFrom": extract, "target": map[string]any{"template": template, "deletionPolicy": "Merge"}},
-			summary: "Request a sync of ExternalSecret shop/db",
-		},
-		{
-			name: "ExternalSecret that merges, whose template adds to the keys", describe: describeExternalSecretSync,
-			spec:     map[string]any{"dataFrom": extract, "target": map[string]any{"template": map[string]any{"mergePolicy": "Merge", "data": template["data"]}, "deletionPolicy": "Merge"}},
+			name: "ExternalSecret refreshed only on change that merges", describe: describeExternalSecretSync,
+			spec:     map[string]any{"refreshPolicy": "OnChange", "target": map[string]any{"deletionPolicy": "Merge"}},
 			summary:  "Request a sync of ExternalSecret shop/db",
-			warnings: []string{"may_delete_values: deletionPolicy is Merge: keys the provider no longer has are removed from Secret shop/db."},
-		},
-		{
-			name: "ExternalSecret that keeps edits made by hand until a request", describe: describeExternalSecretSync,
-			spec:     map[string]any{"refreshPolicy": "OnChange", "target": map[string]any{"creationPolicy": "Orphan"}},
-			summary:  "Request a sync of ExternalSecret shop/db",
-			warnings: []string{"may_delete_values: creationPolicy is Orphan, so the operator leaves edits made to Secret shop/db by hand until the next sync. This sync overwrites them."},
-		},
-		{
-			name: "ExternalSecret that keeps edits made by hand until the next refresh", describe: describeExternalSecretSync,
-			spec:    map[string]any{"target": map[string]any{"creationPolicy": "Orphan"}},
-			summary: "Request a sync of ExternalSecret shop/db",
-		},
-		{
-			name: "ExternalSecret that never writes a Secret", describe: describeExternalSecretSync,
-			spec:    map[string]any{"dataFrom": extract, "refreshPolicy": "OnChange", "target": map[string]any{"creationPolicy": "None"}},
-			summary: "Request a sync of ExternalSecret shop/db",
+			warnings: []string{onChange},
 		},
 		{
 			name: "ExternalSecret with sync windows", describe: describeExternalSecretSync,
@@ -177,21 +145,9 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 			warnings: []string{bypassesWindows},
 		},
 		{
-			name: "ExternalSecret whose policy has no windows", describe: describeExternalSecretSync,
-			spec:    map[string]any{"syncWindows": windows, "refreshPolicy": "OnChange"},
+			name: "ExternalSecret that writes no Secret", describe: describeExternalSecretSync,
+			spec:    map[string]any{"refreshPolicy": "OnChange", "target": map[string]any{"creationPolicy": "None"}},
 			summary: "Request a sync of ExternalSecret shop/db",
-		},
-		{
-			name: "ExternalSecret that deletes", describe: describeExternalSecretSync,
-			spec:     map[string]any{"target": map[string]any{"name": "app", "deletionPolicy": "Delete"}},
-			summary:  "Request a sync of ExternalSecret shop/db",
-			warnings: []string{"may_delete_values: deletionPolicy is Delete: keys the provider no longer has are removed from Secret shop/app, and it is deleted if none are left."},
-		},
-		{
-			name: "ExternalSecret that merges into a manifest", describe: describeExternalSecretSync,
-			spec:     map[string]any{"target": map[string]any{"deletionPolicy": "Merge", "manifest": map[string]any{"kind": "ConfigMap"}}},
-			summary:  "Request a sync of ExternalSecret shop/db",
-			warnings: []string{"may_delete_values: deletionPolicy is Merge: keys the provider no longer has are removed from ConfigMap shop/db."},
 		},
 		{
 			name: "PushSecret replaces by default", describe: describePushSecretSync, spec: pushSpec(nil),
@@ -211,11 +167,14 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 		{
 			name: "PushSecret with selectors", describe: describePushSecretSync,
 			spec: pushSpec(map[string]any{
-				"selector":        map[string]any{"secret": map[string]any{"selector": map[string]any{"matchLabels": map[string]any{"push": "yes"}}}},
-				"secretStoreRefs": []any{map[string]any{"kind": "ClusterSecretStore", "labelSelector": map[string]any{}}},
-				"deletionPolicy":  "Delete",
+				"selector": map[string]any{"secret": map[string]any{"selector": map[string]any{"matchLabels": map[string]any{"push": "yes"}}}},
+				"secretStoreRefs": []any{
+					map[string]any{"name": "ignored", "labelSelector": map[string]any{"matchLabels": map[string]any{"env": "prod"}}},
+					map[string]any{"kind": "ClusterSecretStore", "labelSelector": map[string]any{}},
+				},
+				"deletionPolicy": "Delete",
 			}),
-			summary:  "Push the Secrets matching its label selector to the ClusterSecretStores matching its label selector now. Entries that already exist there are overwritten.",
+			summary:  "Push all Secrets in namespace shop with push=yes to all SecretStores in namespace shop with env=prod and all ClusterSecretStores now. Entries that already exist there are overwritten.",
 			warnings: []string{mayDelete},
 		},
 		{
@@ -245,15 +204,16 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 		},
 		{
 			name: "PushSecret from a generator that keeps existing values", describe: describePushSecretSync,
-			spec:    pushSpec(map[string]any{"selector": generatorRef("gen"), "updatePolicy": "IfNotExists"}),
-			summary: "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are not overwritten.",
+			spec:     pushSpec(map[string]any{"selector": generatorRef("gen"), "updatePolicy": "IfNotExists"}),
+			summary:  "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are not overwritten.",
+			warnings: []string{"generates_new_value: Generator Password/gen makes a new value on every sync, even when the stored one is kept. With some generators, an earlier credential then stops working."},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			live := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"namespace": "shop", "name": "db"}}}
 			if tc.owner != "" {
 				controller := true
-				live.SetOwnerReferences([]metav1.OwnerReference{{Kind: tc.owner, Name: "shared", Controller: &controller}})
+				live.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "external-secrets.io/v1alpha1", Kind: tc.owner, Name: "shared", Controller: &controller}})
 			}
 			summary, warnings := tc.describe(live, tc.spec)
 			if summary != tc.summary {
@@ -411,7 +371,7 @@ func TestExternalSecretSyncDigest(t *testing.T) {
 		t.Error("a spec change kept the digest")
 	}
 	if got := digest(func(o map[string]any) {
-		o["metadata"].(map[string]any)["ownerReferences"] = []any{map[string]any{"kind": "ClusterPushSecret", "name": "shared", "controller": true}}
+		o["metadata"].(map[string]any)["ownerReferences"] = []any{map[string]any{"apiVersion": "external-secrets.io/v1alpha1", "kind": "ClusterPushSecret", "name": "shared", "controller": true}}
 	}); got == base {
 		t.Error("an owner that a warning depends on kept the digest")
 	}

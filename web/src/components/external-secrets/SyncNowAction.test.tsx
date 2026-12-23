@@ -161,10 +161,18 @@ describe('SyncNowAction', () => {
     ['PushSecret', 'ClusterPushSecret shared manages this object and removes the request at once, so the operator may push twice.'],
   ] as const)('stays available on a cluster-managed %s, and says what differs', async (kind, hint) => {
     stubFetch(kind)
-    await render(object(kind, { metadata: { ownerReferences: [{ kind: `Cluster${kind}`, name: 'shared', controller: true }] } }))
+    await render(object(kind, { metadata: { ownerReferences: [{ apiVersion: 'external-secrets.io/v1', kind: `Cluster${kind}`, name: 'shared', controller: true }] } }))
     await vi.waitFor(() => expect(button()?.disabled).toBe(false))
     await act(async () => { button()!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
     await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(hint))
+  })
+
+  it('says nothing about an owner of the same kind from another API group', async () => {
+    stubFetch('PushSecret')
+    await render(object('PushSecret', { metadata: { ownerReferences: [{ apiVersion: 'example.com/v1', kind: 'ClusterPushSecret', name: 'shared', controller: true }] } }))
+    await vi.waitFor(() => expect(button()?.disabled).toBe(false))
+    await act(async () => { button()!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
+    await expect(vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')).not.toBeNull())).rejects.toThrow()
   })
 
   it('keeps a PushSecret with interval 0 available, because it still answers requests', async () => {
