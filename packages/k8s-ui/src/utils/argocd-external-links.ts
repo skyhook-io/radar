@@ -1,6 +1,7 @@
 import { parseHttpUrl } from './url-path'
 
 const ARGOCD_LINK_PREFIX = 'link.argocd.argoproj.io/'
+const OTHER_ADDRESS = /^\s*(?:[a-z][a-z0-9+.-]*:|\/\/)/i
 
 export interface ArgoCDExternalLink {
   /** Annotation key; unique per resource. */
@@ -20,9 +21,8 @@ export interface ArgoCDExternalLink {
  * With exactly one `|` Argo CD always reads `title|url`, even when the title is
  * itself an address; with more, it opens the whole value. Where that reading
  * gives no address because the address itself contains `|`, Radar uses the other.
- * An untitled address counts as containing a lone `|` only in its query or
- * fragment, so a title that is a plain address doesn't stand in for an unusable
- * one.
+ * Not when the text after a lone `|` is an address that may not be linked: the
+ * title's own address must not stand in for it.
  *
  * Radar is deliberately stricter about what may be a link: only `http://` and
  * `https://` addresses. Other values come back in `text`, unparsed, to be shown
@@ -38,16 +38,15 @@ export function argoCDExternalLinks(annotations: Record<string, string> | undefi
     if (!key.startsWith(ARGOCD_LINK_PREFIX) || !value.trim()) continue
     const separator = value.indexOf('|')
     const lone = separator >= 0 && separator === value.lastIndexOf('|')
-    const whole = lone && !/[?#]/.test(value.slice(0, separator)) ? null : parseHttpUrl(value)
+    const whole = lone && OTHER_ADDRESS.test(value.slice(separator + 1)) ? null : parseHttpUrl(value)
     const afterTitle = separator < 0 ? null : parseHttpUrl(value.slice(separator + 1))
-    const titled = afterTitle && (!whole || lone)
-    const url = titled ? afterTitle : whole
+    const url = whole ?? afterTitle
     if (!url) {
       text.push({ key, name: key.slice(ARGOCD_LINK_PREFIX.length), value: value.trim() })
       continue
     }
-    const title = titled ? value.slice(0, separator).trim() : ''
-    const address = (titled ? value.slice(separator + 1) : value).trim()
+    const title = whole ? '' : value.slice(0, separator).trim()
+    const address = (whole ? value : value.slice(separator + 1)).trim()
     links.push({ key, title: title && title !== address ? title : undefined, address, url })
   }
   links.sort((a, b) =>
