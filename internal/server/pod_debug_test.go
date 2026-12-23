@@ -152,7 +152,7 @@ func TestDebugContainerProfileAndAudit(t *testing.T) {
 			if root := sc != nil && sc.RunAsUser != nil && *sc.RunAsUser == 0; root != tc.wantRoot {
 				t.Fatalf("security context = %+v", sc)
 			}
-			want := `user="local-kubeconfig" groups=[] action="debug_container" path="/api/pods/shop/api-0/debug" kind="Pod" api_group="" ns="shop" name="api-0" container="api" variable="" source="ui" outcome="success" ` + tc.wantAudit
+			want := `user="local-kubeconfig" groups=[] action="debug_container" path="/api/pods/shop/api-0/debug" kind="Pod" api_group="" ns="shop" name="api-0" container="api" variable="" source="ui" outcome="success" debugContainer="` + updates[len(updates)-1].Spec.EphemeralContainers[0].Name + `" ` + tc.wantAudit
 			if audit != want {
 				t.Fatalf("audit = %s\nwant    %s", audit, want)
 			}
@@ -169,14 +169,18 @@ func TestDebugContainerAuditOnFailure(t *testing.T) {
 		refusals              []*metav1.Status
 		wantStatus            int
 	}{
-		{"stepped down, no answer", `{"targetContainer":"api"}`, `outcome="unknown" profile="automatic (restricted)"`, []*metav1.Status{stepDown, noAnswer}, 500},
-		{"stepped down, refused", `{"targetContainer":"api"}`, `outcome="denied" profile="automatic (restricted)"`, []*metav1.Status{stepDown, policy}, 403},
-		{"unknown profile worded like a refusal", `{"targetContainer":"api","profile":"against any security context constraint"}`, `outcome="failed" profile="against any security context constraint"`, nil, 400},
+		{"stepped down, no answer", `{"targetContainer":"api"}`, `outcome="unknown" NAMED profile="automatic (restricted)"`, []*metav1.Status{stepDown, noAnswer}, 500},
+		{"stepped down, refused", `{"targetContainer":"api"}`, `outcome="denied" NAMED profile="automatic (restricted)"`, []*metav1.Status{stepDown, policy}, 403},
+		{"unknown profile worded like a refusal", `{"targetContainer":"api","profile":"unable to validate against any security context constraint"}`, `outcome="failed" profile="unable to validate against any security context constraint"`, nil, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response, updates, audit := postPodDebug(t, localServer(), tc.body, tc.refusals...)
 			if response.Code != tc.wantStatus || len(updates) != len(tc.refusals) {
 				t.Fatalf("response = %d %s, updates = %d", response.Code, response.Body, len(updates))
+			}
+			if len(updates) > 0 {
+				name := updates[len(updates)-1].Spec.EphemeralContainers[0].Name
+				audit = strings.Replace(audit, ` debugContainer="`+name+`"`, " NAMED", 1)
 			}
 			if !strings.HasSuffix(audit, tc.wantAudit) {
 				t.Fatalf("audit = %s, want it to end %s", audit, tc.wantAudit)

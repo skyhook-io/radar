@@ -432,6 +432,14 @@ func TestCreateEphemeralContainerProfileSecurityContexts(t *testing.T) {
 	}
 	restrictedRootGroup := restricted(&appUser)
 	restrictedRootGroup.RunAsGroup = &root
+	seccomp := func(profile corev1.SeccompProfileType) corev1.PodSpec {
+		return corev1.PodSpec{
+			SecurityContext: &corev1.PodSecurityContext{SeccompProfile: &corev1.SeccompProfile{Type: profile}},
+			Containers:      []corev1.Container{{Name: "app"}},
+		}
+	}
+	inheritsSeccomp := restricted(&sharedUser)
+	inheritsSeccomp.SeccompProfile = nil
 
 	for _, tc := range []struct {
 		name    string
@@ -447,6 +455,8 @@ func TestCreateEphemeralContainerProfileSecurityContexts(t *testing.T) {
 		{"restricted, pod-level user", podLevel, DebugProfileRestricted, restricted(&podUser)},
 		{"restricted, container-level user", containerLevel, DebugProfileRestricted, restricted(&appUser)},
 		{"restricted, container-level root group over the Pod's", rootGroup, DebugProfileRestricted, restrictedRootGroup},
+		{"restricted, Pod with a Localhost seccomp profile", seccomp(corev1.SeccompProfileTypeLocalhost), DebugProfileRestricted, inheritsSeccomp},
+		{"restricted, Pod without syscall limits", seccomp(corev1.SeccompProfileTypeUnconfined), DebugProfileRestricted, restricted(&sharedUser)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := fake.NewSimpleClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "app-0"}, Spec: tc.spec})
@@ -509,5 +519,23 @@ func TestCreateEphemeralContainerRejectsUnusableProfile(t *testing.T) {
 				t.Fatalf("got %d updates, want none", len(updates))
 			}
 		})
+	}
+}
+
+func TestCreateEphemeralContainerRestrictedRetryKeepsPodSeccompProfile(t *testing.T) {
+	client := fake.NewSimpleClientset(&corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "app-0"},
+		Spec: corev1.PodSpec{
+			SecurityContext: &corev1.PodSecurityContext{SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeLocalhost}},
+			Containers:      []corev1.Container{{Name: "app"}},
+		},
+	})
+	rejectFirstRestrictedPodSecurityUpdate(client)
+	ec, err := CreateEphemeralContainer(context.Background(), client, EphemeralContainerOptions{Namespace: "team-a", PodName: "app-0", TargetContainer: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ec.SecurityContext == nil || ec.SecurityContext.SeccompProfile != nil {
+		t.Fatalf("security context = %+v, want the restricted settings with the Pod's seccomp profile", ec.SecurityContext)
 	}
 }

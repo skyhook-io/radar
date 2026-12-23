@@ -234,7 +234,7 @@ it('stays usable when this Radar refuses General without sign-in', async () => {
   expect(review.clearRefusal).not.toHaveBeenCalled()
 })
 
-it('drops the chosen profile once the connected Radar would ignore it', async () => {
+it('never sends a profile to a Radar that would ignore it, even from an open draft', async () => {
   const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ containerName: 'debug-1', status: 'pending' })))
   vi.stubGlobal('fetch', fetch)
   render()
@@ -242,11 +242,23 @@ it('drops the chosen profile once the connected Radar would ignore it', async ()
   chooseProfile('general')
   profiles.current = { support: 'unsupported', upgrade: { feature: 'Permission profiles for Pod debugging' } }
   act(() => root.render(<QueryClientProvider client={client}><DockProvider><PodDebugAction pod={pod} defaultImage="mirror.example/debug" /><Tabs /></DockProvider></QueryClientProvider>))
-  expect(profileSelect().value).toBe('')
-  expect(profileSelect().disabled).toBe(true)
+  expect(profileSelect().value).toBe('general')
+  expect(Array.from(profileSelect().options, o => o.disabled)).toEqual([false, true, true])
   expect(dialogText()).toContain('Permission profiles for Pod debugging')
+  expect(startButton().disabled).toBe(true)
+  chooseProfile('')
   await act(async () => { click('Start debug container') })
+  expect(fetch).toHaveBeenCalledTimes(1)
   expect(JSON.parse(fetch.mock.calls[0][1].body)).not.toHaveProperty('profile')
+})
+
+it('says that General outlives the terminal and is open to others', () => {
+  render()
+  click('Debug')
+  const warning = 'It keeps running after you close the terminal, and anyone who can exec into this Pod can use it.'
+  expect(dialogText()).not.toContain(warning)
+  chooseProfile('general')
+  expect(dialogText()).toContain(warning)
 })
 
 it('warns that General reaches the node only for a Pod that shares its processes', () => {

@@ -262,7 +262,10 @@ type AuditActionDetails struct {
 	RequestedName string
 	SelectedUID   string
 	Node          string
-	Profile       string // permission profile of a debug container
+	// DebugContainer is the generated name of the ephemeral container a request
+	// asked Kubernetes to add, and Profile its permission profile.
+	DebugContainer string
+	Profile        string
 	// File is a file a write targets; Directory and Bytes describe it.
 	// Never the file's contents.
 	Directory string
@@ -296,6 +299,9 @@ func AuditLogAction(r *http.Request, details AuditActionDetails) {
 	}
 	if details.Node != "" {
 		line += fmt.Sprintf(" node=%q", details.Node)
+	}
+	if details.DebugContainer != "" {
+		line += fmt.Sprintf(" debugContainer=%q", details.DebugContainer)
 	}
 	if details.Profile != "" {
 		line += fmt.Sprintf(" profile=%q", details.Profile)

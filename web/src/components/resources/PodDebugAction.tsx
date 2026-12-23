@@ -115,8 +115,9 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
   }, [])
 
   // Support can be lost while the dialog is open.
-  const profile = profiles.support === 'supported' && draft ? draft.profile : ''
-  const profileHint = profiles.support === 'supported' ? profileOption(profile).hint : profiles.blockedReason
+  const profilesSupported = profiles.support === 'supported'
+  const profileBlocked = !!draft?.profile && !profilesSupported
+  const profileHint = profilesSupported ? profileOption(draft?.profile ?? '').hint : profiles.blockedReason
   const { namespace, name, uid } = pod.metadata
   const connection = connectionHeaderValue()
   const mutation = useReviewedActionMutation(
@@ -154,14 +155,14 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
   }
 
   async function start() {
-    if (!draft || !defaultImage || debugDenial || blockedMessage || submitting.current || refusedNow || recheckRequired || !targets.includes(draft.target)) return
+    if (!draft || !defaultImage || debugDenial || blockedMessage || submitting.current || refusedNow || recheckRequired || profileBlocked || !targets.includes(draft.target)) return
     const sameConnection = () => getApiBase() === draft.base && connectionHeaderValue() === draft.connection
     submitting.current = true
     setResult(undefined)
     try {
       const { containerName, image } = await mutation.mutateAsync({ request: {
         base: draft.base, reviewedContext: draft.connection ?? '', targetContainer: draft.target, image: draft.image.trim() === defaultImage ? undefined : draft.image.trim() || undefined,
-        profile: profile || undefined,
+        profile: draft.profile || undefined,
       } })
       unverifiedReview?.clearRefusal()
       if (!sameConnection()) return
@@ -176,7 +177,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
       if (policy) unverifiedReview?.clearRefusal()
       if (mounted.current && sameConnection()) setResult(actionDialogResult(error instanceof Error ? error : new Error(String(error)), {
         unknown: 'Radar could not confirm whether the debug container was added',
-        error: policy ? `The cluster’s policy refused a debug container with the ${profileOption(profile).label} profile. Nothing was added to the Pod.` : undefined,
+        error: policy ? `The cluster’s policy refused a debug container with the ${profileOption(draft.profile).label} profile. Nothing was added to the Pod.` : undefined,
       }))
     } finally {
       submitting.current = false
@@ -192,8 +193,8 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
       <Bug className="h-3.5 w-3.5" />{unverifiedReview ? recheckRequired ? 'Review debug refusal' : refused ? 'Review another debug attempt' : 'Review debug container' : failedContainer ? 'Start a debug container' : 'Debug'}
     </button>)}
     <ActionConfirmDialog open={!!draft} title="Debug Pod" context={draft?.context} writes={canReview ? [{ summary: `Update pods/ephemeralcontainers on ${namespace}/${name}` }] : []} subject={{ kind: 'Pod', namespace, name }}
-      effect={blockedMessage || (debugDenial ? debugDenial.reason ?? <PodDebugPermission namespace={namespace} name={name} /> : 'Start an ephemeral container and open a terminal in it. Its entry stays on the Pod until the Pod is deleted.')}
-      warnings={canReview && profile === 'general' && pod.spec.hostPID ? ['This Pod shares the node’s processes, so General can reach every process on the node and, through them, the node’s files.'] : []}
+      effect={blockedMessage || (debugDenial ? debugDenial.reason ?? <PodDebugPermission namespace={namespace} name={name} /> : `Start an ephemeral container and open a terminal in it. Its entry stays on the Pod until the Pod is deleted.${draft?.profile === 'general' ? ' It keeps running after you close the terminal, and anyone who can exec into this Pod can use it.' : ''}`)}
+      warnings={canReview && draft?.profile === 'general' && pod.spec.hostPID ? ['This Pod shares the node’s processes, so General can reach every process on the node and, through them, the node’s files.'] : []}
       onClose={() => {
         if (submitting.current) return
         setDraft(undefined)
@@ -208,7 +209,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
           mutation.acknowledgeOutcome()
           setResult(undefined)
         }}>I checked the Pod YAML</button></div>}
-      incompleteReason={!canReview ? undefined : refusedNow ? 'Close to recheck access after the refusal.' : recheckRequired ? 'Recheck access before reviewing another attempt.' : draft && !targets.includes(draft.target) ? 'Select a running container.' : undefined}>
+      incompleteReason={!canReview ? undefined : refusedNow ? 'Close to recheck access after the refusal.' : recheckRequired ? 'Recheck access before reviewing another attempt.' : draft && !targets.includes(draft.target) ? 'Select a running container.' : profileBlocked ? 'Choose Automatic. This Radar doesn’t offer the chosen profile.' : undefined}>
       {previousRefusal &&
         <div className="text-warning-text"><p>The last debug request was refused.</p><p className="break-words">{previousRefusal}</p></div>}
       {!canReview && !changedConnection && reviewStatus?.recheck &&
@@ -234,9 +235,9 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
           </span>
         </label>
         <label className="grid gap-1">Permission profile
-          <select className="rounded border border-theme-border bg-theme-surface px-2 py-1.5" value={profile} disabled={busy || profiles.support !== 'supported'}
+          <select className="rounded border border-theme-border bg-theme-surface px-2 py-1.5" value={draft.profile} disabled={busy}
             onChange={event => setDraft({ ...draft, profile: event.target.value as DebugProfile | '' })}>
-            {DEBUG_PROFILES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            {DEBUG_PROFILES.map(({ value, label }) => <option key={value} value={value} disabled={!!value && !profilesSupported}>{label}</option>)}
           </select>
           {profileHint && <span className="text-xs text-theme-text-tertiary">{profileHint}</span>}
         </label>

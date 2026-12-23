@@ -895,8 +895,11 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 		Image:           s.resolveDebugImage(req.Image),
 		Profile:         req.Profile,
 	}, client)
-	if req.Profile == k8score.DebugProfileAutomatic && ec != nil && ec.SecurityContext != nil {
-		audit.Profile = "automatic (restricted)"
+	if ec != nil {
+		audit.DebugContainer = ec.Name
+		if req.Profile == k8score.DebugProfileAutomatic && ec.SecurityContext != nil {
+			audit.Profile = "automatic (restricted)"
+		}
 	}
 	if err != nil {
 		errMsg := err.Error()

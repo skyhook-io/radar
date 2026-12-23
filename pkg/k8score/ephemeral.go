@@ -179,18 +179,30 @@ func debugContainerSecurityContext(pod *corev1.Pod, targetContainer string) *cor
 
 	runAsUser := debugRunAsUser(pod, targetContainer)
 	runAsGroup := debugRunAsGroup(pod, targetContainer)
+	seccompProfile := &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
+	if podConfinesSyscalls(pod) {
+		seccompProfile = nil
+	}
 	return &corev1.SecurityContext{
 		AllowPrivilegeEscalation: boolPtr(false),
 		Capabilities: &corev1.Capabilities{
 			Drop: []corev1.Capability{"ALL"},
 		},
-		RunAsNonRoot: boolPtr(true),
-		RunAsGroup:   runAsGroup,
-		RunAsUser:    runAsUser,
-		SeccompProfile: &corev1.SeccompProfile{
-			Type: corev1.SeccompProfileTypeRuntimeDefault,
-		},
+		RunAsNonRoot:   boolPtr(true),
+		RunAsGroup:     runAsGroup,
+		RunAsUser:      runAsUser,
+		SeccompProfile: seccompProfile,
 	}
+}
+
+// podConfinesSyscalls reports whether the Pod sets a seccomp profile that a
+// container without its own inherits. It can be stricter than RuntimeDefault.
+func podConfinesSyscalls(pod *corev1.Pod) bool {
+	if pod == nil || pod.Spec.SecurityContext == nil || pod.Spec.SecurityContext.SeccompProfile == nil {
+		return false
+	}
+	profile := pod.Spec.SecurityContext.SeccompProfile.Type
+	return profile == corev1.SeccompProfileTypeLocalhost || profile == corev1.SeccompProfileTypeRuntimeDefault
 }
 
 // targetSecurityContext finds the target among regular containers and init
