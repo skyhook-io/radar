@@ -294,7 +294,7 @@ func TestVeleroArtifactGzipCaps(t *testing.T) {
 				t.Fatal(err)
 			}
 			store := serveResults(t, zipped.Bytes())
-			result, err := fetchVeleroArtifact(context.Background(), store.URL, localVeleroDownloadPolicy, maxVeleroCompressedBytes, maxVeleroDecodedBytes, func(r io.Reader) (any, error) { return decodeVeleroLog(r, map[string]bool{"error": true}, "", false) })
+			result, err := fetchVeleroArtifact(context.Background(), store.URL, veleroPolicyDial(localVeleroDownloadPolicy), maxVeleroCompressedBytes, maxVeleroDecodedBytes, func(r io.Reader) (any, error) { return decodeVeleroLog(r, map[string]bool{"error": true}, "", false) })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +314,7 @@ func TestVeleroContentsSizeLimitNeverReturnsPartialCounts(t *testing.T) {
 	body := `{"v1/ConfigMap":["app/` + strings.Repeat("x", 1024) + `"]}`
 	store := serveResults(t, gzipped(t, body))
 	for _, limits := range [][2]int64{{16, maxVeleroDecodedBytes}, {maxVeleroCompressedBytes, 64}} {
-		result, err := fetchVeleroArtifact(context.Background(), store.URL, localVeleroDownloadPolicy, limits[0], limits[1], func(r io.Reader) (any, error) { return decodeVeleroContents(r, false, veleroContentsFilter{}, false) })
+		result, err := fetchVeleroArtifact(context.Background(), store.URL, veleroPolicyDial(localVeleroDownloadPolicy), limits[0], limits[1], func(r io.Reader) (any, error) { return decodeVeleroContents(r, false, veleroContentsFilter{}, false) })
 		if result != nil || !(errors.Is(err, errVeleroCompressedLimit) || errors.Is(err, errVeleroDecodedLimit)) {
 			t.Fatalf("partial counts returned: %+v, %v", result, err)
 		}
