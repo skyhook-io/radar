@@ -30,10 +30,13 @@ import (
 
 type veleroDial func(ctx context.Context, network, address string) (net.Conn, error)
 
+// Tests replace it; nil is the system's resolver.
+var veleroStoreResolver *net.Resolver
+
 // veleroPolicyDial dials the link's own address. Control receives the resolved
 // address, so DNS changes cannot bypass the destination check.
 func veleroPolicyDial(allowed func(net.IP) bool) veleroDial {
-	return (&net.Dialer{Timeout: 30 * time.Second, Control: func(network, address string, _ syscall.RawConn) error {
+	return (&net.Dialer{Timeout: 30 * time.Second, Resolver: veleroStoreResolver, Control: func(network, address string, _ syscall.RawConn) error {
 		host, _, err := net.SplitHostPort(address)
 		if err != nil || !allowed(net.ParseIP(host)) {
 			return errDownloadDestination
@@ -130,17 +133,22 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 	if !ok {
 		return nil, nil
 	}
-	if portforward.AutoDisabled() {
-		return nil, &veleroForwardBlocked{reason: portforward.ErrAutoDisabled.Error(), step: "Turn it back on", ownAddress: true}
-	}
 
 	ctx, cancel := context.WithTimeout(ctx, portforward.EstablishTimeout)
 	defer cancel()
 	failed := func(err error) *veleroForwardBlocked {
-		if grant := portforward.DeniedGrant(err); grant != "" {
-			return &veleroForwardBlocked{reason: fmt.Sprintf("a port-forward to it needs %s in namespace %s, which your cluster access does not allow", grant, target.namespace), step: "Ask for that access", ownAddress: true}
+		if portforward.AutoDisabled() {
+			return &veleroForwardBlocked{reason: portforward.ErrAutoDisabled.Error(), step: "Restart Radar without --disable-auto-port-forward (disableAutoPortForward in its config file)", ownAddress: true}
 		}
-		reason := "a port-forward to it failed: " + err.Error()
+		if grant := portforward.DeniedGrant(err); grant != "" {
+			return &veleroForwardBlocked{
+				reason:     fmt.Sprintf("your cluster access does not allow %s in namespace %s", grant, target.namespace),
+				step:       "A port-forward needs get services, list pods and create pods/portforward there. Ask for that access",
+				ownAddress: true,
+			}
+		}
+		log.Printf("[velero] Port-forward to %s/%s failed: %s", target.namespace, target.name, sanitizeForLog(err.Error()))
+		reason := "a port-forward to it failed (the reason is in Radar's log)"
 		if ctx.Err() != nil {
 			reason = fmt.Sprintf("a port-forward to it did not open within %d seconds", int(portforward.EstablishTimeout.Seconds()))
 		}
@@ -149,10 +157,10 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 
 	client := conn.ClientInterface()
 	svc, err := client.CoreV1().Services(target.namespace).Get(ctx, target.name, metav1.GetOptions{})
+	if err != nil && !target.serviceOnly {
+		return nil, nil
+	}
 	if apierrors.IsNotFound(err) {
-		if !target.serviceOnly {
-			return nil, nil
-		}
 		return nil, &veleroForwardBlocked{reason: fmt.Sprintf("the cluster has no Service %s in namespace %s", target.name, target.namespace), step: veleroCorrectAddress}
 	}
 	if err != nil {
@@ -163,7 +171,14 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 	if svc.Spec.Type == corev1.ServiceTypeExternalName || len(svc.Spec.Selector) == 0 {
 		return nil, &veleroForwardBlocked{reason: fmt.Sprintf("Service %s has no Pods of its own to forward to", target.name), step: veleroMakeReachable, ownAddress: true}
 	}
-	if !slices.ContainsFunc(svc.Spec.Ports, func(p corev1.ServicePort) bool { return int(p.Port) == target.port }) {
+	svc.Spec.Ports = slices.DeleteFunc(svc.Spec.Ports, func(p corev1.ServicePort) bool {
+		return int(p.Port) != target.port || (p.Protocol != "" && p.Protocol != corev1.ProtocolTCP)
+	})
+	// A headless name leads straight to the Pods, whatever ports it declares.
+	if svc.Spec.ClusterIP == corev1.ClusterIPNone {
+		svc.Spec.Ports = []corev1.ServicePort{{Port: int32(target.port)}}
+	}
+	if len(svc.Spec.Ports) == 0 {
 		return nil, &veleroForwardBlocked{reason: fmt.Sprintf("Service %s has no port %d", target.name, target.port), step: veleroCorrectAddress}
 	}
 	pod, port, _, err := findPodForServicePort(ctx, client, svc, target.port)
@@ -188,7 +203,7 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 func (s *Server) fetchFromVeleroStore(ctx context.Context, veleroNamespace, rawURL string, compressedLimit, decodedLimit int64, decode func(io.Reader) (any, error)) (any, error) {
 	conn := k8s.BoundOrCurrent(ctx)
 	forward, blocked := s.forwardToVeleroStore(ctx, conn, veleroNamespace, rawURL)
-	// Both attempts share one limit, so the answer still fits in the request.
+	// Both attempts share one limit: the request itself has only a minute.
 	ctx, cancel := context.WithTimeout(ctx, veleroFetchTimeout)
 	defer cancel()
 	if forward != nil {
@@ -210,6 +225,9 @@ func (s *Server) fetchFromVeleroStore(ctx context.Context, veleroNamespace, rawU
 	if blocked != nil && errors.Is(err, errStorageUnreachable) {
 		blocked.direct = err
 		return result, blocked
+	}
+	if blocked != nil && err != nil {
+		log.Printf("[velero] The object store was dialed directly because %s", blocked.reason)
 	}
 	return result, err
 }

@@ -187,17 +187,17 @@ spec:
     publicUrl: https://minio.example.com
 ```
 
-Velero then puts that address in every download link, for the `velero` CLI too. The Azure and GCP plugins have no such setting and refuse a location that carries it. A store's certificate has to be current, issued for the link's host and signed by an authority trusted where Radar runs; Radar does not use the storage location's `caCert` or `insecureSkipTLSVerify`.
+Velero then puts that address in every download link, for the `velero` CLI too. The Azure and GCP plugins have no such setting and refuse a location that carries it. A store's certificate has to be current, issued for the link's host and signed by an authority trusted where Radar runs, so a private authority has to be added to the trusted certificates there; Radar does not use the storage location's `caCert` or `insecureSkipTLSVerify`.
 
 How the port-forward works:
 
 - **Permissions.** `get services`, `list pods` and `create pods/portforward` in the store's namespace.
-- **Which links.** The host is read as Velero's own Pod resolves it: `<service>.<namespace>.svc`, `<service>.<namespace>.svc.cluster.local`, `<service>.<namespace>`, or `<service>` in Velero's namespace. The Service has to exist, expose the link's port and select a running Pod; an `ExternalName` Service or one without a selector is not forwarded to. A two-label address such as `http://minio.corp` is therefore read as Service `minio` in namespace `corp` when there is one. IP addresses, Pod host names and custom cluster domains are dialed directly.
+- **Which links.** The host is read as Velero's own Pod resolves it: `<service>.<namespace>.svc`, `<service>.<namespace>.svc.cluster.local`, `<service>.<namespace>`, or `<service>` in Velero's namespace. The Service has to exist, expose the link's port (a headless one serves any port) and select a running Pod; an `ExternalName` Service or one without a selector is not forwarded to. A two-label address such as `http://minio.corp` is therefore read as Service `minio` in namespace `corp` when there is one. IP addresses, Pod host names and custom cluster domains are dialed directly.
 - **What changes.** Only where the connection goes. The link, its `Host`, the TLS server name and the certificate check stay as they were, since the signature covers the host.
 - **Order.** The port-forward comes first, because every cluster shares these names and a VPN can lead to another cluster's store. If it cannot be opened, or gives no usable answer, Radar dials the link's address as well. Both share one 30-second limit.
 - **Cost.** Each read, meaning each opened tab, changed filter or search, opens one port-forward and closes it when the download ends. `--disable-auto-port-forward` turns it off (see [Automatic port-forwarding](configuration.md#automatic-port-forwarding)).
 
-Direct downloads (run messages, contents, log and volume records) enforce the destination policy at dial time on the resolved IP, so a DNS change cannot bypass it. Link-local (`169.254.0.0/16`, `fe80::/10`), unspecified and multicast addresses are always refused. Loopback is allowed only in local mode with a loopback listener, for a laptop's object-store port-forward; shared listeners and in-cluster Radar refuse it. Private addresses remain allowed for stores such as MinIO. Downloads use no proxy and follow no redirect. A refusal returns 503 with a destination-policy explanation and no signed URL.
+Direct downloads (run messages, contents, log and volume records) enforce the destination policy at dial time on the resolved IP, so a DNS change cannot bypass it. Link-local (`169.254.0.0/16`, `fe80::/10`), unspecified and multicast addresses are always refused. Loopback is allowed only in local mode with a loopback listener, for a port-forward to the store that you run yourself; shared listeners and in-cluster Radar refuse it. Private addresses remain allowed for stores such as MinIO. Downloads use no proxy and follow no redirect. A refusal returns 503 with a destination-policy explanation and no signed URL.
 
 ## Plain reasons
 

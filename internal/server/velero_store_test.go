@@ -77,6 +77,7 @@ func (c *veleroStoreCluster) reads() []string {
 
 func (c *veleroStoreCluster) start(t *testing.T) {
 	t.Helper()
+	resolveNames(t, false)
 	write := func(w http.ResponseWriter, status int, body any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -373,11 +374,11 @@ func TestVeleroForwardSaysWhyItCouldNotHelp(t *testing.T) {
 		t.Cleanup(func() { portforward.SetAutoDisabled(false) })
 		cluster := forwardedCluster(veleroLogStore(t, nil))
 		cluster.start(t)
-		if body := readVeleroLog(t, Config{}).Body.String(); !strings.Contains(body, "Radar could not reach it directly, and automatic port-forwarding is turned off. Turn it back on, or set publicUrl") {
+		if body := readVeleroLog(t, Config{}).Body.String(); !strings.Contains(body, "Radar could not reach it directly, and automatic port-forwarding is turned off. Restart Radar without --disable-auto-port-forward (disableAutoPortForward in its config file), or set publicUrl") {
 			t.Error(body)
 		}
-		if got := cluster.reads(); len(got) != 0 {
-			t.Errorf("read %v with forwards turned off", got)
+		if got := cluster.tunnels.Load(); got != 0 {
+			t.Errorf("%d tunnels opened with forwards turned off", got)
 		}
 	})
 
@@ -396,9 +397,9 @@ func TestVeleroForwardSaysWhyItCouldNotHelp(t *testing.T) {
 		"no selector":         {change: func(s *corev1.Service) { s.Spec.Selector = nil }, want: "and Service minio has no Pods of its own to forward to."},
 		"other port":          {host: "minio.store.svc:9001", want: "and Service minio has no port 9001. Correct the address in the storage location's config."},
 		"no running Pod":      {pods: []corev1.Pod{}, want: "and Service minio has no running Pod that serves port 9000. Check that the object store is running."},
-		"may not get Service": {denied: "get services", want: "and a port-forward to it needs get services in namespace store, which your cluster access does not allow. Ask for that access, or set publicUrl"},
-		"may not list Pods":   {denied: "list pods", want: "needs list pods in namespace store, which"},
-		"may not forward":     {denied: "create pods/portforward", want: "needs create pods/portforward in namespace store, which"},
+		"may not get Service": {denied: "get services", want: "and your cluster access does not allow get services in namespace store. A port-forward needs get services, list pods and create pods/portforward there. Ask for that access, or set publicUrl"},
+		"may not list Pods":   {denied: "list pods", want: "does not allow list pods in namespace store."},
+		"may not forward":     {denied: "create pods/portforward", want: "does not allow create pods/portforward in namespace store."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cluster := forwardedCluster(veleroLogStore(t, nil))
@@ -424,6 +425,56 @@ func TestVeleroForwardSaysWhyItCouldNotHelp(t *testing.T) {
 	}
 }
 
+func TestVeleroShortHostIsOnlyCalledAServiceWhenItIsOne(t *testing.T) {
+	for name, setup := range map[string]func(*veleroStoreCluster){
+		"forwards turned off": func(*veleroStoreCluster) { portforward.SetAutoDisabled(true) },
+		"may not get Service": func(c *veleroStoreCluster) { c.denied = "get services" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(func() { portforward.SetAutoDisabled(false) })
+			cluster := forwardedCluster(veleroLogStore(t, nil))
+			cluster.link = strings.Replace(cluster.link, "minio.store.svc", "nas.office", 1)
+			setup(cluster)
+			cluster.start(t)
+			if body := readVeleroLog(t, Config{}).Body.String(); !strings.Contains(body, "points at nas.office:9000, a name Radar could not resolve.") {
+				t.Error(body)
+			}
+		})
+	}
+}
+
+func TestVeleroForwardPicksThePortVeleroUses(t *testing.T) {
+	for name, change := range map[string]func(*corev1.Service){
+		"UDP listed first": func(s *corev1.Service) {
+			s.Spec.Ports = append([]corev1.ServicePort{{Port: 9000, Protocol: corev1.ProtocolUDP, TargetPort: intstr.FromString("web")}}, s.Spec.Ports...)
+		},
+		"headless without ports": func(s *corev1.Service) { s.Spec.ClusterIP, s.Spec.Ports = corev1.ClusterIPNone, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := forwardedCluster(veleroLogStore(t, nil))
+			cluster.services["store/minio"] = storeService("minio", change)
+			cluster.start(t)
+			if rec := readVeleroLog(t, Config{}); rec.Code != http.StatusOK {
+				t.Errorf("%d %s", rec.Code, rec.Body)
+			}
+			if got := strings.Join(cluster.reads(), ", "); name == "UDP listed first" && strings.Contains(got, "portforward store/console") {
+				t.Errorf("forwarded to the Pod behind the UDP port: %s", got)
+			}
+		})
+	}
+}
+
+func TestVeleroForwardFailureTextStaysInTheLog(t *testing.T) {
+	cluster := forwardedCluster(veleroLogStore(t, nil))
+	cluster.tunnel = func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "<html>proxy says no</html>", http.StatusBadGateway)
+	}
+	cluster.start(t)
+	if body := readVeleroLog(t, Config{}).Body.String(); strings.Contains(body, "proxy says no") || !strings.Contains(body, "a port-forward to it failed (the reason is in Radar's log). Try again, or set publicUrl") {
+		t.Error(body)
+	}
+}
+
 // client-go reports a tunnel open before the Pod is contacted, so a store that
 // listens only on its Pod's address is found out by the request.
 func TestVeleroSilentForwardIsFollowedByADirectAttempt(t *testing.T) {
@@ -438,9 +489,10 @@ func TestVeleroSilentForwardIsFollowedByADirectAttempt(t *testing.T) {
 	expectVeleroForwardsClosed(t, cluster)
 }
 
-// resolveToLoopback makes every name in this process resolve to 127.0.0.1, as a VPN or
-// an /etc/hosts entry would make a cluster name resolve on a laptop.
-func resolveToLoopback(t *testing.T) {
+// resolveNames answers a direct dial's name lookups: with 127.0.0.1, as a VPN
+// could make a cluster name resolve on a laptop, or as a name that does not
+// exist.
+func resolveNames(t *testing.T, exist bool) {
 	t.Helper()
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -460,7 +512,9 @@ func resolveToLoopback(t *testing.T) {
 			}
 			question := query.Questions[0]
 			answer := dnsmessage.Message{Header: dnsmessage.Header{ID: query.ID, Response: true, RecursionAvailable: true}, Questions: query.Questions}
-			if question.Type == dnsmessage.TypeA {
+			if !exist {
+				answer.RCode = dnsmessage.RCodeNameError
+			} else if question.Type == dnsmessage.TypeA {
 				answer.Answers = []dnsmessage.Resource{{
 					Header: dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET, TTL: 1},
 					Body:   &dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}},
@@ -471,9 +525,8 @@ func resolveToLoopback(t *testing.T) {
 			}
 		}
 	}()
-	old := net.DefaultResolver
-	t.Cleanup(func() { net.DefaultResolver = old })
-	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	t.Cleanup(func() { veleroStoreResolver = nil })
+	veleroStoreResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "udp", conn.LocalAddr().String())
 	}}
 }
@@ -487,7 +540,6 @@ func TestVeleroStoreThatResolvesHereNeedsNoForward(t *testing.T) {
 		"store has no Pod": func(c *veleroStoreCluster) { c.pods = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			resolveToLoopback(t)
 			store := veleroLogStore(t, nil)
 			_, port, _ := net.SplitHostPort(store.Listener.Addr().String())
 			cluster := forwardedCluster(store)
@@ -496,6 +548,7 @@ func TestVeleroStoreThatResolvesHereNeedsNoForward(t *testing.T) {
 			cluster.services["store/minio"] = storeService("minio", func(s *corev1.Service) { s.Spec.Ports[0].Port = int32(number) })
 			change(cluster)
 			cluster.start(t)
+			resolveNames(t, true)
 			if rec := readVeleroLog(t, Config{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "backed up") {
 				t.Errorf("%d %s", rec.Code, rec.Body)
 			}

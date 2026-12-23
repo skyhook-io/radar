@@ -344,14 +344,10 @@ func (s *Server) downloadVeleroRunArtifact(ctx context.Context, run veleroRun, a
 	return results, nil
 }
 
-// veleroFetchMessage turns a results-fetch failure into what the reader should
+// veleroArtifactFetchMessage turns a fetch failure into what the reader should
 // do about it. Each branch sends them somewhere different: the object store is
 // a different thing to check from the Velero controller, and a store that
 // answered with the wrong bytes is different again.
-func veleroFetchMessage(err error) string {
-	return veleroArtifactFetchMessage(err, "messages", "")
-}
-
 func veleroArtifactFetchMessage(err error, artifact, rawURL string) string {
 	link := "Velero returned a link to the " + artifact
 	address, orOwnAddress := veleroLinkWording(rawURL)
@@ -380,7 +376,7 @@ func veleroArtifactFetchMessage(err error, artifact, rawURL string) string {
 	case errors.Is(err, errStorageUnreachable):
 		return pointing + ", which did not answer. " + checkStore
 	case errors.Is(err, errStorageUntrusted):
-		return pointing + ", whose certificate Radar could not verify. It must be current, issued for that name and signed by an authority trusted where Radar runs. Radar does not use the storage location's caCert or insecureSkipTLSVerify."
+		return pointing + ", whose certificate Radar could not verify. It must be current, issued for that name and signed by an authority trusted where Radar runs; for a private one, add it to the trusted certificates there. Radar does not use the storage location's caCert or insecureSkipTLSVerify."
 	case errors.Is(err, errStoragePlainHTTP):
 		return "Velero's link to the " + artifact + " uses https, but the object store at " + address + " does not use TLS. Change that address to http in the storage location's config."
 	case errors.Is(err, errStorageInterrupted) && veleroTimedOut(err):
