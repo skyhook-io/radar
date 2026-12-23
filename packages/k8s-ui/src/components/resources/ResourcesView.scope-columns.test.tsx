@@ -5,7 +5,7 @@ import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ResourcesView } from './ResourcesView'
 import { KeyboardShortcutProvider } from '../../hooks/useKeyboardShortcuts'
-import type { APIResource } from '../../types'
+import type { APIResource, NodePodSumCoverage } from '../../types'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
@@ -17,18 +17,20 @@ const pod = (name: string, namespace: string, gpus = 0) => ({
   spec: { containers: [{ name: 'app', image: 'example', resources: gpus ? { limits: { 'nvidia.com/gpu': String(gpus) } } : {} }] },
   status: { phase: 'Running' },
 })
+const nodes: APIResource = { ...pods, kind: 'Node', name: 'nodes', namespaced: false }
 let root: ReturnType<typeof createRoot> | undefined
 let host: HTMLDivElement | undefined
 
 afterEach(() => { act(() => root?.unmount()); host?.remove(); root = undefined; host = undefined; localStorage.clear() })
 
-function render(namespaces: string[], items: any[]) {
+function render(namespaces: string[], items: any[], kind = pods, metrics = {}) {
   const view = <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 40 }}><KeyboardShortcutProvider><ResourcesView
     namespaces={namespaces}
-    apiResources={[pods]}
-    resourceCounts={{ Pod: items.length }}
-    selectedKindQuery={{ isLoading: false, data: items, resourceName: 'pods', group: '' }}
-    locationPathname="/resources/pods"
+    apiResources={[kind]}
+    resourceCounts={{ [kind.kind]: items.length }}
+    selectedKindQuery={{ isLoading: false, data: items, resourceName: kind.name, group: '' }}
+    {...metrics}
+    locationPathname={`/resources/${kind.name}`}
     locationSearch=""
     onNavigate={() => {}}
   /></KeyboardShortcutProvider></VirtuosoMockContext.Provider>
@@ -102,4 +104,48 @@ it('keeps a pin on the GPU column across a reload', () => {
     .find(input => input.closest('label, li, div')?.textContent?.trim().startsWith('Age'))!
   act(() => { ageToggle.click() })
   expect(JSON.parse(localStorage.getItem('radar-columns-pods')!).pinned).toContain('gpu')
+})
+
+const readable = { status: 'complete', scope: { type: 'all_namespaces' }, gaps: [] } as NodePodSumCoverage['podCoverage']
+const node = { apiVersion: 'v1', kind: 'Node', metadata: { name: 'n1', uid: 'n1' }, status: {} }
+const renderNodes = (certainty?: NodePodSumCoverage['certainty']) => render([], [node], nodes, {
+  topNodeMetrics: [{ name: 'n1', cpu: 1e9, memory: 0, cpuAllocatable: 4e9, memoryAllocatable: 0, ...(certainty === 'exact' || certainty === 'lower_bound' ? { cpuRequest: 3e9, memoryRequest: 0, podCount: 1 } : {}) }],
+  nodePodSumCoverage: certainty && { certainty, podCoverage: readable },
+})
+const headerMark = (key: string) => host!.querySelector(`th[data-column-key="${key}"] [role=note]`)?.textContent
+
+it('shows CPU requested by default while requests are known, and marks the CPU and Memory headings otherwise', () => {
+  renderNodes('exact')
+  expect(headerKeys()).toContain('cpuRequested')
+  expect(headerKeys()).not.toContain('memoryRequested')
+  expect([headerMark('cpu'), headerMark('memory')]).toEqual([undefined, undefined])
+  renderNodes('lower_bound')
+  expect(headerKeys()).toContain('cpuRequested')
+  expect([headerMark('cpu'), headerMark('memory')]).toEqual(['≥', '≥'])
+  for (const noRequests of ['unknown', undefined] as const) {
+    renderNodes(noRequests)
+    expect(headerKeys()).not.toContain('cpuRequested')
+    expect([headerMark('cpu'), headerMark('memory')]).toEqual(['?', '?'])
+  }
+})
+
+it('keeps CPU requested hidden once the user hides it', () => {
+  renderNodes('exact')
+  act(() => { host!.querySelector<HTMLButtonElement>('button[aria-label="Configure columns"]')!.click() })
+  const toggle = [...document.querySelectorAll<HTMLInputElement>('[role="region"] input[type="checkbox"]')]
+    .find(input => input.closest('label, li, div')?.textContent?.includes('CPU requested'))!
+  act(() => { toggle.click() })
+  renderNodes('lower_bound')
+  expect(headerKeys()).not.toContain('cpuRequested')
+  expect(JSON.parse(localStorage.getItem('radar-columns-nodes')!).hidden).toEqual(['cpuRequested'])
+})
+
+it('makes room for CPU requested by hiding Conditions before Pods', () => {
+  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1040)
+  try {
+    renderNodes('exact')
+    expect(headerKeys()).toEqual(['name', 'status', 'cpu', 'cpuRequested', 'memory', 'pods', 'age'])
+  } finally {
+    width.mockRestore()
+  }
 })

@@ -28,7 +28,7 @@ function opensOnFocus(cell: ReactNode, byKeyboard: boolean) {
   act(() => root.render(cell))
   const trigger = host.querySelector<HTMLElement>('[role=note]')!
   const matches = trigger.matches.bind(trigger)
-  trigger.matches = (selector: string) => (selector === ':focus-visible' ? byKeyboard : matches(selector))
+  trigger.matches = ((selector: string) => (selector === ':focus-visible' ? byKeyboard : matches(selector))) as typeof trigger.matches
   act(() => trigger.focus())
   act(() => { vi.advanceTimersByTime(1000) })
   return document.querySelector('[role=tooltip]') !== null

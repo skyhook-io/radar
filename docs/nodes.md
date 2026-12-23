@@ -173,14 +173,19 @@ array.
   no metrics-server sample keeps the bar and its marker, with usage as `–`. A
   lower bound draws no line and says "at least" in the tooltip. Both sort by the
   share of allocatable in use; a Node with no sample sorts below zero.
-- **CPU requested** and **Memory requested** are optional columns. Exact values
-  show and sort by the share of allocatable; lower bounds show `≥`, or "None in
-  scope" when no readable Pod requests any, and sort by amount; unknown shows `?`
-  with the reason and sorts below zero.
+- **CPU requested** shows by default while the Radar reports requests and any Pod
+  is readable, and stays hidden once a user hides it. **Memory requested** is off
+  by default. Exact values show and sort by the share of allocatable; lower bounds
+  show `≥`, or "None in scope" when no readable Pod requests any, and sort by
+  amount; unknown shows `?` with the reason and sorts below zero.
+- When the table is short of room, **Conditions** hides before **Pods**, because
+  **Status** marks the same problems.
 - **Pods** shows `≥` for a lower bound, "None in scope" when no Pod is readable,
   and `?` when Pods were not added up.
 - After a failed refresh the last figures stay and the CPU, Memory and requested
   tooltips say when they last loaded. After a 403 they go.
+- `≥` or `?` beside the **CPU** and **Memory** headings gives the reason when
+  requests are partial, unknown or old for the whole list.
 - Selecting a namespace does not change any of these. An older Radar has no limit
   of its own, so the list asks it only when no namespace is selected and the
   cluster has at most 50,000 Pods; until it is asked, the cells show `-`.

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { NodePodSumCoverage, TopNodeMetrics } from '../../types'
-import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
+import { NodePodsCell, NodeRequestedCell, NodeRequestsMark, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 
 const metrics: TopNodeMetrics = { name: 'n1', cpu: 1e9, memory: 1, podCount: 12, cpuRequest: 3e9, memoryRequest: 1, cpuAllocatable: 4e9, memoryAllocatable: 4 }
 const sums = (certainty: NodePodSumCoverage['certainty']): NodePodSumCoverage => ({
@@ -24,6 +24,19 @@ const usage = (m: TopNodeMetrics | undefined, state: NodeMetricsState) => render
 const requested = (m: TopNodeMetrics | undefined, state: NodeMetricsState) => renderToStaticMarkup(<NodeRequestedCell label="CPU" reading={read(m, state)} format={format} />)
 const pods = (podCount: number | undefined, state: NodeMetricsState) => renderToStaticMarkup(<NodePodsCell metrics={{ ...metrics, podCount }} max={110} state={state} />)
 const withoutPods: TopNodeMetrics = { ...metrics, podCount: undefined, cpuRequest: undefined, memoryRequest: undefined }
+
+describe('NodeRequestsMark', () => {
+  const mark = (state: NodeMetricsState, loaded = true) => renderToStaticMarkup(<NodeRequestsMark state={state} loaded={loaded} />)
+
+  it('says why requests are partial, unknown or old, and nothing otherwise', () => {
+    expect(mark(exact)).toBe('')
+    expect(mark({}, false)).toBe('')
+    expect(mark(partial)).toMatch(/aria-label="Requests are incomplete\. Pods .*">≥</)
+    expect(mark(unknown)).toMatch(/aria-label="[^"]*permissions[^"]*"[^>]*>\?</)
+    expect(mark({ ...exact, failure: 'Last refresh failed.' })).toMatch(/aria-label="Last refresh failed\.".*>\?</)
+    expect(mark({ failure: 'Radar could not load node metrics: refused' }, false)).toMatch(/aria-label="Radar could not load[^"]*"[^>]*>\?</)
+  })
+})
 
 describe('Nodes list usage bar', () => {
   it('marks exact requests, and caps an overcommitted node at the end of the bar', () => {

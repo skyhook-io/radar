@@ -56,7 +56,7 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
-import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
+import { NodePodsCell, NodeRequestedCell, NodeRequestsMark, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 import type { SelectedResource, APIResource, Capabilities } from '../../types'
 import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
 import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
@@ -870,13 +870,14 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'name', label: 'Name' },
     { key: 'status', label: 'Status', width: 'w-44' },
     { key: 'roles', label: 'Roles', width: 'w-28', tooltip: 'Node roles from node-role.kubernetes.io/* labels. A node with no role label shows as worker.', dropOrder: 1 },
-    { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable. Sorts by the share in use. The line on the bar marks what the Pods on the node request, across all namespaces. It is left out when Radar can\'t add up every Pod. To sort by requests, turn on CPU requested under Configure columns.' },
+    { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable. Sorts by the share in use. The line on the bar marks what the Pods on the node request, across all namespaces. It is left out when Radar can\'t add up every Pod. To sort by requests, use the CPU requested column.' },
     { key: 'cpuRequested', label: 'CPU requested', width: 'w-36', tooltip: 'CPU requested by the Pods on the node, across all namespaces you can read. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
     { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable. Sorts by the share in use. The line on the bar marks what the Pods on the node request, across all namespaces. It is left out when Radar can\'t add up every Pod. To sort by requests, turn on Memory requested under Configure columns.' },
     { key: 'memoryRequested', label: 'Memory requested', width: 'w-40', tooltip: 'Memory requested by the Pods on the node, across all namespaces you can read. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
-    { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods on the node that have not finished / allocatable, across all namespaces you can read', dropOrder: 4 },
+    { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods on the node that have not finished / allocatable, across all namespaces you can read', dropOrder: 5 },
     { key: 'gpu', label: 'GPUs', width: 'w-28', tooltip: 'Allocatable GPUs', defaultVisible: false },
-    { key: 'conditions', label: 'Conditions', width: 'w-40' },
+    // Drops before Pods: Status already marks the same problems.
+    { key: 'conditions', label: 'Conditions', width: 'w-40', dropOrder: 4 },
     { key: 'taints', label: 'Taints', width: 'w-24', dropOrder: 2 },
     { key: 'version', label: 'Version', width: 'w-28', dropOrder: 3 },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -3728,8 +3729,8 @@ function filterHostExtras(
   })
 }
 
-// Columns the data can show on its own (see gpuInData).
-const DATA_SHOWN_COLUMNS = new Set(['gpu'])
+// Columns the data can show on its own (see columnsInData).
+const DATA_SHOWN_COLUMNS = new Set(['gpu', 'cpuRequested'])
 
 // localStorage helpers for column settings
 const COLUMN_SETTINGS_PREFIX = 'radar-columns-'
@@ -4704,7 +4705,7 @@ export function ResourcesView({
         const savedOrder = sanitizeColumnOrder(saved.order)
         // Older settings reorder only columns after Name. Convert once to a full order.
         setColumnOrder(Array.isArray(saved.pinned) ? savedOrder : applyColumnOrder(effective, savedOrder).map(column => column.key))
-        // A pin on a column the data shows (GPU) is kept; the column may be on screen.
+        // A pin on a column the data shows (GPU, CPU requested) is kept; the column may be on screen.
         setPinnedColumns(sanitizePinnedColumns(saved.pinned).filter(key => restoredVisible.has(key) || DATA_SHOWN_COLUMNS.has(key)))
       }
     } else {
@@ -5728,13 +5729,18 @@ export function ResourcesView({
   // otherwise — a static default can't know whether the cluster, or the
   // namespaces picked, have any. The user's own choice wins either way: a
   // column they turned on stays, one they turned off stays off (hiddenColumns).
-  const gpuInData = useMemo(() => {
+  // CPU requested does the same while requests are known: an older Radar, or a
+  // user who can read no Pods, would get a column of question marks.
+  const requestsKnown = !!nodePodSumCoverage && nodePodSumCoverage.certainty !== 'unknown'
+  const columnsInData = useMemo(() => {
     const kindLower = selectedKind.name.toLowerCase()
     const rows = (resources as any[] | undefined) ?? []
-    if (kindLower === 'pods') return rows.some(r => hasPodGpuPresence(r))
-    if (kindLower === 'nodes') return rows.some(r => hasNodeGpuPresence(r))
-    return false
-  }, [resources, selectedKind.name])
+    const keys = new Set<string>()
+    if (kindLower === 'pods' && rows.some(r => hasPodGpuPresence(r))) keys.add('gpu')
+    if (kindLower === 'nodes' && rows.some(r => hasNodeGpuPresence(r))) keys.add('gpu')
+    if (kindLower === 'nodes' && requestsKnown) keys.add('cpuRequested')
+    return keys
+  }, [resources, selectedKind.name, requestsKnown])
 
   // Label/annotation keys present on the loaded rows — powers the
   // add-custom-column autocomplete so users don't type keys blind. Sampled
@@ -6560,12 +6566,10 @@ export function ResourcesView({
   // as soon as more than one namespace is in scope. Read from the pick, not
   // the rows, so it doesn't come and go as rows stream in.
   const singleNamespaceInScope = namespaces.length === 1
-  const dataShownColumns = useMemo(() => {
-    const shown = new Set<string>()
-    const kindLower = selectedKind.name.toLowerCase()
-    if (gpuInData && (kindLower === 'pods' || kindLower === 'nodes') && !hiddenColumns.has('gpu')) shown.add('gpu')
-    return shown
-  }, [gpuInData, selectedKind.name, hiddenColumns])
+  const dataShownColumns = useMemo(
+    () => new Set([...columnsInData].filter(key => !hiddenColumns.has(key))),
+    [columnsInData, hiddenColumns],
+  )
   // What the column picker shows as on: the saved choice, plus columns the data shows.
   const pickerVisibleColumns = useMemo(() => {
     if (!dataShownColumns.size) return visibleColumns
@@ -6602,7 +6606,7 @@ export function ResourcesView({
     // Turning a data-shown column back on while the data would show it just
     // lets the data decide again; only turning it on without such data makes
     // it a column the user keeps.
-    const keepShown = !shown && !(dataShown && gpuInData)
+    const keepShown = !shown && !columnsInData.has(colKey)
     setVisibleColumns(prev => {
       const next = new Set(prev)
       if (keepShown) next.add(colKey)
@@ -6618,7 +6622,7 @@ export function ResourcesView({
         return next
       })
     }
-  }, [pickerVisibleColumns, gpuInData])
+  }, [pickerVisibleColumns, columnsInData])
 
   // Automatic column widths (see column-sizing.ts for the rules). Content is
   // measured over every fetched item, not the filtered rows, so typing a search
@@ -7854,6 +7858,9 @@ export function ResourcesView({
                             </Tooltip>
                           ) : (
                             <HeaderLabel label={col.label} />
+                          )}
+                          {selectedKind.name.toLowerCase() === 'nodes' && (col.key === 'cpu' || col.key === 'memory') && (
+                            <NodeRequestsMark state={metricsLookup.nodeState} loaded={metricsLookup.nodes.size > 0} />
                           )}
                           {isSortable && (
                             <span className="text-theme-text-tertiary shrink-0">

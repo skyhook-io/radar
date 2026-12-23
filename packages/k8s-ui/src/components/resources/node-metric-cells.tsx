@@ -38,6 +38,7 @@ function sumsNote(sums: NodePodSumCoverage): string | undefined {
 const joinNotes = (...notes: (string | undefined)[]) => notes.filter(Boolean).join(' ')
 
 const NONE_IN_SCOPE = 'None in scope'
+const NO_REQUESTS: TopNodeMetrics = { name: '', cpu: 0, memory: 0, cpuAllocatable: 0, memoryAllocatable: 0, cpuRequest: 0, memoryRequest: 0 }
 
 const KIB = 1024
 const MIB = 1024 ** 2
@@ -116,6 +117,15 @@ export function nodeRequestedLabel({ requested, allocatable }: NodeReading, form
   if (!requested || requested.certainty === 'unknown') return null
   if (requested.certainty === 'lower_bound') return { usage: requested.value === 0 ? NONE_IN_SCOPE : `≥  ${format(requested.shown)}`, tag: '' }
   return { usage: formatExactRequestPercent(requested.value, allocatable) ?? '', tag: format(requested.value) }
+}
+
+/** Why requests are missing, partial or old for the whole list, beside the heading of a column that marks them. */
+export function NodeRequestsMark({ state, loaded }: { state: NodeMetricsState; loaded: boolean }) {
+  const { requested } = readNode(loaded ? NO_REQUESTS : undefined, 'cpu', state)
+  if (!requested?.note) return null
+  return requested.certainty === 'lower_bound'
+    ? <CertaintyGlyph certainty="lower_bound" title={`Requests are incomplete. ${requested.note}`} />
+    : <CertaintyGlyph certainty="unknown" title={requested.note} />
 }
 
 function Missing() {
