@@ -749,6 +749,27 @@ export function WorkloadView({
     [searchParams, setSearchParams, location.state],
   )
 
+  const drawerScopeKey = `${apiKind}|${namespace}|${name}|${rest.initialTab ?? 'detail'}`
+  const [drawerViewState, setDrawerViewState] = useState<{
+    scope: string
+    view: 'overview' | 'yaml' | 'spec'
+  }>(() => ({
+    scope: drawerScopeKey,
+    view: rest.initialTab === 'yaml' ? 'yaml' : 'overview',
+  }))
+  // The drawer reuses this view for the next resource and opens it on its first view.
+  if (drawerViewState.scope !== drawerScopeKey) {
+    setDrawerViewState({ scope: drawerScopeKey, view: rest.initialTab === 'yaml' ? 'yaml' : 'overview' })
+  }
+  const drawerView: 'overview' | 'yaml' | 'spec' =
+    drawerViewState.scope === drawerScopeKey
+      ? drawerViewState.view
+      : rest.initialTab === 'yaml'
+        ? 'yaml'
+        : 'overview'
+  const overviewVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
+  const showsHPA = (apiKind === 'horizontalpodautoscalers' || apiKind === 'hpas') && (!rest.group || rest.group === 'autoscaling')
+
   // Fetch resource with relationships
   const {
     data: resourceResponse,
@@ -758,6 +779,10 @@ export function WorkloadView({
     refetch: refetchResource,
   } = useResourceWithRelationships<any>(apiKind, namespace, name, rest.group, {
     pollPendingOwnership: rest.active !== false,
+    // An HPA is compared with its target's newest pod, and a new or resized pod
+    // sends no event for the HPA. The controller itself checks every 15s. Not
+    // in the YAML view, where new text would close a search.
+    refetchInterval: showsHPA && overviewVisible && rest.active !== false ? 15_000 : undefined,
   })
   const resource = resourceResponse?.resource
   const relationships = resourceResponse?.relationships
@@ -1419,20 +1444,6 @@ export function WorkloadView({
     [],
   )
 
-  const drawerScopeKey = `${apiKind}|${namespace}|${name}|${rest.initialTab ?? 'detail'}`
-  const [drawerViewState, setDrawerViewState] = useState<{
-    scope: string
-    view: 'overview' | 'yaml' | 'spec'
-  }>(() => ({
-    scope: drawerScopeKey,
-    view: rest.initialTab === 'yaml' ? 'yaml' : 'overview',
-  }))
-  const drawerView: 'overview' | 'yaml' | 'spec' =
-    drawerViewState.scope === drawerScopeKey
-      ? drawerViewState.view
-      : rest.initialTab === 'yaml'
-        ? 'yaml'
-        : 'overview'
   const handleDrawerViewChange = useCallback(
     (view: 'overview' | 'yaml' | 'spec') => {
       setDrawerViewState({ scope: drawerScopeKey, view })
@@ -1443,13 +1454,12 @@ export function WorkloadView({
   const supportsWorkloadPods = ['deployments', 'statefulsets', 'daemonsets', 'rollouts'].includes(apiKind)
   const workloadPodsQuery = useWorkloadPods(supportsWorkloadPods ? apiKind : '', namespace, name)
   const workloadSourceSupported = Boolean(namespace) && supportsWorkloadSource(apiKind, effectiveGroup)
-  const workloadSourceVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
   const workloadSourceEnabled =
     workloadSourceSupported &&
     Boolean(resource) &&
     rest.active !== false &&
     !isNotFoundError(resourceError) &&
-    workloadSourceVisible
+    overviewVisible
   const workloadSourceUid =
     typeof resource?.metadata?.uid === 'string' && resource.metadata.uid ? resource.metadata.uid : undefined
   const workloadSourceQuery = useWorkloadSource(
