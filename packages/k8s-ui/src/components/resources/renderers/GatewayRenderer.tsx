@@ -1,7 +1,7 @@
 import { Globe } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
-import { gatewayListenerSetsText } from '../resource-utils-gateway'
+import { failingListeners, gatewayListenerSetsText } from '../resource-utils-gateway'
 import { ConditionBadge, FailingListenersBanner, GatewayListeners } from './GatewayListeners'
 
 interface GatewayRendererProps {
@@ -18,8 +18,11 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
 
   const acceptedCond = conditions.find((c: any) => c.type === 'Accepted')
   const programmedCond = conditions.find((c: any) => c.type === 'Programmed')
-  const isNotAccepted = acceptedCond?.status === 'False'
-  const isNotProgrammed = programmedCond?.status === 'False'
+  // The failing-listeners banner names the cause that this reason only points at.
+  const listenersFailing = failingListeners(data).length > 0
+  const hasOwnCause = (condition: any) => condition?.status === 'False' && !(listenersFailing && condition.reason === 'ListenersNotValid')
+  const isNotAccepted = hasOwnCause(acceptedCond)
+  const isNotProgrammed = hasOwnCause(programmedCond)
 
   // Merge spec and status addresses for display
   const allAddresses = statusAddresses.length > 0 ? statusAddresses : specAddresses

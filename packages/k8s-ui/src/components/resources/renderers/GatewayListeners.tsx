@@ -2,10 +2,11 @@ import { Radio, Lock } from 'lucide-react'
 import { clsx } from 'clsx'
 import type { ResourceRef } from '../../../types'
 import { BADGE_INACTIVE } from '../../../utils/badge-colors'
+import { staleConditionsNote } from '../../../utils/condition-generation'
 import { gatewayCertificateResourceRef } from '../../../utils/gateway-references'
 import { Badge } from '../../ui/Badge'
 import { toneTextClass } from '../../ui/status-tone'
-import { AlertBanner, ResourceRefBadge, Section } from '../../ui/drawer-components'
+import { AlertBanner, LabelSelectorDisplay, ResourceRefBadge, Section } from '../../ui/drawer-components'
 import { allowedNamespacesText, failingListeners, isListenerFailing, listenerProblems, problemLine } from '../resource-utils-gateway'
 
 type Navigate = (ref: ResourceRef) => void
@@ -34,6 +35,8 @@ export function FailingListenersBanner({ data }: { data: any }) {
   const failing = failingListeners(data)
   const total = (data.spec?.listeners || []).length
   if (failing.length === 0) return null
+  const failed = failing.flatMap(l => l.conditions).filter((c: any) => c.status === (c.type === 'Conflicted' ? 'True' : 'False'))
+  const stale = staleConditionsNote(failed, data.metadata?.generation)
   return (
     <AlertBanner
       variant={failing.length < total ? 'warning' : 'error'}
@@ -44,6 +47,7 @@ export function FailingListenersBanner({ data }: { data: any }) {
       {failing.length > MAX_LISTED_FAILURES && (
         <p className="mt-1 text-xs text-theme-text-secondary">+{failing.length - MAX_LISTED_FAILURES} more, each on its card below.</p>
       )}
+      {stale && <p className="mt-1 text-xs text-theme-text-secondary">{stale}</p>}
     </AlertBanner>
   )
 }
@@ -146,6 +150,8 @@ function ListenerCard({ listener, status, namespace, onNavigate }: { listener: a
           <div>
             <span className="text-theme-text-tertiary">Allowed Routes: </span>
             <span>{allowedNamespacesText(listener.allowedRoutes.namespaces?.from || 'Same')}</span>
+            {listener.allowedRoutes.namespaces?.from === 'Selector' && listener.allowedRoutes.namespaces.selector && <> <LabelSelectorDisplay selector={listener.allowedRoutes.namespaces.selector} emptyText="(all)" inline /></>}
+            {listener.allowedRoutes.kinds?.length > 0 && <span>, only {listener.allowedRoutes.kinds.map((k: any) => k.kind).join(', ')}</span>}
           </div>
         )}
 

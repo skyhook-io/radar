@@ -58,7 +58,29 @@ describe('listener cards on a Gateway', () => {
     expect(text.includes('attached')).toBe(expected.includes('attached'))
   })
 
-  it('leaves a healthy Gateway as it was', () => {
+  it('shows one banner when the failing listeners are why the Gateway failed', () => {
+    const invalid = ['Accepted', 'Programmed'].map(type => cond(type, 'False', 'ListenersNotValid', 'No Accepted Listeners'))
+    const page = (conditions: any[]) => render(<GatewayRenderer data={{ ...gateway, spec: { listeners: [https] }, status: { conditions, listeners: [deadStatus] } }} />)
+    const text = page(invalid)
+    expect(text).toContain('1 of 1 listeners failinghttps: InvalidCertificateRef')
+    expect(text).not.toContain('Gateway Not Accepted')
+    expect(text).not.toContain('Gateway Not Programmed')
+    expect(page([cond('Programmed', 'False', 'AddressNotAssigned', 'no address')])).toContain('Gateway Not ProgrammedAddressNotAssigned: no address')
+  })
+
+  it('says when a listener failure was reported for an older spec', () => {
+    const page = (generation: number) => render(<GatewayRenderer data={{ ...gateway, metadata: { ...gateway.metadata, generation }, spec: { listeners: [http, https] }, status: { listeners: [workingStatus, deadStatus] } }} />)
+    expect(page(2)).toContain('Reported for an earlier version of this object (generation 1, now 2).')
+    expect(page(1)).not.toContain('Reported for an earlier version')
+  })
+
+  it('names the namespaces and route kinds a listener allows', () => {
+    const allowedRoutes = { namespaces: { from: 'Selector', selector: { matchLabels: { team: 'shop' } } }, kinds: [{ kind: 'HTTPRoute' }, { kind: 'GRPCRoute' }] }
+    const text = render(<GatewayRenderer data={{ ...gateway, spec: { listeners: [{ ...http, allowedRoutes }] } }} />)
+    expect(text).toContain('Selected namespaces team=shop, only HTTPRoute, GRPCRoute')
+  })
+
+  it('shows no failure on a healthy Gateway', () => {
     const text = render(<GatewayRenderer data={{ ...gateway, spec: { listeners: [http] }, status: { listeners: [workingStatus] } }} />)
     expect(text).toContain('Listeners (1)')
     expect(text).not.toContain('failing')
