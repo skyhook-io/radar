@@ -87,12 +87,15 @@ export function VeleroRunLog({ kind, namespace, name }: RunProps) {
   const desktopDownload = useDesktopBlobDownload()
   const { showSuccess } = useToast()
   const download = useMutation({
-    mutationFn: () => guard(() => fetchVeleroRunLogFile(kind, namespace, name)),
-    onSuccess: (file) => {
+    // A paused request would run after the browser is back online, maybe on
+    // another cluster. The file is saved here, not returned, because a
+    // mutation's result stays in memory after the tab closes.
+    networkMode: 'always',
+    mutationFn: () => guard(async () => {
       const filename = veleroRunLogFilename(kind, name)
-      triggerBlobDownload(file, filename, desktopDownload)
+      triggerBlobDownload(await fetchVeleroRunLogFile(kind, namespace, name), filename, desktopDownload)
       if (!desktopDownload) showSuccess('Log download started', `Saving ${filename}. Check your browser Downloads.`)
-    },
+    }),
     meta: { errorMessage: 'Could not download the log' },
   })
   // Every filter is its own request, so this remembers that the log has lines
@@ -112,7 +115,7 @@ export function VeleroRunLog({ kind, namespace, name }: RunProps) {
       <input aria-label="Search log" placeholder="Search log text" className={inputClass} value={text} onChange={(e) => setText(e.target.value)} />
       <button type="submit" className="btn-secondary px-3 py-1.5 text-sm">Search</button>
       <label className="flex items-center gap-2 text-sm text-theme-text-secondary"><input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} />Wrap lines</label>
-      {downloadable && <Tooltip content="Saves the log without this tab’s filters or line limit, with the same secrets hidden.">
+      {downloadable && <Tooltip content="Saves the log without this tab’s filters or line limit. It hides the same secrets as this tab.">
         <button type="button" disabled={download.isPending} className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-sm" onClick={() => download.mutate()}>
           <Download aria-hidden="true" className="h-4 w-4" />{download.isPending ? 'Downloading…' : 'Download log'}
         </button>

@@ -521,6 +521,13 @@ func TestVeleroArtifactsSharedListenerRejectsCrossSite(t *testing.T) {
 // answering for the object storage.
 func postVeleroLog(t *testing.T, path string, store http.HandlerFunc) *httptest.ResponseRecorder {
 	t.Helper()
+	rec := httptest.NewRecorder()
+	serveVeleroLog(t, store)(rec, path)
+	return rec
+}
+
+func serveVeleroLog(t *testing.T, store http.HandlerFunc) func(w http.ResponseWriter, path string) {
+	t.Helper()
 	storage := httptest.NewServer(store)
 	t.Cleanup(storage.Close)
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{downloadRequestGVR: "DownloadRequestList"})
@@ -539,9 +546,9 @@ func postVeleroLog(t *testing.T, path string, store http.HandlerFunc) *httptest.
 	t.Cleanup(k8s.SetTestLocalMode())
 	srv := New(Config{DevMode: true, ListenAddress: "localhost"})
 	t.Cleanup(srv.Stop)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://localhost/api/velero/"+path, nil))
-	return rec
+	return func(w http.ResponseWriter, path string) {
+		srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://localhost/api/velero/"+path, nil))
+	}
 }
 
 func storedLog(t *testing.T, body string) http.HandlerFunc {
@@ -686,6 +693,44 @@ func TestVeleroLogDownloadNeverSendsAShortFile(t *testing.T) {
 				t.Fatalf("status %d, Content-Disposition %q", rec.Code, rec.Header().Get("Content-Disposition"))
 			}
 		})
+	}
+}
+
+func TestVeleroLogDownloadsAreBounded(t *testing.T) {
+	saved := veleroLogFileSendDeadline
+	veleroLogFileSendDeadline = 200 * time.Millisecond
+	t.Cleanup(func() { veleroLogFileSendDeadline = saved })
+	reads := 0
+	stored := storedLog(t, "level=info msg=ok\n")
+	serve := serveVeleroLog(t, func(w http.ResponseWriter, r *http.Request) { reads++; stored(w, r) })
+	const path = "backups/velero/nightly/log/download"
+
+	for range cap(veleroLogFileSlots) {
+		veleroLogFileSlots <- struct{}{}
+	}
+	busy := httptest.NewRecorder()
+	serve(busy, path)
+	for range cap(veleroLogFileSlots) {
+		<-veleroLogFileSlots
+	}
+	if busy.Code != http.StatusConflict || !strings.Contains(busy.Body.String(), "already preparing several Velero logs") || reads != 0 {
+		t.Fatalf("with every slot taken: %d %s, %d reads of the store", busy.Code, busy.Body, reads)
+	}
+
+	stalled := &stalledWriter{header: http.Header{}}
+	done := make(chan struct{})
+	go func() { serve(stalled, path); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a client that stopped reading kept its download running")
+	}
+	if stalled.deadline.IsZero() || len(veleroLogFileSlots) != 0 {
+		t.Fatalf("deadline %v, %d slots still taken", stalled.deadline, len(veleroLogFileSlots))
+	}
+	next := httptest.NewRecorder()
+	if serve(next, path); next.Code != http.StatusOK {
+		t.Fatalf("the next download: %d %s", next.Code, next.Body)
 	}
 }
 

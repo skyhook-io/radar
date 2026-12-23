@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { guardRadarFeature, type RadarFeature, type RadarFeatureSupport } from '../../api/radarFeatures'
 import type { VeleroRunContentsResponse, VeleroRunLogResponse } from '../../api/velero'
@@ -323,6 +323,21 @@ describe('Download log', () => {
     expect(saved[0].file).toBe(name)
     expect(await saved[0].blob.text()).toBe('level=info msg=everything\n')
     expect(document.body.textContent).toContain(`Saving ${name}. Check your browser Downloads.`)
+    expect(client.getMutationCache().getAll().at(-1)!.state).toMatchObject({ status: 'success', data: undefined })
+  })
+
+  it('fails at once while the browser is offline, instead of saving later', async () => {
+    await open()
+    onlineManager.setOnline(false)
+    try {
+      state.download.mockRejectedValue(new TypeError('Failed to fetch'))
+      await act(async () => downloadButton().click())
+      await settle(() => client.getMutationCache().getAll().at(-1)?.state.status === 'error')
+      expect(downloadButton().disabled).toBe(false)
+    } finally {
+      onlineManager.setOnline(true)
+    }
+    expect(state.download).toHaveBeenCalledTimes(1)
   })
 
   it('is disabled while the file is on its way', async () => {

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	kgzip "github.com/klauspost/compress/gzip"
 	"github.com/skyhook-io/radar/internal/podlogs"
@@ -483,12 +484,27 @@ func decodeVeleroLogFile(reader io.Reader) (any, error) {
 	return file, nil
 }
 
+// veleroLogFileSlots bounds how many log files this Radar holds in memory at a
+// time. The server has no WriteTimeout: without a deadline of its own, a client
+// that stops reading would keep its slot.
+var (
+	veleroLogFileSlots        = make(chan struct{}, 4)
+	veleroLogFileSendDeadline = 2 * time.Minute
+)
+
 // handleVeleroRunLogDownload saves a run's whole log, whatever the tab's
 // filters, with the same secrets hidden. The file is complete before any of it
 // is sent, so a failure is an error the page can show and never a short file.
 func (s *Server) handleVeleroRunLogDownload(w http.ResponseWriter, r *http.Request) {
 	run, ok := s.openVeleroRun(w, r, "log")
 	if !ok {
+		return
+	}
+	select {
+	case veleroLogFileSlots <- struct{}{}:
+		defer func() { <-veleroLogFileSlots }()
+	default:
+		s.writeError(w, http.StatusConflict, "This Radar is already preparing several Velero logs. Try again in a moment.")
 		return
 	}
 	result, failure := s.downloadVeleroRunArtifact(r.Context(), run, "log", "Log", maxVeleroCompressedBytes, maxVeleroDecodedBytes, decodeVeleroLogFile)
@@ -502,6 +518,9 @@ func (s *Server) handleVeleroRunLogDownload(w http.ResponseWriter, r *http.Reque
 		log.Printf("[velero] Failed to reopen the log of %s %s/%s: %v", run.kind, sanitizeForLog(run.namespace), sanitizeForLog(run.name), err)
 		s.writeError(w, http.StatusInternalServerError, "could not prepare the log file")
 		return
+	}
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(veleroLogFileSendDeadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		log.Printf("[velero] Failed to set the log file's write deadline: %v", err)
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "velero-"+strings.ToLower(run.kind)+"-"+run.name+".log"))
