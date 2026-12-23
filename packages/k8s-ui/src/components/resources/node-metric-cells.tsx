@@ -125,7 +125,7 @@ export function nodeRequestsMark(state: NodeMetricsState, loaded: boolean): { ce
   if (!requested?.note) return undefined
   if (state.failure) return { certainty: 'unknown', title: joinNotes(state.failure, olderRadar ? OLDER_RADAR_NOTE : state.sums && sumsNote(state.sums)) }
   return requested.certainty === 'lower_bound'
-    ? { certainty: 'lower_bound', title: `Requests are incomplete. ${requested.note}` }
+    ? { certainty: 'lower_bound', title: `These figures are incomplete. ${requested.note}` }
     : { certainty: 'unknown', title: requested.note }
 }
 
@@ -133,7 +133,7 @@ function Missing() {
   return <span className="text-sm text-theme-text-tertiary">-</span>
 }
 
-function NoneInScope({ of, note }: { of: string; note?: string }) {
+export function NoneInScope({ of, note }: { of: string; note?: string }) {
   const title = `${of}: none observed in scope. ${note ?? ''}`
   return (
     <WithTooltip tip={title}>

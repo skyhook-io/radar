@@ -122,13 +122,14 @@ it('shows CPU requested by default while requests are known, and marks the headi
   expect([headerMark('cpu'), headerMark('memory')]).toEqual([undefined, undefined])
   renderNodes('lower_bound')
   expect(headerKeys()).toContain('cpuRequested')
-  expect([headerMark('cpu'), headerMark('cpuRequested'), headerMark('memory')]).toEqual([undefined, '≥', '≥'])
+  expect(['cpu', 'cpuRequested', 'memory', 'pods'].map(headerMark)).toEqual([undefined, '≥', undefined, '≥'])
   renderNodes('lower_bound', 'Last refresh failed.')
-  expect([headerMark('cpu'), headerMark('cpuRequested'), headerMark('memory')]).toEqual(['?', '?', '?'])
+  expect(['cpu', 'cpuRequested', 'memory', 'pods'].map(headerMark)).toEqual(['?', '?', '?', '?'])
   for (const noRequests of ['unknown', undefined] as const) {
     renderNodes(noRequests)
     expect(headerKeys()).not.toContain('cpuRequested')
-    expect([headerMark('cpu'), headerMark('memory')]).toEqual(['?', '?'])
+    // An older Radar's Pod counts are the cluster's own, not partial.
+    expect(['cpu', 'memory', 'pods'].map(headerMark)).toEqual(['?', '?', noRequests && '?'])
   }
 })
 

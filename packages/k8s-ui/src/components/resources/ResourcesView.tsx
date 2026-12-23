@@ -6790,20 +6790,23 @@ export function ResourcesView({
     for (const [key, values] of Object.entries(columnFilters)) if (values?.length) keys.add(key)
     return keys
   }, [keptColumns, pinnedColumns, allColumns, fixedLeadingCount, effectiveSortColumn, openColumnFilter, columnFilters])
-  // The requests mark goes on the requested column where it shows, otherwise on
-  // the usage column, whose bars mark requests. Old figures are old in both.
-  const marksRequests = !!requestsMark
-  const marksUsage = !!metricsLookup.nodeState.failure
+  // ≥ goes only on headings whose figures are partial. ? also goes on a usage
+  // heading whose bars lack their requests line when no requested column shows,
+  // and on every heading once the figures are old.
+  const markCertainty = requestsMark?.certainty
+  const figuresFailed = !!metricsLookup.nodeState.failure
+  const podsCovered = !!nodePodSumCoverage
   const markedHeadings = useMemo(() => {
     const keys = new Set<string>()
-    if (!marksRequests) return keys
+    if (!markCertainty) return keys
+    if (podsCovered || figuresFailed) keys.add('pods')
     for (const [usage, requested] of [['cpu', 'cpuRequested'], ['memory', 'memoryRequested']]) {
       const shown = columns.some(column => column.key === requested)
       if (shown) keys.add(requested)
-      if (!shown || marksUsage) keys.add(usage)
+      if (figuresFailed || (!shown && markCertainty === 'unknown')) keys.add(usage)
     }
     return keys
-  }, [marksRequests, marksUsage, columns])
+  }, [markCertainty, figuresFailed, podsCovered, columns])
   const availableWidth = tableViewportWidth - leadingPinWidth
   // Held widths only carry over while nothing but the data changed.
   const layoutSignature = [datasetIdentity, availableWidth, columns.map(c => `${c.key}=${columnWidths[c.key] ?? ''}`).join(',')].join('\u0000')

@@ -482,6 +482,7 @@ describe('NodeRenderer allocated extended resources', () => {
       />,
     )
     expect(partialZeroHtml).toContain('None in scope')
+    expect(partialZeroHtml).not.toContain('≥')
     expect(partialZeroHtml).toContain('CPU requested: none observed in scope. Pods in 2 namespaces aren&#x27;t visible to you.')
     expect(partialZeroHtml).toContain('Memory requested: none observed in scope. Pods in 2 namespaces aren&#x27;t visible to you.')
     expect(partialZeroHtml).not.toContain('>0 cores<')

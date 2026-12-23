@@ -119,3 +119,12 @@ it('says when figures are old, and drops them when a refresh is refused, until o
   await refresh()
   expect(table).toMatchObject(loaded)
 })
+
+it('drops the figures when the Radar loses the feature while the page is open', async () => {
+  await openNodes({ topNodesCoverage: true }, 9, ['team-a'])
+  expect(table).toMatchObject({ topNodeMetrics: answer.nodes, nodePodSumCoverage: { certainty: 'exact' } })
+  await openNodes({}, 9, ['team-a'])
+  await act(async () => { await client.invalidateQueries({ queryKey: ['capabilities'] }) })
+  await settle()
+  expect(table).toMatchObject({ topNodeMetrics: undefined, nodePodSumCoverage: undefined, nodeMetricsFailure: undefined })
+})

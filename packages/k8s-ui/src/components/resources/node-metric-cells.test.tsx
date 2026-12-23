@@ -35,10 +35,10 @@ describe('nodeRequestsMark', () => {
   it('says why requests are partial, unknown or old, and nothing otherwise', () => {
     expect(nodeRequestsMark(exact, true)).toBeUndefined()
     expect(nodeRequestsMark({}, false)).toBeUndefined()
-    expect(nodeRequestsMark(partial, true)).toEqual({ certainty: 'lower_bound', title: 'Requests are incomplete. Counts only Pods in the 4 namespaces you can read.' })
+    expect(nodeRequestsMark(partial, true)).toEqual({ certainty: 'lower_bound', title: 'These figures are incomplete. Requests and Pod counts cover only the 4 namespaces you can read.' })
     expect(nodeRequestsMark(unknown, true)).toEqual({ certainty: 'unknown', title: expect.stringContaining('permissions') })
     expect(nodeRequestsMark({ ...exact, failure: 'Last refresh failed.' }, true)).toEqual({ certainty: 'unknown', title: 'Last refresh failed.' })
-    expect(nodeRequestsMark({ ...partial, failure: 'Last refresh failed.' }, true)).toEqual({ certainty: 'unknown', title: 'Last refresh failed. Counts only Pods in the 4 namespaces you can read.' })
+    expect(nodeRequestsMark({ ...partial, failure: 'Last refresh failed.' }, true)).toEqual({ certainty: 'unknown', title: 'Last refresh failed. Requests and Pod counts cover only the 4 namespaces you can read.' })
     expect(nodeRequestsMark({ failure: 'Last refresh failed.' }, true)).toEqual({ certainty: 'unknown', title: expect.stringMatching(/^Last refresh failed\. This cluster's Radar is too old /) })
     expect(nodeRequestsMark({ failure: 'Radar could not load node metrics.' }, false)).toEqual({ certainty: 'unknown', title: 'Radar could not load node metrics.' })
   })
@@ -46,7 +46,7 @@ describe('nodeRequestsMark', () => {
 
 it('does not blame the user alone when Radar collects fewer namespaces than they can read', () => {
   const both: NodeMetricsState = { sums: { ...partial.sums!, podCoverage: { ...partial.sums!.podCoverage, narrowedBy: ['user_access', 'namespace_collection'] } } }
-  expect(nodeRequestsMark(both, true)?.title).toBe('Requests are incomplete. Counts only Pods in the 4 namespaces that you can read and Radar collects.')
+  expect(nodeRequestsMark(both, true)?.title).toBe('These figures are incomplete. Requests and Pod counts cover only the 4 namespaces that you can read and Radar collects.')
 })
 
 describe('Nodes list usage bar', () => {
@@ -134,7 +134,7 @@ describe('requested column', () => {
   it("shows None in scope, not a bound of zero, when no readable Pod requests any", () => {
     const none = { ...metrics, cpuRequest: 0 }
     expect(requested(none, partial)).toContain('>None in scope</span>')
-    expect(requested(none, partial)).toContain('Counts only Pods in the 4 namespaces you can read.')
+    expect(requested(none, partial)).toContain('Requests and Pod counts cover only the 4 namespaces you can read.')
     expect(requested(none, partial)).not.toMatch(/≥|0m/)
     expect(usage(none, partial)).not.toContain('at least')
     expect(nodeRequestedLabel(read(none, partial), format)).toEqual({ usage: 'None in scope', tag: '' })
@@ -147,7 +147,7 @@ describe('requested column', () => {
       expect(read(metrics, { ...state, failure: stale }).requested?.note).toContain(stale)
       expect(read(metrics, state).requested?.note ?? '').not.toContain(stale)
     }
-    expect(read(metrics, { ...partial, failure: stale }).requested?.note).toContain('Counts only Pods in the 4 namespaces you can read.')
+    expect(read(metrics, { ...partial, failure: stale }).requested?.note).toContain('Requests and Pod counts cover only the 4 namespaces you can read.')
     expect(requested(metrics, { ...exact, failure: stale })).toContain('75%')
   })
 
@@ -184,7 +184,7 @@ describe('Pods cell', () => {
   it('gives only the failure as the reason for a node the last answer did not have', () => {
     const html = renderToStaticMarkup(<NodePodsCell metrics={undefined} max={110} state={{ ...partial, failure: 'Last refresh failed.' }} />)
     expect(html).toContain('Pods: unavailable. Last refresh failed.')
-    expect(html).not.toContain('Counts only Pods in the 4 namespaces you can read.')
+    expect(html).not.toContain('Requests and Pod counts cover only the 4 namespaces you can read.')
     expect(renderToStaticMarkup(<NodePodsCell metrics={undefined} max={110} state={unknown} />)).toContain('permissions')
   })
 

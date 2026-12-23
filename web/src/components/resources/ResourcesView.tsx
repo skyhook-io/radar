@@ -337,13 +337,15 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
 
   // Metrics
   const { data: topPodMetrics } = useTopPodMetrics({ enabled: topPodMetricsEnabled, namespaces })
-  const topNodes = useTopNodeMetrics({ enabled: topNodeMetricsEnabled, podSums: viewingNodes })
-  const topNodesFailure = topNodes.data
+  const topNodesRead = useTopNodeMetrics({ enabled: topNodeMetricsEnabled, podSums: viewingNodes })
+  // A read that stopped, because the Radar lost the feature it needs, keeps figures that never update.
+  const topNodes = topNodeMetricsEnabled ? topNodesRead : undefined
+  const topNodesFailure = topNodes?.data
     ? topNodes.data.refused
-    : topNodes.isError && !isStillLoadingError(topNodes.error) ? topNodes.error.message : undefined
+    : topNodes?.isError && !isStillLoadingError(topNodes.error) ? topNodes.error.message : undefined
   const nodeMetricsFailure = topNodesFailure
     ? `Radar could not load node metrics: ${topNodesFailure}`
-    : topNodes.isRefetchError
+    : topNodes?.isRefetchError
       ? `Last refresh failed. Figures last loaded at ${formatBoundaryTime(topNodes.dataUpdatedAt)}.`
       : undefined
 
@@ -463,8 +465,8 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       onSelectedKindChange={setSelectedKind}
       sidebarCategoryWorkspaces={sidebarCategoryWorkspaces}
       topPodMetrics={topPodMetrics}
-      topNodeMetrics={topNodes.data?.nodes}
-      nodePodSumCoverage={topNodes.data?.sumCoverage}
+      topNodeMetrics={topNodes?.data?.nodes}
+      nodePodSumCoverage={topNodes?.data?.sumCoverage}
       nodeMetricsFailure={nodeMetricsFailure}
       certExpiry={certExpiry}
       storeProviders={storeProviders}

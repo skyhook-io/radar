@@ -29,6 +29,7 @@ import type { DrainPlan } from '../../shared/DrainPlanDialog'
 import type { MetricsDataPoint, NodeAllocatedResources } from '../../../types/core'
 import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
+import { NoneInScope } from '../node-metric-cells'
 import { NodeGPUTelemetryStrip, type GPUTelemetryInput, type NodeGPUAdvisoryInput } from '../GPUTelemetryStrip'
 
 function trimTrailingPeriods(value: string): string {
@@ -357,13 +358,9 @@ function NodePodsCapacityCard({
     const podsNum = rawPods !== undefined ? parseQuantityToNumber(rawPods) : 0
     const coverageDetail = describeNodePodCoverage(allocated.certainty, allocated.podCoverage)
     if (!Number.isFinite(podsNum) || podsNum <= 0) {
-      const zeroBoundTitle = `Pods scheduled: none observed in scope. ${coverageDetail}`
       body = (
         <div>
-          <div className="inline-flex items-center gap-1 text-sm font-semibold text-theme-text-secondary tabular-nums">
-            <CertaintyGlyph certainty="lower_bound" title={zeroBoundTitle} />
-            <span>None in scope</span>
-          </div>
+          <NoneInScope of="Pods scheduled" note={coverageDetail} />
           <div className="text-[11px] text-theme-text-tertiary">{podsAllocFmt} alloc</div>
         </div>
       )
@@ -482,15 +479,7 @@ function NodeCapacityRequestedRow({
     const rawRequested = allocated.requests[resourceKey] ?? '0'
     const reqVal = parseValue(rawRequested)
     if (!Number.isFinite(reqVal) || reqVal <= 0) {
-      const zeroBoundTitle = coverageDetail
-        ? `${resourceLabel} requested: none observed in scope. ${coverageDetail}`
-        : `${resourceLabel} requested: none observed in scope.`
-      valueNode = (
-        <span className="inline-flex items-center gap-1 text-theme-text-secondary">
-          <CertaintyGlyph certainty="lower_bound" title={zeroBoundTitle} />
-          <span>None in scope</span>
-        </span>
-      )
+      valueNode = <NoneInScope of={`${resourceLabel} requested`} note={coverageDetail} />
     } else {
       const lowerFmt = formatLowerBound(rawRequested)
       const lowerBoundTitle = coverageDetail

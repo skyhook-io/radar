@@ -185,10 +185,11 @@ array.
   and `?` when Pods were not added up.
 - After a failed refresh the last figures stay and the CPU, Memory and requested
   tooltips say when they last loaded. After a 403 they go.
-- `≥` or `?` beside a heading gives the reason when requests are partial or
-  unknown for the whole list: on **CPU requested** and **Memory requested** where
-  they show, otherwise on **CPU** and **Memory**. After a failed refresh all of
-  these show `?`, because usage is old too.
+- `≥` or `?` beside a heading gives the reason when its figures are partial or
+  unknown for the whole list: **CPU requested**, **Memory requested** and
+  **Pods**. When requests are unknown and a requested column does not show, `?`
+  is on **CPU** or **Memory**, whose bars then have no line. After a failed
+  refresh all of these show `?`, because usage is old too.
 - Selecting a namespace does not change any of these. An older Radar has no limit
   of its own, so the list asks it only when no namespace is selected and the
   cluster has at most 50,000 Pods; until it is asked, the cells show `-`.
