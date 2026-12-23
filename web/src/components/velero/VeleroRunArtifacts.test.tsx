@@ -3,23 +3,35 @@ import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { guardRadarFeature, type RadarFeatureSupport } from '../../api/radarFeatures'
+import { guardRadarFeature, type RadarFeature, type RadarFeatureSupport } from '../../api/radarFeatures'
 import type { VeleroRunContentsResponse, VeleroRunLogResponse } from '../../api/velero'
 
 const state = vi.hoisted(() => ({
   support: 'supported' as RadarFeatureSupport,
+  downloadSupport: 'supported' as RadarFeatureSupport,
   fetch: vi.fn(),
+  download: vi.fn(),
 }))
+const { isDesktopApp, desktopSaveBlob } = vi.hoisted(() => ({ isDesktopApp: vi.fn(), desktopSaveBlob: vi.fn() }))
+vi.mock('../../utils/desktop-download', () => ({ isDesktopApp, desktopSaveBlob, desktopSaveFile: vi.fn() }))
+vi.mock('../../utils/desktop-open-folder', () => ({ openFile: vi.fn(), openFolder: vi.fn() }))
 vi.mock('../../api/client', async (original) => ({
   ...(await original<typeof import('../../api/client')>()),
-  useRadarFeature: () => ({
-    gatedKey: [state.support],
-    guard: <T,>(request: () => Promise<T>) => guardRadarFeature('veleroRunArtifacts', state.support, { currentVersion: 'v1.16.0' }, request),
-  }),
+  useRadarFeature: (feature: RadarFeature) => {
+    const support = feature === 'veleroLogDownload' ? state.downloadSupport : state.support
+    return {
+      support,
+      gatedKey: [support],
+      guard: <T,>(request: () => Promise<T>) => guardRadarFeature(feature, support, { currentVersion: 'v1.16.0' }, request),
+    }
+  },
   fetchJSON: (path: string, init: RequestInit) => state.fetch(path, init),
+  apiFetch: (url: string, init: RequestInit) => state.download(url, init),
 }))
 
 import { ApiError } from '../../api/client'
+import { isShownInline } from '../../api/httpErrors'
+import { ToastProvider } from '../ui/Toast'
 import { VeleroRunContents, VeleroRunLog } from './VeleroRunArtifacts'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -36,7 +48,7 @@ const log = (patch: Partial<VeleroRunLogResponse> = {}): VeleroRunLogResponse =>
   counts: { error: 0, warning: 1, info: 9999, debug: 7, other: 2 }, matched: 1, truncated: false, partial: false, decodedBytes: 4096, levels: ['error', 'warning'], ...patch,
 })
 async function mount(node: ReactNode) {
-  await act(async () => { root.render(<QueryClientProvider client={client}>{node}</QueryClientProvider>) })
+  await act(async () => { root.render(<QueryClientProvider client={client}><ToastProvider>{node}</ToastProvider></QueryClientProvider>) })
 }
 async function settle(test: () => boolean) {
   for (let i = 0; i < 50 && !test(); i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
@@ -57,7 +69,11 @@ function lastParams() { return new URL(state.fetch.mock.calls.at(-1)![0], 'http:
 
 beforeEach(() => {
   state.support = 'supported'
+  state.downloadSupport = 'supported'
   state.fetch.mockReset()
+  state.download.mockReset()
+  isDesktopApp.mockReset().mockResolvedValue(false)
+  desktopSaveBlob.mockReset()
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -237,5 +253,127 @@ describe('Log rows and filters', () => {
     await mount(<VeleroRunLog {...props} />)
     await settle(() => host.textContent!.includes('No matching log lines'))
     expect(host.textContent).toContain(partial ? 'in the decoded prefix' : 'Try another level or search')
+  })
+})
+
+describe('Download log', () => {
+  const saved: { file: string; blob: Blob }[] = []
+  beforeEach(() => {
+    saved.length = 0
+    let latest: Blob
+    URL.createObjectURL = (blob: Blob) => { latest = blob; return 'blob:log' }
+    URL.revokeObjectURL = () => {}
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { saved.push({ file: this.download, blob: latest }) })
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+  const file = (text = 'level=info msg=ok\n') => new Response(text, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+  const refusal = (status: number, body: object) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  const downloadButton = () => button('Download')
+  async function open(patch: Partial<VeleroRunLogResponse> = {}, kind: 'backups' | 'restores' = 'restores') {
+    state.fetch.mockResolvedValue(log(patch))
+    await mount(<VeleroRunLog {...props} kind={kind} />)
+    await settle(() => !host.textContent!.includes('Loading log…'))
+  }
+
+  it.each(['unsupported', 'unknown'] as const)('is not offered when this Radar’s support is %s', async (support) => {
+    state.downloadSupport = support
+    await open({ truncated: true })
+    expect(host.textContent).toContain('storage retry')
+    expect(downloadButton()).toBeUndefined()
+    expect(host.textContent).not.toContain('Download log')
+  })
+
+  it('is offered for a log with lines, whatever the filter matches, and not for an empty one', async () => {
+    const none = { error: 0, warning: 0, info: 0, debug: 0, other: 0 }
+    await open({ lines: [], matched: 0, counts: none })
+    expect(downloadButton()).toBeUndefined()
+    await mount(null)
+    client.clear()
+    await open({ lines: [], matched: 0 })
+    expect(host.textContent).toContain('No matching log lines')
+    expect(downloadButton().textContent).toBe('Download log')
+    await mount(null)
+    client.clear()
+    await open({ lines: [], matched: 0, counts: none, partial: true, limit: '64 KiB line limit' })
+    expect(downloadButton().textContent).toBe('Download log')
+  })
+
+  it('stays while the next filter loads', async () => {
+    await open()
+    state.fetch.mockImplementation(() => new Promise(() => {}))
+    await act(async () => button('Debug').click())
+    expect(host.textContent).toContain('Loading log…')
+    expect(downloadButton().textContent).toBe('Download log')
+  })
+
+  it.each([['backups', 'velero-backup-recovery.log'], ['restores', 'velero-restore-recovery.log']] as const)('saves the whole log of one of the %s, without the tab’s filters', async (kind, name) => {
+    await open({}, kind)
+    await act(async () => button('Debug').click())
+    await search('Search log', 'retry')
+    state.download.mockResolvedValue(file('level=info msg=everything\n'))
+    await act(async () => downloadButton().click())
+    await settle(() => saved.length === 1)
+    const [url, init] = state.download.mock.calls[0]
+    expect(url).toMatch(new RegExp(`/velero/${kind}/velero/recovery/log/download$`))
+    expect(init.method).toBe('POST')
+    expect(saved[0].file).toBe(name)
+    expect(await saved[0].blob.text()).toBe('level=info msg=everything\n')
+  })
+
+  it('is disabled while the file is on its way', async () => {
+    await open()
+    let finish!: (response: Response) => void
+    state.download.mockReturnValue(new Promise<Response>((resolve) => { finish = resolve }))
+    await act(async () => downloadButton().click())
+    await settle(() => downloadButton().textContent === 'Downloading…')
+    expect(downloadButton().disabled).toBe(true)
+    await act(async () => downloadButton().click())
+    expect(state.download).toHaveBeenCalledTimes(1)
+    await act(async () => finish(file()))
+    await settle(() => downloadButton().textContent === 'Download log')
+    expect(downloadButton().disabled).toBe(false)
+  })
+
+  it.each([
+    [503, { error: 'the object store refused it' }],
+    [409, { error: 'Nothing was changed: the cluster changed since this view loaded. Check the current cluster and try again.', error_code: 'context_changed' }],
+  ])('saves nothing and reports the server’s reason for a %s', async (status, body) => {
+    await open()
+    state.download.mockResolvedValue(refusal(status, body))
+    await act(async () => downloadButton().click())
+    const mutation = () => client.getMutationCache().getAll().at(-1)
+    await settle(() => mutation()?.state.status === 'error')
+    expect(mutation()!.options.meta?.errorMessage).toBe('Could not download the log')
+    expect((mutation()!.state.error as Error).message).toBe(body.error)
+    expect(isShownInline(mutation()!.state.error)).toBe(false)
+    expect(saved).toHaveLength(0)
+    expect(downloadButton().disabled).toBe(false)
+  })
+
+  it('saves through the desktop app’s own dialog', async () => {
+    isDesktopApp.mockResolvedValue(true)
+    desktopSaveBlob.mockResolvedValue('/tmp/velero-restore-recovery.log')
+    await open()
+    state.download.mockResolvedValue(file())
+    await act(async () => downloadButton().click())
+    await settle(() => desktopSaveBlob.mock.calls.length === 1)
+    expect(desktopSaveBlob.mock.calls[0][1]).toBe('velero-restore-recovery.log')
+    expect(await (desktopSaveBlob.mock.calls[0][0] as Blob).text()).toBe('level=info msg=ok\n')
+    expect(saved).toHaveLength(0)
+    await settle(() => document.body.textContent!.includes('File saved'))
+  })
+
+  it('says beside each cut what the file has that the tab does not', async () => {
+    const every = 'Download log saves every line.'
+    const longer = 'Download log includes longer lines, up to 1 MiB.'
+    await open({ truncated: true })
+    expect(host.textContent).toContain(`Counts and search cover the whole log. ${every}`)
+    for (const [limit, includes] of [['64 KiB line limit', true], ['64 MiB decoded limit', false]] as const) {
+      await mount(null)
+      client.clear()
+      await open({ partial: true, truncated: true, limit })
+      expect(host.textContent!.includes(longer)).toBe(includes)
+      expect(host.textContent).not.toContain(every)
+    }
   })
 })

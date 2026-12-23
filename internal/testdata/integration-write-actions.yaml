@@ -224,6 +224,7 @@ entries:
       - "POST /api/velero/{kind}/{namespace}/{name}/messages"
       - "POST /api/velero/{kind}/{namespace}/{name}/contents"
       - "POST /api/velero/{kind}/{namespace}/{name}/log"
+      - "POST /api/velero/{kind}/{namespace}/{name}/log/download"
       - "POST /api/velero/{kind}/{namespace}/{name}/volumes"
   - group: "velero.io"
     resources: ["schedules"]
@@ -255,6 +256,7 @@ entries:
       - "POST /api/velero/{kind}/{namespace}/{name}/messages"
       - "POST /api/velero/{kind}/{namespace}/{name}/contents"
       - "POST /api/velero/{kind}/{namespace}/{name}/log"
+      - "POST /api/velero/{kind}/{namespace}/{name}/log/download"
       - "POST /api/velero/{kind}/{namespace}/{name}/volumes"
       - "POST /api/velero/backups/{namespace}/{name}/delete"
   - group: "velero.io"
@@ -275,6 +277,7 @@ entries:
       - "POST /api/velero/{kind}/{namespace}/{name}/messages"
       - "POST /api/velero/{kind}/{namespace}/{name}/contents"
       - "POST /api/velero/{kind}/{namespace}/{name}/log"
+      - "POST /api/velero/{kind}/{namespace}/{name}/log/download"
       - "POST /api/velero/{kind}/{namespace}/{name}/volumes"
   - group: "velero.io"
     resources: ["backupstoragelocations"]
@@ -295,6 +298,7 @@ entries:
       - "POST /api/velero/{kind}/{namespace}/{name}/messages"
       - "POST /api/velero/{kind}/{namespace}/{name}/contents"
       - "POST /api/velero/{kind}/{namespace}/{name}/log"
+      - "POST /api/velero/{kind}/{namespace}/{name}/log/download"
       - "POST /api/velero/{kind}/{namespace}/{name}/volumes"
       - "POST /api/velero/backups/{namespace}/{name}/delete"
   - group: "velero.io"

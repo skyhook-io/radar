@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	kgzip "github.com/klauspost/compress/gzip"
 	"github.com/skyhook-io/radar/internal/podlogs"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -21,7 +24,9 @@ const (
 	maxVeleroCompressedBytes = 16 << 20
 	maxVeleroDecodedBytes    = 64 << 20
 	maxVeleroLogLineBytes    = 64 << 10
-	maxVeleroArtifactRows    = 5000
+	// The saved file has no page to keep responsive, so it takes longer lines.
+	maxVeleroLogFileLineBytes = 1 << 20
+	maxVeleroArtifactRows     = 5000
 	// Bounds the log text one response carries; the row cap alone would allow
 	// 5,000 lines of up to 64 KiB each.
 	maxVeleroLogResponseBytes = 8 << 20
@@ -30,6 +35,7 @@ const (
 var (
 	errVeleroCompressedLimit = errors.New("Velero compressed size limit reached")
 	errVeleroDecodedLimit    = errors.New("Velero decoded size limit reached")
+	errVeleroLineLimit       = errors.New("Velero log line limit reached")
 )
 
 // Unlike LimitReader's EOF, this distinguishes a complete file from a prefix.
@@ -371,40 +377,29 @@ func decodeVeleroLog(reader io.Reader, levels map[string]bool, query string, aut
 		}
 		selections = []*veleroLogSelection{{levels: map[string]bool{"error": true, "warning": true}}, {levels: every}}
 	}
-	buf := bufio.NewReaderSize(reader, maxVeleroLogLineBytes+2)
 	number := 0
 	var redactor podlogs.Redactor
-	for {
-		line, err := buf.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) || len(bytes.TrimSuffix(bytes.TrimSuffix(line, []byte{'\n'}), []byte{'\r'})) > maxVeleroLogLineBytes {
-			out.Partial, out.Limit = true, "64 KiB line limit"
-			break
+	cut, err := scanVeleroLog(reader, maxVeleroLogLineBytes, func(text, ending string) {
+		out.DecodedBytes += int64(len(text) + len(ending))
+		number++
+		text = redactor.Line(text)
+		level := veleroLogLevel(text)
+		out.Counts[level]++
+		for _, sel := range selections {
+			sel.add(veleroLogLine{Number: number, Level: level, Text: text}, query)
 		}
-		if err != nil && err != io.EOF {
-			switch {
-			case errors.Is(err, errVeleroCompressedLimit):
-				out.Limit = "16 MiB compressed limit"
-			case errors.Is(err, errVeleroDecodedLimit):
-				out.Limit = "64 MiB decoded limit"
-			default:
-				return nil, err
-			}
-			out.Partial = true
-			break
-		}
-		if len(line) > 0 {
-			out.DecodedBytes += int64(len(line))
-			number++
-			text := redactor.Line(strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r"))
-			level := veleroLogLevel(text)
-			out.Counts[level]++
-			for _, sel := range selections {
-				sel.add(veleroLogLine{Number: number, Level: level, Text: text}, query)
-			}
-		}
-		if err == io.EOF {
-			break
-		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	out.Partial = cut != nil
+	switch cut {
+	case errVeleroLineLimit:
+		out.Limit = "64 KiB line limit"
+	case errVeleroCompressedLimit:
+		out.Limit = "16 MiB compressed limit"
+	case errVeleroDecodedLimit:
+		out.Limit = "64 MiB decoded limit"
 	}
 	chosen := selections[0]
 	if auto && out.Counts["error"]+out.Counts["warning"] == 0 {
@@ -420,4 +415,99 @@ func decodeVeleroLog(reader io.Reader, levels map[string]bool, query string, aut
 		}
 	}
 	return out, nil
+}
+
+// scanVeleroLog passes each line of a run's log to each, as its text and its
+// line ending. It stops early at a limit, which it returns as cut: a line whose
+// text is over maxLine, or the reader's own size limits. The line a limit falls
+// in is not passed.
+func scanVeleroLog(reader io.Reader, maxLine int, each func(text, ending string)) (cut, err error) {
+	buf := bufio.NewReaderSize(reader, maxLine+2)
+	for {
+		line, err := buf.ReadSlice('\n')
+		text := bytes.TrimSuffix(bytes.TrimSuffix(line, []byte{'\n'}), []byte{'\r'})
+		switch {
+		case errors.Is(err, bufio.ErrBufferFull) || len(text) > maxLine:
+			return errVeleroLineLimit, nil
+		case errors.Is(err, errVeleroCompressedLimit):
+			return errVeleroCompressedLimit, nil
+		case errors.Is(err, errVeleroDecodedLimit):
+			return errVeleroDecodedLimit, nil
+		case err != nil && err != io.EOF:
+			return nil, err
+		}
+		if len(line) > 0 {
+			each(string(text), string(line[len(text):]))
+		}
+		if err == io.EOF {
+			return nil, nil
+		}
+	}
+}
+
+// veleroLogFile is a run's log as a file, kept compressed in memory because a
+// log can decode to 64 MiB.
+type veleroLogFile struct {
+	zipped bytes.Buffer
+	size   int64
+}
+
+func decodeVeleroLogFile(reader io.Reader) (any, error) {
+	file := &veleroLogFile{}
+	zip := kgzip.NewWriter(&file.zipped)
+	// A failed write is reported by Close.
+	write := func(text string) {
+		n, _ := io.WriteString(zip, text)
+		file.size += int64(n)
+	}
+	lines := 0
+	var redactor podlogs.Redactor
+	cut, err := scanVeleroLog(reader, maxVeleroLogFileLineBytes, func(text, ending string) {
+		lines++
+		write(redactor.Line(text) + ending)
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch cut {
+	case errVeleroLineLimit:
+		write(fmt.Sprintf("--- Radar stopped here: line %d is longer than 1 MiB. That line and later ones are not in this file. ---\n", lines+1))
+	case errVeleroCompressedLimit:
+		write("--- Radar stopped here: this log is over 16 MiB compressed. Later lines are not in this file. ---\n")
+	case errVeleroDecodedLimit:
+		write("--- Radar stopped here: this log is over 64 MiB decoded. Later lines are not in this file. ---\n")
+	}
+	if err := zip.Close(); err != nil {
+		return nil, err
+	}
+	return file, nil
+}
+
+// handleVeleroRunLogDownload saves a run's whole log, whatever the tab's
+// filters, with the same secrets hidden. The file is complete before any of it
+// is sent, so a failure is an error the page can show and never a short file.
+func (s *Server) handleVeleroRunLogDownload(w http.ResponseWriter, r *http.Request) {
+	run, ok := s.openVeleroRun(w, r, "log")
+	if !ok {
+		return
+	}
+	result, failure := s.downloadVeleroRunArtifact(r.Context(), run, "log", "Log", maxVeleroCompressedBytes, maxVeleroDecodedBytes, decodeVeleroLogFile)
+	if failure != nil {
+		s.writeError(w, failure.status, failure.message)
+		return
+	}
+	file := result.(*veleroLogFile)
+	text, err := kgzip.NewReader(&file.zipped)
+	if err != nil {
+		log.Printf("[velero] Failed to reopen the log of %s %s/%s: %v", run.kind, sanitizeForLog(run.namespace), sanitizeForLog(run.name), err)
+		s.writeError(w, http.StatusInternalServerError, "could not prepare the log file")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "velero-"+strings.ToLower(run.kind)+"-"+run.name+".log"))
+	w.Header().Set("Content-Length", strconv.FormatInt(file.size, 10))
+	w.Header().Set("Cache-Control", "no-store")
+	if _, err := io.Copy(w, text); err != nil {
+		log.Printf("[velero] Failed to send the log of %s %s/%s: %v", run.kind, sanitizeForLog(run.namespace), sanitizeForLog(run.name), err)
+	}
 }
