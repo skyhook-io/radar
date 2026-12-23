@@ -48,7 +48,7 @@ metadata:
   namespace: default
 spec:
   selector:
-    app: my-app
+    app: <app-to-expose>
   ports:
     - port: 80
       targetPort: 80
@@ -60,7 +60,7 @@ metadata:
   name: my-service-1
   namespace: default
   labels:
-    kubernetes.io/service-name: my-service
+    kubernetes.io/service-name: <service-name>
 addressType: IPv4
 ports:
   - name: http
@@ -68,7 +68,7 @@ ports:
     port: 80
 endpoints:
   - addresses:
-      - 10.0.0.10
+      - <endpoint-ip>
     conditions:
       ready: true
       serving: true`,
@@ -134,14 +134,14 @@ metadata:
   namespace: default
 spec:
   rules:
-    - host: example.com
+    - host: <hostname>
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: my-service
+                name: <service-name>
                 port:
                   number: 80`,
 
@@ -220,12 +220,13 @@ metadata:
   namespace: default
 roleRef:
   apiGroup: rbac.authorization.k8s.io
+  # Or ClusterRole: a RoleBinding grants it in this namespace only.
   kind: Role
   name: <role-name>
 subjects:
   - kind: ServiceAccount
     name: <service-account-name>
-    namespace: default`,
+    namespace: <service-account-namespace>`,
 
   'rbac.authorization.k8s.io/ClusterRole': `apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -247,7 +248,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: <service-account-name>
-    namespace: default`,
+    namespace: <service-account-namespace>`,
 
   'networking.k8s.io/NetworkPolicy': `apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -354,10 +355,11 @@ metadata:
 spec:
   cluster:
     name: <cluster-name>
-  # As the Cluster is set up: barmanObjectStore, volumeSnapshot, or plugin with
+  # What the Cluster is set up for: barmanObjectStore, volumeSnapshot or plugin.
+  method: <backup-method>
+  # Only for method: plugin
   # pluginConfiguration:
-  #   name: barman-cloud.cloudnative-pg.io
-  method: <backup-method>`,
+  #   name: barman-cloud.cloudnative-pg.io`,
 
   'postgresql.cnpg.io/ScheduledBackup': `apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
@@ -369,10 +371,11 @@ spec:
   schedule: "0 0 3 * * *"
   cluster:
     name: <cluster-name>
-  # As the Cluster is set up: barmanObjectStore, volumeSnapshot, or plugin with
+  # What the Cluster is set up for: barmanObjectStore, volumeSnapshot or plugin.
+  method: <backup-method>
+  # Only for method: plugin
   # pluginConfiguration:
-  #   name: barman-cloud.cloudnative-pg.io
-  method: <backup-method>`,
+  #   name: barman-cloud.cloudnative-pg.io`,
 
   'postgresql.cnpg.io/Pooler': `apiVersion: postgresql.cnpg.io/v1
 kind: Pooler

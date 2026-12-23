@@ -76,6 +76,18 @@ describe('skeletonTemplates', () => {
     expect(manifest.metadata.namespace !== undefined).toBe(builtin?.namespaced ?? true)
   })
 
+  it.each([
+    ['Service', '', ['<app-to-expose>']],
+    ['EndpointSlice', 'discovery.k8s.io', ['<service-name>', '<endpoint-ip>']],
+    ['Ingress', 'networking.k8s.io', ['<hostname>', '<service-name>']],
+    ['NetworkPolicy', 'networking.k8s.io', ['<app-to-protect>', '<app-to-allow>']],
+    ['HorizontalPodAutoscaler', 'autoscaling', ['<deployment-name>']],
+    ['RoleBinding', 'rbac.authorization.k8s.io', ['<role-name>', '<service-account-name>', '<service-account-namespace>']],
+    ['ClusterRoleBinding', 'rbac.authorization.k8s.io', ['<cluster-role-name>', '<service-account-name>', '<service-account-namespace>']],
+  ])('asks what a %s is for', (kind, group, placeholders) => {
+    expect(getSkeletonYaml(kind, group).match(/<[a-z-]+>/g)).toEqual(placeholders)
+  })
+
   it.each(['Backup', 'Schedule', 'Restore'])('makes the namespaces of a Velero %s an explicit choice', (kind) => {
     const { spec } = parse(getSkeletonYaml(kind, 'velero.io'))
     const selection = kind === 'Schedule' ? spec.template : spec

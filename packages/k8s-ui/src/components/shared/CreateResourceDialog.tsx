@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent as ReactDragEvent, useId } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, useId } from 'react'
 import { AlertTriangle, Check, Loader2, Upload, X } from 'lucide-react'
 import { parseAllDocuments, visit } from 'yaml'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
@@ -96,6 +96,10 @@ export function CreateResourceDialog({
   const [force, setForce] = useState(false)
   const [yamlValid, setYamlValid] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  // What the user started from, for its placeholders. An imported file is their own.
+  const [starter, setStarter] = useState(initialYaml)
+  const [refused, setRefused] = useState(false)
+  const unfilled = useMemo(() => refused ? unfilledPlaceholders(starter, yaml) : [], [refused, starter, yaml])
   const [success, setSuccess] = useState<string | null>(null)
   const [partialCreates, setPartialCreates] = useState<ApplyResult[]>([])
   const [preview, setPreview] = useState<{
@@ -117,8 +121,6 @@ export function CreateResourceDialog({
   const scheduledFrames = useRef(new Set<number>())
   // The buffer as it stands now, not as it stood when a read began.
   const yamlRef = useRef(yaml)
-  // What the user started from, for its placeholders. An imported file is their own.
-  const starterRef = useRef(initialYaml)
   const fileInputRef = useRef<HTMLInputElement>(null)
   // dragenter/dragleave also fire for the editor's own descendants, so the
   // overlay tracks depth rather than the first dragleave it sees.
@@ -152,7 +154,8 @@ export function CreateResourceDialog({
   useEffect(() => {
     if (!open) return
     cancelScheduledClose()
-    starterRef.current = initialYaml
+    setStarter(initialYaml)
+    setRefused(false)
     setYaml(initialYaml)
     setMode(initialMode)
     setDryRun(false)
@@ -224,7 +227,7 @@ export function CreateResourceDialog({
       setImporting(fileName)
       scheduleFrame(generation, () => {
         scheduleFrame(generation, () => {
-          starterRef.current = ''
+          setStarter('')
           setYaml(content)
           if (!lockMode && initialMode === 'create') setMode('apply')
           // Clearing it in this same callback would batch it into the very
@@ -326,14 +329,11 @@ export function CreateResourceDialog({
       setError('YAML content is required')
       return
     }
-    const unfilled = rejectPlaceholders ? unfilledPlaceholders(starterRef.current, yaml) : []
-    if (unfilled.length > 0) {
-      setSuccess(null)
-      setError(`Replace ${unfilled.join(', ')} before continuing`)
-      return
-    }
     setError(null)
     setSuccess(null)
+    const refuse = rejectPlaceholders && unfilledPlaceholders(starter, yaml).length > 0
+    setRefused(refuse)
+    if (refuse) return
     try {
       if (onPreview) {
         const reviewedForce = mode === 'apply' && force
@@ -359,7 +359,7 @@ export function CreateResourceDialog({
       setError(caught instanceof Error ? caught.message : 'Unknown error')
       if (!onPreview) recoverPartialCreate(caught, yaml, mode, dryRun)
     }
-  }, [rejectPlaceholders, yaml, mode, dryRun, force, onApply, onPreview, finishApply, recoverPartialCreate])
+  }, [rejectPlaceholders, starter, yaml, mode, dryRun, force, onApply, onPreview, finishApply, recoverPartialCreate])
 
   const handleApplyReviewed = useCallback(async () => {
     if (!preview) return
@@ -516,8 +516,8 @@ export function CreateResourceDialog({
           </div>
 
           {!onPreview && <div className="px-4"><CrossplaneYamlApplyNotice yaml={pauseContextYaml} baselineUnavailable={mode === 'apply'} /></div>}
-          {(error || previewError || partialCreates.length > 0) && (
-            <ApplyErrorBanner error={error || previewError || 'Resources were created before the previous attempt stopped.'} partialCreates={partialCreates} strictCreate={lockMode && mode === 'create'} hasPreview={Boolean(onPreview)} />
+          {(unfilled.length > 0 || error || previewError || partialCreates.length > 0) && (
+            <ApplyErrorBanner error={unfilled.length > 0 ? `Replace ${unfilled.join(', ')} before continuing` : error || previewError || 'Resources were created before the previous attempt stopped.'} partialCreates={partialCreates} strictCreate={lockMode && mode === 'create'} hasPreview={Boolean(onPreview)} />
           )}
           {success && (
             <div className="mx-5 mb-2 flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-600 dark:text-emerald-400">

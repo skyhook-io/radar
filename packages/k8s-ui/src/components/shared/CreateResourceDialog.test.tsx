@@ -424,3 +424,25 @@ it.each([
     expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ mode, reviewedResourceVersions: reviewed, reviewedContext: 'demo' }))
   } finally { await act(async () => root.unmount()); host.remove() }
 })
+
+it('names what is still to be filled in as the user fills it in', async () => {
+  const onApply = vi.fn(async () => [])
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  const type = (draft: string) => act(async () => {
+    const editor = document.querySelector('textarea')!
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, draft)
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml={'role: <role-name>\nhost: <hostname>'} rejectPlaceholders onApply={onApply} isApplying={false} />))
+    expect(document.body.textContent).not.toContain('Replace')
+    await act(async () => button('Apply')!.click())
+    expect(document.body.textContent).toContain('Replace <role-name>, <hostname> before continuing')
+    await type('role: view\nhost: <hostname>')
+    expect(document.body.textContent).toContain('Replace <hostname> before continuing')
+    await type('role: view\nhost: shop.test')
+    expect(document.body.textContent).not.toContain('Replace')
+    await act(async () => button('Apply')!.click())
+    expect(onApply).toHaveBeenCalledTimes(1)
+  } finally { await act(async () => root.unmount()); host.remove() }
+})
