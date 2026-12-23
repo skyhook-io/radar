@@ -88,6 +88,46 @@ func AccountNodeScheduledRequests(nodeName string, pods []*corev1.Pod) (corev1.R
 	return scheduled, requestingPods
 }
 
+// NodeScheduled is what the non-terminal Pods bound to one Node request.
+type NodeScheduled struct {
+	CPU    resource.Quantity
+	Memory resource.Quantity
+	Pods   int
+}
+
+// AccountScheduledByNode is AccountNodeScheduledRequests for every Node at once,
+// CPU and memory only, in a single pass over pods.
+func AccountScheduledByNode(pods []*corev1.Pod) map[string]*NodeScheduled {
+	return scheduledByNode(pods, true)
+}
+
+// CountScheduledByNode is AccountScheduledByNode's Pod counts alone, without
+// the cost of working out each Pod's requests.
+func CountScheduledByNode(pods []*corev1.Pod) map[string]*NodeScheduled {
+	return scheduledByNode(pods, false)
+}
+
+func scheduledByNode(pods []*corev1.Pod, withRequests bool) map[string]*NodeScheduled {
+	byNode := map[string]*NodeScheduled{}
+	for _, pod := range pods {
+		if pod == nil || isTerminal(pod) || pod.Spec.NodeName == "" {
+			continue
+		}
+		node := byNode[pod.Spec.NodeName]
+		if node == nil {
+			node = &NodeScheduled{}
+			byNode[pod.Spec.NodeName] = node
+		}
+		node.Pods++
+		if withRequests {
+			requests := EffectivePodRequests(pod)
+			node.CPU.Add(requests[corev1.ResourceCPU])
+			node.Memory.Add(requests[corev1.ResourceMemory])
+		}
+	}
+	return byNode
+}
+
 // negativePriorityScheduledRequests sums the effective requests of the bound,
 // non-terminal pods with spec.priority < 0 — the SUBSET of
 // AccountResources.ScheduledRequests that names potential preemption victims. It

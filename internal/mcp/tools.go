@@ -853,6 +853,7 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 				Reason: "no access to nodes (cluster-scoped resource requires explicit RBAC)",
 			})
 		}
+		opts.AllPodsVisible = scopedNamespacesForUser(ctx, nil) == nil
 	default:
 		return nil, nil, fmt.Errorf("unknown kind %q (want pods, workloads, or nodes)", input.Kind)
 	}

@@ -9,6 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 const (
@@ -26,6 +28,10 @@ type TopMetricsOptions struct {
 	Namespace string
 	Sort      string
 	Limit     int
+	// AllPodsVisible says the caller may read every Pod. Without it, or when
+	// Radar collects Pods from only some namespaces, node rows omit podCount
+	// rather than report other people's Pods or an undercount.
+	AllPodsVisible bool
 }
 
 type TopMetricsResponse struct {
@@ -138,7 +144,7 @@ func BuildTopMetrics(conn *Connection, opts TopMetricsOptions) TopMetricsRespons
 
 	switch opts.Kind {
 	case TopMetricsKindNodes:
-		resp.Items, resp.SkippedNoMetrics = buildTopNodeItems(store, cache)
+		resp.Items, resp.SkippedNoMetrics = buildTopNodeItems(store, cache, opts.AllPodsVisible && cache != nil && cache.KindNamespaces(k8score.Pods) == nil)
 	case TopMetricsKindWorkloads:
 		resp.Workloads = buildTopWorkloadItems(store, cache, opts.Namespace)
 	case TopMetricsKindPods:
@@ -226,12 +232,15 @@ func buildTopPodItems(store *MetricsHistoryStore, cache *ResourceCache, namespac
 	return items, skippedNoMetrics
 }
 
-func buildTopNodeItems(store *MetricsHistoryStore, cache *ResourceCache) (items []TopMetricsItem, skippedNoMetrics int) {
+func buildTopNodeItems(store *MetricsHistoryStore, cache *ResourceCache, allPods bool) (items []TopMetricsItem, skippedNoMetrics int) {
 	metricsMap := map[string]TopNodeMetrics{}
 	for _, m := range store.GetAllNodeMetricsLatest() {
 		metricsMap[m.Name] = m
 	}
-	podCounts := nodePodCounts(cache)
+	podCounts := map[string]int{}
+	if allPods {
+		podCounts = nodePodCounts(cache)
+	}
 
 	if cache == nil || cache.Nodes() == nil {
 		out := make([]TopMetricsItem, 0, len(metricsMap))

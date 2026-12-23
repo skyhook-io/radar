@@ -36,6 +36,8 @@ import type {
   ClusterChaosContext,
   NamespaceCollection,
   NodeAllocatedResources,
+  NodePodSums,
+  TopNodeMetrics,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
   WorkloadImageUpdate,
@@ -4359,13 +4361,10 @@ export interface TopPodMetrics {
   containers?: ContainerResourceMetrics[]
 }
 
-export interface TopNodeMetrics {
-  name: string;
-  cpu: number; // nanocores (usage)
-  memory: number; // bytes (usage)
-  podCount: number; // pods scheduled on this node
-  cpuAllocatable: number; // nanocores
-  memoryAllocatable: number; // bytes
+/** Usage per node, and how complete its Pod counts and requests are (absent from an older Radar). */
+export interface TopNodes {
+  nodes: TopNodeMetrics[];
+  sums?: NodePodSums;
 }
 
 // Fetch bulk metrics for pods (for CPU/Memory columns in resource table)
@@ -4388,11 +4387,24 @@ export function useTopPodMetrics(options?: {
   });
 }
 
-// Fetch bulk metrics for all nodes (for CPU/Memory columns in resource table)
-export function useTopNodeMetrics(options?: { enabled?: boolean }) {
-  return useQuery<TopNodeMetrics[]>({
-    queryKey: ["top-node-metrics"],
-    queryFn: () => fetchJSON("/metrics/top/nodes"),
+// Fetch bulk metrics for all nodes (for CPU/Memory columns in resource table).
+// podSums adds what each node's Pods request, which costs the server a pass over
+// every Pod's requests: ask only where it is shown.
+export function useTopNodeMetrics(options?: { enabled?: boolean; podSums?: boolean }) {
+  const podSums = options?.podSums ?? false;
+  return useQuery<TopNodes>({
+    queryKey: ["top-node-metrics", podSums],
+    queryFn: async () => {
+      // A Radar that predates coverage=1 ignores it and answers with a bare array.
+      const body = await fetchJSON<
+        TopNodeMetrics[] | ({ nodes: TopNodeMetrics[] } & NodePodSums)
+      >(`/metrics/top/nodes${podSums ? "?coverage=1" : ""}`);
+      if (Array.isArray(body)) return { nodes: body };
+      return {
+        nodes: body.nodes,
+        sums: { certainty: body.certainty, podCoverage: body.podCoverage },
+      };
+    },
     enabled: options?.enabled ?? true,
     staleTime: 25000,
     refetchInterval: 30000,

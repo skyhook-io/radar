@@ -2,11 +2,18 @@ package k8s
 
 import (
 	"testing"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 func TestNormalizeTopMetricsOptions(t *testing.T) {
@@ -156,5 +163,46 @@ func TestTopOwnerForPodResolvedKeepsStandaloneJob(t *testing.T) {
 	owner := topOwnerForPodResolved(GetResourceCache(), pod)
 	if owner == nil || owner.Group != "batch" || owner.Kind != "Job" || owner.Name != "manual" {
 		t.Fatalf("owner = %+v, want batch/Job/manual", owner)
+	}
+}
+
+func TestBuildTopMetricsNodePodCountNeedsEveryPod(t *testing.T) {
+	defer ResetTestState()
+	if err := InitTestResourceCache(fake.NewClientset(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "hidden", Name: "p"}, Spec: corev1.PodSpec{NodeName: "n1"}},
+	)); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	usage := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "metrics.k8s.io/v1beta1", "kind": "NodeMetrics",
+		"metadata": map[string]any{"name": "n1"},
+		"usage":    map[string]any{"cpu": "100m", "memory": "1Gi"},
+	}}
+	nodesGVR := schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "nodes"}
+	podsGVR := schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{nodesGVR: "NodeMetricsList", podsGVR: "PodMetricsList"})
+	if err := client.Tracker().Create(nodesGVR, usage, ""); err != nil {
+		t.Fatal(err)
+	}
+	store := k8score.NewMetricsHistoryStore(client)
+	store.Start()
+	defer store.Stop()
+	for deadline := time.Now().Add(10 * time.Second); len(store.GetAllNodeMetricsLatest()) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("node metrics were never collected")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	conn := Current()
+	conn.metricsHistory.Store(store)
+	defer conn.metricsHistory.Store(nil)
+
+	for allVisible, want := range map[bool]int{true: 1, false: 0} {
+		resp := BuildTopMetrics(conn, TopMetricsOptions{Kind: "nodes", AllPodsVisible: allVisible})
+		if len(resp.Items) != 1 || resp.Items[0].CPUMilli != 100 || resp.Items[0].PodCount != want {
+			t.Fatalf("AllPodsVisible=%v: items = %+v, want one node with podCount %d", allVisible, resp.Items, want)
+		}
 	}
 }

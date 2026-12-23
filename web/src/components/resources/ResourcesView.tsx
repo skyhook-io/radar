@@ -14,6 +14,7 @@ import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { getSecretStoreProviderType } from '@skyhook-io/k8s-ui'
 import { usePinnedKinds } from '../../hooks/useFavorites'
 import { useResourceCounts } from '../../hooks/useResourceCounts'
+import { nodeListMetricsGate } from './nodeListMetricsGate'
 import { useIntegrationSidebars } from '../../integrations/sidebarWorkspaces'
 import { isVeleroBackupKind } from '../velero/routes'
 import { renderResourceKindList, resourceKindListMode, useResourceHostFeatures } from '../../integrations/resourceHostMeta'
@@ -233,11 +234,14 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const topPodMetricsEnabled = selectedKindName === 'pods' && podCountAllowsBulkMetrics
   // Node metrics back the Nodes table and, for the Pods table, the pod-vs-node
   // context line in the CPU/Memory tooltip (a pod can be fine against its own
-  // limit yet at risk from a saturated node). Nodes are cluster-wide, so the
-  // pods case is not gated on the namespace filter.
-  const topNodeMetricsEnabled =
-    ((selectedKindName === 'nodes' && namespaces.length === 0) || selectedKindName === 'pods') &&
-    podCountAllowsBulkMetrics
+  // limit yet at risk from a saturated node). A node runs Pods from every
+  // namespace, so the Nodes table ignores the namespace filter, and its size
+  // guard counts every namespace's Pods.
+  const viewingNodes = selectedKindName === 'nodes'
+  const clusterCounts = useResourceCounts([], { enabled: viewingNodes })
+  const nodeMetricsGate = viewingNodes
+    ? nodeListMetricsGate(clusterCounts.data, clusterCounts.isError, SUMMARY_LIST_LIMIT)
+    : { enabled: selectedKindName === 'pods' && podCountAllowsBulkMetrics }
   const largeListGuard = selectedKind && largeListBlocked
     ? {
         kind: selectedKind.name,
@@ -333,8 +337,9 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
 
   // Metrics
   const { data: topPodMetrics } = useTopPodMetrics({ enabled: topPodMetricsEnabled, namespaces })
-  const { data: topNodeMetrics } = useTopNodeMetrics({ enabled: topNodeMetricsEnabled })
-
+  const topNodes = useTopNodeMetrics({ enabled: nodeMetricsGate.enabled, podSums: viewingNodes })
+  const nodeMetricsUnavailable = nodeMetricsGate.unavailable ??
+    (topNodes.isError && !topNodes.data ? `Radar could not load node metrics: ${topNodes.error.message}` : undefined)
 
   // An ExternalSecret names a store; only the store says which backend it reads
   // from. Two list calls per page beat one lookup per row, and the column shows
@@ -452,7 +457,9 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       onSelectedKindChange={setSelectedKind}
       sidebarCategoryWorkspaces={sidebarCategoryWorkspaces}
       topPodMetrics={topPodMetrics}
-      topNodeMetrics={topNodeMetrics}
+      topNodeMetrics={nodeMetricsGate.enabled ? topNodes.data?.nodes : undefined}
+      nodePodSums={topNodes.data?.sums}
+      nodeMetricsUnavailable={nodeMetricsUnavailable}
       certExpiry={certExpiry}
       storeProviders={storeProviders}
       certExpiryError={certExpiryError}

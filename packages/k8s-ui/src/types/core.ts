@@ -1803,9 +1803,17 @@ export interface TopNodeMetrics {
   cpu: number              // nanocores (usage)
   memory: number           // bytes (usage)
   observedAt?: string      // exact metrics sample time; absent when no sample exists
-  podCount: number         // pods scheduled on this node
+  podCount?: number        // non-terminal pods on this node; absent when none could be read
+  cpuRequest?: number      // nanocores those pods request; absent as podCount, or on an older Radar
+  memoryRequest?: number   // bytes, likewise
   cpuAllocatable: number   // nanocores
   memoryAllocatable: number // bytes
+}
+
+/** How complete the per-node Pod sums on a set of TopNodeMetrics are. */
+export interface NodePodSums {
+  certainty: 'exact' | 'lower_bound' | 'unknown'
+  podCoverage: ResourceReadCoverage
 }
 
 export interface MetricsDataPoint {

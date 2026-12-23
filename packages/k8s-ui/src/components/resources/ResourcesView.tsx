@@ -28,7 +28,7 @@ import { Input } from '../ui/Input'
 import { ColumnPickerList } from './ColumnPickerList'
 import { applyColumnOrder, sanitizeColumnOrder } from './column-order'
 import { orderResourceColumns, resolveColumnPins, sanitizePinnedColumns, toggleResourceColumnPin } from './column-pinning'
-import type { TopPodMetrics, TopNodeMetrics, ContainerResourceMetrics } from '../../types'
+import type { TopPodMetrics, TopNodeMetrics, NodePodSums, ContainerResourceMetrics } from '../../types'
 import {
   Search,
   RefreshCw,
@@ -56,6 +56,7 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
+import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodeRequestedLabel, nodeRequestedSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 import type { SelectedResource, APIResource, Capabilities } from '../../types'
 import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
 import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
@@ -294,7 +295,7 @@ export const SKIP_FILTER_COLUMNS = new Set([
   // columns: their cells draw from container statuses, metrics and resource
   // requests, getCellFilterValue has no case for them, and no Pod, Node or
   // Volcano Job carries a status or spec field of those names.
-  'containers', 'cpu', 'memory', 'gpu', 'pods',
+  'containers', 'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'gpu', 'pods',
 ])
 
 // Namespace/node cardinality scales with cluster size, not kind enum size;
@@ -436,7 +437,7 @@ const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
   'peerAddress', 'peerASN', 'myASN', 'bfdProfile', 'ebgpMultiHop', 'configComponent', 'configErrors',
   'name', 'namespace', 'age', 'status', 'ready', 'restarts', 'type', 'version',
   'desired', 'available', 'upToDate', 'lastSeen', 'count', 'reason', 'object',
-  'cpu', 'memory', 'containers',
+  'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'containers',
 ])
 
 // The header row is padded (TABLE_DENSITY.cellClass) around a `truncate` label, under table-layout:fixed with
@@ -867,9 +868,11 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'name', label: 'Name' },
     { key: 'status', label: 'Status', width: 'w-44' },
     { key: 'roles', label: 'Roles', width: 'w-28', tooltip: 'Node roles from node-role.kubernetes.io/* labels. A node with no role label shows as worker.', dropOrder: 1 },
-    { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable' },
-    { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable' },
-    { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods running / allocatable', dropOrder: 4 },
+    { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable. The line on the bar marks what Pods request.' },
+    { key: 'cpuRequested', label: 'CPU requested', width: 'w-36', tooltip: 'CPU requested by the Pods on the node, as a share of allocatable', defaultVisible: false },
+    { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable. The line on the bar marks what Pods request.' },
+    { key: 'memoryRequested', label: 'Memory requested', width: 'w-40', tooltip: 'Memory requested by the Pods on the node, as a share of allocatable', defaultVisible: false },
+    { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods on the node that have not finished / allocatable', dropOrder: 4 },
     { key: 'gpu', label: 'GPUs', width: 'w-28', tooltip: 'Allocatable GPUs', defaultVisible: false },
     { key: 'conditions', label: 'Conditions', width: 'w-40' },
     { key: 'taints', label: 'Taints', width: 'w-24', dropOrder: 2 },
@@ -3815,9 +3818,10 @@ function clearColumnSettings(kind: string, group?: string) {
 interface MetricsLookup {
   pods: Map<string, TopPodMetrics>   // key: "namespace/name"
   nodes: Map<string, TopNodeMetrics> // key: node name
+  nodeState: NodeMetricsState
 }
 
-const MetricsContext = React.createContext<MetricsLookup>({ pods: new Map(), nodes: new Map() })
+const MetricsContext = React.createContext<MetricsLookup>({ pods: new Map(), nodes: new Map(), nodeState: {} })
 
 // Context for deeply nested sub-components (PodCell, SecretCell) to access injected platform data
 interface ResourcesViewData {
@@ -3891,6 +3895,10 @@ interface ResourcesViewProps {
   largeListGuard?: LargeListGuardState | null
   topPodMetrics?: TopPodMetrics[]
   topNodeMetrics?: TopNodeMetrics[]
+  /** How complete topNodeMetrics' Pod sums are; omit for a Radar that doesn't say. */
+  nodePodSums?: NodePodSums
+  /** Why topNodeMetrics isn't loaded, when it won't be. */
+  nodeMetricsUnavailable?: string
   certExpiry?: Record<string, { expired?: boolean; daysLeft: number }>
   certExpiryError?: boolean
   // Provider type per SecretStore, keyed 'ns/name' and 'name' for the
@@ -4208,6 +4216,8 @@ export function ResourcesView({
   largeListGuard,
   topPodMetrics,
   topNodeMetrics,
+  nodePodSums,
+  nodeMetricsUnavailable,
   certExpiry,
   certExpiryError,
   storeProviders,
@@ -4498,8 +4508,8 @@ export function ResourcesView({
         nodes.set(m.name, m)
       }
     }
-    return { pods, nodes }
-  }, [topPodMetrics, topNodeMetrics])
+    return { pods, nodes, nodeState: { sums: nodePodSums, unavailable: nodeMetricsUnavailable } }
+  }, [topPodMetrics, topNodeMetrics, nodePodSums, nodeMetricsUnavailable])
 
   // User-defined label/annotation columns materialized as self-contained
   // ExtraColumns — appended after the built-ins and wired through the same
@@ -6081,6 +6091,10 @@ export function ResourcesView({
         }
         return 0
       }
+      case 'cpuRequested':
+        return nodeRequestedSortValue(nodeReading(metricsLookup, resource, 'cpu'))
+      case 'memoryRequested':
+        return nodeRequestedSortValue(nodeReading(metricsLookup, resource, 'memory'))
       case 'pods': {
         if (kindLower === 'nodes') {
           return metricsLookup.nodes.get(meta.name)?.podCount ?? 0
@@ -6625,7 +6639,15 @@ export function ResourcesView({
         : nodeUsageLabel(metrics.nodes.get(resource.metadata?.name), kind),
       measure,
     )
-    const hostCellWidths = kindLower === 'pods' || kindLower === 'nodes' ? { cpu: usage('cpu'), memory: usage('memory') } : undefined
+    const requested = (kind: 'cpu' | 'memory'): CellWidth => (resource, measure) => usageLabelWidth(
+      nodeRequestedLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatMemoryShort),
+      measure,
+    )
+    const hostCellWidths: Record<string, CellWidth> | undefined = kindLower === 'pods'
+      ? { cpu: usage('cpu'), memory: usage('memory') }
+      : kindLower === 'nodes'
+        ? { cpu: usage('cpu'), memory: usage('memory'), cpuRequested: requested('cpu'), memoryRequested: requested('memory') }
+        : undefined
     const sized = cols.map(col => ({ key: col.key, sizing: col.sizing, growWeight: col.growWeight, getFilterValue: extras.get(col.key)?.getFilterValue }))
     const measured = measureColumnContent(rows, sized, { ...measuring.sizingKind, auditBadges: measuring.auditBadges, hostCellWidths })
     const flat: Record<string, number> = {}
@@ -10047,9 +10069,13 @@ function podUsageLabel(resource: any, m: TopPodMetrics | undefined, kind: 'cpu' 
 function nodeUsageLabel(m: TopNodeMetrics | undefined, kind: 'cpu' | 'memory'): UsageLabel | null {
   const used = kind === 'cpu' ? m?.cpu : m?.memory
   const total = kind === 'cpu' ? m?.cpuAllocatable : m?.memoryAllocatable
-  if (!m || !used) return null
+  if (!m || (!used && m.cpuRequest === undefined)) return null
   const format = kind === 'cpu' ? formatCPU : formatMemoryShort
-  return { used: format(used), total: format(total ?? 0), percent: `${Math.round(total ? (used / total) * 100 : 0)}%` }
+  return { used: used ? format(used) : '–', total: format(total ?? 0), percent: `${Math.round(total && used ? (used / total) * 100 : 0)}%` }
+}
+
+function nodeReading(metrics: MetricsLookup, resource: any, kind: 'cpu' | 'memory') {
+  return readNode(metrics.nodes.get(resource.metadata?.name), kind, metrics.nodeState)
 }
 
 interface PodAggregate {
@@ -10271,32 +10297,25 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
         </span>
       )
     }
-    case 'cpu': {
-      const m = metrics.nodes.get(resource.metadata?.name)
-      if (!m || m.cpu === 0) return <span className="text-sm text-theme-text-tertiary">-</span>
-      const pct = m.cpuAllocatable > 0 ? (m.cpu / m.cpuAllocatable) * 100 : 0
-      return <ResourceBar used={formatCPU(m.cpu)} total={formatCPU(m.cpuAllocatable)} percent={pct} />
-    }
-    case 'memory': {
-      const m = metrics.nodes.get(resource.metadata?.name)
-      if (!m || m.memory === 0) return <span className="text-sm text-theme-text-tertiary">-</span>
-      const pct = m.memoryAllocatable > 0 ? (m.memory / m.memoryAllocatable) * 100 : 0
-      return <ResourceBar used={formatMemoryShort(m.memory)} total={formatMemoryShort(m.memoryAllocatable)} percent={pct} />
-    }
+    case 'cpu':
+      return <NodeUsageCell label="CPU" reading={nodeReading(metrics, resource, 'cpu')} format={formatCPU} />
+    case 'memory':
+      return <NodeUsageCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatMemoryShort} />
+    case 'cpuRequested':
+      return <NodeRequestedCell label="CPU" reading={nodeReading(metrics, resource, 'cpu')} format={formatCPU} />
+    case 'memoryRequested':
+      return <NodeRequestedCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatMemoryShort} />
     case 'pods': {
-      const m = metrics.nodes.get(resource.metadata?.name)
-      const allocatable = resource.status?.allocatable?.pods
-      // No metrics entry means the count wasn't loaded (e.g. node metrics are
-      // off while a namespace is selected), not that the node runs no Pods.
-      if (!m) return <span className="text-sm text-theme-text-tertiary font-mono">-</span>
-      const podCount = m.podCount ?? 0
-      if (!allocatable) return <span className="text-sm text-theme-text-tertiary font-mono">{podCount || '-'}</span>
       // Allocatable pods is a Quantity, so a 1000-pod node reports "1k" —
       // a raw-integer read would see 1 and peg the bar at 21600%.
-      const max = parseQuantityToNumber(allocatable)
-      if (!Number.isFinite(max) || max <= 0) return <span className="text-sm text-theme-text-tertiary font-mono">{podCount || '-'}</span>
-      const pct = (podCount / max) * 100
-      return <ResourceBar used={String(podCount)} total={String(max)} percent={pct} colorScheme="count" />
+      const allocatable = resource.status?.allocatable?.pods
+      return (
+        <NodePodsCell
+          count={metrics.nodes.get(resource.metadata?.name)?.podCount}
+          max={allocatable ? parseQuantityToNumber(allocatable) : undefined}
+          state={metrics.nodeState}
+        />
+      )
     }
     case 'gpu':
       return <GpuResourceCell count={getNodeGpuCount(resource)} shared={getNodeSharedGpuLabel(resource)} />

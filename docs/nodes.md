@@ -150,3 +150,27 @@ advertises `nodeAllocatedResources`:
 - **Accelerators sub-group** renders accelerator rows labeled `Requested` on
   Nodes advertising accelerator capacity, and degrades to `Needs newer Radar`
   on older Radar agents under Hub.
+
+### In the Nodes list
+
+`GET /api/metrics/top/nodes?coverage=1` returns the same sums for every Node at
+once (CPU, memory and the count of non-terminal Pods, in one pass over the
+readable Pods) beside live usage: `{nodes, certainty, podCoverage}`, where
+`certainty` and `podCoverage` apply to every row and mean what they mean above.
+It is gated on `list nodes`, reads Pods as the caller and ignores the namespace
+picker. `cpuRequest`, `memoryRequest` and `podCount` are absent, not zero, when
+no Pod could be read. Without `coverage=1` the answer is a bare array carrying
+the caller's visible Pod count and no requests, because it cannot say that a sum
+is partial. A Radar that predates the parameter ignores it and answers with the
+array, which is how the UI tells.
+
+- The **CPU** and **Memory** bars mark exact requests with a line, capped at the
+  end of the bar; the tooltip lists used, requested and allocatable. A Node with
+  no metrics-server sample keeps the bar and its marker, with usage as `–`. A
+  lower bound draws no line and says "at least" in the tooltip.
+- **CPU requested** and **Memory requested** are optional columns. Exact values
+  show and sort by the share of allocatable; lower bounds show `≥` and sort by
+  amount; unknown shows `?` with the reason and sorts below zero.
+- **Pods** shows `≥` for a lower bound and `?` when Pods could not be read.
+- Above 50,000 Pods in the cluster the list does not load any of these and each
+  cell shows `?` with that reason. Selecting a namespace does not change them.

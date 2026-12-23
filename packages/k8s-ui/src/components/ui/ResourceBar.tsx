@@ -9,8 +9,9 @@ interface ResourceBarProps {
   used: string
   /** Formatted total/allocatable string (e.g., "1930m", "7.6Gi", "110") */
   total: string
-  /** Usage percentage (0–100) */
-  percent: number
+  /** Usage percentage (0–100). Omit when usage is unknown: the track stays
+   *  empty and no percentage is shown. */
+  percent?: number
   /** Color scheme:
    *  - "utilization": green/yellow/red — node/workload detail surfaces
    *  - "count": blue/yellow
@@ -59,7 +60,7 @@ export function ResourceBar({
   layout = 'stacked',
   label,
 }: ResourceBarProps) {
-  const clampedPercent = Number.isFinite(percent) ? Math.max(0, Math.min(percent, 100)) : 0
+  const clampedPercent = percent !== undefined && Number.isFinite(percent) ? Math.max(0, Math.min(percent, 100)) : 0
   const hasMarker = markerPercent != null && Number.isFinite(markerPercent) && markerPercent > 0 && markerPercent <= 100
 
   const track = (
@@ -91,7 +92,7 @@ export function ResourceBar({
         <span className="w-7 shrink-0 text-[10px] font-medium uppercase tracking-wide text-theme-text-tertiary">{label}</span>
         {track}
         <span className="w-8 shrink-0 text-right text-[10.5px] font-mono tabular-nums text-theme-text-secondary">
-          {Math.round(percent)}%
+          {percent !== undefined && `${Math.round(percent)}%`}
         </span>
       </div>
     ) : (
@@ -100,9 +101,11 @@ export function ResourceBar({
           <span className="text-xs font-mono text-theme-text-secondary truncate">
             {used} / {total}
           </span>
-          <span className="text-[10px] font-mono text-theme-text-tertiary shrink-0">
-            {Math.round(percent)}%
-          </span>
+          {percent !== undefined && (
+            <span className="text-[10px] font-mono text-theme-text-tertiary shrink-0">
+              {Math.round(percent)}%
+            </span>
+          )}
         </div>
         {track}
       </div>
