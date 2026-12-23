@@ -75,10 +75,11 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
   const sourceDeleted = readyCond?.reason === 'SourceDeleted'
   const failed = readyCond?.status === 'False' && !sourceDeleted
   const keepsExisting = data.spec?.updatePolicy === 'IfNotExists'
-  // With labels that match nothing the operator pushes nothing, so it cleans up nothing either.
-  const removalDetail = source?.type === 'secret'
-    ? `, and by newer operators when ${isPushedOnce(data) ? 'a change or a requested sync finds the source Secret gone' : 'the source Secret is gone'}`
-    : source?.type === 'selector' ? ', but not when no Secret matches the labels' : ''
+  const whenSourceIsGone = source?.type === 'secret'
+    ? isPushedOnce(data)
+      ? ' Once the source Secret is gone, operator 2.4.1 or newer also removes them at the next requested sync or change to this PushSecret.'
+      : ' Operator 2.4.1 or newer also removes them when the source Secret is gone.'
+    : source?.type === 'selector' ? ' If no Secret matches the labels, they stay and the operator forgets them.' : ''
 
   return (
     <>
@@ -99,7 +100,8 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
             </span>
           )} />
           <Property label="Last Sync" value={<TimeValue timestamp={data.status?.refreshTime} />} />
-          <SyncRequestedProperty resource={data} />
+          {/* The operator has acted on the request by then, without recording a sync. */}
+          {!sourceDeleted && <SyncRequestedProperty resource={data} />}
           <Property label="Refresh Interval" value={(
             <span>
               {getExternalSecretRefreshInterval(data)}
@@ -134,8 +136,8 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
             ? "IfNotExists: writes an entry only if the provider doesn't have it yet. Later changes to the source don't update it."
             : "Replace: overwrites entries that already exist in the provider. Some providers refuse entries that the operator didn't create."} />
           <Property label="Deletion Policy" value={data.spec?.deletionPolicy === 'Delete'
-            ? `Delete: recorded entries are removed from the provider when this PushSecret is deleted or no longer produces them${removalDetail}. That can include entries that existed before this PushSecret.`
-            : 'None: pushed entries stay in the provider when this PushSecret is deleted'} />
+            ? `Delete: recorded entries, possibly older than this PushSecret, are removed from the provider when it is deleted or no longer produces them.${whenSourceIsGone}`
+            : 'None: pushed entries stay in the provider when this PushSecret or its source is deleted'} />
         </PropertyList>
       </Section>
 

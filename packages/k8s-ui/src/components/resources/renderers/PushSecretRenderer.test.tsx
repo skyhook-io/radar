@@ -80,15 +80,15 @@ describe('PushSecretRenderer', () => {
     expect(defaults).toContain('None: pushed entries stay')
     const other = text(pushSecret({ spec: { updatePolicy: 'IfNotExists', deletionPolicy: 'Delete' } }))
     expect(other).toContain('IfNotExists: writes an entry only if')
-    expect(other).toContain('Delete: recorded entries are removed')
+    expect(other).toContain('Delete: recorded entries, possibly older than this PushSecret, are removed')
   })
 
   it('says what a missing source does to entries under Delete, per kind of source', () => {
     const page = (spec: any) => text(pushSecret({ spec: { deletionPolicy: 'Delete', ...spec } }))
-    expect(page({})).toContain('no longer produces them, and by newer operators when the source Secret is gone. That can include')
-    expect(page({ refreshInterval: '0s' })).toContain('when a change or a requested sync finds the source Secret gone. That can include')
-    expect(page({ selector: { secret: { selector: { matchLabels: { team: 'shop' } } } } })).toContain('no longer produces them, but not when no Secret matches the labels. That can include')
-    expect(page({ selector: { generatorRef: { kind: 'Password', name: 'gen' } } })).toContain('no longer produces them. That can include')
+    expect(page({})).toContain('also removes them when the source Secret is gone.')
+    expect(page({ refreshInterval: '0s' })).toContain('Once the source Secret is gone, operator 2.4.1 or newer also removes them at the next requested sync')
+    expect(page({ selector: { secret: { selector: { matchLabels: { team: 'shop' } } } } })).toContain('If no Secret matches the labels, they stay')
+    expect(page({ selector: { generatorRef: { kind: 'Password', name: 'gen' } } })).toMatch(/no longer produces them\. Conditions/)
   })
 
   it('says when a changed source is not pushed on its own', () => {
@@ -162,7 +162,9 @@ describe('PushSecretRenderer', () => {
     expect(gone).toContain('Source Secret Deleted source secret deleted')
     expect(gone).toContain('Status Source deleted')
     expect(gone).not.toContain('log')
-    expect(text(pushSecret({ annotations: { 'external-secrets.io/force-sync': at(12) } }))).toContain('Sync Requested 12s ago, not completed yet')
+    const requested = { 'external-secrets.io/force-sync': at(12) }
+    expect(text(pushSecret({ annotations: requested }))).toContain('Sync Requested 12s ago, not completed yet')
+    expect(text(pushSecret({ annotations: requested, status: { conditions: [{ type: 'Ready', status: 'False', reason: 'SourceDeleted' }] } }))).not.toContain('Sync Requested')
   })
 
   it('renders an object the operator has not touched', () => {
