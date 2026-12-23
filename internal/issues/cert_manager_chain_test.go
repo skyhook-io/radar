@@ -316,6 +316,32 @@ func TestCertificateIssueHoldsBackObjectsTheSurfaceWontOpen(t *testing.T) {
 	}
 }
 
+func TestCertificateIssueDoesNotRevealWhetherAnObjectExists(t *testing.T) {
+	for _, denied := range []string{"ClusterIssuer", "Challenge"} {
+		var messages []string
+		for _, exists := range []bool{true, false} {
+			c := newCertChain("True", time.Hour)
+			r := c.request("web-1", "1", nil, approvedRequest, pendingRequest)
+			if !exists {
+				c.clusterIssuers = nil
+			}
+			if denied == "Challenge" {
+				c.clusterIssuers = []*unstructured.Unstructured{readyIssuer()}
+				o := c.order(r, "pending", "")
+				if exists {
+					c.challenge(o, "ch-a", "a.example.com", "pending", "no such host", true)
+				}
+			}
+			f := certFilters()
+			f.CanReadRelated = func(r Ref) bool { return r.Kind != denied }
+			messages = append(messages, certificateIssue(t, Compose(c.provider(), f)).Message)
+		}
+		if messages[0] != messages[1] || !strings.Contains(messages[0], "You don't have access to "+denied+"s") {
+			t.Fatalf("%s: %q", denied, messages)
+		}
+	}
+}
+
 func TestCertificateFirstIssuanceGrace(t *testing.T) {
 	set := func(c *certChain, value any, field string) {
 		_ = unstructured.SetNestedField(c.cert.Object, value, "status", field)

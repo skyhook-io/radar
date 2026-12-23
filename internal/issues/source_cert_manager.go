@@ -16,8 +16,8 @@ import (
 
 const (
 	ReasonCertificateRenewalFailed   = "CertificateRenewalFailed"
-	ReasonCertificateIssuanceFailed  = "CertificateIssuanceFailed"
-	ReasonCertificateIssuanceWaiting = "CertificateIssuanceWaiting"
+	ReasonCertificateIssuanceFailed  = "IssuanceFailed"
+	ReasonCertificateIssuanceWaiting = "IssuanceWaiting"
 )
 
 // factCertificateIssuance links a Certificate's Issue to the object its

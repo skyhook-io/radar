@@ -67,12 +67,12 @@ func newCertManagerChain(p Provider, f Filters) *certManagerChain {
 	return &certManagerChain{p: p, f: f, lists: map[EvidenceRead]chainListing{}}
 }
 
-func (c *certManagerChain) list(group, resource, namespace string) chainListing {
+func (c *certManagerChain) list(group, resource, kind, namespace string) chainListing {
 	read := EvidenceRead{Group: group, Resource: resource, Namespace: namespace, Verb: "list"}
 	if got, ok := c.lists[read]; ok {
 		return got
 	}
-	got := c.read(read)
+	got := c.read(read, kind)
 	got.byOwner = map[string][]*unstructured.Unstructured{}
 	for _, u := range got.items {
 		if ref := metav1.GetControllerOf(u); ref != nil && ref.UID != "" {
@@ -84,11 +84,14 @@ func (c *certManagerChain) list(group, resource, namespace string) chainListing 
 	return got
 }
 
-func (c *certManagerChain) read(read EvidenceRead) chainListing {
+func (c *certManagerChain) read(read EvidenceRead, kind string) chainListing {
 	if c.f.CanReadEvidence == nil {
 		return chainListing{gap: chainUnread}
 	}
-	if !c.f.CanReadEvidence(read) {
+	// Some surfaces open related objects by stricter rules than they list them.
+	// Asked for the kind and before the list, so the answer is the same whether
+	// or not an object exists.
+	if !c.f.CanReadEvidence(read) || c.f.CanReadRelated != nil && !c.f.CanReadRelated(Ref{Group: read.Group, Kind: kind, Namespace: read.Namespace}) {
 		return chainListing{gap: chainDenied}
 	}
 	gvr := schema.GroupVersionResource{Group: read.Group, Version: "v1", Resource: read.Resource}
@@ -105,21 +108,9 @@ func (c *certManagerChain) read(read EvidenceRead) chainListing {
 	return chainListing{items: items}
 }
 
-func (c *certManagerChain) ownedBy(group, resource string, owner *unstructured.Unstructured) chainListing {
-	got := c.list(group, resource, owner.GetNamespace())
-	items := got.byOwner[owner.GetNamespace()+"/"+string(owner.GetUID())]
-	for _, u := range items {
-		if !c.canOpen(u, group) {
-			return chainListing{gap: chainDenied}
-		}
-	}
-	return chainListing{items: items, gap: got.gap}
-}
-
-// canOpen asks the surface's own check on each object as well: some surfaces
-// open related objects by stricter rules than they list them.
-func (c *certManagerChain) canOpen(u *unstructured.Unstructured, group string) bool {
-	return c.f.CanReadRelated == nil || c.f.CanReadRelated(chainRef(u, group, u.GetKind()))
+func (c *certManagerChain) ownedBy(group, resource, kind string, owner *unstructured.Unstructured) chainListing {
+	got := c.list(group, resource, kind, owner.GetNamespace())
+	return chainListing{items: got.byOwner[owner.GetNamespace()+"/"+string(owner.GetUID())], gap: got.gap}
 }
 
 // currentRequest returns the CertificateRequest of the attempt in progress or
@@ -129,7 +120,7 @@ func (c *certManagerChain) canOpen(u *unstructured.Unstructured, group string) b
 // cert-manager is about to replace it; so is one for an issuer the
 // Certificate no longer names.
 func (c *certManagerChain) currentRequest(cert *unstructured.Unstructured) (*unstructured.Unstructured, chainGap) {
-	owned := c.ownedBy(configrefs.CertManagerGroup, "certificaterequests", cert)
+	owned := c.ownedBy(configrefs.CertManagerGroup, "certificaterequests", "CertificateRequest", cert)
 	if owned.gap != chainRead {
 		return nil, owned.gap
 	}
@@ -241,8 +232,9 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 		return out, true
 	}
 
-	orders := c.ownedBy(configrefs.CertManagerACMEGroup, "orders", req)
-	if order := currentOrder(orders.items, ready.Message); order != nil {
+	orders := c.ownedBy(configrefs.CertManagerACMEGroup, "orders", "Order", req)
+	order := currentOrder(orders.items, ready.Message)
+	if order != nil {
 		// A failed request is over, whatever its Order still waits for.
 		withOrder := out
 		if c.explainOrder(cert, order, ref, &withOrder) && (withOrder.Failed || ready.Reason != "Failed") {
@@ -270,7 +262,7 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 	}
 
 	issuerGap := chainRead
-	if ref.builtin() && len(orders.items) == 0 {
+	if ref.builtin() && order == nil {
 		var blocked bool
 		if blocked, issuerGap = c.explainIssuer(cert, ref, &out); blocked {
 			return out, true
@@ -307,7 +299,7 @@ func (c *certManagerChain) explainIssuer(cert *unstructured.Unstructured, ref is
 	if ref.kind == "ClusterIssuer" {
 		resource, namespace, where = "clusterissuers", "", ""
 	}
-	got := c.list(ref.group, resource, namespace)
+	got := c.list(ref.group, resource, ref.kind, namespace)
 	if got.gap != chainRead {
 		return false, got.gap
 	}
@@ -322,9 +314,6 @@ func (c *certManagerChain) explainIssuer(cert *unstructured.Unstructured, ref is
 			out.Action += " If you meant a ClusterIssuer, set spec.issuerRef.kind to ClusterIssuer."
 		}
 		return true, chainRead
-	}
-	if !c.canOpen(got.items[idx], ref.group) {
-		return false, chainDenied
 	}
 	ready, _ := conditions.Find(got.items[idx], "Ready")
 	if ready.Status == "True" {
@@ -345,7 +334,7 @@ func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, 
 	}
 	orderRef := chainRef(order, configrefs.CertManagerACMEGroup, "Order")
 	out.Attempt = append(out.Attempt, orderRef)
-	challenges := c.ownedBy(configrefs.CertManagerACMEGroup, "challenges", order)
+	challenges := c.ownedBy(configrefs.CertManagerACMEGroup, "challenges", "Challenge", order)
 	open := openChallenges(challenges.items)
 	for _, ch := range open {
 		out.Attempt = append(out.Attempt, chainRef(ch, configrefs.CertManagerACMEGroup, "Challenge"))
