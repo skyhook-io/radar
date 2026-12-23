@@ -6,8 +6,7 @@ const MAX_NAMED = 5
 // The external-attacher adds its finalizer before it calls the driver. Without
 // one it drops the object and never asks for a detach.
 function asksForDetach(data: any): boolean {
-  if (data.metadata?.deletionTimestamp) return false
-  return data.status?.attached === true || !!data.metadata?.finalizers?.some((finalizer: string) => finalizer.startsWith('external-attacher/'))
+  return !data.metadata?.deletionTimestamp && !!data.metadata?.finalizers?.some((finalizer: string) => finalizer.startsWith('external-attacher/'))
 }
 
 export function VolumeAttachmentDeleteNotice({ resources, force = false }: { resources: any[]; force?: boolean }) {
@@ -20,7 +19,7 @@ export function VolumeAttachmentDeleteNotice({ resources, force = false }: { res
     className="mb-2"
     title={force
       ? `${one ? 'The disk' : 'These disks'} can stay attached`
-      : `This asks the storage driver to detach ${one ? 'the disk' : `${attachments.length} disks`}`}
+      : `This asks the storage driver to detach ${one ? 'the disk' : 'these disks'}`}
     message={<>
       {attachments.slice(0, MAX_NAMED).map(data => <p key={data.metadata?.name} className="break-words">
         {data.spec?.source?.persistentVolumeName ?? 'Inline volume'} on {data.spec?.nodeName}

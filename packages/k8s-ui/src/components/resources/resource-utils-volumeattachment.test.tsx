@@ -120,9 +120,10 @@ describe('VolumeAttachmentRenderer', () => {
 
 describe('VolumeAttachmentDeleteNotice', () => {
   const pod = { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'web' } }
+  const held = (): any => { const d = attachment(); d.metadata.finalizers = ['external-attacher/ebs-csi-aws-com']; return d }
   const notice = (resources: any[], force?: boolean) => renderToStaticMarkup(<VolumeAttachmentDeleteNotice resources={resources} force={force} />)
   it('names the disk and says what a normal and a forced delete do to it', () => {
-    const normal = notice([attachment()])
+    const normal = notice([held()])
     expect(normal).toContain('This asks the storage driver to detach the disk')
     expect(normal).toContain('pv-1 on node-1')
     const forced = notice([pod, attachment()], true)
@@ -130,17 +131,16 @@ describe('VolumeAttachmentDeleteNotice', () => {
     expect(forced).toContain('pv-1 on node-1')
   })
   it('names the first five disks of a bulk delete', () => {
-    const many = Array.from({ length: 7 }, (_, i) => { const d = attachment(); d.metadata.name = `csi-${i}`; d.spec.source.persistentVolumeName = `pv-${i}`; return d })
+    const many = Array.from({ length: 7 }, (_, i) => { const d = held(); d.metadata.name = `csi-${i}`; d.spec.source.persistentVolumeName = `pv-${i}`; return d })
     const html = notice(many)
-    expect(html).toContain('detach 7 disks')
+    expect(html).toContain('detach these disks')
     expect(html).toContain('pv-4 on node-1')
     expect(html).not.toContain('pv-5')
     expect(html).toContain('and 2 more')
   })
   it('claims a detach only when the driver will be asked for one', () => {
-    const d = attachment(); d.status = { attached: false }
-    expect(notice([d])).toBe('')
-    d.metadata.finalizers = ['external-attacher/ebs-csi-aws-com']
+    expect(notice([attachment()])).toBe('')
+    const d = held(); d.status = { attached: false }
     expect(notice([d])).not.toBe('')
     d.metadata.deletionTimestamp = deleting
     expect(notice([d])).toBe('')
