@@ -90,3 +90,10 @@ it.each(['create', 'unavailable'] as const)('keeps per-document pause evidence p
   expect(result).not.toContain('Server preview requests a pause on Bucket archive')
   expect(result.includes('Live pause state is unverified for Bucket fresh')).toBe(firstState === 'unavailable')
 })
+
+it.each([true, false])('says a create refused for an existing object can be applied instead only when it can (%s)', (offersApply) => {
+  const submittedYaml = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n'
+  const result = renderToString(<YamlReview submittedYaml={submittedYaml} mode="create" offersApply={offersApply} documents={[{ index: 0, status: 'rejected', action: 'update', submittedYaml, error: 'failed to create resource: configmaps "settings" already exists' }]} onBack={() => {}} onApply={() => {}} />).replaceAll('<!-- -->', '')
+  expect(result.includes('switch to Apply')).toBe(offersApply)
+  expect(result).not.toContain('Will update')
+})
