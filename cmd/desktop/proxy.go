@@ -15,6 +15,10 @@ type RedirectHandler struct {
 	serverAddr string   // e.g. "localhost:54321"
 	namespace  string   // initial namespace filter (empty = all)
 	namespaces []string // initial namespace filters from --namespaces
+
+	// zoom is set where the page scales itself. Every start and View → Reload
+	// comes through here, so the page knows its zoom before it draws.
+	zoom func() float64
 }
 
 func NewRedirectHandler(serverAddr, namespace string, namespaces []string) *RedirectHandler {
@@ -29,7 +33,12 @@ func (h *RedirectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		target += "?namespace=" + url.QueryEscape(h.namespace)
 	}
 
+	if h.zoom != nil {
+		target += zoomFragment(h.zoom())
+	}
+
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	fmt.Fprintf(w, `<!DOCTYPE html>
 <html>
 <head>

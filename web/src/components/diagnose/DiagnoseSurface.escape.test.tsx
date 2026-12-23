@@ -213,3 +213,26 @@ describe("Escape in the docked investigation panel", () => {
     expect(probe.layout.open).toBe(true);
   });
 });
+
+describe("the docked panel's edge", () => {
+  afterEach(() => {
+    delete (document.body as { currentCSSZoom?: number }).currentCSSZoom;
+    window.innerWidth = 1024;
+  });
+
+  it.each([1, 1.25, 1 / 1.5])("stays under the mouse at a page scale of %s", async (zoom) => {
+    Object.defineProperty(document.body, "currentCSSZoom", { configurable: true, value: zoom });
+    window.innerWidth = 2560;
+    await openPanel(() => probe.d.openHome());
+    const edge = surface()!.querySelector('[aria-label="Resize panel"]')!;
+    const mouse = (type: string, clientX: number) =>
+      act(() => {
+        edge.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX }));
+      });
+    const onScreen = 600 * zoom;
+    mouse("mousedown", 2560 - 560 * zoom);
+    mouse("mousemove", 2560 - onScreen);
+    mouse("mouseup", 2560 - onScreen);
+    expect(probe.layout.panelWidth).toBeCloseTo(600);
+  });
+});

@@ -23,6 +23,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/linux"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	"k8s.io/klog/v2"
@@ -324,6 +325,7 @@ func main() {
 	windowTitle := formatWindowTitle(k8s.GetContextName())
 
 	desktopApp := NewDesktopApp(srv, timelineStoreCfg)
+	desktopApp.loadZoom(desktopStatePath(desktopZoomFile))
 	if desktopPortRemembered {
 		desktopApp.onWindowReady = func() {
 			go rememberDesktopPort(desktopPortPath(), desktopPort, srv.ActualPort(), portOwner, loopbackPortBindable)
@@ -346,6 +348,13 @@ func main() {
 
 	disableTextSubstitutions()
 
+	// The address actually bound, not "localhost", which may resolve to [::1]
+	// where another service can hold the same port.
+	startPage := NewRedirectHandler(net.JoinHostPort("127.0.0.1", strconv.Itoa(srv.ActualPort())), cfg.Namespace, cfg.Namespaces)
+	if pageScalesItself {
+		startPage.zoom = func() float64 { return desktopApp.pageZoom(desktopApp.currentZoom()) }
+	}
+
 	// Pick a roomy default window on large displays (1920x1150) while clamping
 	// cleanly to smaller laptop/high-DPI screens before Wails creates the window.
 	winW, winH, minW, minH, startState := initialWindowBounds(primaryScreenBounds())
@@ -366,9 +375,7 @@ func main() {
 		HideWindowOnClose: hideOnClose,
 
 		AssetServer: &assetserver.Options{
-			// The address actually bound, not "localhost", which may resolve to
-			// [::1] where another service can hold the same port.
-			Handler: NewRedirectHandler(net.JoinHostPort("127.0.0.1", strconv.Itoa(srv.ActualPort())), cfg.Namespace, cfg.Namespaces),
+			Handler: startPage,
 		},
 
 		Menu:                   desktopApp.menu,
@@ -392,6 +399,13 @@ func main() {
 				Title:   "Radar",
 				Message: aboutText(version),
 			},
+		},
+
+		// Ctrl+wheel would zoom WebView2 on top of the saved zoom, out of reach
+		// of Reset Zoom.
+		Windows: &windows.Options{
+			ZoomFactor:           float64(desktopApp.startZoom) / 100,
+			IsZoomControlEnabled: false,
 		},
 
 		Linux: &linux.Options{

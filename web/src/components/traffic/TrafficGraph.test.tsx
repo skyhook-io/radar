@@ -300,7 +300,9 @@ describe('TrafficNode title', () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
       { font: '', measureText: (t: string) => ({ width: t.length * 7 }) } as unknown as CanvasRenderingContext2D)
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 100 } as DOMRect)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { width: this.style.visibility === 'hidden' ? this.textContent!.length * 7 : 100 } as DOMRect
+    })
   })
   afterEach(() => vi.restoreAllMocks())
 
