@@ -3,6 +3,7 @@ package topology
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -50,44 +51,52 @@ func TestRelatedResourcesReachTheGatewayThroughAListenerSet(t *testing.T) {
 }
 
 // The routes a Gateway's ListenerSets bring share one limit with those naming
-// the Gateway, and one found both ways counts once.
+// the Gateway, and one found both ways counts once. ListenerSets come after
+// routes, so they are followed even when the limit leaves them out.
 func TestAGatewaysRoutesShareOneLimit(t *testing.T) {
 	const group = "gateway.networking.k8s.io"
 	toGateway := map[string]any{"name": "edge", "namespace": "infra"}
 	toSet := func(name string) any {
 		return map[string]any{"kind": "ListenerSet", "name": name, "namespace": "team"}
 	}
-	gw, _, _, _ := listenerSetFixtures()
-	objs := []runtime.Object{gw}
-	for _, name := range []string{"one", "two"} {
-		objs = append(objs, projectionCR(group, "ListenerSet", "team", name, map[string]any{"spec": map[string]any{"parentRef": toGateway}}))
-	}
-	route := func(name string, parents ...any) {
-		objs = append(objs, projectionCR(group, "HTTPRoute", "shop", name, map[string]any{"spec": map[string]any{"parentRefs": parents}}))
-	}
-	route("z-direct", toGateway)
-	route("everywhere", toGateway, toSet("one"), toSet("two"))
-	const each = 300
-	for i := range each {
-		route(fmt.Sprintf("a%03d", i), toSet("one"))
-		route(fmt.Sprintf("b%03d", i), toSet("two"))
-	}
-	s := newProjectionSession(t, objs...)
-	captured, ok := relations.CaptureSubject(s, projectionRef(gw), gw)
-	if !ok {
-		t.Fatal("capture failed")
-	}
-	all := ownership.Unrestricted()
-	rel, extras := RelationsAnswerWithExtras(captured, all, all, ownership.NewView(captured, all), projectionRef(gw), gw, nil, nil)
-	if len(rel.Backends) != relations.DefaultLimit {
-		t.Errorf("listed %d, want %d", len(rel.Backends), relations.DefaultLimit)
-	}
-	if !slices.ContainsFunc(rel.Backends, func(r ResourceRef) bool { return r.Name == "z-direct" }) {
-		t.Error("the route naming the Gateway was left out")
-	}
-	// Two ListenerSets, two routes naming the Gateway and each set's own.
-	if c := extras.Fields["Backends"]; !c.Truncated || c.Total != 2+2+2*each {
-		t.Errorf("coverage = %+v", c)
+	for _, tc := range []struct{ direct, perSet int }{{2, 300}, {relations.DefaultLimit + 1, 1}} {
+		gw, _, _, _ := listenerSetFixtures()
+		objs := []runtime.Object{gw}
+		route := func(name string, parents ...any) {
+			objs = append(objs, projectionCR(group, "HTTPRoute", "shop", name, map[string]any{"spec": map[string]any{"parentRefs": parents}}))
+		}
+		route("both-ways", toGateway, toSet("one"), toSet("two"))
+		for i := 1; i < tc.direct; i++ {
+			route(fmt.Sprintf("z%03d", i), toGateway)
+		}
+		for _, name := range []string{"one", "two"} {
+			objs = append(objs, projectionCR(group, "ListenerSet", "team", name, map[string]any{"spec": map[string]any{"parentRef": toGateway}}))
+			for i := range tc.perSet {
+				route(fmt.Sprintf("a-%s%03d", name, i), toSet(name))
+			}
+		}
+		s := newProjectionSession(t, objs...)
+		captured, ok := relations.CaptureSubject(s, projectionRef(gw), gw)
+		if !ok {
+			t.Fatal("capture failed")
+		}
+		all := ownership.Unrestricted()
+		rel, extras := RelationsAnswerWithExtras(captured, all, all, ownership.NewView(captured, all), projectionRef(gw), gw, nil, nil)
+		if len(rel.Backends) != relations.DefaultLimit {
+			t.Errorf("%+v: listed %d, want %d", tc, len(rel.Backends), relations.DefaultLimit)
+		}
+		direct := 0
+		for _, r := range rel.Backends {
+			if r.Name == "both-ways" || strings.HasPrefix(r.Name, "z") {
+				direct++
+			}
+		}
+		if want := min(tc.direct, relations.DefaultLimit); direct != want {
+			t.Errorf("%+v: %d routes naming the Gateway, want %d", tc, direct, want)
+		}
+		if c, want := extras.Fields["Backends"], tc.direct+2+2*tc.perSet; !c.Truncated || c.Total != want {
+			t.Errorf("%+v: coverage = %+v, want a total of %d", tc, c, want)
+		}
 	}
 }
 

@@ -2008,9 +2008,8 @@ type routeParents struct {
 	route    *unstructured.Unstructured
 	gateways schema.GroupVersionResource
 	// reads holds each Gateway once read: a read can wait for its cache.
-	reads map[resourceid.Ref]gatewayRead
-	hops  []Hop
-	// byGateway is each Gateway's position in hops.
+	reads          map[resourceid.Ref]gatewayRead
+	hops           []Hop
 	byGateway      map[resourceid.Ref]int
 	hiddenGateways map[resourceid.Ref]bool
 }
@@ -2390,7 +2389,6 @@ func gatewayConfig(gw *unstructured.Unstructured) *HopConfig {
 	return c
 }
 
-// gatewayListeners are the listeners a Gateway or ListenerSet declares.
 func gatewayListeners(obj *unstructured.Unstructured) []GatewayListener {
 	var out []GatewayListener
 	listeners, _, _ := unstructured.NestedSlice(obj.Object, "spec", "listeners")
@@ -2430,8 +2428,6 @@ func gatewayListeners(obj *unstructured.Unstructured) []GatewayListener {
 // backends aren't traced (see the l4-route note in traceGatewayEntry).
 var gatewayRouteKinds = []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"}
 
-// gatewayListenerSetsRead is what a Gateway's trace knows of the ListenerSets
-// naming the Gateway.
 type gatewayListenerSetsRead struct {
 	// attached are the attached ones the caller may see.
 	attached map[resourceid.Ref]bool
@@ -2519,7 +2515,6 @@ type attachedRoute struct {
 	through []string
 }
 
-// attachedRoutesRead is the routes attached to a Gateway.
 type attachedRoutesRead struct {
 	// routes are the first gatewayRouteCap of the total the caller may read.
 	routes []attachedRoute

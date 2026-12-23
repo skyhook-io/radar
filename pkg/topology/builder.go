@@ -5701,9 +5701,10 @@ func getGatewayHealth(gw *unstructured.Unstructured) HealthStatus {
 	return StatusUnknown
 }
 
-// listenerSetHealth reads a ListenerSet as its Gateway is read, except that one
-// no controller has decided on is unknown: the CRD defaults its conditions to
-// Unknown, which a controller without ListenerSet support never changes.
+// listenerSetHealth reads a ListenerSet as its Gateway is read, except that
+// Accepted decides first. One no controller has decided on is unknown: the CRD
+// defaults its conditions to Unknown, which a controller without ListenerSet
+// support never changes.
 func listenerSetHealth(ls *unstructured.Unstructured) HealthStatus {
 	switch configrefs.ListenerSetAcceptance(ls).State {
 	case configrefs.ListenerSetPending:

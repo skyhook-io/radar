@@ -572,9 +572,8 @@ func probeHop(ctx context.Context, h *Hop, vantage probe.Vantage, client kuberne
 			// The ones outside the caller's access, attached or not.
 			return nil
 		}
-		// Only one no Gateway serves has a named hop.
 		return []probe.Result{probe.Skipped(probe.LayerTCP, "", vantage,
-			"ListenerSet has no own address; its listeners are served by its Gateway once attached")}
+			"ListenerSet has no own address; its listeners are reached through its Gateway")}
 	case "TCPRoute", "TLSRoute":
 		// L4 routes are inventoried on the Gateway trace but not traced or
 		// tested - say so instead of leaving the hop's coverage unexplained.
