@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import type { TimelineEvent } from '../../types'
 import { TimelineList } from './TimelineList'
@@ -9,8 +9,6 @@ import { TimelineList } from './TimelineList'
 // Mid-afternoon: the list groups rows by day, so events a few hours old must not
 // fall on the previous one.
 const NOW = new Date(2026, 5, 15, 15).getTime()
-vi.useFakeTimers({ toFake: ['Date'], now: NOW })
-afterAll(() => { vi.useRealTimers() })
 const REPO = 'https://github.com/acme/api'
 const OLD = '8d2a797' + '0'.repeat(33)
 const NEW = '3bddd44' + '0'.repeat(33)
