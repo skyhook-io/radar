@@ -2589,6 +2589,7 @@ func TestJobSummaryBackoffLimit(t *testing.T) {
 		{"default", batchv1.JobSpec{}, `{"completions":1,"parallelism":1,"backoffLimit":6}`},
 		{"explicit zero", batchv1.JobSpec{BackoffLimit: limit(0)}, `{"completions":1,"parallelism":1,"backoffLimit":0}`},
 		{"zero with a per-index limit", batchv1.JobSpec{BackoffLimit: limit(0), BackoffLimitPerIndex: limit(2)}, `{"completions":1,"parallelism":1,"backoffLimit":0,"backoffLimitPerIndex":2}`},
+		{"per-index limit, defaults not applied", batchv1.JobSpec{BackoffLimitPerIndex: limit(1)}, `{"completions":1,"parallelism":1,"backoffLimitPerIndex":1}`},
 		{"per-index limit only", batchv1.JobSpec{BackoffLimit: limit(math.MaxInt32), BackoffLimitPerIndex: limit(0)}, `{"completions":1,"parallelism":1,"backoffLimitPerIndex":0}`},
 	} {
 		got, err := json.Marshal(buildJobSummary(&batchv1.Job{Spec: tc.spec}))

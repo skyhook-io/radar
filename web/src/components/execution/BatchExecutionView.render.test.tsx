@@ -86,6 +86,9 @@ it('shows the settings a run was created with when they differ from the CronJob'
     expect(same.match(/Exit code 42/g)).toHaveLength(1)
     expect(same).toContain('Failed indexes')
     expect(same).not.toContain('21474836')
+
+    runQueryState.runs = runQueryState.runs.map((run) => ({ ...run, jobset: { replicatedJob: 'workers' } }))
+    expect(render(42)).not.toContain('Failed indexes')
   } finally {
     runQueryState.runs = []
     runQueryState.resource = undefined

@@ -947,8 +947,11 @@ function parameterValue(parameter: WorkflowParameter): string {
 
 function RunDetailList({ run, resource, workflowExecution, scheduledParent, memberCollection }: { run: WorkloadRun; resource: any; workflowExecution: WorkflowExecutionModel | null; scheduledParent: boolean; memberCollection: boolean }) {
   const isWorkflowRun = run.kind === 'workflows' || !!workflowExecution
-  const completedIndexes = formatJobIndexes(resource?.status?.completedIndexes, resource?.spec?.completions)
-  const failedIndexes = formatJobIndexes(resource?.status?.failedIndexes, resource?.spec?.completions)
+  // A JobSet recreates members under the same name, so the fetched Job can be a
+  // different attempt than this run.
+  const status = run.jobset ? undefined : resource?.status
+  const completedIndexes = formatJobIndexes(status?.completedIndexes, resource?.spec?.completions)
+  const failedIndexes = formatJobIndexes(status?.failedIndexes, resource?.spec?.completions)
   const advancedRows: Array<[string, string]> = [
     ...(run.jobset?.jobIndex ? [['Job index', formatIndexedCount(run.jobset?.jobIndex, run.jobset?.replicatedJobReplicas)]] as Array<[string, string]> : []),
     ...(run.jobset?.globalIndex ? [['Global index', formatIndexedCount(run.jobset?.globalIndex, run.jobset?.globalReplicas)]] as Array<[string, string]> : []),

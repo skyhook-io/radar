@@ -1138,7 +1138,7 @@ func buildJobSummary(obj runtime.Object) *JobSummary {
 	}
 	// The API server stores MaxInt32 when only the per-index limit is set.
 	limit := int32OrDefault(job.Spec.BackoffLimit, 6)
-	if job.Spec.BackoffLimitPerIndex == nil || limit != math.MaxInt32 {
+	if job.Spec.BackoffLimitPerIndex == nil || (job.Spec.BackoffLimit != nil && limit != math.MaxInt32) {
 		out.BackoffLimit = &limit
 	}
 	return out

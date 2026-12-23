@@ -175,6 +175,14 @@ describe('executionDefinitionSummary', () => {
     expect(executionDefinitionDiffers(current, executionDefinitionSummary('Job', { spec: { ...spec, backoffLimitPerIndex: 2, backoffLimit: 2147483647 } }))).toBe(true)
   })
 
+  it('flags failure rules that KEDA would send with a restart policy Kubernetes rejects', () => {
+    const retry = (restartPolicy?: string) => executionDefinitionSummary('ScaledJob', {
+      spec: { jobTargetRef: { backoffLimitPerIndex: 1, template: { spec: { restartPolicy } } } },
+    })?.retry
+    expect(retry()).toContain('restart OnFailure (Kubernetes rejects this Job')
+    expect(retry('Never')).toBe('Backoff limit 1 per index · restart Never')
+  })
+
   it('reads a ScaledJob embedded Job target', () => {
     const summary = executionDefinitionSummary('ScaledJob', {
       spec: {

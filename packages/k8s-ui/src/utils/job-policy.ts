@@ -53,7 +53,7 @@ export function describeJobSuccessRules(jobSpec: any): string[] {
   return rules.map(({ succeededIndexes, succeededCount }) => {
     if (succeededIndexes == null) return `Any ${succeededCount} ${pluralNoun(succeededCount, 'index', 'indexes')} ${succeededCount === 1 ? 'succeeds' : 'succeed'}`
     const indexes = String(succeededIndexes).split(',').join(', ')
-    if (/^\d+$/.test(indexes)) return `Index ${indexes} succeeds`
+    if (/^\d+$/.test(indexes) && succeededCount !== 0) return `Index ${indexes} succeeds`
     if (succeededCount != null) return `At least ${succeededCount} of indexes ${indexes} ${succeededCount === 1 ? 'succeeds' : 'succeed'}`
     return `All of indexes ${indexes} succeed`
   })

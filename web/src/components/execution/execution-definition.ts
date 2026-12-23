@@ -81,6 +81,9 @@ function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): Exe
   const completionMode = jobSpec.completionMode || 'NonIndexed'
   const podFailureRules = describePodFailureRules(jobSpec)
   const successRules = describeJobSuccessRules(jobSpec)
+  const restartPolicy = podSpec.restartPolicy || defaultRestartPolicy
+  // KEDA accepts this combination, but the API server then rejects every Job.
+  const rejected = restartPolicy !== 'Never' && (jobSpec.backoffLimitPerIndex != null || jobSpec.podFailurePolicy != null)
   return {
     shape: `Pod · ${shapeParts.join(' · ')}`,
     units,
@@ -89,7 +92,7 @@ function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): Exe
     secrets: dependencies.secrets,
     imagePullSecrets: pullSecretNames(podSpec),
     serviceAccount: podSpec.serviceAccountName || 'default',
-    retry: `Backoff limit ${formatJobBackoffLimit(jobSpec)} · restart ${podSpec.restartPolicy || defaultRestartPolicy}`,
+    retry: `Backoff limit ${formatJobBackoffLimit(jobSpec)} · restart ${restartPolicy}${rejected ? ' (Kubernetes rejects this Job: per-index limits and failure rules need restartPolicy Never)' : ''}`,
     ...(jobSpec.maxFailedIndexes != null ? { maxFailedIndexes: String(jobSpec.maxFailedIndexes) } : {}),
     ...(podFailureRules.length > 0 ? { podFailureRules } : {}),
     ...(successRules.length > 0 ? { successRules } : {}),
