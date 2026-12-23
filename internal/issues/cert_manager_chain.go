@@ -576,12 +576,11 @@ func withReport(sentence, reported string) string {
 	return sentence + ": " + reported
 }
 
-// quoteReport shortens a controller's message for a sentence, hiding known
-// secrets before the cut.
+// quoteReport shortens a controller's message for a sentence. It hides known
+// secrets itself: GitOps pages show Issue text without redacting it.
 func quoteReport(message string) string {
 	const limit = 500
-	message = strings.Join(strings.Fields(message), " ")
-	message = aicontext.BeforeCut(message, limit)
+	message = strings.Join(strings.Fields(aicontext.RedactKnownSecrets(message)), " ")
 	if runes := []rune(message); len(runes) > limit {
 		return string(runes[:limit]) + "…"
 	}
