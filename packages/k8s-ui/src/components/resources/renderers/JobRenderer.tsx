@@ -43,7 +43,9 @@ function getJobProblems(data: any, operationalIssuesShown = false): string[] {
   const failedCondition = conditions.find((c: any) => c.type === 'Failed' && c.status === 'True')
   if (failedCondition && !operationalIssuesShown) {
     if (failedCondition.reason === 'BackoffLimitExceeded') {
-      problems.push(`Job failed: reached backoff limit (${formatJobBackoffLimit(spec)})`)
+      // This reason always means the overall limit; failed indexes have their own reasons.
+      const scope = spec.backoffLimitPerIndex != null ? 'overall backoff limit' : 'backoff limit'
+      problems.push(`Job failed: reached ${scope} (${formatJobBackoffLimit({ backoffLimit: spec.backoffLimit })})`)
     } else if (failedCondition.reason === 'DeadlineExceeded') {
       problems.push(`Job failed: exceeded active deadline (${spec.activeDeadlineSeconds}s)`)
     } else if (failedCondition.reason === 'PodFailurePolicy') {

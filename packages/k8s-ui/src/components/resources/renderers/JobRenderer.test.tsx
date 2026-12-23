@@ -37,9 +37,10 @@ describe('Job suspension banner', () => {
   it('suppresses terminal Job Issues when Operational Issues owns presentation, while keeping retry-budget and completion banners', () => {
     const failedJob = { apiVersion: 'batch/v1', kind: 'Job', metadata: {}, spec: { backoffLimit: 0 }, status: { conditions: [{ type: 'Failed', status: 'True', reason: 'BackoffLimitExceeded' }] } }
     expect(renderToStaticMarkup(<JobRenderer data={failedJob} />)).toContain('Job failed: reached backoff limit (0)')
-    const perIndex = renderToStaticMarkup(<JobRenderer data={{ ...failedJob, spec: { backoffLimit: 2147483647, backoffLimitPerIndex: 1 } }} />)
-    expect(perIndex).toContain('Job failed: reached backoff limit (1 per index)')
-    expect(perIndex).not.toContain('21474836')
+    const perIndex = { ...failedJob, spec: { backoffLimit: 2, backoffLimitPerIndex: 1 } }
+    expect(renderToStaticMarkup(<JobRenderer data={perIndex} />)).toContain('Job failed: reached overall backoff limit (2)')
+    const failedIndexes = { conditions: [{ type: 'Failed', status: 'True', reason: 'FailedIndexes', message: 'Job has failed indexes' }] }
+    expect(renderToStaticMarkup(<JobRenderer data={{ ...perIndex, status: failedIndexes }} />)).toContain('Job failed: FailedIndexes - Job has failed indexes')
     expect(
       renderToStaticMarkup(
         <OperationalIssuesShownContext.Provider value={true}>

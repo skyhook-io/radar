@@ -18,7 +18,9 @@ export function formatJobBackoffLimit(jobSpec: any): string {
   const perIndex = jobSpec?.backoffLimitPerIndex
   const overall = jobSpec?.backoffLimit ?? (perIndex != null ? NO_OVERALL_LIMIT : DEFAULT_BACKOFF_LIMIT)
   if (perIndex == null) return overall === NO_OVERALL_LIMIT ? 'unlimited' : String(overall)
-  return overall === NO_OVERALL_LIMIT ? `${perIndex} per index` : `${perIndex} per index, ${overall} in total`
+  // Kubernetes counts restarts inside a running pod only toward the overall limit.
+  const scope = jobSpec.template?.spec?.restartPolicy === 'OnFailure' ? ' (container restarts not counted)' : ''
+  return `${perIndex} per index${scope}${overall === NO_OVERALL_LIMIT ? '' : `, ${overall} in total`}`
 }
 
 /**

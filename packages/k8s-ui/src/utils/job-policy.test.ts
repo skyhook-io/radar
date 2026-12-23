@@ -9,6 +9,7 @@ describe('formatJobBackoffLimit', () => {
     [{ backoffLimitPerIndex: 1 }, '1 per index'],
     [{ backoffLimitPerIndex: 0, backoffLimit: 2147483647 }, '0 per index'],
     [{ backoffLimitPerIndex: 1, backoffLimit: 10 }, '1 per index, 10 in total'],
+    [{ backoffLimitPerIndex: 1, backoffLimit: 10, template: { spec: { restartPolicy: 'OnFailure' } } }, '1 per index (container restarts not counted), 10 in total'],
   ])('%j reads %s', (spec, want) => {
     expect(formatJobBackoffLimit(spec)).toBe(want)
   })
