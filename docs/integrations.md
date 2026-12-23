@@ -714,7 +714,7 @@ TLS references resolve local Secret names and delegated `namespace/name` names c
 **Renew now:** asks cert-manager for a new certificate at once, as `cmctl renew` does. The dialog shows what changes and what could go wrong, such as an authority's rate limits, an issuer that isn't ready, or a private key that stays the same. A working certificate stays in use until the new one is issued.
 - It needs `get` on the Certificate and `update` on `certificates/status`, which cert-manager's default roles give to `edit` and `admin`. Without them there is no button.
 - Radar says "Renewal requested" while cert-manager works. Whether it worked shows in the Certificate's own status: a new revision and new dates, or a failed attempt and its reason.
-- If the renewal of a working certificate fails, cert-manager tries again only when that certificate is due. Each failed attempt also makes its next automatic retry wait longer.
+- If the renewal of a working certificate fails, cert-manager tries again only when that certificate is due. Failures add up until one attempt succeeds: each one doubles the wait between automatic retries, up to 32 hours by default.
 - The button is disabled while cert-manager is already issuing. A renewal does nothing until that attempt ends, and Radar can't cancel one. If the attempt doesn't end, look at the Certificate's newest CertificateRequest. While the current certificate still works, there may be no Issue about it.
 - If an approval policy denied the last request, delete that CertificateRequest before you renew. Otherwise the renewal can fail on the old denial.
 - It is off on a [shared Radar without sign-in](authentication.md#without-authentication).
