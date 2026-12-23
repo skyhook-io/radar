@@ -112,7 +112,7 @@ export function VeleroRunLog({ kind, namespace, name }: RunProps) {
       <input aria-label="Search log" placeholder="Search log text" className={inputClass} value={text} onChange={(e) => setText(e.target.value)} />
       <button type="submit" className="btn-secondary px-3 py-1.5 text-sm">Search</button>
       <label className="flex items-center gap-2 text-sm text-theme-text-secondary"><input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} />Wrap lines</label>
-      {downloadable && <Tooltip content="Saves the whole log, not just the lines shown here, with the same secrets hidden.">
+      {downloadable && <Tooltip content="Saves the log without this tab’s filters or line limit, with the same secrets hidden.">
         <button type="button" disabled={download.isPending} className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-sm" onClick={() => download.mutate()}>
           <Download aria-hidden="true" className="h-4 w-4" />{download.isPending ? 'Downloading…' : 'Download log'}
         </button>

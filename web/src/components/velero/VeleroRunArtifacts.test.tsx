@@ -277,10 +277,14 @@ describe('Download log', () => {
 
   it.each(['unsupported', 'unknown'] as const)('is not offered when this Radar’s support is %s', async (support) => {
     state.downloadSupport = support
-    await open({ truncated: true })
-    expect(host.textContent).toContain('storage retry')
-    expect(downloadButton()).toBeUndefined()
-    expect(host.textContent).not.toContain('Download log')
+    for (const cut of [{ truncated: true }, { partial: true, limit: '64 KiB line limit' }, { partial: true, limit: '64 MiB decoded limit' }]) {
+      await mount(null)
+      client.clear()
+      await open(cut)
+      expect(host.textContent).toContain('storage retry')
+      expect(downloadButton()).toBeUndefined()
+      expect(host.textContent).not.toContain('Download log')
+    }
   })
 
   it('is offered for a log with lines, whatever the filter matches, and not for an empty one', async () => {
