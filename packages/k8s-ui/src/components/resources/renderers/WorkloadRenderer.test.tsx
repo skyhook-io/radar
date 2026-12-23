@@ -171,18 +171,18 @@ describe('WorkloadRenderer', () => {
     expect(html).toContain('1 of 3 replicas are not ready')
   })
 
-  it('says what happens to a StatefulSet\'s PVCs on scale-down and delete', () => {
+  it('shows a StatefulSet\'s PVC policy, Retain unless set', () => {
     const strategy = (spec: any) => renderToString(
       <WorkloadRenderer kind="statefulsets" data={{ metadata: { name: 'db', namespace: 'prod' }, spec: { replicas: 1, ...spec }, status: { replicas: 1, readyReplicas: 1 } }} />,
     ).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')
     const volumeClaimTemplates = [{ metadata: { name: 'data' } }]
 
     const scaled = strategy({ volumeClaimTemplates, persistentVolumeClaimRetentionPolicy: { whenScaled: 'Delete', whenDeleted: 'Retain' } })
-    expect(scaled).toContain('PVCs on Scale-down Deleted with each removed pod (those from claim templates)')
-    expect(scaled).toContain('PVCs on StatefulSet Delete Kept')
-    expect(strategy({ volumeClaimTemplates, persistentVolumeClaimRetentionPolicy: { whenDeleted: 'Delete' } })).toContain('PVCs on StatefulSet Delete Deleted (those from claim templates)')
-    expect(strategy({ volumeClaimTemplates })).toContain('PVCs on Scale-down Kept')
-    expect(strategy({})).not.toContain('PVCs on')
+    expect(scaled).toContain('PVC Policy on Scale-down Delete those from claim templates')
+    expect(scaled).toContain('PVC Policy on Delete Retain')
+    expect(strategy({ volumeClaimTemplates, persistentVolumeClaimRetentionPolicy: { whenDeleted: 'Delete' } })).toContain('PVC Policy on Delete Delete those from claim templates')
+    expect(strategy({ volumeClaimTemplates })).toContain('PVC Policy on Scale-down Retain')
+    expect(strategy({})).not.toContain('PVC Policy')
   })
 
   it('names the pods a StatefulSet update partition leaves on the old template', () => {
