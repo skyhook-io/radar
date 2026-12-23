@@ -168,6 +168,7 @@ import {
   kindFiltersFromSearch,
   kindFiltersToSearch,
   columnFiltersParam,
+  unreadableColumnFilters,
   RESOURCE_LIST_FILTER_PARAMS,
   podMatchesProblemCategory,
   SEVERITY_DOT_COLOR,
@@ -195,7 +196,7 @@ import {
   hasNodeGpuPresence,
 } from '../../utils/extended-resources'
 import { formatRelativeAgeTime, parseQuantityToNumber } from '../../utils/format'
-import { type CustomColumnDef, type CustomColumnSource, customColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from '../../utils/custom-columns'
+import { type CustomColumnDef, type CustomColumnSource, customColumnKey, parseCustomColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from '../../utils/custom-columns'
 import { isRolloutActivityVisible } from '../../utils/workload-rollout'
 import { FreshnessControl, type FreshnessConnection } from '../ui/FreshnessControl'
 import { Tooltip } from '../ui/Tooltip'
@@ -4423,6 +4424,7 @@ export function ResourcesView({
 
   // Column filter helpers
   const clearColumnFilter = useCallback((key: string) => {
+    setOpenColumnFilter(open => open === key ? null : open)
     setColumnFilters(prev => {
       const next = { ...prev }
       delete next[key]
@@ -4541,6 +4543,27 @@ export function ResourcesView({
   // render/sort/filter override rails (extraColumnsByKey).
   const builtCustomColumns = useMemo(() => customColumns.map(buildCustomColumn), [customColumns])
   const customColumnKeySet = useMemo(() => new Set(builtCustomColumns.map(c => c.key)), [builtCustomColumns])
+  // A link can filter by a custom column this user never added. Its key says
+  // everything about it, so the table shows it while the filter is on. Kept
+  // out of allColumns, which feeds the user's saved column settings. An open
+  // filter menu holds it too, so clearing its last value doesn't close the menu.
+  // Joined keys, so ticking another value of the same column re-renders no rows.
+  const filterOnlyKeys = [...new Set([...Object.keys(columnFilters).filter(key => columnFilters[key].length > 0), openColumnFilter ?? ''])]
+    .filter(key => !customColumnKeySet.has(key) && !extraLeadingColumns?.some(c => c.key === key) && parseCustomColumnKey(key))
+    .sort()
+    .join('\u0000')
+  const filterOnlyColumnDefs = useMemo(
+    () => filterOnlyKeys.split('\u0000').map(parseCustomColumnKey).filter(def => def !== null),
+    [filterOnlyKeys],
+  )
+  // No sorting: a sort is a saved setting, and this column leaves with its filter.
+  const filterOnlyColumns = useMemo(
+    () => filterOnlyColumnDefs.map(buildCustomColumn).map((c): ExtraColumn => ({
+      ...c, getSortValue: undefined, tooltip: `${c.tooltip}. Shown while its filter is on. To keep it, open Configure columns.`,
+    })),
+    [filterOnlyColumnDefs],
+  )
+  const filterOnlyColumnKeys = useMemo(() => new Set(filterOnlyColumns.map(c => c.key)), [filterOnlyColumns])
 
   // Prepend extraLeadingColumns (host-injected leading columns) before
   // the kind-specific KNOWN_COLUMNS entries. When extras are undefined,
@@ -4568,6 +4591,14 @@ export function ResourcesView({
   const fixedLeadingCount = Math.max(0, definedColumns.findIndex(column => column.key === 'name'))
   const allColumns = useMemo(() => orderResourceColumns(definedColumns, columnOrder, pinnedColumns, fixedLeadingCount), [definedColumns, columnOrder, pinnedColumns, fixedLeadingCount])
 
+  // Next to the name, where the reader sees what the filter matched, but never between pinned columns.
+  const tableColumns = useMemo(() => {
+    if (!filterOnlyColumns.length) return allColumns
+    const last = allColumns.reduce((l, c, i) => i < fixedLeadingCount || c.key === 'name' || pinnedColumns.includes(c.key) ? i : l, -1)
+    const at = last + (allColumns[last + 1]?.key === 'namespace' ? 2 : 1)
+    return [...allColumns.slice(0, at), ...filterOnlyColumns, ...allColumns.slice(at)]
+  }, [allColumns, filterOnlyColumns, pinnedColumns, fixedLeadingCount])
+
   // The offered key set, and a stable signature for it. allColumns is a new
   // identity on every printer-column refetch; depending on the array itself
   // would rewrite the settings blob on each poll.
@@ -4584,8 +4615,9 @@ export function ResourcesView({
     extraLeadingColumns?.forEach(c => m.set(c.key, c))
     builtPrinterColumns.forEach(c => m.set(c.key, c))
     builtCustomColumns.forEach(c => m.set(c.key, c))
+    filterOnlyColumns.forEach(c => m.set(c.key, c))
     return m
-  }, [extraLeadingColumns, builtCustomColumns, builtPrinterColumns])
+  }, [extraLeadingColumns, builtCustomColumns, filterOnlyColumns, builtPrinterColumns])
 
   // Sortable columns outside KNOWN_COLUMNS, as a value-stable key list. Keyed
   // on the joined keys rather than the map itself: a host that rebuilds
@@ -5424,6 +5456,9 @@ export function ResourcesView({
   ) => {
     // Preserve existing params (like namespace from App)
     const params = new URLSearchParams(window.location.search)
+    const newPath = `${basePath}/${kindInfo.name}`
+    const sameKind = window.location.pathname.endsWith(newPath) &&
+      (!params.has('apiGroup') || params.get('apiGroup') === kindInfo.group)
 
     // Kind is now in the path (/resources/{kind}), not a query param
     params.delete('kind')
@@ -5445,7 +5480,9 @@ export function ResourcesView({
     }
     // Write column filters as `filters` param; the exclude operator is folded
     // into each column entry, so it can never drift from the values it negates.
-    const filtersStr = columnFiltersParam(colFilters, colExcludes)
+    // Parts of a link that couldn't be read stay until the user dismisses them.
+    const unreadable = sameKind ? unreadableColumnFilters(params.get('filters')) : []
+    const filtersStr = [columnFiltersParam(colFilters, colExcludes), ...unreadable].filter(Boolean).join('|')
     if (filtersStr) {
       params.set('filters', filtersStr)
     } else {
@@ -5473,7 +5510,6 @@ export function ResourcesView({
       params.delete('tab')
     }
 
-    const newPath = `${basePath}/${kindInfo.name}`
     const queryStr = params.toString()
 
     // No-op guard: if the target URL already matches the address bar, skip the
@@ -5503,11 +5539,21 @@ export function ResourcesView({
     navigate({ pathname: newPath, search: queryStr }, { replace: !pushHistory })
   }, [navigate, basePath])
 
+  const unreadableFilters = unreadableColumnFilters(new URLSearchParams(locationSearch ?? window.location.search).get('filters'))
+  const clearUnreadableFilters = () => {
+    const params = new URLSearchParams(locationSearch ?? window.location.search)
+    const filters = columnFiltersParam(columnFilters, columnFilterExcludes)
+    if (filters) params.set('filters', filters)
+    else params.delete('filters')
+    navigate({ pathname: locationPathname ?? window.location.pathname, search: params.toString() }, { replace: true })
+  }
+
   const clearAllFilters = useCallback(() => {
     setSearchTerm('')
     setRegexMode(false)
     setColumnFilters({})
     setColumnFilterExcludes({})
+    setOpenColumnFilter(null)
     setProblemFilters([])
     setLabelSelector('')
     setLinkedOwner(null)
@@ -6177,6 +6223,17 @@ export function ResourcesView({
 
   const isTrivyKind = selectedKind.group === TRIVY_GROUP
 
+  // Active filters on something no row has a value for, so their chips can say
+  // why the list is empty (include) or unchanged (exclude).
+  const valuelessFilters = useMemo(() => {
+    const cellFilterKind = getCellFilterKind(selectedKind.name, selectedKind.group)
+    return new Set(Object.keys(columnFilters).filter(key => {
+      if (!columnFilters[key].length || !resources?.length) return false
+      const read = extraColumnsByKey.get(key)?.getFilterValue ?? ((r: any) => getDisplayFilterValue(r, key, cellFilterKind))
+      return !resources.some(read)
+    }))
+  }, [columnFilters, extraColumnsByKey, resources, getDisplayFilterValue, selectedKind.name, selectedKind.group])
+
   // Filter resources by search term, status, problems, and sort
   const { list: filteredResources, findings: findingsSearch } = useMemo((): { list: any[]; findings: TrivyFindingsSearch | null } => {
     if (!tableActive || !resources) return { list: [], findings: null }
@@ -6585,12 +6642,13 @@ export function ResourcesView({
     if (!dataShownColumns.size) return visibleColumns
     return new Set([...visibleColumns, ...dataShownColumns])
   }, [visibleColumns, dataShownColumns])
-  const visibleTableColumns = useMemo(() => allColumns.filter(c => {
+  const visibleTableColumns = useMemo(() => tableColumns.filter(c => {
+    if (filterOnlyColumnKeys.has(c.key)) return true
     if (c.key === 'namespace' && singleNamespaceInScope) return false
     if (dataShownColumns.has(c.key)) return true
     if (visibleColumns.size === 0) return c.defaultVisible !== false
     return visibleColumns.has(c.key)
-  }), [allColumns, visibleColumns, dataShownColumns, singleNamespaceInScope])
+  }), [tableColumns, filterOnlyColumnKeys, visibleColumns, dataShownColumns, singleNamespaceInScope])
   const columns = visibleTableColumns
 
   const toggleColumnVisibility = useCallback((colKey: string) => {
@@ -6865,6 +6923,18 @@ export function ResourcesView({
     setPinnedColumns(order.filter(key => pinnedColumns.includes(key)))
   }
 
+  // Saving the order on screen keeps the column where the reader sees it.
+  const keepFilterOnlyColumn = (def: CustomColumnDef) => {
+    const kept = customColumnKey(def)
+    addCustomColumn(def)
+    const order = tableColumns.map(c => c.key).filter(key => key === kept || !filterOnlyColumnKeys.has(key))
+    // Saved columns this list doesn't offer right now stay after the same neighbor.
+    columnOrder?.forEach((key, i) => {
+      if (!order.includes(key)) order.splice(order.indexOf(columnOrder[i - 1]) + 1, 0, key)
+    })
+    setColumnOrder(order)
+  }
+
   // Every column has an explicit width that together fill the room, so the
   // table is at least their sum and scrolls sideways below it.
   const tableColumnLayout = useMemo<TableColumnLayout>(() => {
@@ -6884,12 +6954,12 @@ export function ResourcesView({
 
     const kindLower = normalizeKindToPlural(selectedKind.name, selectedKind.group)
     const cellFilterKind = getCellFilterKind(selectedKind.name, selectedKind.group)
-    // Iterate over allColumns (built-ins + injected extras) so an
+    // Iterate over tableColumns (built-ins + injected extras) so an
     // ExtraColumn with getFilterValue gets a column-filter dropdown like
     // any built-in does. The previous formulation iterated KNOWN_COLUMNS
     // directly, which silently skipped extras whose keys weren't already
     // in the built-in set.
-    const columns = allColumns
+    const columns = tableColumns
 
     // Auto-detect filterable columns
     const filterableColumns: Array<{
@@ -6993,7 +7063,7 @@ export function ResourcesView({
 
     if (filterableColumns.length === 0 && !problems && labelValues.length === 0) return null
     return { columns: filterableColumns, problems, labels: labelValues }
-  }, [tableActive, resources, selectedKind.name, selectedKind.group, allColumns, getDisplayFilterValue])
+  }, [tableActive, resources, selectedKind.name, selectedKind.group, tableColumns, getDisplayFilterValue])
 
   // Map filterable columns by key for O(1) lookup in header rendering
   const filterableColumnMap = useMemo(() => {
@@ -7451,6 +7521,14 @@ export function ResourcesView({
                 {/* Column list scrolls; the add-column footer stays pinned so
                     its input isn't pushed below the fold on kinds with many columns. */}
                 <div className="overflow-y-auto flex-1 min-h-0">
+                {filterOnlyColumnDefs.map(def => (
+                  <div key={customColumnKey(def)} className="px-3 py-1 flex items-center gap-2 text-xs text-theme-text-secondary">
+                    <span className="min-w-0 flex-1 break-words">{def.source === 'label' ? 'Label' : 'Annotation'} {def.path} is shown while its filter is on.</span>
+                    <button type="button" onClick={() => keepFilterOnlyColumn(def)} className="shrink-0 text-theme-text-primary underline underline-offset-2">
+                      Keep column
+                    </button>
+                  </div>
+                ))}
                 <ColumnPickerList
                   columns={allColumns}
                   visibleColumns={pickerVisibleColumns}
@@ -7668,6 +7746,9 @@ export function ResourcesView({
           <ActiveFilterBar
             columnFilters={columnFilters}
             columnFilterExcludes={columnFilterExcludes}
+            valuelessFilters={valuelessFilters}
+            unreadableFilters={unreadableFilters}
+            onClearUnreadable={clearUnreadableFilters}
             problemFilters={problemFilters}
             labelSelector={labelSelector}
             onClearColumn={clearColumnFilter}
@@ -7775,6 +7856,9 @@ export function ResourcesView({
               <ActiveFilterBar
                 columnFilters={columnFilters}
                 columnFilterExcludes={columnFilterExcludes}
+                valuelessFilters={valuelessFilters}
+                unreadableFilters={unreadableFilters}
+                onClearUnreadable={clearUnreadableFilters}
                 problemFilters={problemFilters}
                 labelSelector={labelSelector}
                 onClearColumn={clearColumnFilter}
@@ -7989,13 +8073,13 @@ export function ResourcesView({
                                     />
                                   </div>
                                   {activeFilterValues.length > 0 && (
-                                    <button onClick={() => { clearColumnFilter(col.key); setOpenColumnFilter(null) }} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 rounded transition-colors shrink-0">Clear</button>
+                                    <button onClick={() => clearColumnFilter(col.key)} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 rounded transition-colors shrink-0">Clear</button>
                                   )}
                                 </div>
                               ) : activeFilterValues.length > 0 ? (
                                 <div className="flex items-center justify-between px-3 py-1.5 border-b border-theme-border">
                                   <span className="text-xs font-medium text-theme-text-secondary">{col.label}</span>
-                                  <button onClick={() => { clearColumnFilter(col.key); setOpenColumnFilter(null) }} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 -mr-1 rounded transition-colors">Clear</button>
+                                  <button onClick={() => clearColumnFilter(col.key)} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 -mr-1 rounded transition-colors">Clear</button>
                                 </div>
                               ) : null}
                               <div className="py-1 max-h-64 overflow-y-auto">
@@ -8043,9 +8127,10 @@ export function ResourcesView({
                             </div>
                           )
                         })()}
-                        {/* Resize handle with visible divider */}
+                        {/* Resize handle with visible divider. A width is a saved setting,
+                            so a column that leaves with its filter has no handle. */}
                         <div
-                          className="absolute right-0 top-0 bottom-0 w-3 cursor-col-resize flex items-center justify-end phone:hidden"
+                          className={clsx('absolute right-0 top-0 bottom-0 w-3 flex items-center justify-end phone:hidden', filterOnlyColumnKeys.has(col.key) ? 'pointer-events-none' : 'cursor-col-resize')}
                           style={{ zIndex: 10 }}
                           onMouseDown={(e) => {
                             const th = e.currentTarget.parentElement!
