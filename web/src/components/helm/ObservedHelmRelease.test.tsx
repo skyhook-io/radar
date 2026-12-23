@@ -158,7 +158,7 @@ describe('Helm list without Secret access', () => {
       { ...observed, name: 'app-10', namespace: 'team-2' },
       { ...observed, name: 'app-2', namespace: 'team-2' },
     ]) })
-    const rows = [...container.querySelectorAll('tbody tr')].map((tr) => [...tr.cells].slice(0, 2).map((cell) => cell.querySelector('span')?.textContent).join(' '))
+    const rows = [...container.querySelectorAll<HTMLTableRowElement>('tbody tr')].map((tr) => [...tr.cells].slice(0, 2).map((cell) => cell.querySelector('span')?.textContent).join(' '))
     expect(rows).toEqual(['app-1 team-2', 'app-2 team-2', 'app-10 team-2', 'app-1 team-10'])
   })
 
