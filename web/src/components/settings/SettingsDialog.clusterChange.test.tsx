@@ -4,16 +4,17 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NavCustomizationProvider } from '../../context/NavCustomization'
+import { ConnectionProvider, useConnection } from '../../context/ConnectionContext'
+import { ContextSwitchProvider, useContextSwitch } from '../../context/ContextSwitchContext'
+import { resetConnectionBindingForTest } from '../../api/connectionBinding'
+import { parseContextName } from '../../utils/context-name'
 import { SettingsDialog } from './SettingsDialog'
-
-let cluster: string | undefined
-let switching = false
 
 vi.mock('../../api/client', async (original) => ({
   ...(await original<typeof import('../../api/client')>()),
   useCloudRole: () => ({ canAtLeast: () => true }),
   useVersionCheck: () => ({ data: undefined }),
-  useClusterInfo: () => ({ data: cluster === undefined ? undefined : { context: cluster, kubernetesVersion: 'v1.31.0', nodeCount: 3 } }),
+  useClusterInfo: () => ({ data: undefined }),
   usePrometheusStatus: () => ({ data: { connected: true, address: 'http://prom:9090' } }),
   useArgoStatus: () => ({ data: { connected: false } }),
   useOpenCostSummary: () => ({ data: undefined, error: null }),
@@ -30,7 +31,6 @@ vi.mock('../diagnose/DiagnoseContext', () => ({
     selectedAgent: '', profile: '', model: '', effort: '',
   }),
 }))
-vi.mock('../../context/ContextSwitchContext', () => ({ useContextSwitch: () => ({ isSwitching: switching }) }))
 vi.mock('../cloudHints/cloudHints', () => ({ useCloudHintsEnabled: () => false }))
 vi.mock('../../api/apiResources', () => ({ useAPIResources: () => ({ data: [] }) }))
 vi.mock('../../api/substrateWorkspace', () => ({ useSubstrateConnection: () => ({ data: undefined, isFetched: true }) }))
@@ -41,8 +41,11 @@ vi.mock('./LocalIntegrationStatus', () => ({ LocalIntegrationStatus: () => null 
 vi.mock('./MetricsBackendSwitch', () => ({ MetricsBackendSwitch: () => null }))
 vi.mock('./LocalConnectionSettings', () => ({
   integrationNames: { metrics: 'Metrics', argocd: 'Argo CD', cost: 'Cost' },
-  LocalConnectionSettings: ({ kind, profiles }: { kind: 'argocd' | 'cost'; profiles: ReturnType<typeof profilesFor> }) =>
-    <output data-testid={`${kind}-target`}>{`${profiles[kind].target.context} ${profiles[kind].target.operationGeneration}`}</output>,
+  LocalConnectionSettings: ({ kind, profiles, onDirtyChange }: { kind: 'argocd' | 'cost'; profiles: ReturnType<typeof profilesFor>; onDirtyChange: (dirty: boolean) => void }) => <>
+    <output data-testid={`${kind}-target`}>{`${profiles[kind].target.context} ${profiles[kind].target.operationGeneration}`}</output>
+    <button data-testid={`${kind}-edit`} onClick={() => onDirtyChange(true)} />
+    <button data-testid={`${kind}-undo`} onClick={() => onDirtyChange(false)} />
+  </>,
 }))
 vi.mock('../ui/UpdateNotification', () => ({ UpdateNotification: () => null }))
 
@@ -53,6 +56,7 @@ const frozenNotice = 'The cluster changed while you had unsaved edits.'
 let served = { context: 'cluster-a', operationGeneration: 1 }
 let requests: string[] = []
 let held: Array<() => void> | undefined
+let tab: ReturnType<typeof useConnection> & ReturnType<typeof useContextSwitch>
 let container: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 let client: QueryClient
@@ -62,13 +66,13 @@ function profilesFor(target: typeof served) {
   return { metrics: profile, argocd: profile, cost: profile }
 }
 
-beforeEach(async () => {
-  cluster = undefined
-  switching = false
+beforeEach(() => {
   served = { context: 'cluster-a', operationGeneration: 1 }
   requests = []
   held = undefined
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    // The tab hears its status from the event stream here, not from the poll.
+    if (url.includes('/connection?')) return new Promise(() => {})
     requests.push(url)
     const profiles = profilesFor(served)
     if (held) await new Promise<void>((resolve) => held!.push(resolve))
@@ -86,26 +90,46 @@ afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
   client.clear()
+  resetConnectionBindingForTest()
   vi.unstubAllGlobals()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 })
 
-async function render() {
+function Tab() {
+  tab = { ...useConnection(), ...useContextSwitch() }
+  return null
+}
+
+async function openSettings() {
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
-        <NavCustomizationProvider value={{}}>
-          <SettingsDialog open onClose={vi.fn()} initialSection="advanced" />
-        </NavCustomizationProvider>
+        <ConnectionProvider>
+          <ContextSwitchProvider>
+            <Tab />
+            <NavCustomizationProvider value={{}}>
+              <SettingsDialog open onClose={vi.fn()} initialSection="advanced" />
+            </NavCustomizationProvider>
+          </ContextSwitchProvider>
+        </ConnectionProvider>
       </QueryClientProvider>,
     )
   })
 }
 
-async function clusterAnswers(name: string | undefined) {
-  cluster = name
-  await render()
+type Status = Parameters<typeof tab.updateFromSSE>[0]
+async function hear(status: Status) {
+  await act(async () => tab.updateFromSSE(status))
 }
+// Radar serves this cluster on a new connection, and the tab hears of it.
+async function connected(context: string, generation = served.operationGeneration) {
+  served = { context, operationGeneration: generation }
+  await hear({ state: 'connected', context, connectionId: `id-${generation}` })
+}
+const startSwitch = (context: string) => act(async () => tab.startSwitch(parseContextName(context)))
+const endSwitch = () => act(async () => tab.endSwitch())
+const release = () => act(async () => { const waiting = held!; held = undefined; waiting.forEach((answer) => answer()) })
+const press = (id: string) => act(async () => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click())
 
 const readOnlySwitch = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Read-only MCP"]')!
 const saveButton = () => [...document.querySelectorAll('button')].find((button) => button.textContent === 'Save startup settings')
@@ -120,9 +144,9 @@ async function edit() {
 
 describe('Settings when the cluster name becomes known', () => {
   it('keeps an edit made before the name arrived, and lets it be saved', async () => {
-    await render()
+    await openSettings()
     await edit()
-    await clusterAnswers('cluster-a')
+    await connected('cluster-a')
     expect(text()).not.toContain(frozenNotice)
     expect(readOnlySwitch().getAttribute('aria-checked')).toBe('true')
     expect(saveButton()?.disabled).toBe(false)
@@ -130,18 +154,18 @@ describe('Settings when the cluster name becomes known', () => {
   })
 
   it('keeps what is on screen', async () => {
-    await render()
+    await openSettings()
     const shown = readOnlySwitch()
-    await clusterAnswers('cluster-a')
+    await connected('cluster-a')
     expect(readOnlySwitch()).toBe(shown)
     expect(configLoads()).toBe(1)
   })
 
   it('works the same when the name arrives before the configuration', async () => {
     held = []
-    await render()
-    await clusterAnswers('cluster-a')
-    await act(async () => held!.splice(0).forEach((release) => release()))
+    await openSettings()
+    await connected('cluster-a')
+    await release()
     await edit()
     expect(text()).not.toContain(frozenNotice)
     expect(configLoads()).toBe(1)
@@ -149,91 +173,136 @@ describe('Settings when the cluster name becomes known', () => {
 })
 
 describe('Settings when the same cluster reconnects', () => {
+  async function reconnect(generation: number) {
+    await hear({ state: 'disconnected', context: 'cluster-a', error: 'timeout' })
+    await hear({ state: 'connecting', context: '' })
+    await connected('cluster-a', generation)
+  }
+
   it('keeps an unsaved edit', async () => {
-    await clusterAnswers('cluster-a')
+    await openSettings()
+    await connected('cluster-a')
     await edit()
-    await clusterAnswers(undefined)
-    await clusterAnswers('cluster-a')
+    await reconnect(2)
     expect(text()).not.toContain(frozenNotice)
+    expect(readOnlySwitch().getAttribute('aria-checked')).toBe('true')
     expect(saveButton()?.disabled).toBe(false)
   })
 
-  it('takes the new target without closing what is on screen', async () => {
-    await clusterAnswers('cluster-a')
+  it('takes the new target without closing what is on screen, also with a startup edit', async () => {
+    await openSettings()
+    await connected('cluster-a')
     const shown = readOnlySwitch()
+    await edit()
     expect(target()).toBe('cluster-a 1')
-    served = { context: 'cluster-a', operationGeneration: 2 }
-    await clusterAnswers(undefined)
-    await clusterAnswers('cluster-a')
+    await reconnect(2)
     expect(target()).toBe('cluster-a 2')
     expect(readOnlySwitch()).toBe(shown)
+    expect(readOnlySwitch().getAttribute('aria-checked')).toBe('true')
+    expect(configLoads()).toBe(1)
+  })
+
+  it('leaves an integration edit on its target until the edit is gone', async () => {
+    await openSettings()
+    await connected('cluster-a')
+    await press('argocd-edit')
+    await reconnect(2)
+    expect(target()).toBe('cluster-a 1')
+    await press('argocd-undo')
+    expect(target()).toBe('cluster-a 2')
+  })
+
+  it('leaves an integration edit alone when it starts while the new target is being fetched', async () => {
+    await openSettings()
+    await connected('cluster-a')
+    held = []
+    await reconnect(2)
+    await press('argocd-edit')
+    await release()
+    expect(target()).toBe('cluster-a 1')
   })
 })
 
 describe('Settings when the cluster changes', () => {
-  // The name is replaced at once, or goes missing first as it does when the switch clears what the tab fetched.
-  for (const [how, names] of [['replaced', ['cluster-b']], ['missing first', [undefined, 'cluster-b']]] as const) {
-    it(`freezes an unsaved edit (name ${how})`, async () => {
-      await clusterAnswers('cluster-a')
-      await edit()
-      served = { context: 'cluster-b', operationGeneration: 2 }
-      for (const name of names) await clusterAnswers(name)
-      expect(text()).toContain(frozenNotice)
-      expect(saveButton()?.disabled).toBe(true)
-      expect(target()).toBe('cluster-a 1')
+  it('freezes an unsaved edit until it is discarded', async () => {
+    await openSettings()
+    await connected('cluster-a')
+    await edit()
+    await connected('cluster-b', 2)
+    expect(text()).toContain(frozenNotice)
+    expect(saveButton()?.disabled).toBe(true)
+    expect(target()).toBe('cluster-a 1')
 
-      await act(async () => [...document.querySelectorAll('button')].find((button) => button.textContent === 'Discard draft and load current cluster')!.click())
-      expect(text()).not.toContain(frozenNotice)
-      expect(readOnlySwitch().getAttribute('aria-checked')).toBe('false')
-      expect(target()).toBe('cluster-b 2')
-    })
-
-    it(`loads the new cluster's settings (name ${how})`, async () => {
-      await clusterAnswers('cluster-a')
-      served = { context: 'cluster-b', operationGeneration: 2 }
-      for (const name of names) await clusterAnswers(name)
-      expect(target()).toBe('cluster-b 2')
-      expect(text()).not.toContain(frozenNotice)
-    })
-  }
-
-  it('loads the new cluster when its name arrives before the first configuration', async () => {
-    held = []
-    await clusterAnswers('cluster-a')
-    served = { context: 'cluster-b', operationGeneration: 2 }
-    await clusterAnswers('cluster-b')
-    await act(async () => held!.splice(0).forEach((release) => release()))
+    await act(async () => [...document.querySelectorAll('button')].find((button) => button.textContent === 'Discard draft and load current cluster')!.click())
+    expect(text()).not.toContain(frozenNotice)
+    expect(readOnlySwitch().getAttribute('aria-checked')).toBe('false')
     expect(target()).toBe('cluster-b 2')
   })
 
-  // The new cluster's name can arrive before the switch ends or after it.
-  for (const late of [false, true]) {
-    it(`keeps an edit made on the new cluster (its name arrives ${late ? 'after' : 'before'} the switch ends)`, async () => {
-      await clusterAnswers('cluster-a')
-      switching = true
-      await render()
-      served = { context: 'cluster-b', operationGeneration: 2 }
-      await clusterAnswers(undefined)
-      if (!late) await clusterAnswers('cluster-b')
-      switching = false
-      await render()
-      expect(target()).toBe('cluster-b 2')
-      await edit()
-      if (late) await clusterAnswers('cluster-b')
-      expect(text()).not.toContain(frozenNotice)
-      expect(saveButton()?.disabled).toBe(false)
-    })
-  }
+  it("loads the new cluster's settings", async () => {
+    await openSettings()
+    await connected('cluster-a')
+    await connected('cluster-b', 2)
+    expect(configLoads()).toBe(2)
+    expect(target()).toBe('cluster-b 2')
+    expect(text()).not.toContain(frozenNotice)
+  })
+
+  it('notices it across a restart of Radar', async () => {
+    await openSettings()
+    await connected('cluster-a')
+    await edit()
+    await hear({ state: 'connecting', context: '' })
+    expect(text()).not.toContain(frozenNotice)
+    await connected('cluster-b', 2)
+    expect(text()).toContain(frozenNotice)
+  })
+
+  it('loads the new cluster when the change arrives before the first configuration', async () => {
+    held = []
+    await openSettings()
+    await connected('cluster-a')
+    await connected('cluster-b', 2)
+    await release()
+    expect(target()).toBe('cluster-b 2')
+  })
 
   it('freezes an edit made before any name was known once a switch starts', async () => {
-    await render()
+    await openSettings()
     await edit()
-    switching = true
-    await render()
+    await startSwitch('cluster-b')
     expect(text()).toContain(frozenNotice)
-    switching = false
-    await clusterAnswers('cluster-b')
+    await connected('cluster-b', 2)
+    await endSwitch()
     expect(text()).toContain(frozenNotice)
     expect(saveButton()?.disabled).toBe(true)
+  })
+
+  it('keeps an edit made on the new cluster after a switch', async () => {
+    await openSettings()
+    await connected('cluster-a')
+    await startSwitch('cluster-b')
+    await connected('cluster-b', 2)
+    await endSwitch()
+    expect(target()).toBe('cluster-b 2')
+    await edit()
+    await hear({ state: 'connected', context: 'cluster-b', connectionId: 'id-2' })
+    expect(text()).not.toContain(frozenNotice)
+    expect(saveButton()?.disabled).toBe(false)
+  })
+
+  it('keeps an edit made on a new cluster that only connects later', async () => {
+    await openSettings()
+    await connected('cluster-a')
+    await startSwitch('cluster-b')
+    served = { context: 'cluster-b', operationGeneration: 2 }
+    await hear({ state: 'disconnected', context: 'cluster-b', error: 'timeout' })
+    await endSwitch()
+    expect(target()).toBe('cluster-b 2')
+    await edit()
+    await connected('cluster-b', 3)
+    expect(text()).not.toContain(frozenNotice)
+    expect(saveButton()?.disabled).toBe(false)
+    expect(target()).toBe('cluster-b 3')
   })
 })

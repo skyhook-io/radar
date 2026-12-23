@@ -738,8 +738,8 @@ before discarding them. If another client changes the active cluster while you
 are editing, Radar freezes the old draft; explicitly discard and reload to edit
 the new cluster. A stale save is rejected rather than applied to a different
 context or merged with a concurrent file edit. Reconnecting to the same cluster
-keeps the draft. Integration edits from before the reconnect count as stale, so
-saving them asks you to reload first.
+keeps the draft, but integration edits from before the reconnect are stale:
+saving them is refused, and reloading the form discards them.
 
 #### File editing and refresh
 

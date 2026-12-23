@@ -42,6 +42,8 @@ import { LocalConnectionSettings, type ConnectionResponse, type IntegrationProfi
 import { LocalIntegrationStatus } from './LocalIntegrationStatus'
 import { MetricsBackendSwitch } from './MetricsBackendSwitch'
 import { LocalConfigurationDetails, SavedClusterConnections, PreviousIntegrationSettingsNotice } from './LocalConfigurationDetails'
+import { connectionHeaderValue, useCurrentConnectionId } from '../../api/connectionBinding'
+import { useConnection } from '../../context/ConnectionContext'
 import { useContextSwitch } from '../../context/ContextSwitchContext'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { previousIntegrationSettingsKey, type IntegrationSettingsResponse } from '../../hooks/usePreviousIntegrationSettings'
@@ -149,15 +151,12 @@ function normalizeStartup(c: Config) {
 
 const localIntegrationCaption = 'Saved for this cluster · applies when you save, no restart.'
 
-// Counts the times another cluster took this one's place. The name alone can't
-// tell: it is missing until cluster info first answers, and again after every
-// reconnect. Settings reload when a switch ends, so a name that arrives after
-// that belongs to the cluster they were loaded for.
-function useClusterChanges(context: string | undefined, isSwitching: boolean): number {
+// Counts the times another cluster took this one's place. The name is empty until
+// the tab first hears it, and while Radar restarts; learning it is not a change.
+function useClusterChanges(context: string): number {
   const [known, setKnown] = useState({ context, changes: 0 })
-  if (context !== known.context && (isSwitching || context !== undefined)) {
-    const changed = !isSwitching && known.context !== undefined
-    setKnown({ context, changes: changed ? known.changes + 1 : known.changes })
+  if (context && context !== known.context) {
+    setKnown({ context, changes: known.context ? known.changes + 1 : known.changes })
   }
   return known.changes
 }
@@ -176,6 +175,8 @@ export function SettingsDialog({
   const { canAtLeast } = useCloudRole()
   const capabilities = useCapabilitiesContext()
   const { data: settingsCluster } = useClusterInfo()
+  const { connection } = useConnection()
+  const connectionId = useCurrentConnectionId()
   const { isSwitching } = useContextSwitch()
   const costDisabled = useIsFeatureDisabled('cost')
   const settingsApiBase = getApiBase()
@@ -217,6 +218,7 @@ export function SettingsDialog({
   }, [queryClient])
 
   const [configData, setConfigData] = useState<ConfigResponse | null>(null)
+  const [profilesConnection, setProfilesConnection] = useState<string>()
   const operatorManaged = configData?.management === 'operator'
   const cloudHints = useCloudHintsEnabled()
   const canEditConfig = configData != null && !operatorManaged && canAtLeast('owner')
@@ -309,7 +311,7 @@ export function SettingsDialog({
   const formDirty = pending.length > 0
   const reviewSection = pending.find(item => item !== section)
   const settingsBusy = saving || costCurrencySaving || integrationBusy || storageBusy || substrateBusy
-  const clusterChanges = useClusterChanges(settingsCluster?.context, isSwitching)
+  const clusterChanges = useClusterChanges(connection.context)
   const settingsScope = `${settingsApiBase}:${clusterChanges}`
   const metricsDraft = useRef({ open, scope: settingsScope, dirty: false })
   const [draftFrozen, setDraftFrozen] = useState(false)
@@ -352,6 +354,7 @@ export function SettingsDialog({
     setAiSaved(false)
     setAiTouched(false)
     if (isSwitching) return () => controller.abort()
+    const loadedOn = connectionHeaderValue()
     fetch(apiUrl('/config'), { signal: controller.signal, credentials: getCredentialsMode(), headers: getAuthHeaders() })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -360,6 +363,7 @@ export function SettingsDialog({
       .then((data: ConfigResponse) => {
         if (controller.signal.aborted || getApiBase() !== settingsApiBase) return
         setConfigData(data)
+        setProfilesConnection(loadedOn)
         setEditedConfig({ ...data.file, prometheusUrl: data.effective.prometheusUrl })
       })
       .catch((err) => {
@@ -372,15 +376,13 @@ export function SettingsDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isSwitching, clusterChanges, settingsApiBase, draftFrozen, reloadVersion])
 
-  // Reconnecting to the same cluster gives it a new target, and the server refuses
-  // a save made against the old one. A form starts over when its target changes,
-  // so with unsaved edits the old target stays and Save reports the conflict.
-  const clusterKnown = settingsCluster?.context !== undefined
-  const latestConfig = useRef(configData)
-  latestConfig.current = configData
+  // The server refuses an integration save made against an earlier connection, even
+  // to the same cluster. A form starts over when its target changes, so one with
+  // edits keeps the old target until they are gone.
+  const profilesStale = open && !!configData?.integrationProfiles && profilesConnection !== connectionId
+    && !isSwitching && !draftFrozen && !integrationBusy && !Object.values(localDirty).some(Boolean)
   useEffect(() => {
-    const loaded = latestConfig.current
-    if (!clusterKnown || !loaded?.integrationProfiles || !metricsDraft.current.open || metricsDraft.current.dirty) return
+    if (!profilesStale) return
     const controller = new AbortController()
     fetch(apiUrl('/integrations/connections'), { signal: controller.signal, credentials: getCredentialsMode(), headers: getAuthHeaders() })
       .then((res) => {
@@ -388,14 +390,15 @@ export function SettingsDialog({
         return res.json()
       })
       .then((data: ConnectionResponse) => {
-        if (controller.signal.aborted || metricsDraft.current.dirty) return
-        setConfigData((current) => (current === loaded ? { ...current, integrationProfiles: data.profiles } : current))
+        if (controller.signal.aborted) return
+        setConfigData((current) => current && { ...current, integrationProfiles: data.profiles })
+        setProfilesConnection(connectionId)
       })
       .catch((err) => {
         if (!controller.signal.aborted) console.warn('[settings] Failed to refresh integration settings:', err)
       })
     return () => controller.abort()
-  }, [clusterKnown])
+  }, [profilesStale, connectionId])
 
   useEffect(() => {
     if (open) setSection(initialSection)
