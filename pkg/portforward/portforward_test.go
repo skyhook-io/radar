@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,8 +121,8 @@ func TestForwardNeverSharesItsPort(t *testing.T) {
 			}()
 			select {
 			case err := <-ended:
-				if err == nil {
-					t.Fatal("the forward ended without an error")
+				if err == nil || !strings.Contains(err.Error(), held) {
+					t.Fatalf("error %v does not name %s", err, held)
 				}
 			case port := <-ready:
 				close(stop)

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,8 +50,7 @@ func NewDialer(config *rest.Config, u *url.URL) (httpstream.Dialer, error) {
 
 // RunPortForward runs a port-forward from a free local port to targetPort on the given pod.
 // It blocks until the port-forward terminates (stopCh closed or context cancelled).
-// Once the tunnel accepts connections, its local port is sent on ready, which
-// needs room for one value.
+// Once the tunnel accepts connections, its local port is sent on ready.
 func RunPortForward(ctx context.Context, client kubernetes.Interface, config *rest.Config,
 	namespace, podName string, targetPort int, stopCh <-chan struct{}, ready chan<- int,
 ) error {
@@ -76,12 +76,13 @@ func RunPortForward(ctx context.Context, client kubernetes.Interface, config *re
 	return forwardPort(dialer, 0, targetPort, attempt.Done(), ready)
 }
 
-// forwardPort lets the forwarder choose the local port (0) while it binds it. A
-// port chosen beforehand could be taken by another program before the bind, and
-// that program would then receive what Radar sends.
+// forwardPort holds localPort on every loopback address or fails, so that no
+// other program receives what Radar sends to it. With 0 the port is chosen
+// while it is bound; one chosen beforehand could be gone by then.
 func forwardPort(dialer httpstream.Dialer, localPort, targetPort int, stopCh <-chan struct{}, ready chan<- int) error {
 	listening := make(chan struct{})
-	pf, err := portforward.NewOnAddresses(dialer, loopbackAddresses(), []string{fmt.Sprintf("%d:%d", localPort, targetPort)}, stopCh, listening, io.Discard, io.Discard)
+	var bindErrors strings.Builder
+	pf, err := portforward.NewOnAddresses(dialer, loopbackAddresses(), []string{fmt.Sprintf("%d:%d", localPort, targetPort)}, stopCh, listening, io.Discard, &bindErrors)
 	if err != nil {
 		return fmt.Errorf("failed to create port forwarder: %w", err)
 	}
@@ -91,12 +92,19 @@ func forwardPort(dialer httpstream.Dialer, localPort, targetPort int, stopCh <-c
 		select {
 		case <-listening:
 			if ports, err := pf.GetPorts(); err == nil {
-				ready <- int(ports[0].Local)
+				select {
+				case ready <- int(ports[0].Local):
+				case <-ended:
+				}
 			}
 		case <-ended:
 		}
 	}()
-	return pf.ForwardPorts()
+	err = pf.ForwardPorts()
+	if err != nil && bindErrors.Len() > 0 {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(bindErrors.String()))
+	}
+	return err
 }
 
 // loopbackAddresses returns every address "localhost" can lead to here. Named
