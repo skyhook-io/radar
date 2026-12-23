@@ -43,14 +43,16 @@ it.each([
   ['a hidden drawer layer', { active: false }, undefined],
   ['a custom resource of the same name', { group: 'example.com' }, undefined],
   ['another kind', { kind: 'configmaps', group: '' }, undefined],
-] as const)('sets the re-read interval for %s', (_, props, expected) => {
+  ['the full page', { expanded: true }, 15_000],
+  ['the Timeline tab', { expanded: true, tab: 'timeline' }, undefined],
+] as const)('sets the re-read interval for %s', (_, { tab, ...props }: { tab?: string; [prop: string]: unknown }, expected) => {
   const client = new QueryClient()
   const hook = vi.spyOn(api, 'useResourceWithRelationships')
   try {
     renderToString(
       <QueryClientProvider client={client}>
         <ToastProvider><DockProvider>
-          <MemoryRouter>
+          <MemoryRouter initialEntries={[tab ? `/?tab=${tab}` : '/']}>
             <WorkloadView kind="horizontalpodautoscalers" group="autoscaling" namespace="shop" name="web" expanded={false} onBack={() => {}} {...props} />
           </MemoryRouter>
         </DockProvider></ToastProvider>
