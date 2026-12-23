@@ -16,6 +16,7 @@ const (
 	FamilyFluxCD           Family = "fluxcd"
 	FamilyKEDA             Family = "keda"
 	FamilyKueue            Family = "kueue"
+	FamilyExternalSecrets  Family = "external-secrets"
 	FamilyNode             Family = "node"
 	FamilyPodEvict         Family = "pod-evict"
 )
@@ -49,6 +50,8 @@ const (
 	ActionNodeUncordon                ActionID = "core/Node/uncordon"
 	ActionPodEvict                    ActionID = "core/Pod/evict"
 	ActionServiceRouteToDeployment    ActionID = "core/Service/route-to-deployment"
+	ActionExternalSecretSync          ActionID = "external-secrets.io/ExternalSecret/sync"
+	ActionPushSecretSync              ActionID = "external-secrets.io/PushSecret/sync"
 	ActionFluxHelmReleaseReconcile    ActionID = "helm.toolkit.fluxcd.io/HelmRelease/reconcile"
 	ActionFluxHelmReleaseResume       ActionID = "helm.toolkit.fluxcd.io/HelmRelease/resume"
 	ActionFluxHelmReleaseSuspend      ActionID = "helm.toolkit.fluxcd.io/HelmRelease/suspend"
@@ -142,6 +145,8 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionNodeUncordon, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
 	{id: ActionPodEvict, actionVersion: 1, family: FamilyPodEvict, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionServiceRouteToDeployment, actionVersion: 1, family: FamilyRouting, scope: ScopeNamespaced, schema: paramSchemaServiceSelector, observe: false},
+	{id: ActionExternalSecretSync, actionVersion: 1, family: FamilyExternalSecrets, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionPushSecretSync, actionVersion: 1, family: FamilyExternalSecrets, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseReconcile, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},

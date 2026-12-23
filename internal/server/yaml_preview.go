@@ -319,6 +319,9 @@ func secretSafePreviewError(doc yamlPreviewDocument, content string, err error, 
 	if apierrors.IsForbidden(err) {
 		return "You are not authorized to preview this Secret. Sensitive details were hidden."
 	}
+	if apierrors.IsAlreadyExists(err) {
+		return "A Secret with this name already exists."
+	}
 	if status == "unavailable" {
 		return "Kubernetes cannot server-dry-run this Secret in its current API or dependency state. Sensitive details were hidden."
 	}

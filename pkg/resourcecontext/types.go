@@ -867,7 +867,8 @@ type JobSummary struct {
 	Failed                   int32                     `json:"failed,omitempty"`
 	Completions              int32                     `json:"completions,omitempty"`
 	Parallelism              int32                     `json:"parallelism,omitempty"`
-	BackoffLimit             int32                     `json:"backoffLimit,omitempty"`
+	BackoffLimit             *int32                    `json:"backoffLimit,omitempty"` // absent when only the per-index limit applies
+	BackoffLimitPerIndex     *int32                    `json:"backoffLimitPerIndex,omitempty"`
 	Suspended                bool                      `json:"suspended,omitempty"`
 	ContainerCompletionSplit *ContainerCompletionSplit `json:"containerCompletionSplit,omitempty"`
 }

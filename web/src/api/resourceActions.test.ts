@@ -840,6 +840,13 @@ describe('D4 resource actions HTTP client', () => {
   })
 })
 
+describe('External Secrets sync copy', () => {
+  it('says the sync was requested, not that it happened', () => {
+    expect(actionSuccessCopy('external-secrets.io/ExternalSecret/sync')).toEqual({ applied: 'Sync requested' })
+    expect(actionSuccessCopy('external-secrets.io/PushSecret/sync')).toEqual({ applied: 'Sync requested' })
+  })
+})
+
 describe('Node action copy and refresh', () => {
   it('words applied, no-op and accepted outcomes for Node actions', () => {
     expect(actionSuccessCopy('core/Node/cordon')).toMatchObject({ applied: 'Node cordoned', noop: 'Node already cordoned' })

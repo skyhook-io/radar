@@ -148,6 +148,7 @@ func appPruningFixture() (typed []runtime.Object, dynamic []*unstructured.Unstru
 		object("keda.sh/v1alpha1", "TriggerAuthentication", "web-auth", nil),
 		object("keda.sh/v1alpha1", "TriggerAuthentication", "queue-auth", nil),
 		object("gateway.networking.k8s.io/v1", "Gateway", "gateway", map[string]any{}),
+		object("gateway.networking.k8s.io/v1", "ListenerSet", "extra", map[string]any{"parentRef": map[string]any{"name": "gateway"}}),
 		object("networking.istio.io/v1", "VirtualService", "istio", map[string]any{"gateways": []any{"istio-gateway"}, "http": []any{map[string]any{"route": []any{map[string]any{"destination": map[string]any{"host": "api"}}}}}}),
 		object("networking.istio.io/v1", "Gateway", "istio-gateway", map[string]any{}),
 		object("networking.istio.io/v1", "DestinationRule", "istio", map[string]any{"host": "api"}),

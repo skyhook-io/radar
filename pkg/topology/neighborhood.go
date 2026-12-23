@@ -200,7 +200,7 @@ func autoEdgeTypesForKind(rootKind NodeKind) map[EdgeType]bool {
 	case KindApplication, KindKustomization, KindHelmRelease, KindGitRepository:
 		return map[EdgeType]bool{EdgeManages: true, EdgeConfigures: true}
 	// Network-shaped resources: routing topology.
-	case KindService, KindIngress, KindGateway, KindGatewayClass,
+	case KindService, KindIngress, KindGateway, KindListenerSet, KindGatewayClass,
 		KindHTTPRoute, KindGRPCRoute, KindTCPRoute, KindTLSRoute, KindUDPRoute,
 		KindVirtualService, KindIstioGateway, KindHTTPProxy,
 		KindIngressRoute, KindIngressRouteTCP, KindIngressRouteUDP:

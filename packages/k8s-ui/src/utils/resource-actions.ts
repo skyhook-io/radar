@@ -4,6 +4,7 @@ import type {
   GitOpsFactController,
   KnownResourceActionID,
   ResourceActionClientAdapter,
+  ResourceActionDelta,
   ResourceActionErrorEnvelope,
   ResourceActionFact,
   ResourceActionID,
@@ -41,6 +42,8 @@ export const RESOURCE_ACTION_IDS = {
   scaledJobResume: 'keda.sh/ScaledJob/resume',
   kueueWorkloadStop: 'kueue.x-k8s.io/Workload/stop',
   kueueWorkloadResume: 'kueue.x-k8s.io/Workload/resume',
+  externalSecretSync: 'external-secrets.io/ExternalSecret/sync',
+  pushSecretSync: 'external-secrets.io/PushSecret/sync',
   nodeCordon: 'core/Node/cordon',
   nodeUncordon: 'core/Node/uncordon',
   nodeDrain: 'core/Node/drain',
@@ -216,8 +219,12 @@ export function formatResourceActionObject(ref: ResourceActionObjectRef): string
   return [ref.kind, where].filter(Boolean).join(' ')
 }
 
+// The server's stand-in for a time it only picks when the action runs.
+const GENERATED_AT_EXECUTE = '<generated-at-execute>'
+
 export function formatPreviewValue(value: unknown): string {
   if (value === undefined) return 'unset'
+  if (value === GENERATED_AT_EXECUTE) return 'the time you confirm'
   if (value === null) return 'null'
   if (typeof value === 'string') return value
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
@@ -228,9 +235,12 @@ export function formatPreviewValue(value: unknown): string {
   }
 }
 
-/** Undoes JSON Pointer escaping for display: an annotation key's "/" arrives as "~1". */
-function readableFieldPath(path: string): string {
-  return path.replace(/~1/g, '/').replace(/~0/g, '~')
+function formatDelta(d: ResourceActionDelta): { path: string; before?: string; after?: string } {
+  return {
+    path: d.path.replace(/~1/g, '/').replace(/~0/g, '~'),
+    before: d.before == null ? undefined : formatPreviewValue(d.before),
+    after: d.after == null ? undefined : formatPreviewValue(d.after),
+  }
 }
 
 export function previewDeltaLines(preview: ResourceActionPreviewResponse | null | undefined): PreviewDeltaLine[] {
@@ -238,13 +248,7 @@ export function previewDeltaLines(preview: ResourceActionPreviewResponse | null 
   return preview.changes.flatMap((change) => {
     const object = formatResourceActionObject(change.object)
     if (!change.deltas?.length) return [{ object, changeType: change.changeType, path: '' }]
-    return change.deltas.map((d) => ({
-      object,
-      changeType: change.changeType,
-      path: readableFieldPath(d.path),
-      before: d.before != null ? formatPreviewValue(d.before) : undefined,
-      after: d.after != null ? formatPreviewValue(d.after) : undefined,
-    }))
+    return change.deltas.map((d) => ({ object, changeType: change.changeType, ...formatDelta(d) }))
   })
 }
 
@@ -253,11 +257,11 @@ export function previewWrites(preview: ResourceActionPreviewResponse | null | un
   return preview.changes.map((change) => {
     const summary = `${change.changeType} ${formatResourceActionObject(change.object)}`.trim()
     const detail = (change.deltas ?? [])
-      .map((d) => {
-        const path = readableFieldPath(d.path)
-        if (d.before !== undefined && d.after !== undefined) return `${path}: ${formatPreviewValue(d.before)} -> ${formatPreviewValue(d.after)}`
-        if (d.after !== undefined) return `${path} = ${formatPreviewValue(d.after)}`
-        if (d.before !== undefined) return `${path}: ${formatPreviewValue(d.before)} -> unset`
+      .map(formatDelta)
+      .map(({ path, before, after }) => {
+        if (before !== undefined && after !== undefined) return `${path}: ${before} -> ${after}`
+        if (after !== undefined) return `${path} = ${after}`
+        if (before !== undefined) return `${path}: ${before} -> unset`
         return path
       })
       .join('\n')

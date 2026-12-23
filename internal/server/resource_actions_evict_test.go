@@ -98,6 +98,8 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		"keda.sh/ScaledJob/resume":                            {observe: false, scope: pkgactions.ScopeNamespaced},
 		"keda.sh/ScaledObject/pause":                          {observe: false, scope: pkgactions.ScopeNamespaced},
 		"keda.sh/ScaledObject/resume":                         {observe: false, scope: pkgactions.ScopeNamespaced},
+		"external-secrets.io/ExternalSecret/sync":             {observe: false, scope: pkgactions.ScopeNamespaced},
+		"external-secrets.io/PushSecret/sync":                 {observe: false, scope: pkgactions.ScopeNamespaced},
 		"kueue.x-k8s.io/Workload/resume":                      {observe: false, scope: pkgactions.ScopeNamespaced},
 		"kueue.x-k8s.io/Workload/stop":                        {observe: false, scope: pkgactions.ScopeNamespaced},
 		"kustomize.toolkit.fluxcd.io/Kustomization/reconcile": {observe: false, scope: pkgactions.ScopeNamespaced},

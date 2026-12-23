@@ -7,7 +7,7 @@ resource changes, coalesced to limit expensive checks. A once-per-minute visible
 refresh covers Pod-only changes and findings that depend on elapsed time. Returning
 to a stale view refreshes it without requiring the detail view to be reopened.
 
-Cluster-scoped drawers retain refresh-on-reopen/focus instead of automatic polling: their Issues request scans the whole cluster.
+Cluster-scoped drawers retain refresh-on-reopen/focus instead of automatic polling: their Issues request scans the whole cluster. A PersistentVolume's drawer also rereads them when the volume changes, which is rare.
 
 ## Longhorn
 
@@ -584,7 +584,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 ### What Radar Shows
 
-**Topology:** Full network path — GatewayClass → Gateway → HTTPRoute/GRPCRoute/TCPRoute/TLSRoute/UDPRoute → Service → Pod. Visualize how traffic flows from the gateway controller through routes to your backend services.
+**Topology:** Full network path — GatewayClass → Gateway → HTTPRoute/GRPCRoute/TCPRoute/TLSRoute/UDPRoute → Service → Pod, with a ListenerSet drawn between the Gateway it names and the routes that name it. Visualize how traffic flows from the gateway controller through routes to your backend services.
 
 <p align="center">
   <img src="screenshots/integrations/gateway-topology.png" alt="Gateway API Topology" width="800">
@@ -605,6 +605,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 |-----|-------|----------|-------------|------------|
 | GatewayClass | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | Gateway | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
+| ListenerSet | `gateway.networking.k8s.io/v1` | Yes | — | — |
 | HTTPRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | GRPCRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | TCPRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
@@ -862,9 +863,9 @@ Every view lists the most severe rows first, and exposed first within each sever
 - a LoadBalancer Service that selects the workload's Pods and has an address or node ports
 - a NodePort Service that selects them
 - an Ingress with an address whose backend Service selects them
-- an HTTPRoute, GRPCRoute, TCPRoute, TLSRoute or UDPRoute attached to a Gateway that has an address, whose backend Service selects them. A backend that a request mirror copies requests to counts too. A route the Gateway rejected (`Accepted=False`) doesn't count, and neither does a backend with weight 0 or a mirror set to copy no requests, since they get no traffic.
+- an HTTPRoute, GRPCRoute, TCPRoute, TLSRoute or UDPRoute attached to a Gateway that has an address, whose backend Service selects them. A backend that a request mirror copies requests to counts too. A route attached through a ListenerSet counts when that ListenerSet is attached to such a Gateway: the Gateway's `spec.allowedListeners` allows it and the ListenerSet's status says `Accepted=True`. A route the Gateway rejected (`Accepted=False`) doesn't count, and neither does a backend with weight 0 or a mirror set to copy no requests, since they get no traffic.
 
-A route is something Radar sees configured, not proof that traffic reaches the workload: a NetworkPolicy or a firewall can still block it. "Outside the cluster" isn't the same as public: an internal LoadBalancer or a NodePort on private nodes counts too. When the Gateway controller reports that a route refers to a Service in another namespace it isn't allowed to (`ResolvedRefs=False`, `RefNotPermitted`), Radar checks that route's cross-namespace backends against the ReferenceGrants in their namespaces: a backend no grant allows doesn't count, and where Radar can't read the grants, or you may not, those workloads read Unknown. Until a controller writes that status, a route to a Service in another namespace counts, so such a workload can be marked although the route doesn't reach it.
+A route is something Radar sees configured, not proof that traffic reaches the workload: a NetworkPolicy or a firewall can still block it. "Outside the cluster" isn't the same as public: an internal LoadBalancer or a NodePort on private nodes counts too. When the Gateway controller reports that a route refers to a Service in another namespace it isn't allowed to (`ResolvedRefs=False`, `RefNotPermitted`), Radar checks that route's cross-namespace backends against the ReferenceGrants in their namespaces: a backend no grant allows doesn't count, and where Radar can't read the grants, or you may not, those workloads read Unknown. Until a controller writes that status, a route to a Service in another namespace counts, so such a workload can be marked although the route doesn't reach it. Where Radar or you can't read the ListenerSet a route is attached through, the namespaces of that route's backends read Unknown; one that doesn't exist carries no traffic.
 
 Radar does not count these, so a workload reached only through one of them has no mark: an Ingress or Gateway without an address, hostNetwork and hostPort Pods, Istio Gateways and VirtualServices, Traefik IngressRoutes, Contour HTTPProxies, Knative Services, and Services without a selector. No mark never means a workload can't be reached. When the cluster serves any of those Istio, Traefik, Contour or Knative route kinds, the API lists them in `exposure.unchecked`. Where Radar can't read Ingresses, Gateways or routes, the page says so and those workloads read Unknown rather than unmarked. The same goes for your own access: Services and Ingresses you can't read in a workload's namespace, or Gateways and routes you can't read in every namespace (a shared Gateway can sit in any of them), leave your workloads without a route you can see reading Unknown. This depends only on your access, never on what exists where you can't look. Gateways and routes are read in every namespace you can see, whatever the namespace picker shows, since a shared Gateway often sits in its own namespace.
 
@@ -1303,7 +1304,7 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 **Limitations**:
 - **A backup's phase is not its restorability.** A `Completed` backup can sit on an Unavailable storage location or be past its TTL. The BackupStorageLocation page shows stored and restorable counts. Unavailable means it cannot restore now; expired means Velero intends to delete it, so Radar excludes it even if garbage collection has not run yet. A backup counts against a location by its `spec.storageLocation`, which Velero fills when it first processes the backup; one Velero has not processed yet counts against none.
 - **Stalled-run detection depends on the phase.** `WaitingForPluginOperations` is measured against Velero's `spec.itemOperationTimeout`. For `InProgress` and `Finalizing`, that duration is only a yardstick because Velero defines no deadline. Radar reports the distinction and elapsed time without guessing at a cause. If the field is absent, Radar uses Velero's built-in four-hour default; a controller-level override is not visible in the resource.
-- **Fetching run messages needs a live controller and reachable storage.** Radar creates a `DownloadRequest` and follows Velero's pre-signed object-storage URL. A stopped controller or a URL unreachable from Radar returns an explicit error; configure the storage location's `publicUrl` when needed. Contents and log tabs use the same mechanism, with explicit size limits and coverage (see [Velero pages](velero.md#contents-and-log)). The Volumes tab adds the durable volume record and UID-matched current PodVolumeBackup/Restore and DataUpload/Download operations, with per-kind coverage and optional node-agent context; see [Volumes](velero.md#volumes).
+- **Fetching run messages needs a live controller and reachable storage.** Radar creates a `DownloadRequest` and follows Velero's pre-signed object-storage URL. A stopped controller or a URL unreachable from Radar returns an explicit error. A Radar only you can reach uses a port-forward when the URL names a Service in the cluster; otherwise set `publicUrl` on a storage location of Velero's AWS plugin (see [Reaching the object store](velero.md#reaching-the-object-store)). Contents and log tabs use the same mechanism, with explicit size limits and coverage (see [Velero pages](velero.md#contents-and-log)). The Volumes tab adds the durable volume record and UID-matched current PodVolumeBackup/Restore and DataUpload/Download operations, with per-kind coverage and optional node-agent context; see [Volumes](velero.md#volumes).
 
 ---
 
@@ -1320,10 +1321,25 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 - Data sources with type badges
 - Target secret configuration and creation policies
 - Sync failure detection (AlertBanner when Ready condition is False)
+- **Sync Requested**: a sync asked for but not completed, whether from Radar, kubectl or another tool. It stays until the operator reports a later sync, and says when it has no effect
+
+**Sync now** (ExternalSecret and PushSecret) asks the operator for a sync at once, by writing the time to the `external-secrets.io/force-sync` annotation. Radar says "requested"; the result comes from the object's status.
+- It needs `get` and `patch` on the object. Without them there is no button.
+- For an ExternalSecret one click sends the request. Radar asks first when the sync can lose something: a generator would replace the current value, `deletionPolicy` is `Delete` or `Merge`, or `refreshPolicy` is `OnChange`, where nothing else refreshes the Secret. It also asks when `syncWindows` is set, because a requested sync ignores the windows.
+- On a schedule with the default `deletionPolicy: Retain`, one click is enough. The sync still removes a key that disappeared from a `dataFrom` source, and with `creationPolicy: Orphan` it overwrites edits made by hand, as the next refresh would.
+- A PushSecret always asks, because it writes to the provider. The dialog names the source and stores, says whether existing entries are overwritten, and warns when `deletionPolicy: Delete` can delete entries from a provider or a generator makes a new value.
+- The button is disabled, with the reason, where a sync would change nothing. That is an ExternalSecret that has synced and has `refreshPolicy: CreatedOnce` or `refreshInterval` 0 (unless `refreshPolicy: OnChange`), where the operator ignores requests, or `spec.target.immutable`, where it never changes the Secret.
+- In a few rare cases Radar refuses although the operator would act on the request. Set the annotation with kubectl there:
+  - interval 0 with operator 0.10 or older
+  - `CreatedOnce`, interval 0 or an immutable target, when the first sync found nothing in the provider and created no Secret. For the first two with `creationPolicy: Orphan`, the operator ignores the annotation too: switch to `refreshPolicy: OnChange`
+  - an immutable target, when its Secret was deleted by hand (`creationPolicy: Orphan`) or the provider no longer has the value (`deletionPolicy: Delete`)
+- On an ExternalSecret that a ClusterExternalSecret created, the sync usually runs, but Last Sync may not change: the ClusterExternalSecret restores the object at once, so the operator's status write is lost, and a busy operator can miss the request. To sync every namespace and see it recorded, set the annotation on the ClusterExternalSecret itself (operator 0.20.4 or newer).
+- On a PushSecret that a ClusterPushSecret created, one request can push twice, because the ClusterPushSecret removes the request and the operator treats that as another change. The dialog says so when a generator would then make a second new value.
+- The time comes from Radar's clock. If it runs more than ten seconds ahead of the operator's, a completed request can still show as not completed.
 
 **ClusterExternalSecret Detail View:**
 - Overview: provisioned vs failed namespace counts
-- Namespace selection: explicit list or label selector
+- Namespace selection: listed names and every label selector. The operator selects a namespace that matches any of them
 - Provisioned namespaces (green badges)
 - Failed namespaces with per-namespace error details (AlertBanner)
 - ExternalSecret spec: refresh interval, store reference, data/source counts
@@ -1341,10 +1357,11 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 
 | CRD | Group | Topology | Detail View | AI Summary |
 |-----|-------|----------|-------------|------------|
-| ExternalSecret | `external-secrets.io/v1beta1` | — | Yes | — |
-| ClusterExternalSecret | `external-secrets.io/v1beta1` | — | Yes | — |
-| SecretStore | `external-secrets.io/v1beta1` | — | Yes | — |
-| ClusterSecretStore | `external-secrets.io/v1beta1` | — | Yes | — |
+| ExternalSecret | `external-secrets.io/v1` | — | Yes | — |
+| ClusterExternalSecret | `external-secrets.io/v1` | — | Yes | — |
+| SecretStore | `external-secrets.io/v1` | — | Yes | — |
+| ClusterSecretStore | `external-secrets.io/v1` | — | Yes | — |
+| PushSecret | `external-secrets.io/v1alpha1` | — | Generic, with Sync now | — |
 
 ---
 

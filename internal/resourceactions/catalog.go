@@ -29,6 +29,7 @@ const (
 	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
 	FamilyKEDA              Family = pkgactions.FamilyKEDA
 	FamilyKueue             Family = pkgactions.FamilyKueue
+	FamilyExternalSecrets   Family = pkgactions.FamilyExternalSecrets
 	FamilyCNPG              Family = "cnpg"
 	FamilyVelero            Family = "velero"
 	FamilyNode              Family = pkgactions.FamilyNode
@@ -208,6 +209,8 @@ func registerExistingCatalog(r *Registry) error {
 	kueueWorkloadTarget := resourceid.GroupKind{Group: "kueue.x-k8s.io", Kind: "Workload"}
 	scaledObjectTarget := resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledObject"}
 	scaledJobTarget := resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledJob"}
+	externalSecretTarget := resourceid.GroupKind{Group: "external-secrets.io", Kind: "ExternalSecret"}
+	pushSecretTarget := resourceid.GroupKind{Group: "external-secrets.io", Kind: "PushSecret"}
 	argoAppTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Application"}
 	cnpgClusterTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "Cluster"}
 	cnpgScheduleTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "ScheduledBackup"}
@@ -246,6 +249,10 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyKEDA, scaledObjectTarget, "resume"),
 		catalogEntry(FamilyKEDA, scaledJobTarget, "pause"),
 		catalogEntry(FamilyKEDA, scaledJobTarget, "resume"),
+
+		// External Secrets Operator sync requests (2).
+		catalogEntry(FamilyExternalSecrets, externalSecretTarget, "sync"),
+		catalogEntry(FamilyExternalSecrets, pushSecretTarget, "sync"),
 
 		// Argo CD (7).
 		catalogEntry(FamilyArgoCD, argoAppTarget, "sync"),

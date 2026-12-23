@@ -770,6 +770,9 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// POST: creates a DeleteBackupRequest, the way Velero deletes a backup.
 			s.bindAction(r, http.MethodPost, "/velero/backups/{namespace}/{name}/delete", resourceactions.ActionVeleroBackupDelete, s.bindWrite(s.handleVeleroDeleteBackup))
 			r.Get("/velero/backups/{namespace}/{name}/deletion", s.handleVeleroBackupDeletion)
+			// Bound, unlike the tab's reads: a schedule names its backups alike in
+			// every cluster, and a saved file outlives the tab that asked for it.
+			s.bindActions(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/log/download", resourceactions.VeleroRunArtifactActionIDs("log"), s.bindWrite(s.handleVeleroRunLogDownload))
 			r.Get("/gpus/workspace", s.handleGPUsWorkspace)
 			r.Get("/gpus/fleet-summary", s.handleGPUsFleetSummary)
 			r.Get("/gpus/devices", s.handleGPUsDevices)
@@ -1709,6 +1712,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ResourceActions:              true,
 		VeleroRunVolumes:             true,
 		VeleroRunArtifacts:           true,
+		VeleroLogDownload:            true,
 		ServiceEndpointSlices:        true,
 		TrafficRecords:               true,
 		GitOpsWriteEvidence:          true,
