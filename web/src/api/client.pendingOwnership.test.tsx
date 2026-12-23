@@ -196,7 +196,7 @@ it.each([403, 404])('drops the stale warmup interval after a %i response', async
   expect(requests).toEqual(errorStatus === 404 ? [0, 5000, 6000, 66_000, 71_000] : [0, 5000, 6000])
 })
 
-it('re-reads at the interval a view asks for, until the object is denied or gone', async () => {
+it('re-reads at the interval a view asks for, until it is denied', async () => {
   ownership = settled
   await observe(false, 15_000)
   await advance(30_000)

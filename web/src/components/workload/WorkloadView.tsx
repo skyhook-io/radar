@@ -755,6 +755,10 @@ export function WorkloadView({
     scope: drawerScopeKey,
     view: rest.initialTab === 'yaml' ? 'yaml' : 'overview',
   }))
+  // The drawer reuses this view for the next resource and opens it on its first view.
+  if (drawerViewState.scope !== drawerScopeKey) {
+    setDrawerViewState({ scope: drawerScopeKey, view: rest.initialTab === 'yaml' ? 'yaml' : 'overview' })
+  }
   const drawerView: 'overview' | 'yaml' | 'spec' =
     drawerViewState.scope === drawerScopeKey
       ? drawerViewState.view
@@ -762,7 +766,7 @@ export function WorkloadView({
         ? 'yaml'
         : 'overview'
   const overviewVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
-  const showsHPA = apiKind === 'horizontalpodautoscalers' && (!rest.group || rest.group === 'autoscaling')
+  const showsHPA = (apiKind === 'horizontalpodautoscalers' || apiKind === 'hpas') && (!rest.group || rest.group === 'autoscaling')
 
   // Fetch resource with relationships
   const {

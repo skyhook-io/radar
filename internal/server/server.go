@@ -3219,11 +3219,9 @@ func hpaPodSpec(ctx context.Context, cache *k8s.ResourceCache, hpa *autoscalingv
 		}
 	}
 	if newest != nil {
-		for _, c := range newest.Status.Conditions {
-			if (c.Type == corev1.PodResizePending || c.Type == corev1.PodResizeInProgress) && c.Status == corev1.ConditionTrue {
-				// The spec already has the new limit; the container may still run with the old one.
-				return nil, ""
-			}
+		if k8s.PodHasResizeSignal(newest) {
+			// The spec already has the new limit; the container may still run with the old one.
+			return nil, ""
 		}
 		return &newest.Spec, hpadiag.SpecFromPod
 	}

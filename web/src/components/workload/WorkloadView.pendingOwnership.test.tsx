@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -36,6 +38,7 @@ it.each([
 it.each([
   ['an open HPA', {}, 15_000],
   ['an HPA opened without its group', { group: '' }, 15_000],
+  ['an HPA opened by its short name', { kind: 'hpas', group: '' }, 15_000],
   ['the YAML view', { initialTab: 'yaml' }, undefined],
   ['a hidden drawer layer', { active: false }, undefined],
   ['a custom resource of the same name', { group: 'example.com' }, undefined],
@@ -57,5 +60,41 @@ it.each([
   } finally {
     hook.mockRestore()
     client.clear()
+  }
+})
+
+it('re-reads an HPA opened again after its YAML view and another HPA', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'not here' }, { status: 404 })))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const resource = (name: string) => ({ apiVersion: 'autoscaling/v2', kind: 'HorizontalPodAutoscaler', metadata: { namespace: 'shop', name }, spec: { scaleTargetRef: { kind: 'Deployment', name }, maxReplicas: 3 }, status: {} })
+  const hook = vi.spyOn(api, 'useResourceWithRelationships').mockImplementation(((_kind: string, _ns: string, name: string) => ({ data: { resource: resource(name) }, isLoading: false, isFetching: false, error: null, refetch: vi.fn() })) as any)
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const open = (name: string) => act(async () => root.render(
+    <QueryClientProvider client={client}>
+      <ToastProvider><DockProvider>
+        <MemoryRouter>
+          <WorkloadView kind="horizontalpodautoscalers" group="autoscaling" namespace="shop" name={name} expanded={false} onBack={() => {}} />
+        </MemoryRouter>
+      </DockProvider></ToastProvider>
+    </QueryClientProvider>,
+  ))
+  // Other parts of the view read owners through the same hook.
+  const interval = () => hook.mock.calls.filter((c) => c[4]?.pollPendingOwnership).at(-1)?.[4]?.refetchInterval
+  try {
+    await open('web')
+    expect(interval()).toBe(15_000)
+    await act(async () => [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'YAML')!.click())
+    expect(interval()).toBeUndefined()
+    await open('api')
+    expect(interval()).toBe(15_000)
+    await open('web')
+    expect(interval()).toBe(15_000)
+  } finally {
+    act(() => root.unmount())
+    hook.mockRestore()
+    client.clear()
+    vi.unstubAllGlobals()
   }
 })
