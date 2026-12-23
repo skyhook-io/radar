@@ -32,22 +32,25 @@ afterEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 })
 
-async function openNodes(features: Record<string, boolean>, pods: number, namespaces: string[]) {
+async function openNodes(features: Record<string, boolean>, pods: number, namespaces: string[], kind = 'nodes') {
   const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }))
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://radar.invalid')
     requested.push(url)
-    if (url.pathname.endsWith('/api-resources')) return json([{ name: 'nodes', kind: 'Node', group: '', version: 'v1', namespaced: false, verbs: ['get', 'list'], isCrd: false }])
+    if (url.pathname.endsWith('/api-resources')) return json([
+      { name: 'nodes', kind: 'Node', group: '', version: 'v1', namespaced: false, verbs: ['get', 'list'], isCrd: false },
+      { name: 'pods', kind: 'Pod', group: '', version: 'v1', namespaced: true, verbs: ['get', 'list'], isCrd: false },
+    ])
     if (url.pathname.endsWith('/capabilities')) return json({ workloadWrites: {}, features })
     if (url.pathname.endsWith('/resource-counts')) return json({ counts: { Pod: pods, Node: 1 }, coverage: { Pod: complete, Node: complete } })
-    if (url.pathname.endsWith('/metrics/top/nodes')) return json([])
+    if (url.pathname.includes('/metrics/')) return json([])
     if (url.pathname.includes('/resources/')) return json({ items: [], coverage: complete })
     return json({})
   }))
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/resources/nodes']}>
+        <MemoryRouter initialEntries={[`/resources/${kind}`]}>
           <ResourcesView namespaces={namespaces} selectedResource={null} onResourceClick={() => {}} />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -74,4 +77,8 @@ it('does not ask an older Radar with a namespace selected', async () => {
 
 it('does not ask an older Radar above the limit', async () => {
   expect((await openNodes({}, 50_001, [])).topNodes).toEqual([])
+})
+
+it('does not make the Pods list pay for sums it does not show', async () => {
+  expect((await openNodes({ topNodesCoverage: true }, 9, [], 'pods')).topNodes).toEqual([''])
 })

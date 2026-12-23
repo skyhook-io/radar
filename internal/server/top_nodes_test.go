@@ -128,6 +128,13 @@ func TestTopNodes_RequestsAndPodCounts(t *testing.T) {
 		}
 		assertTopNode(t, rows["busy"], 1, 500, gib)
 
+		limit := maxSummedPods
+		t.Cleanup(func() { maxSummedPods = limit })
+		maxSummedPods = 2
+		if resp, _ := decodeTopNodes(t, getTopNodes(t, srv, "bob", "?coverage=1")); resp.Certainty != capacityapi.CertaintyLowerBound {
+			t.Fatalf("the limit counts Pods the user cannot read: %+v", resp)
+		}
+
 		var array []map[string]any
 		if err := json.Unmarshal(getTopNodes(t, srv, "bob", "").Body.Bytes(), &array); err != nil {
 			t.Fatal(err)

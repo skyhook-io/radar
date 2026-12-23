@@ -1804,7 +1804,7 @@ export interface TopNodeMetrics {
   cpu: number              // nanocores (usage)
   memory: number           // bytes (usage)
   observedAt?: string      // exact metrics sample time; absent when no sample exists
-  podCount?: number        // non-terminal pods on this node; absent when none could be read
+  podCount?: number        // non-terminal pods on this node; absent when they were not added up
   cpuRequest?: number      // nanocores those pods request; absent as podCount, and always when the answer carries no coverage
   memoryRequest?: number   // bytes, likewise
   cpuAllocatable: number   // nanocores

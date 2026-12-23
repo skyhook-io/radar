@@ -179,4 +179,4 @@ array.
 - **Pods** shows `≥` for a lower bound and `?` when Pods were not added up.
 - Selecting a namespace does not change any of these. An older Radar has no limit
   of its own, so the list asks it only when no namespace is selected and the
-  cluster has at most 50,000 Pods.
+  cluster has at most 50,000 Pods; until it is asked, the cells show `-`.

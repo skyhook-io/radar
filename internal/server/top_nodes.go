@@ -20,7 +20,7 @@ import (
 var maxSummedPods = resourceListHardLimit
 
 // topNode is one Node's usage plus what the Pods the caller can read request
-// there. PodCount and the requests are absent when no Pod was added up.
+// there. PodCount and the requests are absent when certainty is unknown.
 type topNode struct {
 	k8s.TopNodeMetrics
 	PodCount      *int   `json:"podCount,omitempty"`
