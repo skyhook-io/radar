@@ -18,6 +18,7 @@ let originalBase: string
 let ownership: Partial<OwnershipCoverage>
 let requests: number[]
 let status: number
+let resource: unknown
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -30,10 +31,11 @@ beforeEach(() => {
   ownership = loading
   requests = []
   status = 200
+  resource = {}
   vi.stubGlobal('fetch', vi.fn(async () => {
     requests.push(Date.now())
     if (status !== 200) return Response.json({ error: 'read failed' }, { status })
-    return Response.json({ resource: {}, relationships: { ownership } })
+    return Response.json({ resource, relationships: { ownership } })
   }))
 })
 
@@ -49,12 +51,14 @@ afterEach(() => {
 const key = ['resource', 'pods', 'shop', 'web', '']
 const eightPolls = [5000, 15_000, 35_000, 65_000, 95_000, 125_000, 155_000, 185_000]
 
-function Probe({ poll, refetchInterval }: { poll?: boolean; refetchInterval?: number }) {
+type Interval = number | ((resource: any) => number | undefined)
+
+function Probe({ poll, refetchInterval }: { poll?: boolean; refetchInterval?: Interval }) {
   const result = useResourceWithRelationships('pods', 'shop', 'web', '', { pollPendingOwnership: poll, refetchInterval })
   return <span>{result.data?.relationships?.ownership?.children?.complete ? 'complete' : 'partial'}</span>
 }
 
-async function observe(poll?: boolean, refetchInterval?: number) {
+async function observe(poll?: boolean, refetchInterval?: Interval) {
   await act(async () => {
     root.render(<QueryClientProvider client={client}><Probe poll={poll} refetchInterval={refetchInterval} /></QueryClientProvider>)
   })
@@ -206,6 +210,17 @@ it('re-reads at the interval a view asks for, until it is denied', async () => {
   const denied = requests.length
   await advance(60_000)
   expect(requests).toHaveLength(denied)
+})
+
+it('re-reads while the object asks for it, and stops when it no longer does', async () => {
+  ownership = settled
+  resource = { busy: true }
+  await observe(false, (r) => (r.busy ? 15_000 : undefined))
+  await advance(16_000)
+  expect(requests).toEqual([0, 15_000])
+  resource = { busy: false }
+  await advance(120_000)
+  expect(requests).toEqual([0, 15_000, 30_000])
 })
 
 it('does not repeat a first read that failed', async () => {

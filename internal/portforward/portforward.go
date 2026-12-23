@@ -86,7 +86,7 @@ type Manager struct {
 	forwards    map[*Handle]struct{}
 	lifetime    context.Context
 	cancel      context.CancelFunc
-	run         func(context.Context, kubernetes.Interface, *rest.Config, string, string, int, int, chan struct{}, chan struct{}) error
+	run         func(context.Context, kubernetes.Interface, *rest.Config, string, string, int, <-chan struct{}, chan<- int) error
 }
 
 func NewManager(client kubernetes.Interface, config *rest.Config, contextName string) *Manager {
@@ -242,15 +242,11 @@ func (m *Manager) establish(ctx context.Context, h *Handle, pod string, targetPo
 		}
 		pod = found
 	}
-	port, err := pfpkg.FindFreePort()
-	if err != nil {
-		return nil, fmt.Errorf("failed to find free port: %w", err)
-	}
 
-	ready := make(chan struct{})
+	ready := make(chan int, 1)
 	ended := make(chan error, 1)
 	go func() {
-		err := m.run(m.lifetime, m.client, m.config, ns, pod, port, targetPort, h.stopCh, ready)
+		err := m.run(m.lifetime, m.client, m.config, ns, pod, targetPort, h.stopCh, ready)
 		m.mu.Lock()
 		lost := h.active
 		if _, present := m.forwards[h]; present {
@@ -263,7 +259,7 @@ func (m *Manager) establish(ctx context.Context, h *Handle, pod string, targetPo
 		}
 	}()
 	select {
-	case <-ready:
+	case port := <-ready:
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if _, present := m.forwards[h]; !present {

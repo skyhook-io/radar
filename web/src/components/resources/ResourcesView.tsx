@@ -30,7 +30,7 @@ import type { APIResource, Capabilities, ResourceQueryResult, WorkloadWritePermi
 import type { SelectedResource } from '../../types'
 import { apiVersionToGroup, kindToPluralWithGroup, type NavigateToResource } from '../../utils/navigation'
 import { CreateResourceDialog } from '../shared/CreateResourceDialog'
-import { getSkeletonYaml } from '../../utils/skeleton-yaml'
+import { starterFor } from '../../utils/skeleton-yaml'
 import { EmptyNamespaceHint } from './EmptyNamespaceHint'
 import { emptyNamespaceHint } from './namespaceHint'
 
@@ -395,16 +395,17 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const [createDialogYaml, setCreateDialogYaml] = useState('')
   const [createDialogTitle, setCreateDialogTitle] = useState<string | undefined>()
 
-  const handleCreateResource = useCallback((kind: SelectedKindInfo, initialYaml?: string) => {
+  const handleCreateResource = useCallback((kind: SelectedKindInfo, namespace?: string) => {
     if (kind?.kind) {
-      setCreateDialogYaml(initialYaml ?? getSkeletonYaml(kind.kind, kind.group))
-      setCreateDialogTitle(`Create ${kind.kind}`)
+      const starter = starterFor(kind, apiResources, { viewed: namespaces, namespace })
+      setCreateDialogYaml(starter.yaml)
+      setCreateDialogTitle(`Create ${starter.kind}`)
     } else {
       setCreateDialogYaml('')
       setCreateDialogTitle(undefined)
     }
     setCreateDialogOpen(true)
-  }, [])
+  }, [apiResources, namespaces])
 
   const renderKindView = useCallback(
     (kind: SelectedKindInfo) => renderResourceKindList(kind, hostFeatures, capabilitiesPending, {
@@ -496,6 +497,8 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       onClose={() => setCreateDialogOpen(false)}
       initialYaml={createDialogYaml}
       title={createDialogTitle}
+      initialMode={createDialogTitle ? 'create' : 'apply'}
+      rejectPlaceholders
       onCreated={(result) => {
         const group = apiVersionToGroup(result.apiVersion)
         onResourceClick?.({ kind: kindToPluralWithGroup(result.kind, group), namespace: result.namespace, name: result.name, group })

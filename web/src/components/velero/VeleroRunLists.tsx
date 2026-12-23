@@ -1,10 +1,10 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { Plus, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
 import { Tooltip, VELERO_MANUAL_RUN, VELERO_MANUAL_RUN_TITLE, toneTextClass } from '@skyhook-io/k8s-ui'
 import { useVeleroRuns, type VeleroRestoreRow, type VeleroRunRow } from '../../api/velero'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { ScreenBody, SectionTable, Segments, Sub, type TableColumn } from '../workspace/layout'
-import { VELERO_WIDE, VeleroName, VeleroWorkspaceHeader, WholeNames, inInstallation, restoredIntoText, veleroResource, type VeleroScreenProps } from './shared'
+import { CreateButton, VELERO_WIDE, VeleroName, VeleroWorkspaceHeader, WholeNames, inInstallation, restoredIntoText, veleroResource, type VeleroScreenProps } from './shared'
 import { Expires, RunCounts, RunOutcome, RunReason, RunsReadNotice, When, durationText, expired, runViewOptions, runsEmpty, useRunView } from './runs'
 
 // Rows rendered at once; the rest are a click away, and search narrows first.
@@ -51,16 +51,6 @@ function RunTable<R extends VeleroRunRow>({ columns, rows, kind, onInspect, insp
         </>
       }
     />
-  )
-}
-
-function CreateButton({ onCreate, label }: { onCreate?: () => void; label: string }) {
-  if (!onCreate) return null
-  return (
-    <button type="button" onClick={onCreate} className="btn-secondary ml-auto inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium">
-      <Plus className="h-3.5 w-3.5" aria-hidden />
-      Create {label}
-    </button>
   )
 }
 

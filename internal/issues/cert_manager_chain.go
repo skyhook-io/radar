@@ -541,7 +541,7 @@ func retryAdvice(cert *unstructured.Unstructured, reported string) string {
 	if rateLimited(reported) {
 		return "cert-manager retries on its own, by default after an hour and then less often. " + rateLimitNote
 	}
-	return "cert-manager retries on its own, by default after an hour and then less often; to retry now, " + renewStep(cert)
+	return "cert-manager retries on its own, by default after an hour and then less often; to retry now, " + renewStep(cert) + " (or use Renew now on the Certificate's page in Radar, if it is offered)"
 }
 
 // stalledOrderAdvice is for a failed domain check whose Order hasn't failed:
@@ -555,6 +555,16 @@ func stalledOrderAdvice(state, request, reported string) string {
 }
 
 const rateLimitNote = "Retrying before the rate limit ends fails again and makes the wait longer."
+
+// CertificateRateLimitNote is the retry advice for a certificate failure whose
+// reported message says the authority's rate limit refused it, and false for
+// any other failure.
+func CertificateRateLimitNote(reported string) (string, bool) {
+	if !rateLimited(reported) {
+		return "", false
+	}
+	return rateLimitNote, true
+}
 
 func rateLimited(reported string) bool {
 	return strings.Contains(reported, "rateLimited")

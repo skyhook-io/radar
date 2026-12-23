@@ -88,6 +88,7 @@ export const RADAR_FEATURES = {
   veleroSchedulePause: { label: 'Pause and resume Velero schedules', flag: 'veleroSchedulePause', flagShippedWithEndpoint: true },
   veleroRunVolumes: { label: 'Velero run volumes', flag: 'veleroRunVolumes', flagShippedWithEndpoint: true },
   veleroRunArtifacts: { label: 'Velero run contents and log', flag: 'veleroRunArtifacts', flagShippedWithEndpoint: true },
+  veleroLogDownload: { label: 'Velero log downloads', flag: 'veleroLogDownload', flagShippedWithEndpoint: true },
   veleroRuns: { label: 'Velero backup and restore lists', flag: 'veleroRuns', flagShippedWithEndpoint: true },
   veleroDeleteBackup: { label: 'Delete a Velero backup', flag: 'veleroDeleteBackup', flagShippedWithEndpoint: true },
   rolloutPromoteGate: { label: 'Promote from the GitOps tree and topology', flag: 'rolloutPromoteGate', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },

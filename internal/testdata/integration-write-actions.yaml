@@ -39,6 +39,46 @@ entries:
     source: "internal/server/workflow_template_submit.go"
     actions:
       - "POST /api/workflowtemplates/{namespace}/{name}/submit"
+  - group: "cert-manager.io"
+    resources: ["certificates"]
+    verbs: ["get"]
+    scope: Namespaced
+    reason: "cert-manager aggregates Certificate reads into view, edit and admin."
+    source: "internal/resourceactions/certificate_renew.go; https://github.com/cert-manager/cert-manager/blob/v1.19.1/deploy/charts/cert-manager/templates/rbac.yaml"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=cert-manager.io/Certificate/renew"
+  - group: "cert-manager.io"
+    resources: ["certificates/status"]
+    verbs: ["update"]
+    scope: Namespaced
+    reason: "cert-manager aggregates update, not patch, on certificates/status into edit and admin. Renew now sets only the Issuing condition, as cmctl renew does."
+    source: "internal/resourceactions/certificate_renew.go; https://github.com/cert-manager/cmctl/blob/v2.7.0/pkg/renew/renew.go"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=cert-manager.io/Certificate/renew"
+  - group: "cert-manager.io"
+    resources: ["certificates"]
+    verbs: ["list"]
+    scope: Namespaced
+    reason: "Read as the caller to name other Certificates that use the same Secret; without it the renewal still runs."
+    source: "internal/resourceactions/certificate_renew.go"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=cert-manager.io/Certificate/renew"
+  - group: "cert-manager.io"
+    resources: ["issuers"]
+    verbs: ["get"]
+    scope: Namespaced
+    reason: "Read as the caller for warnings only; without it the renewal still runs."
+    source: "internal/resourceactions/certificate_renew.go"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=cert-manager.io/Certificate/renew"
+  - group: "cert-manager.io"
+    resources: ["clusterissuers"]
+    verbs: ["get"]
+    scope: Cluster
+    reason: "Read as the caller for warnings only; without it the renewal still runs."
+    source: "internal/resourceactions/certificate_renew.go"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=cert-manager.io/Certificate/renew"
   - group: "kueue.x-k8s.io"
     resources: ["workloads"]
     verbs: ["get", "patch"]
@@ -233,6 +273,7 @@ entries:
       - "POST /api/velero/{kind}/{namespace}/{name}/messages"
       - "POST /api/velero/{kind}/{namespace}/{name}/contents"
       - "POST /api/velero/{kind}/{namespace}/{name}/log"
+      - "POST /api/velero/{kind}/{namespace}/{name}/log/download"
       - "POST /api/velero/{kind}/{namespace}/{name}/volumes"
   - group: "velero.io"
     resources: ["schedules"]
@@ -264,6 +305,7 @@ entries:
       - "POST /api/velero/{kind}/{namespace}/{name}/messages"
       - "POST /api/velero/{kind}/{namespace}/{name}/contents"
       - "POST /api/velero/{kind}/{namespace}/{name}/log"
+      - "POST /api/velero/{kind}/{namespace}/{name}/log/download"
       - "POST /api/velero/{kind}/{namespace}/{name}/volumes"
       - "POST /api/velero/backups/{namespace}/{name}/delete"
   - group: "velero.io"
@@ -284,6 +326,7 @@ entries:
       - "POST /api/velero/{kind}/{namespace}/{name}/messages"
       - "POST /api/velero/{kind}/{namespace}/{name}/contents"
       - "POST /api/velero/{kind}/{namespace}/{name}/log"
+      - "POST /api/velero/{kind}/{namespace}/{name}/log/download"
       - "POST /api/velero/{kind}/{namespace}/{name}/volumes"
   - group: "velero.io"
     resources: ["backupstoragelocations"]
@@ -304,6 +347,7 @@ entries:
       - "POST /api/velero/{kind}/{namespace}/{name}/messages"
       - "POST /api/velero/{kind}/{namespace}/{name}/contents"
       - "POST /api/velero/{kind}/{namespace}/{name}/log"
+      - "POST /api/velero/{kind}/{namespace}/{name}/log/download"
       - "POST /api/velero/{kind}/{namespace}/{name}/volumes"
       - "POST /api/velero/backups/{namespace}/{name}/delete"
   - group: "velero.io"

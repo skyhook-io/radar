@@ -263,6 +263,7 @@ func TestBoundWriteRoutesRefuseStaleConnection(t *testing.T) {
 		{http.MethodPost, "/api/velero/schedules/velero/daily/pause"},
 		{http.MethodPost, "/api/velero/schedules/velero/daily/resume"},
 		{http.MethodPost, "/api/velero/backups/velero/daily-1/delete"},
+		{http.MethodPost, "/api/velero/backups/velero/daily-1/log/download"},
 		{http.MethodPost, "/api/cnpg/clusters/db/main/actions/restart"},
 		{http.MethodPost, "/api/cnpg/scheduledbackups/db/nightly/actions/backup-now"},
 		{http.MethodPost, "/api/cnpg/poolers/db/rw/actions/pause"},
