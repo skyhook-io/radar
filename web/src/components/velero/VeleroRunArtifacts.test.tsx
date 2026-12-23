@@ -326,6 +326,17 @@ describe('Download log', () => {
     expect(client.getMutationCache().getAll().at(-1)!.state).toMatchObject({ status: 'success', data: undefined })
   })
 
+  it('saves nothing when a sign-in page answers instead of Radar', async () => {
+    await open()
+    state.download.mockResolvedValue(new Response('<html>Sign in</html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
+    await act(async () => downloadButton().click())
+    const mutation = () => client.getMutationCache().getAll().at(-1)
+    await settle(() => mutation()?.state.status === 'error')
+    expect((mutation()!.state.error as Error).message).toBe('Radar got a web page instead of the log. Reload the page and sign in again.')
+    expect(saved).toHaveLength(0)
+    expect(document.body.textContent).not.toContain('Log download started')
+  })
+
   it('fails at once while the browser is offline, instead of saving later', async () => {
     await open()
     onlineManager.setOnline(false)

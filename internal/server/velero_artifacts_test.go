@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"reflect"
 	"strconv"
@@ -528,6 +529,14 @@ func postVeleroLog(t *testing.T, path string, store http.HandlerFunc) *httptest.
 
 func serveVeleroLog(t *testing.T, store http.HandlerFunc) func(w http.ResponseWriter, path string) {
 	t.Helper()
+	handler := veleroLogServer(t, store)
+	return func(w http.ResponseWriter, path string) {
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://localhost/api/velero/"+path, nil))
+	}
+}
+
+func veleroLogServer(t *testing.T, store http.HandlerFunc) http.Handler {
+	t.Helper()
 	storage := httptest.NewServer(store)
 	t.Cleanup(storage.Close)
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{downloadRequestGVR: "DownloadRequestList"})
@@ -546,9 +555,7 @@ func serveVeleroLog(t *testing.T, store http.HandlerFunc) func(w http.ResponseWr
 	t.Cleanup(k8s.SetTestLocalMode())
 	srv := New(Config{DevMode: true, ListenAddress: "localhost"})
 	t.Cleanup(srv.Stop)
-	return func(w http.ResponseWriter, path string) {
-		srv.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "http://localhost/api/velero/"+path, nil))
-	}
+	return srv.Handler()
 }
 
 func storedLog(t *testing.T, body string) http.HandlerFunc {
@@ -731,6 +738,32 @@ func TestVeleroLogDownloadsAreBounded(t *testing.T) {
 	next := httptest.NewRecorder()
 	if serve(next, path); next.Code != http.StatusOK {
 		t.Fatalf("the next download: %d %s", next.Code, next.Body)
+	}
+}
+
+func TestVeleroLogDownloadLeavesTheConnectionUsable(t *testing.T) {
+	saved := veleroLogFileSendDeadline
+	veleroLogFileSendDeadline = 200 * time.Millisecond
+	t.Cleanup(func() { veleroLogFileSendDeadline = saved })
+	radar := httptest.NewServer(veleroLogServer(t, storedLog(t, "level=info msg=ok\n")))
+	t.Cleanup(radar.Close)
+	for i, route := range []string{"log/download", "log?levels=info"} {
+		reused := false
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(c httptrace.GotConnInfo) { reused = c.Reused }})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, radar.URL+"/api/velero/backups/velero/nightly/"+route, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := radar.Client().Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", route, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || reused != (i == 1) {
+			t.Fatalf("%s: status %d %q, error %v, connection reused %v", route, resp.StatusCode, body, err, reused)
+		}
+		time.Sleep(2 * veleroLogFileSendDeadline)
 	}
 }
 
