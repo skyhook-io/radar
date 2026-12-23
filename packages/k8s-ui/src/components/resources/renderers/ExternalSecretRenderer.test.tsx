@@ -44,6 +44,6 @@ describe('ExternalSecretRenderer sync request', () => {
 
   it('explains a request the operator ignores', () => {
     expect(text({ requested: 3 * 86400, synced: 5 * 86400, spec: { refreshPolicy: 'CreatedOnce' } }))
-      .toContain('3d ago, ignored by the operator refreshPolicy is CreatedOnce')
+      .toContain('3d ago, has no effect refreshPolicy is CreatedOnce')
   })
 })

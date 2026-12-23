@@ -17,16 +17,16 @@ import (
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
-func TestExternalSecretSyncIgnored(t *testing.T) {
+func TestExternalSecretSyncNoEffect(t *testing.T) {
 	raw, err := os.ReadFile("testdata/external_secrets_sync.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var fixture struct {
 		Cases []struct {
-			Name    string         `json:"name"`
-			Object  map[string]any `json:"object"`
-			Ignored string         `json:"ignored"`
+			Name     string         `json:"name"`
+			Object   map[string]any `json:"object"`
+			NoEffect string         `json:"noEffect"`
 		} `json:"cases"`
 	}
 	if err := json.Unmarshal(raw, &fixture); err != nil {
@@ -38,8 +38,8 @@ func TestExternalSecretSyncIgnored(t *testing.T) {
 	for _, tc := range fixture.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			spec, _ := tc.Object["spec"].(map[string]any)
-			if got := externalSecretSyncIgnored(spec, trueReadyReason(tc.Object)); got != tc.Ignored {
-				t.Fatalf("ignored = %q, want %q", got, tc.Ignored)
+			if got := externalSecretSyncNoEffect(spec, trueReadyReason(tc.Object)); got != tc.NoEffect {
+				t.Fatalf("noEffect = %q, want %q", got, tc.NoEffect)
 			}
 		})
 	}

@@ -4,7 +4,7 @@ import {
   RESOURCE_ACTION_IDS,
   ReviewedActionDialog,
   Tooltip,
-  getExternalSecretSyncIgnoredReason,
+  getExternalSecretSyncNoEffectReason,
   objectActionClass,
   useReviewedActionSession,
 } from '@skyhook-io/k8s-ui'
@@ -18,10 +18,10 @@ const SYNC_KINDS = {
     actionId: RESOURCE_ACTION_IDS.externalSecretSync,
     plural: 'externalsecrets',
     fallbackEffect: 'Asks the operator to read the provider now and update the Secret.',
-    // Reading the provider again only refreshes a copy, so it runs on one click
-    // unless the preview has a warning.
+    // This only does early what the next refresh would do, so it runs on one
+    // click unless the preview has a warning.
     autoExecuteIfClean: true,
-    ignoredReason: getExternalSecretSyncIgnoredReason,
+    noEffectReason: getExternalSecretSyncNoEffectReason,
     // The ClusterExternalSecret puts the object back as it was while the sync
     // runs, and the operator's own status write then loses to that one.
     hint: (resource: any): string | null => {
@@ -34,7 +34,7 @@ const SYNC_KINDS = {
     plural: 'pushsecrets',
     fallbackEffect: 'Asks the operator to write to the provider now.',
     autoExecuteIfClean: false,
-    ignoredReason: () => null,
+    noEffectReason: () => null,
     hint: () => null,
   },
 }
@@ -60,7 +60,7 @@ export function SyncNowAction({ resource, kind }: { resource: any; kind: keyof t
   })
   const radarRefusal = enabled ? radarRefusalCopy(access.data) : undefined
   const offered = enabled && (access.data?.access === 'allowed' || !!radarRefusal)
-  const disabledReason = radarRefusal ?? config.ignoredReason(resource)
+  const disabledReason = radarRefusal ?? config.noEffectReason(resource)
   const tooltip = disabledReason ?? config.hint(resource)
 
   const locator = JSON.stringify([connectionId ?? '', adapter.context ?? '', namespace, name])

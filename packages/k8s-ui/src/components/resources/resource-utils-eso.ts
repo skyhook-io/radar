@@ -373,14 +373,15 @@ function trueReadyReason(resource: any): string | undefined {
 
 function isZeroOrNegativeDuration(value: unknown): boolean {
   if (typeof value !== 'string') return false
-  if (value === '0') return true
-  return value.startsWith('-') ? parseSpecDuration(value.slice(1)) !== undefined : parseSpecDuration(value) === 0
+  const unsigned = value.replace(/^[+-]/, '')
+  const ms = unsigned === '0' ? 0 : parseSpecDuration(unsigned)
+  return ms !== undefined && (ms === 0 || value.startsWith('-'))
 }
 
-/** Why the operator would ignore a sync request for this ExternalSecret, or
- *  null when it would act on one. The server refuses by the same rule and with
+/** Why a sync request would change nothing on this ExternalSecret, or null when
+ *  it could. The server refuses by the same rule and with
  *  the same sentences (external_secrets_sync.go), and both read the same examples. */
-export function getExternalSecretSyncIgnoredReason(resource: any): string | null {
+export function getExternalSecretSyncNoEffectReason(resource: any): string | null {
   const reason = trueReadyReason(resource)
   if (reason !== 'SecretSynced' && reason !== 'ResourceSynced') return null
   const spec = resource.spec ?? {}

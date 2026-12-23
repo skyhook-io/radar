@@ -29,8 +29,8 @@ var externalSecretsForceSyncPath = []string{"metadata", "annotations", externalS
 type externalSecretsSyncSpec struct {
 	id       ActionID
 	resource string
-	// ignored returns why the operator would not act on a request, or "".
-	ignored  func(live map[string]any, spec map[string]any) string
+	// noEffect returns why a sync request would change nothing, or "".
+	noEffect func(live map[string]any, spec map[string]any) string
 	describe func(namespace, name string, spec map[string]any) (string, []pkgactions.Warning)
 }
 
@@ -46,15 +46,15 @@ func registerExternalSecretsSyncActions(e *Engine) error {
 		{
 			id:       pkgactions.ActionExternalSecretSync,
 			resource: "externalsecrets",
-			ignored: func(live, spec map[string]any) string {
-				return externalSecretSyncIgnored(spec, trueReadyReason(live))
+			noEffect: func(live, spec map[string]any) string {
+				return externalSecretSyncNoEffect(spec, trueReadyReason(live))
 			},
 			describe: describeExternalSecretSync,
 		},
 		{
 			id:       pkgactions.ActionPushSecretSync,
 			resource: "pushsecrets",
-			ignored:  func(_, _ map[string]any) string { return "" },
+			noEffect: func(_, _ map[string]any) string { return "" },
 			describe: describePushSecretSync,
 		},
 	} {
@@ -92,7 +92,7 @@ func buildExternalSecretsSyncAction(e *Engine, sync externalSecretsSyncSpec) (Ac
 		if err != nil || len(spec) == 0 {
 			return nil, ErrActionNotApplicable(targetDesc+" does not define a valid spec", err)
 		}
-		if reason := sync.ignored(live.Object, spec); reason != "" {
+		if reason := sync.noEffect(live.Object, spec); reason != "" {
 			return nil, ErrActionNotApplicable(targetDesc+": "+reason, nil)
 		}
 		specHash, err := canonicalSHA256(spec)
@@ -177,12 +177,12 @@ func buildExternalSecretsSyncAction(e *Engine, sync externalSecretsSyncSpec) (Ac
 	return def, nil
 }
 
-// externalSecretSyncIgnored returns why the operator would ignore a sync
-// request, or "" when it would act on one. readyReason is the reason of a True
-// Ready condition: until a sync has succeeded, the operator retries whatever
-// the refresh policy says. The UI applies the same rule with the same
-// sentences; testdata/external_secrets_sync.json tests both.
-func externalSecretSyncIgnored(spec map[string]any, readyReason string) string {
+// externalSecretSyncNoEffect returns why a sync request would change nothing,
+// or "" when it could. readyReason is the reason of a True Ready condition:
+// while the object is failing, the operator may still retry whatever the
+// refresh policy says, so nothing is refused. The UI applies the same rule with
+// the same sentences; testdata/external_secrets_sync.json tests both.
+func externalSecretSyncNoEffect(spec map[string]any, readyReason string) string {
 	if readyReason != "SecretSynced" && readyReason != "ResourceSynced" {
 		return ""
 	}

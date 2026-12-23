@@ -7,17 +7,17 @@ const EXPECTED_WITHIN_MS = 60_000
 
 /** An External Secrets sync request that no sync has answered yet. Renders
  *  nothing once one has, because Last Sync then says so. */
-export function SyncRequestedProperty({ resource, ignoredReason }: { resource: any; ignoredReason?: string | null }) {
+export function SyncRequestedProperty({ resource, noEffectReason }: { resource: any; noEffectReason?: string | null }) {
   const pending = getPendingSyncRequest(resource)
   const now = useNow(pending !== null, 5000)
   if (!pending) return null
 
-  // While syncs fail, the operator records no new attempt and its error is
+  // While syncs fail, the status shows no new attempt and the operator's error is
   // already on the page, so only a silent object suggests it isn't being run.
   const failing = (resource.status?.conditions ?? []).some((c: any) => c.type === 'Ready' && c.status === 'False')
   const overdue = !failing && now - pending.requestedAt > EXPECTED_WITHIN_MS
-  const outcome = ignoredReason ? 'ignored by the operator' : overdue ? 'not completed' : 'not completed yet'
-  const detail = ignoredReason ?? (overdue ? 'The operator may be stopped or may not manage this object.' : null)
+  const outcome = noEffectReason ? 'has no effect' : overdue ? 'not completed' : 'not completed yet'
+  const detail = noEffectReason ?? (overdue ? 'The operator may be stopped or may not manage this object.' : null)
 
   return (
     <Property

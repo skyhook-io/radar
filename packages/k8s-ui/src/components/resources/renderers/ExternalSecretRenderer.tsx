@@ -11,7 +11,7 @@ import {
   getExternalSecretTargetDeletionPolicy,
   getExternalSecretDataMappings,
   getExternalSecretDataFromSources,
-  getExternalSecretSyncIgnoredReason,
+  getExternalSecretSyncNoEffectReason,
 } from '../resource-utils-eso'
 
 interface ExternalSecretRendererProps {
@@ -50,7 +50,7 @@ export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRende
         <PropertyList>
           <Property label="Status" value={esStatus.text} />
           <Property label="Last Sync" value={<TimeValue timestamp={data.status?.refreshTime} />} />
-          <SyncRequestedProperty resource={data} ignoredReason={getExternalSecretSyncIgnoredReason(data)} />
+          <SyncRequestedProperty resource={data} noEffectReason={getExternalSecretSyncNoEffectReason(data)} />
           <Property label="Refresh Interval" value={getExternalSecretRefreshInterval(data)} />
           <Property label="Target Secret" value={(() => {
             const targetName = getExternalSecretTargetName(data)

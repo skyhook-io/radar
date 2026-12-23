@@ -2,11 +2,11 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  getExternalSecretDataFromSources, getExternalSecretStoreKey, getExternalSecretSyncIgnoredReason,
+  getExternalSecretDataFromSources, getExternalSecretStoreKey, getExternalSecretSyncNoEffectReason,
   getPendingSyncRequest, getSecretStoreProviderKey, getSecretStoreProviderType, getSyncRequestedAt,
 } from './resource-utils-eso'
 
-const syncFixture: { cases: Array<{ name: string; object: any; ignored: string }> } = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../../internal/resourceactions/testdata/external_secrets_sync.json', import.meta.url)), 'utf8'))
+const syncFixture: { cases: Array<{ name: string; object: any; noEffect: string }> } = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../../internal/resourceactions/testdata/external_secrets_sync.json', import.meta.url)), 'utf8'))
 
 // The provider label answers "which backend holds these secrets?", so it has to
 // track the upstream `spec.provider` field names rather than plausible ones.
@@ -102,10 +102,10 @@ describe('getExternalSecretDataFromSources', () => {
   })
 })
 
-describe('getExternalSecretSyncIgnoredReason', () => {
+describe('getExternalSecretSyncNoEffectReason', () => {
   // The server refuses by the same rule, so both sides read the same examples.
-  it.each(syncFixture.cases)('$name', ({ object, ignored }) => {
-    expect(getExternalSecretSyncIgnoredReason(object)).toBe(ignored || null)
+  it.each(syncFixture.cases)('$name', ({ object, noEffect }) => {
+    expect(getExternalSecretSyncNoEffectReason(object)).toBe(noEffect || null)
   })
 })
 

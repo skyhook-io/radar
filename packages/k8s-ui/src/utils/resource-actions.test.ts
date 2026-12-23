@@ -186,10 +186,12 @@ describe('preview formatting helpers', () => {
     expect(previewWrites(samplePreview)).toEqual([
       { summary: 'update Deployment prod/api', detail: '/spec/replicas: 2 -> 5' },
     ])
-    const generated = (before: unknown) => previewDeltaLines({
+    const generatedPreview = (before: unknown) => ({
       ...samplePreview,
       changes: [{ ...samplePreview.changes[0], deltas: [{ path: '/metadata/annotations/example.com~1at', before, after: '<generated-at-execute>' }] }],
-    })[0]
+    })
+    const generated = (before: unknown) => previewDeltaLines(generatedPreview(before))[0]
+    expect(previewWrites(generatedPreview(null))[0].detail).toBe('/metadata/annotations/example.com/at = the time you confirm')
     expect(generated(null)).toMatchObject({ path: '/metadata/annotations/example.com/at', before: undefined, after: 'the time you confirm' })
     expect(generated('2026-01-01T00:00:00Z')).toMatchObject({ before: '2026-01-01T00:00:00Z', after: 'the time you confirm' })
     const facts = previewFactItems(samplePreview.facts)

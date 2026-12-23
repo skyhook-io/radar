@@ -4,6 +4,7 @@ import type {
   GitOpsFactController,
   KnownResourceActionID,
   ResourceActionClientAdapter,
+  ResourceActionDelta,
   ResourceActionErrorEnvelope,
   ResourceActionFact,
   ResourceActionID,
@@ -230,19 +231,21 @@ export function formatPreviewValue(value: unknown): string {
   }
 }
 
+function formatDelta(d: ResourceActionDelta): { path: string; before?: string; after?: string } {
+  return {
+    path: d.path.replace(/~1/g, '/').replace(/~0/g, '~'),
+    // Null beside a generated value can mean "not shown", so it isn't given as the old value.
+    before: d.before === undefined || (d.before === null && d.after === GENERATED_AT_EXECUTE) ? undefined : formatPreviewValue(d.before),
+    after: d.after === undefined ? undefined : formatPreviewValue(d.after),
+  }
+}
+
 export function previewDeltaLines(preview: ResourceActionPreviewResponse | null | undefined): PreviewDeltaLine[] {
   if (!preview?.changes?.length) return []
   return preview.changes.flatMap((change) => {
     const object = formatResourceActionObject(change.object)
     if (!change.deltas?.length) return [{ object, changeType: change.changeType, path: '' }]
-    return change.deltas.map((d) => ({
-      object,
-      changeType: change.changeType,
-      path: d.path.replace(/~1/g, '/').replace(/~0/g, '~'),
-      // Null beside a generated value can mean "not shown", so it isn't given as the old value.
-      before: d.before === undefined || (d.before === null && d.after === GENERATED_AT_EXECUTE) ? undefined : formatPreviewValue(d.before),
-      after: d.after !== undefined ? formatPreviewValue(d.after) : undefined,
-    }))
+    return change.deltas.map((d) => ({ object, changeType: change.changeType, ...formatDelta(d) }))
   })
 }
 
@@ -251,11 +254,12 @@ export function previewWrites(preview: ResourceActionPreviewResponse | null | un
   return preview.changes.map((change) => {
     const summary = `${change.changeType} ${formatResourceActionObject(change.object)}`.trim()
     const detail = (change.deltas ?? [])
-      .map((d) => {
-        if (d.before !== undefined && d.after !== undefined) return `${d.path}: ${formatPreviewValue(d.before)} -> ${formatPreviewValue(d.after)}`
-        if (d.after !== undefined) return `${d.path} = ${formatPreviewValue(d.after)}`
-        if (d.before !== undefined) return `${d.path}: ${formatPreviewValue(d.before)} -> unset`
-        return d.path
+      .map(formatDelta)
+      .map(({ path, before, after }) => {
+        if (before !== undefined && after !== undefined) return `${path}: ${before} -> ${after}`
+        if (after !== undefined) return `${path} = ${after}`
+        if (before !== undefined) return `${path}: ${before} -> unset`
+        return path
       })
       .join('\n')
     return detail ? { summary, detail } : { summary }
