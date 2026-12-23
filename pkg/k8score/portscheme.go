@@ -36,7 +36,7 @@ func InferPortScheme(name, appProtocol string, port int32) string {
 		return "https"
 	// A web name outranks a gRPC appProtocol: servers such as Argo CD's answer
 	// gRPC and their web UI on one port.
-	case nonHTTP, nonHTTPProtocols[proto] && !namesWebEndpoint(lname):
+	case nonHTTP, nonHTTPProtocols[proto] && !(strings.HasPrefix(proto, "grpc") && namesWebEndpoint(lname)):
 		return PortSchemeTCP
 	case proto == "tls", hasWord(lname, map[string]bool{"tls": true, "mtls": true}):
 		return "https"
@@ -99,7 +99,7 @@ func hasWord(lname string, words map[string]bool) bool {
 var transportWords = map[string]bool{"tcp": true, "tls": true, "mtls": true, "ssl": true}
 
 var webWords = map[string]bool{
-	"web": true, "ui": true, "dashboard": true, "console": true, "admin": true,
+	"web": true, "ui": true, "dashboard": true, "console": true,
 	"metrics": true, "exporter": true, "gateway": true,
 }
 

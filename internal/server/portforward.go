@@ -506,7 +506,7 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 	var servicePortSpec corev1.ServicePort
 	found := false
 	for _, port := range svc.Spec.Ports {
-		if int(port.Port) == servicePort {
+		if int(port.Port) == servicePort && isTCP(port.Protocol) {
 			servicePortSpec = port
 			found = true
 			break
@@ -559,15 +559,14 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 }
 
 // servicePortScheme infers the scheme for a Service forward. The tunnel ends at
-// the pod findPodForService picks, so the container port's number counts before
-// the Service's, and its name fills in for a Service port name that states no
-// application protocol.
+// the pod findPodForService picks, so the container port's name counts along with
+// the Service port's, and its number counts first.
 func servicePortScheme(svc *corev1.Service, port corev1.ServicePort, pods []corev1.Pod) string {
 	appProtocol := ""
 	if port.AppProtocol != nil {
 		appProtocol = *port.AppProtocol
 	}
-	name := port.Name
+	names := port.Name
 	resolve := port
 	if svc.Spec.ClusterIP == corev1.ClusterIPNone {
 		resolve.TargetPort = intstr.FromInt32(port.Port)
@@ -577,40 +576,37 @@ func servicePortScheme(svc *corev1.Service, port corev1.ServicePort, pods []core
 		if !ok {
 			continue
 		}
-		if containerName := tcpPortName(pod, target, resolve.TargetPort.StrVal); containerName != "" {
-			switch strings.ToLower(port.Name) {
-			case "tls", "mtls", "http2", "h2c":
-				if k8score.IsNonHTTPPortName(containerName) {
-					name = containerName
-				}
-			default:
-				if k8score.InferPortScheme(port.Name, "", 0) == "" {
-					name = containerName
-				}
-			}
+		containerName := resolve.TargetPort.StrVal
+		if p, ok := tcpContainerPort(pod, target); ok && containerName == "" {
+			containerName = p.Name
 		}
-		if scheme := k8score.InferPortScheme(name, appProtocol, int32(target)); scheme != "" {
+		names = strings.Trim(port.Name+"-"+containerName, "-")
+		if scheme := k8score.InferPortScheme(names, appProtocol, int32(target)); scheme != "" {
 			return scheme
+		}
+		if k8score.IsNonHTTPPortName(containerName) {
+			return k8score.PortSchemeTCP
 		}
 		break
 	}
-	return k8score.InferPortScheme(name, appProtocol, port.Port)
+	return k8score.InferPortScheme(names, appProtocol, port.Port)
 }
 
-// tcpPortName skips UDP declarations, since one number can serve https over TCP
-// and http3 over UDP.
-func tcpPortName(pod *corev1.Pod, port int, named string) string {
-	if named != "" {
-		return named
-	}
+// tcpContainerPort skips UDP declarations: one number can serve https over TCP
+// and http3 over UDP, and only TCP is forwarded.
+func tcpContainerPort(pod *corev1.Pod, port int) (corev1.ContainerPort, bool) {
 	for _, container := range pod.Spec.Containers {
 		for _, p := range container.Ports {
-			if int(p.ContainerPort) == port && (p.Protocol == "" || p.Protocol == corev1.ProtocolTCP) {
-				return p.Name
+			if int(p.ContainerPort) == port && isTCP(p.Protocol) {
+				return p, true
 			}
 		}
 	}
-	return ""
+	return corev1.ContainerPort{}, false
+}
+
+func isTCP(protocol corev1.Protocol) bool {
+	return protocol == "" || protocol == corev1.ProtocolTCP
 }
 
 // validatePodPort checks if the pod actually exposes the requested port and
@@ -654,14 +650,11 @@ func validatePodPort(ctx context.Context, client kubernetes.Interface, namespace
 // ContainerPort has no AppProtocol field (unlike ServicePort), so we infer
 // from name + number only.
 func podPortScheme(pod *corev1.Pod, port int) (string, bool) {
-	for _, container := range pod.Spec.Containers {
-		for _, p := range container.Ports {
-			if int(p.ContainerPort) == port {
-				return k8score.InferPortScheme(p.Name, "", p.ContainerPort), true
-			}
-		}
+	p, ok := tcpContainerPort(pod, port)
+	if !ok {
+		return "", false
 	}
-	return "", false
+	return k8score.InferPortScheme(p.Name, "", p.ContainerPort), true
 }
 
 // findLocalPort returns preferred when nothing on this machine holds it and an

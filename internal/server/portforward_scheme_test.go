@@ -36,6 +36,9 @@ func TestFindPodForServiceScheme(t *testing.T) {
 		{name: "tls name in front of Redis", port: corev1.ServicePort{Name: "tls", Port: 6380}, pod: declares(), want: "tcp"},
 		{name: "tls name in front of a named database", port: corev1.ServicePort{Name: "tls", Port: 7777}, pod: declares(corev1.ContainerPort{Name: "redis", ContainerPort: 7777}), want: "tcp"},
 		{name: "h2c appProtocol in front of gRPC", port: corev1.ServicePort{Port: 9000, AppProtocol: proto("kubernetes.io/h2c"), TargetPort: intstr.FromString("grpc")}, pod: declares(corev1.ContainerPort{Name: "grpc", ContainerPort: 7777}), want: "tcp"},
+		{name: "transport word in front of a named database", port: corev1.ServicePort{Name: "tls-api", Port: 7777}, pod: declares(corev1.ContainerPort{Name: "redis", ContainerPort: 7777}), want: "tcp"},
+		{name: "unrelated name in front of a named database", port: corev1.ServicePort{Name: "db", Port: 7777}, pod: declares(corev1.ContainerPort{Name: "postgresql", ContainerPort: 7777}), want: "tcp"},
+		{name: "generic container name keeps the web Service name", port: corev1.ServicePort{Name: "metrics", Port: 9092}, pod: declares(corev1.ContainerPort{Name: "tcp", ContainerPort: 9092}), want: ""},
 		{name: "http3 on the same number over UDP", port: corev1.ServicePort{Port: 9000, TargetPort: intstr.FromInt32(7777)}, pod: declares(
 			corev1.ContainerPort{Name: "http3", ContainerPort: 7777, Protocol: corev1.ProtocolUDP}, corev1.ContainerPort{Name: "https", ContainerPort: 7777}), want: "https"},
 		{name: "headless ignores the target port", headless: true, port: corev1.ServicePort{Port: 9000, TargetPort: intstr.FromInt32(5432)}, pod: declares(), want: ""},
@@ -62,5 +65,28 @@ func TestFindPodForServiceScheme(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestForwardIgnoresUDPOnTheSamePort(t *testing.T) {
+	pod := backendPod("c-ready", true, false)
+	pod.Spec.Containers[0].Ports = []corev1.ContainerPort{
+		{Name: "dns", ContainerPort: 8443, Protocol: corev1.ProtocolUDP},
+		{Name: "https", ContainerPort: 8443, Protocol: corev1.ProtocolTCP},
+	}
+	if scheme, ok := podPortScheme(pod, 8443); !ok || scheme != "https" {
+		t.Fatalf("pod: got %q, %v", scheme, ok)
+	}
+
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "cart", Namespace: "shop"},
+		Spec: corev1.ServiceSpec{ClusterIP: "10.0.0.1", Selector: map[string]string{"app": "cart"}, Ports: []corev1.ServicePort{
+			{Name: "dns", Port: 443, Protocol: corev1.ProtocolUDP, TargetPort: intstr.FromInt32(53)},
+			{Name: "https", Port: 443, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromInt32(8443)},
+		}},
+	}
+	_, port, scheme, err := findPodForService(context.Background(), fake.NewClientset(svc, pod), "shop", "cart", 443)
+	if err != nil || port != 8443 || scheme != "https" {
+		t.Fatalf("service: got %d %q, %v", port, scheme, err)
 	}
 }

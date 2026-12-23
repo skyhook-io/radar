@@ -668,7 +668,7 @@ func probeExternalNamePort(ctx context.Context, host, path string, p PortMap, va
 	}
 	var r probe.Result
 	switch {
-	case isHTTPSPort(p.Name, p.AppProtocol, p.Port):
+	case isHTTPProbablePort(p.Name, p.AppProtocol, p.Port) && isHTTPSPort(p.Name, p.AppProtocol, p.Port):
 		hctx, cancel := context.WithTimeout(ctx, extHTTPTimeout)
 		r = probe.HTTP(hctx, "https://"+hostPortForURL(host, p.Port, 443)+path, host, vantage)
 		cancel()
@@ -822,7 +822,7 @@ func probeService(ctx context.Context, h *Hop, vantage probe.Vantage, client kub
 					// handshake where -plaintext fails, so use -insecure there and the
 					// copyable reproducer does not mislead.
 					flag := "-plaintext"
-					if isHTTPSPort(p.Name, p.AppProtocol, p.Port) || strings.EqualFold(strings.TrimSpace(p.AppProtocol), "h2") {
+					if isHTTPSPort(p.Name, p.AppProtocol, p.Port) || strings.EqualFold(strings.TrimSpace(p.AppProtocol), "h2") || strings.Contains(strings.ToLower(p.Name), "tls") {
 						flag = "-insecure"
 					}
 					cmd += fmt.Sprintf("   # then: grpcurl %s localhost:%d list", flag, p.Port)
@@ -935,13 +935,15 @@ func isHTTPProbablePort(name, appProtocol string, port int32) bool {
 	if nameSaysHTTP(name) {
 		return true
 	}
+	lname := strings.ToLower(strings.TrimSpace(name))
+	if lname == "wss" {
+		return true
+	}
 	if nameLooksNonHTTP(name) || k8score.IsNonHTTPPort(name, port) {
 		return false
 	}
-	// A name the TLS classifier reads as TLS ("tls", "wss") speaks HTTP over
-	// TLS - same rule as the appProtocol tier above.
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "tls", "wss":
+	// Otherwise a port named "tls" is taken to speak HTTP over TLS.
+	if lname == "tls" {
 		return true
 	}
 	switch port {

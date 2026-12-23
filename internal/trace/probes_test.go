@@ -570,6 +570,7 @@ func TestIsHTTPProbablePort(t *testing.T) {
 		{"port 22 ssh no-name", "", "", 22, false},
 		{"port 50051 grpc no-name", "", "", 50051, false},
 		{"name tls on the redis TLS port", "tls", "", 6380, false},
+		{"name wss on the MQTT TLS port", "wss", "", 8883, true},
 		{"name tcp-redis", "tcp-redis", "", 7777, false},
 		{"name redis-exporter stays optimistic", "redis-exporter", "", 9121, true},
 		{"name otlp-http outranks the grpc port", "otlp-http", "", 4317, true},
