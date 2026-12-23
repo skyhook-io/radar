@@ -1200,7 +1200,7 @@ Upgrade impact also gets list-only access to CSIStorageCapacities, FlowSchemas, 
 
 Lists, pages, search and AI reads of VolumeAttachments hide the values in `status.attachmentMetadata`, because some storage drivers put a connection password there. They can still be seen in these cases:
 
-- With `rbac.helm: true` and `auth.mode: none`, reviewing or saving YAML, an AI tool's apply or patch, and a chart template's `lookup` can return them. Everyone who can open that Radar can already read every Secret. With sign-in, these use the person's own Kubernetes permission.
+- Without sign-in or Radar Cloud, reviewing or saving YAML, an AI tool's apply or patch, and a chart template's `lookup` can return them. These work only if Radar's ServiceAccount may write: with `rbac.helm: true`, where everyone who can open Radar can already read every Secret, or with write rules you added yourself. With sign-in or Radar Cloud, they use the person's own Kubernetes permission.
 - Radar 1.24.2 and older don't hide them. That matters for an `image.tag` pinned to such a version, and during the upgrade to this chart: an old Pod can have the new permission until it has stopped.
 - If your Prometheus collects `kube_volumeattachment_status_attachment_metadata` from kube-state-metrics, Radar's Prometheus queries can return them.
 
