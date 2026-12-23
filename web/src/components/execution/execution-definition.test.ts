@@ -176,11 +176,13 @@ describe('executionDefinitionSummary', () => {
   })
 
   it('flags failure rules that KEDA would send with a restart policy Kubernetes rejects', () => {
-    const retry = (restartPolicy?: string) => executionDefinitionSummary('ScaledJob', {
-      spec: { jobTargetRef: { backoffLimitPerIndex: 1, template: { spec: { restartPolicy } } } },
+    const podFailurePolicy = { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [42] } }] }
+    const retry = (jobSpec: object, restartPolicy?: string) => executionDefinitionSummary('ScaledJob', {
+      spec: { jobTargetRef: { ...jobSpec, template: { spec: { restartPolicy } } } },
     })?.retry
-    expect(retry()).toContain('restart OnFailure (Kubernetes rejects this Job')
-    expect(retry('Never')).toBe('Backoff limit 1 per index · restart Never')
+    expect(retry({ podFailurePolicy })).toBe('Backoff limit 6 · restart OnFailure (Kubernetes rejects pod failure rules unless this is Never)')
+    expect(retry({ podFailurePolicy }, 'Never')).toBe('Backoff limit 6 · restart Never')
+    expect(retry({ backoffLimitPerIndex: 1 })).toBe('Backoff limit 1 per index · restart OnFailure')
   })
 
   it('reads a ScaledJob embedded Job target', () => {
