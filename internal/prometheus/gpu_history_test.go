@@ -3,6 +3,7 @@ package prometheus
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,6 +31,7 @@ type gpuHistoryBackend struct {
 	noScopedDCGM   bool // DCGM series do not match the verified cluster scope
 	ownershipError bool
 	newPodMetric   string // compute metric the current Pod reports under
+	oldPodNode     string // Node the replaced Pod ran on, when not the current one
 }
 
 func (b *gpuHistoryBackend) seen(substr string) bool {
@@ -58,12 +60,16 @@ func (b *gpuHistoryBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().Unix()
 	at := func(ago int64) int64 { return (now - ago) / 60 * 60 }
-	series := func(pod, uid, value string, agos ...int64) string {
+	oldNode := b.oldPodNode
+	if oldNode == "" {
+		oldNode = "gpu-node-1"
+	}
+	series := func(node, pod, uid, value string, agos ...int64) string {
 		points := make([]string, len(agos))
 		for i, ago := range agos {
 			points[i] = fmt.Sprintf(`[%d,%q]`, at(ago), value)
 		}
-		return fmt.Sprintf(`{"metric":{"hostname":"gpu-node-1","gpu":"0","UUID":"GPU-0","namespace":"alpha","pod":%q,"pod_uid":%q},"values":[%s]}`, pod, uid, strings.Join(points, ","))
+		return fmt.Sprintf(`{"metric":{"hostname":%q,"gpu":"0","UUID":"GPU-0","namespace":"alpha","pod":%q,"pod_uid":%q},"values":[%s]}`, node, pod, uid, strings.Join(points, ","))
 	}
 	newMetric := b.newPodMetric
 	if newMetric == "" {
@@ -100,10 +106,10 @@ func (b *gpuHistoryBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var rows []string
 		if joined && strings.Contains(q, dcgmMetricGREngineUtilRatio) {
-			rows = append(rows, series("trainer-rs-old", "uid-old", "0.9", 1800, 1740))
+			rows = append(rows, series(oldNode, "trainer-rs-old", "uid-old", "0.9", 1800, 1740))
 		}
 		if strings.Contains(q, newMetric) {
-			rows = append(rows, series("trainer-rs-new", "uid-new", "0.2", 120, 60))
+			rows = append(rows, series("gpu-node-1", "trainer-rs-new", "uid-new", "0.2", 120, 60))
 		}
 		reply("matrix", rows...)
 	default:
@@ -176,6 +182,31 @@ func TestGPUHistoryReplacedPodIsNeverExclusive(t *testing.T) {
 	current := getGPUHistory(t, h, strings.TrimSuffix(gpuHistoryPath, "&previousPods=true"))
 	if current.History != nil || len(current.Devices[0].Samples) != 2 || current.Devices[0].Sharing != accelerators.SharingExclusive {
 		t.Fatalf("a read without previousPods changed: %+v", current)
+	}
+}
+
+func TestGPUHistorySaysWhenOnlyReplacedPodsMakeSharingUnknown(t *testing.T) {
+	for name, tc := range map[string]struct {
+		backend *gpuHistoryBackend
+		labels  map[string]string
+		path    string
+		want    map[string]string
+	}{
+		"replaced Pod on the current Pod's GPU": {&gpuHistoryBackend{}, nil, gpuHistoryPath, map[string]string{"gpu-node-1": "unknown true"}},
+		"replaced Pod on a Node that is gone":   {&gpuHistoryBackend{oldPodNode: "gpu-node-gone"}, nil, gpuHistoryPath, map[string]string{"gpu-node-gone": "unknown true", "gpu-node-1": "exclusive false"}},
+		"sharing unknown for the current Pod":   {&gpuHistoryBackend{}, map[string]string{"nvidia.com/gpu.sharing-strategy": "unrecognized"}, gpuHistoryPath, map[string]string{"gpu-node-1": "unknown false"}},
+		"current Pods only":                     {&gpuHistoryBackend{noOwnership: true}, nil, gpuHistoryPath, map[string]string{"gpu-node-1": "exclusive false"}},
+		"a read that did not ask for replaced":  {&gpuHistoryBackend{}, nil, strings.TrimSuffix(gpuHistoryPath, "&previousPods=true"), map[string]string{"gpu-node-1": "exclusive false"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := map[string]string{}
+			for _, dev := range getGPUHistory(t, gpuHistoryRoutes(t, tc.backend, tc.labels), tc.path).Devices {
+				got[dev.Node] = fmt.Sprintf("%s %t", dev.Sharing, dev.SharingUnknownFromPreviousPods)
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Fatalf("sharing by Node = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

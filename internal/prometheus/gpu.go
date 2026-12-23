@@ -251,6 +251,10 @@ type GPUDeviceTelemetry struct {
 	// sharing classifier layered with DCGM runtime facts (dra is never emitted
 	// by DCGM telemetry).
 	Sharing accelerators.SharingMode `json:"sharing"`
+	// SharingUnknownFromPreviousPods is true when Sharing is unknown only
+	// because the readings include replaced Pods (?previousPods=true): nothing
+	// about a current Pod's GPU is in doubt and nothing shows it was shared.
+	SharingUnknownFromPreviousPods bool `json:"sharingUnknownFromPreviousPods,omitempty"`
 	// ReadingScope is "pod" when attributed to a visible Pod on an unshared device,
 	// or "device" when shared (time_sliced, mps, hami, shared MIG), unassigned, or redacted.
 	ReadingScope GPUReadingScope `json:"readingScope"`
@@ -1461,7 +1465,7 @@ func (c *gpuNormalizeCtx) buildDevice(
 
 	var latestAttr sampleAttribution
 	var hasLatestAttr bool
-	var hasPreviousPod bool
+	var hasPreviousPod, hasCurrentPod bool
 	distinctUIDSet := map[string]bool{}
 	devSchemas := map[GPUTelemetrySchema]bool{}
 	samples := make([]GPUSamplePoint, 0, len(timestamps))
@@ -1520,7 +1524,13 @@ func (c *gpuNormalizeCtx) buildDevice(
 		if hasAttr {
 			latestAttr = attr
 			hasLatestAttr = true
-			hasPreviousPod = hasPreviousPod || c.opts.history != nil && !c.isCurrentPod(attr, ts)
+			if c.opts.history != nil {
+				if c.isCurrentPod(attr, ts) {
+					hasCurrentPod = true
+				} else {
+					hasPreviousPod = true
+				}
+			}
 			if !sharedPhysical && attr.podUID != "" {
 				if checkPodRBAC && (attr.namespace == "" || !c.opts.canReadPod(attr.namespace)) {
 					dev.PodAccessWithheld = true
@@ -1553,8 +1563,14 @@ func (c *gpuNormalizeCtx) buildDevice(
 		}
 	}
 	// Node labels describe sharing now, not when a replaced Pod ran.
-	if hasPreviousPod && (dev.Sharing == accelerators.SharingExclusive || dev.Sharing == accelerators.SharingMIG) {
-		dev.Sharing = accelerators.SharingUnknown
+	if hasPreviousPod {
+		switch dev.Sharing {
+		case accelerators.SharingExclusive, accelerators.SharingMIG:
+			dev.Sharing = accelerators.SharingUnknown
+			dev.SharingUnknownFromPreviousPods = true
+		case accelerators.SharingUnknown:
+			dev.SharingUnknownFromPreviousPods = !hasCurrentPod && !sharedPhysical
+		}
 	}
 
 	// On non-shared devices with a Pod-attributed summary, keep summarized

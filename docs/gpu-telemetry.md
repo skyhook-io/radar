@@ -93,7 +93,7 @@ The Metrics tab and the drawer draw **GPU compute** and **GPU memory** from the 
 | `workload-history` | Every retained Pod the workload owned at each point in time. |
 | `current-pods` | Current Pods only; `reason` says why. |
 
-**Sharing in the past.** `sharing` comes from the Node's labels now, which do not prove how a GPU was shared when a replaced Pod ran. A device with a replaced Pod's samples therefore reports `unknown` instead of `exclusive` or `mig`; a known shared mode stays. The charts say when a line covers a whole shared device and when it may include other Pods' work.
+**Sharing in the past.** `sharing` comes from the Node's labels now, which do not prove how a GPU was shared when a replaced Pod ran. A device with a replaced Pod's samples therefore reports `unknown` instead of `exclusive` or `mig`; a known shared mode stays. `sharingUnknownFromPreviousPods: true` marks a device whose `sharing` is `unknown` for that reason alone; it is absent when sharing is also unknown for a current Pod's GPU, or when something shows the GPU was shared. The Metrics tab explains the marked devices once, in the GPU section's **Workload history** details. Under the charts it says when a line covers a whole shared device, and when sharing is unknown for any other reason.
 
 ## Efficiency advisory
 

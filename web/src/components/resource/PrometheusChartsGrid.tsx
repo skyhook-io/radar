@@ -39,6 +39,7 @@ import { RestartEventLane, buildSparseRestartAnnotations } from "./RestartChart"
 import { Tooltip } from "../ui/Tooltip";
 import { HistoryNotice, WorkloadMetricsSection } from "./WorkloadMetricsSection";
 import { GPUHistoryLatest, GPUHistoryPlot, useGPUHistory, type GPUHistoryPanel } from "./GPUHistoryCharts";
+import { previousPodsSharingNote } from "./gpuHistorySeries";
 import { RightsizingStrip } from "./RightsizingStrip";
 import { leastCertainScope, NAME_MATCHED_CLUSTER_NOTE, NAME_MATCHED_SUMMARY } from "./nameMatchedScope";
 import { MetricsNotConnected, OpenObserveUnavailable } from "./MetricsNotConnected";
@@ -240,7 +241,7 @@ export function PrometheusChartsGrid({
           gpuCharts={gpuPanels.length > 0 && <section aria-label="GPU over time">
             <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h3 className="text-sm font-semibold text-theme-text-primary">GPU</h3>
-              {!gpu.loading && <HistoryNotice scope={gpu.data?.history} />}
+              {!gpu.loading && <HistoryNotice scope={gpu.data?.history} note={previousPodsSharingNote(gpu.data)} />}
             </div>
             <div className="metrics-chart-grid">{gpuPanels}</div>
           </section>}

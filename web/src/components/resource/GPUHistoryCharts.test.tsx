@@ -88,6 +88,21 @@ it('the full page asks for replaced Pods and says which Pods the charts cover', 
   }
 })
 
+it('says once, in the Workload history details, that past sharing is unconfirmed', async () => {
+  const body = answer({ history: { mode: 'workload-history' } })
+  Object.assign(body.devices[0], { sharing: 'unknown', readingScope: 'pod', sharingUnknownFromPreviousPods: true })
+  const m = await mount('grid', { gpu: () => json(body) })
+  try {
+    const gpu = m.host.querySelector('[aria-label="GPU over time"]')!
+    expect(gpu.querySelectorAll('.metrics-chart')).toHaveLength(2)
+    expect(gpu.textContent).toContain('Workload history')
+    expect(gpu.textContent!.split("other Pods' work")).toHaveLength(2)
+    expect(gpu.querySelector('.metrics-chart-grid')!.textContent).not.toContain("other Pods' work")
+  } finally {
+    m.unmount()
+  }
+})
+
 it('the drawer covers current Pods, as its CPU and memory tabs do', async () => {
   const m = await mount('drawer')
   try {

@@ -34,11 +34,17 @@ function sharingNotes(drawn: GPUDeviceTelemetry[], labels: Map<GPUDeviceTelemetr
     notes.push(`${subject.charAt(0).toUpperCase()}${subject.slice(1)} ${shared.length === 1 ? 'is' : 'are'} shared (${modes}), so each line covers the whole device. Radar does not split it between the Pods that use it.`)
   }
   // A Node's lines are whole-device readings whatever the sharing is.
-  const unconfirmed = forWorkload ? drawn.filter((device) => !KNOWN_SHARED.has(device.sharing) && device.sharing !== 'exclusive' && device.sharing !== 'mig') : []
+  const unconfirmed = forWorkload ? drawn.filter((device) => !device.sharingUnknownFromPreviousPods && !KNOWN_SHARED.has(device.sharing) && device.sharing !== 'exclusive' && device.sharing !== 'mig') : []
   if (unconfirmed.length > 0) {
     notes.push(`Radar could not confirm that ${nameDevices(unconfirmed, drawn, labels)} ${unconfirmed.length === 1 ? 'was' : 'were'} unshared for the whole window, so the readings may include other Pods' work.`)
   }
   return notes
+}
+
+/** For the section, not each chart: it applies after any Pod replacement, whatever the current readings are. */
+export function previousPodsSharingNote(data: GPUTelemetryResponse | undefined): string | undefined {
+  if (!data?.devices.some((device) => device.sharingUnknownFromPreviousPods)) return undefined
+  return "Radar could not confirm that the GPUs were unshared while replaced Pods used them, so readings from that time may include other Pods' work."
 }
 
 /** One line per GPU or MIG slice, split where its compute metric changed. Undefined without a sample to draw. */

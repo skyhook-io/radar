@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { GPUDeviceTelemetry, GPUTelemetryResponse } from '@skyhook-io/k8s-ui/types/gpu-telemetry'
-import { gpuHistoryChart } from './gpuHistorySeries'
+import { gpuHistoryChart, previousPodsSharingNote } from './gpuHistorySeries'
 
 const device = (patch: Partial<GPUDeviceTelemetry>): GPUDeviceTelemetry => ({
   node: 'n1', gpu: '0', uuid: 'GPU-aaaaaaaa-00000001', sharing: 'exclusive', readingScope: 'pod', provenance: 'uid_verified',
@@ -55,6 +55,16 @@ describe('gpuHistoryChart', () => {
     const devices = [device({ sharing: 'unknown' })]
     expect(gpuHistoryChart(answer(devices), 'memory')!.notes[0]).toContain('could not confirm that this GPU was unshared for the whole window')
     expect(gpuHistoryChart(answer(devices, { target: { scope: 'node', kind: 'Node', name: 'n1' } }), 'memory')!.notes).toEqual([])
+  })
+
+  it('leaves unknown sharing that only replaced Pods cause to the section, once', () => {
+    const replaced = device({ sharing: 'unknown', sharingUnknownFromPreviousPods: true })
+    const data = answer([replaced, device({ gpu: '1', sharing: 'unknown' })])
+    expect(gpuHistoryChart(data, 'compute')!.notes).toEqual(["Radar could not confirm that GPU 1 was unshared for the whole window, so the readings may include other Pods' work."])
+    expect(gpuHistoryChart(answer([replaced]), 'compute')!.notes).toEqual([])
+    expect(previousPodsSharingNote(data)).toContain('replaced Pods')
+    expect(previousPodsSharingNote(answer([device({ sharing: 'unknown' })]))).toBeUndefined()
+    expect(previousPodsSharingNote(undefined)).toBeUndefined()
   })
 
   it('tells GPUs apart by node, and by UUID when a card was replaced', () => {

@@ -45,6 +45,8 @@ export interface GPUDeviceTelemetry {
   migComputeInstanceId?: string
   migProfile?: string
   sharing: GPUSharingMode | string
+  /** `sharing` is unknown only because the readings include replaced Pods. */
+  sharingUnknownFromPreviousPods?: boolean
   readingScope: 'pod' | 'device'
   provenance: GPUAttributionProvenance | string
   pod?: GPUPodRef
