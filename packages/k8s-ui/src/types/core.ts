@@ -335,6 +335,7 @@ export interface FeatureCapabilities {
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
+  kedaPause?: boolean // POST /api/resource-actions/keda.sh/{ScaledObject,ScaledJob}/{pause,resume}/...
   constrainedImpersonation?: boolean // capabilities.impersonation and capabilities.reasons
   resourceDeleteAccess?: boolean // GET /api/resources/{kind}/{namespace}/{name}/delete-access
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated

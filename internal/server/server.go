@@ -1741,6 +1741,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		WorkflowStop:                 true,
 		AgentSandboxWorkspace:        true,
 		WorkflowTemplateSubmit:       true,
+		KedaPause:                    true,
 
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,

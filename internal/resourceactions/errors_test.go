@@ -117,6 +117,14 @@ func TestClassifyRVGuardedWriteError(t *testing.T) {
 			wantDispatch: pkgactions.DispatchNotDispatched,
 		},
 		{
+			name:         "403 webhook refusal maps to action_not_applicable/none",
+			err:          apierrors.NewForbidden(gr, "web", errors.New(`admission webhook "policy.example.com" denied the request: owner label required`)),
+			wantStatus:   http.StatusUnprocessableEntity,
+			wantCode:     pkgactions.ErrCodeActionNotApplicable,
+			wantRetry:    pkgactions.RetryNone,
+			wantDispatch: pkgactions.DispatchNotDispatched,
+		},
+		{
 			name:         "403 forbidden maps to forbidden/none",
 			err:          apierrors.NewForbidden(gr, "web", errors.New("denied")),
 			wantStatus:   http.StatusForbidden,

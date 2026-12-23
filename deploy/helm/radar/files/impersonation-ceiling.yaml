@@ -321,6 +321,12 @@ capabilities:
       resources: ["workloads"]
       verbs: [get, patch]
       collection: kueue
+    # KEDA pause and resume, which read the scaler and patch its pause
+    # annotations (internal/resourceactions/keda_pause.go).
+    - groups: ["keda.sh"]
+      resources: ["scaledobjects", "scaledjobs"]
+      verbs: [get, patch]
+      collection: keda
     # Velero Back up now, schedule pause/resume, delete backup
     # (internal/server/velero_backup_now.go:163, internal/server/velero_schedule_pause.go,
     # internal/server/velero_delete.go:160).

@@ -195,6 +195,8 @@ func TestCeilingNeedFor(t *testing.T) {
 		{"rollout promote", authv1.ResourceAttributes{Verb: "patch", Group: "argoproj.io", Resource: "rollouts", Subresource: "status", Namespace: "shop"}, "operate in shop", true},
 		{"velero back up now", authv1.ResourceAttributes{Verb: "create", Group: "velero.io", Resource: "backups", Namespace: "velero"}, "operate in velero", true},
 		{"kueue stop", authv1.ResourceAttributes{Verb: "patch", Group: "kueue.x-k8s.io", Resource: "workloads", Namespace: "shop"}, "operate in shop", true},
+		{"keda pause", authv1.ResourceAttributes{Verb: "patch", Group: "keda.sh", Resource: "scaledobjects", Namespace: "shop"}, "operate in shop", true},
+		{"keda job pause preview read", authv1.ResourceAttributes{Verb: "get", Group: "keda.sh", Resource: "scaledjobs", Namespace: "shop"}, "operate in shop", true},
 		{"kueue stop preview read", authv1.ResourceAttributes{Verb: "get", Group: "kueue.x-k8s.io", Resource: "workloads", Namespace: "shop"}, "operate in shop", true},
 		{"pod evict", authv1.ResourceAttributes{Verb: "create", Resource: "pods", Subresource: "eviction", Namespace: "shop"}, "operate in shop", true},
 		{"probe", authv1.ResourceAttributes{Verb: "get", Resource: "services", Subresource: "proxy", Namespace: "shop"}, "operate in shop", true},

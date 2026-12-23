@@ -27,6 +27,7 @@ const (
 	FamilyArgoWorkflows     Family = pkgactions.FamilyArgoWorkflows
 	FamilyArgoCD            Family = "argocd"
 	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
+	FamilyKEDA              Family = pkgactions.FamilyKEDA
 	FamilyKueue             Family = pkgactions.FamilyKueue
 	FamilyCNPG              Family = "cnpg"
 	FamilyVelero            Family = "velero"
@@ -205,6 +206,8 @@ func registerExistingCatalog(r *Registry) error {
 	workflowTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Workflow"}
 	workflowTemplateTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "WorkflowTemplate"}
 	kueueWorkloadTarget := resourceid.GroupKind{Group: "kueue.x-k8s.io", Kind: "Workload"}
+	scaledObjectTarget := resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledObject"}
+	scaledJobTarget := resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledJob"}
 	argoAppTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Application"}
 	cnpgClusterTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "Cluster"}
 	cnpgScheduleTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "ScheduledBackup"}
@@ -237,6 +240,12 @@ func registerExistingCatalog(r *Registry) error {
 		// Kueue Workload activation (2).
 		catalogEntry(FamilyKueue, kueueWorkloadTarget, "stop"),
 		catalogEntry(FamilyKueue, kueueWorkloadTarget, "resume"),
+
+		// KEDA autoscaling pause (4).
+		catalogEntry(FamilyKEDA, scaledObjectTarget, "pause"),
+		catalogEntry(FamilyKEDA, scaledObjectTarget, "resume"),
+		catalogEntry(FamilyKEDA, scaledJobTarget, "pause"),
+		catalogEntry(FamilyKEDA, scaledJobTarget, "resume"),
 
 		// Argo CD (7).
 		catalogEntry(FamilyArgoCD, argoAppTarget, "sync"),

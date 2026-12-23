@@ -39,6 +39,17 @@ entries:
     source: "internal/server/workflow_template_submit.go"
     actions:
       - "POST /api/workflowtemplates/{namespace}/{name}/submit"
+  - group: "keda.sh"
+    resources: ["scaledobjects", "scaledjobs"]
+    verbs: ["get", "patch"]
+    scope: Namespaced
+    reason: "KEDA's chart aggregates its roles into admin and edit only with rbac.aggregateToDefaultRoles, which is false by default. Pause and Resume patch only the autoscaling.keda.sh/paused and paused-replicas annotations."
+    source: "internal/resourceactions/keda_pause.go; https://github.com/kedacore/charts/blob/main/keda/values.yaml"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=keda.sh/ScaledJob/pause"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=keda.sh/ScaledJob/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=keda.sh/ScaledObject/pause"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=keda.sh/ScaledObject/resume"
   - group: "kueue.x-k8s.io"
     resources: ["workloads"]
     verbs: ["get", "patch"]

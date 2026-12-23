@@ -352,6 +352,8 @@ type FeatureCapabilities struct {
 	WorkflowStop bool `json:"workflowStop"`
 	// POST /api/workflowtemplates/{namespace}/{name}/submit
 	WorkflowTemplateSubmit bool `json:"workflowTemplateSubmit"`
+	// POST /api/resource-actions/keda.sh/{ScaledObject,ScaledJob}/{pause,resume}/...
+	KedaPause bool `json:"kedaPause"`
 
 	// GET /api/metrics/openobserve/collector.
 	OpenObserveCollectorPresence bool `json:"openobserveCollectorPresence"`
