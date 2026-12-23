@@ -181,14 +181,18 @@ describe('executionDefinitionSummary', () => {
     expect(executionDefinitionDiffers(current, run)).toBe(false)
   })
 
-  it('leaves out ScaledJob failure rules that Kubernetes would reject', () => {
+  it('says when Kubernetes would reject the failure rules a ScaledJob declares', () => {
     const podFailurePolicy = { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [42] } }] }
-    const rules = (restartPolicy?: string) => executionDefinitionSummary('ScaledJob', {
-      spec: { jobTargetRef: { podFailurePolicy, template: { spec: { restartPolicy } } } },
-    })?.podFailureRules
-    expect(rules('Never')).toEqual(['Exit code 42 → fail the whole Job'])
-    expect(rules('OnFailure')).toBeUndefined()
-    expect(rules()).toBeUndefined()
+    const definition = (jobSpec: object, restartPolicy?: string) => executionDefinitionSummary('ScaledJob', {
+      spec: { jobTargetRef: { ...jobSpec, template: { spec: { restartPolicy } } } },
+    })
+    expect(definition({ podFailurePolicy }, 'Never')?.podFailureNote).toContain('the first matching rule applies')
+    const rejected = definition({ podFailurePolicy })
+    expect(rejected?.podFailureRules).toEqual(['Exit code 42 → fail the whole Job'])
+    expect(rejected?.podFailureNote).toBe('Kubernetes rejects these unless the restart policy is Never.')
+    const olderRun = executionDefinitionSummary('Job', { spec: { backoffLimit: 6, template: { spec: { restartPolicy: 'OnFailure' } } } })
+    expect(executionDefinitionDiffers(definition({}), olderRun)).toBe(false)
+    expect(executionDefinitionDiffers(rejected, olderRun)).toBe(true)
   })
 
   it('reads a ScaledJob embedded Job target', () => {

@@ -1,4 +1,4 @@
-import { describeJobSuccessRules, describePodFailureRules, formatJobBackoffLimit } from '@skyhook-io/k8s-ui/utils/job-policy'
+import { describeJobSuccessRules, describePodFailureRules, formatJobBackoffLimit, POD_FAILURE_RULES_NOTE } from '@skyhook-io/k8s-ui/utils/job-policy'
 import { formatCPUString, formatMemoryString } from '@skyhook-io/k8s-ui/utils/format'
 
 export interface ExecutionUnitSummary {
@@ -21,6 +21,7 @@ export interface ExecutionDefinitionSummary {
   retry: string
   maxFailedIndexes?: string
   podFailureRules?: string[]
+  podFailureNote?: string
   successRules?: string[]
   deadline?: string
   ttlAfterFinished?: string
@@ -80,8 +81,7 @@ function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): Exe
   const completions = Number(jobSpec.completions ?? 1)
   const completionMode = jobSpec.completionMode || 'NonIndexed'
   const restartPolicy = podSpec.restartPolicy || defaultRestartPolicy
-  // KEDA accepts failure rules with any restart policy, but Kubernetes then rejects the Job.
-  const podFailureRules = restartPolicy === 'Never' ? describePodFailureRules(jobSpec) : []
+  const podFailureRules = describePodFailureRules(jobSpec)
   const successRules = describeJobSuccessRules(jobSpec)
   return {
     shape: `Pod · ${shapeParts.join(' · ')}`,
@@ -93,7 +93,7 @@ function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): Exe
     serviceAccount: podSpec.serviceAccountName || 'default',
     retry: `Backoff limit ${formatJobBackoffLimit({ ...jobSpec, template: { spec: { restartPolicy } } })} · restart ${restartPolicy}`,
     ...(jobSpec.maxFailedIndexes != null ? { maxFailedIndexes: String(jobSpec.maxFailedIndexes) } : {}),
-    ...(podFailureRules.length > 0 ? { podFailureRules } : {}),
+    ...(podFailureRules.length > 0 ? { podFailureRules, podFailureNote: restartPolicy === 'Never' ? POD_FAILURE_RULES_NOTE : 'Kubernetes rejects these unless the restart policy is Never.' } : {}),
     ...(successRules.length > 0 ? { successRules } : {}),
     ...(jobSpec.activeDeadlineSeconds != null ? { deadline: `${jobSpec.activeDeadlineSeconds}s` } : {}),
     ...(jobSpec.ttlSecondsAfterFinished != null ? { ttlAfterFinished: `${jobSpec.ttlSecondsAfterFinished}s` } : {}),

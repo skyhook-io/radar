@@ -18,7 +18,7 @@ import {
 } from '@skyhook-io/k8s-ui'
 import { copyText } from '@skyhook-io/k8s-ui/utils/clipboard'
 import { buildWorkflowExecutionModel, flattenWorkflowExecution, type WorkflowExecutionActivity, type WorkflowExecutionModel, type WorkflowExecutionNode, type WorkflowExecutionRow, type WorkflowTemplateReference } from '@skyhook-io/k8s-ui/utils/workflow-execution'
-import { formatJobBackoffLimit, formatJobIndexes, JOB_SUCCESS_RULES_NOTE, POD_FAILURE_RULES_NOTE } from '@skyhook-io/k8s-ui/utils/job-policy'
+import { formatJobBackoffLimit, formatJobIndexes, JOB_SUCCESS_RULES_NOTE } from '@skyhook-io/k8s-ui/utils/job-policy'
 import { midTruncate } from '@skyhook-io/k8s-ui/utils/format'
 import { isJobSetV1Alpha2 } from '@skyhook-io/k8s-ui/components/resources/resource-utils-jobset-lws'
 import { JobSetRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/JobSetRenderer'
@@ -763,7 +763,7 @@ function ExecutionDefinitionDetails({ summary, namespace, compact = false, showS
           <>
             <DefinitionFact label="Retries" value={summary.retry} />
             {summary.maxFailedIndexes && <DefinitionFact label="Max failed indexes" value={summary.maxFailedIndexes} />}
-            {summary.podFailureRules && <DefinitionRules label="Pod failure rules" rules={summary.podFailureRules} note={POD_FAILURE_RULES_NOTE} />}
+            {summary.podFailureRules && <DefinitionRules label="Pod failure rules" rules={summary.podFailureRules} note={summary.podFailureNote} />}
             {summary.successRules && <DefinitionRules label="Success rules" rules={summary.successRules} note={JOB_SUCCESS_RULES_NOTE} />}
             {summary.deadline && <DefinitionFact label="Deadline" value={summary.deadline} />}
             {summary.parallelism && <DefinitionFact label="Parallelism" value={summary.parallelism} />}
@@ -886,7 +886,7 @@ function DefinitionFact({ label, value, mono = false, onClick, tooltip, hint = f
   )
 }
 
-function DefinitionRules({ label, rules, note }: { label: string; rules: string[]; note: string }) {
+function DefinitionRules({ label, rules, note }: { label: string; rules: string[]; note?: string }) {
   return (
     <div className="text-sm">
       <div className="text-theme-text-tertiary">{label}</div>

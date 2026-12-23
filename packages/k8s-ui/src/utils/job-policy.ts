@@ -11,8 +11,8 @@ export const JOB_SUCCESS_RULES_NOTE = 'Meeting any one rule completes the Job. A
 
 /**
  * A Job's retry limit: `6`, `1 per index` or `1 per index, 10 in total`. Reads
- * the same from a Job and from a CronJob or JobSet template, where the API
- * server has not filled in the default.
+ * the same from a Job and from a CronJob, ScaledJob or JobSet template, where
+ * the API server has not filled in the default.
  */
 export function formatJobBackoffLimit(jobSpec: any): string {
   const perIndex = jobSpec?.backoffLimitPerIndex
@@ -53,9 +53,10 @@ export function describePodFailureRules(jobSpec: any): string[] {
 export function describeJobSuccessRules(jobSpec: any): string[] {
   const rules: any[] = jobSpec?.successPolicy?.rules ?? []
   return rules.map(({ succeededIndexes, succeededCount }) => {
+    if (succeededCount === 0) return 'Any index succeeds'
     if (succeededIndexes == null) return `Any ${succeededCount} ${pluralNoun(succeededCount, 'index', 'indexes')} ${succeededCount === 1 ? 'succeeds' : 'succeed'}`
     const indexes = String(succeededIndexes).split(',').join(', ')
-    if (/^\d+$/.test(indexes) && succeededCount !== 0) return `Index ${indexes} succeeds`
+    if (/^\d+$/.test(indexes)) return `Index ${indexes} succeeds`
     if (succeededCount != null) return `At least ${succeededCount} of indexes ${indexes} ${succeededCount === 1 ? 'succeeds' : 'succeed'}`
     return `All of indexes ${indexes} succeed`
   })
