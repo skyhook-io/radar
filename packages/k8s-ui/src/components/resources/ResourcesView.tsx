@@ -10303,7 +10303,7 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
       const allocatable = resource.status?.allocatable?.pods
       return (
         <NodePodsCell
-          count={metrics.nodes.get(resource.metadata?.name)?.podCount}
+          metrics={metrics.nodes.get(resource.metadata?.name)}
           max={allocatable ? parseQuantityToNumber(allocatable) : undefined}
           state={metrics.nodeState}
         />

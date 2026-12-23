@@ -21,7 +21,7 @@ const format = (n: number) => `${Math.round(n / 1e6)}m`
 const read = (m: TopNodeMetrics | undefined, state: NodeMetricsState) => readNode(m, 'cpu', state)
 const usage = (m: TopNodeMetrics | undefined, state: NodeMetricsState) => renderToStaticMarkup(<NodeUsageCell label="CPU" reading={read(m, state)} format={format} />)
 const requested = (m: TopNodeMetrics | undefined, state: NodeMetricsState) => renderToStaticMarkup(<NodeRequestedCell label="CPU" reading={read(m, state)} format={format} />)
-const pods = (count: number | undefined, state: NodeMetricsState) => renderToStaticMarkup(<NodePodsCell count={count} max={110} state={state} />)
+const pods = (podCount: number | undefined, state: NodeMetricsState) => renderToStaticMarkup(<NodePodsCell metrics={{ ...metrics, podCount }} max={110} state={state} />)
 const withoutPods: TopNodeMetrics = { ...metrics, podCount: undefined, cpuRequest: undefined, memoryRequest: undefined }
 
 describe('Nodes list usage bar', () => {
@@ -108,5 +108,7 @@ describe('Pods cell', () => {
     expect(pods(undefined, partial)).not.toContain('unavailable')
     expect(pods(undefined, unknown)).not.toContain('0 / 110')
     expect(pods(12, olderRadar)).toContain('12 / 110')
+    expect(pods(undefined, olderRadar)).toContain('too old to count Pods while a namespace is selected')
+    expect(renderToStaticMarkup(<NodePodsCell metrics={undefined} max={110} state={olderRadar} />)).not.toContain('too old')
   })
 })

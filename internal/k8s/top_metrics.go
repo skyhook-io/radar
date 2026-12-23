@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -564,10 +565,8 @@ func nodePodCounts(cache *ResourceCache) map[string]int {
 	if err != nil {
 		return counts
 	}
-	for _, pod := range pods {
-		if pod.Spec.NodeName != "" && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
-			counts[pod.Spec.NodeName]++
-		}
+	for name, node := range capacitymodel.CountScheduledByNode(pods) {
+		counts[name] = node.Pods
 	}
 	return counts
 }
