@@ -39,8 +39,12 @@ func InferPortScheme(name, appProtocol string, port int32) string {
 	}
 
 	switch port {
-	case 1433, 2181, 3306, 4317, 5432, 5672, 6379, 9042, 9092, 11211, 27017, 50051:
+	case 1433, 2181, 3306, 4317, 5432, 5672, 6379, 9042, 11211, 27017, 50051:
 		return PortSchemeTCP
+	case 9092: // Kafka, but metrics endpoints use it too
+		if !strings.Contains(lname, "metrics") {
+			return PortSchemeTCP
+		}
 	case 443, 6443, 8443, 9443:
 		return "https"
 	case 80, 8000, 8080, 3000, 5000, 5001:
