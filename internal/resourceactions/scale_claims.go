@@ -3,7 +3,9 @@ package resourceactions
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,13 +22,12 @@ const (
 	scaleDownClaimsBudget = 5 * time.Second
 )
 
-// scaleDownClaims names the claims Kubernetes deletes when sts scales down to
-// replicas. The names come from the templates because a claim carries no owner
-// reference to its Pod until that Pod is being removed.
-func scaleDownClaims(sts *appsv1.StatefulSet, replicas int64) []string {
+// deletedClaimOrdinals returns the pod numbers, from first up to but not
+// including end, whose claims Kubernetes deletes when sts scales to replicas.
+func deletedClaimOrdinals(sts *appsv1.StatefulSet, replicas int64) (first, end int64) {
 	policy := sts.Spec.PersistentVolumeClaimRetentionPolicy
-	if policy == nil || policy.WhenScaled != appsv1.DeletePersistentVolumeClaimRetentionPolicyType {
-		return nil
+	if policy == nil || policy.WhenScaled != appsv1.DeletePersistentVolumeClaimRetentionPolicyType || len(sts.Spec.VolumeClaimTemplates) == 0 {
+		return 0, 0
 	}
 	current, start := int64(1), int64(0)
 	if sts.Spec.Replicas != nil {
@@ -35,21 +36,15 @@ func scaleDownClaims(sts *appsv1.StatefulSet, replicas int64) []string {
 	if sts.Spec.Ordinals != nil {
 		start = int64(sts.Spec.Ordinals.Start)
 	}
-	var names []string
-	for ordinal := start + replicas; ordinal < start+current; ordinal++ {
-		for _, template := range sts.Spec.VolumeClaimTemplates {
-			names = append(names, fmt.Sprintf("%s-%s-%d", template.Name, sts.Name, ordinal))
-		}
-	}
-	return names
+	return start + replicas, start + current
 }
 
 // ScaleDownClaimWarnings warns when scaling sts to replicas deletes claims, and
 // returns nil when none that exist would be. It lists claims with the caller's own
 // client and warns without names when that fails.
 func ScaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, sts *appsv1.StatefulSet, replicas int64) []pkgactions.Warning {
-	claims := scaleDownClaims(sts, replicas)
-	if len(claims) == 0 {
+	first, end := deletedClaimOrdinals(sts, replicas)
+	if first >= end {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, scaleDownClaimsBudget)
@@ -57,17 +52,30 @@ func ScaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, sts *
 	which := ". Radar could not list the claims to name them."
 	list, err := client.Resource(corev1.SchemeGroupVersion.WithResource("persistentvolumeclaims")).Namespace(sts.Namespace).List(ctx, metav1.ListOptions{})
 	if err == nil {
-		existing := make(map[string]bool, len(list.Items))
+		// Matched by name: a claim has no owner reference to its Pod until that Pod is being removed.
+		claims := map[int64][]string{}
+		count := 0
 		for i := range list.Items {
-			existing[list.Items[i].GetName()] = true
+			name := list.Items[i].GetName()
+			for _, template := range sts.Spec.VolumeClaimTemplates {
+				prefix := template.Name + "-" + sts.Name + "-"
+				ordinal, _ := strconv.ParseInt(strings.TrimPrefix(name, prefix), 10, 64)
+				if ordinal >= first && ordinal < end && name == prefix+strconv.FormatInt(ordinal, 10) {
+					claims[ordinal] = append(claims[ordinal], name)
+					count++
+				}
+			}
 		}
-		claims = slices.DeleteFunc(claims, func(name string) bool { return !existing[name] })
-		if len(claims) == 0 {
+		if count == 0 {
 			return nil
 		}
-		which = ": " + strings.Join(claims[:min(len(claims), maxNamedClaims)], ", ")
-		if more := len(claims) - maxNamedClaims; more > 0 {
-			which += fmt.Sprintf(" and %d more", more)
+		var names []string
+		for _, ordinal := range slices.Sorted(maps.Keys(claims)) {
+			names = append(names, claims[ordinal]...)
+		}
+		which = ": " + strings.Join(names[:min(count, maxNamedClaims)], ", ")
+		if count > maxNamedClaims {
+			which += fmt.Sprintf(" and %d more", count-maxNamedClaims)
 		}
 		which += "."
 	}

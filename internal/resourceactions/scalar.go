@@ -210,8 +210,8 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 				if err := runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, &sts); err != nil {
 					return nil, ErrActionNotApplicable(targetDesc+" could not be read as a StatefulSet", err)
 				}
-				if claims := scaleDownClaims(&sts, int64(scaleParams.Replicas)); len(claims) > 0 {
-					inputs = map[string]any{"deletedClaims": claims}
+				if first, end := deletedClaimOrdinals(&sts, int64(scaleParams.Replicas)); first < end {
+					inputs = map[string]any{"deletedClaimOrdinals": []int64{first, end}}
 					// Execute sets ExpectedUID and shows no warnings, so it skips the claim list.
 					if call.ExpectedUID == "" {
 						warnings = ScaleDownClaimWarnings(ctx, call.Client, &sts, int64(scaleParams.Replicas))
