@@ -249,9 +249,12 @@ describe('batchActivityForApp', () => {
     expect(batchActivityForApp(paused)[0]).toMatchObject({ tone: 'sky', label: 'Scaling paused' })
     expect(batchSignalForApp(paused)).toMatchObject({ tone: 'sky', label: 'scaling paused' })
     const running = app([workload('Deployment', 'api'), workload('ScaledJob', 'queue-worker', { suspended: true, activeRuns: 1, latestRunPhase: 'Running' })])
-    expect(batchSignalForApp(running)).toMatchObject({ label: '1 running' })
+    expect(batchSignalForApp(running)).toMatchObject({ label: '1 active run' })
     const other = app([workload('ScaledJob', 'idle-worker', { suspended: true }), workload('Workflow', 'reindex', { activeRuns: 1, latestRunPhase: 'Running' })])
-    expect(batchSignalForApp(other)).toMatchObject({ label: '1 running', workload: { name: 'reindex' } })
+    expect(batchSignalForApp(other)).toMatchObject({ label: '1 active run', workload: { name: 'reindex' } })
+    const withJobSet = (latestRunPhase: string) => app([workload('ScaledJob', 'idle-worker', { suspended: true }), { ...workload('JobSet', 'train', { latestRunPhase }), group: 'jobset.x-k8s.io' }])
+    expect(batchSignalForApp(withJobSet('Active'))).toMatchObject({ label: 'JobSet Active' })
+    expect(batchSignalForApp(withJobSet('Succeeded'))).toMatchObject({ label: 'scaling paused' })
   })
 
   it('shows a pause over the last run succeeding, but not over a failed or running one', () => {

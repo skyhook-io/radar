@@ -12,7 +12,7 @@ import {
 
 const OPERATOR_RUNS = 'check that the KEDA operator (usually keda-operator in the keda namespace) is running and watches this namespace.'
 const CHECK_OPERATOR = `This normally takes seconds. If it stays, ${OPERATOR_RUNS}`
-const STUCK_OR_OPERATOR = `This normally takes seconds. If it stays while Last Active keeps updating, KEDA is scaling and only its status is out of date, a KEDA bug reported up to 2.20.1. Otherwise, ${OPERATOR_RUNS}`
+const STUCK_OR_OPERATOR = `This normally takes seconds. If it stays while Last Active keeps updating, KEDA is acting on its triggers again and the Paused condition is out of date, a KEDA bug reported up to 2.20.1. Otherwise, ${OPERATOR_RUNS}`
 
 interface Notice {
   title: string
@@ -100,12 +100,12 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
   if (pause.scaleIn && pause.scaleOut) {
     return {
       title: 'Scale-in/out paused',
-      message: `KEDA neither adds nor removes replicas in response to load, and triggers can't start Pods from 0. It can still raise a running workload to its minimum. ${resumeStep(data)}`,
+      message: `KEDA neither adds nor removes replicas in response to load, and triggers can't start Pods from 0. It can still raise the workload to its minimum, but not from 0 while a trigger is active or when idleReplicaCount is set. ${resumeStep(data)}`,
     }
   }
   return pause.scaleIn
     ? { title: 'Scale-in paused', message: `KEDA can add replicas but won't remove them in response to load. ${resumeStep(data)}` }
-    : { title: 'Scale-out paused', message: `KEDA can remove replicas but won't add them in response to load, and triggers can't start Pods from 0. It can still raise a running workload to its minimum. ${resumeStep(data)}` }
+    : { title: 'Scale-out paused', message: `KEDA can remove replicas but won't add them in response to load, and triggers can't start Pods from 0. It can still raise the workload to its minimum, but not from 0 while a trigger is active or when idleReplicaCount is set. ${resumeStep(data)}` }
 }
 
 /** Explains a ScaledObject's or ScaledJob's pause state. Renders nothing when there is none. */
