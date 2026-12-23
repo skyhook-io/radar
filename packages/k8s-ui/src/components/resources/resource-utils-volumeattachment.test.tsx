@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { getGenericResourceStatus } from './generic-status'
 import { getCellFilterValue } from './resource-utils'
 import { resourceToYaml } from '../../utils/yaml'
-import { getVolumeAttachmentColumnValue, getVolumeAttachmentError, getVolumeAttachmentStatus } from './resource-utils-volumeattachment'
+import { getVolumeAttachmentColumnValue, getVolumeAttachmentError, getVolumeAttachmentSearchFields, getVolumeAttachmentStatus } from './resource-utils-volumeattachment'
+import { VolumeAttachmentDeleteNotice } from '../ui/VolumeAttachmentDeleteNotice'
 import { VolumeAttachmentRenderer } from './renderers/VolumeAttachmentRenderer'
 
 const attachment = (): any => ({
@@ -24,7 +25,7 @@ describe('getVolumeAttachmentStatus', () => {
     ['being deleted', d => { d.metadata.deletionTimestamp = deleting }, 'Detaching', 'neutral'],
     ['old attach error while being deleted', d => { d.metadata.deletionTimestamp = deleting; d.status.attachError = failure }, 'Detaching', 'neutral'],
     ['detach error', d => { d.metadata.deletionTimestamp = deleting; d.status.detachError = failure }, 'Detach failed', 'unhealthy', failure.message],
-    ['error without a message', d => { d.status = { attached: false, attachError: {} } }, 'Attach failed', 'unhealthy', 'The attacher recorded an error without a message.'],
+    ['error without a message', d => { d.status = { attached: false, attachError: {} } }, 'Attach failed', 'unhealthy', 'The storage driver recorded an error without a message.'],
     ['no status', d => { delete d.status }, 'Not reported', 'unknown'],
   ]
   for (const [name, change, text, level, reason] of cases) it(name, () => {
@@ -47,6 +48,13 @@ describe('VolumeAttachment columns', () => {
   it('names a volume defined inside the Pod', () => {
     const d = attachment(); d.spec.source = { inlineVolumeSpec: {} }
     expect(getVolumeAttachmentColumnValue(d, 'volume')).toBe('Inline volume')
+  })
+  it('gives the list search the volume and node, and nothing for other kinds', () => {
+    expect(getVolumeAttachmentSearchFields(attachment())).toEqual(['pv-1', 'node-1'])
+    const inline = attachment(); inline.spec.source = { inlineVolumeSpec: {} }
+    expect(getVolumeAttachmentSearchFields(inline)).toEqual(['node-1'])
+    // An empty string here would make a "does not match" pattern keep every row.
+    expect(getVolumeAttachmentSearchFields({ apiVersion: 'v1', kind: 'Pod', metadata: { name: 'kube-proxy' } })).toEqual([])
   })
   it('leaves the Longhorn kind of the same name alone', () => {
     expect(getVolumeAttachmentColumnValue({ ...attachment(), apiVersion: 'longhorn.io/v1beta2' }, 'status')).toBeUndefined()
@@ -96,6 +104,32 @@ describe('VolumeAttachmentRenderer', () => {
     const html = render(d => { d.status = { attached: false } })
     expect(html).toContain('Not attached yet')
     expect(html).toContain('reported a result yet.')
+    expect(html).toContain('check that its controller runs.')
+    expect(html).not.toContain('Force delete')
     expect(html).not.toContain('failed')
+  })
+  it('warns about force delete when a detach has no reported error', () => {
+    const html = render(d => { d.metadata.deletionTimestamp = deleting; d.status = { attached: false, attachError: failure } })
+    expect(html).toContain('Detaching')
+    expect(html).toContain('Not confirmed')
+    expect(html).toContain('Last attach error')
+    expect(html).toContain('pv-1&quot; not found')
+    expect(html).toContain('Force delete removes only this record')
+  })
+})
+
+describe('VolumeAttachmentDeleteNotice', () => {
+  const pod = { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'web' } }
+  const notice = (resources: any[], force?: boolean) => renderToStaticMarkup(<VolumeAttachmentDeleteNotice resources={resources} force={force} />)
+  it('says what a normal and a forced delete do to the disk', () => {
+    expect(notice([attachment()])).toContain('This asks the storage driver to detach the disk')
+    expect(notice([pod, attachment()], true)).toContain('The disk can stay attached to the node')
+  })
+  it('says nothing for other kinds, or when the detach was already requested', () => {
+    expect(notice([pod, undefined])).toBe('')
+    expect(notice([pod], true)).toBe('')
+    const d = attachment(); d.metadata.deletionTimestamp = deleting
+    expect(notice([d])).toBe('')
+    expect(notice([d], true)).not.toBe('')
   })
 })

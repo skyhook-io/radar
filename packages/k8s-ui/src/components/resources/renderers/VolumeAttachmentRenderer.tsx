@@ -15,26 +15,30 @@ export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNa
   const volume = spec.source?.persistentVolumeName
   const deletedAt = data.metadata?.deletionTimestamp
   const stillAttached = attached === true && !deletedAt
-  const retries = `${spec.attacher} retries while its controller runs. If this continues, check that controller's logs.`
+  const forceDelete = 'Force delete removes only this record; the disk can stay attached to the node.'
+  const retries = `${spec.attacher} retries while its controller runs. If the error doesn't say what to fix, check that controller's logs. Some cloud providers run it outside the cluster.`
   const metadata = Object.entries(data.status?.attachmentMetadata ?? {})
   return <>
     {error && <AlertBanner
       variant={stillAttached ? 'warning' : 'error'}
       title={`Last ${error.action.toLowerCase()} attempt failed${error.time ? `, ${formatRelativeAgeTime(error.time)}` : ''}`}
       message={<>{error.message}<span className="mt-1 block">{stillAttached ? 'Kubernetes still counts the volume as attached, but the driver may not. Check the Pod that uses it.'
-        : deletedAt ? `${retries} Force delete removes only this record; the disk can stay attached to the node.` : retries}</span></>}
+        : deletedAt ? `${retries} ${forceDelete}` : retries}</span></>}
     />}
     <Section title="Volume Attachment" icon={HardDrive} defaultExpanded>
       <PropertyList>
         <Property label="Status" value={<Badge severity={healthToSeverity(state.level)}>{state.text}</Badge>} />
-        {deletedAt && <Property label="Attached" value={attached === true ? 'Yes' : 'Never confirmed'} />}
+        {deletedAt && <Property label="Attached" value={attached === true ? 'Yes' : 'Not confirmed'} />}
+        {deletedAt && data.status?.attachError?.message && <Property label="Last attach error" value={data.status.attachError.message} />}
         <Property label="Volume" value={volume ? <ResourceLink kind="persistentvolumes" name={volume} onNavigate={onNavigate} /> : 'Inline volume'} />
         <Property label="Node" value={spec.nodeName && <ResourceLink kind="nodes" name={spec.nodeName} onNavigate={onNavigate} />} />
         <Property label="Attacher" value={spec.attacher} />
         {!deletedAt && attached !== true && <Property label="Attach requested" value={<TimeValue timestamp={data.metadata?.creationTimestamp} />} />}
         {deletedAt && <Property label="Detach requested" value={<TimeValue timestamp={deletedAt} />} />}
       </PropertyList>
-      {!error && (deletedAt || attached === false) && <p className="mt-3 text-xs text-theme-text-tertiary">The attacher hasn't reported a result yet.{deletedAt && ' This object goes away once the volume is detached.'}</p>}
+      {!error && (deletedAt || attached === false) && <p className="mt-3 text-xs text-theme-text-tertiary">
+        {deletedAt ? "The storage driver hasn't reported an error." : "The storage driver hasn't reported a result yet."} If this takes more than a few minutes, check that its controller runs.{deletedAt && ` ${forceDelete}`}
+      </p>}
     </Section>
     {metadata.length > 0 && <Section title={`Driver metadata (${metadata.length})`} icon={Database} defaultExpanded={false}>
       <PropertyList>

@@ -18,7 +18,7 @@ export function getVolumeAttachmentError(data: any): { action: 'Attach' | 'Detac
   if (!error) return undefined
   return {
     action: deleting ? 'Detach' : 'Attach',
-    message: error.message?.trim() || 'The attacher recorded an error without a message.',
+    message: error.message?.trim() || 'The storage driver recorded an error without a message.',
     time: error.time,
   }
 }
@@ -43,4 +43,10 @@ export function getVolumeAttachmentColumnValue(data: any, column: string): strin
     case 'attacher': return data.spec?.attacher ?? ''
     default: return undefined
   }
+}
+
+/** What the list search matches besides the name, which is a hash. Empty for other kinds. */
+export function getVolumeAttachmentSearchFields(data: any): string[] {
+  if (!isVolumeAttachment(data)) return []
+  return [data.spec?.source?.persistentVolumeName, data.spec?.nodeName].filter(Boolean)
 }

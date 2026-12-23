@@ -2,7 +2,7 @@ import { CRDVersionsCell } from './renderers/crd-cells'
 import { getCRDColumnValue } from './resource-utils-crd'
 import { getStrimziConnectorColumnValue, getStrimziClusterColumnValue } from './resource-utils-strimzi'
 import { getVolumeSnapshotColumnValue, getVolumeSnapshotSortValue } from './resource-utils-volumesnapshot'
-import { getVolumeAttachmentColumnValue } from './resource-utils-volumeattachment'
+import { getVolumeAttachmentColumnValue, getVolumeAttachmentSearchFields } from './resource-utils-volumeattachment'
 import { getMetalLBColumnValue, getMetalLBSortValue } from './resource-utils-metallb'
 import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
@@ -20,6 +20,7 @@ import { TableVirtuoso, type TableVirtuosoHandle } from 'react-virtuoso'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 import { usePhoneLayout } from '../../hooks/usePhoneLayout'
 import { CrossplaneDeleteNotice } from '../ui/CrossplaneOperationNotice'
+import { VolumeAttachmentDeleteNotice } from '../ui/VolumeAttachmentDeleteNotice'
 import { Badge } from '../ui/Badge'
 import { PaneLoader } from '../ui/PaneLoader'
 import { DialogPortal } from '../ui/DialogPortal'
@@ -1025,8 +1026,8 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   ],
   volumeattachments: [
     { key: 'name', label: 'Name' },
-    { key: 'status', label: 'Status', width: 'w-36', tooltip: 'What the attacher last reported. Not attached yet is normal while a Pod starts; only a reported error is a failure. Attached doesn\'t mean the node is up.' },
-    { key: 'volume', label: 'Volume', width: 'w-48', sizing: 'grow' },
+    { key: 'status', label: 'Status', width: 'w-36', tooltip: 'What the storage driver last reported. Not attached yet is normal while a Pod starts. Attached, error: the volume counts as attached, but a later attach attempt failed. Attached doesn\'t mean the node is up.' },
+    { key: 'volume', label: 'Volume', width: 'w-48', sizing: 'fit' },
     { key: 'node', label: 'Node', width: 'w-48' },
     { key: 'attacher', label: 'Attacher', width: 'w-48', tooltip: 'The storage driver that attaches the volume.', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -6236,7 +6237,7 @@ export function ResourcesView({
           result = result.filter((r: any) =>
             re.test(r.metadata?.name ?? '') ||
             re.test(r.metadata?.namespace ?? '') ||
-            re.test(getVolumeAttachmentColumnValue(r, 'volume') ?? '')
+            getVolumeAttachmentSearchFields(r).some(field => re.test(field))
           )
         }
       } else if (!isTrivyKind) {
@@ -6244,7 +6245,7 @@ export function ResourcesView({
         result = result.filter((r: any) =>
           r.metadata?.name?.toLowerCase().includes(term) ||
           r.metadata?.namespace?.toLowerCase().includes(term) ||
-          getVolumeAttachmentColumnValue(r, 'volume')?.toLowerCase().includes(term)
+          getVolumeAttachmentSearchFields(r).some(field => field.toLowerCase().includes(term))
         )
       }
     }
@@ -8201,6 +8202,7 @@ export function ResourcesView({
       isClosable
     >
       <CrossplaneDeleteNotice resources={checkedItems} force={bulkForceDelete} />
+      <VolumeAttachmentDeleteNotice resources={checkedItems} force={bulkForceDelete} />
       <label className="flex items-center gap-2 text-sm text-theme-text-secondary">
         <input
           type="checkbox"
