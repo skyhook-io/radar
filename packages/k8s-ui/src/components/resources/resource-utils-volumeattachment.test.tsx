@@ -121,15 +121,33 @@ describe('VolumeAttachmentRenderer', () => {
 describe('VolumeAttachmentDeleteNotice', () => {
   const pod = { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'web' } }
   const notice = (resources: any[], force?: boolean) => renderToStaticMarkup(<VolumeAttachmentDeleteNotice resources={resources} force={force} />)
-  it('says what a normal and a forced delete do to the disk', () => {
-    expect(notice([attachment()])).toContain('This asks the storage driver to detach the disk')
-    expect(notice([pod, attachment()], true)).toContain('The disk can stay attached to the node')
+  it('names the disk and says what a normal and a forced delete do to it', () => {
+    const normal = notice([attachment()])
+    expect(normal).toContain('This asks the storage driver to detach the disk')
+    expect(normal).toContain('pv-1 on node-1')
+    const forced = notice([pod, attachment()], true)
+    expect(forced).toContain('The disk can stay attached')
+    expect(forced).toContain('pv-1 on node-1')
   })
-  it('says nothing for other kinds, or when the detach was already requested', () => {
-    expect(notice([pod, undefined])).toBe('')
-    expect(notice([pod], true)).toBe('')
-    const d = attachment(); d.metadata.deletionTimestamp = deleting
+  it('names the first five disks of a bulk delete', () => {
+    const many = Array.from({ length: 7 }, (_, i) => { const d = attachment(); d.metadata.name = `csi-${i}`; d.spec.source.persistentVolumeName = `pv-${i}`; return d })
+    const html = notice(many)
+    expect(html).toContain('detach 7 disks')
+    expect(html).toContain('pv-4 on node-1')
+    expect(html).not.toContain('pv-5')
+    expect(html).toContain('and 2 more')
+  })
+  it('claims a detach only when the driver will be asked for one', () => {
+    const d = attachment(); d.status = { attached: false }
+    expect(notice([d])).toBe('')
+    d.metadata.finalizers = ['external-attacher/ebs-csi-aws-com']
+    expect(notice([d])).not.toBe('')
+    d.metadata.deletionTimestamp = deleting
     expect(notice([d])).toBe('')
     expect(notice([d], true)).not.toBe('')
+  })
+  it('says nothing for other kinds', () => {
+    expect(notice([pod, undefined])).toBe('')
+    expect(notice([pod], true)).toBe('')
   })
 })

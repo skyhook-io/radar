@@ -34,6 +34,13 @@ describe('Deletion preview states', () => {
     expect(text).toContain('Nothing of this backup is in storage')
     expect(text.indexOf('Nothing of this backup')).toBeLessThan(text.indexOf('Force delete'))
   })
+  it('warns about the disk before it deletes a VolumeAttachment', async () => {
+    const resourceData = { apiVersion: 'storage.k8s.io/v1', kind: 'VolumeAttachment', metadata: { name: 'csi-1' }, spec: { nodeName: 'node-1', source: { persistentVolumeName: 'pv-1' } }, status: { attached: true } }
+    await act(async () => root.render(<ForceDeleteConfirmDialog {...base} resourceKind="VolumeAttachment" resourceName="csi-1" namespaceName="" resourceData={resourceData} />))
+    expect(document.body.textContent).toContain('This asks the storage driver to detach the disk')
+    await act(async () => document.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
+    expect(document.body.textContent).toContain('The disk can stay attached')
+  })
   it('states the namespace-wide deletion consequence without relying on topology', async () => {
     await act(async () => root.render(<ForceDeleteConfirmDialog {...base} resourceKind="Namespace" resourceName="demo" namespaceName="" cascadeRootResolved={false} />))
     expect(document.body.textContent).toContain('delete the namespace "demo" and all resources in it')
