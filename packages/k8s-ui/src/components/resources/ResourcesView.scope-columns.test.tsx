@@ -3,9 +3,9 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, expect, it, vi } from 'vitest'
-import { ResourcesView } from './ResourcesView'
+import { getColumnHeaderWidth, ResourcesView } from './ResourcesView'
 import { KeyboardShortcutProvider } from '../../hooks/useKeyboardShortcuts'
-import type { APIResource } from '../../types'
+import type { APIResource, NodePodSumCoverage } from '../../types'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
@@ -17,20 +17,22 @@ const pod = (name: string, namespace: string, gpus = 0) => ({
   spec: { containers: [{ name: 'app', image: 'example', resources: gpus ? { limits: { 'nvidia.com/gpu': String(gpus) } } : {} }] },
   status: { phase: 'Running' },
 })
+const nodes: APIResource = { ...pods, kind: 'Node', name: 'nodes', namespaced: false }
 let root: ReturnType<typeof createRoot> | undefined
 let host: HTMLDivElement | undefined
 
 afterEach(() => { act(() => root?.unmount()); host?.remove(); root = undefined; host = undefined; localStorage.clear() })
 
-function render(namespaces: string[], items: any[]) {
+function render(namespaces: string[], items: any[], kind = pods, props = {}) {
   const view = <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 40 }}><KeyboardShortcutProvider><ResourcesView
     namespaces={namespaces}
-    apiResources={[pods]}
-    resourceCounts={{ Pod: items.length }}
-    selectedKindQuery={{ isLoading: false, data: items, resourceName: 'pods', group: '' }}
-    locationPathname="/resources/pods"
+    apiResources={[kind]}
+    resourceCounts={{ [kind.kind]: items.length }}
+    selectedKindQuery={{ isLoading: false, data: items, resourceName: kind.name, group: '' }}
+    locationPathname={`/resources/${kind.name}`}
     locationSearch=""
     onNavigate={() => {}}
+    {...props}
   /></KeyboardShortcutProvider></VirtuosoMockContext.Provider>
   if (!root) {
     host = document.createElement('div'); document.body.append(host); root = createRoot(host)
@@ -102,4 +104,123 @@ it('keeps a pin on the GPU column across a reload', () => {
     .find(input => input.closest('label, li, div')?.textContent?.trim().startsWith('Age'))!
   act(() => { ageToggle.click() })
   expect(JSON.parse(localStorage.getItem('radar-columns-pods')!).pinned).toContain('gpu')
+})
+
+const readable = { status: 'complete', scope: { type: 'all_namespaces' }, gaps: [] } as NodePodSumCoverage['podCoverage']
+const node = { apiVersion: 'v1', kind: 'Node', metadata: { name: 'n1', uid: 'n1' }, status: {} }
+const renderNodes = (certainty?: NodePodSumCoverage['certainty'], nodeMetricsFailure?: string) => render([], [node], nodes, {
+  nodeMetricsFailure,
+  topNodeMetrics: [{ name: 'n1', cpu: 1e9, memory: 0, cpuAllocatable: 4e9, memoryAllocatable: 0, ...(certainty === 'exact' || certainty === 'lower_bound' ? { cpuRequest: 3e9, memoryRequest: 0, podCount: 1 } : {}) }],
+  nodePodSumCoverage: certainty && { certainty, podCoverage: readable },
+})
+const headerMark = (key: string) => host!.querySelector(`th[data-column-key="${key}"] [role=note]`)?.textContent
+
+it('shows CPU requested by default while requests are known, and marks the headings whose figures are not complete', () => {
+  renderNodes('exact')
+  expect(headerKeys()).toContain('cpuRequested')
+  expect(headerKeys()).not.toContain('memoryRequested')
+  expect([headerMark('cpu'), headerMark('memory')]).toEqual([undefined, undefined])
+  renderNodes('lower_bound')
+  expect(headerKeys()).toContain('cpuRequested')
+  expect(['cpu', 'cpuRequested', 'memory', 'pods'].map(headerMark)).toEqual([undefined, '≥', undefined, '≥'])
+  renderNodes('lower_bound', 'Last refresh failed.')
+  expect(['cpu', 'cpuRequested', 'memory', 'pods'].map(headerMark)).toEqual(['?', '?', '?', '?'])
+  renderNodes(undefined, 'Last refresh failed.')
+  expect(['cpu', 'memory', 'pods'].map(headerMark)).toEqual(['?', '?', '?'])
+  for (const noRequests of ['unknown', undefined] as const) {
+    renderNodes(noRequests)
+    expect(headerKeys()).not.toContain('cpuRequested')
+    // An older Radar's Pod counts are the cluster's own, not partial.
+    expect(['cpu', 'memory', 'pods'].map(headerMark)).toEqual(['?', '?', noRequests && '?'])
+  }
+})
+
+it('says above the Nodes list what partial requests cover, and only then', () => {
+  const notices = () => [...host!.querySelectorAll('[role=status]')].map(notice => notice.textContent)
+  renderNodes('lower_bound')
+  expect(notices()).toEqual(['Pods in some namespaces could not be read.'])
+  for (const [certainty, failure] of [['exact'], ['unknown'], [undefined], ['lower_bound', 'Last refresh failed.']] as const) {
+    renderNodes(certainty, failure)
+    expect(notices()).toEqual([])
+  }
+  // The list's own notice comes first, and the two never stack.
+  render([], [node], nodes, {
+    topNodeMetrics: [{ name: 'n1', cpu: 1, memory: 1, cpuRequest: 1, podCount: 1 }],
+    nodePodSumCoverage: { certainty: 'lower_bound', podCoverage: readable },
+    selectedKindQuery: { isLoading: false, data: [node], resourceName: 'nodes', group: '', coverage: { ...readable, narrowedBy: ['namespace_collection'], read: { type: 'namespaces', namespaces: { count: 1, names: ['a'] } } } },
+  })
+  expect(notices()).toEqual([expect.stringContaining('Radar collects this kind only in')])
+})
+
+it.each([['the keyboard', true], ['a click', false]])('focus on a heading mark from %s opens its tooltip: %s', (_, byKeyboard) => {
+  renderNodes('lower_bound')
+  const mark = host!.querySelector<HTMLElement>('th[data-column-key="cpuRequested"] [role=note]')!
+  const matches = mark.matches.bind(mark)
+  mark.matches = ((selector: string) => (selector === ':focus-visible' ? byKeyboard : matches(selector))) as typeof mark.matches
+  vi.useFakeTimers()
+  try {
+    act(() => mark.focus())
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(document.querySelector('[role=tooltip]') !== null).toBe(byKeyboard)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps CPU requested hidden once the user hides it', () => {
+  renderNodes('exact')
+  act(() => { host!.querySelector<HTMLButtonElement>('button[aria-label="Configure columns"]')!.click() })
+  const toggle = [...document.querySelectorAll<HTMLInputElement>('[role="region"] input[type="checkbox"]')]
+    .find(input => input.closest('label, li, div')?.textContent?.includes('CPU requested'))!
+  act(() => { toggle.click() })
+  renderNodes('lower_bound')
+  expect(headerKeys()).not.toContain('cpuRequested')
+  expect(JSON.parse(localStorage.getItem('radar-columns-nodes')!).hidden).toEqual(['cpuRequested'])
+})
+
+it('gives a marked heading room for its mark', () => {
+  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(500)
+  const headingWidth = () => parseInt(host!.querySelectorAll<HTMLTableColElement>('colgroup col')[headerKeys().indexOf('memory')].style.width, 10)
+  try {
+    render([], [node], nodes, { topNodeMetrics: [] })
+    const plain = headingWidth()
+    render([], [node], nodes, { topNodeMetrics: [], nodeMetricsFailure: 'refused' })
+    expect(headerMark('memory')).toBe('?')
+    expect(headingWidth()).toBeGreaterThanOrEqual(plain + 20)
+    width.mockReturnValue(1040)
+    act(() => root!.unmount()); host!.remove(); root = undefined
+    renderNodes('lower_bound')
+    const requested = parseInt(host!.querySelectorAll<HTMLTableColElement>('colgroup col')[headerKeys().indexOf('cpuRequested')].style.width, 10)
+    expect(requested).toBeGreaterThanOrEqual(getColumnHeaderWidth({ key: 'cpuRequested', label: 'CPU requested' }) + 20)
+  } finally {
+    width.mockRestore()
+  }
+})
+
+it('re-renders only the changed row when the list refreshes', () => {
+  const renders: string[] = []
+  const probe = [{ key: 'probe', label: 'Probe', render: (r: any) => { renders.push(r.metadata.name); return 'x' } }]
+  const stable = { namespaces: [], apiResources: [pods], resourceCounts: { Pod: 3 }, extraLeadingColumns: probe, onNavigate: () => {} }
+  const items = ['p1', 'p2', 'p3'].map(name => pod(name, 'a'))
+  render([], items, pods, stable)
+  render([], items, pods, stable)
+  renders.length = 0
+  render([], [pod('p1', 'a'), ...items.slice(1)], pods, stable)
+  expect(renders).toEqual(['p1'])
+})
+
+it('makes room for CPU requested by hiding Conditions before Pods', () => {
+  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1040)
+  try {
+    renderNodes('exact')
+    expect(headerKeys()).toEqual(['name', 'status', 'cpu', 'cpuRequested', 'memory', 'pods', 'age'])
+  } finally {
+    width.mockRestore()
+  }
+})
+
+it('names a node problem on the Status icon for screen readers', () => {
+  render([], [{ ...node, status: { conditions: [{ type: 'Ready', status: 'True' }, { type: 'DiskPressure', status: 'True' }] } }], nodes, {})
+  const icon = host!.querySelector<HTMLElement>('tbody [role=img]')!
+  expect(icon.getAttribute('aria-label')).toMatch(/disk ?pressure/i)
 })

@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
+import { debugContainerStoppedKey } from '../../api/podDebug'
 import { PodDebugSession } from './PodDebugSession'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -16,7 +17,7 @@ async function mount() {
   document.body.append(host)
   root = createRoot(host)
   await act(async () => {
-    root.render(<QueryClientProvider client={client}><PodDebugSession {...opts}><b>attached</b></PodDebugSession></QueryClientProvider>)
+    root.render(<QueryClientProvider client={client}><PodDebugSession {...opts}>{() => <b>attached</b>}</PodDebugSession></QueryClientProvider>)
   })
 }
 afterEach(() => {
@@ -48,7 +49,7 @@ it('keeps watching a pull backoff and opens only the accepted container once it 
 })
 it.each([
   [() => reply({ waiting: { reason: 'InvalidImageName' } }), 'Start a new debug session with a valid image reference'],
-  [() => reply({ waiting: { reason: 'CreateContainerConfigError', message: 'image runs as root' } }), 'Kubernetes could not start the debug container'],
+  [() => reply({ waiting: { reason: 'CreateContainerConfigError', message: 'image runs as root' } }), 'another image or permission profile'],
   [() => reply({ terminated: { exitCode: 17, reason: 'Error' } }), 'exited with code 17'],
   [() => reply({ running: {} }, 'replacement'), 'original Pod was replaced'],
   [() => new Response(JSON.stringify({ error: 'pods is forbidden' }), { status: 403 }), 'Access denied'],
@@ -68,7 +69,7 @@ it('keeps a running debug terminal mounted when its connection is replaced, so t
   const host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  const render = () => root.render(<QueryClientProvider client={client}><PodDebugSession {...opts} session={bound}><b>attached</b></PodDebugSession></QueryClientProvider>)
+  const render = () => root.render(<QueryClientProvider client={client}><PodDebugSession {...opts} session={bound}>{() => <b>attached</b>}</PodDebugSession></QueryClientProvider>)
   await act(async () => render())
   await vi.waitFor(() => expect(document.body.textContent).toContain('attached'))
   await act(async () => observeConnectionStatus({ connectionId: 'c-2' }))
@@ -85,7 +86,7 @@ it('says the connection changed for a debug session that never reached its termi
   const host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  await act(async () => root.render(<QueryClientProvider client={client}><PodDebugSession {...opts} session={{ ...session, connectionId: 'c-1' }}><b>attached</b></PodDebugSession></QueryClientProvider>))
+  await act(async () => root.render(<QueryClientProvider client={client}><PodDebugSession {...opts} session={{ ...session, connectionId: 'c-1' }}>{() => <b>attached</b>}</PodDebugSession></QueryClientProvider>))
   expect(document.body.textContent).toContain('The cluster connection changed')
   expect(document.body.textContent).not.toContain('attached')
   resetConnectionBindingForTest()
@@ -112,7 +113,7 @@ it('keeps a running bound debug terminal mounted when the API base changes', asy
   const host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  const render = () => root.render(<QueryClientProvider client={client}><PodDebugSession {...opts} session={{ ...session, apiBase: original, connectionId: 'c-1' }}><b>attached</b></PodDebugSession></QueryClientProvider>)
+  const render = () => root.render(<QueryClientProvider client={client}><PodDebugSession {...opts} session={{ ...session, apiBase: original, connectionId: 'c-1' }}>{() => <b>attached</b>}</PodDebugSession></QueryClientProvider>)
   try {
     await act(async () => render())
     await vi.waitFor(() => expect(document.body.textContent).toContain('attached'))
@@ -123,4 +124,17 @@ it('keeps a running bound debug terminal mounted when the API base changes', asy
     config.setApiBase(original)
     resetConnectionBindingForTest()
   }
+})
+
+it('tells an open terminal once Radar stopped its container', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => reply({ running: {} })))
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => root.render(<QueryClientProvider client={client}><PodDebugSession {...opts}>{stopped => <b>{stopped ? 'stopped' : 'attached'}</b>}</PodDebugSession></QueryClientProvider>))
+  await until('attached')
+  await act(async () => { client.setQueryData(debugContainerStoppedKey('reviewed', 'another'), true) })
+  expect(document.body.textContent).toContain('attached')
+  await act(async () => { client.setQueryData(debugContainerStoppedKey('reviewed', 'debug-fixture'), true) })
+  await vi.waitFor(() => expect(document.body.textContent).toContain('stopped'))
 })

@@ -99,6 +99,8 @@ describe('category/group label fallbacks', () => {
     expect(categoryLabel('some_new_future_category')).toBe('Some new future category')
     expect(issueTitle({ category: 'backup_failed', reason: 'CNPGWALArchivingFailing' })).toBe('WAL archiving failing')
     expect(issueTitle({ category: 'backup_failed', reason: 'BackupFailed' })).toBe('Backup failed')
+    expect(issueTitle({ category: 'pvc_resize_failed', reason: 'ModifyVolumeError' })).toBe('PVC attributes class change failed')
+    expect(issueTitle({ category: 'pvc_resize_failed', reason: 'NodeResizeError' })).toBe('PVC resize failed')
   })
   it('humanizes an unmapped group', () => {
     expect(groupLabel('runtime')).toBe('Runtime')

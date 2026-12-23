@@ -438,8 +438,13 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
   'Deployment/resume': { applied: 'Rollout resumed', noop: 'Rollout already running' },
   rollback: { applied: 'Rollback initiated', noop: 'Already at selected revision' },
   'CronJob/trigger': { applied: 'CronJob triggered' },
+  'Certificate/renew': { applied: 'Renewal requested' },
   'CronJob/suspend': { applied: 'CronJob suspended', noop: 'CronJob already suspended' },
   'CronJob/resume': { applied: 'CronJob resumed', noop: 'CronJob already active' },
+  'ScaledObject/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'ScaledObject/resume': { applied: 'Resume requested', noop: 'Not paused' },
+  'ScaledJob/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'ScaledJob/resume': { applied: 'Resume requested', noop: 'Not paused' },
   'Workload/stop': { applied: 'Workload stopping', noop: 'Workload already inactive' },
   'Workload/resume': { applied: 'Workload reactivated', noop: 'Workload already active' },
   'Pod/evict': {
@@ -449,6 +454,7 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
       detail: 'Kubernetes accepted the eviction request. Termination and controller follow-up happen separately.',
     },
   },
+  sync: { applied: 'Sync requested' },
   'Node/cordon': { applied: 'Node cordoned', noop: 'Node already cordoned' },
   'Node/uncordon': { applied: 'Node uncordoned', noop: 'Node already schedulable' },
   'Node/drain': {

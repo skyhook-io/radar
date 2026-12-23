@@ -557,9 +557,10 @@ auth:
     # upgrade checks) is always on.
     #   operate  restart, scale, rollback, set image, pause, CronJob trigger,
     #            and Argo CD, Flux, Rollouts, Velero and CloudNativePG actions,
-    #            Kueue Workload stop and resume, plus network-trace probes,
-    #            Velero backup details and Agent Substrate's API. Code runs in
-    #            those namespaces as any ServiceAccount there
+    #            cert-manager Renew now, Kueue Workload stop and resume, KEDA
+    #            pause and resume, External Secrets Sync now, plus network-trace
+    #            probes, Velero backup details and Agent Substrate's API. Code
+    #            runs in those namespaces as any ServiceAccount there
     #   edit     operate, plus YAML apply, edit and delete on built-in workload
     #            types and the CRD groups of the rbac.crdGroups collections on,
     #            except the kinds secrets covers

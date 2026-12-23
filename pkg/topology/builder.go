@@ -3791,6 +3791,40 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 
 	edges = drawFamilies(edges, drawn, nodes, gatewaySources, relations.GatewayClasses)
 
+	var listenerSetGVR schema.GroupVersionResource
+	hasListenerSets := false
+	if resourceDiscovery != nil {
+		listenerSetGVR, hasListenerSets = resourceDiscovery.GetGVRWithGroup("ListenerSet", "gateway.networking.k8s.io")
+	}
+	var listenerSets []*unstructured.Unstructured
+	if hasListenerSets && dynamicCache != nil {
+		list, err := dynamicCache.ListNamespaces(listenerSetGVR, opts.Namespaces)
+		if err != nil {
+			log.Printf("WARNING [topology] Failed to list ListenerSets: %v", err)
+			warnings = append(warnings, fmt.Sprintf("Failed to list ListenerSets: %v", err))
+		}
+		for _, ls := range list {
+			ns := ls.GetNamespace()
+			if !opts.MatchesNamespaceFilter(ns) {
+				continue
+			}
+			listenerSets = append(listenerSets, ls)
+			listeners, _, _ := unstructured.NestedSlice(ls.Object, "spec", "listeners")
+			nodes = append(nodes, Node{
+				ID:     fmt.Sprintf("listenerset/%s/%s", ns, ls.GetName()),
+				Kind:   KindListenerSet,
+				Name:   ls.GetName(),
+				Status: listenerSetHealth(ls),
+				Data: map[string]any{
+					"namespace":     ns,
+					"listenerCount": len(listeners),
+					"labels":        ls.GetLabels(),
+					"apiVersion":    ls.GetAPIVersion(),
+				},
+			})
+		}
+	}
+
 	// Add Gateway API route nodes (HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute)
 	gatewayRouteKindList := []string{"HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute"}
 	for _, routeKind := range gatewayRouteKindList {
@@ -4689,8 +4723,9 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 	// same-namespace spec.broker.
 	edges = drawFamilies(edges, drawn, nodes, unstructuredSources(knativeTriggerResources), relations.KnativeTriggerBrokers)
 
-	// 15. Create Gateway API edges (Gateway → Route, Route → Service).
-	routeSources := make([]declaring, 0, len(gatewayRouteResources))
+	// 15. Create Gateway API edges (Gateway → ListenerSet, either → Route,
+	// Route → Service).
+	routeSources := unstructuredSources(listenerSets)
 	for i, route := range gatewayRouteResources {
 		routeSources = append(routeSources, declaring{ref: resourceid.NewRef(resourceid.GroupFromAPIVersion(route.GetAPIVersion()), gatewayRouteKinds[i], route.GetNamespace(), route.GetName()), obj: route})
 	}
@@ -4989,7 +5024,7 @@ func addGitOpsManagedResourceEdges(
 	argoKinds := map[string]bool{
 		"Deployment": true, "StatefulSet": true, "DaemonSet": true,
 		"Service": true, "Rollout": true, "Job": true, "CronJob": true,
-		"Gateway": true, "HTTPRoute": true, "GRPCRoute": true,
+		"Gateway": true, "ListenerSet": true, "HTTPRoute": true, "GRPCRoute": true,
 		"TCPRoute": true, "TLSRoute": true, "UDPRoute": true,
 	}
 	for _, app := range applications {
@@ -5021,7 +5056,7 @@ func addGitOpsManagedResourceEdges(
 	fluxKinds := map[string]bool{
 		"Deployment": true, "StatefulSet": true, "DaemonSet": true,
 		"Service": true, "Rollout": true, "Job": true, "CronJob": true,
-		"Ingress": true, "Gateway": true, "HTTPRoute": true,
+		"Ingress": true, "Gateway": true, "ListenerSet": true, "HTTPRoute": true,
 		"GRPCRoute": true, "TCPRoute": true, "TLSRoute": true, "UDPRoute": true,
 	}
 	addFluxInventory := func(managers []*unstructured.Unstructured, ids map[string]string) {
@@ -5666,6 +5701,20 @@ func getGatewayHealth(gw *unstructured.Unstructured) HealthStatus {
 	return StatusUnknown
 }
 
+// listenerSetHealth reads a ListenerSet as its Gateway is read, except that
+// Accepted decides first. One no controller has decided on is unknown: the CRD
+// defaults its conditions to Unknown, which a controller without ListenerSet
+// support never changes.
+func listenerSetHealth(ls *unstructured.Unstructured) HealthStatus {
+	switch configrefs.ListenerSetAcceptance(ls).State {
+	case configrefs.ListenerSetPending:
+		return StatusUnknown
+	case configrefs.ListenerSetRejected:
+		return StatusUnhealthy
+	}
+	return getGatewayHealth(ls)
+}
+
 // getRouteHealth derives route health from status.parents[].conditions
 // All parents Accepted → healthy, some → degraded, none → unhealthy
 // An HPA that cannot scale is one of the most common real failures in a cluster,
@@ -5689,7 +5738,7 @@ func hpaNodeHealth(hpa *autoscalingv2.HorizontalPodAutoscaler) HealthStatus {
 	case hpadiag.StateLimitedMax, hpadiag.StateMetricsIncomplete:
 		return StatusDegraded
 	case hpadiag.StateLimitedMin, hpadiag.StateScaledToZero, hpadiag.StateDisabled,
-		hpadiag.StatePinned, hpadiag.StateStabilized:
+		hpadiag.StatePinned, hpadiag.StateStabilized, hpadiag.StateScaleUpStabilized:
 		// neutral is this vocabulary's "intentional/idle" (types.go), and the
 		// shipped TS mapping puts exactly these states there.
 		return StatusNeutral
@@ -5828,6 +5877,12 @@ func extractGenericStatus(resource *unstructured.Unstructured) HealthStatus {
 		for _, c := range conditions {
 			if cond, ok := c.(map[string]any); ok {
 				condType, _ := cond["type"].(string)
+				if condType == "NotReady" && cond["status"] == "True" {
+					if phase, _, _ := unstructured.NestedString(status, "phase"); strings.EqualFold(phase, "failed") || strings.EqualFold(phase, "error") {
+						return StatusUnhealthy
+					}
+					return StatusDegraded
+				}
 				if condType == "Ready" || condType == "Available" || condType == "Succeeded" {
 					switch cond["status"] {
 					case "True":
@@ -5915,18 +5970,10 @@ func extractNodeStatus(node corev1.Node) HealthStatus {
 	return healthLevelToStatus(health.NodeLifecycle(&node, time.Now()).Level)
 }
 
-// extractKedaScaledObjectStatus reads conditions and annotations from a KEDA ScaledObject
+// extractKedaScaledObjectStatus reads the pause state and conditions of a KEDA ScaledObject
 func extractKedaScaledObjectStatus(so unstructured.Unstructured) HealthStatus {
-	// Check for Paused annotation (two variants). Paused = an operator
-	// deliberately froze autoscaling — intentional, so neutral (sky), not amber.
-	annotations := so.GetAnnotations()
-	if annotations != nil {
-		if paused, ok := annotations["autoscaling.keda.sh/paused"]; ok && paused == "true" {
-			return StatusNeutral
-		}
-		if _, ok := annotations["autoscaling.keda.sh/paused-replicas"]; ok {
-			return StatusNeutral
-		}
+	if v, ok := health.KEDAScalerVerdict(&so); ok {
+		return healthLevelToStatus(v.Level)
 	}
 
 	conditions, found, _ := unstructured.NestedSlice(so.Object, "status", "conditions")
@@ -5934,25 +5981,18 @@ func extractKedaScaledObjectStatus(so unstructured.Unstructured) HealthStatus {
 		return StatusUnknown
 	}
 
-	var activeCond, readyCond, fallbackCond map[string]any
+	var activeCond, readyCond map[string]any
 	for _, c := range conditions {
 		cond, ok := c.(map[string]any)
 		if !ok {
 			continue
 		}
 		switch cond["type"] {
-		case "Fallback":
-			fallbackCond = cond
 		case "Ready":
 			readyCond = cond
 		case "Active":
 			activeCond = cond
 		}
-	}
-
-	// Fallback active means triggers are failing
-	if fallbackCond != nil && fallbackCond["status"] == "True" {
-		return StatusUnhealthy
 	}
 
 	// Ready=False means ScaledObject is not operational
@@ -5979,8 +6019,12 @@ func extractKedaScaledObjectStatus(so unstructured.Unstructured) HealthStatus {
 	return StatusUnknown
 }
 
-// extractKedaScaledJobStatus reads conditions from a KEDA ScaledJob
+// extractKedaScaledJobStatus reads the pause state and conditions of a KEDA ScaledJob
 func extractKedaScaledJobStatus(sj unstructured.Unstructured) HealthStatus {
+	if v, ok := health.KEDAScalerVerdict(&sj); ok {
+		return healthLevelToStatus(v.Level)
+	}
+
 	conditions, found, _ := unstructured.NestedSlice(sj.Object, "status", "conditions")
 	if !found {
 		return StatusUnknown
@@ -6111,7 +6155,7 @@ var genericCRDExclusions = map[string]map[string]bool{
 	"source.toolkit.fluxcd.io":    {"gitrepository": true},
 	"cert-manager.io":             {"certificate": true},
 	"gateway.networking.k8s.io": {
-		"gateway": true, "gatewayclass": true, "httproute": true,
+		"gateway": true, "gatewayclass": true, "listenerset": true, "httproute": true,
 		"grpcroute": true, "tcproute": true, "tlsroute": true, "udproute": true,
 	},
 	"karpenter.sh": {"nodepool": true, "nodeclaim": true},

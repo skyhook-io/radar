@@ -409,6 +409,10 @@ type DynamicCacheConfig struct {
 	// kind-name check.
 	SkipValueInterning func(schema.GroupVersionResource) bool
 
+	// HideAttachmentMetadata applies HideAttachmentMetadata to every object
+	// read, for a cache whose one identity serves many readers.
+	HideAttachmentMetadata bool
+
 	// NamespaceScoped restricts informers to a single namespace.
 	NamespaceScoped bool
 	Namespace       string

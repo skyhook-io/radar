@@ -24,6 +24,8 @@ import { StrimziConnectorRenderer } from '../resources/renderers/StrimziConnecto
 import { StrimziKafkaRenderer, StrimziKafkaNodePoolRenderer } from '../resources/renderers/StrimziKafkaRenderer'
 import { getVolumeSnapshotStatus, isVolumeSnapshot, isVolumeSnapshotContent, isVolumeSnapshotClass } from '../resources/resource-utils-volumesnapshot'
 import { VolumeSnapshotRenderer, VolumeSnapshotContentRenderer, VolumeSnapshotClassRenderer } from '../resources/renderers/VolumeSnapshotRenderers'
+import { getVolumeAttachmentStatus, isVolumeAttachment } from '../resources/resource-utils-volumeattachment'
+import { VolumeAttachmentRenderer } from '../resources/renderers/VolumeAttachmentRenderer'
 import { getMetalLBPoolStatus, getMetalLBConfigurationStateStatus, isMetalLBIPAddressPool, isMetalLBL2Advertisement, isMetalLBBGPAdvertisement, isMetalLBBGPPeer, isMetalLBConfigurationState } from '../resources/resource-utils-metallb'
 import { MetalLBIPAddressPoolRenderer, MetalLBL2AdvertisementRenderer, MetalLBBGPAdvertisementRenderer, MetalLBBGPPeerRenderer, MetalLBConfigurationStateRenderer } from '../resources/renderers/MetalLBRenderers'
 import { KagentAgentRenderer } from '../resources/renderers/KagentAgentRenderer'
@@ -122,6 +124,7 @@ import { getKaiQueueStatus, getKaiPodGroupStatus } from '../resources/resource-u
 import { getKaitoWorkspaceStatus, getRAGEngineStatus } from '../resources/resource-utils-kaito'
 import { getSandboxClaimStatus, getSandboxStatus, getSandboxWarmPoolStatus, getWorkerPoolStatus, isAgentSandboxExtensionResource, isAgentSandboxResource, isSubstrateResource } from '../resources/resource-utils-agent-runtimes'
 import { getNIMServiceStatus, getNIMCacheStatus, getNIMPipelineStatus } from '../resources/resource-utils-nim'
+import { getBackendTLSPolicyStatus, getListenerSetStatus, isBackendTLSPolicyV1Alpha2 } from '../resources/resource-utils-gateway'
 import { getAgentgatewayBackendStatus, getAgentgatewayPolicyStatus, isAgentgatewayResource } from '../resources/resource-utils-agentgateway'
 import {
   getDynamoComponentDeploymentStatus,
@@ -146,7 +149,7 @@ import { LonghornVolumeRenderer } from '../resources/renderers/LonghornVolumeRen
 import { getLonghornVolumeStatus, LONGHORN_GROUP } from '../resources/resource-utils-longhorn'
 import { isCoreNode } from '../resources/resource-utils'
 import { getCNPGClusterStatus, getCNPGBackupStatus, getCNPGScheduledBackupStatus, getCNPGPoolerStatus, getCNPGObjectStoreStatus, getCNPGDeclarativeStatus, isApiGroup, CNPG_GROUP } from '../resources/resource-utils-cnpg'
-import { getExternalSecretStatus, getClusterExternalSecretStatus, getSecretStoreStatus, getClusterSecretStoreStatus } from '../resources/resource-utils-eso'
+import { getExternalSecretStatus, getPushSecretStatus, getClusterExternalSecretStatus, getSecretStoreStatus, getClusterSecretStoreStatus } from '../resources/resource-utils-eso'
 import {
   getKnativeConditionStatus,
   getRevisionStatus,
@@ -215,6 +218,9 @@ import {
   ChallengeRenderer,
   GatewayRenderer,
   GatewayClassRenderer,
+  ListenerSetRenderer,
+  BackendTLSPolicyRenderer,
+  ReferenceGrantRenderer,
   HTTPRouteRenderer,
   GRPCRouteRenderer,
   SimpleRouteRenderer,
@@ -294,6 +300,7 @@ import {
   CNPGScheduledBackupRenderer,
   CNPGPoolerRenderer,
   ExternalSecretRenderer,
+  PushSecretRenderer,
   ClusterExternalSecretRenderer,
   SecretStoreRenderer,
   IstioVirtualServiceRenderer,
@@ -618,6 +625,7 @@ const KNOWN_KINDS = new Set([
   'customresourcedefinitions',
   'kafkaconnectors', 'kafkas', 'kafkanodepools',
   'volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses',
+  'volumeattachments',
   'ipaddresspools', 'l2advertisements', 'bgpadvertisements', 'bgppeers', 'configurationstates',
   'agents',
   'opentelemetrycollectors', 'instrumentations',
@@ -633,7 +641,7 @@ const KNOWN_KINDS = new Set([
   'rollouts', 'analysisruns', 'analysistemplates', 'clusteranalysistemplates', 'experiments', 'certificates', 'workflows', 'persistentvolumes',
   'storageclasses', 'certificaterequests', 'clusterissuers', 'issuers',
   'orders', 'challenges', 'certificatesigningrequests',
-  'gateways', 'gatewayclasses', 'httproutes', 'grpcroutes', 'tcproutes', 'tlsroutes', 'udproutes', 'sealedsecrets', 'workflowtemplates', 'clusterworkflowtemplates',
+  'gateways', 'gatewayclasses', 'httproutes', 'grpcroutes', 'tcproutes', 'tlsroutes', 'udproutes', 'listenersets', 'backendtlspolicies', 'referencegrants', 'sealedsecrets', 'workflowtemplates', 'clusterworkflowtemplates',
   'networkpolicies', 'networkpolicy',
   'globalnetworkpolicies', 'globalnetworkpolicy',
   'stagednetworkpolicies', 'stagednetworkpolicy',
@@ -671,7 +679,7 @@ const KNOWN_KINDS = new Set([
   'verticalpodautoscalers',
   'backups', 'restores', 'schedules', 'backupstoragelocations', 'volumesnapshotlocations',
   'backuprepositories',
-  'externalsecrets', 'clusterexternalsecrets', 'secretstores', 'clustersecretstores',
+  'externalsecrets', 'pushsecrets', 'clusterexternalsecrets', 'secretstores', 'clustersecretstores',
   'clusters', 'scheduledbackups', 'poolers', 'objectstores',
   'globalcontextentries', 'updaterequests', 'ephemeralreports', 'clusterephemeralreports',
   'databases', 'publications', 'imagecatalogs', 'clusterimagecatalogs', 'databaseroles',
@@ -944,6 +952,7 @@ export function ResourceRendererDispatch({
     kind === 'customresourcedefinitions' ||
     kind === 'kafkaconnectors' || kind === 'kafkas' || kind === 'kafkanodepools' ||
     ['volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses'].includes(kind) ||
+    kind === 'volumeattachments' ||
     ['ipaddresspools', 'l2advertisements', 'bgpadvertisements', 'bgppeers', 'configurationstates'].includes(kind) ||
     kind === 'agents' ||
     ['opentelemetrycollectors', 'instrumentations'].includes(kind) ||
@@ -952,8 +961,10 @@ export function ResourceRendererDispatch({
     ['helmcharts', 'helmchartconfigs'].includes(kind) ||
     kind === 'plans' ||
     kind === 'secretproviderclasses' ||
+    kind === 'pushsecrets' ||
     isFluxKind || kind === 'applications' || kind === 'services' || kind === 'ingresses' || kind === 'certificates' || kind === 'gateways'
     || kind === 'httproutes' || kind === 'grpcroutes'
+    || kind === 'listenersets' || kind === 'backendtlspolicies' || kind === 'referencegrants'
     || kind === 'clusters' || kind === 'backups' || kind === 'scheduledbackups' || kind === 'poolers'
     || kind === 'objectstores' || kind === 'databases' || kind === 'publications'
     || kind === 'subscriptions' || kind === 'imagecatalogs' || kind === 'clusterimagecatalogs' || kind === 'databaseroles' || kind === 'jobsets'
@@ -980,12 +991,14 @@ export function ResourceRendererDispatch({
     (kind === 'volumesnapshots' && isVolumeSnapshot(data)) ||
     (kind === 'volumesnapshotcontents' && isVolumeSnapshotContent(data)) ||
     (kind === 'volumesnapshotclasses' && isVolumeSnapshotClass(data)) ||
+    (kind === 'volumeattachments' && isVolumeAttachment(data)) ||
     (kind === 'ipaddresspools' && isMetalLBIPAddressPool(data)) ||
     (kind === 'l2advertisements' && isMetalLBL2Advertisement(data)) ||
     (kind === 'bgpadvertisements' && isMetalLBBGPAdvertisement(data)) ||
     (kind === 'bgppeers' && isMetalLBBGPPeer(data)) ||
     (kind === 'configurationstates' && isMetalLBConfigurationState(data)) ||
     (kind === 'agents' && isKagentAgent(data)) ||
+    (kind === 'pushsecrets' && isApiGroup(data?.apiVersion, 'external-secrets.io')) ||
     (['opentelemetrycollectors', 'instrumentations'].includes(kind) && isApiGroup(data?.apiVersion, 'opentelemetry.io')) ||
     (['canaries', 'metrictemplates'].includes(kind) && isApiGroup(data?.apiVersion, 'flagger.app')) ||
     (TRAEFIK_PLURALS.includes(kind) && isTraefikResource) ||
@@ -998,7 +1011,8 @@ export function ResourceRendererDispatch({
     || (kind === 'ingresses' && ['networking.k8s.io', 'extensions', 'networking.internal.knative.dev'].some(group => isApiGroup(data?.apiVersion, group)))
     || (kind === 'certificates' && ['cert-manager.io', 'networking.internal.knative.dev'].some(group => isApiGroup(data?.apiVersion, group)))
     || (kind === 'gateways' && ['gateway.networking.k8s.io', 'networking.istio.io'].some(group => isApiGroup(data?.apiVersion, group)))
-    || ((kind === 'httproutes' || kind === 'grpcroutes') && isApiGroup(data?.apiVersion, 'gateway.networking.k8s.io'))
+    || (['httproutes', 'grpcroutes', 'listenersets', 'backendtlspolicies', 'referencegrants'].includes(kind) && isApiGroup(data?.apiVersion, 'gateway.networking.k8s.io')
+      && !isBackendTLSPolicyV1Alpha2(data))
     || (kind === 'clusters' && (isCNPGApiVersion || isApiGroup(data?.apiVersion, 'cluster.x-k8s.io')))
     || (kind === 'backups' && (isCNPGApiVersion || isApiGroup(data?.apiVersion, 'velero.io')))
     || ((kind === 'scheduledbackups' || kind === 'poolers') && isCNPGApiVersion)
@@ -1287,6 +1301,9 @@ export function ResourceRendererDispatch({
         {kind === 'gatewayclasses' && <GatewayClassRenderer data={data} />}
         {kind === 'httproutes' && groupGatedMatched && <HTTPRouteComp data={data} onNavigate={onNavigate} />}
         {kind === 'grpcroutes' && groupGatedMatched && <GRPCRouteRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'listenersets' && groupGatedMatched && <ListenerSetRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'backendtlspolicies' && groupGatedMatched && <BackendTLSPolicyRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'referencegrants' && groupGatedMatched && <ReferenceGrantRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'tcproutes' && <SimpleRouteRenderer data={data} kind="TCPRoute" onNavigate={onNavigate} />}
         {kind === 'tlsroutes' && <SimpleRouteRenderer data={data} kind="TLSRoute" onNavigate={onNavigate} />}
         {kind === 'udproutes' && <SimpleRouteRenderer data={data} kind="UDPRoute" onNavigate={onNavigate} />}
@@ -1373,6 +1390,7 @@ export function ResourceRendererDispatch({
         {kind === 'backuprepositories' && isVeleroResource(data) && <VeleroBackupRepositoryRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'volumesnapshotlocations' && isVeleroResource(data) && <VeleroVSLRenderer data={data} />}
         {kind === 'externalsecrets' && <ExternalSecretRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'pushsecrets' && isApiGroup(data?.apiVersion, 'external-secrets.io') && <PushSecretRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'clusterexternalsecrets' && <ClusterExternalSecretRenderer data={data} onNavigate={onNavigate} />}
         {(kind === 'secretstores' || kind === 'clustersecretstores') && <SecretStoreRenderer data={data} />}
         {kind === 'clusters' && isApiGroup(data?.apiVersion, CNPG_GROUP) && <CNPGClusterComp data={data} onNavigate={onNavigate} />}
@@ -1485,6 +1503,7 @@ export function ResourceRendererDispatch({
         {kind === 'volumesnapshots' && isVolumeSnapshot(data) && <VolumeSnapshotRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'volumesnapshotcontents' && isVolumeSnapshotContent(data) && <VolumeSnapshotContentRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'volumesnapshotclasses' && isVolumeSnapshotClass(data) && <VolumeSnapshotClassRenderer data={data} />}
+        {kind === 'volumeattachments' && isVolumeAttachment(data) && <VolumeAttachmentRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'ipaddresspools' && isMetalLBIPAddressPool(data) && <MetalLBIPAddressPoolRenderer data={data} />}
         {kind === 'l2advertisements' && isMetalLBL2Advertisement(data) && <MetalLBL2AdvertisementRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'bgpadvertisements' && isMetalLBBGPAdvertisement(data) && <MetalLBBGPAdvertisementRenderer data={data} onNavigate={onNavigate} />}
@@ -1638,6 +1657,7 @@ export function getResourceStatus(kind: string, data: any, sveltos?: SveltosReso
   if (k === 'kafkaconnectors' && isApiGroup(data.apiVersion, 'kafka.strimzi.io')) return getStrimziConnectorStatus(data)
   if ((k === 'kafkas' && isStrimziKafka(data)) || (k === 'kafkanodepools' && isStrimziKafkaNodePool(data))) return getStrimziClusterStatus(data)
   if ((k === 'volumesnapshots' && isVolumeSnapshot(data)) || (k === 'volumesnapshotcontents' && isVolumeSnapshotContent(data))) return getVolumeSnapshotStatus(data)
+  if (k === 'volumeattachments' && isVolumeAttachment(data)) return getVolumeAttachmentStatus(data)
   // Native mutating admission policies and bindings expose only their declared configuration.
   if ((k === 'mutatingadmissionpolicies' || k === 'mutatingadmissionpolicybindings') && isApiGroup(data.apiVersion, 'admissionregistration.k8s.io')) return null
   // A class is configuration with no status of its own.
@@ -1770,6 +1790,12 @@ export function getResourceStatus(kind: string, data: any, sveltos?: SveltosReso
   }
   if (k === 'gatewayclasses') return getGatewayClassStatus(data)
   if ((k === 'httproutes' || k === 'grpcroutes') && isApiGroup(data.apiVersion, 'gateway.networking.k8s.io')) return getRouteStatus(data)
+  if (isApiGroup(data.apiVersion, 'gateway.networking.k8s.io')) {
+    if (k === 'listenersets') return getListenerSetStatus(data)
+    if (k === 'backendtlspolicies') return getBackendTLSPolicyStatus(data)
+    // A ReferenceGrant is permission configuration with no status of its own.
+    if (k === 'referencegrants') return null
+  }
   if (k === 'tcproutes' || k === 'tlsroutes' || k === 'udproutes') return getRouteStatus(data)
   if (k === 'sealedsecrets') return getSealedSecretStatus(data)
   if (k === 'poddisruptionbudgets') return getPDBStatus(data)
@@ -1847,6 +1873,7 @@ export function getResourceStatus(kind: string, data: any, sveltos?: SveltosReso
   // renderer for this kind, and listing it there suppresses GenericRenderer.
   if (k === 'backuprepositories' && isVeleroResource(data)) return getBackupRepositoryStatus(data)
   if (k === 'externalsecrets') return getExternalSecretStatus(data)
+  if (k === 'pushsecrets' && isApiGroup(data?.apiVersion, 'external-secrets.io')) return getPushSecretStatus(data)
   if (k === 'clusterexternalsecrets') return getClusterExternalSecretStatus(data)
   if (k === 'secretstores') return getSecretStoreStatus(data)
   if (k === 'clustersecretstores') return getClusterSecretStoreStatus(data)

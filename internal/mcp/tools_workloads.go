@@ -16,9 +16,13 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
@@ -178,7 +182,7 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if err != nil {
 			return nil, nil, fmt.Errorf("scale failed: %w", err)
 		}
-		return toJSONResult(map[string]any{
+		resp := map[string]any{
 			"next":     fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
 			"status":   "ok",
 			"message":  fmt.Sprintf("Scaled %s %s/%s to %d replicas", kind, input.Namespace, input.Name, *input.Replicas),
@@ -191,7 +195,11 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 			"namespace": updated.GetNamespace(),
 			"name":      updated.GetName(),
 			"scaledAt":  time.Now().UTC(),
-		})
+		}
+		if warnings := scaleDownClaimWarnings(ctx, dynClient, updated, *input.Replicas); len(warnings) > 0 {
+			resp["warnings"] = warnings
+		}
+		return toJSONResult(resp)
 
 	case "rollback":
 		if input.Revision == nil {
@@ -575,6 +583,20 @@ func addMCPWorkloadLogEmptyMetadata(response map[string]any, metadata mcpWorkloa
 	if metadata.Command != "" {
 		response["command"] = metadata.Command
 	}
+}
+
+// scaleDownClaimWarnings takes the object the patch returned: its policy is the
+// one Kubernetes applies, and its status still counts the Pods from before the write.
+func scaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, updated *unstructured.Unstructured, replicas int32) []string {
+	var sts appsv1.StatefulSet
+	if updated.GetKind() != "StatefulSet" || runtime.DefaultUnstructuredConverter.FromUnstructured(updated.Object, &sts) != nil {
+		return nil
+	}
+	var out []string
+	for _, w := range resourceactions.ScaleDownClaimWarnings(ctx, client, &sts, int64(sts.Status.Replicas), int64(replicas)) {
+		out = append(out, w.Message)
+	}
+	return out
 }
 
 const schedulingBlockerReadBudget = 250 * time.Millisecond

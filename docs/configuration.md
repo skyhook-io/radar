@@ -33,7 +33,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--disable-self-upgrade` | `false` | Disable upgrading Radar from Radar Cloud, even when Radar's ServiceAccount may patch its own Deployment. Radar Cloud offers no one-click upgrade; upgrade with Helm. Set by the chart's `disableSelfUpgrade` |
 | `--secret-access` | `auto` | `manual` reads Secrets wherever Radar's RBAC allows, like `auto`, and tells clients a cluster admin chose where, so views name the namespaces Radar doesn't collect Secrets in. `none` stops Radar from reading Secrets with its own identity: no Secret cache, no TLS Secrets for certificates or traffic sources, no Helm release checks for background callers. Without auth, Helm release and repository changes are off too, as with `--disable-helm-write`. A signed-in person's own reads still work: their Secrets list and Secret pages are read from Kubernetes as them on each request, and nothing they read is kept. Set by the chart's `rbac.secretAccess`; see [Hardening Radar's permissions](security-hardening.md) |
 | `--disable-local-terminal` | `false` | Disable the host local terminal |
-| `--disable-auto-port-forward` | `false` | Never open a port-forward on Radar's own initiative (metrics, traffic, cost, Argo CD and Agent Substrate). Port-forwards you start still work. See [Automatic port-forwarding](#automatic-port-forwarding) |
+| `--disable-auto-port-forward` | `false` | Never open a port-forward on Radar's own initiative (metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads). Port-forwards you start still work. See [Automatic port-forwarding](#automatic-port-forwarding) |
 | `--debug-image` | `busybox:latest` | Default image for ephemeral debug containers and node debug pods. On a running Pod, **Debug** opens a target container and image chooser. The chooser shows this default. Leave it unchanged or clear the field to use the server setting. If built-in restricted PodSecurity rejects the default pod debug container, Radar retries with a restricted-compatible Linux security context using the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. |
 | `--list-page-size` | `0` (off) | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) at this size. Helps very large clusters that fail to sync; only used when WatchList streaming is unavailable. Try `2000`. |
 | `--context-switch-timeout` | See description | Overrides the target connectivity check (normally 5s, or 11s with a kubeconfig exec credential plugin). Synchronous switches and in-cluster recovery use a 30s initialization deadline by default. Setting this option overrides that deadline too. Widen on high-latency control planes — see [Tuning for slow clusters](#tuning-for-slow-or-high-latency-clusters). Env: `RADAR_CONTEXT_SWITCH_TIMEOUT`. |
@@ -302,6 +302,15 @@ release its cluster access, quit explicitly.
 On Linux and Windows, closing the window always quits. Neither gives Radar
 anything to reopen from — no Dock, and Wails v2 ships no tray icon — so hiding
 there would leave a running process with no way to reach it.
+
+View → Zoom In, Zoom Out and Reset Zoom change the size of the whole app, from
+50% to 200%. Radar Desktop keeps the zoom after a reload, a cluster switch and a
+restart, as a whole percentage in `~/.radar/desktop-zoom`. Reset Zoom (Cmd+0, or
+Ctrl+0 on Linux and Windows) goes back to 100% and deletes the file. On Windows,
+menus and tooltips can open away from their button, or outside the window, after
+any zoom change, including Reset Zoom, until Radar Desktop restarts. After a
+start at a high zoom, the sidebar can also stay icons-only until then. Radar in a browser uses the
+browser's own zoom.
 
 ## Linux desktop rendering
 
@@ -737,7 +746,9 @@ Unsaved edits stay in the dialog when switching Settings tabs. Closing it asks
 before discarding them. If another client changes the active cluster while you
 are editing, Radar freezes the old draft; explicitly discard and reload to edit
 the new cluster. A stale save is rejected rather than applied to a different
-context or merged with a concurrent file edit.
+context or merged with a concurrent file edit. If Radar loses the cluster and
+reconnects to it, the draft stays and can still be saved. The exception is an
+Agent Substrate draft, which has to be discarded and entered again.
 
 #### File editing and refresh
 
@@ -966,6 +977,14 @@ direct route to the `hubble-relay` Service.
 Agent Substrate's API is reached through a port-forward whenever no endpoint is
 saved; there is no direct attempt first. With port-forwarding off, save an endpoint
 in [Settings → Agent Substrate](#agent-substrate-connection).
+
+On a Radar only you can reach, Velero downloads (a run's messages, contents, log and
+volumes) go through a port-forward first when the download link names a Service in the
+cluster (a short name only if it does not exist on your machine), one for each read. If
+that fails, Radar tries the address directly. With port-forwarding off, only the direct
+attempt is made; if that cannot reach the store, set `publicUrl` on the storage location
+(Velero's AWS plugin only; the Azure and GCP plugins refuse it). See
+[Reaching the object store](velero.md#reaching-the-object-store).
 
 Port-forwards you start from the UI, and evidence collection you trigger from the UI
 or an AI agent, still open port-forwards.
@@ -1697,13 +1716,16 @@ output) for plain text. URLs, tokens, and suggested commands remain unstyled.
 ### What Radar sends
 
 Until you connect a cluster to Cloud, Radar makes these outbound requests,
-all to Skyhook, none containing your resources, logs or events:
+none containing your resources, logs or events. They go to Skyhook unless noted:
 
 - **Update check** — to `releases.skyhook.io`, with the Radar version, OS/arch,
   install method, whether it is running locally or in-cluster, and the
   installation timestamp when Radar can determine it. Radar caches the release
   result for one hour. Development builds skip the browser relay and use
   release-only lookups when fetching release metadata.
+  When that host can't be reached, or the newest release has no file for your
+  Radar Desktop install, Radar reads the releases from `api.github.com`.
+  **Update Now** in Radar Desktop downloads from GitHub.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
   current terms shown in it. It names which kind of setup footer the dialog
@@ -1739,9 +1761,8 @@ Disable automatic version checks with `--no-version-check`,
 including Desktop launched from Finder or the Dock. These controls stop both
 automatic release lookups and the in-cluster browser relay. Desktop's Help >
 Check for Updates remains available and makes one fresh lookup when clicked,
-including when automatic checks are disabled. It reports an available update,
-an up-to-date installation or a lookup failure, and leaves the automatic-check
-setting unchanged. `DO_NOT_TRACK` does not
+including when automatic checks are disabled. It reports what it found and
+leaves the automatic-check setting unchanged. `DO_NOT_TRACK` does not
 change version checks; [usage stats](usage-stats.md) are controlled separately.
 
 For Helm deployments, use the chart's existing environment-variable support:

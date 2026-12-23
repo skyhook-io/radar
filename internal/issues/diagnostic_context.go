@@ -260,7 +260,7 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
 				case factKueueAffectedRuns, factNodeFaultAcceleratorPods:
 					b.add(issuesapi.DiagnosticRoleAffected, fact)
-				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning, factKarpenterPinnedPool, factSveltosAffectedClusters, factSveltosConflictOwner:
+				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning, factKarpenterPinnedPool, factSveltosAffectedClusters, factSveltosConflictOwner, factCertificateIssuance:
 					b.add(issuesapi.DiagnosticRoleContext, fact)
 				}
 			}
@@ -1094,10 +1094,21 @@ func symptomNamesSecret(symptom Issue, name string) bool {
 		return true
 	}
 	// Namespaced path form — kubelet's missing-key text `... in Secret <ns>/foo`.
-	if ns := strings.ToLower(symptom.Namespace); ns != "" && strings.Contains(text, "secret "+ns+"/"+n) {
-		return true
+	if ns := strings.ToLower(symptom.Namespace); ns != "" {
+		for _, after := range strings.Split(text, "secret "+ns+"/"+n)[1:] {
+			if !continuesName(after) {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+// continuesName reports whether lowercase text that follows a name makes it
+// part of a longer one: "-backup" does, a full stop at the end doesn't.
+func continuesName(after string) bool {
+	rest := strings.TrimLeft(after, "-.")
+	return rest != "" && (rest[0] >= 'a' && rest[0] <= 'z' || rest[0] >= '0' && rest[0] <= '9')
 }
 
 // symptomMentionsVolume reports whether a scheduling / waiting symptom's text

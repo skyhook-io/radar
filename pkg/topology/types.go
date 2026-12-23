@@ -40,6 +40,7 @@ const (
 	KindInternet                       NodeKind = "Internet"
 	KindIngress                        NodeKind = "Ingress"
 	KindGateway                        NodeKind = "Gateway"
+	KindListenerSet                    NodeKind = "ListenerSet"
 	KindHTTPRoute                      NodeKind = "HTTPRoute"
 	KindGRPCRoute                      NodeKind = "GRPCRoute"
 	KindTCPRoute                       NodeKind = "TCPRoute"

@@ -642,7 +642,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "manage_workload",
 		Description: "Perform operations on a Kubernetes workload (Deployment, StatefulSet, DaemonSet, or Argo Rollout). " +
 			"Supported actions: 'restart' triggers a rolling restart, 'scale' changes the replica count " +
-			"(requires 'replicas' parameter), 'rollback' reverts to a previous revision " +
+			"(requires 'replicas' parameter; scaling a StatefulSet down also deletes the removed pods' PVCs when its " +
+			"persistentVolumeClaimRetentionPolicy.whenScaled is Delete, so check it with get_resource first), 'rollback' reverts to a previous revision " +
 			"(requires 'revision'; enumerate valid numbers with get_resource include=revisions), " +
 			"'pause' holds a Deployment's rollouts until 'resume' (Deployments only; rollback is refused while paused). " +
 			"Use list_resources or get_cluster_overview first to identify the target. " +
@@ -860,6 +861,7 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 				Reason: "no access to nodes (cluster-scoped resource requires explicit RBAC)",
 			})
 		}
+		opts.AllPodsVisible = scopedNamespacesForUser(ctx, nil) == nil
 	default:
 		return nil, nil, fmt.Errorf("unknown kind %q (want pods, workloads, or nodes)", input.Kind)
 	}

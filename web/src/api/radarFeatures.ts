@@ -51,6 +51,8 @@ export const RADAR_FEATURES = {
   // An older Radar serves the route and ignores ?correlate=.
   issueCorrelation: { label: 'Recent changes on an issue', flag: 'issueCorrelation', flagShippedWithEndpoint: true },
   podDebugAccess: { label: 'Pod debug access', flag: 'podDebugAccess', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  podDebugProfiles: { label: 'Permission profiles for Pod debugging', flag: 'podDebugProfiles', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  podDebugStop: { label: 'Stopping debug containers', flag: 'podDebugStop', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   podEnvironment: { label: 'Values from ConfigMaps and Secrets', minimumVersion: 'v1.9.0', flag: 'podEnvironment' },
   policyResource: { label: 'Policy results', minimumVersion: 'v1.10.0', flag: 'policyResource' },
   capacity: { label: 'Capacity views', minimumVersion: 'v1.9.0' },
@@ -77,6 +79,7 @@ export const RADAR_FEATURES = {
   sealedSecretsCert: { label: 'Sealed Secrets sealing certificate', flag: 'sealedSecretsCert', flagShippedWithEndpoint: true },
   workflowStop: { label: 'Argo Workflow stop actions', flag: 'workflowStop', flagShippedWithEndpoint: true },
   workflowTemplateSubmit: { label: 'Argo WorkflowTemplate submissions', flag: 'workflowTemplateSubmit', flagShippedWithEndpoint: true },
+  kedaPause: { label: 'KEDA pause and resume actions', flag: 'kedaPause', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   cnpgProtectionSetup: { label: 'CloudNativePG backup setup', flag: 'cnpgProtectionSetup', flagShippedWithEndpoint: true },
   // Radars from v1.21.0 report these Checks in the workspace without advertising the flag.
   cnpgPostureChecks: { label: 'CloudNativePG backup and availability counts', minimumVersion: 'v1.21.0', flag: 'cnpgPostureChecks' },
@@ -86,6 +89,7 @@ export const RADAR_FEATURES = {
   veleroSchedulePause: { label: 'Pause and resume Velero schedules', flag: 'veleroSchedulePause', flagShippedWithEndpoint: true },
   veleroRunVolumes: { label: 'Velero run volumes', flag: 'veleroRunVolumes', flagShippedWithEndpoint: true },
   veleroRunArtifacts: { label: 'Velero run contents and log', flag: 'veleroRunArtifacts', flagShippedWithEndpoint: true },
+  veleroLogDownload: { label: 'Velero log downloads', flag: 'veleroLogDownload', flagShippedWithEndpoint: true },
   veleroRuns: { label: 'Velero backup and restore lists', flag: 'veleroRuns', flagShippedWithEndpoint: true },
   veleroDeleteBackup: { label: 'Delete a Velero backup', flag: 'veleroDeleteBackup', flagShippedWithEndpoint: true },
   rolloutPromoteGate: { label: 'Promote from the GitOps tree and topology', flag: 'rolloutPromoteGate', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
@@ -132,17 +136,18 @@ export const RADAR_FEATURES = {
   cronJobTriggerJobName: { label: 'Job names for manual CronJob runs', flag: 'cronJobTriggerJobName', flagShippedWithEndpoint: true },
   // Never blocks a control: without it the UI shows no impersonation status.
   constrainedImpersonation: { label: 'Constrained impersonation status notes', flag: 'constrainedImpersonation', flagShippedWithEndpoint: true },
+  managedWorkloadHealth: { label: 'Managed workload health', flag: 'managedWorkloadHealth', flagShippedWithEndpoint: true },
   // Never blocks a control: an older Radar keeps Delete shown, as before.
   resourceDeleteAccess: { label: 'Delete permission checks', flag: 'resourceDeleteAccess', flagShippedWithEndpoint: true },
   // A Radar with the flag answers kev=1 and carries KEV and EPSS in `intel`
   // when Radar Cloud provides them; without Radar Cloud the answers have no
   // `intel`.
   vulnerabilityIntel: { label: 'Known exploited CVEs and EPSS scores', flag: 'vulnerabilityIntel', flagShippedWithEndpoint: true },
-  managedWorkloadHealth: { label: 'Managed workload health', flag: 'managedWorkloadHealth', flagShippedWithEndpoint: true },
   // Never blocks a control: on an older Radar, Node detail omits CPU/Memory
   // Requested rows and marks Accelerator Requested as "Needs newer Radar"
   // rather than fabricating 0 or hitting a 404.
   nodeAllocatedResources: { label: 'Node allocated resources', flag: 'nodeAllocatedResources', flagShippedWithEndpoint: true },
+  topNodesCoverage: { label: 'Requests in the Nodes list', flag: 'topNodesCoverage', flagShippedWithEndpoint: true },
   gpuTelemetry: { label: 'GPU metrics', flag: 'gpuTelemetry', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gpuWorkspace: { label: 'GPUs workspace', flag: 'gpuWorkspace', flagShippedWithEndpoint: true },
   gpuAdvisory: { label: 'GPU efficiency advisories', flag: 'gpuAdvisory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },

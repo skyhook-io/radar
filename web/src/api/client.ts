@@ -36,6 +36,8 @@ import type {
   ClusterChaosContext,
   NamespaceCollection,
   NodeAllocatedResources,
+  NodePodSumCoverage,
+  TopNodeMetrics,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
   WorkloadImageUpdate,
@@ -1076,6 +1078,9 @@ export function useResourceIssues(
   rootObservation?: string,
 ) {
   const clusterScoped = !namespace;
+  // Each of these reads scans the whole cluster, so only a kind that rarely
+  // changes gets one per change.
+  const followsChanges = !clusterScoped || (kind === "persistentvolumes" && !group);
   const pathNs = clusterScoped ? "_" : encodeURIComponent(namespace);
   const params = new URLSearchParams();
   if (group) params.set("group", group);
@@ -1114,7 +1119,7 @@ export function useResourceIssues(
       prior.rootObservation = rootObservation;
       return;
     }
-    if (clusterScoped || !enabled || !kind || !name || query.error instanceof RadarFeatureUnsupportedError ||
+    if (!followsChanges || !enabled || !kind || !name || query.error instanceof RadarFeatureUnsupportedError ||
       rootObservation === undefined || prior.rootObservation === rootObservation) return;
 
     // Keep the rootObservation out of the query key, and bound Compose requests even
@@ -1127,7 +1132,7 @@ export function useResourceIssues(
         refetchType: focusManager.isFocused() ? 'active' : 'none' });
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [identity, rootObservation, enabled, kind, name, clusterScoped, queryClient, query.error, query.dataUpdatedAt, queryKey]);
+  }, [identity, rootObservation, enabled, kind, name, followsChanges, queryClient, query.error, query.dataUpdatedAt, queryKey]);
   return query;
 }
 
@@ -2278,7 +2283,11 @@ export interface VersionInfo {
    * because Radar can't write to its folder. Absent: Update Now works.
    */
   manualUpdate?: 'appimage' | 'package' | 'download';
+  /** A newer release with no file for this desktop install yet. */
+  pendingVersion?: string;
   error?: string;
+  /** Set here, not by the server, on a failed check: whether the last successful one offered an update. */
+  lastOffered?: boolean;
   productHuntLaunch?: { enabled: boolean; url: string; start: string; end: string };
 }
 
@@ -2325,11 +2334,24 @@ export async function triggerDailyUpdateCheck(
   })
 }
 
-function versionCheckQueryOptions(apiBase: string) {
+function keepLastOffer(previous: unknown, next: unknown): VersionInfo {
+  const [before, info] = [previous as VersionInfo | undefined, next as VersionInfo]
+  if (!before || !info.error) return info
+  return { ...info, lastOffered: before.error ? before.lastOffered : before.updateAvailable }
+}
+
+export function versionCheckQueryOptions(apiBase: string) {
   return {
     queryKey: ["version-check", apiBase],
     queryFn: () => fetchJSON<VersionInfo>('/version-check'),
+    structuralSharing: keepLastOffer,
     staleTime: 60 * 60 * 1000, // 1 hour
+    // A visible desktop window finds a pending release's files without a
+    // restart. A failed check can't say whether one is still pending.
+    refetchInterval: (query: { state: { data?: VersionInfo } }) => {
+      const info = query.state.data
+      return info?.installMethod === 'desktop' && (info.pendingVersion || info.error) ? 60 * 60 * 1000 : false as const
+    },
     retry: false, // Don't retry on failure
   };
 }
@@ -2741,9 +2763,9 @@ export interface CloudConnectInfo {
   assurances?: string[]
   notice?: string
   // Free-tier terms as a prose fragment completing "Radar Cloud is ___."
-  // (e.g. "free for 3 clusters"). Separate from assurances: chip copy and
-  // sentence copy have different grammar, and reusing one as the other breaks
-  // whenever either is reworded.
+  // (e.g. "free to start"); the dialog's free-plan line capitalizes it.
+  // Separate from assurances: chip copy and sentence copy have different
+  // grammar, and reusing one as the other breaks whenever either is reworded.
   freeTier?: string
 }
 
@@ -3565,7 +3587,7 @@ export function useResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { cacheScope?: string; pollPendingOwnership?: boolean; apiBase?: string },
+  options?: { cacheScope?: string; pollPendingOwnership?: boolean; refetchInterval?: number | ((resource: T) => number | undefined); apiBase?: string },
 ) {
   const client = useQueryClient();
   const cacheScope = options?.cacheScope;
@@ -3574,7 +3596,15 @@ export function useResourceWithRelationships<T>(
     () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope, apiBase: explicitApiBase }),
     [kind, namespace, name, group, cacheScope, explicitApiBase],
   );
-  const query = useQuery<ResourceWithRelationships<T>>({ ...resourceOptions, refetchIntervalInBackground: false });
+  const query = useQuery<ResourceWithRelationships<T>>({
+    ...resourceOptions,
+    refetchInterval: (query) => {
+      const { data, error } = query.state;
+      const interval = options?.refetchInterval;
+      return goneRecheckInterval(query, isForbiddenError(error) || !data ? undefined : typeof interval === "function" ? interval(data.resource) : interval);
+    },
+    refetchIntervalInBackground: false,
+  });
   const { refetch } = query;
   const poll = options?.pollPendingOwnership;
   const apiBase = explicitApiBase ?? getApiBase();
@@ -4392,13 +4422,12 @@ export interface TopPodMetrics {
   containers?: ContainerResourceMetrics[]
 }
 
-export interface TopNodeMetrics {
-  name: string;
-  cpu: number; // nanocores (usage)
-  memory: number; // bytes (usage)
-  podCount: number; // pods scheduled on this node
-  cpuAllocatable: number; // nanocores
-  memoryAllocatable: number; // bytes
+/** Usage per node, and how complete its Pod counts and requests are (absent unless asked for with podSums, and from an older Radar). */
+export interface TopNodes {
+  nodes: TopNodeMetrics[];
+  sumCoverage?: NodePodSumCoverage;
+  /** Why the user may not read nodes. */
+  refused?: string;
 }
 
 // Fetch bulk metrics for pods (for CPU/Memory columns in resource table)
@@ -4421,11 +4450,35 @@ export function useTopPodMetrics(options?: {
   });
 }
 
-// Fetch bulk metrics for all nodes (for CPU/Memory columns in resource table)
-export function useTopNodeMetrics(options?: { enabled?: boolean }) {
-  return useQuery<TopNodeMetrics[]>({
-    queryKey: ["top-node-metrics"],
-    queryFn: () => fetchJSON("/metrics/top/nodes"),
+type TopNodesBody = TopNodeMetrics[] | ({ nodes: TopNodeMetrics[] } & NodePodSumCoverage);
+
+/** A Radar that predates coverage=1 ignores it and answers with a bare array. */
+function topNodesFrom(body: TopNodesBody): TopNodes {
+  if (Array.isArray(body)) return { nodes: body };
+  return {
+    nodes: body.nodes,
+    sumCoverage: { certainty: body.certainty, podCoverage: body.podCoverage },
+  };
+}
+
+// Fetch bulk metrics for all nodes (for CPU/Memory columns in resource table).
+// podSums adds what each node's Pods request, which costs the server a pass over
+// every Pod's requests: ask only where it is shown.
+export function useTopNodeMetrics(options?: { enabled?: boolean; podSums?: boolean }) {
+  const podSums = options?.podSums ?? false;
+  return useQuery<TopNodes>({
+    queryKey: ["top-node-metrics", podSums],
+    queryFn: async () => {
+      try {
+        return topNodesFrom(
+          await fetchJSON<TopNodesBody>(`/metrics/top/nodes${podSums ? "?coverage=1" : ""}`),
+        );
+      } catch (error) {
+        // An answer, not an error: an error would keep figures this user may no longer read.
+        if (isForbiddenError(error)) return { nodes: [], refused: (error as Error).message };
+        throw error;
+      }
+    },
     enabled: options?.enabled ?? true,
     staleTime: 25000,
     refetchInterval: 30000,
@@ -5191,7 +5244,7 @@ export interface AvailablePort {
   protocol: string;
   containerName?: string;
   name?: string;
-  scheme?: "http" | "https";
+  scheme?: "http" | "https" | "tcp";
 }
 
 export function useAvailablePorts(

@@ -15,10 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
-	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/search"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -54,20 +52,18 @@ func (s *Server) handleManagedHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	conn := k8s.BoundOrCurrent(ctx)
-	cache, dynamic := readCache(conn), conn.DynamicResourceCache()
+	cache := readCache(conn)
 	provider := search.NewCacheProviderFor(conn)
 	if cache == nil || provider == nil {
 		s.writeNotConnected(w)
 		return
 	}
-	session := readSessionGeneration(ctx, conn)
 	// All kinds share one budget. A caller limited to many namespaces can get gaps on a cold
 	// permission cache; cached decisions are free, so later reads fill them.
-	r = withRequestAccessBudget(r, readscope.NewAccessBudget(readscope.MaxAccessChecks))
-	readAuth := s.callerReadAuth(r)
-	selection, code := readAuth.selectNamespaces(ctx, conn, cache, nil)
+	access := s.computeSearchKindRBAC(r, nil)
+	selection, code := s.requestNamespaceSelection(r, cache, nil)
 	coverage := resourceapi.SearchCoverage{Status: resourceapi.CoverageComplete, NarrowedBy: selection.NarrowedBy}
-	read := managedHealthRead{cache: cache, auth: readAuth, request: r, now: time.Now().UTC(), coverage: &coverage, childAccess: map[managedChildAccess]readreason.Code{}}
+	read := managedHealthRead{cache: cache, provider: provider, access: access, now: time.Now().UTC(), coverage: &coverage, childAccess: map[managedChildAccess]readreason.Code{}}
 	var candidates []managedHealthCandidate
 	if code != "" {
 		read.gap(managedHealthKind{}, code)
@@ -100,39 +96,27 @@ func (s *Server) handleManagedHealth(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 		}
-		namespaces := selection.Namespaces
-		if auth.UserFromContext(ctx) != nil {
-			if namespaces == nil {
-				allowed, checked := s.canReadDecision(r, k.group, k.resource, "", "list")
-				if !allowed {
-					if !checked {
-						read.gap(k, readreason.UserPermissionCheckFailed)
-						continue
-					}
-					namespaces = slices.Concat(namespaceNamesInCache(cache), cache.KindNamespaces(k.resource))
-					if len(namespaces) == 0 {
-						read.gap(k, readreason.UserForbidden)
-						continue
-					}
-					namespaces = slices.Compact(slices.Sorted(slices.Values(namespaces)))
-					if !slices.Contains(coverage.NarrowedBy, resourceapi.NarrowedByUserAccess) {
-						coverage.NarrowedBy = append(coverage.NarrowedBy, resourceapi.NarrowedByUserAccess)
-					}
+		namespaces, denied, unchecked := access(selection.Namespaces, k.group, k.resource)
+		// nil means every namespace, so it is only valid with a whole-cluster grant.
+		all := selection.Namespaces == nil && len(denied)+len(unchecked) == 0
+		if selection.Namespaces == nil && len(denied) > 0 {
+			readable := slices.Concat(namespaceNamesInCache(cache), cache.KindNamespaces(k.resource))
+			if len(readable) > 0 {
+				readable = slices.Compact(slices.Sorted(slices.Values(readable)))
+				namespaces, denied, unchecked = access(readable, k.group, k.resource)
+				if !slices.Contains(coverage.NarrowedBy, resourceapi.NarrowedByUserAccess) {
+					coverage.NarrowedBy = append(coverage.NarrowedBy, resourceapi.NarrowedByUserAccess)
 				}
 			}
-			if namespaces != nil {
-				allowed, denied, unchecked := readAuth.clusterFirstAccess(ctx, k.group, k.resource, "list", namespaces)
-				if len(denied) > 0 {
-					read.gap(k, readreason.UserForbidden)
-				}
-				if len(unchecked) > 0 {
-					read.gap(k, readreason.UserPermissionCheckFailed)
-				}
-				if len(allowed) == 0 {
-					continue
-				}
-				namespaces = allowed
-			}
+		}
+		if len(denied) > 0 {
+			read.gap(k, readreason.UserForbidden)
+		}
+		if len(unchecked) > 0 {
+			read.gap(k, readreason.UserPermissionCheckFailed)
+		}
+		if !all && len(namespaces) == 0 {
+			continue
 		}
 		if k.kind == "Rollout" {
 			for _, p := range read.partitions(provider.PlanDynamic(gvr, namespaces, false)) {
@@ -170,6 +154,9 @@ func (s *Server) handleManagedHealth(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return
+	}
 	parents := make(map[managedController]bool, len(candidates))
 	for _, c := range candidates {
 		parents[managedController{c.obj.GetNamespace(), c.obj.GetUID(), c.workload.Ref.Kind, c.workload.Ref.Group}] = true
@@ -183,11 +170,11 @@ func (s *Server) handleManagedHealth(w http.ResponseWriter, r *http.Request) {
 		if owner != nil && owner.UID != "" && parents[managedController{c.obj.GetNamespace(), owner.UID, owner.Kind, resourceid.GroupFromAPIVersion(owner.APIVersion)}] {
 			continue
 		}
-		c.workload.Grade = read.grade(c.obj, c.workload.Ref.Kind)
+		c.workload.Grade, c.workload.PodsNotRead = read.grade(c.obj)
 		workloads = append(workloads, c.workload)
 	}
 	body, err := packManagedHealth(health.ManagedHealthResponse{Rollups: health.GroupManagedHealth(workloads), Coverage: coverage, ObservedAt: read.now})
-	if !provider.Current() || !sveltosCacheUnchanged(conn, cache, dynamic) || !sveltosAdmissionUnchanged(ctx, conn, session) {
+	if !provider.Current() {
 		s.writeCollectionFailure(w, "managed workload health", errReadHandlesChanged)
 		return
 	}
@@ -220,8 +207,8 @@ type managedChildAccess struct {
 
 type managedHealthRead struct {
 	cache       *k8s.ResourceCache
-	auth        CallerReadAuth
-	request     *http.Request
+	provider    *search.CacheProvider
+	access      func(namespaces []string, group, resource string) (allowed, denied, unchecked []string)
 	now         time.Time
 	coverage    *resourceapi.SearchCoverage
 	childAccess map[managedChildAccess]readreason.Code
@@ -250,12 +237,12 @@ func (r *managedHealthRead) gap(kind managedHealthKind, code readreason.Code) {
 	r.coverage.Gaps = append(r.coverage.Gaps, gap)
 }
 
-func managedChildren[T metav1.Object](r *managedHealthRead, child managedHealthKind, parent metav1.Object, parentKind string, complete *bool) []T {
+func managedChildren[T metav1.Object](r *managedHealthRead, child managedHealthKind, parent metav1.Object, complete *bool) []T {
 	ns := parent.GetNamespace()
 	key := managedChildAccess{ns, child}
 	code, checked := r.childAccess[key]
-	if !checked && auth.UserFromContext(r.request.Context()) != nil {
-		allowed, denied, _ := r.auth.clusterFirstAccess(r.request.Context(), child.group, child.resource, "list", []string{ns})
+	if !checked {
+		allowed, denied, _ := r.access([]string{ns}, child.group, child.resource)
 		switch {
 		case len(allowed) > 0:
 		case len(denied) > 0:
@@ -272,62 +259,75 @@ func managedChildren[T metav1.Object](r *managedHealthRead, child managedHealthK
 	}
 	items, ok := r.cache.ReadableDependents(child.resource, []string{ns}, string(parent.GetUID()))
 	if !ok {
-		r.gap(child, readreason.KindSyncPending)
+		code := readreason.KindSyncPending
+		for _, p := range r.provider.PlanTyped(child.resource, []string{ns}).Partitions {
+			if p.Verdict.State != readplan.Readable {
+				code = p.Verdict.Code
+			}
+		}
+		r.gap(child, code)
 		*complete = false
 		return nil
 	}
 	var children []T
 	for _, obj := range items {
-		if child, ok := obj.(T); ok && health.IsControlledBy(child, parent.GetUID(), parentKind) {
+		if child, ok := obj.(T); ok && metav1.IsControlledBy(child, parent) {
 			children = append(children, child)
 		}
 	}
 	return children
 }
 
-func (r *managedHealthRead) grade(obj metav1.Object, kind string) health.WorkloadGrade {
-	if obj.GetUID() == "" {
-		return health.GradeWorkloadWithPods(obj, nil, r.now)
-	}
+func (r *managedHealthRead) grade(obj metav1.Object) (grade health.WorkloadGrade, podsNotRead bool) {
 	complete := true
-	podsOf := func(parent metav1.Object, kind string) []*corev1.Pod {
-		return managedChildren[*corev1.Pod](r, managedHealthKind{"Pod", "", "pods"}, parent, kind, &complete)
+	podsOf := func(parent metav1.Object) []*corev1.Pod {
+		return managedChildren[*corev1.Pod](r, managedHealthKind{"Pod", "", "pods"}, parent, &complete)
 	}
 	if cj, ok := obj.(*batchv1.CronJob); ok {
-		jobs := health.ActiveOrLatestJobsForCronJob(cj, managedChildren[*batchv1.Job](r, managedHealthKind{"Job", "batch", "jobs"}, cj, kind, &complete))
+		jobs := health.ActiveOrLatestJobsForCronJob(cj, managedChildren[*batchv1.Job](r, managedHealthKind{"Job", "batch", "jobs"}, cj, &complete))
 		pods := make(map[types.UID][]*corev1.Pod, len(jobs))
 		for _, job := range jobs {
-			if grade := health.Workload(job, r.now); grade.Reason != "Completed" {
-				pods[job.UID] = podsOf(job, "Job")
+			skipped := cj.Spec.Suspend != nil && *cj.Spec.Suspend && job.Status.Active == 0
+			if grade := health.Workload(job, r.now); !skipped && grade.Reason != "Completed" {
+				pods[job.UID] = podsOf(job)
 			}
 		}
-		if complete {
-			return health.GradeCronJobWithJobs(cj, jobs, pods, r.now)
-		}
-		return health.GradeWorkloadWithPods(cj, nil, r.now)
+		return health.GradeCronJobWithJobs(cj, jobs, pods, r.now), !complete
+	}
+	if grade := health.GradeWorkloadWithPods(obj, nil, r.now); grade.Reason == "ScaledToZero" {
+		return grade, false
 	}
 	var pods []*corev1.Pod
 	switch o := obj.(type) {
 	case *appsv1.Deployment, *unstructured.Unstructured:
-		rs := managedChildren[*appsv1.ReplicaSet](r, managedHealthKind{"ReplicaSet", "apps", "replicasets"}, obj, kind, &complete)
+		// A set scaled to zero still owns the Pods a rollout is waiting on to stop.
+		rollingOut := health.WorkloadRollout(obj).Active
+		rs := managedChildren[*appsv1.ReplicaSet](r, managedHealthKind{"ReplicaSet", "apps", "replicasets"}, obj, &complete)
 		for _, owner := range rs {
-			if owner == nil || owner.DeletionTimestamp != nil || !health.IsControlledBy(owner, obj.GetUID(), kind) ||
-				(owner.Spec.Replicas != nil && *owner.Spec.Replicas <= 0) {
+			if owner == nil || owner.DeletionTimestamp != nil {
 				continue
 			}
-			pods = append(pods, podsOf(owner, "ReplicaSet")...)
+			scaledDown := owner.Spec.Replicas != nil && *owner.Spec.Replicas <= 0
+			if scaledDown && !rollingOut {
+				continue
+			}
+			for _, pod := range podsOf(owner) {
+				if !scaledDown || pod.DeletionTimestamp != nil {
+					pods = append(pods, pod)
+				}
+			}
 		}
 	case *batchv1.Job:
 		if grade := health.Workload(o, r.now); grade.Reason != "Completed" {
-			pods = podsOf(o, kind)
+			pods = podsOf(o)
 		}
 	default:
-		pods = podsOf(obj, kind)
+		pods = podsOf(obj)
 	}
 	if !complete {
 		pods = nil
 	}
-	return health.GradeWorkloadWithPods(obj, pods, r.now)
+	return health.GradeWorkloadWithPods(obj, pods, r.now), !complete
 }
 
 func packManagedHealth(response health.ManagedHealthResponse) ([]byte, error) {

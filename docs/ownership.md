@@ -140,7 +140,7 @@ The families so far:
 | `IngressBackends` | Ingresses → their default and rule backend Services | `families.go` |
 | `RolloutServices` | Argo Rollouts → the canary, stable, active and preview Services their strategy names | `families.go` |
 | `CertificateSecrets` | cert-manager Certificates → the Secret they write | `families.go` |
-| `GatewayParents` | Gateway API routes (HTTP, GRPC, TCP, TLS, UDP) → the Gateways their parentRefs attach to, in any namespace | `families.go` |
+| `GatewayParents` | Gateway API routes (HTTP, GRPC, TCP, TLS, UDP) → the Gateways and ListenerSets their parentRefs name, and ListenerSets → their Gateway, in any namespace. Related Resources also joins the two steps, so a route lists its ListenerSet's Gateway and a Gateway the routes attached through its ListenerSets, whether or not the controller accepted them; a ListenerSet the caller can't read isn't followed | `families.go` |
 | `GatewayBackends` | Gateway API routes → the Services their rules send traffic to, in any namespace, whether or not a ReferenceGrant permits it | `families.go` |
 | `GatewayClasses` | Gateways → the GatewayClass they name | `families.go` |
 | `CertManagerIssuers` | cert-manager Certificates, CertificateRequests, ACME Orders and Challenges → the Issuer or ClusterIssuer their `issuerRef` names (external issuers aren't followed) | `families.go` |

@@ -215,6 +215,8 @@ Two things still hold on a shared listener without authentication:
 2. **Radar grants no more than its Kubernetes identity.** It gives no access to
    the machine or process it runs in:
    - Agent Substrate API reads are off: without sign-in, Radar cannot tell who is asking, and it never lends its own access;
+   - renewing a cert-manager Certificate is off: anyone who reaches Radar could use up a certificate authority's rate limit;
+   - Velero downloads open no port-forward to a store inside the cluster;
    - the host local terminal is unavailable;
    - profiling is off unless `RADAR_PPROF` turns it on;
    - in a cluster, integration settings are set by the operator (Helm values or
@@ -223,6 +225,16 @@ Two things still hold on a shared listener without authentication:
      configured for;
    - connecting the cluster to Radar Cloud, which outlasts the request, needs an
      explicit acknowledgement.
+
+**Pod Debug** needs `create pods/exec` and `update pods/ephemeralcontainers`.
+The chart's default values don't give them to Radar's ServiceAccount; binding
+them, or `rbac.helm: true`, does, and a kubeconfig identity may already have
+them. Everyone who reaches Radar can then start a debug container, with the
+Automatic or Restricted profile only: Radar refuses General here, since in a Pod
+with `hostPID` it can read the node's files and trace its processes. Everyone
+who can open a terminal in a running debug container can also stop it, whoever
+started it. Radar refuses to start node debug here too. `--disable-exec` turns
+all of this off. Removing a node debug Pod works in every case.
 
 **Before turning sign-in off**, or disconnecting a release from Radar Cloud,
 check two Helm values. With sign-in and Radar Cloud off, everyone who reaches
@@ -752,6 +764,7 @@ With sign-in on, Radar acts as each user, so by default it can do anything any u
 - Allowing workload changes in a namespace means allowing code to run there, as any service account in that namespace.
 - Patch also creates missing objects through server-side apply, so `operate` and `edit` can create the types they may change.
 - GitOps objects act with the controller's power. An Argo CD Application or Flux object that `operate` or `edit` may change in a namespace, including team namespaces under Argo CD apps-in-any-namespace or Flux tenants, deploys with the controller's account, cluster-admin by default. Lock the controller down to change that: Flux's multi-tenancy flags such as `--no-cross-namespace-refs` and `--default-service-account`, or Argo CD AppProjects that limit sources, destinations and kinds. `operate` in Argo CD's own namespace can also change Argo CD's workloads, so treat it as Argo CD's full power.
+- External Secrets objects act with the operator's access to your secret provider. Whoever may change an ExternalSecret or PushSecret in a namespace, through `operate` or `edit`, can bring into it, or write, whatever the stores available there reach. The chart value `rbac.crdGroups.externalSecrets: false` keeps both out of the ceiling.
 - Permissions granted to Radar's ServiceAccount outside the chart can undo the ceiling. A leftover plain `impersonate` grant bypasses it entirely.
 - It doesn't limit *who* Radar can act as. [User-token mode](#user-token-mode) does that.
 - Velero backup details need `operate` in Velero's namespace: they come from download requests, and a download request can also fetch the whole backup, Secrets included. See "Example: Velero backups" in the chart README's constrained impersonation section.

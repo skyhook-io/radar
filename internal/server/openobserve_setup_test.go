@@ -192,7 +192,7 @@ func TestOpenObserveSetupSavesAndNeverReturnsTheToken(t *testing.T) {
 	s := setupOpenObserveTest(t)
 	srv := oofake.Start(t, &oofake.Server{IDs: map[string]string{ooSetupUID: "dev"}})
 
-	w := ooRequest(s, http.MethodPost, "/api/integrations/openobserve/setup", `{"baseUrl":"`+srv.URL+`","org":"default","user":"sa@example.com","token":"oo-secret"}`)
+	w := ooRequest(s, http.MethodPost, "/api/integrations/openobserve/setup", `{"baseUrl":"`+srv.URL+`","org":"default","user":"sa@example.com","token":"oo-secret","clusterUid":"`+ooSetupUID+`"}`)
 	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "oo-secret") {
 		t.Fatalf("POST = %d %s", w.Code, w.Body.String())
 	}
@@ -213,7 +213,7 @@ func TestOpenObserveSetupSavesAndNeverReturnsTheToken(t *testing.T) {
 	}
 
 	failing := oofake.Start(t, &oofake.Server{FailStatus: http.StatusUnauthorized, FailBody: "no such user oo-secret-2"})
-	w = ooRequest(s, http.MethodPost, "/api/integrations/openobserve/setup", `{"baseUrl":"`+failing.URL+`","user":"sa@example.com","token":"oo-secret-2"}`)
+	w = ooRequest(s, http.MethodPost, "/api/integrations/openobserve/setup", `{"baseUrl":"`+failing.URL+`","user":"sa@example.com","token":"oo-secret-2","clusterUid":"`+ooSetupUID+`"}`)
 	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "oo-secret-2") || !strings.Contains(w.Body.String(), "OpenObserve rejected the login") {
 		t.Fatalf("failed login = %d %s", w.Code, w.Body.String())
 	}
@@ -234,12 +234,12 @@ func TestOpenObserveSetupResaveRebuildsMetrics(t *testing.T) {
 	s := setupOpenObserveTest(t)
 	backend := oofake.Start(t, &oofake.Server{IDs: map[string]string{ooSetupUID: "dev"}})
 	const path = "/api/integrations/openobserve/setup"
-	if w := ooRequest(s, http.MethodPost, path, `{"baseUrl":"`+backend.URL+`","org":"default","user":"test","token":"oo-token"}`); w.Code != http.StatusOK {
+	if w := ooRequest(s, http.MethodPost, path, `{"baseUrl":"`+backend.URL+`","org":"default","user":"test","token":"oo-token","clusterUid":"`+ooSetupUID+`"}`); w.Code != http.StatusOK {
 		t.Fatalf("initial setup = %d %s", w.Code, w.Body.String())
 	}
 	before := currentTestIntegrations()
 	saved := config.Load().OpenObserve
-	if w := ooRequest(s, http.MethodPost, path, `{"useSaved":true}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"outcome":"saved"`) {
+	if w := ooRequest(s, http.MethodPost, path, `{"useSaved":true,"clusterUid":"`+ooSetupUID+`"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"outcome":"saved"`) {
 		t.Fatalf("re-save = %d %s", w.Code, w.Body.String())
 	}
 	if !reflect.DeepEqual(saved, config.Load().OpenObserve) {
@@ -268,7 +268,7 @@ func TestOpenObserveWaitsOutAContextSwitch(t *testing.T) {
 	if v := decodeOOView(t, ooRequest(s, http.MethodGet, "/api/integrations/openobserve", "")); !strings.Contains(v.Cluster.Error, "is changing") || v.Cluster.UID != "" {
 		t.Fatalf("view during a switch = %+v", v.Cluster)
 	}
-	if w := ooRequest(s, http.MethodPost, "/api/integrations/openobserve/setup", `{"baseUrl":"https://oo.example.com","user":"sa@example.com","token":"new"}`); w.Code != http.StatusConflict {
+	if w := ooRequest(s, http.MethodPost, "/api/integrations/openobserve/setup", `{"baseUrl":"https://oo.example.com","user":"sa@example.com","token":"new","clusterUid":"`+ooSetupUID+`"}`); w.Code != http.StatusConflict {
 		t.Fatalf("setup during a switch = %d %s", w.Code, w.Body.String())
 	}
 	if w := ooRequest(s, http.MethodDelete, "/api/integrations/openobserve/cluster", ""); w.Code != http.StatusConflict {
@@ -300,6 +300,13 @@ func TestOpenObserveWritesRefuseAClusterThePageDidNotShow(t *testing.T) {
 	w = ooRequest(s, http.MethodPost, "/api/integrations/openobserve/setup", `{"useSaved":true,"clusterUid":"another-cluster"}`)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("setup for another cluster = %d %s", w.Code, w.Body.String())
+	}
+	w = ooRequest(s, http.MethodPost, "/api/integrations/openobserve/setup", `{"baseUrl":"https://other.example.com","user":"sa@example.com","token":"new"}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "which cluster") {
+		t.Fatalf("setup without a cluster = %d %s", w.Code, w.Body.String())
+	}
+	if got := config.Load().OpenObserve; got == nil || got.BaseURL != entry.BaseURL {
+		t.Fatalf("a refused setup changed the saved connection: %+v", got)
 	}
 
 	w = httptest.NewRecorder()

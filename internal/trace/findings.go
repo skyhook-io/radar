@@ -280,6 +280,8 @@ func reproducerForRef(ref ResourceRef) string {
 		return fmt.Sprintf("kubectl get httproute %s%s -o jsonpath='{.status.parents}'", ref.Name, ns)
 	case "GRPCRoute":
 		return fmt.Sprintf("kubectl get grpcroute %s%s -o jsonpath='{.status.parents}'", ref.Name, ns)
+	case "ListenerSet":
+		return fmt.Sprintf("kubectl get listenerset.gateway.networking.k8s.io %s%s -o yaml", ref.Name, ns)
 	case "Gateway":
 		return fmt.Sprintf("kubectl get gateway.gateway.networking.k8s.io %s%s -o yaml", ref.Name, ns)
 	}

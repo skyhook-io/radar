@@ -1,4 +1,4 @@
-import { WithTooltip } from '../ui/Tooltip'
+import { openTooltipOnKeyboardFocusOnly, WithTooltip } from '../ui/Tooltip'
 
 /**
  * How exactly a value is known. A value read only in part is a lower bound,
@@ -27,6 +27,7 @@ export function CertaintyGlyph({ certainty, title }: { certainty: Certainty; tit
         tabIndex={0}
         role="note"
         aria-label={title ?? certaintyValueLabel(certainty)}
+        onFocus={openTooltipOnKeyboardFocusOnly}
         className="cursor-help rounded border border-theme-border-light px-1 font-mono text-[10px] leading-tight text-theme-text-tertiary focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500"
       >
         {certaintyGlyph(certainty)}

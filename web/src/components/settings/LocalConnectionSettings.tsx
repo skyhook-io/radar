@@ -39,6 +39,10 @@ interface Target {
   operationGeneration: number
   identity: TargetIdentity
 }
+// Reconnecting to a cluster changes its target's generations, not the cluster.
+// A part Radar could not read is empty, which says nothing about the cluster.
+export const isOtherCluster = (from: Target, to: Target) =>
+  (['binding', 'fingerprint'] as const).some((part) => from[part] && to[part] && from[part] !== to[part])
 export interface StoredConnection {
   revision: string
   binding: string
@@ -301,21 +305,35 @@ export function LocalConnectionSettings({
     }
   }, [busy, pending, task])
   useEffect(() => {
-    if (
-      !dirty &&
-      task === 'main' &&
-      profiles[kind].revision !== snapshot[kind].revision
-    ) {
+    // While the saved settings are unchanged, a draft started from them can be
+    // saved through the newest connection to the same cluster.
+    const { target, revision } = profiles[kind]
+    const from = snapshot[kind].target
+    const reconnected =
+      revision === snapshot[kind].revision &&
+      !!target.fingerprint &&
+      !isOtherCluster(from, target) &&
+      (['fingerprint', 'clientGeneration', 'operationGeneration'] as const).some((part) => target[part] !== from[part])
+    // An earlier refusal told the user to discard this draft, or a warning to connect.
+    if (reconnected) {
+      setError('')
+      setMessage('')
+    }
+    // Confirming applies to the settings the user was shown.
+    if (!dirty && !pending && task === 'main' && (reconnected || revision !== snapshot[kind].revision)) {
       setSnapshot(profiles)
       resetDraft(profiles[kind])
-    } else if (
+      return
+    }
+    if (
+      reconnected ||
       (Object.keys(profiles) as IntegrationKind[]).some(
         (k) => k !== kind && profiles[k] !== snapshot[k]
       )
     ) {
-      setSnapshot({ ...profiles, [kind]: snapshot[kind] })
+      setSnapshot(reconnected ? profiles : { ...profiles, [kind]: snapshot[kind] })
     }
-  }, [profiles, snapshot, kind, dirty, task])
+  }, [profiles, snapshot, kind, dirty, pending, task])
   const leaveTask = () => {
     restoreTriggerFocus.current = true
     setConfirmBack(false)
@@ -573,7 +591,7 @@ export function LocalConnectionSettings({
     setInsecureTls(source.insecureTls)
     if (kind === 'cost') {
       setMode('kubecost')
-      setClusterId(profile.state === 'target_changed' ? '' : profile.clusterId)
+      setClusterId(profile.state === 'target_changed' || !profile.target.fingerprint ? '' : profile.clusterId)
     }
     setDiscoveryDraft(false)
     setCredentialDirty(false)

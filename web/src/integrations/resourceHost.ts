@@ -15,7 +15,8 @@ export interface KindListProps {
   inspected: SelectedResource | null
   onInspect: (resource: SelectedResource) => void
   onClearNamespaces: () => void
-  onCreate: (kind: HostKind, initialYaml?: string) => void
+  /** `namespace` overrides the viewed namespace, for kinds that live where their operator reads them. */
+  onCreate: (kind: HostKind, namespace?: string) => void
 }
 export interface KindListContribution {
   kind: HostKind

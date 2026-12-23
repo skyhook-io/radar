@@ -130,3 +130,20 @@ describe('off-cluster Sveltos claim', () => {
     expect(html).toContain('Managed by Sveltos ClusterProfile baseline on mgmt')
   })
 })
+
+describe('workload external links', () => {
+  const annotations = { 'link.argocd.argoproj.io/dashboard': 'Grafana|https://grafana.example.com/d/1' }
+  it.each([
+    ['page', true],
+    ['drawer', false],
+  ])('shows them once in the Deployment %s', (_, expanded) => {
+    const html = renderToStaticMarkup(<WorkloadView kind="deployments" group="apps" namespace="demo" name="web" onBack={() => {}} resource={{ ...workload, metadata: { ...workload.metadata, annotations } }} expanded={expanded} />)
+    expect(html.match(/href="https:\/\/grafana\.example\.com\/d\/1"/g)).toHaveLength(1)
+  })
+
+  it('shows them once on a Job page whose host brings no overview of its own', () => {
+    const job = { apiVersion: 'batch/v1', kind: 'Job', metadata: { name: 'web', namespace: 'demo', annotations }, spec: { template: workload.spec.template }, status: {} }
+    const html = renderToStaticMarkup(<WorkloadView kind="jobs" group="batch" namespace="demo" name="web" onBack={() => {}} resource={job} expanded />)
+    expect(html.match(/href="https:\/\/grafana\.example\.com\/d\/1"/g)).toHaveLength(1)
+  })
+})

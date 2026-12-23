@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -23,12 +25,28 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
+func newManagedHealthAuthServer(t *testing.T) *Server {
+	t.Helper()
+	srv := New(Config{AuthConfig: auth.Config{Mode: "proxy", Secret: "test-secret", UserHeader: "X-Forwarded-User", GroupsHeader: "X-Forwarded-Groups"}})
+	t.Cleanup(srv.Stop)
+	return srv
+}
+
+func getManagedHealth(handler http.Handler, user, secFetchSite string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/managed-health", nil)
+	if user != "" {
+		req.Header.Set("X-Forwarded-User", user)
+	}
+	req.Header.Set("Sec-Fetch-Site", secFetchSite)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	return w
+}
+
 func TestManagedHealth(t *testing.T) {
 	const ns = "health-canary"
 	web := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns, UID: "web", Annotations: map[string]string{
-			"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "health-canary",
-			"projectsveltos.io/cluster": "sveltos/fleet/spoke-b", "projectsveltos.io/deploymenttype": "Remote",
 			"meta.helm.sh/release-namespace": ns, "meta.helm.sh/release-name": "web",
 		}},
 		Spec:   appsv1.DeploymentSpec{Replicas: new(int32(1))},
@@ -46,28 +64,35 @@ func TestManagedHealth(t *testing.T) {
 			Name: "web", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
 		}}},
 	}
-	unknownCluster := web.DeepCopy()
-	unknownCluster.Name, unknownCluster.UID = "other", "other"
-	delete(unknownCluster.Annotations, "projectsveltos.io/cluster")
-	delete(unknownCluster.Annotations, "meta.helm.sh/release-name")
+	other := web.DeepCopy()
+	other.Name, other.UID = "other", "other"
+	other.Annotations["meta.helm.sh/release-name"] = "other"
+	unmanaged := web.DeepCopy()
+	unmanaged.Name, unmanaged.UID, unmanaged.Annotations = "unmanaged", "unmanaged", nil
+	noCluster := web.DeepCopy()
+	noCluster.Name, noCluster.UID = "no-cluster", "no-cluster"
+	noCluster.Annotations = map[string]string{"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "baseline"}
+	for key, value := range map[string]string{"owner-kind": "ClusterProfile", "owner-name": "baseline", "cluster": "sveltos/fleet/spoke-b", "deploymenttype": "Remote"} {
+		web.Annotations["projectsveltos.io/"+key] = value
+	}
 	hidden := web.DeepCopy()
 	hidden.Name, hidden.Namespace, hidden.UID = "hidden-workload", "hidden-ns", "hidden-workload"
-	useTestResourceCache(t, fake.NewClientset(append(testNamespaces(ns, hidden.Namespace), web, rs, pod, unknownCluster, hidden)...))
-	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources())
+	useTestResourceCache(t, fake.NewClientset(append(testNamespaces(ns, hidden.Namespace), web, rs, pod, other, unmanaged, noCluster, hidden)...))
+	seedSyncedCNPGWorkspace(t, nil)
 	t.Cleanup(k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected}))
 
-	srv := newProxyAuthServer(t)
+	srv := newManagedHealthAuthServer(t)
 	handler := srv.Handler()
 	for _, tt := range []struct {
 		name, denied string
 		rollups      int
-		webLevel     health.FleetLevel
+		webLevel     health.Level
 		wantGap      string
 	}{
 		{"denied kind", "deployments", 0, "", "Deployment"},
-		{"denied namespace", "", 2, health.FleetDegraded, ""},
-		{"unreadable replica sets", "replicasets", 2, health.FleetHealthy, "ReplicaSet"},
-		{"unreadable pods", "pods", 2, health.FleetHealthy, "Pod"},
+		{"denied namespace", "", 3, health.LevelDegraded, ""},
+		{"unreadable replica sets", "replicasets", 3, health.LevelHealthy, "ReplicaSet"},
+		{"unreadable pods", "pods", 3, health.LevelHealthy, "Pod"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &auth.UserPermissions{AllowedNamespaces: []string{ns}}
@@ -78,7 +103,7 @@ func TestManagedHealth(t *testing.T) {
 				allow(p, kind.group, kind.resource, hidden.Namespace, false)
 			}
 			srv.seedUserPerms(tt.name, nil, p)
-			w := serveSveltosGet(handler, "/api/workloads/managed-health", tt.name, "", "same-origin")
+			w := getManagedHealth(handler, tt.name, "same-origin")
 			var got health.ManagedHealthResponse
 			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
 				t.Fatalf("GET managed-health = %d %s", w.Code, w.Body)
@@ -100,17 +125,57 @@ func TestManagedHealth(t *testing.T) {
 			if tt.rollups == 0 {
 				return
 			}
-			legacy, dual := got.Rollups[0], got.Rollups[1]
-			if tt.webLevel == health.FleetDegraded && (dual.Worst == nil || dual.Worst.Name != "web") {
+			healthy, sveltosOnly, graded := got.Rollups[0], got.Rollups[1], got.Rollups[2]
+			if tt.webLevel == health.LevelDegraded && (graded.Worst == nil || graded.Worst.Name != "web") {
 				t.Fatalf("expected web as the worst workload: %s", w.Body)
 			}
-			if legacy.Owners.Sveltos.OwnerName != "health-canary" || legacy.Owners.Sveltos.RegisteredCluster != "" || legacy.Checked != 1 ||
-				dual.Owners.Sveltos.RegisteredCluster != "sveltos/fleet/spoke-b" || dual.Owners.Sveltos.DeploymentType != "Remote" ||
-				dual.Owners.Helm.ReleaseNamespace != ns || dual.Owners.Helm.ReleaseName != "web" ||
-				dual.Checked != 1 || dual.Level != tt.webLevel {
-				t.Fatalf("unexpected legacy or dual-stamped rollup: %s", w.Body)
+			if healthy.Owners.Helm.ReleaseName != "other" || healthy.Graded != 1 || healthy.Level != health.LevelHealthy ||
+				sveltosOnly.Owners != (health.ManagedOwners{Sveltos: health.SveltosOwner{OwnerKind: "ClusterProfile", OwnerName: "baseline"}}) || sveltosOnly.Graded != 1 ||
+				graded.Owners.Sveltos != (health.SveltosOwner{OwnerKind: "ClusterProfile", OwnerName: "baseline", RegisteredCluster: "sveltos/fleet/spoke-b", DeploymentType: "Remote"}) ||
+				graded.Owners.Helm != (health.HelmOwner{ReleaseNamespace: ns, ReleaseName: "web"}) ||
+				graded.Graded != 1 || graded.Level != tt.webLevel ||
+				(graded.PodsNotRead == 1) != (tt.wantGap != "") {
+				t.Fatalf("unexpected rollups: %s", w.Body)
 			}
 		})
+	}
+}
+
+// A Recreate upgrade scales the old ReplicaSet to zero and waits for its Pods to
+// stop before creating the new one, so those Pods are the only sign of progress.
+func TestManagedHealthRecreateUpgradeWaitingForOldPod(t *testing.T) {
+	const ns = "recreate"
+	old := metav1.NewTime(time.Now().Add(-time.Hour))
+	db := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: ns, UID: "db", Generation: 2, CreationTimestamp: old, Annotations: map[string]string{
+			"meta.helm.sh/release-namespace": ns, "meta.helm.sh/release-name": "db",
+		}},
+		Spec:   appsv1.DeploymentSpec{Replicas: new(int32(1)), Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}},
+		Status: appsv1.DeploymentStatus{ObservedGeneration: 2},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-old", Namespace: ns, UID: "rs", CreationTimestamp: old,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(db, appsv1.SchemeGroupVersion.WithKind("Deployment"))}},
+		Spec: appsv1.ReplicaSetSpec{Replicas: new(int32(0))},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-old-1", Namespace: ns, UID: "pod", CreationTimestamp: old,
+			DeletionTimestamp: new(metav1.Now()), Finalizers: []string{"test/hold"},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	useTestResourceCache(t, fake.NewClientset(append(testNamespaces(ns), db, rs, pod)...))
+	seedSyncedCNPGWorkspace(t, nil)
+	t.Cleanup(k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected}))
+	srv := New(Config{})
+	t.Cleanup(srv.Stop)
+	w := getManagedHealth(srv.Handler(), "", "same-origin")
+	var got health.ManagedHealthResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Rollups) != 1 {
+		t.Fatalf("GET managed-health = %d %s", w.Code, w.Body)
+	}
+	if r := got.Rollups[0]; r.Level != health.LevelNeutral || r.Progressing != 1 {
+		t.Fatalf("upgrade waiting for the old Pod to stop: %s", w.Body)
 	}
 }
 
@@ -123,7 +188,7 @@ func TestManagedHealthClusterWideReaderAcrossManyNamespaces(t *testing.T) {
 		ns := fmt.Sprintf("team-%03d", i)
 		ds := &appsv1.DaemonSet{
 			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: ns, UID: types.UID("ds-" + ns), Annotations: map[string]string{
-				"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "agent", "projectsveltos.io/cluster": "sveltos/fleet/spoke-b",
+				"meta.helm.sh/release-namespace": "agents", "meta.helm.sh/release-name": "agent",
 			}},
 			Status: appsv1.DaemonSetStatus{DesiredNumberScheduled: 1, CurrentNumberScheduled: 1, UpdatedNumberScheduled: 1, NumberReady: 1, NumberAvailable: 1},
 		}
@@ -136,9 +201,9 @@ func TestManagedHealthClusterWideReaderAcrossManyNamespaces(t *testing.T) {
 		})
 	}
 	useTestResourceCache(t, fake.NewClientset(objects...))
-	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources())
+	seedSyncedCNPGWorkspace(t, nil)
 	t.Cleanup(k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected}))
-	srv := newProxyAuthServer(t)
+	srv := newManagedHealthAuthServer(t)
 	p := &auth.UserPermissions{}
 	for _, kind := range append(slices.Clone(managedHealthKinds), managedHealthKind{"ReplicaSet", "apps", "replicasets"}, managedHealthKind{"Pod", "", "pods"}) {
 		allow(p, kind.group, kind.resource, "", true)
@@ -150,12 +215,12 @@ func TestManagedHealthClusterWideReaderAcrossManyNamespaces(t *testing.T) {
 		server *Server
 		user   string
 	}{{srv, "fleet-admin"}, {noAuth, ""}} {
-		w := serveSveltosGet(tc.server.Handler(), "/api/workloads/managed-health", tc.user, "", "same-origin")
+		w := getManagedHealth(tc.server.Handler(), tc.user, "same-origin")
 		var got health.ManagedHealthResponse
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
 			t.Fatalf("GET managed-health for %q = %d %s", tc.user, w.Code, w.Body)
 		}
-		if got.Coverage.Status != resourceapi.CoverageComplete || len(got.Rollups) != 1 || got.Rollups[0].Checked != count || got.Rollups[0].NotHealthy != count {
+		if got.Coverage.Status != resourceapi.CoverageComplete || len(got.Rollups) != 1 || got.Rollups[0].Graded != count || got.Rollups[0].Impaired != count {
 			t.Fatalf("want %d pod-level grades with complete coverage for %q, got %s", count, tc.user, w.Body)
 		}
 	}
@@ -168,18 +233,17 @@ func TestManagedHealthTruncatesWholeRollups(t *testing.T) {
 		name := fmt.Sprintf("web-%04d", i)
 		items = append(items, &appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "app", UID: types.UID(name), Annotations: map[string]string{
-				"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": strings.Repeat("a", 220) + name,
-				"projectsveltos.io/cluster": "sveltos/fleet/spoke-b",
+				"meta.helm.sh/release-namespace": "app", "meta.helm.sh/release-name": strings.Repeat("a", 300) + name,
 			}},
 		})
 	}
 	useTestResourceCache(t, fake.NewClientset(items...))
-	seedSyncedCNPGWorkspace(t, SveltosTestAPIResources())
+	seedSyncedCNPGWorkspace(t, nil)
 	t.Cleanup(k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected}))
 	srv := New(Config{ListenAddress: "0.0.0.0"})
 	t.Cleanup(srv.Stop)
 	h := srv.Handler()
-	w := serveSveltosGet(h, "/api/workloads/managed-health", "", "", "same-origin")
+	w := getManagedHealth(h, "", "same-origin")
 	var got health.ManagedHealthResponse
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
 		t.Fatalf("GET managed-health = %d (%d bytes)", w.Code, w.Body.Len())
@@ -189,7 +253,32 @@ func TestManagedHealthTruncatesWholeRollups(t *testing.T) {
 		!slices.ContainsFunc(got.Coverage.Gaps, func(g resourceapi.Gap) bool { return g.Code == readreason.ResponseTruncated }) {
 		t.Fatalf("bytes = %d, rollups = %d, coverage = %+v", w.Body.Len(), len(got.Rollups), got.Coverage)
 	}
-	if crossSite := serveSveltosGet(h, "/api/workloads/managed-health", "", "", "cross-site"); crossSite.Code != http.StatusForbidden {
+	if crossSite := getManagedHealth(h, "", "cross-site"); crossSite.Code != http.StatusForbidden {
 		t.Fatalf("cross-site read = %d, want 403", crossSite.Code)
+	}
+}
+
+// A caller who can see no namespace must not fall through to an unscoped read.
+func TestManagedHealthCallerWithoutNamespaces(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(append(testNamespaces("app"), &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "app", UID: "web", Annotations: map[string]string{
+			"meta.helm.sh/release-namespace": "app", "meta.helm.sh/release-name": "web",
+		}},
+	})...))
+	seedSyncedCNPGWorkspace(t, nil)
+	t.Cleanup(k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected}))
+	srv := newManagedHealthAuthServer(t)
+	p := &auth.UserPermissions{AllowedNamespaces: []string{}}
+	for _, kind := range managedHealthKinds {
+		allow(p, kind.group, kind.resource, "", false)
+	}
+	srv.seedUserPerms("nobody", nil, p)
+	w := getManagedHealth(srv.Handler(), "nobody", "same-origin")
+	var got health.ManagedHealthResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatalf("GET managed-health = %d %s", w.Code, w.Body)
+	}
+	if len(got.Rollups) != 0 || strings.Contains(w.Body.String(), "web") {
+		t.Fatalf("disclosed workloads: %s", w.Body)
 	}
 }

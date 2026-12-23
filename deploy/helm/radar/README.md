@@ -1031,7 +1031,7 @@ Grant in the namespace where the object you act on lives: `argocd` for Argo CD A
 | Capability | What Radar may do as a person | Risk it carries |
 |---|---|---|
 | read (always on) | The reads Radar makes as the person: logs, Helm lists, revisions, metrics, upgrade impact, node details, permission checks, discovery and API schema. Never Secret values, and never "read everything" | Reads what the person can read, within that list |
-| `operate` | Restart, scale, roll back, set image, pause and resume, CronJob trigger and suspend, pod evict, network-trace probes, the actions of Argo CD, Flux, Argo Rollouts, Argo Workflows, Velero and CloudNativePG, Kueue Workload stop and resume, Velero backup details (logs, resource list, volumes), and the Agent Substrate token for people who may mint it | Code runs in those namespaces as any ServiceAccount there (pod template patches, Jobs, Workflows). Network-trace probes go through the service and pod proxy and can reach any HTTP endpoint in the namespace. In Velero's namespace, downloading whole backups, Secrets included; in Substrate's namespace, Substrate's full power |
+| `operate` | Restart, scale, roll back, set image, pause and resume, CronJob trigger and suspend, pod evict, network-trace probes, the actions of Argo CD, Flux, Argo Rollouts, Argo Workflows, Velero and CloudNativePG, cert-manager Renew now, Kueue Workload stop and resume, KEDA pause and resume, External Secrets Sync now, Velero backup details (logs, resource list, volumes), and the Agent Substrate token for people who may mint it | Code runs in those namespaces as any ServiceAccount there (pod template patches, Jobs, Workflows). Network-trace probes go through the service and pod proxy and can reach any HTTP endpoint in the namespace. In Velero's namespace, downloading whole backups, Secrets included; in Substrate's namespace, Substrate's full power |
 | `edit` | `operate`, plus YAML apply, edit, delete and dry-run on the built-in catalogue (below) and on the CRD groups of the `rbac.crdGroups` collections that are on, except the [kinds that can hold credentials](#kinds-that-can-hold-credentials) | Creating objects, including Pods with any ServiceAccount there |
 | `shell` | Pod terminals, the file browser, pod debug containers, CloudNativePG sessions | Code runs in any pod there |
 | `secrets` | Secret values: the Secret page and YAML, pod environment values from Secrets, Helm values, status and history, the Cluster API kubeconfig, CloudNativePG certificate expiry. With `edit`, also changing the [kinds that can hold credentials](#kinds-that-can-hold-credentials), such as MetalLB BGPPeers. Off unless granted | Reads every Secret, and every object of those kinds, the person can read there |
@@ -1064,7 +1064,9 @@ The catalogue: `configmaps`, `endpoints`, `persistentvolumeclaims`, `pods`, `rep
 | YAML edit, apply, delete | `edit` | Same |
 | Helm install, upgrade, rollback, uninstall | `edit` + `secrets` | Same, naming what is missing |
 | Argo CD, Flux, Rollouts, Velero, CloudNativePG actions | `operate`, where the object lives | Same |
-| Kueue Workload stop and resume | `operate` | Disabled, saying it is not enabled for Radar on this cluster |
+| cert-manager Renew now | `operate` | Disabled, saying it is not enabled for Radar on this cluster |
+| Kueue Workload stop and resume, KEDA pause and resume | `operate` | Disabled, saying it is not enabled for Radar on this cluster |
+| External Secrets Sync now | `operate` | Same |
 | Velero backup details (logs, resource list, volumes) | `operate` in Velero's namespace | Refused, naming `operate` and the namespace |
 | Agent Substrate actors, templates, worker status and actor logs (from Substrate's API) | `operate` in `ate-system` | Same. WorkerPools come from Kubernetes and need nothing |
 | Terminals, pod debug | `shell` | Same |
@@ -1175,6 +1177,7 @@ So these screens need `operate` in Velero's namespace. Grant it only to people w
 - Allowing workload changes in a namespace allows code to run there, as any ServiceAccount in that namespace.
 - Patch can create: server-side apply makes an object that doesn't exist yet, so `operate` and `edit` can create the types they may change.
 - GitOps objects act with the controller's power. An Argo CD Application or Flux object that `operate` or `edit` may change in a namespace, including team namespaces under Argo CD apps-in-any-namespace or Flux tenants, deploys with the controller's account, cluster-admin by default. Lock the controller down to change that: Flux's multi-tenancy flags such as `--no-cross-namespace-refs` and `--default-service-account`, or Argo CD AppProjects that limit sources, destinations and kinds. Prune can delete namespaces.
+- External Secrets objects act with the operator's access to your secret provider. Whoever may change an ExternalSecret or PushSecret in a namespace, through `operate` or `edit`, can bring into it, or write, whatever the stores available there reach. `rbac.crdGroups.externalSecrets: false` keeps both out of the ceiling.
 - Constrained mode doesn't limit who Radar can act as; user-token mode does that. People in `system:masters` can't be impersonated in this mode, and Radar refuses ServiceAccount users.
 - Kubernetes takes up to 10 seconds to apply a tightened ceiling. Agent Substrate reads are the exception: a person who proved access keeps reading for up to 50 minutes after `operate` in Substrate's namespace is removed (see [docs/substrate.md](../../../docs/substrate.md)).
 - Permissions granted outside this chart can undo the ceiling. Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights. Check:
@@ -1194,7 +1197,7 @@ Always granted (required for basic functionality):
 | Core (`""`) | pods, services, configmaps, events, namespaces, nodes, persistentvolumes, pvcs, serviceaccounts, podtemplates, endpoints, limitranges, resourcequotas |
 | `discovery.k8s.io` | endpointslices |
 | `policy` | poddisruptionbudgets |
-| `storage.k8s.io` | storageclasses |
+| `storage.k8s.io` | storageclasses, volumeattachments |
 | `apps` | deployments, daemonsets, statefulsets, replicasets, controllerrevisions |
 | `networking.k8s.io` | ingresses, networkpolicies |
 | `batch` | jobs, cronjobs |
@@ -1205,6 +1208,15 @@ Always granted (required for basic functionality):
 
 Upgrade impact also gets list-only access to CSIStorageCapacities, FlowSchemas, PriorityLevelConfigurations, and PodSecurityPolicies on clusters where those kinds are served. These reads inspect source-manifest evidence and do not add the kinds to Radar's resource browser.
 
+Some storage drivers put a connection password in a VolumeAttachment's `status.attachmentMetadata`. Radar's lists, pages, search and AI reads hide those values when Radar connects with its own ServiceAccount or through `remoteCluster.kubeconfigSecret` (`--remote-cluster`). A Radar started with a kubeconfig in any other way shows them, also in a Pod (for example with `--kubeconfig-dir` in `extraArgs`) or on a shared address. Where Radar hides them, they can still be seen in these cases:
+
+- Without sign-in or Radar Cloud, reviewing or saving YAML, an AI tool's apply or patch, and a chart template's `lookup` can return them. These work only if Radar's ServiceAccount may write attachments or, for `lookup`, Helm releases: with `rbac.helm: true`, where everyone who can open Radar can already read every Secret, or with write rules you added yourself. With sign-in or Radar Cloud, they use the person's own Kubernetes permission.
+- Radar 1.24.2 and older don't hide them. That matters for an `image.tag` pinned to such a version, and during the upgrade to this chart: an old Pod can have the new permission until it has stopped.
+- If your Prometheus collects `kube_volumeattachment_status_attachment_metadata` from kube-state-metrics, Radar's Prometheus queries can return them.
+- Anyone who can act as Radar's ServiceAccount can read them with `kubectl`. In Radar Cloud without `rbac.namespaces`, that includes owners and members by default (see Helm Write below).
+
+Radar Cloud's default roles don't include `volumeattachments`, because that grant would let everyone, viewers included, read the values with `kubectl`; the optional `radar-helm` role (`rbac.helm: true`) does include it.
+
 ### Privileged Permissions (Opt-in)
 
 Disabled by default for security:
@@ -1213,7 +1225,7 @@ Disabled by default for security:
 |---------|-------|-------------|
 | Secrets | `rbac.secrets: true` | View secrets in resource list without auth or Radar Cloud. Also granted by `rbac.helm` (Helm stores releases in Secrets). With auth or Radar Cloud this setting does nothing: under `rbac.secretAccess: auto` the ServiceAccount gets cluster-wide `get/list/watch` on all Secrets anyway, and every Secret read is re-checked against the requesting user's own RBAC. `rbac.secretAccess: none` or `manual` removes it. |
 | Terminal | `rbac.podExec: true` | Shell access to pods without auth. With auth or Radar Cloud on, shells run as each signed-in person and need their own `pods/exec`, not this |
-| Pod Debug | A namespaced grant to `update` core `pods/ephemeralcontainers`, in addition to terminal access and `get pods` | Add an ephemeral toolbox container and open its terminal |
+| Pod Debug | A namespaced grant to `update` core `pods/ephemeralcontainers`, in addition to terminal access and `get pods` | Add an ephemeral toolbox container and open its terminal, as root with process tracing if Radar has sign-in, the person chooses it and no policy refuses |
 | Port Forward | `rbac.portForward: true` | Radar's own tunnels to services it reads. Radar running in a pod tunnels only to Hubble and Calico Goldmane, when a NetworkPolicy or routing blocks their Service; a Radar reading this cluster through a kubeconfig (`rbacOnly`) also tunnels to Prometheus, Caretta, Argo CD, Kubecost and Agent Substrate. People can't port-forward through Radar running in a pod |
 | Logs | `rbac.podLogs: true` | View pod logs (**enabled by default**) |
 | Helm Write | `rbac.helm: true` | Install/upgrade/rollback/uninstall Helm releases. Installs with auth and Cloud off: grants Radar's ServiceAccount create/update/patch/delete on all resource types, since Helm runs as it. Under auth or cloud-mode Helm runs as the signed-in user, so the ServiceAccount gets no write grant; instead two ClusterRoles are emitted for people, which Radar Cloud binds through `cloud.defaultRbac` (cluster-wide, or per namespace with `rbac.namespaces`): `radar-helm`, bound to owner and member, with create/update/patch/delete on CRDs, Namespaces, StorageClasses, CSIDrivers, VolumeAttachments, PriorityClasses, RuntimeClasses and PodDisruptionBudgets (deleting a CRD deletes every object of that kind); and `radar-helm-admin`, bound to owner only, with the same verbs on RBAC objects, webhook configurations, ValidatingAdmissionPolicies and their bindings, and APIServices. It has no `bind` or `escalate`, so RBAC writes can't grant what the owner lacks, but a mutating webhook can rewrite Pods as they are created, kube-system too unless the provider protects it, and validating webhook and policy writes can remove those admission controls, so treat owners as cluster administrators. Separately, without `rbac.namespaces` the default `edit` binding lets members (and owners) act as Radar's own ServiceAccount, which can impersonate any user or group |

@@ -2,6 +2,9 @@ import type { ReactNode } from 'react'
 import { HardDrive } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown, type ConditionTone } from '../../ui/drawer-components'
+import { Badge } from '../../ui/Badge'
+import { Tooltip } from '../../ui/Tooltip'
+import { getPVCClassChange, getPVCResize, type PVCChange } from '../../../utils/pvc-changes'
 import { formatAge } from '../resource-utils'
 
 interface PVCRendererProps {
@@ -23,9 +26,29 @@ function formatAccessModes(modes: string[] | undefined): string | undefined {
   return modes.map(m => accessModeShorthand[m] || m).join(', ')
 }
 
-function pvcConditionTone(condition: any): ConditionTone | undefined {
-  if (condition?.type !== 'Unused') return undefined
-  return condition.status === 'True' ? 'unknown' : condition.status === 'False' ? 'ok' : 'unknown'
+const PROGRESS_CONDITIONS = new Set(['Resizing', 'FileSystemResizePending', 'ModifyingVolume'])
+const ERROR_CONDITIONS = new Set(['ControllerResizeError', 'NodeResizeError', 'ModifyVolumeError'])
+
+function pvcConditionTone(condition: any, changes: (PVCChange | undefined)[]): ConditionTone | undefined {
+  if (condition?.type === 'Unused') return condition.status === 'False' ? 'ok' : 'unknown'
+  if (PROGRESS_CONDITIONS.has(condition?.type)) return 'neutral'
+  if (!ERROR_CONDITIONS.has(condition?.type)) return undefined
+  if (condition.status !== 'True') return condition.status === 'False' ? 'ok' : 'unknown'
+  return changes.some((c) => c?.failure === condition) ? 'fail' : 'neutral'
+}
+
+function ChangeState({ change }: { change: PVCChange }) {
+  return (
+    <span>
+      <Badge severity={change.severity} size="sm">{change.label}</Badge>
+      {change.note && <span className="mt-1 block text-xs text-theme-text-secondary">{change.note}</span>}
+    </span>
+  )
+}
+
+function ChangeFailedBanner({ title, change }: { title: string; change?: PVCChange }) {
+  if (change?.severity !== 'error') return null
+  return <AlertBanner variant="error" title={title} message={change.failure?.message || 'See Conditions for the reason.'} />
 }
 
 export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProps) {
@@ -45,6 +68,10 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
   const bindCompleted = annotations['pv.kubernetes.io/bind-completed']
   const hasProvisionerInfo = provisioner || selectedNode || bindCompleted
   const operationalIssuesShown = useOperationalIssuesShown()
+  const resize = getPVCResize(data)
+  const classChange = getPVCClassChange(data)
+  const requestedClass = spec.volumeAttributesClassName
+  const currentClass = status.currentVolumeAttributesClassName
   const unused = Array.isArray(status.conditions)
     ? status.conditions.find((condition: any) => condition?.type === 'Unused' && condition.status === 'True')
     : undefined
@@ -58,6 +85,13 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
           title="Issues Detected"
           message="PVC has lost its bound volume"
         />
+      )}
+
+      {!operationalIssuesShown && (
+        <>
+          <ChangeFailedBanner title="Resize failed" change={resize} />
+          <ChangeFailedBanner title="Attributes class change failed" change={classChange} />
+        </>
       )}
 
       {isPending && (
@@ -92,9 +126,31 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
           />
           <Property label="Capacity" value={status.capacity?.storage} />
           <Property label="Requested" value={spec.resources?.requests?.storage} />
+          {resize?.target && (
+            <Property
+              label={
+                <Tooltip content="The size the current resize is working towards, when it differs from the request. Storage quota counts the larger of the two." position="right">
+                  <span className="border-b border-dotted border-theme-text-tertiary cursor-help">Resizing To</span>
+                </Tooltip>
+              }
+              value={resize.target}
+            />
+          )}
+          {resize && <Property label="Resize" value={<ChangeState change={resize} />} />}
           <Property label="Storage Class" value={
             spec.storageClassName ? <ResourceLink name={spec.storageClassName} kind="storageclasses" namespace="" onNavigate={onNavigate} /> : undefined
           } />
+          {(requestedClass || currentClass || classChange) && (
+            <Property label="Attributes Class" value={
+              <span>
+                <span className="break-words">{requestedClass || (classChange ? 'None' : currentClass)}</span>
+                {classChange && (requestedClass || '') !== (currentClass || '') && (
+                  <span className="block text-xs text-theme-text-secondary break-words">In use: {currentClass || 'none'}</span>
+                )}
+                {classChange && <span className="mt-1 block"><ChangeState change={classChange} /></span>}
+              </span>
+            } />
+          )}
           <Property label="Access Modes" value={formatAccessModes(spec.accessModes)} />
           <Property label="Volume Mode" value={spec.volumeMode} />
           <Property label="Volume Name" value={
@@ -115,7 +171,7 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
 
       {extraSections}
 
-      <ConditionsSection conditions={status.conditions} getConditionTone={pvcConditionTone} />
+      <ConditionsSection conditions={status.conditions} getConditionTone={(condition) => pvcConditionTone(condition, [resize, classChange])} />
     </>
   )
 }

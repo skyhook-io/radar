@@ -8,17 +8,17 @@ import (
 )
 
 func TestGroupManagedHealth(t *testing.T) {
-	sveltos := SveltosOwner{OwnerKind: "ClusterProfile", OwnerName: "health-canary", RegisteredCluster: "sveltos/fleet/spoke-b", DeploymentType: "Remote"}
-	helm := HelmOwner{ReleaseNamespace: "health-canary", ReleaseName: "web"}
-	s := ManagedOwners{Sveltos: sveltos}
-	h := ManagedOwners{Helm: helm}
-	both := ManagedOwners{Sveltos: sveltos, Helm: helm}
-	unstampedCluster := s
-	unstampedCluster.Sveltos.RegisteredCluster = ""
+	web := ManagedOwners{Helm: HelmOwner{ReleaseNamespace: "shop", ReleaseName: "web"}}
+	worker := ManagedOwners{Helm: HelmOwner{ReleaseNamespace: "shop", ReleaseName: "worker"}}
+	ungraded := ManagedOwners{Helm: HelmOwner{ReleaseNamespace: "tools", ReleaseName: "web"}}
+	sveltos := ManagedOwners{Sveltos: SveltosOwner{OwnerKind: "ClusterProfile", OwnerName: "baseline", RegisteredCluster: "sveltos/fleet/spoke-b", DeploymentType: "Remote"}}
+	noCluster := sveltos
+	noCluster.Sveltos.RegisteredCluster = ""
+	both := ManagedOwners{Sveltos: sveltos.Sveltos, Helm: web.Helm}
 	ref := func(name string) resourceid.Ref {
-		return resourceid.NewRef("apps", "Deployment", "health-canary", name)
+		return resourceid.NewRef("apps", "Deployment", "shop", name)
 	}
-	workload := func(owners ManagedOwners, name string, level FleetLevel) ManagedWorkload {
+	workload := func(owners ManagedOwners, name string, level Level) ManagedWorkload {
 		return ManagedWorkload{Owners: owners, Ref: ref(name), Grade: WorkloadGrade{Level: level}}
 	}
 	for _, tt := range []struct {
@@ -26,22 +26,29 @@ func TestGroupManagedHealth(t *testing.T) {
 		in   []ManagedWorkload
 		want []ManagedHealthRollup
 	}{
-		{"unmanaged", []ManagedWorkload{workload(ManagedOwners{}, "web", FleetUnhealthy)}, []ManagedHealthRollup{}},
-		{"disjoint owner sets", []ManagedWorkload{
-			workload(both, "web", FleetHealthy), workload(h, "worker", FleetNeutral),
-			workload(s, "api", FleetUnknown), workload(unstampedCluster, "other", FleetHealthy),
+		{"unmanaged", []ManagedWorkload{workload(ManagedOwners{}, "web", LevelUnhealthy)}, []ManagedHealthRollup{}},
+		{"separate releases", []ManagedWorkload{
+			workload(ungraded, "api", LevelUnknown), workload(worker, "worker", LevelNeutral), workload(web, "web", LevelHealthy),
 		}, []ManagedHealthRollup{
-			{Owners: h, Level: FleetNeutral, Checked: 1},
-			{Owners: unstampedCluster, Level: FleetHealthy, Checked: 1},
-			{Owners: s, Level: FleetUnknown, NotGraded: 1},
-			{Owners: both, Level: FleetHealthy, Checked: 1},
+			{Owners: web, Level: LevelHealthy, Graded: 1},
+			{Owners: worker, Level: LevelNeutral, Graded: 1},
+			{Owners: ungraded, Level: LevelUnknown, NotGraded: 1},
+		}},
+		{"one row per combination of owners", []ManagedWorkload{
+			workload(both, "web", LevelHealthy), workload(web, "worker", LevelNeutral),
+			workload(sveltos, "api", LevelUnknown), workload(noCluster, "other", LevelHealthy),
+		}, []ManagedHealthRollup{
+			{Owners: web, Level: LevelNeutral, Graded: 1},
+			{Owners: noCluster, Level: LevelHealthy, Graded: 1},
+			{Owners: sveltos, Level: LevelUnknown, NotGraded: 1},
+			{Owners: both, Level: LevelHealthy, Graded: 1},
 		}},
 		{"mixed grades and deterministic worst", []ManagedWorkload{
-			workload(s, "z", FleetUnhealthy), workload(s, "b", FleetDegraded), workload(s, "a", FleetUnhealthy),
-			workload(s, "c", FleetProgressing), workload(s, "d", FleetHealthy), workload(s, "e", FleetNeutral),
-			workload(s, "f", FleetUnknown),
+			workload(web, "z", LevelUnhealthy), workload(web, "b", LevelDegraded), workload(web, "a", LevelUnhealthy),
+			{Owners: web, Ref: ref("c"), Grade: WorkloadGrade{Level: LevelNeutral, Progressing: true}, PodsNotRead: true}, workload(web, "d", LevelHealthy), workload(web, "e", LevelNeutral),
+			workload(web, "f", LevelUnknown),
 		}, []ManagedHealthRollup{
-			{Owners: s, Level: FleetUnhealthy, Checked: 6, NotHealthy: 3, NotGraded: 1,
+			{Owners: web, Level: LevelUnhealthy, Graded: 6, Impaired: 3, NotGraded: 1, Progressing: 1, PodsNotRead: 1,
 				Worst: &ManagedWorst{Ref: ref("a")}},
 		}},
 	} {

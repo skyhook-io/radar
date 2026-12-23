@@ -49,7 +49,7 @@ func TestGradeWorkloadWithPods_RunningExampleAndAvailabilityRules(t *testing.T) 
 			},
 		}
 		got := GradeWorkloadWithPods(dep, []*corev1.Pod{surgePod}, now)
-		if got.Level != FleetDegraded || got.Reason != "ImagePullBackOff" || got.podName != "podinfo-7f9b8c-x2k9p" {
+		if got.Level != LevelDegraded || got.Reason != "ImagePullBackOff" {
 			t.Fatalf("got %+v, want degraded/ImagePullBackOff/podinfo-7f9b8c-x2k9p/progressing", got)
 		}
 	})
@@ -76,7 +76,7 @@ func TestGradeWorkloadWithPods_RunningExampleAndAvailabilityRules(t *testing.T) 
 			},
 		}
 		got := GradeWorkloadWithPods(ds, []*corev1.Pod{badPod}, now)
-		if got.Level != FleetUnhealthy || got.Reason != "CrashLoopBackOff" || got.podName != "agent-bad" {
+		if got.Level != LevelUnhealthy || got.Reason != "CrashLoopBackOff" {
 			t.Fatalf("ready-but-unavailable DaemonSet got %+v, want unhealthy", got)
 		}
 	})
@@ -98,7 +98,7 @@ func TestGradeWorkloadWithPods_RunningExampleAndAvailabilityRules(t *testing.T) 
 			ObjectMeta: metav1.ObjectMeta{Name: "web-evicted"},
 			Status:     corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted"},
 		}
-		if got := GradeWorkloadWithPods(dep, []*corev1.Pod{termPod, evicted}, now); got.Level != FleetHealthy {
+		if got := GradeWorkloadWithPods(dep, []*corev1.Pod{termPod, evicted}, now); got.Level != LevelHealthy {
 			t.Fatalf("terminating and evicted Pods should leave the ready Deployment healthy, got %+v", got)
 		}
 
@@ -109,7 +109,7 @@ func TestGradeWorkloadWithPods_RunningExampleAndAvailabilityRules(t *testing.T) 
 		stalled.Status.Conditions = []appsv1.DeploymentCondition{{
 			Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
 		}}
-		if got := GradeWorkloadWithPods(stalled, nil, now); got.Level != FleetDegraded || got.Reason != "RolloutStalled" {
+		if got := GradeWorkloadWithPods(stalled, nil, now); got.Level != LevelDegraded || got.Reason != "RolloutStalled" {
 			t.Fatalf("stalled rollout got %+v", got)
 		}
 
@@ -117,7 +117,7 @@ func TestGradeWorkloadWithPods_RunningExampleAndAvailabilityRules(t *testing.T) 
 		prog.Generation = 2
 		prog.Status.ObservedGeneration = 2
 		prog.Status.Replicas = 2
-		if got := GradeWorkloadWithPods(prog, nil, now); got.Level != FleetProgressing {
+		if got := GradeWorkloadWithPods(prog, nil, now); got.Level != LevelHealthy || !got.Progressing {
 			t.Fatalf("progressing rollout got %+v", got)
 		}
 	})
@@ -126,7 +126,7 @@ func TestGradeWorkloadWithPods_RunningExampleAndAvailabilityRules(t *testing.T) 
 		cases := []struct {
 			name string
 			obj  any
-			want FleetLevel
+			want Level
 		}{
 			{
 				name: "Argo Rollout progressing",
@@ -136,11 +136,11 @@ func TestGradeWorkloadWithPods_RunningExampleAndAvailabilityRules(t *testing.T) 
 					"spec":     map[string]any{"replicas": int64(2)},
 					"status":   map[string]any{"phase": "Progressing", "updatedReplicas": int64(1), "readyReplicas": int64(2), "availableReplicas": int64(2)},
 				}},
-				want: FleetProgressing,
+				want: LevelHealthy,
 			},
 		}
 		for _, tc := range cases {
-			if got := GradeWorkloadWithPods(tc.obj, nil, now); got.Level != tc.want {
+			if got := GradeWorkloadWithPods(tc.obj, nil, now); got.Level != tc.want || !got.Progressing {
 				t.Errorf("%s: got %+v, want %q", tc.name, got, tc.want)
 			}
 		}
@@ -207,7 +207,7 @@ func TestGradeWorkloadWithPods_RetriedCompletedJobAndCronJob(t *testing.T) {
 		},
 	}
 	got := GradeWorkloadWithPods(completedJob, []*corev1.Pod{failedPod, succeededPod}, now)
-	if got.Level != FleetNeutral || got.Reason != "Completed" {
+	if got.Level != LevelNeutral || got.Reason != "Completed" {
 		t.Fatalf("completed job with retained failed retry pod = %+v, want neutral/Completed", got)
 	}
 
@@ -220,8 +220,8 @@ func TestGradeWorkloadWithPods_RetriedCompletedJobAndCronJob(t *testing.T) {
 		Status:     batchv1.JobStatus{Active: 1, Failed: 1},
 	}
 	gotRetry := GradeWorkloadWithPods(retryingJob, []*corev1.Pod{failedPod, runningPod}, now)
-	if gotRetry.Level != FleetProgressing || gotRetry.Reason != "Running" {
-		t.Fatalf("running retry job with retained failed attempt = %+v, want progressing/Running", gotRetry)
+	if gotRetry.Level != LevelNeutral || !gotRetry.Progressing {
+		t.Fatalf("running retry job with retained failed attempt = %+v, want neutral and progressing", gotRetry)
 	}
 
 	lastSched := metav1.NewTime(now.Add(-5 * time.Minute))
@@ -232,19 +232,19 @@ func TestGradeWorkloadWithPods_RetriedCompletedJobAndCronJob(t *testing.T) {
 	}
 	t.Run("running child", func(t *testing.T) {
 		got := GradeCronJobWithJobs(cj, []*batchv1.Job{retryingJob}, map[types.UID][]*corev1.Pod{"j-1": {failedPod, runningPod}}, now)
-		if got.Level != FleetNeutral {
+		if got.Level != LevelNeutral {
 			t.Fatalf("CronJob with running child = %+v, want neutral", got)
 		}
 	})
 	t.Run("normal run", func(t *testing.T) {
 		job := &batchv1.Job{Status: batchv1.JobStatus{Active: 1}}
 		got := GradeCronJobWithJobs(cj, []*batchv1.Job{job}, nil, now)
-		if got.Level != FleetNeutral {
+		if got.Level != LevelNeutral {
 			t.Fatalf("CronJob with healthy active Job = %+v, want neutral", got)
 		}
 	})
 	gotCJ := GradeCronJobWithJobs(cj, []*batchv1.Job{completedJob}, map[types.UID][]*corev1.Pod{"j-1": {failedPod, succeededPod}}, now)
-	if gotCJ.Level != FleetNeutral {
+	if gotCJ.Level != LevelNeutral {
 		t.Fatalf("CronJob with completed retried Job = %+v, want neutral", gotCJ)
 	}
 
@@ -258,7 +258,192 @@ func TestGradeWorkloadWithPods_RetriedCompletedJobAndCronJob(t *testing.T) {
 		},
 	}
 	gotCJFail := GradeCronJobWithJobs(cj, []*batchv1.Job{retryingJob, failedJob}, map[types.UID][]*corev1.Pod{"j-2": {failedPod}}, now)
-	if gotCJFail.Level != FleetUnhealthy || gotCJFail.podName != "job-1-attempt1" {
-		t.Fatalf("CronJob with terminally failed Job = %+v, want unhealthy with podName", gotCJFail)
+	if gotCJFail.Level != LevelUnhealthy {
+		t.Fatalf("CronJob with terminally failed Job = %+v, want unhealthy", gotCJFail)
+	}
+
+	olderFailure := failedJob.DeepCopy()
+	olderFailure.CreationTimestamp = metav1.NewTime(lastSched.Add(-time.Hour))
+	succeeded := metav1.NewTime(lastSched.Add(time.Minute))
+	recovered := cj.DeepCopy()
+	recovered.Status.LastSuccessfulTime = &succeeded
+	if got := GradeCronJobWithJobs(recovered, []*batchv1.Job{olderFailure}, nil, now); got.Level != LevelNeutral {
+		t.Fatalf("CronJob whose later run succeeded = %+v, want neutral", got)
+	}
+	if got := GradeCronJobWithJobs(cj, []*batchv1.Job{olderFailure}, nil, now); got.Level != LevelUnhealthy {
+		t.Fatalf("CronJob with no later success = %+v, want unhealthy", got)
+	}
+
+	suspend := true
+	suspended := cj.DeepCopy()
+	suspended.Spec.Suspend = &suspend
+	if got := GradeCronJobWithJobs(suspended, []*batchv1.Job{failedJob}, nil, now); got.Level != LevelNeutral || got.Reason != "Suspended" {
+		t.Fatalf("suspended CronJob with an old failed Job = %+v, want neutral", got)
+	}
+}
+
+func TestGradeScaledToZeroIgnoresLeftoverPods(t *testing.T) {
+	leftover := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-old"},
+		Status: corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{
+			Name: "web", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+		}}},
+	}
+	dep := &appsv1.Deployment{
+		Spec: appsv1.DeploymentSpec{Replicas: i32(0)},
+		Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
+			Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
+		}}},
+	}
+	if got := GradeWorkloadWithPods(dep, []*corev1.Pod{leftover}, time.Now()); got.Level != LevelNeutral || got.Reason != "ScaledToZero" {
+		t.Fatalf("got %+v, want neutral/ScaledToZero", got)
+	}
+}
+
+func TestGradeStaleCronJobKeepsWorseJobFailure(t *testing.T) {
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	last := metav1.NewTime(now.Add(-72 * time.Hour))
+	cj := &batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", CreationTimestamp: last},
+		Spec:       batchv1.CronJobSpec{Schedule: "0 * * * *"},
+		Status:     batchv1.CronJobStatus{LastScheduleTime: &last},
+	}
+	if got := GradeCronJobWithJobs(cj, nil, nil, now); got.Level != LevelDegraded || got.Reason != "Stale" {
+		t.Fatalf("without Jobs = %+v, want degraded/Stale", got)
+	}
+	// Pods may be unreadable; the Job's own status still counts.
+	failed := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly-1", UID: "j"},
+		Status:     batchv1.JobStatus{Failed: 1, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded"}}},
+	}
+	if got := GradeCronJobWithJobs(cj, []*batchv1.Job{failed}, nil, now); got.Level != LevelUnhealthy {
+		t.Fatalf("with a failed Job = %+v, want unhealthy", got)
+	}
+}
+
+func TestGradeSeparatesStartupFromFailure(t *testing.T) {
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	const recent, old = time.Minute, time.Hour
+	pod := func(age time.Duration, ready bool, edit func(*corev1.Pod)) *corev1.Pod {
+		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", CreationTimestamp: metav1.NewTime(now.Add(-age))}}
+		p.Status.Phase = corev1.PodRunning
+		status := corev1.ConditionFalse
+		if ready {
+			status = corev1.ConditionTrue
+		}
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: status}}
+		if edit != nil {
+			edit(p)
+		}
+		return p
+	}
+	badImage := func(p *corev1.Pod) {
+		p.Status.Phase = corev1.PodPending
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}}}
+	}
+	unschedulable := func(p *corev1.Pod) {
+		p.Status.Phase = corev1.PodPending
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}
+	}
+	readySince := func(d time.Duration) func(*corev1.Pod) {
+		return func(p *corev1.Pod) { p.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-d)) }
+	}
+	failed := func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed }
+	unseenDaemonSet := func(age time.Duration) *appsv1.DaemonSet {
+		return &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Generation: 1, CreationTimestamp: metav1.NewTime(now.Add(-age))}}
+	}
+	terminating := func(p *corev1.Pod) { p.DeletionTimestamp = &metav1.Time{Time: now.Add(-10 * time.Second)} }
+	deployment := func(age time.Duration, desired, ready, updated int32) *appsv1.Deployment {
+		return &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Generation: 1, CreationTimestamp: metav1.NewTime(now.Add(-age))},
+			Spec:       appsv1.DeploymentSpec{Replicas: i32(desired)},
+			Status:     appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: desired, UpdatedReplicas: updated, ReadyReplicas: ready, AvailableReplicas: ready},
+		}
+	}
+	slowReady := deployment(old, 4, 4, 4)
+	slowReady.Spec.MinReadySeconds, slowReady.Status.AvailableReplicas = 600, 3
+	unobserved := deployment(0, 3, 0, 0)
+	unobserved.Status = appsv1.DeploymentStatus{}
+	stalled := deployment(old, 3, 0, 3)
+	stalled.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}
+	daemonSet := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Generation: 2, CreationTimestamp: metav1.NewTime(now.Add(-old))},
+		Status:     appsv1.DaemonSetStatus{ObservedGeneration: 2, DesiredNumberScheduled: 10, UpdatedNumberScheduled: 4, NumberReady: 9, NumberAvailable: 9},
+	}
+	job := &batchv1.Job{Status: batchv1.JobStatus{Active: 1}}
+	failingJob := job.DeepCopy()
+	failingJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, Reason: "DeadlineExceeded"}}
+	quota := deployment(old, 2, 2, 0)
+	quota.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Reason: "FailedCreate"}}
+	recreating := deployment(old, 1, 0, 1)
+	recreating.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "ReplicaSetUpdated"}}
+	statefulSet := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Generation: 2, CreationTimestamp: metav1.NewTime(now.Add(-old))},
+		Spec:       appsv1.StatefulSetSpec{Replicas: i32(1)},
+		Status:     appsv1.StatefulSetStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, CurrentRevision: "a", UpdateRevision: "b"},
+	}
+	argo := func(age time.Duration, phase string, available int64) *unstructured.Unstructured {
+		r := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+			"spec": map[string]any{"replicas": int64(3)},
+		}}
+		r.SetCreationTimestamp(metav1.NewTime(now.Add(-age)))
+		if phase != "" {
+			r.Object["status"] = map[string]any{"phase": phase, "updatedReplicas": int64(3), "readyReplicas": available, "availableReplicas": available}
+		}
+		return r
+	}
+
+	for _, tt := range []struct {
+		name        string
+		obj         any
+		pods        []*corev1.Pod
+		want        Level
+		reason      string
+		progressing bool
+	}{
+		{"install, not observed yet", unobserved, nil, LevelNeutral, "Starting", true},
+		{"install, Pods starting", deployment(recent, 3, 0, 3), []*corev1.Pod{pod(recent, false, nil)}, LevelNeutral, "Starting", true},
+		{"install, image can't be pulled", deployment(recent, 1, 0, 1), []*corev1.Pod{pod(recent, false, badImage)}, LevelUnhealthy, "ImagePullBackOff", false},
+		{"install, still not ready after the grace", deployment(old, 3, 0, 3), []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "NoneReady", false},
+		{"install, Pods not created yet", deployment(recent, 3, 0, 0), nil, LevelNeutral, "Starting", true},
+		{"scale up", deployment(old, 10, 3, 10), []*corev1.Pod{pod(old, true, nil), pod(recent, false, nil)}, LevelNeutral, "Starting", true},
+		{"scale up beside a Pod that stopped being ready", deployment(old, 10, 3, 10), []*corev1.Pod{pod(old, false, nil), pod(recent, false, nil)}, LevelDegraded, "PartiallyReady", false},
+		{"rolling update with a replica down", deployment(old, 4, 3, 2), []*corev1.Pod{pod(old, true, nil), pod(recent, false, nil)}, LevelNeutral, "Starting", true},
+		{"established workload with nothing serving", deployment(old, 3, 0, 3), []*corev1.Pod{pod(recent, false, nil)}, LevelUnhealthy, "NoneReady", false},
+		{"no Pods to explain the shortfall", deployment(old, 3, 2, 3), []*corev1.Pod{pod(old, true, nil)}, LevelDegraded, "PartiallyReady", false},
+		{"stalled rollout", stalled, []*corev1.Pod{pod(recent, false, nil)}, LevelUnhealthy, "RolloutStalled", false},
+		{"DaemonSet update waiting for the old Pod", daemonSet, []*corev1.Pod{pod(old, true, nil), pod(old, false, terminating)}, LevelNeutral, "Starting", true},
+		{"upgrade whose Pods are rejected", quota, []*corev1.Pod{pod(old, true, nil)}, LevelDegraded, "FailedCreate", false},
+		{"Recreate upgrade of one replica", recreating, []*corev1.Pod{pod(recent, false, nil)}, LevelNeutral, "Starting", true},
+		{"Recreate upgrade that never gets ready", recreating, []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "NoneReady", false},
+		{"StatefulSet upgrade of one replica", statefulSet, []*corev1.Pod{pod(recent, false, nil)}, LevelNeutral, "Starting", true},
+		{"Argo install, no status yet", argo(recent, "", 0), nil, LevelNeutral, "Starting", true},
+		{"Argo Rollout no controller acted on", argo(old, "", 0), nil, LevelUnhealthy, "NoneReady", false},
+		{"Argo rolling out", argo(old, "Progressing", 2), []*corev1.Pod{pod(old, true, nil), pod(recent, false, nil)}, LevelNeutral, "Starting", true},
+		{"Argo progressing with nothing serving", argo(old, "Progressing", 0), []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "NoneReady", false},
+		{"Argo paused and serving", argo(old, "Paused", 3), []*corev1.Pod{pod(old, true, nil)}, LevelHealthy, "", false},
+		{"Argo paused with nothing serving", argo(old, "Paused", 0), []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "NoneReady", false},
+		{"Argo paused below capacity", argo(old, "Paused", 1), []*corev1.Pod{pod(old, true, nil), pod(old, false, nil)}, LevelDegraded, "PartiallyReady", false},
+		{"Argo failed revision with nothing serving", argo(old, "Degraded", 0), []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "RolloutStalled", false},
+		{"Job past its deadline, Pods stopping", failingJob, []*corev1.Pod{pod(old, true, nil)}, LevelUnhealthy, "DeadlineExceeded", false},
+		{"Job between attempts", &batchv1.Job{Status: batchv1.JobStatus{Failed: 1}}, []*corev1.Pod{pod(recent, false, failed)}, LevelNeutral, "Retrying", true},
+		{"Job with some completions between attempts", &batchv1.Job{Spec: batchv1.JobSpec{Completions: i32(2)}, Status: batchv1.JobStatus{Succeeded: 1, Failed: 1}}, nil, LevelNeutral, "Retrying", true},
+		{"Job just created", &batchv1.Job{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(now)}}, nil, LevelNeutral, "Starting", true},
+		{"new Pod just became ready", deployment(old, 4, 3, 4), []*corev1.Pod{pod(old, true, nil), pod(recent, true, readySince(time.Second))}, LevelNeutral, "Starting", true},
+		{"new Pod waiting out minReadySeconds", slowReady, []*corev1.Pod{pod(old, true, nil), pod(8*time.Minute, true, readySince(7*time.Minute))}, LevelNeutral, "Starting", true},
+		{"Job between completions", &batchv1.Job{Spec: batchv1.JobSpec{Completions: i32(2)}, Status: batchv1.JobStatus{Succeeded: 1}}, nil, LevelNeutral, "Running", true},
+		{"new Pod ready, another never created", deployment(old, 5, 4, 4), []*corev1.Pod{pod(old, true, nil), pod(4*time.Minute, true, readySince(3*time.Minute))}, LevelDegraded, "PartiallyReady", false},
+		{"DaemonSet just installed", unseenDaemonSet(recent), nil, LevelNeutral, "Starting", true},
+		{"DaemonSet no controller acted on", unseenDaemonSet(old), nil, LevelUnhealthy, "NoneReady", false},
+		{"Job waiting for a node", job, []*corev1.Pod{pod(recent, false, unschedulable)}, LevelNeutral, "Running", true},
+		{"Job that can't be scheduled", job, []*corev1.Pod{pod(old, false, unschedulable)}, LevelUnhealthy, corev1.PodReasonUnschedulable, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := GradeWorkloadWithPods(tt.obj, tt.pods, now)
+			if got.Level != tt.want || got.Reason != tt.reason || got.Progressing != tt.progressing {
+				t.Fatalf("got %+v, want %s/%s progressing=%v", got, tt.want, tt.reason, tt.progressing)
+			}
+		})
 	}
 }

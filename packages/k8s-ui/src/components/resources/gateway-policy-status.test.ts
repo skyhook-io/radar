@@ -1,12 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import { getGatewayPolicyStatus } from './gateway-policy-status'
 import { getGenericResourceStatus } from './generic-status'
+import { policyFailures } from './resource-utils-gateway'
 
 const cond = (type: string, status: string, reason?: string, message?: string) => ({ type, status, reason, message })
 const policy = (...ancestors: any[]) => ({ status: { ancestors } })
 const anc = (...conditions: any[]) => ({ ancestorRef: { kind: 'Gateway', name: 'gw' }, conditions })
 
 describe('Gateway API PolicyStatus', () => {
+  it('gives the page a reason for every ancestor the badge counts as failed', () => {
+    const p = policy(
+      anc(cond('Accepted', 'False', 'Invalid')),
+      anc(cond('Accepted', 'True'), cond('Programmed', 'False', 'ResourceNotFound')),
+      anc(cond('Accepted', 'True'), cond('ResolvedRefs', 'False')),
+      anc(cond('Accepted', 'False', 'Reconciling')),
+      anc(cond('Accepted', 'True')),
+    )
+    expect(getGatewayPolicyStatus(p)).toMatchObject({ text: '3/5 failed' })
+    expect(policyFailures(p).map(f => f.reason)).toEqual(['Invalid', 'ResourceNotFound', 'ResolvedRefs=False'])
+  })
+
   // Taken from a live EnvoyPatchPolicy. The controller accepted the policy and
   // then could not apply it. Read positives-first — the way the generic ladder
   // resolves conditions — this object is healthy, which is the whole reason it
@@ -157,6 +170,12 @@ describe('condition vocabulary beyond Accepted', () => {
   it.each(['Reconciling', 'Pending'])('treats %s as in-flight, not failed', reason => {
     const p = policy(anc(cond('Accepted', 'True'), cond('Programmed', 'False', reason)))
     expect(getGatewayPolicyStatus(p)).toMatchObject({ text: reason, tone: 'degraded' })
+  })
+
+  it('reports a failure that follows a condition still settling, as the page does', () => {
+    const p = policy(anc(cond('Accepted', 'False', 'Pending'), cond('ResolvedRefs', 'False', 'InvalidKind')))
+    expect(getGatewayPolicyStatus(p)).toMatchObject({ text: 'InvalidKind', tone: 'unhealthy' })
+    expect(policyFailures(p).map(f => f.reason)).toEqual(['InvalidKind'])
   })
 
   // GKE's healthy shape carries no Accepted condition at all. Checking only

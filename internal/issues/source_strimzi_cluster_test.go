@@ -22,7 +22,7 @@ func strimziKafkaFixture() *unstructured.Unstructured {
 	}}
 }
 
-func TestStrimziKafkaIssues(t *testing.T) {
+func TestStrimziNotReadyIssues(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(*unstructured.Unstructured)
@@ -51,7 +51,7 @@ func TestStrimziKafkaIssues(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			u := strimziKafkaFixture()
 			tc.change(u)
-			got := StrimziKafkaIssues(strimziKafkaGVR, u)
+			got := StrimziNotReadyIssues(strimziKafkaGVR, u)
 			if !tc.want {
 				if len(got) != 0 {
 					t.Fatalf("unexpected issue: %+v", got)
@@ -68,12 +68,56 @@ func TestStrimziKafkaIssues(t *testing.T) {
 	}
 }
 
-func TestStrimziKafkaIssuesIgnoresOtherKinds(t *testing.T) {
-	for _, kind := range []string{"KafkaNodePool", "KafkaConnect"} {
+func TestStrimziNotReadyIsReportedForEveryKindThatWritesIt(t *testing.T) {
+	for kind, resource := range map[string]string{
+		"KafkaConnect": "kafkaconnects", "KafkaMirrorMaker2": "kafkamirrormaker2s", "KafkaBridge": "kafkabridges",
+		"KafkaUser": "kafkausers", "KafkaRebalance": "kafkarebalances", "KafkaTopic": "kafkatopics",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			u := strimziKafkaFixture()
+			u.SetKind(kind)
+			gvr := schema.GroupVersionResource{Group: strimziGroup, Version: "v1", Resource: resource}
+			p := &fakeProvider{
+				dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {u}},
+				kinds:      map[schema.GroupVersionResource]string{gvr: kind},
+				namespaced: map[schema.GroupVersionResource]bool{gvr: true},
+			}
+			got := Compose(p, Filters{})
+			if len(got) != 1 || got[0].Reason != "Strimzi"+kind+"NotReady" || got[0].Severity != SeverityWarning {
+				t.Fatalf("got %+v", got)
+			}
+			if strings.Contains(got[0].Message, "secret-sentinel") {
+				t.Fatalf("message leaked condition text: %q", got[0].Message)
+			}
+			u.SetAnnotations(map[string]string{"strimzi.io/pause-reconciliation": "true"})
+			if got := Compose(p, Filters{}); len(got) != 0 {
+				t.Fatalf("paused %s raised %+v", kind, got)
+			}
+		})
+	}
+}
+
+func TestStrimziReadyFalseIsStillReported(t *testing.T) {
+	for kind, resource := range map[string]string{"KafkaTopic": "kafkatopics", "KafkaConnect": "kafkaconnects"} {
 		u := strimziKafkaFixture()
 		u.SetKind(kind)
-		if got := StrimziKafkaIssues(strimziKafkaGVR, u); len(got) != 0 {
-			t.Fatalf("%s: unexpected issue: %+v", kind, got)
+		_ = unstructured.SetNestedSlice(u.Object, []any{map[string]any{"type": "Ready", "status": "False", "reason": "NotSupported"}}, "status", "conditions")
+		gvr := schema.GroupVersionResource{Group: strimziGroup, Version: "v1", Resource: resource}
+		p := &fakeProvider{
+			dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {u}},
+			kinds:      map[schema.GroupVersionResource]string{gvr: kind},
+			namespaced: map[schema.GroupVersionResource]bool{gvr: true},
 		}
+		if got := Compose(p, Filters{}); len(got) != 1 || got[0].Reason != "Ready: NotSupported" {
+			t.Fatalf("%s: got %+v", kind, got)
+		}
+	}
+}
+
+func TestStrimziNotReadyIssuesIgnoresNodePools(t *testing.T) {
+	u := strimziKafkaFixture()
+	u.SetKind("KafkaNodePool")
+	if got := StrimziNotReadyIssues(strimziKafkaGVR, u); len(got) != 0 {
+		t.Fatalf("unexpected issue: %+v", got)
 	}
 }

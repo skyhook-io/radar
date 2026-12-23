@@ -2,6 +2,7 @@ import { CRDVersionsCell } from './renderers/crd-cells'
 import { getCRDColumnValue } from './resource-utils-crd'
 import { getStrimziConnectorColumnValue, getStrimziClusterColumnValue } from './resource-utils-strimzi'
 import { getVolumeSnapshotColumnValue, getVolumeSnapshotSortValue } from './resource-utils-volumesnapshot'
+import { getVolumeAttachmentColumnValue, getVolumeAttachmentSearchFields, getVolumeAttachmentSortValue } from './resource-utils-volumeattachment'
 import { getMetalLBColumnValue, getMetalLBSortValue } from './resource-utils-metallb'
 import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
@@ -10,16 +11,19 @@ import { getAgentRuntimeSortValue } from './resource-utils-agent-runtimes'
 import { getKagentColumnValue } from './resource-utils-kagent'
 import { getSveltosColumnValue } from './resource-utils-sveltos'
 import { UPGRADE_PLAN_GROUP, getUpgradePlanColumnValue } from './resource-utils-upgrade-plan'
+import { failingListeners, getGatewayApiColumnValue } from './resource-utils-gateway'
 import { FLUX_OPERATOR_GROUP, FLUX_OPERATOR_PLURALS, getFluxOperatorColumnValue, getFluxOperatorStatus } from './resource-utils-flux-operator'
 
 import type { ResourceCoverage } from '../../types/resource-coverage'
 import { resourceCoverageNotice, resourceEmptyMessage, resourceNarrowedNotice } from '../../utils/resource-coverage'
+import { describeNodePodCoverage } from '../../utils/node-requests'
 import React, { useState, useMemo, useEffect, useLayoutEffect, useCallback, useDeferredValue, useRef, useContext, useId } from 'react'
 import { createPortal } from 'react-dom'
 import { TableVirtuoso, type TableVirtuosoHandle } from 'react-virtuoso'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 import { usePhoneLayout } from '../../hooks/usePhoneLayout'
 import { CrossplaneDeleteNotice } from '../ui/CrossplaneOperationNotice'
+import { VolumeAttachmentDeleteNotice } from '../ui/VolumeAttachmentDeleteNotice'
 import { Badge } from '../ui/Badge'
 import { PaneLoader } from '../ui/PaneLoader'
 import { DialogPortal } from '../ui/DialogPortal'
@@ -29,7 +33,7 @@ import { Input } from '../ui/Input'
 import { ColumnPickerList } from './ColumnPickerList'
 import { applyColumnOrder, sanitizeColumnOrder } from './column-order'
 import { orderResourceColumns, resolveColumnPins, sanitizePinnedColumns, toggleResourceColumnPin } from './column-pinning'
-import type { TopPodMetrics, TopNodeMetrics, ContainerResourceMetrics } from '../../types'
+import type { TopPodMetrics, TopNodeMetrics, NodePodSumCoverage, ContainerResourceMetrics } from '../../types'
 import {
   Search,
   RefreshCw,
@@ -57,12 +61,15 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
+import { CertaintyGlyph } from '../facts/certainty'
+import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeRequestsMark, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 import type { SelectedResource, APIResource, Capabilities } from '../../types'
 import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
 import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
-import { apiVersionToGroup, type NavigateToResource } from '../../utils/navigation'
+import { apiVersionToGroup, namespacesFromSearch, type NavigateToResource } from '../../utils/navigation'
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
+import { naturalSort } from '../../utils/natural-sort'
 import {
   getPodStatus,
   getPodRestarts,
@@ -76,6 +83,8 @@ import {
   getWorkloadConditions,
   getReplicaSetOwner,
   isReplicaSetActive,
+  isOwnedByWorkload,
+  type WorkloadOwner,
   getServiceStatus,
   getServicePorts,
   getServiceExternalIP,
@@ -165,6 +174,7 @@ import {
   kindFiltersFromSearch,
   kindFiltersToSearch,
   columnFiltersParam,
+  unreadableColumnFilters,
   RESOURCE_LIST_FILTER_PARAMS,
   podMatchesProblemCategory,
   SEVERITY_DOT_COLOR,
@@ -192,7 +202,7 @@ import {
   hasNodeGpuPresence,
 } from '../../utils/extended-resources'
 import { formatRelativeAgeTime, parseQuantityToNumber } from '../../utils/format'
-import { type CustomColumnDef, type CustomColumnSource, customColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from '../../utils/custom-columns'
+import { type CustomColumnDef, type CustomColumnSource, customColumnKey, parseCustomColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from '../../utils/custom-columns'
 import { isRolloutActivityVisible } from '../../utils/workload-rollout'
 import { FreshnessControl, type FreshnessConnection } from '../ui/FreshnessControl'
 import { Tooltip } from '../ui/Tooltip'
@@ -239,7 +249,7 @@ import { PolicyReportCell, ClusterPolicyReportCell, KyvernoPolicyCell, ClusterPo
 import { KyvernoModernPolicyCell, KyvernoPolicyExceptionCell, KyvernoCleanupPolicyCell } from './renderers/kyverno-modern-cells'
 import { KYVERNO_MODERN_PLURALS, isModernKyvernoPolicy } from './resource-utils-kyverno-modern'
 import { isAnyKyvernoPolicyException } from './resource-utils-kyverno-exceptions'
-import { ExternalSecretCell, ClusterExternalSecretCell, SecretStoreCell, ClusterSecretStoreCell } from './renderers/eso-cells'
+import { ExternalSecretCell, PushSecretCell, ClusterExternalSecretCell, SecretStoreCell, ClusterSecretStoreCell } from './renderers/eso-cells'
 import { BackupCell, RestoreCell, ScheduleCell, BackupStorageLocationCell, VolumeSnapshotLocationCell, BackupRepositoryCell } from './renderers/velero-cells'
 import { isVeleroResource } from './resource-utils-velero'
 import { CNPGClusterCell, CNPGBackupCell, CNPGScheduledBackupCell, CNPGPoolerCell, CNPGObjectStoreCell, CNPGDeclarativeCell, CNPGImageCatalogCell } from './renderers/cnpg-cells'
@@ -296,7 +306,7 @@ export const SKIP_FILTER_COLUMNS = new Set([
   // columns: their cells draw from container statuses, metrics and resource
   // requests, getCellFilterValue has no case for them, and no Pod, Node or
   // Volcano Job carries a status or spec field of those names.
-  'containers', 'cpu', 'memory', 'gpu', 'pods',
+  'containers', 'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'gpu', 'pods',
 ])
 
 // Namespace/node cardinality scales with cluster size, not kind enum size;
@@ -332,6 +342,8 @@ export interface Column {
   sizing?: ColumnSizingMode
   /** A grow column's share of the room left over (default 1). */
   growWeight?: number
+  /** Sortable in this list only, for a key other lists use without sorting. */
+  sortable?: boolean
 }
 
 type BulkResourceItem = { kind: string; group?: string; namespace: string; name: string }
@@ -354,7 +366,8 @@ type BulkResourceItem = { kind: string; group?: string; namespace: string; name:
 export interface ExtraColumn extends Column {
   /** Cell content for this column. Receives the resource row. */
   render: (resource: any) => React.ReactNode
-  /** Sort key extractor. Falls back to localeCompare on render output. */
+  /** Sort value. Text sorts naturally (web-2 before web-10), so return decimals as numbers.
+   *  Equal rows stay in name order. */
   getSortValue?: (resource: any) => string | number
   /** Filter value extractor used by the column-filter dropdown's
    *  unique-values pull. Falls back to row not being filterable. */
@@ -428,6 +441,8 @@ function phonePinnedLeft(compareMode: boolean | undefined, showCheckbox: boolean
   return { '--pin-left': `${left}px` } as React.CSSProperties
 }
 
+const rowName = (r: any): string => `${r.metadata?.name ?? ''} ${r.metadata?.namespace ?? ''}`
+
 // Built-in sortable keys. Hoisted so getColumnMinWidth can reserve room for the
 // sort icon without the header render and the width math drifting apart.
 const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
@@ -438,8 +453,8 @@ const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
   'poolAddresses', 'poolAssigned', 'poolAutoAssign', 'poolAvoidBuggyIPs', 'advertisedPools', 'advertisedNodes', 'l2Interfaces', 'bgpPeers', 'bgpCommunities',
   'peerAddress', 'peerASN', 'myASN', 'bfdProfile', 'ebgpMultiHop', 'configComponent', 'configErrors',
   'name', 'namespace', 'age', 'status', 'ready', 'restarts', 'type', 'version',
-  'desired', 'available', 'upToDate', 'lastSeen', 'count', 'reason', 'object',
-  'cpu', 'memory', 'containers',
+  'desired', 'available', 'upToDate', 'lastSeen', 'lastSync', 'count', 'reason', 'object',
+  'cpu', 'memory', 'cpuRequested', 'memoryRequested', 'containers',
 ])
 
 // The header row is padded (TABLE_DENSITY.cellClass) around a `truncate` label, under table-layout:fixed with
@@ -450,6 +465,7 @@ const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
 const HEADER_PADDING_PX = TABLE_DENSITY.cellPaddingX
 const HEADER_SORT_AFFORDANCE_PX = 20 // gap-1 + the w-3.5 chevron / ArrowUpDown
 const HEADER_FILTER_AFFORDANCE_PX = 20 // gap-1 + the p-0.5 filter button
+const HEADER_MARK_PX = 20 // gap-1 + a CertaintyGlyph
 // Deliberately an upper bound on the rendered header font (DM Sans 500, 12px,
 // uppercase, tracking-wide): measured per-character widths across the curated
 // labels ranged 7.2–8.1px, so 8.2 never under-reserves. Over-reserving costs
@@ -565,7 +581,7 @@ function HeaderLabel({ label, className }: { label: string; className?: string }
  * getSortValue even though their keys aren't in the built-in list.
  */
 export function isColumnSortable(col: Column, extras?: Map<string, ExtraColumn>): boolean {
-  return BUILTIN_SORTABLE_COLUMN_KEYS.has(col.key) || !!extras?.get(col.key)?.getSortValue
+  return !!col.sortable || BUILTIN_SORTABLE_COLUMN_KEYS.has(col.key) || !!extras?.get(col.key)?.getSortValue
 }
 
 export function getColumnMinWidth(col: Column, extras?: Map<string, ExtraColumn>): number {
@@ -870,11 +886,14 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'name', label: 'Name' },
     { key: 'status', label: 'Status', width: 'w-44' },
     { key: 'roles', label: 'Roles', width: 'w-28', tooltip: 'Node roles from node-role.kubernetes.io/* labels. A node with no role label shows as worker.', dropOrder: 1 },
-    { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable' },
-    { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable' },
-    { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods running / allocatable', dropOrder: 4 },
+    { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'Current CPU usage / allocatable. Sorts by the share in use. The line on the bar marks what the Pods on the node request, across all namespaces. It is left out when Radar can\'t add up every Pod. To sort by requests, use the CPU requested column.' },
+    { key: 'cpuRequested', label: 'CPU requested', width: 'w-36', tooltip: 'CPU requested by the Pods on the node, across all namespaces you can read. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
+    { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Current memory usage / allocatable. Sorts by the share in use. The line on the bar marks what the Pods on the node request, across all namespaces. It is left out when Radar can\'t add up every Pod. To sort by requests, turn on Memory requested under Configure columns.' },
+    { key: 'memoryRequested', label: 'Memory requested', width: 'w-40', tooltip: 'Memory requested by the Pods on the node, across all namespaces you can read. Shows and sorts by share of allocatable, or by amount when only some Pods can be read.', defaultVisible: false },
+    { key: 'pods', label: 'Pods', width: 'w-28', tooltip: 'Pods on the node that have not finished / allocatable, across all namespaces you can read', dropOrder: 5 },
     { key: 'gpu', label: 'GPUs', width: 'w-28', tooltip: 'Allocatable GPUs', defaultVisible: false },
-    { key: 'conditions', label: 'Conditions', width: 'w-40' },
+    // Drops before Pods: Status already marks the same problems.
+    { key: 'conditions', label: 'Conditions', width: 'w-40', dropOrder: 4 },
     { key: 'taints', label: 'Taints', width: 'w-24', dropOrder: 2 },
     { key: 'version', label: 'Version', width: 'w-28', dropOrder: 3 },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -1018,6 +1037,14 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'expansion', label: 'Expansion', width: 'w-24', tooltip: 'Whether volumes can be expanded after creation' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
+  volumeattachments: [
+    { key: 'name', label: 'Name' },
+    { key: 'status', label: 'Status', width: 'w-36', tooltip: 'What the storage driver last reported. Not attached yet is normal while a Pod starts. Attached, error: the volume counts as attached, but a later attach attempt failed. Attached doesn\'t mean the node is up.' },
+    { key: 'volume', label: 'Volume', width: 'w-48', sizing: 'fit', sortable: true },
+    { key: 'node', label: 'Node', width: 'w-48', sortable: true },
+    { key: 'attacher', label: 'Attacher', width: 'w-48', tooltip: 'The storage driver that attaches the volume.', dropOrder: 1 },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
   certificaterequests: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
@@ -1061,7 +1088,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
     { key: 'status', label: 'Status', width: 'w-28', tooltip: "Programmed = the controller reports configuration should take effect soon; traffic has not been tested. Accepted = the controller accepted this Gateway but has not reported Programmed. If it stays Accepted, check the Gateway's conditions and addresses." },
     { key: 'class', label: 'Class', width: 'w-36' },
-    { key: 'listeners', label: 'Listeners', width: 'w-40', tooltip: 'Protocol:Port for each listener' },
+    { key: 'listeners', label: 'Listeners', width: 'w-40', sizing: 'fit', tooltip: 'Protocol:Port for each listener, and how many the controller reports as failing' },
     // attachedRoutes is reported per listener, so a route attached to several
     // listeners is counted once for each — the total is not a route count.
     { key: 'routes', label: 'Routes', width: 'w-20', tooltip: "Sum of route counts reported by listeners; one route can count more than once. If 0 is unexpected, check the routes' Gateway names, listener permissions, and controller status." },
@@ -1093,6 +1120,31 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'status', label: 'Status', width: 'w-28' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
+  listenersets: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-48' },
+    { key: 'status', label: 'Status', width: 'w-36', sizing: 'fit', tooltip: 'Programmed = the controller reports the set should take effect soon; traffic has not been tested. A set can read Programmed while one of its listeners fails: see Listeners. Not Programmed = the controller reports that it hasn\'t applied this ListenerSet.' },
+    { key: 'gateway', label: 'Gateway', width: 'w-40', sizing: 'fit', tooltip: 'The Gateway these listeners are added to' },
+    { key: 'listeners', label: 'Listeners', width: 'w-40', sizing: 'fit', tooltip: 'Protocol:Port for each listener, and how many the controller reports as failing' },
+    { key: 'routes', label: 'Routes', width: 'w-20', tooltip: 'Sum of route counts reported by listeners; one route can count more than once.' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  backendtlspolicies: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-48' },
+    { key: 'status', label: 'Status', width: 'w-32', sizing: 'fit', tooltip: 'What controllers report across every Gateway using the policy. Accepted = they took the settings; the TLS connection has not been tested. Not reported = no controller has reported; they usually do once a route uses a target as a backend.' },
+    { key: 'targets', label: 'Targets', width: 'w-48', sizing: 'grow', tooltip: 'What the policy applies to, with the Service port name when it covers one port' },
+    { key: 'hostname', label: 'Server Name', width: 'w-48', sizing: 'grow', tooltip: 'The TLS server name the Gateway sends to the backend' },
+    { key: 'ca', label: 'Trusted CA', width: 'w-40', sizing: 'fit', tooltip: 'Which certificate authorities the Gateway trusts for these connections' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  referencegrants: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-48' },
+    { key: 'from', label: 'From', width: 'w-64', sizing: 'grow', tooltip: 'Kinds and namespaces allowed to refer to this namespace' },
+    { key: 'to', label: 'To', width: 'w-56', sizing: 'grow', tooltip: 'What they may refer to here; "any" means every object of that kind' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
   nodepools: [
     { key: 'name', label: 'Name' },
     { key: 'status', label: 'Status', width: 'w-24', sizing: 'fit' },
@@ -1122,7 +1174,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   scaledobjects: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
-    { key: 'status', label: 'Status', width: 'w-24' },
+    { key: 'status', label: 'Status', width: 'w-36' },
     { key: 'target', label: 'Target', width: 'w-48', tooltip: 'Scale target workload' },
     { key: 'replicas', label: 'Replicas', width: 'w-28', tooltip: 'Min-Max replica range' },
     { key: 'triggerTypes', label: 'Trigger Types', width: 'w-40' },
@@ -1582,7 +1634,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   scaledjobs: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
-    { key: 'status', label: 'Status', width: 'w-24' },
+    { key: 'status', label: 'Status', width: 'w-36' },
     { key: 'target', label: 'Job Target', width: 'w-48' },
     { key: 'strategy', label: 'Strategy', width: 'w-28', tooltip: 'Controls how queue length and running or pending Jobs determine how many new Jobs KEDA creates' },
     { key: 'triggerTypes', label: 'Trigger Types', width: 'w-40' },
@@ -2293,6 +2345,15 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'store', label: 'Store', width: 'w-36' },
     { key: 'provider', label: 'Provider', width: 'w-48', tooltip: 'Backend the referenced store reads from. A dash means the store could not be read — it may not exist, or may be outside your access; an ellipsis means the stores are still loading.' },
     { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'How often the value is re-pulled from the provider. A zero interval means it is fetched once and not updated afterward.' },
+    { key: 'lastSync', label: 'Last Sync', width: 'w-28' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  pushsecrets: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-32' },
+    { key: 'store', label: 'Store', width: 'w-36' },
+    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'How often the operator runs the push again. Zero means that after a successful push it runs again only when the PushSecret changes or a sync is requested.' },
     { key: 'lastSync', label: 'Last Sync', width: 'w-28' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -3344,6 +3405,7 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   clusterexternalsecrets: ['external-secrets.io'],
   clustersecretstores: ['external-secrets.io'],
   externalsecrets: ['external-secrets.io'],
+  pushsecrets: ['external-secrets.io'],
   secretstores: ['external-secrets.io'],
   parallels: ['flows.knative.dev'],
   sequences: ['flows.knative.dev'],
@@ -3355,6 +3417,9 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   tcproutes: ['gateway.networking.k8s.io'],
   udproutes: ['gateway.networking.k8s.io'],
   tlsroutes: ['gateway.networking.k8s.io'],
+  listenersets: ['gateway.networking.k8s.io'],
+  backendtlspolicies: ['gateway.networking.k8s.io'],
+  referencegrants: ['gateway.networking.k8s.io'],
   helmreleases: ['helm.toolkit.fluxcd.io'],
   awsmachines: ['infrastructure.cluster.x-k8s.io'],
   awsmachinetemplates: ['infrastructure.cluster.x-k8s.io'],
@@ -3752,8 +3817,8 @@ function filterHostExtras(
   })
 }
 
-// Columns the data can show on its own (see gpuInData).
-const DATA_SHOWN_COLUMNS = new Set(['gpu'])
+// Columns the data can show on its own (see columnsInData).
+const DATA_SHOWN_COLUMNS = new Set(['gpu', 'cpuRequested'])
 
 // localStorage helpers for column settings
 const COLUMN_SETTINGS_PREFIX = 'radar-columns-'
@@ -3844,9 +3909,10 @@ function clearColumnSettings(kind: string, group?: string) {
 interface MetricsLookup {
   pods: Map<string, TopPodMetrics>   // key: "namespace/name"
   nodes: Map<string, TopNodeMetrics> // key: node name
+  nodeState: NodeMetricsState
 }
 
-const MetricsContext = React.createContext<MetricsLookup>({ pods: new Map(), nodes: new Map() })
+const MetricsContext = React.createContext<MetricsLookup>({ pods: new Map(), nodes: new Map(), nodeState: {} })
 
 // Context for deeply nested sub-components (PodCell, SecretCell) to access injected platform data
 interface ResourcesViewData {
@@ -3920,6 +3986,10 @@ interface ResourcesViewProps {
   largeListGuard?: LargeListGuardState | null
   topPodMetrics?: TopPodMetrics[]
   topNodeMetrics?: TopNodeMetrics[]
+  /** How complete topNodeMetrics' Pod sums are; omit for a Radar that doesn't say. */
+  nodePodSumCoverage?: NodePodSumCoverage
+  /** Why topNodeMetrics did not load or, beside it, why its figures are old. */
+  nodeMetricsFailure?: string
   certExpiry?: Record<string, { expired?: boolean; daysLeft: number }>
   certExpiryError?: boolean
   // Provider type per SecretStore, keyed 'ns/name' and 'name' for the
@@ -4205,6 +4275,23 @@ export function hasFilterIntent(search: string): boolean {
   return FILTER_INTENT_PARAMS.some((key) => params.has(key))
 }
 
+const OWNER_FILTER_PARAMS = ['ownerGroup', 'ownerKind', 'ownerName', 'ownerNamespace']
+
+/** The workload a link into the Pods list narrows it to. */
+function ownerFilterFromSearch(search: string): WorkloadOwner | null {
+  const params = new URLSearchParams(search)
+  const kind = params.get('ownerKind')
+  const name = params.get('ownerName')
+  if (!kind || !name) return null
+  // A link without ownerNamespace names the namespace only through the picker.
+  const picked = namespacesFromSearch(params)
+  return { group: params.get('ownerGroup') || '', kind, name, namespace: params.get('ownerNamespace') || (picked.length === 1 ? picked[0] : '') }
+}
+
+function isCorePods(kind: { name: string; group: string }): boolean {
+  return kind.name === 'pods' && !kind.group
+}
+
 // Get initial filters from URL
 function getInitialFiltersFromURL() {
   const params = new URLSearchParams(window.location.search)
@@ -4214,8 +4301,7 @@ function getInitialFiltersFromURL() {
     ...kindFiltersFromSearch(window.location.search),
     showInactive: params.get('showInactive') === 'true',
     labelSelector: params.get('labels') || '', // e.g., "app=caretta,version=v1"
-    ownerKind: params.get('ownerKind') || '', // e.g., "DaemonSet"
-    ownerName: params.get('ownerName') || '', // e.g., "app-caretta"
+    owner: ownerFilterFromSearch(window.location.search),
   }
   return result
 }
@@ -4237,6 +4323,8 @@ export function ResourcesView({
   largeListGuard,
   topPodMetrics,
   topNodeMetrics,
+  nodePodSumCoverage,
+  nodeMetricsFailure,
   certExpiry,
   certExpiryError,
   storeProviders,
@@ -4388,8 +4476,10 @@ export function ResourcesView({
   const columnPickerRef = useRef<HTMLDivElement>(null)
   // Label/owner filtering for deep-linking from workload details
   const [labelSelector, setLabelSelector] = useState<string>(initialFilters.labelSelector)
-  const [ownerKind, setOwnerKind] = useState<string>(initialFilters.ownerKind)
-  const [ownerName, setOwnerName] = useState<string>(initialFilters.ownerName)
+  const [linkedOwner, setLinkedOwner] = useState<WorkloadOwner | null>(initialFilters.owner)
+  // The URL sync drops the owner once the list leaves Pods; until it has run,
+  // the next kind must not be filtered by it.
+  const ownerFilter = isCorePods(selectedKind) ? linkedOwner : null
 
   const [showCheckboxes, setShowCheckboxes] = useState(() => {
     try { return localStorage.getItem(CHECKBOX_VISIBILITY_KEY) === 'true' }
@@ -4417,6 +4507,7 @@ export function ResourcesView({
 
   // Column filter helpers
   const clearColumnFilter = useCallback((key: string) => {
+    setOpenColumnFilter(open => open === key ? null : open)
     setColumnFilters(prev => {
       const next = { ...prev }
       delete next[key]
@@ -4527,14 +4618,35 @@ export function ResourcesView({
         nodes.set(m.name, m)
       }
     }
-    return { pods, nodes }
-  }, [topPodMetrics, topNodeMetrics])
+    return { pods, nodes, nodeState: { sums: nodePodSumCoverage, failure: nodeMetricsFailure } }
+  }, [topPodMetrics, topNodeMetrics, nodePodSumCoverage, nodeMetricsFailure])
 
   // User-defined label/annotation columns materialized as self-contained
   // ExtraColumns — appended after the built-ins and wired through the same
   // render/sort/filter override rails (extraColumnsByKey).
   const builtCustomColumns = useMemo(() => customColumns.map(buildCustomColumn), [customColumns])
   const customColumnKeySet = useMemo(() => new Set(builtCustomColumns.map(c => c.key)), [builtCustomColumns])
+  // A link can filter by a custom column this user never added. Its key says
+  // everything about it, so the table shows it while the filter is on. Kept
+  // out of allColumns, which feeds the user's saved column settings. An open
+  // filter menu holds it too, so clearing its last value doesn't close the menu.
+  // Joined keys, so ticking another value of the same column re-renders no rows.
+  const filterOnlyKeys = [...new Set([...Object.keys(columnFilters).filter(key => columnFilters[key].length > 0), openColumnFilter ?? ''])]
+    .filter(key => !customColumnKeySet.has(key) && !extraLeadingColumns?.some(c => c.key === key) && parseCustomColumnKey(key))
+    .sort()
+    .join('\u0000')
+  const filterOnlyColumnDefs = useMemo(
+    () => filterOnlyKeys.split('\u0000').map(parseCustomColumnKey).filter(def => def !== null),
+    [filterOnlyKeys],
+  )
+  // No sorting: a sort is a saved setting, and this column leaves with its filter.
+  const filterOnlyColumns = useMemo(
+    () => filterOnlyColumnDefs.map(buildCustomColumn).map((c): ExtraColumn => ({
+      ...c, getSortValue: undefined, tooltip: `${c.tooltip}. Shown while its filter is on. To keep it, open Configure columns.`,
+    })),
+    [filterOnlyColumnDefs],
+  )
+  const filterOnlyColumnKeys = useMemo(() => new Set(filterOnlyColumns.map(c => c.key)), [filterOnlyColumns])
 
   // Prepend extraLeadingColumns (host-injected leading columns) before
   // the kind-specific KNOWN_COLUMNS entries. When extras are undefined,
@@ -4562,6 +4674,14 @@ export function ResourcesView({
   const fixedLeadingCount = Math.max(0, definedColumns.findIndex(column => column.key === 'name'))
   const allColumns = useMemo(() => orderResourceColumns(definedColumns, columnOrder, pinnedColumns, fixedLeadingCount), [definedColumns, columnOrder, pinnedColumns, fixedLeadingCount])
 
+  // Next to the name, where the reader sees what the filter matched, but never between pinned columns.
+  const tableColumns = useMemo(() => {
+    if (!filterOnlyColumns.length) return allColumns
+    const last = allColumns.reduce((l, c, i) => i < fixedLeadingCount || c.key === 'name' || pinnedColumns.includes(c.key) ? i : l, -1)
+    const at = last + (allColumns[last + 1]?.key === 'namespace' ? 2 : 1)
+    return [...allColumns.slice(0, at), ...filterOnlyColumns, ...allColumns.slice(at)]
+  }, [allColumns, filterOnlyColumns, pinnedColumns, fixedLeadingCount])
+
   // The offered key set, and a stable signature for it. allColumns is a new
   // identity on every printer-column refetch; depending on the array itself
   // would rewrite the settings blob on each poll.
@@ -4578,8 +4698,9 @@ export function ResourcesView({
     extraLeadingColumns?.forEach(c => m.set(c.key, c))
     builtPrinterColumns.forEach(c => m.set(c.key, c))
     builtCustomColumns.forEach(c => m.set(c.key, c))
+    filterOnlyColumns.forEach(c => m.set(c.key, c))
     return m
-  }, [extraLeadingColumns, builtCustomColumns, builtPrinterColumns])
+  }, [extraLeadingColumns, builtCustomColumns, filterOnlyColumns, builtPrinterColumns])
 
   // Sortable columns outside KNOWN_COLUMNS, as a value-stable key list. Keyed
   // on the joined keys rather than the map itself: a host that rebuilds
@@ -4703,7 +4824,7 @@ export function ResourcesView({
         const savedOrder = sanitizeColumnOrder(saved.order)
         // Older settings reorder only columns after Name. Convert once to a full order.
         setColumnOrder(Array.isArray(saved.pinned) ? savedOrder : applyColumnOrder(effective, savedOrder).map(column => column.key))
-        // A pin on a column the data shows (GPU) is kept; the column may be on screen.
+        // A pin on a column the data shows (GPU, CPU requested) is kept; the column may be on screen.
         setPinnedColumns(sanitizePinnedColumns(saved.pinned).filter(key => restoredVisible.has(key) || DATA_SHOWN_COLUMNS.has(key)))
       }
     } else {
@@ -5293,6 +5414,23 @@ export function ResourcesView({
 
   // Sync state from URL when navigation occurs (e.g., deep linking from WorkloadRenderer)
   useEffect(() => {
+    const endSync = () => requestAnimationFrame(() => {
+      isSyncingFromURL.current = false
+    })
+    const newKind = getInitialKindFromURL(basePath, defaultKind, locationPathname, locationSearch)
+    // An owner filter belongs to the Pods list. Every way of leaving it (sidebar,
+    // search, a resource link) carries the query string here, so drop it here;
+    // the sync that follows reads the clean URL. Back still finds the Pods entry.
+    const params = new URLSearchParams(locationSearch ?? window.location.search)
+    if (!isCorePods(newKind) && OWNER_FILTER_PARAMS.some((key) => params.has(key))) {
+      for (const key of OWNER_FILTER_PARAMS) params.delete(key)
+      isInitialMount.current = false
+      isSyncingFromURL.current = true
+      navigate({ pathname: locationPathname ?? window.location.pathname, search: params.toString() }, { replace: true })
+      endSync()
+      return
+    }
+
     if (isInitialMount.current) {
       isInitialMount.current = false
       return
@@ -5302,7 +5440,6 @@ export function ResourcesView({
     isSyncingFromURL.current = true
 
     // Re-read URL params and update state
-    const newKind = getInitialKindFromURL(basePath, defaultKind, locationPathname, locationSearch)
     const newFilters = getInitialFiltersFromURL()
 
     // Update kind if it changed
@@ -5324,10 +5461,7 @@ export function ResourcesView({
     }
 
     // Update owner filter if it changed
-    if (newFilters.ownerKind !== ownerKind || newFilters.ownerName !== ownerName) {
-      setOwnerKind(newFilters.ownerKind)
-      setOwnerName(newFilters.ownerName)
-    }
+    if (JSON.stringify(newFilters.owner) !== JSON.stringify(linkedOwner)) setLinkedOwner(newFilters.owner)
 
     // A link into this list can carry a label filter, e.g. a schedule's runs.
     if (newFilters.labelSelector !== labelSelector) {
@@ -5374,9 +5508,7 @@ export function ResourcesView({
     }
 
     // Reset the flag after a tick to allow normal URL updates
-    requestAnimationFrame(() => {
-      isSyncingFromURL.current = false
-    })
+    endSync()
   }, [locationPathname, locationSearch, defaultKind, basePath]) // Re-run when injected URL path or search params change
 
   const navigate = useMemo(() => {
@@ -5407,6 +5539,9 @@ export function ResourcesView({
   ) => {
     // Preserve existing params (like namespace from App)
     const params = new URLSearchParams(window.location.search)
+    const newPath = `${basePath}/${kindInfo.name}`
+    const sameKind = window.location.pathname.endsWith(newPath) &&
+      (!params.has('apiGroup') || params.get('apiGroup') === kindInfo.group)
 
     // Kind is now in the path (/resources/{kind}), not a query param
     params.delete('kind')
@@ -5415,6 +5550,7 @@ export function ResourcesView({
     } else {
       params.delete('apiGroup')
     }
+    if (!isCorePods(kindInfo)) for (const key of OWNER_FILTER_PARAMS) params.delete(key)
     if (search) {
       params.set('search', search)
     } else {
@@ -5427,7 +5563,9 @@ export function ResourcesView({
     }
     // Write column filters as `filters` param; the exclude operator is folded
     // into each column entry, so it can never drift from the values it negates.
-    const filtersStr = columnFiltersParam(colFilters, colExcludes)
+    // Parts of a link that couldn't be read stay until the user dismisses them.
+    const unreadable = sameKind ? unreadableColumnFilters(params.get('filters')) : []
+    const filtersStr = [columnFiltersParam(colFilters, colExcludes), ...unreadable].filter(Boolean).join('|')
     if (filtersStr) {
       params.set('filters', filtersStr)
     } else {
@@ -5455,7 +5593,6 @@ export function ResourcesView({
       params.delete('tab')
     }
 
-    const newPath = `${basePath}/${kindInfo.name}`
     const queryStr = params.toString()
 
     // No-op guard: if the target URL already matches the address bar, skip the
@@ -5485,15 +5622,24 @@ export function ResourcesView({
     navigate({ pathname: newPath, search: queryStr }, { replace: !pushHistory })
   }, [navigate, basePath])
 
+  const unreadableFilters = unreadableColumnFilters(new URLSearchParams(locationSearch ?? window.location.search).get('filters'))
+  const clearUnreadableFilters = () => {
+    const params = new URLSearchParams(locationSearch ?? window.location.search)
+    const filters = columnFiltersParam(columnFilters, columnFilterExcludes)
+    if (filters) params.set('filters', filters)
+    else params.delete('filters')
+    navigate({ pathname: locationPathname ?? window.location.pathname, search: params.toString() }, { replace: true })
+  }
+
   const clearAllFilters = useCallback(() => {
     setSearchTerm('')
     setRegexMode(false)
     setColumnFilters({})
     setColumnFilterExcludes({})
+    setOpenColumnFilter(null)
     setProblemFilters([])
     setLabelSelector('')
-    setOwnerKind('')
-    setOwnerName('')
+    setLinkedOwner(null)
     setShowInactiveReplicaSets(false)
     // Filter-only URL params. Path + kind + namespace + other cross-view
     // params are out of scope here; the host's onClearNamespaces (and its
@@ -5632,8 +5778,6 @@ export function ResourcesView({
 
     if (countMatch) {
       if (selectedKind.name === countMatch.name && selectedKind.kind === countMatch.kind && selectedKind.group === countMatch.group) return
-      setOwnerKind('')
-      setOwnerName('')
       setSelectedKind({ name: countMatch.name, kind: countMatch.kind, group: countMatch.group })
       return
     }
@@ -5654,8 +5798,6 @@ export function ResourcesView({
 
     if (match) {
       if (selectedKind.name === match.name && selectedKind.kind === match.kind && selectedKind.group === match.group) return
-      setOwnerKind('')
-      setOwnerName('')
       setSelectedKind({ name: match.name, kind: match.kind, group: match.group })
     } else {
       // Last resort fallback: derive singular, preserve group from navigation
@@ -5664,8 +5806,6 @@ export function ResourcesView({
         : resourceKindLower.charAt(0).toUpperCase() + resourceKindLower.slice(1)
       const group = selectedResource.group ?? ''
       if (selectedKind.name === resourceKindLower && selectedKind.group === group) return
-      setOwnerKind('')
-      setOwnerName('')
       setSelectedKind({ name: resourceKindLower, kind: singular, group })
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5729,6 +5869,18 @@ export function ResourcesView({
     if (kindLower === 'nodes') return rows.some(r => hasNodeGpuPresence(r))
     return false
   }, [resources, selectedKind.name])
+  // CPU requested does the same while requests are known: an older Radar, or a
+  // user who can read no Pods, would get a column of question marks.
+  const viewingNodes = selectedKind.name.toLowerCase() === 'nodes'
+  const requestsInData = viewingNodes && !!nodePodSumCoverage && nodePodSumCoverage.certainty !== 'unknown'
+  // Built from booleans, not rows: a new set on every refetch would re-render every row.
+  const columnsInData = useMemo(
+    () => new Set([...(gpuInData ? ['gpu'] : []), ...(requestsInData ? ['cpuRequested'] : [])]),
+    [gpuInData, requestsInData],
+  )
+  const requestsMark = viewingNodes ? nodeRequestsMark(metricsLookup.nodeState, metricsLookup.nodes.size > 0) : undefined
+  const narrowedNotice = resourceNarrowedNotice(selectedQuery?.coverage)
+    ?? (nodePodSumCoverage && requestsMark?.certainty === 'lower_bound' ? describeNodePodCoverage('lower_bound', nodePodSumCoverage.podCoverage) : undefined)
 
   // Label/annotation keys present on the loaded rows — powers the
   // add-custom-column autocomplete so users don't type keys blind. Sampled
@@ -5997,6 +6149,8 @@ export function ResourcesView({
     }
     const volumeSnapshotValue = getVolumeSnapshotSortValue(resource, column)
     if (volumeSnapshotValue !== undefined) return volumeSnapshotValue
+    const volumeAttachmentValue = getVolumeAttachmentSortValue(resource, column)
+    if (volumeAttachmentValue !== undefined) return volumeAttachmentValue
     const metalLBValue = getMetalLBSortValue(resource, column)
     if (metalLBValue !== undefined) return metalLBValue
     const otelValue = getOpenTelemetryColumnValue(resource, column)
@@ -6082,6 +6236,8 @@ export function ResourcesView({
         const lastTs = resource.lastTimestamp || meta.creationTimestamp
         return lastTs ? new Date(lastTs).getTime() : 0
       }
+      case 'lastSync':
+        return status.refreshTime ? new Date(status.refreshTime).getTime() : 0
       case 'count':
         return resource.count || 0
       case 'reason':
@@ -6098,7 +6254,7 @@ export function ResourcesView({
           return metricsLookup.pods.get(key)?.cpu ?? 0
         }
         if (kindLower === 'nodes') {
-          return metricsLookup.nodes.get(meta.name)?.cpu ?? 0
+          return nodeUsageSortValue(nodeReading(metricsLookup, resource, 'cpu'))
         }
         return 0
       }
@@ -6108,13 +6264,17 @@ export function ResourcesView({
           return metricsLookup.pods.get(key)?.memory ?? 0
         }
         if (kindLower === 'nodes') {
-          return metricsLookup.nodes.get(meta.name)?.memory ?? 0
+          return nodeUsageSortValue(nodeReading(metricsLookup, resource, 'memory'))
         }
         return 0
       }
+      case 'cpuRequested':
+        return nodeRequestedSortValue(nodeReading(metricsLookup, resource, 'cpu'))
+      case 'memoryRequested':
+        return nodeRequestedSortValue(nodeReading(metricsLookup, resource, 'memory'))
       case 'pods': {
         if (kindLower === 'nodes') {
-          return metricsLookup.nodes.get(meta.name)?.podCount ?? 0
+          return nodePodsSortValue(metricsLookup.nodes.get(meta.name))
         }
         return 0
       }
@@ -6153,8 +6313,19 @@ export function ResourcesView({
 
   const isTrivyKind = selectedKind.group === TRIVY_GROUP
 
+  // Active filters on something no row has a value for, so their chips can say
+  // why the list is empty (include) or unchanged (exclude).
+  const valuelessFilters = useMemo(() => {
+    const cellFilterKind = getCellFilterKind(selectedKind.name, selectedKind.group)
+    return new Set(Object.keys(columnFilters).filter(key => {
+      if (!columnFilters[key].length || !resources?.length) return false
+      const read = extraColumnsByKey.get(key)?.getFilterValue ?? ((r: any) => getDisplayFilterValue(r, key, cellFilterKind))
+      return !resources.some(read)
+    }))
+  }, [columnFilters, extraColumnsByKey, resources, getDisplayFilterValue, selectedKind.name, selectedKind.group])
+
   // Filter resources by search term, status, problems, and sort
-  const { list: filteredResources, findings: findingsSearch } = useMemo((): { list: any[]; findings: TrivyFindingsSearch | null } => {
+  const { list: matchingResources, findings: findingsSearch } = useMemo((): { list: any[]; findings: TrivyFindingsSearch | null } => {
     if (!tableActive || !resources) return { list: [], findings: null }
 
     let result = resources
@@ -6176,7 +6347,8 @@ export function ResourcesView({
         const term = deferredSearchTerm.toLowerCase()
         result = result.filter((r: any) =>
           r.metadata?.name?.toLowerCase().includes(term) ||
-          r.metadata?.namespace?.toLowerCase().includes(term)
+          r.metadata?.namespace?.toLowerCase().includes(term) ||
+          getVolumeAttachmentSearchFields(r).some(field => field.toLowerCase().includes(term))
         )
       }
     }
@@ -6228,24 +6400,9 @@ export function ResourcesView({
       })
     }
 
-    // Apply owner filter (e.g., ownerKind=DaemonSet, ownerName=app-caretta)
-    if (ownerKind && ownerName) {
-      result = result.filter((r: any) => {
-        const ownerRefs = r.metadata?.ownerReferences || []
-
-        // For Deployment ownership: Pods are owned by ReplicaSets, not Deployments directly.
-        // ReplicaSets created by Deployments are named "<deployment-name>-<hash>".
-        if (ownerKind === 'Deployment') {
-          return ownerRefs.some((ref: any) =>
-            ref.kind === 'ReplicaSet' && ref.name.startsWith(ownerName + '-')
-          )
-        }
-
-        // Direct owner match for other kinds (DaemonSet, StatefulSet, Job, etc.)
-        return ownerRefs.some((ref: any) =>
-          ref.kind === ownerKind && ref.name === ownerName
-        )
-      })
+    // Apply owner filter (a workload's View Pods link)
+    if (ownerFilter) {
+      result = result.filter((r: any) => isOwnedByWorkload(r, ownerFilter))
     }
 
     // Trivy findings are searched after the other filters, so rows they hide
@@ -6261,6 +6418,16 @@ export function ResourcesView({
       )
     }
 
+    return { list: result, findings }
+  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerFilter, selectedKind.name, selectedKind.group, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
+
+  // The server lists objects in a different order on every read. Rows get their name order
+  // here and every sort below is stable, so equal rows hold still on refresh.
+  const namedResources = useMemo(() => naturalSort(matchingResources, rowName), [matchingResources])
+
+  const filteredResources = useMemo(() => {
+    let result = namedResources
+
     // Apply custom sorting if set. Extra columns override
     // the built-in getSortValue for their key.
     if (effectiveSortColumn && sortDirection) {
@@ -6272,31 +6439,20 @@ export function ResourcesView({
       // curated plural on the generic reader used by its cells and filters.
       const sortKind = getCellFilterKind(selectedKind.name, selectedKind.group)
       const keyOf = extra?.getSortValue ?? ((r: any) => getSortValue(r, effectiveSortColumn, sortKind))
-      // Derived once per row, not once per comparison: a sort visits O(n log n)
-      // pairs, and the status key now runs a per-kind status derivation.
-      const decorated = result.map((r: any) => ({ r, k: keyOf(r) }))
-      decorated.sort((a, b) => {
-        let comparison = 0
-        if (typeof a.k === 'number' && typeof b.k === 'number') {
-          comparison = a.k - b.k
-        } else {
-          comparison = String(a.k).localeCompare(String(b.k))
-        }
-        return sortDirection === 'desc' ? -comparison : comparison
-      })
-      result = decorated.map(d => d.r)
+      if (extra || effectiveSortColumn !== 'name') result = naturalSort(result, keyOf, sortDirection)
+      else if (sortDirection === 'desc') result = [...result].reverse()
     } else {
-      // Default sort by kind
+      // Default sort by kind. Rows are already in name order, which every kind not listed keeps.
       const kindLower = normalizeKindToPlural(selectedKind.name, selectedKind.group)
 
       if (kindLower === 'pods') {
-        // Completed pods at bottom, then sort by name for stability across refreshes
+        // Completed pods at bottom
         result = [...result].sort((a: any, b: any) => {
           const aCompleted = a.status?.phase === 'Succeeded'
           const bCompleted = b.status?.phase === 'Succeeded'
           if (aCompleted && !bCompleted) return 1
           if (!aCompleted && bCompleted) return -1
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
       } else if (kindLower === 'daemonsets') {
         // DaemonSets with 0 desired (empty/inactive) at bottom, then sort by ready desc
@@ -6316,16 +6472,15 @@ export function ResourcesView({
           if (!aHealthy && bHealthy) return -1
           if (aHealthy && !bHealthy) return 1
 
-          // Finally sort by name
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
       } else if (kindLower === 'events') {
-        // Events: most recently seen first, name tiebreaker for same-timestamp stability
+        // Events: most recently seen first
         result = [...result].sort((a: any, b: any) => {
           const aTime = new Date(a.lastTimestamp || a.metadata?.creationTimestamp || 0).getTime()
           const bTime = new Date(b.lastTimestamp || b.metadata?.creationTimestamp || 0).getTime()
           if (bTime !== aTime) return bTime - aTime
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
       } else if (['deployments', 'statefulsets', 'replicasets'].includes(kindLower)) {
         // Workloads: unhealthy first, scaled-to-zero at bottom
@@ -6345,19 +6500,13 @@ export function ResourcesView({
           if (!aHealthy && bHealthy) return -1
           if (aHealthy && !bHealthy) return 1
 
-          // Finally sort by name
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
-      } else {
-        // All other kinds: sort by name for stability across refreshes
-        result = [...result].sort((a: any, b: any) =>
-          (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
-        )
       }
     }
 
-    return { list: result, findings }
-  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerKind, ownerName, selectedKind.name, effectiveSortColumn, sortDirection, getSortValue, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
+    return result
+  }, [namedResources, selectedKind.name, selectedKind.group, effectiveSortColumn, sortDirection, getSortValue, extraColumnsByKey])
 
   // For nodes table: compute the majority minor version so outliers can be highlighted
   const majorityNodeMinorVersion = useMemo(() => {
@@ -6567,23 +6716,22 @@ export function ResourcesView({
   // as soon as more than one namespace is in scope. Read from the pick, not
   // the rows, so it doesn't come and go as rows stream in.
   const singleNamespaceInScope = namespaces.length === 1
-  const dataShownColumns = useMemo(() => {
-    const shown = new Set<string>()
-    const kindLower = selectedKind.name.toLowerCase()
-    if (gpuInData && (kindLower === 'pods' || kindLower === 'nodes') && !hiddenColumns.has('gpu')) shown.add('gpu')
-    return shown
-  }, [gpuInData, selectedKind.name, hiddenColumns])
+  const dataShownColumns = useMemo(
+    () => new Set([...columnsInData].filter(key => !hiddenColumns.has(key))),
+    [columnsInData, hiddenColumns],
+  )
   // What the column picker shows as on: the saved choice, plus columns the data shows.
   const pickerVisibleColumns = useMemo(() => {
     if (!dataShownColumns.size) return visibleColumns
     return new Set([...visibleColumns, ...dataShownColumns])
   }, [visibleColumns, dataShownColumns])
-  const visibleTableColumns = useMemo(() => allColumns.filter(c => {
+  const visibleTableColumns = useMemo(() => tableColumns.filter(c => {
+    if (filterOnlyColumnKeys.has(c.key)) return true
     if (c.key === 'namespace' && singleNamespaceInScope) return false
     if (dataShownColumns.has(c.key)) return true
     if (visibleColumns.size === 0) return c.defaultVisible !== false
     return visibleColumns.has(c.key)
-  }), [allColumns, visibleColumns, dataShownColumns, singleNamespaceInScope])
+  }), [tableColumns, filterOnlyColumnKeys, visibleColumns, dataShownColumns, singleNamespaceInScope])
   const columns = visibleTableColumns
 
   const toggleColumnVisibility = useCallback((colKey: string) => {
@@ -6609,7 +6757,7 @@ export function ResourcesView({
     // Turning a data-shown column back on while the data would show it just
     // lets the data decide again; only turning it on without such data makes
     // it a column the user keeps.
-    const keepShown = !shown && !(dataShown && gpuInData)
+    const keepShown = !shown && !columnsInData.has(colKey)
     setVisibleColumns(prev => {
       const next = new Set(prev)
       if (keepShown) next.add(colKey)
@@ -6625,7 +6773,7 @@ export function ResourcesView({
         return next
       })
     }
-  }, [pickerVisibleColumns, gpuInData])
+  }, [pickerVisibleColumns, columnsInData])
 
   // Automatic column widths (see column-sizing.ts for the rules). Content is
   // measured over every fetched item, not the filtered rows, so typing a search
@@ -6653,10 +6801,18 @@ export function ResourcesView({
     const usage = (kind: 'cpu' | 'memory'): CellWidth => (resource, measure) => usageLabelWidth(
       kindLower === 'pods'
         ? podUsageLabel(resource, metrics.pods.get(`${resource.metadata?.namespace}/${resource.metadata?.name}`), kind)
-        : nodeUsageLabel(metrics.nodes.get(resource.metadata?.name), kind),
+        : nodeUsageLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatNodeMemory),
       measure,
     )
-    const hostCellWidths = kindLower === 'pods' || kindLower === 'nodes' ? { cpu: usage('cpu'), memory: usage('memory') } : undefined
+    const requested = (kind: 'cpu' | 'memory'): CellWidth => (resource, measure) => usageLabelWidth(
+      nodeRequestedLabel(nodeReading(metrics, resource, kind), kind === 'cpu' ? formatCPU : formatNodeMemory),
+      measure,
+    )
+    const hostCellWidths: Record<string, CellWidth> | undefined = kindLower === 'pods'
+      ? { cpu: usage('cpu'), memory: usage('memory') }
+      : kindLower === 'nodes'
+        ? { cpu: usage('cpu'), memory: usage('memory'), cpuRequested: requested('cpu'), memoryRequested: requested('memory') }
+        : undefined
     const sized = cols.map(col => ({ key: col.key, sizing: col.sizing, growWeight: col.growWeight, getFilterValue: extras.get(col.key)?.getFilterValue }))
     const measured = measureColumnContent(rows, sized, { ...measuring.sizingKind, auditBadges: measuring.auditBadges, hostCellWidths })
     const flat: Record<string, number> = {}
@@ -6724,6 +6880,23 @@ export function ResourcesView({
     for (const [key, values] of Object.entries(columnFilters)) if (values?.length) keys.add(key)
     return keys
   }, [keptColumns, pinnedColumns, allColumns, fixedLeadingCount, effectiveSortColumn, openColumnFilter, columnFilters])
+  // ≥ goes only on headings whose figures are partial. ? also goes on a usage
+  // heading whose bars lack their requests line when no requested column shows,
+  // and on every heading once the figures are old.
+  const markCertainty = requestsMark?.certainty
+  const figuresFailed = !!metricsLookup.nodeState.failure
+  const podsCovered = !!nodePodSumCoverage
+  const markedHeadings = useMemo(() => {
+    const keys = new Set<string>()
+    if (!markCertainty) return keys
+    if (podsCovered || figuresFailed) keys.add('pods')
+    for (const [usage, requested] of [['cpu', 'cpuRequested'], ['memory', 'memoryRequested']]) {
+      const shown = columns.some(column => column.key === requested)
+      if (shown) keys.add(requested)
+      if (figuresFailed || (!shown && markCertainty === 'unknown')) keys.add(usage)
+    }
+    return keys
+  }, [markCertainty, figuresFailed, podsCovered, columns])
   const availableWidth = tableViewportWidth - leadingPinWidth
   // Held widths only carry over while nothing but the data changed.
   const layoutSignature = [datasetIdentity, availableWidth, columns.map(c => `${c.key}=${columnWidths[c.key] ?? ''}`).join(',')].join('\u0000')
@@ -6744,9 +6917,10 @@ export function ResourcesView({
     // while columns sat at their curated widths; a column shrunk right down to
     // its heading would cut it ("NO…"), so it keeps a few pixels in hand.
     const headerShrinkWidth = (col: Column) => getColumnHeaderWidth(col, extraColumnsByKey) + HEADER_SHRINK_SLACK_PX
+      + (markedHeadings.has(col.key) ? HEADER_MARK_PX : 0)
     const inputs: ColumnLayoutInput[] = columns.map(col => {
       const spec = columnSizingSpec(col)
-      const minWidth = getColumnMinWidth(col, extraColumnsByKey)
+      const minWidth = Math.max(getColumnMinWidth(col, extraColumnsByKey), markedHeadings.has(col.key) ? headerShrinkWidth(col) : 0)
       const isName = col.key === 'name'
       const floor = isName ? Math.max(NAME_MIN_PX, minWidth) : minWidth
       const content = contentWidths?.[col.key]
@@ -6804,7 +6978,7 @@ export function ResourcesView({
       : layoutColumns(laidOut, availableWidth, { mustFit: mustFitWindow })
     if (capName) widths.name = Math.min(widths.name, phoneNameCap)
     return { widths, dropped: new Set(dropped) as ReadonlySet<string> }
-  }, [columns, columnWidths, resizeFrozenWidths, contentWidths, availableWidth, layoutSignature, extraColumnsByKey, headerFontEpoch, phoneNameCap, mustFitWindow, undroppableColumns])
+  }, [columns, columnWidths, resizeFrozenWidths, contentWidths, availableWidth, layoutSignature, extraColumnsByKey, headerFontEpoch, phoneNameCap, mustFitWindow, undroppableColumns, markedHeadings])
   const columnLayoutWidths = columnLayout.widths
   const droppedColumns = columnLayout.dropped
   // What the table shows: the visible columns minus those hidden to fit.
@@ -6849,6 +7023,18 @@ export function ResourcesView({
     setPinnedColumns(order.filter(key => pinnedColumns.includes(key)))
   }
 
+  // Saving the order on screen keeps the column where the reader sees it.
+  const keepFilterOnlyColumn = (def: CustomColumnDef) => {
+    const kept = customColumnKey(def)
+    addCustomColumn(def)
+    const order = tableColumns.map(c => c.key).filter(key => key === kept || !filterOnlyColumnKeys.has(key))
+    // Saved columns this list doesn't offer right now stay after the same neighbor.
+    columnOrder?.forEach((key, i) => {
+      if (!order.includes(key)) order.splice(order.indexOf(columnOrder[i - 1]) + 1, 0, key)
+    })
+    setColumnOrder(order)
+  }
+
   // Every column has an explicit width that together fill the room, so the
   // table is at least their sum and scrolls sideways below it.
   const tableColumnLayout = useMemo<TableColumnLayout>(() => {
@@ -6868,12 +7054,12 @@ export function ResourcesView({
 
     const kindLower = normalizeKindToPlural(selectedKind.name, selectedKind.group)
     const cellFilterKind = getCellFilterKind(selectedKind.name, selectedKind.group)
-    // Iterate over allColumns (built-ins + injected extras) so an
+    // Iterate over tableColumns (built-ins + injected extras) so an
     // ExtraColumn with getFilterValue gets a column-filter dropdown like
     // any built-in does. The previous formulation iterated KNOWN_COLUMNS
     // directly, which silently skipped extras whose keys weren't already
     // in the built-in set.
-    const columns = allColumns
+    const columns = tableColumns
 
     // Auto-detect filterable columns
     const filterableColumns: Array<{
@@ -6977,7 +7163,7 @@ export function ResourcesView({
 
     if (filterableColumns.length === 0 && !problems && labelValues.length === 0) return null
     return { columns: filterableColumns, problems, labels: labelValues }
-  }, [tableActive, resources, selectedKind.name, selectedKind.group, allColumns, getDisplayFilterValue])
+  }, [tableActive, resources, selectedKind.name, selectedKind.group, tableColumns, getDisplayFilterValue])
 
   // Map filterable columns by key for O(1) lookup in header rendering
   const filterableColumnMap = useMemo(() => {
@@ -6995,7 +7181,6 @@ export function ResourcesView({
   }, [resources, selectedKind.name])
 
   // Check if any filters are active
-  const hasOwnerFilter = ownerKind !== '' && ownerName !== ''
   // Namespace contribution gated on a host-wired clearer: without it the
   // Clear filters button can't drop the namespace, so showing it would be
   // a no-op for that case.
@@ -7004,7 +7189,7 @@ export function ResourcesView({
     (problemFilters.length > 0 ? 1 : 0) +
     (labelSelector ? 1 : 0) +
     (searchTerm || regexMode ? 1 : 0) +
-    (hasOwnerFilter ? 1 : 0) +
+    (ownerFilter ? 1 : 0) +
     (showInactiveReplicaSets ? 1 : 0) +
     (!!onClearNamespaces && namespaces.length > 0 ? 1 : 0)
   const hasAnyFilter = activeFilterCount > 0
@@ -7352,18 +7537,16 @@ export function ResourcesView({
           )}
 
           {/* Active filter badges — owner only (column filters shown on header, problems/labels on their buttons) */}
-          {hasOwnerFilter && (
+          {ownerFilter && (
             <span className={clsx('flex items-center gap-1 px-2 py-1 text-xs rounded', SEVERITY_BADGE.info)}>
-              {ownerKind}: {ownerName}
+              {ownerFilter.kind}: {ownerFilter.namespace && `${ownerFilter.namespace}/`}{ownerFilter.name}
               <button
                 onClick={() => {
-                  setOwnerKind('')
-                  setOwnerName('')
+                  setLinkedOwner(null)
                   // Route through `navigate` so onNavigate-suppressing hosts
                   // can opt out of the URL write.
                   const params = new URLSearchParams(window.location.search)
-                  params.delete('ownerKind')
-                  params.delete('ownerName')
+                  for (const key of OWNER_FILTER_PARAMS) params.delete(key)
                   navigate({ pathname: window.location.pathname, search: params.toString() }, { replace: true })
                 }}
                 className="hover:text-theme-text-primary"
@@ -7438,6 +7621,14 @@ export function ResourcesView({
                 {/* Column list scrolls; the add-column footer stays pinned so
                     its input isn't pushed below the fold on kinds with many columns. */}
                 <div className="overflow-y-auto flex-1 min-h-0">
+                {filterOnlyColumnDefs.map(def => (
+                  <div key={customColumnKey(def)} className="px-3 py-1 flex items-center gap-2 text-xs text-theme-text-secondary">
+                    <span className="min-w-0 flex-1 break-words">{def.source === 'label' ? 'Label' : 'Annotation'} {def.path} is shown while its filter is on.</span>
+                    <button type="button" onClick={() => keepFilterOnlyColumn(def)} className="shrink-0 text-theme-text-primary underline underline-offset-2">
+                      Keep column
+                    </button>
+                  </div>
+                ))}
                 <ColumnPickerList
                   columns={allColumns}
                   visibleColumns={pickerVisibleColumns}
@@ -7645,9 +7836,9 @@ export function ResourcesView({
           </div>
         )}
 
-        {!isLoading && !selectedQueryError && resourceNarrowedNotice(selectedQuery?.coverage) && (
+        {!isLoading && !selectedQueryError && narrowedNotice && (
           <div role="status" className="px-4 py-2 text-xs text-theme-text-tertiary border-b border-theme-border bg-theme-surface">
-            {resourceNarrowedNotice(selectedQuery?.coverage)}
+            {narrowedNotice}
           </div>
         )}
 
@@ -7655,6 +7846,9 @@ export function ResourcesView({
           <ActiveFilterBar
             columnFilters={columnFilters}
             columnFilterExcludes={columnFilterExcludes}
+            valuelessFilters={valuelessFilters}
+            unreadableFilters={unreadableFilters}
+            onClearUnreadable={clearUnreadableFilters}
             problemFilters={problemFilters}
             labelSelector={labelSelector}
             onClearColumn={clearColumnFilter}
@@ -7762,6 +7956,9 @@ export function ResourcesView({
               <ActiveFilterBar
                 columnFilters={columnFilters}
                 columnFilterExcludes={columnFilterExcludes}
+                valuelessFilters={valuelessFilters}
+                unreadableFilters={unreadableFilters}
+                onClearUnreadable={clearUnreadableFilters}
                 problemFilters={problemFilters}
                 labelSelector={labelSelector}
                 onClearColumn={clearColumnFilter}
@@ -7857,6 +8054,7 @@ export function ResourcesView({
                           ) : (
                             <HeaderLabel label={col.label} />
                           )}
+                          {requestsMark && markedHeadings.has(col.key) && <CertaintyGlyph {...requestsMark} />}
                           {isSortable && (
                             <span className="text-theme-text-tertiary shrink-0">
                               {isSorted ? (
@@ -7975,13 +8173,13 @@ export function ResourcesView({
                                     />
                                   </div>
                                   {activeFilterValues.length > 0 && (
-                                    <button onClick={() => { clearColumnFilter(col.key); setOpenColumnFilter(null) }} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 rounded transition-colors shrink-0">Clear</button>
+                                    <button onClick={() => clearColumnFilter(col.key)} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 rounded transition-colors shrink-0">Clear</button>
                                   )}
                                 </div>
                               ) : activeFilterValues.length > 0 ? (
                                 <div className="flex items-center justify-between px-3 py-1.5 border-b border-theme-border">
                                   <span className="text-xs font-medium text-theme-text-secondary">{col.label}</span>
-                                  <button onClick={() => { clearColumnFilter(col.key); setOpenColumnFilter(null) }} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 -mr-1 rounded transition-colors">Clear</button>
+                                  <button onClick={() => clearColumnFilter(col.key)} className="text-xs text-theme-text-tertiary hover:text-theme-text-primary px-1 py-0.5 -mr-1 rounded transition-colors">Clear</button>
                                 </div>
                               ) : null}
                               <div className="py-1 max-h-64 overflow-y-auto">
@@ -8029,9 +8227,10 @@ export function ResourcesView({
                             </div>
                           )
                         })()}
-                        {/* Resize handle with visible divider */}
+                        {/* Resize handle with visible divider. A width is a saved setting,
+                            so a column that leaves with its filter has no handle. */}
                         <div
-                          className="absolute right-0 top-0 bottom-0 w-3 cursor-col-resize flex items-center justify-end phone:hidden"
+                          className={clsx('absolute right-0 top-0 bottom-0 w-3 flex items-center justify-end phone:hidden', filterOnlyColumnKeys.has(col.key) ? 'pointer-events-none' : 'cursor-col-resize')}
                           style={{ zIndex: 10 }}
                           onMouseDown={(e) => {
                             const th = e.currentTarget.parentElement!
@@ -8131,6 +8330,7 @@ export function ResourcesView({
       isClosable
     >
       <CrossplaneDeleteNotice resources={checkedItems} force={bulkForceDelete} />
+      <VolumeAttachmentDeleteNotice resources={checkedItems} force={bulkForceDelete} />
       <label className="flex items-center gap-2 text-sm text-theme-text-secondary">
         <input
           type="checkbox"
@@ -8602,6 +8802,11 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
     if (column === 'status') return <GenericCell resource={resource} column={column} />
     return <span className="text-sm text-theme-text-secondary break-all">{volumeSnapshotValue || '-'}</span>
   }
+  const volumeAttachmentValue = getVolumeAttachmentColumnValue(resource, column)
+  if (volumeAttachmentValue !== undefined) {
+    if (column === 'status') return <GenericCell resource={resource} column={column} />
+    return <TruncatedText text={volumeAttachmentValue || '-'} className="text-sm text-theme-text-secondary" />
+  }
   const metalLBValue = getMetalLBColumnValue(resource, column)
   if (metalLBValue !== undefined) {
     if (column === 'status') return <GenericCell resource={resource} column={column} />
@@ -8630,6 +8835,14 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
   if (isApiGroup(resource.apiVersion, UPGRADE_PLAN_GROUP) && kindLower === 'plans') {
     if (column === 'status') return <GenericCell resource={resource} column={column} />
     return <span className="text-sm text-theme-text-secondary break-all">{getUpgradePlanColumnValue(resource, column) || '-'}</span>
+  }
+  if (['listenersets', 'backendtlspolicies', 'referencegrants'].includes(kindLower)) {
+    const value = getGatewayApiColumnValue(resource, column)
+    if (value !== undefined) {
+      if (column === 'status') return <GenericCell resource={resource} column={column} />
+      if (column === 'listeners') return <ListenersCell resource={resource} />
+      return <TruncatedText text={value} className="text-sm text-theme-text-secondary" />
+    }
   }
   switch (kindLower) {
     case 'pods':
@@ -8960,6 +9173,11 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
     // External Secrets Operator
     case 'externalsecrets':
       return <ExternalSecretCell resource={resource} column={column} storeProviders={storeProviders} />
+    case 'pushsecrets':
+      if (isApiGroup(resource.apiVersion, 'external-secrets.io')) {
+        return <PushSecretCell resource={resource} column={column} />
+      }
+      return <GenericCell resource={resource} column={column} />
     case 'clusterexternalsecrets':
       return <ClusterExternalSecretCell resource={resource} column={column} />
     case 'secretstores':
@@ -10012,6 +10230,11 @@ function formatMemoryShort(bytes: number): string {
   return `${Math.round(mib)}Mi`
 }
 
+// Tiny Pods can request less than 1 MiB on a node, which must not read as none.
+function formatNodeMemory(bytes: number): string {
+  return bytes > 0 && bytes < 1024 ** 2 ? `${Math.floor(bytes / 1024)}Ki` : formatMemoryShort(bytes)
+}
+
 // Bullet graph color logic for pod resource bars:
 // green when usage < request, yellow when above request, red when > 85% of limit
 function getBulletBarScheme(_usagePct: number, _markerPct: number | undefined): 'utilization' {
@@ -10079,12 +10302,8 @@ function podUsageLabel(resource: any, m: TopPodMetrics | undefined, kind: 'cpu' 
   return { usage: format(totalUsage), tag: mode === 'partial' ? `${unlimitedCount} unbounded` : 'no limit' }
 }
 
-function nodeUsageLabel(m: TopNodeMetrics | undefined, kind: 'cpu' | 'memory'): UsageLabel | null {
-  const used = kind === 'cpu' ? m?.cpu : m?.memory
-  const total = kind === 'cpu' ? m?.cpuAllocatable : m?.memoryAllocatable
-  if (!m || !used) return null
-  const format = kind === 'cpu' ? formatCPU : formatMemoryShort
-  return { used: format(used), total: format(total ?? 0), percent: `${Math.round(total ? (used / total) * 100 : 0)}%` }
+function nodeReading(metrics: MetricsLookup, resource: any, kind: 'cpu' | 'memory') {
+  return readNode(metrics.nodes.get(resource.metadata?.name), kind, metrics.nodeState)
 }
 
 interface PodAggregate {
@@ -10263,7 +10482,7 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
           </span>
           {problems.length > 0 && (
             <Tooltip content={problems.join(', ')}>
-              <span className={SEVERITY_TEXT[healthToSeverity(status.level ?? 'unknown')]}>
+              <span role="img" aria-label={problems.join(', ')} className={SEVERITY_TEXT[healthToSeverity(status.level ?? 'unknown')]}>
                 <AlertTriangle className="w-3.5 h-3.5" />
               </span>
             </Tooltip>
@@ -10306,32 +10525,25 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
         </span>
       )
     }
-    case 'cpu': {
-      const m = metrics.nodes.get(resource.metadata?.name)
-      if (!m || m.cpu === 0) return <span className="text-sm text-theme-text-tertiary">-</span>
-      const pct = m.cpuAllocatable > 0 ? (m.cpu / m.cpuAllocatable) * 100 : 0
-      return <ResourceBar used={formatCPU(m.cpu)} total={formatCPU(m.cpuAllocatable)} percent={pct} />
-    }
-    case 'memory': {
-      const m = metrics.nodes.get(resource.metadata?.name)
-      if (!m || m.memory === 0) return <span className="text-sm text-theme-text-tertiary">-</span>
-      const pct = m.memoryAllocatable > 0 ? (m.memory / m.memoryAllocatable) * 100 : 0
-      return <ResourceBar used={formatMemoryShort(m.memory)} total={formatMemoryShort(m.memoryAllocatable)} percent={pct} />
-    }
+    case 'cpu':
+      return <NodeUsageCell label="CPU" reading={nodeReading(metrics, resource, 'cpu')} format={formatCPU} />
+    case 'memory':
+      return <NodeUsageCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatNodeMemory} />
+    case 'cpuRequested':
+      return <NodeRequestedCell label="CPU" reading={nodeReading(metrics, resource, 'cpu')} format={formatCPU} />
+    case 'memoryRequested':
+      return <NodeRequestedCell label="Memory" reading={nodeReading(metrics, resource, 'memory')} format={formatNodeMemory} />
     case 'pods': {
-      const m = metrics.nodes.get(resource.metadata?.name)
-      const allocatable = resource.status?.allocatable?.pods
-      // No metrics entry means the count wasn't loaded (e.g. node metrics are
-      // off while a namespace is selected), not that the node runs no Pods.
-      if (!m) return <span className="text-sm text-theme-text-tertiary font-mono">-</span>
-      const podCount = m.podCount ?? 0
-      if (!allocatable) return <span className="text-sm text-theme-text-tertiary font-mono">{podCount || '-'}</span>
       // Allocatable pods is a Quantity, so a 1000-pod node reports "1k" —
       // a raw-integer read would see 1 and peg the bar at 21600%.
-      const max = parseQuantityToNumber(allocatable)
-      if (!Number.isFinite(max) || max <= 0) return <span className="text-sm text-theme-text-tertiary font-mono">{podCount || '-'}</span>
-      const pct = (podCount / max) * 100
-      return <ResourceBar used={String(podCount)} total={String(max)} percent={pct} colorScheme="count" />
+      const allocatable = resource.status?.allocatable?.pods
+      return (
+        <NodePodsCell
+          metrics={metrics.nodes.get(resource.metadata?.name)}
+          max={allocatable ? parseQuantityToNumber(allocatable) : undefined}
+          state={metrics.nodeState}
+        />
+      )
     }
     case 'gpu':
       return <GpuResourceCell count={getNodeGpuCount(resource)} shared={getNodeSharedGpuLabel(resource)} />
@@ -10615,6 +10827,17 @@ function StorageClassCell({ resource, column }: { resource: any; column: string 
 
 
 
+/** The listeners of a Gateway or a ListenerSet, led by how many are failing. */
+function ListenersCell({ resource }: { resource: any }) {
+  const failing = failingListeners(resource).length
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      {failing > 0 && <Badge severity="warning" size="sm" className="shrink-0">{failing} failing</Badge>}
+      <TruncatedText text={getGatewayListeners(resource)} className="text-sm text-theme-text-secondary" />
+    </div>
+  )
+}
+
 function GatewayCell({ resource, column }: { resource: any; column: string }) {
   switch (column) {
     case 'status': {
@@ -10627,14 +10850,8 @@ function GatewayCell({ resource, column }: { resource: any; column: string }) {
     }
     case 'class':
       return <span className="text-sm text-theme-text-secondary">{getGatewayClass(resource)}</span>
-    case 'listeners': {
-      const listeners = getGatewayListeners(resource)
-      return (
-        <Tooltip content={listeners}>
-          <span className="text-sm text-theme-text-secondary truncate block">{listeners}</span>
-        </Tooltip>
-      )
-    }
+    case 'listeners':
+      return <ListenersCell resource={resource} />
     case 'routes':
       return <span className="text-sm text-theme-text-secondary">{getGatewayAttachedRoutes(resource)}</span>
     case 'addresses': {

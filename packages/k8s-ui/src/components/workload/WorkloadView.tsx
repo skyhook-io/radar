@@ -1,6 +1,7 @@
 import { dedupeResourceRefs } from '../../utils/resource-refs'
 import { orderById } from '../shared/order-by-id'
 import { pluralize } from '../../utils/pluralize'
+import { formatJobBackoffLimit } from '../../utils/job-policy'
 import { isKubeRayClusterIdentity } from '../resources/resource-utils-ray'
 import { PodRow, PodListFrame, PodListToggle, workloadPodDetail } from './PodList'
 export { workloadPodDetail, podStatusLabel, podStatusClass, podDotClass } from './PodList'
@@ -71,11 +72,12 @@ import type { SveltosDetailRouteTarget, SveltosResourceFacts } from '../../types
 import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
 import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
-import { AlertBanner, getKindColorOutline, displayKindName, OperationalIssuesShownContext, ResourceRefBadge, SummaryOwnsDiagnosisContext } from '../ui/drawer-components'
+import { AlertBanner, getKindColorOutline, displayKindName, ExternalLinksSection, OperationalIssuesShownContext, ResourceRefBadge, SummaryOwnsDiagnosisContext } from '../ui/drawer-components'
 import { SummaryDrawerContext } from '../ui/summary-drawer'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
 import { midTruncate } from '../../utils/format'
+import { naturalSort } from '../../utils/natural-sort'
 import { isManagedResource, isComposite, getCrossplanePauseState } from '../resources/resource-utils-crossplane'
 import { CrossplanePauseChip } from '../resources/renderers/CrossplanePauseContext'
 import { hpaStateLabel } from '../resources/resource-utils-hpa'
@@ -2813,6 +2815,7 @@ function WorkloadOverviewTab({
             </div>
 
             <div className="min-w-0 space-y-4">
+              <ExternalLinksSection data={resource} variant="card" />
               <ActivityCard
                 events={events}
                 updates={updates}
@@ -2901,6 +2904,7 @@ function WorkloadOverviewTab({
           </div>
 
           <div className="min-w-0 space-y-4">
+            <ExternalLinksSection data={resource} variant="card" />
             <ActivityCard
               events={events}
               updates={updates}
@@ -3381,7 +3385,7 @@ function getScalingSummary(
         { label: 'Parallelism', value: spec.parallelism ?? 1 },
         { label: 'Completions', value: spec.completions ?? 1 },
         { label: 'Completion mode', value: spec.completionMode ?? 'NonIndexed' },
-        { label: 'Backoff limit', value: spec.backoffLimit ?? 6 },
+        { label: 'Backoff limit', value: formatJobBackoffLimit(spec) },
         { label: 'TTL after finish', value: spec.ttlSecondsAfterFinished != null ? `${spec.ttlSecondsAfterFinished}s` : 'None' },
       ],
     }
@@ -3749,7 +3753,7 @@ function PodsListContent({
   relationshipPods?: ResourceRef[]
   onNavigate?: NavigateToResource
 }) {
-  const sortedPods = [...(workloadPods ?? [])].sort(compareWorkloadPods)
+  const sortedPods = useMemo(() => naturalSort(workloadPods ?? [], (pod) => pod.name).sort(compareWorkloadPods), [workloadPods])
   const [expandedPods, setExpandedPods] = useState(false)
   const hasPodOverflow = sortedPods.length > POD_VISIBLE_LIMIT
   const visiblePods = sortedPods.slice(0, POD_VISIBLE_LIMIT)
@@ -3853,9 +3857,7 @@ function PodsListContent({
 function compareWorkloadPods(a: WorkloadPodInfo, b: WorkloadPodInfo): number {
   const severity = podSeverityRank(b) - podSeverityRank(a)
   if (severity !== 0) return severity
-  const restartDiff = (b.restartCount ?? 0) - (a.restartCount ?? 0)
-  if (restartDiff !== 0) return restartDiff
-  return a.name.localeCompare(b.name)
+  return (b.restartCount ?? 0) - (a.restartCount ?? 0)
 }
 
 function podSeverityRank(pod: WorkloadPodInfo): number {

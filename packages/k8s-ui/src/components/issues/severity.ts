@@ -167,6 +167,7 @@ const REASON_TITLE: Record<string, string> = {
   SveltosDriftDetected: 'Sveltos drift not reconciled',
   SveltosClusterFailure: 'Sveltos cluster failure reported',
   SveltosClusterNotReady: 'Sveltos cluster not ready',
+  ModifyVolumeError: 'PVC attributes class change failed',
   FlaggerCanaryFailed: "Canary rollout failed",
   UpgradePlanInvalid: "Upgrade Plan is not valid",
   InvalidSchedule: 'Scheduling error reported',

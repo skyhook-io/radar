@@ -1,4 +1,4 @@
-.PHONY: build install clean dev frontend backend test test-changed test-e2e test-prom-engine test-chart lint help restart restart-fe kill watch-backend watch-frontend loadtest bench-relationships
+.PHONY: build install clean dev frontend backend test test-changed check-starters test-e2e test-prom-engine test-chart lint help restart restart-fe kill watch-backend watch-frontend loadtest bench-relationships
 .PHONY: calico-demo calico-demo-down calico-demo-status
 .PHONY: sveltos-demo sveltos-demo-down sveltos-demo-status
 .PHONY: kueue-demo kueue-demo-down kueue-demo-status kueue-demo-verify
@@ -165,6 +165,11 @@ test:
 # for changed frontend files. BASE defaults to origin/main. Not a completion check.
 test-changed:
 	./scripts/test-changed.sh $(BASE)
+
+# Server dry-run of every Create starter the cluster serves (on-demand, not in CI)
+check-starters:
+	@test -n "$(CONTEXT)" || { echo "usage: make check-starters CONTEXT=<kubectl context>"; exit 1; }
+	cd packages/k8s-ui && STARTER_CONTEXT=$(CONTEXT) npx vitest run --reporter=verbose src/utils/skeleton-yaml.dry-run.test.ts
 
 # Run e2e tests against the current kubeconfig cluster (on-demand, not in CI)
 test-e2e:
@@ -599,6 +604,7 @@ help:
 	@echo "  make watch-backend   - Go with air hot reload (port 9280)"
 	@echo "  make run             - Run built binary"
 	@echo "  make test            - Run tests"
+	@echo "  make check-starters  - Server dry-run of the Create starters (CONTEXT=<kubectl context>)"
 	@echo "  make test-changed    - Fast loop: only what the change touches (BASE=origin/main)"
 	@echo "  make bench-relationships - Relationship graph and cache-index cost baselines"
 	@echo ""

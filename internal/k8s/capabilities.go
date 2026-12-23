@@ -165,8 +165,9 @@ type Capabilities struct {
 	// doesn't impersonate (sign-in off, or user-token mode).
 	Impersonation *ImpersonationCapability `json:"impersonation,omitempty"`
 	// NodeDebug is whether the node terminal can run: Radar creates its debug
-	// pod in default and execs into it. Constrained impersonation only; absent
-	// otherwise, where the node terminal follows exec.
+	// pod in default and execs into it. Set under constrained impersonation, and
+	// false on a shared Radar without sign-in; absent otherwise, where the node
+	// terminal follows exec.
 	NodeDebug *bool `json:"nodeDebug,omitempty"`
 	// Reasons says why each false capability above is false, keyed by its
 	// JSON name ("exec", "workloadWrites.deployments"). Constrained
@@ -262,6 +263,10 @@ type FeatureCapabilities struct {
 	// names.
 	IssueCorrelation bool `json:"issueCorrelation"`
 	PodDebugAccess   bool `json:"podDebugAccess"`
+	// POST /api/pods/{namespace}/{name}/debug accepts {profile}; an older Radar
+	// ignores it and starts an Automatic container.
+	PodDebugProfiles bool `json:"podDebugProfiles"`
+	PodDebugStop     bool `json:"podDebugStop"`    // POST /api/pods/{namespace}/{name}/debug/stop
 	PodEnvironment   bool `json:"podEnvironment"`  // GET /api/pods/{namespace}/{name}/environment
 	PolicyResource   bool `json:"policyResource"`  // GET /api/policy/resource/{kind}/{namespace}/{name}
 	WorkloadHistory  bool `json:"workloadHistory"` // GET /api/workloads/{kind}/{namespace}/{name}/history
@@ -289,6 +294,7 @@ type FeatureCapabilities struct {
 	Sveltos             bool `json:"sveltos"`             // Sveltos overview, join-inventory, profile/cluster detail, managers, and pause/resume
 	VeleroRunVolumes    bool `json:"veleroRunVolumes"`    // Run volume record and current operations
 	VeleroRunArtifacts  bool `json:"veleroRunArtifacts"`  // POST /api/velero/{backups|restores}/{namespace}/{name}/{contents|log}
+	VeleroLogDownload   bool `json:"veleroLogDownload"`   // POST /api/velero/{backups|restores}/{namespace}/{name}/log/download
 	VeleroRuns          bool `json:"veleroRuns"`          // GET /api/velero/runs/{backups|restores}
 	// POST /api/velero/backups/{namespace}/{name}/delete and GET .../deletion
 	VeleroDeleteBackup bool `json:"veleroDeleteBackup"`
@@ -360,18 +366,22 @@ type FeatureCapabilities struct {
 	WorkflowStop bool `json:"workflowStop"`
 	// POST /api/workflowtemplates/{namespace}/{name}/submit
 	WorkflowTemplateSubmit bool `json:"workflowTemplateSubmit"`
+	// POST /api/resource-actions/keda.sh/{ScaledObject,ScaledJob}/{pause,resume}/...
+	KedaPause bool `json:"kedaPause"`
 
 	// GET /api/metrics/openobserve/collector.
 	OpenObserveCollectorPresence bool `json:"openobserveCollectorPresence"`
 	// GET/DELETE /api/integrations/openobserve, POST .../setup and DELETE
 	// .../cluster: local Radar's OpenObserve setup in Settings → Metrics.
 	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
-	// GET /api/workloads/managed-health
-	ManagedWorkloadHealth bool `json:"managedWorkloadHealth"`
 	// GET /api/integrations/openobserve/links.
 	OpenObserveLinks bool `json:"openobserveLinks"`
+	// GET /api/workloads/managed-health
+	ManagedWorkloadHealth bool `json:"managedWorkloadHealth"`
 	// GET /api/nodes/{name}/allocated — per-node scheduled resource requests with Pod visibility coverage.
 	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
+	// GET /api/metrics/top/nodes?coverage=1 — the same sums for every Node, with a Pod limit of its own.
+	TopNodesCoverage bool `json:"topNodesCoverage"`
 	// GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}.
 	GPUTelemetry bool `json:"gpuTelemetry"`
 	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.

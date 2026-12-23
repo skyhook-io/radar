@@ -40,7 +40,7 @@ import (
 // Reads that could not give a complete answer are recorded in unchecked: a
 // list error, a kind whose cache is still loading, and CRD discovery still
 // running (so kinds it will watch aren't watched yet).
-func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool, unchecked *uncheckedSet) []Issue {
+func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool, found []Issue, unchecked *uncheckedSet) []Issue {
 	syncs, _ := p.(dynamicReadinessProvider)
 	// A kind filter can't say whether a requested kind is a CRD discovery
 	// hasn't reached yet, so only an unfiltered request reports discovery.
@@ -64,6 +64,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		"Backup":                wantVeleroRejections,
 		"Restore":               wantVeleroRejections,
 	}
+	// A Certificate's issue covers its request, order and challenges, and
+	// matches a filter on their kinds.
+	wantCertificateAttempt := wantKind["certificaterequest"] || wantKind["order"] || wantKind["challenge"]
 	var out []Issue
 	for _, gvr := range gvrs {
 		kind := p.KindForGVR(gvr)
@@ -82,7 +85,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		kagentImpactInput := gvr.Group == kagent.Group && wantKind["agent"] && (kind == kagent.KindModelConfig || kind == kagent.KindRemoteMCPServer)
 		wantSveltos := wantKind["clusterprofile"] || wantKind["profile"] || wantKind["clustersummary"] || wantKind["sveltoscluster"]
 		sveltosInput := wantSveltos && ((gvr.Group == sveltos.ConfigGroup && kind == "ClusterSummary") || (gvr.Group == sveltos.ClusterGroup && kind == "SveltosCluster"))
-		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput && !sveltosInput {
+		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput && !sveltosInput && !(wantCertificateAttempt && gvr.Group == configrefs.CertManagerGroup && kind == "Certificate") {
 			continue
 		}
 		clusterScoped, _, _ := classifyDynamicScope(p, gvr, kind)
@@ -174,6 +177,12 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		if gvr.Group == agentSandboxExtensionsGroup && kind == "SandboxWarmPool" {
 			out = append(out, detectWarmPoolTemplateMissing(p, gvr, items)...)
 		}
+		// Why a Certificate isn't issued is recorded on the objects of its
+		// issuance attempt, so it is read with them.
+		if gvr.Group == configrefs.CertManagerGroup && kind == "Certificate" {
+			out = append(out, detectCertificateIssues(p, f, gvr, items, found, time.Now())...)
+			continue
+		}
 
 		for _, u := range items {
 			if gvr.Group == "" && kind == "Pod" {
@@ -194,9 +203,12 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				out = append(out, StrimziConnectorIssues(gvr, u)...)
 				continue
 			}
-			if gvr.Group == "kafka.strimzi.io" && kind == "Kafka" {
-				out = append(out, StrimziKafkaIssues(gvr, u)...)
-				continue
+			if gvr.Group == strimziGroup && strimziReportsNotReady(kind) {
+				found := StrimziNotReadyIssues(gvr, u)
+				out = append(out, found...)
+				if len(found) > 0 {
+					continue
+				}
 			}
 			if gvr.Group == VolumeSnapshotGroup && kind == "VolumeSnapshot" {
 				out = append(out, VolumeSnapshotIssues(gvr, u)...)
@@ -248,6 +260,12 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			} else if len(condTypes) > 0 {
 				condition, ok = findActionableCondition(u, condTypes...)
 			}
+			failingStatus := "False"
+			// The Strimzi detector already judged NotReady, skipping paused and stale status.
+			if !ok && gvr.Group != strimziGroup {
+				failingStatus = "True"
+				condition, ok = findActionableConditionWithStatus(u, failingStatus, conditions.DefaultTrueConditionTypes...)
+			}
 			if !ok {
 				continue
 			}
@@ -257,6 +275,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				severity = s
 			}
 			issReason := condTypeReason(condType, reason)
+			if reason == "" {
+				issReason = condType + "=" + failingStatus
+			}
 			issMsg := msg
 			// issueTransition anchors FirstSeen/LastSeen; timingTransition gates issue_timing.
 			// They start identical (FindFalseCondition's result) and only diverge
@@ -318,10 +339,6 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 
 func detectCuratedConditionIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured) []Issue {
 	switch gvr.Group {
-	case "cert-manager.io":
-		if kind == "Certificate" {
-			return detectCertificateRenewalFailure(gvr, u, time.Now())
-		}
 	case "flagger.app":
 		if kind == "Canary" {
 			return detectFlaggerCanaryIssues(gvr, u)
@@ -559,18 +576,25 @@ func findActionableCondition(u *unstructured.Unstructured, condTypes ...string) 
 	if len(condTypes) == 0 {
 		condTypes = conditions.DefaultFalseConditionTypes
 	}
+	return findActionableConditionWithStatus(u, "False", condTypes...)
+}
+
+// findActionableConditionWithStatus is findActionableCondition for condition
+// types that report a failure with the given status.
+func findActionableConditionWithStatus(u *unstructured.Unstructured, failingStatus string, condTypes ...string) (conditions.FalseCondition, bool) {
 	now := time.Now()
 	// Spec edits do not prove recovery. Keep older failures as a qualified fallback.
 	var stale, deleting conditions.FalseCondition
 	hasStale, hasDeletingFallback := false, false
 	for len(condTypes) > 0 {
-		condition, found := conditions.FindFalseConditionWithTime(u, condTypes...)
+		condition, found := conditions.FindConditionWithStatus(u, failingStatus, condTypes...)
 		if !found {
 			break
 		}
 		current, _ := conditions.Find(u, condition.Type)
 		paused := condition.Type == "Synced" && condition.Reason == "ReconcilePaused" && u.GetAnnotations()["crossplane.io/paused"] == "true"
-		if current.Status == "False" && !paused && !isTransientCRDCondition(u, condition.Reason) {
+		completed := conditions.IsCompletedReadiness(u, condition.Type, condition.Reason)
+		if current.Status == failingStatus && !paused && !completed && !isTransientCRDCondition(u, condition.Reason) {
 			isDeleting := condition.Type == "Ready" && condition.Reason == "Deleting"
 			deletion := u.GetDeletionTimestamp()
 			expectedDeletion := false
@@ -941,8 +965,8 @@ func toString(v any) string {
 	}
 }
 
-// isTransientCRDCondition reports whether a False Ready/Available condition on
-// a CRD object should be suppressed as in-flight rather than emitted as a
+// isTransientCRDCondition reports whether a failing condition on a CRD object
+// should be suppressed as in-flight rather than emitted as a
 // failure. Three independent signals, any of which means "not a real problem":
 //
 //  1. The condition reason is in-progress per conditions.IsInProgressForIssues
@@ -953,7 +977,8 @@ func toString(v any) string {
 //     diverges from the health-display transient set.
 //  2. spec.suspend == true — the object is intentionally paused (Flux
 //     Kustomization/HelmRelease, Argo with suspend, suspended CronJob-style
-//     CRDs); a paused object reporting not-Ready is expected.
+//     CRDs), or a user paused its VM; a paused object reporting not-Ready is
+//     expected.
 //  3. status.observedGeneration < metadata.generation — the controller has not
 //     yet reconciled the current spec, so the stale condition reflects the old
 //     generation, not the live state.
@@ -970,7 +995,7 @@ func isTransientCRDCondition(u *unstructured.Unstructured, reason string) bool {
 			}
 		}
 	}
-	if suspend, ok, _ := unstructured.NestedBool(u.Object, "spec", "suspend"); ok && suspend {
+	if conditions.IsSuspended(u) {
 		return true
 	}
 	if gitops.ArtifactGeneratorPaused(u) {

@@ -155,6 +155,7 @@ func TestIntegrationWriteActionClassification(t *testing.T) {
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/retry",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/rollback",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/scale",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=cert-manager.io/Certificate/renew",
 	} {
 		if !slices.Contains(execActions, wantAction) {
 			t.Errorf("execute actions %v missing %q", execActions, wantAction)
