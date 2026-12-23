@@ -28,7 +28,7 @@ func TestWaitingCertificateSigningRequestsAreNotIssues(t *testing.T) {
 		kinds:      map[schema.GroupVersionResource]string{gvr: "CertificateSigningRequest"},
 		namespaced: map[schema.GroupVersionResource]bool{gvr: false},
 	}
-	if got := detectGenericCRDIssues(p, Filters{}, nil, nil); len(got) != 0 {
+	if got := detectGenericCRDIssues(p, Filters{}, nil, nil, nil); len(got) != 0 {
 		t.Fatalf("got %d issues, want none: %+v", len(got), got)
 	}
 }
