@@ -22,6 +22,8 @@ func TestFindPodForServiceScheme(t *testing.T) {
 		{name: "container port name", port: corev1.ServicePort{Port: 15432, TargetPort: intstr.FromInt32(7777)}, container: corev1.ContainerPort{Name: "postgresql", ContainerPort: 7777}, want: "tcp"},
 		{name: "container port number", port: corev1.ServicePort{Port: 15432, TargetPort: intstr.FromInt32(5432)}, container: corev1.ContainerPort{ContainerPort: 8080}, want: "tcp"},
 		{name: "TLS ends before the Service", port: corev1.ServicePort{Name: "https", Port: 443, TargetPort: intstr.FromString("http")}, container: corev1.ContainerPort{Name: "http", ContainerPort: 7777}, want: "http"},
+		{name: "http3 doesn't override https", port: corev1.ServicePort{Name: "https", Port: 443, TargetPort: intstr.FromInt32(8443)}, container: corev1.ContainerPort{Name: "http3", ContainerPort: 8443, Protocol: corev1.ProtocolUDP}, want: "https"},
+		{name: "a TLS name doesn't override a database", port: corev1.ServicePort{Name: "postgresql", Port: 5432}, container: corev1.ContainerPort{Name: "pg-tls", ContainerPort: 5432}, want: "tcp"},
 		{name: "nothing says", port: corev1.ServicePort{Name: "dashboard", Port: 8265}, container: corev1.ContainerPort{Name: "dashboard", ContainerPort: 8265}, want: ""},
 		{name: "headless ignores the target port", headless: true, port: corev1.ServicePort{Port: 9000, TargetPort: intstr.FromInt32(5432)}, container: corev1.ContainerPort{ContainerPort: 9000}, want: ""},
 	}

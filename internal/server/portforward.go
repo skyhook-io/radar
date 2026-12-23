@@ -559,7 +559,7 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 }
 
 // servicePortScheme infers a scheme from the Service port, then from the
-// container port the tunnel reaches. A container port named http or https comes
+// container port the tunnel reaches. One named exactly http or https comes
 // first, because the tunnel bypasses any TLS terminated in front of the Service.
 func servicePortScheme(svc *corev1.Service, port corev1.ServicePort, pods []corev1.Pod) string {
 	appProtocol := ""
@@ -579,8 +579,8 @@ func servicePortScheme(svc *corev1.Service, port corev1.ServicePort, pods []core
 		if name == "" {
 			name = containerPortName(pod, target)
 		}
-		if named := k8score.InferPortScheme(name, "", 0); named == "http" || named == "https" {
-			return named
+		if name == "http" || name == "https" {
+			return name
 		}
 		if scheme == "" {
 			return k8score.InferPortScheme(name, "", int32(target))

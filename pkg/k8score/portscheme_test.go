@@ -18,7 +18,7 @@ func TestInferPortScheme(t *testing.T) {
 		{"appProtocol h2c", "", "h2c", 0, "http"},
 		{"appProtocol grpc", "", "grpc", 0, "tcp"},
 		{"appProtocol grpc-web -> http", "", "grpc-web", 0, "http"},
-		{"appProtocol unrecognized falls through to name", "https", "kafka", 0, "https"},
+		{"appProtocol unrecognized falls through to name", "https", "example.com/custom", 0, "https"},
 		{"appProtocol kafka", "", "kafka", 9092, "tcp"},
 		{"appProtocol tcp is not evidence", "dashboard", "tcp", 8265, ""},
 		{"appProtocol tls wins over http name", "http", "tls", 0, "https"},
