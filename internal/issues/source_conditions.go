@@ -973,7 +973,7 @@ func isTransientCRDCondition(u *unstructured.Unstructured, reason string) bool {
 			}
 		}
 	}
-	if suspend, ok, _ := unstructured.NestedBool(u.Object, "spec", "suspend"); ok && suspend {
+	if conditions.IsSuspended(u) {
 		return true
 	}
 	if gitops.ArtifactGeneratorPaused(u) {

@@ -81,8 +81,26 @@ var DefaultFalseConditionTypes = []string{
 var DefaultTrueConditionTypes = []string{"NotReady", "Degraded"}
 
 // completedReasons are the reasons a controller gives for Ready=False or
-// Available=False on work that ended well.
-var completedReasons = map[string]bool{"PodCompleted": true, "Completed": true, "Succeeded": true}
+// Available=False on work that ended well. The last three are KubeVirt's, for a
+// guest whose launcher pod is shutting down or gone.
+var completedReasons = map[string]bool{
+	"PodCompleted": true, "Completed": true, "Succeeded": true,
+	"GuestNotRunning": true, "PodTerminating": true, "PodNotExists": true,
+}
+
+// IsSuspended reports whether someone asked for the object to stop, so not
+// being ready is expected. KubeVirt records a user's pause as a condition; its
+// Paused=True for a storage error is a problem and doesn't count.
+func IsSuspended(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	if suspend, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend"); suspend {
+		return true
+	}
+	paused, _ := Find(obj, "Paused")
+	return paused.Status == "True" && paused.Reason == "PausedByUser"
+}
 
 // IsCompletedReadiness reports whether a False readiness condition is the
 // resting state of finished work. Both the phase and the reason must say so: a
@@ -174,7 +192,7 @@ func FindConditionWithStatus(obj *unstructured.Unstructured, wantStatus string, 
 //     ChartNotReady, ArtifactFailed
 //   - Argo/Crossplane: Reconciling, Creating
 //   - cert-manager: Issuing, Pending
-//   - KubeVirt:     DeploymentInProgress, UpdateInProgress
+//   - KubeVirt:     UpdateInProgress
 //   - generic:      InProgress, Initializing, Waiting (NOT "Unknown" — ambiguous,
 //     not in-progress; it stays loud/unhealthy)
 var transientConditionReasons = map[string]bool{
@@ -186,7 +204,6 @@ var transientConditionReasons = map[string]bool{
 	"Reconciling":              true,
 	"Creating":                 true,
 	"Issuing":                  true,
-	"DeploymentInProgress":     true,
 	"UpdateInProgress":         true,
 	"Pending":                  true,
 	"InProgress":               true,

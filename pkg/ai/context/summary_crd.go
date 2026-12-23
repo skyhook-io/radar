@@ -726,7 +726,7 @@ func genericCRDConditionStatus(obj *unstructured.Unstructured) string {
 // already name, or "" when none does. Unlike Issues it doesn't wait for the
 // controller to observe the latest generation: this is what the object records.
 func failingConditionText(obj *unstructured.Unstructured, shown string) string {
-	if suspended, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend"); suspended {
+	if conditions.IsSuspended(obj) {
 		return ""
 	}
 	failing := func(condTypes []string, status string) string {

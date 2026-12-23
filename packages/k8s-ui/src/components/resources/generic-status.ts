@@ -60,9 +60,7 @@ const UNHEALTHY_PHASES = new Set([
 
 /**
  * Condition types whose polarity is a convention rather than a guess, most
- * specific first. NOT the Go summarizer's order — it resolves Ready >
- * Available > Synced and knows neither Healthy nor Health; see the note above
- * on why the two are not yet aligned. `Progressing` is deliberately absent:
+ * specific first. `Progressing` is deliberately absent:
  * `Progressing=False` on a settled resource is normal, so treating it like a
  * failed `Ready` mislabels healthy objects.
  */
@@ -81,12 +79,14 @@ export const FAILING_WHEN_FALSE = [...KNOWN_POSITIVE_CONDITIONS, 'Reconciled', '
 export const FAILING_WHEN_TRUE = ['NotReady', 'Degraded'] as const
 
 /** Reasons for a False readiness on work that ended well (Go: conditions.IsCompletedReadiness). */
-export const COMPLETED_REASONS: ReadonlySet<string> = new Set(['PodCompleted', 'Completed', 'Succeeded'])
+export const COMPLETED_REASONS: ReadonlySet<string> = new Set([
+  'PodCompleted', 'Completed', 'Succeeded', 'GuestNotRunning', 'PodTerminating', 'PodNotExists',
+])
 
 /** Reasons that mean "not done yet" (Go: conditions.IsInProgressForIssues). */
 export const IN_PROGRESS_REASONS: ReadonlySet<string> = new Set([
   'Progressing', 'DependencyNotReady', 'ReconciliationInProgress', 'Reconciling', 'Creating',
-  'Issuing', 'DeploymentInProgress', 'UpdateInProgress', 'Pending', 'InProgress', 'Initializing', 'Waiting',
+  'Issuing', 'UpdateInProgress', 'Pending', 'InProgress', 'Initializing', 'Waiting',
 ])
 
 function conditionReason(cond: any): string | undefined {
@@ -124,7 +124,9 @@ function findCondition(conditions: any[], type: string): any {
 }
 
 function getFailingStatus(resource: any, conditions: any[], phase: string): GenericStatus | null {
-  const suspended = resource?.spec?.suspend === true
+  const paused = findCondition(conditions, 'Paused')
+  const pausedByUser = paused?.status === 'True' && paused.reason === 'PausedByUser'
+  const suspended = pausedByUser || resource?.spec?.suspend === true
   let healthySignal = HEALTHY_PHASES.has(phase)
   // Kept as a fallback: a failure further down says more than "not done yet".
   let inProgress: GenericStatus | null = null
@@ -134,7 +136,7 @@ function getFailingStatus(resource: any, conditions: any[], phase: string): Gene
     if (cond?.status !== 'False' || isExpectedCrossplanePauseCondition(resource, cond)) continue
     const why = conditionReason(cond) ?? ''
     if ((type === 'Ready' || type === 'Available') && FINISHED_PHASES.has(phase) && COMPLETED_REASONS.has(why)) continue
-    const failing = { text: why || `Not ${type}`, reason: conditionMessage(cond) }
+    const failing = { text: pausedByUser ? 'Paused' : why || `Not ${type}`, reason: conditionMessage(cond) }
     if (suspended) return { ...failing, tone: 'neutral' }
     if (!IN_PROGRESS_REASONS.has(why)) return { ...failing, tone: healthySignal ? 'degraded' : 'unhealthy' }
     inProgress ??= { ...failing, tone: 'degraded' }
@@ -143,13 +145,15 @@ function getFailingStatus(resource: any, conditions: any[], phase: string): Gene
     const cond = findCondition(conditions, type)
     if (cond?.status !== 'True') continue
     const reason = conditionReason(cond)
+    const working = IN_PROGRESS_REASONS.has(reason ?? '')
+    if (type === 'Degraded' && working && healthySignal) continue
     const failing: GenericStatus = {
       ...(type === 'NotReady'
         ? { text: reason ?? 'Not Ready', reason: conditionMessage(cond) }
         : { text: type, reason: conditionMessage(cond) ?? reason }),
       tone: suspended ? 'neutral' : 'degraded',
     }
-    if (suspended || !IN_PROGRESS_REASONS.has(reason ?? '')) return failing
+    if (suspended || !working) return failing
     inProgress ??= failing
   }
   return inProgress
