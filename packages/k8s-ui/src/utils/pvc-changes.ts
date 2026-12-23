@@ -40,6 +40,7 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
   const finished = allocated && !exceedsSize(allocated, capacity) && !nodeError
   const stage = finished ? undefined : recordedStage
 
+  const sizeAdvice = `If the size is the problem, lower the request, but keep it above ${capacity}. ${SEE_ERROR}`
   const growing: PVCChange = { label: 'Growing the volume', severity: 'info', note: "If this lasts more than a few minutes, the claim's events may say why." }
   const waitingForNode: PVCChange = { label: 'Waiting for the node', severity: 'info', note: "Finishes once a running Pod uses this claim, usually within a minute or two. If it doesn't, start or restart the Pod." }
   const nodeFailed: PVCChange = { label: 'Failed on the node', severity: 'error', note: 'Pods may still see the old size. If this keeps failing, restart the Pod that uses this claim.', failure: nodeError }
@@ -48,10 +49,10 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
     case 'ControllerResizeInProgress':
       // The driver refusing with most codes leaves the stage in progress, so only the condition tells.
       return controllerError
-        ? { label: 'Failed', severity: 'error', note: `This may clear on its own. If the size is the problem, lower the request, but keep it above ${capacity}. ${SEE_ERROR}`, failure: controllerError }
+        ? { label: 'Failed', severity: 'error', note: `This may clear on its own. ${sizeAdvice}`, failure: controllerError }
         : growing
     case 'ControllerResizeInfeasible':
-      return { label: 'Rejected by the storage driver', severity: 'error', note: `Lower the request to a size the driver accepts, but keep it above ${capacity}.`, failure: controllerError }
+      return { label: 'Rejected by the storage driver', severity: 'error', note: sizeAdvice, failure: controllerError }
     case 'NodeResizePending':
       return nodeError ? nodeFailed : waitingForNode
     case 'NodeResizeInProgress':

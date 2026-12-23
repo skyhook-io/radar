@@ -138,6 +138,7 @@ describe('PVCRenderer', () => {
     const running = { allocatedResources: { storage: '4Gi' }, allocatedResourceStatuses: { storage: 'NodeResizePending' } }
     expect(render(grow, running)).toContain('Resizing To')
     expect(render({ resources: { requests: { storage: '4Gi' } } }, running)).not.toContain('Resizing To')
+    expect(render(grow, { ...running, phase: 'Lost' })).not.toContain('Resizing To')
     // Left from an earlier, finished resize.
     for (const storage of ['1500Mi', '2Gi']) expect(render(grow, { ...running, allocatedResources: { storage } })).not.toContain('Resizing To')
   })

@@ -128,7 +128,7 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
           />
           <Property label="Capacity" value={status.capacity?.storage} />
           <Property label="Requested" value={spec.resources?.requests?.storage} />
-          {exceedsSize(allocated, status.capacity?.storage) && !resourceQuantitiesEqual(allocated, spec.resources?.requests?.storage) && (
+          {resize && exceedsSize(allocated, status.capacity?.storage) && !resourceQuantitiesEqual(allocated, spec.resources?.requests?.storage) && (
             <Property
               label={
                 <Tooltip content="The size the current resize is working towards, when it differs from the request. Storage quota counts the larger of the two." position="right">

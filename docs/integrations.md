@@ -7,7 +7,7 @@ resource changes, coalesced to limit expensive checks. A once-per-minute visible
 refresh covers Pod-only changes and findings that depend on elapsed time. Returning
 to a stale view refreshes it without requiring the detail view to be reopened.
 
-Cluster-scoped drawers retain refresh-on-reopen/focus instead of automatic polling: their Issues request scans the whole cluster.
+Cluster-scoped drawers retain refresh-on-reopen/focus instead of automatic polling: their Issues request scans the whole cluster. A PersistentVolume's drawer also rereads them when the volume changes, which is rare.
 
 ## Longhorn
 
