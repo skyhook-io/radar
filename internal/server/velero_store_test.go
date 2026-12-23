@@ -451,7 +451,7 @@ func TestVeleroShortHostIsOnlyCalledAServiceWhenItIsOne(t *testing.T) {
 		want  string
 	}{
 		"forwards turned off": {func(*veleroStoreCluster) { portforward.SetAutoDisabled(true) }, "points at nas.office:9000, a name Radar could not resolve."},
-		"may not get Service": {func(c *veleroStoreCluster) { c.denied = "get services" }, "points at nas.office:9000. Radar could not reach it directly, and it could not check for a Service of that name: your cluster access does not allow get services in namespace office. Ask for that access, or set publicUrl"},
+		"may not get Service": {func(c *veleroStoreCluster) { c.denied = "get services" }, "points at nas.office:9000. Radar could not reach it directly, and it could not check for a Service of that name: your cluster access does not allow get services in namespace office. If it is a Service in this cluster, ask for that access; otherwise make the object store reachable from where Radar runs, or set publicUrl"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Cleanup(func() { portforward.SetAutoDisabled(false) })
@@ -463,6 +463,21 @@ func TestVeleroShortHostIsOnlyCalledAServiceWhenItIsOne(t *testing.T) {
 				t.Error(body)
 			}
 		})
+	}
+}
+
+func TestVeleroShortHostIsNotLookedUpWithForwardsOff(t *testing.T) {
+	forwardedCluster(veleroLogStore(t, nil)).start(t)
+	portforward.SetAutoDisabled(true)
+	t.Cleanup(func() { portforward.SetAutoDisabled(false); veleroStoreResolver = nil })
+	veleroStoreResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		t.Error("asked DNS about a name no port-forward will be opened for")
+		return nil, errors.New("no DNS in this test")
+	}}
+	srv := New(Config{DevMode: true, ListenAddress: "localhost"})
+	t.Cleanup(srv.Stop)
+	if forward, blocked := srv.forwardToVeleroStore(t.Context(), k8s.BoundOrCurrent(t.Context()), "velero", "http://nas.office:9000/log"); forward != nil || blocked != nil {
+		t.Errorf("forward %v, blocked %v", forward, blocked)
 	}
 }
 
