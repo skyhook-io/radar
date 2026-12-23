@@ -99,6 +99,8 @@ export type WorkloadUpdateBehaviorType =
 export interface WorkloadUpdateBehavior {
   type: WorkloadUpdateBehaviorType
   partition?: number
+  /** The lowest pod number a partitioned rolling update changes: spec.ordinals.start + partition. When partition >= replicas no pod has a number that high. Absent for other types and from older Radar. */
+  firstUpdatedOrdinal?: number
   autoPromote?: boolean
   gated?: boolean
 }
@@ -1072,6 +1074,7 @@ export type HPADiagnosisState =
   | 'pinned'
   | 'stale'
   | 'stabilized'
+  | 'scale_up_stabilized'
   | 'unknown'
 
 export interface HPABounds {

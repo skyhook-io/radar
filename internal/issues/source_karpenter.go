@@ -355,7 +355,7 @@ func RedactIssueRelatedRefs(issue Issue, canRead func(Ref) bool) Issue {
 	kept := make([]issuesapi.DiagnosticFact, 0, len(facts))
 	changed := false
 	for _, fact := range facts {
-		if (fact.Type == karpenterFactReferencedByNodePools || fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool || fact.Type == factActiveChaosExperiment || isKueueLinkFact(fact.Type)) && !diagnosticRefsReadable(fact.Refs, canRead) {
+		if (fact.Type == karpenterFactReferencedByNodePools || fact.Type == factKarpenterPoolProvisioning || fact.Type == factKarpenterPinnedPool || fact.Type == factActiveChaosExperiment || fact.Type == factCertificateIssuance || isKueueLinkFact(fact.Type)) && !diagnosticRefsReadable(fact.Refs, canRead) {
 			changed = true
 			continue
 		}
