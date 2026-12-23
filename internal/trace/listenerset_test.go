@@ -14,7 +14,6 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/pkg/probe"
 )
 
 func gatewayAllowing(from string) *unstructured.Unstructured {
@@ -239,10 +238,8 @@ func TestGatewayTraceKeepsDirectRoutesUnderTheCap(t *testing.T) {
 			if (counted != "") != (tc.hidden != "") || !strings.Contains(counted, tc.hidden) {
 				t.Errorf("unreadable routes = %q, want %q", counted, tc.hidden)
 			}
-			tr.Downstream[0].Probes = []probe.Result{{Layer: probe.LayerHTTP, Path: probe.PathData, Port: 80, OK: true, Tone: probe.ToneHealthy, Detail: "HTTP 200"}}
-			computeCoverage(tr)
-			if got := CoverageVerdict(tr); got != tc.verdict {
-				t.Errorf("verdict once the listener answers = %s, want %s", got, tc.verdict)
+			if tr.Verdict != tc.verdict {
+				t.Errorf("verdict = %s, want %s", tr.Verdict, tc.verdict)
 			}
 		})
 	}

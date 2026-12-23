@@ -305,14 +305,20 @@ type ListenerSetAttachment struct {
 	Message string
 }
 
+// GatewayAllowsListenerSets is whether a Gateway's spec.allowedListeners lets
+// any ListenerSet attach. By default none may.
+func GatewayAllowsListenerSets(gateway *unstructured.Unstructured) bool {
+	from, _, _ := unstructured.NestedString(gateway.Object, "spec", "allowedListeners", "namespaces", "from")
+	return from != "" && from != "None"
+}
+
 // ListenerSetAttachmentTo reports whether gateway, the one the ListenerSet's
 // parentRef names, takes its listeners. That needs both the Gateway's
-// spec.allowedListeners, which allows none by default, and the controller's
-// Accepted=True. A namespace selector isn't evaluated here: the controller's
-// answer stands for it.
+// spec.allowedListeners and the controller's Accepted=True. A namespace selector
+// isn't evaluated here: the controller's answer stands for it.
 func ListenerSetAttachmentTo(listenerSet, gateway *unstructured.Unstructured) ListenerSetAttachment {
 	from, _, _ := unstructured.NestedString(gateway.Object, "spec", "allowedListeners", "namespaces", "from")
-	if from == "" || from == "None" || from == "Same" && listenerSet.GetNamespace() != gateway.GetNamespace() {
+	if !GatewayAllowsListenerSets(gateway) || from == "Same" && listenerSet.GetNamespace() != gateway.GetNamespace() {
 		return ListenerSetAttachment{State: ListenerSetRejected, Reason: "NotAllowed", Message: "the Gateway's spec.allowedListeners doesn't allow ListenerSets from this namespace"}
 	}
 	return ListenerSetAcceptance(listenerSet)

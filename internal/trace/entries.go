@@ -2370,8 +2370,8 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 		))
 	}
 	if attached.total > len(attached.routes) {
-		// This trace tests only the Gateway's own listeners, so leaving out a
-		// route attached through a ListenerSet leaves nothing untested.
+		// Only routes naming the Gateway make the cut trace a partial one: the
+		// listeners of its ListenerSets aren't tested here anyway.
 		t.Truncated = own.total > len(own.routes)
 		hops = append(hops, Hop{
 			Resource: ResourceRef{Kind: "Routes"},
@@ -2472,8 +2472,7 @@ func gatewayListenerSets(ctx context.Context, deps Deps, gw *unstructured.Unstru
 	}
 	// A Gateway that takes no ListenerSets has no routes through them, so it
 	// doesn't wait for a read that isn't complete.
-	from, _, _ := unstructured.NestedString(gw.Object, "spec", "allowedListeners", "namespaces", "from")
-	if (from == "" || from == "None") && !deps.Dynamic.IsClusterWideSynced(gvr) {
+	if !configrefs.GatewayAllowsListenerSets(gw) && !deps.Dynamic.IsClusterWideSynced(gvr) {
 		return out
 	}
 	id := resourceid.NewRef("gateway.networking.k8s.io", "Gateway", gw.GetNamespace(), gw.GetName())
