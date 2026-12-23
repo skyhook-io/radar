@@ -28,7 +28,7 @@ describe('hpaStateLabel', () => {
   })
 
   it('says which way a waiting HPA would scale, for tiles that show the label alone', () => {
-    expect(hpaStateLabel('scale_down_stabilized')).toBe('Waiting to scale down')
+    expect(hpaStateLabel('stabilized')).toBe('Waiting to scale down')
     expect(hpaStateLabel('scale_up_stabilized')).toBe('Waiting to scale up')
   })
 })

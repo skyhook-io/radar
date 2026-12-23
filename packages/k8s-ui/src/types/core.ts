@@ -1068,7 +1068,7 @@ export type HPADiagnosisState =
   | 'disabled'
   | 'pinned'
   | 'stale'
-  | 'scale_down_stabilized'
+  | 'stabilized'
   | 'scale_up_stabilized'
   | 'unknown'
 

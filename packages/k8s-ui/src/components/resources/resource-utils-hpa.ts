@@ -44,7 +44,7 @@ export function hpaStateLabel(state: HPADiagnosisState): string {
       return 'At min'
     case 'stale':
       return 'Stale'
-    case 'scale_down_stabilized':
+    case 'stabilized':
       return 'Waiting to scale down'
     case 'scale_up_stabilized':
       return 'Waiting to scale up'
@@ -74,7 +74,7 @@ export function hpaStateLevel(state: HPADiagnosisState): HealthLevel {
     case 'scaled_to_zero':
     case 'disabled':
     case 'pinned':
-    case 'scale_down_stabilized':
+    case 'stabilized':
     case 'scale_up_stabilized':
       return 'neutral'
     case 'stale':

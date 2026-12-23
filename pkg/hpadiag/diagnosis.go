@@ -11,21 +11,22 @@ import (
 type State string
 
 const (
-	StateOK                  State = "ok"
-	StateScalingUp           State = "scaling_up"
-	StateScalingDown         State = "scaling_down"
-	StateLimitedMax          State = "limited_max"
-	StateLimitedMin          State = "limited_min"
-	StateMetricsUnavailable  State = "metrics_unavailable"
-	StateMetricsIncomplete   State = "metrics_incomplete"
-	StateUnableToScale       State = "unable_to_scale"
-	StateScaledToZero        State = "scaled_to_zero"
-	StateDisabled            State = "disabled"
-	StatePinned              State = "pinned"
-	StateStale               State = "stale"
-	StateScaleDownStabilized State = "scale_down_stabilized"
-	StateScaleUpStabilized   State = "scale_up_stabilized"
-	StateUnknown             State = "unknown"
+	StateOK                 State = "ok"
+	StateScalingUp          State = "scaling_up"
+	StateScalingDown        State = "scaling_down"
+	StateLimitedMax         State = "limited_max"
+	StateLimitedMin         State = "limited_min"
+	StateMetricsUnavailable State = "metrics_unavailable"
+	StateMetricsIncomplete  State = "metrics_incomplete"
+	StateUnableToScale      State = "unable_to_scale"
+	StateScaledToZero       State = "scaled_to_zero"
+	StateDisabled           State = "disabled"
+	StatePinned             State = "pinned"
+	StateStale              State = "stale"
+	// StateStabilized is the scale-down wait; released UIs already label it.
+	StateStabilized        State = "stabilized"
+	StateScaleUpStabilized State = "scale_up_stabilized"
+	StateUnknown           State = "unknown"
 )
 
 type ReasonID string
@@ -309,7 +310,7 @@ func chooseState(d *Diagnosis) State {
 	case d.hasReason(ReasonMissingCurrentMetric):
 		return StateMetricsIncomplete
 	case d.hasReason(ReasonScaleDownStabilized):
-		return StateScaleDownStabilized
+		return StateStabilized
 	case d.hasReason(ReasonScaleUpStabilized):
 		return StateScaleUpStabilized
 	case d.hasReason(ReasonStaleStatus):
@@ -364,7 +365,7 @@ func summarizeState(d *Diagnosis) string {
 		return firstReasonMessage(d, ReasonScalingUp, "HPA is scaling up")
 	case StateScalingDown:
 		return firstReasonMessage(d, ReasonScalingDown, "HPA is scaling down")
-	case StateScaleDownStabilized:
+	case StateStabilized:
 		return firstReasonMessage(d, ReasonScaleDownStabilized, "HPA is waiting to scale down")
 	case StateScaleUpStabilized:
 		return firstReasonMessage(d, ReasonScaleUpStabilized, "HPA is waiting to scale up")

@@ -379,7 +379,7 @@
   },
   {
     "name": "scale down stabilized",
-    "expectedState": "scale_down_stabilized",
+    "expectedState": "stabilized",
     "expectedReasons": ["scale_down_stabilized"],
     "expectedSummary": "HPA wants fewer replicas but is waiting out its scale-down stabilization window",
     "expectedTableState": "ok",
@@ -493,7 +493,8 @@
       "spec": {
         "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "web" },
         "minReplicas": 2,
-        "maxReplicas": 10
+        "maxReplicas": 10,
+        "behavior": { "scaleDown": { "policies": [{ "type": "Pods", "value": 1, "periodSeconds": 60 }] } }
       },
       "status": {
         "observedGeneration": 1,
