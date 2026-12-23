@@ -83,6 +83,8 @@ type MetricSummary struct {
 	Current string `json:"current,omitempty"`
 	Target  string `json:"target,omitempty"`
 	Status  string `json:"status"`
+	// Sizing is set by AnalyzeWithPodSpec, on resource metrics it could size.
+	Sizing *MetricSizing `json:"sizing,omitempty"`
 }
 
 func Analyze(hpa *autoscalingv2.HorizontalPodAutoscaler) *Diagnosis {

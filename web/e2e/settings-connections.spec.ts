@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { ConnectionResponse, IntegrationKind, IntegrationProfile, IntegrationProfiles } from '../src/components/settings/LocalConnectionSettings'
 
 const integrations = [
@@ -19,7 +19,7 @@ for (const [width, height] of [[1280, 800], [1366, 768], [1440, 900], [1920, 108
     await expect(dialog.getByText(/Radar v1\.14\.1-test/)).toHaveCount(1)
     await expect(dialog.getByText(/Radar vv/)).toHaveCount(0)
     await expect(dialog.getByText(/you're on/)).toHaveCount(0)
-    await dialog.evaluate(async el => { await Promise.all(el.getAnimations({ subtree: true }).filter(animation => animation.effect?.getTiming().iterations !== Infinity).map(animation => animation.finished.catch(() => {}))) })
+    await motionFinished(dialog)
     const layout = await dialog.evaluate(el => {
       const rect = el.getBoundingClientRect()
       const content = el.querySelector<HTMLElement>('div.overflow-y-auto.p-4')!
@@ -345,9 +345,7 @@ for (const integration of integrations) {
     const field = page.getByRole('textbox', { name: integration.field, exact: true })
     await field.fill(`https://${integration.kind}.example/new`)
     await page.getByRole('button', { name: 'Save changes', exact: true }).scrollIntoViewIfNeeded()
-    await page.getByRole('dialog').evaluate(async el => {
-      await Promise.all(el.getAnimations({ subtree: true }).filter(animation => animation.effect?.getTiming().iterations !== Infinity).map(animation => animation.finished.catch(() => {})))
-    })
+    await motionFinished(page.getByRole('dialog'))
     const navBefore = await nav.boundingBox()
     // Ignore native click-to-focus scrolling; measure movement within the content.
     const fieldLayout = () => field.evaluate(el => {
@@ -671,6 +669,14 @@ async function openSettings(page: Page, tab: string) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await page.getByRole('tab', { name: tab, exact: true }).click()
   return page.getByRole('dialog', { name: 'Settings', exact: true })
+}
+
+async function motionFinished(locator: Locator) {
+  await locator.evaluate(async el => {
+    await Promise.all(el.getAnimations({ subtree: true })
+      .filter(animation => animation.effect?.getTiming().iterations !== Infinity)
+      .map(animation => animation.finished.catch(() => {})))
+  })
 }
 
 test('MCP mode uses the running read-only endpoint when saved defaults differ', async ({ page }) => {
@@ -1760,6 +1766,10 @@ test('Overview links to the per-cluster settings list at the end of Connection',
     binding: 'old', integration: 'metrics', context: 'old-cluster', source: '/test/old', inFileName: 'old-cluster', availability: 'removed', revision: 'old-revision' })
   const dialog = await openSettings(page, 'Overview')
   await dialog.getByRole('button', { name: 'Configuration files', exact: true }).click()
+  // Playwright scrolls the clipped panel to reach the button, after its own check
+  // that the button is still. As the panel grows that scroll shrinks, so the
+  // button can move between mouse down and mouse up.
+  await motionFinished(dialog)
   await dialog.getByRole('button', { name: 'Review integration settings by cluster', exact: true }).click()
   const heading = dialog.getByRole('heading', { name: 'Integration settings by cluster', exact: true })
   await expect(heading).toBeFocused()

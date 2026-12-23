@@ -156,14 +156,15 @@ describe('SyncNowAction', () => {
     expect(button()?.getAttribute('aria-label')).toContain('refreshPolicy is CreatedOnce')
   })
 
-  it('stays available under a ClusterExternalSecret, and says Last Sync may not change', async () => {
-    stubFetch('ExternalSecret')
-    await render(object('ExternalSecret', { metadata: { ownerReferences: [{ kind: 'ClusterExternalSecret', name: 'shared', controller: true }] } }))
+  it.each([
+    ['ExternalSecret', 'ClusterExternalSecret shared manages this object and removes the request at once. The sync usually still runs, but Last Sync may not change.'],
+    ['PushSecret', 'ClusterPushSecret shared manages this object and removes the request at once, so the operator may push twice.'],
+  ] as const)('stays available on a cluster-managed %s, and says what differs', async (kind, hint) => {
+    stubFetch(kind)
+    await render(object(kind, { metadata: { ownerReferences: [{ kind: `Cluster${kind}`, name: 'shared', controller: true }] } }))
     await vi.waitFor(() => expect(button()?.disabled).toBe(false))
     await act(async () => { button()!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
-    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-      'ClusterExternalSecret shared manages this object. The sync runs, but the operator may not update Last Sync.',
-    ))
+    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(hint))
   })
 
   it('keeps a PushSecret with interval 0 available, because it still answers requests', async () => {

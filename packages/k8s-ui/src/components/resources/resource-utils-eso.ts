@@ -379,8 +379,8 @@ function signedDurationMs(value: unknown): number | undefined {
 }
 
 /** Why a sync request would change nothing on this ExternalSecret, or null when
- *  it could. The server refuses by the same rule and with
- *  the same sentences (external_secrets_sync.go), and both read the same examples. */
+ *  it could. The server refuses by the same rule and with the same sentences
+ *  (external_secrets_sync.go), and both are tested on the same examples. */
 export function getExternalSecretSyncNoEffectReason(resource: any): string | null {
   const reason = trueReadyReason(resource)
   if (reason !== 'SecretSynced' && reason !== 'ResourceSynced') return null

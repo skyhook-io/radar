@@ -13,20 +13,25 @@ import { useCurrentConnectionId } from '../../api/connectionBinding'
 import { checkResourceActionAccess, useResourceActionAdapter } from '../../api/resourceActions'
 import { ACCESS_STALE_MS, radarRefusalCopy } from '../resources/KueueWorkloadActiveAction'
 
+function controllerOf(resource: any, kind: string): { name: string } | undefined {
+  return (resource.metadata?.ownerReferences ?? []).find((owner: any) => owner.controller && owner.kind === kind)
+}
+
 const SYNC_KINDS = {
   ExternalSecret: {
     actionId: RESOURCE_ACTION_IDS.externalSecretSync,
     plural: 'externalsecrets',
     fallbackEffect: 'Asks the operator to read the provider now and update the Secret.',
-    // This only does early what the next refresh would do, so it runs on one
-    // click unless the preview has a warning.
+    // This reads the provider as a refresh does, so it runs on one click unless
+    // the preview has a warning.
     autoExecuteIfClean: true,
     noEffectReason: getExternalSecretSyncNoEffectReason,
-    // The ClusterExternalSecret puts the object back as it was while the sync
-    // runs, and the operator's own status write then loses to that one.
+    // The ClusterExternalSecret puts the object back as it was at once. The
+    // operator's status write then loses to that one, and a busy operator may
+    // not see the request at all.
     hint: (resource: any): string | null => {
-      const owner = (resource.metadata?.ownerReferences ?? []).find((o: any) => o.controller && o.kind === 'ClusterExternalSecret')
-      return owner ? `ClusterExternalSecret ${owner.name} manages this object. The sync runs, but the operator may not update Last Sync.` : null
+      const owner = controllerOf(resource, 'ClusterExternalSecret')
+      return owner ? `ClusterExternalSecret ${owner.name} manages this object and removes the request at once. The sync usually still runs, but Last Sync may not change.` : null
     },
   },
   PushSecret: {
@@ -35,7 +40,12 @@ const SYNC_KINDS = {
     fallbackEffect: 'Asks the operator to write to the provider now.',
     autoExecuteIfClean: false,
     noEffectReason: () => null,
-    hint: () => null,
+    // The ClusterPushSecret removes the request at once, and the operator treats
+    // that as one more change to the object.
+    hint: (resource: any): string | null => {
+      const owner = controllerOf(resource, 'ClusterPushSecret')
+      return owner ? `ClusterPushSecret ${owner.name} manages this object and removes the request at once, so the operator may push twice.` : null
+    },
   },
 }
 
