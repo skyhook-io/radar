@@ -212,7 +212,10 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 				}
 				if claims := scaleDownClaims(&sts, int64(scaleParams.Replicas)); len(claims) > 0 {
 					inputs = map[string]any{"deletedClaims": claims}
-					warnings = ScaleDownClaimWarnings(ctx, call.Client, &sts, int64(scaleParams.Replicas))
+					// Execute sets ExpectedUID and shows no warnings, so it skips the claim list.
+					if call.ExpectedUID == "" {
+						warnings = ScaleDownClaimWarnings(ctx, call.Client, &sts, int64(scaleParams.Replicas))
+					}
 				}
 			}
 		} else {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,8 +30,7 @@ func TestStatefulSetScaleDownWarnsAboutDeletedClaims(t *testing.T) {
 		map[string]any{"metadata": map[string]any{"name": "wal"}},
 	}
 	deleteOnScale := map[string]any{"whenScaled": "Delete", "whenDeleted": "Retain"}
-	preview := func(spec map[string]any, replicas int, claims []string, listErr error) *pkgactions.PreviewResponse {
-		t.Helper()
+	newClient := func(spec map[string]any, claims []string, listErr error) *dynamicfake.FakeDynamicClient {
 		objects := []runtime.Object{setImagesWorkload("StatefulSet", "shop", "db", "uid-sts-1", "20", spec)}
 		for _, name := range claims {
 			objects = append(objects, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: name}})
@@ -39,7 +39,11 @@ func TestStatefulSetScaleDownWarnsAboutDeletedClaims(t *testing.T) {
 		if listErr != nil {
 			client.PrependReactor("list", "persistentvolumeclaims", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, listErr })
 		}
-		resp, err := eng.Preview(context.Background(), def, ActionCall{Client: client}, pkgactions.PreviewRequest{
+		return client
+	}
+	preview := func(spec map[string]any, replicas int, claims []string, listErr error) *pkgactions.PreviewResponse {
+		t.Helper()
+		resp, err := eng.Preview(context.Background(), def, ActionCall{Client: newClient(spec, claims, listErr)}, pkgactions.PreviewRequest{
 			Target:     pkgactions.TargetRef{Namespace: "shop", Name: "db"},
 			Parameters: json.RawMessage(fmt.Sprintf(`{"replicas":%d}`, replicas)),
 		})
@@ -94,15 +98,27 @@ func TestStatefulSetScaleDownWarnsAboutDeletedClaims(t *testing.T) {
 		})
 	}
 
-	// A policy switched to Delete after the review must invalidate the approval;
-	// claims appearing or a failed list must not.
+	// A policy switched to Delete after the review refuses the write. What the
+	// claim list returns does not, and execute does not repeat it.
 	retained := map[string]any{"replicas": int64(4), "volumeClaimTemplates": templates}
 	deleted := map[string]any{"replicas": int64(4), "volumeClaimTemplates": templates, "persistentVolumeClaimRetentionPolicy": deleteOnScale}
-	digest := preview(deleted, 3, all, nil).FromPreview.Digest
-	if preview(retained, 3, all, nil).FromPreview.Digest == digest {
-		t.Fatal("switching whenScaled to Delete did not change the digest")
+	execute := func(reviewed *pkgactions.PreviewResponse) (verbs []string, err *Error) {
+		client := newClient(deleted, all, nil)
+		_, _, _, err = eng.Execute(context.Background(), def, ActionCall{Client: client}, pkgactions.ExecuteRequest{
+			Target: pkgactions.TargetRef{Namespace: "shop", Name: "db"}, Parameters: json.RawMessage(`{"replicas":3}`),
+			ExecutionID: "scale-1", FromPreview: &reviewed.FromPreview,
+		})
+		for _, action := range client.Actions() {
+			verbs = append(verbs, action.GetVerb())
+		}
+		return verbs, err
 	}
-	if preview(deleted, 3, nil, nil).FromPreview.Digest != digest || preview(deleted, 3, all, errors.New("forbidden")).FromPreview.Digest != digest {
-		t.Fatal("the claim listing changed the digest")
+	if verbs, err := execute(preview(retained, 3, all, nil)); err == nil || err.Code != "preview_mismatch" || slices.Contains(verbs, "patch") {
+		t.Fatalf("policy switched to Delete: err = %v, calls = %v, want preview_mismatch and no patch", err, verbs)
+	}
+	for _, listErr := range []error{nil, errors.New("forbidden")} {
+		if verbs, err := execute(preview(deleted, 3, nil, listErr)); err != nil || !slices.Contains(verbs, "patch") || slices.Contains(verbs, "list") {
+			t.Fatalf("list error %v at preview: err = %v, calls = %v, want one patch and no list", listErr, err, verbs)
+		}
 	}
 }

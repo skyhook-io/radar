@@ -44,8 +44,9 @@ func scaleDownClaims(sts *appsv1.StatefulSet, replicas int64) []string {
 	return names
 }
 
-// ScaleDownClaimWarnings warns when scaling sts to replicas deletes claims. It
-// lists claims with the caller's own client and warns without names when that fails.
+// ScaleDownClaimWarnings warns when scaling sts to replicas deletes claims, and
+// returns nil when none that exist would be. It lists claims with the caller's own
+// client and warns without names when that fails.
 func ScaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, sts *appsv1.StatefulSet, replicas int64) []pkgactions.Warning {
 	claims := scaleDownClaims(sts, replicas)
 	if len(claims) == 0 {
@@ -73,7 +74,7 @@ func ScaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, sts *
 	return []pkgactions.Warning{{
 		Code:     "deletes_pvcs",
 		Severity: pkgactions.WarningSeverityWarn,
-		Message: "Scaling down also deletes the PersistentVolumeClaims of the removed pods" + which +
-			" What happens to the data depends on each volume's reclaim policy: Delete erases it, Retain keeps the volume.",
+		Message: "Scaling down also deletes the PersistentVolumeClaims created for the removed pods" + which +
+			" What happens to the data depends on each volume's reclaim policy: Delete removes the volume and its data, Retain keeps them.",
 	}}
 }
