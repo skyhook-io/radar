@@ -44,6 +44,7 @@ type veleroStoreCluster struct {
 	mu          sync.Mutex
 	coreReads   []string
 	tunnels     atomic.Int32
+	tunnelPort  atomic.Value
 	openTunnels atomic.Int32
 	requests    atomic.Int32 // DownloadRequests not deleted yet
 }
@@ -64,7 +65,7 @@ func storeService(name string, change func(*corev1.Service)) corev1.Service {
 func storePod(name, portName string) corev1.Pod {
 	return corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "store", Labels: map[string]string{"app": "minio"}},
-		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Ports: []corev1.ContainerPort{{Name: portName, ContainerPort: 9000}}}}},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Ports: []corev1.ContainerPort{{Name: portName, ContainerPort: 9443}}}}},
 		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 }
@@ -118,6 +119,7 @@ func (c *veleroStoreCluster) start(t *testing.T) {
 	mux.HandleFunc("/api/v1/namespaces/{ns}/pods/{name}/portforward", core("create pods/portforward", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			c.tunnels.Add(1)
+			c.tunnelPort.Store(r.URL.Query().Get("ports"))
 			c.openTunnels.Add(1)
 			defer c.openTunnels.Add(-1)
 		}
@@ -245,6 +247,9 @@ func TestVeleroLogArrivesThroughAPortForward(t *testing.T) {
 	}
 	if got := strings.Join(cluster.reads(), ", "); !strings.Contains(got, "create pods/portforward store/minio-0") || strings.Contains(got, "console") {
 		t.Errorf("cluster reads = %s, want the Pod that serves the port", got)
+	}
+	if got := cluster.tunnelPort.Load(); got != "9443" {
+		t.Errorf("tunnel to port %v, want the Pod's own port", got)
 	}
 	expectVeleroForwardsClosed(t, cluster)
 }
@@ -483,7 +488,7 @@ func TestVeleroSilentForwardIsFollowedByADirectAttempt(t *testing.T) {
 	gone.Close()
 	cluster.start(t)
 	rec := readVeleroLog(t, Config{})
-	if body := rec.Body.String(); !strings.Contains(body, "could not reach it directly, and a port-forward to it opened but got no usable answer. Check that the object store is running and that the address has the right port and scheme.") {
+	if body := rec.Body.String(); !strings.Contains(body, "could not reach it directly, and a port-forward to it opened but got no usable answer. Check that the object store is running and that the address has the right port and scheme, or set publicUrl") {
 		t.Errorf("%d %s", rec.Code, body)
 	}
 	expectVeleroForwardsClosed(t, cluster)
@@ -553,6 +558,61 @@ func TestVeleroStoreThatResolvesHereNeedsNoForward(t *testing.T) {
 				t.Errorf("%d %s", rec.Code, rec.Body)
 			}
 		})
+	}
+}
+
+// A short name may be a public host that only shares its name with a Service.
+func TestVeleroShortHostIsForwardedOnlyWhenItDoesNotResolveHere(t *testing.T) {
+	answers := func(message string) *httptest.Server {
+		return veleroLogStore(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(gzipped(t, "level=info msg=\""+message+"\"\n"))
+		})
+	}
+	for name, tc := range map[string]struct {
+		host     string
+		resolves bool
+		want     string
+	}{
+		"two labels, resolves":     {"minio.store", true, "from the address"},
+		"one label, resolves":      {"minio", true, "from the address"},
+		"two labels, unknown here": {"minio.store", false, "through the forward"},
+		"one label, unknown here":  {"minio", false, "through the forward"},
+		"full name, resolves":      {"minio.store.svc", true, "through the forward"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			direct := answers("from the address")
+			_, port, _ := net.SplitHostPort(direct.Listener.Addr().String())
+			number, _ := strconv.Atoi(port)
+			svc := storeService("minio", func(s *corev1.Service) { s.Spec.Ports[0].Port = int32(number) })
+			cluster := forwardedCluster(answers("through the forward"))
+			cluster.link = strings.Replace(cluster.link, "minio.store.svc:9000", tc.host+":"+port, 1)
+			cluster.services = map[string]corev1.Service{"store/minio": svc, "velero/minio": svc}
+			cluster.start(t)
+			resolveNames(t, tc.resolves)
+			if rec := readVeleroLog(t, Config{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Errorf("%d %s, want the log %s", rec.Code, rec.Body, tc.want)
+			}
+			if got := cluster.reads(); tc.want == "from the address" && len(got) != 0 {
+				t.Errorf("read %v for a name that resolves here", got)
+			}
+		})
+	}
+}
+
+func TestVeleroReadCancelledWhileTheForwardOpens(t *testing.T) {
+	cluster := forwardedCluster(veleroLogStore(t, nil))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cluster.tunnel = func(_ http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	}
+	cluster.start(t)
+	srv := New(Config{DevMode: true, ListenAddress: "localhost"})
+	t.Cleanup(srv.Stop)
+	_, err := srv.fetchFromVeleroStore(ctx, "velero", cluster.link, maxVeleroCompressedBytes, maxVeleroDecodedBytes, nil)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, errStorageUnreachable) {
+		t.Errorf("err = %v, want only the cancellation", err)
 	}
 }
 

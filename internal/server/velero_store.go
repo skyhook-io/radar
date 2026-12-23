@@ -70,7 +70,7 @@ type veleroStoreService struct {
 	namespace, name string
 	port            int
 	// serviceOnly is a host that can be nothing but a Service name. A one- or
-	// two-label host may also be a machine or a public name.
+	// two-label host may also be a machine or a public name, such as minio.dev.
 	serviceOnly bool
 }
 
@@ -136,7 +136,13 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 
 	ctx, cancel := context.WithTimeout(ctx, portforward.EstablishTimeout)
 	defer cancel()
+	if !target.serviceOnly && veleroHostResolves(ctx, link.Hostname()) {
+		return nil, nil
+	}
 	failed := func(err error) *veleroForwardBlocked {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil
+		}
 		if portforward.AutoDisabled() {
 			return &veleroForwardBlocked{reason: portforward.ErrAutoDisabled.Error(), step: "Restart Radar without --disable-auto-port-forward (disableAutoPortForward in its config file)", ownAddress: true}
 		}
@@ -158,6 +164,9 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 	client := conn.ClientInterface()
 	svc, err := client.CoreV1().Services(target.namespace).Get(ctx, target.name, metav1.GetOptions{})
 	if err != nil && !target.serviceOnly {
+		if !apierrors.IsNotFound(err) && ctx.Err() == nil {
+			log.Printf("[velero] Could not check whether %s/%s is a Service: %s", target.namespace, target.name, sanitizeForLog(err.Error()))
+		}
 		return nil, nil
 	}
 	if apierrors.IsNotFound(err) {
@@ -196,16 +205,26 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 	return forward, nil
 }
 
-// fetchFromVeleroStore downloads and decodes one of Velero's files. A Service
-// name goes through a port-forward first: every cluster shares those names, so
-// on a VPN a direct dial can reach another cluster's store, whose answer would
-// read as this run's.
+// veleroHostResolves reports whether a direct dial would find an address.
+func veleroHostResolves(ctx context.Context, host string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addresses, err := veleroStoreResolver.LookupNetIP(ctx, "ip", host)
+	return err == nil && len(addresses) > 0
+}
+
+// fetchFromVeleroStore downloads and decodes one of Velero's files. A full
+// Service name goes through a port-forward first: every cluster shares those
+// names, so on a VPN a direct dial can reach another cluster's store, whose
+// answer would read as this run's. A shorter name is forwarded only when this
+// machine cannot resolve it.
 func (s *Server) fetchFromVeleroStore(ctx context.Context, veleroNamespace, rawURL string, compressedLimit, decodedLimit int64, decode func(io.Reader) (any, error)) (any, error) {
 	conn := k8s.BoundOrCurrent(ctx)
-	forward, blocked := s.forwardToVeleroStore(ctx, conn, veleroNamespace, rawURL)
-	// Both attempts share one limit: the request itself has only a minute.
+	// One limit for the port-forward and both attempts: the request itself has
+	// only a minute.
 	ctx, cancel := context.WithTimeout(ctx, veleroFetchTimeout)
 	defer cancel()
+	forward, blocked := s.forwardToVeleroStore(ctx, conn, veleroNamespace, rawURL)
 	if forward != nil {
 		defer forward.Stop()
 		result, err := fetchVeleroArtifact(ctx, rawURL, veleroForwardDial(forward.Info().LocalPort), compressedLimit, decodedLimit, decode)
@@ -215,8 +234,11 @@ func (s *Server) fetchFromVeleroStore(ctx context.Context, veleroNamespace, rawU
 		if !errors.Is(err, errStorageUnreachable) || ctx.Err() != nil {
 			return result, err
 		}
-		blocked = &veleroForwardBlocked{reason: "a port-forward to it opened but got no usable answer", step: "Check that the object store is running and that the address has the right port and scheme"}
+		forward.Stop()
+		blocked = &veleroForwardBlocked{reason: "a port-forward to it opened but got no usable answer", step: "Check that the object store is running and that the address has the right port and scheme", ownAddress: true}
 		log.Printf("[velero] No usable answer from the object store through a port-forward: %s", sanitizeForLog(err.Error()))
+	} else if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if blocked != nil && conn.PortForwards().Closed() {
 		return nil, errVeleroConnectionChanged
