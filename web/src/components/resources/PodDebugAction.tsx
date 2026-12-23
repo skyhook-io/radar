@@ -135,7 +135,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
   const previousRefusal = !changedConnection && (debugDenial?.refusal || (blockedMessage && reviewStatus?.refusal))
   const busy = mutation.isPending
   const refused = unverifiedReview?.refused
-  // Policies run after the permission check, so their refusal says nothing about access.
+  // Policies run after the permission check, so their refusal means access was allowed.
   const refusedNow = result?.state === 'error' && mutation.error instanceof ApiError && mutation.error.status === 403 && !refusedByPolicy(mutation.error) && !!unverifiedReview
   const recheckRequired = !!refused && !refused.rechecked
   const outcome = result ?? actionDialogResult(mutation.outcomeError, {
@@ -166,6 +166,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
       })
       if (mounted.current) setDraft(undefined)
     } catch (error) {
+      if (refusedByPolicy(error)) unverifiedReview?.clearRefusal()
       if (mounted.current && sameConnection()) setResult(actionDialogResult(error instanceof Error ? error : new Error(String(error)), {
         unknown: 'Radar could not confirm whether the debug container was added',
         error: refusedByPolicy(error) ? `The cluster’s policy refused a debug container with the ${profileOption(draft.profile).label} profile. Nothing was added to the Pod.` : undefined,

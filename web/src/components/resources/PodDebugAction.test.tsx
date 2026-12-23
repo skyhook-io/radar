@@ -206,12 +206,14 @@ it.each([
 ] as const)('with access unconfirmed, %s locks the dialog only when access is what was refused', async (_, body, locks) => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 403 })))
   const rememberRefusal = vi.fn()
-  renderAction({ unverifiedReview: { refused: undefined, recheckAccess: vi.fn(), rememberRefusal, clearRefusal: vi.fn() } })
-  click('Review debug container')
+  const clearRefusal = vi.fn()
+  renderAction({ unverifiedReview: { refused: { message: 'Refused before', rechecked: true }, recheckAccess: vi.fn(), rememberRefusal, clearRefusal } })
+  click('Review another debug attempt')
   await act(async () => { click('Start debug container') })
   expect(startButton().disabled).toBe(locks)
   click('Cancel')
   expect(rememberRefusal).toHaveBeenCalledTimes(locks ? 1 : 0)
+  expect(clearRefusal).toHaveBeenCalledTimes(locks ? 0 : 1)
 })
 
 it('warns that General reaches the node only for a Pod that shares its processes', () => {
