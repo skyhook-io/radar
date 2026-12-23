@@ -69,7 +69,7 @@ import { ResourceRendererDispatch, getResourceStatus, diagnoseHealthHint, type D
 import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
 import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
-import { AlertBanner, getKindColorOutline, displayKindName, OperationalIssuesShownContext, ResourceRefBadge, SummaryOwnsDiagnosisContext } from '../ui/drawer-components'
+import { AlertBanner, getKindColorOutline, displayKindName, ExternalLinksSection, OperationalIssuesShownContext, ResourceRefBadge, SummaryOwnsDiagnosisContext } from '../ui/drawer-components'
 import { SummaryDrawerContext } from '../ui/summary-drawer'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
@@ -2776,6 +2776,7 @@ function WorkloadOverviewTab({
             </div>
 
             <div className="min-w-0 space-y-4">
+              <ExternalLinksSection data={resource} variant="card" />
               <ActivityCard
                 events={events}
                 updates={updates}
@@ -2864,6 +2865,7 @@ function WorkloadOverviewTab({
           </div>
 
           <div className="min-w-0 space-y-4">
+            <ExternalLinksSection data={resource} variant="card" />
             <ActivityCard
               events={events}
               updates={updates}
