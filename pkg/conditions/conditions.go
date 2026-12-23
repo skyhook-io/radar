@@ -95,8 +95,9 @@ var completedReasons = map[string]bool{
 }
 
 // IsSuspended reports whether someone asked for the object to stop, so not
-// being ready is expected. KubeVirt records a user's pause as a condition; its
-// Paused=True for a storage error is a problem and doesn't count.
+// being ready is expected. KubeVirt records a user's pause as a condition that
+// fails the pod's readiness gate. It keeps that condition on a VM whose guest is
+// gone, so the pause only explains that one readiness reason.
 func IsSuspended(obj *unstructured.Unstructured) bool {
 	if obj == nil {
 		return false
@@ -105,7 +106,8 @@ func IsSuspended(obj *unstructured.Unstructured) bool {
 		return true
 	}
 	paused, _ := Find(obj, "Paused")
-	return paused.Status == "True" && paused.Reason == "PausedByUser"
+	ready, _ := Find(obj, "Ready")
+	return paused.Status == "True" && paused.Reason == "PausedByUser" && ready.Reason == "ReadinessGatesNotReady"
 }
 
 // IsCompletedReadiness reports whether a False readiness condition is the

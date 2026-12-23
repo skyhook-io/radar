@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/conditions"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -101,18 +102,13 @@ func StrimziNotReadyIssues(gvr schema.GroupVersionResource, u *unstructured.Unst
 	if !strimziReportsNotReady(kind) || !strimziStatusCurrent(u) {
 		return nil
 	}
-	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
-	for _, raw := range conds {
-		c, ok := raw.(map[string]any)
-		if !ok || c["type"] != "NotReady" || c["status"] != "True" {
-			continue
-		}
-		reason := "Strimzi" + kind + "NotReady"
-		message := "Strimzi reports this " + kind + " as NotReady; inspect its conditions and the Strimzi operator logs. This is an operator snapshot; runtime state may have changed."
-		out, _ := filterShapedIssues([]Issue{newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, reason, message, time.Time{}, false, "", u.GetCreationTimestamp().Time)}, Filters{})
-		return out
+	if notReady, _ := conditions.Find(u, "NotReady"); notReady.Status != "True" {
+		return nil
 	}
-	return nil
+	reason := "Strimzi" + kind + "NotReady"
+	message := "Strimzi reports this " + kind + " as NotReady; inspect its conditions and the Strimzi operator logs. This is an operator snapshot; runtime state may have changed."
+	out, _ := filterShapedIssues([]Issue{newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, reason, message, time.Time{}, false, "", u.GetCreationTimestamp().Time)}, Filters{})
+	return out
 }
 
 func strimziStatusCurrent(u *unstructured.Unstructured) bool {
@@ -123,13 +119,8 @@ func strimziStatusCurrent(u *unstructured.Unstructured) bool {
 	if err != nil || !ok || observed <= 0 || observed != u.GetGeneration() {
 		return false
 	}
-	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
-	for _, raw := range conds {
-		if c, ok := raw.(map[string]any); ok && c["type"] == "ReconciliationPaused" && c["status"] == "True" {
-			return false
-		}
-	}
-	return true
+	paused, _ := conditions.Find(u, "ReconciliationPaused")
+	return paused.Status != "True"
 }
 
 func StrimziConnectorRecoveryObserved(u *unstructured.Unstructured) bool {
