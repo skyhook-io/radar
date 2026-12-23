@@ -374,6 +374,7 @@ export type CoreNodeKind =
   | 'Internet'
   | 'Ingress'
   | 'Gateway'
+  | 'ListenerSet'
   | 'HTTPRoute'
   | 'GRPCRoute'
   | 'TCPRoute'

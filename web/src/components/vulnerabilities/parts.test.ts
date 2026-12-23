@@ -205,6 +205,8 @@ describe('vulnerabilities helpers', () => {
     expect(two).toContain('2 namespaces')
     expect(exposureGapSentence([{ code: 'radar_kind_not_collected', kinds: { count: 2, names: [{ kind: 'HTTPRoute' }, { kind: 'GRPCRoute' }] }, namespaces: { extent: 'all' } }]))
       .toContain("couldn't read HTTPRoutes and GRPCRoutes, so")
+    expect(exposureGapSentence([{ code: 'radar_forbidden', kinds: { count: 1, names: [{ kind: 'ListenerSet' }] }, namespaces: { count: 1, names: ['shop'] } }]))
+      .toContain("couldn't read ListenerSets used by routes to workloads in 1 namespace, so")
     const hidden = exposureGapSentence([{ code: 'user_forbidden', kinds: { count: 1, names: [{ kind: 'HTTPRoute' }] }, namespaces: { count: 1, names: ['shop'] } }])
     expect(hidden).not.toContain("Radar couldn't read")
     expect(hidden).toContain('HTTPRoutes')

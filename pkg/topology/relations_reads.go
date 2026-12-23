@@ -1,6 +1,7 @@
 package topology
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 
@@ -200,6 +201,83 @@ func (a intermediateAccess) CanRead(gk resourceid.GroupKind, ns string) ownershi
 	return a.Access.CanRead(gk, ns)
 }
 
+var listenerSetKind = resourceid.GroupKind{Group: "gateway.networking.k8s.io", Kind: "ListenerSet"}
+
+// throughListenerSets links a route to the Gateways its ListenerSets belong
+// to, and a Gateway to the routes attached through its ListenerSets. v is the
+// caller's: a ListenerSet they can't read isn't followed, and the family's
+// coverage already says it was withheld.
+func (n *neighborhood) throughListenerSets(session relations.Session, v *relations.View, subject resourceid.Ref, obj runtime.Object) {
+	gk := subject.GroupKind()
+	switch {
+	case gk == resourceid.GroupKind{Group: "gateway.networking.k8s.io", Kind: "Gateway"}:
+		// answer has already linked what names the Gateway itself, up to the
+		// limit. The routes its ListenerSets bring share that limit, so
+		// everything is counted before any is left out.
+		all := relations.NewView(session, n.access).WithLimit(0)
+		found := map[resourceid.Ref]bool{}
+		var listenerSets []resourceid.Ref
+		for _, r := range all.Referrers(relations.GatewayParents, subject, obj).Referrers {
+			found[r.Ref] = true
+			if r.Ref.GroupKind() == listenerSetKind {
+				listenerSets = append(listenerSets, r.Ref)
+			}
+		}
+		slices.SortFunc(listenerSets, func(a, b resourceid.Ref) int { return cmp.Compare(a.Key(), b.Key()) })
+		cover := func(c relations.Coverage) {
+			n.cover(relations.GatewayParents.Name, c)
+			n.extras.cover("Backends", c)
+		}
+		for _, listenerSet := range listenerSets {
+			routes := all.Referrers(relations.GatewayParents, listenerSet, nil)
+			cover(routes.Coverage)
+			for _, route := range routes.Referrers {
+				if found[route.Ref] {
+					continue
+				}
+				found[route.Ref] = true
+				if e, ok := edgeFor(relations.GatewayParents, route.Ref, subject); ok && len(found) <= n.limit {
+					n.edge(route.Ref, subject, e)
+				}
+			}
+		}
+		if len(found) > n.limit {
+			cover(relations.Coverage{Truncated: true, Total: len(found)})
+		}
+	case relations.GatewayParents.Covers(gk) && gk != listenerSetKind:
+		for _, gateway := range n.listenerSetGateways(v, v.References(relations.GatewayParents, subject, obj), "Gateways") {
+			if e, ok := edgeFor(relations.GatewayParents, subject, gateway); ok {
+				n.edge(subject, gateway, e)
+			}
+		}
+	}
+}
+
+// listenerSetGateways are the Gateways of the ListenerSets among a route's
+// parents, recording into field what couldn't be read.
+func (n *neighborhood) listenerSetGateways(v *relations.View, parents relations.ReferencesAnswer, field string) []resourceid.Ref {
+	var out []resourceid.Ref
+	for _, parent := range parents.Declared {
+		if parent.Ref.GroupKind() != listenerSetKind {
+			continue
+		}
+		if parent.State != relations.TargetPresent {
+			// Its Gateway is what stays unknown, so the gap is that field's too.
+			n.extras.cover(field, parents.Coverage)
+			continue
+		}
+		gateways := v.References(relations.GatewayParents, parent.Ref, nil)
+		n.cover(relations.GatewayParents.Name, gateways.Coverage)
+		n.extras.cover(field, gateways.Coverage)
+		for _, gateway := range gateways.Declared {
+			if gateway.State == relations.TargetPresent {
+				out = append(out, gateway.Ref)
+			}
+		}
+	}
+	return out
+}
+
 func (n *neighborhood) networkEntrypoints(s relations.Session, emit, traverse ownership.Access, subject resourceid.Ref, obj runtime.Object, istioDomain func() string, rel *Relationships) {
 	services := []resourceid.Ref{}
 	if subject.GroupKind() == (resourceid.GroupKind{Kind: "Service"}) {
@@ -261,9 +339,13 @@ func (n *neighborhood) networkEntrypoints(s relations.Session, emit, traverse ow
 				n.cover(composition.parents.Name, parents.Coverage)
 				n.extras.cover("Entrypoints", parents.Coverage)
 				for _, parent := range parents.Declared {
-					if parent.State == relations.TargetPresent {
+					if parent.State == relations.TargetPresent && parent.Ref.GroupKind() != listenerSetKind {
 						add(parent.Ref)
 					}
+				}
+				emitted := relations.NewView(s, emit).WithLimit(n.limit)
+				for _, gateway := range n.listenerSetGateways(emitted, parents, "Entrypoints") {
+					add(gateway)
 				}
 			}
 		}
