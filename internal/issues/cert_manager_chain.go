@@ -120,7 +120,10 @@ func (c *certManagerChain) ownedBy(group, resource, kind string, owner *unstruct
 // Certificate, for the revision after the issued one. A failed request older
 // than the current Issuing=True belongs to the previous attempt, and
 // cert-manager is about to replace it; so is one for an issuer the
-// Certificate no longer names.
+// Certificate no longer names. An unfinished request after a failure
+// (Issuing=False) is a leftover: retrying a denied request can fail on the old
+// denial just as its replacement is created, and nothing acts on the
+// replacement until the next retry.
 func (c *certManagerChain) currentRequest(cert *unstructured.Unstructured) (*unstructured.Unstructured, chainGap) {
 	owned := c.ownedBy(configrefs.CertManagerGroup, "certificaterequests", "CertificateRequest", cert)
 	if owned.gap != chainRead {
@@ -140,6 +143,9 @@ func (c *certManagerChain) currentRequest(cert *unstructured.Unstructured) (*uns
 			continue
 		}
 		ready, _ := conditions.Find(req, "Ready")
+		if issuing.Status == "False" && !requestFinished(req) {
+			continue
+		}
 		if issuing.Status == "True" && issuingSinceKnown && ready.Reason == "Failed" {
 			failed, _, _ := unstructured.NestedString(req.Object, "status", "failureTime")
 			if at, err := time.Parse(time.RFC3339, failed); err == nil && at.Before(issuingSince) {
@@ -154,6 +160,15 @@ func (c *certManagerChain) currentRequest(cert *unstructured.Unstructured) (*uns
 		return nil, chainRead
 	}
 	return current[0], chainRead
+}
+
+// requestFinished reports whether the request is in one of the states in which
+// cert-manager ends an attempt.
+func requestFinished(req *unstructured.Unstructured) bool {
+	ready, _ := conditions.Find(req, "Ready")
+	denied, _ := conditions.Find(req, "Denied")
+	invalid, _ := conditions.Find(req, "InvalidRequest")
+	return ready.Status == "True" || ready.Reason == "Failed" || denied.Status == "True" || invalid.Status == "True"
 }
 
 type issuerRef struct{ group, kind, name string }
@@ -210,8 +225,8 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 	if denied, _ := conditions.Find(req, "Denied"); denied.Status == "True" {
 		out.Failed = true
 		out.Message = withReport("An approval policy denied this certificate", denied.Message)
-		// cert-manager replaces a denied request only when the Certificate
-		// changes; retried after a policy change, it meets the denial again.
+		// A retry can fail on the old denial before cert-manager replaces the
+		// request, so after a policy change it has to go first.
 		out.Action = fmt.Sprintf("Change the Certificate to meet the policy, and cert-manager tries again right away. If you change the policy instead, delete CertificateRequest %q, then run: %s", req.GetName(), renewCommand(cert))
 		return out, true
 	}

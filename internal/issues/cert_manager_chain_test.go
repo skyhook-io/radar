@@ -283,6 +283,25 @@ func TestCertificateIssueIgnoresOtherAttempts(t *testing.T) {
 	}
 }
 
+func TestCertificateIssueQuotesTheFailureOverALeftoverRequest(t *testing.T) {
+	for name, conds := range map[string][]certCondition{
+		"untouched": nil,
+		"pending":   {approvedRequest, pendingRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCertChain("False", time.Hour)
+			status := c.cert.Object["status"].(map[string]any)
+			status["failedIssuanceAttempts"] = int64(3)
+			status["conditions"].([]any)[1].(map[string]any)["message"] = "No policy allows wildcard names"
+			c.request("web-1", "1", nil, conds...)
+			got := certificateIssue(t, Compose(c.provider(), certFilters()))
+			if got.Reason != ReasonCertificateIssuanceFailed || !strings.Contains(got.Message, "No policy allows wildcard names. 3 attempts in a row have failed.") || strings.Contains(got.Message, "waiting") || blockerOf(got) != "" {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
 func TestCertificateIssueFollowsTheRequestsOrder(t *testing.T) {
 	c := newCertChain("True", time.Hour)
 	waiting := pendingRequest
