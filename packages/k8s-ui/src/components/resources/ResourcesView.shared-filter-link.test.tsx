@@ -92,7 +92,8 @@ it('drops the column with its filter, and leaves the saved columns alone', () =>
 })
 
 it('puts the column after the name and any pinned columns, and leaves it there once kept', () => {
-  const saved = { visible: ['name', 'namespace', 'keys', 'size', 'age'], widths: {}, custom: [], pinned: ['name', 'size'], known: ['name', 'namespace', 'keys', 'size', 'age'], hidden: [], widthsVersion: 2, kept: [] }
+  // The other cluster's printer column stands for any pin this list can't show.
+  const saved = { visible: ['name', 'namespace', 'keys', 'size', 'age', 'printer:Phase'], widths: {}, custom: [], pinned: ['name', 'size', 'printer:Phase'], known: ['name', 'namespace', 'keys', 'size', 'age'], hidden: [], widthsVersion: 2, kept: [] }
   localStorage.setItem('radar-columns-configmaps', JSON.stringify(saved))
   open(serializeColumnFilters({ 'label:team': ['web'] }))
   expect(headers()).toEqual(['name', 'size', 'namespace', 'label:team', 'keys', 'age'])
@@ -101,7 +102,7 @@ it('puts the column after the name and any pinned columns, and leaves it there o
   expect(headers()).toEqual(['name', 'size', 'namespace', 'label:team', 'keys', 'age'])
   open('')
   expect(headers()).toEqual(['name', 'size', 'namespace', 'label:team', 'keys', 'age'])
-  expect(JSON.parse(settings()!).pinned).toEqual(['name', 'size'])
+  expect(JSON.parse(settings()!).pinned).toEqual(['name', 'size', 'printer:Phase'])
 })
 
 it('leaves a kept column where it was on Pods, and saves no other linked column', () => {
@@ -113,6 +114,7 @@ it('leaves a kept column where it was on Pods, and saves no other linked column'
   expect(headers()).toEqual(before)
   const saved = JSON.parse(localStorage.getItem('radar-columns-pods')!)
   expect(saved.order.slice(0, 3)).toEqual(['name', 'namespace', 'label:team'])
+  expect(saved.order).toContain('podIP')
   expect(JSON.stringify(saved)).not.toContain('x.io/tier')
   open('', 'pods')
   expect(headers()).toEqual(before.filter(key => key !== 'annotation:x.io/tier'))

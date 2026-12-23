@@ -6890,7 +6890,7 @@ export function ResourcesView({
   const keepFilterOnlyColumn = (def: CustomColumnDef) => {
     const kept = customColumnKey(def)
     addCustomColumn(def)
-    reorderColumns(tableColumns.map(c => c.key).filter(key => key === kept || !filterOnlyColumns.some(c => c.key === key)))
+    setColumnOrder(tableColumns.map(c => c.key).filter(key => key === kept || !filterOnlyColumnKeys.has(key)))
   }
 
   // Every column has an explicit width that together fill the room, so the
