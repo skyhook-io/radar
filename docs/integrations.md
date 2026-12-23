@@ -951,7 +951,7 @@ See the main [README](../README.md#gitops) for the user-facing overview. This se
 | ArtifactGenerator | `source.extensions.fluxcd.io/v1beta1` (source-watcher) | When referenced | Yes | — |
 | Kustomization | `kustomize.toolkit.fluxcd.io/v1` | Yes | Yes | Yes |
 | HelmRelease | `helm.toolkit.fluxcd.io/v2` | Yes | Yes | Yes |
-| Alert | `notification.toolkit.fluxcd.io/v1beta3` | — | Yes | — |
+| Alert | `notification.toolkit.fluxcd.io/v1` (v1beta3, v1beta2 still read) | — | Yes | — |
 
 **Workflow operations**: Reconcile, Reconcile-with-source (Kustomization/HelmRelease), Suspend/Resume.
 
