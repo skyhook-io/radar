@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -29,6 +30,11 @@ import (
 //     ran `nsenter -m` shares the app's or the node's, and exec follows it.
 //   - Its cgroup. Not enough alone: an exiting process can report "/".
 //
+// That program could have joined the app's cgroup too, and exec follows it
+// there as well. Entering a mount namespace takes CAP_SYS_ADMIN (bit 21 of
+// CapBnd), so where that is possible the cgroup must also name this container,
+// whose ID is $1.
+//
 // NSpid shows that /proc lists the process namespace kill acts in. Under a
 // /proc from another one, the same number is a different process.
 //
@@ -43,8 +49,13 @@ signal() {
     [ "$p" != "$$" ] && [ "$d/ns/mnt" -ef "/proc/$$/ns/mnt" ] && cg "$p" && [ "$c" = "$me" ] && kill "-$1" "$p" && n=$((n+1))
   done
 }
-own=; while read -r k v; do [ "$k" = NSpid: ] && own=$v; done < /proc/self/status
+own=; cap=
+while read -r k v; do case $k in NSpid:) own=$v;; CapBnd:) cap=$v;; esac; done < /proc/self/status
 [ "$own" = "$$" ] && cg "$$" && me=$c && [ -n "$me" ] || exit 65
+case $cap in
+  *[014589cd]?????) ;;
+  *) case $me in *"${1:-no ID}"*) ;; *) exit 65;; esac;;
+esac
 signal TERM; [ "$n" = 0 ] && exit 65
 sleep 1; signal HUP
 sleep 1; signal KILL
@@ -85,19 +96,31 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 		DebugContainer: req.Container, Source: "ui", Outcome: "failed"}
 	defer func() { auth.AuditLogAction(r, audit) }()
 
-	state, err := debugContainerState(r.Context(), client, namespace, podName, req.PodUID, req.Container)
+	target, err := debugContainerStatus(r.Context(), client, namespace, podName, req.PodUID, req.Container)
 	if err != nil {
-		s.writeStopDebugError(w, err)
+		status := http.StatusInternalServerError
+		switch {
+		case apierrors.IsForbidden(err):
+			status, audit.Outcome = http.StatusForbidden, "denied"
+		case apierrors.IsNotFound(err), apierrors.IsConflict(err), apierrors.IsBadRequest(err):
+			var api apierrors.APIStatus
+			errors.As(err, &api)
+			status = int(api.Status().Code)
+		default:
+			log.Printf("[exec] Failed to read Pod %s/%s before stopping %s: %v", namespace, podName, req.Container, err)
+		}
+		s.writeError(w, status, err.Error())
 		return
 	}
-	if state.Running == nil {
+	if target.State.Running == nil {
 		s.writeError(w, http.StatusConflict, fmt.Sprintf("%s is not running.", req.Container))
 		return
 	}
 
+	_, id, _ := strings.Cut(target.ContainerID, "://")
 	execCtx, cancel := context.WithTimeout(r.Context(), stopDebugExecTimeout)
 	execErr := s.runPodExec(execCtx, client, config, namespace, podName, req.Container,
-		[]string{"/bin/sh", "-c", stopDebugContainerScript}, nil, io.Discard, io.Discard)
+		[]string{"/bin/sh", "-c", stopDebugContainerScript, "sh", id}, nil, io.Discard, io.Discard)
 	cancel()
 	var exit k8sexec.CodeExitError
 	exited := errors.As(execErr, &exit)
@@ -106,7 +129,7 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 		audit.Outcome = "denied"
 		s.writeError(w, http.StatusForbidden, fmt.Sprintf("Stopping a debug container needs permission to exec into the Pod: %v", execErr))
 		return
-	case exited && exit.Code == 127, execErr != nil && isShellMissing(execErr.Error()):
+	case exited && (exit.Code == 126 || exit.Code == 127), execErr != nil && isShellMissing(execErr.Error()):
 		s.writeError(w, http.StatusConflict, fmt.Sprintf("Radar can't stop %s because its image has no shell. %s", req.Container, stopDebugOtherWays))
 		return
 	case exited && exit.Code == stopDebugExitUnproven:
@@ -115,10 +138,10 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 	}
 
 	// The script dies with its container, so its result says nothing. Only
-	// Kubernetes reporting the container as ended counts.
+	// Kubernetes reporting the container as terminated counts.
 	for deadline := time.Now().Add(stopDebugConfirmTimeout); ; {
-		state, err = debugContainerState(r.Context(), client, namespace, podName, req.PodUID, req.Container)
-		if err == nil && state.Terminated != nil {
+		target, err = debugContainerStatus(r.Context(), client, namespace, podName, req.PodUID, req.Container)
+		if err == nil && target.State.Terminated != nil {
 			audit.Outcome = "success"
 			s.writeJSON(w, map[string]string{"container": req.Container, "status": "terminated"})
 			return
@@ -128,45 +151,34 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	if err != nil {
-		audit.Outcome = "unknown"
-		s.writeStopDebugError(w, err)
+	log.Printf("[exec] Debug container %s in %s/%s not confirmed as stopped: exec: %v, read: %v", req.Container, namespace, podName, execErr, err)
+	if err == nil && execErr == nil {
+		s.writeError(w, http.StatusConflict, fmt.Sprintf("%s is still running: its main program ignored the stop signals. Other programs and terminals in it were ended. %s", req.Container, stopDebugOtherWays))
 		return
 	}
-	reason := "its main program ignored the stop signals."
-	if execErr != nil && !exited {
-		reason = fmt.Sprintf("the stop command failed: %v.", execErr)
+	audit.Outcome = "unknown"
+	reason := "Kubernetes has not reported that it ended"
+	if err != nil {
+		reason = "Radar could not read the Pod: " + err.Error()
 	}
-	log.Printf("[exec] Debug container %s in %s/%s did not stop: %v", req.Container, namespace, podName, execErr)
-	s.writeError(w, http.StatusConflict, fmt.Sprintf("%s is still running: %s %s", req.Container, reason, stopDebugOtherWays))
+	s.writeError(w, http.StatusGatewayTimeout, fmt.Sprintf("Radar tried to stop %s, but %s.", req.Container, reason))
 }
 
-// debugContainerState reads the container's state from Kubernetes. It fails for
-// a replaced Pod and for a container that is not a debug container.
-func debugContainerState(ctx context.Context, client kubernetes.Interface, namespace, podName string, uid types.UID, container string) (state corev1.ContainerState, err error) {
+// debugContainerStatus reads the container's status from Kubernetes. It fails
+// for a replaced Pod and for a container that is not a debug container.
+func debugContainerStatus(ctx context.Context, client kubernetes.Interface, namespace, podName string, uid types.UID, container string) (status corev1.ContainerStatus, err error) {
 	pod, err := client.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
 	if err != nil {
-		return state, err
+		return status, err
 	}
 	if pod.UID != uid {
-		return state, &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusConflict, Message: "The Pod was replaced since you opened it. Reopen it and try again."}}
+		return status, &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusConflict, Reason: metav1.StatusReasonConflict, Message: "The Pod was replaced since you opened it. Reopen it and try again."}}
 	}
 	if !slices.ContainsFunc(pod.Spec.EphemeralContainers, func(c corev1.EphemeralContainer) bool { return c.Name == container }) {
-		return state, apierrors.NewBadRequest(fmt.Sprintf("%s is not a debug container of this Pod", container))
+		return status, apierrors.NewBadRequest(fmt.Sprintf("%s is not a debug container of this Pod", container))
 	}
-	for _, status := range pod.Status.EphemeralContainerStatuses {
-		if status.Name == container {
-			state = status.State
-		}
+	if i := slices.IndexFunc(pod.Status.EphemeralContainerStatuses, func(c corev1.ContainerStatus) bool { return c.Name == container }); i >= 0 {
+		status = pod.Status.EphemeralContainerStatuses[i]
 	}
-	return state, nil
-}
-
-func (s *Server) writeStopDebugError(w http.ResponseWriter, err error) {
-	status := http.StatusInternalServerError
-	var api apierrors.APIStatus
-	if errors.As(err, &api) && api.Status().Code >= 400 && api.Status().Code < 500 {
-		status = int(api.Status().Code)
-	}
-	s.writeError(w, status, err.Error())
+	return status, nil
 }

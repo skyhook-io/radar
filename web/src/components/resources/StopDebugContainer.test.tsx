@@ -34,6 +34,10 @@ async function confirmStop(answer: () => Promise<Response>) {
   await act(async () => { button('Stop debug container').click() })
   return fetch
 }
+const shows = (text: string) => vi.waitFor(async () => {
+  await act(async () => {})
+  expect(document.body.textContent).toContain(text)
+})
 const answer = (status: number, body: object) => async () => new Response(JSON.stringify(body), { status })
 
 it('names the container, stops it on the reviewed connection and refreshes the Pod', async () => {
@@ -43,17 +47,22 @@ it('names the container, stops it on the reviewed connection and refreshes the P
   expect(url).toContain('/pods/demo/api/debug/stop')
   expect(JSON.parse(String(init.body))).toEqual({ uid: 'reviewed', container: 'debug-1' })
   expect(new Headers(init.headers).get('X-Radar-Connection')).toBe('reviewed-connection')
+  await vi.waitFor(async () => {
+    await act(async () => {})
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
   expect(refresh).toHaveBeenCalledWith({ queryKey: ['resource', 'pods', 'demo', 'api'] })
 })
 
 it('stays open with the reason when the container was not stopped, and can try again', async () => {
   await confirmStop(answer(409, { error: 'debug-1 is still running: its main program ignored the stop signals.' }))
-  expect(document.body.textContent).toContain('The debug container was not stopped')
+  await shows('The debug container was not stopped')
   expect(document.body.textContent).toContain('its main program ignored the stop signals')
   expect(button('Stop debug container').disabled).toBe(false)
 })
 
 it('says so when the outcome is unknown', async () => {
-  await confirmStop(answer(500, { error: 'timed out' }))
-  expect(document.body.textContent).toContain('Radar could not confirm whether the debug container stopped')
+  await confirmStop(answer(504, { error: 'Radar tried to stop debug-1, but Kubernetes has not reported that it ended.' }))
+  await shows('Radar could not confirm whether the debug container stopped')
+  expect(document.body.textContent).toContain('Kubernetes has not reported that it ended')
 })

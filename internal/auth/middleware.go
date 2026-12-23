@@ -262,8 +262,8 @@ type AuditActionDetails struct {
 	RequestedName string
 	SelectedUID   string
 	Node          string
-	// DebugContainer is the generated name of the ephemeral container a request
-	// asked Kubernetes to add, and Profile its permission profile.
+	// DebugContainer names the ephemeral container a request asked to add or
+	// stop, and Profile is the permission profile it asked for when adding.
 	DebugContainer string
 	Profile        string
 	// File is a file a write targets; Directory and Bytes describe it.
