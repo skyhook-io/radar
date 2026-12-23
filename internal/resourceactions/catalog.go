@@ -6,6 +6,7 @@ import (
 
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
 	velerosvc "github.com/skyhook-io/radar/internal/velero"
+	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
@@ -25,6 +26,7 @@ const (
 	FamilyCronJob           Family = pkgactions.FamilyCronJob
 	FamilyRolloutDelivery   Family = pkgactions.FamilyRolloutDelivery
 	FamilyArgoWorkflows     Family = pkgactions.FamilyArgoWorkflows
+	FamilyCertManager       Family = pkgactions.FamilyCertManager
 	FamilyArgoCD            Family = "argocd"
 	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
 	FamilyKueue             Family = pkgactions.FamilyKueue
@@ -202,6 +204,7 @@ func registerExistingCatalog(r *Registry) error {
 		Group: rollouts.GVR.Group,
 		Kind:  "Rollout",
 	}
+	certificateTarget := resourceid.GroupKind{Group: configrefs.CertManagerGroup, Kind: "Certificate"}
 	workflowTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Workflow"}
 	workflowTemplateTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "WorkflowTemplate"}
 	kueueWorkloadTarget := resourceid.GroupKind{Group: "kueue.x-k8s.io", Kind: "Workload"}
@@ -233,6 +236,9 @@ func registerExistingCatalog(r *Registry) error {
 		// Argo Workflows (2).
 		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop"),
 		catalogEntry(FamilyArgoWorkflows, workflowTemplateTarget, "submit"),
+
+		// cert-manager Certificate renewal (1).
+		catalogEntry(FamilyCertManager, certificateTarget, "renew"),
 
 		// Kueue Workload activation (2).
 		catalogEntry(FamilyKueue, kueueWorkloadTarget, "stop"),

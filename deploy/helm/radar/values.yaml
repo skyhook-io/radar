@@ -556,6 +556,7 @@ auth:
     # upgrade checks) is always on.
     #   operate  restart, scale, rollback, set image, pause, CronJob trigger,
     #            and Argo CD, Flux, Rollouts, Velero and CloudNativePG actions,
+    #            cert-manager Renew now,
     #            Kueue Workload stop and resume, plus network-trace probes,
     #            Velero backup details and Agent Substrate's API. Code runs in
     #            those namespaces as any ServiceAccount there

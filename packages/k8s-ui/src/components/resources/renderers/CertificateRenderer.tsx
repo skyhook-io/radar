@@ -2,7 +2,7 @@ import { Shield, Clock, Globe, Key } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOperationalIssuesShown} from '../../ui/drawer-components'
 import { pluralize } from '../../../utils/pluralize'
-import { isFirstCertificateIssuance } from '../resource-utils-certmanager'
+import { isCertificateRenewalRequested, isFirstCertificateIssuance } from '../resource-utils-certmanager'
 
 interface CertificateRendererProps {
   data: any
@@ -71,6 +71,15 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
 
   return (
     <>
+      {isCertificateRenewalRequested(data) && (
+        <AlertBanner
+          variant="info"
+          icon={Clock}
+          title="Renewal requested"
+          message={`Waiting for cert-manager to issue a new certificate.${isReady ? ' The current one stays in use until then.' : ''}`}
+        />
+      )}
+
       {/* Problem detection alerts */}
       {isNotReady && !operationalIssuesShown && (
         <AlertBanner
