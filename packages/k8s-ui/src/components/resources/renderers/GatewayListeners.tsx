@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Radio, Lock } from 'lucide-react'
 import { clsx } from 'clsx'
 import type { ResourceRef } from '../../../types'
@@ -54,13 +55,15 @@ export function FailingListenersBanner({ data }: { data: any }) {
 }
 
 /** Shown in place of a verdict while the only report is about an earlier spec. */
-export function StaleReportBanner({ note }: { note: string }) {
+export function StaleReportBanner({ note, children }: { note: string; children?: ReactNode }) {
   return (
     <AlertBanner
       variant="unknown"
       title="Waiting for the Controller"
       message={`The controller hasn't reported on the latest change yet. Its last report is below. ${note}`}
-    />
+    >
+      {children}
+    </AlertBanner>
   )
 }
 
@@ -94,7 +97,10 @@ function ListenerCard({ listener, status, namespace, generation, onNavigate }: {
   const accepted = condition('Accepted')
   const stale = staleConditionsNote(status?.conditions || [], generation)
   const failing = isListenerFailing({ conditions })
-  const problems = listenerProblems(status)
+  // An old cause is shown only while no current one is known: it may be fixed.
+  const currentProblems = listenerProblems({ conditions })
+  const onlyOld = currentProblems.length === 0
+  const problems = onlyOld ? listenerProblems(status) : currentProblems
   const isTLS = listener.protocol === 'HTTPS' || listener.protocol === 'TLS'
   const mark = failing ? { symbol: '\u2717', label: 'Failing', color: 'status-red' }
     : accepted?.status === 'True' ? { symbol: '\u2713', label: 'Accepted', color: 'status-green' }
@@ -132,9 +138,9 @@ function ListenerCard({ listener, status, namespace, generation, onNavigate }: {
       </div>
 
       {problems.length > 0 && (
-        <div className={clsx('mb-2 space-y-1 text-xs break-words', toneTextClass(failing ? 'unhealthy' : stale ? 'neutral' : 'degraded'))}>
+        <div className={clsx('mb-2 space-y-1 text-xs break-words', toneTextClass(failing ? 'unhealthy' : onlyOld ? 'neutral' : 'degraded'))}>
           {problems.map(problem => <p key={problem.type}>{problemLine(problem)}</p>)}
-          {stale && <p className="text-theme-text-tertiary">{stale}</p>}
+          {onlyOld && <p className="text-theme-text-tertiary">{stale}</p>}
         </div>
       )}
 

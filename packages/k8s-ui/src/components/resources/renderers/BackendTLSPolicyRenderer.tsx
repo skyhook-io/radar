@@ -5,7 +5,7 @@ import { GATEWAY_API_GROUP, gatewayLocalResourceRef, gatewayParentResourceRef } 
 import { Badge } from '../../ui/Badge'
 import { AlertBanner, ConditionsSection, KeyValueBadgeList, Property, PropertyList, ResourceRefBadge, Section } from '../../ui/drawer-components'
 import { isPolicyEffectFailure } from '../gateway-policy-status'
-import { currentConditions, getBackendTLSPolicyStatus, policyFailures, problemLine, stalePolicyNote, type PolicyFailure } from '../resource-utils-gateway'
+import { currentConditions, getBackendTLSPolicyStatus, oldPolicyReportsText, policyFailures, problemLine, stalePolicyNote, type PolicyFailure } from '../resource-utils-gateway'
 import { NamespacedRefBadge, StaleReportBanner } from './GatewayListeners'
 
 interface BackendTLSPolicyRendererProps {
@@ -105,8 +105,24 @@ function PolicyBanner({ data }: { data: any }) {
   }
   const failures = policyFailures(data)
   if (failures.length === 0) {
-    const stale = stalePolicyNote(data)
-    return stale ? <StaleReportBanner note={stale} /> : null
+    const someOld = oldPolicyReportsText(data)
+    if (someOld) {
+      return (
+        <AlertBanner
+          variant="unknown"
+          title={someOld}
+          message="An old report is replaced once its controller has seen the latest change. It can stay if that controller was removed or no longer uses this policy. Old reports are marked below."
+        />
+      )
+    }
+    const stale = getBackendTLSPolicyStatus(data).level === 'unknown' ? stalePolicyNote(data) : undefined
+    return stale ? (
+      <StaleReportBanner note={stale}>
+        <p className="mt-1 text-xs text-theme-text-secondary">
+          If this doesn't change, check that a route uses one of the targets as a backend, and that the target's name and port are right.
+        </p>
+      </StaleReportBanner>
+    ) : null
   }
 
   const failing = (type?: string) => ancestors.filter(a => currentConditions(a.conditions, data.metadata?.generation).some(c => isPolicyEffectFailure(c) && (!type || c.type === type))).length

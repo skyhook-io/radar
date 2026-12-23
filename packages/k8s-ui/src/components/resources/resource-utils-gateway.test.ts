@@ -55,6 +55,18 @@ describe('listener failures', () => {
     expect(getBackendTLSPolicyStatus(at('BackendTLSPolicy', 2, 'False')).text).toBe('Whatever')
   })
 
+  // An entry can outlive its controller, so an old "accepted" must not keep the policy pending for good.
+  it.each([
+    [['True', 2], ['True', 1], 'Accepted (1/2)', 'healthy'],
+    [['True', 2], ['False', 1], 'Pending (1/2)', 'unknown'],
+    [['False', 2], ['True', 1], 'Whatever (1/2)', 'unhealthy'],
+  ])('reads a policy with reports %j and %j as %s', (first, second, text, level) => {
+    const ancestors = [first, second].map(([status, observedGeneration], i) => ({ ancestorRef: { name: `gw-${i}` }, conditions: [{ ...cond('Accepted', status as string, 'Whatever'), observedGeneration }] }))
+    const status = getBackendTLSPolicyStatus({ ...object('BackendTLSPolicy', {}, { ancestors }), metadata: { name: 'x', generation: 2 } })
+    expect(status).toMatchObject({ text, level })
+    if (level !== 'unhealthy') expect(status.reason).toBe('1 of 2 reports is about an earlier version')
+  })
+
   it('gives the cause and leaves out "see other conditions"', () => {
     expect(listenerProblems(noCertificate)).toEqual([{ type: 'ResolvedRefs', reason: 'InvalidCertificateRef', message: 'Secret shop/store-tls does not exist.' }])
   })

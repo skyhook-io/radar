@@ -68,11 +68,31 @@ export function gatewayListenerSetsText(gateway: any): string {
 }
 
 export function getBackendTLSPolicyStatus(data: any): GatewayKindStatus {
-  const status = getGatewayPolicyStatus({ status: { ancestors: currentEntries(data?.status?.ancestors, data) } })
+  const reported = list(data?.status?.ancestors)
+  const ancestors = currentEntries(reported, data)
+  const status = getGatewayPolicyStatus({ status: { ancestors } })
   if (!status) return { text: 'Not reported', level: 'unknown', color: healthColors.unknown, reason: 'No controller has reported on this policy.' }
   const stale = status.text.startsWith('Pending') ? stalePolicyNote(data) : undefined
-  if (stale) return { text: status.text, level: 'unknown', color: healthColors.unknown, reason: stale }
+  if (stale) {
+    const reason = oldPolicyReportsText(data) ?? stale
+    // An entry can outlive its controller, so an old one that was accepted
+    // doesn't hold back the current ones for good.
+    const current = ancestors.filter(a => a.conditions.length > 0)
+    const [now, last] = [current, reported].map(entries => getGatewayPolicyStatus({ status: { ancestors: entries } }))
+    if (now?.tone === 'healthy' && last?.tone === 'healthy') {
+      return { text: `${now.text} (${current.length}/${reported.length})`, level: 'healthy', color: healthColors.healthy, reason }
+    }
+    return { text: status.text, level: 'unknown', color: healthColors.unknown, reason }
+  }
   return { text: status.text, level: status.tone, color: healthColors[status.tone], reason: status.reason }
+}
+
+/** Says how many reports are only about an earlier spec, or undefined when none or all of them are. */
+export function oldPolicyReportsText(data: any): string | undefined {
+  const reported = list(data?.status?.ancestors)
+  const old = currentEntries(reported, data).filter((a, i) => a.conditions.length === 0 && list(reported[i]?.conditions).length > 0).length
+  if (old === 0 || old === reported.length) return undefined
+  return `${old} of ${reported.length} reports ${old === 1 ? 'is' : 'are'} about an earlier version`
 }
 
 export function stalePolicyNote(data: any): string | undefined {
