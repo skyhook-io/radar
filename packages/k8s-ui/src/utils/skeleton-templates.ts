@@ -300,8 +300,8 @@ spec:
     - ReadWriteMany
   persistentVolumeReclaimPolicy: Retain
   nfs:
-    server: nfs.example.com
-    path: /exports/my-pv`,
+    server: <nfs-server>
+    path: <exported-path>`,
 
   'velero.io/Backup': `apiVersion: velero.io/v1
 kind: Backup

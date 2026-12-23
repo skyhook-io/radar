@@ -352,7 +352,7 @@ it('refuses a starter until its placeholders are filled, and leaves other angle 
     await act(async () => button('Apply')!.click())
     expect(onApply).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('Replace <namespace-to-back-up> before continuing')
-    const filled = starter.replace('<namespace-to-back-up>', 'shop') + 'note: <html>\n'
+    const filled = starter.replace('<namespace-to-back-up>', 'shop') + '# was <namespace-to-back-up>\nnote: <html>\n'
     await act(async () => {
       const editor = document.querySelector('textarea')!
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, filled)

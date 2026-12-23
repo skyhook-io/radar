@@ -15,11 +15,12 @@ const NEEDS_QUOTES = /^(\d.*|true|false|yes|no|on|off|y|n|null)$/
 
 /**
  * Starter YAML for a kind. Pass what discovery says about it: without a
- * version, a kind that has no starter gets a `<version>` placeholder rather
- * than a guess. A starter is only used at the version it was written for.
+ * version, a kind that has no starter gets `<group>` and `<version>`
+ * placeholders for what is not known, rather than a guess. A starter is only used at the version it was written for.
  */
 export function getSkeletonYaml(kind: string, group?: string, { version, namespaced, namespace }: SkeletonOptions = {}): string {
-  const resolvedGroup = canonicalResourceGroup(kind, group) ?? ''
+  // Neither named nor built in; a version still says it is core, whose apiVersion has no group.
+  const resolvedGroup = canonicalResourceGroup(kind, group) ?? (version ? '' : '<group>')
   const template = skeletonTemplates[`${resolvedGroup}/${kind}`]
   if (template && (!version || template.startsWith(`apiVersion: ${apiVersionOf(resolvedGroup, version)}\n`))) {
     if (!namespace) return template

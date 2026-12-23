@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { expect, it } from 'vitest'
 import { skeletonTemplates } from './skeleton-templates'
 
@@ -7,8 +7,10 @@ import { skeletonTemplates } from './skeleton-templates'
 const context = process.env.STARTER_CONTEXT
 
 it.skipIf(!context)('every starter the cluster serves passes a server dry run', () => {
+  // Exits non-zero when any aggregated API is down, and still lists the rest.
+  const discovery = spawnSync('kubectl', ['--context', context!, 'api-resources', '--no-headers'], { encoding: 'utf8' })
   const served = new Set(
-    execFileSync('kubectl', ['--context', context!, 'api-resources', '--no-headers'], { encoding: 'utf8' })
+    discovery.stdout
       .split('\n')
       .map(line => line.trim().split(/\s+/).slice(-3))
       .map(([apiVersion, , kind]) => `${apiVersion}/${kind}`),
@@ -17,6 +19,7 @@ it.skipIf(!context)('every starter the cluster serves passes a server dry run', 
     served.has(`${/^apiVersion: (.+)$/m.exec(template)![1]}/${key.split('/')[1]}`)
   const starters = Object.entries(skeletonTemplates)
   const checked = starters.filter(isServed)
+  expect(checked.length, `no starter kinds found: ${discovery.stderr}`).toBeGreaterThan(0)
   console.log(`checked: ${checked.map(([key]) => key).join(', ')}\nnot served here: ${starters.filter(s => !isServed(s)).map(([key]) => key).join(', ') || 'none'}`)
 
   const manifests = checked.map(([, template]) =>

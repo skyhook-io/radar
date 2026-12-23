@@ -15,9 +15,9 @@ const starterYaml = (...args: Parameters<typeof starterFor>) => starterFor(...ar
 
 describe('starterFor', () => {
   it('takes the kind, version and scope from discovery', () => {
-    expect(parse(starterYaml({ name: 'scaledobjects', kind: 'scaledobjects', group: 'keda.sh' }, apiResources, 'shop')))
+    expect(parse(starterYaml({ name: 'scaledobjects', kind: 'scaledobjects', group: 'keda.sh' }, apiResources, { viewed: ['shop'] })))
       .toEqual({ apiVersion: 'keda.sh/v1alpha1', kind: 'ScaledObject', metadata: { name: 'my-scaledobject', namespace: 'shop' } })
-    expect(parse(starterYaml({ name: 'clusterissuers', kind: 'ClusterIssuer', group: 'cert-manager.io' }, apiResources, 'shop')).metadata)
+    expect(parse(starterYaml({ name: 'clusterissuers', kind: 'ClusterIssuer', group: 'cert-manager.io' }, apiResources, { viewed: ['shop'] })).metadata)
       .toEqual({ name: 'my-clusterissuer' })
   })
 
@@ -36,5 +36,20 @@ describe('starterFor', () => {
     const colliding = [discovered('example.org', 'v1alpha1', 'Endpoints', 'endpoints', false), discovered('', 'v1', 'Endpoints', 'endpoints')]
     expect(parse(starterYaml({ name: 'endpoints', kind: 'Endpoints', group: '' }, colliding)))
       .toEqual({ apiVersion: 'v1', kind: 'Endpoints', metadata: { name: 'my-endpoints', namespace: 'default' } })
+  })
+
+  it.each([[[], 'default'], [['shop'], 'shop'], [['shop', 'web'], 'default']])('viewing %j creates in %s', (viewed, expected) => {
+    expect(parse(starterYaml({ name: 'pods', kind: 'Pod', group: '' }, apiResources, { viewed })).metadata.namespace).toBe(expected)
+  })
+
+  it('fills the Velero installation placeholder only from an explicit namespace', () => {
+    const backups = { name: 'backups', kind: 'Backup', group: 'velero.io' }
+    const velero = [discovered('velero.io', 'v1', 'Backup', 'backups')]
+    expect(parse(starterYaml(backups, velero, { viewed: ['shop'] })).metadata.namespace).toBe('<velero-installation-namespace>')
+    expect(parse(starterYaml(backups, velero, { viewed: ['shop'], namespace: 'kommander' })).metadata.namespace).toBe('kommander')
+  })
+
+  it('does not guess an apiVersion while a kind is not in discovery', () => {
+    expect(parse(starterYaml({ name: 'widgets', kind: 'widgets', group: '' }, undefined)).apiVersion).toBe('<group>/<version>')
   })
 })

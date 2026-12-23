@@ -397,7 +397,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
 
   const handleCreateResource = useCallback((kind: SelectedKindInfo, namespace?: string) => {
     if (kind?.kind) {
-      const starter = starterFor(kind, apiResources, namespace ?? (namespaces.length === 1 ? namespaces[0] : undefined))
+      const starter = starterFor(kind, apiResources, { viewed: namespaces, namespace })
       setCreateDialogYaml(starter.yaml)
       setCreateDialogTitle(`Create ${starter.kind}`)
     } else {
@@ -497,6 +497,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       onClose={() => setCreateDialogOpen(false)}
       initialYaml={createDialogYaml}
       title={createDialogTitle}
+      initialMode={createDialogTitle ? 'create' : 'apply'}
       rejectPlaceholders
       onCreated={(result) => {
         const group = apiVersionToGroup(result.apiVersion)
