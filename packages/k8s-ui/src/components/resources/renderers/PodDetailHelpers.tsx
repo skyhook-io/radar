@@ -36,10 +36,14 @@ export interface ProbeSummary {
   timing: string
 }
 
+function formatHandlerAddress({ host = '', port = '' }: { host?: string; port?: string | number }): string {
+  return `${host.includes(':') ? `[${host}]` : host}:${port}`
+}
+
 // Probes and lifecycle hooks declare the same actions; grpc is probe-only and sleep is hook-only.
 function formatHandlerAction(handler: any): string {
   if (handler.httpGet) {
-    const { host = '', port = '', path, protocol: declaredProtocol } = handler.httpGet
+    const { path, protocol: declaredProtocol } = handler.httpGet
     const scheme = (handler.httpGet.scheme || 'HTTP').toUpperCase()
     const rawProtocol = declaredProtocol?.toUpperCase()
     const protocol = !rawProtocol || rawProtocol === 'HTTP1'
@@ -47,14 +51,14 @@ function formatHandlerAction(handler: any): string {
       : rawProtocol === 'HTTP2'
         ? scheme === 'HTTPS' ? ' (HTTP/2)' : ' (HTTP/2 h2c)'
         : ` (${declaredProtocol})`
-    return `${scheme}${protocol} ${host}:${port}${path || '/'}`
+    return `${scheme}${protocol} ${formatHandlerAddress(handler.httpGet)}${path || '/'}`
   }
   if (handler.grpc) {
     const mode = handler.grpc.mode && handler.grpc.mode.toUpperCase() === 'TLS' ? ' (TLS)' : ''
     const svc = handler.grpc.service ? `/${handler.grpc.service}` : ''
     return `gRPC${mode} :${handler.grpc.port}${svc}`
   }
-  if (handler.tcpSocket) return `TCP ${handler.tcpSocket.host ?? ''}:${handler.tcpSocket.port}`
+  if (handler.tcpSocket) return `TCP ${formatHandlerAddress(handler.tcpSocket)}`
   if (handler.exec?.command?.length) return `Exec ${handler.exec.command.join(' ')}`
   if (handler.sleep) return `Sleep ${handler.sleep.seconds}s`
   return 'Configured'
@@ -632,6 +636,7 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
         if (sc.allowPrivilegeEscalation === false) secItems.push('noPrivEscalation')
         if (sc.capabilities?.drop?.length) secItems.push(`drop: ${sc.capabilities.drop.join(',')}`)
         if (sc.capabilities?.add?.length) secItems.push(`add: ${sc.capabilities.add.join(',')}`)
+        if (sc.seccompProfile?.type) secItems.push(`seccomp=${sc.seccompProfile.type}`)
 
         const hasCustomSettings =
           c.command?.length > 0 ||
@@ -677,7 +682,7 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
               </div>
             )}
             {(['postStart', 'preStop'] as const).map((hook) => c.lifecycle?.[hook] && (
-              <div key={hook} className="text-[11px] text-theme-text-secondary break-words">
+              <div key={hook} className="text-[11px] text-theme-text-secondary whitespace-pre-wrap break-words">
                 <span className="text-theme-text-tertiary">{hook} hook: </span>
                 <code className="font-mono">{formatHandlerAction(c.lifecycle[hook])}</code>
               </div>
@@ -723,7 +728,7 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
 
             {!hasCustomSettings && (
               <div className="text-[11px] text-theme-text-tertiary">
-                No command, probes, hooks, or security context set on this container.
+                Runs the image&apos;s own command, with no probes, hooks, or security context set on this container.
               </div>
             )}
           </div>
