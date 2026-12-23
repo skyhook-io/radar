@@ -476,8 +476,8 @@ entries:
     resources: ["backendtlspolicies"]
     scope: Namespaced
     collection: "gatewayApi"
-    decision: withhold
-    reason: "Object references, server names and free-form options, with no dedicated credential field; granting Radar Cloud callers new reads is a separate review. Native visibility adds no caller grants."
+    decision: grant
+    reason: "Targets, server names, CA references and controller status. No dedicated credential field: CA certificates are referenced, not inline. spec.options is free-form string pairs."
     source: "https://github.com/kubernetes-sigs/gateway-api/blob/v1.7.0/apis/v1/backendtlspolicy_types.go"
   - group: "helm.crossplane.io"
     resources: ["providerconfigs"]
