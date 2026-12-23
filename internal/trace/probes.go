@@ -941,7 +941,7 @@ func isHTTPProbablePort(name, appProtocol string, port int32) bool {
 	case "tls", "wss":
 		return true
 	}
-	if nameLooksNonHTTP(name) || k8score.IsNonHTTPPortNumber(port) {
+	if nameLooksNonHTTP(name) || k8score.IsNonHTTPPort(name, port) {
 		return false
 	}
 	switch port {

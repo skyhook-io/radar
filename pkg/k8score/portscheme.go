@@ -16,7 +16,7 @@ const PortSchemeTCP = "tcp"
 func InferPortScheme(name, appProtocol string, port int32) string {
 	lname := strings.ToLower(strings.TrimSpace(name))
 	proto := strings.ToLower(strings.TrimSpace(appProtocol))
-	nonHTTP := IsNonHTTPPortName(lname) || IsNonHTTPPortNumber(port) && !hasWord(lname, webWords)
+	nonHTTP := IsNonHTTPPort(lname, port)
 
 	switch proto {
 	case "https", "https2", "wss", "kubernetes.io/wss":
@@ -32,14 +32,14 @@ func InferPortScheme(name, appProtocol string, port int32) string {
 	}
 
 	switch {
-	// Ahead of a gRPC appProtocol: servers such as Argo CD's answer gRPC and
-	// their web UI on one port.
 	case strings.Contains(lname, "https"):
 		return "https"
+	// A web name outranks a gRPC appProtocol: servers such as Argo CD's answer
+	// gRPC and their web UI on one port.
+	case nonHTTP, nonHTTPProtocols[proto] && !namesWebEndpoint(lname):
+		return PortSchemeTCP
 	case strings.Contains(lname, "http"), strings.Contains(lname, "h2c"), lname == "grpc-web":
 		return "http"
-	case nonHTTP, nonHTTPProtocols[proto]:
-		return PortSchemeTCP
 	case proto == "tls", hasWord(lname, map[string]bool{"tls": true, "mtls": true}):
 		return "https"
 	}
@@ -70,14 +70,21 @@ func IsNonHTTPPortName(name string) bool {
 	if nonHTTPProtocols[strings.Join(rest, "-")] {
 		return true
 	}
-	return hasWord(lname, nonHTTPProtocols) && !hasWord(lname, webWords) &&
-		(hasWord(lname, transportWords) || hasWord(lname, map[string]bool{"grpc": true}))
+	return hasWord(lname, nonHTTPProtocols) && !namesWebEndpoint(lname) &&
+		(hasWord(lname, transportWords) || hasWord(lname, map[string]bool{"grpc": true, "grpcs": true}))
 }
 
-// IsNonHTTPPortNumber reports whether a port number is conventionally used by a
-// protocol that isn't HTTP.
-func IsNonHTTPPortNumber(port int32) bool {
-	return nonHTTPPorts[port]
+// IsNonHTTPPort reports whether a port's name or number says it isn't HTTP. The
+// number doesn't count against a name that describes a web endpoint, such as
+// "metrics" on Kafka's 9092.
+func IsNonHTTPPort(name string, port int32) bool {
+	return IsNonHTTPPortName(name) || nonHTTPPorts[port] && !namesWebEndpoint(name)
+}
+
+// namesWebEndpoint ignores "http2", which also names gRPC ports.
+func namesWebEndpoint(name string) bool {
+	lname := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(strings.ReplaceAll(lname, "http2", ""), "http") || hasWord(lname, webWords)
 }
 
 func hasWord(lname string, words map[string]bool) bool {

@@ -1,28 +1,57 @@
 package server
 
 import (
+	"context"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestTargetPortScheme(t *testing.T) {
+func TestFindPodForServiceScheme(t *testing.T) {
+	declares := func(ports ...corev1.ContainerPort) *corev1.Pod {
+		pod := backendPod("c-ready", true, false)
+		pod.Spec.Containers[0].Ports = ports
+		return pod
+	}
 	cases := []struct {
-		name      string
-		port      corev1.ServicePort
-		container corev1.ContainerPort
-		want      string
+		name     string
+		headless bool
+		port     corev1.ServicePort
+		pod      *corev1.Pod
+		want     string
 	}{
-		{"container port name", corev1.ServicePort{Port: 15432, TargetPort: intstr.FromInt32(7777)}, corev1.ContainerPort{Name: "postgresql", ContainerPort: 7777}, "tcp"},
-		{"named target port", corev1.ServicePort{Port: 9000, TargetPort: intstr.FromString("https")}, corev1.ContainerPort{Name: "https", ContainerPort: 7777}, "https"},
-		{"undeclared container port", corev1.ServicePort{Port: 15432, TargetPort: intstr.FromInt32(5432)}, corev1.ContainerPort{Name: "http", ContainerPort: 8080}, "tcp"},
-		{"unnamed container port keeps the Service port name", corev1.ServicePort{Name: "metrics", Port: 9092}, corev1.ContainerPort{ContainerPort: 9092}, ""},
+		{name: "container port name", port: corev1.ServicePort{Port: 15432, TargetPort: intstr.FromInt32(7777)}, pod: declares(corev1.ContainerPort{Name: "postgresql", ContainerPort: 7777}), want: "tcp"},
+		{name: "named target port", port: corev1.ServicePort{Port: 9000, TargetPort: intstr.FromString("https")}, pod: declares(corev1.ContainerPort{Name: "https", ContainerPort: 7777}), want: "https"},
+		{name: "undeclared container port", port: corev1.ServicePort{Port: 15432, TargetPort: intstr.FromInt32(5432)}, pod: declares(), want: "tcp"},
+		{name: "database behind a web port number", port: corev1.ServicePort{Port: 8080, TargetPort: intstr.FromInt32(5432)}, pod: declares(), want: "tcp"},
+		{name: "web port behind a gRPC port number", port: corev1.ServicePort{Port: 50051, TargetPort: intstr.FromInt32(7777)}, pod: declares(corev1.ContainerPort{Name: "http-metrics", ContainerPort: 7777}), want: "http"},
+		{name: "Service port name wins", port: corev1.ServicePort{Name: "http", Port: 80, TargetPort: intstr.FromInt32(5432)}, pod: declares(), want: "http"},
+		{name: "Service port number is the last resort", port: corev1.ServicePort{Port: 80, TargetPort: intstr.FromInt32(8265)}, pod: declares(corev1.ContainerPort{Name: "dashboard", ContainerPort: 8265}), want: "http"},
+		{name: "unnamed container port keeps the Service port name", port: corev1.ServicePort{Name: "metrics", Port: 9092}, pod: declares(corev1.ContainerPort{ContainerPort: 9092}), want: ""},
+		{name: "headless ignores the target port", headless: true, port: corev1.ServicePort{Port: 9000, TargetPort: intstr.FromInt32(5432)}, pod: declares(), want: ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pod := corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Ports: []corev1.ContainerPort{tc.container}}}}}
-			if got := targetPortScheme(tc.port, []corev1.Pod{pod}); got != tc.want {
+			svc := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: "cart", Namespace: "shop"},
+				Spec:       corev1.ServiceSpec{ClusterIP: "10.0.0.1", Selector: map[string]string{"app": "cart"}, Ports: []corev1.ServicePort{tc.port}},
+			}
+			if tc.headless {
+				svc.Spec.ClusterIP = corev1.ClusterIPNone
+			}
+			// Listed first, but never the pod forwarded to.
+			terminating := backendPod("a-terminating", true, true)
+			terminating.Spec.Containers[0].Ports = []corev1.ContainerPort{{Name: "smtp", ContainerPort: 7777}}
+			client := fake.NewClientset(svc, terminating, tc.pod)
+
+			_, _, got, err := findPodForService(context.Background(), client, "shop", "cart", int(tc.port.Port))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})

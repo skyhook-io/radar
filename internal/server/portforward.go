@@ -514,7 +514,7 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 			if port.AppProtocol != nil {
 				appProto = *port.AppProtocol
 			}
-			scheme = k8score.InferPortScheme(port.Name, appProto, port.Port)
+			scheme = k8score.InferPortScheme(port.Name, appProto, 0)
 			found = true
 			break
 		}
@@ -535,8 +535,13 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 		return "", 0, "", fmt.Errorf("no pods found matching selector")
 	}
 
+	// The tunnel ends at the pod, so when the Service states no protocol the
+	// port behind it is better evidence than the Service's own number.
 	if scheme == "" {
-		scheme = targetPortScheme(servicePortSpec, pods.Items)
+		scheme = targetPortScheme(svc, servicePortSpec, pods.Items)
+	}
+	if scheme == "" {
+		scheme = k8score.InferPortScheme(servicePortSpec.Name, "", servicePortSpec.Port)
 	}
 
 	// Headless services (ClusterIP=None) skip targetPort resolution (matches kubectl behavior)
@@ -567,10 +572,13 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 	return "", 0, "", fmt.Errorf("no running pod found (pods being deleted are skipped)")
 }
 
-// targetPortScheme infers a scheme from the port behind a Service port that says
-// nothing itself, such as 15432 in front of a container port named postgresql.
-func targetPortScheme(port corev1.ServicePort, pods []corev1.Pod) string {
-	for _, pod := range pods {
+// targetPortScheme infers a scheme from the container port findPodForService
+// forwards to, on the same pod it picks.
+func targetPortScheme(svc *corev1.Service, port corev1.ServicePort, pods []corev1.Pod) string {
+	if svc.Spec.ClusterIP == corev1.ClusterIPNone {
+		port.TargetPort = intstr.FromInt32(port.Port)
+	}
+	for _, pod := range pfpkg.ServingPods(pods) {
 		target, ok := k8score.ResolveServiceTargetPort(port, pod.Spec.Containers)
 		if !ok {
 			continue
