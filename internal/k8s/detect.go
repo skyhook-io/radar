@@ -2109,15 +2109,12 @@ func pvcResizeProblem(pvc *corev1.PersistentVolumeClaim) pvcResizeDetection {
 // on, so the claim's status decides. pvc-changes.ts applies the same rules to
 // the claim's page, and testdata/pvc_changes.json holds the cases for both.
 func pvcErrorIsCurrent(pvc *corev1.PersistentVolumeClaim, cond corev1.PersistentVolumeClaimCondition) bool {
+	resizeStage := string(pvc.Status.AllocatedResourceStatuses[corev1.ResourceStorage])
 	switch cond.Type {
 	case corev1.PersistentVolumeClaimNodeResizeError:
-		return true
+		return !strings.HasPrefix(resizeStage, "ControllerResize")
 	case corev1.PersistentVolumeClaimControllerResizeError:
-		switch pvc.Status.AllocatedResourceStatuses[corev1.ResourceStorage] {
-		case corev1.PersistentVolumeClaimNodeResizePending, corev1.PersistentVolumeClaimNodeResizeInProgress, corev1.PersistentVolumeClaimNodeResizeInfeasible:
-			return false
-		}
-		return true
+		return !strings.HasPrefix(resizeStage, "NodeResize")
 	case corev1.PersistentVolumeClaimVolumeModifyVolumeError:
 		change := pvc.Status.ModifyVolumeStatus
 		if change == nil {
@@ -2130,8 +2127,8 @@ func pvcErrorIsCurrent(pvc *corev1.PersistentVolumeClaim, cond corev1.Persistent
 			// InvalidArgument on this attempt would have made the status Infeasible.
 			return cond.Reason != "InvalidArgument"
 		case corev1.PersistentVolumeClaimModifyVolumeInfeasible:
-			requested := pvc.Spec.VolumeAttributesClassName
-			return requested != nil && *requested == change.TargetVolumeAttributesClassName
+			requested, inUse := pvc.Spec.VolumeAttributesClassName, pvc.Status.CurrentVolumeAttributesClassName
+			return requested != nil && *requested == change.TargetVolumeAttributesClassName && (inUse == nil || *inUse != *requested)
 		}
 		return true
 	}

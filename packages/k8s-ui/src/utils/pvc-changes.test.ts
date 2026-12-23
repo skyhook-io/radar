@@ -55,7 +55,7 @@ describe('getPVCResize', () => {
   it('says how far the request can be lowered only when the controller stage failed', () => {
     expect(getPVCResize(claim({ stage: 'ControllerResizeInProgress', conditions: [controllerError] }))?.note).toContain('keep it above 2Gi')
     expect(getPVCResize(claim({ stage: 'ControllerResizeInfeasible', conditions: [controllerError] }))?.note).toContain('keep it above 2Gi')
-    expect(getPVCResize(claim({ stage: 'NodeResizeInfeasible', conditions: [nodeError] }))?.note).toBe('Pods still see 2Gi.')
+    expect(getPVCResize(claim({ stage: 'NodeResizeInfeasible', conditions: [nodeError] }))?.note).not.toContain('lower the request')
   })
 
   it.each([
@@ -86,17 +86,17 @@ describe('getPVCClassChange', () => {
     ['class not found', { requested: 'gold', state: 'Pending' }, "Can't start yet", 'warning', 'no VolumeAttributesClass named gold exists'],
     ['class not found after another attempt', { requested: 'gold', state: 'Pending', target: 'bad', error: 'InvalidArgument' }, "Can't start yet", 'warning', 'named gold'],
     ['running', { requested: 'gold', state: 'InProgress', target: 'gold' }, 'Changing', 'info', undefined],
-    ['running towards an earlier request', { requested: 'gold', state: 'InProgress', target: 'silver' }, 'Changing', 'info', 'change to silver first'],
+    ['running towards an earlier request', { requested: 'gold', state: 'InProgress', target: 'silver' }, 'Changing', 'info', 'Still changing to silver'],
     ['running after a rejected class', { requested: 'gold', state: 'InProgress', target: 'gold', error: 'InvalidArgument' }, 'Changing', 'info', undefined],
-    ['removed while running', { state: 'InProgress', target: 'silver' }, 'Changing', 'info', 'change to silver first'],
-    ['failed towards an earlier request', { requested: 'gold', state: 'InProgress', target: 'silver', error: 'Unavailable' }, 'Failed', 'error', 'change to silver first'],
-    ['failed', { requested: 'gold', state: 'InProgress', target: 'gold', error: 'Internal' }, 'Failed', 'error', 'choose another class'],
-    ['failed, no code reported', { requested: 'gold', state: 'InProgress', target: 'gold', error: true }, 'Failed', 'error', 'choose another class'],
-    ['failed after the class was removed', { state: 'InProgress', target: 'silver', error: 'Internal' }, 'Failed', 'error', 'change to silver first'],
-    ['rejected', { requested: 'bad', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'or remove this one'],
+    ['removed while running', { state: 'InProgress', target: 'silver' }, 'Changing', 'info', 'Still changing to silver'],
+    ['failed towards an earlier request', { requested: 'gold', state: 'InProgress', target: 'silver', error: 'Unavailable' }, 'Change failed', 'error', 'earlier change to silver'],
+    ['failed', { requested: 'gold', state: 'InProgress', target: 'gold', error: 'Internal' }, 'Change failed', 'error', 'choose another class'],
+    ['failed, no code reported', { requested: 'gold', state: 'InProgress', target: 'gold', error: true }, 'Change failed', 'error', 'choose another class'],
+    ['failed after the class was removed', { state: 'InProgress', target: 'silver', error: 'Internal' }, 'Change failed', 'error', 'earlier change to silver'],
+    ['rejected', { requested: 'bad', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'clear the class on this claim'],
     ['rejected while another class is in use', { requested: 'bad', current: 'gold', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'go back to gold'],
-    ['removed after a rejection', { state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Cancelled', 'neutral', 'The request for bad was removed.'],
-    ['removed while waiting, old target', { state: 'Pending', target: 'bad' }, 'Cancelled', 'neutral', 'The request was removed.'],
+    ['removed after a rejection', { state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Change cancelled', 'neutral', 'is an old one'],
+    ['removed while waiting, after a rejection', { state: 'Pending', target: 'bad', error: 'InvalidArgument' }, 'Change cancelled', 'neutral', 'is an old one'],
     ['another class chosen after a rejection', { requested: 'gold', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Not started', 'neutral', 'may not support'],
     ['nothing reported', { requested: 'gold', current: 'silver' }, 'Not started', 'neutral', 'may not support'],
     ['unknown state', { requested: 'gold', state: 'SomethingNew' }, 'SomethingNew', 'neutral', undefined],
@@ -112,6 +112,7 @@ describe('getPVCClassChange', () => {
     ['no class at all', {}],
     ['empty class names', { requested: '', current: '' }],
     ['the requested class is current', { requested: 'gold', current: 'gold' }],
+    ['a request removed before anything failed', { state: 'Pending' }],
     ['a claim that is not bound', { requested: 'gold', phase: 'Pending' }],
   ])('reports nothing for %s', (_, input) => {
     expect(getPVCClassChange(withClass(input))).toBeUndefined()

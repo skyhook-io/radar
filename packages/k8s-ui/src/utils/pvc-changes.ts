@@ -11,6 +11,8 @@ export interface PVCChange {
 // Issues applies the same rules for which error is current (pvcErrorIsCurrent in
 // internal/k8s/detect.go). internal/k8s/testdata/pvc_changes.json holds the cases for both.
 
+const SEE_ERROR = 'The full error is under Conditions.'
+
 function activeCondition(pvc: any, type: string): any {
   const conditions = pvc?.status?.conditions
   return Array.isArray(conditions) ? conditions.find((c: any) => c?.type === type && c.status === 'True') : undefined
@@ -25,15 +27,15 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
   const controllerError = activeCondition(pvc, 'ControllerResizeError')
   const nodeError = activeCondition(pvc, 'NodeResizeError')
   const growing: PVCChange = { label: 'Growing the volume', severity: 'info' }
-  const waitingForNode: PVCChange = { label: 'Waiting for the node', severity: 'info', note: 'Finishes once a running Pod uses this claim, usually within a minute or two. If no Pod uses it, start one.' }
-  const nodeFailed: PVCChange = { label: 'Failed on the node', severity: 'error', note: `Pods still see ${capacity}.`, failure: nodeError }
+  const waitingForNode: PVCChange = { label: 'Waiting for the node', severity: 'info', note: "Finishes once a running Pod uses this claim, usually within a minute or two. If it doesn't, start or restart the Pod." }
+  const nodeFailed: PVCChange = { label: 'Failed on the node', severity: 'error', note: 'Pods may still see the old size. If this keeps failing, restart the Pod that uses this claim.', failure: nodeError }
 
   const stage = status.allocatedResourceStatuses?.storage
   switch (stage) {
     case 'ControllerResizeInProgress':
       // The driver refusing with most codes leaves the stage in progress, so only the condition tells.
       return controllerError
-        ? { label: 'Failed', severity: 'error', note: `This may clear on its own. If the size is the problem, lower the request, but keep it above ${capacity}.`, failure: controllerError }
+        ? { label: 'Failed', severity: 'error', note: `This may clear on its own. If the size is the problem, lower the request, but keep it above ${capacity}. ${SEE_ERROR}`, failure: controllerError }
         : growing
     case 'ControllerResizeInfeasible':
       return { label: 'Rejected by the storage driver', severity: 'error', note: `Lower the request to a size the driver accepts, but keep it above ${capacity}.`, failure: controllerError }
@@ -43,7 +45,7 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
     case 'NodeResizeInProgress':
       return nodeError ? nodeFailed : { label: 'Finishing on the node', severity: 'info' }
     case 'NodeResizeInfeasible':
-      return { ...nodeFailed, label: 'Rejected on the node' }
+      return { ...nodeFailed, label: 'Rejected on the node', note: `Pods may still see the old size. ${SEE_ERROR}` }
   }
   if (stage) {
     const failure = nodeError ?? controllerError
@@ -52,7 +54,7 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
 
   // Kubernetes before 1.32 reports no stage, only conditions.
   if (nodeError) return nodeFailed
-  if (controllerError) return { label: 'Failed', severity: 'error', failure: controllerError }
+  if (controllerError) return { label: 'Failed', severity: 'error', note: `This may clear on its own. ${SEE_ERROR}`, failure: controllerError }
   if (activeCondition(pvc, 'FileSystemResizePending')) return waitingForNode
   if (activeCondition(pvc, 'Resizing')) return growing
 
@@ -76,26 +78,31 @@ export function getPVCClassChange(pvc: any): PVCChange | undefined {
   const error = activeCondition(pvc, 'ModifyVolumeError')
 
   if (state === 'InProgress') {
-    const finishesFirst = target && target !== requested ? `Kubernetes finishes the change to ${target} first.` : undefined
+    const earlier = target && target !== requested ? target : undefined
     // InvalidArgument on this attempt would have made the state Infeasible, so here it is left over.
-    if (!error || error.reason === 'InvalidArgument') return { label: 'Changing', severity: 'info', note: finishesFirst }
-    return { label: 'Failed', severity: 'error', note: finishesFirst ?? "This may clear on its own. If it doesn't, choose another class.", failure: error }
+    if (!error || error.reason === 'InvalidArgument') {
+      return { label: 'Changing', severity: 'info', note: earlier && `Still changing to ${earlier}, requested earlier.` }
+    }
+    return {
+      label: 'Change failed',
+      severity: 'error',
+      note: earlier ? `This is the earlier change to ${earlier}. Kubernetes keeps trying it.` : `This may clear on its own. If it doesn't, choose another class. ${SEE_ERROR}`,
+      failure: error,
+    }
   }
   if (state && state !== 'Pending' && state !== 'Infeasible') {
     return { label: String(state), severity: error ? 'error' : 'neutral', failure: error }
   }
   if (!requested) {
-    if (!state) return undefined
-    // Pending leaves the target of an earlier attempt in place, so only Infeasible names the right class.
-    const removed = state === 'Infeasible' && target ? `The request for ${target} was removed.` : 'The request was removed.'
-    return { label: 'Cancelled', severity: 'neutral', note: `${removed} Nothing is changing now, even if an old error is still listed.` }
+    if (!state || !error) return undefined
+    return { label: 'Change cancelled', severity: 'neutral', note: 'The request was removed. The error under Conditions is an old one.' }
   }
   if (requested === current) return undefined
   if (state === 'Pending') {
     return { label: "Can't start yet", severity: 'warning', note: `Usually this means no VolumeAttributesClass named ${requested} exists. Create it or fix the name.` }
   }
   if (state === 'Infeasible' && target === requested) {
-    return { label: 'Rejected by the storage driver', severity: 'error', note: current ? `Choose another class, or go back to ${current}.` : 'Choose another class, or remove this one.', failure: error }
+    return { label: 'Rejected by the storage driver', severity: 'error', note: current ? `Choose another class, or go back to ${current}.` : 'Choose another class, or clear the class on this claim.', failure: error }
   }
-  return { label: 'Not started', severity: 'neutral', note: 'No storage controller has picked this up yet. The storage driver may not support changing classes.' }
+  return { label: 'Not started', severity: 'neutral', note: 'No storage controller has picked this up yet. If that lasts more than a few minutes, the storage driver may not support changing classes.' }
 }

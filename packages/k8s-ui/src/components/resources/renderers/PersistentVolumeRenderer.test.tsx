@@ -19,7 +19,7 @@ describe('PersistentVolumeRenderer', () => {
     expect(html).toContain('Reclaim failed')
     expect(html.match(new RegExp(REASON, 'g'))).toHaveLength(2)
     expect(html).not.toContain('PV has failed')
-    expect(html).toContain('The disk may still exist.')
+    expect(html).toContain('The disk may still exist in your storage system.')
     expect(render({ phase: 'Failed' })).toContain('Kubernetes gave no reason.')
   })
 

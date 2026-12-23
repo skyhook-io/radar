@@ -64,6 +64,40 @@
       "failing": "ControllerResizeError"
     },
     {
+      "name": "size rejected by the driver after a node error",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "3Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "conditions": [
+            {
+              "type": "NodeResizeError",
+              "status": "True",
+              "message": "NodeResizeError message"
+            },
+            {
+              "type": "ControllerResizeError",
+              "status": "True",
+              "message": "ControllerResizeError message"
+            }
+          ],
+          "allocatedResourceStatuses": {
+            "storage": "ControllerResizeInfeasible"
+          }
+        }
+      },
+      "failing": "ControllerResizeError"
+    },
+    {
       "name": "controller error, no stage reported",
       "claim": {
         "spec": {
@@ -364,6 +398,39 @@
         }
       },
       "failing": "ModifyVolumeError"
+    },
+    {
+      "name": "driver rejects the class that is already in use",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "2Gi"
+            }
+          },
+          "volumeAttributesClassName": "bad"
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "conditions": [
+            {
+              "type": "ModifyVolumeError",
+              "status": "True",
+              "message": "ModifyVolumeError message",
+              "reason": "InvalidArgument"
+            }
+          ],
+          "modifyVolumeStatus": {
+            "status": "Infeasible",
+            "targetVolumeAttributesClassName": "bad"
+          },
+          "currentVolumeAttributesClassName": "bad"
+        }
+      },
+      "failing": ""
     },
     {
       "name": "class change failing",

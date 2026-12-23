@@ -69,7 +69,7 @@ export function PersistentVolumeRenderer({ data, onNavigate }: PersistentVolumeR
                 </span>
                 {isFailed && (
                   <span className="mt-1 block text-xs text-theme-text-secondary">
-                    Kubernetes couldn't clean up this volume after its claim was deleted. The disk may still exist.
+                    Kubernetes couldn't clean up this volume after its claim was deleted. The disk may still exist in your storage system.
                   </span>
                 )}
               </span>
