@@ -85,7 +85,7 @@ function getJobProblems(data: any, operationalIssuesShown = false): string[] {
 
 function jobCompletions(data: any): string {
   const { succeeded, total } = getJobCompletions(data)
-  if (data.spec?.completions == null && data.spec?.parallelism > 1) return `${succeeded} succeeded, no target (work queue)`
+  if (data.spec?.completions == null) return `${succeeded} succeeded, no target (work queue)`
   const completedIndexes = succeeded < total && data.status?.completedIndexes
   const indexes = completedIndexes ? ` · ${/^\d+$/.test(completedIndexes) ? 'index' : 'indexes'} ${formatJobIndexes(completedIndexes)}` : ''
   return `${succeeded} of ${total}${indexes}`

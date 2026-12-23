@@ -56,12 +56,14 @@ describe('describeJobSuccessRules', () => {
       { succeededIndexes: '0-4', succeededCount: 3 },
       { succeededCount: 1 },
       { succeededIndexes: '2', succeededCount: 0 },
+      {},
     ] } })).toEqual([
       'Index 0 succeeds',
       'Index 7 succeeds',
       'All of indexes 0-2, 5 succeed',
       'At least 3 of indexes 0-4 succeed',
       'Any 1 index succeeds',
+      'Any index succeeds',
       'Any index succeeds',
     ])
   })

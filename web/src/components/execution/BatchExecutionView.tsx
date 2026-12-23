@@ -900,7 +900,7 @@ function DefinitionRules({ label, rules, note }: { label: string; rules: string[
       <ul className="mt-1 list-disc space-y-1 pl-4 text-theme-text-primary [overflow-wrap:anywhere]">
         {rules.map((rule, index) => <li key={index}>{rule}</li>)}
       </ul>
-      <p className="mt-1 text-xs text-theme-text-tertiary">{note}</p>
+      {note && <p className="mt-1 text-xs text-theme-text-tertiary">{note}</p>}
     </div>
   )
 }

@@ -56,7 +56,7 @@ export function describePodFailureRules(jobSpec: any): string[] {
 export function describeJobSuccessRules(jobSpec: any): string[] {
   const rules: any[] = jobSpec?.successPolicy?.rules ?? []
   return rules.map(({ succeededIndexes, succeededCount }) => {
-    if (succeededCount === 0) return 'Any index succeeds'
+    if (succeededCount === 0 || (succeededCount == null && succeededIndexes == null)) return 'Any index succeeds'
     if (succeededIndexes == null) return `Any ${succeededCount} ${pluralNoun(succeededCount, 'index', 'indexes')} ${succeededCount === 1 ? 'succeeds' : 'succeed'}`
     const indexes = String(succeededIndexes).split(',').join(', ')
     if (/^\d+$/.test(indexes)) return `Index ${indexes} succeeds`

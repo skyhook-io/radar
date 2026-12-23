@@ -156,7 +156,9 @@ describe('Job retries and indexes', () => {
 
   it.each([
     ['has no target for a work queue', { parallelism: 3 }, { active: 2, succeeded: 1 }, '1 succeeded, no target (work queue)', '2 active'],
-    ['needs one success when only parallelism 1 is set', { parallelism: 1 }, { active: 1 }, '0 of 1', '1 active'],
+    ['has no target for a work queue scaled down to 1', { parallelism: 1 }, { active: 1, succeeded: 2 }, '2 succeeded, no target (work queue)', '1 active'],
+    ['has no target for a paused work queue', { parallelism: 0 }, { succeeded: 2 }, '2 succeeded, no target (work queue)', '0 active'],
+    ['shows the target Kubernetes stores when neither field was set', { parallelism: 1, completions: 1 }, { active: 1 }, '0 of 1', '1 active'],
     ['shows no pods for a suspended Job', { suspend: true, completions: 3 }, {}, '0 of 3', undefined],
     ['keeps failed pods of a suspended Job', { suspend: true, completions: 3 }, { failed: 1 }, '0 of 3', '1 failed'],
     ['does not list the indexes when all are complete', { completions: 2 }, { succeeded: 2, completedIndexes: '0,1', failedIndexes: '', conditions: [{ type: 'Complete', status: 'True' }] }, '2 of 2', undefined],
