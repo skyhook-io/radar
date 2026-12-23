@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent as ReactDragEvent, useId } from 'react'
 import { AlertTriangle, Check, Loader2, Upload, X } from 'lucide-react'
+import { parseAllDocuments, visit } from 'yaml'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { DialogPortal } from '../ui/DialogPortal'
@@ -321,10 +322,7 @@ export function CreateResourceDialog({
       setError('YAML content is required')
       return
     }
-    const submitted = yaml.replace(/(^|\s)#.*/gm, '')
-    const unfilled = rejectPlaceholders
-      ? [...new Set(initialYaml.match(/<[a-z][a-z-]*>/g))].filter(placeholder => submitted.includes(placeholder))
-      : []
+    const unfilled = rejectPlaceholders ? unfilledPlaceholders(initialYaml, yaml) : []
     if (unfilled.length > 0) {
       setSuccess(null)
       setError(`Replace ${unfilled.join(', ')} before continuing`)
@@ -649,6 +647,17 @@ export function CreateResourceDialog({
       />
     </DialogPortal>
   )
+}
+
+/** The starter's placeholders that a key or value still holds; one left in a comment does not count. */
+function unfilledPlaceholders(starter: string, yaml: string): string[] {
+  const placeholders = [...new Set(starter.match(/<[a-z][a-z-]*>/g))].filter(placeholder => yaml.includes(placeholder))
+  if (placeholders.length === 0) return []
+  const values: string[] = []
+  for (const document of parseAllDocuments(yaml)) {
+    visit(document, { Scalar: (_key, node) => { values.push(String(node.value)) } })
+  }
+  return placeholders.filter(placeholder => values.some(value => value.includes(placeholder)))
 }
 
 function ApplyErrorBanner({ error, partialCreates, strictCreate, hasPreview }: { error: string; partialCreates: ApplyResult[]; strictCreate: boolean; hasPreview: boolean }) {

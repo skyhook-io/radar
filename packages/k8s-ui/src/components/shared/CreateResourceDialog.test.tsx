@@ -388,3 +388,24 @@ it.each([
     expect(onPreview).toHaveBeenCalledWith({ yaml: bundle, mode: submitted, force: false })
   } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers() }
 })
+
+it.each([
+  ['name: "a # <cluster-name>"', true],
+  ['script: |\n  # <cluster-name>\n  run', true],
+  ['name: a\n---\nname: <cluster-name>', true],
+  ['name: a # <cluster-name>', false],
+  ['# <cluster-name>\nname: a', false],
+])('reads %j as unfilled: %s', async (draft, refused) => {
+  const onApply = vi.fn(async () => [])
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="name: <cluster-name>" rejectPlaceholders onApply={onApply} isApplying={false} />))
+    await act(async () => {
+      const editor = document.querySelector('textarea')!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, draft)
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => button('Apply')!.click())
+    expect(onApply).toHaveBeenCalledTimes(refused ? 0 : 1)
+  } finally { await act(async () => root.unmount()); host.remove() }
+})
