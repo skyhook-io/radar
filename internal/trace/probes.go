@@ -575,7 +575,7 @@ func probeHop(ctx context.Context, h *Hop, vantage probe.Vantage, client kuberne
 		// L4 routes are inventoried on the Gateway trace but not traced or
 		// tested - say so instead of leaving the hop's coverage unexplained.
 		return []probe.Result{probe.Skipped(probe.LayerTCP, "", vantage,
-			"L4 route - radar doesn't trace or test TCPRoute/TLSRoute backends; the parent Gateway listener's TCP reachability is still probed")}
+			"L4 route - radar doesn't trace or test TCPRoute/TLSRoute backends; the Gateway's own listeners are still probed for TCP reachability")}
 	case "UDPRoute":
 		return []probe.Result{probe.Skipped(probe.LayerTCP, "", vantage,
 			"UDP route - radar doesn't trace or test UDPRoute backends, and UDP listeners aren't probed")}

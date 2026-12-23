@@ -156,3 +156,21 @@ func TestGatewayTraceListsRoutesOfItsListenerSets(t *testing.T) {
 	assertRedactedAggregate(t, findRedactedHop(tr.Downstream), "1 ListenerSet")
 	assertNoIdentityLeak(t, tr, "extra", "refused", "team")
 }
+
+func TestRouteTraceShowsTheIssuesOfItsAttachedListenerSet(t *testing.T) {
+	ls := listenerSetObject("extra", "True")
+	ls.Object["status"] = map[string]any{"conditions": []any{
+		map[string]any{"type": "Accepted", "status": "True"},
+		map[string]any{"type": "Ready", "status": "False", "reason": "Invalid", "message": "certificate not found", "lastTransitionTime": "2020-01-01T00:00:00Z"},
+	}}
+	tr := listenerSetTrace(t, nil, "HTTPRoute", "shop", "web", gatewayAllowing("All"), ls, routeWithParents("web", throughSet("extra")))
+	if len(tr.Upstreams) != 1 {
+		t.Fatalf("upstreams = %+v", tr.Upstreams)
+	}
+	for _, f := range tr.Upstreams[0].Findings {
+		if f.Resource != nil && f.Resource.Kind == "ListenerSet" && f.Resource.Name == "extra" {
+			return
+		}
+	}
+	t.Errorf("findings = %+v; want the ListenerSet's own issue", tr.Upstreams[0].Findings)
+}

@@ -2025,15 +2025,25 @@ func (p *routeParents) addGateway(id resourceid.Ref, listenerSet *unstructured.U
 		return
 	}
 	hop := &p.hops[i]
+	if hop.Config == nil {
+		// The Gateway is missing or unreadable, which its hop already says.
+		return
+	}
 	hop.Findings = append(hop.Findings, Finding{
 		Code:     "gateway:through-listenerset",
 		Severity: SeverityInfo,
 		Message:  fmt.Sprintf("The route attaches through ListenerSet %s/%s, which adds listeners to this Gateway.", listenerSet.GetNamespace(), listenerSet.GetName()),
 	})
-	sortFindingsBySeverity(hop.Findings)
-	if hop.Config != nil {
-		hop.Config.Listeners = append(hop.Config.Listeners, gatewayListeners(listenerSet)...)
+	// An attached ListenerSet has no hop of its own, so its issues show here.
+	ref := ResourceRef{Group: "gateway.networking.k8s.io", Kind: "ListenerSet", Namespace: listenerSet.GetNamespace(), Name: listenerSet.GetName()}
+	for _, f := range hopFindings(p.deps, ref) {
+		if f.Resource == nil {
+			f.Resource = &ref
+		}
+		hop.Findings = append(hop.Findings, f)
 	}
+	sortFindingsBySeverity(hop.Findings)
+	hop.Config.Listeners = append(hop.Config.Listeners, gatewayListeners(listenerSet)...)
 }
 
 func (p *routeParents) gatewayHop(id resourceid.Ref, gw *unstructured.Unstructured, gwErr error, listenerSet *unstructured.Unstructured) Hop {

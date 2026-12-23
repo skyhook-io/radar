@@ -268,7 +268,7 @@ export function getKindColorClass(kind: string): string {
   // Fuzzy: known plurals
   const pluralMap: Record<string, string> = {
     pods: 'Pod', deployments: 'Deployment', services: 'Service', ingresses: 'Ingress',
-    gateways: 'Gateway', configmaps: 'ConfigMap', secrets: 'Secret',
+    gateways: 'Gateway', listenersets: 'ListenerSet', configmaps: 'ConfigMap', secrets: 'Secret',
     daemonsets: 'DaemonSet', statefulsets: 'StatefulSet', replicasets: 'ReplicaSet',
     jobs: 'Job', cronjobs: 'CronJob', nodes: 'Node', namespaces: 'Namespace',
     horizontalpodautoscalers: 'HorizontalPodAutoscaler',
