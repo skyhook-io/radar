@@ -72,6 +72,7 @@ export function SummaryTile({
   ) : (
     <button
       type="button"
+      aria-description={tooltip}
       onClick={onClick}
       aria-pressed={active}
       className={clsx(

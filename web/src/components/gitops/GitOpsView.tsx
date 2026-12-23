@@ -1596,7 +1596,6 @@ function normalizeDetailResource(kind: string, group: string, tool: 'argo' | 'fl
   const status = getGitOpsResourceStatus(kind, resource)
   return {
     id: `${group}/${kind}/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
-    mode: 'applications',
     tool,
     kindName: kind,
     kind: resource.kind ?? kind,

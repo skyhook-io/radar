@@ -348,7 +348,7 @@ describe('SveltosClusterDetailView', () => {
       await act(async () => {
         root.render(<SveltosClusterDetailView target={targetRef} detail={detail} host={makeHost()} />)
       })
-      const headerVerdict = [...host.querySelectorAll('header .badge-sm')].find(el => el.textContent?.includes('Drifted'))!
+      const headerVerdict = [...host.querySelector('h1')!.closest('.border-b')!.querySelectorAll('.badge-sm')].find(el => el.textContent?.includes('Drifted'))!
       expect(headerVerdict.textContent).toBe('Drifted')
       expect(headerVerdict.className).toContain(getSeverityColorClass('warning'))
       expect(host.textContent?.match(/Drifted/g)).toHaveLength(1)

@@ -148,7 +148,6 @@ export interface FleetDestinationStamp {
 
 export interface GitOpsRow {
   id: string
-  mode: GitOpsMode
   tool: 'argo' | 'flux' | 'sveltos'
   kindName: string // URL-segment kind ('applications', 'kustomizations', …)
   kind: string     // human-facing kind ('Application', 'Kustomization', …)
@@ -2395,7 +2394,6 @@ export function normalizeArgoApplication(resource: any): GitOpsRow {
   const argoLastSync = resource.status?.operationState?.finishedAt ?? (argoHistory && argoHistory.length > 0 ? argoHistory[argoHistory.length - 1]?.deployedAt : undefined)
   return {
     id: `argo/applications/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
-    mode: 'applications',
     tool: 'argo',
     kindName: 'applications',
     kind: 'Application',
@@ -2470,7 +2468,6 @@ export function normalizeArgoApplicationSet(resource: any): GitOpsRow {
       || resolvedTemplateValue(gitGenerator?.files?.[0]?.path))
   return {
     id: `argo/applicationsets/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
-    mode: 'applications',
     tool: 'argo',
     kindName: 'applicationsets',
     kind: 'ApplicationSet',
@@ -2531,7 +2528,6 @@ export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<s
     || sourceName
   return {
     id: `flux/kustomizations/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
-    mode: 'applications',
     tool: 'flux',
     kindName: 'kustomizations',
     kind: 'Kustomization',
@@ -2581,7 +2577,6 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
     || sourceName
   return {
     id: `flux/helmreleases/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
-    mode: 'applications',
     tool: 'flux',
     kindName: 'helmreleases',
     kind: 'HelmRelease',

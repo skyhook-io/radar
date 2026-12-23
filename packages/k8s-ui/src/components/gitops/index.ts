@@ -22,9 +22,9 @@ export {
 export { isGitOpsCountGroup } from './gitops-count-group'
 export type {
   GitOpsTableViewProps,
+  GitOpsMode,
   GitOpsRow,
   GitOpsRowAction,
-  GitOpsMode,
   GitOpsViewMode,
   SortKey,
   DestinationFilter,

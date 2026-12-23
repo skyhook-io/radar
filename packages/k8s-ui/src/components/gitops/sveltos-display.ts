@@ -157,7 +157,6 @@ export function sveltosOverviewToGitOpsRow(profile: SveltosProfileSummary): GitO
   const targetTotal = delivery?.counts.total
   return {
     id: `sveltos/${kindName}/${profile.namespace}/${profile.name}`,
-    mode: 'applications',
     tool: 'sveltos',
     kindName,
     kind: profile.kind,

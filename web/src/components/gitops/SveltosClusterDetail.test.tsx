@@ -367,7 +367,7 @@ it('shows unknown connection and capi target links for a CAPI cluster without ca
   const page = await renderCluster({ capi: true })
   try {
     await page.contains('canary-config')
-    const headerBadges = [...page.host.querySelectorAll('header .badge')]
+    const headerBadges = [...page.host.querySelector('h1')!.closest('.border-b')!.querySelectorAll('.badge')]
     expect(headerBadges.map(badge => badge.textContent)).toContain('Unknown')
     const profile = [...page.host.querySelectorAll('li a')].find(link => link.textContent === 'canary-config')
     expect(profile?.getAttribute('href')).toContain('target=capi%2Ffleet%2Fspoke-a')
@@ -607,7 +607,7 @@ it('shows shared header breadcrumbs, worst delivery badge, Labels disclosure, Op
   })
   try {
     await page.contains('In conflict')
-    const headerText = page.host.querySelector('header')?.textContent ?? ''
+    const headerText = page.host.querySelector('h1')?.closest('.border-b')?.textContent ?? ''
     expect(headerText).toContain('GitOps/Clusters/fleet/spoke-a')
     expect(headerText).toContain('Connected')
     expect(headerText).toContain('Failed')

@@ -315,7 +315,7 @@ it.each([
   )
   const page = new DOMParser().parseFromString(markup, 'text/html')
   if (reason && reconciliationLabel) {
-    expect(page.querySelector('header')?.textContent).toContain(reconciliationLabel)
+    expect(page.querySelector('h1')?.closest('.border-b')?.textContent).toContain(reconciliationLabel)
     expect(page.body.textContent).toContain(reason)
   } else {
     expect(page.body.textContent).toContain('Sveltos has not evaluated which clusters match since the resume was requested.')
@@ -915,7 +915,7 @@ it.each([
           }),
         ).toBe(true)
         expect(button(host, isPausedAnn ? 'Pause' : 'Resume')).toBeDefined()
-        expect(host.querySelector('header')?.textContent).toContain(isPausedAnn ? 'Resume requested' : 'Pause requested')
+        expect(host.querySelector('h1')?.closest('.border-b')?.textContent).toContain(isPausedAnn ? 'Resume requested' : 'Pause requested')
       }
     })
     if (!writeMismatch) {
@@ -935,7 +935,7 @@ it.each([
       await act(async () => { await client.invalidateQueries({ queryKey: detailQueryKey }) })
       await vi.waitFor(async () => {
         await act(async () => {})
-        expect(host.querySelector('header')?.textContent).not.toContain('Resume requested')
+        expect(host.querySelector('h1')?.closest('.border-b')?.textContent).not.toContain('Resume requested')
         expect(readProfileDetail(client, detailQueryKey)?.resourceVersion).toBe('9')
       })
     }
@@ -1470,7 +1470,7 @@ it('offers Reload when the post-pause read fails and restores target paging', as
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(button(host, 'Resume')).toBeDefined()
-      expect(host.querySelector('header')?.textContent).toContain('Pause requested')
+      expect(host.querySelector('h1')?.closest('.border-b')?.textContent).toContain('Pause requested')
       expect(host.textContent).not.toContain('fresh read timed out')
     })
 
@@ -1951,7 +1951,7 @@ it('renders persistent Rollout delayed banner with clickable cluster pin, Open C
       await act(async () => {})
       expect(host.textContent).toContain('Rollout delayed')
     })
-    expect(host.querySelector('header')?.textContent).toContain('1 drifted')
+    expect(host.querySelector('h1')?.closest('.border-b')?.textContent).toContain('1 drifted')
     expect(host.textContent).toContain('Updates are failing on fleet/spoke-a. 1 cluster is waiting for a rollout slot.')
 
     // Switching to Config keeps the Rollout delayed banner visible.
@@ -2108,12 +2108,12 @@ it('truncates long multi-line Rollout delayed causes, omits tab-bar summary and 
     const tabBarRow = host.querySelector('[aria-label="Profile view"]')!.parentElement!
     expect(tabBarRow.textContent).not.toContain('0/2 delivered')
 
-    expect(host.querySelector('header')?.textContent).toContain('Last applied')
+    expect(host.querySelector('h1')?.closest('.border-b')?.textContent).toContain('Last applied')
     const lastAppliedMatches = host.textContent!.match(/Last applied/g) ?? []
     expect(lastAppliedMatches).toHaveLength(1)
 
     // Item 10: Header Deploys fact, Deploys tile, and Config tab show "version set per cluster" instead of raw template
-    expect(host.querySelector('header')?.textContent).toContain('version set per cluster')
+    expect(host.querySelector('h1')?.closest('.border-b')?.textContent).toContain('version set per cluster')
     expect(host.textContent).not.toContain('{{')
     const configBtn = [...host.querySelectorAll('button')].find(el => el.textContent === 'Config')!
     await act(async () => configBtn.click())
@@ -2230,7 +2230,7 @@ it('honors unknown and partial delivery counts in profile tiles without printing
     expect(host.textContent).not.toContain('0/2 delivered')
 
     // Clicking the GitOps breadcrumb keeps ?namespaces=fleet
-    const rootLink = [...host.querySelectorAll<HTMLButtonElement>('header button')].find(el => el.textContent === 'GitOps')!
+    const rootLink = [...host.querySelector('h1')!.closest('.border-b')!.querySelectorAll<HTMLButtonElement>('button')].find(el => el.textContent === 'GitOps')!
     expect(rootLink).toBeDefined()
     await act(async () => rootLink.click())
     expect(host.textContent).toContain('GitOps root')

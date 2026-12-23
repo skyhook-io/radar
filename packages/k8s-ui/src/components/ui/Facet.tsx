@@ -75,6 +75,7 @@ export function FacetButton({
   const item = onClick ? (
     <button
       type="button"
+      aria-description={typeof tooltip === 'string' ? tooltip : undefined}
       onClick={onClick}
       aria-pressed={active}
       className={clsx(

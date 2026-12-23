@@ -708,23 +708,26 @@ func FluxSourceObjectURL(obj *unstructured.Unstructured) string {
 		endpoint, _, _ := unstructured.NestedString(obj.Object, "spec", "endpoint")
 		bucket, _, _ := unstructured.NestedString(obj.Object, "spec", "bucketName")
 		endpoint = strings.TrimSpace(endpoint)
-		if i := strings.IndexAny(endpoint, "?#"); i >= 0 {
-			endpoint = endpoint[:i]
+		scheme, hostport, hasScheme := strings.Cut(endpoint, "://")
+		if !hasScheme {
+			scheme, hostport = "https", endpoint
 		}
-		if endpoint == "" || bucket == "" {
+		// An "@" past the host is a credential with an unescaped delimiter,
+		// which can't be told apart from the host.
+		if i := strings.IndexAny(hostport, "/?#"); i >= 0 && strings.Contains(hostport[i:], "@") {
 			return ""
 		}
-		raw := strings.TrimRight(endpoint, "/") + "/" + bucket
-		if strings.Contains(endpoint, "://") {
-			return redactDeploymentURL(raw)
+		if i := strings.IndexAny(hostport, "?#"); i >= 0 {
+			hostport = hostport[:i]
 		}
-		// A schemeless Bucket endpoint has a host and optional port.
-		// Reject malformed userinfo with an unescaped slash.
-		if _, path, _ := strings.Cut(raw, "/"); strings.Contains(path, "@") {
+		if hostport == "" || bucket == "" {
 			return ""
 		}
-		const parseScheme = "https://"
-		return strings.TrimPrefix(redactDeploymentURL(parseScheme+raw), parseScheme)
+		redacted := redactDeploymentURL(scheme + "://" + strings.TrimRight(hostport, "/") + "/" + bucket)
+		if !hasScheme {
+			return strings.TrimPrefix(redacted, scheme+"://")
+		}
+		return redacted
 	default:
 		return ""
 	}

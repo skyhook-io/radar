@@ -189,7 +189,7 @@ describe('SveltosProfileDetailView', () => {
         host={makeHost()}
       />,
     )
-    const header = page.querySelector('header')?.textContent
+    const header = page.querySelector('h1')?.closest('.border-b')?.textContent
     expect(header).toContain(`Targets:${targets}Deploys:podinfo 6.7.0`)
     expect(header).not.toContain('https://charts.example')
   })
@@ -246,7 +246,7 @@ describe('SveltosProfileDetailView', () => {
         host={makeHost()}
       />,
     )
-    expect(page.querySelector('header')?.innerHTML.match(/>Paused</g)).toHaveLength(1)
+    expect(page.querySelector('h1')?.closest('.border-b')?.innerHTML.match(/>Paused</g)).toHaveLength(1)
   })
 
   it('renders header, contextChip, sensitiveClassName, resolveTargetMeta, resolveChartLink, banners, glance strip, and lazy target evidence on expand', async () => {
@@ -551,14 +551,14 @@ describe('SveltosProfileDetailView', () => {
     try {
       await act(async () => render())
       await act(async () => render('failed'))
-      expect(container.querySelector('header')?.textContent).toContain('2 with unhealthy workloads')
+      expect(container.querySelector('h1')?.closest('.border-b')?.textContent).toContain('2 with unhealthy workloads')
       expect(container.querySelector('[aria-label="Filter by workload health"]')?.textContent).toContain('2 unhealthy')
       const unhealthy = container.querySelector<HTMLButtonElement>('[aria-label="Filter by workload health"] button')!
       expect(unhealthy.querySelector('.bg-amber-500')).not.toBeNull()
       await act(async () => unhealthy.click())
       expect(container.textContent).toContain('Showing 1 of 2')
       await act(async () => render(undefined, 'no results'))
-      expect(container.querySelector('header')?.textContent).toContain('2 with unhealthy workloads')
+      expect(container.querySelector('h1')?.closest('.border-b')?.textContent).toContain('2 with unhealthy workloads')
       expect(container.querySelector('[aria-label="Filter by workload health"]')?.textContent).toContain('2 unhealthy')
     } finally {
       await act(async () => root.unmount())
@@ -609,7 +609,7 @@ describe('SveltosProfileDetailView', () => {
       })
 
       // Header badge reuses Go rollup badgeLabel directly.
-      const headerBadges = [...host.querySelectorAll('header .badge-sm')].map(el => el.textContent)
+      const headerBadges = [...host.querySelector('h1')!.closest('.border-b')!.querySelectorAll('.badge-sm')].map(el => el.textContent)
       expect(headerBadges).toContain('Delivery failed')
 
       // Tab count carries lower-bound prefix.

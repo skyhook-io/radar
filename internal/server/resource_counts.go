@@ -384,18 +384,16 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 				// kind: an ExposedSecretReport quotes the leaked credential.
 				var denied []string
 				if crd.namespaced && k8s.RequiresExactNamespaceAccess(crd.gvr) {
-					readable, deniedNS, all, complete := trivyAccess.scope(crd.gvr, namespaces)
+					readable, deniedNamespaces, complete := trivyAccess.scope(crd.gvr, namespaces)
 					switch {
 					case !complete:
 						markUnavailable(key)
 						continue
-					case !all && len(readable) == 0:
+					case len(readable) == 0 && len(deniedNamespaces) > 0:
 						markForbidden(key, reasonRBACDenied)
 						continue
-					case !all:
-						denied = deniedNS
-						target = readable
 					}
+					denied, target = deniedNamespaces, readable
 				}
 				inventory := readplan.ForInventory(readplan.Dynamic(observations, crd.gvr, target, !crd.namespaced), target, requestTarget.explicit, !crd.namespaced)
 				read := inventory.Namespaces
