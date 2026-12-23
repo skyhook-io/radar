@@ -840,7 +840,7 @@ type DebugContainerResponse struct {
 }
 
 // A policy picks the HTTP status of its refusal, so the refusal is recognized by
-// the API server's wording. Any other 403 is missing access or Radar's own.
+// the API server's wording.
 var debugAdmissionRefusal = regexp.MustCompile(`violates PodSecurity "|admission webhook "[^"\n]+" denied the request|ValidatingAdmissionPolicy '[^'\n]+'(?: with binding '[^'\n]*')? denied request|against any security context constraint`)
 
 // handleCreateDebugContainer creates an ephemeral debug container in a pod
@@ -864,6 +864,13 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 	}
 	defer func() { auth.AuditLogAction(r, audit) }()
 
+	// In a Pod with hostPID, General reaches the node.
+	if req.Profile == k8score.DebugProfileGeneral && !s.authConfig.Enabled() && s.sharedListener() {
+		audit.Outcome = "denied"
+		s.writeErrorCode(w, http.StatusForbidden, "sign_in_required", "General needs sign-in: this Radar can be reached by anyone on its network. Choose another profile.")
+		return
+	}
+
 	// Create ephemeral container (impersonated when auth is enabled)
 	client := s.getClientForRequest(r)
 	if client == nil {
@@ -878,9 +885,12 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 		Image:           s.resolveDebugImage(req.Image),
 		Profile:         req.Profile,
 	}, client)
+	if req.Profile == k8score.DebugProfileAutomatic && ec != nil && ec.SecurityContext != nil {
+		audit.Profile = "automatic (restricted)"
+	}
 	if err != nil {
 		errMsg := err.Error()
-		if debugAdmissionRefusal.MatchString(errMsg) {
+		if ec != nil && debugAdmissionRefusal.MatchString(errMsg) {
 			audit.Outcome = "denied"
 			s.writeErrorFields(w, http.StatusForbidden, errMsg, map[string]string{"error_code": "admission_denied"})
 			return
@@ -906,15 +916,14 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 			s.writeError(w, http.StatusBadRequest, "ephemeral containers are not enabled on this cluster")
 			return
 		}
-		audit.Outcome = "unknown"
+		if ec != nil {
+			audit.Outcome = "unknown"
+		}
 		log.Printf("[exec] Failed to create debug container for %s/%s: %v", namespace, podName, err)
 		s.writeError(w, http.StatusInternalServerError, errMsg)
 		return
 	}
 	audit.Outcome = "success"
-	if req.Profile == k8score.DebugProfileAutomatic && ec.SecurityContext != nil {
-		audit.Profile = "automatic (restricted)"
-	}
 
 	status := "pending"
 	if !req.ReturnImmediately {

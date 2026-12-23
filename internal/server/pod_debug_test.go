@@ -15,8 +15,11 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 )
+
+func localServer() *Server { return &Server{listenAddress: "127.0.0.1"} }
 
 const ephemeralUpdatePath = "/api/v1/namespaces/shop/pods/api-0/ephemeralcontainers"
 
@@ -48,10 +51,13 @@ func postPodDebug(t *testing.T, s *Server, body string, refusals ...*metav1.Stat
 		})
 	}))
 	defer api.Close()
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: api.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
+	config := &rest.Config{Host: api.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		t.Fatal(err)
 	}
+	previousConfig := k8s.SetTestConfig(config)
+	defer k8s.SetTestConfig(previousConfig)
 	previousClient := k8s.SetTestClient(client)
 	defer k8s.SetTestClient(previousClient)
 	var logs bytes.Buffer
@@ -65,8 +71,9 @@ func postPodDebug(t *testing.T, s *Server, body string, refusals ...*metav1.Stat
 	s.authConfig.Defaults()
 	router := chi.NewRouter()
 	s.setupAppRoutes(router)
-	request := httptest.NewRequest(http.MethodPost, "http://10.0.0.5:9280/api/pods/shop/api-0/debug", strings.NewReader(body))
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9280/api/pods/shop/api-0/debug", strings.NewReader(body))
 	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	request.Header.Set("X-Forwarded-User", "alice") // read only with proxy sign-in
 	response = httptest.NewRecorder()
 	router.ServeHTTP(response, request)
 	log.SetOutput(previousLog)
@@ -101,7 +108,7 @@ func TestDebugContainerRefusals(t *testing.T) {
 		{"webhook that didn't answer", apiRefusal(500, metav1.StatusReasonInternalError, `Internal error occurred: failed calling webhook "validate.kyverno.svc-fail": context deadline exceeded`), 500, false, "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			response, updates, audit := postPodDebug(t, &Server{}, `{"targetContainer":"api","profile":"general","returnImmediately":true}`, tc.refusal)
+			response, updates, audit := postPodDebug(t, localServer(), `{"targetContainer":"api","profile":"general","returnImmediately":true}`, tc.refusal)
 			var body map[string]string
 			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 				t.Fatal(err)
@@ -129,11 +136,11 @@ func TestDebugContainerProfileAndAudit(t *testing.T) {
 		wantRoot              bool
 		refusals              []*metav1.Status
 	}{
-		{"automatic", `{"targetContainer":"api","returnImmediately":true}`, `profile="automatic"`, &Server{}, false, nil},
-		{"automatic stepping down", `{"targetContainer":"api","returnImmediately":true}`, `profile="automatic (restricted)"`, &Server{}, false,
+		{"automatic", `{"targetContainer":"api","returnImmediately":true}`, `profile="automatic"`, localServer(), false, nil},
+		{"automatic stepping down", `{"targetContainer":"api","returnImmediately":true}`, `profile="automatic (restricted)"`, localServer(), false,
 			[]*metav1.Status{apiRefusal(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: violates PodSecurity "restricted:latest": runAsNonRoot != true`)}},
-		{"general", `{"targetContainer":"api","profile":"general","returnImmediately":true}`, `profile="general"`, &Server{}, true, nil},
-		{"general on a shared Radar without sign-in", `{"targetContainer":"api","profile":"general","returnImmediately":true}`, `profile="general"`, &Server{listenAddress: "0.0.0.0"}, true, nil},
+		{"general", `{"targetContainer":"api","profile":"general","returnImmediately":true}`, `profile="general"`, localServer(), true, nil},
+		{"restricted on a shared Radar without sign-in", `{"targetContainer":"api","profile":"restricted","returnImmediately":true}`, `profile="restricted"`, &Server{listenAddress: "0.0.0.0"}, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response, updates, audit := postPodDebug(t, tc.server, tc.body, tc.refusals...)
@@ -147,6 +154,60 @@ func TestDebugContainerProfileAndAudit(t *testing.T) {
 			want := `user="local-kubeconfig" groups=[] action="debug_container" path="/api/pods/shop/api-0/debug" kind="Pod" api_group="" ns="shop" name="api-0" container="api" variable="" source="ui" outcome="success" ` + tc.wantAudit
 			if audit != want {
 				t.Fatalf("audit = %s\nwant    %s", audit, want)
+			}
+		})
+	}
+}
+
+func TestDebugContainerAuditOnFailure(t *testing.T) {
+	stepDown := apiRefusal(403, metav1.StatusReasonForbidden, `pods "api-0" is forbidden: violates PodSecurity "restricted:latest": runAsNonRoot != true`)
+	noAnswer := apiRefusal(500, metav1.StatusReasonInternalError, `Internal error occurred: failed calling webhook "validate.kyverno.svc-fail": context deadline exceeded`)
+	policy := apiRefusal(400, metav1.StatusReasonBadRequest, `admission webhook "validate.kyverno.svc-fail" denied the request: image not allowed`)
+	for _, tc := range []struct {
+		name, body, wantAudit string
+		refusals              []*metav1.Status
+		wantStatus            int
+	}{
+		{"stepped down, no answer", `{"targetContainer":"api"}`, `outcome="unknown" profile="automatic (restricted)"`, []*metav1.Status{stepDown, noAnswer}, 500},
+		{"stepped down, refused", `{"targetContainer":"api"}`, `outcome="denied" profile="automatic (restricted)"`, []*metav1.Status{stepDown, policy}, 403},
+		{"unknown profile worded like a refusal", `{"targetContainer":"api","profile":"against any security context constraint"}`, `outcome="failed" profile="against any security context constraint"`, nil, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, updates, audit := postPodDebug(t, localServer(), tc.body, tc.refusals...)
+			if response.Code != tc.wantStatus || len(updates) != len(tc.refusals) {
+				t.Fatalf("response = %d %s, updates = %d", response.Code, response.Body, len(updates))
+			}
+			if !strings.HasSuffix(audit, tc.wantAudit) {
+				t.Fatalf("audit = %s, want it to end %s", audit, tc.wantAudit)
+			}
+		})
+	}
+}
+
+func TestDebugContainerGeneralNeedsSignInWhenShared(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		server  *Server
+		refused bool
+	}{
+		{"local", localServer(), false},
+		{"shared with sign-in", &Server{listenAddress: "0.0.0.0", authConfig: auth.Config{Mode: "proxy"}}, false},
+		{"shared without sign-in", &Server{listenAddress: "0.0.0.0"}, true},
+		{"Cloud tunnel without sign-in", &Server{listenAddress: "127.0.0.1", cloudConnectCfg: CloudConnectConfig{CloudTunnelConfigured: true}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, updates, audit := postPodDebug(t, tc.server, `{"targetContainer":"api","profile":"general","returnImmediately":true}`)
+			if !tc.refused {
+				if response.Code != http.StatusOK || len(updates) != 1 {
+					t.Fatalf("response = %d %s, updates = %d", response.Code, response.Body, len(updates))
+				}
+				return
+			}
+			if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"error_code":"sign_in_required"`) || len(updates) != 0 {
+				t.Fatalf("response = %d %s, updates = %d", response.Code, response.Body, len(updates))
+			}
+			if !strings.HasSuffix(audit, `outcome="denied" profile="general"`) {
+				t.Fatalf("audit = %s", audit)
 			}
 		})
 	}

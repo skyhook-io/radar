@@ -1689,6 +1689,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ResourceActiveChaos:          true,
 		IssueCorrelation:             true,
 		PodDebugAccess:               true,
+		PodDebugProfiles:             true,
 		PodEnvironment:               true,
 		PolicyResource:               true,
 		WorkloadHistory:              true,

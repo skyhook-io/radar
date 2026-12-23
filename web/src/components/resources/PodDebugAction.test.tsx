@@ -8,6 +8,8 @@ import { observeConnectionStatus, resetConnectionBindingForTest } from '../../ap
 import { PodDebugAction } from './PodDebugAction'
 
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({connection:{context:'test-context'}}) }))
+const profiles = vi.hoisted(() => ({ current: { support: 'supported' } as { support: string; upgrade?: { feature: string } } }))
+vi.mock('../../api/client', async original => ({ ...await original<typeof import('../../api/client')>(), useRadarFeature: () => profiles.current }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const running = { running: {} }
@@ -39,6 +41,7 @@ afterEach(() => {
   document.body.replaceChildren()
   resetConnectionBindingForTest()
   vi.unstubAllGlobals()
+  profiles.current = { support: 'supported' }
 })
 function click(label: string) {
   const button = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === label)
@@ -214,6 +217,30 @@ it.each([
   click('Cancel')
   expect(rememberRefusal).toHaveBeenCalledTimes(locks ? 1 : 0)
   expect(clearRefusal).toHaveBeenCalledTimes(locks ? 0 : 1)
+})
+
+it('stays usable when this Radar refuses General without sign-in', async () => {
+  const error = 'General needs sign-in: this Radar can be reached by anyone on its network. Choose another profile.'
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error, error_code: 'sign_in_required' }), { status: 403 })))
+  const review = { refused: { message: 'Refused before', rechecked: true }, recheckAccess: vi.fn(), rememberRefusal: vi.fn(), clearRefusal: vi.fn() }
+  renderAction({ unverifiedReview: review })
+  click('Review another debug attempt')
+  chooseProfile('general')
+  await act(async () => { click('Start debug container') })
+  expect(dialogText()).toContain(error)
+  expect(startButton().disabled).toBe(false)
+  click('Cancel')
+  expect(review.rememberRefusal).not.toHaveBeenCalled()
+  expect(review.clearRefusal).not.toHaveBeenCalled()
+})
+
+it('offers no profile on a Radar that would ignore it', () => {
+  profiles.current = { support: 'unsupported', upgrade: { feature: 'Permission profiles for Pod debugging' } }
+  render()
+  click('Debug')
+  expect(profileSelect().disabled).toBe(true)
+  expect(dialogText()).toContain('Permission profiles for Pod debugging')
+  expect(startButton().disabled).toBe(false)
 })
 
 it('warns that General reaches the node only for a Pod that shares its processes', () => {

@@ -426,6 +426,12 @@ func TestCreateEphemeralContainerProfileSecurityContexts(t *testing.T) {
 	containerLevel := corev1.PodSpec{Containers: []corev1.Container{{
 		Name: "app", SecurityContext: &corev1.SecurityContext{RunAsUser: &appUser},
 	}}}
+	rootGroup := corev1.PodSpec{
+		SecurityContext: &corev1.PodSecurityContext{RunAsGroup: &podUser},
+		Containers:      []corev1.Container{{Name: "app", SecurityContext: &corev1.SecurityContext{RunAsUser: &appUser, RunAsGroup: &root}}},
+	}
+	restrictedRootGroup := restricted(&appUser)
+	restrictedRootGroup.RunAsGroup = &root
 
 	for _, tc := range []struct {
 		name    string
@@ -440,6 +446,7 @@ func TestCreateEphemeralContainerProfileSecurityContexts(t *testing.T) {
 		{"restricted, no user set", plain, DebugProfileRestricted, restricted(&sharedUser)},
 		{"restricted, pod-level user", podLevel, DebugProfileRestricted, restricted(&podUser)},
 		{"restricted, container-level user", containerLevel, DebugProfileRestricted, restricted(&appUser)},
+		{"restricted, container-level root group over the Pod's", rootGroup, DebugProfileRestricted, restrictedRootGroup},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := fake.NewSimpleClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "app-0"}, Spec: tc.spec})

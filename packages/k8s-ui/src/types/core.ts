@@ -276,6 +276,8 @@ export interface FeatureCapabilities {
   // GET /api/issues/resource/... with ?correlate=<issueID>
   issueCorrelation?: boolean
   podDebugAccess?: boolean
+  /** POST /api/pods/{namespace}/{name}/debug accepts {profile} */
+  podDebugProfiles?: boolean
   podEnvironment?: boolean
   policyResource?: boolean
   workloadHistory?: boolean

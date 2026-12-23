@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Bug } from 'lucide-react'
-import { accessReasonCopy, ActionConfirmDialog, getDefaultContainerName, getExecContainerNames, isRadarAccessReason, useOpenTerminal, type AccessReason, type ActionConfirmResult, type ImpersonationCapability } from '@skyhook-io/k8s-ui'
+import { accessReasonCopy, ActionConfirmDialog, getDefaultContainerName, getExecContainerNames, isRadarAccessReason, RadarUpgradeNote, useOpenTerminal, type AccessReason, type ActionConfirmResult, type ImpersonationCapability } from '@skyhook-io/k8s-ui'
 import { PodDebugPermission, PodDebugPermissionScope, usePodDebugContext } from './PodDebugPermission'
 import { Tooltip } from '../ui/Tooltip'
 import { actionDialogResult } from '../../api/actions'
-import { ApiError } from '../../api/client'
+import { ApiError, useRadarFeature } from '../../api/client'
 import { connectionHeaderValue } from '../../api/connectionBinding'
 import { getApiBase } from '../../api/config'
 import { useReviewedActionMutation } from '../../api/reviewedActionMutation'
@@ -93,8 +93,8 @@ function profileOption(profile: DebugProfile | '') {
   return DEBUG_PROFILES.find(({ value }) => value === profile)!
 }
 
-function refusedByPolicy(error: unknown) {
-  return error instanceof ApiError && error.data?.error_code === 'admission_denied'
+function refusalCode(error: unknown) {
+  return error instanceof ApiError ? error.data?.error_code : undefined
 }
 
 export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedReview, debugDenial, reviewStatus, hideLauncher }: {
@@ -104,6 +104,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
   const eligibleTargets = runningPodDebugTargets(pod)
   const targets = eligibleTargets ?? []
   const context = usePodDebugContext()
+  const profiles = useRadarFeature('podDebugProfiles')
   const [draft, setDraft] = useState<{ target: string; image: string; profile: DebugProfile | ''; base: string; connection?: string; context?: string }>()
   const [result, setResult] = useState<ActionConfirmResult>()
   const submitting = useRef(false)
@@ -135,8 +136,9 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
   const previousRefusal = !changedConnection && (debugDenial?.refusal || (blockedMessage && reviewStatus?.refusal))
   const busy = mutation.isPending
   const refused = unverifiedReview?.refused
-  // Policies run after the permission check, so their refusal means access was allowed.
-  const refusedNow = result?.state === 'error' && mutation.error instanceof ApiError && mutation.error.status === 403 && !refusedByPolicy(mutation.error) && !!unverifiedReview
+  // These refuse the chosen profile, not the user's access.
+  const refusedProfile = ['admission_denied', 'sign_in_required'].includes(String(refusalCode(mutation.error)))
+  const refusedNow = result?.state === 'error' && mutation.error instanceof ApiError && mutation.error.status === 403 && !refusedProfile && !!unverifiedReview
   const recheckRequired = !!refused && !refused.rechecked
   const outcome = result ?? actionDialogResult(mutation.outcomeError, {
     unknown: 'Radar could not confirm whether the debug container was added',
@@ -166,10 +168,12 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
       })
       if (mounted.current) setDraft(undefined)
     } catch (error) {
-      if (refusedByPolicy(error)) unverifiedReview?.clearRefusal()
+      // Policies run after the permission check, so access was allowed.
+      const policy = refusalCode(error) === 'admission_denied'
+      if (policy) unverifiedReview?.clearRefusal()
       if (mounted.current && sameConnection()) setResult(actionDialogResult(error instanceof Error ? error : new Error(String(error)), {
         unknown: 'Radar could not confirm whether the debug container was added',
-        error: refusedByPolicy(error) ? `The cluster’s policy refused a debug container with the ${profileOption(draft.profile).label} profile. Nothing was added to the Pod.` : undefined,
+        error: policy ? `The cluster’s policy refused a debug container with the ${profileOption(draft.profile).label} profile. Nothing was added to the Pod.` : undefined,
       }))
     } finally {
       submitting.current = false
@@ -227,12 +231,13 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
           </span>
         </label>
         <label className="grid gap-1">Permission profile
-          <select className="rounded border border-theme-border bg-theme-surface px-2 py-1.5" value={draft.profile} disabled={busy}
+          <select className="rounded border border-theme-border bg-theme-surface px-2 py-1.5" value={draft.profile} disabled={busy || profiles.support !== 'supported'}
             onChange={event => setDraft({ ...draft, profile: event.target.value as DebugProfile | '' })}>
             {DEBUG_PROFILES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
           </select>
-          <span className="text-xs text-theme-text-tertiary">{profileOption(draft.profile).hint}</span>
+          <span className="text-xs text-theme-text-tertiary">{profiles.support === 'supported' ? profileOption(draft.profile).hint : profiles.blockedReason}</span>
         </label>
+        {profiles.upgrade && <RadarUpgradeNote requirement={profiles.upgrade} />}
       </div>}
     </ActionConfirmDialog>
   </>

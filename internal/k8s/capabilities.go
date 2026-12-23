@@ -255,6 +255,9 @@ type FeatureCapabilities struct {
 	// names.
 	IssueCorrelation bool `json:"issueCorrelation"`
 	PodDebugAccess   bool `json:"podDebugAccess"`
+	// POST /api/pods/{namespace}/{name}/debug accepts {profile}; an older Radar
+	// ignores it and starts an Automatic container.
+	PodDebugProfiles bool `json:"podDebugProfiles"`
 	PodEnvironment   bool `json:"podEnvironment"`  // GET /api/pods/{namespace}/{name}/environment
 	PolicyResource   bool `json:"policyResource"`  // GET /api/policy/resource/{kind}/{namespace}/{name}
 	WorkloadHistory  bool `json:"workloadHistory"` // GET /api/workloads/{kind}/{namespace}/{name}/history

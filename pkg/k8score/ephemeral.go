@@ -43,7 +43,8 @@ type EphemeralContainerOptions struct {
 	Profile         DebugProfile // Permissions to ask for (default: automatic)
 }
 
-// CreateEphemeralContainer adds an ephemeral debug container to a pod.
+// CreateEphemeralContainer adds an ephemeral debug container to a pod. When the
+// update fails, it returns the container it tried to add along with the error.
 func CreateEphemeralContainer(ctx context.Context, client kubernetes.Interface, opts EphemeralContainerOptions) (*corev1.EphemeralContainer, error) {
 	if client == nil {
 		return nil, fmt.Errorf("kubernetes client not initialized")
@@ -80,7 +81,7 @@ func CreateEphemeralContainer(ctx context.Context, client kubernetes.Interface, 
 		}
 	}
 	if updateErr != nil {
-		return nil, fmt.Errorf("failed to create ephemeral container: %w", updateErr)
+		return &ec, fmt.Errorf("failed to create ephemeral container: %w", updateErr)
 	}
 
 	return &ec, nil
@@ -223,7 +224,7 @@ func debugRunAsUser(pod *corev1.Pod, targetContainer string) *int64 {
 
 func debugRunAsGroup(pod *corev1.Pod, targetContainer string) *int64 {
 	if pod != nil {
-		if sc := targetSecurityContext(pod, targetContainer); sc != nil && sc.RunAsGroup != nil && *sc.RunAsGroup != 0 {
+		if sc := targetSecurityContext(pod, targetContainer); sc != nil && sc.RunAsGroup != nil {
 			runAsGroup := *sc.RunAsGroup
 			return &runAsGroup
 		}
