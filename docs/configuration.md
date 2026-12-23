@@ -1704,13 +1704,9 @@ none containing your resources, logs or events. They go to Skyhook unless noted:
   installation timestamp when Radar can determine it. Radar caches the release
   result for one hour. Development builds skip the browser relay and use
   release-only lookups when fetching release metadata.
-  Radar Desktop offers a release only once every file your kind of install
-  needs is published. When the newest release lacks one, it reads Radar's public
-  release list from `api.github.com` to find the newest release that has them.
-  Then, and after a failed check, a visible window checks again every hour.
-  **Update Now** also reads the release from `api.github.com`, then downloads
-  the file and its checksums from `github.com`. The update check falls back to
-  `api.github.com` when `releases.skyhook.io` can't be reached.
+  When that host can't be reached, or the newest release has no file for your
+  Radar Desktop install, Radar reads the releases from `api.github.com`.
+  **Update Now** in Radar Desktop downloads from GitHub.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
   current terms shown in it. It names which kind of setup footer the dialog
@@ -1746,11 +1742,9 @@ Disable automatic version checks with `--no-version-check`,
 including Desktop launched from Finder or the Dock. These controls stop both
 automatic release lookups and the in-cluster browser relay. Desktop's Help >
 Check for Updates remains available and makes one fresh lookup when clicked,
-including when automatic checks are disabled. It reports an available update,
-an up-to-date installation, a newer release that isn't available for desktop
-yet, or a lookup failure, and leaves the automatic-check setting unchanged.
-`DO_NOT_TRACK` does not change version checks; [usage stats](usage-stats.md) are
-controlled separately.
+including when automatic checks are disabled. It reports what it found and
+leaves the automatic-check setting unchanged. `DO_NOT_TRACK` does not
+change version checks; [usage stats](usage-stats.md) are controlled separately.
 
 For Helm deployments, use the chart's existing environment-variable support:
 
