@@ -310,7 +310,7 @@ metadata:
   name: my-backup
   namespace: <velero-installation-namespace>
 spec:
-  # Namespaces to back up. "*" backs up every one.
+  # Namespaces to back up. "*", or leaving this out, backs up every one.
   includedNamespaces:
     - <namespace-to-back-up>`,
 
@@ -322,7 +322,7 @@ metadata:
 spec:
   schedule: "0 3 * * *"
   template:
-    # Namespaces to back up. "*" backs up every one.
+    # Namespaces to back up. "*", or leaving this out, backs up every one.
     includedNamespaces:
       - <namespace-to-back-up>`,
 
