@@ -35,6 +35,21 @@ Critical faults point at the reviewed `core/Node/cordon` action (omitted once th
 
 The GPUs Devices list offers the same reviewed Cordon, Uncordon and Drain on every GPU node row, with the safety rules above enforced both in the UI and server-side by the reviewed actions: Drain is disabled and refused while NVSentinel owns evacuation (`drain-failed` and `drain-stopped` allow manual drain), and every entry is disabled and refused on a node being removed (a pending HyperPod replacement keeps them), but Drain is not limited to NVSentinel and EKS faults or to faulted nodes. See [GPUs](gpus.md).
 
+A Pending Pod blocked by a quarantine taint is never advised to tolerate or remove it: the scheduling diagnosis says what the taint marks, names a node whose fault has its own Issue, and says the Pod waits for healthy capacity when every candidate node is quarantined. Every other taint keeps the usual advice. Radar recognises a taint in two ways:
+
+- **NVSentinel's own record on the node**, for callers who can list Nodes: a taint listed in `quarantineHealthEventAppliedTaints` that the node still carries, whatever its key. A dry run, a quarantine that ended and a taint that was there before the quarantine don't count.
+- **Known taints** (`NodeQuarantineTaints` in `pkg/health/node_faults.go`), for everyone when the scheduler's message names the taint. Newer schedulers say only "untolerated taint(s)", so a caller who can't list Nodes then gets the general advice.
+
+| Applied by | Taint | Marks a node |
+| --- | --- | --- |
+| NVSentinel rulesets, with the keys its docs suggest (most default rulesets only cordon) | `nvidia.com/gpu-error`, `nvidia.com/gpu-xid-error`, `nvidia.com/gpu-nvlink-error`, `nvidia.com/syslog-xid-error` | quarantined for a GPU fault |
+| NVSentinel, by default | `nvsentinel.dgxc.nvidia.com/nvcre-cert-failed` | that failed NVIDIA's cluster readiness certification (certification workloads tolerate it on purpose) |
+| NVSentinel janitor | `nvsentinel.dgxc.nvidia.com/external-remediation` | handed over for repair |
+| SageMaker HyperPod | `sagemaker.amazonaws.com/node-health-status=Unschedulable` | held back for a detected fault or a deep health check |
+| Karpenter node repair | `karpenter.sh/rebooting` | being rebooted to repair it |
+
+The EKS node monitoring agent, AKS and node-problem-detector document no fault taint of their own. `karpenter.sh/disrupted` and AKS's `remediator.kubernetes.azure.com/unschedulable` are not listed: consolidation and scheduled VM events add them too. A Karpenter NodePool that declares one of these taints itself keeps the toleration advice while it has no node.
+
 Wherever Radar colors conditions (the Node page, Diagnose evidence), a listed condition in its fault status reads as a fault (critical in red and counted as failing, warning in amber) and in its other boolean status as healthy (`Unknown` reads as unknown, not recovered); `packages/k8s-ui/src/utils/node-faults.ts` mirrors the table and is checked against the same file. Faults do not change the node's status chip. Capacity above allocatable is shown on the Node page as a neutral fact ("2 of 8 not allocatable").
 
 Every Pod on a faulted node shows the fault in a banner on its page, read from the Node's own Issues (`/api/issues/resource/nodes/_/{node}`), so only a caller who can read the Node sees it; for anyone else that read is refused and the page shows nothing. The Pod's own Issues and every Issues list stay as they are.

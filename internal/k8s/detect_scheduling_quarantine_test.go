@@ -1,0 +1,219 @@
+package k8s
+
+import (
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/skyhook-io/radar/pkg/karpenter"
+)
+
+const (
+	waitsForCapacity = "Every candidate node is quarantined, so the Pod waits for healthy capacity: a repaired node or a new one."
+	unnamedTaints    = "Add a toleration for the blocking taint(s), or remove them from the target nodes."
+)
+
+func leaveTaint(key string) string {
+	return `Don't tolerate or remove quarantine taint "` + key + `" for a regular workload: it keeps Pods off a node that isn't fit to run them.`
+}
+
+func TestDetectSchedulingProblems_QuarantineTaints(t *testing.T) {
+	defer ResetTestState()
+	declared := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": karpenter.APIVersionV1, "kind": karpenter.NodePoolKind,
+		"metadata": map[string]any{"name": "reserved", "generation": int64(1)},
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+			"nodeClassRef": map[string]any{"group": "karpenter.k8s.aws", "kind": "EC2NodeClass", "name": "playground-al2023"},
+			"taints":       []any{map[string]any{"key": "nvidia.com/gpu-error", "value": "true", "effect": "NoSchedule"}},
+		}}},
+		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}}},
+	}}
+	seedKarpenterNodePoolsForTest(t, declared, testReadyGPUNodePool("gpu-ready"), testReadyEC2NodeClass("playground-al2023"))
+
+	taint := func(key, value string) corev1.Taint {
+		return corev1.Taint{Key: key, Value: value, Effect: corev1.TaintEffectNoSchedule}
+	}
+	applied := func(taints string) map[string]string {
+		return map[string]string{"quarantineHealthEvent": `[{"checkName":"GpuMemWatch"}]`, "quarantineHealthEventAppliedTaints": taints}
+	}
+	node := func(name, group string, annotations map[string]string, taints ...corev1.Taint) *corev1.Node {
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"group": group}, Annotations: annotations},
+			Spec:       corev1.NodeSpec{Taints: taints},
+		}
+	}
+	known, gpu, custom := taint("nvidia.com/gpu-error", "true"), taint("nvidia.com/gpu", "present"), taint("acme.io/bad-node", "true")
+	const customApplied = `[{"key":"acme.io/bad-node","value":"true","effect":"NoSchedule","preExisting":false}]`
+	faulty := node("known-1", "known", nil, known)
+	faulty.Status.Conditions = []corev1.NodeCondition{{Type: "GpuMemWatch", Status: corev1.ConditionTrue}}
+	dryRun := applied(`[{"key":"acme.io/dry-run","value":"true","effect":"NoSchedule","preExisting":false}]`)
+	dryRun["quarantineHealthEventDryRun"] = "True"
+	nodes := []*corev1.Node{
+		faulty,
+		node("custom-1", "custom", applied(customApplied), custom),
+		node("both-1", "both", nil, known, gpu),
+		node("some-1", "some", nil, known),
+		node("some-2", "some", nil, gpu),
+		node("open-1", "open", nil, known),
+		node("open-2", "open", nil),
+		node("left-1", "left", applied(`[{"key":"acme.io/gone","value":"true","effect":"NoSchedule","preExisting":false}]`), gpu),
+		node("ended-1", "ended", map[string]string{"quarantineHealthEventAppliedTaints": `[{"key":"acme.io/ended","value":"true","effect":"NoSchedule"}]`}, taint("acme.io/ended", "true")),
+		node("dry-1", "dry", dryRun, taint("acme.io/dry-run", "true")),
+		node("own-1", "own", applied(`[{"key":"acme.io/own","value":"true","effect":"NoSchedule","preExisting":true}]`), taint("acme.io/own", "true")),
+		node("ordinary-1", "ordinary", nil, gpu),
+		node("pool-1", "pool", nil, known),
+	}
+	nodes[len(nodes)-1].Labels[karpenter.NodePoolLabelKey] = "gpu-ready"
+
+	const (
+		unnamed   = "0/1 nodes are available: 1 node(s) had untolerated taint(s)."
+		fault     = "Blocking taint nvidia.com/gpu-error=true:NoSchedule marks a node quarantined for a GPU fault. It isn't a valid target for a regular workload."
+		faultPod  = "Blocking taint nvidia.com/gpu-error=true marks a node quarantined for a GPU fault. It isn't a valid target for a regular workload."
+		tolerate  = `Add a toleration for taint "nvidia.com/gpu", or remove it from the target nodes.`
+		noTol     = "Blocking taint nvidia.com/gpu=present:NoSchedule. This Pod has no toleration for it."
+		selector  = "No node matches the pod's nodeSelector/affinity — relax it, or label (or add) a matching node."
+		lifecycle = "1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }"
+	)
+	mixedFleet := "0/5 nodes are available: 1 node(s) had untolerated taint {acme.io/bad-node: true}, " + lifecycle +
+		", 1 node(s) had untolerated taint {nvidia.com/gpu: present}, 2 node(s) had untolerated taint {nvidia.com/gpu-error: true}."
+	named := func(taint string) string {
+		return "0/1 nodes are available: 1 node(s) had untolerated taint {" + taint + "}."
+	}
+
+	tests := []struct {
+		name, group, verdict string
+		cause, action        string
+		podCause, podAction  string
+	}{
+		{"known key, not named", "known", unnamed,
+			fault + " Node known-1 has a fault Issue with the details.", leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity,
+			"", unnamedTaints},
+		{"known key, named", "known", named("nvidia.com/gpu-error: true"),
+			fault + " Node known-1 has a fault Issue with the details.", leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity,
+			faultPod, leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity},
+		{"custom key, not named", "custom", unnamed,
+			"Blocking taint acme.io/bad-node=true:NoSchedule marks a node NVSentinel quarantined as unhealthy. It isn't a valid target for a regular workload.",
+			leaveTaint("acme.io/bad-node") + " " + waitsForCapacity,
+			"", unnamedTaints},
+		{"custom key, named", "custom", named("acme.io/bad-node: true"),
+			"Blocking taint acme.io/bad-node=true:NoSchedule marks a node NVSentinel quarantined as unhealthy. It isn't a valid target for a regular workload.",
+			leaveTaint("acme.io/bad-node") + " " + waitsForCapacity,
+			"Blocking taint acme.io/bad-node=true. This Pod has no toleration for it.",
+			`Add a toleration for taint "acme.io/bad-node", or remove it from the target nodes.`},
+		{"both taints on one node", "both", unnamed,
+			fault + " " + noTol, leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity + " " + tolerate,
+			"", unnamedTaints},
+		{"some nodes quarantined, others tainted", "some", "0/2 nodes are available: 2 node(s) had untolerated taint(s).",
+			fault + " " + noTol, tolerate + " " + leaveTaint("nvidia.com/gpu-error"),
+			"", unnamedTaints},
+		{"some nodes quarantined, others full", "open", "0/2 nodes are available: 1 Insufficient cpu, 1 node(s) had untolerated taint {nvidia.com/gpu-error: true}.",
+			fault, "Candidate nodes don't have enough cpu — lower the pod's cpu request, free capacity, or add nodes. " + leaveTaint("nvidia.com/gpu-error"),
+			faultPod, "Candidate nodes don't have enough cpu — lower the pod's cpu request, free capacity, or add nodes. " + leaveTaint("nvidia.com/gpu-error")},
+		{"quarantined targets beside other nodes", "known", "0/3 nodes are available: " + lifecycle + ", 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {nvidia.com/gpu-error: true}.",
+			fault + " Node known-1 has a fault Issue with the details.", leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity,
+			faultPod, "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, they're cordoned, not ready, or reserved by a taint — uncordon or recover one, or tolerate the reservation taint. Otherwise, no node matches the pod's nodeSelector/affinity — relax it, or label (or add) a matching node. " + leaveTaint("nvidia.com/gpu-error")},
+		{"selector and quarantine", "known", "0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {nvidia.com/gpu-error: true}.",
+			fault + " Node known-1 has a fault Issue with the details.", leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity,
+			faultPod, "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, the Pod waits for healthy capacity: a repaired node or a new one. Otherwise, " + lowerFirst(selector) + " " + leaveTaint("nvidia.com/gpu-error")},
+		{"quarantine on nodes the Pod doesn't target", "absent", "0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {nvidia.com/gpu-error: true}.",
+			"", selector + " " + leaveTaint("nvidia.com/gpu-error"),
+			faultPod, "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, the Pod waits for healthy capacity: a repaired node or a new one. Otherwise, " + lowerFirst(selector) + " " + leaveTaint("nvidia.com/gpu-error")},
+		{"annotation without its taint", "left", unnamed, noTol, unnamedTaints, "", unnamedTaints},
+		{"annotation after the quarantine ended", "ended", unnamed,
+			"Blocking taint acme.io/ended=true:NoSchedule. This Pod has no toleration for it.", unnamedTaints, "", unnamedTaints},
+		{"dry run", "dry", unnamed,
+			"Blocking taint acme.io/dry-run=true:NoSchedule. This Pod has no toleration for it.", unnamedTaints, "", unnamedTaints},
+		{"the operator's own taint", "own", unnamed,
+			"Blocking taint acme.io/own=true:NoSchedule. This Pod has no toleration for it.", unnamedTaints, "", unnamedTaints},
+		{"ordinary taint", "ordinary", unnamed, noTol, unnamedTaints, "", unnamedTaints},
+		{"ordinary taint, named", "ordinary", named("nvidia.com/gpu: present"), noTol, tolerate,
+			"Blocking taint nvidia.com/gpu=present. This Pod has no toleration for it.", tolerate},
+		{"ordinary taint beside quarantined nodes the Pod doesn't target", "ordinary", mixedFleet,
+			noTol, tolerate,
+			faultPod + " Blocking taint acme.io/bad-node=true. This Pod has no toleration for it. Blocking taint nvidia.com/gpu=present. This Pod has no toleration for it.",
+			`Add a toleration for taint "acme.io/bad-node", or remove it from the target nodes. More than one constraint blocks scheduling — the message lists them all. ` + leaveTaint("nvidia.com/gpu-error")},
+		{"quarantined target beside other quarantines", "custom", mixedFleet,
+			"Blocking taint acme.io/bad-node=true:NoSchedule marks a node NVSentinel quarantined as unhealthy. It isn't a valid target for a regular workload.",
+			leaveTaint("acme.io/bad-node") + " " + waitsForCapacity,
+			faultPod + " Blocking taint acme.io/bad-node=true. This Pod has no toleration for it. Blocking taint nvidia.com/gpu=present. This Pod has no toleration for it.",
+			`Add a toleration for taint "acme.io/bad-node", or remove it from the target nodes. More than one constraint blocks scheduling — the message lists them all. ` + leaveTaint("nvidia.com/gpu-error")},
+		{"HyperPod names no confirmed fault", "absent", named("sagemaker.amazonaws.com/node-health-status: Unschedulable"),
+			"", leaveTaint("sagemaker.amazonaws.com/node-health-status"),
+			"Blocking taint sagemaker.amazonaws.com/node-health-status=Unschedulable marks a node SageMaker HyperPod holds back for a detected fault or a deep health check. It isn't a valid target for a regular workload.",
+			leaveTaint("sagemaker.amazonaws.com/node-health-status") + " " + waitsForCapacity},
+		{"HyperPod key with another value", "absent", named("sagemaker.amazonaws.com/node-health-status: Schedulable"),
+			"", `Add a toleration for taint "sagemaker.amazonaws.com/node-health-status", or remove it from the target nodes.`,
+			"Blocking taint sagemaker.amazonaws.com/node-health-status=Schedulable. This Pod has no toleration for it.",
+			`Add a toleration for taint "sagemaker.amazonaws.com/node-health-status", or remove it from the target nodes.`},
+	}
+	cs := fake.NewClientset()
+	for _, n := range nodes {
+		if _, err := cs.CoreV1().Nodes().Create(t.Context(), n, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	podName := func(name string) string {
+		return strings.NewReplacer(" ", "-", ",", "", "'", "").Replace(strings.ToLower(name))
+	}
+	addPod := func(name, verdict string, selector map[string]string, tolerations ...corev1.Toleration) {
+		if _, err := cs.CoreV1().Pods("ml").Create(t.Context(), &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ml", UID: types.UID(name)},
+			Spec:       corev1.PodSpec{NodeSelector: selector, Tolerations: tolerations},
+			Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+				Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: verdict,
+			}}},
+		}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range tests {
+		addPod(podName(tt.name), tt.verdict, map[string]string{"group": tt.group})
+	}
+	addPod("ready-pool", "0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s).",
+		map[string]string{karpenter.NodePoolLabelKey: "gpu-ready"}, corev1.Toleration{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists})
+	addPod("declared-by-pool", unnamed, map[string]string{karpenter.NodePoolLabelKey: "reserved"})
+	if err := InitTestResourceCache(cs); err != nil {
+		t.Fatal(err)
+	}
+	problems := DetectSchedulingProblems(GetResourceCache(), "ml")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, ok := detectionFor(problems, podName(tt.name))
+			if !ok || p.Degraded == nil {
+				t.Fatalf("detection = %+v, want one with a degraded form", p)
+			}
+			for _, c := range []struct{ what, got, want string }{
+				{"cause", p.Cause, tt.cause}, {"action", p.Action, tt.action},
+				{"cause without Nodes", p.Degraded.Cause, tt.podCause}, {"action without Nodes", p.Degraded.Action, tt.podAction},
+			} {
+				if c.got != c.want {
+					t.Errorf("%s\n got  %q\n want %q", c.what, c.got, c.want)
+				}
+			}
+			if derived := tt.cause != tt.podCause || tt.action != tt.podAction; derived != requiresNodes(p.RequiredReads) {
+				t.Errorf("RequiredReads = %+v, want list nodes: %v", p.RequiredReads, derived)
+			}
+		})
+	}
+	t.Run("a Ready NodePool can still launch a healthy node", func(t *testing.T) {
+		p, _ := detectionFor(problems, "ready-pool")
+		if p.KarpenterPoolProvisioning == nil || strings.Contains(p.Action, "oleration") {
+			t.Fatalf("provisioning = %+v action = %q, want Karpenter's status without toleration advice", p.KarpenterPoolProvisioning, p.Action)
+		}
+		if want := leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity; p.Degraded.Action != want || !requiresNodes(p.Degraded.RequiredReads) {
+			t.Errorf("without NodePools = %+v, want action %q behind list nodes", p.Degraded, want)
+		}
+	})
+	t.Run("a NodePool that declares the taint is the operator's choice", func(t *testing.T) {
+		p, _ := detectionFor(problems, "declared-by-pool")
+		if p.KarpenterPinnedPool == nil || !strings.HasPrefix(p.Action, "Add a matching toleration for nvidia.com/gpu-error=true:NoSchedule") {
+			t.Errorf("pinned = %+v action = %q, want today's toleration advice", p.KarpenterPinnedPool, p.Action)
+		}
+	})
+}

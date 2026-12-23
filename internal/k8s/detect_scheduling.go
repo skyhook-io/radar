@@ -29,6 +29,7 @@ import (
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/gkedisk"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/karpenter"
@@ -116,6 +117,10 @@ type NodeFacts struct {
 	Name   string
 	Labels map[string]string
 	Taints []corev1.Taint
+	// NVSentinelTaints are the Taints NVSentinel applied to quarantine the node.
+	NVSentinelTaints []corev1.Taint
+	// Faulted: a known health monitor reports a fault, which has its own Issue.
+	Faulted bool
 }
 
 // MatchExpr is a node-affinity match expression (key, operator, values).
@@ -416,8 +421,8 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			ownerGroup, ownerKind, ownerName := podOwnerKindName(cache, pod)
 			total, reasons := parseSchedulerMessage(cond.Message)
 			vol := volumePlacementFor(cache, pod, pods, ownerKind, ownerName, reasons)
-			schedMessage, schedAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nodes, vol)
-			podMessage, podAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nil, vol)
+			schedMessage, schedAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nodes, nodesLoaded, vol)
+			podMessage, podAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nil, false, vol)
 			pools := karpenterPools()
 			var karpenterProv *KarpenterPoolProvisioning
 			var karpenterPinned *KarpenterPinnedPoolDiagnosis
@@ -610,16 +615,19 @@ const genericUnschedulableAction = "Use the scheduler message to decide: free or
 // derived from different parses. Pure over its inputs.
 func diagnoseUnschedulable(pod *corev1.Pod, schedMsg string, nodes []NodeFacts) (message, action string) {
 	total, reasons := parseSchedulerMessage(schedMsg)
-	return diagnoseParsedUnschedulable(pod, schedMsg, total, reasons, nodes, nil)
+	return diagnoseParsedUnschedulable(pod, schedMsg, total, reasons, nodes, true, nil)
 }
 
 // diagnoseParsedUnschedulable renders an already-parsed verdict. vol, when
 // set, names the PersistentVolume pinning the pod ahead of the scheduler
 // summary, and a rollout deadlock replaces the per-class action.
-func diagnoseParsedUnschedulable(pod *corev1.Pod, schedMsg string, total int, reasons []SchedulingReason, nodes []NodeFacts, vol *volumePlacement) (message, action string) {
+func diagnoseParsedUnschedulable(pod *corev1.Pod, schedMsg string, total int, reasons []SchedulingReason, nodes []NodeFacts, nodesLoaded bool, vol *volumePlacement) (message, action string) {
 	sc := schedulingContext{defaultOrder: usesDefaultScheduler(pod)}
 	message, sc.selectorUnsatisfiable = renderUnschedulableMessage(pod, schedMsg, total, reasons, nodes, sc)
-	action = unschedulableAction(reasons, sc)
+	action = quarantineAction(pod, reasons, nodes, nodesLoaded, sc)
+	if action == "" {
+		action = unschedulableAction(reasons, sc)
+	}
 	if action == "" {
 		action = genericUnschedulableAction
 	}
@@ -927,7 +935,8 @@ func actionForSchedClass(r SchedulingReason) string {
 // nodes, and is left out when they disagree or none is known. A taint the Pod
 // already tolerates on every target node carrying it, that target nodes carry
 // only as PreferNoSchedule, or that no target node carries (the scheduler
-// checks taints before node affinity), gets no sentence.
+// checks taints before node affinity), gets no sentence. A quarantine taint
+// says what it marks instead, and comes first.
 func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeFacts) string {
 	if !slices.ContainsFunc(reasons, func(r SchedulingReason) bool { return r.Class == SchedUntoleratedTaint }) {
 		return ""
@@ -980,7 +989,7 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 		}
 	}
 
-	var sentences []string
+	var quarantined, sentences []string
 	for _, taint := range blocking {
 		effects, carried := untolerated[taintID{taint.Key, taint.Value}]
 		if (carried && len(effects) == 0) || (!carried && len(nodes) > 0) {
@@ -1008,6 +1017,11 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 		if taint.Effect != "" {
 			name += ":" + string(taint.Effect)
 		}
+		if marks := quarantineMarks(taint.Key, taint.Value, nodes); marks != "" {
+			quarantined = append(quarantined, fmt.Sprintf("Blocking taint %s marks a node %s. It isn't a valid target for a regular workload.%s",
+				name, marks, faultIssuePointer(taint, placementNodes(pod, nodes))))
+			continue
+		}
 		lead := "Blocking taint " + name + "."
 		switch {
 		case len(effects) == 0 && (wildcard || len(sameKey) > 0):
@@ -1023,6 +1037,7 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 			sentences = append(sentences, fmt.Sprintf("%s This Pod's toleration for %s doesn't match it (%s).", lead, taint.Key, strings.Join(described, "; ")))
 		}
 	}
+	sentences = append(quarantined, sentences...)
 	if len(sentences) > maxBlockingTaintSentences {
 		sentences = append(sentences[:maxBlockingTaintSentences], fmt.Sprintf("%d more blocking taints.", len(sentences)-maxBlockingTaintSentences))
 	}
@@ -1334,7 +1349,10 @@ func schedulingNodeFacts(cache *ResourceCache) []NodeFacts {
 	nodeList, _ := lister.List(labels.Everything())
 	facts := make([]NodeFacts, 0, len(nodeList))
 	for _, n := range nodeList {
-		facts = append(facts, NodeFacts{Name: n.Name, Labels: n.Labels, Taints: n.Spec.Taints})
+		facts = append(facts, NodeFacts{
+			Name: n.Name, Labels: n.Labels, Taints: n.Spec.Taints,
+			NVSentinelTaints: health.NVSentinelQuarantineTaints(n), Faulted: len(health.NodeFaults(n)) > 0,
+		})
 	}
 	return facts
 }

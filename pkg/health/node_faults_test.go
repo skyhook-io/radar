@@ -103,3 +103,34 @@ func TestNVSentinelQuarantineAndDrainOwnership(t *testing.T) {
 		})
 	}
 }
+
+func TestNVSentinelQuarantineTaints(t *testing.T) {
+	taint := func(key, value string, effect corev1.TaintEffect) corev1.Taint {
+		return corev1.Taint{Key: key, Value: value, Effect: effect}
+	}
+	carried := []corev1.Taint{
+		taint("a", "true", corev1.TaintEffectNoSchedule), taint("own", "true", corev1.TaintEffectNoSchedule),
+		taint("value", "good", corev1.TaintEffectNoSchedule), taint("effect", "true", corev1.TaintEffectNoExecute),
+	}
+	const applied = `[{"key":"a","value":"true","effect":"NoSchedule","preExisting":false},{"key":"own","value":"true","effect":"NoSchedule","preExisting":true},` +
+		`{"key":"value","value":"bad","effect":"NoSchedule","preExisting":false},{"key":"effect","value":"true","effect":"NoSchedule","preExisting":false},` +
+		`{"key":"gone","value":"true","effect":"NoSchedule","preExisting":false}]`
+	const event = `[{"checkName":"GpuMemWatch"}]`
+	for name, tt := range map[string]struct {
+		event, applied, dryRun string
+		want                   int
+	}{
+		"applied and carried": {event, applied, "", 1},
+		"dry run":             {event, applied, "True", 0},
+		"quarantine ended":    {"", applied, "", 0},
+		"cordon only":         {event, "", "", 0},
+		"unreadable":          {event, "{", "", 0},
+	} {
+		node := &corev1.Node{Spec: corev1.NodeSpec{Taints: carried}}
+		node.Annotations = map[string]string{nvsentinelQuarantineAnnotation: tt.event, nvsentinelAppliedTaintsAnnotation: tt.applied, nvsentinelDryRunAnnotation: tt.dryRun}
+		got := NVSentinelQuarantineTaints(node)
+		if len(got) != tt.want || (tt.want == 1 && got[0].Key != "a") {
+			t.Errorf("%s: %+v, want %d", name, got, tt.want)
+		}
+	}
+}
