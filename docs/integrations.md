@@ -502,7 +502,7 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
 
 ### KEDA pause states
 
-Radar reads KEDA's pause annotations the way KEDA does. The resource list, detail pages, topology and AI summaries all use the same rule. Applications uses it for ScaledJobs: a confirmed pause shows as Paused unless the latest Job is running or failed.
+Radar reads KEDA's pause annotations the way KEDA does. The resource list, detail pages, topology and AI summaries all use the same rule. Applications uses it for ScaledJobs: a confirmed pause shows as Paused unless the latest Job is running, failed or can't be scheduled.
 
 | Annotation (`autoscaling.keda.sh/…`) | Effect |
 |---|---|
@@ -514,12 +514,12 @@ A value that isn't a boolean, such as `yes` or an empty string, counts as true f
 
 | Status | Meaning |
 |---|---|
-| Paused | KEDA confirmed the pause. AI summaries add a held count: `Paused at 3 replicas`, or `Paused, 3 replicas requested` while KEDA's status doesn't record that count. KEDA 2.18 and 2.19 never record a count the workload already had. |
+| Paused | KEDA confirmed the pause. AI summaries add a held count: `Paused at 3 replicas`, or `Paused, 3 replicas requested` while KEDA's status doesn't record that count. Some KEDA versions, including 2.18 and 2.19, never record a count the workload already runs. |
 | Scale-in paused, Scale-out paused, Scale-in/out paused | KEDA confirmed a one-way pause. |
 | Pause requested | The annotation is set, but KEDA's status doesn't confirm it yet. AI summaries add a requested count. |
 | Resume requested | No annotation pauses scaling any more, but KEDA still reports `Paused=True`. |
 
-`Ready=False` shows the failure instead of the pause, and an active fallback shows as Fallback. Once KEDA reports a full pause, Radar ignores the Fallback condition, because KEDA no longer updates it. The detail page explains the pause in every case.
+`Ready=False` shows the failure instead of the pause, and an active fallback shows as Fallback. Once KEDA reports a full pause, Radar ignores the Fallback condition, because a fallback no longer changes the replica count. The detail page explains the pause in every case.
 
 KEDA sets the same `Paused=True` for a full and a one-way pause, so switching between them reads as confirmed before KEDA has acted. KEDA 2.17 and older sometimes keep `Paused=True` after a resume, which reads as Resume requested.
 

@@ -26,7 +26,8 @@ type KEDAPause struct {
 	// or more. KEDA stops scaling but can't apply a count.
 	ReplicasUnreadable bool
 	// ReplicasReported is set when KEDA's status records the requested count.
-	// KEDA 2.18 and 2.19 never record one the workload already runs.
+	// Some versions, including 2.18 and 2.19, never record one the workload
+	// already runs.
 	ReplicasReported bool
 	// ScaleIn and ScaleOut stop one direction only.
 	ScaleIn, ScaleOut bool
@@ -80,14 +81,14 @@ func KEDAPauseOf(u *unstructured.Unstructured) KEDAPause {
 
 // KEDAScalerVerdict returns the pause or fallback state to show, or false when
 // Ready and Active should decide. A failed check outranks any pause, and an
-// active fallback outranks both. Once KEDA stops scaling for a full pause, the
-// Fallback condition only holds its last value.
+// active fallback outranks both. Once KEDA has applied a full pause, a fallback
+// no longer changes the replica count.
 func KEDAScalerVerdict(u *unstructured.Unstructured) (Verdict, bool) {
 	if !isKEDAScaler(u) {
 		return Verdict{}, false
 	}
 	p := KEDAPauseOf(u)
-	stopped := p.Full && kedaConditionStatus(u, "Paused") == "True"
+	stopped := p.Full && (p.ReplicasReported || kedaConditionStatus(u, "Paused") == "True")
 	reason := ""
 	switch {
 	case !stopped && kedaConditionStatus(u, "Fallback") == "True":

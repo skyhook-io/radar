@@ -71,7 +71,7 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
     if (!pause.replicasReported) {
       return {
         title: 'Autoscaling paused',
-        message: `KEDA isn't scaling this workload, but it hasn't confirmed the ${replicaCount(held)} requested by the ${KEDA_PAUSED_REPLICAS_ANNOTATION} annotation. KEDA 2.18 and 2.19 never confirm a count the workload already had. On other versions, check that the KEDA operator is running and watches this namespace.`,
+        message: `KEDA isn't scaling this workload, but it hasn't confirmed the ${replicaCount(held)} requested by the ${KEDA_PAUSED_REPLICAS_ANNOTATION} annotation. If the workload already runs that many, some KEDA versions, including 2.18 and 2.19, never confirm it. Otherwise, if this stays, check that the KEDA operator is running and watches this namespace.`,
       }
     }
     return {

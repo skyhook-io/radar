@@ -34,7 +34,7 @@ export interface KedaPause {
   replicas?: number
   /** The count annotation isn't a whole number of 0 or more. */
   replicasUnreadable: boolean
-  /** KEDA's status records the requested count. KEDA 2.18 and 2.19 never record one the workload already runs. */
+  /** KEDA's status records the requested count. Some versions, including 2.18 and 2.19, never record one the workload already runs. */
   replicasReported: boolean
   scaleIn: boolean
   scaleOut: boolean
@@ -88,8 +88,8 @@ export function getKedaPause(resource: any): KedaPause {
 /**
  * The pause or fallback state to show, or null when Ready and Active should
  * decide. A failed check outranks any pause, and an active fallback outranks
- * both. Once KEDA stops scaling for a full pause, the Fallback condition only
- * holds its last value.
+ * both. Once KEDA has applied a full pause, a fallback no longer changes the
+ * replica count.
  */
 export function getKedaScalerStatus(resource: any): StatusBadge | null {
   if (!isApiGroup(resource?.apiVersion, 'keda.sh')) return null
@@ -107,9 +107,10 @@ export function getKedaScalerStatus(resource: any): StatusBadge | null {
   return badge(pause.scaleIn ? 'Scale-in paused' : 'Scale-out paused')
 }
 
-/** KEDA has acted on a full pause, so it no longer updates its scaling conditions. */
+/** KEDA has applied a full pause, even if its last check failed. Its scaling conditions say nothing useful then. */
 export function kedaScalingStopped(resource: any): boolean {
-  return getKedaPause(resource).full && conditionStatus(resource, 'Paused') === 'True'
+  const pause = getKedaPause(resource)
+  return pause.full && (pause.replicasReported || conditionStatus(resource, 'Paused') === 'True')
 }
 
 /**
