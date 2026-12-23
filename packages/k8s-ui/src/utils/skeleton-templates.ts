@@ -257,14 +257,14 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app: my-app
+      app: <app-to-protect>
   policyTypes:
     - Ingress
   ingress:
     - from:
         - podSelector:
             matchLabels:
-              app: my-client
+              app: <app-to-allow>
       ports:
         - protocol: TCP
           port: 80`,
@@ -354,11 +354,10 @@ metadata:
 spec:
   cluster:
     name: <cluster-name>
-  # Needs the Cluster's Barman Cloud plugin. For volume snapshots instead:
-  # method: volumeSnapshot, without pluginConfiguration.
-  method: plugin
-  pluginConfiguration:
-    name: barman-cloud.cloudnative-pg.io`,
+  # As the Cluster is set up: barmanObjectStore, volumeSnapshot, or plugin with
+  # pluginConfiguration:
+  #   name: barman-cloud.cloudnative-pg.io
+  method: <backup-method>`,
 
   'postgresql.cnpg.io/ScheduledBackup': `apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
@@ -370,11 +369,10 @@ spec:
   schedule: "0 0 3 * * *"
   cluster:
     name: <cluster-name>
-  # Needs the Cluster's Barman Cloud plugin. For volume snapshots instead:
-  # method: volumeSnapshot, without pluginConfiguration.
-  method: plugin
-  pluginConfiguration:
-    name: barman-cloud.cloudnative-pg.io`,
+  # As the Cluster is set up: barmanObjectStore, volumeSnapshot, or plugin with
+  # pluginConfiguration:
+  #   name: barman-cloud.cloudnative-pg.io
+  method: <backup-method>`,
 
   'postgresql.cnpg.io/Pooler': `apiVersion: postgresql.cnpg.io/v1
 kind: Pooler

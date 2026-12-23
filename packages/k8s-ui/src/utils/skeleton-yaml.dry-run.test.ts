@@ -23,7 +23,7 @@ it.skipIf(!context)('every starter the cluster serves passes a server dry run', 
   console.log(`checked: ${checked.map(([key]) => key).join(', ')}\nnot served here: ${starters.filter(s => !isServed(s)).map(([key]) => key).join(', ') || 'none'}`)
 
   const manifests = checked.map(([, template]) =>
-    template.replace(/^( {2}namespace): .*$/m, '$1: default').replace(/<[a-z-]+>/g, 'default'))
+    template.replace(/^( {2}namespace): .*$/m, '$1: default').replace('<backup-method>', 'barmanObjectStore').replace(/<[a-z-]+>/g, 'default'))
   const { status, stdout, stderr } = spawnSync(
     'kubectl',
     ['--context', context!, 'create', '--dry-run=server', '--validate=strict', '-f', '-'],

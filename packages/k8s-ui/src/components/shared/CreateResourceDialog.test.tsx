@@ -7,7 +7,7 @@ vi.mock('../ui/YamlEditor', () => ({
   YamlEditor: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => <textarea value={value} onChange={(event) => onChange(event.target.value)} />,
 }))
 vi.mock('../ui/YamlReview', () => ({
-  reviewedResourceVersionsForPreview: () => ({}),
+  reviewedResourceVersionsForPreview: () => ({ 0: '' }),
   YamlReview: ({ onApply, onBack, applyLabel, offersApply }: { onApply: () => void; onBack: () => void; applyLabel: string; offersApply?: boolean }) => (
     <>{offersApply && 'Apply is offered'}<button type="button" onClick={onApply}>{applyLabel}</button><button type="button" onClick={onBack}>Back to YAML</button></>
   ),
@@ -374,9 +374,9 @@ it.each([
   const onPreview = vi.fn(async () => ({ documents: [], nonAtomic: true }))
   const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
   try {
-    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="kind: ConfigMap" initialMode={opened} lockMode={lockMode} onApply={vi.fn()} isApplying={false} onPreview={onPreview} />))
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="spec: <spec>" rejectPlaceholders initialMode={opened} lockMode={lockMode} onApply={vi.fn()} isApplying={false} onPreview={onPreview} />))
     if (opened === 'apply') await act(async () => button('create')!.click())
-    const bundle = 'kind: ConfigMap\n---\nkind: Service\n'
+    const bundle = 'kind: ConfigMap\n---\nkind: Service\nnote: <spec>\n'
     const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
     Object.defineProperty(input, 'files', { value: [{ name: 'bundle.yaml', size: bundle.length, text: async () => bundle }] })
     await act(async () => {
@@ -407,5 +407,20 @@ it.each([
     })
     await act(async () => button('Apply')!.click())
     expect(onApply).toHaveBeenCalledTimes(refused ? 0 : 1)
+  } finally { await act(async () => root.unmount()); host.remove() }
+})
+
+it.each([
+  { mode: 'create', submit: 'Create reviewed resources', reviewed: undefined },
+  { mode: 'apply', submit: 'Apply reviewed changes', reviewed: { 0: '' } },
+] as const)('asks the server to confirm what was reviewed only in Apply ($mode)', async ({ mode, submit, reviewed }) => {
+  const onApply = vi.fn(async () => [])
+  const onPreview = vi.fn(async () => ({ documents: [], nonAtomic: false, context: 'demo' }))
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="kind: ConfigMap" initialMode={mode} onApply={onApply} isApplying={false} onPreview={onPreview} />))
+    await act(async () => button('Review')!.click())
+    await act(async () => button(submit)!.click())
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ mode, reviewedResourceVersions: reviewed, reviewedContext: 'demo' }))
   } finally { await act(async () => root.unmount()); host.remove() }
 })

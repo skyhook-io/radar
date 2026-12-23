@@ -117,6 +117,8 @@ export function CreateResourceDialog({
   const scheduledFrames = useRef(new Set<number>())
   // The buffer as it stands now, not as it stood when a read began.
   const yamlRef = useRef(yaml)
+  // What the user started from, for its placeholders. An imported file is their own.
+  const starterRef = useRef(initialYaml)
   const fileInputRef = useRef<HTMLInputElement>(null)
   // dragenter/dragleave also fire for the editor's own descendants, so the
   // overlay tracks depth rather than the first dragleave it sees.
@@ -150,6 +152,7 @@ export function CreateResourceDialog({
   useEffect(() => {
     if (!open) return
     cancelScheduledClose()
+    starterRef.current = initialYaml
     setYaml(initialYaml)
     setMode(initialMode)
     setDryRun(false)
@@ -221,6 +224,7 @@ export function CreateResourceDialog({
       setImporting(fileName)
       scheduleFrame(generation, () => {
         scheduleFrame(generation, () => {
+          starterRef.current = ''
           setYaml(content)
           if (!lockMode && initialMode === 'create') setMode('apply')
           // Clearing it in this same callback would batch it into the very
@@ -322,7 +326,7 @@ export function CreateResourceDialog({
       setError('YAML content is required')
       return
     }
-    const unfilled = rejectPlaceholders ? unfilledPlaceholders(initialYaml, yaml) : []
+    const unfilled = rejectPlaceholders ? unfilledPlaceholders(starterRef.current, yaml) : []
     if (unfilled.length > 0) {
       setSuccess(null)
       setError(`Replace ${unfilled.join(', ')} before continuing`)
@@ -355,13 +359,15 @@ export function CreateResourceDialog({
       setError(caught instanceof Error ? caught.message : 'Unknown error')
       if (!onPreview) recoverPartialCreate(caught, yaml, mode, dryRun)
     }
-  }, [initialYaml, rejectPlaceholders, yaml, mode, dryRun, force, onApply, onPreview, finishApply, recoverPartialCreate])
+  }, [rejectPlaceholders, yaml, mode, dryRun, force, onApply, onPreview, finishApply, recoverPartialCreate])
 
   const handleApplyReviewed = useCallback(async () => {
     if (!preview) return
     setError(null)
     try {
-      const reviewedResourceVersions = reviewedResourceVersionsForPreview(preview.documents)
+      // A create fails on an existing object by itself. Asking the server to
+      // confirm absence first would only refuse a user who may create but not read.
+      const reviewedResourceVersions = preview.mode === 'create' ? undefined : reviewedResourceVersionsForPreview(preview.documents)
       const results = await onApply({
         yaml: preview.yaml,
         mode: preview.mode,

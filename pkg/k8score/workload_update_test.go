@@ -402,57 +402,6 @@ metadata:
 	}
 }
 
-func TestApplyResource_ReviewedAbsenceWithoutReadAccess(t *testing.T) {
-	gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
-	discovery := &ResourceDiscovery{
-		resourceMap: map[string]APIResource{},
-		gvrMap:      map[string]schema.GroupVersionResource{},
-	}
-	discovery.AddAPIResource(APIResource{
-		Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true,
-	})
-	forbidden := apierrors.NewForbidden(gvr.GroupResource(), "w", nil)
-	exists := apierrors.NewAlreadyExists(gvr.GroupResource(), "w")
-
-	for _, tc := range []struct {
-		name, mode string
-		createErr  error
-		check      func(error) bool
-	}{
-		{"strict create needs no read", "create", nil, func(err error) bool { return err == nil }},
-		{"strict create still refuses an existing object", "create", exists, apierrors.IsAlreadyExists},
-		{"apply cannot confirm absence", "apply", nil, apierrors.IsForbidden},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
-				runtime.NewScheme(),
-				map[schema.GroupVersionResource]string{gvr: "DeploymentList"},
-			)
-			dyn.PrependReactor("get", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
-				return true, nil, forbidden
-			})
-			if tc.createErr != nil {
-				dyn.PrependReactor("create", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
-					return true, nil, tc.createErr
-				})
-			}
-			_, err := NewWorkloadManager(dyn, discovery).ApplyResource(context.Background(), ApplyResourceOptions{
-				Mode:                   tc.mode,
-				ExpectedResourceAbsent: true,
-				YAML: `apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: w
-  namespace: ns
-`,
-			})
-			if !tc.check(err) {
-				t.Fatalf("error = %v", err)
-			}
-		})
-	}
-}
-
 func TestApplyResource_ReviewedCreateReportsCreated(t *testing.T) {
 	gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(

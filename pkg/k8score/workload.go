@@ -435,9 +435,7 @@ func (m *WorkloadManager) ApplyResource(ctx context.Context, opts ApplyResourceO
 	}
 	result.Previous = pre
 	if opts.ExpectedResourceAbsent {
-		// Strict create fails on an existing object by itself, so a caller who may
-		// create but not read needs no read here.
-		if preGetErr != nil && mode != "create" {
+		if preGetErr != nil {
 			return result, fmt.Errorf("failed to verify reviewed resource absence: %w", preGetErr)
 		}
 		if pre != nil {
