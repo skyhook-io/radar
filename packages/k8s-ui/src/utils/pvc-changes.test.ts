@@ -59,12 +59,13 @@ describe('getPVCResize', () => {
   it('says how far the request can be lowered only when the controller stage failed', () => {
     expect(getPVCResize(claim({ stage: 'ControllerResizeInProgress', conditions: [controllerError] }))?.note).toContain('keep it above 2Gi')
     expect(getPVCResize(claim({ stage: 'ControllerResizeInfeasible', conditions: [controllerError] }))?.note).toContain('keep it above 2Gi')
-    expect(getPVCResize(claim({ stage: 'NodeResizeInfeasible', conditions: [nodeError] }))?.note).not.toContain('lower the request')
+    expect(getPVCResize(claim({ stage: 'NodeResizeInfeasible', conditions: [nodeError] }))?.note).not.toContain('keep it above')
   })
 
   it.each([
     ['same size in other units', { requested: '1024Mi', capacity: '1Gi' }],
     ['request below what was allocated', { requested: '15Gi', capacity: '20Gi', allocatedResources: { storage: '20Gi' } }],
+    ['a stage left after the resize finished', { requested: '2Gi', stage: 'NodeResizePending', allocatedResources: { storage: '2Gi' } }],
     ['no capacity yet', { capacity: null }],
     ['not bound', { phase: 'Pending', stage: 'ControllerResizeInProgress' }],
     ['unreadable request', { requested: 'lots' }],

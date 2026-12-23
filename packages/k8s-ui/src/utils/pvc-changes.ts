@@ -26,6 +26,12 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
 
   const controllerError = activeCondition(pvc, 'ControllerResizeError')
   const nodeError = activeCondition(pvc, 'NodeResizeError')
+  const requestedBytes = parseQuantity(pvc.spec?.resources?.requests?.storage)
+  const capacityBytes = parseQuantity(capacity)
+  const comparable = requestedBytes !== null && capacityBytes !== null
+  // A kubelet older than the API server finishes the resize but leaves its stage on the claim.
+  if (comparable && requestedBytes <= capacityBytes && !controllerError && !nodeError) return undefined
+
   const growing: PVCChange = { label: 'Growing the volume', severity: 'info', note: "If this lasts more than a few minutes, the claim's events may say why." }
   const waitingForNode: PVCChange = { label: 'Waiting for the node', severity: 'info', note: "Finishes once a running Pod uses this claim, usually within a minute or two. If it doesn't, start or restart the Pod." }
   const nodeFailed: PVCChange = { label: 'Failed on the node', severity: 'error', note: 'Pods may still see the old size. If this keeps failing, restart the Pod that uses this claim.', failure: nodeError }
@@ -57,10 +63,7 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
   if (controllerError) return { label: 'Failed', severity: 'error', note: `This may clear on its own. ${SEE_ERROR}`, failure: controllerError }
   if (activeCondition(pvc, 'FileSystemResizePending')) return waitingForNode
   if (activeCondition(pvc, 'Resizing')) return growing
-
-  const requestedBytes = parseQuantity(pvc.spec?.resources?.requests?.storage)
-  const capacityBytes = parseQuantity(capacity)
-  if (requestedBytes !== null && capacityBytes !== null && requestedBytes > capacityBytes) {
+  if (comparable) {
     return { label: 'Not started', severity: 'neutral', note: "No storage controller has picked this up yet. If that lasts more than a few minutes, the storage driver may not support resizing. The claim's events may say why." }
   }
   return undefined
