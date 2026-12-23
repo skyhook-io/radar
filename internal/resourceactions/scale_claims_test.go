@@ -53,7 +53,7 @@ func TestStatefulSetScaleDownWarnsAboutDeletedClaims(t *testing.T) {
 		}
 		return resp
 	}
-	all := []string{"data-db-0", "wal-db-0", "data-db-1", "wal-db-1", "data-db-2", "wal-db-2", "data-db-3", "wal-db-3", "data-db-x", "data-db-03", "3", "data-other-3"}
+	all := []string{"data-db-0", "wal-db-0", "data-db-1", "wal-db-1", "data-db-2", "wal-db-2", "data-db-3", "wal-db-3", "data-db-x", "data-db-03", "3", "data-other-3", "data-db-replica-3"}
 
 	for _, tc := range []struct {
 		name     string
@@ -73,6 +73,8 @@ func TestStatefulSetScaleDownWarnsAboutDeletedClaims(t *testing.T) {
 			spec: map[string]any{"volumeClaimTemplates": templates, "persistentVolumeClaimRetentionPolicy": deleteOnScale}},
 		{name: "claims that cannot be listed", replicas: 3, claims: all, listErr: errors.New("forbidden"), want: "removed pods. Radar could not list the claims to name them. What happens",
 			spec: map[string]any{"replicas": int64(4), "volumeClaimTemplates": templates, "persistentVolumeClaimRetentionPolicy": deleteOnScale}},
+		{name: "orders pod numbers as numbers", replicas: 9, claims: []string{"data-db-10", "data-db-11", "data-db-9"}, want: "removed pods: data-db-9, data-db-10, data-db-11. What happens",
+			spec: map[string]any{"replicas": int64(12), "volumeClaimTemplates": templates, "persistentVolumeClaimRetentionPolicy": deleteOnScale}},
 		{name: "a count far beyond the claims", replicas: 3, claims: all, want: "removed pods: data-db-3, wal-db-3. What happens",
 			spec: map[string]any{"replicas": int64(math.MaxInt32), "volumeClaimTemplates": templates, "persistentVolumeClaimRetentionPolicy": deleteOnScale}},
 		{name: "no claim exists yet", replicas: 3,
