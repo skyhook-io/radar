@@ -65,6 +65,8 @@ export interface CreateResourceDialogProps {
   initialMode?: 'apply' | 'create'
   /** Stay in `initialMode` with the Apply/Create choice and Force hidden, even after a partial create (e.g. a new object that must only be created). */
   lockMode?: boolean
+  /** Refuse to submit while a `<placeholder>` from `initialYaml` is still in the manifest. */
+  rejectPlaceholders?: boolean
 }
 
 export function CreateResourceDialog({
@@ -83,6 +85,7 @@ export function CreateResourceDialog({
   onCreated,
   initialMode = 'apply',
   lockMode = false,
+  rejectPlaceholders = false,
 }: CreateResourceDialogProps) {
   const titleId = useId()
   const [yaml, setYaml] = useState(initialYaml)
@@ -317,6 +320,13 @@ export function CreateResourceDialog({
       setError('YAML content is required')
       return
     }
+    const unfilled = rejectPlaceholders
+      ? [...new Set(initialYaml.match(/<[a-z][a-z-]*>/g))].filter(placeholder => yaml.includes(placeholder))
+      : []
+    if (unfilled.length > 0) {
+      setError(`Replace ${unfilled.join(', ')} before continuing`)
+      return
+    }
     setError(null)
     setSuccess(null)
     try {
@@ -344,7 +354,7 @@ export function CreateResourceDialog({
       setError(caught instanceof Error ? caught.message : 'Unknown error')
       if (!onPreview) recoverPartialCreate(caught, yaml, mode, dryRun)
     }
-  }, [yaml, mode, dryRun, force, onApply, onPreview, finishApply, recoverPartialCreate])
+  }, [initialYaml, rejectPlaceholders, yaml, mode, dryRun, force, onApply, onPreview, finishApply, recoverPartialCreate])
 
   const handleApplyReviewed = useCallback(async () => {
     if (!preview) return

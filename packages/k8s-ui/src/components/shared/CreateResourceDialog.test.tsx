@@ -342,3 +342,23 @@ it.each(['apply', 'create'] as const)('explains unknown live pause only in direc
     expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ yaml, mode }))
   } finally { await act(async () => root.unmount()); host.remove() }
 })
+
+it('refuses a starter until its placeholders are filled, and leaves other angle brackets alone', async () => {
+  const onApply = vi.fn(async () => [])
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  const starter = 'kind: Schedule\nspec:\n  template:\n    includedNamespaces:\n      - <namespace-to-back-up>\n'
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml={starter} rejectPlaceholders onApply={onApply} isApplying={false} />))
+    await act(async () => button('Apply')!.click())
+    expect(onApply).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Replace <namespace-to-back-up> before continuing')
+    const filled = starter.replace('<namespace-to-back-up>', 'shop') + 'note: <html>\n'
+    await act(async () => {
+      const editor = document.querySelector('textarea')!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, filled)
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => button('Apply')!.click())
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ yaml: filled }))
+  } finally { await act(async () => root.unmount()); host.remove() }
+})

@@ -1,6 +1,7 @@
 // Starter manifests for the Create dialog, keyed by "<group>/<Kind>" because
 // kinds repeat across groups. A line reading "namespace: <value>" is rewritten
 // to the namespace being created in; cluster-scoped kinds carry none in metadata.
+// The Create dialog refuses a starter whose <placeholder> is still there.
 // `make check-starters` dry-runs every one against a cluster.
 export const skeletonTemplates: Record<string, string> = {
   '/Pod': `apiVersion: v1
@@ -34,7 +35,11 @@ spec:
         - name: app
           image: nginx:latest
           ports:
-            - containerPort: 80`,
+            - containerPort: 80
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi`,
 
   '/Service': `apiVersion: v1
 kind: Service
@@ -302,7 +307,7 @@ spec:
 kind: Backup
 metadata:
   name: my-backup
-  namespace: velero
+  namespace: <velero-installation-namespace>
 spec:
   # Namespaces to back up. "*" backs up every namespace.
   includedNamespaces:
@@ -313,7 +318,7 @@ spec:
 kind: Schedule
 metadata:
   name: my-schedule
-  namespace: velero
+  namespace: <velero-installation-namespace>
 spec:
   schedule: "0 3 * * *"
   template:
@@ -326,7 +331,7 @@ spec:
 kind: Restore
 metadata:
   name: my-restore
-  namespace: velero
+  namespace: <velero-installation-namespace>
 spec:
   backupName: <backup-to-restore>
   # Namespaces to restore. "*" restores every namespace in the backup.
@@ -351,6 +356,7 @@ metadata:
 spec:
   cluster:
     name: my-cluster
+  # For volume snapshots: method: volumeSnapshot, without pluginConfiguration.
   method: plugin
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io`,
@@ -365,6 +371,7 @@ spec:
   schedule: "0 0 3 * * *"
   cluster:
     name: my-cluster
+  # For volume snapshots: method: volumeSnapshot, without pluginConfiguration.
   method: plugin
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io`,

@@ -2,8 +2,10 @@ import { findAPIResourceForRoute, getSkeletonYaml, type APIResource } from '@sky
 
 export { getSkeletonYaml, cleanYamlForDuplicate } from '@skyhook-io/k8s-ui'
 
-/** Starter YAML for a listed kind, at the version and scope the cluster's discovery reports. */
-export function starterYaml(kind: { name: string; kind: string; group: string }, apiResources: APIResource[] | undefined, namespace?: string): string {
-  const resource = findAPIResourceForRoute(apiResources, kind.name, kind.group)
-  return getSkeletonYaml(resource?.kind ?? kind.kind, kind.group, { version: resource?.version, namespaced: resource?.namespaced, namespace })
+/** Kind and starter YAML for a listed kind, at the version and scope the cluster's discovery reports. */
+export function starterFor(selected: { name: string; kind: string; group: string }, apiResources: APIResource[] | undefined, namespace?: string): { kind: string; yaml: string } {
+  const resource = apiResources?.find(r => r.name === selected.name && r.group === selected.group)
+    ?? findAPIResourceForRoute(apiResources, selected.name, selected.group)
+  const { kind, group } = resource ?? selected
+  return { kind, yaml: getSkeletonYaml(kind, group, { version: resource?.version, namespaced: resource?.namespaced, namespace }) }
 }
