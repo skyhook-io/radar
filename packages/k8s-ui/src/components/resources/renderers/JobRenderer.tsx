@@ -2,6 +2,8 @@ import type { ReactNode } from 'react'
 import { Clock } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { formatDuration, isJobTerminatingOrTerminal, isKueueQueuedJob } from '../resource-utils'
+import { pluralize } from '../../../utils/pluralize'
+import { describeJobSuccessRules, describePodFailureRules, formatJobBackoffLimit, formatJobIndexes, JOB_SUCCESS_RULES_NOTE, POD_FAILURE_RULES_NOTE } from '../../../utils/job-policy'
 
 interface JobRendererProps {
   data: any
@@ -41,7 +43,7 @@ function getJobProblems(data: any, operationalIssuesShown = false): string[] {
   const failedCondition = conditions.find((c: any) => c.type === 'Failed' && c.status === 'True')
   if (failedCondition && !operationalIssuesShown) {
     if (failedCondition.reason === 'BackoffLimitExceeded') {
-      problems.push(`Job failed: reached backoff limit (${spec.backoffLimit ?? 6} retries)`)
+      problems.push(`Job failed: reached backoff limit (${pluralize(spec.backoffLimit ?? 6, 'retry', 'retries')})`)
     } else if (failedCondition.reason === 'DeadlineExceeded') {
       problems.push(`Job failed: exceeded active deadline (${spec.activeDeadlineSeconds}s)`)
     } else if (failedCondition.reason === 'PodFailurePolicy') {
@@ -72,12 +74,7 @@ function getJobProblems(data: any, operationalIssuesShown = false): string[] {
     )
   }
   if (!failedCondition && !completeCondition && status.failed > 0) {
-    const remaining = (spec.backoffLimit ?? 6) - status.failed
-    if (remaining > 0) {
-      problems.push(`${status.failed} pod(s) failed — ${remaining} retries remaining`)
-    } else {
-      problems.push(`${status.failed} pod(s) failed — no retries remaining`)
-    }
+    problems.push(`${pluralize(status.failed, 'pod')} failed — backoff limit ${formatJobBackoffLimit(spec)}`)
   }
 
   return problems
@@ -105,6 +102,8 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
 
   const isComplete = conditions.some((c: any) => c.type === 'Complete' && c.status === 'True')
   const isSuspended = spec.suspend === true
+  const failureRules = describePodFailureRules(spec)
+  const successRules = describeJobSuccessRules(spec)
   const heldByKueue = kueueManaged || isKueueQueuedJob(data)
 
   return (
@@ -134,7 +133,9 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
           <Property label="Succeeded" value={status.succeeded || 0} />
           <Property label="Failed" value={status.failed || 0} />
           <Property label="Active" value={status.active || 0} />
-          <Property label="Completions" value={`${status.succeeded || 0}/${spec.completions || 1}`} />
+          <Property label="Completions" value={`${status.succeeded || 0}/${spec.completions ?? 1}`} />
+          <Property label="Completed Indexes" value={formatJobIndexes(status.completedIndexes, spec.completions)} />
+          <Property label="Failed Indexes" value={formatJobIndexes(status.failedIndexes, spec.completions)} />
           {duration && <Property label="Duration" value={duration} />}
         </PropertyList>
       </Section>
@@ -143,17 +144,35 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
 
       <Section title="Configuration">
         <PropertyList>
-          <Property label="Parallelism" value={spec.parallelism || 1} />
-          <Property label="Completions" value={spec.completions || 1} />
-          <Property label="Backoff Limit" value={spec.backoffLimit ?? 6} />
+          <Property label="Parallelism" value={spec.parallelism ?? 1} />
+          <Property label="Completions" value={spec.completions ?? 1} />
+          <Property label="Backoff Limit" value={formatJobBackoffLimit(spec)} />
+          <Property label="Max Failed Indexes" value={spec.maxFailedIndexes} />
           {spec.activeDeadlineSeconds && <Property label="Deadline" value={`${spec.activeDeadlineSeconds}s`} />}
           {spec.ttlSecondsAfterFinished !== undefined && (
             <Property label="TTL After Finish" value={`${spec.ttlSecondsAfterFinished}s`} />
+          )}
+          {failureRules.length > 0 && (
+            <Property label="Pod Failure Rules" value={<RuleList rules={failureRules} note={POD_FAILURE_RULES_NOTE} />} />
+          )}
+          {successRules.length > 0 && (
+            <Property label="Success Rules" value={<RuleList rules={successRules} note={JOB_SUCCESS_RULES_NOTE} />} />
           )}
         </PropertyList>
       </Section>
 
       <ConditionsSection conditions={status.conditions} />
     </>
+  )
+}
+
+function RuleList({ rules, note }: { rules: string[]; note: string }) {
+  return (
+    <div className="space-y-1">
+      <ul className="list-disc space-y-1 pl-4">
+        {rules.map((rule, index) => <li key={index}>{rule}</li>)}
+      </ul>
+      <p className="text-xs text-theme-text-tertiary">{note}</p>
+    </div>
   )
 }

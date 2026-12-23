@@ -18,6 +18,7 @@ import {
 } from '@skyhook-io/k8s-ui'
 import { copyText } from '@skyhook-io/k8s-ui/utils/clipboard'
 import { buildWorkflowExecutionModel, flattenWorkflowExecution, type WorkflowExecutionActivity, type WorkflowExecutionModel, type WorkflowExecutionNode, type WorkflowExecutionRow, type WorkflowTemplateReference } from '@skyhook-io/k8s-ui/utils/workflow-execution'
+import { formatJobBackoffLimit, formatJobIndexes, JOB_SUCCESS_RULES_NOTE, POD_FAILURE_RULES_NOTE } from '@skyhook-io/k8s-ui/utils/job-policy'
 import { midTruncate } from '@skyhook-io/k8s-ui/utils/format'
 import { isJobSetV1Alpha2 } from '@skyhook-io/k8s-ui/components/resources/resource-utils-jobset-lws'
 import { JobSetRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/JobSetRenderer'
@@ -761,6 +762,9 @@ function ExecutionDefinitionDetails({ summary, namespace, compact = false }: { s
         {!compact && (
           <>
             <DefinitionFact label="Retries" value={summary.retry} />
+            {summary.maxFailedIndexes && <DefinitionFact label="Max failed indexes" value={summary.maxFailedIndexes} />}
+            {summary.podFailureRules && <DefinitionRules label="Pod failure rules" rules={summary.podFailureRules} note={POD_FAILURE_RULES_NOTE} />}
+            {summary.successRules && <DefinitionRules label="Success rules" rules={summary.successRules} note={JOB_SUCCESS_RULES_NOTE} />}
             {summary.deadline && <DefinitionFact label="Deadline" value={summary.deadline} />}
             {summary.parallelism && <DefinitionFact label="Parallelism" value={summary.parallelism} />}
             <DefinitionFact label="Service account" value={summary.serviceAccount} mono />
@@ -882,6 +886,18 @@ function DefinitionFact({ label, value, mono = false, onClick, tooltip, hint = f
   )
 }
 
+function DefinitionRules({ label, rules, note }: { label: string; rules: string[]; note: string }) {
+  return (
+    <div className="text-sm">
+      <div className="text-theme-text-tertiary">{label}</div>
+      <ul className="mt-1 list-disc space-y-1 pl-4 text-theme-text-primary [overflow-wrap:anywhere]">
+        {rules.map((rule, index) => <li key={index}>{rule}</li>)}
+      </ul>
+      <p className="mt-1 text-xs text-theme-text-tertiary">{note}</p>
+    </div>
+  )
+}
+
 interface WorkflowParameter {
   name: string
   value?: unknown
@@ -931,6 +947,8 @@ function parameterValue(parameter: WorkflowParameter): string {
 
 function RunDetailList({ run, resource, workflowExecution, scheduledParent, memberCollection }: { run: WorkloadRun; resource: any; workflowExecution: WorkflowExecutionModel | null; scheduledParent: boolean; memberCollection: boolean }) {
   const isWorkflowRun = run.kind === 'workflows' || !!workflowExecution
+  const completedIndexes = formatJobIndexes(resource?.status?.completedIndexes, resource?.spec?.completions)
+  const failedIndexes = formatJobIndexes(resource?.status?.failedIndexes, resource?.spec?.completions)
   const advancedRows: Array<[string, string]> = [
     ...(run.jobset?.jobIndex ? [['Job index', formatIndexedCount(run.jobset?.jobIndex, run.jobset?.replicatedJobReplicas)]] as Array<[string, string]> : []),
     ...(run.jobset?.globalIndex ? [['Global index', formatIndexedCount(run.jobset?.globalIndex, run.jobset?.globalReplicas)]] as Array<[string, string]> : []),
@@ -952,13 +970,15 @@ function RunDetailList({ run, resource, workflowExecution, scheduledParent, memb
       ['Cron scheduled', formatTimeAgo(run.scheduledAt)],
       ['Start delay', formatScheduleDelay(run) || '-'],
     ] as Array<[string, string]> : []),
-    ['Parallelism', run.parallelism ? String(run.parallelism) : '-'],
+    ['Parallelism', String((isWorkflowRun ? undefined : resource?.spec?.parallelism) ?? run.parallelism ?? '-')],
     ['Pods', podBreakdown(run, workflowExecution) || '-'],
     ...(isWorkflowRun ? [
       ['Execution nodes', executionNodeBreakdown(workflowExecution) || '-'],
       ...(workflowExecution?.resourcesDuration ? [['Resource duration', formatResourceDuration(workflowExecution.resourcesDuration)]] as Array<[string, string]> : []),
     ] as Array<[string, string]> : [
-      ['Retry limit', jobRetryLimitValue(resource)],
+      ['Backoff limit', resource ? formatJobBackoffLimit(resource.spec) : '-'],
+      ...(completedIndexes ? [['Completed indexes', completedIndexes]] as Array<[string, string]> : []),
+      ...(failedIndexes ? [['Failed indexes', failedIndexes]] as Array<[string, string]> : []),
     ] as Array<[string, string]>),
   ]
   return (
@@ -1540,12 +1560,6 @@ function workCount(run: WorkloadRun): string {
   }
   if (run.desired) return `${run.succeeded ?? 0}/${run.desired} completions`
   return 'work unknown'
-}
-
-function jobRetryLimitValue(resource: any): string {
-  const limit = resource?.spec?.backoffLimit
-  const n = Number(limit ?? 6)
-  return `${n} ${n === 1 ? 'retry' : 'retries'}`
 }
 
 function podBreakdown(run: WorkloadRun, workflowExecution?: WorkflowExecutionModel | null): string | null {

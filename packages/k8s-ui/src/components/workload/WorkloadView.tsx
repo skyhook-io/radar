@@ -1,6 +1,7 @@
 import { dedupeResourceRefs } from '../../utils/resource-refs'
 import { orderById } from '../shared/order-by-id'
 import { pluralize } from '../../utils/pluralize'
+import { formatJobBackoffLimit } from '../../utils/job-policy'
 import { isKubeRayClusterIdentity } from '../resources/resource-utils-ray'
 import { PodRow, PodListFrame, PodListToggle, workloadPodDetail } from './PodList'
 export { workloadPodDetail, podStatusLabel, podStatusClass, podDotClass } from './PodList'
@@ -3344,7 +3345,7 @@ function getScalingSummary(
         { label: 'Parallelism', value: spec.parallelism ?? 1 },
         { label: 'Completions', value: spec.completions ?? 1 },
         { label: 'Completion mode', value: spec.completionMode ?? 'NonIndexed' },
-        { label: 'Backoff limit', value: spec.backoffLimit ?? 6 },
+        { label: 'Backoff limit', value: formatJobBackoffLimit(spec) },
         { label: 'TTL after finish', value: spec.ttlSecondsAfterFinished != null ? `${spec.ttlSecondsAfterFinished}s` : 'None' },
       ],
     }

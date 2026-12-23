@@ -53,7 +53,7 @@ describe('Job suspension banner', () => {
           <JobRenderer data={retryingJob} />
         </OperationalIssuesShownContext.Provider>,
       ),
-    ).toContain('2 pod(s) failed — 4 retries remaining')
+    ).toContain('2 pods failed — backoff limit 6')
 
     // Completion banner stays independent of OperationalIssuesShownContext so it
     // does not flicker/shift while the issues feed is pending.
@@ -113,5 +113,33 @@ describe('Job suspension banner', () => {
       'Job failed (podFailurePolicy rule &quot;non-retriable&quot;): Container worker for pod ml/train-0 failed with exit code 42 matching FailJob rule at index 0',
     )
     expect(policyHtml).not.toContain('matching FailJob rule at index 0 (non-retriable)</li>')
+  })
+})
+
+describe('Job retries and indexes', () => {
+  it('reports a per-index Job without the stored overall-limit placeholder or a computed remainder', () => {
+    const html = renderToStaticMarkup(<JobRenderer data={{
+      ...job,
+      spec: {
+        completions: 5, parallelism: 5, completionMode: 'Indexed', backoffLimit: 2147483647, backoffLimitPerIndex: 1, maxFailedIndexes: 3,
+        podFailurePolicy: { rules: [{ action: 'FailIndex', onExitCodes: { operator: 'In', values: [42] } }] },
+        successPolicy: { rules: [{ succeededIndexes: '0' }] },
+      },
+      status: { active: 1, succeeded: 2, failed: 3, completedIndexes: '0,2', failedIndexes: '1,3' },
+    }} />)
+    expect(html).toContain('3 pods failed — backoff limit 1 per index')
+    expect(html).toContain('1, 3 (2 of 5)')
+    expect(html).toContain('Max Failed Indexes')
+    expect(html).toContain('Exit code 42 → fail the index without more retries')
+    expect(html).toContain('Index 0 succeeds')
+    expect(html).not.toContain('21474836')
+    expect(html).not.toContain('remaining')
+  })
+
+  it('shows zero parallelism and leaves index and policy rows off an ordinary Job', () => {
+    const html = renderToStaticMarkup(<JobRenderer data={{ ...job, spec: { parallelism: 0, completions: 3, backoffLimit: 6 } }} />)
+    expect(html).toMatch(/Parallelism<\/span><span[^>]*>0</)
+    expect(html).not.toContain('Indexes')
+    expect(html).not.toContain('Rules')
   })
 })

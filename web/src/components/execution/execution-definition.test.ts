@@ -153,6 +153,28 @@ describe('executionDefinitionSummary', () => {
     expect(executionDefinitionDiffers(captured, changed)).toBe(true)
   })
 
+  it('matches a per-index CronJob template to the run the API server defaulted', () => {
+    const template = { spec: { restartPolicy: 'Never', containers: [{ name: 'worker', image: 'example/worker:v1' }] } }
+    const spec = {
+      completions: 3,
+      completionMode: 'Indexed',
+      backoffLimitPerIndex: 1,
+      maxFailedIndexes: 2,
+      podFailurePolicy: { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [42] } }] },
+      template,
+    }
+    const current = executionDefinitionSummary('CronJob', { spec: { jobTemplate: { spec } } })
+    const run = executionDefinitionSummary('Job', { spec: { ...spec, parallelism: 1, backoffLimit: 2147483647, podReplacementPolicy: 'Failed' } })
+
+    expect(executionDefinitionDiffers(current, run)).toBe(false)
+    expect(run).toMatchObject({
+      retry: 'Backoff limit 1 per index · restart Never',
+      maxFailedIndexes: '2',
+      podFailureRules: ['Exit code 42 → fail the whole Job'],
+    })
+    expect(executionDefinitionDiffers(current, executionDefinitionSummary('Job', { spec: { ...spec, backoffLimitPerIndex: 2, backoffLimit: 2147483647 } }))).toBe(true)
+  })
+
   it('reads a ScaledJob embedded Job target', () => {
     const summary = executionDefinitionSummary('ScaledJob', {
       spec: {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -696,6 +697,23 @@ func TestBuild_PVCSummary(t *testing.T) {
 	}
 	if got := rc.PVCSummary.Warnings; len(got) != 1 || got[0] != PVCWarningPending {
 		t.Errorf("Warnings: got %+v", got)
+	}
+}
+
+func TestBuild_JobSummaryPerIndexBackoff(t *testing.T) {
+	perIndex, unset, overall := int32(1), int32(math.MaxInt32), int32(10)
+	for _, tc := range []struct {
+		name  string
+		limit *int32
+		want  int32
+	}{{"defaulted", &unset, 0}, {"both limits", &overall, 10}} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := &batchv1.Job{Spec: batchv1.JobSpec{BackoffLimit: tc.limit, BackoffLimitPerIndex: &perIndex}}
+			got := buildJobSummary(job)
+			if got.BackoffLimit != tc.want || got.BackoffLimitPerIndex == nil || *got.BackoffLimitPerIndex != 1 {
+				t.Errorf("got %+v", got)
+			}
+		})
 	}
 }
 

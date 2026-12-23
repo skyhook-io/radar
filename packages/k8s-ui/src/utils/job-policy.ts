@@ -1,0 +1,84 @@
+import { pluralNoun } from './pluralize'
+
+// The API server stores this as backoffLimit when only backoffLimitPerIndex is
+// set, meaning the Job has no overall limit.
+const NO_OVERALL_LIMIT = 2147483647
+const DEFAULT_BACKOFF_LIMIT = 6
+const MAX_INDEX_RANGES = 20
+
+export const POD_FAILURE_RULES_NOTE = 'The first matching rule applies. Other failures count toward the backoff limit.'
+export const JOB_SUCCESS_RULES_NOTE = 'The Job succeeds as soon as one rule is met.'
+
+/**
+ * A Job's retry limit: `6`, `1 per index`, `1 per index, 10 in total` or
+ * `unlimited`. Reads the same from a Job and from a CronJob, ScaledJob or JobSet
+ * template, where the API server has not filled in the default.
+ */
+export function formatJobBackoffLimit(jobSpec: any): string {
+  const perIndex = jobSpec?.backoffLimitPerIndex
+  const overall = jobSpec?.backoffLimit ?? (perIndex != null ? NO_OVERALL_LIMIT : DEFAULT_BACKOFF_LIMIT)
+  if (perIndex == null) return overall === NO_OVERALL_LIMIT ? 'unlimited' : String(overall)
+  return overall === NO_OVERALL_LIMIT ? `${perIndex} per index` : `${perIndex} per index, ${overall} in total`
+}
+
+/**
+ * `1, 3-5 (4 of 10)` from the compressed `1,3-5` in status.failedIndexes or
+ * status.completedIndexes; `None` when the controller recorded an empty list
+ * and undefined when it recorded nothing.
+ */
+export function formatJobIndexes(indexes: string | null | undefined, completions?: number): string | undefined {
+  if (indexes == null) return undefined
+  const ranges = indexes.split(',').filter(Boolean)
+  if (ranges.length === 0) return 'None'
+  const total = ranges.reduce((sum, range) => {
+    const [first, last = first] = range.split('-').map(Number)
+    return sum + last - first + 1
+  }, 0)
+  const listed = ranges.slice(0, MAX_INDEX_RANGES).join(', ')
+  return `${listed}${ranges.length > MAX_INDEX_RANGES ? ', …' : ''} (${total}${completions != null ? ` of ${completions}` : ''})`
+}
+
+/** One line per podFailurePolicy rule, in the order the Job controller tries them. */
+export function describePodFailureRules(jobSpec: any): string[] {
+  const rules: any[] = jobSpec?.podFailurePolicy?.rules ?? []
+  return rules.map((rule) => {
+    const match = rule.onExitCodes ? describeExitCodes(rule.onExitCodes) : describePodConditions(rule.onPodConditions ?? [])
+    return `${rule.name ? `${rule.name}: ` : ''}${match} → ${describeFailureAction(rule.action)}`
+  })
+}
+
+/** One line per successPolicy rule; the Job succeeds as soon as any of them is met. */
+export function describeJobSuccessRules(jobSpec: any): string[] {
+  const rules: any[] = jobSpec?.successPolicy?.rules ?? []
+  return rules.map(({ succeededIndexes, succeededCount }) => {
+    if (succeededIndexes == null) return `Any ${succeededCount} ${pluralNoun(succeededCount, 'index', 'indexes')} ${succeededCount === 1 ? 'succeeds' : 'succeed'}`
+    const indexes = String(succeededIndexes).split(',').join(', ')
+    if (succeededCount != null) return `At least ${succeededCount} of indexes ${indexes} ${succeededCount === 1 ? 'succeeds' : 'succeed'}`
+    return /^\d+$/.test(indexes) ? `Index ${indexes} succeeds` : `All of indexes ${indexes} succeed`
+  })
+}
+
+function describeExitCodes({ operator, values = [], containerName }: { operator: string; values?: number[]; containerName?: string }): string {
+  const list = values.length > 1 ? `${values.slice(0, -1).join(', ')} or ${values[values.length - 1]}` : String(values[0])
+  const codes = operator === 'NotIn' ? `Any non-zero exit code except ${list}` : `Exit code ${list}`
+  return containerName ? `${codes} in container ${containerName}` : codes
+}
+
+function describePodConditions(conditions: { type: string; status?: string }[]): string {
+  return conditions
+    .map(({ type, status = 'True' }) => {
+      if (status !== 'True') return `Pod condition ${type} is ${status}`
+      return type === 'DisruptionTarget' ? 'Pod disrupted, such as by eviction or preemption (DisruptionTarget)' : `Pod condition ${type}`
+    })
+    .join(' or ')
+}
+
+function describeFailureAction(action: string): string {
+  switch (action) {
+    case 'FailJob': return 'fail the whole Job'
+    case 'FailIndex': return 'fail the index without more retries'
+    case 'Ignore': return 'replace the pod without counting a failure'
+    case 'Count': return 'count toward the backoff limit'
+    default: return action
+  }
+}

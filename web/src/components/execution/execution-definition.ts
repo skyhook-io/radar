@@ -1,3 +1,4 @@
+import { describeJobSuccessRules, describePodFailureRules, formatJobBackoffLimit } from '@skyhook-io/k8s-ui/utils/job-policy'
 import { formatCPUString, formatMemoryString } from '@skyhook-io/k8s-ui/utils/format'
 
 export interface ExecutionUnitSummary {
@@ -18,6 +19,9 @@ export interface ExecutionDefinitionSummary {
   imagePullSecrets: string[]
   serviceAccount: string
   retry: string
+  maxFailedIndexes?: string
+  podFailureRules?: string[]
+  successRules?: string[]
   deadline?: string
   ttlAfterFinished?: string
   parallelism?: string
@@ -74,6 +78,8 @@ function kubernetesJobSummary(jobSpec: any): ExecutionDefinitionSummary {
   const parallelism = Number(jobSpec.parallelism ?? 1)
   const completions = Number(jobSpec.completions ?? 1)
   const completionMode = jobSpec.completionMode || 'NonIndexed'
+  const podFailureRules = describePodFailureRules(jobSpec)
+  const successRules = describeJobSuccessRules(jobSpec)
   return {
     shape: `Pod · ${shapeParts.join(' · ')}`,
     units,
@@ -82,7 +88,10 @@ function kubernetesJobSummary(jobSpec: any): ExecutionDefinitionSummary {
     secrets: dependencies.secrets,
     imagePullSecrets: pullSecretNames(podSpec),
     serviceAccount: podSpec.serviceAccountName || 'default',
-    retry: `Backoff limit ${jobSpec.backoffLimit ?? 6} · restart ${podSpec.restartPolicy || 'Never'}`,
+    retry: `Backoff limit ${formatJobBackoffLimit(jobSpec)} · restart ${podSpec.restartPolicy || 'Never'}`,
+    ...(jobSpec.maxFailedIndexes != null ? { maxFailedIndexes: String(jobSpec.maxFailedIndexes) } : {}),
+    ...(podFailureRules.length > 0 ? { podFailureRules } : {}),
+    ...(successRules.length > 0 ? { successRules } : {}),
     ...(jobSpec.activeDeadlineSeconds != null ? { deadline: `${jobSpec.activeDeadlineSeconds}s` } : {}),
     ...(jobSpec.ttlSecondsAfterFinished != null ? { ttlAfterFinished: `${jobSpec.ttlSecondsAfterFinished}s` } : {}),
     parallelism: `${parallelism} parallel · ${completions} ${completions === 1 ? 'completion' : 'completions'} · ${completionMode}`,
