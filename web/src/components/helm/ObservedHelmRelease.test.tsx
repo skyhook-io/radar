@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HelmInventory, ObservedHelmRelease } from '../../types'
 import { ApiError, fetchJSON, isHelmReleaseNotCollected, isHelmReleaseReadDenied } from '../../api/client'
 import { SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE } from '@skyhook-io/k8s-ui/utils/secret-collection'
-import { compareRows, HelmView } from './HelmView'
+import { HelmView, sortRows } from './HelmView'
 import { ObservedHelmNotice } from './ObservedHelmNotice'
 
 const inventoryState = vi.hoisted(() => ({
@@ -151,6 +151,17 @@ describe('Helm list without Secret access', () => {
     expect(inventoryState.refetchUpgrades).toHaveBeenCalledOnce()
   })
 
+  it('lists numbered namespaces and releases in number order until a column is clicked', () => {
+    const container = renderView({ data: denied([
+      { ...observed, name: 'app-1', namespace: 'team-10' },
+      { ...observed, name: 'app-1', namespace: 'team-2' },
+      { ...observed, name: 'app-10', namespace: 'team-2' },
+      { ...observed, name: 'app-2', namespace: 'team-2' },
+    ]) })
+    const rows = [...container.querySelectorAll('tbody tr')].map((tr) => [...tr.cells].slice(0, 2).map((cell) => cell.querySelector('span')?.textContent).join(' '))
+    expect(rows).toEqual(['app-1 team-2', 'app-2 team-2', 'app-10 team-2', 'app-1 team-10'])
+  })
+
   it('waits rather than saying there are no releases while the read has not started', () => {
     expect(renderView({ isPending: true }).textContent).not.toContain('No Helm releases found')
   })
@@ -288,25 +299,30 @@ describe('isHelmReleaseNotCollected', () => {
   })
 })
 
-describe('compareRows', () => {
+describe('sortRows', () => {
   const full = (name: string, status: string, revision: number) => ({
     observed: false as const,
     release: { name, namespace: 'ns', chart: 'c', chartVersion: '1', appVersion: '1', status, revision, updated: '2026-01-01T00:00:00Z' } as HelmInventory['releases'][number],
   })
   const seen = (name: string) => ({ observed: true as const, release: { name, namespace: 'ns', resourceCount: 1 } })
+  const names = (rows: ReturnType<typeof sortRows>) => rows.map((row) => row.release.name)
 
   it('sorts an unknown value last in both directions', () => {
-    for (const direction of [1, -1] as const) {
-      const sorted = [seen('b'), full('a', 'deployed', 2), seen('a'), full('b', 'failed', 1)]
-        .sort((x, y) => compareRows(x, y, 'revision', direction))
-        .map((r) => r.observed)
-      expect(sorted).toEqual([false, false, true, true])
-    }
+    const rows = [seen('seen-10'), full('a', 'deployed', 2), seen('seen-2'), full('b', 'failed', 1)]
+    expect(names(sortRows(rows, 'revision', 'asc'))).toEqual(['b', 'a', 'seen-2', 'seen-10'])
+    expect(names(sortRows(rows, 'revision', 'desc'))).toEqual(['a', 'b', 'seen-2', 'seen-10'])
   })
 
   it('sorts what an observed row does know alongside the rest', () => {
-    const sorted = [seen('b'), full('a', 'deployed', 2)].sort((x, y) => compareRows(x, y, 'name', 1))
-    expect(sorted[0].release.name).toBe('a')
+    const rows = [seen('app-10'), full('app-1', 'deployed', 2), full('app-11', 'deployed', 2), seen('app-2')]
+    expect(names(sortRows(rows, 'name', 'asc'))).toEqual(['app-1', 'app-2', 'app-10', 'app-11'])
+    expect(names(sortRows(rows, 'name', 'desc'))).toEqual(['app-11', 'app-10', 'app-2', 'app-1'])
+  })
+
+  it('keeps releases with the same status in name order in both directions', () => {
+    const rows = [full('app-10', 'deployed', 1), full('app-2', 'deployed', 1), full('app-1', 'failed', 1)]
+    expect(names(sortRows(rows, 'status', 'asc'))).toEqual(['app-2', 'app-10', 'app-1'])
+    expect(names(sortRows(rows, 'status', 'desc'))).toEqual(['app-1', 'app-2', 'app-10'])
   })
 })
 

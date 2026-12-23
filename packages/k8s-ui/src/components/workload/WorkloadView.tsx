@@ -1,6 +1,7 @@
 import { dedupeResourceRefs } from '../../utils/resource-refs'
 import { orderById } from '../shared/order-by-id'
 import { pluralize } from '../../utils/pluralize'
+import { naturalSort } from '../../utils/natural-sort'
 import { isKubeRayClusterIdentity } from '../resources/resource-utils-ray'
 import { PodRow, PodListFrame, PodListToggle, workloadPodDetail } from './PodList'
 export { workloadPodDetail, podStatusLabel, podStatusClass, podDotClass } from './PodList'
@@ -3712,7 +3713,7 @@ function PodsListContent({
   relationshipPods?: ResourceRef[]
   onNavigate?: NavigateToResource
 }) {
-  const sortedPods = [...(workloadPods ?? [])].sort(compareWorkloadPods)
+  const sortedPods = useMemo(() => naturalSort(workloadPods ?? [], (pod) => pod.name).sort(compareWorkloadPods), [workloadPods])
   const [expandedPods, setExpandedPods] = useState(false)
   const hasPodOverflow = sortedPods.length > POD_VISIBLE_LIMIT
   const visiblePods = sortedPods.slice(0, POD_VISIBLE_LIMIT)
@@ -3816,9 +3817,7 @@ function PodsListContent({
 function compareWorkloadPods(a: WorkloadPodInfo, b: WorkloadPodInfo): number {
   const severity = podSeverityRank(b) - podSeverityRank(a)
   if (severity !== 0) return severity
-  const restartDiff = (b.restartCount ?? 0) - (a.restartCount ?? 0)
-  if (restartDiff !== 0) return restartDiff
-  return a.name.localeCompare(b.name)
+  return (b.restartCount ?? 0) - (a.restartCount ?? 0)
 }
 
 function podSeverityRank(pod: WorkloadPodInfo): number {

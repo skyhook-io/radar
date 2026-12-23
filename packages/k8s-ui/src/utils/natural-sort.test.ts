@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest'
+import { naturalSort } from './natural-sort'
+
+function shuffled<T>(items: readonly T[], seed: number): T[] {
+  const copy = [...items]
+  let state = seed + 1
+  for (let i = copy.length - 1; i > 0; i--) {
+    state = (state * 16807) % 2147483647
+    const j = state % (i + 1)
+    ;[copy[i], copy[j]] = [copy[j], copy[i]]
+  }
+  return copy
+}
+
+describe('naturalSort', () => {
+  it.each<[string, (string | number)[]]>([
+    ['StatefulSet pods', ['web-0', 'web-1', 'web-2', 'web-10', 'web-11', 'web-100']],
+    ['numbers with letters after them', ['rack-1', 'rack-1a', 'rack-2', 'rack-2a', 'rack-10', 'rack-10a']],
+    ['zero-padded names', ['job-001', 'job-002', 'job-010', 'job-099', 'job-100', 'job-1000']],
+    ['Azure node names, which count in base 36', ['vmss000000', 'vmss000009', 'vmss00000a', 'vmss00000z', 'vmss000010', 'vmss0000a1', 'vmss0000aa', 'vmss000100']],
+    ['versions', ['v1.9.3', 'v1.29.9-eks-a5565ad', 'v1.29.10-eks-3cfe0ce', 'v1.30.1']],
+    ['addresses', ['10.0.3.193', '10.0.16.46', '10.0.16.164', '192.168.0.2']],
+    ['ready counts', ['0/3', '2/2', '10/10']],
+    ['timestamps', ['2026-01-05T09:00:00Z', '2026-01-05T10:00:00Z', '2026-01-11T09:05:00Z', '2026-11-01T00:00:00Z']],
+    ['numbers of any length', ['id-9', 'id-99999999', 'id-100000000', 'id-9999999999999999', 'id-10000000000000000', `id-${'1'.repeat(300)}`, `id-${'1'.repeat(301)}`]],
+    ['case and accents', ['', 'api', 'Api', 'cafe-2', 'café-2', 'café-10', 'web-2', 'Web-2', 'web-10', 'Web-10']],
+    ['one text in two encodings', ['e\u0301-1', '\u00e9-1']],
+    ['number values', [-1, 0, 2.5, 9, 10]],
+    ['a missing value among numbers', ['', 1, 3, 20]],
+  ])('orders %s the same way whatever order they arrive in', (_, expected) => {
+    for (let seed = 0; seed < 50; seed++) {
+      expect(naturalSort(shuffled(expected, seed), (v) => v)).toEqual(expected)
+      expect(naturalSort(shuffled(expected, seed), (v) => v, 'desc')).toEqual([...expected].reverse())
+    }
+  })
+
+  it('keeps equal items in the order given, in both directions, without changing the input', () => {
+    const items = ['b1', 'a1', 'c1']
+    expect(naturalSort(items, () => 'same')).toEqual(['b1', 'a1', 'c1'])
+    expect(naturalSort(items, () => 'same', 'desc')).toEqual(['b1', 'a1', 'c1'])
+    naturalSort(items, (v) => v)
+    expect(items).toEqual(['b1', 'a1', 'c1'])
+  })
+
+  it('stays fast on a very long run of digits', () => {
+    const long = `${'1'.repeat(200_000)}a`
+    const start = performance.now()
+    naturalSort([long, 'b'], (v) => v)
+    expect(performance.now() - start).toBeLessThan(2_000)
+  })
+})

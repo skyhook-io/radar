@@ -62,6 +62,7 @@ import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-er
 import { apiVersionToGroup, type NavigateToResource } from '../../utils/navigation'
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
+import { naturalSort } from '../../utils/natural-sort'
 import {
   getPodStatus,
   getPodRestarts,
@@ -352,7 +353,7 @@ type BulkResourceItem = { kind: string; group?: string; namespace: string; name:
 export interface ExtraColumn extends Column {
   /** Cell content for this column. Receives the resource row. */
   render: (resource: any) => React.ReactNode
-  /** Sort key extractor. Falls back to localeCompare on render output. */
+  /** Sort value. Text sorts naturally (web-2 before web-10); equal rows stay in name order. */
   getSortValue?: (resource: any) => string | number
   /** Filter value extractor used by the column-filter dropdown's
    *  unique-values pull. Falls back to row not being filterable. */
@@ -425,6 +426,8 @@ function phonePinnedLeft(compareMode: boolean | undefined, showCheckbox: boolean
   const left = column === 'compare' ? 0 : column === 'checkbox' ? compare : compare + checkbox
   return { '--pin-left': `${left}px` } as React.CSSProperties
 }
+
+const rowName = (r: any): string => `${r.metadata?.name ?? ''} ${r.metadata?.namespace ?? ''}`
 
 // Built-in sortable keys. Hoisted so getColumnMinWidth can reserve room for the
 // sort icon without the header render and the width math drifting apart.
@@ -5687,7 +5690,13 @@ export function ResourcesView({
 
   const selectedQuery = selectedKindQueryProp ?? resourceQueries[selectedQueryIndex]
   const selectedQueryMatchesKind = resourceQueryMatchesSelectedKind(selectedQuery, selectedKind)
-  const resources = selectedQueryMatchesKind ? selectedQuery?.data : undefined
+  const loadedRows = selectedQueryMatchesKind ? selectedQuery?.data : undefined
+  // The server lists objects in a different order on every read. Rows get their name order
+  // here and every sort below is stable, so equal rows hold still on refresh.
+  const resources = useMemo(
+    () => (tableActive && loadedRows ? naturalSort(loadedRows, rowName) : loadedRows),
+    [tableActive, loadedRows],
+  )
 
   // The GPU column shows while any listed Pod (or Node) has GPUs, and not
   // otherwise — a static default can't know whether the cluster, or the
@@ -5703,11 +5712,12 @@ export function ResourcesView({
 
   // Label/annotation keys present on the loaded rows — powers the
   // add-custom-column autocomplete so users don't type keys blind. Sampled
-  // to bound cost on large lists; keys converge fast across rows of one kind.
+  // to bound cost on large lists; keys converge fast across rows of one kind,
+  // but not in name order, where the first 500 rows can all be one app.
   const customColumnKeySuggestions = useMemo(() => {
     const labels = new Set<string>()
     const annotations = new Set<string>()
-    const rows = (resources as any[] | undefined) ?? []
+    const rows = (loadedRows as any[] | undefined) ?? []
     for (let i = 0; i < rows.length && i < 500; i++) {
       const meta = rows[i]?.metadata
       if (meta?.labels) for (const k of Object.keys(meta.labels)) labels.add(k)
@@ -5717,7 +5727,7 @@ export function ResourcesView({
       label: Array.from(labels).sort(),
       annotation: Array.from(annotations).sort(),
     }
-  }, [resources])
+  }, [loadedRows])
   const isLoading = selectedQueryMatchesKind ? (selectedQuery?.isLoading ?? true) : true
   const selectedQueryError = selectedQueryMatchesKind ? selectedQuery?.error : undefined
   const selectedKindCountKey = selectedKind.group
@@ -6241,31 +6251,19 @@ export function ResourcesView({
       // curated plural on the generic reader used by its cells and filters.
       const sortKind = getCellFilterKind(selectedKind.name, selectedKind.group)
       const keyOf = extra?.getSortValue ?? ((r: any) => getSortValue(r, effectiveSortColumn, sortKind))
-      // Derived once per row, not once per comparison: a sort visits O(n log n)
-      // pairs, and the status key now runs a per-kind status derivation.
-      const decorated = result.map((r: any) => ({ r, k: keyOf(r) }))
-      decorated.sort((a, b) => {
-        let comparison = 0
-        if (typeof a.k === 'number' && typeof b.k === 'number') {
-          comparison = a.k - b.k
-        } else {
-          comparison = String(a.k).localeCompare(String(b.k))
-        }
-        return sortDirection === 'desc' ? -comparison : comparison
-      })
-      result = decorated.map(d => d.r)
+      result = naturalSort(result, keyOf, sortDirection)
     } else {
-      // Default sort by kind
+      // Default sort by kind. Rows are already in name order, which every kind not listed keeps.
       const kindLower = normalizeKindToPlural(selectedKind.name, selectedKind.group)
 
       if (kindLower === 'pods') {
-        // Completed pods at bottom, then sort by name for stability across refreshes
+        // Completed pods at bottom
         result = [...result].sort((a: any, b: any) => {
           const aCompleted = a.status?.phase === 'Succeeded'
           const bCompleted = b.status?.phase === 'Succeeded'
           if (aCompleted && !bCompleted) return 1
           if (!aCompleted && bCompleted) return -1
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
       } else if (kindLower === 'daemonsets') {
         // DaemonSets with 0 desired (empty/inactive) at bottom, then sort by ready desc
@@ -6285,16 +6283,15 @@ export function ResourcesView({
           if (!aHealthy && bHealthy) return -1
           if (aHealthy && !bHealthy) return 1
 
-          // Finally sort by name
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
       } else if (kindLower === 'events') {
-        // Events: most recently seen first, name tiebreaker for same-timestamp stability
+        // Events: most recently seen first
         result = [...result].sort((a: any, b: any) => {
           const aTime = new Date(a.lastTimestamp || a.metadata?.creationTimestamp || 0).getTime()
           const bTime = new Date(b.lastTimestamp || b.metadata?.creationTimestamp || 0).getTime()
           if (bTime !== aTime) return bTime - aTime
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
       } else if (['deployments', 'statefulsets', 'replicasets'].includes(kindLower)) {
         // Workloads: unhealthy first, scaled-to-zero at bottom
@@ -6314,14 +6311,8 @@ export function ResourcesView({
           if (!aHealthy && bHealthy) return -1
           if (aHealthy && !bHealthy) return 1
 
-          // Finally sort by name
-          return (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
+          return 0
         })
-      } else {
-        // All other kinds: sort by name for stability across refreshes
-        result = [...result].sort((a: any, b: any) =>
-          (a.metadata?.name || '').localeCompare(b.metadata?.name || '')
-        )
       }
     }
 

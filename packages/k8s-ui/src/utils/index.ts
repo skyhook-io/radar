@@ -51,6 +51,7 @@ export * from './read-actions'
 
 export * from './grant'
 export * from './label-selector'
+export * from './natural-sort'
 export * from './flux-report'
 export {
   RESOURCE_ACTION_IDS,
