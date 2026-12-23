@@ -207,13 +207,16 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
   const [holding, setHolding] = useState(slot === 'replicas')
   const baseline = held ?? current
   const replicas = chosen ?? baseline ?? Math.max(scaler.spec?.minReplicaCount ?? 0, 1)
-  // Without a held count, the count running now is a valid choice as it is.
+  // Without a held count, start from the count running now. It is stored, so
+  // the number shown stays the one previewed when the workload changes later.
   const preselected = slot === 'replicas' && held === undefined && chosen === null ? current : undefined
   const { repreview } = session
   useEffect(() => {
-    if (preselected !== undefined) repreview({ replicas: preselected })
+    if (preselected === undefined) return
+    setChosen(preselected)
+    repreview({ replicas: preselected })
   }, [preselected, repreview])
-  const unchanged = slot === 'replicas' && preselected === undefined && (chosen === null || chosen === held)
+  const unchanged = slot === 'replicas' && (chosen === null || chosen === held)
 
   const choose = (next: number) => {
     const count = Math.min(MAX_REPLICAS, Math.max(0, next))

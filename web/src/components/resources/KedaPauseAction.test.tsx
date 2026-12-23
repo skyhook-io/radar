@@ -246,6 +246,11 @@ describe('KedaPauseAction', () => {
     await vi.waitFor(() => expect(buttons('Set replicas')[0].disabled).toBe(false))
     expect(text()).toContain('Current: 2 replicas')
     expect(previews()).toEqual([{ replicas: 2 }])
+    replicas = 3
+    await act(async () => { await client.invalidateQueries() })
+    await vi.waitFor(() => expect(text()).toContain('Current: 3 replicas'))
+    expect((document.querySelector('input[type="number"]') as HTMLInputElement).value).toBe('2')
+    expect(previews()).toEqual([{ replicas: 2 }])
   })
 
   it('asks for a count when the running one is unreadable', async () => {

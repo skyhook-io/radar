@@ -255,7 +255,7 @@ func TestMountedD4KEDAPauseWarnsAboutAStaleStatus(t *testing.T) {
 		annotations      map[string]any
 		message          string
 	}{
-		{"object", "ScaledObject", "pause", nil, "Until that clears, KEDA 2.19 and older can ignore a new one and keep scaling. After pausing, check that its HPA is gone."},
+		{"object", "ScaledObject", "pause", nil, "Until that clears, KEDA 2.19 and older can ignore a new one and keep scaling. After pausing, check that its HPA is gone from Related Resources."},
 		{"job", "ScaledJob", "pause", nil, "check that no new Jobs start."},
 		{"already paused", "ScaledObject", "pause", map[string]any{"paused": "true"}, ""},
 		{"resume", "ScaledObject", "resume", map[string]any{"paused": "true"}, ""},

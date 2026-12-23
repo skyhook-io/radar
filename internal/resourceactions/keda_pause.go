@@ -335,7 +335,7 @@ func kedaPauseWarnings(key ActionKey, live *unstructured.Unstructured, pause hea
 		}
 	}
 	if warnsStaleKEDAPause(key, pause) {
-		check := "its HPA is gone"
+		check := "its HPA is gone from Related Resources"
 		if key.Kind == "ScaledJob" {
 			check = "no new Jobs start"
 		}
