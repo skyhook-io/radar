@@ -7,6 +7,7 @@ let installMethod = 'direct'
 let manualUpdate: 'appimage' | 'package' | 'download' | undefined
 let applied = false
 let updateAvailable = true
+let latestVersion: string | undefined = '1.3.0'
 let checkError: string | undefined
 let updateStatus: { state: string; version?: string } | undefined
 
@@ -15,7 +16,7 @@ vi.mock('../../api/client', () => ({
   useVersionCheck: () => ({
     data: {
       currentVersion: '1.2.3',
-      latestVersion: '1.3.0',
+      latestVersion,
       updateAvailable,
       error: checkError,
       installMethod,
@@ -50,6 +51,7 @@ describe('UpdateNotification', () => {
     manualUpdate = undefined
     applied = false
     updateAvailable = true
+    latestVersion = '1.3.0'
     checkError = undefined
     updateStatus = undefined
   })
@@ -101,8 +103,12 @@ describe('UpdateNotification', () => {
     expect(renderNotification()).toBe('')
     checkError = 'GitHub API returned 500'
     expect(renderNotification()).toContain('Restart Now')
-    updateStatus = { state: 'error', version: '1.3.0' }
-    expect(renderNotification()).toContain('Retry')
+    // It failed before a release was picked.
+    latestVersion = undefined
+    updateStatus = { state: 'error' }
+    const html = renderNotification()
+    expect(html).toContain('Retry')
+    expect(html).not.toContain('is available')
   })
 
   it('keeps naming the downloaded version while Radar restarts', () => {

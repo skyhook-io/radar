@@ -163,6 +163,19 @@ func TestDesktopCheckFailsWhenReleasesCannotBeListed(t *testing.T) {
 	if got.UpdateAvail || got.LatestVersion != "" || !strings.Contains(got.Error, "request limit") {
 		t.Errorf("got %+v, want an error naming the request limit and no offer", got)
 	}
+	if release, _, err := FetchDesktopUpdate(context.Background()); err == nil || !strings.Contains(err.Error(), "request limit") {
+		t.Errorf("the updater found %+v, %v; want the request limit error", release, err)
+	}
+}
+
+func TestDesktopFilesPublishedAfterALateRelayAnswer(t *testing.T) {
+	gh := &fakeGitHub{latest: cliRelease("v1.24.2"), list: []*githubRelease{fullRelease("v1.24.2"), fullRelease("v1.24.1")}}
+	gh.start(t, "1.24.1", "darwin", "arm64", "")
+
+	got := CheckForUpdate(context.Background())
+	if !got.UpdateAvail || got.LatestVersion != "1.24.2" || got.PendingVersion != "" {
+		t.Errorf("got %+v, want 1.24.2 offered and nothing pending", got)
+	}
 }
 
 func TestOtherInstallMethodsIgnoreDesktopFiles(t *testing.T) {

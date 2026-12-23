@@ -418,7 +418,7 @@ func fetchLatestRelease(ctx context.Context, options checkOptions) *UpdateInfo {
 			log.Printf("[version] %s", result.Error)
 			return result
 		}
-		if latest != &release {
+		if latest == nil || latest.TagName != release.TagName {
 			result.PendingVersion = strings.TrimPrefix(release.TagName, "v")
 		}
 		if latest == nil {

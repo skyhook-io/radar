@@ -199,8 +199,8 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   // floating action prompt they may not be able to act on.
   // A download in hand, or its error, stays on screen when a later check fails.
   // A check that succeeds and offers nothing means the release was withdrawn.
-  const downloadVersion = effectiveState !== 'idle' ? updateStatus?.version : undefined
-  const available = (!!versionInfo?.updateAvailable || (!!downloadVersion && !!versionInfo?.error)) && deploymentMode !== undefined && deploymentMode !== 'cloud'
+  const updating = effectiveState !== 'idle'
+  const available = (!!versionInfo?.updateAvailable || (updating && !!versionInfo?.error)) && deploymentMode !== undefined && deploymentMode !== 'cloud'
   const show = available && deploymentMode !== 'in-cluster' && (inSettings ? expanded : !dismissed && !launchHoldsCorner && !usagePromptShowing)
   // Presence outlives `show` by the menu exit so a dismiss fades the chip out
   // instead of snapping it away; the enter runs the same transition in reverse.
@@ -212,7 +212,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
 
   // A newer release can become installable between the offer and the click, so
   // once the download has picked one, name that.
-  const targetVersion = downloadVersion || versionInfo.latestVersion
+  const targetVersion = (updating && updateStatus?.version) || versionInfo.latestVersion
 
   const panel = shouldRender && (
     <div
@@ -236,7 +236,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
             <UpdateTitle state={effectiveState} />
           </h4>
           <p className="text-xs text-theme-text-secondary mt-1">
-            Radar {targetVersion} is available.{' '}
+            {targetVersion && <>Radar {targetVersion} is available.{' '}</>}
             {!inSettings && <>You're on {versionInfo.currentVersion}.</>}
           </p>
 
