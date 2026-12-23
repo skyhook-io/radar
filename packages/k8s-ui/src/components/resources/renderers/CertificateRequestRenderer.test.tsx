@@ -26,6 +26,13 @@ describe('CertificateRequest readiness', () => {
   })
 })
 
+it('reads an invalid request as failed even while Ready says Pending', () => {
+  const data = request('Pending')
+  data.status.conditions!.push({ type: 'InvalidRequest', status: 'True', reason: 'Invalid', message: 'usages differ' })
+  expect(getCertificateRequestStatus(data)).toMatchObject({ text: 'Invalid', level: 'unhealthy' })
+  expect(renderToString(<CertificateRequestRenderer data={data} />)).toContain('status-red')
+})
+
 it('shows an Order issuer without a kind as an Issuer', () => {
   const html = renderToString(<OrderRenderer data={{ metadata: { name: 'o' }, spec: { issuerRef: { name: 'le' } }, status: { state: 'pending' } }} />)
   expect(html).toContain('>Issuer<')

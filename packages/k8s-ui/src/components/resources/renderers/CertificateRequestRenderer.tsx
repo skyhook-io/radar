@@ -22,8 +22,9 @@ export function CertificateRequestRenderer({ data }: CertificateRequestRendererP
   const operationalIssuesShown = useOperationalIssuesShown()
   const isApproved = approvedCond?.status === 'True'
   const isDenied = deniedCond?.status === 'True'
+  const isInvalid = conditions.some((c: any) => c.type === 'InvalidRequest' && c.status === 'True')
   // Issuance in progress, not a failure.
-  const isPending = !isReady && !isDenied && (readyCond?.status !== 'False' || readyCond.reason === 'Pending')
+  const isPending = !isReady && !isDenied && !isInvalid && (readyCond?.status !== 'False' || readyCond.reason === 'Pending')
   const isNotReady = readyCond?.status === 'False' && !isPending
 
   const ownerCertificate = ownerRefs.find((ref: any) => ref.kind === 'Certificate')

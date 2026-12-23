@@ -62,8 +62,10 @@ func detectCertificateIssues(p Provider, f Filters, gvr schema.GroupVersionResou
 				issue.Reason = ReasonCertificateIssuanceFailed
 			}
 			// Any other reason, such as an expired or mismatched certificate, is
-			// its own fact and stays in front of why the new one isn't here.
-			if condition.Reason != "DoesNotExist" && condition.Message != "" {
+			// its own fact and stays in front of why the new one isn't here. So
+			// does the note that the status is from an earlier spec.
+			stale := condition.ObservedGeneration > 0 && condition.ObservedGeneration < u.GetGeneration()
+			if (condition.Reason != "DoesNotExist" || stale) && condition.Message != "" {
 				why.Message = withReport(condition.Message, "") + " " + why.Message
 			}
 			issue.Message, issue.MessageSource = why.Message+failedAttemptsNote(u, why), issuesapi.MessageSourceRadar
@@ -76,6 +78,9 @@ func detectCertificateIssues(p Provider, f Filters, gvr schema.GroupVersionResou
 }
 
 func firstIssuanceInProgress(u *unstructured.Unstructured, ready conditions.FalseCondition, now time.Time) bool {
+	if ready.Reason != "DoesNotExist" {
+		return false
+	}
 	if _, issued, _ := unstructured.NestedInt64(u.Object, "status", "revision"); issued || failedIssuanceAttempts(u) > 0 {
 		return false
 	}
@@ -127,7 +132,8 @@ func linkIssuanceAttempt(issue *Issue, why issuanceExplanation) {
 // foldCertificateRequests drops the Issue of a failed CertificateRequest when
 // its Certificate's Issue already tells that failure. The request's own page
 // still shows the Certificate's Issue, through AffectedRefs. It runs once
-// access is applied: a caller who can't see the Certificate keeps the request's.
+// access is applied and refs are redacted: a caller who can't see the
+// Certificate, or its link to the request, keeps the request's.
 func foldCertificateRequests(in []Issue) []Issue {
 	told := map[string]bool{}
 	for _, issue := range in {
@@ -206,10 +212,7 @@ func detectCertificateRenewalFailure(gvr schema.GroupVersionResource, u *unstruc
 	message := fmt.Sprintf("Certificate renewal failed (%d consecutive failed issuance %s; last failure %s ago, %s). %s", attempts, attemptLabel, timeutil.FormatAgeShort(now.Sub(failed)), failed.UTC().Format(time.RFC3339), validity)
 	var why issuanceExplanation
 	if chain != nil {
-		// Without a request to read, the Issuing message below says as much.
-		if found, ok := chain.explain(u); ok && len(found.Attempt) > 0 {
-			why = found
-		}
+		why, _ = chain.explain(u)
 	}
 	if issuing == "True" {
 		message += " A retry is in progress; renewal has not yet succeeded."

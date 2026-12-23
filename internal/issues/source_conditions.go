@@ -63,6 +63,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		"Backup":                wantVeleroRejections,
 		"Restore":               wantVeleroRejections,
 	}
+	// A Certificate's issue covers its request, order and challenges, and
+	// matches a filter on their kinds.
+	wantCertificateAttempt := wantKind["certificaterequest"] || wantKind["order"] || wantKind["challenge"]
 	var out []Issue
 	for _, gvr := range gvrs {
 		kind := p.KindForGVR(gvr)
@@ -79,7 +82,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		// "Pod"/"pod" and CRD-typed "MyResource"/"myresource" both
 		// compare equal.
 		kagentImpactInput := gvr.Group == kagent.Group && wantKind["agent"] && (kind == kagent.KindModelConfig || kind == kagent.KindRemoteMCPServer)
-		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput {
+		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput && !(wantCertificateAttempt && gvr.Group == configrefs.CertManagerGroup && kind == "Certificate") {
 			continue
 		}
 		clusterScoped, _, _ := classifyDynamicScope(p, gvr, kind)

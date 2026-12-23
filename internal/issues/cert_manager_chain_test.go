@@ -45,8 +45,8 @@ func certObject(gvr schema.GroupVersionResource, kind, name, uid string, owner *
 	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": gvr.GroupVersion().String(), "kind": kind, "metadata": meta, "spec": spec, "status": status}}
 }
 
-// certChain is one Certificate and what stands behind it. Its zero options are
-// a first issuance that started an hour ago and is waiting on a ClusterIssuer.
+// certChain is one Certificate and what stands behind it, starting from a
+// first issuance through a ready ClusterIssuer.
 type certChain struct {
 	cert                                           *unstructured.Unstructured
 	requests, issuers, clusterIssuers, orders, chs []*unstructured.Unstructured
@@ -60,9 +60,13 @@ func issuerSpec(kind string) map[string]any {
 	return map[string]any{"issuerRef": ref}
 }
 
+func readyIssuer() *unstructured.Unstructured {
+	return certObject(clusterIssuerGVR, "ClusterIssuer", "le", "ci", nil, map[string]any{}, nil, certCondition{typ: "Ready", status: "True"})
+}
+
 func newCertChain(issuing string, since time.Duration) *certChain {
 	at := time.Now().Add(-since)
-	return &certChain{cert: certObject(certGVR, "Certificate", "web", "cert-uid", nil, issuerSpec("ClusterIssuer"), nil,
+	return &certChain{clusterIssuers: []*unstructured.Unstructured{readyIssuer()}, cert: certObject(certGVR, "Certificate", "web", "cert-uid", nil, issuerSpec("ClusterIssuer"), nil,
 		certCondition{"Ready", "False", "DoesNotExist", "Issuing certificate as Secret does not exist", at},
 		certCondition{"Issuing", issuing, "DoesNotExist", "Issuing certificate as Secret does not exist", at})}
 }
@@ -148,6 +152,7 @@ func TestCertificateIssueNamesWhereIssuanceStopped(t *testing.T) {
 		not     []string
 	}{
 		{name: "issuer missing", issuing: "True", build: func(c *certChain) {
+			c.clusterIssuers = nil
 			c.request("web-1", "1", nil, approvedRequest, pendingRequest)
 		}, reason: ReasonCertificateIssuanceWaiting, blocker: "CertificateRequest/web-1", want: []string{`ClusterIssuer "le" doesn't exist`}, action: `Create ClusterIssuer "le"`},
 		{name: "issuer not ready", issuing: "True", build: func(c *certChain) {
@@ -181,11 +186,11 @@ func TestCertificateIssueNamesWhereIssuanceStopped(t *testing.T) {
 			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
 			c.challenge(o, "ch-a", "a.example.com", "pending", "", true)
 			c.challenge(o, "ch-b", "b.example.com", "pending", "no such host", true)
-		}, reason: ReasonCertificateIssuanceWaiting, blocker: "Challenge/ch-b", want: []string{"you control b.example.com hasn't passed yet: no such host.", "1 other domain check"}},
+		}, reason: ReasonCertificateIssuanceWaiting, blocker: "Challenge/ch-b", want: []string{"The domain check for b.example.com hasn't passed yet: no such host.", "1 other domain check"}},
 		{name: "challenge not set up", issuing: "True", build: func(c *certChain) {
 			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
 			c.challenge(o, "ch-a", "a.example.com", "pending", "no ingress class", false)
-		}, reason: ReasonCertificateIssuanceWaiting, blocker: "Challenge/ch-a", want: []string{"couldn't set up the HTTP-01 check", "no ingress class"}},
+		}, reason: ReasonCertificateIssuanceWaiting, blocker: "Challenge/ch-a", want: []string{"couldn't set up the HTTP-01 domain check for a.example.com", "no ingress class"}},
 		{name: "challenges unreadable", issuing: "True", denied: []string{"challenges"}, build: func(c *certChain) {
 			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
 			c.challenge(o, "ch-a", "a.example.com", "pending", "no such host", true)
@@ -196,9 +201,29 @@ func TestCertificateIssueNamesWhereIssuanceStopped(t *testing.T) {
 		{name: "valid order, request still failed", issuing: "False", build: func(c *certChain) {
 			c.order(c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "False", reason: "Failed", message: "bad chain"}), "valid", "")
 		}, reason: ReasonCertificateIssuanceFailed, blocker: "CertificateRequest/web-1", want: []string{"bad chain"}},
+		{name: "order finalizing without challenges", issuing: "True", denied: []string{"challenges"}, build: func(c *certChain) {
+			c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "ready", "")
+		}, reason: ReasonCertificateIssuanceWaiting, blocker: "Order/web-1-order", want: []string{"domain checks passed"}, not: []string{"access to Challenges"}},
+		{name: "signed, not accepted", issuing: "False", build: func(c *certChain) {
+			c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "True", reason: "Issued"})
+			c.cert.Object["status"].(map[string]any)["conditions"].([]any)[1].(map[string]any)["message"] = "issuer returned an expired certificate"
+		}, reason: ReasonCertificateIssuanceFailed, want: []string{"didn't accept it: issuer returned an expired certificate."}},
+		{name: "signed, not stored", issuing: "True", build: func(c *certChain) {
+			c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "True", reason: "Issued"})
+		}, reason: ReasonCertificateIssuanceWaiting, want: []string{"hasn't stored it"}},
+		{name: "order retrying", issuing: "True", build: func(c *certChain) {
+			c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "429 rate limited")
+		}, reason: ReasonCertificateIssuanceWaiting, blocker: "Order/web-1-order", want: []string{"429 rate limited"}},
+		{name: "issuer broken during an order", issuing: "True", build: func(c *certChain) {
+			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
+			c.challenge(o, "ch-a", "a.example.com", "pending", "no such host", true)
+			c.clusterIssuers = nil
+		}, reason: ReasonCertificateIssuanceWaiting, blocker: "CertificateRequest/web-1", want: []string{`ClusterIssuer "le" doesn't exist`}},
+		{name: "external issuer reports an error", issuing: "True", build: func(c *certChain) {
+			c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "False", reason: "SigningError", message: "HSM offline"})
+		}, reason: ReasonCertificateIssuanceFailed, blocker: "CertificateRequest/web-1", want: []string{"HSM offline"}},
 		{name: "waiting for approval", issuing: "True", build: func(c *certChain) {
 			c.request("web-1", "1", nil)
-			c.clusterIssuers = []*unstructured.Unstructured{certObject(clusterIssuerGVR, "ClusterIssuer", "le", "ci", nil, map[string]any{}, nil, certCondition{typ: "Ready", status: "True"})}
 		}, reason: ReasonCertificateIssuanceWaiting, blocker: "CertificateRequest/web-1", want: []string{"waiting for approval"}},
 		{name: "requests unreadable, failed", issuing: "False", denied: []string{"certificaterequests"}, build: func(c *certChain) {
 			c.request("web-1", "1", nil, certCondition{typ: "Ready", status: "False", reason: "Failed", message: "vault said no"})
@@ -320,6 +345,20 @@ func TestFailedCertificateRequestFoldsIntoItsCertificate(t *testing.T) {
 	related := RelatedIssues(c.provider(), RelatedIssueOptions{Namespaces: f.Namespaces, CanReadEvidence: f.CanReadEvidence, CanReadRelated: func(Ref) bool { return true }}, "cert-manager.io", "CertificateRequest", "shop", "web-1")
 	if len(related) != 1 || related[0].Kind != "Certificate" {
 		t.Fatalf("the request's page lost its failure: %+v", related)
+	}
+
+	for kind, want := range map[string]int{"CertificateRequest": 2, "Order": 0, "Certificate": 1} {
+		only := certFilters()
+		only.Kinds = []string{kind}
+		got := Compose(c.provider(), only)
+		if len(got) != want {
+			t.Fatalf("kind=%s: want %d, got %+v", kind, want, got)
+		}
+		for _, i := range got {
+			if i.Name == "web-1" {
+				t.Fatalf("kind=%s brought back the folded request: %+v", kind, got)
+			}
+		}
 	}
 
 	hidden := certFilters()

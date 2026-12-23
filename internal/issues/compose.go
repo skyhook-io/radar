@@ -205,8 +205,8 @@ func ComposeWithStats(p Provider, f Filters) ([]Issue, ComposeStats) {
 	out = applySubjectAccess(out, f.CanReadSubject)
 	out = applyOwnerAccess(out, f)
 	out = applyEvidenceAccess(out, f.CanReadEvidence, f.AllowUnfilteredEvidence, f.OnEvidenceWithheld)
-	out = foldCertificateRequests(out)
 	out = redactUnreadableRelatedRefs(out, f.CanReadRelated)
+	out = foldCertificateRequests(out)
 	out = dedupePodSchedulingOverProblem(out)
 	// Same-resource structural-root → symptom: fold a pod's runtime symptom into
 	// the dangling-ref that caused it, and an autoscaler's condition into its
