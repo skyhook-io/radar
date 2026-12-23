@@ -3,10 +3,12 @@ package hpadiag
 import (
 	"fmt"
 	"math"
+	"strconv"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	resourcehelper "k8s.io/component-helpers/resource"
 
 	"github.com/skyhook-io/radar/pkg/rightsizing"
 )
@@ -78,18 +80,13 @@ func ApplyPodTemplate(d *Diagnosis, hpa *autoscalingv2.HorizontalPodAutoscaler, 
 			perPod = target.AverageValue
 			perPodText = perPod.String()
 		case target.Type == autoscalingv2.UtilizationMetricType && target.AverageUtilization != nil && request != nil && !request.IsZero():
-			milli := request.MilliValue() * int64(*target.AverageUtilization) / 100
-			perPod = resource.NewMilliQuantity(milli, request.Format)
-			perPodText = perPod.String()
-			if name == corev1.ResourceMemory {
-				// A share of a binary quantity is rarely whole: 80% of 1Gi would print as 858993459200m.
-				perPodText = rightsizing.FormatObservedValue(perPod.AsApproximateFloat64(), "memory")
-			}
+			perPod = shareOf(*request, *target.AverageUtilization)
+			perPodText = formatShare(*perPod, name)
 		}
 		if perPod != nil {
 			sizing.TargetPerPod = perPodText
 			if request != nil && !request.IsZero() {
-				sizing.RequestMultiple = math.Round(float64(perPod.MilliValue())/float64(request.MilliValue())*100) / 100
+				sizing.RequestMultiple = math.Round(perPod.AsApproximateFloat64()/request.AsApproximateFloat64()*100) / 100
 			}
 			if limit != nil && perPod.Cmp(*limit) >= 0 {
 				sizing.AboveLimit = true
@@ -104,6 +101,29 @@ func ApplyPodTemplate(d *Diagnosis, hpa *autoscalingv2.HorizontalPodAutoscaler, 
 			d.Metrics[i].Sizing = sizing
 		}
 	}
+}
+
+// shareOf is percent of q, exactly: integer arithmetic on milli-units drops
+// fractions of small CPU requests and overflows on large memory ones.
+func shareOf(q resource.Quantity, percent int32) *resource.Quantity {
+	share := resource.NewScaledQuantity(int64(percent), -2).AsDec()
+	share.Mul(share, q.AsDec())
+	return resource.NewDecimalQuantity(*share, q.Format)
+}
+
+// formatShare writes a share of a request the way people write requests. The
+// exact quantity seldom is one: 80% of 1Gi is 858993459200m.
+func formatShare(q resource.Quantity, name corev1.ResourceName) string {
+	v := q.AsApproximateFloat64()
+	switch {
+	case name == corev1.ResourceMemory && v < 1<<20:
+		return fmt.Sprintf("%.0fKi", v/(1<<10))
+	case name == corev1.ResourceMemory:
+		return rightsizing.FormatObservedValue(v, "memory")
+	case name == corev1.ResourceCPU:
+		return strconv.FormatFloat(math.Round(v*10000)/10, 'f', -1, 64) + "m"
+	}
+	return q.String()
 }
 
 // podResourceSums: the request and limit of one container, or their sums over
@@ -152,18 +172,30 @@ func podResourceSums(pod *corev1.PodSpec, name corev1.ResourceName, container st
 	}
 	podLimit, hasPodLimit := pod.Resources.Limits[name]
 	hasPodLimit = hasPodLimit && !podLimit.IsZero()
-	// Kubernetes defaults an unset pod-level request to what the containers
-	// request, or to the pod-level limit when none of them requests any.
 	if q, ok := pod.Resources.Requests[name]; ok {
 		request = &q
-	} else if withRequest > 0 {
-		request = &req
 	} else if hasPodLimit {
-		request = &podLimit
+		request = defaultedPodRequest(pod, name, podLimit)
 	}
 	// Containers stay capped by their own limits, so the lower cap applies.
 	if hasPodLimit && (limit == nil || podLimit.Cmp(*limit) < 0) {
 		limit = &podLimit
 	}
 	return request, limit, limitPartial && limit == nil
+}
+
+// defaultedPodRequest is the pod-level request Kubernetes fills in for a pod
+// that sets only a pod-level limit: what its containers request together, init
+// containers included, or the limit when none of them requests any.
+func defaultedPodRequest(spec *corev1.PodSpec, name corev1.ResourceName, podLimit resource.Quantity) *resource.Quantity {
+	pod := &corev1.Pod{Spec: *spec.DeepCopy()}
+	for _, containers := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
+		for i := range containers {
+			containers[i].Resources.Requests = rightsizing.EffectiveContainerRequests(containers[i].Resources)
+		}
+	}
+	if q, ok := resourcehelper.AggregateContainerRequests(pod, resourcehelper.PodResourcesOptions{})[name]; ok {
+		return &q
+	}
+	return &podLimit
 }

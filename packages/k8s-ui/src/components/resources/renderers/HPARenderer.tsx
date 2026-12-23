@@ -235,8 +235,11 @@ function HPABehaviorSection({ behavior }: { behavior?: any }) {
       <span>
         {!behavior ? UNSET_BEHAVIOR[direction] : formatPolicies(set.policies?.length ? set.policies : defaults.policies, set.selectPolicy)}
         {!set.policies?.length && <Defaulted />}
-        {' · '}stabilization window {window > 0 ? seconds(window) : 'none'}
-        {set.stabilizationWindowSeconds === undefined && <Defaulted by={direction === 'scaleDown' ? 'controller' : undefined} />}
+        {/* Without spec.behavior one window covers both directions; it is shown on scale-down. */}
+        {(behavior || direction === 'scaleDown') && <>
+          {' · '}stabilization window {window > 0 ? seconds(window) : 'none'}
+          {set.stabilizationWindowSeconds === undefined && <Defaulted by={direction === 'scaleDown' ? 'controller' : undefined} />}
+        </>}
         {/* Unset tolerance means the controller's own setting, which Radar can't read. */}
         {set.tolerance !== undefined && <> · tolerance {formatTolerance(set.tolerance)}</>}
       </span>
@@ -252,7 +255,9 @@ function HPABehaviorSection({ behavior }: { behavior?: any }) {
         {row('scaleDown')}
       </PropertyList>
       <div className="mt-1 text-xs text-theme-text-tertiary">
-        Within its window, scaling down follows the highest recent recommendation and scaling up the lowest.
+        {behavior
+          ? 'Within its window, scaling down follows the highest recent recommendation and scaling up the lowest.'
+          : 'Each check follows the highest recommendation from its window, up or down: after a spike, replicas can keep rising, and drop only once the spike is older than the window.'}
         {controllerWindow && ' This HPA sets no scale-down window, so the cluster\'s HPA controller decides it: 5m unless changed there.'}
       </div>
     </Section>

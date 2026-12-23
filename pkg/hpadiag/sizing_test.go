@@ -1,6 +1,7 @@
 package hpadiag
 
 import (
+	"fmt"
 	"testing"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -128,22 +129,34 @@ func TestApplyPodTemplateKeepsMultiplesNearOne(t *testing.T) {
 	}
 }
 
-func TestApplyPodTemplateMemoryUtilizationIsReadable(t *testing.T) {
-	u := int32(80)
-	hpa := &autoscalingv2.HorizontalPodAutoscaler{Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
-		MaxReplicas: 4,
-		Metrics: []autoscalingv2.MetricSpec{{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{
-			Name: corev1.ResourceMemory, Target: autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: &u},
-		}}},
-	}}
-	pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
-		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("819Mi")},
-	}}}}
-	got := sized(hpa, pod).Metrics[0].Sizing
-	// 80% of 1Gi is 819.2Mi: the comparison uses the exact value, not the rounded text.
-	if got == nil || got.TargetPerPod != "819Mi" || got.RequestMultiple != 0.8 || !got.AboveLimit {
-		t.Fatalf("sizing = %+v", got)
+func TestApplyPodTemplateUtilizationTargets(t *testing.T) {
+	for _, tt := range []struct {
+		name           corev1.ResourceName
+		percent        int32
+		request, limit string
+		target         string
+		multiple       float64
+		aboveLimit     bool
+	}{
+		// 819.2Mi: the comparison uses the exact value, not the rounded text.
+		{corev1.ResourceMemory, 80, "1Gi", "819Mi", "819Mi", 0.8, true},
+		{corev1.ResourceMemory, 80, "512Ki", "400Ki", "410Ki", 0.8, true},
+		{corev1.ResourceMemory, 1000000, "16Gi", "16Gi", "160000.00Gi", 10000, true},
+		{corev1.ResourceCPU, 50, "15m", "7m", "7.5m", 0.5, true},
+		{corev1.ResourceCPU, 600, "200m", "2", "1200m", 6, false},
+	} {
+		t.Run(fmt.Sprintf("%d%% of %s", tt.percent, tt.request), func(t *testing.T) {
+			hpa := cpuHPA(autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: &tt.percent})
+			hpa.Spec.Metrics[0].Resource.Name = tt.name
+			pod := &corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{tt.name: resource.MustParse(tt.request)},
+				Limits:   corev1.ResourceList{tt.name: resource.MustParse(tt.limit)},
+			}}}}
+			got := sized(hpa, pod).Metrics[0].Sizing
+			if got == nil || got.TargetPerPod != tt.target || got.RequestMultiple != tt.multiple || got.AboveLimit != tt.aboveLimit {
+				t.Fatalf("sizing = %+v", got)
+			}
+		})
 	}
 }
 
@@ -165,6 +178,8 @@ func TestApplyPodTemplatePodLevelDefaults(t *testing.T) {
 	}{
 		{"request falls back to the pod limit", &corev1.PodSpec{Containers: []corev1.Container{container("app", "", "")}, Resources: podLimit("1")}, "1", "1"},
 		{"request falls back to what containers request", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", ""), container("log", "", "")}, Resources: podLimit("1")}, "200m", "1"},
+		{"the largest init container counts", &corev1.PodSpec{InitContainers: []corev1.Container{container("init", "500m", "")}, Containers: []corev1.Container{container("app", "200m", "")}, Resources: podLimit("1")}, "500m", "1"},
+		{"a pod limit on another resource changes nothing", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", "1"), container("log", "", "1")}, Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}}, "1200m", "2"},
 		{"lower container limits still cap", &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "500m")}, Resources: podLimit("2")}, "100m", "500m"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

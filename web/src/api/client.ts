@@ -9,7 +9,7 @@ import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import type { ReadGap, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
-import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
+import { kindToPlural, knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
 import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, radarCapabilityCopy, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
@@ -3442,6 +3442,21 @@ export function refetchOnResourceEvents(
   if (!isNotFoundError(query.state.error)) return true;
   const [, , namespace, name] = query.queryKey;
   return namedObjects.has(resourceEventKey(kind, String(namespace ?? ""), String(name ?? "")));
+}
+
+/**
+ * Whether a ['resource', …] query holds an autoscaler whose scale target is in
+ * the batch: an HPA's diagnosis compares its metrics with the target's pod
+ * template, so an edit to the target alone changes the answer.
+ */
+export function scalesChangedObject(
+  query: { queryKey: readonly unknown[]; state: { data: unknown } },
+  changedObjects: ReadonlySet<string>,
+): boolean {
+  const data = query.state.data as { resource?: { spec?: { scaleTargetRef?: { kind?: string; name?: string } } } } | undefined;
+  const target = data?.resource?.spec?.scaleTargetRef;
+  if (!target?.kind || !target.name) return false;
+  return changedObjects.has(resourceEventKey(kindToPlural(target.kind), String(query.queryKey[2] ?? ""), target.name));
 }
 
 // The query behind useResource, for callers that read several resources at

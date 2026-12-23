@@ -136,10 +136,13 @@ describe('HPARenderer', () => {
 
   it('describes the rule the controller applies without spec.behavior, not the policies it would default', () => {
     const html = withBehavior(undefined)
-    expect(html).toContain('up to double the replicas, or up to 4 if that is more (Kubernetes default) · stabilization window none (Kubernetes default)')
+    expect(html).toContain('up to double the replicas, or up to 4 if that is more (Kubernetes default)')
     expect(html).toContain('No rate limit (Kubernetes default) · stabilization window 5m (controller default)')
     expect(html).toContain('5m unless changed there')
     expect(html).not.toContain('per 15s')
+    expect(html).not.toContain('window none')
+    expect(html).toContain('follows the highest recommendation from its window, up or down')
+    expect(html).not.toContain('scaling up the lowest')
   })
 
   it('labels what the API server and the controller fill in when behavior is set in part', () => {
@@ -161,8 +164,9 @@ describe('HPARenderer', () => {
     expect(under).toContain('Target 1200m per pod ≈ 12× the request')
     expect(under).not.toContain('at or above the limit')
     expect(sized({ request: '100m', limit: '1', targetPerPod: '1200m', requestMultiple: 12, aboveLimit: true })).toContain('target at or above the limit')
-    const container = sized({ container: 'app', request: '100m', limitPartial: true, targetPerPod: '103m', requestMultiple: 1.03 })
-    expect(container).toContain('Container app in the pod template: request 100m · limit not set on every container')
+    const container = sized({ container: 'app', request: '100m', targetPerPod: '103m', requestMultiple: 1.03 })
+    expect(container).toContain('Container app in the pod template: request 100m · limit none')
     expect(container).toContain('Target 103m per container ≈ 1.03× the request')
+    expect(sized({ limitPartial: true })).toContain('Pod template: request not set on every container · limit not set on every container')
   })
 })

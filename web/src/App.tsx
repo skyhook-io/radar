@@ -66,7 +66,7 @@ import { useNudgeVisible } from './components/nudges/activeNudges'
 import type { DiagnosticsFocus } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
-import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
+import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, scalesChangedObject, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities, useRadarFeature } from './api/client'
 import { useGPUSidebarDiscovery } from './api/gpus'
 import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
 import { buildAuditSeverityMap } from './utils/auditBadges'
@@ -1403,6 +1403,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             predicate: (q) => refetchOnResourceEvents(q, k, f.changedObjects),
           })
         }
+        queryClient.invalidateQueries({
+          queryKey: ['resource'],
+          predicate: (q) => scalesChangedObject(q, f.changedObjects),
+        })
         for (const k of f.structuralKinds) {
           queryClient.invalidateQueries({ queryKey: ['resources', k] }) // list membership changed
         }
