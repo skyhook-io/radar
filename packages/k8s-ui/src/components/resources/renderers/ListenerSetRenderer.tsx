@@ -40,7 +40,9 @@ export function ListenerSetRenderer({ data, onNavigate }: ListenerSetRendererPro
         <AlertBanner variant="error" title="ListenerSet Not Accepted" message={reported(accepted, 'The controller has not accepted this ListenerSet.')}>
           {accepted.reason === 'NotAllowed' && (
             <p className="mt-1 text-xs text-theme-text-secondary">
-              The Gateway decides this, and by default it allows none. To allow this set, change <code>spec.allowedListeners.namespaces.from</code> on the Gateway to Same, All or Selector.
+              Unless the message gives another cause, check <code>spec.allowedListeners</code> on the Gateway. Without it, no ListenerSet is allowed. {gateway?.namespace === namespace
+                ? <>Setting <code>namespaces.from</code> to Same or All allows this one.</>
+                : <>This one is in another namespace than the Gateway, so <code>namespaces.from</code> must be All, or Selector with a selector that matches the labels of namespace {namespace}.</>}
             </p>
           )}
         </AlertBanner>

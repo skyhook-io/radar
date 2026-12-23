@@ -74,7 +74,8 @@ describe('ListenerSet page', () => {
   const accepted = cond('Accepted', 'True')
 
   it.each([
-    ['refused', set([cond('Accepted', 'False', 'NotAllowed', 'not allowed by Gateway'), cond('Programmed', 'False', 'NotAllowed')], [deadStatus]), 0, ['NotAllowed: not allowed by Gateway', 'To allow this set, change spec.allowedListeners.namespaces.from on the Gateway to Same, All or Selector.']],
+    ['refused, in another namespace than the Gateway', set([cond('Accepted', 'False', 'NotAllowed', 'not allowed by Gateway'), cond('Programmed', 'False', 'NotAllowed')], [deadStatus]), 0, ['NotAllowed: not allowed by Gateway', 'must be All, or Selector with a selector that matches the labels of namespace shop.']],
+    ['refused, in the namespace of the Gateway', set([cond('Accepted', 'False', 'NotAllowed')], [], { namespace: 'edge' }), 0, ['Without it, no ListenerSet is allowed. Setting namespaces.from to Same or All allows this one.']],
     ['refused because of its listeners, with the failing one named', set([cond('Accepted', 'False', 'ListenersNotValid', 'No valid listeners'), cond('Programmed', 'False', 'ListenersNotValid')], [deadStatus]), 2, ['https: InvalidCertificateRef']],
     ['waiting', set([cond('Accepted', 'Unknown', 'Pending'), cond('Programmed', 'Unknown', 'Pending')]), 1, ['Open the Gateway: if it is missing, waiting too or not working, start there and check its GatewayClass.']],
     ['without any status', set(undefined), 1, []],

@@ -99,7 +99,7 @@ function PolicyBanner({ data }: { data: any }) {
       <AlertBanner
         variant="unknown"
         title="No Status Reported"
-        message="No controller has reported on this policy. Controllers usually report once a route sends traffic to one of its targets, so check that a route uses the target and that the target's name and port are right."
+        message="No controller has reported on this policy. Controllers usually report once a route uses one of its targets as a backend. Check that a route does, and that the target's name and port are right. If they are, the controller may not support BackendTLSPolicy for that route."
       />
     )
   }

@@ -1105,7 +1105,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   backendtlspolicies: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
-    { key: 'status', label: 'Status', width: 'w-32', sizing: 'fit', tooltip: 'What controllers report across every Gateway using the policy. Accepted = they took the settings; the TLS connection has not been tested. Not reported = no controller has reported; they usually do once a route sends traffic to a target.' },
+    { key: 'status', label: 'Status', width: 'w-32', sizing: 'fit', tooltip: 'What controllers report across every Gateway using the policy. Accepted = they took the settings; the TLS connection has not been tested. Not reported = no controller has reported; they usually do once a route uses a target as a backend.' },
     { key: 'targets', label: 'Targets', width: 'w-48', sizing: 'grow', tooltip: 'What the policy applies to, with the Service port name when it covers one port' },
     { key: 'hostname', label: 'Server Name', width: 'w-48', sizing: 'grow', tooltip: 'The TLS server name the Gateway sends to the backend' },
     { key: 'ca', label: 'Trusted CA', width: 'w-40', sizing: 'fit', tooltip: 'Which certificate authorities the Gateway trusts for these connections' },
