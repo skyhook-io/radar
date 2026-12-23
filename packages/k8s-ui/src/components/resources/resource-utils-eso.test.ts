@@ -5,6 +5,7 @@ import {
   getExternalSecretDataFromSources, getExternalSecretStoreKey, getExternalSecretSyncNoEffectReason,
   getPendingSyncRequest, getSecretStoreProviderKey, getSecretStoreProviderType, getSyncRequestedAt,
 } from './resource-utils-eso'
+import { getCellFilterValue } from './resource-utils'
 
 const syncFixture: { cases: Array<{ name: string; object: any; noEffect: string }> } = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../../internal/resourceactions/testdata/external_secrets_sync.json', import.meta.url)), 'utf8'))
 
@@ -143,5 +144,14 @@ describe('sync requests', () => {
     expect(pending(undefined)).toBe(true)
     expect(pending(undefined, [{ type: 'Ready', status: 'False', reason: 'SecretSyncedError' }])).toBe(true)
     expect(pending(undefined, [{ type: 'Ready', status: 'True', reason: 'Synced' }])).toBe(false)
+  })
+})
+
+describe('PushSecret status in the table', () => {
+  const status = { conditions: [{ type: 'Ready', status: 'False', reason: 'SourceDeleted' }] }
+
+  it('uses the ESO wording only for the ESO kind', () => {
+    expect(getCellFilterValue({ apiVersion: 'external-secrets.io/v1alpha1', kind: 'PushSecret', status }, 'status', 'pushsecrets')).toBe('Source deleted')
+    expect(getCellFilterValue({ apiVersion: 'other.io/v1', kind: 'PushSecret', status }, 'status', 'pushsecrets')).not.toBe('Source deleted')
   })
 })

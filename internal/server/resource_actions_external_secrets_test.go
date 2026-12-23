@@ -48,7 +48,7 @@ func TestMountedExternalSecretsSync(t *testing.T) {
 		kind, version, resource, path, summary string
 	}{
 		{"ExternalSecret", "v1", "externalsecrets", externalSecretPath, "Request a sync of ExternalSecret shop/db"},
-		{"PushSecret", "v1alpha1", "pushsecrets", pushSecretPath, "Push Secret shop/db to SecretStore aws now. Entries that already exist there are overwritten."},
+		{"PushSecret", "v1alpha1", "pushsecrets", pushSecretPath, "Push Secret shop/db to SecretStore aws now. Entries that already exist there are overwritten, unless the provider refuses entries the operator didn't create."},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			base := "/api/resource-actions/external-secrets.io/" + tc.kind + "/sync"

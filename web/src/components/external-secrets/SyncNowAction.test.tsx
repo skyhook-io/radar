@@ -75,7 +75,7 @@ describe('SyncNowAction', () => {
       if (url.endsWith('/preview')) {
         return Response.json({
           actionId, actionVersion: 1, target, previewedAs: { user: 'alice' },
-          summary: kind === 'PushSecret' ? 'Push Secret shop/db to SecretStore aws now. Entries that already exist there are overwritten.' : 'Request a sync of ExternalSecret shop/db',
+          summary: kind === 'PushSecret' ? 'Push Secret shop/db to SecretStore aws now. Entries that already exist there are overwritten, unless the provider refuses entries the operator didn\'t create.' : 'Request a sync of ExternalSecret shop/db',
           changes: [], facts: {},
           warnings: warnings.map((message) => ({ code: 'generates_new_value', severity: 'warn', message })),
           fromPreview: { digest: `v1:sha256:${'a'.repeat(64)}`, actionVersion: 1, apiVersion: target.apiVersion, preconditions: [{}] },
@@ -118,7 +118,7 @@ describe('SyncNowAction', () => {
     stubFetch('PushSecret')
     await render(object('PushSecret'))
     await click()
-    await vi.waitFor(() => expect(dialog()?.textContent).toContain('Entries that already exist there are overwritten.'))
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain('Entries that already exist there are overwritten, unless the provider refuses entries the operator didn\'t create.'))
     expect(dialog()?.textContent).toContain('Sync PushSecret db')
     expect(calls.some((url) => url.endsWith('/execute'))).toBe(false)
   })
@@ -156,14 +156,23 @@ describe('SyncNowAction', () => {
     expect(button()?.getAttribute('aria-label')).toContain('refreshPolicy is CreatedOnce')
   })
 
-  it('stays available under a ClusterExternalSecret, and says Last Sync may not change', async () => {
-    stubFetch('ExternalSecret')
-    await render(object('ExternalSecret', { metadata: { ownerReferences: [{ apiVersion: 'external-secrets.io/v1', kind: 'ClusterExternalSecret', name: 'shared', controller: true }] } }))
+  it.each([
+    ['ExternalSecret', 'ClusterExternalSecret shared manages this object and removes the request at once. The sync usually still runs, but Last Sync may not change.'],
+    ['PushSecret', 'ClusterPushSecret shared manages this object and removes the request at once, so the operator may push twice.'],
+  ] as const)('stays available on a cluster-managed %s, and says what differs', async (kind, hint) => {
+    stubFetch(kind)
+    await render(object(kind, { metadata: { ownerReferences: [{ apiVersion: 'external-secrets.io/v1', kind: `Cluster${kind}`, name: 'shared', controller: true }] } }))
     await vi.waitFor(() => expect(button()?.disabled).toBe(false))
     await act(async () => { button()!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
-    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-      'ClusterExternalSecret shared manages this object and removes the request at once. The sync usually still runs, but Last Sync may not change.',
-    ))
+    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(hint))
+  })
+
+  it('says nothing about an owner of the same kind from another API group', async () => {
+    stubFetch('PushSecret')
+    await render(object('PushSecret', { metadata: { ownerReferences: [{ apiVersion: 'example.com/v1', kind: 'ClusterPushSecret', name: 'shared', controller: true }] } }))
+    await vi.waitFor(() => expect(button()?.disabled).toBe(false))
+    await act(async () => { button()!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
+    await expect(vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')).not.toBeNull())).rejects.toThrow()
   })
 
   it('keeps a PushSecret with interval 0 available, because it still answers requests', async () => {

@@ -473,8 +473,15 @@ describe('ResourceRendererDispatch — colliding plurals fall through', () => {
     // Velero's BackupRepository joined KNOWN_KINDS when it got a renderer, so
     // it needs the same fall-through as its siblings.
     ['backuprepositories', 'other.io/v1'],
+    ['pushsecrets', 'other.io/v1'],
   ])('renders something for a foreign %s CRD', (kind, apiVersion) => {
     expect(renderCollidingKind(kind, apiVersion)).toContain(COLLISION_PROBE)
+  })
+
+  it('renders the PushSecret page for an external-secrets.io pushsecrets', () => {
+    const html = renderCollidingKind('pushsecrets', 'external-secrets.io/v1alpha1')
+    expect(html).toContain('Source and Destination')
+    expect(html).not.toContain(COLLISION_PROBE)
   })
 
   // A Velero BackupRepository must reach its own renderer, not the generic one.

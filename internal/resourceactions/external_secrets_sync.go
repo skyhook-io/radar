@@ -276,7 +276,7 @@ func describePushSecretSync(live *unstructured.Unstructured, spec map[string]any
 	case secretName != "":
 		source = formatTargetDesc("Secret", namespace, secretName)
 	}
-	existing := "overwritten"
+	existing := "overwritten, unless the provider refuses entries the operator didn't create"
 	if keepsExisting {
 		existing = "not overwritten"
 	}

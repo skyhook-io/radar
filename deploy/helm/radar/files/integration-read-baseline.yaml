@@ -438,6 +438,13 @@ entries:
     reason: "Operational configuration and status; full inline configuration is intentionally readable."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
   - group: "external-secrets.io"
+    resources: ["pushsecrets"]
+    scope: Namespaced
+    collection: "externalSecrets"
+    decision: withhold
+    reason: "spec.data[].metadata, spec.dataTo[].metadata and spec.template are free-form and can contain inline values. Native visibility adds no caller grants."
+    source: "https://github.com/external-secrets/external-secrets/blob/v3.0.0/apis/externalsecrets/v1alpha1/pushsecret_types.go"
+  - group: "external-secrets.io"
     resources: ["clustersecretstores"]
     scope: Cluster
     collection: "externalSecrets"

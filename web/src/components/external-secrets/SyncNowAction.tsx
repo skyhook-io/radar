@@ -14,6 +14,11 @@ import { useCurrentConnectionId } from '../../api/connectionBinding'
 import { checkResourceActionAccess, useResourceActionAdapter } from '../../api/resourceActions'
 import { ACCESS_STALE_MS, radarRefusalCopy } from '../resources/KueueWorkloadActiveAction'
 
+function controllerOf(resource: any, kind: string): { name: string } | undefined {
+  return (resource.metadata?.ownerReferences ?? []).find((owner: any) =>
+    owner.controller && owner.kind === kind && isApiGroup(owner.apiVersion, 'external-secrets.io'))
+}
+
 const SYNC_KINDS = {
   ExternalSecret: {
     actionId: RESOURCE_ACTION_IDS.externalSecretSync,
@@ -27,8 +32,7 @@ const SYNC_KINDS = {
     // operator's status write then loses to that one, and a busy operator may
     // not see the request at all.
     hint: (resource: any): string | null => {
-      const owner = (resource.metadata?.ownerReferences ?? []).find((o: any) =>
-        o.controller && o.kind === 'ClusterExternalSecret' && isApiGroup(o.apiVersion, 'external-secrets.io'))
+      const owner = controllerOf(resource, 'ClusterExternalSecret')
       return owner ? `ClusterExternalSecret ${owner.name} manages this object and removes the request at once. The sync usually still runs, but Last Sync may not change.` : null
     },
   },
@@ -38,7 +42,12 @@ const SYNC_KINDS = {
     fallbackEffect: 'Asks the operator to write to the provider now.',
     autoExecuteIfClean: false,
     noEffectReason: () => null,
-    hint: () => null,
+    // The ClusterPushSecret removes the request at once, and the operator treats
+    // that as one more change to the object.
+    hint: (resource: any): string | null => {
+      const owner = controllerOf(resource, 'ClusterPushSecret')
+      return owner ? `ClusterPushSecret ${owner.name} manages this object and removes the request at once, so the operator may push twice.` : null
+    },
   },
 }
 
