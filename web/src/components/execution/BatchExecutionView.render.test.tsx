@@ -96,3 +96,22 @@ it('shows the settings a run was created with when they differ from the CronJob'
     runQueryState.resource = undefined
   }
 })
+
+it('does not call a ScaledJob run different because of rules its definition leaves out', () => {
+  const jobSpec = {
+    podFailurePolicy: { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [42] } }] },
+    template: { spec: { restartPolicy: 'Never', containers: [{ name: 'worker' }] } },
+  }
+  const render = (jobTargetRef: object) => renderToStaticMarkup(
+    <BatchExecutionFullscreen kind="ScaledJob" apiKind="scaledjobs" namespace="default" name="queue" resource={{ spec: { jobTargetRef } }} />,
+  )
+  runQueryState.runs = [{ kind: 'jobs', group: 'batch', namespace: 'default', name: 'queue-1', phase: 'Failed', active: false }]
+  runQueryState.resource = { kind: 'Job', spec: { ...jobSpec, backoffLimit: 6 } }
+  try {
+    expect(render(jobSpec)).toContain('Execution captured for this run')
+    expect(render({ ...jobSpec, backoffLimit: 2 })).toContain('Execution differs from current definition')
+  } finally {
+    runQueryState.runs = []
+    runQueryState.resource = undefined
+  }
+})

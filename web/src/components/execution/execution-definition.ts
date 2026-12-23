@@ -38,7 +38,15 @@ export function executionDefinitionSummary(kind: string, resource: any): Executi
       return kubernetesJobSummary(resource.spec?.jobTemplate?.spec ?? {})
     case 'scaledjob':
     case 'scaledjobs':
-      return kubernetesJobSummary(resource.spec?.jobTargetRef ?? {}, 'OnFailure')
+      // KEDA accepts per-index limits and rules that Kubernetes then rejects or
+      // applies differently, so the definition doesn't describe them.
+      return kubernetesJobSummary({
+        ...resource.spec?.jobTargetRef,
+        backoffLimitPerIndex: undefined,
+        maxFailedIndexes: undefined,
+        podFailurePolicy: undefined,
+        successPolicy: undefined,
+      }, 'OnFailure')
     case 'cronworkflow':
     case 'cronworkflows':
       return argoWorkflowSummary(resource.spec?.workflowSpec ?? {})
@@ -79,15 +87,8 @@ function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): Exe
   const parallelism = Number(jobSpec.parallelism ?? 1)
   const completions = Number(jobSpec.completions ?? 1)
   const completionMode = jobSpec.completionMode || 'NonIndexed'
+  const podFailureRules = describePodFailureRules(jobSpec)
   const successRules = describeJobSuccessRules(jobSpec)
-  const restartPolicy = podSpec.restartPolicy || defaultRestartPolicy
-  const podFailureRules = restartPolicy === 'Never' ? describePodFailureRules(jobSpec) : []
-  let restartNote = ''
-  if (restartPolicy !== 'Never') {
-    // KEDA accepts this combination, but the API server then rejects every Job.
-    if (jobSpec.podFailurePolicy != null) restartNote = ' (Kubernetes rejects pod failure rules unless this is Never)'
-    else if (jobSpec.backoffLimitPerIndex != null) restartNote = " (container restarts don't count toward the per-index limit)"
-  }
   return {
     shape: `Pod · ${shapeParts.join(' · ')}`,
     units,
@@ -96,7 +97,7 @@ function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): Exe
     secrets: dependencies.secrets,
     imagePullSecrets: pullSecretNames(podSpec),
     serviceAccount: podSpec.serviceAccountName || 'default',
-    retry: `Backoff limit ${formatJobBackoffLimit(jobSpec)} · restart ${restartPolicy}${restartNote}`,
+    retry: `Backoff limit ${formatJobBackoffLimit(jobSpec)} · restart ${podSpec.restartPolicy || defaultRestartPolicy}`,
     ...(jobSpec.maxFailedIndexes != null ? { maxFailedIndexes: String(jobSpec.maxFailedIndexes) } : {}),
     ...(podFailureRules.length > 0 ? { podFailureRules } : {}),
     ...(successRules.length > 0 ? { successRules } : {}),

@@ -1171,9 +1171,13 @@ function RunContext({ run, resource, definitionResource, workflowExecution, curr
   const outputs = workflowOutputParameters(resource)
   const runDefinition = executionDefinitionSummary(run.kind, resource)
   const currentDefinition = executionDefinitionSummary(currentWorkload.kind, definitionResource)
+  // A ScaledJob definition leaves out retry policies, so compare its runs without them.
+  const capturedDefinition = runDefinition && /^scaledjobs?$/i.test(currentWorkload.kind)
+    ? executionDefinitionSummary(currentWorkload.kind, { spec: { jobTargetRef: resource?.spec } })
+    : runDefinition
   const parentDefinesRun = !isDirectRunKind(currentWorkload.kind, run.kind)
   const showRunConfiguration = parentDefinesRun && Boolean(runDefinition)
-  const definitionDiffers = showRunConfiguration && executionDefinitionDiffers(currentDefinition, runDefinition)
+  const definitionDiffers = showRunConfiguration && executionDefinitionDiffers(currentDefinition, capturedDefinition)
   if (!launcher && !definition && uses.length === 0 && arguments_.length === 0 && outputs.length === 0 && !showRunConfiguration) return null
   return (
     <div className="border-t border-theme-border p-4">

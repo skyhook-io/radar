@@ -43,7 +43,7 @@ function getJobProblems(data: any, operationalIssuesShown = false): string[] {
   const failedCondition = conditions.find((c: any) => c.type === 'Failed' && c.status === 'True')
   if (failedCondition && !operationalIssuesShown) {
     if (failedCondition.reason === 'BackoffLimitExceeded') {
-      problems.push(`Job failed: reached backoff limit (${pluralize(spec.backoffLimit ?? 6, 'retry', 'retries')})`)
+      problems.push(`Job failed: reached backoff limit (${formatJobBackoffLimit(spec)})`)
     } else if (failedCondition.reason === 'DeadlineExceeded') {
       problems.push(`Job failed: exceeded active deadline (${spec.activeDeadlineSeconds}s)`)
     } else if (failedCondition.reason === 'PodFailurePolicy') {
