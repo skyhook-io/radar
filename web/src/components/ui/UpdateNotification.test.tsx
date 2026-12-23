@@ -6,14 +6,21 @@ let deploymentMode = 'local'
 let installMethod = 'direct'
 let manualUpdate: 'appimage' | 'package' | 'download' | undefined
 let applied = false
+let updateAvailable = true
+let latestVersion: string | undefined = '1.3.0'
+let checkError: string | undefined
+let lastOffered: boolean | undefined
+let updateStatus: { state: string; version?: string } | undefined
 
 vi.mock('../../api/client', () => ({
   useCapabilities: () => ({ data: { deployment: { mode: deploymentMode } } }),
   useVersionCheck: () => ({
     data: {
       currentVersion: '1.2.3',
-      latestVersion: '1.3.0',
-      updateAvailable: true,
+      latestVersion,
+      updateAvailable,
+      error: checkError,
+      lastOffered,
       installMethod,
       manualUpdate,
       releaseUrl: 'https://github.com/skyhook-io/radar/releases/tag/v1.3.0',
@@ -22,7 +29,7 @@ vi.mock('../../api/client', () => ({
     },
   }),
   useStartDesktopUpdate: () => ({ mutate: vi.fn(), isPending: false }),
-  useDesktopUpdateStatus: () => ({ data: undefined }),
+  useDesktopUpdateStatus: () => ({ data: updateStatus }),
   useApplyDesktopUpdate: () => ({ mutate: vi.fn(), isPending: false, isSuccess: applied }),
 }))
 
@@ -45,6 +52,11 @@ describe('UpdateNotification', () => {
     installMethod = 'direct'
     manualUpdate = undefined
     applied = false
+    updateAvailable = true
+    latestVersion = '1.3.0'
+    checkError = undefined
+    lastOffered = undefined
+    updateStatus = undefined
   })
 
   it('keeps the update popup for local installations', () => {
@@ -78,6 +90,56 @@ describe('UpdateNotification', () => {
     expect(html).not.toContain('Update Available')
   })
 
+  it('names the version that was downloaded, not the one first offered', () => {
+    installMethod = 'desktop'
+    updateStatus = { state: 'ready', version: '1.3.1' }
+    const html = renderNotification()
+    expect(html).toContain('1.3.1')
+    expect(html).not.toContain('1.3.0')
+  })
+
+  it('keeps the restart button for a finished download when a later check fails', () => {
+    installMethod = 'desktop'
+    updateAvailable = false
+    updateStatus = { state: 'ready', version: '1.3.0' }
+    // The check succeeded: the release was withdrawn.
+    expect(renderNotification()).toBe('')
+    checkError = 'GitHub API returned 500'
+    lastOffered = false
+    expect(renderNotification()).toBe('')
+    lastOffered = true
+    expect(renderNotification()).toContain('Restart Now')
+    // A failed download with no current offer says so, whether or not it had picked a release.
+    latestVersion = undefined
+    for (const version of [undefined, '1.3.0']) {
+      updateStatus = { state: 'error', version }
+      const html = renderNotification()
+      expect(html).toContain('Update Failed')
+      expect(html).toContain('Retry')
+      expect(html).not.toMatch(/is available|Update Available/)
+    }
+  })
+
+  it('keeps naming the downloaded version while Radar restarts', () => {
+    installMethod = 'desktop'
+    applied = true
+    updateAvailable = false
+    checkError = 'GitHub API returned 500'
+    updateStatus = { state: 'idle', version: '1.3.1' }
+    const html = renderNotification()
+    expect(html).toContain('Applying Update...')
+    expect(html).toContain('1.3.1')
+  })
+
+  it('names the release Retry would install after a failed update', () => {
+    installMethod = 'desktop'
+    latestVersion = '1.3.1'
+    updateStatus = { state: 'error', version: '1.3.0' }
+    const html = renderNotification()
+    expect(html).toContain('1.3.1')
+    expect(html).not.toContain('1.3.0 is')
+  })
+
   it('suppresses the update popup for shared in-cluster viewers', () => {
     deploymentMode = 'in-cluster'
     expect(renderNotification()).toBe('')
@@ -93,6 +155,13 @@ describe('manualCheckToast', () => {
 
   it('announces a found update when the card is held back', () => {
     expect(manualCheckToast(info({ updateAvailable: true }), false)?.message).toBe('Radar 1.3.0 is available')
+  })
+
+  it('says when a newer release has no desktop file yet', () => {
+    expect(manualCheckToast(info({ latestVersion: '1.2.3', pendingVersion: '1.3.0' }), true)).toEqual({
+      message: 'No desktop update yet', type: 'info', detail: "Radar 1.3.0 isn't available for desktop yet",
+    })
+    expect(manualCheckToast(info({ latestVersion: undefined, pendingVersion: '1.3.0', error: 'limit reached' }), true)?.type).toBe('info')
   })
 
   it('still answers when there is nothing to update to, or the check failed', () => {
