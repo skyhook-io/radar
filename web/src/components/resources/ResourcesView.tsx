@@ -12,6 +12,7 @@ import { useAPIResources } from '../../api/apiResources'
 import { useConnection } from '../../context/ConnectionContext'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { getSecretStoreProviderType } from '@skyhook-io/k8s-ui'
+import { formatBoundaryTime } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { usePinnedKinds } from '../../hooks/useFavorites'
 import { useResourceCounts } from '../../hooks/useResourceCounts'
 import { useIntegrationSidebars } from '../../integrations/sidebarWorkspaces'
@@ -343,7 +344,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const nodeMetricsFailure = topNodesFailure
     ? `Radar could not load node metrics: ${topNodesFailure}`
     : topNodes.isRefetchError
-      ? `Last refresh failed; figures from ${new Date(topNodes.dataUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
+      ? `Last refresh failed; figures from ${formatBoundaryTime(topNodes.dataUpdatedAt)}.`
       : undefined
 
   // An ExternalSecret names a store; only the store says which backend it reads

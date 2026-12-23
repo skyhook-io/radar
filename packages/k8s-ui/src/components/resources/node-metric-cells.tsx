@@ -203,9 +203,10 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
 
 export function NodePodsCell({ metrics, max, state }: { metrics: TopNodeMetrics | undefined; max: number | undefined; state: NodeMetricsState }) {
   const count = metrics?.podCount
-  const note = joinNotes(state.sums && sumsNote(state.sums), state.failure)
+  const missed = !metrics && state.failure
+  const note = missed || joinNotes(state.sums && sumsNote(state.sums), state.failure)
   if (count === undefined) {
-    const unknown = (!metrics && state.failure) || state.sums?.certainty === 'unknown'
+    const unknown = missed || state.sums?.certainty === 'unknown'
     return unknown ? <CertaintyGlyph certainty="unknown" title={`Pods: unavailable. ${note}`} /> : <Missing />
   }
   const total = max !== undefined && Number.isFinite(max) && max > 0 ? max : undefined

@@ -150,6 +150,13 @@ describe('Pods cell', () => {
     expect(pods(12, olderRadar)).toContain('12 / 110')
   })
 
+  it('gives only the failure as the reason for a node the last answer did not have', () => {
+    const html = renderToStaticMarkup(<NodePodsCell metrics={undefined} max={110} state={{ ...partial, failure: 'Last refresh failed.' }} />)
+    expect(html).toContain('Pods: unavailable. Last refresh failed.')
+    expect(html).not.toContain('visible to you')
+    expect(renderToStaticMarkup(<NodePodsCell metrics={undefined} max={110} state={unknown} />)).toContain('permissions')
+  })
+
   it('sorts an unknown count below a real zero', () => {
     expect(nodePodsSortValue(withoutPods)).toBeLessThan(nodePodsSortValue({ ...metrics, podCount: 0 }))
     expect(nodePodsSortValue(undefined)).toBeLessThan(0)
