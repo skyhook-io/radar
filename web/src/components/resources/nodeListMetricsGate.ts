@@ -1,3 +1,4 @@
+import type { TopNodes } from '../../api/client'
 import type { ResourceCountsResponse } from '../../hooks/useResourceCounts'
 
 /**
@@ -18,8 +19,19 @@ export function nodeListMetricsGate(
   }
   const reason = counts.reasons?.Pod
   if (reason === 'kind_sync_pending') return { enabled: false }
+  // These can still finish loading, with any number of Pods.
+  if (reason === 'kind_sync_timed_out' || reason === 'kind_sync_failed') return { enabled: false, unavailable: uncounted }
   // With Pods denied or not collected there are none to sum: the answer is
   // node usage, plus the reason the Pod figures are missing.
   if (reason || counts.forbidden?.includes('Pod')) return { enabled: true }
   return { enabled: false, unavailable: uncounted }
+}
+
+/**
+ * The rows the Nodes list may show. An older Radar counts every Pod in the
+ * cluster without saying so, which must not appear under a namespace filter.
+ */
+export function nodeListRows(answer: TopNodes | undefined, namespaceSelected: boolean): TopNodes['nodes'] | undefined {
+  if (!answer || answer.sums || !namespaceSelected) return answer?.nodes
+  return answer.nodes.map((node) => ({ ...node, podCount: undefined }))
 }

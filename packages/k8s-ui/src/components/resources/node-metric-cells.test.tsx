@@ -67,6 +67,7 @@ describe('requested column', () => {
     const show = (state: NodeMetricsState) => renderToStaticMarkup(<NodeRequestedCell label="Memory" reading={readNode(m, 'memory', state)} format={gib} />)
     expect(show(partial)).toContain('at least 1.0Gi')
     expect(show(exact)).toContain('1.1Gi')
+    expect(nodeRequestedSortValue(readNode(m, 'memory', partial))).toBe(1090 * 1024 ** 2)
   })
 
   it('shows the share and amount when exact, including a real zero', () => {

@@ -206,16 +206,51 @@ func TestAccountScheduledByNodeMatchesSingleNode(t *testing.T) {
 		topNodesPod("a", "3", "n1", "1", "1Gi", corev1.PodFailed),
 		topNodesPod("b", "4", "n2", "2", "3Gi", corev1.PodRunning),
 	}
+	list := func(cpu, memory string) corev1.ResourceList {
+		return nodeAllocatedResList(map[corev1.ResourceName]string{corev1.ResourceCPU: cpu, corev1.ResourceMemory: memory})
+	}
+	always := corev1.ContainerRestartPolicyAlways
+	nodes := []string{"n1", "n2"}
+	for name, change := range map[string]func(*corev1.Pod){
+		"status-equal": func(p *corev1.Pod) {
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "c", AllocatedResources: list("1", "1Gi"), Resources: &corev1.ResourceRequirements{Requests: list("1", "1Gi")}}}
+		},
+		"resizing-up": func(p *corev1.Pod) {
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "c", AllocatedResources: list("500m", "512Mi")}}
+		},
+		"resizing-down": func(p *corev1.Pod) {
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "c", Resources: &corev1.ResourceRequirements{Requests: list("3", "1Gi")}}}
+		},
+		"resize-infeasible": func(p *corev1.Pod) {
+			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodResizePending, Reason: corev1.PodReasonInfeasible}}
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "c", AllocatedResources: list("250m", "1Gi")}}
+		},
+		"init": func(p *corev1.Pod) {
+			p.Spec.InitContainers = []corev1.Container{{Name: "i", Resources: corev1.ResourceRequirements{Requests: list("4", "1Mi")}}}
+		},
+		"sidecar": func(p *corev1.Pod) {
+			p.Spec.InitContainers = []corev1.Container{{Name: "s", RestartPolicy: &always, Resources: corev1.ResourceRequirements{Requests: list("100m", "64Mi")}}}
+		},
+		"overhead":  func(p *corev1.Pod) { p.Spec.Overhead = list("250m", "120Mi") },
+		"pod-level": func(p *corev1.Pod) { p.Spec.Resources = &corev1.ResourceRequirements{Requests: list("5", "6Gi")} },
+		"no-requests": func(p *corev1.Pod) {
+			p.Spec.Containers[0].Resources = corev1.ResourceRequirements{}
+		},
+	} {
+		pod := topNodesPod("c", name, name, "1", "1Gi", corev1.PodRunning)
+		change(pod)
+		pods, nodes = append(pods, pod), append(nodes, name)
+	}
 	byNode := capacity.AccountScheduledByNode(pods)
-	for _, node := range []string{"n1", "n2"} {
+	for _, node := range nodes {
 		want, _ := capacity.AccountNodeScheduledRequests(node, pods)
 		got := byNode[node]
 		if got.CPU.Cmp(want[corev1.ResourceCPU]) != 0 || got.Memory.Cmp(want[corev1.ResourceMemory]) != 0 || resource.NewQuantity(int64(got.Pods), resource.DecimalSI).Cmp(want[corev1.ResourcePods]) != 0 {
 			t.Errorf("%s: bulk = %+v, single = %v", node, got, want)
 		}
 	}
-	if len(byNode) != 2 {
-		t.Errorf("nodes = %d, want 2", len(byNode))
+	if len(byNode) != len(nodes) {
+		t.Errorf("nodes = %d, want %d", len(byNode), len(nodes))
 	}
 }
 

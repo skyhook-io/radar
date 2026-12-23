@@ -119,13 +119,66 @@ func scheduledByNode(pods []*corev1.Pod, withRequests bool) map[string]*NodeSche
 			byNode[pod.Spec.NodeName] = node
 		}
 		node.Pods++
-		if withRequests {
-			requests := EffectivePodRequests(pod)
-			node.CPU.Add(requests[corev1.ResourceCPU])
-			node.Memory.Add(requests[corev1.ResourceMemory])
+		if !withRequests {
+			continue
 		}
+		if requestsAreContainerSum(pod) {
+			for i := range pod.Spec.Containers {
+				requests := pod.Spec.Containers[i].Resources.Requests
+				node.CPU.Add(requests[corev1.ResourceCPU])
+				node.Memory.Add(requests[corev1.ResourceMemory])
+			}
+			continue
+		}
+		requests := EffectivePodRequests(pod)
+		node.CPU.Add(requests[corev1.ResourceCPU])
+		node.Memory.Add(requests[corev1.ResourceMemory])
 	}
 	return byNode
+}
+
+// requestsAreContainerSum reports whether EffectivePodRequests' CPU and memory
+// are just the containers' spec requests added up, which most Pods' are.
+// EffectivePodRequests builds several maps per Pod, too much garbage to make for
+// every Pod of a large cluster on each poll. False only means "use it".
+func requestsAreContainerSum(pod *corev1.Pod) bool {
+	if len(pod.Spec.InitContainers) > 0 || pod.Spec.Resources != nil || pod.Spec.Overhead != nil ||
+		pod.Status.Resources != nil || pod.Status.AllocatedResources != nil ||
+		len(pod.Status.NodeAllocatableResourceClaimStatuses) > 0 {
+		return false
+	}
+	for i := range pod.Status.Conditions {
+		if pod.Status.Conditions[i].Type == corev1.PodResizePending {
+			return false
+		}
+	}
+	for i := range pod.Status.ContainerStatuses {
+		status := &pod.Status.ContainerStatuses[i]
+		if status.AllocatedResources == nil && status.Resources == nil {
+			continue
+		}
+		var spec corev1.ResourceList
+		for j := range pod.Spec.Containers {
+			if pod.Spec.Containers[j].Name == status.Name {
+				spec = pod.Spec.Containers[j].Resources.Requests
+				break
+			}
+		}
+		if exceedsRequests(status.AllocatedResources, spec) || status.Resources != nil && exceedsRequests(status.Resources.Requests, spec) {
+			return false
+		}
+	}
+	return true
+}
+
+func exceedsRequests(observed, spec corev1.ResourceList) bool {
+	for _, name := range [...]corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		quantity := observed[name]
+		if quantity.Cmp(spec[name]) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // negativePriorityScheduledRequests sums the effective requests of the bound,

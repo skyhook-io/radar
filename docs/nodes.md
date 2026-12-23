@@ -174,3 +174,5 @@ array, which is how the UI tells.
 - **Pods** shows `≥` for a lower bound and `?` when Pods could not be read.
 - Above 50,000 Pods in the cluster the list does not load any of these and each
   cell shows `?` with that reason. Selecting a namespace does not change them.
+  An older Radar's Pod counts, which cover the whole cluster unqualified, are
+  left out while a namespace is selected.

@@ -14,7 +14,7 @@ import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { getSecretStoreProviderType } from '@skyhook-io/k8s-ui'
 import { usePinnedKinds } from '../../hooks/useFavorites'
 import { useResourceCounts } from '../../hooks/useResourceCounts'
-import { nodeListMetricsGate } from './nodeListMetricsGate'
+import { nodeListMetricsGate, nodeListRows } from './nodeListMetricsGate'
 import { useIntegrationSidebars } from '../../integrations/sidebarWorkspaces'
 import { isVeleroBackupKind } from '../velero/routes'
 import { renderResourceKindList, resourceKindListMode, useResourceHostFeatures } from '../../integrations/resourceHostMeta'
@@ -338,6 +338,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // Metrics
   const { data: topPodMetrics } = useTopPodMetrics({ enabled: topPodMetricsEnabled, namespaces })
   const topNodes = useTopNodeMetrics({ enabled: nodeMetricsGate.enabled, podSums: viewingNodes })
+  const topNodeRows = useMemo(() => nodeListRows(topNodes.data, viewingNodes && namespaces.length > 0), [topNodes.data, viewingNodes, namespaces.length])
   const nodeMetricsUnavailable = nodeMetricsGate.unavailable ??
     (topNodes.isError && !topNodes.data && !isStillLoadingError(topNodes.error) ? `Radar could not load node metrics: ${topNodes.error.message}` : undefined)
 
@@ -457,7 +458,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       onSelectedKindChange={setSelectedKind}
       sidebarCategoryWorkspaces={sidebarCategoryWorkspaces}
       topPodMetrics={topPodMetrics}
-      topNodeMetrics={nodeMetricsGate.enabled ? topNodes.data?.nodes : undefined}
+      topNodeMetrics={nodeMetricsGate.enabled ? topNodeRows : undefined}
       nodePodSums={nodeMetricsGate.enabled ? topNodes.data?.sums : undefined}
       nodeMetricsUnavailable={nodeMetricsUnavailable}
       certExpiry={certExpiry}

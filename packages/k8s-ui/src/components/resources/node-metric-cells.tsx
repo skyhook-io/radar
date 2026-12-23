@@ -15,7 +15,9 @@ export interface NodeMetricsState {
 }
 
 type Requested =
-  | { certainty: 'exact' | 'lower_bound'; value: number; note?: string }
+  | { certainty: 'exact'; value: number; note?: undefined }
+  /** shown is value rounded down to what the cell displays. */
+  | { certainty: 'lower_bound'; value: number; shown: number; note?: string }
   | { certainty: 'unknown'; note: string }
 
 export interface NodeReading {
@@ -40,7 +42,6 @@ const GIB = 1024 ** 3
 // Memory shows to a tenth of a GiB, or a whole MiB. A lower bound must not round
 // up past the sum it stands for.
 function floorToShownMemory(bytes: number): number {
-  if (bytes < MIB) return bytes
   const step = bytes >= GIB ? GIB / 10 : MIB
   return Math.floor(bytes / step) * step
 }
@@ -60,8 +61,9 @@ export function readNode(m: TopNodeMetrics | undefined, kind: 'cpu' | 'memory', 
   if (state.sums.certainty === 'unknown' || request === undefined) {
     return { ...reading, requested: { certainty: 'unknown', note: sumsNote(state.sums) ?? 'Pods could not be read on this cluster.' } }
   }
-  const value = kind === 'memory' && state.sums.certainty === 'lower_bound' ? floorToShownMemory(request) : request
-  return { ...reading, requested: { certainty: state.sums.certainty, value, note: sumsNote(state.sums) } }
+  if (state.sums.certainty === 'exact') return { ...reading, requested: { certainty: 'exact', value: request } }
+  const shown = kind === 'memory' ? floorToShownMemory(request) : request
+  return { ...reading, requested: { certainty: 'lower_bound', value: request, shown, note: sumsNote(state.sums) } }
 }
 
 /**
@@ -92,7 +94,7 @@ export function nodeUsageLabel(reading: NodeReading, format: (n: number) => stri
 /** The text NodeRequestedCell shows, for measuring its column. */
 export function nodeRequestedLabel({ requested, allocatable }: NodeReading, format: (n: number) => string): UsageLabel | null {
   if (!requested || requested.certainty === 'unknown') return null
-  if (requested.certainty === 'lower_bound') return { usage: `≥  ${requested.value > 0 ? format(requested.value) : 'None in scope'}`, tag: '' }
+  if (requested.certainty === 'lower_bound') return { usage: `≥  ${requested.value > 0 ? format(requested.shown) : 'None in scope'}`, tag: '' }
   return { usage: formatExactRequestPercent(requested.value, allocatable) ?? '', tag: format(requested.value) }
 }
 
@@ -105,7 +107,7 @@ export function NodeRequestedCell({ label, reading, format }: { label: string; r
   if (!requested) return <Missing />
   if (requested.certainty === 'unknown') return <CertaintyGlyph certainty="unknown" title={`${label} requested: unavailable. ${requested.note}`} />
   if (requested.certainty === 'lower_bound') {
-    const amount = requested.value > 0 ? format(requested.value) : undefined
+    const amount = requested.value > 0 ? format(requested.shown) : undefined
     return (
       <span className="inline-flex min-w-0 items-center gap-1 text-sm text-theme-text-secondary">
         <CertaintyGlyph
@@ -148,7 +150,7 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
   const requestedText = !requested || requested.certainty === 'unknown'
     ? 'Unavailable'
     : requested.certainty === 'lower_bound'
-      ? requested.value > 0 ? `at least ${format(requested.value)}` : 'none in scope'
+      ? requested.value > 0 ? `at least ${format(requested.shown)}` : 'none in scope'
       : `${format(requested.value)} (${formatExactRequestPercent(requested.value, allocatable)})`
   return (
     <ResourceBar

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nodeListMetricsGate } from './nodeListMetricsGate'
+import { nodeListMetricsGate, nodeListRows } from './nodeListMetricsGate'
 
 const gate = (counts: Parameters<typeof nodeListMetricsGate>[0], failed = false) => nodeListMetricsGate(counts, failed, 50_000)
 
@@ -25,5 +25,18 @@ describe('nodeListMetricsGate', () => {
   it('says so when the Pods could not be counted', () => {
     expect(gate(undefined, true).unavailable).toContain('could not count')
     expect(gate({ counts: {}, unavailable: ['Pod'] }).unavailable).toContain('could not count')
+    expect(gate({ counts: {}, unavailable: ['Pod'], reasons: { Pod: 'kind_sync_timed_out' } }).enabled).toBe(false)
+  })
+})
+
+describe('nodeListRows', () => {
+  const nodes = [{ name: 'n1', cpu: 1, memory: 1, podCount: 9, cpuAllocatable: 4, memoryAllocatable: 4 }]
+  const sums = { certainty: 'exact' as const, podCoverage: { status: 'complete' as const, scope: { type: 'all_namespaces' as const }, gaps: [] } }
+
+  it("drops an older Radar's cluster-wide Pod counts under a namespace filter, and keeps usage", () => {
+    expect(nodeListRows({ nodes }, true)).toEqual([{ ...nodes[0], podCount: undefined }])
+    expect(nodeListRows({ nodes }, false)).toEqual(nodes)
+    expect(nodeListRows({ nodes, sums }, true)).toEqual(nodes)
+    expect(nodeListRows(undefined, true)).toBeUndefined()
   })
 })
