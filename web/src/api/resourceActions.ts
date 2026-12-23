@@ -440,6 +440,10 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
   'CronJob/trigger': { applied: 'CronJob triggered' },
   'CronJob/suspend': { applied: 'CronJob suspended', noop: 'CronJob already suspended' },
   'CronJob/resume': { applied: 'CronJob resumed', noop: 'CronJob already active' },
+  'ScaledObject/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'ScaledObject/resume': { applied: 'Resume requested', noop: 'Not paused' },
+  'ScaledJob/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'ScaledJob/resume': { applied: 'Resume requested', noop: 'Not paused' },
   'Workload/stop': { applied: 'Workload stopping', noop: 'Workload already inactive' },
   'Workload/resume': { applied: 'Workload reactivated', noop: 'Workload already active' },
   'Pod/evict': {

@@ -133,6 +133,7 @@ import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, Work
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
 import { PodEvictAction, podEvictAccessKey, type PodEvictTarget } from '../resources/PodEvictAction'
 import { KueueWorkloadActiveAction, type KueueWorkloadTarget } from '../resources/KueueWorkloadActiveAction'
+import { KedaPauseAction, kedaPauseAccessKey, type KedaScaler } from '../resources/KedaPauseAction'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
@@ -396,6 +397,7 @@ function useActionsBarProps(
   pod?: PodDebugTarget & PodEvictTarget,
   reviewedActionsEnabled = true,
   kueueWorkload?: KueueWorkloadTarget,
+  kedaScaler?: KedaScaler,
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
   const { showCopied } = useToast()
@@ -528,6 +530,7 @@ function useActionsBarProps(
     podDebugAction: pod && <PodDebugAction key={pod.metadata.uid} pod={pod} defaultImage={debugImage} unverifiedReview={unverifiedReview} debugDenial={debugDenial} reviewStatus={reviewStatus} />,
     podEvictAction: pod && <PodEvictAction pod={pod} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
     kueueWorkloadAction: kueueWorkload && <KueueWorkloadActiveAction workload={kueueWorkload} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
+    objectActions: kedaScaler && <KedaPauseAction scaler={kedaScaler} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
     onOpenLogs: openLogs,
     onOpenWorkloadLogs: openWorkloadLogs,
     replicaSetLogs: isAppsReplicaSet && replicaSetLogSupport === 'supported',
@@ -809,6 +812,7 @@ export function WorkloadView({
   const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
   const substratePodPool = apiKind === 'pods' && substrateWorkspace !== 'unsupported' ? resource?.metadata?.labels?.[SUBSTRATE_WORKER_POOL_LABEL] : undefined
   const isSubstrateWorkerPool = apiKind === 'workerpools' && effectiveGroup === SUBSTRATE_GROUP
+  const isKedaScaler = effectiveGroup === 'keda.sh' && (apiKind === 'scaledobjects' || apiKind === 'scaledjobs')
   // Substrate's node charts are asked of Prometheus only on a cluster that serves it.
   const { data: apiResources } = useAPIResources()
   const servesSubstrate = isNode && apiResources?.some(r => r.group === SUBSTRATE_GROUP && r.name === 'workerpools') === true
@@ -845,6 +849,8 @@ export function WorkloadView({
         queryClient.invalidateQueries({queryKey: podDebugAccessKey(namespace, name, resource.metadata.uid)}),
         queryClient.invalidateQueries({queryKey: podEvictAccessKey(namespace, name, resource.metadata.uid)}),
       ] : []),
+      ...(isKedaScaler && resource?.metadata?.uid ? (['pause', 'resume'] as const).map(verb =>
+        queryClient.invalidateQueries({ queryKey: kedaPauseAccessKey(verb, resource.kind, namespace, name, resource.metadata.uid) })) : []),
       ...(apiKind === 'rayjobs' && effectiveGroup === 'ray.io' ? [
         queryClient.refetchQueries({ queryKey: ['resource', 'jobs', namespace, name, 'batch'], type: 'active' }),
         ...(resource?.spec?.clusterSelector?.['ray.io/cluster'] ? [queryClient.refetchQueries({ queryKey: ['resource', 'rayclusters', namespace, resource.spec.clusterSelector['ray.io/cluster'], 'ray.io'], type: 'active' })] : []),
@@ -1076,6 +1082,7 @@ export function WorkloadView({
     apiKind === 'pods' && !effectiveGroup && resource?.apiVersion === 'v1' && resource?.kind === 'Pod' && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
     rest.active !== false && !resourceLoading && !isNotFoundError(resourceError),
     apiKind === 'workloads' && effectiveGroup === 'kueue.x-k8s.io' && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
+    isKedaScaler && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
   )
   const desktopDownload = useDesktopDownload()
 

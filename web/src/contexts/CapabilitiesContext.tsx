@@ -123,6 +123,13 @@ export function useIsAuthEnabled(): boolean {
   return useContext(CapabilitiesContext).authEnabled === true
 }
 
+// True when everyone reads and writes as Radar's own ServiceAccount: in-cluster
+// without sign-in.
+export function useSharedServiceAccount(): boolean {
+  const { username, authEnabled, deployment } = useContext(CapabilitiesContext)
+  return !username && !authEnabled && deployment?.mode === 'in-cluster'
+}
+
 export function useCanNodeWrite(): boolean {
   return useContext(CapabilitiesContext).nodeWrite
 }

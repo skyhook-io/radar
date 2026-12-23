@@ -1,0 +1,248 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { MemoryRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RESOURCE_ACTION_IDS, ResourceActionsBar, type GitOpsWriteGuard, type ResourceActionPreviewResponse } from '@skyhook-io/k8s-ui'
+import { getApiBase, setApiBase } from '../../api/config'
+import { observeConnectionStatus, resetConnectionBindingForTest } from '../../api/connectionBinding'
+import { useResourceActionAdapter } from '../../api/resourceActions'
+import { showApiSuccess } from '../ui/Toast'
+import { KedaPauseAction, type KedaScaler } from './KedaPauseAction'
+
+vi.mock('../ui/Toast', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../ui/Toast')>()
+  return { ...actual, showApiSuccess: vi.fn(), showApiError: vi.fn(), showApiNotice: vi.fn() }
+})
+const blocked = vi.hoisted(() => ({ reason: undefined as string | undefined, upgrade: undefined as { feature: string; currentVersion?: string } | undefined, sharedAccount: false }))
+vi.mock('../../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/client')>()
+  return {
+    ...actual,
+    useRadarFeature: (feature: string, ...rest: []) => feature === 'kedaPause'
+      ? { support: blocked.upgrade ? 'unsupported' : blocked.reason ? 'unknown' : 'supported', blockedReason: blocked.reason, upgrade: blocked.upgrade }
+      : (actual.useRadarFeature as (feature: string, ...rest: []) => unknown)(feature, ...rest),
+  }
+})
+vi.mock('../../contexts/CapabilitiesContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../contexts/CapabilitiesContext')>(),
+  useSharedServiceAccount: () => blocked.sharedAccount,
+}))
+const guardState = vi.hoisted(() => ({ guard: undefined as GitOpsWriteGuard | undefined, targets: [] as unknown[] }))
+vi.mock('../../hooks/useGitOpsWriteGuard', () => ({
+  useGitOpsWriteGuard: (args: unknown) => { guardState.targets.push(args); return { guard: guardState.guard } },
+}))
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const PAUSED = 'autoscaling.keda.sh/paused'
+const REPLICAS = 'autoscaling.keda.sh/paused-replicas'
+const NO_OWNER: GitOpsWriteGuard = { owner: null, helmRelease: null, pending: false, level: 'none', perWrite: [], summary: '', syncPolicy: null, requiresAck: false, ownershipError: null }
+const MAY_REVERT: GitOpsWriteGuard = { ...NO_OWNER, level: 'may-revert', requiresAck: true, ownershipError: 'Radar can’t tell who manages this.' }
+
+const scaler = (annotations: Record<string, string> = {}, kind = 'ScaledObject', extra: Record<string, unknown> = {}): KedaScaler => ({
+  apiVersion: 'keda.sh/v1alpha1',
+  kind,
+  metadata: { namespace: 'shop', name: 'web-scaler', uid: 'so-uid', annotations },
+  spec: { minReplicaCount: 1, scaleTargetRef: { name: 'web' } },
+  ...extra,
+})
+
+function preview(actionId: string, body: { parameters?: Record<string, unknown> }): ResourceActionPreviewResponse {
+  return {
+    actionId,
+    actionVersion: 1,
+    target: { namespace: 'shop', name: 'web-scaler', uid: 'so-uid', apiVersion: 'keda.sh/v1alpha1' },
+    previewedAs: { user: 'alice@example.com' },
+    summary: `server summary ${JSON.stringify(body.parameters ?? {})}`,
+    changes: [],
+    facts: { gitops: { state: 'incomplete', reason: 'user_forbidden' } },
+    warnings: [],
+    fromPreview: { digest: `v1:sha256:${'a'.repeat(64)}`, actionVersion: 1, apiVersion: 'keda.sh/v1alpha1', preconditions: [{ strategy: 'resource_version', uid: 'so-uid', resourceVersion: '10' }] },
+  }
+}
+
+function Harness({ data }: { data: KedaScaler }) {
+  const adapter = useResourceActionAdapter()
+  return (
+    <ResourceActionsBar
+      resource={{ kind: data.kind === 'ScaledJob' ? 'scaledjobs' : 'scaledobjects', group: 'keda.sh', namespace: 'shop', name: 'web-scaler' }}
+      data={data}
+      objectActions={<KedaPauseAction scaler={data} adapter={adapter} />}
+    />
+  )
+}
+
+describe('KedaPauseAction', () => {
+  let host: HTMLDivElement
+  let root: Root
+  let client: QueryClient
+  let calls: Array<{ url: string; body?: Record<string, any> }>
+  let originalApiBase: string
+  let access: Record<string, unknown>
+  let replicas: number | undefined
+
+  beforeEach(() => {
+    originalApiBase = getApiBase()
+    setApiBase('/api')
+    calls = []
+    access = { access: 'allowed' }
+    replicas = 2
+    Object.assign(blocked, { reason: undefined, upgrade: undefined, sharedAccount: false })
+    Object.assign(guardState, { guard: NO_OWNER, targets: [] })
+    resetConnectionBindingForTest()
+    observeConnectionStatus({ connectionId: 'conn-1' })
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    client.setQueryData(['connection-status'], { context: 'test' })
+    client.setQueryData(['version-check', getApiBase()], {})
+    client.setQueryData(['capabilities'], { features: { resourceActions: true, kedaPause: true }, reviewedActions: { contractVersion: 1, actions: Object.values(RESOURCE_ACTION_IDS) } })
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+      calls.push({ url, body })
+      if (url.endsWith('/access')) return Response.json(access)
+      if (url.endsWith('/preview')) return Response.json(preview(url.slice('/api/resource-actions/'.length, -'/preview'.length), body))
+      if (url.endsWith('/execute')) return Response.json({ executionId: body.executionId, outcome: 'applied', executedAs: { user: 'alice@example.com' }, effects: [] })
+      if (url.includes('/resources/deployments/shop/web')) {
+        return replicas === undefined ? Response.json({ error: 'forbidden' }, { status: 403 }) : Response.json({ resource: { spec: { replicas } } })
+      }
+      return Response.json({})
+    }))
+  })
+
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    host.remove()
+    document.body.replaceChildren()
+    client.clear()
+    setApiBase(originalApiBase)
+    resetConnectionBindingForTest()
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+  })
+
+  const render = (data: KedaScaler) =>
+    act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter><Harness data={data} /></MemoryRouter></QueryClientProvider>))
+  const buttons = (label: string) => [...document.querySelectorAll('button')].filter((b) => b.textContent?.trim() === label)
+  const labels = () => [...host.querySelectorAll('[data-action-group] button')].map((b) => b.textContent?.trim()).filter((t) => t?.endsWith('…'))
+  const text = () => document.body.textContent ?? ''
+  const press = (label: string) => act(async () => buttons(label).at(-1)!.click())
+  const previews = () => calls.filter((c) => c.url.endsWith('/preview')).map((c) => c.body!.parameters ?? {})
+  const open = async (data: KedaScaler, label: string) => {
+    await render(data)
+    await vi.waitFor(() => expect(buttons(label)[0]?.disabled).toBe(false))
+    await press(label)
+  }
+  const radio = (label: string) => act(async () => ([...document.querySelectorAll('label')].find((l) => l.textContent?.startsWith(label))!.querySelector('input') as HTMLInputElement).click())
+  const reason = async () => {
+    const wrapper = buttons('Pause…')[0].parentElement!
+    await act(async () => { wrapper.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); wrapper.focus() })
+    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')).not.toBeNull())
+    return document.querySelector('[role="tooltip"]')!.textContent
+  }
+
+  it.each([
+    ['running', scaler(), ['Pause…']],
+    ['paused', scaler({ [PAUSED]: 'true' }), ['Resume…', 'Set replicas…']],
+    ['held by the count alone', scaler({ [REPLICAS]: '3' }), ['Resume…', 'Set replicas…']],
+    ['one-way pause', scaler({ 'autoscaling.keda.sh/paused-scale-in': 'true' }), ['Pause…']],
+    ['leftover paused: "false"', scaler({ [PAUSED]: 'false' }, 'ScaledObject', { status: { conditions: [{ type: 'Paused', status: 'True' }] } }), ['Resume…']],
+    ['running ScaledJob', scaler({}, 'ScaledJob'), ['Pause…']],
+    ['paused ScaledJob', scaler({ [PAUSED]: 'true' }, 'ScaledJob'), ['Resume…']],
+  ])('%s', async (_name, data, want) => {
+    await render(data)
+    expect(labels()).toEqual(want)
+  })
+
+  it.each<[string, () => void, KedaScaler, string]>([
+    ['older Radar', () => { blocked.upgrade = { feature: 'KEDA pause and resume actions', currentVersion: 'v1.24.2' } }, scaler(), 'KEDA pause and resume actions need a newer Radar on this cluster. It runs v1.24.2.'],
+    ['support unknown', () => { blocked.reason = "Couldn't check this cluster's Radar support. Refresh to try again." }, scaler(), "Couldn't check this cluster's Radar support. Refresh to try again."],
+    ['denied', () => { access = { access: 'denied', reasonCode: 'user_denied' } }, scaler(), 'You don’t have permission to pause this ScaledObject. It needs get and patch on scaledobjects.keda.sh.'],
+    ['denied for the shared account', () => { access = { access: 'denied' }; blocked.sharedAccount = true }, scaler({}, 'ScaledJob'), 'Radar’s ServiceAccount can’t change ScaledJobs. Ask a cluster admin to grant it get and patch on scaledjobs.keda.sh (Helm value rbac.additionalRules).'],
+    ['Radar ceiling', () => { access = { access: 'denied', reasonCode: 'radar_ceiling' } }, scaler(), 'Not enabled for Radar on this cluster'],
+    ['check failed', () => { access = { access: 'unknown' } }, scaler(), 'Couldn’t check your permission to pause this ScaledObject.'],
+    ['being deleted', () => {}, { ...scaler(), metadata: { ...scaler().metadata, deletionTimestamp: '2026-12-01T00:00:00Z' } }, 'This ScaledObject is being deleted.'],
+  ])('stays visible and says why it is off: %s', async (_name, arrange, data, want) => {
+    arrange()
+    await render(data)
+    await vi.waitFor(async () => expect(await reason()).toBe(want))
+    expect(buttons('Pause…')[0].disabled).toBe(true)
+  })
+
+  it('keeps the current replicas unless the user sets a count', async () => {
+    await open(scaler(), 'Pause…')
+    await vi.waitFor(() => expect(text()).toContain('Keep current replicas (2 now)'))
+    expect(previews()).toEqual([{}])
+    expect(text()).not.toContain('stays at 0')
+    await radio('Hold at a set count')
+    await vi.waitFor(() => expect(previews().at(-1)).toEqual({ replicas: 2 }))
+    await radio('Keep current replicas')
+    await vi.waitFor(() => expect(previews().at(-1)).toEqual({}))
+    await vi.waitFor(() => expect(buttons('Pause')[0].disabled).toBe(false))
+    await press('Pause')
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Pause requested'))
+    expect(calls.find((c) => c.url.endsWith('/execute'))?.url).toBe('/api/resource-actions/keda.sh/ScaledObject/pause/execute')
+  })
+
+  it('warns that keeping 0 replicas stops triggers from starting Pods', async () => {
+    replicas = 0
+    await open(scaler(), 'Pause…')
+    await vi.waitFor(() => expect(text()).toContain('Deployment web has 0 replicas now and stays at 0. Triggers can’t start Pods until autoscaling is resumed.'))
+  })
+
+  it('offers the choice without a count when the workload is unreadable', async () => {
+    replicas = undefined
+    await open(scaler(), 'Pause…')
+    await vi.waitFor(() => expect(calls.some((c) => c.url.includes('/resources/deployments/shop/web'))).toBe(true))
+    expect(text()).toContain('Keep current replicas')
+    expect(text()).not.toContain(' now)')
+    await radio('Hold at a set count')
+    await vi.waitFor(() => expect(previews().at(-1)).toEqual({ replicas: 1 }))
+  })
+
+  it('asks for a different count before setting replicas', async () => {
+    await open(scaler({ [REPLICAS]: '3' }), 'Set replicas…')
+    expect(text()).toContain('Set replicas for web-scaler')
+    expect(text()).toContain('Choose a different replica count')
+    expect(previews()).toEqual([])
+    await act(async () => (document.querySelector('[aria-label="Increase replicas"]') as HTMLButtonElement).click())
+    await vi.waitFor(() => expect(previews()).toEqual([{ replicas: 4 }]))
+    await vi.waitFor(() => expect(buttons('Set replicas')[0].disabled).toBe(false))
+    await press('Set replicas')
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Replica count requested'))
+  })
+
+  it('resumes without a replica choice', async () => {
+    await open(scaler({ [PAUSED]: 'true' }), 'Resume…')
+    expect(text()).toContain('Resume autoscaling for web-scaler')
+    expect(document.querySelector('input[type="radio"]')).toBeNull()
+    await vi.waitFor(() => expect(buttons('Resume')[0].disabled).toBe(false))
+    await press('Resume')
+    await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Resume requested'))
+  })
+
+  it('waits for the GitOps answer and does not repeat the coarser GitOps line', async () => {
+    guardState.guard = undefined
+    await open(scaler({}, 'ScaledJob'), 'Pause…')
+    await vi.waitFor(() => expect(text()).toContain('server summary'))
+    expect(buttons('Pause')[0].disabled).toBe(true)
+    expect(text()).not.toMatch(/GitOps/)
+    expect(guardState.targets.at(-1)).toMatchObject({
+      target: { kind: 'ScaledJob', group: 'keda.sh', namespace: 'shop', name: 'web-scaler' },
+      writes: [{ scope: 'metadata', paths: ['metadata.annotations["autoscaling.keda.sh/paused"]'] }],
+    })
+  })
+
+  it('needs an acknowledgment when Git may revert the change', async () => {
+    guardState.guard = MAY_REVERT
+    await open(scaler({}, 'ScaledJob'), 'Pause…')
+    await vi.waitFor(() => expect(text()).toContain('server summary'))
+    expect(buttons('Pause')[0].disabled).toBe(true)
+    await act(async () => (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+    expect(buttons('Pause')[0].disabled).toBe(false)
+  })
+})

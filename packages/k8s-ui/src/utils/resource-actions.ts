@@ -35,6 +35,10 @@ export const RESOURCE_ACTION_IDS = {
   daemonSetRollback: 'apps/DaemonSet/rollback',
   cronJobTrigger: 'batch/CronJob/trigger',
   podEvict: 'core/Pod/evict',
+  scaledObjectPause: 'keda.sh/ScaledObject/pause',
+  scaledObjectResume: 'keda.sh/ScaledObject/resume',
+  scaledJobPause: 'keda.sh/ScaledJob/pause',
+  scaledJobResume: 'keda.sh/ScaledJob/resume',
   kueueWorkloadStop: 'kueue.x-k8s.io/Workload/stop',
   kueueWorkloadResume: 'kueue.x-k8s.io/Workload/resume',
   nodeCordon: 'core/Node/cordon',
@@ -233,8 +237,8 @@ export function previewDeltaLines(preview: ResourceActionPreviewResponse | null 
       object,
       changeType: change.changeType,
       path: d.path,
-      before: d.before !== undefined ? formatPreviewValue(d.before) : undefined,
-      after: d.after !== undefined ? formatPreviewValue(d.after) : undefined,
+      before: d.before != null ? formatPreviewValue(d.before) : undefined,
+      after: d.after != null ? formatPreviewValue(d.after) : undefined,
     }))
   })
 }

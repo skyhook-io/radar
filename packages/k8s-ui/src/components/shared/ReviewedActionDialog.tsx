@@ -439,6 +439,12 @@ export interface ReviewedActionDialogProps {
   disruptive?: boolean
   incompleteReason?: string
   notes?: ReactNode[]
+  /** The host's own warnings, before the server's. */
+  warnings?: string[]
+  /** A field-level GitOps warning. It replaces the server's coarser GitOps line. */
+  guard?: ReactNode
+  /** Blocks confirm until the guard is satisfied. */
+  guardSatisfied?: boolean
   dialogClassName?: string
   children?: ReactNode
 }
@@ -458,6 +464,9 @@ export function ReviewedActionContent({
   disruptive,
   incompleteReason: callerIncompleteReason,
   notes: extraNotes,
+  warnings: extraWarnings,
+  guard,
+  guardSatisfied,
   children,
   onClose,
   onBack,
@@ -470,8 +479,9 @@ export function ReviewedActionContent({
 
   const { config } = draft
   const activeError = adapter?.getOutcomeError(draft.lockKey) ?? draft.error
-  const factItems = previewFactItems(draft.preview?.facts)
-  const warnings = [...new Set([...previewWarnings(draft.preview), ...factItems.warnings])]
+  const { gitops: _gitops, ...factsWithoutGitOps } = draft.preview?.facts ?? {}
+  const factItems = previewFactItems(guard === undefined ? draft.preview?.facts : factsWithoutGitOps)
+  const warnings = [...new Set([...(extraWarnings ?? []), ...previewWarnings(draft.preview), ...factItems.warnings])]
   const previewUser = draft.preview?.previewedAs?.user?.trim()
   const notes = [
     ...factItems.notes,
@@ -512,6 +522,8 @@ export function ReviewedActionContent({
       effect={draft.preview?.summary || fallbackEffect || config.fallbackEffect}
       warnings={warnings}
       notes={notes}
+      guard={guard}
+      guardSatisfied={guardSatisfied}
       writes={deltas.length > 0 ? [] : previewWrites(draft.preview)}
       incompleteReason={incompleteReason}
       confirmLabel={draft.isExecuting && config.pendingLabel ? config.pendingLabel : config.confirmLabel}

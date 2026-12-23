@@ -525,6 +525,24 @@ KEDA sets the same `Paused=True` for a full and a one-way pause, so switching be
 
 KEDA sometimes keeps `Paused=True` after a resume although it is scaling again ([kedacore/keda#6982](https://github.com/kedacore/keda/issues/6982), reported up to 2.20.1). Radar shows Resume requested there. If the ScaledObject's Last Active keeps updating, KEDA is scaling.
 
+### Pause and resume autoscaling
+
+A ScaledObject's page offers **Pause…**. Keep the current replicas, or hold the workload at a count you choose. While it is paused, the page offers **Resume…** and **Set replicas…**. A ScaledJob's page offers **Pause…** and **Resume…**.
+
+| Action | What Radar writes on the ScaledObject or ScaledJob |
+|---|---|
+| Pause, keep the current replicas | `paused: "true"`, and removes `paused-replicas` |
+| Pause at a count, or Set replicas | `paused-replicas: "N"`, and removes `paused` |
+| Resume | removes both |
+
+- Radar changes only these two annotations, in one write. KEDA then deletes or recreates its HPA and scales the workload. The page shows Pause requested or Resume requested until KEDA confirms it. If that stays, check that the KEDA operator is running.
+- Radar shows one-way pauses but doesn't set or remove them. If one is set, Pause and Resume say what it means.
+- Resuming a ScaledJob can delete Jobs that are still running: KEDA deletes the Jobs it created before an edit made while paused, unless the rollout strategy is `gradual`. KEDA 2.13 and older delete all of its Jobs. Radar warns before you confirm.
+- `paused` needs KEDA 2.12 for a ScaledObject and 2.11 for a ScaledJob. `paused-replicas` works on older versions too.
+- When Argo CD, Flux or Helm manages the object, the dialog says whether it can revert the change.
+
+These are reviewed actions (`keda.sh/ScaledObject/pause` and `/resume`, `keda.sh/ScaledJob/pause` and `/resume`, see [Resource Actions](resource-actions.md)). They need `get` and `patch` on `scaledobjects.keda.sh` or `scaledjobs.keda.sh`. Without that the buttons stay visible, turned off, and say what is missing. The chart gives Radar's own ServiceAccount no such right; add it with `rbac.additionalRules` where Radar runs without sign-in. If KEDA's admission webhook refuses the change, Radar shows its reason.
+
 ### Supported CRDs
 
 | CRD | Group | Topology | Detail View | AI Summary |

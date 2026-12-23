@@ -66,8 +66,8 @@ describe('deriveResourceActionId', () => {
     expect(deriveResourceActionId(input)).toBeNull()
   })
 
-  it('covers all 21 known resource action IDs', () => {
-    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(21)
+  it('covers all 25 known resource action IDs', () => {
+    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(25)
     expect(RESOURCE_ACTION_IDS.nodeCordon).toBe('core/Node/cordon')
     expect(RESOURCE_ACTION_IDS.nodeUncordon).toBe('core/Node/uncordon')
     expect(RESOURCE_ACTION_IDS.nodeDrain).toBe('core/Node/drain')
@@ -193,6 +193,17 @@ describe('preview formatting helpers', () => {
     expect(facts.notes).toEqual([
       'Could not check GitOps ownership (you may not list it).',
     ])
+  })
+
+  it('reads a null value as an added or removed field', () => {
+    const lines = previewDeltaLines({
+      ...samplePreview,
+      changes: [{ ...samplePreview.changes[0], deltas: [
+        { path: '/metadata/annotations/a', before: null, after: 'true' },
+        { path: '/metadata/annotations/b', before: '3', after: null },
+      ] }],
+    })
+    expect(lines.map(({ before, after }) => [before, after])).toEqual([[undefined, 'true'], ['3', undefined]])
   })
 
   it('derives GitOps tool labels from group, formats plain-language incomplete reasons, and ignores known null/empty', () => {
