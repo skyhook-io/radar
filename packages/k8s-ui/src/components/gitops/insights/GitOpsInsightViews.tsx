@@ -310,7 +310,7 @@ function buildHealthSummary(allChanges: GitOpsChange[]): { text: string; tone: s
   const parts: string[] = []
   if (degraded > 0) parts.push(`${degraded} Degraded`)
   if (missing > 0) parts.push(`${missing} Missing`)
-  if (outOfSync > 0) parts.push(`${outOfSync} OutOfSync`)
+  if (outOfSync > 0) parts.push(`${outOfSync} out of sync`)
   if (healthy > 0) parts.push(`${healthy} healthy`)
   if (other > 0) parts.push(`${other} other`)
   return { text: parts.join(' · '), tone: 'text-amber-500' }
