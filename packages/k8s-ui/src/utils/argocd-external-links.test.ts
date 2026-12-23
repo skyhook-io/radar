@@ -41,6 +41,8 @@ describe('argoCDExternalLinks', () => {
     'example.com/foo',
     '/applications',
     'Title|',
+    'https://docs.example.com/|mailto:oncall@example.com',
+    'https://docs.example.com/|//other.example/x',
   ])('returns %j as text, never a link', value => {
     expect(argoCDExternalLinks({ [`${P}x`]: value })).toEqual({ links: [], text: [{ key: `${P}x`, name: 'x', value: value.trim() }] })
   })

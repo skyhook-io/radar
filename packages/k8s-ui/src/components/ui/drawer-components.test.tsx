@@ -768,7 +768,7 @@ describe('ExternalLinksSection', () => {
     expect(html).toContain('>Slack app<')
   })
 
-  it.each(['javascript:alert(1)', 'javascript://slack/%0aalert(1)', 'slack:', 'slackx://channel', 'java\nscript:alert(1)'])('keeps the chat value %j as text', value => {
+  it.each(['javascript:alert(1)', 'javascript://slack/%0aalert(1)', 'slack:', 'slackx://channel', 'sl\nack://channel', 'java\nscript:alert(1)'])('keeps the chat value %j as text', value => {
     expect(render({ 'a8r.io/chat': value }).hrefs).toEqual([])
   })
 

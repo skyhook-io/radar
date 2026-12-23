@@ -108,3 +108,17 @@ describe('manager answer group projection', () => {
     expect(html).toContain('Managed by Helm')
   })
 })
+
+describe('workload external links', () => {
+  const annotations = { 'link.argocd.argoproj.io/dashboard': 'Grafana|https://grafana.example.com/d/1' }
+  const job = { apiVersion: 'batch/v1', kind: 'Job', metadata: { name: 'web', namespace: 'demo', annotations }, spec: { template: workload.spec.template }, status: {} }
+
+  it.each([
+    ['Deployment page', 'deployments', { ...workload, metadata: { ...workload.metadata, annotations } }, true],
+    ['Deployment drawer', 'deployments', { ...workload, metadata: { ...workload.metadata, annotations } }, false],
+    ['Job page', 'jobs', job, true],
+  ])('shows them once on the %s', (_, kind, resource, expanded) => {
+    const html = renderToStaticMarkup(<WorkloadView kind={kind} group={kind === 'jobs' ? 'batch' : 'apps'} namespace="demo" name="web" onBack={() => {}} resource={resource} expanded={expanded} />)
+    expect(html.match(/href="https:\/\/grafana\.example\.com\/d\/1"/g)).toHaveLength(1)
+  })
+})

@@ -706,13 +706,13 @@ function addressWithoutUserInfo(url: URL): string {
 function parseSlackUrl(value: string): URL | null {
   try {
     const url = new URL(value)
-    return url.protocol === 'slack:' && url.host ? url : null
+    return /^slack:\/\//i.test(value) && url.host ? url : null
   } catch {
     return null
   }
 }
 
-export function ExternalLinksSection({ data }: { data: any }) {
+export function ExternalLinksSection({ data, variant }: { data: any; variant?: 'plain' | 'card' }) {
   const annotations = data.metadata?.annotations
   if (!annotations) return null
 
@@ -739,7 +739,7 @@ export function ExternalLinksSection({ data }: { data: any }) {
   if (links.length === 0 && textProps.length === 0) return null
 
   return (
-    <Section title={`External Info (${links.length + textProps.length})`} icon={ExternalLink} defaultExpanded>
+    <Section title={`External Info (${links.length + textProps.length})`} icon={ExternalLink} defaultExpanded variant={variant}>
       <div className="space-y-2">
         {textProps.map(({ key, label, value }) => (
           <div key={key} className="text-sm break-words">
