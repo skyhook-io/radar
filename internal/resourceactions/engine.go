@@ -107,6 +107,9 @@ type ActionDefinition struct {
 	Family           Family
 	Scope            pkgactions.TargetScope
 	NeedsTypedClient bool
+	// SignInWhenShared refuses the action on a Radar that others can reach but
+	// that has no sign-in.
+	SignInWhenShared bool
 	ParametersSchema func() map[string]any
 	Permissions      []Permission
 	ResolveGVR       func(resolver GVRResolver) (schema.GroupVersionResource, string, error)
