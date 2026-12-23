@@ -32,13 +32,13 @@ export function getPVCResize(pvc: any): PVCChange | undefined {
   if (status?.phase !== 'Bound' || !capacity) return undefined
 
   const recordedStage: string | undefined = status.allocatedResourceStatuses?.storage
-  const onNode = recordedStage?.startsWith('NodeResize')
   // A controller error can outlive the controller stage.
-  const controllerError = onNode ? undefined : activeCondition(pvc, 'ControllerResizeError')
+  const controllerError = recordedStage?.startsWith('NodeResize') ? undefined : activeCondition(pvc, 'ControllerResizeError')
   const nodeError = activeCondition(pvc, 'NodeResizeError')
   // A kubelet older than the API server finishes the resize but leaves its stage on the claim.
   const allocated = status.allocatedResources?.storage
-  const stage = onNode && allocated && !exceedsSize(allocated, capacity) ? undefined : recordedStage
+  const finished = allocated && !exceedsSize(allocated, capacity) && !nodeError
+  const stage = finished ? undefined : recordedStage
 
   const growing: PVCChange = { label: 'Growing the volume', severity: 'info', note: "If this lasts more than a few minutes, the claim's events may say why." }
   const waitingForNode: PVCChange = { label: 'Waiting for the node', severity: 'info', note: "Finishes once a running Pod uses this claim, usually within a minute or two. If it doesn't, start or restart the Pod." }
