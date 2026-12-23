@@ -35,7 +35,7 @@ Radar exposes one generic, reviewed Resource Actions API alongside its frozen le
 
 ### Preview Warnings and Detail Schemas
 
-Preview `warnings` entries have shape `{"code": "...", "severity": "warn", "message": "..."}`. In v1, `"warn"` is the only emitted warning severity, and twenty-four warning codes are defined (five emitted by `core/Pod/evict`, three by `core/Node/drain`, two of them shared with eviction, four emitted by workload `set-images` and rollback actions, three by the KEDA actions, three by External Secrets `sync`, six by `cert-manager.io/Certificate/renew`, one by Service routing, and one by StatefulSet scaling):
+Preview `warnings` entries have shape `{"code": "...", "severity": "warn", "message": "..."}`. In v1, `"warn"` is the only emitted warning severity, and twenty-five warning codes are defined (five emitted by `core/Pod/evict`, three by `core/Node/drain`, two of them shared with eviction, four emitted by workload `set-images` and rollback actions, four by the KEDA actions, three by External Secrets `sync`, six by `cert-manager.io/Certificate/renew`, one by Service routing, and one by StatefulSet scaling):
 
 | Warning `code` | Meaning |
 | --- | --- |
@@ -59,6 +59,7 @@ Preview `warnings` entries have shape `{"code": "...", "severity": "warn", "mess
 | `partitioned_rollout` | The target `StatefulSet` rolling update partition is positive; only pods with ordinal `>= spec.ordinals.start + partition` will be updated (`ordinals.start` is 0 unless set). |
 | `holds_at_zero` | `keda.sh/ScaledObject/pause` with `replicas: 0`: all Pods stop, and triggers can't start any until autoscaling is resumed. |
 | `one_way_pause` | A `paused-scale-in` or `paused-scale-out` annotation is set. On resume it stays and keeps limiting KEDA. On pause, KEDA 2.18 and 2.19 can ignore the full pause while it is set. |
+| `stale_pause_status` | `keda.sh/ScaledObject/pause` or `keda.sh/ScaledJob/pause` while KEDA still reports an earlier pause whose annotations are gone. KEDA 2.19 and older can ignore the new pause then. |
 | `resume_may_delete_jobs` | `keda.sh/ScaledJob/resume` without the `gradual` rollout strategy: KEDA can delete Jobs that are still running. |
 | `generates_new_value` | External Secrets `sync`: the value comes from a generator (`spec.dataFrom` of an ExternalSecret, `spec.selector` of a PushSecret), which runs again on every sync and usually returns a new value. For a PushSecret the message says when `updatePolicy: IfNotExists` keeps the stored value, and when a ClusterPushSecret controls the object, because one request can then push two new values. |
 | `may_delete_values` | External Secrets `sync` can lose values. For an ExternalSecret: `spec.target.deletionPolicy` is `Delete` or `Merge`, or `spec.refreshPolicy` is `OnChange`, where nothing else refreshes the target. Not emitted with `spec.target.creationPolicy: None`, where the operator writes no Secret. For a PushSecret: `spec.deletionPolicy` is `Delete`, so the entries recorded in `status.syncedPushSecrets` that are no longer part of the push are deleted, in every store recorded there, and all of them when the Secret in `spec.selector.secret.name` is gone. |

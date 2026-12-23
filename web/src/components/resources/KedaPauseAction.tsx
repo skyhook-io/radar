@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { CirclePause, CirclePlay, Scale } from 'lucide-react'
 import {
@@ -8,6 +8,7 @@ import {
   ReviewedActionDialog,
   Tooltip,
   canConfirmGitOpsWrite,
+  gitOpsWriteGuardKey,
   getKedaPause,
   gitOpsRouteForOwner,
   objectActionClass,
@@ -206,24 +207,35 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
   const [holding, setHolding] = useState(slot === 'replicas')
   const baseline = held ?? current
   const replicas = chosen ?? baseline ?? Math.max(scaler.spec?.minReplicaCount ?? 0, 1)
-  const unchanged = slot === 'replicas' && (chosen === null || chosen === held)
+  // Without a held count, the count running now is a valid choice as it is.
+  const preselected = slot === 'replicas' && held === undefined && chosen === null ? current : undefined
+  const { repreview } = session
+  useEffect(() => {
+    if (preselected !== undefined) repreview({ replicas: preselected })
+  }, [preselected, repreview])
+  const unchanged = slot === 'replicas' && preselected === undefined && (chosen === null || chosen === held)
 
   const choose = (next: number) => {
     const count = Math.min(MAX_REPLICAS, Math.max(0, next))
     setChosen(count)
     if (slot === 'replicas' && count === held) session.clearPreview({ replicas: count })
-    else session.repreview({ replicas: count })
+    else repreview({ replicas: count })
   }
   const hold = (next: boolean) => {
     setHolding(next)
     if (next) choose(replicas)
-    else session.repreview({})
+    else repreview({})
   }
 
-  const [acknowledged, setAcknowledged] = useState(false)
+  const [acknowledgedKey, setAcknowledgedKey] = useState('')
   const annotations = kind === 'ScaledJob' ? [KEDA_PAUSED_ANNOTATION] : [KEDA_PAUSED_ANNOTATION, KEDA_PAUSED_REPLICAS_ANNOTATION]
-  const writes: GitOpsWrite[] = [{ scope: 'metadata', paths: annotations.map((key) => `metadata.annotations["${key}"]`) }]
-  const { guard } = useGitOpsWriteGuard({ target: { kind, group: KEDA_GROUP, namespace, name }, writes })
+  const sets = slot === 'resume' ? undefined : holding ? KEDA_PAUSED_REPLICAS_ANNOTATION : KEDA_PAUSED_ANNOTATION
+  const changes = annotations.filter((key) => key === sets || key in (scaler.metadata?.annotations ?? {}))
+  const paths = (keys: string[]) => keys.map((key) => `metadata.annotations["${key}"]`)
+  const writes: GitOpsWrite[] = [{ scope: 'metadata', paths: paths(changes) }]
+  const { guard } = useGitOpsWriteGuard({ target: { kind, group: KEDA_GROUP, namespace, name }, writes, evidencePaths: paths(annotations) })
+  const guardKey = gitOpsWriteGuardKey(guard)
+  const acknowledged = guardKey !== '' && acknowledgedKey === guardKey
   const ownerRoute = guard?.owner ? gitOpsRouteForOwner(guard.owner) : null
 
   const stepper = (
@@ -238,13 +250,13 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
       disruptive={holding && replicas === 0}
       incompleteReason={unchanged ? (held === undefined ? 'Choose a replica count' : 'Choose a different replica count') : undefined}
       warnings={slot === 'pause' && choosesReplicas && !holding && current === 0
-        ? [`${targetRef!.kind} ${targetRef!.name} has 0 replicas now and stays at 0. Triggers can’t start Pods until autoscaling is resumed.`]
+        ? [`${targetRef!.kind} ${targetRef!.name} has 0 replicas now. If it still has 0 when KEDA pauses it, triggers can’t start Pods until autoscaling is resumed.`]
         : undefined}
       guard={guard ? (
         <GitOpsWriteWarning
           guard={guard}
           acknowledged={acknowledged}
-          onAcknowledgedChange={setAcknowledged}
+          onAcknowledgedChange={(value) => setAcknowledgedKey(value ? guardKey : '')}
           onOpenOwner={ownerRoute ? () => navigate(ownerRoute) : undefined}
           onOpenManager={(owner) => navigate(gitOpsRouteForOwner(owner))}
         />

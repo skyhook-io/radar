@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -44,6 +46,8 @@ type preparedKEDAPauseState struct {
 	apiVersion string
 	targetUID  string
 	write      kedaPauseWrite
+	// want holds every pause annotation the object should have afterwards.
+	want map[string]string
 }
 
 func registerKEDAPauseActions(e *Engine) error {
@@ -116,16 +120,21 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 
 		// KEDA rewrites status on every poll, so the digest binds the spec and
 		// the pause annotations instead of the resourceVersion.
-		pauseAnnotations := map[string]any{}
-		for _, key := range append([]string{health.KEDAPausedScaleInAnnotation, health.KEDAPausedScaleOutAnnotation}, keys...) {
-			if v, ok := annotations[key]; ok {
-				pauseAnnotations[key] = v
-			}
-		}
 		inputs := map[string]any{
 			"operation":        def.Key.Verb,
 			"specHash":         specHash,
-			"pauseAnnotations": pauseAnnotations,
+			"pauseAnnotations": kedaPauseAnnotations(annotations),
+		}
+		if warnsStaleKEDAPause(def.Key, pause) {
+			inputs["stalePauseStatus"] = true
+		}
+		want := kedaPauseAnnotations(annotations)
+		for key, value := range write {
+			if value == nil {
+				delete(want, key)
+			} else {
+				want[key] = *value
+			}
 		}
 
 		return &PreparedAction{
@@ -143,7 +152,7 @@ func buildKEDAPauseAction(e *Engine, id ActionID, resource string) (ActionDefini
 				[]pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: digestDeltas}}, inputs),
 			Noop:         len(write) == 0,
 			TargetObject: live,
-			State:        preparedKEDAPauseState{gvr: gvr, apiVersion: apiVersion, targetUID: uid, write: write},
+			State:        preparedKEDAPauseState{gvr: gvr, apiVersion: apiVersion, targetUID: uid, write: write, want: want},
 		}, nil
 	}
 
@@ -261,7 +270,7 @@ func kedaPauseSummary(key ActionKey, targetDesc, workload string, pause health.K
 		if noop {
 			return targetDesc + " is already set to pause"
 		}
-		return "Pause " + targetDesc + ". KEDA starts no new Jobs. Jobs already running continue."
+		return "Pause " + targetDesc + ". KEDA starts no new Jobs. Jobs already running continue. This needs KEDA 2.11 or newer."
 	case pkgactions.ActionScaledJobResume:
 		if noop {
 			return targetDesc + " has no pause to remove"
@@ -289,9 +298,9 @@ func kedaPauseSummary(key ActionKey, targetDesc, workload string, pause health.K
 	case noop:
 		return targetDesc + " is already set to pause"
 	case pause.Full:
-		return fmt.Sprintf("%s %s. %s keeps the replicas it has now.", verb, targetDesc, workload)
+		return fmt.Sprintf("%s %s. %s keeps the replicas it has when KEDA pauses it. This needs KEDA 2.12 or newer.", verb, targetDesc, workload)
 	default:
-		return fmt.Sprintf("%s %s. KEDA stops scaling %s and removes its HPA until you resume. The workload keeps the replicas it has now.", verb, targetDesc, workload)
+		return fmt.Sprintf("%s %s. KEDA stops scaling %s and removes its HPA until you resume. The workload keeps the replicas it has when KEDA pauses it. This needs KEDA 2.12 or newer.", verb, targetDesc, workload)
 	}
 }
 
@@ -325,10 +334,23 @@ func kedaPauseWarnings(key ActionKey, live *unstructured.Unstructured, pause hea
 			warn("one_way_pause", fmt.Sprintf("KEDA 2.18 and 2.19 can ignore this pause while %s is set, and keep scaling. There, remove that first and wait until the status is no longer paused.", names))
 		}
 	}
+	if warnsStaleKEDAPause(key, pause) {
+		check := "its HPA is gone"
+		if key.Kind == "ScaledJob" {
+			check = "no new Jobs start"
+		}
+		warn("stale_pause_status", fmt.Sprintf("KEDA still reports the earlier pause. Until that clears, KEDA 2.19 and older can ignore a new one and keep scaling. After pausing, check that %s.", check))
+	}
 	if !noop && key.ID() == pkgactions.ActionScaledJobResume && !kedaGradualRollout(live) {
 		warn("resume_may_delete_jobs", "If this ScaledJob was edited while paused, resuming deletes the Jobs KEDA created before the edit, even ones still running. KEDA 2.14.0 and older always delete all of its Jobs.")
 	}
 	return out
+}
+
+// warnsStaleKEDAPause is true when a new pause starts while KEDA still reports
+// one whose annotations are gone.
+func warnsStaleKEDAPause(key ActionKey, pause health.KEDAPause) bool {
+	return key.Verb == "pause" && pause.ResumeRequested
 }
 
 func kedaGradualRollout(live *unstructured.Unstructured) bool {
@@ -343,6 +365,9 @@ func kedaGradualRollout(live *unstructured.Unstructured) bool {
 // It describes objects in the caller's request, sent as the caller. Any other
 // webhook's text stays hidden.
 func kedaWebhookRefusal(err error) *Error {
+	if radarRefusal(err) != nil || apierrors.IsUnexpectedServerError(err) {
+		return nil
+	}
 	var admission *gitops.AdmissionDenied
 	if !errors.As(gitops.ClassifyPermissionError(err, "patch", schema.GroupVersionResource{}, "", ""), &admission) {
 		return nil
@@ -364,12 +389,15 @@ func confirmKEDAPauseStored(updated *unstructured.Unstructured, st preparedKEDAP
 	if updated == nil || string(updated.GetUID()) != st.targetUID {
 		return false
 	}
-	annotations := updated.GetAnnotations()
-	for key, want := range st.write {
-		got, ok := annotations[key]
-		if want == nil && ok || want != nil && (!ok || got != *want) {
-			return false
+	return maps.Equal(kedaPauseAnnotations(updated.GetAnnotations()), st.want)
+}
+
+func kedaPauseAnnotations(annotations map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, key := range []string{health.KEDAPausedAnnotation, health.KEDAPausedReplicasAnnotation, health.KEDAPausedScaleInAnnotation, health.KEDAPausedScaleOutAnnotation} {
+		if v, ok := annotations[key]; ok {
+			out[key] = v
 		}
 	}
-	return true
+	return out
 }

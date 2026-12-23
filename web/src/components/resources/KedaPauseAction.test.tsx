@@ -182,7 +182,7 @@ describe('KedaPauseAction', () => {
     await open(scaler(), 'Pause…')
     await vi.waitFor(() => expect(text()).toContain('Keep current replicas (2 now)'))
     expect(previews()).toEqual([{}])
-    expect(text()).not.toContain('stays at 0')
+    expect(text()).not.toContain('has 0 replicas now')
     await radio('Hold at a set count')
     await vi.waitFor(() => expect(previews().at(-1)).toEqual({ replicas: 2 }))
     await radio('Keep current replicas')
@@ -196,7 +196,7 @@ describe('KedaPauseAction', () => {
   it('warns that keeping 0 replicas stops triggers from starting Pods', async () => {
     replicas = 0
     await open(scaler(), 'Pause…')
-    await vi.waitFor(() => expect(text()).toContain('Deployment web has 0 replicas now and stays at 0. Triggers can’t start Pods until autoscaling is resumed.'))
+    await vi.waitFor(() => expect(text()).toContain('Deployment web has 0 replicas now. If it still has 0 when KEDA pauses it, triggers can’t start Pods until autoscaling is resumed.'))
   })
 
   it('offers the choice without a count when the workload is unreadable', async () => {
@@ -243,13 +243,18 @@ describe('KedaPauseAction', () => {
     ['an unreadable count', { [REPLICAS]: 'three' }],
   ])('can hold the count already running after %s', async (_name, annotations) => {
     await open(scaler(annotations as Record<string, string>), 'Set replicas…')
-    expect(text()).toContain('Choose a replica count')
-    await vi.waitFor(() => expect(text()).toContain('Current: 2 replicas'))
-    for (const label of ['Increase replicas', 'Decrease replicas']) {
-      await act(async () => (document.querySelector(`[aria-label="${label}"]`) as HTMLButtonElement).click())
-    }
-    await vi.waitFor(() => expect(previews().at(-1)).toEqual({ replicas: 2 }))
     await vi.waitFor(() => expect(buttons('Set replicas')[0].disabled).toBe(false))
+    expect(text()).toContain('Current: 2 replicas')
+    expect(previews()).toEqual([{ replicas: 2 }])
+  })
+
+  it('asks for a count when the running one is unreadable', async () => {
+    replicas = undefined
+    await open(scaler({ [PAUSED]: 'true' }), 'Set replicas…')
+    await vi.waitFor(() => expect(calls.some((c) => c.url.includes('/resources/deployments/'))).toBe(true))
+    expect(text()).toContain('Choose a replica count')
+    expect(buttons('Set replicas')[0].disabled).toBe(true)
+    expect(previews()).toEqual([])
   })
 
   it('resumes without a replica choice', async () => {
@@ -271,6 +276,34 @@ describe('KedaPauseAction', () => {
       target: { kind: 'ScaledJob', group: 'keda.sh', namespace: 'shop', name: 'web-scaler' },
       writes: [{ scope: 'metadata', paths: ['metadata.annotations["autoscaling.keda.sh/paused"]'] }],
     })
+  })
+
+  it.each<[string, Record<string, string>, string, string | undefined, string[]]>([
+    ['keeping the current replicas', {}, 'Pause…', undefined, [PAUSED]],
+    ['holding a count', {}, 'Pause…', 'Hold at a set count', [REPLICAS]],
+    ['a count that replaces a plain pause', { [PAUSED]: 'true' }, 'Set replicas…', undefined, [PAUSED, REPLICAS]],
+    ['resuming a held count', { [REPLICAS]: '3' }, 'Resume…', undefined, [REPLICAS]],
+  ])('checks Git only for the annotations it changes: %s', async (_name, annotations, label, choice, want) => {
+    await open(scaler(annotations), label)
+    if (choice) await radio(choice)
+    const path = (key: string) => `metadata.annotations["${key}"]`
+    await vi.waitFor(() => expect(guardState.targets.at(-1)).toMatchObject({
+      writes: [{ scope: 'metadata', paths: want.map(path) }],
+      evidencePaths: [PAUSED, REPLICAS].map(path),
+    }))
+  })
+
+  it('asks again when the reason for an acknowledgment changes', async () => {
+    guardState.guard = MAY_REVERT
+    await open(scaler({}), 'Pause…')
+    await vi.waitFor(() => expect(text()).toContain('server summary'))
+    await act(async () => (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+    await vi.waitFor(() => expect(buttons('Pause')[0].disabled).toBe(false))
+    guardState.guard = { ...MAY_REVERT, ownershipError: 'Another reason.' }
+    await radio('Hold at a set count')
+    await vi.waitFor(() => expect(previews().at(-1)).toEqual({ replicas: 2 }))
+    expect((document.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(false)
+    expect(buttons('Pause')[0].disabled).toBe(true)
   })
 
   it('needs an acknowledgment when Git may revert the change', async () => {

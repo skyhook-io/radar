@@ -98,20 +98,20 @@ func TestMountedD4KEDAPauseWritesOnePatch(t *testing.T) {
 		patch, summary           string
 	}{
 		{"keep", "ScaledObject", "pause", "", nil, `{"autoscaling.keda.sh/paused":"true"}`,
-			"Pause autoscaling for ScaledObject shop/web-scaler. KEDA stops scaling Deployment web and removes its HPA until you resume. The workload keeps the replicas it has now."},
+			"Pause autoscaling for ScaledObject shop/web-scaler. KEDA stops scaling Deployment web and removes its HPA until you resume. The workload keeps the replicas it has when KEDA pauses it. This needs KEDA 2.12 or newer."},
 		{"hold", "ScaledObject", "pause", `{"replicas":3}`, nil, `{"autoscaling.keda.sh/paused-replicas":"3"}`,
 			"Pause autoscaling for ScaledObject shop/web-scaler and hold Deployment web at 3 replicas, whatever the load."},
 		{"keep to hold", "ScaledObject", "pause", `{"replicas":1}`, map[string]any{"paused": "true"}, `{"autoscaling.keda.sh/paused":null,"autoscaling.keda.sh/paused-replicas":"1"}`,
 			"Keep autoscaling paused for ScaledObject shop/web-scaler and hold Deployment web at 1 replica, whatever the load."},
 		{"hold to keep", "ScaledObject", "pause", `{}`, map[string]any{"paused-replicas": "3"}, `{"autoscaling.keda.sh/paused":"true","autoscaling.keda.sh/paused-replicas":null}`,
-			"Keep autoscaling paused for ScaledObject shop/web-scaler. Deployment web keeps the replicas it has now."},
+			"Keep autoscaling paused for ScaledObject shop/web-scaler. Deployment web keeps the replicas it has when KEDA pauses it. This needs KEDA 2.12 or newer."},
 		{"paused=false does not pause", "ScaledObject", "pause", "", map[string]any{"paused": "false"}, `{"autoscaling.keda.sh/paused":"true"}`, ""},
 		{"resume", "ScaledObject", "resume", "", map[string]any{"paused": "yes", "paused-replicas": "three"}, `{"autoscaling.keda.sh/paused":null,"autoscaling.keda.sh/paused-replicas":null}`,
 			"Resume autoscaling for ScaledObject shop/web-scaler. KEDA recreates its HPA and can scale Deployment web right away, up or down."},
 		{"resume next to a one-way pause", "ScaledObject", "resume", "", map[string]any{"paused": "true", "paused-scale-in": "true"}, `{"autoscaling.keda.sh/paused":null}`,
 			"Resume autoscaling for ScaledObject shop/web-scaler. KEDA recreates its HPA for Deployment web."},
 		{"job pause", "ScaledJob", "pause", "", nil, `{"autoscaling.keda.sh/paused":"true"}`,
-			"Pause ScaledJob shop/worker. KEDA starts no new Jobs. Jobs already running continue."},
+			"Pause ScaledJob shop/worker. KEDA starts no new Jobs. Jobs already running continue. This needs KEDA 2.11 or newer."},
 		{"job resume", "ScaledJob", "resume", "", map[string]any{"paused": "True"}, `{"autoscaling.keda.sh/paused":null}`,
 			"Resume ScaledJob shop/worker. KEDA can start Jobs again right away."},
 		{"job resume leaves a count KEDA ignores there", "ScaledJob", "resume", "", map[string]any{"paused": "true", "paused-replicas": "3"}, `{"autoscaling.keda.sh/paused":null}`, ""},
@@ -203,6 +203,9 @@ func TestMountedD4KEDAExecuteBindsWhatWasReviewed(t *testing.T) {
 		"one-way annotation": func(obj map[string]any) {
 			obj["metadata"].(map[string]any)["annotations"] = map[string]any{kedaPrefix + "paused-scale-in": "true"}
 		},
+		"stale pause status": func(obj map[string]any) {
+			obj["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Paused", "status": "True"}}}
+		},
 	} {
 		t.Run("a changed "+name+" needs a new review", func(t *testing.T) {
 			stub, code, body := execute(t, change)
@@ -240,6 +243,34 @@ func TestMountedD4KEDAWarnings(t *testing.T) {
 			}
 			if len(prev.Warnings) != 1 || prev.Warnings[0].Code != tc.code || !strings.Contains(prev.Warnings[0].Message, tc.message) {
 				t.Fatalf("warnings = %+v, want %s %q", prev.Warnings, tc.code, tc.message)
+			}
+		})
+	}
+}
+
+func TestMountedD4KEDAPauseWarnsAboutAStaleStatus(t *testing.T) {
+	stale := map[string]any{"conditions": []any{map[string]any{"type": "Paused", "status": "True"}}}
+	for _, tc := range []struct {
+		name, kind, verb string
+		annotations      map[string]any
+		message          string
+	}{
+		{"object", "ScaledObject", "pause", nil, "Until that clears, KEDA 2.19 and older can ignore a new one and keep scaling. After pausing, check that its HPA is gone."},
+		{"job", "ScaledJob", "pause", nil, "check that no new Jobs start."},
+		{"already paused", "ScaledObject", "pause", map[string]any{"paused": "true"}, ""},
+		{"resume", "ScaledObject", "resume", map[string]any{"paused": "true"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := kedaTestObject(tc.kind, "10", tc.annotations, nil)
+			obj["status"] = stale
+			var got string
+			for _, w := range kedaPreview(t, newKEDAStub(t, obj).server, tc.kind, tc.verb, "").Warnings {
+				if w.Code == "stale_pause_status" {
+					got = w.Message
+				}
+			}
+			if tc.message == "" && got != "" || !strings.Contains(got, tc.message) {
+				t.Fatalf("stale warning = %q, want %q", got, tc.message)
 			}
 		})
 	}
@@ -297,6 +328,9 @@ func TestMountedD4KEDAWriteFailures(t *testing.T) {
 		}, http.StatusForbidden, pkgactions.ErrCodeForbidden, pkgactions.DispatchNotDispatched, "caller is not permitted to modify ScaledObject shop/web-scaler"},
 		{"a dropped annotation is not a success", func(string, map[string]any) (int, map[string]any) {
 			return http.StatusOK, kedaTestObject("ScaledObject", "11", nil, nil)
+		}, http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.DispatchUnknown, "did not confirm the expected pause annotations"},
+		{"a pause annotation nobody reviewed is not a success", func(string, map[string]any) (int, map[string]any) {
+			return http.StatusOK, kedaTestObject("ScaledObject", "11", map[string]any{"paused": "true", "paused-replicas": "0"}, nil)
 		}, http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.DispatchUnknown, "did not confirm the expected pause annotations"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
