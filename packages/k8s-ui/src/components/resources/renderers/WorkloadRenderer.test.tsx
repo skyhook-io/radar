@@ -171,6 +171,34 @@ describe('WorkloadRenderer', () => {
     expect(html).toContain('1 of 3 replicas are not ready')
   })
 
+  it('shows a StatefulSet\'s PVC policy, Retain unless set', () => {
+    const strategy = (spec: any) => renderToString(
+      <WorkloadRenderer kind="statefulsets" data={{ metadata: { name: 'db', namespace: 'prod' }, spec: { replicas: 1, ...spec }, status: { replicas: 1, readyReplicas: 1 } }} />,
+    ).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')
+    const volumeClaimTemplates = [{ metadata: { name: 'data' } }]
+
+    const scaled = strategy({ volumeClaimTemplates, persistentVolumeClaimRetentionPolicy: { whenScaled: 'Delete', whenDeleted: 'Retain' } })
+    expect(scaled).toContain('PVC Policy on Scale-down Delete template claims of removed pods')
+    expect(scaled).toContain('PVC Policy on Delete Retain')
+    expect(strategy({ volumeClaimTemplates, persistentVolumeClaimRetentionPolicy: { whenDeleted: 'Delete' } })).toContain('PVC Policy on Delete Delete template claims')
+    expect(strategy({ volumeClaimTemplates })).toContain('PVC Policy on Scale-down Retain')
+    expect(strategy({})).not.toContain('PVC Policy')
+  })
+
+  it('names the pods a StatefulSet update partition leaves on the old template', () => {
+    const strategy = (spec: any) => renderToString(
+      <WorkloadRenderer kind="statefulsets" data={{ metadata: { name: 'db', namespace: 'prod' }, spec: { replicas: 5, ...spec }, status: {} }} />,
+    ).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')
+    const partitioned = (partition: number, type = 'RollingUpdate') => ({ updateStrategy: { type, rollingUpdate: { partition } } })
+
+    expect(strategy(partitioned(3))).toContain('Update Partition 3: only pods numbered 3 and up are updated')
+    // The partition counts replicas from the first ordinal, not from zero.
+    expect(strategy({ ...partitioned(3), ordinals: { start: 5 } })).toMatch(/only pods numbered 8 and up are updated, counting from ordinals\.start 5.*First Pod Number 5/)
+    expect(strategy(partitioned(5))).toContain('5: no pods are updated')
+    expect(strategy(partitioned(0))).not.toContain('Update Partition')
+    expect(strategy(partitioned(3, 'OnDelete'))).not.toContain('Update Partition')
+  })
+
   it('keeps outage problems visible when an OnDelete workload has no update pending', () => {
     const html = renderToString(
       <WorkloadRenderer
