@@ -17,8 +17,9 @@ describe('naturalSort', () => {
     ['StatefulSet pods', ['web-0', 'web-1', 'web-2', 'web-10', 'web-11', 'web-100']],
     ['numbers with letters after them', ['rack-1', 'rack-1a', 'rack-2', 'rack-2a', 'rack-10', 'rack-10a']],
     ['several numbers in one word', ['rack0node2', 'rack0node10', 'rack1node2', 'rack1node10', 'rack10node1']],
+    ['a padded number and then a plain one', ['dc01web2', 'dc01web9', 'dc01web10', 'dc02web1', 'rack01node2', 'rack01node10', 'rack10node1']],
     ['zero-padded names', ['job-001', 'job-002', 'job-010', 'job-099', 'job-100', 'job-1000']],
-    ['Azure node names, which count in base 36', ['vmss000000', 'vmss000009', 'vmss00000a', 'vmss00000z', 'vmss000010', 'vmss0000a1', 'vmss0000aa', 'vmss000100']],
+    ['Azure node names, which count in base 36', ['vmss000000', 'vmss000009', 'vmss00000a', 'vmss00000z', 'vmss000010', 'vmss0000a1', 'vmss0000aa', 'vmss000100', 'vmss000a19', 'vmss000a1a', 'vmss000a20']],
     ['versions', ['v1.9.3', 'v1.29.9-eks-a5565ad', 'v1.29.10-eks-3cfe0ce', 'v1.30.1']],
     ['addresses', ['10.0.3.193', '10.0.16.46', '10.0.16.164', '192.168.0.2']],
     ['ready counts', ['0/3', '2/2', '10/10']],
@@ -29,6 +30,7 @@ describe('naturalSort', () => {
     ['one text in two encodings', ['e\u0301-1', '\u00e9-1']],
     ['number values', [-1, 0, 2.5, 9, 10]],
     ['a missing value among numbers', ['', 1, 3, 20]],
+    ['numbers and text in one column', ['', -10, -2, 1.25, 1.9, 5, 10, '-2a', '<unknown>', '1.10', '5']],
   ])('orders %s the same way whatever order they arrive in', (_, expected) => {
     for (let seed = 0; seed < 50; seed++) {
       expect(naturalSort(shuffled(expected, seed), (v) => v)).toEqual(expected)

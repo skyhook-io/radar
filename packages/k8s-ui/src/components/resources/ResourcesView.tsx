@@ -5691,13 +5691,7 @@ export function ResourcesView({
 
   const selectedQuery = selectedKindQueryProp ?? resourceQueries[selectedQueryIndex]
   const selectedQueryMatchesKind = resourceQueryMatchesSelectedKind(selectedQuery, selectedKind)
-  const loadedRows = selectedQueryMatchesKind ? selectedQuery?.data : undefined
-  // The server lists objects in a different order on every read. Rows get their name order
-  // here and every sort below is stable, so equal rows hold still on refresh.
-  const resources = useMemo(
-    () => (tableActive && loadedRows ? naturalSort(loadedRows, rowName) : loadedRows),
-    [tableActive, loadedRows],
-  )
+  const resources = selectedQueryMatchesKind ? selectedQuery?.data : undefined
 
   // The GPU column shows while any listed Pod (or Node) has GPUs, and not
   // otherwise — a static default can't know whether the cluster, or the
@@ -5713,12 +5707,11 @@ export function ResourcesView({
 
   // Label/annotation keys present on the loaded rows — powers the
   // add-custom-column autocomplete so users don't type keys blind. Sampled
-  // to bound cost on large lists; keys converge fast across rows of one kind,
-  // but not in name order, where the first 500 rows can all be one app.
+  // to bound cost on large lists; keys converge fast across rows of one kind.
   const customColumnKeySuggestions = useMemo(() => {
     const labels = new Set<string>()
     const annotations = new Set<string>()
-    const rows = (loadedRows as any[] | undefined) ?? []
+    const rows = (resources as any[] | undefined) ?? []
     for (let i = 0; i < rows.length && i < 500; i++) {
       const meta = rows[i]?.metadata
       if (meta?.labels) for (const k of Object.keys(meta.labels)) labels.add(k)
@@ -5728,7 +5721,7 @@ export function ResourcesView({
       label: Array.from(labels).sort(),
       annotation: Array.from(annotations).sort(),
     }
-  }, [loadedRows])
+  }, [resources])
   const isLoading = selectedQueryMatchesKind ? (selectedQuery?.isLoading ?? true) : true
   const selectedQueryError = selectedQueryMatchesKind ? selectedQuery?.error : undefined
   const selectedKindCountKey = selectedKind.group
@@ -6134,7 +6127,7 @@ export function ResourcesView({
   const isTrivyKind = selectedKind.group === TRIVY_GROUP
 
   // Filter resources by search term, status, problems, and sort
-  const { list: filteredResources, findings: findingsSearch } = useMemo((): { list: any[]; findings: TrivyFindingsSearch | null } => {
+  const { list: matchingResources, findings: findingsSearch } = useMemo((): { list: any[]; findings: TrivyFindingsSearch | null } => {
     if (!tableActive || !resources) return { list: [], findings: null }
 
     let result = resources
@@ -6241,6 +6234,16 @@ export function ResourcesView({
       )
     }
 
+    return { list: result, findings }
+  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerKind, ownerName, selectedKind.name, selectedKind.group, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
+
+  // The server lists objects in a different order on every read. Rows get their name order
+  // here and every sort below is stable, so equal rows hold still on refresh.
+  const namedResources = useMemo(() => naturalSort(matchingResources, rowName), [matchingResources])
+
+  const filteredResources = useMemo(() => {
+    let result = namedResources
+
     // Apply custom sorting if set. Extra columns override
     // the built-in getSortValue for their key.
     if (effectiveSortColumn && sortDirection) {
@@ -6317,8 +6320,8 @@ export function ResourcesView({
       }
     }
 
-    return { list: result, findings }
-  }, [tableActive, resources, deferredSearchTerm, regexMode, searchRegex, isTrivyKind, columnFilters, columnFilterExcludes, problemFilters, showInactiveReplicaSets, labelSelector, ownerKind, ownerName, selectedKind.name, effectiveSortColumn, sortDirection, getSortValue, getDisplayFilterValue, extraColumnsByKey, podMatchesProblemFilter])
+    return result
+  }, [namedResources, selectedKind.name, selectedKind.group, effectiveSortColumn, sortDirection, getSortValue, extraColumnsByKey])
 
   // For nodes table: compute the majority minor version so outliers can be highlighted
   const majorityNodeMinorVersion = useMemo(() => {

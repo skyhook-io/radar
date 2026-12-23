@@ -3719,7 +3719,7 @@ function PodsListContent({
   const visiblePods = sortedPods.slice(0, POD_VISIBLE_LIMIT)
   const overflowPods = sortedPods.slice(POD_VISIBLE_LIMIT)
   const hiddenPodCount = Math.max(0, sortedPods.length - POD_VISIBLE_LIMIT)
-  const fallbackPodRefs = relationshipPods ?? []
+  const fallbackPodRefs = useMemo(() => naturalSort(relationshipPods ?? [], (pod) => pod.name), [relationshipPods])
   const hasFallbackOverflow = fallbackPodRefs.length > POD_VISIBLE_LIMIT
   const fallbackPods = fallbackPodRefs.slice(0, POD_VISIBLE_LIMIT)
   const overflowFallbackPods = fallbackPodRefs.slice(POD_VISIBLE_LIMIT)

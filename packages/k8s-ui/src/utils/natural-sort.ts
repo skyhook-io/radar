@@ -6,11 +6,11 @@ const KEY_LENGTH = 512
 
 // Text whose plain order is also number order: each number gets its digit count in front
 // (web-2 → web-12, web-10 → web-210; a 9 stands for eight digits with more to come).
-// From a zero-padded number on, a word is left alone: it is a fixed-width ID already in
-// order as text, and Azure counts nodes in base 36 (vmss00000a follows vmss000009).
+// Zero-padded numbers are in order already. So are Azure node names, which count in
+// base 36: vmss00000a follows vmss000009.
 function sortKey(value: string): string {
-  return value.replace(/0\d+[a-z0-9]*|[1-9]\d*/gi, (run) => {
-    if (run[0] === '0') return run
+  return value.replace(/vmss[a-z0-9]{6}(?![a-z0-9])|0\d+|[1-9]\d*/gi, (run) => {
+    if (!/^[1-9]/.test(run)) return run
     const eights = Math.floor((run.length - 1) / 8)
     return '9'.repeat(eights) + (run.length - eights * 8) + run
   })
@@ -18,8 +18,9 @@ function sortKey(value: string): string {
 
 /**
  * A copy of `items` sorted by `value`: numbers by size, text with web-2 before web-10 and
- * 1.9 before 1.30, as versions do. Pass decimals as numbers. Items with equal values keep
- * their order in both directions, so sort by name first and by the chosen column second.
+ * 1.9 before 1.30, as versions do. Pass decimals as numbers. In a mix, blanks come first,
+ * then numbers, then text. Items with equal values keep their order in both directions, so
+ * sort by name first and by the chosen column second.
  */
 export function naturalSort<T>(items: readonly T[], value: (item: T) => string | number, direction: 'asc' | 'desc' = 'asc'): T[] {
   const sign = direction === 'asc' ? 1 : -1
@@ -27,12 +28,13 @@ export function naturalSort<T>(items: readonly T[], value: (item: T) => string |
     .map((item) => {
       const raw = value(item)
       const string = String(raw)
-      return { item, raw, string, key: sortKey(string.slice(0, KEY_LENGTH)) }
+      return { item, raw, string, key: typeof raw === 'number' ? '' : sortKey(string.slice(0, KEY_LENGTH)) }
     })
     .sort((a, b) => {
       if (typeof a.raw === 'number' && typeof b.raw === 'number') return sign * (a.raw - b.raw)
-      if (a.string === b.string) return 0
-      return sign * (text.compare(a.key, b.key) || (a.string < b.string ? -1 : 1))
+      const order = a.key === b.key ? 0 : text.compare(a.key, b.key)
+      if (order || a.string === b.string) return sign * order
+      return sign * (a.string < b.string ? -1 : 1)
     })
     .map(({ item }) => item)
 }

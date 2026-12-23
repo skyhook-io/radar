@@ -12,11 +12,12 @@ window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: 
 Element.prototype.scrollIntoView = vi.fn()
 let root: ReturnType<typeof createRoot> | undefined
 let host: HTMLDivElement
-afterEach(() => { act(() => root?.unmount()); root = undefined; host?.remove(); localStorage.clear() })
+afterEach(() => { act(() => root?.unmount()); root = undefined; host?.remove(); localStorage.clear(); window.history.replaceState(null, '', '/') })
 
 const KINDS = {
   pods: { group: '', version: 'v1', kind: 'Pod', name: 'pods', namespaced: true, isCrd: false, verbs: ['get', 'list'] },
   configmaps: { group: '', version: 'v1', kind: 'ConfigMap', name: 'configmaps', namespaced: true, isCrd: false, verbs: ['get', 'list'] },
+  vulnerabilityreports: { group: 'aquasecurity.github.io', version: 'v1alpha1', kind: 'VulnerabilityReport', name: 'vulnerabilityreports', namespaced: true, isCrd: true, verbs: ['get', 'list'] },
 } satisfies Record<string, APIResource>
 
 const pod = (name: string, phase = 'Running') => ({ apiVersion: 'v1', kind: 'Pod', metadata: { name, namespace: 'demo' }, spec: { containers: [{ name: 'app', image: 'example' }] }, status: { phase } })
@@ -24,7 +25,8 @@ const configMap = (name: string, namespace: string) => ({ apiVersion: 'v1', kind
 
 const onResourceClick = vi.fn()
 
-async function show(kind: keyof typeof KINDS, data: any[]) {
+async function show(kind: keyof typeof KINDS, data: any[], search = '') {
+  window.history.replaceState(null, '', `/resources/${kind}${search}`)
   if (!root) {
     host = document.createElement('div')
     document.body.append(host)
@@ -37,9 +39,9 @@ async function show(kind: keyof typeof KINDS, data: any[]) {
           namespaces={[]}
           apiResources={[KINDS[kind]]}
           resourceCounts={{}}
-          selectedKindQuery={{ isLoading: false, data, resourceName: kind, group: '' }}
+          selectedKindQuery={{ isLoading: false, data, resourceName: kind, group: KINDS[kind].group }}
           locationPathname={`/resources/${kind}`}
-          locationSearch=""
+          locationSearch={search}
           onResourceClick={onResourceClick}
           onNavigate={() => {}}
         />
@@ -79,6 +81,22 @@ describe('resource table row order', () => {
       await show('configmaps', order.map((i) => configMap('shared', namespaces[i])))
       expect(rowTexts().map((text) => text.match(/team-\d+-prod/)?.[0])).toEqual(namespaces)
     }
+  })
+
+  it('keeps searched rows in place across refreshes', async () => {
+    localStorage.setItem('radar-sort-pods', JSON.stringify({ column: 'status', direction: 'asc' }))
+    for (const read of reads) {
+      await show('pods', [...read, pod('api-1')], '?search=web-1')
+      expect(rowNames()).toEqual(['web-1', 'web-10', 'web-11'])
+    }
+  })
+
+  it('searches Trivy findings in the order the reports arrived, not by name', async () => {
+    const report = (index: number, vulnerabilities: object[]) => ({ apiVersion: 'aquasecurity.github.io/v1alpha1', kind: 'VulnerabilityReport', metadata: { name: `web-${index}`, namespace: 'demo' }, report: { vulnerabilities } })
+    const others = Array.from({ length: 250 }, () => ({ vulnerabilityID: 'CVE-2026-0001' }))
+    const reports = [report(801, [{ vulnerabilityID: 'CVE-2026-9999' }]), ...Array.from({ length: 800 }, (_, i) => report(i, others))]
+    await show('vulnerabilityreports', reports, '?apiGroup=aquasecurity.github.io&search=CVE-2026-9999')
+    expect(rowNames()).toEqual(['web-801'])
   })
 
   it('opens the pod that was highlighted before a refresh', async () => {
