@@ -195,4 +195,25 @@ func TestRouteTraceKeepsOnlyTheListenersTheRouteSelects(t *testing.T) {
 			t.Errorf("%s: upstreams = %+v; want ports %v", tc.name, tr.Upstreams, tc.want)
 		}
 	}
+
+	tr := listenerSetTrace(t, nil, "HTTPRoute", "shop", "web", gatewayAllowing("All"), ls, routeWithParents("web", pinned("sectionName", "gone")))
+	if len(tr.Upstreams) != 1 || !findingCodePresent(tr.Upstreams[0].Findings, "listenerset:no-matching-listener") ||
+		findingCodePresent(tr.Upstreams[0].Findings, "gateway:through-listenerset") {
+		t.Errorf("upstreams = %+v; want the unmatched listener reported", tr.Upstreams)
+	}
+}
+
+func TestRouteTraceWarnsWhenItsListenerSetIsNotProgrammed(t *testing.T) {
+	ls := listenerSetObject("extra", "True")
+	_ = unstructured.SetNestedSlice(ls.Object, []any{
+		map[string]any{"type": "Accepted", "status": "True"},
+		map[string]any{"type": "Programmed", "status": "False", "reason": "Invalid", "message": "certificate not found"},
+	}, "status", "conditions")
+	tr := listenerSetTrace(t, nil, "HTTPRoute", "shop", "web", gatewayAllowing("All"), ls, routeWithParents("web", throughSet("extra")))
+	if len(tr.Upstreams) != 1 {
+		t.Fatalf("upstreams = %+v", tr.Upstreams)
+	}
+	if f := findingByCode(tr.Upstreams[0].Findings, "listenerset:not-programmed"); f == nil || !strings.Contains(f.Message, "certificate not found") {
+		t.Errorf("findings = %+v", tr.Upstreams[0].Findings)
+	}
 }

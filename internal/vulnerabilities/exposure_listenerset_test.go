@@ -98,6 +98,17 @@ func TestADeletedListenerSetLeavesNothingUnknown(t *testing.T) {
 	}
 }
 
+// A route anywhere the caller can see is read, but a view narrowed to other
+// namespaces reads no Services there, and must not name them.
+func TestAnUnreadListenerSetNamesNoNamespaceOutsideTheView(t *testing.T) {
+	src := listenerSetSources("All", "True")
+	src.listenerSets, src.listenerSetsUnread = nil, readreason.RadarForbidden
+	src.services = []*corev1.Service{service("billing", "api", corev1.ServiceTypeClusterIP, map[string]string{"app": "api"})}
+	if gaps := mustIndex(src, routeVisibility([]string{"shop", "billing"}, nil), nil).gaps(); len(gaps) != 0 {
+		t.Errorf("gaps = %+v; want none for a view without shop", gaps)
+	}
+}
+
 func TestAnUnreadListenerSetIsAGapNotAnUnexposedWorkload(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

@@ -176,8 +176,10 @@ func indexExposure(ctx context.Context, src routeSources, may func(group, kind, 
 		services[svc.Namespace+"/"+svc.Name] = s
 	}
 	linkGaps := map[linkGap]map[string]bool{}
-	unknownIn := func(kind string, code readreason.Code, namespace string) {
-		if !allowed("", "Service", namespace) {
+	unknownIn := func(kind string, code readreason.Code, namespace, service string) {
+		// services holds only what this read covers and the caller may see, so
+		// no other namespace is named.
+		if services[namespace+"/"+service] == nil {
 			return
 		}
 		g := linkGap{kind, code}
@@ -243,7 +245,7 @@ func indexExposure(ctx context.Context, src routeSources, may func(group, kind, 
 		attached, unread := routeAttached(route, addressed, listenerSetReach)
 		if !attached {
 			for _, code := range unread {
-				visitForwardingBackends(route, func(namespace, _ string) { unknownIn("ListenerSet", code, namespace) })
+				visitForwardingBackends(route, func(namespace, name string) { unknownIn("ListenerSet", code, namespace, name) })
 			}
 			continue
 		}
@@ -261,9 +263,9 @@ func indexExposure(ctx context.Context, src routeSources, may func(group, kind, 
 				// The caller may not read the grants there: what they allow
 				// mustn't show through, so the backend is unknown whatever
 				// they say.
-				unknownIn("ReferenceGrant", readreason.UserForbidden, namespace)
+				unknownIn("ReferenceGrant", readreason.UserForbidden, namespace, name)
 			case src.grantsUnread != "":
-				unknownIn("ReferenceGrant", src.grantsUnread, namespace)
+				unknownIn("ReferenceGrant", src.grantsUnread, namespace, name)
 			case grantAllows(src.grants, route.GetKind(), route.GetNamespace(), namespace, name):
 				reach(namespace, name, r)
 			}

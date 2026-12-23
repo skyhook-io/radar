@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/conditions"
 	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/probe"
@@ -2059,13 +2060,29 @@ func (p *routeParents) addGateway(id resourceid.Ref, listenerSet *unstructured.U
 		// The Gateway is missing or unreadable, which its hop already says.
 		return
 	}
-	hop.Findings = append(hop.Findings, Finding{
+	listeners := p.listeners(listenerSet)
+	finding := Finding{
 		Code:     "gateway:through-listenerset",
 		Severity: SeverityInfo,
 		Message:  fmt.Sprintf("The route attaches through ListenerSet %s/%s, which adds listeners to this Gateway.", listenerSet.GetNamespace(), listenerSet.GetName()),
-	})
+	}
+	if len(listeners) == 0 {
+		finding.Code, finding.Severity = "listenerset:no-matching-listener", SeverityWarning
+		finding.Message = fmt.Sprintf("The route's parentRef selects a listener that ListenerSet %s/%s doesn't have, so it gets no traffic through it.", listenerSet.GetNamespace(), listenerSet.GetName())
+	}
+	hop.Findings = append(hop.Findings, finding)
+	if c, _ := conditions.Find(listenerSet, "Programmed"); c.Status == "False" {
+		ref := ResourceRef{Group: "gateway.networking.k8s.io", Kind: "ListenerSet", Namespace: listenerSet.GetNamespace(), Name: listenerSet.GetName()}
+		hop.Findings = append(hop.Findings, Finding{
+			Code:     "listenerset:not-programmed",
+			Severity: SeverityWarning,
+			Message: fmt.Sprintf("ListenerSet %s/%s is accepted but not programmed, so its listeners may not serve the route", ref.Namespace, ref.Name) +
+				attachmentReason(configrefs.ListenerSetAttachment{Reason: c.Reason, Message: c.Message}),
+			Command: reproducerForRef(ref),
+		})
+	}
 	sortFindingsBySeverity(hop.Findings)
-	hop.Config.Listeners = append(hop.Config.Listeners, p.listeners(listenerSet)...)
+	hop.Config.Listeners = append(hop.Config.Listeners, listeners...)
 }
 
 func (p *routeParents) gatewayHop(id resourceid.Ref, gw *unstructured.Unstructured, gwErr error, listenerSet *unstructured.Unstructured) Hop {

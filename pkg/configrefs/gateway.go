@@ -3,6 +3,7 @@ package configrefs
 import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/skyhook-io/radar/pkg/conditions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -69,8 +70,8 @@ func GatewayParentRefSelectsListener(ref map[string]any, name string, port int64
 	if section, _ := ref["sectionName"].(string); section != "" && section != name {
 		return false
 	}
-	want, pinned := ref["port"]
-	if !pinned {
+	want := ref["port"]
+	if want == nil {
 		return true
 	}
 	p, ok := gatewayPortValue(want)
@@ -315,24 +316,15 @@ func ListenerSetAttachmentTo(listenerSet, gateway *unstructured.Unstructured) Li
 // ListenerSetAcceptance is what the controller says of a ListenerSet, whether
 // or not its Gateway can be read.
 func ListenerSetAcceptance(listenerSet *unstructured.Unstructured) ListenerSetAttachment {
-	conditions, _, _ := unstructured.NestedSlice(listenerSet.Object, "status", "conditions")
-	for _, c := range conditions {
-		m, _ := c.(map[string]any)
-		if m["type"] != "Accepted" {
-			continue
-		}
-		var out ListenerSetAttachment
-		out.Reason, _ = m["reason"].(string)
-		out.Message, _ = m["message"].(string)
-		switch m["status"] {
-		case "True":
-			out.State = ListenerSetAttached
-		case "False":
-			out.State = ListenerSetRejected
-		}
-		return out
+	accepted, _ := conditions.Find(listenerSet, "Accepted")
+	out := ListenerSetAttachment{Reason: accepted.Reason, Message: accepted.Message}
+	switch accepted.Status {
+	case "True":
+		out.State = ListenerSetAttached
+	case "False":
+		out.State = ListenerSetRejected
 	}
-	return ListenerSetAttachment{}
+	return out
 }
 
 // GatewayRouteBackendServices returns the Services a route's rules send
