@@ -360,6 +360,8 @@ func TestGradeSeparatesStartupFromFailure(t *testing.T) {
 			Status:     appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: desired, UpdatedReplicas: updated, ReadyReplicas: ready, AvailableReplicas: ready},
 		}
 	}
+	slowReady := deployment(old, 4, 4, 4)
+	slowReady.Spec.MinReadySeconds, slowReady.Status.AvailableReplicas = 600, 3
 	unobserved := deployment(0, 3, 0, 0)
 	unobserved.Status = appsv1.DeploymentStatus{}
 	stalled := deployment(old, 3, 0, 3)
@@ -429,6 +431,8 @@ func TestGradeSeparatesStartupFromFailure(t *testing.T) {
 		{"Job with some completions between attempts", &batchv1.Job{Spec: batchv1.JobSpec{Completions: i32(2)}, Status: batchv1.JobStatus{Succeeded: 1, Failed: 1}}, nil, LevelNeutral, "Retrying", true},
 		{"Job just created", &batchv1.Job{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(now)}}, nil, LevelNeutral, "Starting", true},
 		{"new Pod just became ready", deployment(old, 4, 3, 4), []*corev1.Pod{pod(old, true, nil), pod(recent, true, readySince(time.Second))}, LevelNeutral, "Starting", true},
+		{"new Pod waiting out minReadySeconds", slowReady, []*corev1.Pod{pod(old, true, nil), pod(8*time.Minute, true, readySince(7*time.Minute))}, LevelNeutral, "Starting", true},
+		{"Job between completions", &batchv1.Job{Spec: batchv1.JobSpec{Completions: i32(2)}, Status: batchv1.JobStatus{Succeeded: 1}}, nil, LevelNeutral, "Running", true},
 		{"new Pod ready, another never created", deployment(old, 5, 4, 4), []*corev1.Pod{pod(old, true, nil), pod(4*time.Minute, true, readySince(3*time.Minute))}, LevelDegraded, "PartiallyReady", false},
 		{"DaemonSet just installed", unseenDaemonSet(recent), nil, LevelNeutral, "Starting", true},
 		{"DaemonSet no controller acted on", unseenDaemonSet(old), nil, LevelUnhealthy, "NoneReady", false},

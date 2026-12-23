@@ -42,13 +42,14 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 	available, rollingOut := rollout.Available, rollout.Active
 	controllerFailure := ""
 	var created time.Time
+	var minReady int32
 	switch o := obj.(type) {
 	case *batchv1.CronJob:
 		return verdictGrade(base)
 	case *batchv1.Job:
 		return gradeJob(o, base, activePods, now)
 	case *appsv1.Deployment:
-		created = o.CreationTimestamp.Time
+		created, minReady = o.CreationTimestamp.Time, o.Spec.MinReadySeconds
 		if rollout.Phase != RolloutApplying {
 			for _, c := range o.Status.Conditions {
 				switch {
@@ -62,9 +63,9 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 			}
 		}
 	case *appsv1.StatefulSet:
-		created, available = o.CreationTimestamp.Time, o.Status.AvailableReplicas
+		created, minReady, available = o.CreationTimestamp.Time, o.Spec.MinReadySeconds, o.Status.AvailableReplicas
 	case *appsv1.DaemonSet:
-		created = o.CreationTimestamp.Time
+		created, minReady = o.CreationTimestamp.Time, o.Spec.MinReadySeconds
 		if o.Status.ObservedGeneration == 0 && o.Generation > 0 {
 			// No desired count yet, which is not a count of zero.
 			base = Verdict{Level: LevelUnhealthy, Reason: "NoneReady"}
@@ -75,6 +76,7 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 			return WorkloadGrade{Level: LevelUnknown}
 		}
 		base, created = argoRolloutBaseVerdict(o, rollout), o.GetCreationTimestamp().Time
+		minReady = nestedInt32(o.Object, "spec", "minReadySeconds")
 	default:
 		return WorkloadGrade{Level: LevelUnknown}
 	}
@@ -102,7 +104,7 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 	if isImpaired(base.Level) {
 		// Nothing available on an older workload that isn't rolling out is an outage, however new its Pods are.
 		isNew := now.Sub(created) <= PodStartupGrace
-		if isNew || (available > 0 || rollingOut) && podsStarting(activePods, rollingOut, now) {
+		if isNew || (available > 0 || rollingOut) && podsStarting(activePods, rollingOut, time.Duration(minReady)*time.Second, now) {
 			return WorkloadGrade{Level: LevelNeutral, Reason: "Starting", Progressing: true}
 		}
 		return verdictGrade(base)
@@ -148,15 +150,15 @@ func gradeJob(job *batchv1.Job, base Verdict, activePods []*corev1.Pod, now time
 	return grade
 }
 
-// justReady is how long after becoming ready a Pod may still be missing from its
-// workload's available count (status lag, minReadySeconds).
+// justReady is how long after a Pod counts as available its workload's status may
+// still leave it out.
 const justReady = time.Minute
 
 // podsStarting reports whether new Pods can account for a replica shortfall: at
-// least one is inside the startup grace and not counted yet, and none is unready
-// past it. During a rollout a Pod on its way out counts too, since its
+// least one is inside the startup grace, or ready but not yet available for
+// minReady, and none is unready past the grace. During a rollout a Pod on its way out counts too, since its
 // replacement waits for it.
-func podsStarting(pods []*corev1.Pod, rollingOut bool, now time.Time) bool {
+func podsStarting(pods []*corev1.Pod, rollingOut bool, minReady time.Duration, now time.Time) bool {
 	starting := false
 	for _, pod := range pods {
 		if pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
@@ -166,16 +168,15 @@ func podsStarting(pods []*corev1.Pod, rollingOut bool, now time.Time) bool {
 			starting = starting || rollingOut && !IsStuckTerminating(pod, now)
 			continue
 		}
-		isNew := now.Sub(pod.CreationTimestamp.Time) <= PodStartupGrace
 		ready := slices.IndexFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
 			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
 		})
-		if ready < 0 {
-			if !isNew {
-				return false
-			}
-			starting = true
-		} else if isNew && now.Sub(pod.Status.Conditions[ready].LastTransitionTime.Time) <= justReady {
+		switch {
+		case ready >= 0:
+			starting = starting || now.Sub(pod.Status.Conditions[ready].LastTransitionTime.Time) <= minReady+justReady
+		case now.Sub(pod.CreationTimestamp.Time) > PodStartupGrace:
+			return false
+		default:
 			starting = true
 		}
 	}
