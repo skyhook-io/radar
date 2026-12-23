@@ -10,7 +10,7 @@ import { getResourceStatus } from '../shared/ResourceRendererDispatch'
 
 const vectors = JSON.parse(readFileSync(new URL('../../../../../pkg/health/testdata/keda.json', import.meta.url), 'utf8'))
 
-const NO_PAUSE = { full: false, replicasUnreadable: false, scaleIn: false, scaleOut: false, reported: false, resumeRequested: false }
+const NO_PAUSE = { full: false, replicasUnreadable: false, replicasReported: false, scaleIn: false, scaleOut: false, reported: false, resumeRequested: false }
 
 function scaler(annotations: Record<string, string>, conditions: Record<string, string>, extra: { kind?: string; count?: number; hpaName?: string } = {}) {
   return {
@@ -84,7 +84,9 @@ describe('KEDA pause notice', () => {
     ['held', scaler({ 'paused-replicas': '3' }, PAUSED, { count: 3 }), 'Autoscaling paused at 3 replicas', 'whatever the load'],
     ['held at 0', scaler({ 'paused-replicas': '0' }, PAUSED, { count: 0 }), 'Autoscaling paused at 0 replicas', 'KEDA scaled this workload to 0'],
     ['not confirmed', scaler({ paused: 'true' }, RUNNING), 'Pause requested<', 'may still be scaling'],
-    ['new count not confirmed', scaler({ 'paused-replicas': '5' }, PAUSED, { count: 3 }), 'Pause requested at 5 replicas', "hasn't confirmed this replica count"],
+    ['count not confirmed', scaler({ 'paused-replicas': '5' }, RUNNING), 'Pause requested at 5 replicas', 'may still be scaling'],
+    ['paused, new count not confirmed', scaler({ 'paused-replicas': '5' }, PAUSED, { count: 3 }), 'Autoscaling paused<', "hasn't confirmed the 5 replicas requested"],
+    ['paused, count never recorded', scaler({ 'paused-replicas': '1' }, PAUSED), 'Autoscaling paused<', "hasn't confirmed the 1 replica requested"],
     ['unreadable count', scaler({ 'paused-replicas': 'three' }, { ...PAUSED, Ready: 'False' }), "KEDA can't read the paused replica count", "KEDA doesn't scale the workload while it is set."],
     ['unreadable count KEDA has not acted on', scaler({ 'paused-replicas': 'three' }, RUNNING), "KEDA can't read the paused replica count", 'so it may still be scaling'],
     ['pause failed', scaler({ paused: 'true' }, { ...PAUSED, Ready: 'False' }), 'Pause requested<', "KEDA's last check failed"],

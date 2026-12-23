@@ -1681,7 +1681,7 @@ that provisioning, binding or mounting succeeded.
 
 A KEDA ScaledObject summary's `target` includes its API group, for example `Deployment (apps)/web`. Missing or empty target kind and API version default to `Deployment` and `apps/v1`; a `Rollout` target without an API version is reported as `Rollout (apps)/worker`.
 
-A paused ScaledObject or ScaledJob reports the pause in `status`: `Paused`, `Paused at 3 replicas`, `Scale-in paused`, `Scale-out paused` or `Scale-in/out paused`. `Pause requested`, `Pause requested at 5 replicas` and `Resume requested` mean KEDA hasn't confirmed the change. Its `summaryContext.health` is `neutral`. A failed check (`Ready=False`) is reported instead of any pause. An active fallback is reported as `Fallback` with `unhealthy` health, except during a full pause.
+A paused ScaledObject or ScaledJob reports the pause in `status`: `Paused`, `Paused at 3 replicas`, `Scale-in paused`, `Scale-out paused` or `Scale-in/out paused`. `Paused, 3 replicas requested` means scaling is paused but KEDA hasn't recorded that count. `Pause requested`, `Pause requested at 5 replicas` and `Resume requested` mean KEDA hasn't confirmed the change. Its `summaryContext.health` is `neutral`. A failed check (`Ready=False`) is reported instead of any pause. An active fallback is reported as `Fallback` with `unhealthy` health, unless KEDA reports a full pause.
 
 HPA `hpaSummary.metrics` matches current values to targets by source and selector. Targets without a current value have `status: missing`; unmatched observations have `status: status_only`. Core Namespace metric names use the HPA's namespace.
 

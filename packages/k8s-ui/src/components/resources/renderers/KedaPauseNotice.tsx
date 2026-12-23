@@ -19,8 +19,8 @@ interface Notice {
   variant?: 'warning'
 }
 
-function atReplicas(count: number): string {
-  return `at ${count} ${count === 1 ? 'replica' : 'replicas'}`
+function replicaCount(count: number): string {
+  return `${count} ${count === 1 ? 'replica' : 'replicas'}`
 }
 
 function scaledJobNotice(pause: KedaPause): Notice | null {
@@ -56,17 +56,11 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
       }
     }
     const held = pause.replicas
-    if (held !== undefined && !pause.reported) {
-      const pending = kedaScalingStopped(data)
-        ? "KEDA hasn't confirmed this replica count yet."
-        : "KEDA hasn't confirmed it yet, so it may still be scaling."
-      return { title: `Pause requested ${atReplicas(held)}`, message: `${pending} ${CHECK_OPERATOR}` }
-    }
     if (!pause.reported) {
-      return {
-        title: 'Pause requested',
-        message: `KEDA hasn't confirmed it yet, so it may still be scaling. ${CHECK_OPERATOR} KEDA older than 2.12 ignores this annotation.`,
-      }
+      const pending = `KEDA hasn't confirmed it yet, so it may still be scaling. ${CHECK_OPERATOR}`
+      return held === undefined
+        ? { title: 'Pause requested', message: `${pending} KEDA older than 2.12 ignores this annotation.` }
+        : { title: `Pause requested at ${replicaCount(held)}`, message: pending }
     }
     if (held === undefined) {
       return {
@@ -74,8 +68,14 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
         message: `KEDA isn't scaling this workload. The replica count stays as it is, even at 0, while the ${KEDA_PAUSED_ANNOTATION} annotation is set.`,
       }
     }
+    if (!pause.replicasReported) {
+      return {
+        title: 'Autoscaling paused',
+        message: `KEDA isn't scaling this workload, but it hasn't confirmed the ${replicaCount(held)} requested by the ${KEDA_PAUSED_REPLICAS_ANNOTATION} annotation. KEDA 2.18 and 2.19 never confirm a count the workload already had. On other versions, check that the KEDA operator is running and watches this namespace.`,
+      }
+    }
     return {
-      title: `Autoscaling paused ${atReplicas(held)}`,
+      title: `Autoscaling paused at ${replicaCount(held)}`,
       message: held === 0
         ? `KEDA scaled this workload to 0, and triggers can't start Pods while the ${KEDA_PAUSED_REPLICAS_ANNOTATION} annotation is set.`
         : `KEDA isn't scaling this workload, whatever the load, while the ${KEDA_PAUSED_REPLICAS_ANNOTATION} annotation is set.`,

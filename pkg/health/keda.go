@@ -25,6 +25,9 @@ type KEDAPause struct {
 	// ReplicasUnreadable is set when the annotation is not a whole number of 0
 	// or more. KEDA stops scaling but can't apply a count.
 	ReplicasUnreadable bool
+	// ReplicasReported is set when KEDA's status records the requested count.
+	// KEDA 2.18 and 2.19 never record one the workload already runs.
+	ReplicasReported bool
 	// ScaleIn and ScaleOut stop one direction only.
 	ScaleIn, ScaleOut bool
 	// Reported is set when KEDA's status confirms the requested pause. A failed
@@ -62,45 +65,43 @@ func KEDAPauseOf(u *unstructured.Unstructured) KEDAPause {
 
 	// KEDA sets the same Paused=True for a full and a one-way pause.
 	paused := kedaConditionStatus(u, "Paused") == "True"
-	failed := kedaConditionStatus(u, "Ready") == "False"
-	switch {
-	case p.Replicas != nil:
+	if p.Replicas != nil {
 		held, found, _ := unstructured.NestedInt64(u.Object, "status", "pausedReplicaCount")
-		p.Reported = !failed && found && held == int64(*p.Replicas)
-	case p.Full || p.ScaleIn || p.ScaleOut:
-		p.Reported = !failed && paused
-	default:
+		p.ReplicasReported = found && held == int64(*p.Replicas)
+	}
+	if p.Full || p.ScaleIn || p.ScaleOut {
+		// KEDA before 2.11 has no Paused condition, only the count.
+		p.Reported = (paused || p.ReplicasReported) && kedaConditionStatus(u, "Ready") != "False"
+	} else {
 		p.ResumeRequested = paused
 	}
 	return p
 }
 
 // KEDAScalerVerdict returns the pause or fallback state to show, or false when
-// Ready and Active should decide. A failed check outranks any pause. An active
-// fallback outranks everything but a full pause, which leaves the condition at
-// its last value.
+// Ready and Active should decide. A failed check outranks any pause, and an
+// active fallback outranks both. Once KEDA stops scaling for a full pause, the
+// Fallback condition only holds its last value.
 func KEDAScalerVerdict(u *unstructured.Unstructured) (Verdict, bool) {
 	if !isKEDAScaler(u) {
 		return Verdict{}, false
 	}
 	p := KEDAPauseOf(u)
-	failed := kedaConditionStatus(u, "Ready") == "False"
+	stopped := p.Full && kedaConditionStatus(u, "Paused") == "True"
 	reason := ""
 	switch {
-	case p.Full && !failed && p.Reported:
-		reason = "Paused"
-	case p.Full && !failed:
-		reason = "Pause requested"
-	case kedaConditionStatus(u, "Fallback") == "True":
+	case !stopped && kedaConditionStatus(u, "Fallback") == "True":
 		return Verdict{Level: LevelUnhealthy, Reason: "Fallback"}, true
-	case failed:
+	case kedaConditionStatus(u, "Ready") == "False":
 		return Verdict{}, false
 	case p.ResumeRequested:
 		reason = "Resume requested"
-	case !p.ScaleIn && !p.ScaleOut:
+	case !p.Full && !p.ScaleIn && !p.ScaleOut:
 		return Verdict{}, false
 	case !p.Reported:
 		reason = "Pause requested"
+	case p.Full:
+		reason = "Paused"
 	case p.ScaleIn && p.ScaleOut:
 		reason = "Scale-in/out paused"
 	case p.ScaleIn:

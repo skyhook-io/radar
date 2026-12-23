@@ -1160,14 +1160,18 @@ func kedaScalerStatus(obj *unstructured.Unstructured) string {
 	if !ok {
 		return extractReadyCondition(obj)
 	}
-	held := health.KEDAPauseOf(obj).Replicas
-	if held == nil || verdict.Level != health.LevelNeutral {
+	pause := health.KEDAPauseOf(obj)
+	if pause.Replicas == nil || verdict.Level != health.LevelNeutral {
 		return verdict.Reason
 	}
-	if *held == 1 {
-		return verdict.Reason + " at 1 replica"
+	count := fmt.Sprintf("%d replicas", *pause.Replicas)
+	if *pause.Replicas == 1 {
+		count = "1 replica"
 	}
-	return fmt.Sprintf("%s at %d replicas", verdict.Reason, *held)
+	if pause.Reported && !pause.ReplicasReported {
+		return verdict.Reason + ", " + count + " requested"
+	}
+	return verdict.Reason + " at " + count
 }
 
 func summarizeKedaScaledJob(obj *unstructured.Unstructured) *ResourceSummary {

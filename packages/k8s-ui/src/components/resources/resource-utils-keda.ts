@@ -34,6 +34,8 @@ export interface KedaPause {
   replicas?: number
   /** The count annotation isn't a whole number of 0 or more. */
   replicasUnreadable: boolean
+  /** KEDA's status records the requested count. KEDA 2.18 and 2.19 never record one the workload already runs. */
+  replicasReported: boolean
   scaleIn: boolean
   scaleOut: boolean
   /** KEDA's status confirms the requested pause. A failed check never confirms one: KEDA reports Paused before it has finished. */
@@ -54,7 +56,7 @@ export function kedaCheckFailed(resource: any): boolean {
 const FALSE_VALUES = new Set(['0', 'f', 'F', 'false', 'False', 'FALSE'])
 
 export function getKedaPause(resource: any): KedaPause {
-  const pause: KedaPause = { full: false, replicasUnreadable: false, scaleIn: false, scaleOut: false, reported: false, resumeRequested: false }
+  const pause: KedaPause = { full: false, replicasUnreadable: false, replicasReported: false, scaleIn: false, scaleOut: false, reported: false, resumeRequested: false }
   if (!isApiGroup(resource?.apiVersion, 'keda.sh')) return pause
   if (resource.kind !== 'ScaledObject' && resource.kind !== 'ScaledJob') return pause
 
@@ -76,29 +78,31 @@ export function getKedaPause(resource: any): KedaPause {
 
   // KEDA sets the same Paused=True for a full and a one-way pause.
   const paused = conditionStatus(resource, 'Paused') === 'True'
-  const failed = kedaCheckFailed(resource)
-  if (pause.replicas !== undefined) pause.reported = !failed && resource.status?.pausedReplicaCount === pause.replicas
-  else if (pause.full || pause.scaleIn || pause.scaleOut) pause.reported = !failed && paused
+  pause.replicasReported = pause.replicas !== undefined && resource.status?.pausedReplicaCount === pause.replicas
+  // KEDA before 2.11 has no Paused condition, only the count.
+  if (pause.full || pause.scaleIn || pause.scaleOut) pause.reported = (paused || pause.replicasReported) && !kedaCheckFailed(resource)
   else pause.resumeRequested = paused
   return pause
 }
 
 /**
  * The pause or fallback state to show, or null when Ready and Active should
- * decide. A failed check outranks any pause. An active fallback outranks
- * everything but a full pause, which leaves the condition at its last value.
+ * decide. A failed check outranks any pause, and an active fallback outranks
+ * both. Once KEDA stops scaling for a full pause, the Fallback condition only
+ * holds its last value.
  */
 export function getKedaScalerStatus(resource: any): StatusBadge | null {
   if (!isApiGroup(resource?.apiVersion, 'keda.sh')) return null
   const pause = getKedaPause(resource)
-  const failed = kedaCheckFailed(resource)
   const badge = (text: string): StatusBadge => ({ text, color: healthColors.neutral, level: 'neutral' })
-  if (pause.full && !failed) return badge(pause.reported ? 'Paused' : 'Pause requested')
-  if (conditionStatus(resource, 'Fallback') === 'True') return { text: 'Fallback', color: healthColors.unhealthy, level: 'unhealthy' }
-  if (failed) return null
+  if (!kedaScalingStopped(resource) && conditionStatus(resource, 'Fallback') === 'True') {
+    return { text: 'Fallback', color: healthColors.unhealthy, level: 'unhealthy' }
+  }
+  if (kedaCheckFailed(resource)) return null
   if (pause.resumeRequested) return badge('Resume requested')
-  if (!pause.scaleIn && !pause.scaleOut) return null
+  if (!pause.full && !pause.scaleIn && !pause.scaleOut) return null
   if (!pause.reported) return badge('Pause requested')
+  if (pause.full) return badge('Paused')
   if (pause.scaleIn && pause.scaleOut) return badge('Scale-in/out paused')
   return badge(pause.scaleIn ? 'Scale-in paused' : 'Scale-out paused')
 }
