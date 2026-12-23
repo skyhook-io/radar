@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -68,17 +69,12 @@ func TestNodeDebugResponseUID(t *testing.T) {
 }
 
 func TestNodeDebugNeedsSignInWhenShared(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		server  *Server
-		refused bool
-	}{
-		{"local", localServer(), false},
-		{"shared with sign-in", &Server{listenAddress: "0.0.0.0", authConfig: auth.Config{Mode: "proxy"}}, false},
-		{"shared without sign-in", &Server{listenAddress: "0.0.0.0"}, true},
-		{"Cloud tunnel without sign-in", &Server{listenAddress: "127.0.0.1", cloudConnectCfg: CloudConnectConfig{CloudTunnelConfigured: true}}, true},
-	} {
+	for _, tc := range signInCases() {
 		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previousLog := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(previousLog)
 			creates, deletes := 0, 0
 			router := nodeDebugTestRouter(t, tc.server, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -96,6 +92,9 @@ func TestNodeDebugNeedsSignInWhenShared(t *testing.T) {
 				if create.Code != http.StatusForbidden || !strings.Contains(create.Body.String(), `"error_code":"sign_in_required"`) || creates != 0 {
 					t.Fatalf("create = %d %s, creates = %d", create.Code, create.Body, creates)
 				}
+				if !strings.Contains(logs.String(), `action="debug_node"`) || !strings.Contains(logs.String(), `name="node-a"`) || !strings.Contains(logs.String(), `outcome="denied"`) {
+					t.Fatalf("audit = %s", logs.String())
+				}
 			} else if create.Code != http.StatusOK || creates != 1 {
 				t.Fatalf("create = %d %s, creates = %d", create.Code, create.Body, creates)
 			}
@@ -103,6 +102,22 @@ func TestNodeDebugNeedsSignInWhenShared(t *testing.T) {
 			router.ServeHTTP(cleanup, httptest.NewRequest(http.MethodDelete, "/nodes/node-a/debug?namespace=default&podName=pod-a&uid=fdde0bca-d4df-4263-bf04-88ce73cc90c1", nil))
 			if cleanup.Code != http.StatusOK || deletes != 1 {
 				t.Fatalf("cleanup = %d %s, deletes = %d", cleanup.Code, cleanup.Body, deletes)
+			}
+		})
+	}
+}
+
+func TestCapabilitiesOfferNodeDebugOnlyWhereItCanRun(t *testing.T) {
+	for _, tc := range signInCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			tc.server.handleCapabilities(response, httptest.NewRequest(http.MethodGet, "/api/capabilities", nil))
+			var caps k8s.Capabilities
+			if err := json.Unmarshal(response.Body.Bytes(), &caps); err != nil {
+				t.Fatal(err)
+			}
+			if refused := caps.NodeDebug != nil && !*caps.NodeDebug; refused != tc.refused {
+				t.Fatalf("nodeDebug = %v, want refused %v", caps.NodeDebug, tc.refused)
 			}
 		})
 	}

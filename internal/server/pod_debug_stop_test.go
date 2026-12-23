@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,7 +42,7 @@ func TestStopDebugContainerScriptSignalsOnlyItsOwnContainer(t *testing.T) {
 		want      []string
 		leaves    string // process that moves to the app's cgroup after the first signal
 		killFails bool
-		tracers   map[string]string // PID to the PID that traces it
+		tracers   map[string]string // thread to the PID that traces it; process 1 has the threads 1 and 91
 	}{
 		{"shared process namespace", "", general, "debugid", own, []process{{"1", "app", app}, {"7", "app", app}, debugger, {"41", "debug", own}}, []string{"40", "41"}, "", false, nil},
 		{"two debug containers", "", general, "debugid", own, []process{{"1", "app", app}, {"30", "other", "0::/../cri-containerd-other.scope"}, debugger}, []string{"40"}, "", false, nil},
@@ -62,6 +63,7 @@ func TestStopDebugContainerScriptSignalsOnlyItsOwnContainer(t *testing.T) {
 		{"PID that no longer belongs to the container", "", general, "debugid", own, []process{{"1", "app", app}, {"30", "debug", own}, debugger}, []string{"30", "40"}, "30", false, nil},
 		{"no permission to signal", "", general, "debugid", own, []process{debugger}, nil, "", true, nil},
 		{"debugger attached to the app", "", general, "debugid", own, []process{{"1", "app", app}, debugger, {"41", "debug", own}}, nil, "", false, map[string]string{"1": "41"}},
+		{"debugger attached to a single thread of the app", "", general, "debugid", own, []process{{"1", "app", app}, debugger, {"41", "debug", own}}, nil, "", false, map[string]string{"91": "41"}},
 		{"tracer of another user attached to the app", "", general, "debugid", own, []process{{"1", "app", app}, debugger, {"41", "unreadable", own}}, nil, "", false, map[string]string{"1": "41"}},
 		{"tracing inside the container", "", general, "debugid", own, []process{{"1", "app", app}, debugger, {"41", "debug", own}}, []string{"40", "41"}, "", false, map[string]string{"41": "40"}},
 		{"app traced from another container", "", general, "debugid", own, []process{{"1", "app", app}, {"30", "other", "0::/../cri-containerd-other.scope"}, debugger}, []string{"40"}, "", false, map[string]string{"1": "30"}},
@@ -85,11 +87,10 @@ func TestStopDebugContainerScriptSignalsOnlyItsOwnContainer(t *testing.T) {
 					p.cgroup += "\n"
 				}
 				write(filepath.Join(proc, p.pid, "cgroup"), p.cgroup)
-				tracer := tc.tracers[p.pid]
-				if tracer == "" {
-					tracer = "0"
+				for _, thread := range []string{p.pid, "9" + p.pid} {
+					write(filepath.Join(proc, p.pid, "task", thread, "cgroup"), p.cgroup)
+					write(filepath.Join(proc, p.pid, "task", thread, "status"), "Name:\tsh\nTracerPid:\t"+cmp.Or(tc.tracers[thread], "0")+"\nUid:\t0\n")
 				}
-				write(filepath.Join(proc, p.pid, "status"), "Name:\tsh\nTracerPid:\t"+tracer+"\nUid:\t0\n")
 				if err := os.Mkdir(filepath.Join(proc, p.pid, "ns"), 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -200,6 +201,7 @@ func TestStopDebugContainer(t *testing.T) {
 	}{
 		{"ends", localServer(), stop, running, killed, ended, true, 200, `"status":"terminated"`, "success"},
 		{"ends, on a shared Radar without sign-in", &Server{listenAddress: "0.0.0.0"}, stop, running, killed, ended, true, 200, `"status":"terminated"`, "success"},
+		{"ends, as the signed-in user", &Server{listenAddress: "0.0.0.0", authConfig: auth.Config{Mode: "proxy"}}, stop, running, killed, ended, true, 200, `"status":"terminated"`, "success"},
 		{"command succeeds but the container runs on", localServer(), stop, running, nil, running, true, 409, "debug-1 is still running. Its main program may ignore stop signals", "failed"},
 		{"connection lost and the container runs on", localServer(), stop, running, errors.New("stream reset"), running, true, 504, "Kubernetes has not reported that it ended", "unknown"},
 		{"connection lost but the container ended", localServer(), stop, running, errors.New("stream reset"), ended, true, 200, `"status":"terminated"`, "success"},
@@ -221,14 +223,24 @@ func TestStopDebugContainer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var execs []url.Values
-			tc.server.newExecutor = func(_ *rest.Config, u *url.URL) (remotecommand.Executor, error) {
+			wantUser := ""
+			if tc.server.authConfig.Mode == "proxy" {
+				wantUser = "alice"
+			}
+			tc.server.newExecutor = func(config *rest.Config, u *url.URL) (remotecommand.Executor, error) {
+				if config.Impersonate.UserName != wantUser {
+					t.Errorf("ran as %q, want %q", config.Impersonate.UserName, wantUser)
+				}
 				execs = append(execs, u.Query())
 				return &fakeExecutor{t: t, respond: func(*testing.T, remotecommand.StreamOptions) error { return tc.execErr }}, nil
 			}
-			response, audit := servePodDebug(t, tc.server, "/debug/stop", tc.body, func(w http.ResponseWriter, _ *http.Request) {
+			response, audit := servePodDebug(t, tc.server, "/debug/stop", tc.body, func(w http.ResponseWriter, r *http.Request) {
 				state := tc.before
 				if len(execs) > 0 {
 					state = tc.after
+				}
+				if user := r.Header.Get("Impersonate-User"); user != wantUser {
+					t.Errorf("read the Pod as %q, want %q", user, wantUser)
 				}
 				_ = json.NewEncoder(w).Encode(debuggedPod(state))
 			})

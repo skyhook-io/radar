@@ -9,7 +9,7 @@ import { MissingShellDebug } from './MissingShellDebug'
 import { PodDebugSession } from './PodDebugSession'
 import { connectionHeaderValue, useCurrentConnectionId, useOpenedConnection, withConnectionParam } from '../../api/connectionBinding'
 
-const debugStoppedNotice = 'This debug container was stopped. To debug again, start a new one from the Pod.'
+const debugStoppedNotice = 'This debug container was stopped.'
 const connectionClosedNotice = 'This terminal ended because the cluster connection it ran on closed (a cluster switch, a retry or a sign-in refresh). Open the Pod again to start a new terminal.'
 
 interface TerminalTabProps {

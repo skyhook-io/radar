@@ -32,7 +32,7 @@ export function StopDebugContainer({ pod, container }: { pod: { namespace: strin
       <Square className="h-3.5 w-3.5" />Stop
     </button>
     <ActionConfirmDialog open={open} title="Stop debug container?" context={context} subject={{ kind: 'Pod', namespace, name }}
-      effect={<>This stops <code className="inline-code break-all">{container}</code> and ends every terminal open in it. The app keeps running. The container’s entry stays on the Pod until the Pod is deleted.</>}
+      effect={<>This stops <code className="inline-code break-all">{container}</code> and ends every terminal open in it. The app isn’t stopped. Quit any debugger attached to it first. The container’s entry stays on the Pod until the Pod is deleted.</>}
       writes={[{ summary: `Run a stop command in container ${container} of ${namespace}/${name} (create pods/exec)` }]}
       confirmLabel="Stop debug container" disruptive isLoading={stop.isPending}
       result={actionDialogResult(stop.error, { error: 'The debug container was not stopped', unknown: 'Radar could not confirm whether the debug container stopped' })}

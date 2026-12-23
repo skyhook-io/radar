@@ -40,8 +40,8 @@ import (
 // /proc from another one, the same number is a different process.
 //
 // A debugger that dies without detaching leaves its breakpoints in the app, which
-// then crashes on them. So nothing is signalled while a process of this container
-// traces one outside it.
+// then crashes on them. So nothing is signalled while this container traces a
+// thread outside it. The kernel records tracing per thread, not per process.
 //
 // An interactive shell ignores TERM but not HUP.
 const stopDebugContainerScript = `
@@ -60,7 +60,7 @@ case $cap in
   *[014589cd]?????) ;;
   *) case $me in *"${1:-no ID}"*) ;; *) exit 65;; esac;;
 esac
-for d in /proc/[0-9]*; do
+for d in /proc/[0-9]*/task/[0-9]*; do
   t=0; while read -r k v; do [ "$k" = TracerPid: ] && t=$v && break; done < "$d/status"
   [ "$t" != 0 ] && cg "$t" && [ "$c" = "$me" ] && cg "${d#/proc/}" && [ "$c" != "$me" ] && exit 66
 done

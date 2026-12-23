@@ -199,17 +199,25 @@ func TestDebugContainerAuditOnFailure(t *testing.T) {
 	}
 }
 
-func TestDebugContainerGeneralNeedsSignInWhenShared(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		server  *Server
-		refused bool
-	}{
+type signInCase struct {
+	name    string
+	server  *Server
+	refused bool
+}
+
+// signInCases are the ways Radar runs, and whether each refuses debugging that
+// can reach the node.
+func signInCases() []signInCase {
+	return []signInCase{
 		{"local", localServer(), false},
 		{"shared with sign-in", &Server{listenAddress: "0.0.0.0", authConfig: auth.Config{Mode: "proxy"}}, false},
 		{"shared without sign-in", &Server{listenAddress: "0.0.0.0"}, true},
 		{"Cloud tunnel without sign-in", &Server{listenAddress: "127.0.0.1", cloudConnectCfg: CloudConnectConfig{CloudTunnelConfigured: true}}, true},
-	} {
+	}
+}
+
+func TestDebugContainerGeneralNeedsSignInWhenShared(t *testing.T) {
+	for _, tc := range signInCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			response, updates, audit := postPodDebug(t, tc.server, `{"targetContainer":"api","profile":"general","returnImmediately":true}`)
 			if !tc.refused {

@@ -365,10 +365,14 @@ func (s *Server) requireExecEnabled(w http.ResponseWriter) bool {
 	return true
 }
 
-// requireSignInWhenShared rejects debugging that can reach the node when anyone
-// on the network can use this Radar.
+// nodeDebugNeedsSignIn reports whether debugging that can reach the node is off
+// because anyone on the network can use this Radar.
+func (s *Server) nodeDebugNeedsSignIn() bool {
+	return !s.authConfig.Enabled() && s.sharedListener()
+}
+
 func (s *Server) requireSignInWhenShared(w http.ResponseWriter, subject, advice string) bool {
-	if s.authConfig.Enabled() || !s.sharedListener() {
+	if !s.nodeDebugNeedsSignIn() {
 		return true
 	}
 	s.writeErrorCode(w, http.StatusForbidden, "sign_in_required", subject+" needs sign-in: this Radar can be reached by anyone on its network."+advice)
@@ -735,7 +739,7 @@ type NodeDebugResponse struct {
 
 // handleNodeDebug creates a privileged debug pod on a node
 func (s *Server) handleNodeDebug(w http.ResponseWriter, r *http.Request) {
-	if !s.requireExecEnabled(w) || !s.requireSignInWhenShared(w, "Node debug", "") {
+	if !s.requireExecEnabled(w) {
 		return
 	}
 	if !s.requireConnected(w) {
@@ -745,6 +749,10 @@ func (s *Server) handleNodeDebug(w http.ResponseWriter, r *http.Request) {
 	nodeName := chi.URLParam(r, "name")
 	if nodeName == "" {
 		s.writeError(w, http.StatusBadRequest, "node name is required")
+		return
+	}
+	if !s.requireSignInWhenShared(w, "Node debug", "") {
+		auth.AuditLogAction(r, auth.AuditActionDetails{Action: "debug_node", Kind: "Node", Name: nodeName, Source: "ui", Outcome: "denied"})
 		return
 	}
 
