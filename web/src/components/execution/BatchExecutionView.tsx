@@ -297,7 +297,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
 
   if (runsQuery.error && !jobSetRoot) {
     return (
-      <div className="space-y-4 p-4">
+      <div className="h-full space-y-4 overflow-auto p-4">
         {leadContent && <div className="space-y-4">{leadContent}</div>}
         <EmptyState
           tone="neutral"
