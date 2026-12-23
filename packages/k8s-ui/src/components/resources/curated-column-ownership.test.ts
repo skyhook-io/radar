@@ -78,7 +78,7 @@ describe('Radar Cloud integration read baseline coverage', () => {
 const CORE_KEYS = new Set([
   'pods', 'services', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'jobs',
   'cronjobs', 'configmaps', 'secrets', 'ingresses', 'ingressclasses', 'endpoints',
-  'endpointslices', 'persistentvolumeclaims', 'persistentvolumes', 'storageclasses', 'volumeattachments', 'nodes',
+  'endpointslices', 'persistentvolumeclaims', 'persistentvolumes', 'storageclasses', 'nodes',
   'namespaces', 'serviceaccounts', 'roles', 'rolebindings', 'clusterroles', 'clusterrolebindings',
   'horizontalpodautoscalers', 'hpas', 'poddisruptionbudgets', 'networkpolicies', 'events',
   'leases', 'priorityclasses', 'runtimeclasses', 'resourcequotas', 'limitranges', 'csidrivers',

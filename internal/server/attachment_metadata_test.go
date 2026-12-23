@@ -107,6 +107,9 @@ func TestVolumeAttachmentMetadataValuesStayOnTheServer(t *testing.T) {
 					t.Fatalf("%s: status %d: %s", path, resp.StatusCode, body)
 				}
 				check(path, string(body), showsKeys)
+				if strings.HasSuffix(path, secret[:12]) && strings.Contains(string(body), name) == tc.hidden {
+					t.Errorf("search by the value, hidden=%t, returned: %s", tc.hidden, body)
+				}
 			}
 
 			for tool, args := range map[string]map[string]any{
@@ -166,8 +169,9 @@ func TestVolumeAttachmentMetadataValuesStayOnTheServer(t *testing.T) {
 					}
 				}
 			}()
-			// The package's own server reads the same change channel, so one
-			// update may go to its stream instead of this one.
+			// Change frames name the object and no values, so this guards against
+			// one that sends it whole. The package's own server reads the same
+			// channel, so one update may go to its stream instead of this one.
 			deadline := time.After(10 * time.Second)
 			for i := 0; ; i++ {
 				attachment.Object["status"].(map[string]any)["attached"] = i%2 == 0

@@ -20,8 +20,7 @@ describe('getVolumeAttachmentStatus', () => {
     ['attached', () => {}, 'Attached', 'healthy'],
     ['not attached and no error', d => { d.status = { attached: false } }, 'Not attached yet', 'neutral'],
     ['attach error', d => { d.status = { attached: false, attachError: failure } }, 'Attach failed', 'unhealthy', failure.message],
-    // The attacher clears attachError on success, so one beside attached: true is newer.
-    ['attach error while still attached', d => { d.status.attachError = failure }, 'Attach failed', 'unhealthy', failure.message],
+    ['attached, but a later attach failed', d => { d.status.attachError = failure }, 'Attached', 'degraded', failure.message],
     ['being deleted', d => { d.metadata.deletionTimestamp = deleting }, 'Detaching', 'neutral'],
     ['old attach error while being deleted', d => { d.metadata.deletionTimestamp = deleting; d.status.attachError = failure }, 'Detaching', 'neutral'],
     ['detach error', d => { d.metadata.deletionTimestamp = deleting; d.status.detachError = failure }, 'Detach failed', 'unhealthy', failure.message],
@@ -87,6 +86,10 @@ describe('VolumeAttachmentRenderer', () => {
     expect(detach).toContain('Detach requested')
     expect(detach).toContain('>Yes<')
     expect(detach).toContain('This object goes away once the volume is detached.')
+    const attached = render(d => { d.status.attachError = failure })
+    expect(attached).toContain('Last attach attempt failed, ')
+    expect(attached).toContain('Kubernetes still counts the volume as attached.')
+    expect(attached).not.toContain('retries')
   })
   it('does not call a pending attach a failure', () => {
     const html = render(d => { d.status = { attached: false } })

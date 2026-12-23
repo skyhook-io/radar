@@ -8,8 +8,8 @@ import { TimeValue } from '../../ui/ScheduleValue'
 import { getVolumeAttachmentError, getVolumeAttachmentStatus } from '../resource-utils-volumeattachment'
 
 const RETRY_NOTE = {
-  Attach: 'The attacher keeps retrying. The error clears once the volume is attached.',
-  Detach: 'The attacher keeps retrying. This object goes away once the volume is detached.',
+  Attach: 'The attacher retries while it is running. The error clears once the volume is attached.',
+  Detach: 'The attacher retries while it is running. This object goes away once the volume is detached.',
 }
 
 export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNavigate?: (ref: ResourceRef) => void }) {
@@ -19,17 +19,18 @@ export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNa
   const attached = data.status?.attached
   const volume = spec.source?.persistentVolumeName
   const deletedAt = data.metadata?.deletionTimestamp
+  const stillAttached = attached === true && !deletedAt
   const metadata = Object.entries(data.status?.attachmentMetadata ?? {})
   return <>
     {error && <AlertBanner
-      variant="error"
-      title={error.time ? `${error.action} failed, ${formatRelativeAgeTime(error.time)}` : `${error.action} failed`}
-      message={<>{error.message}<span className="mt-1 block">{RETRY_NOTE[error.action]}</span></>}
+      variant={stillAttached ? 'warning' : 'error'}
+      title={`${stillAttached ? 'Last attach attempt' : error.action} failed${error.time ? `, ${formatRelativeAgeTime(error.time)}` : ''}`}
+      message={<>{error.message}<span className="mt-1 block">{stillAttached ? 'Kubernetes still counts the volume as attached.' : RETRY_NOTE[error.action]}</span></>}
     />}
     <Section title="Volume Attachment" icon={HardDrive} defaultExpanded>
       <PropertyList>
         <Property label="Status" value={<Badge severity={healthToSeverity(state.level)}>{state.text}</Badge>} />
-        {(error || deletedAt) && <Property label="Attached" value={attached === true ? 'Yes' : attached === false ? 'No' : 'Not reported'} />}
+        {deletedAt && <Property label="Attached" value={attached === true ? 'Yes' : attached === false ? 'No' : 'Not reported'} />}
         <Property label="Volume" value={volume ? <ResourceLink kind="persistentvolumes" name={volume} onNavigate={onNavigate} /> : 'Inline volume'} />
         <Property label="Node" value={spec.nodeName && <ResourceLink kind="nodes" name={spec.nodeName} onNavigate={onNavigate} />} />
         <Property label="Attacher" value={spec.attacher} />
