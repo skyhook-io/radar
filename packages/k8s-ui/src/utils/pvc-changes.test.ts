@@ -60,6 +60,12 @@ describe('getPVCResize', () => {
     expect(getPVCResize(claim({ stage: 'ControllerResizeInProgress', conditions: [on('Resizing')] }))?.note).toContain('events')
   })
 
+  it('says a failed resize is retried', () => {
+    for (const stage of ['ControllerResizeInProgress', undefined]) {
+      expect(getPVCResize(claim({ stage, conditions: [controllerError] }))?.note).toContain('Kubernetes keeps retrying')
+    }
+  })
+
   it('says how far the request can be lowered only when the controller stage failed', () => {
     expect(getPVCResize(claim({ stage: 'ControllerResizeInProgress', conditions: [controllerError] }))?.note).toContain('keep it above 2Gi')
     expect(getPVCResize(claim({ stage: 'ControllerResizeInfeasible', conditions: [controllerError] }))?.note).toContain('keep it above 2Gi')
@@ -102,7 +108,7 @@ describe('getPVCClassChange', () => {
     ['removed while running', { state: 'InProgress', target: 'silver' }, 'Changing', 'info', 'Still changing to silver'],
     ['failed towards an earlier request', { requested: 'gold', state: 'InProgress', target: 'silver', error: 'Unavailable' }, 'Change failed', 'error', 'earlier change to silver'],
     ['failed', { requested: 'gold', state: 'InProgress', target: 'gold', error: 'Internal' }, 'Change failed', 'error', 'The last recorded error is under Conditions.'],
-    ['failed, no code reported', { requested: 'gold', state: 'InProgress', target: 'gold', error: true }, 'Change failed', 'error', 'may clear on its own'],
+    ['failed, no code reported', { requested: 'gold', state: 'InProgress', target: 'gold', error: true }, 'Change failed', 'error', 'Kubernetes keeps retrying'],
     ['failed after the class was removed', { state: 'InProgress', target: 'silver', error: 'Internal' }, 'Change failed', 'error', 'earlier change to silver'],
     ['rejected', { requested: 'bad', state: 'Infeasible', target: 'bad', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'clear the class on this claim'],
     ['the class in use is rejected', { requested: 'gold', current: 'gold', state: 'Infeasible', target: 'gold', error: 'InvalidArgument' }, 'Rejected by the storage driver', 'error', 'Choose another class.'],

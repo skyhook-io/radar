@@ -18,6 +18,7 @@ export interface PVCResize extends PVCChange {
 // internal/k8s/detect.go). internal/k8s/testdata/pvc_changes.json holds the cases for both.
 
 const SEE_ERROR = 'The full error is under Conditions.'
+const RETRYING = 'Kubernetes keeps retrying, so this may clear on its own once the cause is gone.'
 
 function activeCondition(pvc: any, type: string): any {
   const conditions = pvc?.status?.conditions
@@ -69,7 +70,7 @@ function describeResize(pvc: any): PVCChange | undefined {
     case 'ControllerResizeInProgress':
       // The driver refusing with most codes leaves the stage in progress, so only the condition tells.
       return controllerError
-        ? { label: 'Failed', severity: 'error', note: `This may clear on its own. ${sizeAdvice}`, failure: controllerError }
+        ? { label: 'Failed', severity: 'error', note: `${RETRYING} ${sizeAdvice}`, failure: controllerError }
         : growing
     case 'ControllerResizeInfeasible':
       return { label: 'Rejected by the storage driver', severity: 'error', note: sizeAdvice, failure: controllerError }
@@ -87,7 +88,7 @@ function describeResize(pvc: any): PVCChange | undefined {
 
   // Kubernetes before 1.32 reports no stage, only conditions.
   if (nodeError) return nodeFailed
-  if (controllerError) return { label: 'Failed', severity: 'error', note: `This may clear on its own. ${SEE_ERROR}`, failure: controllerError }
+  if (controllerError) return { label: 'Failed', severity: 'error', note: `${RETRYING} ${SEE_ERROR}`, failure: controllerError }
   if (activeCondition(pvc, 'FileSystemResizePending')) return waitingForNode
   if (activeCondition(pvc, 'Resizing')) return growing
   if (exceedsSize(pvc.spec?.resources?.requests?.storage, capacity)) {
@@ -116,7 +117,7 @@ export function getPVCClassChange(pvc: any): PVCChange | undefined {
     return {
       label: 'Change failed',
       severity: 'error',
-      note: `${earlier ? `This is the earlier change to ${earlier}.` : 'This may clear on its own.'} The last recorded error is under Conditions.`,
+      note: `${earlier ? `This is the earlier change to ${earlier}.` : RETRYING} The last recorded error is under Conditions.`,
       failure: error,
     }
   }
