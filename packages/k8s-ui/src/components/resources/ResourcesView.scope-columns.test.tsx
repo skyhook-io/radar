@@ -108,20 +108,23 @@ it('keeps a pin on the GPU column across a reload', () => {
 
 const readable = { status: 'complete', scope: { type: 'all_namespaces' }, gaps: [] } as NodePodSumCoverage['podCoverage']
 const node = { apiVersion: 'v1', kind: 'Node', metadata: { name: 'n1', uid: 'n1' }, status: {} }
-const renderNodes = (certainty?: NodePodSumCoverage['certainty']) => render([], [node], nodes, {
+const renderNodes = (certainty?: NodePodSumCoverage['certainty'], nodeMetricsFailure?: string) => render([], [node], nodes, {
+  nodeMetricsFailure,
   topNodeMetrics: [{ name: 'n1', cpu: 1e9, memory: 0, cpuAllocatable: 4e9, memoryAllocatable: 0, ...(certainty === 'exact' || certainty === 'lower_bound' ? { cpuRequest: 3e9, memoryRequest: 0, podCount: 1 } : {}) }],
   nodePodSumCoverage: certainty && { certainty, podCoverage: readable },
 })
 const headerMark = (key: string) => host!.querySelector(`th[data-column-key="${key}"] [role=note]`)?.textContent
 
-it('shows CPU requested by default while requests are known, and marks the CPU and Memory headings otherwise', () => {
+it('shows CPU requested by default while requests are known, and marks the headings whose figures are not complete', () => {
   renderNodes('exact')
   expect(headerKeys()).toContain('cpuRequested')
   expect(headerKeys()).not.toContain('memoryRequested')
   expect([headerMark('cpu'), headerMark('memory')]).toEqual([undefined, undefined])
   renderNodes('lower_bound')
   expect(headerKeys()).toContain('cpuRequested')
-  expect([headerMark('cpu'), headerMark('memory')]).toEqual(['≥', '≥'])
+  expect([headerMark('cpu'), headerMark('cpuRequested'), headerMark('memory')]).toEqual([undefined, '≥', '≥'])
+  renderNodes('lower_bound', 'Last refresh failed.')
+  expect([headerMark('cpu'), headerMark('cpuRequested'), headerMark('memory')]).toEqual(['?', '?', '?'])
   for (const noRequests of ['unknown', undefined] as const) {
     renderNodes(noRequests)
     expect(headerKeys()).not.toContain('cpuRequested')
@@ -171,6 +174,25 @@ it('makes room for CPU requested by hiding Conditions before Pods', () => {
   try {
     renderNodes('exact')
     expect(headerKeys()).toEqual(['name', 'status', 'cpu', 'cpuRequested', 'memory', 'pods', 'age'])
+  } finally {
+    width.mockRestore()
+  }
+})
+
+it('names a node problem on the Status icon for the keyboard and screen readers', () => {
+  render([], [{ ...node, status: { conditions: [{ type: 'Ready', status: 'True' }, { type: 'DiskPressure', status: 'True' }] } }], nodes, {})
+  const icon = host!.querySelector<HTMLElement>('tbody [role=note][tabindex="0"]')!
+  expect(icon.getAttribute('aria-label')).toMatch(/disk ?pressure/i)
+})
+
+it('keeps Conditions when Status, which marks the same problems, is hidden', () => {
+  localStorage.setItem('radar-columns-nodes', JSON.stringify({
+    visible: ['name', 'cpu', 'memory', 'pods', 'conditions', 'age'], hidden: ['status'],
+  }))
+  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(820)
+  try {
+    renderNodes('exact')
+    expect(headerKeys()).toEqual(['name', 'cpu', 'cpuRequested', 'memory', 'conditions', 'age'])
   } finally {
     width.mockRestore()
   }

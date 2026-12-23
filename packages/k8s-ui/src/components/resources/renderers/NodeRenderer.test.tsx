@@ -290,7 +290,7 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).not.toContain('Unavailable')
   })
 
-  it('preserves 0%, <1%, <100%, 100%, and >100% boundaries on exact Requested percentages and reports (0 Pods) for exact zero', () => {
+  it('preserves 0%, <1%, 99.9%, 100%, and >100% boundaries on exact Requested percentages and reports (0 Pods) for exact zero', () => {
     const renderReq = (cpu: string, memory: string, requestingPods?: Record<string, number>) => renderToStaticMarkup(
       <NodeRenderer
         data={node}
@@ -323,12 +323,12 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(subOneHtml).not.toContain('(1%)')
 
     const justUnderHtml = renderReq('3999m', '7167Mi', { cpu: 3, memory: 3 })
-    expect(justUnderHtml).toContain('(&lt;100%)')
-    expect(justUnderHtml).toContain('· &lt;100% of allocatable (3 Pods)')
+    expect(justUnderHtml).toContain('(99.9%)')
+    expect(justUnderHtml).toContain('· 99.9% of allocatable (3 Pods)')
 
     const exactFullHtml = renderReq('4', '7Gi', { cpu: 4, memory: 4 })
     expect(exactFullHtml).toContain('(100%)')
-    expect(exactFullHtml).not.toContain('&lt;100%')
+    expect(exactFullHtml).not.toContain('99.9%')
     expect(exactFullHtml).not.toContain('&gt;100%')
 
     const justOverHtml = renderReq('4001m', '7169Mi', { cpu: 5, memory: 5 })

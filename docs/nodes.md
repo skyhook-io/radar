@@ -138,7 +138,8 @@ advertises `nodeAllocatedResources`:
 - **CPU and Memory cards** show a `Requested` row alongside live metrics-server
   `In Use` usage (and still display `Requested` when metrics-server is
   unavailable). `exact` shows the formatted quantity and `%` of
-  `status.allocatable` (preserving `<1%`, `<100%`, and `>100%` boundaries);
+  `status.allocatable` (preserving the `<1%` and `>100%` boundaries, and showing one decimal just
+  below 100%);
   `lower_bound` renders a `≥` certainty glyph with floor-rounded quantities
   (never rounding upward) and omits `%`, or `None in scope` when zero visible
   requests were observed so a partial read never looks like an idle Node;
@@ -179,13 +180,15 @@ array.
   show `≥`, or "None in scope" when no readable Pod requests any, and sort by
   amount; unknown shows `?` with the reason and sorts below zero.
 - When the table is short of room, **Conditions** hides before **Pods**, because
-  **Status** marks the same problems.
+  **Status** marks the same problems. It stays while Status is hidden.
 - **Pods** shows `≥` for a lower bound, "None in scope" when no Pod is readable,
   and `?` when Pods were not added up.
 - After a failed refresh the last figures stay and the CPU, Memory and requested
   tooltips say when they last loaded. After a 403 they go.
-- `≥` or `?` beside the **CPU** and **Memory** headings gives the reason when
-  requests are partial, unknown or old for the whole list.
+- `≥` or `?` beside a heading gives the reason when requests are partial or
+  unknown for the whole list: on **CPU requested** and **Memory requested** where
+  they show, otherwise on **CPU** and **Memory**. After a failed refresh all of
+  these show `?`, because usage is old too.
 - Selecting a namespace does not change any of these. An older Radar has no limit
   of its own, so the list asks it only when no namespace is selected and the
   cluster has at most 50,000 Pods; until it is asked, the cells show `-`.

@@ -119,10 +119,11 @@ export function nodeRequestedLabel({ requested, allocatable }: NodeReading, form
   return { usage: formatExactRequestPercent(requested.value, allocatable) ?? '', tag: format(requested.value) }
 }
 
-/** Why requests are missing, partial or old for the whole list, for a CertaintyGlyph beside a heading. */
+/** Why requests are missing or partial, or all figures old, for a CertaintyGlyph beside a heading. */
 export function nodeRequestsMark(state: NodeMetricsState, loaded: boolean): { certainty: Certainty; title: string } | undefined {
-  const { requested } = readNode(loaded ? NO_REQUESTS : undefined, 'cpu', state)
+  const { requested, olderRadar } = readNode(loaded ? NO_REQUESTS : undefined, 'cpu', state)
   if (!requested?.note) return undefined
+  if (state.failure) return { certainty: 'unknown', title: joinNotes(state.failure, olderRadar ? OLDER_RADAR_NOTE : state.sums && sumsNote(state.sums)) }
   return requested.certainty === 'lower_bound'
     ? { certainty: 'lower_bound', title: `Requests are incomplete. ${requested.note}` }
     : { certainty: 'unknown', title: requested.note }

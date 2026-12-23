@@ -200,7 +200,7 @@ import { formatRelativeAgeTime, parseQuantityToNumber } from '../../utils/format
 import { type CustomColumnDef, type CustomColumnSource, customColumnKey, parseCustomColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from '../../utils/custom-columns'
 import { isRolloutActivityVisible } from '../../utils/workload-rollout'
 import { FreshnessControl, type FreshnessConnection } from '../ui/FreshnessControl'
-import { Tooltip } from '../ui/Tooltip'
+import { openTooltipOnKeyboardFocusOnly, Tooltip } from '../ui/Tooltip'
 import { TruncatedText } from '../ui/TruncatedText'
 import { type ColumnLayoutInput, type ColumnSizingMode, computeColumnLayout, layoutColumns, rememberWidths } from './column-sizing'
 import { TABLE_DENSITY } from '../ui/table-density'
@@ -3738,8 +3738,6 @@ function filterHostExtras(
 
 // Columns the data can show on its own (see columnsInData).
 const DATA_SHOWN_COLUMNS = new Set(['gpu', 'cpuRequested'])
-// Nodes columns whose bars mark requests, so their headings say when requests are missing.
-const REQUEST_MARKED_COLUMNS = new Set(['cpu', 'memory'])
 
 // localStorage helpers for column settings
 const COLUMN_SETTINGS_PREFIX = 'radar-columns-'
@@ -5800,7 +5798,6 @@ export function ResourcesView({
     [gpuInData, requestsInData],
   )
   const requestsMark = viewingNodes ? nodeRequestsMark(metricsLookup.nodeState, metricsLookup.nodes.size > 0) : undefined
-  const marksRequests = !!requestsMark
 
   // Label/annotation keys present on the loaded rows — powers the
   // add-custom-column autocomplete so users don't type keys blind. Sampled
@@ -6791,8 +6788,24 @@ export function ResourcesView({
     if (effectiveSortColumn) keys.add(effectiveSortColumn)
     if (openColumnFilter) keys.add(openColumnFilter)
     for (const [key, values] of Object.entries(columnFilters)) if (values?.length) keys.add(key)
+    // Conditions may hide only because Status marks the same problems.
+    if (!columns.some(column => column.key === 'status')) keys.add('conditions')
     return keys
-  }, [keptColumns, pinnedColumns, allColumns, fixedLeadingCount, effectiveSortColumn, openColumnFilter, columnFilters])
+  }, [keptColumns, pinnedColumns, allColumns, fixedLeadingCount, effectiveSortColumn, openColumnFilter, columnFilters, columns])
+  // The requests mark goes on the requested column where it shows, otherwise on
+  // the usage column, whose bars mark requests. Old figures are old in both.
+  const marksRequests = !!requestsMark
+  const marksUsage = !!metricsLookup.nodeState.failure
+  const markedHeadings = useMemo(() => {
+    const keys = new Set<string>()
+    if (!marksRequests) return keys
+    for (const [usage, requested] of [['cpu', 'cpuRequested'], ['memory', 'memoryRequested']]) {
+      const shown = columns.some(column => column.key === requested)
+      if (shown) keys.add(requested)
+      if (!shown || marksUsage) keys.add(usage)
+    }
+    return keys
+  }, [marksRequests, marksUsage, columns])
   const availableWidth = tableViewportWidth - leadingPinWidth
   // Held widths only carry over while nothing but the data changed.
   const layoutSignature = [datasetIdentity, availableWidth, columns.map(c => `${c.key}=${columnWidths[c.key] ?? ''}`).join(',')].join('\u0000')
@@ -6813,7 +6826,7 @@ export function ResourcesView({
     // while columns sat at their curated widths; a column shrunk right down to
     // its heading would cut it ("NO…"), so it keeps a few pixels in hand.
     const headerShrinkWidth = (col: Column) => getColumnHeaderWidth(col, extraColumnsByKey) + HEADER_SHRINK_SLACK_PX
-      + (marksRequests && REQUEST_MARKED_COLUMNS.has(col.key) ? HEADER_MARK_PX : 0)
+      + (markedHeadings.has(col.key) ? HEADER_MARK_PX : 0)
     const inputs: ColumnLayoutInput[] = columns.map(col => {
       const spec = columnSizingSpec(col)
       const minWidth = getColumnMinWidth(col, extraColumnsByKey)
@@ -6874,7 +6887,7 @@ export function ResourcesView({
       : layoutColumns(laidOut, availableWidth, { mustFit: mustFitWindow })
     if (capName) widths.name = Math.min(widths.name, phoneNameCap)
     return { widths, dropped: new Set(dropped) as ReadonlySet<string> }
-  }, [columns, columnWidths, resizeFrozenWidths, contentWidths, availableWidth, layoutSignature, extraColumnsByKey, headerFontEpoch, phoneNameCap, mustFitWindow, undroppableColumns, marksRequests])
+  }, [columns, columnWidths, resizeFrozenWidths, contentWidths, availableWidth, layoutSignature, extraColumnsByKey, headerFontEpoch, phoneNameCap, mustFitWindow, undroppableColumns, markedHeadings])
   const columnLayoutWidths = columnLayout.widths
   const droppedColumns = columnLayout.dropped
   // What the table shows: the visible columns minus those hidden to fit.
@@ -7950,7 +7963,7 @@ export function ResourcesView({
                           ) : (
                             <HeaderLabel label={col.label} />
                           )}
-                          {requestsMark && REQUEST_MARKED_COLUMNS.has(col.key) && <CertaintyGlyph {...requestsMark} />}
+                          {requestsMark && markedHeadings.has(col.key) && <CertaintyGlyph {...requestsMark} />}
                           {isSortable && (
                             <span className="text-theme-text-tertiary shrink-0">
                               {isSorted ? (
@@ -10355,7 +10368,7 @@ function NodeCell({ resource, column, majorityNodeMinorVersion }: { resource: an
           </span>
           {problems.length > 0 && (
             <Tooltip content={problems.join(', ')}>
-              <span className={SEVERITY_TEXT[healthToSeverity(status.level ?? 'unknown')]}>
+              <span tabIndex={0} role="note" aria-label={problems.join(', ')} onFocus={openTooltipOnKeyboardFocusOnly} className={clsx(SEVERITY_TEXT[healthToSeverity(status.level ?? 'unknown')], 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500')}>
                 <AlertTriangle className="w-3.5 h-3.5" />
               </span>
             </Tooltip>

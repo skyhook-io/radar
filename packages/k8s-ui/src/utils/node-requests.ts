@@ -68,6 +68,10 @@ export function describeNodePodCoverage(
     }
     return `Pods in ${pluralize(missingCount, 'namespace')} could not be read${tail}.`
   }
+  const readable = coverage.read?.namespaces?.count
+  if (coverage.narrowedBy?.includes('user_access') && readable) {
+    return `Counts only Pods in the ${pluralize(readable, 'namespace')} you can read${tail}.`
+  }
   if (coverage.narrowedBy?.includes('user_access') || gapCode === 'user_forbidden' || gapCode === 'user_namespace_not_visible') {
     return `Pods in other namespaces aren't visible to you${tail}.`
   }
@@ -79,14 +83,14 @@ export function describeNodePodCoverage(
 
 // Preserve the 0% and 100% scheduling boundaries so rounding never hides a
 // small positive request as "0%" (or rounds <1% up to "1%") or conflates
-// under-allocatable (<100%) and overcommitted (>100%) totals with an exact 100% fit.
+// under-allocatable (99.9%) and overcommitted (>100%) totals with an exact 100% fit.
 export function formatExactRequestPercent(reqVal: number, allocVal: number): string | null {
   if (!(allocVal > 0 && Number.isFinite(reqVal) && reqVal >= 0)) return null
   if (reqVal === 0) return '0%'
   const pct = (reqVal / allocVal) * 100
   if (pct < 1) return '<1%'
   const rounded = Math.round(pct)
-  if (reqVal < allocVal && rounded >= 100) return '<100%'
+  if (reqVal < allocVal && rounded >= 100) return `${(Math.floor(pct * 10) / 10).toFixed(1)}%`
   if (reqVal > allocVal && rounded <= 100) return '>100%'
   return `${rounded}%`
 }
