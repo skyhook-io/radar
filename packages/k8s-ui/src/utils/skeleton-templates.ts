@@ -221,10 +221,10 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: my-role
+  name: <role-name>
 subjects:
   - kind: ServiceAccount
-    name: my-service-account
+    name: <service-account-name>
     namespace: default`,
 
   'rbac.authorization.k8s.io/ClusterRole': `apiVersion: rbac.authorization.k8s.io/v1
@@ -243,10 +243,10 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: my-clusterrole
+  name: <cluster-role-name>
 subjects:
   - kind: ServiceAccount
-    name: my-service-account
+    name: <service-account-name>
     namespace: default`,
 
   'networking.k8s.io/NetworkPolicy': `apiVersion: networking.k8s.io/v1
@@ -278,7 +278,7 @@ spec:
   scaleTargetRef:
     apiVersion: apps/v1
     kind: Deployment
-    name: my-deployment
+    name: <deployment-name>
   minReplicas: 1
   maxReplicas: 5
   metrics:
