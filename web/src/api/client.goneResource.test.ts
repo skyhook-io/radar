@@ -37,13 +37,17 @@ describe("refetchOnResourceEvents", () => {
 });
 
 describe("scalesChangedObject", () => {
-  const hpa = (data: unknown) => ({ queryKey: ["resource", "hpas", "shop", "api", undefined], state: { data } });
+  const hpa = (data: unknown, error: unknown = null) => ({ queryKey: ["resource", "hpas", "shop", "api", undefined], state: { data, error } });
   const scaling = hpa({ resource: { spec: { scaleTargetRef: { apiVersion: "apps/v1", kind: "Deployment", name: "web" } } } });
 
   it("matches an HPA whose own target changed", () => {
     expect(scalesChangedObject(scaling, new Set([resourceEventKey("deployments", "shop", "web")]))).toBe(true);
     expect(scalesChangedObject(scaling, new Set([resourceEventKey("deployments", "other", "web")]))).toBe(false);
     expect(scalesChangedObject(scaling, new Set([resourceEventKey("statefulsets", "shop", "web")]))).toBe(false);
+  });
+
+  it("leaves a deleted HPA alone", () => {
+    expect(scalesChangedObject(hpa(scaling.state.data, notFound), new Set([resourceEventKey("deployments", "shop", "web")]))).toBe(false);
   });
 
   it("ignores queries without a scale target", () => {

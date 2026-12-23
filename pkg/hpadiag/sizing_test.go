@@ -1,7 +1,9 @@
 package hpadiag
 
 import (
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -160,6 +162,18 @@ func TestApplyPodTemplateUtilizationTargets(t *testing.T) {
 	}
 }
 
+func TestApplyPodTemplateLeavesTheHPAUntouched(t *testing.T) {
+	hpa := cpuHPA(averageValue("1e309"))
+	before := hpa.DeepCopy()
+	d := sized(hpa, &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "1e30")}})
+	if !reflect.DeepEqual(before, hpa) {
+		t.Error("the comparison changed the HPA, which the informer cache shares")
+	}
+	if _, err := json.Marshal(d); err != nil || !d.Metrics[0].Sizing.AboveLimit {
+		t.Fatalf("marshal: %v, sizing = %+v", err, d.Metrics[0].Sizing)
+	}
+}
+
 func TestApplyPodTemplateZeroLimitIsNoLimit(t *testing.T) {
 	got := sized(cpuHPA(averageValue("100m")), &corev1.PodSpec{Containers: []corev1.Container{container("app", "0", "0")}}).Metrics[0].Sizing
 	if got == nil || got.Limit != "" || got.AboveLimit || got.RequestMultiple != 0 {
@@ -179,7 +193,7 @@ func TestApplyPodTemplatePodLevelDefaults(t *testing.T) {
 		{"request falls back to the pod limit", &corev1.PodSpec{Containers: []corev1.Container{container("app", "", "")}, Resources: podLimit("1")}, "1", "1"},
 		{"request falls back to what containers request", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", ""), container("log", "", "")}, Resources: podLimit("1")}, "200m", "1"},
 		{"the largest init container counts", &corev1.PodSpec{InitContainers: []corev1.Container{container("init", "500m", "")}, Containers: []corev1.Container{container("app", "200m", "")}, Resources: podLimit("1")}, "500m", "1"},
-		{"a pod limit on another resource changes nothing", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", "1"), container("log", "", "1")}, Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}}, "1200m", "2"},
+		{"a pod limit on another resource still counts init containers", &corev1.PodSpec{InitContainers: []corev1.Container{container("init", "500m", "1")}, Containers: []corev1.Container{container("app", "200m", "1")}, Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}}, "500m", "1"},
 		{"lower container limits still cap", &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "500m")}, Resources: podLimit("2")}, "100m", "500m"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

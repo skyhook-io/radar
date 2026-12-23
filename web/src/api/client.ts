@@ -3450,9 +3450,10 @@ export function refetchOnResourceEvents(
  * template, so an edit to the target alone changes the answer.
  */
 export function scalesChangedObject(
-  query: { queryKey: readonly unknown[]; state: { data: unknown } },
+  query: { queryKey: readonly unknown[]; state: { data: unknown; error: unknown } },
   changedObjects: ReadonlySet<string>,
 ): boolean {
+  if (isNotFoundError(query.state.error)) return false;
   const data = query.state.data as { resource?: { spec?: { scaleTargetRef?: { kind?: string; name?: string } } } } | undefined;
   const target = data?.resource?.spec?.scaleTargetRef;
   if (!target?.kind || !target.name) return false;

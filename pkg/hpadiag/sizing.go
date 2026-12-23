@@ -77,7 +77,8 @@ func ApplyPodTemplate(d *Diagnosis, hpa *autoscalingv2.HorizontalPodAutoscaler, 
 		var perPodText string
 		switch {
 		case target.Type == autoscalingv2.AverageValueMetricType && target.AverageValue != nil:
-			perPod = target.AverageValue
+			// Quantity.Cmp can rewrite its receiver, and this one is in the informer cache.
+			perPod = new(target.AverageValue.DeepCopy())
 			perPodText = perPod.String()
 		case target.Type == autoscalingv2.UtilizationMetricType && target.AverageUtilization != nil && request != nil && !request.IsZero():
 			perPod = shareOf(*request, *target.AverageUtilization)
@@ -86,13 +87,20 @@ func ApplyPodTemplate(d *Diagnosis, hpa *autoscalingv2.HorizontalPodAutoscaler, 
 		if perPod != nil {
 			sizing.TargetPerPod = perPodText
 			if request != nil && !request.IsZero() {
-				sizing.RequestMultiple = math.Round(perPod.AsApproximateFloat64()/request.AsApproximateFloat64()*100) / 100
+				// JSON has no infinity, and a target can be any positive quantity.
+				if m := math.Round(perPod.AsApproximateFloat64()/request.AsApproximateFloat64()*100) / 100; !math.IsInf(m, 0) {
+					sizing.RequestMultiple = m
+				}
 			}
 			if limit != nil && perPod.Cmp(*limit) >= 0 {
 				sizing.AboveLimit = true
+				whose := "the pod template's limit"
+				if container != "" {
+					whose = fmt.Sprintf("container %s's limit in the pod template", container)
+				}
 				d.Reasons = append(d.Reasons, Reason{
 					ID:      ReasonTargetAboveLimit,
-					Message: fmt.Sprintf("%s target (%s) is at or above the pod template's limit (%s)", d.Metrics[i].Name, perPodText, limit.String()),
+					Message: fmt.Sprintf("%s target (%s) is at or above %s (%s)", d.Metrics[i].Name, perPodText, whose, limit.String()),
 					Detail:  "Usage normally stays within the limit, so this metric is unlikely to add replicas. Running pods can differ from the template, for example during a rollout.",
 				})
 			}
@@ -167,15 +175,14 @@ func podResourceSums(pod *corev1.PodSpec, name corev1.ResourceName, container st
 		limit = &lim
 	}
 	limitPartial = withLimit > 0 && withLimit < total
-	if container != "" || pod.Resources == nil {
+	if container != "" || pod.Resources == nil || len(pod.Resources.Requests)+len(pod.Resources.Limits) == 0 {
 		return request, limit, limitPartial
 	}
 	podLimit, hasPodLimit := pod.Resources.Limits[name]
 	hasPodLimit = hasPodLimit && !podLimit.IsZero()
-	if q, ok := pod.Resources.Requests[name]; ok {
-		request = &q
-	} else if hasPodLimit {
-		request = defaultedPodRequest(pod, name, podLimit)
+	request = podLevelRequest(pod, name)
+	if request == nil && hasPodLimit {
+		request = &podLimit
 	}
 	// Containers stay capped by their own limits, so the lower cap applies.
 	if hasPodLimit && (limit == nil || podLimit.Cmp(*limit) < 0) {
@@ -184,18 +191,18 @@ func podResourceSums(pod *corev1.PodSpec, name corev1.ResourceName, container st
 	return request, limit, limitPartial && limit == nil
 }
 
-// defaultedPodRequest is the pod-level request Kubernetes fills in for a pod
-// that sets only a pod-level limit: what its containers request together, init
-// containers included, or the limit when none of them requests any.
-func defaultedPodRequest(spec *corev1.PodSpec, name corev1.ResourceName, podLimit resource.Quantity) *resource.Quantity {
+// podLevelRequest is the request the HPA controller reads from a pod that sets
+// any pod-level resources: the pod-level one, or else what the containers
+// request together, init containers included. Nil when none requests any.
+func podLevelRequest(spec *corev1.PodSpec, name corev1.ResourceName) *resource.Quantity {
 	pod := &corev1.Pod{Spec: *spec.DeepCopy()}
 	for _, containers := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
 		for i := range containers {
 			containers[i].Resources.Requests = rightsizing.EffectiveContainerRequests(containers[i].Resources)
 		}
 	}
-	if q, ok := resourcehelper.AggregateContainerRequests(pod, resourcehelper.PodResourcesOptions{})[name]; ok {
+	if q, ok := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})[name]; ok {
 		return &q
 	}
-	return &podLimit
+	return nil
 }
