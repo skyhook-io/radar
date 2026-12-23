@@ -861,7 +861,6 @@ const (
 	PVCWarningLost    PVCWarning = "lost"
 )
 
-// JobSummary leaves BackoffLimit out when only a per-index limit applies.
 type JobSummary struct {
 	Active                   int32                     `json:"active,omitempty"`
 	Succeeded                int32                     `json:"succeeded,omitempty"`

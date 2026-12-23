@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -700,27 +699,11 @@ func TestBuild_PVCSummary(t *testing.T) {
 	}
 }
 
-func TestBuild_JobSummaryPerIndexBackoff(t *testing.T) {
-	perIndex, unset, overall := int32(1), int32(math.MaxInt32), int32(10)
-	for _, tc := range []struct {
-		name  string
-		limit *int32
-		want  int32
-	}{{"defaulted", &unset, 0}, {"both limits", &overall, 10}} {
-		t.Run(tc.name, func(t *testing.T) {
-			job := &batchv1.Job{Spec: batchv1.JobSpec{BackoffLimit: tc.limit, BackoffLimitPerIndex: &perIndex}}
-			got := buildJobSummary(job)
-			if got.BackoffLimit != tc.want || got.BackoffLimitPerIndex == nil || *got.BackoffLimitPerIndex != 1 {
-				t.Errorf("got %+v", got)
-			}
-		})
-	}
-}
-
 func TestBuild_JobAndCronJobSummary(t *testing.T) {
 	completions := int32(5)
 	parallelism := int32(2)
 	backoff := int32(3)
+	perIndex := int32(1)
 	suspend := true
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: "migrate", Namespace: "prod"},
@@ -729,6 +712,8 @@ func TestBuild_JobAndCronJobSummary(t *testing.T) {
 			Parallelism:  &parallelism,
 			BackoffLimit: &backoff,
 			Suspend:      &suspend,
+
+			BackoffLimitPerIndex: &perIndex,
 		},
 		Status: batchv1.JobStatus{Active: 1, Succeeded: 2, Failed: 1},
 	}
@@ -736,7 +721,7 @@ func TestBuild_JobAndCronJobSummary(t *testing.T) {
 	if rc.JobSummary == nil {
 		t.Fatal("JobSummary: got nil")
 	}
-	if rc.JobSummary.Completions != 5 || rc.JobSummary.Parallelism != 2 || rc.JobSummary.BackoffLimit != 3 || !rc.JobSummary.Suspended {
+	if rc.JobSummary.Completions != 5 || rc.JobSummary.Parallelism != 2 || rc.JobSummary.BackoffLimit != 3 || rc.JobSummary.BackoffLimitPerIndex == nil || *rc.JobSummary.BackoffLimitPerIndex != 1 || !rc.JobSummary.Suspended {
 		t.Errorf("JobSummary: got %+v", rc.JobSummary)
 	}
 

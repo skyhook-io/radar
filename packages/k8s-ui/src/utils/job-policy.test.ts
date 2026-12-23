@@ -33,7 +33,7 @@ describe('describePodFailureRules', () => {
       { action: 'FailJob', name: 'bad-config', onExitCodes: { containerName: 'main', operator: 'In', values: [1, 2, 42] } },
       { action: 'FailIndex', onExitCodes: { operator: 'NotIn', values: [5] } },
       { action: 'Ignore', onPodConditions: [{ type: 'DisruptionTarget', status: 'True' }] },
-      { action: 'Count', onPodConditions: [{ type: 'ConfigIssue' }, { type: 'Ready', status: 'False' }] },
+      { action: 'Count', onPodConditions: [{ type: 'ConfigIssue', status: '' }, { type: 'Ready', status: 'False' }] },
     ] } })).toEqual([
       'bad-config: Exit code 1, 2 or 42 in container main → fail the whole Job',
       'Any non-zero exit code except 5 → fail the index without more retries',

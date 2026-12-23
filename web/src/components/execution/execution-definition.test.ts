@@ -189,7 +189,7 @@ describe('executionDefinitionSummary', () => {
     expect(summary).toMatchObject({
       shape: 'Pod · 1 container',
       serviceAccount: 'worker',
-      retry: 'Backoff limit 2 · restart Never',
+      retry: 'Backoff limit 2 · restart OnFailure',
       deadline: '90s',
       units: [{ image: 'example/worker:v4' }],
     })

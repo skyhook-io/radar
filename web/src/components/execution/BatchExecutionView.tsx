@@ -749,7 +749,7 @@ function SourceFacts({ source, namespace, definitionLoading = false, definitionE
   )
 }
 
-function ExecutionDefinitionDetails({ summary, namespace, compact = false }: { summary: ExecutionDefinitionSummary; namespace: string; compact?: boolean }) {
+function ExecutionDefinitionDetails({ summary, namespace, compact = false, showSettings = !compact }: { summary: ExecutionDefinitionSummary; namespace: string; compact?: boolean; showSettings?: boolean }) {
   const visibleUnits = summary.units.slice(0, compact ? 1 : 3)
   return (
     <div className={clsx(!compact && 'border-t border-theme-border pt-3')}>
@@ -759,7 +759,7 @@ function ExecutionDefinitionDetails({ summary, namespace, compact = false }: { s
         {visibleUnits.map((unit) => <ExecutionUnitDetails key={`${unit.type}/${unit.name}`} unit={unit} namespace={namespace} pullSecrets={summary.imagePullSecrets} compact={compact} />)}
         {summary.units.length > visibleUnits.length && <div className="text-right text-xs text-theme-text-tertiary">+{summary.units.length - visibleUnits.length} more executable {summary.units.length - visibleUnits.length === 1 ? 'template' : 'templates'}</div>}
         {summary.externalTemplates.length > 0 && <DefinitionFact label="Uses" value={summary.externalTemplates.join(', ')} mono />}
-        {!compact && (
+        {showSettings && (
           <>
             <DefinitionFact label="Retries" value={summary.retry} />
             {summary.maxFailedIndexes && <DefinitionFact label="Max failed indexes" value={summary.maxFailedIndexes} />}
@@ -1200,7 +1200,7 @@ function RunContext({ run, resource, definitionResource, workflowExecution, curr
               {definitionDiffers ? 'Execution differs from current definition' : 'Execution captured for this run'}
             </span>
           </div>
-          <ExecutionDefinitionDetails summary={runDefinition} namespace={run.namespace} compact />
+          <ExecutionDefinitionDetails summary={runDefinition} namespace={run.namespace} compact showSettings={definitionDiffers} />
         </div>
       )}
     </div>

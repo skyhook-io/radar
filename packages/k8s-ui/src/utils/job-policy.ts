@@ -7,7 +7,7 @@ const DEFAULT_BACKOFF_LIMIT = 6
 const MAX_INDEX_RANGES = 20
 
 export const POD_FAILURE_RULES_NOTE = 'The first matching rule applies. Other failures count toward the backoff limit.'
-export const JOB_SUCCESS_RULES_NOTE = 'The Job succeeds as soon as one rule is met.'
+export const JOB_SUCCESS_RULES_NOTE = 'Meeting any one rule completes the Job, unless it fails first.'
 
 /**
  * A Job's retry limit: `6`, `1 per index`, `1 per index, 10 in total` or
@@ -47,7 +47,7 @@ export function describePodFailureRules(jobSpec: any): string[] {
   })
 }
 
-/** One line per successPolicy rule; the Job succeeds as soon as any of them is met. */
+/** One line per successPolicy rule; meeting any one completes the Job, unless it fails first. */
 export function describeJobSuccessRules(jobSpec: any): string[] {
   const rules: any[] = jobSpec?.successPolicy?.rules ?? []
   return rules.map(({ succeededIndexes, succeededCount }) => {
@@ -66,8 +66,8 @@ function describeExitCodes({ operator, values = [], containerName }: { operator:
 
 function describePodConditions(conditions: { type: string; status?: string }[]): string {
   return conditions
-    .map(({ type, status = 'True' }) => {
-      if (status !== 'True') return `Pod condition ${type} is ${status}`
+    .map(({ type, status }) => {
+      if (status && status !== 'True') return `Pod condition ${type} is ${status}`
       return type === 'DisruptionTarget' ? 'Pod disrupted, such as by eviction or preemption (DisruptionTarget)' : `Pod condition ${type}`
     })
     .join(' or ')

@@ -169,7 +169,7 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
 function RuleList({ rules, note }: { rules: string[]; note: string }) {
   return (
     <div className="space-y-1">
-      <ul className="list-disc space-y-1 pl-4">
+      <ul className="list-disc space-y-1 pl-4 [overflow-wrap:anywhere]">
         {rules.map((rule, index) => <li key={index}>{rule}</li>)}
       </ul>
       <p className="text-xs text-theme-text-tertiary">{note}</p>

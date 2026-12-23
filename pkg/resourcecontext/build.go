@@ -3,7 +3,6 @@ package resourcecontext
 import (
 	"cmp"
 	"context"
-	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -1134,13 +1133,8 @@ func buildJobSummary(obj runtime.Object) *JobSummary {
 		Parallelism:  int32OrDefault(job.Spec.Parallelism, 1),
 		BackoffLimit: int32OrDefault(job.Spec.BackoffLimit, 6),
 		Suspended:    boolOrFalse(job.Spec.Suspend),
-	}
-	if job.Spec.BackoffLimitPerIndex != nil {
-		out.BackoffLimitPerIndex = job.Spec.BackoffLimitPerIndex
-		// The API server stores MaxInt32 when only the per-index limit is set.
-		if job.Spec.BackoffLimit == nil || *job.Spec.BackoffLimit == math.MaxInt32 {
-			out.BackoffLimit = 0
-		}
+
+		BackoffLimitPerIndex: job.Spec.BackoffLimitPerIndex,
 	}
 	return out
 }

@@ -3,15 +3,15 @@ import { describe, expect, it, vi } from 'vitest'
 import { BatchExecutionFullscreen } from './BatchExecutionView'
 
 const runQueryState = vi.hoisted(() => {
-  const state: { isLoading: boolean; error: Error | undefined } = { isLoading: false, error: undefined }
+  const state: { isLoading: boolean; error: Error | undefined; runs: object[]; resource: object | undefined } = { isLoading: false, error: undefined, runs: [], resource: undefined }
   return state
 })
 
 vi.mock('../../api/client', () => ({
-  useResource: () => ({}),
+  useResource: () => ({ data: runQueryState.resource }),
   useWorkloadPods: () => ({}),
   useJobSetResources: () => ({ data: undefined, isLoading: false }),
-  useWorkloadRuns: () => ({ ...runQueryState, data: { collection: 'runs', runs: [], total: 0, truncated: false } }),
+  useWorkloadRuns: () => ({ ...runQueryState, data: { collection: 'runs', runs: runQueryState.runs, total: runQueryState.runs.length, truncated: false } }),
 }))
 
 it('keeps CronJob configuration distinct from scheduling and completion', () => {
@@ -60,5 +60,34 @@ it.each(['loading', 'error'])('keeps scheduling evidence visible while run histo
   } finally {
     runQueryState.isLoading = false
     runQueryState.error = undefined
+  }
+})
+
+it('shows the settings a run was created with when they differ from the CronJob', () => {
+  const jobSpec = (exitCode: number) => ({
+    parallelism: 0,
+    backoffLimitPerIndex: 1,
+    podFailurePolicy: { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [exitCode] } }] },
+    template: { spec: { restartPolicy: 'Never', containers: [{ name: 'worker' }] } },
+  })
+  const render = (current: number) => renderToStaticMarkup(
+    <BatchExecutionFullscreen kind="CronJob" apiKind="cronjobs" namespace="default" name="nightly" resource={{ spec: { jobTemplate: { spec: jobSpec(current) } } }} />,
+  )
+  runQueryState.runs = [{ kind: 'jobs', group: 'batch', namespace: 'default', name: 'nightly-1', phase: 'Failed', active: false }]
+  runQueryState.resource = { kind: 'Job', spec: { ...jobSpec(42), backoffLimit: 2147483647 }, status: { failedIndexes: '0' } }
+  try {
+    const changed = render(7)
+    expect(changed).toContain('Execution differs from current definition')
+    expect(changed).toContain('Exit code 42 → fail the whole Job')
+    expect(changed).toContain('Exit code 7 → fail the whole Job')
+
+    const same = render(42)
+    expect(same).toContain('Execution captured for this run')
+    expect(same.match(/Exit code 42/g)).toHaveLength(1)
+    expect(same).toContain('Failed indexes')
+    expect(same).not.toContain('21474836')
+  } finally {
+    runQueryState.runs = []
+    runQueryState.resource = undefined
   }
 })

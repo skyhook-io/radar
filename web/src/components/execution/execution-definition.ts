@@ -38,7 +38,7 @@ export function executionDefinitionSummary(kind: string, resource: any): Executi
       return kubernetesJobSummary(resource.spec?.jobTemplate?.spec ?? {})
     case 'scaledjob':
     case 'scaledjobs':
-      return kubernetesJobSummary(resource.spec?.jobTargetRef ?? {})
+      return kubernetesJobSummary(resource.spec?.jobTargetRef ?? {}, 'OnFailure')
     case 'cronworkflow':
     case 'cronworkflows':
       return argoWorkflowSummary(resource.spec?.workflowSpec ?? {})
@@ -64,7 +64,8 @@ export function executionDefinitionDiffers(current: ExecutionDefinitionSummary |
   return current != null && captured != null && executionDefinitionFingerprint(current) !== executionDefinitionFingerprint(captured)
 }
 
-function kubernetesJobSummary(jobSpec: any): ExecutionDefinitionSummary {
+// KEDA creates Jobs with OnFailure when a ScaledJob sets no restart policy.
+function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): ExecutionDefinitionSummary {
   const podSpec = jobSpec.template?.spec ?? {}
   const containers = Array.isArray(podSpec.containers) ? podSpec.containers : []
   const initContainers = Array.isArray(podSpec.initContainers) ? podSpec.initContainers : []
@@ -88,7 +89,7 @@ function kubernetesJobSummary(jobSpec: any): ExecutionDefinitionSummary {
     secrets: dependencies.secrets,
     imagePullSecrets: pullSecretNames(podSpec),
     serviceAccount: podSpec.serviceAccountName || 'default',
-    retry: `Backoff limit ${formatJobBackoffLimit(jobSpec)} · restart ${podSpec.restartPolicy || 'Never'}`,
+    retry: `Backoff limit ${formatJobBackoffLimit(jobSpec)} · restart ${podSpec.restartPolicy || defaultRestartPolicy}`,
     ...(jobSpec.maxFailedIndexes != null ? { maxFailedIndexes: String(jobSpec.maxFailedIndexes) } : {}),
     ...(podFailureRules.length > 0 ? { podFailureRules } : {}),
     ...(successRules.length > 0 ? { successRules } : {}),
