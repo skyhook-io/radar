@@ -69,9 +69,13 @@ const (
 	// authorizer is ready, so a denial ends a reconnecting forward only once
 	// it repeats.
 	portForwardMaxDenials = 3
-	// A Service forward keeps reconnecting through refused connections this
-	// long, so a replacement Pod whose app is still starting can come up.
-	defaultPortForwardRefusalWindow = 60 * time.Second
+	// A refused connection ends a Service forward once the Pod is ready and its
+	// containers have run this long. Before that the app may still be starting,
+	// and a container without a readiness probe is ready from its first moment.
+	portForwardAppStartGrace = 60 * time.Second
+	// A container that just crashed still reads ready and long-running until the
+	// kubelet reports it, so a refusal is judged only after this wait.
+	defaultPortForwardRefusalWait = 5 * time.Second
 	// The cluster client has no request timeout, so a reconnect lookup through
 	// a proxy that never answers would otherwise stall the forward for good.
 	portForwardLookupTimeout = 15 * time.Second
@@ -93,7 +97,7 @@ type PortForwardManager struct {
 	subscribePodChanges func(k8s.ResourceObserver) func()
 	backoffInitial      time.Duration
 	backoffMax          time.Duration
-	refusalWindow       time.Duration
+	refusalWait         time.Duration
 	readyTimeout        time.Duration
 }
 
@@ -463,11 +467,11 @@ func (m *PortForwardManager) maxBackoff() time.Duration {
 	return defaultPortForwardBackoffMax
 }
 
-func (m *PortForwardManager) refusalLimit() time.Duration {
-	if m.refusalWindow > 0 {
-		return m.refusalWindow
+func (m *PortForwardManager) refusalDelay() time.Duration {
+	if m.refusalWait > 0 {
+		return m.refusalWait
 	}
-	return defaultPortForwardRefusalWindow
+	return defaultPortForwardRefusalWait
 }
 
 func (m *PortForwardManager) readyWait() time.Duration {
@@ -562,10 +566,8 @@ func (m *PortForwardManager) runSession(ctx context.Context, session *PortForwar
 	backoff := m.initialBackoff()
 	maxBackoff := m.maxBackoff()
 	denials := 0
-	var refusedSince time.Time
 
 	for {
-		attemptStart := time.Now()
 		established, podGoneReason, attemptErr, stderrLine := m.runAttempt(ctx, session, hasEstablished)
 		if established {
 			hasEstablished = true
@@ -575,15 +577,6 @@ func (m *PortForwardManager) runSession(ctx context.Context, session *PortForwar
 		if isDeniedTunnelError(attemptErr) {
 			denials++
 		}
-		// A run of refusals starts at the first one, or anew after a tunnel
-		// that stayed up longer than the window; any other ending clears it.
-		refused := attemptErr != nil && podPortRefused(stderrLine)
-		if !refused {
-			refusedSince = time.Time{}
-		} else if refusedSince.IsZero() || time.Since(attemptStart) > m.refusalLimit() {
-			refusedSince = time.Now()
-		}
-
 		if ctx.Err() != nil || m.isSessionStopped(session) {
 			return
 		}
@@ -607,8 +600,7 @@ func (m *PortForwardManager) runSession(ctx context.Context, session *PortForwar
 		serviceName := session.ServiceName
 		sessionID := session.ID
 		namespace := session.Namespace
-		if !hasEstablished || serviceName == "" || isLocalBindError(attemptErr) || denials >= portForwardMaxDenials ||
-			(refused && time.Since(refusedSince) >= m.refusalLimit()) {
+		if !hasEstablished || serviceName == "" || isLocalBindError(attemptErr) || denials >= portForwardMaxDenials {
 			session.Status = "error"
 			session.Error = cause
 			m.mu.Unlock()
@@ -630,24 +622,36 @@ func (m *PortForwardManager) runSession(ctx context.Context, session *PortForwar
 			backoff = min(backoff*2, maxBackoff)
 		}
 
-		if !m.reconnectService(ctx, session, client, namespace, serviceName, servicePort, &backoff, maxBackoff, &denials) {
+		refusal := ""
+		if attemptErr != nil && podPortRefused(stderrLine) {
+			refusal = cause
+		}
+		if !m.reconnectService(ctx, session, client, namespace, serviceName, servicePort, refusal, &backoff, maxBackoff, &denials) {
 			return
 		}
 	}
 }
 
+// reconnectService waits, then points the session at a Pod of the Service. It
+// reports false when the session ended instead. refusal is the error of an
+// attempt whose Pod refused the connection.
 func (m *PortForwardManager) reconnectService(
 	ctx context.Context,
 	session *PortForwardSession,
 	client kubernetes.Interface,
 	namespace, serviceName string,
 	servicePort int,
+	refusal string,
 	backoff *time.Duration,
 	maxBackoff time.Duration,
 	denials *int,
 ) bool {
 	for {
-		timer := time.NewTimer(*backoff)
+		wait := *backoff
+		if refusal != "" {
+			wait = max(wait, m.refusalDelay())
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
 		case <-session.stopCh:
@@ -665,6 +669,14 @@ func (m *PortForwardManager) reconnectService(
 			m.mu.Lock()
 			if session.Status == "stopped" {
 				m.mu.Unlock()
+				return false
+			}
+			if refusal != "" && newPod.Name == session.PodName && newPod.UID == session.podUID && !appMayBeStarting(newPod) {
+				session.Status = "error"
+				session.Error = refusal
+				sessionID := session.ID
+				m.mu.Unlock()
+				log.Printf("Port forward %s error: %s", sessionID, refusal)
 				return false
 			}
 			session.PodName = newPod.Name
@@ -701,11 +713,23 @@ func (m *PortForwardManager) reconnectService(
 			return false
 		}
 		session.Status = "reconnecting"
-		session.Error = fmt.Sprintf("Waiting for a ready pod for service %s: %v", serviceName, err)
+		session.Error = fmt.Sprintf("Waiting for a running pod for service %s: %v", serviceName, err)
 		m.mu.Unlock()
 
 		*backoff = min(*backoff*2, maxBackoff)
 	}
+}
+
+func appMayBeStarting(pod *corev1.Pod) bool {
+	if !podIsReady(pod) {
+		return true
+	}
+	for _, c := range pod.Status.ContainerStatuses {
+		if c.State.Running != nil && time.Since(c.State.Running.StartedAt.Time) < portForwardAppStartGrace {
+			return true
+		}
+	}
+	return false
 }
 
 // permanentServiceError marks a Service that can no longer be forwarded to
@@ -881,7 +905,11 @@ func (s forwardErrorSink) WithValues(...any) logr.LogSink { return s }
 func (s forwardErrorSink) WithName(string) logr.LogSink   { return s }
 func (s forwardErrorSink) Error(err error, msg string, _ ...any) {
 	line := strings.ReplaceAll(fmt.Sprintf("%s: %v", msg, err), "\n", " ")
-	fmt.Fprintln(s.w, line)
+	// client-go closes the tunnel only after these two. Its other errors end one
+	// client's connection, such as a closed browser tab.
+	if msg == "An error occurred forwarding" || msg == "Error reading from error stream" {
+		fmt.Fprintln(s.w, line)
+	}
 	log.Printf("[portforward] %s", line)
 }
 

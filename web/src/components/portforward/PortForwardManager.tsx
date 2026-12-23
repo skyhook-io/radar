@@ -758,7 +758,7 @@ export function PortForwardPanel() {
                       className={clsx(
                         'w-2 h-2 rounded-full shrink-0 mt-[7px]',
                         session.status === 'running' ? 'bg-green-500'
-                          : session.status === 'reconnecting' ? SEVERITY_DOT.warning
+                          : session.status === 'starting' || session.status === 'reconnecting' ? SEVERITY_DOT.warning
                           : 'bg-red-500'
                       )}
                     />

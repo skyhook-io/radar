@@ -675,6 +675,19 @@ func TestPortForwardErrorFormattingAndCappedBuffer(t *testing.T) {
 		}
 	})
 
+	t.Run("a client's closed connection isn't kept as the tunnel's cause", func(t *testing.T) {
+		buf := newPFTailBuffer(portForwardErrBufLimit)
+		sink := forwardErrorSink{w: buf}
+		sink.Error(errors.New("write: broken pipe"), "Error copying from remote stream to local connection")
+		if got := buf.Detail(); got != "" {
+			t.Fatalf("Detail() = %q, want nothing", got)
+		}
+		sink.Error(errors.New("container not running"), "An error occurred forwarding")
+		if got := buf.Detail(); !strings.Contains(got, "container not running") {
+			t.Fatalf("Detail() = %q, want the forwarding error", got)
+		}
+	})
+
 	t.Run("pfTailBuffer bounds size and preserves last line", func(t *testing.T) {
 		buf := newPFTailBuffer(32)
 		for i := 0; i < 10; i++ {
@@ -1185,6 +1198,14 @@ func TestPortForwardRealSPDYEndsWhenThePodKeepsRefusingTheConnection(t *testing.
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"kind":"Pod","apiVersion":"v1","metadata":{"name":"pod-1","namespace":"ns"},"status":{"phase":"Running"}}`))
 	})
+	mux.HandleFunc("GET /api/v1/namespaces/ns/services/svc", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"kind":"Service","apiVersion":"v1","metadata":{"name":"svc","namespace":"ns"},"spec":{"selector":{"app":"svc"},"ports":[{"port":8080}]}}`))
+	})
+	mux.HandleFunc("GET /api/v1/namespaces/ns/pods", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"kind":"PodList","apiVersion":"v1","items":[{"metadata":{"name":"pod-1","namespace":"ns"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}`))
+	})
 	mux.HandleFunc("/api/v1/namespaces/ns/pods/pod-1/portforward", func(w http.ResponseWriter, r *http.Request) {
 		upgrades.Add(1)
 		refusing(w, r)
@@ -1205,7 +1226,7 @@ func TestPortForwardRealSPDYEndsWhenThePodKeepsRefusingTheConnection(t *testing.
 	m.subscribePodChanges = hub.subscribe
 	m.backoffInitial = 10 * time.Millisecond
 	m.backoffMax = 30 * time.Millisecond
-	m.refusalWindow = time.Nanosecond // the window has already run out at the first refusal
+	m.refusalWait = 10 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1256,23 +1277,25 @@ func TestPortForwardRealSPDYEndsWhenThePodKeepsRefusingTheConnection(t *testing.
 	}
 }
 
-func TestPortForwardServiceRefusalWindow(t *testing.T) {
+func TestPortForwardServiceRefusedConnection(t *testing.T) {
 	const refusedLine = "An error occurred forwarding: error forwarding port 8300 to pod api-0: dial tcp4 127.0.0.1:8300: connect: connection refused"
 	cases := []struct {
-		name       string
-		refusals   int32
-		window     time.Duration
-		after      string // another connection's error logged after the refusal
-		wantStatus string
+		name         string
+		notReady     bool
+		upFor        time.Duration
+		after        string // another connection's error logged after the refusal
+		wantStatus   string
+		wantAttempts int32
 	}{
-		{name: "app starts listening within the window", refusals: 2, window: time.Minute, wantStatus: "running"},
-		{name: "app keeps refusing past the window", refusals: 1000, window: 50 * time.Millisecond, wantStatus: "error"},
+		{name: "a container that just started may still open the port", upFor: time.Second, wantStatus: "running", wantAttempts: 3},
+		{name: "a Pod that isn't ready may still open the port", notReady: true, upFor: time.Hour, wantStatus: "running", wantAttempts: 3},
+		{name: "a ready Pod that has been up won't", upFor: time.Hour, wantStatus: "error", wantAttempts: 1},
 		{
-			name:       "other connections' errors follow each refusal",
-			refusals:   1000,
-			window:     50 * time.Millisecond,
-			after:      "Error copying from local connection to remote stream: EOF",
-			wantStatus: "error",
+			name:         "other connections' errors follow the refusal",
+			upFor:        time.Hour,
+			after:        "Error creating error stream: EOF",
+			wantStatus:   "error",
+			wantAttempts: 1,
 		},
 	}
 	for _, tc := range cases {
@@ -1280,20 +1303,25 @@ func TestPortForwardServiceRefusalWindow(t *testing.T) {
 			t.Cleanup(k8s.SnapshotTestConnection())
 			admission := admitTestConnection(t, "cluster-a")
 			hub := newTestPodHub()
-			client := fake.NewSimpleClientset(
-				podinfoService("default", "api", 8300),
-				pfReadyPod("default", "api-0", map[string]string{"app": "api"}),
-			)
+			pod := pfReadyPod("default", "api-0", map[string]string{"app": "api"})
+			pod.UID = "uid-0"
+			if tc.notReady {
+				pod.Status.Conditions[0].Status = corev1.ConditionFalse
+			}
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+				State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(time.Now().Add(-tc.upFor))}},
+			}}
+			client := fake.NewSimpleClientset(podinfoService("default", "api", 8300), pod)
 
 			var calls atomic.Int32
 			m := newPortForwardManager()
 			m.subscribePodChanges = hub.subscribe
 			m.backoffInitial = 5 * time.Millisecond
 			m.backoffMax = 10 * time.Millisecond
-			m.refusalWindow = tc.window
+			m.refusalWait = 5 * time.Millisecond
 			m.runForward = func(_ context.Context, _ PortForwardSession, stopCh <-chan struct{}, readyCh chan struct{}, errOut io.Writer) error {
 				close(readyCh)
-				if calls.Add(1) <= tc.refusals {
+				if calls.Add(1) < 3 {
 					fmt.Fprintln(errOut, refusedLine)
 					if tc.after != "" {
 						fmt.Fprintln(errOut, tc.after)
@@ -1309,6 +1337,7 @@ func TestPortForwardServiceRefusalWindow(t *testing.T) {
 			session := &PortForwardSession{
 				Namespace:     "default",
 				PodName:       "api-0",
+				podUID:        "uid-0",
 				PodPort:       8300,
 				LocalPort:     58303,
 				ListenAddress: "127.0.0.1",
@@ -1330,18 +1359,13 @@ func TestPortForwardServiceRefusalWindow(t *testing.T) {
 			}()
 
 			got := waitForSessionState(t, m, id, func(s *PortForwardSession) bool {
-				return s.Status == "error" || (s.Status == "running" && calls.Load() > tc.refusals)
+				return s.Status == "error" || (s.Status == "running" && calls.Load() == 3)
 			})
-			if got.Status != tc.wantStatus {
-				t.Fatalf("status = %q (error %q), want %q", got.Status, got.Error, tc.wantStatus)
+			if got.Status != tc.wantStatus || calls.Load() != tc.wantAttempts {
+				t.Fatalf("status = %q (error %q) after %d attempts, want %q after %d", got.Status, got.Error, calls.Load(), tc.wantStatus, tc.wantAttempts)
 			}
-			if tc.wantStatus == "error" {
-				if !strings.Contains(got.Error, "Connection refused on port 8300 in pod api-0") {
-					t.Fatalf("error = %q, want the refusal", got.Error)
-				}
-				if calls.Load() < 2 {
-					t.Fatalf("attempts = %d, want retries before giving up", calls.Load())
-				}
+			if tc.wantStatus == "error" && !strings.Contains(got.Error, "Connection refused on port 8300 in pod api-0") {
+				t.Fatalf("error = %q, want the refusal", got.Error)
 			}
 
 			m.stopForAdmission(id, admission.ID())
@@ -1352,58 +1376,6 @@ func TestPortForwardServiceRefusalWindow(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestPortForwardLongLivedTunnelGetsTheFullRefusalWindow(t *testing.T) {
-	t.Cleanup(k8s.SnapshotTestConnection())
-	admission := admitTestConnection(t, "cluster-a")
-	hub := newTestPodHub()
-	client := fake.NewSimpleClientset(
-		podinfoService("default", "api", 8300),
-		pfReadyPod("default", "api-0", map[string]string{"app": "api"}),
-	)
-
-	var calls atomic.Int32
-	m := newPortForwardManager()
-	m.subscribePodChanges = hub.subscribe
-	m.backoffInitial = 5 * time.Millisecond
-	m.backoffMax = 10 * time.Millisecond
-	m.refusalWindow = 100 * time.Millisecond
-	m.runForward = func(_ context.Context, _ PortForwardSession, stopCh <-chan struct{}, readyCh chan struct{}, errOut io.Writer) error {
-		close(readyCh)
-		if calls.Add(1) == 1 {
-			time.Sleep(150 * time.Millisecond) // in use longer than the window, then one refusal
-			fmt.Fprintln(errOut, "An error occurred forwarding: dial tcp4 127.0.0.1:8300: connect: connection refused")
-			return errors.New("lost connection to pod")
-		}
-		<-stopCh
-		return nil
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	session := &PortForwardSession{
-		Namespace: "default", PodName: "api-0", PodPort: 8300, LocalPort: 58304, ListenAddress: "127.0.0.1",
-		ServiceName: "api", ServicePort: 8300, Status: "starting", cancel: cancel, stopCh: make(chan struct{}), k8sClient: client,
-	}
-	id, ok := m.register(session, admission)
-	if !ok {
-		t.Fatal("register failed")
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		m.runSession(ctx, session)
-	}()
-
-	got := waitForSessionState(t, m, id, func(s *PortForwardSession) bool {
-		return s.Status == "error" || (s.Status == "running" && calls.Load() >= 2)
-	})
-	if got.Status != "running" {
-		t.Fatalf("status = %q (error %q), want a reconnect after one refusal", got.Status, got.Error)
-	}
-	m.stopForAdmission(id, admission.ID())
-	<-done
 }
 
 func TestPortForwardFinishStartKeepsReconnecting(t *testing.T) {
