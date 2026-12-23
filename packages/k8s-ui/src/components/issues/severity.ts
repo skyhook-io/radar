@@ -157,6 +157,7 @@ export function categoryLabel(category: string): string {
 // rejected specs sit under backup_failed.
 const REASON_TITLE: Record<string, string> = {
   NodeCertificateExpiry: 'Node certificates need attention',
+  ModifyVolumeError: 'PVC attributes class change failed',
   FlaggerCanaryFailed: "Canary rollout failed",
   UpgradePlanInvalid: "Upgrade Plan is not valid",
   InvalidSchedule: 'Scheduling error reported',
