@@ -10,6 +10,7 @@ import {
   type Problem,
 } from '../../ui/drawer-components'
 import { Badge } from '../../ui/Badge'
+import { formatJobBackoffLimit } from '../../../utils/job-policy'
 import { getJobSetStatus } from '../resource-utils-jobset-lws'
 
 interface JobSetRendererProps {
@@ -189,7 +190,7 @@ export function JobSetRenderer({ data, admissionContent, mode = 'detail', shownM
                     <Property label="Parallelism / Job" value={template.parallelism} />
                     <Property label="Completions / Job" value={template.completions} />
                     <Property label="Completion mode" value={template.completionMode} />
-                    <Property label="Backoff limit" value={template.backoffLimit} />
+                    <Property label="Backoff limit" value={template.backoffLimit != null || template.backoffLimitPerIndex != null ? formatJobBackoffLimit(template) : undefined} />
                     <Property label="Individual restarts" value={jobRestarts} />
                   </PropertyList>
 

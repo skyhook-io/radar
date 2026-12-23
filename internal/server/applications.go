@@ -1404,6 +1404,8 @@ func addScaledJobWorkloads(ctx context.Context, cache *k8s.ResourceCache, namesp
 		if batch == nil {
 			batch = &appBatchSummary{}
 		}
+		pause := health.KEDAPauseOf(sj)
+		batch.Suspended = pause.Full && pause.Reported
 		add(sj, "ScaledJob", sj.GetNamespace(), sj.GetName(), sj.GetLabels(), sj.GetAnnotations(),
 			scaledJobPrimaryImage(sj), batchHealth(batch, scaledJobHealth(sj)), 0, 0, nil, nil, batch)
 	}
@@ -1714,8 +1716,11 @@ func scaledJobPrimaryImage(sj *unstructured.Unstructured) string {
 }
 
 func scaledJobHealth(sj *unstructured.Unstructured) packages.Health {
+	if v, ok := health.KEDAScalerVerdict(sj); ok {
+		return levelToPackagesHealth(v.Level)
+	}
 	conditions, _, _ := unstructured.NestedSlice(sj.Object, "status", "conditions")
-	var activeCond, readyCond, pausedCond map[string]any
+	var activeCond, readyCond map[string]any
 	for _, raw := range conditions {
 		condition, ok := raw.(map[string]any)
 		if !ok {
@@ -1724,14 +1729,9 @@ func scaledJobHealth(sj *unstructured.Unstructured) packages.Health {
 		switch condition["type"] {
 		case "Active":
 			activeCond = condition
-		case "Paused":
-			pausedCond = condition
 		case "Ready":
 			readyCond = condition
 		}
-	}
-	if pausedCond != nil && pausedCond["status"] == "True" {
-		return packages.HealthNeutral
 	}
 	if readyCond != nil {
 		switch readyCond["status"] {
