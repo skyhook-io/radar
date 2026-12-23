@@ -91,7 +91,7 @@ describe('resource table row order', () => {
     }
   })
 
-  it('searches Trivy findings in the order the reports arrived, not by name', async () => {
+  it('does not let name order decide which reports the capped findings search reaches', async () => {
     const report = (index: number, vulnerabilities: object[]) => ({ apiVersion: 'aquasecurity.github.io/v1alpha1', kind: 'VulnerabilityReport', metadata: { name: `web-${index}`, namespace: 'demo' }, report: { vulnerabilities } })
     const others = Array.from({ length: 250 }, () => ({ vulnerabilityID: 'CVE-2026-0001' }))
     const reports = [report(801, [{ vulnerabilityID: 'CVE-2026-9999' }]), ...Array.from({ length: 800 }, (_, i) => report(i, others))]

@@ -6,10 +6,10 @@ const KEY_LENGTH = 512
 
 // Text whose plain order is also number order: each number gets its digit count in front
 // (web-2 → web-12, web-10 → web-210; a 9 stands for eight digits with more to come).
-// Zero-padded numbers are in order already. So are Azure node names, which count in
-// base 36: vmss00000a follows vmss000009.
+// Zero-padded numbers of one width are in order already. So are Azure node names, which
+// count in base 36: vmss00000a follows vmss000009.
 function sortKey(value: string): string {
-  return value.replace(/vmss[a-z0-9]{6}(?![a-z0-9])|0\d+|[1-9]\d*/gi, (run) => {
+  return value.replace(/vmss0[a-z0-9]{5}(?![a-z0-9])|0\d+|[1-9]\d*/gi, (run) => {
     if (!/^[1-9]/.test(run)) return run
     const eights = Math.floor((run.length - 1) / 8)
     return '9'.repeat(eights) + (run.length - eights * 8) + run
