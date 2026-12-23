@@ -102,7 +102,7 @@ describe('Pods cell', () => {
   it('shows an exact count, a bound, or the reason there is none', () => {
     expect(pods(12, exact)).toContain('12 / 110')
     expect(pods(12, partial)).toContain('at least 12')
-    expect(pods(0, partial)).toContain('None in scope')
+    expect(pods(0, partial)).toContain('none observed in scope')
     expect(pods(undefined, unknown)).toContain('permissions')
     expect(pods(undefined, partial)).not.toContain('unavailable')
     expect(pods(undefined, unknown)).not.toContain('0 / 110')

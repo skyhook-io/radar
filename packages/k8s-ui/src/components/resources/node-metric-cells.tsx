@@ -182,7 +182,7 @@ export function NodePodsCell({ count, max, state }: { count: number | undefined;
     return (
       <span className="inline-flex min-w-0 items-center gap-1 font-mono text-xs tabular-nums text-theme-text-secondary">
         <CertaintyGlyph certainty="lower_bound" title={`Pods: ${count > 0 ? `at least ${count}` : 'none observed in scope'}. ${note ?? ''}`} />
-        {count > 0 ? <span>{count}{total !== undefined && ` / ${total}`}</span> : <span className="truncate font-sans">None in scope</span>}
+        {count > 0 ? <span>{count}{total !== undefined && ` / ${total}`}</span> : <span className="font-sans">None</span>}
       </span>
     )
   }
