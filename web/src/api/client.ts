@@ -3537,7 +3537,7 @@ export function useResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { cacheScope?: string; pollPendingOwnership?: boolean },
+  options?: { cacheScope?: string; pollPendingOwnership?: boolean; refetchInterval?: number },
 ) {
   const client = useQueryClient();
   const cacheScope = options?.cacheScope;
@@ -3545,7 +3545,11 @@ export function useResourceWithRelationships<T>(
     () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope }),
     [kind, namespace, name, group, cacheScope],
   );
-  const query = useQuery<ResourceWithRelationships<T>>({ ...resourceOptions, refetchIntervalInBackground: false });
+  const query = useQuery<ResourceWithRelationships<T>>({
+    ...resourceOptions,
+    refetchInterval: (query) => goneRecheckInterval(query, isForbiddenError(query.state.error) || !query.state.data ? undefined : options?.refetchInterval),
+    refetchIntervalInBackground: false,
+  });
   const { refetch } = query;
   const poll = options?.pollPendingOwnership;
   const apiBase = getApiBase();

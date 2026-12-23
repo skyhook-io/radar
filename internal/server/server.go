@@ -74,6 +74,7 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/conditions"
+	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/hpadiag"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/ownership"
@@ -3190,12 +3191,50 @@ func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter, r *http.Reques
 	return false
 }
 
-func hpaDiagnosisFor(resource any) *hpadiag.Diagnosis {
+func hpaDiagnosisFor(ctx context.Context, cache *k8s.ResourceCache, resource any) *hpadiag.Diagnosis {
 	hpa, ok := resource.(*autoscalingv2.HorizontalPodAutoscaler)
 	if !ok {
 		return nil
 	}
-	return hpadiag.Analyze(hpa)
+	spec, source := hpaPodSpec(ctx, cache, hpa)
+	return hpadiag.AnalyzeWithPodSpec(hpa, spec, source)
+}
+
+// hpaPodSpec is the pod spec an HPA's metrics are compared with: the scale
+// target's newest live pod, as the controller reads requests from pods, or the
+// target's template when there is none. Both are read from the cache in the
+// HPA's own namespace, which the caller was admitted to. Nil for other target
+// kinds, while that pod is being resized, or when the target or its pods can't
+// be read.
+func hpaPodSpec(ctx context.Context, cache *k8s.ResourceCache, hpa *autoscalingv2.HorizontalPodAutoscaler) (*corev1.PodSpec, hpadiag.SpecSource) {
+	target, ok := configrefs.HPAScaleTarget(hpa)
+	if !ok || target.Ref.Group != "apps" || !slices.Contains([]string{"Deployment", "StatefulSet", "ReplicaSet"}, target.Ref.Kind) {
+		return nil, ""
+	}
+	kind, name := target.Ref.Kind, target.Ref.Name
+	var newest *corev1.Pod
+	pods, err := k8s.WorkloadPods(ctx, cache, kind, hpa.Namespace, name)
+	if err != nil {
+		return nil, ""
+	}
+	for _, p := range pods {
+		live := p.DeletionTimestamp == nil && p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed
+		if live && (newest == nil || p.CreationTimestamp.After(newest.CreationTimestamp.Time)) {
+			newest = p
+		}
+	}
+	if newest != nil {
+		if k8s.PodHasResizeSignal(newest) {
+			// The spec already has the new limit; the container may still run with the old one.
+			return nil, ""
+		}
+		return &newest.Spec, hpadiag.SpecFromPod
+	}
+	if kind == "ReplicaSet" {
+		// The cache strips resources from the template of one scaled to zero.
+		return nil, ""
+	}
+	return k8s.WorkloadTemplateSpec(cache, kind, hpa.Namespace, name), hpadiag.SpecFromTemplate
 }
 
 func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
@@ -3351,7 +3390,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		if !objectOnly {
 			read.Relationships = s.relationshipsFor(r, resource)
 			read.RelatedFindings = issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
-			read.HPADiagnosis = hpaDiagnosisFor(resource)
+			read.HPADiagnosis = hpaDiagnosisFor(r.Context(), cache, resource)
 		}
 		if readCache(conn) != cache {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
@@ -3599,7 +3638,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		RelatedFindings: issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
 		Resource:        resource,
 		Relationships:   s.relationshipsFor(r, resource),
-		HPADiagnosis:    hpaDiagnosisFor(resource),
+		HPADiagnosis:    hpaDiagnosisFor(r.Context(), cache, resource),
 	}
 
 	if secret, ok := resource.(*corev1.Secret); ok {
