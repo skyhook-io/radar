@@ -20,6 +20,7 @@ describe('naturalSort', () => {
     ['a padded number and then a plain one', ['dc01web2', 'dc01web9', 'dc01web10', 'dc02web1', 'rack01node2', 'rack01node10', 'rack10node1']],
     ['zero-padded names', ['job-001', 'job-002', 'job-010', 'job-099', 'job-100', 'job-1000']],
     ['Azure node names, which count in base 36', ['vmss000000', 'vmss000009', 'vmss00000a', 'vmss00000z', 'vmss000010', 'vmss0000a1', 'vmss0000aa', 'vmss000100', 'vmss000a19', 'vmss000a1a', 'vmss000a20']],
+    ['Azure Windows node names', ['akswin1000000', 'akswin1000009', 'akswin100000a', 'akswin100000z', 'akswin1000010', 'akswin1000a19', 'akswin1000a1a', 'akswin1000a20']],
     ['names that only look like Azure ones', ['vmssprod1', 'vmssprod2', 'vmssprod9', 'vmssprod10', 'vmssprod11']],
     ['versions', ['v1.9.3', 'v1.29.9-eks-a5565ad', 'v1.29.10-eks-3cfe0ce', 'v1.30.1']],
     ['addresses', ['10.0.3.193', '10.0.16.46', '10.0.16.164', '192.168.0.2']],
