@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { NodePodSumCoverage, TopNodeMetrics } from '../../types'
-import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodeRequestedSortValue, nodeUsageLabel, readNode, type NodeMetricsState } from './node-metric-cells'
+import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 
 const metrics: TopNodeMetrics = { name: 'n1', cpu: 1e9, memory: 1, podCount: 12, cpuRequest: 3e9, memoryRequest: 1, cpuAllocatable: 4e9, memoryAllocatable: 4 }
 const sums = (certainty: NodePodSumCoverage['certainty']): NodePodSumCoverage => ({
@@ -16,7 +16,7 @@ const exact: NodeMetricsState = { sums: sums('exact') }
 const partial: NodeMetricsState = { sums: sums('lower_bound') }
 const unknown: NodeMetricsState = { sums: sums('unknown') }
 const olderRadar: NodeMetricsState = {}
-const notLoaded: NodeMetricsState = { unavailable: 'Not loaded.' }
+const notLoaded: NodeMetricsState = { failure: 'Not loaded.' }
 const overLimit: NodeMetricsState = { sums: { certainty: 'unknown', podCoverage: { status: 'partial', scope: { type: 'all_namespaces' }, gaps: [{ code: 'list_too_large' }] } } }
 const format = (n: number) => `${Math.round(n / 1e6)}m`
 const read = (m: TopNodeMetrics | undefined, state: NodeMetricsState) => readNode(m, 'cpu', state)
@@ -57,6 +57,16 @@ describe('Nodes list usage bar', () => {
   it('names the reason when the list did not load', () => {
     expect(usage(undefined, notLoaded)).toContain('Not loaded.')
   })
+
+  it('sorts by share of allocatable, with no usage sample or no allocatable below a small share', () => {
+    const order = (m: TopNodeMetrics | undefined) => nodeUsageSortValue(read(m, exact))
+    const smallAndFull = { ...metrics, cpu: 9e8, cpuAllocatable: 1e9 }
+    expect(order(smallAndFull)).toBeGreaterThan(order(metrics))
+    for (const m of [{ ...metrics, cpu: 0 }, { ...metrics, cpuAllocatable: 0 }, undefined]) {
+      expect(order(m)).toBeLessThan(order({ ...metrics, cpu: 1 }))
+      expect(order(m)).toBeLessThan(0)
+    }
+  })
 })
 
 describe('usage column width', () => {
@@ -88,7 +98,26 @@ describe('requested column', () => {
   it('shows a lower bound without a share', () => {
     expect(requested(metrics, partial)).toContain('at least 3000m')
     expect(requested(metrics, partial)).not.toContain('75%')
-    expect(requested({ ...metrics, cpuRequest: 0 }, partial)).toContain('at least 0m')
+  })
+
+  it("shows None in scope, not a bound of zero, when no readable Pod requests any", () => {
+    const none = { ...metrics, cpuRequest: 0 }
+    expect(requested(none, partial)).toContain('>None in scope</span>')
+    expect(requested(none, partial)).toContain('visible to you')
+    expect(requested(none, partial)).not.toMatch(/≥|0m/)
+    expect(usage(none, partial)).not.toContain('at least')
+    expect(nodeRequestedLabel(read(none, partial), format)).toEqual({ usage: 'None in scope', tag: '' })
+    expect(requested(none, exact)).toContain('0%')
+  })
+
+  it('adds why the figures are old to every note', () => {
+    const stale = 'Last refresh failed; figures from 10:31.'
+    for (const state of [exact, partial, unknown, olderRadar]) {
+      expect(read(metrics, { ...state, failure: stale }).requested?.note).toContain(stale)
+      expect(read(metrics, state).requested?.note ?? '').not.toContain(stale)
+    }
+    expect(read(metrics, { ...partial, failure: stale }).requested?.note).toContain('visible to you')
+    expect(requested(metrics, { ...exact, failure: stale })).toContain('75%')
   })
 
   it('never shows zero when requests are not known', () => {
@@ -111,12 +140,18 @@ describe('Pods cell', () => {
   it('shows an exact count, a bound, or the reason there is none', () => {
     expect(pods(12, exact)).toContain('12 / 110')
     expect(pods(12, partial)).toContain('at least 12')
-    expect(pods(0, partial)).toContain('at least 0.')
-    expect(pods(0, partial)).toContain('0 / 110')
+    expect(pods(0, partial)).toContain('>None in scope</span>')
+    expect(pods(0, partial)).not.toMatch(/≥|0 \/ 110/)
+    expect(pods(0, exact)).toContain('0 / 110')
     expect(pods(undefined, unknown)).toContain('permissions')
     expect(pods(undefined, overLimit)).toContain('too many pods')
     expect(pods(undefined, partial)).not.toContain('unavailable')
     expect(pods(undefined, unknown)).not.toContain('0 / 110')
     expect(pods(12, olderRadar)).toContain('12 / 110')
+  })
+
+  it('sorts an unknown count below a real zero', () => {
+    expect(nodePodsSortValue(withoutPods)).toBeLessThan(nodePodsSortValue({ ...metrics, podCount: 0 }))
+    expect(nodePodsSortValue(undefined)).toBeLessThan(0)
   })
 })

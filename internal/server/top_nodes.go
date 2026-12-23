@@ -94,7 +94,9 @@ func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 		if pods, ok := readablePods(cache, read.namespaces); !ok {
 			read = read.unread(readreason.KindSyncPending)
 		} else if withCoverage {
-			scheduled = capacity.AccountScheduledByNode(pods)
+			if scheduled, ok = accountWithinLimit(pods); !ok {
+				read = read.unread(readreason.ListTooLarge)
+			}
 		} else {
 			scheduled = capacity.CountScheduledByNode(pods)
 		}
@@ -132,6 +134,15 @@ func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 }
 
 const nanocoresPerMillicore = 1_000_000
+
+// accountWithinLimit is AccountScheduledByNode for at most maxSummedPods Pods.
+// Pods can arrive after the count that spares listing too many.
+func accountWithinLimit(pods []*corev1.Pod) (map[string]*capacity.NodeScheduled, bool) {
+	if len(pods) > maxSummedPods {
+		return nil, false
+	}
+	return capacity.AccountScheduledByNode(pods), true
+}
 
 // readablePods lists the cached Pods in namespaces (nil: every collected one);
 // ok is false when a store behind them has not loaded.

@@ -340,7 +340,11 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const topNodesFailure = topNodes.data
     ? topNodes.data.refused
     : topNodes.isError && !isStillLoadingError(topNodes.error) ? topNodes.error.message : undefined
-  const nodeMetricsUnavailable = topNodesFailure && `Radar could not load node metrics: ${topNodesFailure}`
+  const nodeMetricsFailure = topNodesFailure
+    ? `Radar could not load node metrics: ${topNodesFailure}`
+    : topNodes.isRefetchError
+      ? `Last refresh failed; figures from ${new Date(topNodes.dataUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
+      : undefined
 
   // An ExternalSecret names a store; only the store says which backend it reads
   // from. Two list calls per page beat one lookup per row, and the column shows
@@ -460,7 +464,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       topPodMetrics={topPodMetrics}
       topNodeMetrics={topNodes.data?.nodes}
       nodePodSumCoverage={topNodes.data?.sumCoverage}
-      nodeMetricsUnavailable={nodeMetricsUnavailable}
+      nodeMetricsFailure={nodeMetricsFailure}
       certExpiry={certExpiry}
       storeProviders={storeProviders}
       certExpiryError={certExpiryError}

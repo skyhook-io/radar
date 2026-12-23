@@ -184,6 +184,14 @@ func TestTopNodes_RequestsAndPodCounts(t *testing.T) {
 		if row := rows["busy"]; row.PodCount != nil || row.CPURequest != nil || row.MemoryRequest != nil || row.CPU == 0 || row.CPUAllocatable == 0 {
 			t.Fatalf("over the limit: row = %+v", row)
 		}
+
+		pod := &corev1.Pod{Spec: corev1.PodSpec{NodeName: "busy"}}
+		if _, ok := accountWithinLimit([]*corev1.Pod{pod, pod, pod}); !ok {
+			t.Fatal("refused a list at the limit")
+		}
+		if sums, ok := accountWithinLimit([]*corev1.Pod{pod, pod, pod, pod}); ok || sums != nil {
+			t.Fatal("added up a list over the limit")
+		}
 	})
 
 	t.Run("user who cannot list nodes", func(t *testing.T) {

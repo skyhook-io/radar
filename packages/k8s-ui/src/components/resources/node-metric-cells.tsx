@@ -8,14 +8,14 @@ import type { UsageLabel } from './column-content-width'
 
 /** What is known about the Nodes list's metrics as a whole. */
 export interface NodeMetricsState {
-  /** Why the metrics were not loaded, when they won't be. */
-  unavailable?: string
+  /** Why the metrics did not load or, beside metrics, why they are old. */
+  failure?: string
   /** Absent for a Radar that reports neither requests nor how complete its Pod counts are. */
   sums?: NodePodSumCoverage
 }
 
 type Requested =
-  | { certainty: 'exact'; value: number; note?: undefined }
+  | { certainty: 'exact'; value: number; note?: string }
   /** shown is value rounded down to what the cell displays. */
   | { certainty: 'lower_bound'; value: number; shown: number; note?: string }
   | { certainty: 'unknown'; note: string }
@@ -36,6 +36,10 @@ function sumsNote(sums: NodePodSumCoverage): string | undefined {
   return sums.certainty === 'exact' ? undefined : describeNodePodCoverage(sums.certainty, sums.podCoverage)
 }
 
+const joinNotes = (...notes: (string | undefined)[]) => notes.filter(Boolean).join(' ')
+
+const NONE_IN_SCOPE = 'None in scope'
+
 const MIB = 1024 ** 2
 const GIB = 1024 ** 3
 
@@ -52,18 +56,19 @@ export function readNode(m: TopNodeMetrics | undefined, kind: 'cpu' | 'memory', 
   const request = kind === 'cpu' ? m?.cpuRequest : m?.memoryRequest
   const reading: NodeReading = { used, allocatable }
   if (!m) {
-    if (state.unavailable) reading.requested = { certainty: 'unknown', note: state.unavailable }
+    if (state.failure) reading.requested = { certainty: 'unknown', note: state.failure }
     return reading
   }
   if (!state.sums) {
-    return { ...reading, olderRadar: true, requested: { certainty: 'unknown', note: OLDER_RADAR_NOTE } }
+    return { ...reading, olderRadar: true, requested: { certainty: 'unknown', note: joinNotes(OLDER_RADAR_NOTE, state.failure) } }
   }
   if (state.sums.certainty === 'unknown' || request === undefined) {
-    return { ...reading, requested: { certainty: 'unknown', note: sumsNote(state.sums) ?? 'Pods could not be read on this cluster.' } }
+    return { ...reading, requested: { certainty: 'unknown', note: joinNotes(sumsNote(state.sums) ?? 'Pods could not be read on this cluster.', state.failure) } }
   }
-  if (state.sums.certainty === 'exact') return { ...reading, requested: { certainty: 'exact', value: request } }
+  const note = joinNotes(sumsNote(state.sums), state.failure)
+  if (state.sums.certainty === 'exact') return { ...reading, requested: { certainty: 'exact', value: request, note } }
   const shown = kind === 'memory' ? floorToShownMemory(request) : request
-  return { ...reading, requested: { certainty: 'lower_bound', value: request, shown, note: sumsNote(state.sums) } }
+  return { ...reading, requested: { certainty: 'lower_bound', value: request, shown, note } }
 }
 
 /**
@@ -74,6 +79,16 @@ export function nodeRequestedSortValue({ requested, allocatable }: NodeReading):
   if (!requested || requested.certainty === 'unknown') return -1
   if (requested.certainty === 'lower_bound') return requested.value
   return allocatable > 0 ? requested.value / allocatable : -1
+}
+
+/** Orders nodes by the share of allocatable they use. Unknown sorts below zero. */
+export function nodeUsageSortValue(reading: NodeReading): number {
+  return usagePercent(reading) ?? -1
+}
+
+/** Orders nodes by Pod count. Unknown sorts below zero. */
+export function nodePodsSortValue(metrics: TopNodeMetrics | undefined): number {
+  return metrics?.podCount ?? -1
 }
 
 function showsUsageBar({ used, allocatable, olderRadar }: NodeReading): boolean {
@@ -99,7 +114,7 @@ export function nodeUsageLabel(reading: NodeReading, format: (n: number) => stri
 /** The text NodeRequestedCell shows, for measuring its column. */
 export function nodeRequestedLabel({ requested, allocatable }: NodeReading, format: (n: number) => string): UsageLabel | null {
   if (!requested || requested.certainty === 'unknown') return null
-  if (requested.certainty === 'lower_bound') return { usage: `≥  ${format(requested.shown)}`, tag: '' }
+  if (requested.certainty === 'lower_bound') return { usage: requested.value === 0 ? NONE_IN_SCOPE : `≥  ${format(requested.shown)}`, tag: '' }
   return { usage: formatExactRequestPercent(requested.value, allocatable) ?? '', tag: format(requested.value) }
 }
 
@@ -107,11 +122,21 @@ function Missing() {
   return <span className="text-sm text-theme-text-tertiary">-</span>
 }
 
+function NoneInScope({ of, note }: { of: string; note?: string }) {
+  const title = `${of}: none observed in scope. ${note ?? ''}`
+  return (
+    <WithTooltip tip={title}>
+      <span tabIndex={0} role="note" aria-label={title} className="cursor-help text-xs text-theme-text-tertiary">{NONE_IN_SCOPE}</span>
+    </WithTooltip>
+  )
+}
+
 export function NodeRequestedCell({ label, reading, format }: { label: string; reading: NodeReading; format: (n: number) => string }) {
   const { requested, allocatable } = reading
   if (!requested) return <Missing />
   if (requested.certainty === 'unknown') return <CertaintyGlyph certainty="unknown" title={`${label} requested: unavailable. ${requested.note}`} />
   if (requested.certainty === 'lower_bound') {
+    if (requested.value === 0) return <NoneInScope of={`${label} requested`} note={requested.note} />
     return (
       <span className="inline-flex min-w-0 items-center gap-1 text-sm text-theme-text-secondary">
         <CertaintyGlyph
@@ -124,7 +149,7 @@ export function NodeRequestedCell({ label, reading, format }: { label: string; r
   }
   const percent = formatExactRequestPercent(requested.value, allocatable)
   return (
-    <WithTooltip tip={`${format(requested.value)} requested${percent ? ` of ${format(allocatable)} allocatable` : ''}`}>
+    <WithTooltip tip={`${format(requested.value)} requested${percent ? ` of ${format(allocatable)} allocatable` : ''}${requested.note ? `. ${requested.note}` : ''}`}>
       <span className="inline-flex min-w-0 items-baseline gap-1.5 font-mono tabular-nums">
         {percent && <span className="text-sm text-theme-text-secondary">{percent}</span>}
         <span className="text-[10px] text-theme-text-tertiary">{format(requested.value)}</span>
@@ -155,7 +180,7 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
   const requestedText = !requested || requested.certainty === 'unknown'
     ? 'Unavailable'
     : requested.certainty === 'lower_bound'
-      ? `at least ${format(requested.shown)}`
+      ? requested.value === 0 ? NONE_IN_SCOPE : `at least ${format(requested.shown)}`
       : share(format(requested.value), formatExactRequestPercent(requested.value, allocatable))
   return (
     <ResourceBar
@@ -178,16 +203,17 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
 
 export function NodePodsCell({ metrics, max, state }: { metrics: TopNodeMetrics | undefined; max: number | undefined; state: NodeMetricsState }) {
   const count = metrics?.podCount
-  const note = state.unavailable ?? (state.sums && sumsNote(state.sums))
+  const note = joinNotes(state.sums && sumsNote(state.sums), state.failure)
   if (count === undefined) {
-    const unknown = state.unavailable || state.sums?.certainty === 'unknown'
+    const unknown = (!metrics && state.failure) || state.sums?.certainty === 'unknown'
     return unknown ? <CertaintyGlyph certainty="unknown" title={`Pods: unavailable. ${note}`} /> : <Missing />
   }
   const total = max !== undefined && Number.isFinite(max) && max > 0 ? max : undefined
   if (state.sums?.certainty === 'lower_bound') {
+    if (count === 0) return <NoneInScope of="Pods" note={note} />
     return (
       <span className="inline-flex min-w-0 items-center gap-1 font-mono text-xs tabular-nums text-theme-text-secondary">
-        <CertaintyGlyph certainty="lower_bound" title={`Pods: at least ${count}. ${note ?? ''}`} />
+        <CertaintyGlyph certainty="lower_bound" title={`Pods: at least ${count}. ${note}`} />
         <span>{count}{total !== undefined && ` / ${total}`}</span>
       </span>
     )

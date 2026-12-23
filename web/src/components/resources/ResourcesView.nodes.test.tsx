@@ -100,18 +100,18 @@ it('does not make the Pods list pay for sums it does not show', async () => {
   expect((await openNodes({ topNodesCoverage: true }, 9, [], 'pods')).topNodes).toEqual([''])
 })
 
-it('drops the figures when a refresh is refused, until one succeeds', async () => {
+it('says when figures are old, and drops them when a refresh is refused, until one succeeds', async () => {
   const refresh = async (status?: number) => {
     failure = status
     await act(async () => { await client.refetchQueries({ queryKey: ['top-node-metrics'] }) })
     await settle()
   }
-  const loaded = { topNodeMetrics: answer.nodes, nodePodSumCoverage: { certainty: 'exact' }, nodeMetricsUnavailable: undefined }
-  const gone = { topNodeMetrics: [], nodePodSumCoverage: undefined, nodeMetricsUnavailable: expect.stringContaining('refused with 403') }
+  const loaded = { topNodeMetrics: answer.nodes, nodePodSumCoverage: { certainty: 'exact' }, nodeMetricsFailure: undefined }
+  const gone = { topNodeMetrics: [], nodePodSumCoverage: undefined, nodeMetricsFailure: expect.stringContaining('refused with 403') }
   await openNodes({ topNodesCoverage: true }, 9, [])
   expect(table).toMatchObject(loaded)
   await refresh(500)
-  expect(table).toMatchObject(loaded)
+  expect(table).toMatchObject({ ...loaded, nodeMetricsFailure: expect.stringMatching(/^Last refresh failed; figures from .*\d\d.*\.$/) })
   await refresh(403)
   expect(table).toMatchObject(gone)
   await refresh(500)
