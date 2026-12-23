@@ -171,7 +171,8 @@ export function getGatewayPolicyStatus(resource: any): GenericStatus | null {
     if (label) ancestorLabelCounts.set(label, (ancestorLabelCounts.get(label) ?? 0) + 1)
     const conditions = conditionsOf(ancestor)
 
-    const broken = conditions.find(
+    // A real failure wins over one that is still settling, whichever comes first.
+    const broken = conditions.find(isPolicyEffectFailure) ?? conditions.find(
       (c: any) => EFFECT_CONDITIONS.includes(c?.type) && c?.status === 'False',
     )
     if (broken) {

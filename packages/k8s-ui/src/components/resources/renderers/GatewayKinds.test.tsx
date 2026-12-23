@@ -49,6 +49,7 @@ describe('listener cards on a Gateway', () => {
 
   it.each([
     [undefined, undefined, 'None allowed (default)'],
+    [undefined, 1, 'None allowed (default)'],
     [{ namespaces: { from: 'None' } }, 0, 'None allowed'],
     [{ namespaces: { from: 'Same' } }, 2, 'Allowed from: same namespace, 2 attached; their listeners are on their own pages'],
     [{ namespaces: { from: 'Selector' } }, 0, 'Allowed from: selected namespaces'],
@@ -65,7 +66,14 @@ describe('listener cards on a Gateway', () => {
     expect(text).toContain('1 of 1 listeners failinghttps: InvalidCertificateRef')
     expect(text).not.toContain('Gateway Not Accepted')
     expect(text).not.toContain('Gateway Not Programmed')
+    expect(text).not.toContain('as a whole')
     expect(page([cond('Programmed', 'False', 'AddressNotAssigned', 'no address')])).toContain('Gateway Not ProgrammedAddressNotAssigned: no address')
+  })
+
+  it('says when one bad listener made the controller refuse the whole Gateway', () => {
+    const page = (accepted: any) => render(<GatewayRenderer data={{ ...gateway, kind: 'Gateway', spec: { listeners: [http, https] }, status: { conditions: [accepted], listeners: [workingStatus, deadStatus] } }} />)
+    expect(page(cond('Accepted', 'False', 'ListenersNotValid', 'All Listeners must be valid'))).toContain('did not accept the Gateway as a whole')
+    expect(page(cond('Accepted', 'True'))).not.toContain('as a whole')
   })
 
   it('says when a listener failure was reported for an older spec', () => {

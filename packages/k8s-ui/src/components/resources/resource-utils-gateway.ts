@@ -39,11 +39,16 @@ export function getListenerSetStatus(data: any): GatewayKindStatus {
 const NAMESPACES_TEXT: Record<string, string> = { Same: 'Same namespace', All: 'All namespaces', Selector: 'Selected namespaces' }
 export const allowedNamespacesText = (from: string): string => NAMESPACES_TEXT[from] ?? from
 
-/** Which ListenerSets a Gateway lets add listeners to it, and how many have. */
+/**
+ * Which ListenerSets a Gateway lets add listeners to it, and how many have.
+ * The count is left out when none are allowed: Istio keeps the last one it wrote.
+ */
 export function gatewayListenerSetsText(gateway: any): string {
   const from = gateway?.spec?.allowedListeners?.namespaces?.from
+  if (!from) return 'None allowed (default)'
+  if (from === 'None') return 'None allowed'
   const attached = gateway?.status?.attachedListenerSets
-  return (!from ? 'None allowed (default)' : from === 'None' ? 'None allowed' : `Allowed from: ${allowedNamespacesText(from).toLowerCase()}`)
+  return `Allowed from: ${allowedNamespacesText(from).toLowerCase()}`
     + (attached === 1 ? ', 1 attached; its listeners are on its own page' : attached > 1 ? `, ${attached} attached; their listeners are on their own pages` : '')
 }
 
@@ -59,13 +64,16 @@ const isFailed = (c: any) => c?.status === 'False' && c.reason !== 'Pending'
 /**
  * Whether the controller reports that this listener doesn't work. An unresolved
  * reference alone isn't enough: a listener with one bad certificate out of two
- * keeps serving the good one. `Pending` is a listener still being set up.
+ * keeps serving the good one. It is enough when the controller reports nothing
+ * else, as Traefik does for a listener it gave up on. `Pending` is a listener
+ * still being set up.
  */
 export function isListenerFailing(listenerStatus: any): boolean {
   const conditions = listenerStatus?.conditions
-  return findCondition(conditions, 'Conflicted')?.status === 'True'
-    || isFailed(findCondition(conditions, 'Accepted'))
-    || isFailed(findCondition(conditions, 'Programmed'))
+  const accepted = findCondition(conditions, 'Accepted')
+  const programmed = findCondition(conditions, 'Programmed')
+  return findCondition(conditions, 'Conflicted')?.status === 'True' || isFailed(accepted) || isFailed(programmed)
+    || (!accepted && !programmed && isFailed(findCondition(conditions, 'ResolvedRefs')))
 }
 
 /**

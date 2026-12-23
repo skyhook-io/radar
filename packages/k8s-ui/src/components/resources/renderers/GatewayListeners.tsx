@@ -37,15 +37,19 @@ export function FailingListenersBanner({ data }: { data: any }) {
   if (failing.length === 0) return null
   const failed = failing.flatMap(l => l.conditions).filter((c: any) => c.status === (c.type === 'Conflicted' ? 'True' : 'False'))
   const stale = staleConditionsNote(failed, data.metadata?.generation)
+  const refused = (data.status?.conditions || []).some((c: any) => c.type === 'Accepted' && c.status === 'False' && c.reason === 'ListenersNotValid')
   return (
     <AlertBanner
-      variant={failing.length < total ? 'warning' : 'error'}
+      variant={failing.length < total && !refused ? 'warning' : 'error'}
       title={`${failing.length} of ${total} listeners failing`}
       message={failing.length === 1 ? failureLine(failing[0]) : undefined}
       items={failing.length > 1 ? failing.slice(0, MAX_LISTED_FAILURES).map(failureLine) : undefined}
     >
       {failing.length > MAX_LISTED_FAILURES && (
         <p className="mt-1 text-xs text-theme-text-secondary">+{failing.length - MAX_LISTED_FAILURES} more, each on its card below.</p>
+      )}
+      {refused && failing.length < total && (
+        <p className="mt-1 text-xs text-theme-text-secondary">Because of this, the controller did not accept the {data.kind || 'object'} as a whole.</p>
       )}
       {stale && <p className="mt-1 text-xs text-theme-text-secondary">{stale}</p>}
     </AlertBanner>

@@ -172,6 +172,12 @@ describe('condition vocabulary beyond Accepted', () => {
     expect(getGatewayPolicyStatus(p)).toMatchObject({ text: reason, tone: 'degraded' })
   })
 
+  it('reports a failure that follows a condition still settling, as the page does', () => {
+    const p = policy(anc(cond('Accepted', 'False', 'Pending'), cond('ResolvedRefs', 'False', 'InvalidKind')))
+    expect(getGatewayPolicyStatus(p)).toMatchObject({ text: 'InvalidKind', tone: 'unhealthy' })
+    expect(policyFailures(p).map(f => f.reason)).toEqual(['InvalidKind'])
+  })
+
   // GKE's healthy shape carries no Accepted condition at all. Checking only
   // Accepted read it as pending, which is a policy that works reported amber.
   it('accepts a verdict that is not spelled Accepted', () => {

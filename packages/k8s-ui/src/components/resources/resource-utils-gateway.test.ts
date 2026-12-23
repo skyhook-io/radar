@@ -32,6 +32,7 @@ describe('listener failures', () => {
     ['a listener still being set up', [cond('Accepted', 'True'), cond('Programmed', 'False', 'Pending')], false],
     ['a refused listener', [cond('Accepted', 'False', 'TooManyListeners')], true],
     ['a conflicted listener', [cond('Conflicted', 'True', 'HostnameConflict')], true],
+    ['an unresolved reference and nothing else, as Traefik writes it', [cond('ResolvedRefs', 'False', 'InvalidRouteKinds')], true],
     ['a listener with no conditions', [], false],
   ])('%s: failing = %s', (_name, conditions, failing) => {
     expect(isListenerFailing({ conditions })).toBe(failing)
