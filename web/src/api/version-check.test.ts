@@ -1,5 +1,7 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { markDailyUpdateCheckAttempt, triggerDailyUpdateCheck, utcDay } from './client'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
+import { markDailyUpdateCheckAttempt, triggerDailyUpdateCheck, utcDay, versionCheckQueryOptions, type VersionInfo } from './client'
 
 function memoryStorage() {
   const values = new Map<string, string>()
@@ -8,6 +10,68 @@ function memoryStorage() {
     setItem: (key: string, value: string) => values.set(key, value),
   }
 }
+
+describe('version check polling', () => {
+  const interval = (data?: Partial<VersionInfo>) =>
+    versionCheckQueryOptions('/api').refetchInterval({ state: { data: data as VersionInfo | undefined } })
+
+  it('checks again hourly on desktop while a release has no file yet or the check failed', () => {
+    const hour = 60 * 60 * 1000
+    expect(interval()).toBe(false)
+    expect(interval({ installMethod: 'desktop', latestVersion: '1.2.3', pendingVersion: '1.3.0' })).toBe(hour)
+    expect(interval({ installMethod: 'desktop', error: 'GitHub API returned 500' })).toBe(hour)
+    expect(interval({ installMethod: 'desktop', latestVersion: '1.3.0', updateAvailable: true })).toBe(false)
+    expect(interval({ installMethod: 'homebrew', error: 'GitHub API returned 500' })).toBe(false)
+  })
+
+  it('finds the files of a pending release after a failed check in between', async () => {
+    vi.useFakeTimers()
+    const answers: Partial<VersionInfo>[] = [
+      { installMethod: 'desktop', latestVersion: '1.2.3', pendingVersion: '1.3.0' },
+      { installMethod: 'desktop', error: 'GitHub API returned 500' },
+      { installMethod: 'desktop', latestVersion: '1.3.0', updateAvailable: true },
+    ]
+    const queryFn = vi.fn(async () => answers[Math.min(queryFn.mock.calls.length, answers.length) - 1] as VersionInfo)
+    const client = new QueryClient()
+    const observer = new QueryObserver(client, { ...versionCheckQueryOptions('/api'), queryFn })
+    const stop = observer.subscribe(() => {})
+    try {
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000 + 1000)
+      expect(observer.getCurrentResult().data?.updateAvailable).toBe(true)
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60 * 1000)
+      expect(queryFn).toHaveBeenCalledTimes(3)
+    } finally {
+      stop()
+      client.clear()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('the last offer across failed checks', () => {
+  it('is dropped by a check that offers nothing, until a new offer', () => {
+    const client = new QueryClient()
+    const key = ['version-check', '/api']
+    const stop = new QueryObserver(client, { ...versionCheckQueryOptions('/api'), enabled: false }).subscribe(() => {})
+    // The manual check writes its result the same way.
+    const after = (info: Partial<VersionInfo>) => {
+      client.setQueryData(key, info)
+      return client.getQueryData<VersionInfo>(key)?.lastOffered
+    }
+    const failed = { updateAvailable: false, error: 'GitHub API returned 500' }
+    expect(after(failed)).toBeUndefined()
+    after({ updateAvailable: true, latestVersion: '1.3.0' })
+    expect(after(failed)).toBe(true)
+    expect(after(failed)).toBe(true)
+    after({ updateAvailable: false, latestVersion: '1.2.3' })
+    expect(after(failed)).toBe(false)
+    expect(after(failed)).toBe(false)
+    after({ updateAvailable: true, latestVersion: '1.3.1' })
+    expect(after(failed)).toBe(true)
+    stop()
+    client.clear()
+  })
+})
 
 describe('daily update checks', () => {
   it('uses UTC days', () => {
