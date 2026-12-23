@@ -252,4 +252,18 @@ describe('Node scheduling actions', () => {
     expect(labels(deleted.container)).toEqual([])
     deleted.cleanup()
   })
+
+  it.each([
+    ['conditions is an object', { spec: {}, status: { conditions: { Ready: 'True' } } }],
+    ['taints is not a list', { spec: { taints: { key: 'a' } }, status: {} }],
+  ])('leaves a custom resource alone when its %s', (_, body) => {
+    const custom = mount({
+      kind: 'widgets',
+      data: { apiVersion: 'example.com/v1', kind: 'Widget', metadata: { name: 'web', namespace: 'shop' }, ...body },
+      extra: { canNodeWrite: true, onCordonNode: vi.fn(), onDrainNode: vi.fn() },
+    })
+    expect(deleteButton(custom.container)).toBeTruthy()
+    expect(labels(custom.container)).toEqual([])
+    custom.cleanup()
+  })
 })
