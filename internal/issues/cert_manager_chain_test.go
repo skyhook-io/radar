@@ -282,6 +282,40 @@ func TestCertificateIssueIgnoresOtherAttempts(t *testing.T) {
 	}
 }
 
+func TestCertificateIssueFollowsTheRequestsOrder(t *testing.T) {
+	c := newCertChain("True", time.Hour)
+	waiting := pendingRequest
+	waiting.message = `Waiting on certificate issuance from order shop/web-1-order: "pending"`
+	r := c.request("web-1", "1", nil, approvedRequest, waiting)
+	c.order(r, "pending", "rate limited")
+	c.order(r, "pending", "from another profile").SetName("web-1-order-2")
+	if got := certificateIssue(t, Compose(c.provider(), certFilters())); blockerOf(got) != "Order/web-1-order" || !strings.Contains(got.Message, "rate limited") {
+		t.Fatalf("%+v", got)
+	}
+
+	c = newCertChain("False", time.Hour)
+	c.order(c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "False", reason: "Failed", message: "CSR rejected"}), "pending", "")
+	if got := certificateIssue(t, Compose(c.provider(), certFilters())); got.Reason != ReasonCertificateIssuanceFailed || !strings.Contains(got.Message, "CSR rejected") {
+		t.Fatalf("a waiting order hid the request's failure: %+v", got)
+	}
+}
+
+func TestCertificateIssueHoldsBackObjectsTheSurfaceWontOpen(t *testing.T) {
+	c := newCertChain("False", time.Hour)
+	o := c.order(c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "False", reason: "Failed", message: "order failed"}), "invalid", "")
+	c.challenge(o, "ch-a", "a.example.com", "invalid", "404 from a.example.com", true)
+	c.challenge(o, "ch-ok", "ok.example.com", "valid", "", true)
+	if refs := certificateIssue(t, Compose(c.provider(), certFilters())).AffectedRefs; len(refs) != 3 {
+		t.Fatalf("a passed challenge is not part of the problem: %+v", refs)
+	}
+	f := certFilters()
+	f.CanReadRelated = func(r Ref) bool { return r.Kind != "Challenge" }
+	got := certificateIssue(t, Compose(c.provider(), f))
+	if blockerOf(got) != "Order/web-1-order" || strings.Contains(got.Message+got.Action, "a.example.com") || !strings.Contains(got.Message, "You don't have access to Challenges") {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestCertificateFirstIssuanceGrace(t *testing.T) {
 	set := func(c *certChain, value any, field string) {
 		_ = unstructured.SetNestedField(c.cert.Object, value, "status", field)

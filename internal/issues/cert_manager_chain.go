@@ -107,7 +107,19 @@ func (c *certManagerChain) read(read EvidenceRead) chainListing {
 
 func (c *certManagerChain) ownedBy(group, resource string, owner *unstructured.Unstructured) chainListing {
 	got := c.list(group, resource, owner.GetNamespace())
-	return chainListing{items: got.byOwner[owner.GetNamespace()+"/"+string(owner.GetUID())], gap: got.gap}
+	items := got.byOwner[owner.GetNamespace()+"/"+string(owner.GetUID())]
+	for _, u := range items {
+		if !c.canOpen(u, group) {
+			return chainListing{gap: chainDenied}
+		}
+	}
+	return chainListing{items: items, gap: got.gap}
+}
+
+// canOpen asks the surface's own check on each object as well: some surfaces
+// open related objects by stricter rules than they list them.
+func (c *certManagerChain) canOpen(u *unstructured.Unstructured, group string) bool {
+	return c.f.CanReadRelated == nil || c.f.CanReadRelated(chainRef(u, group, u.GetKind()))
 }
 
 // currentRequest returns the CertificateRequest of the attempt in progress or
@@ -125,6 +137,9 @@ func (c *certManagerChain) currentRequest(cert *unstructured.Unstructured) (*uns
 	issuing, issuingSince, issuingSinceKnown := certManagerCondition(cert, "Issuing")
 	var current []*unstructured.Unstructured
 	for _, req := range owned.items {
+		if req.GetDeletionTimestamp() != nil {
+			continue
+		}
 		if n, err := strconv.ParseInt(req.GetAnnotations()[certificateRequestRevisionAnnotation], 10, 64); err != nil || n != revision+1 {
 			continue
 		}
@@ -227,9 +242,11 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 	}
 
 	orders := c.ownedBy(configrefs.CertManagerACMEGroup, "orders", req)
-	if order := newest(orders.items); order != nil {
-		if c.explainOrder(cert, order, ref, &out) {
-			return out, true
+	if order := currentOrder(orders.items, ready.Message); order != nil {
+		// A failed request is over, whatever its Order still waits for.
+		withOrder := out
+		if c.explainOrder(cert, order, ref, &withOrder) && (withOrder.Failed || ready.Reason != "Failed") {
+			return withOrder, true
 		}
 	}
 
@@ -278,12 +295,8 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 	}
 	if ordersMatter(ready.Message, orders.gap) {
 		out.Message += gapNote(orders.gap, "Orders", cert.GetNamespace())
-	} else if issuerGap != chainRead {
-		scope := cert.GetNamespace()
-		if ref.kind == "ClusterIssuer" {
-			scope = ""
-		}
-		out.Message += gapNote(issuerGap, ref.kind+"s", scope)
+	} else {
+		out.Message += issuerGapNote(issuerGap, ref, cert)
 	}
 	return out, true
 }
@@ -310,6 +323,9 @@ func (c *certManagerChain) explainIssuer(cert *unstructured.Unstructured, ref is
 		}
 		return true, chainRead
 	}
+	if !c.canOpen(got.items[idx], ref.group) {
+		return false, chainDenied
+	}
 	ready, _ := conditions.Find(got.items[idx], "Ready")
 	if ready.Status == "True" {
 		return false, chainRead
@@ -323,29 +339,32 @@ func (c *certManagerChain) explainIssuer(cert *unstructured.Unstructured, ref is
 // explainOrder fills out from an ACME Order and its Challenges, and reports
 // whether they say more than the request does.
 func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, ref issuerRef, out *issuanceExplanation) bool {
+	state, _, _ := unstructured.NestedString(order.Object, "status", "state")
+	if state == "valid" {
+		return false
+	}
 	orderRef := chainRef(order, configrefs.CertManagerACMEGroup, "Order")
 	out.Attempt = append(out.Attempt, orderRef)
 	challenges := c.ownedBy(configrefs.CertManagerACMEGroup, "challenges", order)
-	for _, ch := range challenges.items {
+	open := openChallenges(challenges.items)
+	for _, ch := range open {
 		out.Attempt = append(out.Attempt, chainRef(ch, configrefs.CertManagerACMEGroup, "Challenge"))
 	}
-	state, _, _ := unstructured.NestedString(order.Object, "status", "state")
 	orderFailed := acmeFailed(state)
-	open := openChallenges(challenges.items)
 	if len(open) > 0 {
 		if chState, _, _ := unstructured.NestedString(open[0].Object, "status", "state"); acmeFailed(chState) {
 			c.explainChallenge(cert, open, true, out)
 			return true
 		}
 	}
-	if state == "valid" {
-		return false
-	}
+	issuerNote := ""
 	// Orders and Challenges make no progress without a working issuer.
 	if !orderFailed && ref.builtin() {
-		if blocked, _ := c.explainIssuer(cert, ref, out); blocked {
+		blocked, gap := c.explainIssuer(cert, ref, out)
+		if blocked {
 			return true
 		}
+		issuerNote = issuerGapNote(gap, ref, cert)
 	}
 	if len(open) > 0 && (state == "pending" || state == "") {
 		c.explainChallenge(cert, open, false, out)
@@ -376,7 +395,7 @@ func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, 
 		out.Message = "The domain checks passed; the certificate authority hasn't finished the order yet."
 		out.Action = fmt.Sprintf("Read the events of Order %q and the cert-manager controller's logs.", order.GetName())
 	default:
-		out.Message = "cert-manager hasn't started the domain checks for this certificate."
+		out.Message = "cert-manager hasn't started the domain checks for this certificate." + issuerNote
 		out.Action = fmt.Sprintf("Read the events of Order %q: cert-manager reports only there, or in its logs, that no HTTP-01 or DNS-01 solver on the issuer matches the domain, or that the certificate authority is failing.", order.GetName())
 	}
 	return true
@@ -453,13 +472,18 @@ func acmeFailed(state string) bool {
 	return state == "invalid" || state == "expired" || state == "errored"
 }
 
-func newest(items []*unstructured.Unstructured) *unstructured.Unstructured {
-	if len(items) == 0 {
-		return nil
+// currentOrder returns the request's Order. Changing the ACME profile leaves
+// several; the request's own message then names the one it waits for.
+func currentOrder(items []*unstructured.Unstructured, message string) *unstructured.Unstructured {
+	if len(items) == 1 {
+		return items[0]
 	}
-	return slices.MaxFunc(items, func(a, b *unstructured.Unstructured) int {
-		return cmp.Or(a.GetCreationTimestamp().Compare(b.GetCreationTimestamp().Time), cmp.Compare(a.GetName(), b.GetName()))
-	})
+	for _, u := range items {
+		if strings.Contains(message, `"`+u.GetName()+`"`) || strings.Contains(message, "/"+u.GetName()+":") {
+			return u
+		}
+	}
+	return nil
 }
 
 // ordersMatter keeps an unread Order out of the answer for issuers that never
@@ -482,6 +506,13 @@ func gapNote(gap chainGap, kinds, namespace string) string {
 	return ""
 }
 
+func issuerGapNote(gap chainGap, ref issuerRef, cert *unstructured.Unstructured) string {
+	if ref.kind == "ClusterIssuer" {
+		return gapNote(gap, "ClusterIssuers", "")
+	}
+	return gapNote(gap, "Issuers", cert.GetNamespace())
+}
+
 // retryAdvice doesn't name a time: how long cert-manager waits after a
 // failure is configurable.
 func retryAdvice(cert *unstructured.Unstructured) string {
@@ -498,7 +529,7 @@ func withReport(sentence, reported string) string {
 	if reported == "" {
 		return strings.TrimRight(sentence, ".") + "."
 	}
-	if last := reported[len(reported)-1]; last != '.' && last != '!' && last != '?' {
+	if !strings.HasSuffix(reported, ".") && !strings.HasSuffix(reported, "…") {
 		reported += "."
 	}
 	return sentence + ": " + reported
