@@ -85,7 +85,7 @@ export function ActiveFilterBar({
             <Icon className="w-3 h-3" />
             <span>
               {columnName(key)}: {exclude ? 'not ' : ''}{vals.join(', ')}
-              {valueless && ' (nothing to filter on)'}
+              {valueless && (exclude ? ' (hides nothing here)' : ' (no row can match)')}
             </span>
             <X className="w-3 h-3" />
           </button>

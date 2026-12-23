@@ -6876,6 +6876,13 @@ export function ResourcesView({
     setPinnedColumns(order.filter(key => pinnedColumns.includes(key)))
   }
 
+  // Saving the order on screen keeps the column where the reader sees it.
+  const keepFilterOnlyColumn = (def: CustomColumnDef) => {
+    const kept = customColumnKey(def)
+    addCustomColumn(def)
+    reorderColumns(tableColumns.map(c => c.key).filter(key => key === kept || !filterOnlyColumns.some(c => c.key === key)))
+  }
+
   // Every column has an explicit width that together fill the room, so the
   // table is at least their sum and scrolls sideways below it.
   const tableColumnLayout = useMemo<TableColumnLayout>(() => {
@@ -7468,7 +7475,7 @@ export function ResourcesView({
                 {filterOnlyColumnDefs.map(def => (
                   <div key={customColumnKey(def)} className="px-3 py-1 flex items-center gap-2 text-xs text-theme-text-secondary">
                     <span className="min-w-0 flex-1 break-words">{def.source === 'label' ? 'Label' : 'Annotation'} {def.path} is shown while its filter is on.</span>
-                    <button type="button" onClick={() => addCustomColumn(def)} className="shrink-0 text-theme-text-primary underline underline-offset-2">
+                    <button type="button" onClick={() => keepFilterOnlyColumn(def)} className="shrink-0 text-theme-text-primary underline underline-offset-2">
                       Keep column
                     </button>
                   </div>

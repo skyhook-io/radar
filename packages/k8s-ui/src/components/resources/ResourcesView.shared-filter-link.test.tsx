@@ -23,6 +23,7 @@ const widgetTable = { kind: 'widgets', group: 'x.io', columns: [{ name: 'Phase',
 const items: Record<string, any[]> = {
   configmaps: [item('ConfigMap', 'one', 'web'), item('ConfigMap', 'two', 'db'), item('ConfigMap', 'three')],
   services: [item('Service', 'svc', 'web')],
+  pods: [item('Pod', 'pod-web', 'web'), item('Pod', 'pod-db', 'db')],
   widgets: [widget('up', 'Running'), widget('down', 'Failed')],
 }
 
@@ -90,14 +91,31 @@ it('drops the column with its filter, and leaves the saved columns alone', () =>
   expect(settings()).not.toContain('label:team')
 })
 
-it('puts the column after the name and any pinned columns, and in its normal place once kept', () => {
+it('puts the column after the name and any pinned columns, and leaves it there once kept', () => {
   const saved = { visible: ['name', 'namespace', 'keys', 'size', 'age'], widths: {}, custom: [], pinned: ['name', 'size'], known: ['name', 'namespace', 'keys', 'size', 'age'], hidden: [], widthsVersion: 2, kept: [] }
   localStorage.setItem('radar-columns-configmaps', JSON.stringify(saved))
   open(serializeColumnFilters({ 'label:team': ['web'] }))
   expect(headers()).toEqual(['name', 'size', 'namespace', 'label:team', 'keys', 'age'])
   click(host!.querySelector('button[aria-label="Configure columns"]')!)
   click(button('Keep column')!)
-  expect(headers()).toEqual(['name', 'size', 'namespace', 'keys', 'age', 'label:team'])
+  expect(headers()).toEqual(['name', 'size', 'namespace', 'label:team', 'keys', 'age'])
+  open('')
+  expect(headers()).toEqual(['name', 'size', 'namespace', 'label:team', 'keys', 'age'])
+  expect(JSON.parse(settings()!).pinned).toEqual(['name', 'size'])
+})
+
+it('leaves a kept column where it was on Pods, and saves no other linked column', () => {
+  open(serializeColumnFilters({ 'annotation:x.io/tier': ['gold'], 'label:team': ['web'] }), 'pods')
+  const before = headers()
+  expect(before.slice(0, 4)).toEqual(['name', 'namespace', 'annotation:x.io/tier', 'label:team'])
+  click(host!.querySelector('button[aria-label="Configure columns"]')!)
+  click([...document.querySelectorAll('button')].filter(b => b.textContent === 'Keep column')[1])
+  expect(headers()).toEqual(before)
+  const saved = JSON.parse(localStorage.getItem('radar-columns-pods')!)
+  expect(saved.order.slice(0, 3)).toEqual(['name', 'namespace', 'label:team'])
+  expect(JSON.stringify(saved)).not.toContain('x.io/tier')
+  open('', 'pods')
+  expect(headers()).toEqual(before.filter(key => key !== 'annotation:x.io/tier'))
 })
 
 it('follows the name when the reader has moved another column ahead of it, and keeps their order', () => {
@@ -163,7 +181,7 @@ it('still filters by status where printer columns replaced the Status column', (
   expect(headers()).toContain('printer:Phase')
   expect(headers()).not.toContain('status')
   expect(rows()).toEqual(['up'])
-  expect(host!.textContent).not.toContain('nothing to filter on')
+  expect(host!.textContent).not.toMatch(/no row can match|hides nothing here/)
 })
 
 it('does not blame a filter when the list itself is empty', () => {
@@ -172,7 +190,7 @@ it('does not blame a filter when the list itself is empty', () => {
   try {
     open('label%3Ateam:web')
     expect(host!.textContent).toContain('Label team: web')
-    expect(host!.textContent).not.toContain('nothing to filter on')
+    expect(host!.textContent).not.toMatch(/no row can match|hides nothing here/)
   } finally { items.configmaps = configmaps }
 })
 
@@ -182,15 +200,15 @@ it('shows no rows for that status filter while no row has a status, and says why
   try {
     open(serializeColumnFilters({ status: ['Running'] }), 'widgets')
     expect(rows()).toEqual([])
-    expect(host!.textContent).toContain('status: Running (nothing to filter on)')
+    expect(host!.textContent).toContain('status: Running (no row can match)')
   } finally { items.widgets = widgets }
 })
 
 it.each([
-  ['a column this list lacks, include', 'bogus:x', 0, 'bogus: x (nothing to filter on)'],
-  ['a column this list lacks, exclude', 'bogus:exclude:x', 3, 'bogus: not x (nothing to filter on)'],
-  ['a label no row has', 'label%3Aowner:me', 0, 'Label owner: me (nothing to filter on)'],
-  ['a column that can’t be filtered', 'name:foo', 0, 'name: foo (nothing to filter on)'],
+  ['a column this list lacks, include', 'bogus:x', 0, 'bogus: x (no row can match)'],
+  ['a column this list lacks, exclude', 'bogus:exclude:x', 3, 'bogus: not x (hides nothing here)'],
+  ['a label no row has', 'label%3Aowner:me', 0, 'Label owner: me (no row can match)'],
+  ['a column that can’t be filtered', 'name:foo', 0, 'name: foo (no row can match)'],
   ['a cut-off filter', 'label%3Ateam:', 3, 'label:team: (not applied'],
 ])('says so when a filter has nothing to work on: %s', (_, filters, count, text) => {
   open(filters)
@@ -198,7 +216,7 @@ it.each([
   expect(host!.textContent).toContain(text)
   click(button(text)!)
   expect(rows()).toHaveLength(3)
-  expect(host!.textContent).not.toMatch(/not applied|nothing to filter on/)
+  expect(host!.textContent).not.toMatch(/not applied|no row can match|hides nothing here/)
   expect(window.location.search).not.toContain('filters')
 })
 
@@ -234,7 +252,7 @@ it.each([
   try {
     open(filters)
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
-    act(() => { button('nothing to filter on')!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+    act(() => { button('bogus')!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
     act(() => { vi.advanceTimersByTime(1000) })
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(reason)
   } finally { vi.useRealTimers() }

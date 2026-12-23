@@ -67,7 +67,7 @@ describe('ActiveFilterBar', () => {
     expect([...element.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Label team: web',
       'Annotation x.io/tier: gold',
-      'Phase: Failed (nothing to filter on)',
+      'Phase: Failed (no row can match)',
       'label:team: (not applied: this part of the link is incomplete)',
     ])
   })
