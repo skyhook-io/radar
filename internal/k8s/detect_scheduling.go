@@ -423,7 +423,8 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			ownerGroup, ownerKind, ownerName := podOwnerKindName(cache, pod)
 			total, reasons := parseSchedulerMessage(cond.Message)
 			vol := volumePlacementFor(cache, pod, pods, ownerKind, ownerName, reasons)
-			schedMessage, schedAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nodes, nodesLoaded, vol)
+			nodeReasons := withNVSentinelCordonReason(pod, cond.Message, reasons, nodes)
+			schedMessage, schedAction := diagnoseParsedUnschedulable(pod, cond.Message, total, nodeReasons, nodes, nodesLoaded, vol)
 			podMessage, podAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nil, false, vol)
 			pools := karpenterPools()
 			var karpenterProv *KarpenterPoolProvisioning
@@ -435,9 +436,9 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 					karpenterPinned, karpenterPinnedCheckedNodes = matchKarpenterPinnedPoolBlocker(pod, total, reasons, allNodes, pools)
 				}
 			}
-			taintCause := taintToleranceCause(pod, reasons, nodes)
+			taintCause := taintToleranceCause(pod, nodeReasons, nodes)
 			podTaintCause := taintToleranceCause(pod, reasons, nil)
-			if cordonCause, pointer := nvsentinelCordonCause(pod, reasons, nodes); cordonCause != "" {
+			if cordonCause, pointer := nvsentinelCordonCause(pod, nodeReasons, nodes); cordonCause != "" {
 				if strings.Contains(taintCause, pointer) {
 					pointer = ""
 				}

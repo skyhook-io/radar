@@ -2,7 +2,9 @@ package k8s
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -42,6 +44,24 @@ func nvsentinelCordons(pod *corev1.Pod, nodes []NodeFacts) []NodeFacts {
 		}
 	}
 	return out
+}
+
+var cordonedCountPattern = regexp.MustCompile(`(\d+) node\(s\) were unschedulable`)
+
+// withNVSentinelCordonReason adds the verdict's cordon count when NVSentinel
+// cordoned a target node. Schedulers with dynamic resource allocation end the
+// last clause, which is the cordon one, with "no new claims to deallocate", and
+// the parser drops the two together. A verdict on other cordons stays as parsed.
+func withNVSentinelCordonReason(pod *corev1.Pod, schedMsg string, reasons []SchedulingReason, nodes []NodeFacts) []SchedulingReason {
+	if blockedByCordon(reasons) || len(nvsentinelCordons(pod, placementNodes(pod, nodes))) == 0 {
+		return reasons
+	}
+	match := cordonedCountPattern.FindStringSubmatch(schedMsg)
+	if match == nil {
+		return reasons
+	}
+	count, _ := strconv.Atoi(match[1])
+	return append(slices.Clone(reasons), SchedulingReason{Class: SchedNodeUnschedulable, NodeCount: count, Raw: match[0]})
 }
 
 func blockedByCordon(reasons []SchedulingReason) bool {

@@ -68,6 +68,7 @@ func TestDetectSchedulingProblems_NVSentinelCordons(t *testing.T) {
 		more        = " More than one constraint blocks scheduling — the message lists them all."
 		early       = "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, they're cordoned, not ready, or reserved by a taint — uncordon or recover one, or tolerate the reservation taint. Otherwise, no node matches the pod's nodeSelector/affinity — relax it, or label (or add) a matching node."
 		cordonOne   = "0/1 nodes are available: 1 node(s) were unschedulable."
+		noClaims    = " no new claims to deallocate, preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."
 		cordonTwo   = "0/2 nodes are available: 2 node(s) were unschedulable."
 		cpu         = "Candidate nodes don't have enough cpu — lower the pod's cpu request, free capacity, or add nodes."
 		gpuFault    = "Blocking taint nvidia.com/gpu-error=true:NoSchedule marks a node quarantined for a GPU fault. It isn't a valid target for a regular workload."
@@ -94,6 +95,14 @@ func TestDetectSchedulingProblems_NVSentinelCordons(t *testing.T) {
 		{"dry-run", "dry", cordonOne, "", unavailable, "", unavailable},
 		{"person-beside-nvsentinel", "mixed", cordonTwo,
 			cordoned("mixed-1"), "Node mixed-2 is cordoned or not ready — uncordon or recover it. " + leaveCordon("mixed-1"), "", unavailable},
+		{"nvsentinel-dra-verdict", "nvs", "0/1 nodes are available: 1 node(s) were unschedulable." + noClaims,
+			cordoned("nvs-1") + pointer("nvs-1"), leaveCordon("nvs-1") + " " + waitsForCapacity, "", genericUnschedulableAction},
+		{"person-dra-verdict", "person", "0/1 nodes are available: 1 node(s) were unschedulable." + noClaims,
+			"", genericUnschedulableAction, "", genericUnschedulableAction},
+		{"person-beside-nvsentinel-dra-verdict", "mixed", "0/2 nodes are available: 2 node(s) were unschedulable." + noClaims,
+			cordoned("mixed-1"), "Node mixed-2 is cordoned or not ready — uncordon or recover it. " + leaveCordon("mixed-1"), "", genericUnschedulableAction},
+		{"cordon-beside-other-taints-dra-verdict", "nvs", "0/3 nodes are available: 2 node(s) had untolerated taint(s), 1 node(s) were unschedulable." + noClaims,
+			cordoned("nvs-1") + pointer("nvs-1"), leaveCordon("nvs-1") + " " + waitsForCapacity, "", unknownTaint},
 		{"cordon-and-quarantine-taint-on-one-node", "both", cordonOne,
 			cordoned("both-1") + pointer("both-1"),
 			leaveTaint("nvidia.com/gpu-error") + " " + leaveCordon("both-1") + " " + waitsForCapacity, "", unavailable},
