@@ -3,6 +3,7 @@ package trace
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/probe"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -20,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func waitFor(t *testing.T, check func() bool) {
@@ -1096,24 +1099,67 @@ func findRedactedHop(hops []Hop) *Hop {
 
 func cr5Setup(t *testing.T, typed *fake.Clientset, objs ...runtime.Object) Deps {
 	t.Helper()
+	return cr5SetupDenying(t, "", typed, objs...)
+}
+
+// cr5SetupDenying is cr5Setup with lists of one resource refused, so its
+// informer never syncs.
+func cr5SetupDenying(t *testing.T, denied string, typed *fake.Clientset, objs ...runtime.Object) Deps {
+	t.Helper()
+	return cr5SetupUnread(t, denied, func() error {
+		return apierrors.NewForbidden(schema.GroupResource{Group: "gateway.networking.k8s.io", Resource: denied}, "", nil)
+	}, typed, objs...)
+}
+
+// cr5SetupUnread is cr5Setup with one resource not read yet. Each list of it
+// calls onList first, and fails with its error if it returns one.
+func cr5SetupUnread(t *testing.T, unread string, onList func() error, typed *fake.Clientset, objs ...runtime.Object) Deps {
+	t.Helper()
 	if err := k8s.InitTestResourceCache(typed); err != nil {
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
 	routeGVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
 	gwGVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}
+	setGVR := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "listenersets"}
+	var gateways []*unstructured.Unstructured
+	objs = slices.DeleteFunc(slices.Clone(objs), func(o runtime.Object) bool {
+		u, ok := o.(*unstructured.Unstructured)
+		if ok && u.GetKind() == "Gateway" {
+			gateways = append(gateways, u)
+			return true
+		}
+		return false
+	})
 	dynClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
 		runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{gwGVR: "GatewayList", routeGVR: "HTTPRouteList"},
+		map[schema.GroupVersionResource]string{gwGVR: "GatewayList", routeGVR: "HTTPRouteList", setGVR: "ListenerSetList"},
 		objs...,
 	)
+	// The fake's tracker files a Gateway under a wrongly guessed plural, so
+	// Gateways go in by resource.
+	for _, gw := range gateways {
+		if _, err := dynClient.Resource(gwGVR).Namespace(gw.GetNamespace()).Create(context.Background(), gw, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("create Gateway: %v", err)
+		}
+	}
+	if unread != "" {
+		dynClient.PrependReactor("list", unread, func(k8stesting.Action) (bool, runtime.Object, error) {
+			err := onList()
+			return err != nil, nil, err
+		})
+	}
 	if err := k8s.InitTestDynamicResourceCache(dynClient, []k8s.APIResource{
 		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway", Name: "gateways", Namespaced: true, Verbs: []string{"list", "watch"}},
 		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute", Name: "httproutes", Namespaced: true, Verbs: []string{"list", "watch"}},
+		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "ListenerSet", Name: "listenersets", Namespaced: true, Verbs: []string{"list", "watch"}},
 	}); err != nil {
 		t.Fatalf("InitTestDynamicResourceCache: %v", err)
 	}
 	dynCache := k8s.GetDynamicResourceCache()
-	for _, gvr := range []schema.GroupVersionResource{gwGVR, routeGVR} {
+	for _, gvr := range []schema.GroupVersionResource{gwGVR, routeGVR, setGVR} {
+		if gvr.Resource == unread {
+			continue
+		}
 		if err := dynCache.EnsureWatching(gvr); err != nil {
 			t.Fatalf("EnsureWatching %s: %v", gvr.Resource, err)
 		}
@@ -1247,11 +1293,11 @@ func TestAttachedRoutes_UnreadableIndexNotComplete(t *testing.T) {
 	deps := cr5Setup(t, fake.NewClientset())
 	deps.Dynamic = nil
 
-	refs, total, complete := attachedRoutes(deps, gatewayObject("gw", "ns"))
-	if len(refs) != 0 || total != 0 {
-		t.Errorf("unreadable index should list nothing, got refs=%v total=%d", refs, total)
+	routes := readGatewayRoutes(context.Background(), deps, "ns")
+	if len(routes.items) != 0 {
+		t.Errorf("unreadable index should list nothing, got %+v", routes)
 	}
-	if complete {
+	if routes.complete {
 		t.Error("a discovered-but-unreadable route kind must not claim a complete inventory")
 	}
 }
