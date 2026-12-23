@@ -182,7 +182,7 @@ describe('executionDefinitionSummary', () => {
     })?.retry
     expect(retry({ podFailurePolicy })).toBe('Backoff limit 6 · restart OnFailure (Kubernetes rejects pod failure rules unless this is Never)')
     expect(retry({ podFailurePolicy }, 'Never')).toBe('Backoff limit 6 · restart Never')
-    expect(retry({ backoffLimitPerIndex: 1 })).toBe('Backoff limit 1 per index · restart OnFailure')
+    expect(retry({ backoffLimitPerIndex: 1 })).toBe("Backoff limit 1 per index · restart OnFailure (container restarts don't count toward the per-index limit)")
   })
 
   it('reads a ScaledJob embedded Job target', () => {

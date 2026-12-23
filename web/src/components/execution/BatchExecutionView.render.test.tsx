@@ -87,8 +87,10 @@ it('shows the settings a run was created with when they differ from the CronJob'
     expect(same).toContain('Failed indexes')
     expect(same).not.toContain('21474836')
 
-    runQueryState.runs = runQueryState.runs.map((run) => ({ ...run, jobset: { replicatedJob: 'workers' } }))
-    expect(render(42)).not.toContain('Failed indexes')
+    runQueryState.runs = runQueryState.runs.map((run) => ({ ...run, parallelism: 7, jobset: { replicatedJob: 'workers' } }))
+    const member = render(42)
+    expect(member).not.toContain('Failed indexes')
+    expect(member).toMatch(/Parallelism<\/[^>]+><[^>]+>7</)
   } finally {
     runQueryState.runs = []
     runQueryState.resource = undefined

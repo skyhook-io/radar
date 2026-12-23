@@ -973,7 +973,7 @@ function RunDetailList({ run, resource, workflowExecution, scheduledParent, memb
       ['Cron scheduled', formatTimeAgo(run.scheduledAt)],
       ['Start delay', formatScheduleDelay(run) || '-'],
     ] as Array<[string, string]> : []),
-    ['Parallelism', String((isWorkflowRun ? undefined : resource?.spec?.parallelism) ?? run.parallelism ?? '-')],
+    ['Parallelism', String((isWorkflowRun || run.jobset ? undefined : resource?.spec?.parallelism) ?? run.parallelism ?? '-')],
     ['Pods', podBreakdown(run, workflowExecution) || '-'],
     ...(isWorkflowRun ? [
       ['Execution nodes', executionNodeBreakdown(workflowExecution) || '-'],
