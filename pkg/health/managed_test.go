@@ -26,16 +26,16 @@ func TestGroupManagedHealth(t *testing.T) {
 		{"separate releases", []ManagedWorkload{
 			workload(ungraded, "api", LevelUnknown), workload(worker, "worker", LevelNeutral), workload(web, "web", LevelHealthy),
 		}, []ManagedHealthRollup{
-			{Owners: web, Level: LevelHealthy, Checked: 1},
-			{Owners: worker, Level: LevelNeutral, Checked: 1},
+			{Owners: web, Level: LevelHealthy, Graded: 1},
+			{Owners: worker, Level: LevelNeutral, Graded: 1},
 			{Owners: ungraded, Level: LevelUnknown, NotGraded: 1},
 		}},
 		{"mixed grades and deterministic worst", []ManagedWorkload{
 			workload(web, "z", LevelUnhealthy), workload(web, "b", LevelDegraded), workload(web, "a", LevelUnhealthy),
-			{Owners: web, Ref: ref("c"), Grade: WorkloadGrade{Level: LevelNeutral, Progressing: true}, WithoutPods: true}, workload(web, "d", LevelHealthy), workload(web, "e", LevelNeutral),
+			{Owners: web, Ref: ref("c"), Grade: WorkloadGrade{Level: LevelNeutral, Progressing: true}, PodsNotRead: true}, workload(web, "d", LevelHealthy), workload(web, "e", LevelNeutral),
 			workload(web, "f", LevelUnknown),
 		}, []ManagedHealthRollup{
-			{Owners: web, Level: LevelUnhealthy, Checked: 6, NotHealthy: 3, NotGraded: 1, Progressing: 1, WithoutPods: 1,
+			{Owners: web, Level: LevelUnhealthy, Graded: 6, Impaired: 3, NotGraded: 1, Progressing: 1, PodsNotRead: 1,
 				Worst: &ManagedWorst{Ref: ref("a")}},
 		}},
 	} {

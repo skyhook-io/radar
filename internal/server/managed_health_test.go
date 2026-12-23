@@ -123,10 +123,10 @@ func TestManagedHealth(t *testing.T) {
 			if tt.webLevel == health.LevelDegraded && (graded.Worst == nil || graded.Worst.Name != "web") {
 				t.Fatalf("expected web as the worst workload: %s", w.Body)
 			}
-			if healthy.Owners.Helm.ReleaseName != "other" || healthy.Checked != 1 || healthy.Level != health.LevelHealthy ||
+			if healthy.Owners.Helm.ReleaseName != "other" || healthy.Graded != 1 || healthy.Level != health.LevelHealthy ||
 				graded.Owners.Helm != (health.HelmOwner{ReleaseNamespace: ns, ReleaseName: "web"}) ||
-				graded.Checked != 1 || graded.Level != tt.webLevel ||
-				(graded.WithoutPods == 1) != (tt.wantGap != "") {
+				graded.Graded != 1 || graded.Level != tt.webLevel ||
+				(graded.PodsNotRead == 1) != (tt.wantGap != "") {
 				t.Fatalf("unexpected rollups: %s", w.Body)
 			}
 		})
@@ -212,7 +212,7 @@ func TestManagedHealthClusterWideReaderAcrossManyNamespaces(t *testing.T) {
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
 			t.Fatalf("GET managed-health for %q = %d %s", tc.user, w.Code, w.Body)
 		}
-		if got.Coverage.Status != resourceapi.CoverageComplete || len(got.Rollups) != 1 || got.Rollups[0].Checked != count || got.Rollups[0].NotHealthy != count {
+		if got.Coverage.Status != resourceapi.CoverageComplete || len(got.Rollups) != 1 || got.Rollups[0].Graded != count || got.Rollups[0].Impaired != count {
 			t.Fatalf("want %d pod-level grades with complete coverage for %q, got %s", count, tc.user, w.Body)
 		}
 	}

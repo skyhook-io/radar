@@ -12,13 +12,15 @@ import (
 
 // ManagedHealthResponse contains the caller-visible workload health rollups and read coverage.
 type ManagedHealthResponse struct {
+	// ObservedAt is when the workloads were graded. The cached objects can be older.
 	ObservedAt time.Time                  `json:"observedAt"`
 	Rollups    []ManagedHealthRollup      `json:"rollups"`
 	Coverage   resourceapi.SearchCoverage `json:"coverage"`
 }
 
-// HelmOwner identifies the Helm release recorded on a workload.
+// HelmOwner is the Helm release a workload's annotations name.
 type HelmOwner struct {
+	// ReleaseNamespace is empty when the annotations give only a name.
 	ReleaseNamespace string `json:"releaseNamespace"`
 	ReleaseName      string `json:"releaseName"`
 }
@@ -44,31 +46,40 @@ type ManagedWorkload struct {
 	Owners ManagedOwners
 	Ref    resourceid.Ref
 	Grade  WorkloadGrade
-	// WithoutPods is set when Pod evidence the grade would use couldn't be read.
-	WithoutPods bool
+	// PodsNotRead is set when Pods the grade would use couldn't be read,
+	// directly or through their ReplicaSets or Jobs.
+	PodsNotRead bool
 }
 
 // ManagedHealthRollup summarizes the workloads carrying one combination of owner
 // stamps. Workloads of one owner can span several rollups when they differ in
-// another owner, so a consumer asking about one owner merges its rollups.
+// another owner, so a consumer asking about one owner merges its rollups: add the
+// counts, and take the worst Level of those with Graded > 0. WorseOf over all of
+// them is wrong, because it ranks an ungraded rollup above a healthy one.
+//
+// Graded + NotGraded is every workload in the rollup. Impaired and Progressing
+// are separate parts of Graded.
 type ManagedHealthRollup struct {
-	Owners     ManagedOwners `json:"owners"`
-	Level      Level         `json:"level"` // worst checked workload; unknown when none was checked
-	Checked    int           `json:"checked"`
-	NotHealthy int           `json:"notHealthy"` // of checked, degraded or unhealthy
-	NotGraded  int           `json:"notGraded"`  // not in checked: status too incomplete to grade
-	// Progressing counts checked workloads still rolling out, starting or
-	// running to completion. It never overlaps NotHealthy.
+	Owners    ManagedOwners `json:"owners"`
+	Level     Level         `json:"level"`     // worst graded workload; unknown when none was graded
+	Graded    int           `json:"graded"`    // given a level, neutral included
+	NotGraded int           `json:"notGraded"` // status too incomplete to give a level
+	Impaired  int           `json:"impaired"`  // degraded or unhealthy
+	// Progressing counts workloads still rolling out, starting or running to
+	// completion with nothing wrong found.
 	Progressing int `json:"progressing"`
-	// WithoutPods counts workloads whose Pods couldn't be read, so a failure only
+	// PodsNotRead counts workloads whose Pods couldn't be read, so a failure only
 	// their Pods show is missed, and a shortfall of starting Pods reads as one.
-	WithoutPods int           `json:"withoutPods"`
-	Worst       *ManagedWorst `json:"worst,omitempty"` // set when notHealthy > 0
+	// They can be graded or not.
+	PodsNotRead int           `json:"podsNotRead"`
+	Worst       *ManagedWorst `json:"worst,omitempty"` // set when impaired > 0
 }
 
 // ManagedWorst identifies the worst degraded or unhealthy workload in a rollup.
 type ManagedWorst struct {
 	resourceid.Ref
+	// Reason is text to show, not a closed set: it can come from a Pod, from the
+	// workload's controller or from Radar.
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -84,8 +95,8 @@ func GroupManagedHealth(workloads []ManagedWorkload) []ManagedHealthRollup {
 			r = &ManagedHealthRollup{Owners: w.Owners, Level: LevelUnknown}
 			groups[w.Owners] = r
 		}
-		if w.WithoutPods {
-			r.WithoutPods++
+		if w.PodsNotRead {
+			r.PodsNotRead++
 		}
 		level := w.Grade.Level
 		if level == LevelUnknown {
@@ -96,7 +107,7 @@ func GroupManagedHealth(workloads []ManagedWorkload) []ManagedHealthRollup {
 			r.Progressing++
 		}
 		if isImpaired(level) {
-			r.NotHealthy++
+			r.Impaired++
 			if r.Worst == nil || cmp.Or(
 				cmp.Compare(Rank(r.Level), Rank(level)),
 				cmp.Compare(w.Ref.Kind, r.Worst.Kind),
@@ -107,10 +118,10 @@ func GroupManagedHealth(workloads []ManagedWorkload) []ManagedHealthRollup {
 				r.Worst = &ManagedWorst{Ref: w.Ref, Reason: w.Grade.Reason}
 			}
 		}
-		if r.Checked == 0 {
+		if r.Graded == 0 {
 			r.Level = level
 		}
-		r.Checked++
+		r.Graded++
 		r.Level = WorseOf(r.Level, level)
 	}
 	out := make([]ManagedHealthRollup, 0, len(groups))

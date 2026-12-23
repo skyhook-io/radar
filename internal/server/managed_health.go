@@ -170,7 +170,7 @@ func (s *Server) handleManagedHealth(w http.ResponseWriter, r *http.Request) {
 		if owner != nil && owner.UID != "" && parents[managedController{c.obj.GetNamespace(), owner.UID, owner.Kind, resourceid.GroupFromAPIVersion(owner.APIVersion)}] {
 			continue
 		}
-		c.workload.Grade, c.workload.WithoutPods = read.grade(c.obj, c.workload.Ref.Kind)
+		c.workload.Grade, c.workload.PodsNotRead = read.grade(c.obj)
 		workloads = append(workloads, c.workload)
 	}
 	body, err := packManagedHealth(health.ManagedHealthResponse{Rollups: health.GroupManagedHealth(workloads), Coverage: coverage, ObservedAt: read.now})
@@ -237,7 +237,7 @@ func (r *managedHealthRead) gap(kind managedHealthKind, code readreason.Code) {
 	r.coverage.Gaps = append(r.coverage.Gaps, gap)
 }
 
-func managedChildren[T metav1.Object](r *managedHealthRead, child managedHealthKind, parent metav1.Object, parentKind string, complete *bool) []T {
+func managedChildren[T metav1.Object](r *managedHealthRead, child managedHealthKind, parent metav1.Object, complete *bool) []T {
 	ns := parent.GetNamespace()
 	key := managedChildAccess{ns, child}
 	code, checked := r.childAccess[key]
@@ -271,28 +271,28 @@ func managedChildren[T metav1.Object](r *managedHealthRead, child managedHealthK
 	}
 	var children []T
 	for _, obj := range items {
-		if child, ok := obj.(T); ok && health.IsControlledBy(child, parent.GetUID(), parentKind) {
+		if child, ok := obj.(T); ok && metav1.IsControlledBy(child, parent) {
 			children = append(children, child)
 		}
 	}
 	return children
 }
 
-func (r *managedHealthRead) grade(obj metav1.Object, kind string) (grade health.WorkloadGrade, withoutPods bool) {
+func (r *managedHealthRead) grade(obj metav1.Object) (grade health.WorkloadGrade, podsNotRead bool) {
 	if obj.GetUID() == "" {
 		return health.GradeWorkloadWithPods(obj, nil, r.now), true
 	}
 	complete := true
-	podsOf := func(parent metav1.Object, kind string) []*corev1.Pod {
-		return managedChildren[*corev1.Pod](r, managedHealthKind{"Pod", "", "pods"}, parent, kind, &complete)
+	podsOf := func(parent metav1.Object) []*corev1.Pod {
+		return managedChildren[*corev1.Pod](r, managedHealthKind{"Pod", "", "pods"}, parent, &complete)
 	}
 	if cj, ok := obj.(*batchv1.CronJob); ok {
-		jobs := health.ActiveOrLatestJobsForCronJob(cj, managedChildren[*batchv1.Job](r, managedHealthKind{"Job", "batch", "jobs"}, cj, kind, &complete))
+		jobs := health.ActiveOrLatestJobsForCronJob(cj, managedChildren[*batchv1.Job](r, managedHealthKind{"Job", "batch", "jobs"}, cj, &complete))
 		pods := make(map[types.UID][]*corev1.Pod, len(jobs))
 		for _, job := range jobs {
 			skipped := cj.Spec.Suspend != nil && *cj.Spec.Suspend && job.Status.Active == 0
 			if grade := health.Workload(job, r.now); !skipped && grade.Reason != "Completed" {
-				pods[job.UID] = podsOf(job, "Job")
+				pods[job.UID] = podsOf(job)
 			}
 		}
 		return health.GradeCronJobWithJobs(cj, jobs, pods, r.now), !complete
@@ -305,7 +305,7 @@ func (r *managedHealthRead) grade(obj metav1.Object, kind string) (grade health.
 	case *appsv1.Deployment, *unstructured.Unstructured:
 		// A set scaled to zero still owns the Pods a rollout is waiting on to stop.
 		rollingOut := health.WorkloadRollout(obj).Active
-		rs := managedChildren[*appsv1.ReplicaSet](r, managedHealthKind{"ReplicaSet", "apps", "replicasets"}, obj, kind, &complete)
+		rs := managedChildren[*appsv1.ReplicaSet](r, managedHealthKind{"ReplicaSet", "apps", "replicasets"}, obj, &complete)
 		for _, owner := range rs {
 			if owner == nil || owner.DeletionTimestamp != nil {
 				continue
@@ -314,7 +314,7 @@ func (r *managedHealthRead) grade(obj metav1.Object, kind string) (grade health.
 			if scaledDown && !rollingOut {
 				continue
 			}
-			for _, pod := range podsOf(owner, "ReplicaSet") {
+			for _, pod := range podsOf(owner) {
 				if !scaledDown || pod.DeletionTimestamp != nil {
 					pods = append(pods, pod)
 				}
@@ -322,10 +322,10 @@ func (r *managedHealthRead) grade(obj metav1.Object, kind string) (grade health.
 		}
 	case *batchv1.Job:
 		if grade := health.Workload(o, r.now); grade.Reason != "Completed" {
-			pods = podsOf(o, kind)
+			pods = podsOf(o)
 		}
 	default:
-		pods = podsOf(obj, kind)
+		pods = podsOf(obj)
 	}
 	if !complete {
 		pods = nil

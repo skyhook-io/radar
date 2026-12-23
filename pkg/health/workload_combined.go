@@ -16,7 +16,8 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
-// WorkloadGrade carries a workload verdict and the evidence used to explain it.
+// WorkloadGrade is a workload's health level, a short reason when there is one,
+// and whether it is still progressing.
 type WorkloadGrade struct {
 	Level  Level
 	Reason string
@@ -31,12 +32,16 @@ func verdictGrade(v Verdict) WorkloadGrade {
 
 func isImpaired(l Level) bool { return l == LevelDegraded || l == LevelUnhealthy }
 
-// GradeWorkloadWithPods grades a workload using its state and its current Pods.
+// GradeWorkloadWithPods grades a Deployment, StatefulSet, DaemonSet, Job or Argo
+// Rollout from its status and its Pods, nil when they couldn't be read. Include
+// terminating and failed Pods: they explain an upgrade waiting for its old Pods
+// and a failed Job. A CronJob's Pods are ignored; use GradeCronJobWithJobs.
 //
 // Without a cause, a replica shortfall is what a normal install, scale-up or
-// rolling update looks like too. A failing Pod or a rollout past its deadline
-// decides first; then the shortfall is forgiven only while its Pods are new.
-func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) WorkloadGrade {
+// rolling update looks like too. A failing Pod, rejected Pods or a stalled rollout
+// decides first; then the shortfall is forgiven only while the workload is new, or
+// its Pods are starting or waiting out minReadySeconds.
+func GradeWorkloadWithPods(obj any, pods []*corev1.Pod, now time.Time) WorkloadGrade {
 	base := Workload(obj, now)
 	rollout := WorkloadRollout(obj)
 	available, rollingOut := rollout.Available, rollout.Active
@@ -47,7 +52,7 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 	case *batchv1.CronJob:
 		return verdictGrade(base)
 	case *batchv1.Job:
-		return gradeJob(o, base, activePods, now)
+		return gradeJob(o, base, pods, now)
 	case *appsv1.Deployment:
 		created, minReady = o.CreationTimestamp.Time, o.Spec.MinReadySeconds
 		if rollout.Phase != RolloutApplying {
@@ -92,7 +97,7 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 			impaired = LevelUnhealthy
 		}
 	}
-	if reason := fatalPodReason(activePods, now, false); reason != "" {
+	if reason := fatalPodReason(pods, now, false); reason != "" {
 		return WorkloadGrade{Level: impaired, Reason: reason}
 	}
 	if controllerFailure != "" {
@@ -104,7 +109,7 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 	if isImpaired(base.Level) {
 		// Nothing available on an older workload that isn't rolling out is an outage, however new its Pods are.
 		isNew := now.Sub(created) <= PodStartupGrace
-		if isNew || (available > 0 || rollingOut) && podsStarting(activePods, rollingOut, time.Duration(minReady)*time.Second, now) {
+		if isNew || (available > 0 || rollingOut) && podsStarting(pods, rollingOut, time.Duration(minReady)*time.Second, now) {
 			return WorkloadGrade{Level: LevelNeutral, Reason: "Starting", Progressing: true}
 		}
 		return verdictGrade(base)
@@ -119,7 +124,7 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 	return grade
 }
 
-func gradeJob(job *batchv1.Job, base Verdict, activePods []*corev1.Pod, now time.Time) WorkloadGrade {
+func gradeJob(job *batchv1.Job, base Verdict, pods []*corev1.Pod, now time.Time) WorkloadGrade {
 	grade := verdictGrade(base)
 	if base.Level == LevelDegraded || base.Reason == "Completed" {
 		return grade
@@ -131,7 +136,7 @@ func gradeJob(job *batchv1.Job, base Verdict, activePods []*corev1.Pod, now time
 			failure = cmp.Or(c.Reason, "Failed")
 		}
 	}
-	if reason := fatalPodReason(activePods, now, failure != ""); reason != "" {
+	if reason := fatalPodReason(pods, now, failure != ""); reason != "" {
 		return WorkloadGrade{Level: LevelUnhealthy, Reason: reason}
 	}
 	if failure != "" {
@@ -156,8 +161,8 @@ const justReady = time.Minute
 
 // podsStarting reports whether new Pods can account for a replica shortfall: at
 // least one is inside the startup grace, or ready but not yet available for
-// minReady, and none is unready past the grace. During a rollout a Pod on its way out counts too, since its
-// replacement waits for it.
+// minReady, and none is unready past the grace. During a rollout a Pod on its way
+// out counts too, since its replacement waits for it.
 func podsStarting(pods []*corev1.Pod, rollingOut bool, minReady time.Duration, now time.Time) bool {
 	starting := false
 	for _, pod := range pods {
@@ -198,11 +203,11 @@ func argoRolloutBaseVerdict(r *unstructured.Unstructured, rollout WorkloadRollou
 	return replicaVerdict(rollout.Desired, rollout.Available, rollout.Available, true, converging)
 }
 
-// GradeCronJobWithJobs grades a CronJob by evaluating each selected active or
-// latest Job's terminal status before considering its Pods, so retained failed
-// attempts from a retried-and-succeeded Job do not degrade the CronJob. A
-// suspended CronJob is graded only by Jobs still running: nothing will replace
-// an old failure.
+// GradeCronJobWithJobs grades a CronJob by its own status and the Jobs that
+// ActiveOrLatestJobsForCronJob selected, whichever is worse. Failed attempts of a
+// Job that went on to succeed don't count, nor does a failed Job when a later run
+// succeeded. A suspended CronJob is graded only by Jobs still running: nothing
+// will replace an old failure.
 func GradeCronJobWithJobs(cj *batchv1.CronJob, selectedJobs []*batchv1.Job, podsByJob map[types.UID][]*corev1.Pod, now time.Time) WorkloadGrade {
 	if cj == nil {
 		return WorkloadGrade{Level: LevelUnknown}
@@ -274,16 +279,8 @@ func fatalPodFailure(pod *corev1.Pod, now time.Time) (string, bool) {
 	return "", false
 }
 
-// IsControlledBy excludes non-controller dependents returned by OwnerUIDIndex.
-func IsControlledBy(obj metav1.Object, ownerUID types.UID, ownerKind string) bool {
-	if obj == nil || ownerUID == "" {
-		return false
-	}
-	ctrl := metav1.GetControllerOfNoCopy(obj)
-	return ctrl != nil && ctrl.UID == ownerUID && (ownerKind == "" || ctrl.Kind == ownerKind)
-}
-
-// ActiveOrLatestJobsForCronJob selects active Jobs, or the most recent finished Job.
+// ActiveOrLatestJobsForCronJob selects the Jobs that have active Pods or that the
+// CronJob lists as active, or the newest Job when there are none.
 func ActiveOrLatestJobsForCronJob(cj *batchv1.CronJob, owned []*batchv1.Job) []*batchv1.Job {
 	if cj == nil || len(owned) == 0 {
 		return nil
@@ -304,7 +301,7 @@ func ActiveOrLatestJobsForCronJob(cj *batchv1.CronJob, owned []*batchv1.Job) []*
 	var active []*batchv1.Job
 	var latest *batchv1.Job
 	for _, j := range owned {
-		if j == nil || j.DeletionTimestamp != nil || (cj.UID != "" && !IsControlledBy(j, cj.UID, "CronJob")) {
+		if j == nil || j.DeletionTimestamp != nil || (cj.UID != "" && !metav1.IsControlledBy(j, cj)) {
 			continue
 		}
 		if j.Status.Active > 0 || activeUIDs[j.UID] {
