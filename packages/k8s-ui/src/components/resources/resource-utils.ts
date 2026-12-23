@@ -2633,7 +2633,10 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
         return getGenericResourceStatus(resource)?.text ?? ''
       }
       if (kindLower === 'externalsecrets') return _getExternalSecretStatus(resource).text
-      if (kindLower === 'pushsecrets') return _getPushSecretStatus(resource).text
+      if (kindLower === 'pushsecrets') {
+        if (_isApiGroup(resource.apiVersion, 'external-secrets.io')) return _getPushSecretStatus(resource).text
+        return getGenericResourceStatus(resource)?.text ?? ''
+      }
       if (kindLower === 'clusterexternalsecrets') return _getClusterExternalSecretStatus(resource).text
       if (kindLower === 'secretstores') return _getSecretStoreStatus(resource).text
       if (kindLower === 'clustersecretstores') return _getClusterSecretStoreStatus(resource).text

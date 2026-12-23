@@ -1,7 +1,12 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PushSecretRenderer } from './PushSecretRenderer'
 import { PushSecretCell } from './eso-cells'
+
+;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
 const NOW = Date.parse('2026-12-01T10:00:00Z')
 const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1000).toISOString()
@@ -48,6 +53,21 @@ describe('PushSecretRenderer', () => {
     expect(page).toMatch(/Every ClusterSecretStore with env ?= ?prod/)
   })
 
+  it('links to the stores and the source with their API group', () => {
+    const onNavigate = vi.fn()
+    const element = document.createElement('div')
+    const root = createRoot(element)
+    act(() => root.render(<PushSecretRenderer data={pushSecret({ spec: { dataTo: [{ storeRef: { name: 'vault', kind: 'ClusterSecretStore' } }] } })} onNavigate={onNavigate} />))
+    const click = (name: string) => act(() => [...element.querySelectorAll('button')].find(b => b.textContent === name)!.click())
+    click('aws')
+    expect(onNavigate).toHaveBeenLastCalledWith({ kind: 'SecretStore', group: 'external-secrets.io', namespace: 'shop', name: 'aws' })
+    click('vault')
+    expect(onNavigate).toHaveBeenLastCalledWith({ kind: 'ClusterSecretStore', group: 'external-secrets.io', namespace: '', name: 'vault' })
+    click('db-credentials')
+    expect(onNavigate).toHaveBeenLastCalledWith({ kind: 'secrets', group: '', namespace: 'shop', name: 'db-credentials' })
+    act(() => root.unmount())
+  })
+
   it('follows the operator when a store has both a name and a selector', () => {
     const both = { name: 'aws', labelSelector: { matchLabels: { env: 'prod' } } }
     expect(text(pushSecret({ spec: { secretStoreRefs: [both] } }))).toMatch(/Store Every SecretStore with env ?= ?prod/)
@@ -63,16 +83,12 @@ describe('PushSecretRenderer', () => {
     expect(other).toContain('Delete: recorded entries are removed')
   })
 
-  it('mentions a missing source only where the operator then removes entries', () => {
+  it('says what a missing source does to entries under Delete, per kind of source', () => {
     const page = (spec: any) => text(pushSecret({ spec: { deletionPolicy: 'Delete', ...spec } }))
-    expect(page({})).toContain('when the source Secret is gone')
-    for (const spec of [
-      { refreshInterval: '0s' },
-      { selector: { secret: { selector: { matchLabels: { team: 'shop' } } } } },
-      { selector: { generatorRef: { kind: 'Password', name: 'gen' } } },
-    ]) {
-      expect(page(spec)).toContain('their mapping is deleted. That can include')
-    }
+    expect(page({})).toContain('no longer produces them, and by newer operators when the source Secret is gone. That can include')
+    expect(page({ refreshInterval: '0s' })).toContain('when a change or a requested sync finds the source Secret gone. That can include')
+    expect(page({ selector: { secret: { selector: { matchLabels: { team: 'shop' } } } } })).toContain('no longer produces them, but not when no Secret matches the labels. That can include')
+    expect(page({ selector: { generatorRef: { kind: 'Password', name: 'gen' } } })).toContain('no longer produces them. That can include')
   })
 
   it('says when a changed source is not pushed on its own', () => {

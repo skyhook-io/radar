@@ -2282,7 +2282,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
     { key: 'status', label: 'Status', width: 'w-32' },
     { key: 'store', label: 'Store', width: 'w-36' },
-    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'How often the operator runs the push again. Zero means once, and again only when the PushSecret changes or a sync is requested.' },
+    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'How often the operator runs the push again. Zero means that after a successful push it runs again only when the PushSecret changes or a sync is requested.' },
     { key: 'lastSync', label: 'Last Sync', width: 'w-28' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
@@ -9026,7 +9026,10 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
     case 'externalsecrets':
       return <ExternalSecretCell resource={resource} column={column} storeProviders={storeProviders} />
     case 'pushsecrets':
-      return <PushSecretCell resource={resource} column={column} />
+      if (isApiGroup(resource.apiVersion, 'external-secrets.io')) {
+        return <PushSecretCell resource={resource} column={column} />
+      }
+      return <GenericCell resource={resource} column={column} />
     case 'clusterexternalsecrets':
       return <ClusterExternalSecretCell resource={resource} column={column} />
     case 'secretstores':

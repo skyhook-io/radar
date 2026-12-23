@@ -360,7 +360,6 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: "gateway.networking.k8s.io", Versions: []string{"v1beta1", "v1alpha2"}, Resource: "referencegrants", Kind: "ReferenceGrant", Namespaced: true},
 	{Group: "external-secrets.io", Versions: []string{"v1", "v1beta1"}, Resource: "externalsecrets", Kind: "ExternalSecret", Namespaced: true},
 	{Group: "external-secrets.io", Versions: []string{"v1", "v1beta1"}, Resource: "clusterexternalsecrets", Kind: "ClusterExternalSecret", Namespaced: false},
-	{Group: "external-secrets.io", Versions: []string{"v1alpha1"}, Resource: "pushsecrets", Kind: "PushSecret", Namespaced: true},
 	{Group: "projectcalico.org", Versions: []string{"v3"}, Resource: "networkpolicies", Kind: "NetworkPolicy", Namespaced: true},
 	{Group: "projectcalico.org", Versions: []string{"v3"}, Resource: "globalnetworkpolicies", Kind: "GlobalNetworkPolicy", Namespaced: false},
 	{Group: "projectcalico.org", Versions: []string{"v3"}, Resource: "stagednetworkpolicies", Kind: "StagedNetworkPolicy", Namespaced: true},

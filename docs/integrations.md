@@ -1304,13 +1304,13 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 - **Sync Requested**: a sync asked for but not completed, whether from Radar, kubectl or another tool. It stays until the operator reports a later sync, and says when it has no effect
 
 **PushSecret Detail View:**
-- Sync status, last sync time, refresh interval, and **Sync Requested** as on an ExternalSecret. With an interval of 0 the page says that the operator runs it again only on a change or a request
+- Sync status, last sync time, refresh interval, and **Sync Requested** as on an ExternalSecret. With an interval of 0 the page says that after a successful push the operator runs it again only on a change or a request
 - Source: the Secret, the label selector or the generator, and every destination store
-- What happens to entries that already exist in the provider (`updatePolicy`) and which entries are removed later (`deletionPolicy`). With `IfNotExists`, a later change to the source doesn't reach an existing entry. With `Delete`, entries that existed before the PushSecret can be removed too
+- What happens to entries that already exist in the provider (`updatePolicy`) and which recorded entries are removed later (`deletionPolicy`). With `IfNotExists`, a later change to the source doesn't reach an existing entry. With `Delete`, entries that existed before the PushSecret can be removed too. When the source Secret is gone, operator 2.4.1 or newer removes them as well: at the next refresh, or with an interval of 0 at the next change or requested sync. A label selector that matches no Secret removes nothing, and the operator then forgets the entries
 - Mappings (Secret key → remote key, property) and bulk rules (`dataTo`)
 - Entries the operator recorded in each store, by name
 - Template: key names only. Template text and provider `metadata` can hold values, so the page doesn't show them; they are in the YAML
-- A failed push is an Issue, as for the other kinds here. Its message is short; the operator's log has the full error. An error in the template is only in that log: the operator doesn't report it on the object
+- A failed push is an Issue while Radar watches PushSecrets: from the start with up to 100 of them, otherwise once someone opens the list. Its message is short; the operator's log has the full error. An error in the template is only in that log: the operator doesn't report it on the object
 
 **Sync now** (ExternalSecret and PushSecret) asks the operator for a sync at once, by writing the time to the `external-secrets.io/force-sync` annotation. Radar says "requested"; the result comes from the object's status.
 - It needs `get` and `patch` on the object. Without them there is no button.

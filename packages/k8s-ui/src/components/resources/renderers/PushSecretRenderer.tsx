@@ -19,13 +19,13 @@ import {
 
 const KEY_FOLD_LIMIT = 50
 
-type Navigate = (ref: { kind: string; namespace: string; name: string }) => void
+type Navigate = (ref: { kind: string; namespace: string; name: string; group?: string }) => void
 
 function StoreRef({ store, namespace, onNavigate }: { store: PushSecretStoreRef; namespace: string; onNavigate?: Navigate }) {
   if (store.name) {
     return (
       <span>
-        <ResourceLink name={store.name} kind={store.kind} namespace={store.kind === 'ClusterSecretStore' ? '' : namespace} onNavigate={onNavigate} />
+        <ResourceLink name={store.name} kind={store.kind} group="external-secrets.io" namespace={store.kind === 'ClusterSecretStore' ? '' : namespace} onNavigate={onNavigate} />
         <span className="ml-1.5 text-xs text-theme-text-tertiary">{store.kind}</span>
       </span>
     )
@@ -75,7 +75,10 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
   const sourceDeleted = readyCond?.reason === 'SourceDeleted'
   const failed = readyCond?.status === 'False' && !sourceDeleted
   const keepsExisting = data.spec?.updatePolicy === 'IfNotExists'
-  const removesWhenSourceGone = source?.type === 'secret' && !isPushedOnce(data)
+  // With labels that match nothing the operator pushes nothing, so it cleans up nothing either.
+  const removalDetail = source?.type === 'secret'
+    ? `, and by newer operators when ${isPushedOnce(data) ? 'a change or a requested sync finds the source Secret gone' : 'the source Secret is gone'}`
+    : source?.type === 'selector' ? ', but not when no Secret matches the labels' : ''
 
   return (
     <>
@@ -113,7 +116,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
       <Section title="Source and Destination" icon={CloudUpload} defaultExpanded>
         <PropertyList>
           {source?.type === 'secret' && (
-            <Property label="Source Secret" value={<ResourceLink name={source.name} kind="secrets" namespace={namespace} onNavigate={onNavigate} />} />
+            <Property label="Source Secret" value={<ResourceLink name={source.name} kind="secrets" group="" namespace={namespace} onNavigate={onNavigate} />} />
           )}
           {source?.type === 'selector' && (
             <Property label="Source Secrets" value={<LabelSelectorDisplay selector={source.selector} emptyText="Every Secret in this namespace" />} />
@@ -131,7 +134,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
             ? "IfNotExists: writes an entry only if the provider doesn't have it yet. Later changes to the source don't update it."
             : "Replace: overwrites entries that already exist in the provider. Some providers refuse entries that the operator didn't create."} />
           <Property label="Deletion Policy" value={data.spec?.deletionPolicy === 'Delete'
-            ? `Delete: recorded entries are removed from the provider when this PushSecret or their mapping is deleted${removesWhenSourceGone ? ', and by newer operators when the source Secret is gone' : ''}. That can include entries that existed before this PushSecret.`
+            ? `Delete: recorded entries are removed from the provider when this PushSecret is deleted or no longer produces them${removalDetail}. That can include entries that existed before this PushSecret.`
             : 'None: pushed entries stay in the provider when this PushSecret is deleted'} />
         </PropertyList>
       </Section>
