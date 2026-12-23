@@ -47,7 +47,8 @@ interface PortForwardSession {
   listenAddress: string
   serviceName?: string
   servicePort?: number
-  scheme?: 'http' | 'https'
+  /** 'tcp' means known not to be HTTP; absent means the server can't tell. */
+  scheme?: 'http' | 'https' | 'tcp'
   startedAt: string
   status: 'running' | 'stopped' | 'error'
   error?: string
@@ -55,6 +56,18 @@ interface PortForwardSession {
 
 function sessionUrl(session: PortForwardSession): string {
   return `${session.scheme || 'http'}://localhost:${session.localPort}`
+}
+
+// Many web apps run on ports the server can't classify, so only a port known not
+// to be HTTP loses its URL.
+function canOpenInBrowser(session: PortForwardSession): boolean {
+  return session.scheme !== 'tcp'
+}
+
+function copyTarget(session: PortForwardSession): { text: string; noun: 'URL' | 'address' } {
+  return canOpenInBrowser(session)
+    ? { text: sessionUrl(session), noun: 'URL' }
+    : { text: `localhost:${session.localPort}`, noun: 'address' }
 }
 
 function formatPortLabel(session: PortForwardSession): string {
@@ -595,18 +608,19 @@ export function PortForwardPanel() {
     }
   }
 
-  const handleCopyUrl = useCallback(
+  const handleCopy = useCallback(
     async (session: PortForwardSession) => {
       commitInteraction()
+      const { text, noun } = copyTarget(session)
       try {
-        await navigator.clipboard.writeText(sessionUrl(session))
+        await navigator.clipboard.writeText(text)
       } catch (err) {
         // Clipboard API can reject in non-secure contexts, denied permissions, or
         // when the document isn't focused. Surface the failure — the checkmark
         // would otherwise lie to the user.
         const msg = err instanceof Error ? err.message : 'Clipboard access denied'
-        showError('Failed to copy URL', msg)
-        console.error('Failed to copy URL:', err)
+        showError(`Failed to copy ${noun}`, msg)
+        console.error('Failed to copy forward address:', err)
         return
       }
       setCopiedId(session.id)
@@ -720,6 +734,7 @@ export function PortForwardPanel() {
           <div className="divide-y divide-theme-border">
             {activeSessions.map((session) => {
               const resourceName = session.serviceName || session.podName
+              const copyLabel = `Copy ${copyTarget(session).noun}`
               return (
                 <div
                   key={session.id}
@@ -862,9 +877,10 @@ export function PortForwardPanel() {
                       )}
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0">
-                      <Tooltip content={copiedId === session.id ? 'Copied!' : 'Copy URL'} delay={300} position="bottom" disabled={!isPanelOpen}>
+                      <Tooltip content={copiedId === session.id ? 'Copied!' : copyLabel} delay={300} position="bottom" disabled={!isPanelOpen}>
                       <button
-                        onClick={() => handleCopyUrl(session)}
+                        onClick={() => handleCopy(session)}
+                        aria-label={copyLabel}
                         className="p-1 text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-hover rounded"
                       >
                         {copiedId === session.id ? (
@@ -874,14 +890,17 @@ export function PortForwardPanel() {
                         )}
                       </button>
                       </Tooltip>
+                      {canOpenInBrowser(session) && (
                       <Tooltip content="Open in browser" delay={300} position="bottom" disabled={!isPanelOpen}>
                       <button
                         onClick={() => handleOpenUrl(session)}
+                        aria-label="Open in browser"
                         className="p-1 text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-hover rounded"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                       </button>
                       </Tooltip>
+                      )}
                     </div>
                   </div>
                 )}

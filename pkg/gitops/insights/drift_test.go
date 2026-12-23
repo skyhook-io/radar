@@ -1,6 +1,9 @@
 package insights
 
 import (
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -509,12 +512,6 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 	// Pod template "metadata" gets dropped from comparison via isNilish
 	// when both sides have only an empty labels map. Set labels on both
 	// sides consistently for the workload kinds that ship them.
-	templateLiveBare := func(restartPolicy string) map[string]any {
-		return map[string]any{
-			"metadata": map[string]any{},
-			"spec":     podSpecLive(restartPolicy),
-		}
-	}
 	templateLiveLabeled := func(restartPolicy string) map[string]any {
 		return map[string]any{
 			"metadata": map[string]any{"labels": map[string]any{"app": "x"}},
@@ -566,14 +563,28 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 			kind:    "Job",
 			desired: `{"apiVersion":"batch/v1","kind":"Job","spec":{"template":{"metadata":{},"spec":{"containers":[{"name":"c","image":"nginx"}],"restartPolicy":"Never"}}}}`,
 			liveSpec: map[string]any{
-				"backoffLimit":   int64(6),
-				"completionMode": "NonIndexed",
-				"template":       templateLiveBare("Never"),
+				"backoffLimit":         int64(6),
+				"completionMode":       "NonIndexed",
+				"completions":          int64(1),
+				"parallelism":          int64(1),
+				"suspend":              false,
+				"manualSelector":       false,
+				"podReplacementPolicy": "TerminatingOrFailed",
+				"selector":             map[string]any{"matchLabels": map[string]any{"batch.kubernetes.io/controller-uid": "uid-1"}},
+				"template": map[string]any{
+					"metadata": map[string]any{"labels": map[string]any{
+						"batch.kubernetes.io/controller-uid": "uid-1",
+						"batch.kubernetes.io/job-name":       "x",
+						"controller-uid":                     "uid-1",
+						"job-name":                           "x",
+					}},
+					"spec": podSpecLive("Never"),
+				},
 			},
 		},
 		{
 			kind:    "CronJob",
-			desired: `{"apiVersion":"batch/v1","kind":"CronJob","spec":{"schedule":"* * * * *","jobTemplate":{"spec":{"template":{"metadata":{},"spec":{"containers":[{"name":"c","image":"nginx"}],"restartPolicy":"Never"}}}}}}`,
+			desired: `{"apiVersion":"batch/v1","kind":"CronJob","spec":{"schedule":"* * * * *","jobTemplate":{"spec":{"template":{"spec":{"containers":[{"name":"c","image":"nginx"}],"restartPolicy":"Never"}}}}}}`,
 			liveSpec: map[string]any{
 				"schedule":                   "* * * * *",
 				"concurrencyPolicy":          "Allow",
@@ -581,11 +592,11 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 				"successfulJobsHistoryLimit": int64(3),
 				"suspend":                    false,
 				"jobTemplate": map[string]any{
-					"spec": map[string]any{
-						"backoffLimit":   int64(6),
-						"completionMode": "NonIndexed",
-						"template":       templateLiveBare("Never"),
-					},
+					"metadata": map[string]any{"creationTimestamp": nil},
+					"spec": map[string]any{"template": map[string]any{
+						"metadata": map[string]any{"creationTimestamp": nil},
+						"spec":     podSpecLive("Never"),
+					}},
 				},
 			},
 		},
@@ -614,6 +625,7 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 				"metadata": map[string]any{
 					"name":      "x",
 					"namespace": "ns",
+					"uid":       "uid-1",
 					"annotations": map[string]any{
 						kubectlLastAppliedAnnotation: tc.desired,
 					},
@@ -625,6 +637,242 @@ func TestComputeDrift_AllKindDefaults_NoNoise(t *testing.T) {
 				t.Errorf("expected no drift on %s with only API server defaults filled in; got %d entries:\n%v", tc.kind, len(got.Entries), got.Entries)
 			}
 		})
+	}
+}
+
+func jobDriftPaths(apiVersion, kind, desiredSpec string, liveSpec map[string]any, ignorePointers ...string) []string {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": apiVersion,
+		"kind":       kind,
+		"metadata": map[string]any{"name": "x", "uid": "uid-1", "annotations": map[string]any{
+			kubectlLastAppliedAnnotation: `{"apiVersion":"` + apiVersion + `","kind":"` + kind + `","spec":` + desiredSpec + `}`,
+		}},
+		"spec": liveSpec,
+	}}
+	var paths []string
+	if drift := computeDriftFromLastApplied(obj, ignorePointers); drift != nil {
+		for _, e := range drift.Entries {
+			paths = append(paths, e.Path)
+		}
+	}
+	return paths
+}
+
+func TestComputeDrift_JobDefaults(t *testing.T) {
+	const ignoreDisruption = `"podFailurePolicy":{"rules":[{"action":"Ignore","onPodConditions":[{"type":"DisruptionTarget"}]}]}`
+	livePolicy := map[string]any{"rules": []any{map[string]any{
+		"action":          "Ignore",
+		"onPodConditions": []any{map[string]any{"type": "DisruptionTarget", "status": "True"}},
+	}}}
+	perIndexLive := func(backoffLimit int64) map[string]any {
+		return map[string]any{
+			"completions": int64(3), "parallelism": int64(1), "completionMode": "Indexed", "suspend": false,
+			"backoffLimitPerIndex": int64(1), "backoffLimit": backoffLimit,
+			"podFailurePolicy": livePolicy, "podReplacementPolicy": "Failed",
+		}
+	}
+	perIndex := `{"completions":3,"completionMode":"Indexed","backoffLimitPerIndex":1,` + ignoreDisruption + `}`
+	cases := []struct {
+		name    string
+		kind    string
+		desired string
+		live    map[string]any
+		want    []string
+	}{
+		{"per-index limit leaves no overall limit", "Job", perIndex, perIndexLive(2147483647), nil},
+		{"overall limit added to a per-index Job", "Job", perIndex, perIndexLive(6), []string{"spec.backoffLimit"}},
+		{"work queue keeps completions unset", "Job", `{"parallelism":3}`, map[string]any{
+			"parallelism": int64(3), "completionMode": "NonIndexed", "backoffLimit": int64(6), "suspend": false,
+		}, nil},
+		{"cluster without the suspend field", "Job", `{"completions":1}`, map[string]any{
+			"parallelism": int64(1), "completions": int64(1), "completionMode": "NonIndexed", "backoffLimit": int64(6),
+		}, nil},
+		{"suspended outside Git", "Job", `{"completions":1}`, map[string]any{
+			"parallelism": int64(1), "completions": int64(1), "completionMode": "NonIndexed", "backoffLimit": int64(6), "suspend": true,
+		}, []string{"spec.suspend"}},
+		{"replacement policy differs from its default", "Job", `{"completions":1}`, map[string]any{
+			"parallelism": int64(1), "completions": int64(1), "completionMode": "NonIndexed", "backoffLimit": int64(6), "suspend": false,
+			"podReplacementPolicy": "Failed",
+		}, []string{"spec.podReplacementPolicy"}},
+		{"backoffLimit set on a CronJob template outside Git", "CronJob", `{"schedule":"0 3 * * *","jobTemplate":{"spec":{` + ignoreDisruption + `}}}`, map[string]any{
+			"schedule": "0 3 * * *", "concurrencyPolicy": "Allow", "suspend": false,
+			"failedJobsHistoryLimit": int64(1), "successfulJobsHistoryLimit": int64(3),
+			"jobTemplate": map[string]any{"spec": map[string]any{"backoffLimit": int64(6), "podFailurePolicy": livePolicy}},
+		}, []string{"spec.jobTemplate.spec.backoffLimit"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := jobDriftPaths("batch/v1", tc.kind, tc.desired, tc.live); !slices.Equal(got, tc.want) {
+				t.Errorf("drift paths = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestComputeDrift_JobSelectorAndLabels(t *testing.T) {
+	podSpec := map[string]any{
+		"dnsPolicy": "ClusterFirst", "restartPolicy": "Never", "schedulerName": "default-scheduler", "terminationGracePeriodSeconds": int64(30),
+	}
+	live := func(extra map[string]any) map[string]any {
+		spec := map[string]any{
+			"parallelism": int64(1), "completions": int64(1), "completionMode": "NonIndexed",
+			"backoffLimit": int64(6), "suspend": false, "manualSelector": false,
+			"selector": map[string]any{"matchLabels": map[string]any{"batch.kubernetes.io/controller-uid": "uid-1"}},
+			"template": map[string]any{"spec": podSpec, "metadata": map[string]any{
+				"creationTimestamp": nil,
+				"labels": map[string]any{
+					"batch.kubernetes.io/controller-uid": "uid-1", "controller-uid": "uid-1",
+					"batch.kubernetes.io/job-name": "x", "job-name": "x",
+				},
+			}},
+		}
+		maps.Copy(spec, extra)
+		return spec
+	}
+	cases := []struct {
+		name    string
+		desired string
+		live    map[string]any
+		want    []string
+	}{
+		{"nothing set in Git", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(nil), nil},
+		{"null labels in Git", `{"template":{"metadata":{"labels":null},"spec":{"restartPolicy":"Never"}}}`, live(nil), nil},
+		{"empty labels in Git", `{"template":{"metadata":{"labels":{}},"spec":{"restartPolicy":"Never"}}}`, live(nil), nil},
+		{"empty selector labels in Git", `{"selector":{"matchLabels":{}},"template":{"spec":{"restartPolicy":"Never"}}}`, live(nil), nil},
+		{"label removed outside Git", `{"template":{"metadata":{"labels":{"team":"ml"}},"spec":{"restartPolicy":"Never"}}}`, live(nil), []string{"spec.template.metadata.labels.team"}},
+		{"null metadata in Git", `{"template":{"metadata":null,"spec":{"restartPolicy":"Never"}}}`, live(nil), nil},
+		{"selector without the generated label in Git", `{"selector":{"matchLabels":{"app":"a"}},"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"selector": map[string]any{"matchLabels": map[string]any{"app": "a", "batch.kubernetes.io/controller-uid": "uid-1"}},
+		}), nil},
+		{"expression added to the generated selector", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"selector": map[string]any{
+				"matchLabels":      map[string]any{"batch.kubernetes.io/controller-uid": "uid-1"},
+				"matchExpressions": []any{map[string]any{"key": "app", "operator": "DoesNotExist"}},
+			},
+		}), []string{"spec.selector"}},
+		{"unprefixed selector from an older cluster", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"selector": map[string]any{"matchLabels": map[string]any{"controller-uid": "uid-1"}},
+		}), nil},
+		{"job-name added to the selector", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"selector": map[string]any{"matchLabels": map[string]any{"batch.kubernetes.io/controller-uid": "uid-1", "job-name": "x"}},
+		}), []string{"spec.selector"}},
+		{"label added outside Git", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"template": map[string]any{"spec": podSpec, "metadata": map[string]any{"labels": map[string]any{"job-name": "x", "team": "ml"}}},
+		}), []string{"spec.template.metadata"}},
+		{"empty-valued label added outside Git", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"template": map[string]any{"spec": podSpec, "metadata": map[string]any{"labels": map[string]any{"job-name": "x", "restricted": ""}}},
+		}), []string{"spec.template.metadata"}},
+		{"label added next to labels in Git", `{"template":{"metadata":{"labels":{"app":"a"}},"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"template": map[string]any{"spec": podSpec, "metadata": map[string]any{"labels": map[string]any{"job-name": "x", "app": "a", "team": "ml"}}},
+		}), []string{"spec.template.metadata.labels.team"}},
+		{"generated label emptied in Git", `{"template":{"metadata":{"labels":{"job-name":""}},"spec":{"restartPolicy":"Never"}}}`, live(nil), []string{"spec.template.metadata.labels.job-name"}},
+		{"manual selector only in the cluster", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"manualSelector": true,
+			"selector":       map[string]any{"matchLabels": map[string]any{"app": "b"}},
+			"template":       map[string]any{"spec": podSpec},
+		}), []string{"spec.manualSelector", "spec.selector"}},
+		{"manual selector changed", `{"manualSelector":true,"selector":{"matchLabels":{"app":"a"}},"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"manualSelector": true,
+			"selector":       map[string]any{"matchLabels": map[string]any{"app": "b"}},
+			"template":       map[string]any{"spec": podSpec},
+		}), []string{"spec.selector.matchLabels.app"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := jobDriftPaths("batch/v1", "Job", tc.desired, tc.live); !slices.Equal(got, tc.want) {
+				t.Errorf("drift paths = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestComputeDrift_CronJobTemplateMetadata(t *testing.T) {
+	const emptyInGit = `{"creationTimestamp":null,"labels":{},"annotations":{}}`
+	cases := []struct {
+		name    string
+		desired string
+		live    any
+		want    []string
+	}{
+		{"empty in Git, absent live", emptyInGit, nil, nil},
+		{"empty in Git, null timestamp live", emptyInGit, map[string]any{"creationTimestamp": nil}, nil},
+		{"absent in Git, null timestamp live", `null`, map[string]any{"creationTimestamp": nil}, nil},
+		{"label added outside Git", emptyInGit, map[string]any{"labels": map[string]any{"team": "ml"}}, []string{"metadata.labels"}},
+		{"label removed outside Git", `{"labels":{"team":"ml"}}`, map[string]any{"creationTimestamp": nil}, []string{"metadata.labels"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			desired := `{"schedule":"0 3 * * *","jobTemplate":{"metadata":` + tc.desired + `,"spec":{"suspend":true,"template":{"metadata":` + tc.desired + `}}}}`
+			got := jobDriftPaths("batch/v1", "CronJob", desired, map[string]any{
+				"schedule": "0 3 * * *", "concurrencyPolicy": "Allow", "suspend": false,
+				"failedJobsHistoryLimit": int64(1), "successfulJobsHistoryLimit": int64(3),
+				"jobTemplate": map[string]any{"metadata": tc.live, "spec": map[string]any{
+					"suspend": true, "template": map[string]any{"metadata": tc.live},
+				}},
+			})
+			var want []string
+			for _, path := range tc.want {
+				want = append(want, "spec.jobTemplate."+path, "spec.jobTemplate.spec.template."+path)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("drift paths = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestComputeDrift_JobLabelIgnoreRules(t *testing.T) {
+	live := func(labels map[string]any) map[string]any {
+		labels["job-name"] = "x"
+		return map[string]any{
+			"parallelism": int64(1), "completions": int64(1), "completionMode": "NonIndexed", "backoffLimit": int64(6),
+			"template": map[string]any{"metadata": map[string]any{"labels": labels}, "spec": map[string]any{
+				"dnsPolicy": "ClusterFirst", "restartPolicy": "Never", "schedulerName": "default-scheduler", "terminationGracePeriodSeconds": int64(30),
+			}},
+		}
+	}
+	for _, tc := range []struct {
+		name, desired string
+		labels        map[string]any
+		want          []string
+	}{
+		{"another label than the ignored one added", `{"template":{"spec":{"restartPolicy":"Never"}}}`,
+			map[string]any{"app": "a", "app.kubernetes.io/name": "a"}, []string{"spec.template.metadata"}},
+		{"ignored label removed", `{"template":{"metadata":{"labels":{"app":"a"}},"spec":{"restartPolicy":"Never"}}}`, map[string]any{}, nil},
+	} {
+		if got := jobDriftPaths("batch/v1", "Job", tc.desired, live(tc.labels), "/spec/template/metadata/labels/app"); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: drift paths = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestComputeDrift_LeavesLiveObjectUnchanged(t *testing.T) {
+	live := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "batch/v1", "kind": "CronJob",
+		"metadata": map[string]any{"name": "x", "annotations": map[string]any{
+			kubectlLastAppliedAnnotation: `{"apiVersion":"batch/v1","kind":"CronJob","spec":{"jobTemplate":{"spec":{"template":{}}}}}`,
+		}},
+		"spec": map[string]any{"jobTemplate": map[string]any{
+			"metadata": map[string]any{"creationTimestamp": nil},
+			"spec":     map[string]any{"template": map[string]any{"metadata": map[string]any{"creationTimestamp": nil}}},
+		}},
+	}}
+	before := live.DeepCopy()
+	computeDriftFromLastApplied(live, nil)
+	if !reflect.DeepEqual(live, before) {
+		t.Errorf("live object changed: %v", live.Object)
+	}
+}
+
+func TestComputeDrift_BuiltinDefaultsSkipSameNamedCRDs(t *testing.T) {
+	for _, tc := range []struct{ apiVersion, kind string }{
+		{"batch.volcano.sh/v1alpha1", "Job"},
+		{"serving.knative.dev/v1", "Service"},
+	} {
+		if got := jobDriftPaths(tc.apiVersion, tc.kind, `{"a":1}`, map[string]any{"a": int64(1)}); got != nil {
+			t.Errorf("%s %s: drift paths = %v, want none", tc.apiVersion, tc.kind, got)
+		}
 	}
 }
 
