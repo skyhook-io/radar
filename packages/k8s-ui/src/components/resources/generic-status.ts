@@ -125,8 +125,8 @@ function findCondition(conditions: any[], type: string): any {
 
 function getFailingStatus(resource: any, conditions: any[], phase: string): GenericStatus | null {
   const paused = findCondition(conditions, 'Paused')
-  const pausedByUser = paused?.status === 'True' && paused.reason === 'PausedByUser'
-    && findCondition(conditions, 'Ready')?.reason === 'ReadinessGatesNotReady'
+  const userPause = paused?.status === 'True' && paused.reason === 'PausedByUser'
+  const pausedByUser = userPause && findCondition(conditions, 'Ready')?.reason === 'ReadinessGatesNotReady'
   // On a paused Crossplane object, spec.suspend belongs to what it composes.
   const suspended = pausedByUser || (resource?.spec?.suspend === true && !isCrossplanePaused(resource))
   let healthySignal = HEALTHY_PHASES.has(phase)
@@ -139,6 +139,8 @@ function getFailingStatus(resource: any, conditions: any[], phase: string): Gene
     const why = conditionReason(cond) ?? ''
     if ((type === 'Ready' || type === 'Available') && FINISHED_PHASES.has(phase) && COMPLETED_REASONS.has(why)) continue
     const failing = { text: pausedByUser ? 'Paused' : why || `Not ${type}`, reason: conditionMessage(cond) }
+    // The pause or a broken container can cause this one, so name both.
+    if (userPause && why === 'ContainersNotReady') failing.text = `Paused, ${why}`
     if (suspended) return { ...failing, tone: 'neutral' }
     if (!IN_PROGRESS_REASONS.has(why)) return { ...failing, tone: healthySignal ? 'degraded' : 'unhealthy' }
     inProgress ??= { ...failing, tone: 'degraded' }
