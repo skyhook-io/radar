@@ -12,13 +12,13 @@ window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: 
 Element.prototype.scrollIntoView = vi.fn()
 
 const kind: APIResource = { group: '', version: 'v1', kind: 'Pod', name: 'pods', namespaced: true, isCrd: false, verbs: ['get', 'list'] }
-const pod = (name: string, ownerKind: string, ownerName: string, labels: Record<string, string> = {}, namespace = 'shop') => ({
+const pod = (name: string, ownerKind: string, ownerName: string, labels: Record<string, string> = {}, namespace = 'shop', apiVersion = 'apps/v1') => ({
   apiVersion: 'v1', kind: 'Pod',
-  metadata: { name, namespace, uid: name, labels, ownerReferences: [{ apiVersion: 'apps/v1', kind: ownerKind, name: ownerName, uid: ownerName, controller: true }] },
+  metadata: { name, namespace, uid: name, labels, ownerReferences: [{ apiVersion, kind: ownerKind, name: ownerName, uid: ownerName, controller: true }] },
   spec: { containers: [{ name: 'c' }] },
   status: { phase: 'Running' },
 })
-const jobPod = pod('migrate-ggggg', 'Job', 'migrate')
+const jobPod = pod('migrate-ggggg', 'Job', 'migrate', {}, 'shop', 'batch/v1')
 const pods = [
   pod('api-6d5f7c9b84-aaaaa', 'ReplicaSet', 'api-6d5f7c9b84', { 'pod-template-hash': '6d5f7c9b84' }),
   // A second revision mid-rollout belongs to the Deployment too.
@@ -29,6 +29,10 @@ const pods = [
   pod('api-standalone-eeeee', 'ReplicaSet', 'api-standalone'),
   pod('api-0', 'StatefulSet', 'api', { 'controller-revision-hash': 'api-1' }),
   pod('api-gateway-0', 'StatefulSet', 'api-gateway', { 'controller-revision-hash': 'api-gateway-1' }),
+  // Custom controllers that reuse built-in kind names.
+  pod('custom-rs-hhhhh', 'ReplicaSet', 'api-3f7d9c6b58', { 'pod-template-hash': '3f7d9c6b58' }, 'shop', 'example.com/v1'),
+  pod('custom-sts-iiiii', 'StatefulSet', 'api', {}, 'shop', 'example.com/v1'),
+  pod('rollout-jjjjj', 'Rollout', 'api', {}, 'shop', 'argoproj.io/v1alpha1'),
   // Controlled by a Job, with the Deployment as a second owner.
   { ...jobPod, metadata: { ...jobPod.metadata, ownerReferences: [...jobPod.metadata.ownerReferences, { apiVersion: 'apps/v1', kind: 'Deployment', name: 'api', uid: 'api' }] } },
   { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'api-bare', namespace: 'shop', uid: 'api-bare', labels: { 'pod-template-hash': '6d5f7c9b84' } }, spec: { containers: [{ name: 'c' }] }, status: { phase: 'Running' } },
@@ -68,6 +72,7 @@ describe('a workload link into the Pods list', () => {
     ['Deployment', 'api-gateway', ['api-gateway-5b8c6d7f9d-ccccc']],
     ['StatefulSet', 'api', ['api-0']],
     ['ReplicaSet', 'api-standalone', ['api-standalone-eeeee']],
+    ['Rollout', 'api', ['rollout-jjjjj']],
   ])('lists only the Pods of %s %s', async (ownerKind, ownerName, expected) => {
     await show('pods', `?ownerKind=${ownerKind}&ownerName=${ownerName}&ownerNamespace=shop&namespace=shop`)
     expect(listed()).toEqual(expected)

@@ -4186,7 +4186,7 @@ function ownerFilterFromSearch(search: string): WorkloadOwner | null {
   const kind = params.get('ownerKind')
   const name = params.get('ownerName')
   if (!kind || !name) return null
-  // Links made before ownerNamespace existed name the namespace only through the picker.
+  // A link without ownerNamespace names the namespace only through the picker.
   const picked = namespacesFromSearch(params)
   return { kind, name, namespace: params.get('ownerNamespace') || (picked.length === 1 ? picked[0] : '') }
 }

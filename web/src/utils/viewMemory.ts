@@ -51,7 +51,7 @@ export function createViewMemory(cluster: string) {
     },
     /** The section's last list URL, without cross-view params. */
     sectionPath(view: string): string | undefined {
-      // Filtered again: an entry may predate a change to what is remembered.
+      // A stored entry can hold params this section doesn't remember.
       const [path, search = ''] = sections.get(sectionKey(view))?.split('?') ?? []
       return path && path + listSearch(view, search)
     },

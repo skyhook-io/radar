@@ -38,6 +38,8 @@ export {
   kindFiltersToSearch,
 } from './resource-primitives'
 import { pluralize } from '../../utils/pluralize'
+import { builtinGroupForKind } from '../../utils/api-resources'
+import { apiVersionToGroup } from '../../utils/navigation'
 import type { WorkloadPodInfo } from '../../types/core'
 import { getArgoRolloutStepNumber, getObservedGeneration, getRolloutStatus, getWorkloadRolloutActivity, isArgoRolloutResource, isRolloutActivityVisible, rolloutActivityBadge, type WorkloadRolloutActivity } from '../../utils/workload-rollout'
 export { getRolloutStatus } from '../../utils/workload-rollout'
@@ -1280,10 +1282,13 @@ export function isOwnedByWorkload(resource: any, owner: WorkloadOwner): boolean 
   if (owner.namespace && resource?.metadata?.namespace !== owner.namespace) return false
   const refs: any[] = resource?.metadata?.ownerReferences ?? []
   const hash = owner.kind === 'Deployment' ? resource?.metadata?.labels?.['pod-template-hash'] : undefined
-  return refs.some((ref) => ref.controller && (
+  const match = refs.find((ref) => ref.controller && (
     (ref.kind === owner.kind && ref.name === owner.name) ||
     (hash && ref.kind === 'ReplicaSet' && ref.name === `${owner.name}-${hash}`)
   ))
+  if (!match) return false
+  const group = builtinGroupForKind(match.kind)
+  return group === undefined || apiVersionToGroup(match.apiVersion) === group
 }
 
 export function isReplicaSetActive(rs: any): boolean {
