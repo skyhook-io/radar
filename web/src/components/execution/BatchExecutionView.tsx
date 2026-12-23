@@ -769,7 +769,6 @@ function ExecutionDefinitionDetails({ summary, namespace, compact = false, showS
         {showSettings && (
           <>
             <DefinitionFact label="Retries" value={summary.retry} />
-            {summary.maxFailedIndexes && <DefinitionFact label="Max failed indexes" value={summary.maxFailedIndexes} />}
             {summary.podFailureRules && <DefinitionRules label="Pod failure rules" rules={summary.podFailureRules} note={summary.podFailureNote} />}
             {summary.successRules && <DefinitionRules label="Success rules" rules={summary.successRules} note={JOB_SUCCESS_RULES_NOTE} />}
             {summary.deadline && <DefinitionFact label="Deadline" value={summary.deadline} />}

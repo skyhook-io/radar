@@ -168,8 +168,7 @@ describe('executionDefinitionSummary', () => {
 
     expect(executionDefinitionDiffers(current, run)).toBe(false)
     expect(run).toMatchObject({
-      retry: 'Backoff limit 1 per index · restart Never',
-      maxFailedIndexes: '2',
+      retry: 'Backoff limit 1 per index, stops early above 2 failed indexes · restart Never',
       podFailureRules: ['Exit code 42 → fail the whole Job'],
     })
     expect(executionDefinitionDiffers(current, executionDefinitionSummary('Job', { spec: { ...spec, backoffLimitPerIndex: 2, backoffLimit: 2147483647 } }))).toBe(true)

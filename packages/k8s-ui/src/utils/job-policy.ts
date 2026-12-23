@@ -1,4 +1,4 @@
-import { pluralNoun } from './pluralize'
+import { pluralize, pluralNoun } from './pluralize'
 
 // The API server stores this as backoffLimit when only backoffLimitPerIndex is
 // set, meaning the Job has no overall limit.
@@ -21,6 +21,13 @@ export function formatJobBackoffLimit(jobSpec: any): string {
   // Kubernetes counts restarts inside a running pod only toward the overall limit.
   const scope = jobSpec.template?.spec?.restartPolicy === 'OnFailure' ? ' (container restarts not counted)' : ''
   return `${perIndex} per index${scope}${overall === NO_OVERALL_LIMIT ? '' : `, ${overall} in total`}`
+}
+
+/** The same limit with the number of failed indexes above which Kubernetes ends the Job early. */
+export function formatJobRetryLimits(jobSpec: any): string {
+  const limit = formatJobBackoffLimit(jobSpec)
+  if (jobSpec?.maxFailedIndexes == null) return limit
+  return `${limit}, stops early above ${pluralize(jobSpec.maxFailedIndexes, 'failed index', 'failed indexes')}`
 }
 
 /**
@@ -56,7 +63,8 @@ export function describePodFailureRules(jobSpec: any): string[] {
 export function describeJobSuccessRules(jobSpec: any): string[] {
   const rules: any[] = jobSpec?.successPolicy?.rules ?? []
   return rules.map(({ succeededIndexes, succeededCount }) => {
-    if (succeededCount === 0 || (succeededCount == null && succeededIndexes == null)) return 'Any index succeeds'
+    if (succeededCount == null && succeededIndexes == null) return 'Empty rule, Kubernetes rejects it'
+    if (succeededCount === 0) return 'Any index succeeds'
     if (succeededIndexes == null) return `Any ${succeededCount} ${pluralNoun(succeededCount, 'index', 'indexes')} ${succeededCount === 1 ? 'succeeds' : 'succeed'}`
     const indexes = String(succeededIndexes).split(',').join(', ')
     if (/^\d+$/.test(indexes)) return `Index ${indexes} succeeds`

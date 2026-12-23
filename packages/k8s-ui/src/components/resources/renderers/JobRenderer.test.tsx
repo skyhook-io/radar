@@ -137,7 +137,7 @@ describe('Job retries and indexes', () => {
     expect(html).toContain('| Completions | 2 of 5 · indexes 0, 2 |')
     expect(html).toContain('| Failed Indexes | 1, 3 |')
     expect(html).toContain('| Pods | 1 active · 3 failed |')
-    expect(html).toContain('| Backoff Limit | 1 per index, up to 3 failed indexes |')
+    expect(html).toContain('| Backoff Limit | 1 per index, stops early above 3 failed indexes |')
     expect(html).toContain('Exit code 42 → fail this index, no retry')
     expect(html).toContain('Index 0 succeeds')
     expect(html).not.toContain('21474836')
@@ -155,9 +155,9 @@ describe('Job retries and indexes', () => {
   })
 
   it.each([
-    ['has no target for a work queue', { parallelism: 3 }, { active: 2, succeeded: 1 }, '1 succeeded, no target (work queue)', '2 active'],
-    ['has no target for a work queue scaled down to 1', { parallelism: 1 }, { active: 1, succeeded: 2 }, '2 succeeded, no target (work queue)', '1 active'],
-    ['has no target for a paused work queue', { parallelism: 0 }, { succeeded: 2 }, '2 succeeded, no target (work queue)', '0 active'],
+    ['needs one success for a work queue', { parallelism: 3 }, { active: 2, succeeded: 1 }, '1 succeeded, needs at least 1 (work queue)', '2 active'],
+    ['needs one success for a work queue scaled down to 1', { parallelism: 1 }, { active: 1, succeeded: 2 }, '2 succeeded, needs at least 1 (work queue)', '1 active'],
+    ['needs one success for a paused work queue', { parallelism: 0 }, { succeeded: 2 }, '2 succeeded, needs at least 1 (work queue)', '0 active'],
     ['shows the target Kubernetes stores when neither field was set', { parallelism: 1, completions: 1 }, { active: 1 }, '0 of 1', '1 active'],
     ['shows no pods for a suspended Job', { suspend: true, completions: 3 }, {}, '0 of 3', undefined],
     ['keeps failed pods of a suspended Job', { suspend: true, completions: 3 }, { failed: 1 }, '0 of 3', '1 failed'],

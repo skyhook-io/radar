@@ -1,4 +1,4 @@
-import { describeJobSuccessRules, describePodFailureRules, formatJobBackoffLimit, POD_FAILURE_RULES_NOTE } from '@skyhook-io/k8s-ui/utils/job-policy'
+import { describeJobSuccessRules, describePodFailureRules, formatJobRetryLimits, POD_FAILURE_RULES_NOTE } from '@skyhook-io/k8s-ui/utils/job-policy'
 import { formatCPUString, formatMemoryString } from '@skyhook-io/k8s-ui/utils/format'
 
 export interface ExecutionUnitSummary {
@@ -19,7 +19,6 @@ export interface ExecutionDefinitionSummary {
   imagePullSecrets: string[]
   serviceAccount: string
   retry: string
-  maxFailedIndexes?: string
   podFailureRules?: string[]
   podFailureNote?: string
   successRules?: string[]
@@ -91,8 +90,7 @@ function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): Exe
     secrets: dependencies.secrets,
     imagePullSecrets: pullSecretNames(podSpec),
     serviceAccount: podSpec.serviceAccountName || 'default',
-    retry: `Backoff limit ${formatJobBackoffLimit({ ...jobSpec, template: { spec: { restartPolicy } } })} · restart ${restartPolicy}`,
-    ...(jobSpec.maxFailedIndexes != null ? { maxFailedIndexes: String(jobSpec.maxFailedIndexes) } : {}),
+    retry: `Backoff limit ${formatJobRetryLimits({ ...jobSpec, template: { spec: { restartPolicy } } })} · restart ${restartPolicy}`,
     ...(podFailureRules.length > 0 ? { podFailureRules, podFailureNote: restartPolicy === 'Never' ? POD_FAILURE_RULES_NOTE : 'Kubernetes rejects these unless the restart policy is Never.' } : {}),
     ...(successRules.length > 0 ? { successRules } : {}),
     ...(jobSpec.activeDeadlineSeconds != null ? { deadline: `${jobSpec.activeDeadlineSeconds}s` } : {}),

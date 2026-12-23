@@ -4,7 +4,7 @@ import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOpe
 import { formatDuration, getJobCompletions, isJobTerminatingOrTerminal, isKueueQueuedJob } from '../resource-utils'
 import { ExplainedLabel } from './ContainerEnvironmentSection'
 import { pluralize } from '../../../utils/pluralize'
-import { describeJobSuccessRules, describePodFailureRules, formatJobBackoffLimit, formatJobIndexes, JOB_SUCCESS_RULES_NOTE, POD_FAILURE_RULES_NOTE } from '../../../utils/job-policy'
+import { describeJobSuccessRules, describePodFailureRules, formatJobBackoffLimit, formatJobIndexes, formatJobRetryLimits, JOB_SUCCESS_RULES_NOTE, POD_FAILURE_RULES_NOTE } from '../../../utils/job-policy'
 
 interface JobRendererProps {
   data: any
@@ -85,7 +85,7 @@ function getJobProblems(data: any, operationalIssuesShown = false): string[] {
 
 function jobCompletions(data: any): string {
   const { succeeded, total } = getJobCompletions(data)
-  if (data.spec?.completions == null) return `${succeeded} succeeded, no target (work queue)`
+  if (data.spec?.completions == null) return `${succeeded} succeeded, needs at least 1 (work queue)`
   const completedIndexes = succeeded < total && data.status?.completedIndexes
   const indexes = completedIndexes ? ` · ${/^\d+$/.test(completedIndexes) ? 'index' : 'indexes'} ${formatJobIndexes(completedIndexes)}` : ''
   return `${succeeded} of ${total}${indexes}`
@@ -117,7 +117,6 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
     (status.active || (!terminalCondition && !isSuspended)) && `${status.active || 0} active`,
     status.failed && `${status.failed} failed`,
   ].filter(Boolean).join(' · ')
-  const maxFailedIndexes = spec.maxFailedIndexes != null ? `, up to ${pluralize(spec.maxFailedIndexes, 'failed index', 'failed indexes')}` : ''
   const failureRules = describePodFailureRules(spec)
   const successRules = describeJobSuccessRules(spec)
   const heldByKueue = kueueManaged || isKueueQueuedJob(data)
@@ -158,7 +157,7 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
       <Section title="Configuration">
         <PropertyList>
           <Property label="Parallelism" value={spec.parallelism ?? 1} />
-          <Property label="Backoff Limit" value={`${formatJobBackoffLimit(spec)}${maxFailedIndexes}`} />
+          <Property label="Backoff Limit" value={formatJobRetryLimits(spec)} />
           {spec.activeDeadlineSeconds && <Property label="Deadline" value={`${spec.activeDeadlineSeconds}s`} />}
           {spec.ttlSecondsAfterFinished !== undefined && (
             <Property label="TTL After Finish" value={`${spec.ttlSecondsAfterFinished}s`} />

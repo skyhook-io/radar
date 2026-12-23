@@ -64,7 +64,7 @@ describe('describeJobSuccessRules', () => {
       'At least 3 of indexes 0-4 succeed',
       'Any 1 index succeeds',
       'Any index succeeds',
-      'Any index succeeds',
+      'Empty rule, Kubernetes rejects it',
     ])
   })
 })
