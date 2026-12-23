@@ -109,6 +109,8 @@ describe('PodRenderer completed readiness conditions', () => {
   })
 })
 
+const NOTHING_SET = 'No command, probes, hooks, or security context set on this container.'
+
 describe('Kubernetes 1.38 Beta Pod spec helpers', () => {
   it('formats HTTP2 (h2c) and gRPC TLS probes while keeping HTTP1 and defaults unchanged', () => {
     expect(formatProbeSummary('Readiness', { httpGet: { port: 8080, path: '/healthz', protocol: 'HTTP2' } })?.action).toBe('HTTP (HTTP/2 h2c) :8080/healthz')
@@ -140,7 +142,52 @@ describe('Kubernetes 1.38 Beta Pod spec helpers', () => {
     )
     expect(html).toContain('Stop signal:')
     expect(html).toContain('SIGQUIT')
-    expect(html).not.toContain('Uses image defaults')
+    expect(html).not.toContain(NOTHING_SET)
+  })
+})
+
+function renderContainerSpecs(container: object) {
+  return renderToString(
+    <PodContainerSpecsSection data={{ spec: { containers: [{ name: 'app', image: 'nginx', ...container }] } }} />,
+  ).replaceAll('<!-- -->', '')
+}
+
+describe('container lifecycle hooks', () => {
+  it.each([
+    [{ exec: { command: ['sh', '-c', 'nginx -s quit'] } }, 'Exec sh -c nginx -s quit'],
+    [{ httpGet: { port: 'admin', path: '/drain', scheme: 'HTTP' } }, 'HTTP :admin/drain'],
+    [{ httpGet: { host: 'lb.example.com', port: 443, path: '/drain', scheme: 'HTTPS' } }, 'HTTPS lb.example.com:443/drain'],
+    [{ tcpSocket: { port: 9000 } }, 'TCP :9000'],
+    [{ tcpSocket: { host: '10.0.0.1', port: 9000 } }, 'TCP 10.0.0.1:9000'],
+    [{ sleep: { seconds: 15 } }, 'Sleep 15s'],
+    [{ sleep: { seconds: 0 } }, 'Sleep 0s'],
+  ])('describes the action of %j', (handler, action) => {
+    for (const hook of ['postStart', 'preStop']) {
+      const html = renderContainerSpecs({ lifecycle: { [hook]: handler } })
+      expect(html).toContain(`${hook} hook: </span><code class="font-mono">${action}</code>`)
+      expect(html).not.toContain(NOTHING_SET)
+    }
+  })
+})
+
+describe('container with nothing set', () => {
+  it.each([
+    ['a bare container', {}],
+    ['empty objects', { lifecycle: {}, securityContext: {}, command: [], args: [] }],
+  ])('says so for %s', (_, container) => {
+    expect(renderContainerSpecs(container)).toContain(NOTHING_SET)
+  })
+
+  it.each([
+    ['a command', { command: ['sh'] }],
+    ['args', { args: ['--debug'] }],
+    ['a working directory', { workingDir: '/srv' }],
+    ['a probe', { startupProbe: { tcpSocket: { port: 80 } } }],
+    ['a displayed security field', { securityContext: { runAsUser: 0 } }],
+    ['a security field the card does not show', { securityContext: { seccompProfile: { type: 'RuntimeDefault' } } }],
+    ['a security field explicitly turned off', { securityContext: { privileged: false } }],
+  ])('does not say so with %s', (_, container) => {
+    expect(renderContainerSpecs(container)).not.toContain(NOTHING_SET)
   })
 })
 

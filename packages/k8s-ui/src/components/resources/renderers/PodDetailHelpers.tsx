@@ -36,32 +36,35 @@ export interface ProbeSummary {
   timing: string
 }
 
+// Probes and lifecycle hooks declare the same actions; grpc is probe-only and sleep is hook-only.
+function formatHandlerAction(handler: any): string {
+  if (handler.httpGet) {
+    const { host = '', port = '', path, protocol: declaredProtocol } = handler.httpGet
+    const scheme = (handler.httpGet.scheme || 'HTTP').toUpperCase()
+    const rawProtocol = declaredProtocol?.toUpperCase()
+    const protocol = !rawProtocol || rawProtocol === 'HTTP1'
+      ? ''
+      : rawProtocol === 'HTTP2'
+        ? scheme === 'HTTPS' ? ' (HTTP/2)' : ' (HTTP/2 h2c)'
+        : ` (${declaredProtocol})`
+    return `${scheme}${protocol} ${host}:${port}${path || '/'}`
+  }
+  if (handler.grpc) {
+    const mode = handler.grpc.mode && handler.grpc.mode.toUpperCase() === 'TLS' ? ' (TLS)' : ''
+    const svc = handler.grpc.service ? `/${handler.grpc.service}` : ''
+    return `gRPC${mode} :${handler.grpc.port}${svc}`
+  }
+  if (handler.tcpSocket) return `TCP ${handler.tcpSocket.host ?? ''}:${handler.tcpSocket.port}`
+  if (handler.exec?.command?.length) return `Exec ${handler.exec.command.join(' ')}`
+  if (handler.sleep) return `Sleep ${handler.sleep.seconds}s`
+  return 'Configured'
+}
+
 export function formatProbeSummary(
   kind: ProbeSummary['kind'],
   probe: any,
 ): ProbeSummary | null {
   if (!probe) return null
-  let action = 'Configured'
-  if (probe.httpGet) {
-    const scheme = (probe.httpGet.scheme || 'HTTP').toUpperCase()
-    const rawProtocol = probe.httpGet.protocol?.toUpperCase()
-    const protocol = !rawProtocol || rawProtocol === 'HTTP1'
-      ? ''
-      : rawProtocol === 'HTTP2'
-        ? scheme === 'HTTPS' ? ' (HTTP/2)' : ' (HTTP/2 h2c)'
-        : ` (${probe.httpGet.protocol})`
-    const port = probe.httpGet.port ?? ''
-    const path = probe.httpGet.path || '/'
-    action = `${scheme}${protocol} :${port}${path}`
-  } else if (probe.grpc) {
-    const mode = probe.grpc.mode && probe.grpc.mode.toUpperCase() === 'TLS' ? ' (TLS)' : ''
-    const svc = probe.grpc.service ? `/${probe.grpc.service}` : ''
-    action = `gRPC${mode} :${probe.grpc.port}${svc}`
-  } else if (probe.tcpSocket) {
-    action = `TCP :${probe.tcpSocket.port}`
-  } else if (probe.exec?.command?.length) {
-    action = `Exec ${probe.exec.command.join(' ')}`
-  }
 
   const timingParts: string[] = []
   if (probe.initialDelaySeconds) timingParts.push(`delay ${probe.initialDelaySeconds}s`)
@@ -70,7 +73,7 @@ export function formatProbeSummary(
   if (probe.failureThreshold) timingParts.push(`fail ×${probe.failureThreshold}`)
   return {
     kind,
-    action,
+    action: formatHandlerAction(probe),
     timing: timingParts.join(' · ') || 'default intervals',
   }
 }
@@ -630,6 +633,14 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
         if (sc.capabilities?.drop?.length) secItems.push(`drop: ${sc.capabilities.drop.join(',')}`)
         if (sc.capabilities?.add?.length) secItems.push(`add: ${sc.capabilities.add.join(',')}`)
 
+        const hasCustomSettings =
+          c.command?.length > 0 ||
+          c.args?.length > 0 ||
+          !!c.workingDir ||
+          probes.length > 0 ||
+          Object.keys(c.lifecycle ?? {}).length > 0 ||
+          Object.keys(sc).length > 0
+
         return (
           <div key={`${c._role}-${c.name}`} className="rounded-lg border border-theme-border-subtle bg-theme-elevated/30 p-3 text-xs space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -665,6 +676,12 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
                 <code className="font-mono">{c.workingDir}</code>
               </div>
             )}
+            {(['postStart', 'preStop'] as const).map((hook) => c.lifecycle?.[hook] && (
+              <div key={hook} className="text-[11px] text-theme-text-secondary break-words">
+                <span className="text-theme-text-tertiary">{hook} hook: </span>
+                <code className="font-mono">{formatHandlerAction(c.lifecycle[hook])}</code>
+              </div>
+            ))}
             {c.lifecycle?.stopSignal && (
               <div className="text-[11px] text-theme-text-secondary">
                 <span className="text-theme-text-tertiary">Stop signal: </span>
@@ -704,9 +721,9 @@ export function PodContainerSpecsSection({ data }: { data: any }) {
               </div>
             )}
 
-            {!c.command?.length && !c.args?.length && !c.lifecycle?.stopSignal && probes.length === 0 && secItems.length === 0 && (
+            {!hasCustomSettings && (
               <div className="text-[11px] text-theme-text-tertiary">
-                Uses image defaults (no custom command, probes, or security context).
+                No command, probes, hooks, or security context set on this container.
               </div>
             )}
           </div>
