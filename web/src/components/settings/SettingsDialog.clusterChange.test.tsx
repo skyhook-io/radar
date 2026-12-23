@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useEffect } from 'react'
+import { act, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -27,7 +27,7 @@ vi.mock('../../contexts/CapabilitiesContext', () => ({
 }))
 vi.mock('../diagnose/DiagnoseContext', () => ({
   useDiagnose: () => ({
-    available: false, agents: [], hosted: false, setupState: 'off', cliOverride: false, checkingAgents: false, agentsCheckFailed: false,
+    available: aiAvailable, agents: aiAvailable ? [{ id: 'claude' }] : [], hosted: false, setupState: 'off', cliOverride: false, checkingAgents: false, agentsCheckFailed: false,
     selectedAgent: '', profile: '', model: '', effort: '',
   }),
 }))
@@ -36,7 +36,17 @@ vi.mock('../../api/apiResources', () => ({ useAPIResources: () => ({ data: [] })
 vi.mock('../../api/substrateWorkspace', () => ({ useSubstrateConnection: () => ({ data: { view: 'local', saved: substrateOn !== undefined, target: { context: substrateOn } }, isFetched: true }) }))
 vi.mock('./MyPermissionsDialog', () => ({ MyPermissionsContent: () => null }))
 vi.mock('./PrivacySection', () => ({ PrivacySection: () => null }))
-vi.mock('./SubstrateSettings', () => ({ SubstrateSettings: () => null }))
+vi.mock('./SubstrateSettings', () => ({
+  SubstrateSettings: ({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) => {
+    const [edited, setEdited] = useState(false)
+    useEffect(() => onDirtyChange(edited), [edited, onDirtyChange])
+    return <button data-testid="substrate-edit" onClick={() => setEdited(!edited)}>{edited ? 'edited' : 'saved'}</button>
+  },
+}))
+vi.mock('../diagnose/AISettings', () => ({
+  AISettingsSection: ({ draft, onChange }: { draft: { model: string }; onChange: (patch: { model: string }) => void }) =>
+    <button data-testid="ai-edit" onClick={() => onChange({ model: draft.model ? '' : 'edited' })}>{draft.model || 'saved'}</button>,
+}))
 vi.mock('./LocalIntegrationStatus', () => ({ LocalIntegrationStatus: () => null }))
 vi.mock('./MetricsBackendSwitch', async (original) => {
   const actual = await original<typeof import('./MetricsBackendSwitch')>()
@@ -79,6 +89,7 @@ let saves: { address: string; status: number }[] = []
 // Set to use the real Metrics form: whether the cluster's ID can be read, and which clusters a save reached.
 let openObserve: { readable: boolean; writes: string[] } | undefined
 let failing = false
+let aiAvailable = false
 let management = 'local'
 // Each time the Metrics form starts and reads the cluster.
 let clusterReads: string[] = []
@@ -104,6 +115,7 @@ beforeEach(() => {
   saves = []
   savedArgo = { revision: '1', url: '' }
   failing = false
+  aiAvailable = false
   openObserve = undefined
   management = 'local'
   clusterReads = []
@@ -297,6 +309,43 @@ describe('Settings when the cluster name becomes known', () => {
     vi.restoreAllMocks()
   })
 
+  it.each([
+    { form: 'Agent Substrate', testId: 'substrate-edit' },
+    { form: 'AI', testId: 'ai-edit' },
+  ])('waits for an unsaved $form edit before it loads them again', async ({ testId }) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    aiAvailable = true
+    substrateOn = 'cluster-a'
+    failing = true
+    await openSettings('substrate')
+    const form = () => document.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!
+    await act(async () => form().click())
+    failing = false
+    await connected('cluster-a')
+    expect(form().textContent).toBe('edited')
+    expect(configLoads()).toBe(1)
+    await act(async () => form().click())
+    expect(form().textContent).toBe('saved')
+    expect(configLoads()).toBe(2)
+    vi.restoreAllMocks()
+  })
+
+  it('still shows an Agent Substrate edit when the cluster changes after a failed load', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    substrateOn = 'cluster-a'
+    await openSettings()
+    await connected('cluster-a')
+    failing = true
+    await closeSettings()
+    await openSettings('substrate')
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="substrate-edit"]')!.click())
+    failing = false
+    await connected('cluster-b', 2)
+    expect(text()).toContain(frozenNotice)
+    expect(document.querySelector('[data-testid="substrate-edit"]')?.textContent).toBe('edited')
+    vi.restoreAllMocks()
+  })
+
   it('works the same when the name arrives before the configuration', async () => {
     held = []
     await openSettings()
@@ -459,7 +508,7 @@ describe('Settings with an OpenObserve edit made before the cluster was known', 
     expect(openObserve!.writes).toEqual(['uid-cluster-a'])
   })
 
-  it('never saves it to a cluster that took the place of this one', async () => {
+  it('does not save it when another cluster has taken the place of this one', async () => {
     openObserve!.readable = true
     served = { context: 'cluster-a', operationGeneration: 2, fingerprint: 'rebuilt' }
     await pressOpenObserve('Save changes')

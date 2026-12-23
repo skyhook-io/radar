@@ -386,9 +386,11 @@ export function SettingsDialog({
   }, [open, isSwitching, nameChanges, targetChanges, settingsApiBase, draftFrozen, reloadVersion])
 
   // Radar may not have been reachable yet: load again once the connection changes.
+  // Loading starts the Agent Substrate and AI forms over, so it waits for their edits.
+  const loadAgain = loadFailedOn !== undefined && loadFailedOn !== connectionKey && !substrateDirty && !aiDirty
   useEffect(() => {
-    if (loadFailedOn !== undefined && loadFailedOn !== connectionKey) setReloadVersion((version) => version + 1)
-  }, [loadFailedOn, connectionKey])
+    if (loadAgain) setReloadVersion((version) => version + 1)
+  }, [loadAgain])
 
   // A local Radar also says which cluster is behind the name. Ask again whenever the
   // connection changes. If it is still the one these settings were loaded for, the
