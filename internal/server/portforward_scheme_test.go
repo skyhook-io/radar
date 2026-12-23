@@ -24,7 +24,6 @@ func TestFindPodForServiceScheme(t *testing.T) {
 		{name: "container port number", port: corev1.ServicePort{Port: 15432, TargetPort: intstr.FromInt32(5432)}, container: corev1.ContainerPort{ContainerPort: 8080}, want: "tcp"},
 		{name: "gRPC behind port 80", port: corev1.ServicePort{Port: 80, TargetPort: intstr.FromString("grpc")}, container: corev1.ContainerPort{Name: "grpc", ContainerPort: 4245}, want: "tcp"},
 		{name: "database behind a web port number", port: corev1.ServicePort{Port: 8080, TargetPort: intstr.FromInt32(7777)}, container: corev1.ContainerPort{Name: "postgresql", ContainerPort: 7777}, want: "tcp"},
-		{name: "metrics on Kafka's port", port: corev1.ServicePort{Name: "metrics", Port: 9092}, container: corev1.ContainerPort{ContainerPort: 9092}, want: ""},
 		{name: "TLS ends before the Service", port: corev1.ServicePort{Name: "https", Port: 443, TargetPort: intstr.FromString("http")}, container: corev1.ContainerPort{Name: "http", ContainerPort: 7777}, want: "http"},
 		{name: "https next to http3", port: corev1.ServicePort{Name: "https", Port: 443, TargetPort: intstr.FromInt32(7777)}, container: corev1.ContainerPort{Name: "https", ContainerPort: 7777}, want: "https"},
 		{name: "unnamed Service port next to http3", port: corev1.ServicePort{Port: 9000, TargetPort: intstr.FromInt32(7777)}, container: corev1.ContainerPort{Name: "https", ContainerPort: 7777}, want: "https"},

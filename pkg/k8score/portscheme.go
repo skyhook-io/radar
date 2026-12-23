@@ -9,7 +9,7 @@ const PortSchemeTCP = "tcp"
 // InferPortScheme guesses the URL scheme for a Kubernetes Service or
 // Container port from the strongest available signal:
 //
-//  1. appProtocol — the K8s-native, authoritative hint when set
+//  1. appProtocol — the K8s-native hint, authoritative when it names a web protocol
 //  2. port name   — common conventions (https, https-web, tls, http, h2c, postgresql)
 //  3. port number — well-known ports (5432/6379/…, 443/8443/…, 80/8080/…)
 //
@@ -39,12 +39,9 @@ func InferPortScheme(name, appProtocol string, port int32) string {
 	}
 
 	switch port {
+	// Kafka's 9092 is left out: metrics endpoints commonly use it.
 	case 1433, 2181, 3306, 4317, 5432, 5672, 6379, 9042, 11211, 27017, 50051:
 		return PortSchemeTCP
-	case 9092: // Kafka, but metrics endpoints use it too
-		if !strings.Contains(lname, "metrics") {
-			return PortSchemeTCP
-		}
 	case 443, 6443, 8443, 9443:
 		return "https"
 	case 80, 8000, 8080, 3000, 5000, 5001:

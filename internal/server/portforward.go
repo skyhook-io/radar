@@ -588,8 +588,8 @@ func servicePortScheme(svc *corev1.Service, port corev1.ServicePort, pods []core
 		return cmp.Or(
 			scheme,
 			k8score.InferPortScheme(name, "", 0),
-			k8score.InferPortScheme(cmp.Or(name, port.Name), "", port.Port),
-			k8score.InferPortScheme(cmp.Or(name, port.Name), "", int32(target)),
+			k8score.InferPortScheme("", "", port.Port),
+			k8score.InferPortScheme("", "", int32(target)),
 		)
 	}
 	return scheme
