@@ -16,9 +16,9 @@ export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNa
   const deletedAt = data.metadata?.deletionTimestamp
   const stillAttached = attached === true && !deletedAt
   const detaching = !!deletedAt && isHeldByAttacher(data)
-  const outside = 'Some cloud providers run it outside the cluster.'
+  const outside = 'Some cloud providers run this controller outside the cluster.'
   const forceDelete = 'Before you force delete, check with the storage provider that the disk is detached. Force delete removes only this record.'
-  const retries = `${spec.attacher} retries while its controller runs.${detaching ? ' Check that the node is up.' : ''} If the error doesn't say what to fix, look for the driver's controller Pod, often in kube-system, and read the logs of the driver's own container. ${outside}`
+  const retries = `${spec.attacher} retries while its controller runs.${detaching ? ' Check that the node is up.' : ''} If the error doesn't say what to fix, look for the driver's controller Pod, often in kube-system, and read the logs of the driver's own container, not helpers such as csi-attacher. ${outside}`
   const metadata = Object.entries(data.status?.attachmentMetadata ?? {})
   return <>
     {error && <AlertBanner
