@@ -1,4 +1,5 @@
-import { Tooltip } from '@skyhook-io/k8s-ui'
+import { useState } from 'react'
+import { Tooltip, naturalSort, type SortDir } from '@skyhook-io/k8s-ui'
 import { formatMemoryBytes } from '@skyhook-io/k8s-ui/utils/format'
 import type {
   GPUDeviceRow,
@@ -138,6 +139,41 @@ export function workloadTelemetryCell(row: GPUWorkloadRow, input: FleetTelemetry
     return { state: 'shared', device: entry.sharedDevices, silentPods: silentPods(entry) }
   }
   return missing('No reading', "DCGM Exporter attributes no GPU reading to this workload's Pods.")
+}
+
+export type TelemetrySortKey = 'compute' | 'memory'
+export interface TelemetrySort {
+  key: TelemetrySortKey
+  dir: SortDir
+}
+
+/** The number a cell shows, or undefined where it shows none. */
+function telemetryValue(cell: TelemetryCell, key: TelemetrySortKey): number | undefined {
+  if (cell.state !== 'reading') return undefined
+  const { computeMeanPercent, fbUsedBytes, fbTotalBytes } = cell.summary
+  if (key === 'compute') return computeMeanPercent ?? undefined
+  return fbTotalBytes == null ? undefined : fbUsedBytes ?? undefined
+}
+
+/** Rows without a number go last in both directions; ties keep the order given. */
+export function sortByTelemetry<T>(rows: T[], sort: TelemetrySort | null, cellOf: (row: T) => TelemetryCell): T[] {
+  if (!sort) return rows
+  const valued = rows.map((row) => ({ row, value: telemetryValue(cellOf(row), sort.key) }))
+  const measured = valued.filter((v): v is { row: T; value: number } => v.value !== undefined)
+  const rest = valued.filter((v) => v.value === undefined)
+  return [...naturalSort(measured, (v) => v.value, sort.dir), ...rest].map((v) => v.row)
+}
+
+/** Cycles descending, ascending, then the default order. No sort applies while the columns are hidden. */
+export function useTelemetrySort(shown: boolean) {
+  const [state, setSort] = useState<TelemetrySort | null>(null)
+  const sort = shown ? state : null
+  const column = (key: TelemetrySortKey) => ({
+    direction: sort?.key === key ? sort.dir : null,
+    onSort: () =>
+      setSort((prev) => (prev?.key !== key ? { key, dir: 'desc' } : prev.dir === 'desc' ? { key, dir: 'asc' } : null)),
+  })
+  return { sort, column }
 }
 
 // Resource keys ("nvidia.com/gpu") and DRA drivers ("dra:gpu.nvidia.com") name the vendor by domain.
