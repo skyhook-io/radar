@@ -67,19 +67,22 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
     if (!pause.reported) {
       const pending = pauseRequested(data, 'be scaling')
       return held === undefined
-        ? { title: 'Pause requested', message: `${pending} KEDA older than 2.12 ignores this annotation.` }
+        ? { title: 'Pause requested', message: `${pending} KEDA older than 2.12 ignores ${KEDA_PAUSED_ANNOTATION}.` }
         : { title: `Pause requested at ${replicaCount(held)}`, message: pending }
     }
+    const switched = pause.scaleIn || pause.scaleOut
+      ? 'If the one-way pause was set first, KEDA 2.18 and 2.19 keep scaling until you resume and pause again. '
+      : ''
     if (held === undefined) {
       return {
         title: 'Autoscaling paused',
-        message: `KEDA isn't scaling this workload, so its replica count stays as it is, even at 0. ${resumeStep(data)}`,
+        message: `KEDA isn't scaling this workload, so its replica count stays as it is, even at 0. ${switched}${resumeStep(data)}`,
       }
     }
     if (!pause.replicasReported) {
       return {
         title: `Autoscaling paused, ${replicaCount(held)} requested`,
-        message: `KEDA isn't scaling this workload, but it hasn't recorded the requested count. Some KEDA versions, including 2.18 and 2.19, never record a count the workload already runs. Otherwise, if this stays, check that the KEDA operator is running and watches this namespace. ${resumeStep(data)}`,
+        message: `KEDA isn't scaling this workload, but it hasn't recorded the requested count. Some KEDA versions, including 2.18 and 2.19, never record a count the workload already runs. Otherwise, if this stays, check that the KEDA operator is running and watches this namespace. ${switched}${resumeStep(data)}`,
       }
     }
     return {
@@ -99,7 +102,7 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
     }
   }
   return pause.scaleIn
-    ? { title: 'Scale-in paused', message: `KEDA can add replicas but won't remove them. ${resumeStep(data)}` }
+    ? { title: 'Scale-in paused', message: `KEDA can add replicas but won't remove them in response to load. ${resumeStep(data)}` }
     : { title: 'Scale-out paused', message: `KEDA can remove replicas but won't add them in response to load. It can still raise the workload to its minimum. ${resumeStep(data)}` }
 }
 
