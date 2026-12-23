@@ -28,6 +28,7 @@ const RESOURCE_KINDS: {
   // Networking
   { kind: 'Ingress', label: 'Ingress', icon: getTopologyIcon('Ingress'), category: 'networking' },
   { kind: 'Gateway', label: 'Gateway', icon: getTopologyIcon('Gateway'), category: 'networking' },
+  { kind: 'ListenerSet', label: 'ListenerSet', icon: getTopologyIcon('ListenerSet'), category: 'networking' },
   { kind: 'HTTPRoute', label: 'HTTPRoute', icon: getTopologyIcon('HTTPRoute'), category: 'networking' },
   { kind: 'GRPCRoute', label: 'GRPCRoute', icon: getTopologyIcon('GRPCRoute'), category: 'networking' },
   { kind: 'TCPRoute', label: 'TCPRoute', icon: getTopologyIcon('TCPRoute'), category: 'networking' },

@@ -1,8 +1,10 @@
 package k8s
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -3535,5 +3537,37 @@ func TestDetectProblems_PodResizeInfeasibleAndError(t *testing.T) {
 		if hasProblem(problems, "Pod", skip, PodResizeInfeasibleReason) || hasProblem(problems, "Pod", skip, PodResizeErrorReason) {
 			t.Errorf("%s should not raise a resize failure issue, got %+v", skip, problems)
 		}
+	}
+}
+
+// The claim's page runs the same cases in pvc-changes.test.ts.
+func TestPVCResizeProblemReportsOnlyTheCurrentError(t *testing.T) {
+	raw, err := os.ReadFile("testdata/pvc_changes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shared struct {
+		Cases []struct {
+			Name    string                       `json:"name"`
+			Claim   corev1.PersistentVolumeClaim `json:"claim"`
+			Failing string                       `json:"failing"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &shared); err != nil {
+		t.Fatal(err)
+	}
+	if len(shared.Cases) == 0 {
+		t.Fatal("no cases")
+	}
+	for _, tc := range shared.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			got := pvcResizeProblem(&tc.Claim)
+			if got.reason != tc.Failing {
+				t.Fatalf("reason = %q, want %q", got.reason, tc.Failing)
+			}
+			if tc.Failing != "" && (got.severity != "critical" || got.message != tc.Failing+" message") {
+				t.Errorf("got %+v, want the condition's message at critical", got)
+			}
+		})
 	}
 }

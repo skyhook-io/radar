@@ -133,7 +133,7 @@ var categoryDescription = map[Category]string{
 	CategoryPVCPending:               "A PersistentVolumeClaim is stuck Pending — no matching volume and provisioning hasn't completed.",
 	CategoryPVCLost:                  "A PersistentVolumeClaim's bound volume was lost — the underlying PersistentVolume is gone.",
 	CategoryPVFailed:                 "A PersistentVolume is in Failed state — its reclaim or backing storage failed.",
-	CategoryPVCResizeFailed:          "A volume expansion didn't complete — the requested resize failed or is stuck.",
+	CategoryPVCResizeFailed:          "A volume expansion, or a change of the claim's VolumeAttributesClass, failed.",
 	CategoryVolumeMountFailed:        "A pod can't mount a volume — attach/mount failed (wrong node, missing CSI driver, or permissions).",
 	CategoryVolumeFaulted:            "A replicated storage volume has no usable replica (Longhorn robustness faulted): its data can't be served until a replica is salvaged or the volume is restored from a backup.",
 	CategoryVolumeDegraded:           "A replicated storage volume has fewer healthy replicas than requested (Longhorn robustness degraded). Routine while replicas rebuild after a node drain or restart; worth a look if it lasts, since a replica may not be placeable.",
