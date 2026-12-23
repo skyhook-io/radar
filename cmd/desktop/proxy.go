@@ -18,7 +18,7 @@ type RedirectHandler struct {
 
 	// zoom is set where the page scales itself. Every start and View → Reload
 	// comes through here, so the page knows its zoom before it draws.
-	zoom func() int
+	zoom func() float64
 }
 
 func NewRedirectHandler(serverAddr, namespace string, namespaces []string) *RedirectHandler {

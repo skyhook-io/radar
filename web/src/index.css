@@ -167,9 +167,9 @@ body {
 }
 
 /* The Windows desktop app draws its own title bar above the app shell
-   (desktop/WindowsTitleBar.tsx); the shell gives up that height. It zooms by
-   scaling the body, which scales vh too, so the window's height is divided
-   back out. */
+   (desktop/WindowsTitleBar.tsx); the shell gives up that height. After a zoom
+   change it scales the body (utils/desktop-zoom.ts), which scales vh too, so
+   --radar-zoom is divided back out. */
 /* A page larger than the window lets scrollIntoView shift the whole app, and
    with the overflow hidden nothing can scroll it back. So the body gives up its
    minimum height, and the shell clips what does not fit. */

@@ -352,7 +352,7 @@ func main() {
 	// where another service can hold the same port.
 	startPage := NewRedirectHandler(net.JoinHostPort("127.0.0.1", strconv.Itoa(srv.ActualPort())), cfg.Namespace, cfg.Namespaces)
 	if pageScalesItself {
-		startPage.zoom = desktopApp.currentZoom
+		startPage.zoom = func() float64 { return desktopApp.pageZoom(desktopApp.currentZoom()) }
 	}
 
 	// Pick a roomy default window on large displays (1920x1150) while clamping
@@ -403,7 +403,10 @@ func main() {
 
 		// Ctrl+wheel would zoom WebView2 on top of the saved zoom, out of reach
 		// of Reset Zoom.
-		Windows: &windows.Options{IsZoomControlEnabled: false},
+		Windows: &windows.Options{
+			ZoomFactor:           float64(desktopApp.startZoom) / 100,
+			IsZoomControlEnabled: false,
+		},
 
 		Linux: &linux.Options{
 			ProgramName:      "radar",

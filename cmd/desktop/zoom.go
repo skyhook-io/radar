@@ -53,6 +53,13 @@ func saveZoom(path string, percent int) error {
 
 func (a *DesktopApp) loadZoom(path string) {
 	a.zoomPath, a.zoom = path, savedZoom(path)
+	a.startZoom = a.zoom
+}
+
+// pageZoom is what the page has to scale by where the web view keeps the zoom
+// it started with.
+func (a *DesktopApp) pageZoom(percent int) float64 {
+	return float64(percent) / float64(a.startZoom)
 }
 
 func (a *DesktopApp) currentZoom() int {
@@ -82,12 +89,10 @@ func (a *DesktopApp) setZoomLocked(percent int) {
 	}
 }
 
-func zoomFactor(percent int) string {
-	return strconv.FormatFloat(float64(percent)/100, 'f', -1, 64)
+func zoomFragment(factor float64) string {
+	return "#desktop-zoom=" + strconv.FormatFloat(factor, 'f', -1, 64)
 }
 
-func zoomFragment(percent int) string { return "#desktop-zoom=" + zoomFactor(percent) }
-
-func zoomScript(percent int) string {
-	return "window.dispatchEvent(new CustomEvent('radar:desktop-zoom',{detail:" + zoomFactor(percent) + "}))"
+func zoomScript(factor float64) string {
+	return "window.dispatchEvent(new CustomEvent('radar:desktop-zoom',{detail:" + strconv.FormatFloat(factor, 'f', -1, 64) + "}))"
 }

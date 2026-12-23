@@ -164,9 +164,11 @@ func TestZoomWorksWhenItCannotBeSaved(t *testing.T) {
 	}
 }
 
-// Every start and View → Reload goes through the start page.
-func TestStartPageCarriesTheCurrentZoom(t *testing.T) {
-	app := startZoomApp(t, zoomFile(t, "130"))
+// On Windows the web view keeps the zoom it started with, and every start and
+// View → Reload goes through the start page, which carries the difference.
+func TestStartPageCarriesTheZoomSinceTheStart(t *testing.T) {
+	path := zoomFile(t, "160")
+	app := startZoomApp(t, path)
 	page := NewRedirectHandler("127.0.0.1:9521", "team-a", nil)
 	target := func() string {
 		rec := httptest.NewRecorder()
@@ -180,12 +182,13 @@ func TestStartPageCarriesTheCurrentZoom(t *testing.T) {
 	if got := target(); got != base {
 		t.Fatalf("where the web view zooms: %s, want %s", got, base)
 	}
-	page.zoom = app.currentZoom
+	page.zoom = func() float64 { return app.pageZoom(app.currentZoom()) }
 	for _, tc := range []struct{ click, want string }{
-		{"", base + "#desktop-zoom=1.3"},
-		{"Zoom In", base + "#desktop-zoom=1.4"},
-		// 100% is sent too, so it replaces what the page remembers.
-		{"Reset Zoom", base + "#desktop-zoom=1"},
+		// 1 is sent too, so it replaces what the page remembers.
+		{"", base + "#desktop-zoom=1"},
+		{"Zoom Out", base + "#desktop-zoom=0.9375"},
+		{"Reset Zoom", base + "#desktop-zoom=0.625"},
+		{"Zoom Out", base + "#desktop-zoom=0.5625"},
 	} {
 		if tc.click != "" {
 			app.click(tc.click)
@@ -194,11 +197,16 @@ func TestStartPageCarriesTheCurrentZoom(t *testing.T) {
 			t.Errorf("after %q: %s, want %s", tc.click, got, tc.want)
 		}
 	}
+
+	restarted := startZoomApp(t, path)
+	if restarted.startZoom != 90 || restarted.pageZoom(restarted.currentZoom()) != 1 {
+		t.Errorf("after a restart: web view at %d%%, page at %v, want 90%% and 1", restarted.startZoom, restarted.pageZoom(restarted.currentZoom()))
+	}
 }
 
 func TestPageListensForTheZoomDesktopSends(t *testing.T) {
-	if got, want := zoomScript(120), "window.dispatchEvent(new CustomEvent('radar:desktop-zoom',{detail:1.2}))"; got != want {
-		t.Errorf("zoomScript(120) = %s, want %s", got, want)
+	if got, want := zoomScript(1.2), "window.dispatchEvent(new CustomEvent('radar:desktop-zoom',{detail:1.2}))"; got != want {
+		t.Errorf("zoomScript(1.2) = %s, want %s", got, want)
 	}
 	page, err := os.ReadFile("../../web/src/utils/desktop-zoom.ts")
 	if err != nil {

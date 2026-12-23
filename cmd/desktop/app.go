@@ -43,6 +43,7 @@ type DesktopApp struct {
 	// Zoom (zoom.go), as a percentage.
 	zoomMu    sync.Mutex
 	zoom      int
+	startZoom int
 	zoomPath  string
 	applyZoom func(percent int)
 
@@ -60,6 +61,7 @@ func NewDesktopApp(srv *server.Server, timelineStoreCfg timeline.StoreConfig) *D
 		srv:              srv,
 		timelineStoreCfg: timelineStoreCfg,
 		zoom:             defaultZoom,
+		startZoom:        defaultZoom,
 	}
 	a.applyZoom = a.setWebViewZoom
 	a.setWindowTitle = func(title string) {
