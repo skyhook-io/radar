@@ -55,25 +55,31 @@ export function kedaCheckFailed(resource: any): boolean {
 /** The values KEDA (Go's strconv.ParseBool) reads as false. It counts anything it can't parse as true. */
 const FALSE_VALUES = new Set(['0', 'f', 'F', 'false', 'False', 'FALSE'])
 
+/** The pause annotations in effect. KEDA scales freely again only once all of them are gone. */
+export function kedaPauseAnnotations(resource: any): string[] {
+  const annotations: Record<string, string> = resource?.metadata?.annotations ?? {}
+  const keys = resource?.kind === 'ScaledObject'
+    ? [KEDA_PAUSED_ANNOTATION, KEDA_PAUSED_REPLICAS_ANNOTATION, KEDA_PAUSED_SCALE_IN_ANNOTATION, KEDA_PAUSED_SCALE_OUT_ANNOTATION]
+    : [KEDA_PAUSED_ANNOTATION]
+  // The count's key alone pauses, whatever its value, and wins over paused: "false".
+  return keys.filter((key) => key in annotations && (key === KEDA_PAUSED_REPLICAS_ANNOTATION || !FALSE_VALUES.has(annotations[key])))
+}
+
 export function getKedaPause(resource: any): KedaPause {
   const pause: KedaPause = { full: false, replicasUnreadable: false, replicasReported: false, scaleIn: false, scaleOut: false, reported: false, resumeRequested: false }
   if (!isApiGroup(resource?.apiVersion, 'keda.sh')) return pause
   if (resource.kind !== 'ScaledObject' && resource.kind !== 'ScaledJob') return pause
 
-  const annotations: Record<string, string> = resource.metadata?.annotations ?? {}
-  const isSet = (key: string) => key in annotations && !FALSE_VALUES.has(annotations[key])
-  pause.full = isSet(KEDA_PAUSED_ANNOTATION)
-  if (resource.kind === 'ScaledObject') {
-    // The key alone pauses, whatever its value, and wins over paused: "false".
-    if (KEDA_PAUSED_REPLICAS_ANNOTATION in annotations) {
-      pause.full = true
-      const raw = annotations[KEDA_PAUSED_REPLICAS_ANNOTATION]
-      const count = /^[+-]?\d+$/.test(raw) ? Number(raw) : NaN
-      if (count >= 0 && count <= 2147483647) pause.replicas = Math.abs(count)
-      else pause.replicasUnreadable = true
-    }
-    pause.scaleIn = isSet(KEDA_PAUSED_SCALE_IN_ANNOTATION)
-    pause.scaleOut = isSet(KEDA_PAUSED_SCALE_OUT_ANNOTATION)
+  const inEffect = kedaPauseAnnotations(resource)
+  const holdsCount = inEffect.includes(KEDA_PAUSED_REPLICAS_ANNOTATION)
+  pause.full = holdsCount || inEffect.includes(KEDA_PAUSED_ANNOTATION)
+  pause.scaleIn = inEffect.includes(KEDA_PAUSED_SCALE_IN_ANNOTATION)
+  pause.scaleOut = inEffect.includes(KEDA_PAUSED_SCALE_OUT_ANNOTATION)
+  if (holdsCount) {
+    const raw = resource.metadata.annotations[KEDA_PAUSED_REPLICAS_ANNOTATION]
+    const count = /^[+-]?\d+$/.test(raw) ? Number(raw) : NaN
+    if (count >= 0 && count <= 2147483647) pause.replicas = Math.abs(count)
+    else pause.replicasUnreadable = true
   }
 
   // KEDA sets the same Paused=True for a full and a one-way pause.

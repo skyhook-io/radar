@@ -92,10 +92,11 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
           <Property label="Generated HPA" value={(() => {
             const hpaName = getScaledObjectHpaName(data)
             if (hpaName && hpaName !== '-') {
-              // KEDA keeps status.hpaName after deleting the HPA, but some
-              // versions keep the HPA to hold a set count.
-              if (kedaScalingStopped(data) || getKedaPause(data).resumeRequested) return `${hpaName} (may be deleted while paused)`
-              return <ResourceLink name={hpaName} kind="horizontalpodautoscalers" namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />
+              // KEDA keeps status.hpaName after deleting the HPA, and its status
+              // doesn't say whether the HPA still exists.
+              const note = getKedaPause(data).resumeRequested ? ' (may not be recreated yet)'
+                : kedaScalingStopped(data) ? ' (usually deleted during a pause)' : ''
+              return <><ResourceLink name={hpaName} kind="horizontalpodautoscalers" namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />{note}</>
             }
             return hpaName
           })()} />

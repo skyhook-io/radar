@@ -80,26 +80,37 @@ describe('KEDA conditions', () => {
 
 describe('KEDA pause notice', () => {
   it.each([
-    ['kept', scaler({ paused: 'true' }, PAUSED), 'Autoscaling paused<', 'The replica count stays as it is'],
+    ['kept', scaler({ paused: 'true' }, PAUSED), 'Autoscaling paused<', 'its replica count stays as it is'],
     ['held', scaler({ 'paused-replicas': '3' }, PAUSED, { count: 3 }), 'Autoscaling paused at 3 replicas', 'whatever the load'],
-    ['held at 0', scaler({ 'paused-replicas': '0' }, PAUSED, { count: 0 }), 'Autoscaling paused at 0 replicas', 'KEDA scaled this workload to 0'],
+    ['held at 0', scaler({ 'paused-replicas': '0' }, PAUSED, { count: 0 }), 'Autoscaling paused at 0 replicas', "Triggers can't start Pods"],
     ['not confirmed', scaler({ paused: 'true' }, RUNNING), 'Pause requested<', 'may still be scaling'],
     ['count not confirmed', scaler({ 'paused-replicas': '5' }, RUNNING), 'Pause requested at 5 replicas', 'may still be scaling'],
-    ['paused, new count not confirmed', scaler({ 'paused-replicas': '5' }, PAUSED, { count: 3 }), 'Autoscaling paused<', "hasn't confirmed the 5 replicas requested"],
-    ['paused, count never recorded', scaler({ 'paused-replicas': '1' }, PAUSED), 'Autoscaling paused<', "hasn't confirmed the 1 replica requested"],
-    ['unreadable count', scaler({ 'paused-replicas': 'three' }, { ...PAUSED, Ready: 'False' }), "KEDA can't read the paused replica count", "KEDA doesn't scale the workload while it is set."],
+    ['paused, count never recorded', scaler({ 'paused-replicas': '1' }, PAUSED), 'Autoscaling paused, 1 replica requested', "hasn't recorded the requested count"],
+    ['unreadable count', scaler({ 'paused-replicas': 'three' }, { ...PAUSED, Ready: 'False' }), "KEDA can't read the paused replica count", 'is &quot;three&quot;, but it must be a whole number, 0 or more. Scaling is paused'],
     ['unreadable count KEDA has not acted on', scaler({ 'paused-replicas': 'three' }, RUNNING), "KEDA can't read the paused replica count", 'so it may still be scaling'],
-    ['pause failed', scaler({ paused: 'true' }, { ...PAUSED, Ready: 'False' }), 'Pause requested<', "KEDA's last check failed"],
+    ['pause failed', scaler({ paused: 'true' }, { ...PAUSED, Ready: 'False' }), 'Pause requested<', "KEDA's last check failed, so the pause may not be in effect. The Ready condition has the reason. To resume, remove"],
+    ['resume failed', scaler({}, { ...PAUSED, Ready: 'False' }), 'Resume requested<', "KEDA's last check failed, so the resume may not be in effect. The Ready condition has the reason."],
+    ['one-way not confirmed', scaler({ 'paused-scale-in': 'true' }, RUNNING), 'Pause requested<', 'may still scale both ways'],
     ['scale-in', scaler({ 'paused-scale-in': 'true' }, PAUSED), 'Scale-in paused', "won't remove them"],
-    ['scale-out', scaler({ 'paused-scale-out': 'true' }, PAUSED), 'Scale-out paused', "won't add them"],
-    ['both directions', scaler({ 'paused-scale-in': 'true', 'paused-scale-out': 'true' }, PAUSED), 'Scale-in and scale-out paused', 'neither adds nor removes'],
-    ['resumed', scaler({}, PAUSED), 'Resume requested', 'may not be scaling'],
+    ['scale-out', scaler({ 'paused-scale-out': 'true' }, PAUSED), 'Scale-out paused', "won't add them in response to load. It can still raise the workload to its minimum."],
+    ['both directions', scaler({ 'paused-scale-in': 'true', 'paused-scale-out': 'true' }, PAUSED), 'Scale-in/out paused', 'neither adds nor removes replicas in response to load'],
+    ['resumed', scaler({}, PAUSED), 'Resume requested', 'may not be scaling. No annotation pauses scaling any more.'],
+    ['paused=false on an old KEDA', scaler({ paused: 'false' }, PAUSED), 'Resume requested', 'so remove it.'],
     ['job paused', scaler({ paused: 'true' }, PAUSED, { kind: 'ScaledJob' }), 'Paused<', 'Jobs already running continue'],
     ['job not confirmed', scaler({ paused: 'true' }, RUNNING, { kind: 'ScaledJob' }), 'Pause requested<', 'may still start Jobs'],
     ['job resumed', scaler({}, PAUSED, { kind: 'ScaledJob' }), 'Resume requested', 'may not start Jobs'],
   ])('%s', (_name, data, title, message) => {
     expect(notice(data)).toContain(title)
     expect(notice(data)).toContain(message)
+  })
+
+  it.each([
+    [{ paused: 'true' }, 'remove the autoscaling.keda.sh/paused annotation.'],
+    [{ paused: 'false', 'paused-replicas': '3' }, 'remove the autoscaling.keda.sh/paused-replicas annotation.'],
+    [{ paused: 'true', 'paused-replicas': '3' }, 'remove the autoscaling.keda.sh/paused and autoscaling.keda.sh/paused-replicas annotations.'],
+    [{ paused: 'true', 'paused-scale-in': 'true', 'paused-scale-out': 'true' }, 'remove the autoscaling.keda.sh/paused, autoscaling.keda.sh/paused-scale-in and autoscaling.keda.sh/paused-scale-out annotations.'],
+  ])('names every annotation to remove for %j', (annotations, message) => {
+    expect(notice(scaler(annotations as Record<string, string>, PAUSED, { count: 3 }))).toContain(message)
   })
 
   it('points at the operator whenever KEDA has not confirmed a change', () => {
@@ -110,7 +121,7 @@ describe('KEDA pause notice', () => {
       scaler({}, PAUSED),
       scaler({ paused: 'true' }, RUNNING, { kind: 'ScaledJob' }),
       scaler({}, PAUSED, { kind: 'ScaledJob' }),
-    ]) expect(notice(data)).toContain('check that the KEDA operator is running')
+    ]) expect(notice(data)).toContain('check that the KEDA operator')
   })
 
   it('renders nothing without a pause', () => {
@@ -120,22 +131,21 @@ describe('KEDA pause notice', () => {
 })
 
 describe('Generated HPA', () => {
-  const html = (data: any) => renderToStaticMarkup(<KedaScaledObjectRenderer data={data} />)
+  const html = (data: any) => renderToStaticMarkup(<KedaScaledObjectRenderer data={data} onNavigate={() => {}} />)
   const hpaName = 'keda-hpa-worker'
 
-  it('does not link to an HPA that a pause may have deleted', () => {
-    for (const data of [
-      scaler({ paused: 'true' }, PAUSED, { hpaName }),
-      scaler({ 'paused-replicas': '3' }, PAUSED, { hpaName, count: 3 }),
-      scaler({ paused: 'true' }, { ...PAUSED, Ready: 'False' }, { hpaName }),
-      scaler({}, PAUSED, { hpaName }),
-    ]) expect(html(data)).toContain('keda-hpa-worker (may be deleted while paused)')
+  it('says when the linked HPA may be gone', () => {
+    const paused = 'keda-hpa-worker</button> (usually deleted during a pause)'
+    expect(html(scaler({ paused: 'true' }, PAUSED, { hpaName }))).toContain(paused)
+    expect(html(scaler({ 'paused-replicas': '3' }, PAUSED, { hpaName, count: 3 }))).toContain(paused)
+    expect(html(scaler({ paused: 'true' }, { ...PAUSED, Ready: 'False' }, { hpaName }))).toContain(paused)
+    expect(html(scaler({}, PAUSED, { hpaName }))).toContain('keda-hpa-worker</button> (may not be recreated yet)')
   })
 
   it('keeps the plain name while the HPA still works', () => {
     for (const data of [scaler({}, RUNNING, { hpaName }), scaler({ paused: 'true' }, RUNNING, { hpaName }), scaler({ 'paused-scale-in': 'true' }, PAUSED, { hpaName })]) {
       expect(html(data)).toContain(hpaName)
-      expect(html(data)).not.toContain(`${hpaName} (`)
+      expect(html(data)).not.toMatch(/deleted during a pause|recreated yet/)
     }
   })
 })
