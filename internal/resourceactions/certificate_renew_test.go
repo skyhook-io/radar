@@ -394,7 +394,7 @@ func TestCertificateRenewConfirmsStored(t *testing.T) {
 func TestCertificateRenewWarnings(t *testing.T) {
 	const (
 		limits     = "Public certificate authorities limit how often they issue for the same names."
-		leLimits   = " Let's Encrypt allows 5 certificates for the same set of names in 7 days and 5 failed checks per name in an hour."
+		leLimits   = " Let's Encrypt allows 5 certificates for the same set of names in 7 days and 5 failed checks per name and account in an hour."
 		cantCancel = "and Radar can't cancel a requested renewal."
 	)
 	clusterIssuer := func(spec, _ map[string]any) {

@@ -68,8 +68,10 @@ it.each([
   ['a Certificate opened without its group', { group: '' }, 15_000],
   ['the YAML view', { initialTab: 'yaml' }, undefined],
   ['a hidden drawer layer', { active: false }, undefined],
-  ['a custom resource of the same name', { group: 'networking.internal.knative.dev' }, undefined],
-] as const)('re-reads %s only while cert-manager issues it', (_, props, whileIssuing) => {
+  ['the full page', { expanded: true }, 15_000],
+  ['the Timeline tab', { expanded: true, tab: 'timeline' }, 15_000],
+  ['the YAML tab', { expanded: true, tab: 'yaml' }, undefined],
+] as const)('re-reads %s only while cert-manager issues it', (_, { tab, ...props }: { tab?: string; [prop: string]: unknown }, whileIssuing) => {
   const client = new QueryClient()
   const hook = vi.spyOn(api, 'useResourceWithRelationships')
   const certificate = (issuing: string) => ({ apiVersion: 'cert-manager.io/v1', kind: 'Certificate', status: { conditions: [{ type: 'Ready', status: 'True' }, { type: 'Issuing', status: issuing }] } })
@@ -77,7 +79,7 @@ it.each([
     renderToString(
       <QueryClientProvider client={client}>
         <ToastProvider><DockProvider>
-          <MemoryRouter>
+          <MemoryRouter initialEntries={[tab ? `/?tab=${tab}` : '/']}>
             <WorkloadView kind="certificates" group="cert-manager.io" namespace="shop" name="web-tls" expanded={false} onBack={() => {}} {...props} />
           </MemoryRouter>
         </DockProvider></ToastProvider>
@@ -87,6 +89,7 @@ it.each([
     const at = (resource: unknown) => (typeof interval === 'function' ? interval(resource) : interval)
     expect(at(certificate('True'))).toBe(whileIssuing)
     expect(at(certificate('False'))).toBeUndefined()
+    expect(at({ ...certificate('True'), apiVersion: 'example.com/v1' })).toBeUndefined()
     expect(at({ apiVersion: 'cert-manager.io/v1', kind: 'Certificate' })).toBeUndefined()
   } finally {
     hook.mockRestore()

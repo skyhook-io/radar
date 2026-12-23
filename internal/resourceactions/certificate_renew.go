@@ -276,7 +276,7 @@ func acmeRateLimitWarning(issuerDesc string, acme map[string]any) string {
 	}
 	message += " Public certificate authorities limit how often they issue for the same names."
 	if host == letsEncryptProductionHost {
-		message += " Let's Encrypt allows 5 certificates for the same set of names in 7 days and 5 failed checks per name in an hour."
+		message += " Let's Encrypt allows 5 certificates for the same set of names in 7 days and 5 failed checks per name and account in an hour."
 	}
 	return message
 }

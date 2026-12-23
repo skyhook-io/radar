@@ -46,6 +46,7 @@ import {
   setImageSelectionKey,
   gitOpsWriteEvidencePaths,
   isRadarAccessReason,
+  isApiGroup,
   isCertificateIssuing,
   type AccessReason,
   offeredWorkloadWrites,
@@ -377,7 +378,8 @@ interface ImageTargetOwnershipContext {
   response: ResourceWithRelationships<Record<string, unknown>>
 }
 
-const issuingCertificateInterval = (cert: any) => (isCertificateIssuing(cert) ? 15_000 : undefined)
+const issuingCertificateInterval = (cert: any) =>
+  isApiGroup(cert.apiVersion, 'cert-manager.io') && isCertificateIssuing(cert) ? 15_000 : undefined
 
 // rolloutActionAccess is the capabilities endpoint's verdict for the actions
 // that may write the Rollout's workloadRef target rather than the Rollout.
@@ -771,8 +773,8 @@ export function WorkloadView({
         ? 'yaml'
         : 'overview'
   const overviewVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
+  const yamlVisible = expanded ? migratedTab === 'yaml' : drawerView === 'yaml'
   const showsHPA = (apiKind === 'horizontalpodautoscalers' || apiKind === 'hpas') && (!rest.group || rest.group === 'autoscaling')
-  const showsCertificate = apiKind === 'certificates' && (!rest.group || rest.group === 'cert-manager.io')
 
   // Fetch resource with relationships
   const {
@@ -787,10 +789,11 @@ export function WorkloadView({
     // sends no event for the HPA. The controller itself checks every 15s. Not
     // in the YAML view, where new text would close a search.
     // A Certificate being issued ends its attempt on its own, and someone who
-    // may read it but not list its kind gets no event for that.
-    refetchInterval: !overviewVisible || rest.active === false
+    // may read it but not list its kind gets no event for that. The header
+    // shows the attempt on every tab.
+    refetchInterval: rest.active === false
       ? undefined
-      : showsHPA ? 15_000 : showsCertificate ? issuingCertificateInterval : undefined,
+      : showsHPA && overviewVisible ? 15_000 : apiKind === 'certificates' && !yamlVisible ? issuingCertificateInterval : undefined,
   })
   const resource = resourceResponse?.resource
   const relationships = resourceResponse?.relationships
