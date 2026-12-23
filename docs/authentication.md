@@ -229,7 +229,8 @@ The chart's default values don't give them to Radar's ServiceAccount; binding
 them, or `rbac.helm: true`, does, and a kubeconfig identity may already have
 them. Everyone who reaches Radar can then start a debug container, with the
 Automatic or Restricted profile only: Radar refuses General here, since in a Pod
-with `hostPID` it reaches the node. `--disable-exec` turns Pod Debug off.
+with `hostPID` it reaches the node. Node debug still does where Radar's identity
+may create Pods. `--disable-exec` turns both off.
 
 **Before turning sign-in off**, or disconnecting a release from Radar Cloud,
 check two Helm values. With sign-in and Radar Cloud off, everyone who reaches
