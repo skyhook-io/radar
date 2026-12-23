@@ -1198,7 +1198,12 @@ Always granted (required for basic functionality):
 
 Upgrade impact also gets list-only access to CSIStorageCapacities, FlowSchemas, PriorityLevelConfigurations, and PodSecurityPolicies on clusters where those kinds are served. These reads inspect source-manifest evidence and do not add the kinds to Radar's resource browser.
 
-When Radar reads a VolumeAttachment, it hides the values in `status.attachmentMetadata`, because some storage drivers put a connection password there. Radar 1.24.2 and older don't hide them. That matters for an `image.tag` pinned to such a version, and during the upgrade to this chart: the old Pod can run with the new permission until the new Pod is ready. Radar Cloud's default roles don't include `volumeattachments`, because that grant would let a person read the values with `kubectl`; the optional `radar-helm` role (`rbac.helm: true`) does include it.
+Lists, pages, search and AI reads of VolumeAttachments hide the values in `status.attachmentMetadata`, because some storage drivers put a connection password there. They can still be seen in these cases:
+
+- With `rbac.helm: true` and `auth.mode: none`, reviewing or saving YAML, an AI tool's apply or patch, and a chart template's `lookup` can return them. Everyone who can open that Radar can already read every Secret. With sign-in, these use the person's own Kubernetes permission.
+- Radar 1.24.2 and older don't hide them. That matters for an `image.tag` pinned to such a version, and during the upgrade to this chart: an old Pod can have the new permission until it has stopped.
+
+Radar Cloud's default roles don't include `volumeattachments`, because that grant would let a person read the values with `kubectl`; the optional `radar-helm` role (`rbac.helm: true`) does include it.
 
 ### Privileged Permissions (Opt-in)
 
