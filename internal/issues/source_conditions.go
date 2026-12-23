@@ -194,7 +194,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			if gvr.Group == strimziGroup && strimziReportsNotReady(kind) {
 				found := StrimziNotReadyIssues(gvr, u)
 				out = append(out, found...)
-				if len(found) > 0 || kind != "KafkaTopic" {
+				if len(found) > 0 {
 					continue
 				}
 			}

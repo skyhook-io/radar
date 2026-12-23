@@ -43,3 +43,21 @@ func TestGenericStatusVectorsSummarizeTheSameState(t *testing.T) {
 		})
 	}
 }
+
+func TestGenericSummaryReadsV1Beta2Readiness(t *testing.T) {
+	ready := func(status, reason string) []any {
+		return []any{map[string]any{"type": "Ready", "status": status, "reason": reason}}
+	}
+	for name, tc := range map[string]struct {
+		status map[string]any
+		want   string
+	}{
+		"nested failure beside a stale top-level success": {map[string]any{"conditions": ready("True", ""), "v1beta2": map[string]any{"conditions": ready("False", "NodeLost")}}, "NodeLost"},
+		"nested success alone":                            {map[string]any{"v1beta2": map[string]any{"conditions": ready("True", "")}}, "Ready"},
+	} {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "example.test/v1", "kind": "Widget", "metadata": map[string]any{"name": "w"}, "status": tc.status}}
+		if got := MinifyUnstructured(u, LevelSummary).(*ResourceSummary); got.Status != tc.want || got.Issue != "" {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}

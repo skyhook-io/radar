@@ -717,7 +717,10 @@ func genericCRDConditionStatus(obj *unstructured.Unstructured) string {
 		if conditions.IsCompletedReadiness(obj, condType, cond.Reason) {
 			return ""
 		}
-		return extractReadyCondition(obj)
+		if cond.Status == "True" {
+			return condType
+		}
+		return failingText(condType, "False", cond.Reason)
 	}
 	return ""
 }

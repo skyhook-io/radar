@@ -94,10 +94,14 @@ var completedReasons = map[string]bool{
 	"GuestNotRunning": true, "PodTerminating": true, "PodNotExists": true,
 }
 
+// pausedGateMessage is what kubelet records, and KubeVirt copies to the VM, when
+// the pause is the only readiness gate that fails.
+const pausedGateMessage = `the status of pod readiness gate "kubevirt.io/virtual-machine-unpaused" is not "True", but False`
+
 // IsSuspended reports whether someone asked for the object to stop, so not
-// being ready is expected. KubeVirt records a user's pause as a condition that
-// fails the pod's readiness gate. Kubernetes gives that reason only when every
-// container is ready; any other reason may be a real problem, so it stays visible.
+// being ready is expected. A paused KubeVirt VM counts only while the pause alone
+// explains why it isn't ready: a second failing gate or a container that isn't
+// ready may be a real problem, so it stays visible.
 func IsSuspended(obj *unstructured.Unstructured) bool {
 	if obj == nil {
 		return false
@@ -107,7 +111,8 @@ func IsSuspended(obj *unstructured.Unstructured) bool {
 	}
 	paused, _ := Find(obj, "Paused")
 	ready, _ := Find(obj, "Ready")
-	return paused.Status == "True" && paused.Reason == "PausedByUser" && ready.Reason == "ReadinessGatesNotReady"
+	return paused.Status == "True" && paused.Reason == "PausedByUser" &&
+		ready.Status == "False" && ready.Message == pausedGateMessage
 }
 
 // IsCompletedReadiness reports whether a False readiness condition is the

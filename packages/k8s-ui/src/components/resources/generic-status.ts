@@ -123,10 +123,14 @@ function findCondition(conditions: any[], type: string): any {
   return conditions.find((c: any) => c?.type === type)
 }
 
+// Kubelet's message when the pause is the only readiness gate that fails.
+const PAUSED_GATE_MESSAGE = 'the status of pod readiness gate "kubevirt.io/virtual-machine-unpaused" is not "True", but False'
+
 function getFailingStatus(resource: any, conditions: any[], phase: string): GenericStatus | null {
   const paused = findCondition(conditions, 'Paused')
   const userPause = paused?.status === 'True' && paused.reason === 'PausedByUser'
-  const pausedByUser = userPause && findCondition(conditions, 'Ready')?.reason === 'ReadinessGatesNotReady'
+  const ready = findCondition(conditions, 'Ready')
+  const pausedByUser = userPause && ready?.status === 'False' && ready.message === PAUSED_GATE_MESSAGE
   // On a paused Crossplane object, spec.suspend belongs to what it composes.
   const suspended = pausedByUser || (resource?.spec?.suspend === true && !isCrossplanePaused(resource))
   let healthySignal = HEALTHY_PHASES.has(phase)
@@ -139,8 +143,8 @@ function getFailingStatus(resource: any, conditions: any[], phase: string): Gene
     const why = conditionReason(cond) ?? ''
     if ((type === 'Ready' || type === 'Available') && FINISHED_PHASES.has(phase) && COMPLETED_REASONS.has(why)) continue
     const failing = { text: pausedByUser ? 'Paused' : why || `Not ${type}`, reason: conditionMessage(cond) }
-    // The pause or a broken container can cause this one, so name both.
-    if (userPause && why === 'ContainersNotReady') failing.text = `Paused, ${why}`
+    // The pause or a real problem can cause these, so name both.
+    if (userPause && !pausedByUser && (why === 'ContainersNotReady' || why === 'ReadinessGatesNotReady')) failing.text = `Paused, ${why}`
     if (suspended) return { ...failing, tone: 'neutral' }
     if (!IN_PROGRESS_REASONS.has(why)) return { ...failing, tone: healthySignal ? 'degraded' : 'unhealthy' }
     inProgress ??= { ...failing, tone: 'degraded' }
