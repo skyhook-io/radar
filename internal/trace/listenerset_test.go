@@ -159,16 +159,29 @@ func TestRouteTraceDoesNotNameHiddenParents(t *testing.T) {
 }
 
 func TestGatewayTraceListsRoutesOfItsListenerSets(t *testing.T) {
+	gateway := map[string]any{"name": "front-door", "namespace": "infra"}
 	objs := []runtime.Object{
 		gatewayAllowing("All"), listenerSetObject("extra", "True"), listenerSetObject("refused", "False"),
 		routeWithParents("web", throughSet("extra")), routeWithParents("lost", throughSet("refused")),
+		routeWithParents("own", gateway), routeWithParents("own-and-set", gateway, throughSet("extra")),
 	}
 	tr := listenerSetTrace(t, nil, "Gateway", "infra", "front-door", objs...)
-	if len(tr.Downstream) != 2 || tr.Downstream[1].Resource.Name != "web" {
+	if len(tr.Downstream) != 4 {
 		t.Fatalf("downstream = %+v", tr.Downstream)
 	}
-	if f := findingByCode(tr.Downstream[1].Findings, "route:via-listenerset"); f == nil || !strings.Contains(f.Message, "team/extra") {
-		t.Errorf("route findings = %+v", tr.Downstream[1].Findings)
+	for i, want := range []struct {
+		name         string
+		via, onlyVia bool
+	}{{"own", false, false}, {"own-and-set", true, false}, {"web", true, true}} {
+		h := tr.Downstream[i+1]
+		message := ""
+		if f := findingByCode(h.Findings, "route:via-listenerset"); f != nil {
+			message = f.Message
+		}
+		if h.Resource.Name != want.name || strings.Contains(message, "team/extra") != want.via ||
+			strings.Contains(message, "tests only the Gateway's own listeners") != want.onlyVia {
+			t.Errorf("route %d = %s %q, want %+v", i+1, h.Resource.Name, message, want)
+		}
 	}
 	if f := findingByCode(tr.Downstream[0].Findings, "gateway:listenersets-not-attached"); f == nil || !strings.Contains(f.Message, "team/refused (Because)") {
 		t.Errorf("Gateway findings = %+v", tr.Downstream[0].Findings)
