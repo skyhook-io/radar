@@ -1706,7 +1706,7 @@ none containing your resources, logs or events. They go to Skyhook unless noted:
   release-only lookups when fetching release metadata.
   Radar Desktop offers a release only once its file for your platform is
   published. When the newest release has none, it reads Radar's public release
-  list from `api.github.com` to find the newest one that does, and an open
+  list from `api.github.com` to find the newest one that does, and a visible
   window checks again every hour. **Update Now** also reads the release from
   `api.github.com`, then downloads the file and its checksums from
   `github.com`. The update check falls back to `api.github.com` when
@@ -1748,8 +1748,9 @@ automatic release lookups and the in-cluster browser relay. Desktop's Help >
 Check for Updates remains available and makes one fresh lookup when clicked,
 including when automatic checks are disabled. It reports an available update,
 an up-to-date installation, a newer release that isn't available for desktop
-yet, or a lookup failure, and leaves the automatic-check setting unchanged. `DO_NOT_TRACK` does not
-change version checks; [usage stats](usage-stats.md) are controlled separately.
+yet, or a lookup failure, and leaves the automatic-check setting unchanged.
+`DO_NOT_TRACK` does not change version checks; [usage stats](usage-stats.md) are
+controlled separately.
 
 For Helm deployments, use the chart's existing environment-variable support:
 

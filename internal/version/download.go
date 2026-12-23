@@ -92,7 +92,7 @@ func newestDesktopRelease(ctx context.Context, latest *githubRelease) (*githubRe
 
 	var releases []githubRelease
 	if err := getGitHubJSON(ctx, githubListURL, &releases); err != nil {
-		return nil, fmt.Errorf("couldn't look up desktop releases: %w", err)
+		return nil, err
 	}
 	var best *githubRelease
 	var bestVersion *semver.Version
