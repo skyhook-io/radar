@@ -6827,7 +6827,7 @@ export function ResourcesView({
       + (markedHeadings.has(col.key) ? HEADER_MARK_PX : 0)
     const inputs: ColumnLayoutInput[] = columns.map(col => {
       const spec = columnSizingSpec(col)
-      const minWidth = getColumnMinWidth(col, extraColumnsByKey)
+      const minWidth = Math.max(getColumnMinWidth(col, extraColumnsByKey), markedHeadings.has(col.key) ? headerShrinkWidth(col) : 0)
       const isName = col.key === 'name'
       const floor = isName ? Math.max(NAME_MIN_PX, minWidth) : minWidth
       const content = contentWidths?.[col.key]

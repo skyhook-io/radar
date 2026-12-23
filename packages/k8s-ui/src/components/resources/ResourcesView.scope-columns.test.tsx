@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, expect, it, vi } from 'vitest'
-import { ResourcesView } from './ResourcesView'
+import { getColumnHeaderWidth, ResourcesView } from './ResourcesView'
 import { KeyboardShortcutProvider } from '../../hooks/useKeyboardShortcuts'
 import type { APIResource, NodePodSumCoverage } from '../../types'
 
@@ -167,6 +167,11 @@ it('gives a marked heading room for its mark', () => {
     render([], [node], nodes, { topNodeMetrics: [], nodeMetricsFailure: 'refused' })
     expect(headerMark('memory')).toBe('?')
     expect(headingWidth()).toBeGreaterThanOrEqual(plain + 20)
+    width.mockReturnValue(1040)
+    act(() => root!.unmount()); host!.remove(); root = undefined
+    renderNodes('lower_bound')
+    const requested = parseInt(host!.querySelectorAll<HTMLTableColElement>('colgroup col')[headerKeys().indexOf('cpuRequested')].style.width, 10)
+    expect(requested).toBeGreaterThanOrEqual(getColumnHeaderWidth({ key: 'cpuRequested', label: 'CPU requested' }) + 20)
   } finally {
     width.mockRestore()
   }
