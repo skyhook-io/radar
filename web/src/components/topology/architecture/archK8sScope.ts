@@ -141,7 +141,6 @@ export interface ComponentK8sAnatomy {
 
 const ROUTING_KIND_ORDER: Record<string, number> = {
   Gateway: 1,
-  ListenerSet: 1,
   Ingress: 2,
   HTTPRoute: 3,
   GRPCRoute: 4,
@@ -541,8 +540,7 @@ function formatAnatomySubtitle(kind: string, data: Record<string, unknown>): str
       const rules = typeof data.rulesCount === 'number' ? data.rulesCount : 0
       return rules > 0 ? `${rules} ${rules === 1 ? 'rule' : 'rules'}` : undefined
     }
-    case 'Gateway':
-    case 'ListenerSet': {
+    case 'Gateway': {
       const listeners = typeof data.listenerCount === 'number' ? data.listenerCount : 0
       return listeners > 0 ? `${listeners} ${listeners === 1 ? 'listener' : 'listeners'}` : undefined
     }

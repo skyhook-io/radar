@@ -466,18 +466,11 @@ entries:
     reason: "Operational configuration and status; full inline configuration is intentionally readable."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
   - group: "gateway.networking.k8s.io"
-    resources: ["gateways","grpcroutes","httproutes","referencegrants","tcproutes","tlsroutes","udproutes"]
+    resources: ["gateways","grpcroutes","httproutes","listenersets","referencegrants","tcproutes","tlsroutes","udproutes"]
     scope: Namespaced
     collection: "gatewayApi"
     decision: grant
     reason: "Operational configuration and status; full inline configuration is intentionally readable."
-    source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
-  - group: "gateway.networking.k8s.io"
-    resources: ["listenersets"]
-    scope: Namespaced
-    collection: "gatewayApi"
-    decision: withhold
-    reason: "Listener configuration, the same shape as the Gateway kind granted above, with no credential field; default grant pending review. Radar follows a route through a ListenerSet to its Gateway without adding caller grants."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
   - group: "helm.crossplane.io"
     resources: ["providerconfigs"]

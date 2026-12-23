@@ -801,7 +801,7 @@ export function formatKindName(kind: string): string {
   const names: Record<string, string> = {
     pods: 'Pod', deployments: 'Deployment', daemonsets: 'DaemonSet', statefulsets: 'StatefulSet',
     replicasets: 'ReplicaSet', services: 'Service', endpointslices: 'EndpointSlice', ingresses: 'Ingress',
-    gateways: 'Gateway', listenersets: 'ListenerSet', httproutes: 'HTTPRoute', grpcroutes: 'GRPCRoute',
+    gateways: 'Gateway', httproutes: 'HTTPRoute', grpcroutes: 'GRPCRoute',
     tcproutes: 'TCPRoute', tlsroutes: 'TLSRoute', udproutes: 'UDPRoute', configmaps: 'ConfigMap',
     secrets: 'Secret', jobs: 'Job', cronjobs: 'CronJob', hpas: 'HPA',
     horizontalpodautoscalers: 'HPA', nodes: 'Node', namespaces: 'Namespace',
@@ -1475,7 +1475,6 @@ function formatKindForRef(kind: string, group?: string): string {
     service: 'svc',
     ingress: 'ing',
     gateway: 'gw',
-    listenerset: 'ls',
     httproute: 'hr',
     grpcroute: 'grpc',
     tcproute: 'tcp',

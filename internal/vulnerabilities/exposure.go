@@ -139,8 +139,7 @@ type routeSources struct {
 	grants       []*unstructured.Unstructured
 	grantsUnread readreason.Code
 	// listenerSets are the ListenerSets; listenerSetsUnread says why they
-	// couldn't all be read, as grantsUnread does, and is KindUnknown when the
-	// cluster doesn't serve the kind.
+	// couldn't all be read, as grantsUnread does.
 	listenerSets       []*unstructured.Unstructured
 	listenerSetsUnread readreason.Code
 	// unchecked are the route kinds the cluster serves that Radar doesn't
@@ -224,7 +223,8 @@ func indexExposure(ctx context.Context, src routeSources, may func(group, kind, 
 		}
 		ls := listenerSets[ref.Namespace+"/"+ref.Name]
 		if ls == nil {
-			return false, cmp.Or(src.listenerSetsUnread, readreason.ObjectNotFound)
+			// Read in full, a ListenerSet that isn't there carries no traffic.
+			return false, src.listenerSetsUnread
 		}
 		gateway, ok := configrefs.ListenerSetGateway(ls)
 		if !ok {
@@ -242,15 +242,9 @@ func indexExposure(ctx context.Context, src routeSources, may func(group, kind, 
 		}
 		attached, unread := routeAttached(route, addressed, listenerSetReach)
 		if !attached {
-			// A backend with no Service that selects Pods exposes nothing either way.
-			visitForwardingBackends(route, func(namespace, name string) {
-				if services[namespace+"/"+name] == nil {
-					return
-				}
-				for _, code := range unread {
-					unknownIn("ListenerSet", code, namespace)
-				}
-			})
+			for _, code := range unread {
+				visitForwardingBackends(route, func(namespace, _ string) { unknownIn("ListenerSet", code, namespace) })
+			}
 			continue
 		}
 		r := Route{Via: route.GetKind(), Namespace: route.GetNamespace(), Name: route.GetName()}
@@ -683,10 +677,9 @@ func readExposure(ctx context.Context, cache *k8s.ResourceCache, dynamic *k8s.Dy
 	}
 	// ListenerSets matter only for a route that names one; where they can't be
 	// read, that is a gap then (indexExposure).
-	src.listenerSetsUnread = readreason.KindUnknown
 	if gvr, ok := discovery.GetGVRWithGroup("ListenerSet", configrefs.GatewayAPIGroup); ok {
 		items, gap := readGatewayKind(ctx, dynamic, gvr, "ListenerSet", nil)
-		src.listenerSets, src.listenerSetsUnread = items, ""
+		src.listenerSets = items
 		if gap != nil {
 			src.listenerSetsUnread = gap.Code
 		}

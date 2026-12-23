@@ -209,8 +209,6 @@ describe('vulnerabilities helpers', () => {
     expect(hidden).not.toContain("Radar couldn't read")
     expect(hidden).toContain('HTTPRoutes')
     expect(hidden).toContain('1 namespace')
-    const missing = exposureGapSentence([{ code: 'object_not_found', kinds: { count: 1, names: [{ kind: 'ListenerSet' }] }, namespaces: { count: 1, names: ['shop'] } }])
-    expect(missing).toBe("Some routes to workloads in 1 namespace name ListenerSets Radar can't find, so those workloads read Exposure unknown.")
   })
 })
 

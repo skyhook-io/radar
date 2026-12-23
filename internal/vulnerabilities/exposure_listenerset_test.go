@@ -81,21 +81,36 @@ func TestExposureThroughAListenerSet(t *testing.T) {
 	}
 }
 
-func TestAnUnknownListenerSetIsAGapNotAnUnexposedWorkload(t *testing.T) {
+// Read in full, a deleted ListenerSet carries no traffic, as a deleted Gateway
+// doesn't: nothing in the namespace reads unknown for it.
+func TestADeletedListenerSetLeavesNothingUnknown(t *testing.T) {
+	src := listenerSetSources("All", "True")
+	src.listenerSets = nil
+	src.services = append(src.services, service("shop", "orders", corev1.ServiceTypeClusterIP, map[string]string{"app": "orders"}))
+	x := mustIndex(src, nil, nil)
+	for _, app := range []string{"web", "orders"} {
+		if got := x.mustRoutes(appPod("shop", app)); got != nil {
+			t.Errorf("%s: routes = %v", app, got)
+		}
+	}
+	if exposureUnknownIn(&Exposure{Gaps: x.gaps()}, "shop") {
+		t.Errorf("gaps = %+v; want none", x.gaps())
+	}
+}
+
+func TestAnUnreadListenerSetIsAGapNotAnUnexposedWorkload(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		unread readreason.Code
-		want   readreason.Code
 	}{
-		{"missing", "", readreason.ObjectNotFound},
-		{"not loaded", readreason.KindSyncPending, readreason.KindSyncPending},
-		{"not served", readreason.KindUnknown, readreason.KindUnknown},
+		{"not loaded", readreason.KindSyncPending},
+		{"Radar can't list them", readreason.RadarForbidden},
 	} {
 		src := listenerSetSources("All", "True")
 		src.listenerSets, src.listenerSetsUnread = nil, tc.unread
 		x := mustIndex(src, nil, nil)
 		gaps := x.gaps()
-		if x.mustRoutes(appPod("shop", "web")) != nil || len(gaps) != 1 || gaps[0].Code != tc.want ||
+		if x.mustRoutes(appPod("shop", "web")) != nil || len(gaps) != 1 || gaps[0].Code != tc.unread ||
 			gaps[0].Kinds.Names[0].Kind != "ListenerSet" || !slices.Equal(gaps[0].Namespaces.Names, []string{"shop"}) {
 			t.Errorf("%s: gaps = %+v", tc.name, gaps)
 		}
@@ -125,17 +140,5 @@ func TestExposureDoesNotTellARestrictedCallerAboutAListenerSet(t *testing.T) {
 	noService := func(group, kind, ns string) bool { return kind != "ListenerSet" && kind != "Service" }
 	if gaps := mustIndex(src, noService, nil).gaps(); len(gaps) != 0 {
 		t.Fatalf("a namespace whose Services are hidden was named: %+v", gaps)
-	}
-}
-
-func TestMissingListenerSetIsNoGapWhereItsRouteReachesNoPods(t *testing.T) {
-	src := listenerSetSources("All", "True")
-	src.listenerSets = nil
-	if gaps := mustIndex(src, nil, nil).gaps(); len(gaps) != 1 {
-		t.Fatalf("a missing ListenerSet leaves its backend unknown, got %+v", gaps)
-	}
-	src.services = nil
-	if gaps := mustIndex(src, nil, nil).gaps(); len(gaps) != 0 {
-		t.Errorf("the backend Service doesn't exist, so nothing is unknown, got %+v", gaps)
 	}
 }
