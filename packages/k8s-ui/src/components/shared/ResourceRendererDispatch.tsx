@@ -5,6 +5,8 @@ import { StrimziConnectorRenderer } from '../resources/renderers/StrimziConnecto
 import { StrimziKafkaRenderer, StrimziKafkaNodePoolRenderer } from '../resources/renderers/StrimziKafkaRenderer'
 import { getVolumeSnapshotStatus, isVolumeSnapshot, isVolumeSnapshotContent, isVolumeSnapshotClass } from '../resources/resource-utils-volumesnapshot'
 import { VolumeSnapshotRenderer, VolumeSnapshotContentRenderer, VolumeSnapshotClassRenderer } from '../resources/renderers/VolumeSnapshotRenderers'
+import { getVolumeAttachmentStatus, isVolumeAttachment } from '../resources/resource-utils-volumeattachment'
+import { VolumeAttachmentRenderer } from '../resources/renderers/VolumeAttachmentRenderer'
 import { getMetalLBPoolStatus, getMetalLBConfigurationStateStatus, isMetalLBIPAddressPool, isMetalLBL2Advertisement, isMetalLBBGPAdvertisement, isMetalLBBGPPeer, isMetalLBConfigurationState } from '../resources/resource-utils-metallb'
 import { MetalLBIPAddressPoolRenderer, MetalLBL2AdvertisementRenderer, MetalLBBGPAdvertisementRenderer, MetalLBBGPPeerRenderer, MetalLBConfigurationStateRenderer } from '../resources/renderers/MetalLBRenderers'
 import { KagentAgentRenderer } from '../resources/renderers/KagentAgentRenderer'
@@ -601,6 +603,7 @@ const KNOWN_KINDS = new Set([
   'customresourcedefinitions',
   'kafkaconnectors', 'kafkas', 'kafkanodepools',
   'volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses',
+  'volumeattachments',
   'ipaddresspools', 'l2advertisements', 'bgpadvertisements', 'bgppeers', 'configurationstates',
   'agents',
   'opentelemetrycollectors', 'instrumentations',
@@ -913,6 +916,7 @@ export function ResourceRendererDispatch({
     kind === 'customresourcedefinitions' ||
     kind === 'kafkaconnectors' || kind === 'kafkas' || kind === 'kafkanodepools' ||
     ['volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses'].includes(kind) ||
+    kind === 'volumeattachments' ||
     ['ipaddresspools', 'l2advertisements', 'bgpadvertisements', 'bgppeers', 'configurationstates'].includes(kind) ||
     kind === 'agents' ||
     ['opentelemetrycollectors', 'instrumentations'].includes(kind) ||
@@ -950,6 +954,7 @@ export function ResourceRendererDispatch({
     (kind === 'volumesnapshots' && isVolumeSnapshot(data)) ||
     (kind === 'volumesnapshotcontents' && isVolumeSnapshotContent(data)) ||
     (kind === 'volumesnapshotclasses' && isVolumeSnapshotClass(data)) ||
+    (kind === 'volumeattachments' && isVolumeAttachment(data)) ||
     (kind === 'ipaddresspools' && isMetalLBIPAddressPool(data)) ||
     (kind === 'l2advertisements' && isMetalLBL2Advertisement(data)) ||
     (kind === 'bgpadvertisements' && isMetalLBBGPAdvertisement(data)) ||
@@ -1435,6 +1440,7 @@ export function ResourceRendererDispatch({
         {kind === 'volumesnapshots' && isVolumeSnapshot(data) && <VolumeSnapshotRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'volumesnapshotcontents' && isVolumeSnapshotContent(data) && <VolumeSnapshotContentRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'volumesnapshotclasses' && isVolumeSnapshotClass(data) && <VolumeSnapshotClassRenderer data={data} />}
+        {kind === 'volumeattachments' && isVolumeAttachment(data) && <VolumeAttachmentRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'ipaddresspools' && isMetalLBIPAddressPool(data) && <MetalLBIPAddressPoolRenderer data={data} />}
         {kind === 'l2advertisements' && isMetalLBL2Advertisement(data) && <MetalLBL2AdvertisementRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'bgpadvertisements' && isMetalLBBGPAdvertisement(data) && <MetalLBBGPAdvertisementRenderer data={data} onNavigate={onNavigate} />}
@@ -1514,6 +1520,7 @@ export function getResourceStatus(kind: string, data: any): { text: string; colo
   if (k === 'kafkaconnectors' && isApiGroup(data.apiVersion, 'kafka.strimzi.io')) return getStrimziConnectorStatus(data)
   if ((k === 'kafkas' && isStrimziKafka(data)) || (k === 'kafkanodepools' && isStrimziKafkaNodePool(data))) return getStrimziClusterStatus(data)
   if ((k === 'volumesnapshots' && isVolumeSnapshot(data)) || (k === 'volumesnapshotcontents' && isVolumeSnapshotContent(data))) return getVolumeSnapshotStatus(data)
+  if (k === 'volumeattachments' && isVolumeAttachment(data)) return getVolumeAttachmentStatus(data)
   // Native mutating admission policies and bindings expose only their declared configuration.
   if ((k === 'mutatingadmissionpolicies' || k === 'mutatingadmissionpolicybindings') && isApiGroup(data.apiVersion, 'admissionregistration.k8s.io')) return null
   // A class is configuration with no status of its own.

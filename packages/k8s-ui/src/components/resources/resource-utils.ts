@@ -2,6 +2,7 @@ import { getCRDColumnValue } from './resource-utils-crd'
 import { getStrimziConnectorColumnValue, getStrimziClusterColumnValue } from './resource-utils-strimzi'
 import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getVolumeSnapshotColumnValue } from './resource-utils-volumesnapshot'
+import { getVolumeAttachmentColumnValue } from './resource-utils-volumeattachment'
 import { getMetalLBColumnValue } from './resource-utils-metallb'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
 import { getK3sHelmChartColumnValue } from './resource-utils-k3s'
@@ -2484,6 +2485,8 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
   if (strimziClusterValue !== undefined) return strimziClusterValue
   const volumeSnapshotValue = getVolumeSnapshotColumnValue(resource, column)
   if (volumeSnapshotValue !== undefined) return volumeSnapshotValue
+  const volumeAttachmentValue = getVolumeAttachmentColumnValue(resource, column)
+  if (volumeAttachmentValue !== undefined) return volumeAttachmentValue
   const metalLBValue = getMetalLBColumnValue(resource, column)
   if (metalLBValue !== undefined) return metalLBValue
   const otelValue = getOpenTelemetryColumnValue(resource, column)

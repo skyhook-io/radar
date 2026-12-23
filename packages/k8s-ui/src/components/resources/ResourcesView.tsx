@@ -2,6 +2,7 @@ import { CRDVersionsCell } from './renderers/crd-cells'
 import { getCRDColumnValue } from './resource-utils-crd'
 import { getStrimziConnectorColumnValue, getStrimziClusterColumnValue } from './resource-utils-strimzi'
 import { getVolumeSnapshotColumnValue, getVolumeSnapshotSortValue } from './resource-utils-volumesnapshot'
+import { getVolumeAttachmentColumnValue, getVolumeAttachmentSearchFields, getVolumeAttachmentSortValue } from './resource-utils-volumeattachment'
 import { getMetalLBColumnValue, getMetalLBSortValue } from './resource-utils-metallb'
 import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
@@ -21,6 +22,7 @@ import { TableVirtuoso, type TableVirtuosoHandle } from 'react-virtuoso'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 import { usePhoneLayout } from '../../hooks/usePhoneLayout'
 import { CrossplaneDeleteNotice } from '../ui/CrossplaneOperationNotice'
+import { VolumeAttachmentDeleteNotice } from '../ui/VolumeAttachmentDeleteNotice'
 import { Badge } from '../ui/Badge'
 import { PaneLoader } from '../ui/PaneLoader'
 import { DialogPortal } from '../ui/DialogPortal'
@@ -338,6 +340,8 @@ export interface Column {
   sizing?: ColumnSizingMode
   /** A grow column's share of the room left over (default 1). */
   growWeight?: number
+  /** Sortable in this list only, for a key other lists use without sorting. */
+  sortable?: boolean
 }
 
 type BulkResourceItem = { kind: string; group?: string; namespace: string; name: string }
@@ -574,7 +578,7 @@ function HeaderLabel({ label, className }: { label: string; className?: string }
  * getSortValue even though their keys aren't in the built-in list.
  */
 export function isColumnSortable(col: Column, extras?: Map<string, ExtraColumn>): boolean {
-  return BUILTIN_SORTABLE_COLUMN_KEYS.has(col.key) || !!extras?.get(col.key)?.getSortValue
+  return !!col.sortable || BUILTIN_SORTABLE_COLUMN_KEYS.has(col.key) || !!extras?.get(col.key)?.getSortValue
 }
 
 export function getColumnMinWidth(col: Column, extras?: Map<string, ExtraColumn>): number {
@@ -1028,6 +1032,14 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'reclaimPolicy', label: 'Reclaim', width: 'w-20', tooltip: 'Default policy for volumes this class provisions — Delete removes the backing storage when the claim goes away; Retain leaves it for manual reclamation.' },
     { key: 'bindingMode', label: 'Binding Mode', width: 'w-36', tooltip: "When the volume is provisioned — WaitForFirstConsumer waits for a pod so the disk lands in the right zone; Immediate provisions before the pod's placement is known, which can leave the pod unschedulable." },
     { key: 'expansion', label: 'Expansion', width: 'w-24', tooltip: 'Whether volumes can be expanded after creation' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  volumeattachments: [
+    { key: 'name', label: 'Name' },
+    { key: 'status', label: 'Status', width: 'w-36', tooltip: 'What the storage driver last reported. Not attached yet is normal while a Pod starts. Attached, error: the volume counts as attached, but a later attach attempt failed. Attached doesn\'t mean the node is up.' },
+    { key: 'volume', label: 'Volume', width: 'w-48', sizing: 'fit', sortable: true },
+    { key: 'node', label: 'Node', width: 'w-48', sortable: true },
+    { key: 'attacher', label: 'Attacher', width: 'w-48', tooltip: 'The storage driver that attaches the volume.', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   certificaterequests: [
@@ -6098,6 +6110,8 @@ export function ResourcesView({
     }
     const volumeSnapshotValue = getVolumeSnapshotSortValue(resource, column)
     if (volumeSnapshotValue !== undefined) return volumeSnapshotValue
+    const volumeAttachmentValue = getVolumeAttachmentSortValue(resource, column)
+    if (volumeAttachmentValue !== undefined) return volumeAttachmentValue
     const metalLBValue = getMetalLBSortValue(resource, column)
     if (metalLBValue !== undefined) return metalLBValue
     const otelValue = getOpenTelemetryColumnValue(resource, column)
@@ -6290,7 +6304,8 @@ export function ResourcesView({
         const term = deferredSearchTerm.toLowerCase()
         result = result.filter((r: any) =>
           r.metadata?.name?.toLowerCase().includes(term) ||
-          r.metadata?.namespace?.toLowerCase().includes(term)
+          r.metadata?.namespace?.toLowerCase().includes(term) ||
+          getVolumeAttachmentSearchFields(r).some(field => field.toLowerCase().includes(term))
         )
       }
     }
@@ -8272,6 +8287,7 @@ export function ResourcesView({
       isClosable
     >
       <CrossplaneDeleteNotice resources={checkedItems} force={bulkForceDelete} />
+      <VolumeAttachmentDeleteNotice resources={checkedItems} force={bulkForceDelete} />
       <label className="flex items-center gap-2 text-sm text-theme-text-secondary">
         <input
           type="checkbox"
@@ -8742,6 +8758,11 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
   if (volumeSnapshotValue !== undefined) {
     if (column === 'status') return <GenericCell resource={resource} column={column} />
     return <span className="text-sm text-theme-text-secondary break-all">{volumeSnapshotValue || '-'}</span>
+  }
+  const volumeAttachmentValue = getVolumeAttachmentColumnValue(resource, column)
+  if (volumeAttachmentValue !== undefined) {
+    if (column === 'status') return <GenericCell resource={resource} column={column} />
+    return <TruncatedText text={volumeAttachmentValue || '-'} className="text-sm text-theme-text-secondary" />
   }
   const metalLBValue = getMetalLBColumnValue(resource, column)
   if (metalLBValue !== undefined) {

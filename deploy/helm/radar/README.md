@@ -1188,7 +1188,7 @@ Always granted (required for basic functionality):
 | Core (`""`) | pods, services, configmaps, events, namespaces, nodes, persistentvolumes, pvcs, serviceaccounts, podtemplates, endpoints, limitranges, resourcequotas |
 | `discovery.k8s.io` | endpointslices |
 | `policy` | poddisruptionbudgets |
-| `storage.k8s.io` | storageclasses |
+| `storage.k8s.io` | storageclasses, volumeattachments |
 | `apps` | deployments, daemonsets, statefulsets, replicasets, controllerrevisions |
 | `networking.k8s.io` | ingresses, networkpolicies |
 | `batch` | jobs, cronjobs |
@@ -1198,6 +1198,15 @@ Always granted (required for basic functionality):
 | `apiextensions.k8s.io` | customresourcedefinitions (for CRD discovery) |
 
 Upgrade impact also gets list-only access to CSIStorageCapacities, FlowSchemas, PriorityLevelConfigurations, and PodSecurityPolicies on clusters where those kinds are served. These reads inspect source-manifest evidence and do not add the kinds to Radar's resource browser.
+
+Some storage drivers put a connection password in a VolumeAttachment's `status.attachmentMetadata`. Radar's lists, pages, search and AI reads hide those values when Radar connects with its own ServiceAccount or through `remoteCluster.kubeconfigSecret` (`--remote-cluster`). A Radar started with a kubeconfig in any other way shows them, also in a Pod (for example with `--kubeconfig-dir` in `extraArgs`) or on a shared address. Where Radar hides them, they can still be seen in these cases:
+
+- Without sign-in or Radar Cloud, reviewing or saving YAML, an AI tool's apply or patch, and a chart template's `lookup` can return them. These work only if Radar's ServiceAccount may write attachments or, for `lookup`, Helm releases: with `rbac.helm: true`, where everyone who can open Radar can already read every Secret, or with write rules you added yourself. With sign-in or Radar Cloud, they use the person's own Kubernetes permission.
+- Radar 1.24.2 and older don't hide them. That matters for an `image.tag` pinned to such a version, and during the upgrade to this chart: an old Pod can have the new permission until it has stopped.
+- If your Prometheus collects `kube_volumeattachment_status_attachment_metadata` from kube-state-metrics, Radar's Prometheus queries can return them.
+- Anyone who can act as Radar's ServiceAccount can read them with `kubectl`. In Radar Cloud without `rbac.namespaces`, that includes owners and members by default (see Helm Write below).
+
+Radar Cloud's default roles don't include `volumeattachments`, because that grant would let everyone, viewers included, read the values with `kubectl`; the optional `radar-helm` role (`rbac.helm: true`) does include it.
 
 ### Privileged Permissions (Opt-in)
 
