@@ -449,18 +449,24 @@ func TestVeleroShortHostIsOnlyCalledAServiceWhenItIsOne(t *testing.T) {
 }
 
 func TestVeleroForwardPicksThePortVeleroUses(t *testing.T) {
-	for name, change := range map[string]func(*corev1.Service){
-		"UDP listed first": func(s *corev1.Service) {
+	for name, tc := range map[string]struct {
+		change func(*corev1.Service)
+		port   string
+	}{
+		"UDP listed first": {func(s *corev1.Service) {
 			s.Spec.Ports = append([]corev1.ServicePort{{Port: 9000, Protocol: corev1.ProtocolUDP, TargetPort: intstr.FromString("web")}}, s.Spec.Ports...)
-		},
-		"headless without ports": func(s *corev1.Service) { s.Spec.ClusterIP, s.Spec.Ports = corev1.ClusterIPNone, nil },
+		}, "9443"},
+		"headless without ports": {func(s *corev1.Service) { s.Spec.ClusterIP, s.Spec.Ports = corev1.ClusterIPNone, nil }, "9000"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cluster := forwardedCluster(veleroLogStore(t, nil))
-			cluster.services["store/minio"] = storeService("minio", change)
+			cluster.services["store/minio"] = storeService("minio", tc.change)
 			cluster.start(t)
 			if rec := readVeleroLog(t, Config{}); rec.Code != http.StatusOK {
 				t.Errorf("%d %s", rec.Code, rec.Body)
+			}
+			if got := cluster.tunnelPort.Load(); got != tc.port {
+				t.Errorf("tunnel to port %v, want %s", got, tc.port)
 			}
 			if got := strings.Join(cluster.reads(), ", "); name == "UDP listed first" && strings.Contains(got, "portforward store/console") {
 				t.Errorf("forwarded to the Pod behind the UDP port: %s", got)

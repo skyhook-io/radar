@@ -969,7 +969,8 @@ in [Settings → Agent Substrate](#agent-substrate-connection).
 
 On a Radar only you can reach, Velero downloads (a run's messages, contents, log and
 volumes) go through a port-forward first when the download link names a Service in the
-cluster, one for each read, and then try the address directly. With port-forwarding off,
+cluster (a short name only if your machine cannot resolve it), one for each read, and
+then try the address directly. With port-forwarding off,
 only the direct attempt is made; if that cannot reach the store, set `publicUrl` on the
 storage location (Velero's AWS plugin only; the Azure and GCP plugins refuse it). See
 [Reaching the object store](velero.md#reaching-the-object-store).

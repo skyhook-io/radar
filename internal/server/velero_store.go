@@ -118,9 +118,9 @@ func (e *veleroForwardBlocked) Error() string {
 func (e *veleroForwardBlocked) Unwrap() error { return e.direct }
 
 // forwardToVeleroStore opens a port-forward to the Service a link's host
-// names. Both results are nil when the host names no Service Radar would
-// forward to. With authentication on, Radar's identity, which opens the
-// tunnel, is not the caller's.
+// names. Both results are nil when Radar would not forward to that host, or
+// when ctx was cancelled. With authentication on, Radar's identity, which
+// opens the tunnel, is not the caller's.
 func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection, veleroNamespace, rawURL string) (*portforward.Handle, *veleroForwardBlocked) {
 	if !s.veleroPrivateListener() || s.authConfig.Enabled() {
 		return nil, nil
@@ -133,12 +133,12 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 	if !ok {
 		return nil, nil
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, portforward.EstablishTimeout)
-	defer cancel()
 	if !target.serviceOnly && veleroHostResolves(ctx, link.Hostname()) {
 		return nil, nil
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, portforward.EstablishTimeout)
+	defer cancel()
 	failed := func(err error) *veleroForwardBlocked {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil
@@ -164,7 +164,7 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 	client := conn.ClientInterface()
 	svc, err := client.CoreV1().Services(target.namespace).Get(ctx, target.name, metav1.GetOptions{})
 	if err != nil && !target.serviceOnly {
-		if !apierrors.IsNotFound(err) && ctx.Err() == nil {
+		if !apierrors.IsNotFound(err) && !errors.Is(ctx.Err(), context.Canceled) {
 			log.Printf("[velero] Could not check whether %s/%s is a Service: %s", target.namespace, target.name, sanitizeForLog(err.Error()))
 		}
 		return nil, nil
@@ -205,9 +205,10 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 	return forward, nil
 }
 
-// veleroHostResolves reports whether a direct dial would find an address.
+// veleroHostResolves reports whether a direct dial would find an address. A
+// resolver gives a dead name server 5 seconds before it asks the next one.
 func veleroHostResolves(ctx context.Context, host string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	addresses, err := veleroStoreResolver.LookupNetIP(ctx, "ip", host)
 	return err == nil && len(addresses) > 0
