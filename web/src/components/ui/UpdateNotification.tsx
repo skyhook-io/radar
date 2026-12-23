@@ -39,11 +39,13 @@ type ManualCheckToast = { message: string; type: 'info' | 'success' | 'error'; d
 // update card, which shares the toast's corner, so the toast only says so when
 // something else holds that corner and the card waits.
 export function manualCheckToast(info: VersionInfo, cardShows: boolean): ManualCheckToast | null {
+  if (info.error && info.pendingVersion) return { message: "Couldn't check for desktop updates right now", type: 'info', detail: info.error }
   if (info.error) return { message: 'Could not check for updates', type: 'error', detail: info.error }
   if (info.updateAvailable) return cardShows ? null : { message: `Radar ${info.latestVersion} is available`, type: 'info' }
   if (info.buildChannel === 'development') {
     return { message: `Latest Radar release: ${info.latestVersion}`, type: 'info', detail: 'You are running a development build.' }
   }
+  if (info.pendingVersion) return { message: 'No desktop update yet', type: 'info', detail: `Radar ${info.pendingVersion} isn't available for desktop yet` }
   return { message: "You're up to date", type: 'success', detail: `Radar ${info.currentVersion}` }
 }
 
@@ -189,9 +191,19 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
     })
   }
 
+  // Determine what the current effective state is
+  // The updater is idle again once the new version is in place, before Radar
+  // restarts; the card keeps showing the restart rather than offering the
+  // update again.
+  const effectiveState: DesktopUpdateState = applyUpdate.isPending || applyUpdate.isSuccess ? 'applying' : updateStatus?.state ?? 'idle'
+
   // Shared in-cluster viewers get a persistent Home notice instead of a
   // floating action prompt they may not be able to act on.
-  const available = !!versionInfo?.updateAvailable && deploymentMode !== undefined && deploymentMode !== 'cloud'
+  // A download in hand, or its error, stays on screen when a later check fails.
+  // A check that succeeds and offers nothing means the release was withdrawn,
+  // and a failed check after that must not bring it back.
+  const updating = effectiveState !== 'idle'
+  const available = (!!versionInfo?.updateAvailable || (updating && !!versionInfo?.error && versionInfo.lastOffered !== false)) && deploymentMode !== undefined && deploymentMode !== 'cloud'
   const show = available && deploymentMode !== 'in-cluster' && (inSettings ? expanded : !dismissed && !launchHoldsCorner && !usagePromptShowing)
   // Presence outlives `show` by the menu exit so a dismiss fades the chip out
   // instead of snapping it away; the enter runs the same transition in reverse.
@@ -201,11 +213,11 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
     return null
   }
 
-  // Determine what the current effective state is
-  // The updater is idle again once the new version is in place, before Radar
-  // restarts; the card keeps showing the restart rather than offering the
-  // update again.
-  const effectiveState: DesktopUpdateState = applyUpdate.isPending || applyUpdate.isSuccess ? 'applying' : updateStatus?.state ?? 'idle'
+  // A newer release can become installable between the offer and the click, so
+  // once the download has picked one, name that. After an error, Retry picks
+  // again, so name the current offer, if there is one.
+  const targetVersion = (effectiveState !== 'error' && updating && updateStatus?.version) || versionInfo.latestVersion
+  const failedWithoutOffer = effectiveState === 'error' && !versionInfo.updateAvailable
 
   const panel = shouldRender && (
     <div
@@ -226,10 +238,10 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
         </div>
         <div className="flex-1 min-w-0">
           <h4 className="text-sm font-medium text-theme-text-primary pr-6">
-            <UpdateTitle state={effectiveState} />
+            {failedWithoutOffer ? 'Update Failed' : <UpdateTitle state={effectiveState} />}
           </h4>
           <p className="text-xs text-theme-text-secondary mt-1">
-            Radar {versionInfo.latestVersion} is available.{' '}
+            {targetVersion && <>Radar {targetVersion} is available.{' '}</>}
             {!inSettings && <>You're on {versionInfo.currentVersion}.</>}
           </p>
 
@@ -338,7 +350,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
     }}>
       <button ref={triggerRef} type="button" className={triggerClass} aria-expanded={expanded} aria-controls={panelId} onClick={() => setExpanded(value => !value)}>
         <Download aria-hidden="true" className="h-4 w-4" />
-        Update available
+        {failedWithoutOffer ? 'Update failed' : 'Update available'}
       </button>
       {panel}
     </div>
