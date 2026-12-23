@@ -452,3 +452,29 @@ it('names what is still to be filled in as the user fills it in', async () => {
     expect(onApply).toHaveBeenCalledTimes(1)
   } finally { await act(async () => root.unmount()); host.remove() }
 })
+
+it('keeps Create for a second file when the user went back to it after the first', async () => {
+  vi.useFakeTimers()
+  const onPreview = vi.fn(async () => ({ documents: [], nonAtomic: true }))
+  const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
+  const load = (text: string) => act(async () => {
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(input, 'files', { configurable: true, value: [{ name: 'file.yaml', size: text.length, text: async () => text }] })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(100)
+  })
+  const reviewedMode = async () => {
+    await act(async () => button('Review')!.click())
+    await act(async () => button('Back to YAML')!.click())
+    return (onPreview.mock.lastCall as unknown as [{ yaml: string; mode: string }])[0]
+  }
+  try {
+    await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="spec: <spec>" initialMode="create" onApply={vi.fn()} isApplying={false} onPreview={onPreview} />))
+    await load('kind: ConfigMap\n')
+    expect(await reviewedMode()).toMatchObject({ yaml: 'kind: ConfigMap\n', mode: 'apply' })
+    await act(async () => button('create')!.click())
+    await load('kind: Service\n')
+    await act(async () => { button('Replace')!.click(); await vi.advanceTimersByTimeAsync(400) })
+    expect(await reviewedMode()).toMatchObject({ yaml: 'kind: Service\n', mode: 'create' })
+  } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers() }
+})

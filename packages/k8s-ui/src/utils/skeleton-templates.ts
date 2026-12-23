@@ -1,6 +1,6 @@
 // Starter manifests for the Create dialog, keyed by "<group>/<Kind>" because
-// kinds repeat across groups. A line reading "namespace: <value>" is rewritten
-// to the namespace being created in; cluster-scoped kinds carry none in metadata.
+// kinds repeat across groups. metadata.namespace is rewritten to the namespace
+// being created in; cluster-scoped kinds carry none.
 // The Create dialog refuses a starter whose <placeholder> is still there.
 // `make check-starters` dry-runs every one against a cluster.
 export const skeletonTemplates: Record<string, string> = {
@@ -322,7 +322,7 @@ metadata:
 spec:
   schedule: "0 3 * * *"
   template:
-    # Namespaces to back up. "*", or leaving this out, backs up every one.
+    # Namespaces to back up. "*" backs up every one.
     includedNamespaces:
       - <namespace-to-back-up>`,
 
@@ -333,7 +333,7 @@ metadata:
   namespace: <velero-installation-namespace>
 spec:
   backupName: <backup-to-restore>
-  # Namespaces to restore. "*", or leaving this out, restores every one.
+  # Namespaces to restore. "*", or leaving this out, restores every one in the backup.
   includedNamespaces:
     - <namespace-to-restore>`,
 
@@ -398,6 +398,7 @@ metadata:
 spec:
   cluster:
     name: <cluster-name>
-  name: my_database
-  owner: app`,
+  # The database and its owning role, as PostgreSQL names them.
+  name: <database-name>
+  owner: <database-owner>`,
 }

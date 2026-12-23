@@ -6,7 +6,7 @@ export interface SkeletonOptions {
   version?: string
   /** Whether the kind is namespaced, from discovery. Without it: as built in, else true. Starters have their own scope. */
   namespaced?: boolean
-  /** The namespace to create in, and of a binding's service account. Without it: the starter's own, else `default`. */
+  /** The namespace to create in. Without it: the starter's own, else `default`. */
   namespace?: string
 }
 
@@ -25,7 +25,7 @@ export function getSkeletonYaml(kind: string, group?: string, { version, namespa
   const template = skeletonTemplates[`${resolvedGroup}/${kind}`]
   if (template && (!version || template.startsWith(`apiVersion: ${apiVersionOf(resolvedGroup, version)}\n`))) {
     if (!namespace) return template
-    return template.replace(/^( +)namespace: .*$/gm, (_, indent) => `${indent}namespace: ${yamlNamespace(namespace)}`)
+    return template.replace(/^ {2}namespace: .*$/m, () => `  namespace: ${yamlNamespace(namespace)}`)
   }
 
   const builtin = CORE_RESOURCES.find(r => r.kind === kind && r.group === resolvedGroup)

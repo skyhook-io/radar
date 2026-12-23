@@ -51,12 +51,12 @@ describe('getSkeletonYaml', () => {
     expect(parse(getSkeletonYaml('PriorityClass', 'scheduling.k8s.io')).metadata).toEqual({ name: 'my-priorityclass' })
   })
 
-  it('creates in the given namespace, and binds a service account there', () => {
+  it('creates in the given namespace, and still asks for a bound service account’s own', () => {
     expect(parse(getSkeletonYaml('Pod', '', { namespace: 'shop' })).metadata.namespace).toBe('shop')
     const roleBinding = parse(getSkeletonYaml('RoleBinding', 'rbac.authorization.k8s.io', { namespace: 'shop' }))
-    expect([roleBinding.metadata.namespace, roleBinding.subjects[0].namespace]).toEqual(['shop', 'shop'])
+    expect([roleBinding.metadata.namespace, roleBinding.subjects[0].namespace]).toEqual(['shop', '<service-account-namespace>'])
     const clusterRoleBinding = parse(getSkeletonYaml('ClusterRoleBinding', 'rbac.authorization.k8s.io', { namespace: 'shop' }))
-    expect([clusterRoleBinding.metadata.namespace, clusterRoleBinding.subjects[0].namespace]).toEqual([undefined, 'shop'])
+    expect([clusterRoleBinding.metadata.namespace, clusterRoleBinding.subjects[0].namespace]).toEqual([undefined, '<service-account-namespace>'])
   })
 
   it.each(['123', '1e3', 'true', 'no', 'null'])('keeps the namespace %s a string', (namespace) => {
@@ -84,6 +84,7 @@ describe('skeletonTemplates', () => {
     ['HorizontalPodAutoscaler', 'autoscaling', ['<deployment-name>']],
     ['RoleBinding', 'rbac.authorization.k8s.io', ['<role-name>', '<service-account-name>', '<service-account-namespace>']],
     ['ClusterRoleBinding', 'rbac.authorization.k8s.io', ['<cluster-role-name>', '<service-account-name>', '<service-account-namespace>']],
+    ['Database', 'postgresql.cnpg.io', ['<cluster-name>', '<database-name>', '<database-owner>']],
   ])('asks what a %s is for', (kind, group, placeholders) => {
     expect(getSkeletonYaml(kind, group).match(/<[a-z-]+>/g)).toEqual(placeholders)
   })

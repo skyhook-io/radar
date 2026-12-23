@@ -229,7 +229,8 @@ export function CreateResourceDialog({
         scheduleFrame(generation, () => {
           setStarter('')
           setYaml(content)
-          if (!lockMode && initialMode === 'create') setMode('apply')
+          // Only for the file that replaces the starter: after that the mode is the user's pick.
+          if (!lockMode && initialMode === 'create' && starter) setMode('apply')
           // Clearing it in this same callback would batch it into the very
           // render that blocks, retiring the status while the editor is still
           // unusable. Wait for a frame to arrive on time instead: that is the
@@ -248,7 +249,7 @@ export function CreateResourceDialog({
         })
       })
     },
-    [initialMode, lockMode, scheduleFrame],
+    [initialMode, lockMode, scheduleFrame, starter],
   )
 
   const loadFiles = useCallback(
