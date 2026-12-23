@@ -419,7 +419,7 @@ capabilities:
   # Terminals, MCP exec_pod and the file browser go through pods/exec:
   # WebSocket first (get), SPDY fallback (create) (pkg/k8score/exec.go:49,
   # pkg/remotecommand/remotecommand.go:17,21, internal/server/copy.go:81).
-  # Pod debug containers (pkg/k8score/ephemeral.go:95). CNPG sessions and
+  # Pod debug containers (pkg/k8score/ephemeral.go:116). CNPG sessions and
   # backend signals (internal/cnpg/sessions.go:49). Radar sends no attach
   # requests, and port-forward stays off.
   shell:

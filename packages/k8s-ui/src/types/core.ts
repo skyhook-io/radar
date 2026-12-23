@@ -136,7 +136,7 @@ export interface Capabilities {
   podDebugImage?: string
   podDebug?: boolean
   exec: boolean           // Terminal feature (pods/exec)
-  /** Whether the node terminal can run (its debug pod lives in default). Constrained impersonation only; absent means it follows exec. */
+  /** Whether the node terminal can run (its debug pod lives in default). Set under constrained impersonation, and false on a shared Radar without sign-in; absent means it follows exec. */
   nodeDebug?: boolean
   localTerminal: boolean  // Local terminal available (not in-cluster, not disabled)
   /** Shell family where a hand-off command runs; absent from older Radars. */
@@ -278,6 +278,9 @@ export interface FeatureCapabilities {
   // GET /api/issues/resource/... with ?correlate=<issueID>
   issueCorrelation?: boolean
   podDebugAccess?: boolean
+  /** POST /api/pods/{namespace}/{name}/debug accepts {profile} */
+  podDebugProfiles?: boolean
+  podDebugStop?: boolean
   podEnvironment?: boolean
   policyResource?: boolean
   workloadHistory?: boolean

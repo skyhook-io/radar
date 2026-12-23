@@ -158,8 +158,9 @@ type Capabilities struct {
 	// doesn't impersonate (sign-in off, or user-token mode).
 	Impersonation *ImpersonationCapability `json:"impersonation,omitempty"`
 	// NodeDebug is whether the node terminal can run: Radar creates its debug
-	// pod in default and execs into it. Constrained impersonation only; absent
-	// otherwise, where the node terminal follows exec.
+	// pod in default and execs into it. Set under constrained impersonation, and
+	// false on a shared Radar without sign-in; absent otherwise, where the node
+	// terminal follows exec.
 	NodeDebug *bool `json:"nodeDebug,omitempty"`
 	// Reasons says why each false capability above is false, keyed by its
 	// JSON name ("exec", "workloadWrites.deployments"). Constrained
@@ -255,6 +256,10 @@ type FeatureCapabilities struct {
 	// names.
 	IssueCorrelation bool `json:"issueCorrelation"`
 	PodDebugAccess   bool `json:"podDebugAccess"`
+	// POST /api/pods/{namespace}/{name}/debug accepts {profile}; an older Radar
+	// ignores it and starts an Automatic container.
+	PodDebugProfiles bool `json:"podDebugProfiles"`
+	PodDebugStop     bool `json:"podDebugStop"`    // POST /api/pods/{namespace}/{name}/debug/stop
 	PodEnvironment   bool `json:"podEnvironment"`  // GET /api/pods/{namespace}/{name}/environment
 	PolicyResource   bool `json:"policyResource"`  // GET /api/policy/resource/{kind}/{namespace}/{name}
 	WorkloadHistory  bool `json:"workloadHistory"` // GET /api/workloads/{kind}/{namespace}/{name}/history

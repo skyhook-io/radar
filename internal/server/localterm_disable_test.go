@@ -324,6 +324,7 @@ func TestDisableExecRejectsExecRoutes(t *testing.T) {
 		{http.MethodGet, "/api/pods/team/app/files/download?path=/etc/hostname"},
 		{http.MethodPost, "/api/pods/team/app/files/save"},
 		{http.MethodPost, "/api/pods/team/app/debug"},
+		{http.MethodPost, "/api/pods/team/app/debug/stop"},
 		{http.MethodPost, "/api/nodes/node-1/debug"},
 	} {
 		r := httptest.NewRequest(route.method, route.path, strings.NewReader("{}"))
