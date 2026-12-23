@@ -85,7 +85,7 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
   if (!pause.scaleIn && !pause.scaleOut) return null
   if (!pause.reported) {
     const key = pause.scaleIn ? KEDA_PAUSED_SCALE_IN_ANNOTATION : KEDA_PAUSED_SCALE_OUT_ANNOTATION
-    return { title: 'Pause requested', message: `KEDA hasn't confirmed the ${key} annotation yet. KEDA older than 2.18 ignores it.` }
+    return { title: 'Pause requested', message: `KEDA hasn't confirmed the ${key} annotation yet. ${CHECK_OPERATOR} KEDA older than 2.18 ignores it.` }
   }
   if (pause.scaleIn && pause.scaleOut) {
     return {

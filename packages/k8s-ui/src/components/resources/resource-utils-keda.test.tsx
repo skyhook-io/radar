@@ -100,6 +100,17 @@ describe('KEDA pause notice', () => {
     expect(notice(data)).toContain(message)
   })
 
+  it('points at the operator whenever KEDA has not confirmed a change', () => {
+    for (const data of [
+      scaler({ paused: 'true' }, RUNNING),
+      scaler({ 'paused-replicas': '3' }, RUNNING),
+      scaler({ 'paused-scale-in': 'true' }, RUNNING),
+      scaler({}, PAUSED),
+      scaler({ paused: 'true' }, RUNNING, { kind: 'ScaledJob' }),
+      scaler({}, PAUSED, { kind: 'ScaledJob' }),
+    ]) expect(notice(data)).toContain('check that the KEDA operator is running')
+  })
+
   it('renders nothing without a pause', () => {
     expect(notice(scaler({}, RUNNING))).toBe('')
     expect(notice(scaler({ paused: 'false' }, RUNNING))).toBe('')
