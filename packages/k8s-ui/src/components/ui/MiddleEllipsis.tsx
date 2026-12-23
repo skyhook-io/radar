@@ -123,8 +123,9 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
       // settles — the wrong truncation then sticks. Divide out the cumulative
       // ancestor scaleX to recover the unscaled (still subpixel) layout width.
       // With no transform the scale is 1 and this is a no-op, so the just-fits
-      // subpixel precision noted above is preserved.
-      const scaleX = cumulativeScaleX(node)
+      // subpixel precision noted above is preserved. CSS zoom, which Radar
+      // Desktop uses on Windows, scales the same width.
+      const scaleX = cumulativeScaleX(node) * (node.currentCSSZoom ?? 1)
       const width = scaleX > 0 ? rawWidth / scaleX : rawWidth
       const cs = window.getComputedStyle(node)
       // Include fontStyle in the shorthand so italic faces measure correctly.

@@ -176,6 +176,27 @@ describe('MiddleEllipsis shared resources', () => {
     expect(wrappers[1].lastElementChild?.textContent).toBe('second-element-falls-back')
   })
 
+  it.each([
+    { zoom: 0.8, width: 100, shown: 'ten-chars!' },
+    { zoom: 0.8, width: 90, shown: 'ten-…ars!' },
+    { zoom: 1.5, width: 90, shown: 'ten-…ars!' },
+  ])('fits text to the unzoomed width: $width px at CSS zoom $zoom', async ({ zoom, width, shown }) => {
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => makeMockCtx()) as unknown as typeof HTMLCanvasElement.prototype.getContext
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: width * zoom } as DOMRect)
+    Object.defineProperty(HTMLElement.prototype, 'currentCSSZoom', { configurable: true, get: () => zoom })
+    try {
+      const { MiddleEllipsis } = await import('./MiddleEllipsis')
+      host = document.createElement('div')
+      document.body.appendChild(host)
+      root = createRoot(host)
+      act(() => root!.render(<MiddleEllipsis text="ten-chars!" />))
+      expect(host.querySelector('span > span:last-child')?.textContent).toBe(shown)
+    } finally {
+      rect.mockRestore()
+      delete (HTMLElement.prototype as { currentCSSZoom?: number }).currentCSSZoom
+    }
+  })
+
   it('unmounts cleanly when ResizeObserver omits unobserve (minimal test stubs)', async () => {
     HTMLCanvasElement.prototype.getContext = vi.fn(() => makeMockCtx()) as unknown as typeof HTMLCanvasElement.prototype.getContext
     globalThis.ResizeObserver = class {
