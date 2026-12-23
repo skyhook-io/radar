@@ -100,8 +100,12 @@ it('links View Pods to the workload and its namespace', async () => {
   expect(Object.fromEntries(params)).toEqual({ ownerGroup: 'apps', ownerKind: 'Deployment', ownerName: 'api', ownerNamespace: 'shop', namespace: 'shop' })
 })
 
-it('keeps reading the HPA, whose stabilization wait ends without a change event', async () => {
+it('keeps reading the HPA, whose stabilization wait can end without a change event', async () => {
+  const queryKey = ['resource', 'horizontalpodautoscalers', 'shop', 'api', 'autoscaling']
   await render(true, undefined, [{ kind: 'HorizontalPodAutoscaler', group: 'autoscaling', namespace: 'shop', name: 'api' }])
-  const query = client.getQueryCache().find({ queryKey: ['resource', 'horizontalpodautoscalers', 'shop', 'api', 'autoscaling'] })
-  expect(query?.observers[0].options.refetchInterval).toBe(15_000)
+  const query = client.getQueryCache().find({ queryKey })!
+  const interval = query.observers[0].options.refetchInterval as (q: typeof query) => number | undefined
+  expect(interval(query)).toBeUndefined()
+  await act(async () => { client.setQueryData(queryKey, { resource: {} }) })
+  expect(interval(query)).toBe(15_000)
 })
