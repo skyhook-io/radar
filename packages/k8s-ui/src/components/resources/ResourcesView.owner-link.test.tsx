@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -27,6 +27,7 @@ const pods = [
   pod('api-standalone-eeeee', 'ReplicaSet', 'api-standalone'),
   pod('api-0', 'StatefulSet', 'api', { 'controller-revision-hash': 'api-1' }),
   pod('api-gateway-0', 'StatefulSet', 'api-gateway', { 'controller-revision-hash': 'api-gateway-1' }),
+  { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'api-bare', namespace: 'shop', uid: 'api-bare', labels: { 'pod-template-hash': '6d5f7c9b84' } }, spec: { containers: [{ name: 'c' }] }, status: { phase: 'Running' } },
 ]
 
 let root: ReturnType<typeof createRoot>
@@ -60,4 +61,51 @@ describe('a workload link into the Pods list', () => {
   ])('lists only the Pods of %s %s', async (ownerKind, ownerName, expected) => {
     expect(await listed(`?ownerKind=${ownerKind}&ownerName=${ownerName}&namespace=shop`)).toEqual(expected)
   })
+})
+
+describe('the owner filter of a workload link', () => {
+  const kinds: APIResource[] = [
+    kind,
+    { group: '', version: 'v1', kind: 'ConfigMap', name: 'configmaps', namespaced: true, isCrd: false, verbs: ['get', 'list'] },
+  ]
+  const configMap = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'settings', namespace: 'shop', uid: 'cm' }, data: {} }
+  let go: (to: string) => void
+
+  // Commits navigations to the address bar and the location props, as a router does.
+  function Host() {
+    const [url, setUrl] = useState(() => window.location.pathname + window.location.search)
+    go = (to) => { window.history.pushState(null, '', to); setUrl(to) }
+    const [pathname, search = ''] = url.split('?')
+    const plural = pathname.split('/').pop()!
+    return (
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 900, itemHeight: 48 }}>
+        <KeyboardShortcutProvider>
+          <ResourcesView
+            namespaces={['shop']} apiResources={kinds} resourceCounts={{ Pod: pods.length, ConfigMap: 1 }}
+            selectedKindQuery={{ isLoading: false, data: plural === 'pods' ? pods : [configMap], resourceName: plural, group: '' }}
+            locationPathname={pathname} locationSearch={search && `?${search}`} onNavigate={(to) => go(to)}
+          />
+        </KeyboardShortcutProvider>
+      </VirtuosoMockContext.Provider>
+    )
+  }
+  const eventually = (check: () => void) => vi.waitFor(async () => { await act(async () => { await new Promise((r) => setTimeout(r, 20)) }); check() }, { timeout: 10_000 })
+  const table = () => host.querySelector('table')?.textContent ?? ''
+
+  it('applies to an open list and is dropped when another kind is chosen', async () => {
+    window.history.replaceState(null, '', '/resources/configmaps?namespaces=shop')
+    host = document.createElement('div'); document.body.append(host); root = createRoot(host)
+    await act(async () => root.render(<Host />))
+    await eventually(() => expect(table()).toContain('settings'))
+    act(() => go('/resources/pods?ownerKind=Deployment&ownerName=api&namespaces=shop'))
+    await eventually(() => expect(table()).toContain('api-6d5f7c9b84-aaaaa'))
+    expect(table()).not.toContain('api-gateway')
+
+    const sidebarKind = [...host.querySelectorAll('button')].find((b) => /^ConfigMap/.test(b.textContent ?? ''))!
+    act(() => sidebarKind.click())
+    await eventually(() => expect(table()).toContain('settings'))
+    expect(window.location.pathname).toBe('/resources/configmaps')
+    expect(new URLSearchParams(window.location.search).has('ownerName')).toBe(false)
+    expect(window.location.search).toContain('namespaces=shop')
+  }, 30_000)
 })

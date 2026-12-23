@@ -5428,6 +5428,12 @@ export function ResourcesView({
     }
 
     const newPath = `${basePath}/${kindInfo.name}`
+    // The owner filter comes from a link into one kind; carried to another it
+    // would leave that list empty.
+    if (!window.location.pathname.endsWith(newPath)) {
+      params.delete('ownerKind')
+      params.delete('ownerName')
+    }
     const queryStr = params.toString()
 
     // No-op guard: if the target URL already matches the address bar, skip the
