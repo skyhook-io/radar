@@ -1437,6 +1437,19 @@ export function batchRuntimeForApp(app: AppRow): AppBatchRuntime {
         : `${blocked.length} batch workloads are scheduling blocked.`;
     return { label: "Scheduling blocked", health: "degraded", detail };
   }
+  if (
+    activity.length > 0 &&
+    activity.every((item) => item.workload.batch?.suspended)
+  ) {
+    const paused = activity.every((item) => item.workload.kind === "ScaledJob");
+    return {
+      label: paused ? "Paused" : "Suspended",
+      health: "neutral",
+      detail: paused
+        ? "KEDA starts no new Jobs while paused."
+        : "All batch launchers are suspended.",
+    };
+  }
   const latest = [...activity].sort(
     (a, b) => batchActivityTimestamp(b) - batchActivityTimestamp(a),
   )[0];
@@ -1447,16 +1460,6 @@ export function batchRuntimeForApp(app: AppRow): AppBatchRuntime {
       detail: latest.latestRunName
         ? `Latest retained run: ${latest.latestRunName}`
         : "The latest retained run succeeded.",
-    };
-  }
-  if (
-    activity.length > 0 &&
-    activity.every((item) => item.workload.batch?.suspended)
-  ) {
-    return {
-      label: "Suspended",
-      health: "neutral",
-      detail: "All batch launchers are suspended.",
     };
   }
   if (activity.some((item) => item.retainedRuns > 0)) {

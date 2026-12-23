@@ -249,6 +249,22 @@ describe('batchActivityForApp', () => {
     expect(batchActivityForApp(paused)[0]).toMatchObject({ tone: 'sky', label: 'Scaling paused' })
     expect(batchSignalForApp(paused)).toMatchObject({ tone: 'sky', label: 'scaling paused' })
   })
+
+  it('shows a pause over the last run succeeding, but not over a failed or running one', () => {
+    const runtime = (kind: string, batch: AppWorkload['batch']) => batchRuntimeForApp(app([workload(kind, 'w', { suspended: true, retainedRuns: 1, ...batch })]))
+    expect(runtime('ScaledJob', { latestRunPhase: 'Succeeded' })).toMatchObject({ label: 'Paused', health: 'neutral' })
+    expect(runtime('CronJob', { latestRunPhase: 'Succeeded' })).toMatchObject({ label: 'Suspended', health: 'neutral' })
+    expect(runtime('ScaledJob', { latestRunPhase: 'Failed' })).toMatchObject({ label: 'Failed', health: 'unhealthy' })
+    expect(runtime('ScaledJob', { latestRunPhase: 'Running', activeRuns: 1 })).toMatchObject({ label: '1 running' })
+  })
+
+  it('keeps the last result while another launcher still runs on schedule', () => {
+    const mixed = app([
+      workload('ScaledJob', 'queue-worker', { suspended: true, retainedRuns: 1, latestRunPhase: 'Succeeded' }),
+      workload('CronJob', 'nightly', { retainedRuns: 1, latestRunPhase: 'Succeeded' }),
+    ])
+    expect(batchRuntimeForApp(mixed)).toMatchObject({ label: 'Succeeded', health: 'healthy' })
+  })
 })
 
 // Position-preserving env switch: exact match, stem fallback (suffix, prefix,
