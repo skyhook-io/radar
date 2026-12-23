@@ -1360,6 +1360,36 @@ it('gives Diagnose the CRD health the header badge shows', () => {
   expect(diagnoseHealthHint('customresourcedefinitions', crd([]))).toBe('unknown')
 })
 
+describe('ListenerSet, BackendTLSPolicy and ReferenceGrant', () => {
+  const GATEWAY_API = 'gateway.networking.k8s.io/v1'
+  const kinds = [['listenersets', 'ListenerSet', 'Waiting for a Controller'], ['backendtlspolicies', 'BackendTLSPolicy', 'No Status Reported'], ['referencegrants', 'ReferenceGrant', 'has no status']]
+  const render = (kind: string, data: any) => renderToString(
+    <ResourceRendererDispatch resource={{ kind, namespace: 'default', name: 'x' }} data={data} onCopy={() => {}} copied={null} showCommonSections={false} />,
+  )
+  const object = (apiVersion: string, kind: string, status?: any) => ({ apiVersion, kind, metadata: { name: 'x', namespace: 'default' }, spec: { collisionProbe: COLLISION_PROBE }, status })
+
+  it.each(kinds)('gives %s its own page, and a foreign CRD of the same name the generic one', (plural, kind, own) => {
+    expect(render(plural, object(GATEWAY_API, kind))).toContain(own)
+    const foreign = render(plural, object('example.io/v1', kind))
+    expect(foreign).toContain(COLLISION_PROBE)
+    expect(foreign).not.toContain(own)
+  })
+
+  it('keeps the generic page for a v1alpha2 BackendTLSPolicy, whose fields have other names', () => {
+    const page = render('backendtlspolicies', object('gateway.networking.k8s.io/v1alpha2', 'BackendTLSPolicy'))
+    expect(page).toContain(COLLISION_PROBE)
+    expect(page).not.toContain('No Status Reported')
+  })
+
+  it('tells Diagnose about a refused set and a rejected policy', () => {
+    const refused = { type: 'Accepted', status: 'False', reason: 'NotAllowed' }
+    expect(diagnoseHealthHint('listenersets', object(GATEWAY_API, 'ListenerSet', { conditions: [refused] }))).toBe('problem')
+    expect(diagnoseHealthHint('backendtlspolicies', object(GATEWAY_API, 'BackendTLSPolicy', { ancestors: [{ ancestorRef: { name: 'gw' }, conditions: [refused] }] }))).toBe('problem')
+    expect(diagnoseHealthHint('listenersets', object(GATEWAY_API, 'ListenerSet'))).toBe('unknown')
+    expect(getResourceStatus('referencegrants', object(GATEWAY_API, 'ReferenceGrant'))).toBeNull()
+  })
+})
+
 describe('Gateway API route plural collision', () => {
   const routeData = (apiVersion: string, kind: string) => ({
     apiVersion,

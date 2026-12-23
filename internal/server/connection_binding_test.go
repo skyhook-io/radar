@@ -270,6 +270,7 @@ func TestBoundWriteRoutesRefuseStaleConnection(t *testing.T) {
 		{http.MethodPost, "/api/pods/default/web-1/files/upload"},
 		{http.MethodPut, "/api/pods/default/web-1/files/content"},
 		{http.MethodPost, "/api/pods/default/web-1/debug"},
+		{http.MethodPost, "/api/pods/default/web-1/debug/stop"},
 		{http.MethodPost, "/api/nodes/node-1/debug"},
 		{http.MethodDelete, "/api/nodes/node-1/debug"},
 		{http.MethodPost, "/api/portforwards"},

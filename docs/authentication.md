@@ -226,6 +226,16 @@ Two things still hold on a shared listener without authentication:
    - connecting the cluster to Radar Cloud, which outlasts the request, needs an
      explicit acknowledgement.
 
+**Pod Debug** needs `create pods/exec` and `update pods/ephemeralcontainers`.
+The chart's default values don't give them to Radar's ServiceAccount; binding
+them, or `rbac.helm: true`, does, and a kubeconfig identity may already have
+them. Everyone who reaches Radar can then start a debug container, with the
+Automatic or Restricted profile only: Radar refuses General here, since in a Pod
+with `hostPID` it can read the node's files and trace its processes. Everyone
+who can open a terminal in a running debug container can also stop it, whoever
+started it. Radar refuses to start node debug here too. `--disable-exec` turns
+all of this off. Removing a node debug Pod works in every case.
+
 **Before turning sign-in off**, or disconnecting a release from Radar Cloud,
 check two Helm values. With sign-in and Radar Cloud off, everyone who reaches
 Radar acts as its ServiceAccount, and `rbac.helm: true` then gives that account

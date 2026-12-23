@@ -138,9 +138,10 @@ advertises `nodeAllocatedResources`:
 - **CPU and Memory cards** show a `Requested` row alongside live metrics-server
   `In Use` usage (and still display `Requested` when metrics-server is
   unavailable). `exact` shows the formatted quantity and `%` of
-  `status.allocatable` (preserving `<1%`, `<100%`, and `>100%` boundaries);
+  `status.allocatable` (preserving the `<1%` and `>100%` boundaries, with one
+  decimal just below 100%);
   `lower_bound` renders a `≥` certainty glyph with floor-rounded quantities
-  (never rounding upward) and omits `%`, or `None in scope` when zero visible
+  (never rounding upward) and omits `%`, or `None visible` when zero visible
   requests were observed so a partial read never looks like an idle Node;
   `unknown`, fetch errors, or failed capability checks render `?` `Unavailable`
   with a coverage/error tooltip; in-flight capability/request loads show a `–`
@@ -150,3 +151,47 @@ advertises `nodeAllocatedResources`:
 - **Accelerators sub-group** renders accelerator rows labeled `Requested` on
   Nodes advertising accelerator capacity, and degrades to `Needs newer Radar`
   on older Radar agents under Hub.
+
+### In the Nodes list
+
+`GET /api/metrics/top/nodes?coverage=1` returns the same sums for every Node at
+once (CPU, memory and the count of non-terminal Pods, in one pass over the
+readable Pods) beside live usage: `{nodes, certainty, podCoverage}`, where
+`certainty` and `podCoverage` apply to every row and mean what they mean above.
+It is gated on `list nodes` (403; the bare array below answers `[]`), sums the
+Pods `/api/resources/pods` would show the caller, and ignores the namespace
+picker. `cpuRequest` (nanocores), `memoryRequest` (bytes) and `podCount` are
+`0` when the readable Pods add up to nothing, and absent when `certainty` is
+`unknown`. One answer adds up at most 50,000 Pods: above that it returns usage
+only, with a `list_too_large` gap. Without `coverage=1` the answer is a bare
+array carrying the caller's visible Pod count and no requests, because it cannot
+say that a sum is partial. A Radar with the envelope advertises
+`topNodesCoverage`. An older one ignores the parameter and answers with the
+array.
+
+- The **CPU** and **Memory** bars mark exact requests with a line, capped at the
+  end of the bar; the tooltip lists used, requested and allocatable. A Node with
+  no metrics-server sample keeps the bar and its marker, with usage as `–`. A
+  lower bound draws no line and says "at least" in the tooltip. Both sort by the
+  share of allocatable in use; a Node with no sample sorts below zero.
+- **CPU requested** shows by default while the Radar reports requests and any Pod
+  is readable, and stays hidden once a user hides it. **Memory requested** is off
+  by default. Exact values show and sort by the share of allocatable; lower bounds
+  show `≥`, or "None visible" when no readable Pod requests any, and sort by
+  amount; unknown shows `?` with the reason and sorts below zero.
+- When the table is short of room, **Conditions** hides before **Pods**, because
+  **Status** marks the same problems.
+- **Pods** shows `≥` for a lower bound, "None visible" when no Pod is readable,
+  and `?` when Pods were not added up.
+- After a failed refresh the last figures stay and the CPU, Memory and requested
+  tooltips say when they last loaded. After a 403 they go.
+- `≥` or `?` beside a heading gives the reason when its figures are partial or
+  unknown for the whole list: **CPU requested**, **Memory requested** and
+  **Pods**. When requests are unknown and a requested column does not show, `?`
+  is on **CPU** or **Memory**, whose bars then have no line. After a failed
+  refresh all of these show `?`, because usage is old too.
+- While the sums are partial, a line above the table says what they cover.
+- Selecting a namespace does not change any of these. An older Radar has no limit
+  of its own, so the list asks it only when no namespace is selected and the
+  cluster has at most 50,000 Pods. Otherwise the cells show `-`, also when figures
+  were loaded before a namespace was selected.

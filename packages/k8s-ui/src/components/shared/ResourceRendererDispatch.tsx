@@ -103,6 +103,7 @@ import { getKaiQueueStatus, getKaiPodGroupStatus } from '../resources/resource-u
 import { getKaitoWorkspaceStatus, getRAGEngineStatus } from '../resources/resource-utils-kaito'
 import { getSandboxClaimStatus, getSandboxStatus, getSandboxWarmPoolStatus, getWorkerPoolStatus, isAgentSandboxExtensionResource, isAgentSandboxResource, isSubstrateResource } from '../resources/resource-utils-agent-runtimes'
 import { getNIMServiceStatus, getNIMCacheStatus, getNIMPipelineStatus } from '../resources/resource-utils-nim'
+import { getBackendTLSPolicyStatus, getListenerSetStatus, isBackendTLSPolicyV1Alpha2 } from '../resources/resource-utils-gateway'
 import { getAgentgatewayBackendStatus, getAgentgatewayPolicyStatus, isAgentgatewayResource } from '../resources/resource-utils-agentgateway'
 import {
   getDynamoComponentDeploymentStatus,
@@ -196,6 +197,9 @@ import {
   ChallengeRenderer,
   GatewayRenderer,
   GatewayClassRenderer,
+  ListenerSetRenderer,
+  BackendTLSPolicyRenderer,
+  ReferenceGrantRenderer,
   HTTPRouteRenderer,
   GRPCRouteRenderer,
   SimpleRouteRenderer,
@@ -613,7 +617,7 @@ const KNOWN_KINDS = new Set([
   'rollouts', 'analysisruns', 'analysistemplates', 'clusteranalysistemplates', 'experiments', 'certificates', 'workflows', 'persistentvolumes',
   'storageclasses', 'certificaterequests', 'clusterissuers', 'issuers',
   'orders', 'challenges', 'certificatesigningrequests',
-  'gateways', 'gatewayclasses', 'httproutes', 'grpcroutes', 'tcproutes', 'tlsroutes', 'udproutes', 'sealedsecrets', 'workflowtemplates', 'clusterworkflowtemplates',
+  'gateways', 'gatewayclasses', 'httproutes', 'grpcroutes', 'tcproutes', 'tlsroutes', 'udproutes', 'listenersets', 'backendtlspolicies', 'referencegrants', 'sealedsecrets', 'workflowtemplates', 'clusterworkflowtemplates',
   'networkpolicies', 'networkpolicy',
   'globalnetworkpolicies', 'globalnetworkpolicy',
   'stagednetworkpolicies', 'stagednetworkpolicy',
@@ -921,6 +925,7 @@ export function ResourceRendererDispatch({
     kind === 'pushsecrets' ||
     isFluxKind || kind === 'applications' || kind === 'services' || kind === 'ingresses' || kind === 'certificates' || kind === 'gateways'
     || kind === 'httproutes' || kind === 'grpcroutes'
+    || kind === 'listenersets' || kind === 'backendtlspolicies' || kind === 'referencegrants'
     || kind === 'clusters' || kind === 'backups' || kind === 'scheduledbackups' || kind === 'poolers'
     || kind === 'objectstores' || kind === 'databases' || kind === 'publications'
     || kind === 'subscriptions' || kind === 'imagecatalogs' || kind === 'clusterimagecatalogs' || kind === 'databaseroles' || kind === 'jobsets'
@@ -966,7 +971,8 @@ export function ResourceRendererDispatch({
     || (kind === 'ingresses' && ['networking.k8s.io', 'extensions', 'networking.internal.knative.dev'].some(group => isApiGroup(data?.apiVersion, group)))
     || (kind === 'certificates' && ['cert-manager.io', 'networking.internal.knative.dev'].some(group => isApiGroup(data?.apiVersion, group)))
     || (kind === 'gateways' && ['gateway.networking.k8s.io', 'networking.istio.io'].some(group => isApiGroup(data?.apiVersion, group)))
-    || ((kind === 'httproutes' || kind === 'grpcroutes') && isApiGroup(data?.apiVersion, 'gateway.networking.k8s.io'))
+    || (['httproutes', 'grpcroutes', 'listenersets', 'backendtlspolicies', 'referencegrants'].includes(kind) && isApiGroup(data?.apiVersion, 'gateway.networking.k8s.io')
+      && !isBackendTLSPolicyV1Alpha2(data))
     || (kind === 'clusters' && (isCNPGApiVersion || isApiGroup(data?.apiVersion, 'cluster.x-k8s.io')))
     || (kind === 'backups' && (isCNPGApiVersion || isApiGroup(data?.apiVersion, 'velero.io')))
     || ((kind === 'scheduledbackups' || kind === 'poolers') && isCNPGApiVersion)
@@ -1232,6 +1238,9 @@ export function ResourceRendererDispatch({
         {kind === 'gatewayclasses' && <GatewayClassRenderer data={data} />}
         {kind === 'httproutes' && groupGatedMatched && <HTTPRouteComp data={data} onNavigate={onNavigate} />}
         {kind === 'grpcroutes' && groupGatedMatched && <GRPCRouteRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'listenersets' && groupGatedMatched && <ListenerSetRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'backendtlspolicies' && groupGatedMatched && <BackendTLSPolicyRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'referencegrants' && groupGatedMatched && <ReferenceGrantRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'tcproutes' && <SimpleRouteRenderer data={data} kind="TCPRoute" onNavigate={onNavigate} />}
         {kind === 'tlsroutes' && <SimpleRouteRenderer data={data} kind="TLSRoute" onNavigate={onNavigate} />}
         {kind === 'udproutes' && <SimpleRouteRenderer data={data} kind="UDPRoute" onNavigate={onNavigate} />}
@@ -1641,6 +1650,12 @@ export function getResourceStatus(kind: string, data: any): { text: string; colo
   }
   if (k === 'gatewayclasses') return getGatewayClassStatus(data)
   if ((k === 'httproutes' || k === 'grpcroutes') && isApiGroup(data.apiVersion, 'gateway.networking.k8s.io')) return getRouteStatus(data)
+  if (isApiGroup(data.apiVersion, 'gateway.networking.k8s.io')) {
+    if (k === 'listenersets') return getListenerSetStatus(data)
+    if (k === 'backendtlspolicies') return getBackendTLSPolicyStatus(data)
+    // A ReferenceGrant is permission configuration with no status of its own.
+    if (k === 'referencegrants') return null
+  }
   if (k === 'tcproutes' || k === 'tlsroutes' || k === 'udproutes') return getRouteStatus(data)
   if (k === 'sealedsecrets') return getSealedSecretStatus(data)
   if (k === 'poddisruptionbudgets') return getPDBStatus(data)
