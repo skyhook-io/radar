@@ -1,6 +1,6 @@
 import { Shield, AlertTriangle, Globe, Key, FileText } from 'lucide-react'
 import { clsx } from 'clsx'
-import { Section, PropertyList, Property, ConditionsSection } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { getSolverType } from './ClusterIssuerRenderer'
 import { BADGE_INACTIVE } from '../../../utils/badge-colors'
 
@@ -33,6 +33,7 @@ export function ChallengeRenderer({ data }: { data: any }) {
   const presented = status.presented
 
   const isError = state === 'invalid' || state === 'expired' || state === 'errored'
+  const showAlert = !useOperationalIssuesShown() && isError
 
   // Determine challenge type from spec
   const challengeType = spec.type || (spec.solver?.http01 ? 'HTTP-01' : spec.solver?.dns01 ? 'DNS-01' : 'Unknown')
@@ -44,7 +45,7 @@ export function ChallengeRenderer({ data }: { data: any }) {
   return (
     <>
       {/* Problem detection alert */}
-      {isError && (
+      {showAlert && (
         <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-lg">
           <div className="flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-red-400 mt-0.5 shrink-0" />
@@ -69,7 +70,7 @@ export function ChallengeRenderer({ data }: { data: any }) {
               </span>
             }
           />
-          {status.reason && !isError && <Property label="Reason" value={status.reason} />}
+          {status.reason && !showAlert && <Property label="Reason" value={status.reason} />}
           <Property
             label="Type"
             value={

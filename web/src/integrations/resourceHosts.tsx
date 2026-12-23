@@ -3,12 +3,14 @@ import { type WorkloadExtraTab } from '@skyhook-io/k8s-ui'
 import type { RenderDiagnoseAction } from '../context/DiagnoseCustomization'
 import { apiVersionToGroup } from '../utils/navigation'
 import type { SelectedResource } from '../types'
+import { certManagerResourceHost } from '../components/cert-manager/host'
 import { cnpgResourceHost } from '../components/cnpg/host'
 import { veleroResourceHost } from '../components/velero/host'
 import { substrateResourceHost } from '../components/substrate/host'
 import { agentSandboxResourceHost } from '../components/agentsandbox/host'
 import { kagentResourceHost } from '../components/kagent/host'
 import { crdResourceHost } from '../components/resources/crd/host'
+import { externalSecretsResourceHost } from '../components/external-secrets/host'
 import {
   composeDetailSlots, composeResourceHosts, hostsForResource, resourceHostForSlot,
   type DetailSlots, type HostResource, type HostFeatures,
@@ -70,6 +72,7 @@ export const resourceHosts: readonly ResourceHost[] = [
     resources: [{ name: 'localqueues', group: 'kueue.x-k8s.io' }],
     detailSlots: () => ({ renderStatusBadge: (resource: any) => <LocalQueueStatusBadge data={resource} /> }),
   },
+  certManagerResourceHost,
   { id: 'opentelemetry', renderers: { OpenTelemetryCollectorRenderer } },
   { id: 'ray', renderers: { RayJobRenderer, RayServiceRenderer, RayClusterRenderer } },
   { id: 'capacity', renderers: { KarpenterNodePoolRenderer } },
@@ -83,6 +86,7 @@ export const resourceHosts: readonly ResourceHost[] = [
   agentSandboxResourceHost,
   kagentResourceHost,
   { id: 'flux', renderers: { FluxHelmReleaseRenderer } },
+  externalSecretsResourceHost,
   { id: 'secrets-store-csi', renderers: { SecretProviderClassRenderer } },
   { id: 'admission-policy', renderers: { ValidatingAdmissionPolicyRenderer, ValidatingAdmissionPolicyBindingRenderer, MutatingAdmissionPolicyRenderer, MutatingAdmissionPolicyBindingRenderer } },
   cnpgResourceHost,

@@ -46,12 +46,16 @@ import {
   setImageSelectionKey,
   gitOpsWriteEvidencePaths,
   isRadarAccessReason,
+  isApiGroup,
+  isCertificateIssuing,
   type AccessReason,
   offeredWorkloadWrites,
   type SetImageSelection,
   type WorkloadImageTarget,
 } from '@skyhook-io/k8s-ui'
 import type { ServicePortRenderProps } from '@skyhook-io/k8s-ui/components/resources/renderers/ServiceRenderer'
+import { KedaPauseNotice } from '@skyhook-io/k8s-ui/components/resources/renderers/KedaPauseNotice'
+import { getKedaPause } from '@skyhook-io/k8s-ui/components/resources/resource-utils-keda'
 import { isJobSetV1Alpha2 } from '@skyhook-io/k8s-ui/components/resources/resource-utils-jobset-lws'
 import { isCoreNode as isCoreNodeObject } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
 import { SUBSTRATE_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-agent-runtimes'
@@ -373,6 +377,9 @@ interface ImageTargetOwnershipContext {
   target: WorkloadImageTarget
   response: ResourceWithRelationships<Record<string, unknown>>
 }
+
+const issuingCertificateInterval = (cert: any) =>
+  isApiGroup(cert.apiVersion, 'cert-manager.io') && isCertificateIssuing(cert) ? 15_000 : undefined
 
 // rolloutActionAccess is the capabilities endpoint's verdict for the actions
 // that may write the Rollout's workloadRef target rather than the Rollout.
@@ -747,6 +754,28 @@ export function WorkloadView({
     [searchParams, setSearchParams, location.state],
   )
 
+  const drawerScopeKey = `${apiKind}|${namespace}|${name}|${rest.initialTab ?? 'detail'}`
+  const [drawerViewState, setDrawerViewState] = useState<{
+    scope: string
+    view: 'overview' | 'yaml' | 'spec'
+  }>(() => ({
+    scope: drawerScopeKey,
+    view: rest.initialTab === 'yaml' ? 'yaml' : 'overview',
+  }))
+  // The drawer reuses this view for the next resource and opens it on its first view.
+  if (drawerViewState.scope !== drawerScopeKey) {
+    setDrawerViewState({ scope: drawerScopeKey, view: rest.initialTab === 'yaml' ? 'yaml' : 'overview' })
+  }
+  const drawerView: 'overview' | 'yaml' | 'spec' =
+    drawerViewState.scope === drawerScopeKey
+      ? drawerViewState.view
+      : rest.initialTab === 'yaml'
+        ? 'yaml'
+        : 'overview'
+  const overviewVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
+  const yamlVisible = expanded ? migratedTab === 'yaml' : drawerView === 'yaml'
+  const showsHPA = (apiKind === 'horizontalpodautoscalers' || apiKind === 'hpas') && (!rest.group || rest.group === 'autoscaling')
+
   // Fetch resource with relationships
   const {
     data: resourceResponse,
@@ -756,6 +785,15 @@ export function WorkloadView({
     refetch: refetchResource,
   } = useResourceWithRelationships<any>(apiKind, namespace, name, rest.group, {
     pollPendingOwnership: rest.active !== false,
+    // An HPA is compared with its target's newest pod, and a new or resized pod
+    // sends no event for the HPA. The controller itself checks every 15s. Not
+    // in the YAML view, where new text would close a search.
+    // A Certificate being issued ends its attempt on its own, and someone who
+    // may read it but not list its kind gets no event for that. The header
+    // shows the attempt on every tab.
+    refetchInterval: rest.active === false
+      ? undefined
+      : showsHPA && overviewVisible ? 15_000 : apiKind === 'certificates' && !yamlVisible ? issuingCertificateInterval : undefined,
   })
   const resource = resourceResponse?.resource
   const relationships = resourceResponse?.relationships
@@ -788,6 +826,8 @@ export function WorkloadView({
   const { support: gpuTelemetrySupport } = useRadarFeature('gpuTelemetry')
   const batchKind = pluralToKind(apiKind)
   const batchExecution = supportsBatchExecution(batchKind, apiKind, effectiveGroup, resource?.apiVersion)
+  const kedaPause = getKedaPause(resource)
+  const showKedaPause = kedaPause.full || kedaPause.resumeRequested
   const batchRunsQuery = useWorkloadRuns(apiKind, namespace, name, expanded && batchExecution, {
     refetchActive: true,
     clusterScoped: batchKind === 'ClusterWorkflowTemplate',
@@ -1415,20 +1455,6 @@ export function WorkloadView({
     [],
   )
 
-  const drawerScopeKey = `${apiKind}|${namespace}|${name}|${rest.initialTab ?? 'detail'}`
-  const [drawerViewState, setDrawerViewState] = useState<{
-    scope: string
-    view: 'overview' | 'yaml' | 'spec'
-  }>(() => ({
-    scope: drawerScopeKey,
-    view: rest.initialTab === 'yaml' ? 'yaml' : 'overview',
-  }))
-  const drawerView: 'overview' | 'yaml' | 'spec' =
-    drawerViewState.scope === drawerScopeKey
-      ? drawerViewState.view
-      : rest.initialTab === 'yaml'
-        ? 'yaml'
-        : 'overview'
   const handleDrawerViewChange = useCallback(
     (view: 'overview' | 'yaml' | 'spec') => {
       setDrawerViewState({ scope: drawerScopeKey, view })
@@ -1439,13 +1465,12 @@ export function WorkloadView({
   const supportsWorkloadPods = ['deployments', 'statefulsets', 'daemonsets', 'rollouts'].includes(apiKind)
   const workloadPodsQuery = useWorkloadPods(supportsWorkloadPods ? apiKind : '', namespace, name)
   const workloadSourceSupported = Boolean(namespace) && supportsWorkloadSource(apiKind, effectiveGroup)
-  const workloadSourceVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
   const workloadSourceEnabled =
     workloadSourceSupported &&
     Boolean(resource) &&
     rest.active !== false &&
     !isNotFoundError(resourceError) &&
-    workloadSourceVisible
+    overviewVisible
   const workloadSourceUid =
     typeof resource?.metadata?.uid === 'string' && resource.metadata.uid ? resource.metadata.uid : undefined
   const workloadSourceQuery = useWorkloadSource(
@@ -1608,10 +1633,11 @@ export function WorkloadView({
               resource={res}
               selectedRunKey={selectedRunKey}
               leadContent={
-                workloadSource ? (
+                workloadSource || showKedaPause ? (
                   <>
                     {leadContent}
-                    <WorkloadSourceSection state={workloadSource} variant="card" />
+                    {showKedaPause && <KedaPauseNotice data={res} className="" />}
+                    {workloadSource && <WorkloadSourceSection state={workloadSource} variant="card" />}
                   </>
                 ) : (
                   leadContent

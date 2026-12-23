@@ -19,3 +19,19 @@ export function normalizeURLForComparison(value: string): string | null {
     return null
   }
 }
+
+/**
+ * Parses an `http://` or `https://` address. Everything else returns null, so
+ * untrusted text can be linked only through the result: `javascript:` values,
+ * git addresses (`git@host:o/r`, `ssh://`, `oci://`) and text without `//` that
+ * the URL parser would repair into an address (`http:500`) never become an href.
+ */
+export function parseHttpUrl(value: string | undefined | null): URL | null {
+  const trimmed = value?.trim() ?? ''
+  if (!/^https?:\/\//i.test(trimmed)) return null
+  try {
+    return new URL(trimmed)
+  } catch {
+    return null
+  }
+}

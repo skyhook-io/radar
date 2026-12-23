@@ -422,6 +422,15 @@ describe('node dots are resource health, never probe outcomes', () => {
     t.downstream![1].findings = [{ code: 'x', severity: 'warning', message: 'w' }]
     expect(toneOf(t, 'incluster')).toBe('degraded')
   })
+
+  it('a resource Radar could not read is unknown, unless a finding says more', () => {
+    const t = trace([pod('a', true, '10.0.0.1')], [])
+    t.downstream![1].meta = { ...t.downstream![1].meta, endpointSource: 'unknown' }
+    t.downstream![1].findings = [{ code: 'x', severity: 'info', message: 'i' }]
+    expect(toneOf(t, 'incluster')).toBe('unknown')
+    t.downstream![1].findings = [{ code: 'x', severity: 'warning', message: 'w' }]
+    expect(toneOf(t, 'incluster')).toBe('degraded')
+  })
 })
 
 describe('buildGraph aggregation', () => {

@@ -12,6 +12,8 @@ import { getEffectiveResources } from '../../utils/extended-resources'
 import { getNodeFaultConditionTone } from '../../utils/node-faults'
 import { Tooltip } from './Tooltip'
 import { MiddleEllipsis } from './MiddleEllipsis'
+import { argoCDExternalLinks, type ArgoCDExternalLink } from '../../utils/argocd-external-links'
+import { parseHttpUrl } from '../../utils/url-path'
 import { getKindColorClass } from '../ui/Badge'
 import { hasResourceRequirementsDiff } from '../../utils/pod-resize'
 import { Collapse, CollapseChevron, useDisclosure } from './Collapse'
@@ -310,6 +312,7 @@ const NEGATIVE_POLARITY_TYPES = new Set([
   'Fallback',
   // Operator-pattern CRDs (widespread)
   'Degraded',
+  'NotReady',
   'Failed',
 ])
 
@@ -412,7 +415,8 @@ export function ConditionsSection({
               )}>
                 {/* Timestamp column — fixed width on the left */}
                 <div className="w-[48px] shrink-0 text-[10px] text-theme-text-tertiary text-right pr-2 pt-0.5">
-                  {cond.lastTransitionTime ? formatDuration(Date.now() - new Date(cond.lastTransitionTime).getTime(), true) : ''}
+                  {/* Gateway API CRDs default this to 1970 until a controller writes the condition. */}
+                  {new Date(cond.lastTransitionTime).getTime() > 0 ? formatDuration(Date.now() - new Date(cond.lastTransitionTime).getTime(), true) : ''}
                 </div>
                 {/* Timeline dot */}
                 <span className={clsx(
@@ -690,53 +694,82 @@ const A8R_TEXT_KEYS: Record<string, string> = {
   'a8r.io/description': 'Description',
 }
 
-export function ExternalLinksSection({ data }: { data: any }) {
+// `https://grafana.example.com@other.example/` opens other.example, so the part
+// before the @ must not read as the destination, and a link must not send
+// credentials it doesn't show.
+function addressWithoutUserInfo(url: URL): string {
+  const shown = new URL(url)
+  shown.username = ''
+  shown.password = ''
+  return shown.href
+}
+
+// Slack's own address for opening a channel in its app.
+function parseSlackUrl(value: string): URL | null {
+  try {
+    const url = new URL(value)
+    return /^slack:\/\//i.test(value) && url.host ? url : null
+  } catch {
+    return null
+  }
+}
+
+export function ExternalLinksSection({ data, variant }: { data: any; variant?: 'plain' | 'card' }) {
   const annotations = data.metadata?.annotations
   if (!annotations) return null
 
-  const links: { label: string; url: string }[] = []
-  const textProps: { label: string; value: string }[] = []
+  const argoCD = argoCDExternalLinks(annotations)
+  const links: Omit<ArgoCDExternalLink, 'address'>[] = [...argoCD.links]
+  const textProps: { key: string; label: string; value: string }[] = []
 
-  // ArgoCD external link
-  const argoLink = annotations['link.argocd.argoproj.io/external-link']
-  if (argoLink) links.push({ label: 'External Link', url: argoLink })
-
-  // a8r.io links
-  for (const [key, label] of Object.entries(A8R_LINK_KEYS)) {
-    const val = annotations[key]
-    if (val) links.push({ label, url: val })
-  }
-
-  // a8r.io text properties
   for (const [key, label] of Object.entries(A8R_TEXT_KEYS)) {
-    const val = annotations[key]
-    if (val) textProps.push({ label, value: val })
+    const val = annotations[key]?.trim()
+    if (val) textProps.push({ key, label, value: val })
   }
+
+  // a8r.io allows a name here instead of an address, such as a chat channel.
+  for (const [key, label] of Object.entries(A8R_LINK_KEYS)) {
+    const val = annotations[key]?.trim()
+    if (!val) continue
+    const url = parseHttpUrl(val) ?? (key === 'a8r.io/chat' ? parseSlackUrl(val) : null)
+    if (url) links.push({ key, title: label, url })
+    else textProps.push({ key, label, value: val })
+  }
+
+  for (const { key, name, value } of argoCD.text) textProps.push({ key, label: name, value })
 
   if (links.length === 0 && textProps.length === 0) return null
 
   return (
-    <Section title={`External Info (${links.length + textProps.length})`} icon={ExternalLink} defaultExpanded>
+    <Section title={`External Info (${links.length + textProps.length})`} icon={ExternalLink} defaultExpanded variant={variant}>
       <div className="space-y-2">
-        {textProps.map(({ label, value }) => (
-          <div key={label} className="text-sm">
+        {textProps.map(({ key, label, value }) => (
+          <div key={key} className="text-sm break-words">
             <span className="text-theme-text-tertiary">{label}: </span>
             <span className="text-theme-text-primary">{value}</span>
           </div>
         ))}
-        {links.map(({ label, url }) => (
-          <div key={label} className="text-sm">
-            <a
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-blue-400 hover:text-blue-300 hover:underline inline-flex items-center gap-1"
-            >
-              {label}
-              <ExternalLink className="w-3 h-3" />
-            </a>
-          </div>
-        ))}
+        {links.map(({ key, title, url }) => {
+          const address = addressWithoutUserInfo(url)
+          return (
+            <div key={key} className="text-sm">
+              <Tooltip content={address} disabled={!title}>
+                <a
+                  href={address}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="group inline-flex min-w-0 flex-wrap items-center gap-x-2 text-accent-text"
+                >
+                  <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                    <span className={clsx('group-hover:underline', title ? 'truncate' : 'break-all')}>{title ?? address}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" aria-hidden />
+                  </span>{' '}
+                  {title && <span className="break-all text-xs text-theme-text-tertiary">{url.protocol === 'slack:' ? 'Slack app' : url.host}</span>}
+                </a>
+              </Tooltip>
+            </div>
+          )
+        })}
       </div>
     </Section>
   )
@@ -802,7 +835,9 @@ export function formatKindName(kind: string): string {
     pods: 'Pod', deployments: 'Deployment', daemonsets: 'DaemonSet', statefulsets: 'StatefulSet',
     replicasets: 'ReplicaSet', services: 'Service', endpointslices: 'EndpointSlice', ingresses: 'Ingress',
     gateways: 'Gateway', httproutes: 'HTTPRoute', grpcroutes: 'GRPCRoute',
-    tcproutes: 'TCPRoute', tlsroutes: 'TLSRoute', udproutes: 'UDPRoute', configmaps: 'ConfigMap',
+    tcproutes: 'TCPRoute', tlsroutes: 'TLSRoute', udproutes: 'UDPRoute',
+    listenersets: 'ListenerSet', backendtlspolicies: 'BackendTLSPolicy', referencegrants: 'ReferenceGrant',
+    configmaps: 'ConfigMap',
     secrets: 'Secret', jobs: 'Job', cronjobs: 'CronJob', hpas: 'HPA',
     horizontalpodautoscalers: 'HPA', nodes: 'Node', namespaces: 'Namespace',
     persistentvolumeclaims: 'PVC', persistentvolumes: 'PV',

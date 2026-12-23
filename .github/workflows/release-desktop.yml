@@ -139,7 +139,7 @@ jobs:
           path: |
             radar-desktop_*.zip
             checksums-darwin.txt
-          retention-days: 1
+          retention-days: 3
 
       - name: Build summary
         if: always()
@@ -237,7 +237,7 @@ jobs:
           path: |
             radar-desktop_*.zip
             checksums-windows.txt
-          retention-days: 1
+          retention-days: 3
 
       - name: Build summary
         if: always()
@@ -367,7 +367,7 @@ jobs:
             radar-desktop_*.rpm
             radar-desktop_*.AppImage
             checksums-linux.txt
-          retention-days: 1
+          retention-days: 3
 
       - name: Build summary
         if: always()

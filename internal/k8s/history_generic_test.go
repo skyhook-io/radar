@@ -527,6 +527,34 @@ func TestTimelineUpdateDiff_ArgoApplicationGenerationBumps(t *testing.T) {
 	}
 }
 
+// An open page refetches only for recorded changes, so each step of a requested
+// renewal must count as one.
+func TestTimelineUpdateDiff_CertificateRenewal(t *testing.T) {
+	certificate := func(revision int64, notAfter, issuing string) *unstructured.Unstructured {
+		conds := []any{map[string]any{"type": "Ready", "status": "True", "reason": "Ready"}}
+		if issuing != "" {
+			conds = append(conds, map[string]any{"type": "Issuing", "status": issuing, "reason": "ManuallyTriggered"})
+		}
+		return collisionObject("cert-manager.io/v1", "Certificate", map[string]any{
+			"spec":   map[string]any{"secretName": "web-tls"},
+			"status": map[string]any{"revision": revision, "notAfter": notAfter, "conditions": conds},
+		})
+	}
+	idle := certificate(1, "2027-01-01T00:00:00Z", "")
+	requested := certificate(1, "2027-01-01T00:00:00Z", "True")
+	for name, next := range map[string]*unstructured.Unstructured{
+		"issued": certificate(2, "2027-03-01T00:00:00Z", ""),
+		"failed": certificate(1, "2027-01-01T00:00:00Z", "False"),
+	} {
+		if _, record := timelineUpdateDiff("Certificate", requested, next, nil, false); !record {
+			t.Errorf("a renewal that %s was treated as noise", name)
+		}
+	}
+	if _, record := timelineUpdateDiff("Certificate", idle, requested, nil, false); !record {
+		t.Error("a requested renewal was treated as noise")
+	}
+}
+
 func TestTimelineUpdateDiff_AuditedCRDSpecEditStillRecorded(t *testing.T) {
 	old := collisionObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", map[string]any{"spec": map[string]any{"path": "./app", "interval": "5m"}})
 	old.SetGeneration(1)
@@ -536,5 +564,25 @@ func TestTimelineUpdateDiff_AuditedCRDSpecEditStillRecorded(t *testing.T) {
 	diff, record := timelineUpdateDiff("Kustomization", old, new, nil, false)
 	if !record || diff == nil || len(diff.Fields) != 1 || diff.Fields[0].Path != "metadata.generation" {
 		t.Fatalf("audited spec edit fallback changed: record=%v diff=%+v", record, diff)
+	}
+}
+
+// An open page refetches only for recorded changes, so a sync that writes
+// nothing else must still count as one.
+func TestTimelineUpdateDiff_ExternalSecretSync(t *testing.T) {
+	old := collisionObject("external-secrets.io/v1", "ExternalSecret", map[string]any{
+		"spec": map[string]any{"refreshInterval": "1h"},
+		"status": map[string]any{
+			"refreshTime":           "2026-12-01T09:00:00Z",
+			"syncedResourceVersion": "1-aaaa",
+			"conditions":            []any{map[string]any{"type": "Ready", "status": "True", "reason": "SecretSynced"}},
+		},
+	})
+	new := old.DeepCopy()
+	status := new.Object["status"].(map[string]any)
+	status["refreshTime"] = "2026-12-01T10:00:00Z"
+	status["syncedResourceVersion"] = "1-bbbb"
+	if _, record := timelineUpdateDiff("ExternalSecret", old, new, nil, false); !record {
+		t.Fatal("a completed sync was treated as noise")
 	}
 }

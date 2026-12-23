@@ -82,7 +82,7 @@ describe('columns that can never offer a filter', () => {
   // room for its button.
   const pod = { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'p', namespace: 'n' }, spec: { nodeName: 'n1', containers: [{ name: 'c', resources: { limits: { cpu: '1', memory: '1Gi', 'nvidia.com/gpu': '1' } } }] }, status: { phase: 'Running', containerStatuses: [{ name: 'c', ready: true, restartCount: 3 }] } }
   const node = { apiVersion: 'v1', kind: 'Node', metadata: { name: 'n1' }, status: { capacity: { cpu: '4', memory: '16Gi', pods: '110', 'nvidia.com/gpu': '8' }, allocatable: { cpu: '4', memory: '16Gi', pods: '110' } } }
-  for (const [kind, resource, keys] of [['pods', pod, ['containers', 'cpu', 'memory', 'gpu', 'restarts']], ['nodes', node, ['cpu', 'memory', 'gpu', 'pods']]] as const) {
+  for (const [kind, resource, keys] of [['pods', pod, ['containers', 'cpu', 'memory', 'gpu', 'restarts']], ['nodes', node, ['cpu', 'memory', 'cpuRequested', 'memoryRequested', 'gpu', 'pods']]] as const) {
     for (const key of keys) {
       it(`${kind} ${key} yields no filter value and reserves no filter button`, () => {
         expect(getCellFilterValue(resource, key, kind)).toBe('')
