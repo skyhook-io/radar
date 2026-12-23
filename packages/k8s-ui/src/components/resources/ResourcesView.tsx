@@ -4536,9 +4536,9 @@ export function ResourcesView({
   const filterOnlyKeys = [...new Set([...Object.keys(columnFilters).filter(key => columnFilters[key].length > 0), openColumnFilter ?? ''])]
     .filter(key => !customColumnKeySet.has(key) && !extraLeadingColumns?.some(c => c.key === key) && parseCustomColumnKey(key))
     .sort()
-    .join('\n')
+    .join('\u0000')
   const filterOnlyColumnDefs = useMemo(
-    () => filterOnlyKeys.split('\n').map(parseCustomColumnKey).filter(def => def !== null),
+    () => filterOnlyKeys.split('\u0000').map(parseCustomColumnKey).filter(def => def !== null),
     [filterOnlyKeys],
   )
   // No sorting: a sort is a saved setting, and this column leaves with its filter.
@@ -6890,7 +6890,12 @@ export function ResourcesView({
   const keepFilterOnlyColumn = (def: CustomColumnDef) => {
     const kept = customColumnKey(def)
     addCustomColumn(def)
-    setColumnOrder(tableColumns.map(c => c.key).filter(key => key === kept || !filterOnlyColumnKeys.has(key)))
+    const order = tableColumns.map(c => c.key).filter(key => key === kept || !filterOnlyColumnKeys.has(key))
+    // Saved columns this list doesn't offer right now stay after the same neighbor.
+    columnOrder?.forEach((key, i) => {
+      if (!order.includes(key)) order.splice(order.indexOf(columnOrder[i - 1]) + 1, 0, key)
+    })
+    setColumnOrder(order)
   }
 
   // Every column has an explicit width that together fill the room, so the

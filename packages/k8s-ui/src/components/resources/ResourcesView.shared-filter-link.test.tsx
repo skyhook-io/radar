@@ -105,6 +105,25 @@ it('puts the column after the name and any pinned columns, and leaves it there o
   expect(JSON.parse(settings()!).pinned).toEqual(['name', 'size', 'printer:Phase'])
 })
 
+it('keeps the saved place of columns this list doesn’t offer when a column is kept', () => {
+  const visible = ['name', 'namespace', 'keys', 'size', 'age']
+  const order = ['printer:First', 'name', 'keys', 'printer:Phase', 'namespace', 'size', 'age']
+  localStorage.setItem('radar-columns-configmaps', JSON.stringify({ visible, widths: {}, custom: [], pinned: [], order, known: order, hidden: [], widthsVersion: 2, kept: [] }))
+  open(serializeColumnFilters({ 'label:team': ['web'] }))
+  const before = headers()
+  click(host!.querySelector('button[aria-label="Configure columns"]')!)
+  click(button('Keep column')!)
+  expect(headers()).toEqual(before)
+  expect(JSON.parse(settings()!).order).toEqual(['printer:First', 'name', 'label:team', 'keys', 'printer:Phase', 'namespace', 'size', 'age'])
+})
+
+it('shows one column for a key with a line break in it', () => {
+  open(serializeColumnFilters({ 'label:team\nannotation:x': ['web'] }))
+  expect(host!.textContent).toContain('no row can match')
+  open(serializeColumnFilters({ 'label:team\nannotation:x': ['web'] }).replace(':web', ':exclude:web'))
+  expect(headers().filter(key => /^(label|annotation):/.test(key!))).toEqual(['label:team\nannotation:x'])
+})
+
 it('leaves a kept column where it was on Pods, and saves no other linked column', () => {
   open(serializeColumnFilters({ 'annotation:x.io/tier': ['gold'], 'label:team': ['web'] }), 'pods')
   const before = headers()
