@@ -4,6 +4,19 @@ import { COMPLETED_REASONS, FAILING_WHEN_FALSE, FAILING_WHEN_TRUE, IN_PROGRESS_R
 
 const withStatus = (status: any) => ({ status })
 
+describe('a paused Crossplane object whose spec suspends', () => {
+  it('keeps a failure the pause does not explain', () => {
+    expect(getGenericResourceStatus({
+      metadata: { annotations: { 'crossplane.io/paused': 'true' } },
+      spec: { suspend: true },
+      status: { conditions: [
+        { type: 'Synced', status: 'False', reason: 'ReconcilePaused' },
+        { type: 'Ready', status: 'False', reason: 'Unavailable' },
+      ] },
+    })).toMatchObject({ text: 'Unavailable', tone: 'unhealthy' })
+  })
+})
+
 describe('vectors shared with Issues and the MCP summarizer', () => {
   it('uses the same vocabulary as pkg/conditions', () => {
     expect(FAILING_WHEN_FALSE).toEqual(vectors.failingWhenFalse)

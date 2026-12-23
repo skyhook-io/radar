@@ -11,7 +11,7 @@ import { UPGRADE_PLAN_GROUP, getUpgradePlanStatus } from './resource-utils-upgra
 import { isApiGroup } from './resource-utils-cnpg'
 import { getKagentStatus, isKagentResource } from './resource-utils-kagent'
 import type { HealthLevel } from './resource-utils'
-import { isExpectedCrossplanePauseCondition } from './resource-utils-crossplane'
+import { isCrossplanePaused, isExpectedCrossplanePauseCondition } from './resource-utils-crossplane'
 import { getGatewayPolicyStatus } from './gateway-policy-status'
 
 /**
@@ -127,7 +127,8 @@ function getFailingStatus(resource: any, conditions: any[], phase: string): Gene
   const paused = findCondition(conditions, 'Paused')
   const pausedByUser = paused?.status === 'True' && paused.reason === 'PausedByUser'
     && findCondition(conditions, 'Ready')?.reason === 'ReadinessGatesNotReady'
-  const suspended = pausedByUser || resource?.spec?.suspend === true
+  // On a paused Crossplane object, spec.suspend belongs to what it composes.
+  const suspended = pausedByUser || (resource?.spec?.suspend === true && !isCrossplanePaused(resource))
   let healthySignal = HEALTHY_PHASES.has(phase)
   // Kept as a fallback: a failure further down says more than "not done yet".
   let inProgress: GenericStatus | null = null
