@@ -680,7 +680,7 @@ func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.C
 	// should read one it has never heard of.
 	if status, ok := gatewayPolicyStatus(obj); ok {
 		s.Status = status
-		s.Issue = failingConditionText(obj, status)
+		s.Issue = failingConditionText(obj, status, pause)
 		return s
 	}
 
@@ -690,14 +690,14 @@ func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.C
 		s.Status = phase
 	}
 	if s.Status == "" {
-		s.Status = failingConditionText(obj, "")
+		s.Status = failingConditionText(obj, "", pause)
 	}
 	if s.Status == "" {
 		s.Status = extractReadyCondition(obj)
 	}
 	// A failure the status text doesn't already name: Ready=True with
 	// Synced=False means the last change was not applied.
-	s.Issue = failingConditionText(obj, s.Status)
+	s.Issue = failingConditionText(obj, s.Status, pause)
 
 	return s
 }
@@ -725,8 +725,10 @@ func genericCRDConditionStatus(obj *unstructured.Unstructured) string {
 // failingConditionText names the first failing condition that shown doesn't
 // already name, or "" when none does. Unlike Issues it doesn't wait for the
 // controller to observe the latest generation: this is what the object records.
-func failingConditionText(obj *unstructured.Unstructured, shown string) string {
-	if conditions.IsSuspended(obj) {
+// A Crossplane object keeps its failures even with spec.suspend set, which there
+// belongs to what it composes.
+func failingConditionText(obj *unstructured.Unstructured, shown string, pause resourcecontext.CrossplanePauseState) string {
+	if pause == "" && conditions.IsSuspended(obj) {
 		return ""
 	}
 	failing := func(condTypes []string, status string) string {
