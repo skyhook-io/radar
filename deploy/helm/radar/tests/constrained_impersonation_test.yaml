@@ -345,6 +345,13 @@ tests:
         contains:
           path: rules
           content:
+            apiGroups: ["keda.sh"]
+            resources: ["scaledobjects", "scaledjobs"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
             apiGroups: ["cert-manager.io"]
             resources: ["certificates"]
             verbs: ["impersonate-on:user-info:get"]
@@ -376,12 +383,13 @@ tests:
       rbac.crdGroups.velero: false
       rbac.crdGroups.cloudnativePg: false
       rbac.crdGroups.kueue: false
+      rbac.crdGroups.keda: false
       rbac.crdGroups.externalSecrets: false
     asserts:
       - documentIndex: 4
         notMatchRegex:
           path: rules[*].apiGroups[*]
-          pattern: "argoproj|cert-manager|fluxcd|velero|cnpg|kueue|external-secrets"
+          pattern: "argoproj|cert-manager|fluxcd|velero|cnpg|kueue|keda|external-secrets"
 
   - it: edit is operate plus every write verb on the catalogue and the collected CRD groups
     template: templates/clusterrole-impersonation.yaml

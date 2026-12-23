@@ -20,7 +20,8 @@ const (
 type KEDAPause struct {
 	// Full stops scaling in both directions.
 	Full bool
-	// Replicas is the count KEDA is asked to hold. Nil keeps the current count.
+	// Replicas is the count KEDA is asked to hold. Nil when there is none or it
+	// is unreadable.
 	Replicas *int32
 	// ReplicasUnreadable is set when the annotation is not a whole number of 0
 	// or more. KEDA stops scaling but can't apply a count.

@@ -347,6 +347,12 @@ capabilities:
       resources: ["workloads"]
       verbs: [get, patch]
       collection: kueue
+    # KEDA pause and resume, which read the scaler and patch its pause
+    # annotations (internal/resourceactions/keda_pause.go).
+    - groups: ["keda.sh"]
+      resources: ["scaledobjects", "scaledjobs"]
+      verbs: [get, patch]
+      collection: keda
     # External Secrets Operator Sync now, which reads the object and patches its
     # force-sync annotation (internal/resourceactions/external_secrets_sync.go).
     - groups: ["external-secrets.io"]

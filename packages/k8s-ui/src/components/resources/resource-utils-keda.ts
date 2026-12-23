@@ -30,7 +30,7 @@ export const KEDA_PAUSED_SCALE_OUT_ANNOTATION = 'autoscaling.keda.sh/paused-scal
 export interface KedaPause {
   /** Stops scaling in both directions. */
   full: boolean
-  /** Count KEDA is asked to hold. Undefined keeps the current count. */
+  /** Count KEDA is asked to hold. Undefined when there is none or it is unreadable. */
   replicas?: number
   /** The count annotation isn't a whole number of 0 or more. */
   replicasUnreadable: boolean
