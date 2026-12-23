@@ -174,9 +174,9 @@ func Analyze(hpa *autoscalingv2.HorizontalPodAutoscaler) *Diagnosis {
 		switch {
 		case cond.Reason == "ScaleDownStabilized" && d.hasReason(ReasonLimitedMax):
 			// Without spec.behavior the controller takes the window's highest
-			// recommendation first and cuts it to maxReplicas after, so a spike
-			// above the maximum reads as capped until it leaves the window. The
-			// latest recommendation is lower, but can be above the maximum too.
+			// recommendation first and cuts it to maxReplicas after. The latest
+			// one is lower, but whether it is still above the maximum is unknown,
+			// so nothing here may say the HPA wants more or fewer replicas.
 			d.addConditionReason(ReasonScaleDownStabilized, cond, "HPA follows the highest recommendation in its scale-down stabilization window, and the latest one is lower")
 		case limited:
 		case cond.Reason == "ScaleDownStabilized" && hpa.Status.CurrentReplicas > min && !scalingDisabledFor(hpa, false):
@@ -336,7 +336,7 @@ func summarizeState(d *Diagnosis) string {
 	case StateLimitedMax:
 		if d.Bounds.Max > 0 {
 			if d.hasReason(ReasonScaleDownStabilized) {
-				return fmt.Sprintf("HPA is at maxReplicas=%d; its latest recommendation is lower, but its scale-down stabilization window hasn't passed", d.Bounds.Max)
+				return fmt.Sprintf("HPA is capped at maxReplicas=%d, following the highest recommendation in its scale-down stabilization window", d.Bounds.Max)
 			}
 			if controllerReportedMaxLimit(d) {
 				return fmt.Sprintf("HPA wants more replicas but is capped at maxReplicas=%d", d.Bounds.Max)

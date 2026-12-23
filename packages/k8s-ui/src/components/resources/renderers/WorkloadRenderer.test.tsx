@@ -255,8 +255,8 @@ describe('WorkloadRenderer', () => {
     expect(html).toContain('px-2 py-1.5')
   })
 
-  it('does not say an HPA wants more while it waits to scale down from the maximum', () => {
-    const summary = 'HPA is at maxReplicas=5; its latest recommendation is lower'
+  it('does not say an HPA wants more when its latest recommendation may be below the maximum', () => {
+    const summary = 'HPA is capped at maxReplicas=5, following the highest recommendation in its scale-down stabilization window'
     const html = renderToString(
       <WorkloadRenderer
         kind="deployments"

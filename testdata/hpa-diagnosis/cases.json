@@ -595,7 +595,7 @@
     "name": "scale down stabilized while capped at the maximum",
     "expectedState": "limited_max",
     "expectedReasons": ["limited_max", "scale_down_stabilized"],
-    "expectedSummary": "HPA is at maxReplicas=5; its latest recommendation is lower, but its scale-down stabilization window hasn't passed",
+    "expectedSummary": "HPA is capped at maxReplicas=5, following the highest recommendation in its scale-down stabilization window",
     "expectedTableState": "limited_max",
     "hpa": {
       "apiVersion": "autoscaling/v2",
