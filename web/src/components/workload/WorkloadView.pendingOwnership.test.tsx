@@ -63,6 +63,37 @@ it.each([
   }
 })
 
+it.each([
+  ['an open Certificate', {}, 15_000],
+  ['a Certificate opened without its group', { group: '' }, 15_000],
+  ['the YAML view', { initialTab: 'yaml' }, undefined],
+  ['a hidden drawer layer', { active: false }, undefined],
+  ['a custom resource of the same name', { group: 'networking.internal.knative.dev' }, undefined],
+] as const)('re-reads %s only while cert-manager issues it', (_, props, whileIssuing) => {
+  const client = new QueryClient()
+  const hook = vi.spyOn(api, 'useResourceWithRelationships')
+  const certificate = (issuing: string) => ({ apiVersion: 'cert-manager.io/v1', kind: 'Certificate', status: { conditions: [{ type: 'Ready', status: 'True' }, { type: 'Issuing', status: issuing }] } })
+  try {
+    renderToString(
+      <QueryClientProvider client={client}>
+        <ToastProvider><DockProvider>
+          <MemoryRouter>
+            <WorkloadView kind="certificates" group="cert-manager.io" namespace="shop" name="web-tls" expanded={false} onBack={() => {}} {...props} />
+          </MemoryRouter>
+        </DockProvider></ToastProvider>
+      </QueryClientProvider>,
+    )
+    const interval = hook.mock.calls[0][4]?.refetchInterval
+    const at = (resource: unknown) => (typeof interval === 'function' ? interval(resource) : interval)
+    expect(at(certificate('True'))).toBe(whileIssuing)
+    expect(at(certificate('False'))).toBeUndefined()
+    expect(at({ apiVersion: 'cert-manager.io/v1', kind: 'Certificate' })).toBeUndefined()
+  } finally {
+    hook.mockRestore()
+    client.clear()
+  }
+})
+
 it('re-reads an HPA opened again after its YAML view and another HPA', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'not here' }, { status: 404 })))

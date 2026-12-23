@@ -46,6 +46,7 @@ import {
   setImageSelectionKey,
   gitOpsWriteEvidencePaths,
   isRadarAccessReason,
+  isCertificateIssuing,
   type AccessReason,
   offeredWorkloadWrites,
   type SetImageSelection,
@@ -378,6 +379,8 @@ interface ImageTargetOwnershipContext {
 
 // rolloutActionAccess is the capabilities endpoint's verdict for the actions
 // that may write the Rollout's workloadRef target rather than the Rollout.
+const issuingCertificateInterval = (cert: any) => (isCertificateIssuing(cert) ? 15_000 : undefined)
+
 function rolloutActionAccess(caps: RolloutCapabilities) {
   const access: Partial<Record<'setImage' | 'restart' | 'rollback', { allowed: boolean; reason?: AccessReason }>> = {}
   for (const action of ['setImage', 'restart', 'rollback'] as const) {
@@ -769,6 +772,7 @@ export function WorkloadView({
         : 'overview'
   const overviewVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
   const showsHPA = (apiKind === 'horizontalpodautoscalers' || apiKind === 'hpas') && (!rest.group || rest.group === 'autoscaling')
+  const showsCertificate = apiKind === 'certificates' && (!rest.group || rest.group === 'cert-manager.io')
 
   // Fetch resource with relationships
   const {
@@ -782,7 +786,11 @@ export function WorkloadView({
     // An HPA is compared with its target's newest pod, and a new or resized pod
     // sends no event for the HPA. The controller itself checks every 15s. Not
     // in the YAML view, where new text would close a search.
-    refetchInterval: showsHPA && overviewVisible && rest.active !== false ? 15_000 : undefined,
+    // A Certificate being issued ends its attempt on its own, and someone who
+    // may read it but not list its kind gets no event for that.
+    refetchInterval: !overviewVisible || rest.active === false
+      ? undefined
+      : showsHPA ? 15_000 : showsCertificate ? issuingCertificateInterval : undefined,
   })
   const resource = resourceResponse?.resource
   const relationships = resourceResponse?.relationships

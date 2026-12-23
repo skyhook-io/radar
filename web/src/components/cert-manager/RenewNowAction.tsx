@@ -53,7 +53,7 @@ export function RenewNowAction({ certificate }: { certificate: any }) {
     name,
     uid,
     title: `Renew Certificate ${name}`,
-    fallbackEffect: 'Asks cert-manager to issue a new certificate now. The Secret changes only if issuance succeeds.',
+    fallbackEffect: 'Asks cert-manager to issue a new certificate now. It replaces the certificate in the Secret when the new one is issued.',
     confirmLabel: 'Request renewal',
     pendingLabel: 'Requesting…',
   })

@@ -17,7 +17,7 @@ vi.mock('../ui/Toast', async (importOriginal) => {
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const LIMITS = 'ClusterIssuer le uses the ACME server acme.example.com. Public certificate authorities limit how often they issue for the same names.'
-const SUMMARY = 'Ask cert-manager to issue a new certificate for Certificate shop/web-tls now. Secret web-tls changes only if issuance succeeds.'
+const SUMMARY = 'Ask cert-manager to issue a new certificate for Certificate shop/web-tls now. cert-manager replaces the certificate in Secret web-tls when the new one is issued.'
 
 function certificate({ issuing, deleting, apiVersion = 'cert-manager.io/v1' }: { issuing?: string; deleting?: boolean; apiVersion?: string } = {}) {
   return {

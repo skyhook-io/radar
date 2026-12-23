@@ -181,7 +181,7 @@ func TestCertificateRenewKeepsOtherStatus(t *testing.T) {
 			if want := []pkgactions.Delta{{Path: "/status/conditions", Before: tc.before, After: "Issuing=True"}}; !reflect.DeepEqual(prev.Changes[0].Deltas, want) {
 				t.Fatalf("deltas = %+v, want %+v", prev.Changes[0].Deltas, want)
 			}
-			if want := "Ask cert-manager to issue a new certificate for Certificate shop/web-tls now. Secret web-tls changes only if issuance succeeds."; prev.Summary != want {
+			if want := "Ask cert-manager to issue a new certificate for Certificate shop/web-tls now. cert-manager replaces the certificate in Secret web-tls when the new one is issued."; prev.Summary != want {
 				t.Fatalf("summary = %q", prev.Summary)
 			}
 			if len(prev.Warnings) != 0 {
@@ -394,7 +394,7 @@ func TestCertificateRenewConfirmsStored(t *testing.T) {
 func TestCertificateRenewWarnings(t *testing.T) {
 	const (
 		limits     = "Public certificate authorities limit how often they issue for the same names."
-		leLimits   = " Let's Encrypt allows 5 certificates in 7 days and 5 failed checks per name in an hour."
+		leLimits   = " Let's Encrypt allows 5 certificates for the same set of names in 7 days and 5 failed checks per name in an hour."
 		cantCancel = "and Radar can't cancel a requested renewal."
 	)
 	clusterIssuer := func(spec, _ map[string]any) {
