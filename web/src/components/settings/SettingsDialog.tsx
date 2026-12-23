@@ -378,8 +378,8 @@ export function SettingsDialog({
   // The server refuses an integration save made against an earlier connection, even
   // to the same cluster. A form starts over when its target changes, so one with
   // edits keeps the old target until they are gone.
-  const profilesStale = open && !!configData?.integrationProfiles && profilesConnection !== connectionId
-    && !isSwitching && !draftFrozen && !integrationBusy && !Object.values(localDirty).some(Boolean)
+  const profilesStale = showLocalStatus && !!configData?.integrationProfiles && profilesConnection !== connectionId
+    && !integrationBusy && !Object.values(localDirty).some(Boolean)
   useEffect(() => {
     if (!profilesStale) return
     const controller = new AbortController()
@@ -416,7 +416,9 @@ export function SettingsDialog({
   useEffect(() => {
     if (!open) setSubstrateSavedOn(undefined)
     else if (substrateSaved) setSubstrateSavedOn(clusterChanges)
-  }, [open, substrateSaved, clusterChanges])
+    // After a change of cluster the old cluster's answer stays for a moment. It must not mark the new one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, substrateSaved])
   const showSubstrate = showsSubstrateSection({
     supported: substrateSupported,
     discovered: substrateHere,

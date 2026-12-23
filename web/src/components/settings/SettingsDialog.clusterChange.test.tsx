@@ -228,6 +228,15 @@ describe('Settings when the same cluster reconnects', () => {
     expect(selectedTab()).toBe('Overview')
   })
 
+  it('takes the new target when it reconnects while the configuration is loading', async () => {
+    held = []
+    await openSettings()
+    await connected('cluster-a')
+    await reconnect(2)
+    await release()
+    expect(target()).toBe('cluster-a 2')
+  })
+
   it('leaves an integration edit on its target until the edit is gone', async () => {
     await openSettings()
     await connected('cluster-a')
@@ -272,6 +281,17 @@ describe('Settings when the cluster changes', () => {
     expect(configLoads()).toBe(2)
     expect(target()).toBe('cluster-b 2')
     expect(text()).not.toContain(frozenNotice)
+  })
+
+  it("leaves the old cluster's Agent Substrate connection behind", async () => {
+    substrateSaved = true
+    await openSettings('substrate')
+    await connected('cluster-a')
+    expect(selectedTab()).toBe('Agent Substrate')
+    await connected('cluster-b', 2)
+    substrateSaved = false
+    await openSettings()
+    expect(selectedTab()).toBe('Overview')
   })
 
   it('notices it across a restart of Radar', async () => {
