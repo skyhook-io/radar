@@ -2667,7 +2667,7 @@ func TestDetectGenericCRDIssues_SkipsListWhenKindFiltered(t *testing.T) {
 	// be listed. detectGenericCRDIssues lowercases the kind comparison
 	// (mirrors applyFilters), so the canonical "ScaledObject" matches the
 	// emitted Kind for the keda.sh GVR.
-	_ = detectGenericCRDIssues(p, Filters{Kinds: []string{"ScaledObject"}}, nil, nil)
+	_ = detectGenericCRDIssues(p, Filters{Kinds: []string{"ScaledObject"}}, nil, nil, nil)
 
 	if got := p.listCalls[podGVR]; got != 0 {
 		t.Errorf("Pod GVR ListDynamic calls = %d, want 0 (kind filter must skip non-matching GVRs)", got)
@@ -2683,7 +2683,7 @@ func TestDetectGenericCRDIssues_SkipsListWhenKindFiltered(t *testing.T) {
 	// when caller didn't ask for one). Pins that the fix is filter-aware
 	// rather than always-skip.
 	p.listCalls = nil
-	_ = detectGenericCRDIssues(p, Filters{}, nil, nil)
+	_ = detectGenericCRDIssues(p, Filters{}, nil, nil, nil)
 	for gvr, want := range map[schema.GroupVersionResource]bool{podGVR: true, soGVR: true, npGVR: true} {
 		if got := p.listCalls[gvr] > 0; got != want {
 			t.Errorf("no kind filter: GVR %s called=%v, want %v", gvr.Resource, got, want)
@@ -3221,8 +3221,10 @@ func TestSymptomNamesSecret(t *testing.T) {
 	}{
 		{`references Secret "foo" which does not exist`, "prod", true},
 		{`MountVolume.SetUp failed: secret "foo" not found`, "prod", true},
-		{`secrets "foo" not found`, "prod", true},                          // plural kubelet path
-		{`couldn't find key tls.crt in Secret prod/foo`, "prod", true},     // namespaced missing-key
+		{`secrets "foo" not found`, "prod", true},                      // plural kubelet path
+		{`couldn't find key tls.crt in Secret prod/foo`, "prod", true}, // namespaced missing-key
+		{`couldn't find key tls.crt in Secret prod/foo-backup`, "prod", false},
+		{`couldn't find key tls.crt in Secret prod/foo-backup, or in Secret prod/foo.`, "prod", true},
 		{`references ConfigMap "foo" which does not exist`, "prod", false}, // same name, wrong kind
 		{`waiting on something else`, "prod", false},
 	}

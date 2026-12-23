@@ -1332,7 +1332,7 @@ export function batchActivityForApp(app: AppRow): AppBatchActivity[] {
     );
 }
 
-export function batchSignalForApp(app: AppRow): BatchSignal | null {
+export function batchSignalForApp(app: Pick<AppRow, "workloads">): BatchSignal | null {
   let best: BatchSignal | null = null;
   for (const workload of app.workloads || []) {
     const signal = batchSignalForWorkload(workload);
@@ -1359,19 +1359,19 @@ function batchSignalForWorkload(workload: AppWorkload): BatchSignal | null {
       workload,
     };
   }
-  if (batch.suspended) {
-    return {
-      tone: "sky",
-      label: workload.kind === "ScaledJob" ? "scaling paused" : "schedule suspended",
-      detail: `${name} will not create new runs until resumed.`,
-      workload,
-    };
-  }
   if ((batch.activeRuns ?? 0) > 0) {
     return {
       tone: "sky",
       label: `${batch.activeRuns} running`,
       detail: `${name} currently has ${batch.activeRuns} active run${batch.activeRuns === 1 ? "" : "s"}.`,
+      workload,
+    };
+  }
+  if (batch.suspended) {
+    return {
+      tone: "sky",
+      label: workload.kind === "ScaledJob" ? "scaling paused" : "schedule suspended",
+      detail: `${name} will not create new runs until resumed.`,
       workload,
     };
   }
@@ -1694,13 +1694,14 @@ function batchActivityForWorkload(
 }
 
 function batchSignalRank(signal: BatchSignal): number {
+  const batch = signal.workload.batch;
   switch (signal.tone) {
     case "rose":
-      return 5;
+      return 6;
     case "amber":
-      return 4;
+      return 5;
     case "sky":
-      return 3;
+      return batch?.suspended && !batch.activeRuns ? 3 : 4;
     case "emerald":
       return 2;
     default:

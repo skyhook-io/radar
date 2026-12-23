@@ -248,6 +248,10 @@ describe('batchActivityForApp', () => {
     const paused = app([workload('ScaledJob', 'queue-worker', { suspended: true, retainedRuns: 1, latestRunPhase: 'Succeeded' })])
     expect(batchActivityForApp(paused)[0]).toMatchObject({ tone: 'sky', label: 'Scaling paused' })
     expect(batchSignalForApp(paused)).toMatchObject({ tone: 'sky', label: 'scaling paused' })
+    const running = app([workload('Deployment', 'api'), workload('ScaledJob', 'queue-worker', { suspended: true, activeRuns: 1, latestRunPhase: 'Running' })])
+    expect(batchSignalForApp(running)).toMatchObject({ label: '1 running' })
+    const other = app([workload('ScaledJob', 'idle-worker', { suspended: true }), workload('Workflow', 'reindex', { activeRuns: 1, latestRunPhase: 'Running' })])
+    expect(batchSignalForApp(other)).toMatchObject({ label: '1 running', workload: { name: 'reindex' } })
   })
 
   it('shows a pause over the last run succeeding, but not over a failed or running one', () => {

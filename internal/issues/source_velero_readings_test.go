@@ -358,7 +358,7 @@ func TestVeleroReadingsSurviveAKindFilter(t *testing.T) {
 	p := &veleroReadingsProvider{fakeProvider: &fakeProvider{dynamic: dynamic, kinds: kinds}, deployments: []*appsv1.Deployment{veleroServerDeployment(0)}, deployRead: true}
 	for _, kind := range []string{"Schedule", "Deployment"} {
 		f := Filters{Kinds: []string{kind}}
-		got := applyFilters(detectGenericCRDIssues(p, f, nil, &uncheckedSet{}), f)
+		got := applyFilters(detectGenericCRDIssues(p, f, nil, nil, &uncheckedSet{}), f)
 		if len(got) != 1 || got[0].Reason != ReasonVeleroServerNotRunning {
 			t.Errorf("kind=%s returned %v, want the server's issue", kind, reasonsOf(got))
 		}

@@ -34,7 +34,7 @@ export interface KedaPause {
   replicas?: number
   /** The count annotation isn't a whole number of 0 or more. */
   replicasUnreadable: boolean
-  /** KEDA's status records the requested count. Some versions, including 2.18 and 2.19, never record one the workload already runs. */
+  /** KEDA's status records the requested count. Some versions, including 2.18 and 2.19, can leave out one the workload already runs. */
   replicasReported: boolean
   scaleIn: boolean
   scaleOut: boolean

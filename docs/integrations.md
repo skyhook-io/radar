@@ -508,22 +508,22 @@ Radar reads KEDA's pause annotations the way KEDA does. The resource list, detai
 |---|---|
 | `paused` | Stops scaling and keeps the current replicas. A ScaledJob starts no new Jobs. |
 | `paused-replicas: "N"` | Stops scaling and holds the workload at N. It pauses whatever its value, even next to `paused: "false"`. ScaledObject only. |
-| `paused-scale-in`, `paused-scale-out` | Stop one direction only (KEDA 2.18 and later). KEDA can still raise the workload to its minimum during a scale-out pause. ScaledObject only. |
+| `paused-scale-in`, `paused-scale-out` | Stop one direction only (KEDA 2.18 and later). During a scale-out pause KEDA can still raise a running workload to its minimum, but triggers can't start Pods from 0. ScaledObject only. |
 
 A value that isn't a boolean, such as `yes` or an empty string, counts as true for `paused` and the two one-way annotations. KEDA 2.12 pauses on `paused` whatever its value, even `"false"`; Radar follows the newer rule.
 
 | Status | Meaning |
 |---|---|
-| Paused | KEDA confirmed the pause. AI summaries add a held count: `Paused at 3 replicas`, or `Paused, 3 replicas requested` while KEDA's status doesn't record that count. Some KEDA versions, including 2.18 and 2.19, never record a count the workload already runs. |
+| Paused | KEDA confirmed the pause. AI summaries add a held count: `Paused at 3 replicas`, or `Paused, 3 replicas requested` while KEDA's status doesn't record that count. Some KEDA versions, including 2.18 and 2.19, can leave out a count the workload already runs. |
 | Scale-in paused, Scale-out paused, Scale-in/out paused | KEDA confirmed a one-way pause. |
 | Pause requested | The annotation is set, but KEDA's status doesn't confirm it yet. AI summaries add a requested count. |
 | Resume requested | No annotation pauses scaling any more, but KEDA still reports `Paused=True`. |
 
 `Ready=False` shows the failure instead of the pause, and an active fallback shows as Fallback. Once KEDA reports a full pause, Radar ignores the Fallback condition, because a fallback no longer changes the replica count. The detail page explains the pause in every case.
 
-KEDA sets the same `Paused=True` for a full and a one-way pause, so switching between them reads as confirmed before KEDA has acted. On KEDA 2.18 and 2.19, adding `paused: "true"` during a one-way pause never takes effect: KEDA keeps scaling. Remove both annotations, wait until the status is no longer paused, then set `paused: "true"` again.
+KEDA sets the same `Paused=True` for a full and a one-way pause, so switching between them reads as confirmed before KEDA has acted. On KEDA 2.18 and 2.19, going from a one-way pause to `paused: "true"` never takes effect, whether you add it or replace the one-way annotation: KEDA keeps scaling and its HPA stays. Remove both annotations, wait until the status is no longer paused, then set `paused: "true"` again.
 
-KEDA sometimes keeps `Paused=True` after a resume although it is scaling again ([kedacore/keda#6982](https://github.com/kedacore/keda/issues/6982), reported up to 2.20.1). Radar shows Resume requested there.
+KEDA sometimes keeps `Paused=True` after a resume although it is scaling again ([kedacore/keda#6982](https://github.com/kedacore/keda/issues/6982), reported up to 2.20.1). Radar shows Resume requested there. If the ScaledObject's Last Active keeps updating, KEDA is scaling.
 
 ### Supported CRDs
 
@@ -711,7 +711,15 @@ TLS references resolve local Secret names and delegated `namespace/name` names c
 - Subject, DNS names, issuer reference
 - Renewal time and last failure
 
-**Renewal failures:** Issues and AI issue context warn when cert-manager reports a failed issuance after the scheduled renewal time while the existing certificate is still reported Ready. The finding includes the latest failure time and controller error, expiration and whether a retry is in progress; successful issuance clears it. It remains visible and becomes critical if the recorded validity expires before the Ready condition changes; it does not establish a live TLS outage. Detection uses current-generation Certificate status only, without reading Secret values. Disabled renewal, early reissuance failures, stale or incomplete status, and stalled attempts without a reported failure are not covered.
+**Stuck certificates:** when a Certificate isn't ready, or its renewal failed, its Issue says where the current attempt stopped, quotes what the controller or certificate authority reported there, names and links that object, and gives the next step. Radar follows the attempt from the Certificate to its CertificateRequest, the Issuer or ClusterIssuer, and for ACME the Order and Challenge.
+
+- **Only the current attempt counts.** That is the one CertificateRequest owned by the Certificate, for the revision after the issued one and for the issuer the Certificate names now. A request that failed before the current attempt began is ignored. So is a newer request that cert-manager hasn't picked up after a failed attempt. When several requests match, none is quoted.
+- **Timing.** A recorded failure (a denied, invalid or failed request, a failed Order or Challenge, or a failed attempt on the Certificate) is an Issue at once, and stays one while cert-manager retries. So is an issuer that doesn't exist. A Certificate that was never issued, whose Secret doesn't exist and that has no recorded failure becomes an Issue after 5 minutes; until then its page says the certificate is being issued and shows its conditions. There is no such wait once another Issue the user can see, such as a Pod's or an Ingress's, reports its Secret missing: the Certificate's Issue then tells the real cause. A reissue has no such wait.
+- **Access.** The explanation uses only objects whose pages the user could open: the CertificateRequest, Issuer, Order and Challenge follow the user's access to the namespace, and a ClusterIssuer needs the user's own permission to get and list ClusterIssuers. Without it, the Issue says so and quotes the CertificateRequest instead. cert-manager's default `view` aggregation leaves out ClusterIssuers.
+- **One Issue per failure.** A failed CertificateRequest that its Certificate's Issue covers has no Issue of its own; the request, Order and Challenge pages show the Certificate's. Filtering issues by `kind=CertificateRequest`, `Order` or `Challenge` returns it too.
+- **Not covered:** a Certificate that cert-manager never gave a Ready condition, and reasons cert-manager writes only to Events, such as a solver that matches no domain. For those the Issue points to the events of the Order, or of the Certificate when cert-manager hasn't created a CertificateRequest.
+
+**Renewal failures:** Issues and AI issue context warn when cert-manager reports a failed issuance after the scheduled renewal time while the existing certificate is still reported Ready. The finding includes the latest failure time, the cause found as above, expiration and whether a retry is in progress; successful issuance clears it. It remains visible and becomes critical if the recorded validity expires before the Ready condition changes; it does not establish a live TLS outage. Detection uses current-generation Certificate status, without reading Secret values. Disabled renewal, early reissuance failures, stale or incomplete status, and stalled renewals without a reported failure are not covered.
 
 **Dashboard:** Certificate health card showing healthy/warning/critical/expired certificate counts across all namespaces.
 
