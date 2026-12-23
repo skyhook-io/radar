@@ -183,6 +183,10 @@ func TestCertificateIssueNamesWhereIssuanceStopped(t *testing.T) {
 			c.challenge(o, "ch-a", "ok.example.com", "valid", "", true)
 			c.challenge(o, "ch-b", "bad.example.com", "invalid", "404 from bad.example.com", true)
 		}, reason: ReasonCertificateIssuanceFailed, blocker: "Challenge/ch-b", want: []string{"bad.example.com", "404 from"}, action: "port 80", not: []string{"ok.example.com", "sekrit"}},
+		{name: "challenge errored, order still pending", issuing: "True", build: func(c *certChain) {
+			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
+			c.challenge(o, "ch-a", "a.example.com", "errored", "unexpected non-ACME API error: timeout", false)
+		}, reason: ReasonCertificateIssuanceFailed, blocker: "Challenge/ch-a", want: []string{"non-ACME API error: timeout"}, action: `delete CertificateRequest "web-1"`},
 		{name: "challenge waiting", issuing: "True", build: func(c *certChain) {
 			o := c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "pending", "")
 			c.challenge(o, "ch-a", "a.example.com", "pending", "", true)
@@ -205,10 +209,6 @@ func TestCertificateIssueNamesWhereIssuanceStopped(t *testing.T) {
 		{name: "order finalizing without challenges", issuing: "True", denied: []string{"challenges"}, build: func(c *certChain) {
 			c.order(c.request("web-1", "1", nil, approvedRequest, pendingRequest), "ready", "")
 		}, reason: ReasonCertificateIssuanceWaiting, blocker: "Order/web-1-order", want: []string{"domain checks passed"}, not: []string{"access to Challenges"}},
-		{name: "signed, not accepted", issuing: "False", build: func(c *certChain) {
-			c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "True", reason: "Issued"})
-			c.cert.Object["status"].(map[string]any)["conditions"].([]any)[1].(map[string]any)["message"] = "issuer returned an expired certificate"
-		}, reason: ReasonCertificateIssuanceFailed, want: []string{"didn't accept it: issuer returned an expired certificate."}},
 		{name: "signed, not stored", issuing: "True", build: func(c *certChain) {
 			c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "True", reason: "Issued"})
 		}, reason: ReasonCertificateIssuanceWaiting, want: []string{"hasn't stored it"}},
@@ -287,6 +287,7 @@ func TestCertificateIssueQuotesTheFailureOverALeftoverRequest(t *testing.T) {
 	for name, conds := range map[string][]certCondition{
 		"untouched": nil,
 		"pending":   {approvedRequest, pendingRequest},
+		"signed":    {approvedRequest, {typ: "Ready", status: "True", reason: "Issued"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newCertChain("False", time.Hour)

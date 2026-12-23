@@ -120,10 +120,10 @@ func (c *certManagerChain) ownedBy(group, resource, kind string, owner *unstruct
 // Certificate, for the revision after the issued one. A failed request older
 // than the current Issuing=True belongs to the previous attempt, and
 // cert-manager is about to replace it; so is one for an issuer the
-// Certificate no longer names. An unfinished request after a failure
-// (Issuing=False) is a leftover: retrying a denied request can fail on the old
-// denial just as its replacement is created, and nothing acts on the
-// replacement until the next retry.
+// Certificate no longer names. After a failure (Issuing=False), a request that
+// didn't fail isn't the one that ended the attempt: retrying a denied request
+// can fail on the old denial just as its replacement is created, and nothing
+// acts on the replacement, signed or not, until the next retry.
 func (c *certManagerChain) currentRequest(cert *unstructured.Unstructured) (*unstructured.Unstructured, chainGap) {
 	owned := c.ownedBy(configrefs.CertManagerGroup, "certificaterequests", "CertificateRequest", cert)
 	if owned.gap != chainRead {
@@ -143,7 +143,7 @@ func (c *certManagerChain) currentRequest(cert *unstructured.Unstructured) (*uns
 			continue
 		}
 		ready, _ := conditions.Find(req, "Ready")
-		if issuing.Status == "False" && !requestFinished(req) {
+		if issuing.Status == "False" && !requestFailed(req) {
 			continue
 		}
 		if issuing.Status == "True" && issuingSinceKnown && ready.Reason == "Failed" {
@@ -162,13 +162,13 @@ func (c *certManagerChain) currentRequest(cert *unstructured.Unstructured) (*uns
 	return current[0], chainRead
 }
 
-// requestFinished reports whether the request is in one of the states in which
-// cert-manager ends an attempt.
-func requestFinished(req *unstructured.Unstructured) bool {
+// requestFailed reports whether the request is in one of the states in which
+// cert-manager fails an attempt.
+func requestFailed(req *unstructured.Unstructured) bool {
 	ready, _ := conditions.Find(req, "Ready")
 	denied, _ := conditions.Find(req, "Denied")
 	invalid, _ := conditions.Find(req, "InvalidRequest")
-	return ready.Status == "True" || ready.Reason == "Failed" || denied.Status == "True" || invalid.Status == "True"
+	return ready.Reason == "Failed" || denied.Status == "True" || invalid.Status == "True"
 }
 
 type issuerRef struct{ group, kind, name string }
@@ -238,12 +238,6 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 	}
 	if ready.Status == "True" {
 		out.Blocker = Ref{}
-		if issuing, _, _ := certManagerCondition(cert, "Issuing"); issuing.Status == "False" {
-			out.Failed = true
-			out.Message = withReport(fmt.Sprintf("%s signed the certificate, but cert-manager didn't accept it", ref), issuing.Message)
-			out.Action = "Fix what is reported. " + retryAdvice(cert, issuing.Message)
-			return out, true
-		}
 		out.Message = fmt.Sprintf("%s signed the certificate, but cert-manager hasn't stored it in its Secret.", ref)
 		out.Action = "Check the cert-manager controller's logs, and that no other Certificate writes the same Secret."
 		return out, true
@@ -361,6 +355,9 @@ func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, 
 	if len(open) > 0 {
 		if chState, _, _ := unstructured.NestedString(open[0].Object, "status", "state"); acmeFailed(chState) {
 			c.explainChallenge(cert, open, true, out)
+			if !orderFailed {
+				out.Action = fmt.Sprintf("Fix what is reported. If the Order stays %q for more than a few minutes, cert-manager won't retry on its own: delete CertificateRequest %q to start a new attempt.", cmp.Or(state, "pending"), out.Attempt[0].Name)
+			}
 			return true
 		}
 	}
@@ -424,7 +421,7 @@ func (c *certManagerChain) explainChallenge(cert *unstructured.Unstructured, ope
 	fix := "Fix what is reported"
 	switch method {
 	case "HTTP-01":
-		fix = fmt.Sprintf("Make sure %s resolves to this cluster in public DNS and http://%s/.well-known/acme-challenge/ is reachable from the internet on port 80", checkedDomain, checkedDomain)
+		fix = fmt.Sprintf("Make sure %s resolves to this cluster in public DNS and http://%s/.well-known/acme-challenge/ is reachable on port 80, both from the internet and from the cert-manager Pod", checkedDomain, checkedDomain)
 	case "DNS-01":
 		fix = fmt.Sprintf("Make sure cert-manager can create the TXT record _acme-challenge.%s and that public DNS returns it", checkedDomain)
 	}
