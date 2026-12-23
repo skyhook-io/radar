@@ -9,17 +9,18 @@ import { debugContainerStoppedKey, stopPodDebugContainer } from '../../api/podDe
 import { usePodDebugContext } from './PodDebugPermission'
 
 export function StopDebugContainer({ pod, container }: { pod: { namespace: string; name: string; uid: string }; container: string }) {
-  const { namespace, name, uid } = pod
+  const { namespace, name } = pod
   const context = usePodDebugContext()
   const { support } = useRadarFeature('podDebugStop')
   const client = useQueryClient()
   const [open, setOpen] = useState(false)
-  const [connection, setConnection] = useState<string>()
+  const [reviewed, setReviewed] = useState<{ uid: string; connection?: string }>({ uid: pod.uid })
   const stop = useMutation({
-    mutationFn: () => stopPodDebugContainer(namespace, name, connection, { uid, container }),
+    mutationFn: () => stopPodDebugContainer(namespace, name, reviewed.connection, { uid: reviewed.uid, container }),
+    // Failures show in the dialog.
     meta: { successMessage: 'Debug container stopped' },
     onSuccess: () => {
-      client.setQueryData(debugContainerStoppedKey(uid, container), true)
+      client.setQueryData(debugContainerStoppedKey(reviewed.uid, container), true)
       setOpen(false)
     },
     onSettled: () => client.invalidateQueries({ queryKey: ['resource', 'pods', namespace, name] }),
@@ -27,7 +28,7 @@ export function StopDebugContainer({ pod, container }: { pod: { namespace: strin
   if (support !== 'supported' && !open) return null
   return <>
     <button type="button" className="btn-secondary flex shrink-0 items-center gap-1.5 px-2 py-1 text-xs" aria-label={`Stop ${container}`}
-      onClick={() => { stop.reset(); setConnection(connectionHeaderValue()); setOpen(true) }}>
+      onClick={() => { stop.reset(); setReviewed({ uid: pod.uid, connection: connectionHeaderValue() }); setOpen(true) }}>
       <Square className="h-3.5 w-3.5" />Stop
     </button>
     <ActionConfirmDialog open={open} title="Stop debug container?" context={context} subject={{ kind: 'Pod', namespace, name }}

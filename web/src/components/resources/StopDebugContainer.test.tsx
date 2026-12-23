@@ -22,7 +22,7 @@ beforeEach(() => {
   root = createRoot(host)
   render()
 })
-const render = () => act(() => root.render(<QueryClientProvider client={client}><StopDebugContainer pod={{ namespace: 'demo', name: 'api', uid: 'reviewed' }} container="debug-1" /></QueryClientProvider>))
+const render = (uid = 'reviewed') => act(() => root.render(<QueryClientProvider client={client}><StopDebugContainer pod={{ namespace: 'demo', name: 'api', uid }} container="debug-1" /></QueryClientProvider>))
 afterEach(() => {
   act(() => root.unmount())
   document.body.replaceChildren()
@@ -78,4 +78,14 @@ it.each(['unsupported', 'unknown'])('offers no Stop when the server support is %
   feature.support = support
   render()
   expect(document.querySelectorAll('button')).toHaveLength(0)
+})
+
+it('stops the Pod that was reviewed, not one that replaced it while the dialog was open', async () => {
+  const fetch = vi.fn(answer(409, { error: 'The Pod was replaced since you opened it. Reopen it and try again.' }))
+  vi.stubGlobal('fetch', fetch)
+  act(() => button('Stop').click())
+  render('replacement')
+  await act(async () => { button('Stop debug container').click() })
+  expect(JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body)).uid).toBe('reviewed')
+  await shows('The Pod was replaced since you opened it')
 })

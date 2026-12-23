@@ -31,7 +31,7 @@ import (
 //     ran `nsenter -m` shares the app's or the node's, and exec follows it.
 //   - Its cgroup. Not enough alone: an exiting process can report "/".
 //
-// That program could have joined the app's cgroup too, and exec follows it
+// That program could have joined the app's cgroup too, and exec can follow it
 // there as well. Entering the app's mount namespace needs CAP_SYS_ADMIN (bit 21
 // of CapBnd) over it, so where that is possible the cgroup must also name this
 // container, whose ID is $1.
@@ -39,8 +39,11 @@ import (
 // NSpid shows that /proc lists the process namespace kill acts in. Under a
 // /proc from another one, the same number is a different process.
 //
-// An interactive shell ignores TERM but not HUP. TERM goes first so that strace
-// or gdb detaches from the app before its container ends.
+// A debugger that dies without detaching leaves its breakpoints in the app, which
+// then crashes on them. So nothing is signalled while a process of this container
+// traces one outside it.
+//
+// An interactive shell ignores TERM but not HUP.
 const stopDebugContainerScript = `
 cg() { c=; while read -r l; do c="$c$l;"; done < "/proc/$1/cgroup"; }
 signal() {
@@ -57,6 +60,10 @@ case $cap in
   *[014589cd]?????) ;;
   *) case $me in *"${1:-no ID}"*) ;; *) exit 65;; esac;;
 esac
+for d in /proc/[0-9]*; do
+  t=0; while read -r k v; do [ "$k" = TracerPid: ] && t=$v && break; done < "$d/status"
+  [ "$t" != 0 ] && cg "$t" && [ "$c" = "$me" ] && cg "${d#/proc/}" && [ "$c" != "$me" ] && exit 66
+done
 signal TERM; [ "$n" = 0 ] && exit 65
 sleep 1; signal HUP
 sleep 1; signal KILL
@@ -65,6 +72,7 @@ exit 0
 
 const (
 	stopDebugExitUnproven = 65
+	stopDebugExitTracing  = 66
 	stopDebugExecTimeout  = 10 * time.Second
 	stopDebugOtherWays    = "To end it, exit its main program through kubectl attach, or delete the Pod, which also ends the app in it."
 )
@@ -108,7 +116,7 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 			errors.As(err, &api)
 			status = int(api.Status().Code)
 		default:
-			log.Printf("[exec] Failed to read Pod %s/%s before stopping %s: %v", namespace, podName, req.Container, err)
+			log.Printf("[exec] Failed to read the Pod of debug container %s/%s/%s: %v", namespace, podName, req.Container, err)
 			// Without the code the UI reads a 5xx as a stop that may have happened.
 			s.writeErrorFields(w, status, err.Error(), map[string]string{"code": integration.ActionCodeUnavailable})
 			return
@@ -139,6 +147,9 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 	case exited && exit.Code == stopDebugExitUnproven:
 		s.writeError(w, http.StatusConflict, fmt.Sprintf("Radar stopped nothing: it couldn't tell which processes belong to %s. %s", req.Container, stopDebugOtherWays))
 		return
+	case exited && exit.Code == stopDebugExitTracing:
+		s.writeError(w, http.StatusConflict, fmt.Sprintf("Radar stopped nothing: a debugger or tracer in %s is attached to the app, and ending it now could crash the app. Quit it, then try again.", req.Container))
+		return
 	case upgradeRefusal(execErr) != "":
 		s.writeError(w, http.StatusConflict, fmt.Sprintf("Radar stopped nothing: it couldn't run a command in %s: %v", req.Container, execErr))
 		return
@@ -160,7 +171,7 @@ func (s *Server) handleStopDebugContainer(w http.ResponseWriter, r *http.Request
 	}
 	log.Printf("[exec] Debug container %s in %s/%s not confirmed as stopped: exec: %v, read: %v", req.Container, namespace, podName, execErr, err)
 	if err == nil && execErr == nil {
-		s.writeError(w, http.StatusConflict, fmt.Sprintf("%s is still running. Its main program may ignore stop signals; other programs and terminals in it were ended. %s", req.Container, stopDebugOtherWays))
+		s.writeError(w, http.StatusConflict, fmt.Sprintf("%s is still running. Its main program may ignore stop signals; Radar may have ended other programs and terminals in it. %s", req.Container, stopDebugOtherWays))
 		return
 	}
 	audit.Outcome = "unknown"
