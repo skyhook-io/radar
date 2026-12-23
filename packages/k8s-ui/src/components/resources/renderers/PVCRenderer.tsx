@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import type { ResourceRef } from '../../../types'
 import { HardDrive } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown, type ConditionTone } from '../../ui/drawer-components'
@@ -9,7 +10,7 @@ import { formatAge } from '../resource-utils'
 
 interface PVCRendererProps {
   data: any
-  onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
+  onNavigate?: (ref: ResourceRef) => void
   /** Optional host-provided section, used for a Prometheus-derived usage gauge. */
   extraSections?: ReactNode
 }

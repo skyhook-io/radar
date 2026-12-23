@@ -1,4 +1,5 @@
 import { KeyRound, RefreshCw, CloudCog } from 'lucide-react'
+import type { ResourceRef } from '../../../types'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { SyncRequestedProperty } from './SyncRequestedProperty'
@@ -16,7 +17,7 @@ import {
 
 interface ExternalSecretRendererProps {
   data: any
-  onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
+  onNavigate?: (ref: ResourceRef) => void
 }
 
 export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRendererProps) {

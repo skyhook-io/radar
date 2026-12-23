@@ -1,11 +1,12 @@
 import { HardDrive, Link, Database, Server } from 'lucide-react'
+import type { ResourceRef } from '../../../types'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
 import { TimeValue } from '../../ui/ScheduleValue'
 
 interface PersistentVolumeRendererProps {
   data: any
-  onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
+  onNavigate?: (ref: ResourceRef) => void
 }
 
 const accessModeShorthand: Record<string, string> = {
