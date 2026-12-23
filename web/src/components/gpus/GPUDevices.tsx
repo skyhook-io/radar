@@ -280,12 +280,18 @@ function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps
             <DeviceHealthDot
               ready={row.nodeReady}
               unschedulable={row.unschedulable}
+              pending={row.nodePending}
               hasIssues={row.issues.length > 0 || draTainted}
               nodeAccessible={row.nodeAccessible}
               isPool={isPoolRow}
               poolIncomplete={row.poolIncomplete}
               poolDuplicate={row.poolDuplicate}
             />
+            {row.nodePending && row.unschedulable && (
+              <Badge severity="warning" size="sm">
+                Cordoned
+              </Badge>
+            )}
             {draTainted && (
               <Badge severity="warning" size="sm">
                 {row.unquantified

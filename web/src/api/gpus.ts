@@ -144,6 +144,7 @@ export interface GPUDeviceRow {
   pods: CountFact
   nodeReady?: boolean
   unschedulable?: boolean
+  nodePending?: { label: string; level: 'degraded' | 'unhealthy' }
   issues: GPUAttentionItem[]
 }
 

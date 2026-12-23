@@ -230,3 +230,40 @@ describe('GPUDevices telemetry sort', () => {
     expect(container.textContent).not.toContain('sorted within this page')
   })
 })
+
+describe('GPUDevices node status', () => {
+  const pending = (label: string, level = 'degraded') => ({ nodePending: { label, level } })
+  const status = (over: object) => {
+    response = { items: [{ ...row, ...over }] as never, total: 1 }
+    render()
+    const text = [...container.querySelectorAll('span')].find((s) => /^(Pending|Ready|NotReady|Cordoned|Attention|Node unreadable|DRA pool)/.test(s.textContent ?? ''))!
+    return { text: text.textContent, dot: text.querySelector('[class*="bg-"]')?.className, cell: text.parentElement!.textContent }
+  }
+
+  it.each([
+    ['Pending replacement (HyperPod)', 'degraded', true, 'bg-amber-500'],
+    ['Pending reboot (HyperPod)', 'degraded', true, 'bg-amber-500'],
+    ['Pending replacement (HyperPod) · NotReady', 'unhealthy', false, 'bg-rose-500'],
+  ])('shows "%s" as the Nodes list does', (label, level, nodeReady, dot) => {
+    const shown = status({ nodeReady, ...pending(label, level) })
+    expect(shown.text).toBe(label)
+    expect(shown.dot).toContain(dot)
+  })
+
+  it('keeps the issue count and the cordon next to it', () => {
+    const shown = status({ unschedulable: true, issues: [{ id: 'i1', title: 'GPU fault' }], ...pending('Pending reboot (HyperPod)') })
+    expect(shown.cell).toContain('Pending reboot (HyperPod)')
+    expect(shown.cell).toContain('Cordoned')
+    expect(shown.cell).toContain('1 issue')
+  })
+
+  it.each([
+    [{}, 'Ready'],
+    [{ nodeReady: false }, 'NotReady'],
+    [{ unschedulable: true }, 'Cordoned'],
+    [{ nodeAccessible: false, nodeReady: undefined }, 'Node unreadable'],
+    [{ nodeName: '', poolName: 'fabric', nodeAccessible: false, nodeReady: undefined }, 'DRA pool'],
+  ])('leaves %j as "%s" without it', (over, text) => {
+    expect(status(over).text).toBe(text)
+  })
+})
