@@ -32,7 +32,7 @@ const answer = (patch: Record<string, unknown> = {}) => ({
   ...patch,
 })
 
-async function mount(view: 'grid' | 'drawer', opts: { resource?: unknown; kind?: string; features?: Record<string, boolean>; gpu?: () => Response | Promise<Response> } = {}) {
+async function mount(view: 'grid' | 'drawer', opts: { resource?: unknown; kind?: string; features?: Record<string, boolean>; gpu?: (path: string) => Response | Promise<Response> } = {}) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   setApiBase('/c/review/api')
   const gpuRequests: string[] = []
@@ -44,7 +44,7 @@ async function mount(view: 'grid' | 'drawer', opts: { resource?: unknown; kind?:
     if (url.pathname.endsWith('/prometheus/status')) return json({ available: true, connected: true })
     if (url.pathname.includes('/prometheus/gpu/')) {
       gpuRequests.push(url.pathname + url.search)
-      return (opts.gpu ?? (() => json(answer())))()
+      return (opts.gpu ?? (() => json(answer())))(url.pathname + url.search)
     }
     if (url.pathname.includes('/prometheus/resources/')) {
       resourceReads++
@@ -191,6 +191,65 @@ it.each(['grid', 'drawer'] as const)('the %s keeps its GPU charts in place while
     await act(async () => { void m.client.refetchQueries({ queryKey: ['gpu-history'] }); await new Promise((resolve) => setTimeout(resolve, 20)) })
     expect(m.host.textContent).toContain('GPU compute')
     expect(m.host.textContent).toContain('GPU memory')
+  } finally {
+    m.unmount()
+  }
+})
+
+const empty = () => answer({ status: 'no_series_for_target', devices: [] })
+const pending = () => new Promise<Response>(() => {})
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+it.each(['grid', 'drawer'] as const)('the %s says a refresh failed after a read with nothing to show', async (view) => {
+  let fail = false
+  const m = await mount(view, { gpu: () => json(fail ? failed() : empty()) })
+  try {
+    expect(m.gpuRequests).toHaveLength(1)
+    expect(m.host.textContent).not.toContain('GPU compute')
+    fail = true
+    await act(async () => { await m.client.refetchQueries({ queryKey: ['gpu-history'] }) })
+    await vi.waitFor(() => expect(m.host.textContent).toContain('GPU compute'))
+    if (view === 'drawer') await act(async () => { [...m.host.querySelectorAll('button')].find((b) => b.textContent === 'GPU compute')!.click() })
+    expect(m.host.textContent).toContain('Could not read GPU history')
+  } finally {
+    m.unmount()
+  }
+})
+
+async function pickRange(host: HTMLElement, range: string) {
+  const select = [...host.querySelectorAll('select')].find((el) => [...el.options].some((option) => option.value === range))!
+  await act(async () => {
+    select.value = range
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+  })
+}
+
+it('while a new range loads, only charts the previous range had are shown, as loading', async () => {
+  for (const [first, panels] of [[answer(), 2], [empty(), 0]] as const) {
+    const m = await mount('grid', { gpu: (path) => (path.includes('range=6h') ? pending() : json(first)) })
+    try {
+      await pickRange(m.host, '6h')
+      expect(m.gpuRequests.at(-1)).toContain('range=6h')
+      const gpu = m.host.querySelector('[aria-label="GPU over time"]')
+      expect(gpu?.querySelectorAll('.metrics-chart') ?? []).toHaveLength(panels)
+      expect(gpu?.querySelectorAll('.metrics-chart .animate-spin') ?? []).toHaveLength(panels)
+      expect(m.host.textContent).not.toContain('Could not read GPU history')
+    } finally {
+      m.unmount()
+    }
+  }
+})
+
+it('a failed new range stays in place while retried, even after a range with nothing to show', async () => {
+  let hang = false
+  const m = await mount('grid', { gpu: (path) => (!path.includes('range=6h') ? json(empty()) : hang ? pending() : json(failed())) })
+  try {
+    await pickRange(m.host, '6h')
+    await vi.waitFor(() => expect(m.host.textContent).toContain('Could not read GPU history'), 4000)
+    hang = true
+    await act(async () => { void m.client.refetchQueries({ queryKey: ['gpu-history'], type: 'active' }); await settle() })
+    expect(m.host.textContent).toContain('GPU compute')
   } finally {
     m.unmount()
   }

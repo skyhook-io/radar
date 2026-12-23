@@ -36,14 +36,14 @@ export function useGPUHistory({ kind, namespace, name, resource, range, enabled,
   const query = useGPUHistoryTelemetry({ kind, namespace, name, range, previousPods }, enabled && hasGpu)
   const panels = PANELS.map((panel) => ({ ...panel, chart: gpuHistoryChart(query.data, panel.metric) }))
   // A retry clears the error of a read that never succeeded.
-  const retrying = query.isLoading && query.errorUpdateCount > 0
+  const retrying = (query.isLoading || query.isPlaceholderData) && query.errorUpdateCount > 0
   const unread = explainUnread && UNREAD_STATES.has(query.data?.status ?? '')
   return {
     data: query.data,
     // The placeholder is the previous range's answer: it only says which charts to expect.
     loading: query.isPlaceholderData || retrying,
     error: query.isPlaceholderData ? null : query.error ?? (unread ? new Error(query.data?.reason) : null),
-    panels: retrying || unread || (query.error && !query.data) ? panels : panels.filter((panel) => panel.chart),
+    panels: retrying || unread || query.error ? panels : panels.filter((panel) => panel.chart),
   }
 }
 
