@@ -51,11 +51,16 @@ func TestDetectSchedulingProblems_QuarantineTaints(t *testing.T) {
 	const customApplied = `[{"key":"acme.io/bad-node","value":"true","effect":"NoSchedule","preExisting":false}]`
 	faulty := node("known-1", "known", nil, known)
 	faulty.Status.Conditions = []corev1.NodeCondition{{Type: "GpuMemWatch", Status: corev1.ConditionTrue}}
+	otherFault := node("shared-2", "shared", nil, custom)
+	otherFault.Status.Conditions = faulty.Status.Conditions
 	dryRun := applied(`[{"key":"acme.io/dry-run","value":"true","effect":"NoSchedule","preExisting":false}]`)
 	dryRun["quarantineHealthEventDryRun"] = "True"
 	nodes := []*corev1.Node{
 		faulty,
 		node("custom-1", "custom", applied(customApplied), custom),
+		node("site-1", "site", nil, custom),
+		node("shared-1", "shared", applied(customApplied), custom),
+		otherFault,
 		node("both-1", "both", nil, known, gpu),
 		node("some-1", "some", nil, known),
 		node("some-2", "some", nil, gpu),
@@ -105,6 +110,27 @@ func TestDetectSchedulingProblems_QuarantineTaints(t *testing.T) {
 			leaveTaint("acme.io/bad-node") + " " + waitsForCapacity,
 			"Blocking taint acme.io/bad-node=true. This Pod has no toleration for it.",
 			`Add a toleration for taint "acme.io/bad-node", or remove it from the target nodes.`},
+		{"taint only another node records, not named", "site", unnamed,
+			"Blocking taint acme.io/bad-node=true:NoSchedule. This Pod has no toleration for it.", unnamedTaints,
+			"", unnamedTaints},
+		{"taint only another node records, named", "site", named("acme.io/bad-node: true"),
+			"Blocking taint acme.io/bad-node=true:NoSchedule. This Pod has no toleration for it.",
+			`Add a toleration for taint "acme.io/bad-node", or remove it from the target nodes.`,
+			"Blocking taint acme.io/bad-node=true. This Pod has no toleration for it.",
+			`Add a toleration for taint "acme.io/bad-node", or remove it from the target nodes.`},
+		{"taint one of two targets records, not named", "shared", "0/2 nodes are available: 2 node(s) had untolerated taint(s).",
+			"Blocking taint acme.io/bad-node=true:NoSchedule marks a node NVSentinel quarantined as unhealthy. It isn't a valid target for a regular workload.",
+			leaveTaint("acme.io/bad-node"),
+			"", unnamedTaints},
+		{"taint one of two targets records, named", "shared", "0/2 nodes are available: 2 node(s) had untolerated taint {acme.io/bad-node: true}.",
+			"Blocking taint acme.io/bad-node=true:NoSchedule marks a node NVSentinel quarantined as unhealthy. It isn't a valid target for a regular workload.",
+			leaveTaint("acme.io/bad-node"),
+			"Blocking taint acme.io/bad-node=true. This Pod has no toleration for it.",
+			`Add a toleration for taint "acme.io/bad-node", or remove it from the target nodes.`},
+		{"recorded taint on nodes the Pod doesn't target", "absent", "0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {acme.io/bad-node: true}.",
+			"", selector + " " + leaveTaint("acme.io/bad-node"),
+			"Blocking taint acme.io/bad-node=true. This Pod has no toleration for it.",
+			`Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, add a toleration for taint "acme.io/bad-node", or remove it from the target nodes. Otherwise, ` + lowerFirst(selector)},
 		{"both taints on one node", "both", unnamed,
 			fault + " " + noTol, leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity + " " + tolerate,
 			"", unnamedTaints},

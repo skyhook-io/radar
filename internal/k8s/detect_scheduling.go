@@ -944,7 +944,8 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 	type taintID struct{ key, value string }
 	untolerated := map[taintID]map[corev1.TaintEffect]bool{}
 	var derived []taintID
-	for _, n := range placementNodes(pod, nodes) {
+	targets := placementNodes(pod, nodes)
+	for _, n := range targets {
 		for _, t := range n.Taints {
 			id := taintID{t.Key, t.Value}
 			effects, ok := untolerated[id]
@@ -1017,9 +1018,9 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 		if taint.Effect != "" {
 			name += ":" + string(taint.Effect)
 		}
-		if marks := quarantineMarks(taint.Key, taint.Value, nodes); marks != "" {
+		if marks := quarantineMarks(taint.Key, taint.Value, targets); marks != "" {
 			quarantined = append(quarantined, fmt.Sprintf("Blocking taint %s marks a node %s. It isn't a valid target for a regular workload.%s",
-				name, marks, faultIssuePointer(taint, placementNodes(pod, nodes))))
+				name, marks, faultIssuePointer(taint, targets)))
 			continue
 		}
 		lead := "Blocking taint " + name + "."

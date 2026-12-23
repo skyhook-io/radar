@@ -11,7 +11,8 @@ import (
 )
 
 // quarantineMarks says what a quarantine taint marks a node as, or "" for any
-// other taint. Without nodes only the known keys are recognised.
+// other taint. A taint outside the known list counts only if one of nodes records
+// it as NVSentinel's: elsewhere the same key can be the operator's own.
 func quarantineMarks(key, value string, nodes []NodeFacts) string {
 	if known, ok := health.KnownNodeQuarantineTaint(key, value); ok {
 		return known.Marks
@@ -44,7 +45,7 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 				continue
 			}
 			switch {
-			case quarantineMarks(t.Key, t.Value, nodes) != "":
+			case quarantineMarks(t.Key, t.Value, []NodeFacts{n}) != "":
 				quarantined = true
 				quarantine = appendNew(quarantine, t.Key)
 			case isNodeRoleTaint(t.Key):
@@ -59,6 +60,8 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 			open++
 		}
 	}
+	// A toleration one target needs would also admit the Pod to a quarantined one.
+	ordinary = slices.DeleteFunc(ordinary, func(key string) bool { return slices.Contains(quarantine, key) })
 
 	var named []string
 	var rest []SchedulingReason
@@ -76,7 +79,7 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 			if len(ordinary) > 0 {
 				rest = append(rest, r)
 			}
-		case r.Class == SchedUntoleratedTaint && quarantineMarks(r.TaintKey, r.TaintValue, nodes) != "":
+		case r.Class == SchedUntoleratedTaint && !slices.Contains(ordinary, r.TaintKey) && quarantineMarks(r.TaintKey, r.TaintValue, nodes) != "":
 			named = appendNew(named, r.TaintKey)
 		default:
 			every = every && r.Class == SchedNodeUnschedulable && isNodeRoleTaint(r.TaintKey)
@@ -151,7 +154,7 @@ func leaveQuarantineTaints(keys []string) string {
 func faultIssuePointer(taint corev1.Taint, targets []NodeFacts) string {
 	var names []string
 	for _, n := range targets {
-		if n.Faulted && slices.ContainsFunc(n.Taints, func(t corev1.Taint) bool { return t.Key == taint.Key && t.Value == taint.Value }) {
+		if n.Faulted && quarantineMarks(taint.Key, taint.Value, []NodeFacts{n}) != "" && slices.ContainsFunc(n.Taints, func(t corev1.Taint) bool { return t.Key == taint.Key && t.Value == taint.Value }) {
 			names = append(names, n.Name)
 		}
 	}
