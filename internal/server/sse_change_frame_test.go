@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -22,6 +23,9 @@ func TestStreamsChangeFrame(t *testing.T) {
 		{"ConfigMap add", k8s.ResourceChange{Kind: "ConfigMap", Operation: "add"}, false},
 		{"GitOps update without a diff", k8s.ResourceChange{Kind: "Kustomization", Group: "kustomize.toolkit.fluxcd.io", Operation: "update"}, false},
 		{"update with a diff", k8s.ResourceChange{Kind: "Deployment", Operation: "update", Diff: &k8s.DiffInfo{}}, true},
+		{"claim update without a diff", k8s.ResourceChange{Kind: "PersistentVolumeClaim", Operation: "update"}, true},
+		{"volume update without a diff", k8s.ResourceChange{Kind: "PersistentVolume", Operation: "update"}, true},
+		{"ConfigMap update without a diff", k8s.ResourceChange{Kind: "ConfigMap", Operation: "update"}, false},
 		{"delete", k8s.ResourceChange{Kind: "ConfigMap", Operation: "delete"}, true},
 		{"Pod add", k8s.ResourceChange{Kind: "Pod", Operation: "add"}, true},
 		{"Event", k8s.ResourceChange{Kind: "Event", Operation: "update"}, true},
@@ -66,5 +70,33 @@ func TestGitOpsAddFrameIsGatedPerClient(t *testing.T) {
 			t.Fatalf("%s client received %+v", name, ev)
 		default:
 		}
+	}
+}
+
+func TestStorageUpdateFramesAreGatedPerClient(t *testing.T) {
+	reads := func(resources ...string) func(group, resource, namespace, verb string) bool {
+		return func(group, resource, _, verb string) bool {
+			return group == "" && verb == "list" && slices.Contains(resources, resource)
+		}
+	}
+	cases := []struct {
+		name                  string
+		client                ClientInfo
+		wantClaim, wantVolume bool
+	}{
+		{"reads both", ClientInfo{Authorize: reads("persistentvolumeclaims", "persistentvolumes")}, true, true},
+		{"reads claims in the namespace but not volumes", ClientInfo{Namespaces: []string{"apps"}, Authorize: reads("persistentvolumeclaims")}, true, false},
+		{"reads claims in another namespace", ClientInfo{Namespaces: []string{"other"}, Authorize: reads("persistentvolumeclaims")}, false, false},
+		{"reads neither", ClientInfo{Authorize: reads("pods")}, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := clientCanSeeChange(tc.client, "apps", "", "persistentvolumeclaims", "PersistentVolumeClaim"); got != tc.wantClaim {
+				t.Errorf("claim frame sent = %v, want %v", got, tc.wantClaim)
+			}
+			if got := clientCanSeeChange(tc.client, "", "", "persistentvolumes", "PersistentVolume"); got != tc.wantVolume {
+				t.Errorf("volume frame sent = %v, want %v", got, tc.wantVolume)
+			}
+		})
 	}
 }

@@ -1,6 +1,7 @@
 import { HardDrive, Link, Database, Server } from 'lucide-react'
 import { clsx } from 'clsx'
-import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
+import { TimeValue } from '../../ui/ScheduleValue'
 
 interface PersistentVolumeRendererProps {
   data: any
@@ -31,15 +32,16 @@ export function PersistentVolumeRenderer({ data, onNavigate }: PersistentVolumeR
   // Problem detection
   const isFailed = phase === 'Failed'
   const isReleased = phase === 'Released'
+  const operationalIssuesShown = useOperationalIssuesShown()
 
   return (
     <>
       {/* Problem alerts */}
-      {isFailed && (
+      {isFailed && !operationalIssuesShown && (
         <AlertBanner
           variant="error"
-          title="Issues Detected"
-          message="PV has failed"
+          title="Reclaim failed"
+          message={status.message || 'Kubernetes gave no reason.'}
         />
       )}
 
@@ -66,6 +68,8 @@ export function PersistentVolumeRenderer({ data, onNavigate }: PersistentVolumeR
               </span>
             }
           />
+          <Property label="Phase Changed" value={<TimeValue timestamp={status.lastPhaseTransitionTime} fallback="Not reported" />} />
+          <Property label="Message" value={status.message} />
           <Property label="Capacity" value={spec.capacity?.storage} />
           <Property label="Access Modes" value={formatAccessModes(spec.accessModes)} />
           <Property label="Volume Mode" value={spec.volumeMode} />
@@ -85,6 +89,7 @@ export function PersistentVolumeRenderer({ data, onNavigate }: PersistentVolumeR
           <Property label="Storage Class" value={
             spec.storageClassName ? <ResourceLink name={spec.storageClassName} kind="storageclasses" namespace="" onNavigate={onNavigate} /> : undefined
           } />
+          <Property label="Attributes Class" value={spec.volumeAttributesClassName} />
         </PropertyList>
       </Section>
 
