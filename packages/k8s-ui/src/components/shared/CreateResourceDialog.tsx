@@ -324,6 +324,7 @@ export function CreateResourceDialog({
       ? [...new Set(initialYaml.match(/<[a-z][a-z-]*>/g))].filter(placeholder => yaml.includes(placeholder))
       : []
     if (unfilled.length > 0) {
+      setSuccess(null)
       setError(`Replace ${unfilled.join(', ')} before continuing`)
       return
     }

@@ -309,7 +309,7 @@ metadata:
   name: my-backup
   namespace: <velero-installation-namespace>
 spec:
-  # Namespaces to back up. "*" backs up every namespace.
+  # Namespaces to back up. "*", or leaving this out, backs up every one.
   includedNamespaces:
     - <namespace-to-back-up>
   ttl: 720h`,
@@ -322,7 +322,7 @@ metadata:
 spec:
   schedule: "0 3 * * *"
   template:
-    # Namespaces to back up. "*" backs up every namespace.
+    # Namespaces to back up. "*", or leaving this out, backs up every one.
     includedNamespaces:
       - <namespace-to-back-up>
     ttl: 720h`,
@@ -334,7 +334,7 @@ metadata:
   namespace: <velero-installation-namespace>
 spec:
   backupName: <backup-to-restore>
-  # Namespaces to restore. "*" restores every namespace in the backup.
+  # Namespaces to restore. "*", or leaving this out, restores every one.
   includedNamespaces:
     - <namespace-to-restore>`,
 
@@ -355,8 +355,9 @@ metadata:
   namespace: default
 spec:
   cluster:
-    name: my-cluster
-  # For volume snapshots: method: volumeSnapshot, without pluginConfiguration.
+    name: <cluster-name>
+  # Needs the Cluster's Barman Cloud plugin. For volume snapshots instead:
+  # method: volumeSnapshot, without pluginConfiguration.
   method: plugin
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io`,
@@ -370,8 +371,9 @@ spec:
   # Six fields: the first is seconds.
   schedule: "0 0 3 * * *"
   cluster:
-    name: my-cluster
-  # For volume snapshots: method: volumeSnapshot, without pluginConfiguration.
+    name: <cluster-name>
+  # Needs the Cluster's Barman Cloud plugin. For volume snapshots instead:
+  # method: volumeSnapshot, without pluginConfiguration.
   method: plugin
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io`,
@@ -383,7 +385,7 @@ metadata:
   namespace: default
 spec:
   cluster:
-    name: my-cluster
+    name: <cluster-name>
   type: rw
   instances: 1
   pgbouncer:
@@ -396,7 +398,7 @@ metadata:
   namespace: default
 spec:
   cluster:
-    name: my-cluster
+    name: <cluster-name>
   name: my_database
   owner: app`,
 }
