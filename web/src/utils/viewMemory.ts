@@ -7,7 +7,9 @@ import { createTabStorage } from './tabStorage'
 // modal) belongs to one visit, so a param a view adds later is forgotten until
 // it is listed here. A section that isn't listed returns to its bare path.
 const REMEMBERED: Record<string, readonly string[]> = {
-  resources: ['apiGroup', ...RESOURCE_LIST_FILTER_PARAMS],
+  // A workload's View Pods filter is tied to one namespace, and the picker can
+  // move before the section is reopened, which would leave the list empty.
+  resources: ['apiGroup', ...RESOURCE_LIST_FILTER_PARAMS.filter((key) => !key.startsWith('owner'))],
   topology: ['mode', 'group', 'domain', 'archView', 'lens'],
   timeline: ['view', 'window', 'from', 'to', 'activity', 'kinds', 'deleted', 'routine', 'pinnedOnly', 'q', 'grouping', 'sort', 'app', 'scopeNamespaces', 'time'],
   gitops: ['q', 'sync', 'health', 'project', 'automation', 'labels', 'lifecycle', 'kind'],

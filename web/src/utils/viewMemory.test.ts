@@ -19,6 +19,13 @@ describe('createViewMemory', () => {
     expect(memory.sectionPath('resources')).toBe('/resources/pods?problems=failed')
   })
 
+  it("forgets a workload's View Pods filter but keeps the list's own", () => {
+    const memory = createViewMemory('/api|ctx')
+    memory.record('resources', '/resources/pods', '?ownerKind=Deployment&ownerName=api&ownerNamespace=shop&problems=failed')
+
+    expect(memory.sectionPath('resources')).toBe('/resources/pods?problems=failed')
+  })
+
   it('returns to the list, not to a detail view opened on top of it', () => {
     const memory = createViewMemory('/api|ctx')
     memory.record('helm', '/helm', '?release=default/web&releaseStorage=secret')
