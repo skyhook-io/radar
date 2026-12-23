@@ -36,11 +36,11 @@ const (
 type EphemeralContainerOptions struct {
 	Namespace       string
 	PodName         string
-	TargetContainer string    // Container to share process namespace with
-	Image           string    // Debug image (default: busybox:latest)
-	PodUID          types.UID // When provided, only the reviewed Pod may be updated.
-	ContainerName   string    // Name for ephemeral container (auto-generated if empty)
-	Profile         DebugProfile
+	TargetContainer string       // Container to share process namespace with
+	Image           string       // Debug image (default: busybox:latest)
+	PodUID          types.UID    // When provided, only the reviewed Pod may be updated.
+	ContainerName   string       // Name for ephemeral container (auto-generated if empty)
+	Profile         DebugProfile // Permissions to ask for (default: automatic)
 }
 
 // CreateEphemeralContainer adds an ephemeral debug container to a pod.
