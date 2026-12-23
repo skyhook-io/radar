@@ -251,6 +251,9 @@ func describeExternalSecretSync(live *unstructured.Unstructured, spec map[string
 		// listed in spec.data fails the sync when it is missing instead.
 		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("refreshPolicy is OnChange, so nothing refreshes %s until a change or a request like this one. Keys that dataFrom no longer finds are then removed from it.", target)))
 	}
+	if creationPolicy, _, _ := unstructured.NestedString(spec, "target", "creationPolicy"); creationPolicy == "Orphan" && refreshPolicy == "OnChange" {
+		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("creationPolicy is Orphan, so the operator leaves edits made to %s by hand until the next sync. This sync overwrites them.", target)))
+	}
 	windows, _, _ := unstructured.NestedSlice(spec, "syncWindows", "windows")
 	if (refreshPolicy == "" || refreshPolicy == "Periodic") && len(windows) > 0 {
 		warnings = append(warnings, pkgactions.Warning{

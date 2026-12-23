@@ -155,6 +155,17 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 			warnings: []string{"may_delete_values: deletionPolicy is Merge: keys the provider no longer has are removed from Secret shop/db."},
 		},
 		{
+			name: "ExternalSecret that keeps edits made by hand until a request", describe: describeExternalSecretSync,
+			spec:     map[string]any{"refreshPolicy": "OnChange", "target": map[string]any{"creationPolicy": "Orphan"}},
+			summary:  "Request a sync of ExternalSecret shop/db",
+			warnings: []string{"may_delete_values: creationPolicy is Orphan, so the operator leaves edits made to Secret shop/db by hand until the next sync. This sync overwrites them."},
+		},
+		{
+			name: "ExternalSecret that keeps edits made by hand until the next refresh", describe: describeExternalSecretSync,
+			spec:    map[string]any{"target": map[string]any{"creationPolicy": "Orphan"}},
+			summary: "Request a sync of ExternalSecret shop/db",
+		},
+		{
 			name: "ExternalSecret that never writes a Secret", describe: describeExternalSecretSync,
 			spec:    map[string]any{"dataFrom": extract, "refreshPolicy": "OnChange", "target": map[string]any{"creationPolicy": "None"}},
 			summary: "Request a sync of ExternalSecret shop/db",
