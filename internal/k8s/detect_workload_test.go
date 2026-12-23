@@ -352,7 +352,8 @@ func TestDetectHPAProblems(t *testing.T) {
 						CurrentReplicas: 5,
 						DesiredReplicas: 5,
 						Conditions: []autoscalingv2.HorizontalPodAutoscalerCondition{
-							{Type: autoscalingv2.ScalingLimited, Status: corev1.ConditionTrue, Reason: "ScaleDownStabilized"},
+							{Type: autoscalingv2.AbleToScale, Status: corev1.ConditionTrue, Reason: "ScaleDownStabilized"},
+							{Type: autoscalingv2.ScalingLimited, Status: corev1.ConditionFalse, Reason: "DesiredWithinRange"},
 						},
 					},
 				},

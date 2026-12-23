@@ -26,6 +26,11 @@ describe('hpaStateLabel', () => {
   it('describes an intentional zero-replica target', () => {
     expect(hpaStateLabel('scaled_to_zero')).toBe('Scaled to zero')
   })
+
+  it('says which way a waiting HPA would scale, for tiles that show the label alone', () => {
+    expect(hpaStateLabel('scale_down_stabilized')).toBe('Waiting to scale down')
+    expect(hpaStateLabel('scale_up_stabilized')).toBe('Waiting to scale up')
+  })
 })
 
 function loadCases(): FixtureCase[] {

@@ -11,20 +11,21 @@ import (
 type State string
 
 const (
-	StateOK                 State = "ok"
-	StateScalingUp          State = "scaling_up"
-	StateScalingDown        State = "scaling_down"
-	StateLimitedMax         State = "limited_max"
-	StateLimitedMin         State = "limited_min"
-	StateMetricsUnavailable State = "metrics_unavailable"
-	StateMetricsIncomplete  State = "metrics_incomplete"
-	StateUnableToScale      State = "unable_to_scale"
-	StateScaledToZero       State = "scaled_to_zero"
-	StateDisabled           State = "disabled"
-	StatePinned             State = "pinned"
-	StateStale              State = "stale"
-	StateStabilized         State = "stabilized"
-	StateUnknown            State = "unknown"
+	StateOK                  State = "ok"
+	StateScalingUp           State = "scaling_up"
+	StateScalingDown         State = "scaling_down"
+	StateLimitedMax          State = "limited_max"
+	StateLimitedMin          State = "limited_min"
+	StateMetricsUnavailable  State = "metrics_unavailable"
+	StateMetricsIncomplete   State = "metrics_incomplete"
+	StateUnableToScale       State = "unable_to_scale"
+	StateScaledToZero        State = "scaled_to_zero"
+	StateDisabled            State = "disabled"
+	StatePinned              State = "pinned"
+	StateStale               State = "stale"
+	StateScaleDownStabilized State = "scale_down_stabilized"
+	StateScaleUpStabilized   State = "scale_up_stabilized"
+	StateUnknown             State = "unknown"
 )
 
 type ReasonID string
@@ -41,6 +42,7 @@ const (
 	ReasonPinned               ReasonID = "pinned"
 	ReasonStaleStatus          ReasonID = "stale_status"
 	ReasonScaleDownStabilized  ReasonID = "scale_down_stabilized"
+	ReasonScaleUpStabilized    ReasonID = "scale_up_stabilized"
 	ReasonMissingCurrentMetric ReasonID = "missing_current_metric"
 )
 
@@ -159,8 +161,19 @@ func Analyze(hpa *autoscalingv2.HorizontalPodAutoscaler) *Diagnosis {
 			d.addConditionReason(ReasonLimitedMax, cond, fmt.Sprintf("HPA is capped at maxReplicas=%d", hpa.Spec.MaxReplicas))
 		case atMin:
 			d.addConditionReason(ReasonLimitedMin, cond, fmt.Sprintf("HPA is held at minReplicas=%d", min))
-		case strings.Contains(reason, "stabiliz") || strings.Contains(message, "stabiliz"):
-			d.addConditionReason(ReasonScaleDownStabilized, cond, "HPA is holding replicas because of scale-down stabilization")
+		}
+	}
+
+	// Waiting out the window explains the replica count only when nothing else
+	// holds it: at a bound, under a scaling policy (ScalingLimited), or with
+	// that direction disabled, it would stay the same once the window passed.
+	limited := conditions[autoscalingv2.ScalingLimited].Status == corev1.ConditionTrue
+	if cond, ok := conditions[autoscalingv2.AbleToScale]; ok && cond.Status == corev1.ConditionTrue && !stale && !limited {
+		switch {
+		case cond.Reason == "ScaleDownStabilized" && hpa.Status.CurrentReplicas > min && !scalingDisabledFor(hpa, false):
+			d.addConditionReason(ReasonScaleDownStabilized, cond, "HPA wants fewer replicas but is waiting out its scale-down stabilization window")
+		case cond.Reason == "ScaleUpStabilized" && hpa.Status.CurrentReplicas < hpa.Spec.MaxReplicas && !scalingDisabledFor(hpa, true):
+			d.addConditionReason(ReasonScaleUpStabilized, cond, "HPA wants more replicas but is waiting out its scale-up stabilization window")
 		}
 	}
 
@@ -226,6 +239,17 @@ func isScalingDisabled(cond autoscalingv2.HorizontalPodAutoscalerCondition) bool
 	return strings.EqualFold(cond.Reason, "ScalingDisabled") || strings.Contains(strings.ToLower(cond.Message), "scaling is disabled")
 }
 
+func scalingDisabledFor(hpa *autoscalingv2.HorizontalPodAutoscaler, up bool) bool {
+	if hpa.Spec.Behavior == nil {
+		return false
+	}
+	rules := hpa.Spec.Behavior.ScaleDown
+	if up {
+		rules = hpa.Spec.Behavior.ScaleUp
+	}
+	return rules != nil && rules.SelectPolicy != nil && *rules.SelectPolicy == autoscalingv2.DisabledPolicySelect
+}
+
 func isPinned(min, max int32) bool {
 	return max > 0 && min == max
 }
@@ -271,12 +295,14 @@ func chooseState(d *Diagnosis) State {
 		return StateScalingUp
 	case d.hasReason(ReasonScalingDown):
 		return StateScalingDown
-	case d.hasReason(ReasonScaleDownStabilized):
-		return StateStabilized
 	case d.hasReason(ReasonLimitedMin):
 		return StateLimitedMin
 	case d.hasReason(ReasonMissingCurrentMetric):
 		return StateMetricsIncomplete
+	case d.hasReason(ReasonScaleDownStabilized):
+		return StateScaleDownStabilized
+	case d.hasReason(ReasonScaleUpStabilized):
+		return StateScaleUpStabilized
 	case d.hasReason(ReasonStaleStatus):
 		return StateStale
 	default:
@@ -326,8 +352,10 @@ func summarizeState(d *Diagnosis) string {
 		return firstReasonMessage(d, ReasonScalingUp, "HPA is scaling up")
 	case StateScalingDown:
 		return firstReasonMessage(d, ReasonScalingDown, "HPA is scaling down")
-	case StateStabilized:
-		return "HPA is holding replicas during scale-down stabilization"
+	case StateScaleDownStabilized:
+		return firstReasonMessage(d, ReasonScaleDownStabilized, "HPA is waiting to scale down")
+	case StateScaleUpStabilized:
+		return firstReasonMessage(d, ReasonScaleUpStabilized, "HPA is waiting to scale up")
 	case StateOK:
 		return "HPA is within configured bounds"
 	default:
