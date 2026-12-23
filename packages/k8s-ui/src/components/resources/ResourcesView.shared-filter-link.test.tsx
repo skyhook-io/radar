@@ -89,6 +89,15 @@ it('drops the column with its filter, and leaves the saved columns alone', () =>
   expect(settings() ?? '').not.toContain('label:team')
 })
 
+it('keeps an open filter menu open when its last value is unticked', () => {
+  open(serializeColumnFilters({ 'label:team': ['web'] }))
+  const header = () => host!.querySelector<HTMLElement>('th[data-column-key="label:team"]')!
+  click(header().querySelector<HTMLElement>('[data-column-filter-trigger]')!)
+  click([...header().querySelectorAll<HTMLElement>('label, button')].find(el => el.textContent?.startsWith('web'))!)
+  expect(rows()).toHaveLength(3)
+  expect(header().textContent).toContain('Include')
+})
+
 it('saves the column only when the reader keeps it', () => {
   open(serializeColumnFilters({ 'label:team': ['web'] }))
   click(host!.querySelector('button[aria-label="Configure columns"]')!)
@@ -128,6 +137,7 @@ it('still filters by status where printer columns replaced the Status column', (
 it.each([
   ['a column this list lacks, include', 'bogus:x', 'bogus: x (not applied'],
   ['a column this list lacks, exclude', 'bogus:exclude:x', 'bogus: not x (not applied'],
+  ['a column that can’t be filtered', 'name:foo', 'name: foo (not applied here)'],
   ['a status, on a kind that has none', 'status:Running', 'status: Running (not applied'],
   ['a cut-off filter', 'label%3Ateam:', 'label:team: (not applied'],
 ])('says so when a filter can’t be applied: %s', (_, filters, text) => {
@@ -146,5 +156,15 @@ it('keeps the unreadable part of a link until it is dismissed or left', () => {
   expect(new URLSearchParams(window.location.search).get('filters')).toBe('label%3Ateam:')
   open('namespace:a|label%3Ateam:')
   open('namespace:a')
+  expect(host!.textContent).not.toContain('not applied')
+})
+
+it('leaves the unreadable part of a link behind when the reader picks another kind', () => {
+  open('label%3Ateam:')
+  expect(host!.textContent).toContain('label:team: (not applied')
+  click([...host!.querySelectorAll<HTMLElement>('button, a')].find(el => el.textContent?.startsWith('Service'))!)
+  expect(window.location.pathname).toBe('/resources/services')
+  expect(window.location.search).not.toContain('filters')
+  expect(rows()).toEqual(['svc'])
   expect(host!.textContent).not.toContain('not applied')
 })

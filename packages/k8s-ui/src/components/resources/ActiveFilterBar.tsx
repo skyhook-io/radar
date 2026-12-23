@@ -1,6 +1,7 @@
 import { clsx } from 'clsx'
 import { AlertTriangle, History, ListFilter, Tag, X } from 'lucide-react'
 import { parseCustomColumnKey } from '../../utils/custom-columns'
+import { PRINTER_COLUMN_PREFIX } from './printer-columns'
 
 export interface ActiveFilterBarProps {
   columnFilters: Record<string, string[]>
@@ -25,7 +26,7 @@ const NOT_APPLIED_CHIP = 'flex items-center gap-1 px-2 py-1 text-xs rounded-md b
 
 function columnName(key: string): string {
   const custom = parseCustomColumnKey(key)
-  if (!custom) return key
+  if (!custom) return key.startsWith(PRINTER_COLUMN_PREFIX) ? key.slice(PRINTER_COLUMN_PREFIX.length) : key
   return `${custom.source === 'label' ? 'Label' : 'Annotation'} ${custom.path}`
 }
 
@@ -82,7 +83,7 @@ export function ActiveFilterBar({
             <Icon className="w-3 h-3" />
             <span>
               {columnName(key)}: {columnFilterExcludes[key] ? 'not ' : ''}{vals.join(', ')}
-              {notApplied && ' (not applied: this list can’t filter by it)'}
+              {notApplied && ' (not applied here)'}
             </span>
             <X className="w-3 h-3" />
           </button>

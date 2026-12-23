@@ -30,7 +30,8 @@ export function parseCustomColumnKey(key: string): CustomColumnDef | null {
 
 export function readCustomColumnValue(resource: any, d: CustomColumnDef): string {
   const bag = d.source === 'label' ? resource?.metadata?.labels : resource?.metadata?.annotations
-  const v = bag?.[d.path]
+  // The path can come from a link, so it must not reach the object prototype.
+  const v = bag && Object.hasOwn(bag, d.path) ? bag[d.path] : undefined
   return typeof v === 'string' ? v : v == null ? '' : String(v)
 }
 

@@ -58,6 +58,20 @@ describe('ActiveFilterBar', () => {
     expect(element.textContent).not.toContain('restored')
   })
 
+  it('names label, annotation and printer columns, and says which filters are not applied', async () => {
+    await render({
+      columnFilters: { 'label:team': ['web'], 'annotation:x.io/tier': ['gold'], 'printer:Phase': ['Failed'] },
+      notAppliedColumns: new Set(['printer:Phase']),
+      unreadableFilters: ['label%3Ateam:'],
+    })
+    expect([...element.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+      'Label team: web',
+      'Annotation x.io/tier: gold',
+      'Phase: Failed (not applied here)',
+      'label:team: (not applied: this part of the link is incomplete)',
+    ])
+  })
+
   it('calls the matching clear handler when a chip is clicked', async () => {
     const props = await render({ columnFilters: { status: ['Running'] }, problemFilters: ['oom'], labelSelector: 'tier=web' })
     await act(async () => buttonWithText('status:').click())

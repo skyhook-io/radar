@@ -393,6 +393,9 @@ const TAILWIND_WIDTH_TO_PX: Record<string, number> = {
   'w-72': 288, 'w-80': 320, 'w-96': 384,
 }
 
+// Shared, so a list with nothing unapplied doesn't re-filter its rows when a column is pinned or moved.
+const NO_COLUMNS: ReadonlySet<string> = new Set()
+
 const COMPARE_COLUMN_WIDTH = 36
 const COMPARE_COLUMN_STYLE: React.CSSProperties = {
   width: COMPARE_COLUMN_WIDTH,
@@ -6163,11 +6166,12 @@ export function ResourcesView({
   // excluding by it would hide none, so neither is applied.
   const notAppliedColumns = useMemo(() => {
     const cellFilterKind = getCellFilterKind(selectedKind.name, selectedKind.group)
-    return new Set(Object.keys(columnFilters).filter(key => {
+    const keys = Object.keys(columnFilters).filter(key => {
       if (!columnFilters[key].length || !resources?.length || extraColumnsByKey.get(key)?.getFilterValue) return false
       if (!SKIP_FILTER_COLUMNS.has(key) && !extraColumnsByKey.has(key) && allColumns.some(c => c.key === key)) return false
       return !resources.some((r: any) => getDisplayFilterValue(r, key, cellFilterKind))
-    }))
+    })
+    return keys.length ? new Set(keys) : NO_COLUMNS
   }, [columnFilters, extraColumnsByKey, allColumns, resources, getDisplayFilterValue, selectedKind.name, selectedKind.group])
 
   // Filter resources by search term, status, problems, and sort

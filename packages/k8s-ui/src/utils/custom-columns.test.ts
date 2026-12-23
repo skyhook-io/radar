@@ -33,6 +33,10 @@ describe('parseCustomColumnKey', () => {
 })
 
 describe('readCustomColumnValue', () => {
+  it('never reads inherited object properties', () => {
+    expect(readCustomColumnValue({ metadata: { labels: { app: 'web' } } }, { source: 'label', path: 'constructor' })).toBe('')
+  })
+
   const res = (meta: any) => ({ metadata: meta })
 
   it('reads a label value', () => {
