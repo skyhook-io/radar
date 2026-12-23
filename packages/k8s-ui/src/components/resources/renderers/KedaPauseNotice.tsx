@@ -12,7 +12,7 @@ import {
 
 const OPERATOR_RUNS = 'check that the KEDA operator (usually keda-operator in the keda namespace) is running and watches this namespace.'
 const CHECK_OPERATOR = `This normally takes seconds. If it stays, ${OPERATOR_RUNS}`
-const STUCK_OR_OPERATOR = `This normally takes seconds. If it stays while Last Active keeps updating, KEDA is acting on its triggers again and the Paused condition is out of date, a KEDA bug reported up to 2.20.1. Otherwise, ${OPERATOR_RUNS}`
+const stuckOrOperator = (sign: string) => `This normally takes seconds. If it stays while ${sign}, KEDA has resumed and its Paused condition is out of date, a known KEDA bug. Otherwise, ${OPERATOR_RUNS}`
 
 interface Notice {
   title: string
@@ -24,24 +24,32 @@ function replicaCount(count: number): string {
   return `${count} ${count === 1 ? 'replica' : 'replicas'}`
 }
 
-function annotationNames(data: any): string {
-  const keys = kedaPauseAnnotations(data)
+function annotationNames(keys: string[]): string {
   if (keys.length < 2) return `the ${keys[0]} annotation`
   return `the ${keys.slice(0, -1).join(', ')} and ${keys[keys.length - 1]} annotations`
 }
 
+/** The Resume action removes a full pause. A one-way pause has no action. */
 function resumeStep(data: any): string {
-  return `To resume, remove ${annotationNames(data)}.`
+  const keys = kedaPauseAnnotations(data)
+  const full = keys.filter((key) => key === KEDA_PAUSED_ANNOTATION || key === KEDA_PAUSED_REPLICAS_ANNOTATION)
+  if (full.length === 0) return `To resume, remove ${annotationNames(keys)}.`
+  return `Resume removes ${annotationNames(full)}.${full.length < keys.length ? ' The one-way pause stays.' : ''}`
 }
 
 function pauseRequested(data: any, consequence: string): string {
-  return `KEDA hasn't confirmed ${annotationNames(data)} yet, so it may still ${consequence}. ${CHECK_OPERATOR}`
+  return `KEDA hasn't confirmed ${annotationNames(kedaPauseAnnotations(data))} yet, so it may still ${consequence}. ${CHECK_OPERATOR}`
+}
+
+function resumeHint(data: any): string {
+  if (data.kind === 'ScaledJob') return stuckOrOperator('new Jobs keep appearing')
+  return data.status?.lastActiveTime ? stuckOrOperator('Last Active keeps updating') : CHECK_OPERATOR
 }
 
 function resumeRequested(data: any, consequence: string): Notice {
   const next = KEDA_PAUSED_ANNOTATION in (data.metadata?.annotations ?? {})
-    ? `Some older KEDA versions pause on the ${KEDA_PAUSED_ANNOTATION} annotation whatever its value, so remove it. ${CHECK_OPERATOR}`
-    : `No annotation pauses scaling any more. ${data.status?.lastActiveTime && data.kind === 'ScaledObject' ? STUCK_OR_OPERATOR : CHECK_OPERATOR}`
+    ? `Some older KEDA versions pause on the ${KEDA_PAUSED_ANNOTATION} annotation whatever its value. Resume removes it. ${CHECK_OPERATOR}`
+    : `No annotation pauses scaling any more. ${resumeHint(data)}`
   return { title: 'Resume requested', message: `KEDA still reports a pause, so it may not ${consequence}. ${next}` }
 }
 
@@ -62,7 +70,7 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
         title: "KEDA can't read the paused replica count",
         message: `${KEDA_PAUSED_REPLICAS_ANNOTATION} is "${data.metadata.annotations[KEDA_PAUSED_REPLICAS_ANNOTATION]}", but it must be a whole number, 0 or more. ${kedaScalingStopped(data)
           ? 'Scaling is paused at the current replica count.'
-          : "KEDA hasn't confirmed a pause yet, so it may still be scaling."} Correct the number to hold that many replicas. ${resumeStep(data)}`,
+          : "KEDA hasn't confirmed a pause yet, so it may still be scaling."} Set replicas replaces it with a number. ${resumeStep(data)}`,
       }
     }
     const held = pause.replicas

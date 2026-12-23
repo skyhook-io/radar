@@ -98,13 +98,13 @@ func TestMountedD4KEDAPauseWritesOnePatch(t *testing.T) {
 		patch, summary           string
 	}{
 		{"keep", "ScaledObject", "pause", "", nil, `{"autoscaling.keda.sh/paused":"true"}`,
-			"Pause autoscaling for ScaledObject shop/web-scaler. KEDA deletes its HPA and stops scaling. Deployment web keeps the replicas it has now, even if that is 0."},
+			"Pause autoscaling for ScaledObject shop/web-scaler. KEDA stops scaling Deployment web and removes its HPA until you resume. The workload keeps the replicas it has now."},
 		{"hold", "ScaledObject", "pause", `{"replicas":3}`, nil, `{"autoscaling.keda.sh/paused-replicas":"3"}`,
 			"Pause autoscaling for ScaledObject shop/web-scaler and hold Deployment web at 3 replicas, whatever the load."},
 		{"keep to hold", "ScaledObject", "pause", `{"replicas":1}`, map[string]any{"paused": "true"}, `{"autoscaling.keda.sh/paused":null,"autoscaling.keda.sh/paused-replicas":"1"}`,
 			"Keep autoscaling paused for ScaledObject shop/web-scaler and hold Deployment web at 1 replica, whatever the load."},
 		{"hold to keep", "ScaledObject", "pause", `{}`, map[string]any{"paused-replicas": "3"}, `{"autoscaling.keda.sh/paused":"true","autoscaling.keda.sh/paused-replicas":null}`,
-			"Keep autoscaling paused for ScaledObject shop/web-scaler. Deployment web keeps the replicas it has now, even if that is 0."},
+			"Keep autoscaling paused for ScaledObject shop/web-scaler. Deployment web keeps the replicas it has now."},
 		{"paused=false does not pause", "ScaledObject", "pause", "", map[string]any{"paused": "false"}, `{"autoscaling.keda.sh/paused":"true"}`, ""},
 		{"resume", "ScaledObject", "resume", "", map[string]any{"paused": "yes", "paused-replicas": "three"}, `{"autoscaling.keda.sh/paused":null,"autoscaling.keda.sh/paused-replicas":null}`,
 			"Resume autoscaling for ScaledObject shop/web-scaler. KEDA recreates its HPA and can scale Deployment web right away, up or down."},
@@ -225,7 +225,7 @@ func TestMountedD4KEDAWarnings(t *testing.T) {
 		{"another count during a one-way pause", "ScaledObject", "pause", `{"replicas":3}`, map[string]any{"paused": "true", "paused-scale-in": "true"}, nil, "one_way_pause", "can ignore this pause"},
 		{"nothing to resume but a one-way pause", "ScaledObject", "resume", "", map[string]any{"paused-scale-in": "true"}, nil, "one_way_pause", "so KEDA still won't remove replicas in response to load."},
 		{"resume leaves a scale-out pause", "ScaledObject", "resume", "", map[string]any{"paused": "true", "paused-scale-out": "true"}, nil, "one_way_pause", "This doesn't remove autoscaling.keda.sh/paused-scale-out, so KEDA still won't add replicas in response to load."},
-		{"job resume", "ScaledJob", "resume", "", map[string]any{"paused": "true"}, nil, "resume_may_delete_jobs", "can delete Jobs that are still running"},
+		{"job resume", "ScaledJob", "resume", "", map[string]any{"paused": "true"}, nil, "resume_may_delete_jobs", "even ones still running"},
 		{"gradual job resume", "ScaledJob", "resume", "", map[string]any{"paused": "true"}, map[string]any{"rollout": map[string]any{"strategy": "gradual"}}, "", ""},
 		{"gradual job resume, deprecated field", "ScaledJob", "resume", "", map[string]any{"paused": "true"}, map[string]any{"rolloutStrategy": "gradual"}, "", ""},
 	} {

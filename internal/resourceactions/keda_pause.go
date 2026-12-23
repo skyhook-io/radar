@@ -289,9 +289,9 @@ func kedaPauseSummary(key ActionKey, targetDesc, workload string, pause health.K
 	case noop:
 		return targetDesc + " is already set to pause"
 	case pause.Full:
-		return fmt.Sprintf("%s %s. %s keeps the replicas it has now, even if that is 0.", verb, targetDesc, workload)
+		return fmt.Sprintf("%s %s. %s keeps the replicas it has now.", verb, targetDesc, workload)
 	default:
-		return fmt.Sprintf("%s %s. KEDA deletes its HPA and stops scaling. %s keeps the replicas it has now, even if that is 0.", verb, targetDesc, workload)
+		return fmt.Sprintf("%s %s. KEDA stops scaling %s and removes its HPA until you resume. The workload keeps the replicas it has now.", verb, targetDesc, workload)
 	}
 }
 
@@ -326,7 +326,7 @@ func kedaPauseWarnings(key ActionKey, live *unstructured.Unstructured, pause hea
 		}
 	}
 	if !noop && key.ID() == pkgactions.ActionScaledJobResume && !kedaGradualRollout(live) {
-		warn("resume_may_delete_jobs", "Resuming can delete Jobs that are still running. KEDA deletes the Jobs it created before an edit made while paused. KEDA 2.14.0 and older delete all of this ScaledJob's Jobs.")
+		warn("resume_may_delete_jobs", "If this ScaledJob was edited while paused, resuming deletes the Jobs KEDA created before the edit, even ones still running. KEDA 2.14.0 and older always delete all of its Jobs.")
 	}
 	return out
 }

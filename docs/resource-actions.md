@@ -234,7 +234,7 @@ Response objects are additive-only and response enums on the wire (including err
 | 409 | `preview_mismatch`, `action_version_mismatch`, `api_version_unavailable` | `reapprove` (`none` on `/observe`) | `not_dispatched` |
 | 409 | `execution_conflict` | `none` | `not_dispatched` |
 | 413 | `invalid_request` (request body exceeds 16 KiB) | `none` | `not_dispatched` |
-| 422 | `action_not_applicable` (also when an admission webhook or policy refuses a guarded patch, which Kubernetes often reports as 403; `core/Pod/evict` answers `dispatch_unknown` there) | `none` | `not_dispatched` |
+| 422 | `action_not_applicable` (also when an admission webhook or policy refuses the write, which Kubernetes often reports as 403; `core/Pod/evict` answers `dispatch_unknown` there) | `none` | `not_dispatched` |
 | 429/503 | `temporarily_unavailable` | `later` | `not_dispatched` |
 | 503 | `dispatch_unknown` | `none` | `unknown` |
 | 503 | `partially_applied` (`core/Node/drain` only) | `reapprove` | `partial` |

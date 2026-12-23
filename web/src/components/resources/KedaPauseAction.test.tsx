@@ -137,7 +137,11 @@ describe('KedaPauseAction', () => {
     await vi.waitFor(() => expect(buttons(label)[0]?.disabled).toBe(false))
     await press(label)
   }
-  const radio = (label: string) => act(async () => ([...document.querySelectorAll('label')].find((l) => l.textContent?.startsWith(label))!.querySelector('input') as HTMLInputElement).click())
+  const radioInput = (label: string) => [...document.querySelectorAll('label')].find((l) => l.textContent?.startsWith(label))!.querySelector('input') as HTMLInputElement
+  const radio = async (label: string) => {
+    await vi.waitFor(() => expect(radioInput(label).disabled).toBe(false))
+    await act(async () => radioInput(label).click())
+  }
   const reason = async () => {
     const wrapper = buttons('Pause…')[0].parentElement!
     await act(async () => { wrapper.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); wrapper.focus() })
@@ -170,6 +174,7 @@ describe('KedaPauseAction', () => {
     arrange()
     await render(data)
     await vi.waitFor(async () => expect(await reason()).toBe(want))
+    expect(buttons('Pause…')[0].getAttribute('aria-label')).toBe(`Can't pause: ${want}`)
     expect(buttons('Pause…')[0].disabled).toBe(true)
   })
 
@@ -204,9 +209,25 @@ describe('KedaPauseAction', () => {
     await vi.waitFor(() => expect(previews().at(-1)).toEqual({ replicas: 1 }))
   })
 
+  it('waits for the current count before offering to hold one', async () => {
+    let answer!: () => void
+    const pending = new Promise<void>((resolve) => { answer = resolve })
+    const respond = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes('/resources/deployments/shop/web')) await pending
+      return respond(input, init)
+    })
+    replicas = 5
+    await open(scaler(), 'Pause…')
+    expect(radioInput('Hold at a set count').disabled).toBe(true)
+    await act(async () => answer())
+    await radio('Hold at a set count')
+    await vi.waitFor(() => expect(previews().at(-1)).toEqual({ replicas: 5 }))
+  })
+
   it('asks for a different count before setting replicas', async () => {
     await open(scaler({ [REPLICAS]: '3' }), 'Set replicas…')
-    expect(text()).toContain('Set replicas for web-scaler')
+    expect(document.querySelector('[role="dialog"]')?.textContent).toMatch(/Set replicas for web(?!-scaler)/)
     expect(text()).toContain('Choose a different replica count')
     await vi.waitFor(() => expect(text()).toContain('Current: 2 replicas'))
     expect(previews()).toEqual([])

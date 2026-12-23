@@ -131,7 +131,7 @@ export function KedaPauseAction({ scaler, adapter, enabled = true }: {
       ...common,
       actionId: actionId.pause,
       parameters: {},
-      title: slot === 'replicas' ? `Set replicas for ${name}` : `Pause ${target}`,
+      title: slot === 'replicas' ? `Set replicas for ${scaler.spec?.scaleTargetRef?.name ?? name}` : `Pause ${target}`,
       fallbackEffect: slot === 'replicas'
         ? 'Autoscaling stays paused and KEDA holds the workload at this count.'
         : kind === 'ScaledJob' ? 'KEDA starts no new Jobs. Jobs already running continue.' : 'KEDA stops scaling this workload.',
@@ -159,6 +159,7 @@ export function KedaPauseAction({ scaler, adapter, enabled = true }: {
             className={BUTTON}
             disabled={!!blocked || !identity || session.isBusy(slot)}
             aria-busy={session.isBusy(slot)}
+            aria-label={blocked ? `Can't ${label.replace('…', '').toLowerCase()}: ${blocked}` : undefined}
             onClick={() => start(slot)}
           >
             <Icon className="h-3.5 w-3.5" aria-hidden />
@@ -235,7 +236,7 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
       session={session}
       adapter={adapter}
       disruptive={holding && replicas === 0}
-      incompleteReason={unchanged ? 'Choose a different replica count' : undefined}
+      incompleteReason={unchanged ? (baseline === undefined ? 'Choose a replica count' : 'Choose a different replica count') : undefined}
       warnings={slot === 'pause' && choosesReplicas && !holding && current === 0
         ? [`${targetRef!.kind} ${targetRef!.name} has 0 replicas now and stays at 0. Triggers can’t start Pods until autoscaling is resumed.`]
         : undefined}
@@ -258,7 +259,7 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
             {current === undefined ? 'Keep current replicas' : `Keep current replicas (${current} now)`}
           </label>
           <label className="flex items-start gap-2">
-            <input type="radio" name={choiceId} className="mt-1" checked={holding} onChange={() => hold(true)} />
+            <input type="radio" name={choiceId} className="mt-1" checked={holding} disabled={workload.isLoading && workload.failureCount === 0} onChange={() => hold(true)} />
             Hold at a set count
           </label>
           {holding && stepper}
