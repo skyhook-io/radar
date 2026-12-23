@@ -191,7 +191,7 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 			return issuanceExplanation{
 				Failed:  true,
 				Message: withReport("The last attempt to issue this certificate failed", issuing.Message) + gapNote(gap, "CertificateRequests", cert.GetNamespace()),
-				Action:  "Fix what is reported. " + retryAdvice(cert),
+				Action:  "Fix what is reported. " + retryAdvice(cert, issuing.Message),
 			}, true
 		case issuing.Status == "True" && gap != chainRead:
 			return issuanceExplanation{
@@ -226,7 +226,7 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 		if issuing, _, _ := certManagerCondition(cert, "Issuing"); issuing.Status == "False" {
 			out.Failed = true
 			out.Message = withReport(fmt.Sprintf("%s signed the certificate, but cert-manager didn't accept it", ref), issuing.Message)
-			out.Action = "Fix what is reported. " + retryAdvice(cert)
+			out.Action = "Fix what is reported. " + retryAdvice(cert, issuing.Message)
 			return out, true
 		}
 		out.Message = fmt.Sprintf("%s signed the certificate, but cert-manager hasn't stored it in its Secret.", ref)
@@ -250,7 +250,7 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 		if ordersMatter(ready.Message, orders.gap) {
 			out.Message += gapNote(orders.gap, "Orders", cert.GetNamespace())
 		}
-		out.Action = "Fix what is reported. " + retryAdvice(cert)
+		out.Action = "Fix what is reported. " + retryAdvice(cert, ready.Message)
 		return out, true
 	}
 
@@ -373,7 +373,7 @@ func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, 
 	if orderFailed {
 		out.Failed = true
 		out.Message = withReport("The certificate authority didn't complete the order", cmp.Or(reason, "the order is "+state)) + note
-		out.Action = "Fix what is reported. " + retryAdvice(cert)
+		out.Action = "Fix what is reported. " + retryAdvice(cert, reason)
 		return true
 	}
 	switch {
@@ -416,7 +416,7 @@ func (c *certManagerChain) explainChallenge(cert *unstructured.Unstructured, ope
 	switch {
 	case failed:
 		out.Message = withReport(fmt.Sprintf("The domain check for %s failed", domain), reason)
-		out.Action = fix + ". " + retryAdvice(cert)
+		out.Action = fix + ". " + retryAdvice(cert, reason)
 	case reason == "":
 		out.Message = fmt.Sprintf("The domain check for %s hasn't finished, and cert-manager gives no reason.", domain)
 		out.Action = fmt.Sprintf("Read the events of Challenge %q and the cert-manager controller's logs.", ch.GetName())
@@ -507,7 +507,10 @@ func issuerGapNote(gap chainGap, ref issuerRef, cert *unstructured.Unstructured)
 
 // retryAdvice doesn't name a time: how long cert-manager waits after a
 // failure is configurable.
-func retryAdvice(cert *unstructured.Unstructured) string {
+func retryAdvice(cert *unstructured.Unstructured, reported string) string {
+	if strings.Contains(reported, "rateLimited") {
+		return "cert-manager retries on its own, by default after an hour and then less often. Retrying before the rate limit ends fails again and makes the wait longer."
+	}
 	return "cert-manager retries on its own, by default after an hour and then less often; to retry now, run: " + renewCommand(cert)
 }
 

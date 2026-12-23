@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -383,6 +384,40 @@ func TestCertificateFirstIssuanceGrace(t *testing.T) {
 				t.Fatalf("want issue %v, got %+v", tc.want, got)
 			}
 		})
+	}
+}
+
+func TestCertificateFirstIssuanceExplainsAWaitingPod(t *testing.T) {
+	c := newCertChain("True", time.Minute)
+	c.request("web-1", "1", nil, approvedRequest, pendingRequest)
+	p := c.provider()
+	p.secretProducer = map[string]secretProducerResult{"shop/web": {name: "web-tls", pods: []Ref{{Kind: "Pod", Namespace: "shop", Name: "web-0"}}}}
+	p.missingRefs = []k8s.Detection{{Kind: "Pod", Namespace: "shop", Name: "web-0", Severity: "critical", Reason: "Missing Secret", Message: `volume references Secret "web-tls" which does not exist`}}
+	f := certFilters()
+	f.Grouped = true
+	all := Compose(p, f)
+	cert := certificateIssue(t, all)
+	for _, i := range all {
+		if i.Kind == "Pod" && (i.IncidentParent == nil || i.IncidentParent.ID != cert.ID) {
+			t.Fatalf("the Pod's Issue lost its cause: %+v", i)
+		}
+	}
+	if len(all) != 2 {
+		t.Fatalf("got %+v", all)
+	}
+}
+
+func TestCertificateRetryAdviceRespectsRateLimits(t *testing.T) {
+	for reason, wantCommand := range map[string]bool{
+		"429 urn:ietf:params:acme:error:rateLimited: too many certificates already issued": false,
+		"400 urn:ietf:params:acme:error:rejectedIdentifier: forbidden by policy":           true,
+	} {
+		c := newCertChain("False", time.Hour)
+		c.order(c.request("web-1", "1", nil, approvedRequest, certCondition{typ: "Ready", status: "False", reason: "Failed", message: "order failed"}), "errored", reason)
+		got := certificateIssue(t, Compose(c.provider(), certFilters()))
+		if strings.Contains(got.Action, "cmctl renew") != wantCommand || got.Cause != got.Message {
+			t.Fatalf("%+v", got)
+		}
 	}
 }
 

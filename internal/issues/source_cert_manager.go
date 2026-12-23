@@ -51,7 +51,7 @@ func detectCertificateIssues(p Provider, f Filters, gvr schema.GroupVersionResou
 		explained := false
 		if u.GetDeletionTimestamp() == nil {
 			why, explained = chain.explain(u)
-			if !why.Failed && !why.IssuerMissing && firstIssuanceInProgress(u, condition, now) {
+			if !why.Failed && !why.IssuerMissing && firstIssuanceInProgress(u, condition, now) && !podsNeedCertificate(p, u) {
 				continue
 			}
 		}
@@ -70,12 +70,24 @@ func detectCertificateIssues(p Provider, f Filters, gvr schema.GroupVersionResou
 				why.Message = withReport(condition.Message, "") + " " + why.Message
 			}
 			issue.Message, issue.MessageSource = why.Message+failedAttemptsNote(u, why), issuesapi.MessageSourceRadar
+			issue.Cause = issue.Message
 			issue.Action = why.Action
 			linkIssuanceAttempt(&issue, why)
 		}
 		out = append(out, issue)
 	}
 	return out
+}
+
+// podsNeedCertificate reports whether a Pod references the Certificate's
+// Secret. A Pod blocked on it is an Issue already, and this one explains it.
+func podsNeedCertificate(p Provider, u *unstructured.Unstructured) bool {
+	sp, ok := p.(secretProducerProvider)
+	if !ok {
+		return false
+	}
+	_, pods := sp.PodsDependingOnSecretProducer(configrefs.CertManagerGroup, "Certificate", u.GetNamespace(), u.GetName())
+	return len(pods) > 0
 }
 
 func firstIssuanceInProgress(u *unstructured.Unstructured, ready conditions.FalseCondition, now time.Time) bool {
