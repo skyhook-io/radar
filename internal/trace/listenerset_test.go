@@ -233,17 +233,33 @@ func TestTraceWhereListenerSetsCannotBeRead(t *testing.T) {
 	}
 }
 
-func TestRouteTraceWarnsWhenItsListenerSetIsNotProgrammed(t *testing.T) {
-	ls := listenerSetObject("extra", "True")
-	_ = unstructured.SetNestedSlice(ls.Object, []any{
-		map[string]any{"type": "Accepted", "status": "True"},
-		map[string]any{"type": "Programmed", "status": "False", "reason": "Invalid", "message": "certificate not found"},
-	}, "status", "conditions")
-	tr := listenerSetTrace(t, nil, "HTTPRoute", "shop", "web", gatewayAllowing("All"), ls, routeWithParents("web", throughSet("extra")))
-	if len(tr.Upstreams) != 1 {
-		t.Fatalf("upstreams = %+v", tr.Upstreams)
-	}
-	if f := findingByCode(tr.Upstreams[0].Findings, "listenerset:not-programmed"); f == nil || !strings.Contains(f.Message, "certificate not found") {
-		t.Errorf("findings = %+v", tr.Upstreams[0].Findings)
+func TestRouteTraceWarnsUnlessItsListenerSetIsProgrammed(t *testing.T) {
+	for _, tc := range []struct{ status, code string }{
+		{"True", ""},
+		{"False", "listenerset:not-programmed"},
+		{"Unknown", "listenerset:programming-unconfirmed"},
+		{"", "listenerset:programming-unconfirmed"},
+	} {
+		t.Run("Programmed="+tc.status, func(t *testing.T) {
+			ls := listenerSetObject("extra", "True")
+			conditions := []any{map[string]any{"type": "Accepted", "status": "True"}}
+			if tc.status != "" {
+				conditions = append(conditions, map[string]any{"type": "Programmed", "status": tc.status, "reason": "Because", "message": "certificate not found"})
+			}
+			_ = unstructured.SetNestedSlice(ls.Object, conditions, "status", "conditions")
+			tr := listenerSetTrace(t, nil, "HTTPRoute", "shop", "web", gatewayAllowing("All"), ls, routeWithParents("web", throughSet("extra")))
+			if len(tr.Upstreams) != 1 {
+				t.Fatalf("upstreams = %+v", tr.Upstreams)
+			}
+			for _, code := range []string{"listenerset:not-programmed", "listenerset:programming-unconfirmed"} {
+				f := findingByCode(tr.Upstreams[0].Findings, code)
+				if (f != nil) != (code == tc.code) {
+					t.Errorf("%s present = %v; findings = %+v", code, f != nil, tr.Upstreams[0].Findings)
+				}
+				if f != nil && tc.status != "" && !strings.Contains(f.Message, "certificate not found") {
+					t.Errorf("message = %q", f.Message)
+				}
+			}
+		})
 	}
 }

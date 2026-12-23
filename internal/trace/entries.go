@@ -2088,12 +2088,16 @@ func (p *routeParents) addGateway(id resourceid.Ref, listenerSet *unstructured.U
 			Message:  fmt.Sprintf("ListenerSet %s/%s has no listener matching the sectionName or port in one of this route's parentRefs, so the route gets no traffic through that parentRef.", listenerSet.GetNamespace(), listenerSet.GetName()),
 		})
 	}
-	if c, _ := conditions.Find(listenerSet, "Programmed"); c.Status == "False" {
+	if c, _ := conditions.Find(listenerSet, "Programmed"); c.Status != "True" {
 		ref := ResourceRef{Group: "gateway.networking.k8s.io", Kind: "ListenerSet", Namespace: listenerSet.GetNamespace(), Name: listenerSet.GetName()}
+		code, state := "listenerset:programming-unconfirmed", "accepted, but its controller hasn't confirmed that it is programmed"
+		if c.Status == "False" {
+			code, state = "listenerset:not-programmed", "accepted but not programmed"
+		}
 		hop.Findings = append(hop.Findings, Finding{
-			Code:     "listenerset:not-programmed",
+			Code:     code,
 			Severity: SeverityWarning,
-			Message: fmt.Sprintf("ListenerSet %s/%s is accepted but not programmed, so its listeners may not serve the route", ref.Namespace, ref.Name) +
+			Message: fmt.Sprintf("ListenerSet %s/%s is %s, so its listeners may not serve the route", ref.Namespace, ref.Name, state) +
 				attachmentReason(configrefs.ListenerSetAttachment{Reason: c.Reason, Message: c.Message}),
 			Command: reproducerForRef(ref),
 		})
