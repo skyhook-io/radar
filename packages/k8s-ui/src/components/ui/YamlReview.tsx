@@ -416,7 +416,7 @@ export function YamlReview({
           <div className="mb-2 flex items-center gap-2 text-xs text-red-600 dark:text-red-400">
             <ShieldAlert className="h-3.5 w-3.5" />
             Fix the rejected document{rejected.length === 1 ? '' : 's'} before applying.
-            {offersApply && mode === 'create' && rejected.some((document) => /already exists/i.test(document.error ?? '')) &&
+            {offersApply && mode === 'create' && rejected.some((document) => document.action === 'update' || /already exists/i.test(document.error ?? '')) &&
               ' To update an existing object, go back and switch to Apply.'}
           </div>
         )}
