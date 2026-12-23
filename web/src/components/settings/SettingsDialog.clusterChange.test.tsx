@@ -101,7 +101,10 @@ let root: ReturnType<typeof createRoot>
 let client: QueryClient
 
 type Kind = 'metrics' | 'argocd' | 'cost'
-let saved: Record<Kind, { revision: string; url: string }>
+let saved: Record<Kind, { revision: string; url: string; state?: string; clusterId?: string }>
+let otherClusters: object[] = []
+// What Radar adds to a save it accepted but could not check.
+let saveWarning: string | undefined
 function profilesFor({ context, operationGeneration, fingerprint = context }: typeof served) {
   const target = { binding: context, context, fingerprint, clientGeneration: 1, operationGeneration, identity: { server: `https://${context}` } }
   const profile = { target, revision: '1', state: fingerprint ? 'saved' : 'error', error: fingerprint ? undefined : 'cannot read Kubernetes CA trust file', mode: 'auto', url: '', headerKeys: [], envHeaderKeys: [], headersManaged: false, secretSet: false, insecureTls: false, clusterId: '' }
@@ -116,6 +119,8 @@ beforeEach(() => {
   requests = []
   saves = []
   saved = { metrics: { revision: '1', url: '' }, argocd: { revision: '1', url: '' }, cost: { revision: '1', url: '' } }
+  otherClusters = []
+  saveWarning = undefined
   failing = false
   aiAvailable = false
   openObserve = undefined
@@ -140,15 +145,15 @@ beforeEach(() => {
       saves.push({ address, status: current ? 200 : 409 })
       if (held) await new Promise<void>((resolve) => held!.push(resolve))
       if (!current) return Response.json({ error: 'cluster settings changed; reload Settings and try again' }, { status: 409 })
-      saved[kind] = { revision: '2', url: address }
-      return Response.json({ profiles: profilesFor(served), connections: [] })
+      saved[kind] = { revision: '2', url: address ?? '' }
+      return Response.json({ profiles: profilesFor(served), connections: [], error: saveWarning })
     }
     requests.push(url)
     if (failing) return Response.json({ error: 'not now' }, { status: 500 })
     if (held) await new Promise<void>((resolve) => held!.push(resolve))
     return url.endsWith('/config')
       ? Response.json({ file: {}, effective: {}, isDesktop: false, ...(management === 'local' ? { management, integrationProfiles: profiles } : { management }) })
-      : Response.json({ profiles, connections: [] })
+      : Response.json({ profiles, connections: otherClusters })
   }))
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -366,6 +371,90 @@ describe('Settings when the cluster name becomes known', () => {
     await show()
     await saveArgo()
     expect(saves).toEqual([{ address: 'https://argocd.example.com', status: 409 }])
+  })
+
+  describe('when a form reloads and is the first to hear of another cluster', () => {
+    const reloadArgo = async () => {
+      await typeArgoAddress('https://argocd.example.com')
+      served = { context: 'cluster-a', operationGeneration: 2, fingerprint: 'rebuilt' }
+      await saveArgo()
+      await press('argocd', 'Discard draft & reload')
+    }
+
+    it('freezes an unsaved OpenObserve edit', async () => {
+      openObserve = { readable: false, writes: [] }
+      await openSettings('prometheus')
+      await connected('cluster-a')
+      await editOpenObserve()
+      openObserve.readable = true
+      await reloadArgo()
+      expect(text()).toContain(frozenNotice)
+      await hear({ state: 'connected', context: 'cluster-a', connectionId: 'id-2' })
+      expect(text()).toContain(frozenNotice)
+      expect(openObserveForm().closest('[inert]')).not.toBeNull()
+      expect(openObserve.writes).toEqual([])
+    })
+
+    it('goes on with the new cluster after the notice', async () => {
+      await openSettings('argocd')
+      await connected('cluster-a')
+      await reloadArgo()
+      expect(text()).toContain(frozenNotice)
+      await act(async () => [...document.querySelectorAll('button')].find((button) => button.textContent === 'Discard draft and load current cluster')!.click())
+      expect(text()).not.toContain(frozenNotice)
+      expect(target()).toBe('cluster-a 2')
+      expect(argoAddress().value).toBe('')
+    })
+  })
+
+  describe('with a confirmation open to remove paused Argo CD settings', () => {
+    const confirmRemoval = () => act(async () => [...document.querySelectorAll('[role="dialog"]')].pop()!
+      .querySelectorAll('button').forEach((button) => { if (['Use auto-discovery', 'Replace connection'].includes(button.textContent!)) button.click() }))
+    beforeEach(async () => {
+      saved.argocd = { revision: '1', url: 'https://old.example.com', state: 'target_changed' }
+      await openSettings('argocd')
+      await connected('cluster-a')
+      await press('argocd', 'Use auto-discovery instead')
+    })
+
+    it('still removes them after a reconnect', async () => {
+      await connected('cluster-a', 2)
+      await confirmRemoval()
+      expect(saves.map((save) => save.status)).toEqual([200])
+    })
+
+    it('does not remove settings saved elsewhere meanwhile', async () => {
+      saved.argocd = { revision: '2', url: 'https://elsewhere.example.com' }
+      await connected('cluster-a', 2)
+      await confirmRemoval()
+      expect(saves.map((save) => save.status)).toEqual([409])
+      expect(saved.argocd.url).toBe('https://elsewhere.example.com')
+    })
+  })
+
+  it.each([
+    { fingerprint: '', id: '', when: 'not carried along while the cluster is unknown' },
+    { fingerprint: 'cluster-a', id: 'old-id', when: 'kept for a known cluster whose saved entry is invalid' },
+  ])('the Kubecost cluster ID is $when, when copying from another cluster', async ({ fingerprint, id }) => {
+    otherClusters = [{ revision: '1', binding: 'cluster-b', integration: 'cost', context: 'cluster-b', source: '', inFileName: '', url: 'https://kubecost.example.com', headerKeys: [], envHeaderKeys: [], secretSet: false, insecureTls: false }]
+    saved.cost = { revision: '1', url: 'https://old.example.com', clusterId: 'old-id', state: 'error' }
+    served = { context: 'cluster-a', operationGeneration: 1, fingerprint }
+    await openSettings('cost')
+    await act(async () => form('cost').querySelector<HTMLButtonElement>('[aria-label="Copy settings from…"]')!.click())
+    await act(async () => document.querySelector<HTMLElement>('[role="option"]')!.click())
+    expect(address('cost').value).toBe('https://kubecost.example.com')
+    expect([...form('cost').querySelectorAll('input')].some((input) => input.value === 'old-id')).toBe(id === 'old-id')
+  })
+
+  it('drops the warning of an unchecked save once Radar is connected again', async () => {
+    saveWarning = 'Saved, but not checked. Connect to the cluster first.'
+    await openSettings('argocd')
+    await connected('cluster-a')
+    await typeArgoAddress('https://argocd.example.com')
+    await saveArgo()
+    expect(argo().textContent).toContain(saveWarning)
+    await connected('cluster-a', 2)
+    expect(argo().textContent).not.toContain(saveWarning)
   })
 
   it('no longer asks to discard an Argo CD edit that can be saved again', async () => {

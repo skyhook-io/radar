@@ -314,9 +314,13 @@ export function LocalConnectionSettings({
       !!target.fingerprint &&
       !isOtherCluster(from, target) &&
       (['fingerprint', 'clientGeneration', 'operationGeneration'] as const).some((part) => target[part] !== from[part])
-    // An earlier refusal told the user to discard this draft.
-    if (reconnected) setError('')
-    if (!dirty && task === 'main' && (reconnected || revision !== snapshot[kind].revision)) {
+    // An earlier refusal told the user to discard this draft, or a warning to connect.
+    if (reconnected) {
+      setError('')
+      setMessage('')
+    }
+    // Confirming applies to the settings the user was shown.
+    if (!dirty && !pending && task === 'main' && (reconnected || revision !== snapshot[kind].revision)) {
       setSnapshot(profiles)
       resetDraft(profiles[kind])
       return
@@ -329,7 +333,7 @@ export function LocalConnectionSettings({
     ) {
       setSnapshot(reconnected ? profiles : { ...profiles, [kind]: snapshot[kind] })
     }
-  }, [profiles, snapshot, kind, dirty, task])
+  }, [profiles, snapshot, kind, dirty, pending, task])
   const leaveTask = () => {
     restoreTriggerFocus.current = true
     setConfirmBack(false)
@@ -587,7 +591,7 @@ export function LocalConnectionSettings({
     setInsecureTls(source.insecureTls)
     if (kind === 'cost') {
       setMode('kubecost')
-      setClusterId(profile.state === 'target_changed' ? '' : profile.clusterId)
+      setClusterId(profile.state === 'target_changed' || !profile.target.fingerprint ? '' : profile.clusterId)
     }
     setDiscoveryDraft(false)
     setCredentialDirty(false)

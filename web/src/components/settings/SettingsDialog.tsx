@@ -206,12 +206,6 @@ export function SettingsDialog({
     } : value)
     void queryClient.resetQueries({ queryKey: [previousIntegrationSettingsKey] })
   }, [queryClient])
-  const connectionsChanged = useCallback((profiles: IntegrationProfiles, changed: IntegrationKind[] = []) => {
-    setConnectionsChangedAt(Date.now())
-    setConfigData(value => value ? { ...value, integrationProfiles: profiles } : value)
-    void queryClient.resetQueries({ queryKey: [previousIntegrationSettingsKey] })
-    if (changed.length) void invalidateIntegrationQueries(queryClient, changed)
-  }, [queryClient])
   const openObserveChanged = useCallback(() => {
     setConnectionsChangedAt(Date.now())
     void invalidateIntegrationQueries(queryClient, ['metrics'])
@@ -324,6 +318,14 @@ export function SettingsDialog({
   const showLocalStatus = open && !draftFrozen && !targetChangedWithDraft && !isSwitching
   const metricsProfile = configData?.integrationProfiles?.metrics
   const metricsTarget = metricsProfile?.target
+  const connectionsChanged = useCallback((profiles: IntegrationProfiles, changed: IntegrationKind[] = []) => {
+    setConnectionsChangedAt(Date.now())
+    // A form can be the first to hear that another cluster took the place of this one.
+    if (metricsTarget && isOtherCluster(metricsTarget, profiles.metrics.target)) setTargetChanges((count) => count + 1)
+    else setConfigData(value => value ? { ...value, integrationProfiles: profiles } : value)
+    void queryClient.resetQueries({ queryKey: [previousIntegrationSettingsKey] })
+    if (changed.length) void invalidateIntegrationQueries(queryClient, changed)
+  }, [queryClient, metricsTarget])
   // This form reads the cluster itself, which can fail until Radar is connected to it.
   const metricsFormKey = `${discardGeneration}:${metricsReadOn}`
   const metricsStatus = metricsProfile && showLocalStatus && section === 'prometheus' && !['error', 'target_changed'].includes(metricsProfile.state)
