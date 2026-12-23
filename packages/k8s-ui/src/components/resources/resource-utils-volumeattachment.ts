@@ -8,8 +8,9 @@ export function isVolumeAttachment(data: any): boolean {
 /**
  * The attacher's latest failure. It clears attachError only when an attach
  * succeeds, and writes detachError only while the object is being deleted.
- * An attached volume can keep an attachError: the attacher sometimes attaches
- * again, and when that fails it leaves attached set and stops retrying.
+ * An attached volume can carry an attachError: the attacher attaches again when
+ * the driver doesn't list the volume on the node, and a failure leaves attached
+ * set.
  */
 export function getVolumeAttachmentError(data: any): { action: 'Attach' | 'Detach'; message: string; time?: string } | undefined {
   const deleting = !!data?.metadata?.deletionTimestamp
@@ -26,7 +27,7 @@ export function getVolumeAttachmentStatus(data: any): StatusBadge {
   const badge = (text: string, level: StatusBadge['level']): StatusBadge => ({ text, level, color: healthColors[level] })
   const error = getVolumeAttachmentError(data)
   const deleting = !!data?.metadata?.deletionTimestamp
-  if (data?.status?.attached === true && !deleting) return badge('Attached', error ? 'degraded' : 'healthy')
+  if (data?.status?.attached === true && !deleting) return error ? badge('Attached, error', 'degraded') : badge('Attached', 'healthy')
   if (error) return badge(`${error.action} failed`, 'unhealthy')
   if (deleting) return badge('Detaching', 'neutral')
   if (data?.status?.attached === false) return badge('Not attached yet', 'neutral')

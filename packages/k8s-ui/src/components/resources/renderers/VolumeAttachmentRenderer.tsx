@@ -7,11 +7,6 @@ import { AlertBanner, Property, PropertyList, ResourceLink, Section } from '../.
 import { TimeValue } from '../../ui/ScheduleValue'
 import { getVolumeAttachmentError, getVolumeAttachmentStatus } from '../resource-utils-volumeattachment'
 
-const RETRY_NOTE = {
-  Attach: 'The attacher retries while it is running. The error clears once the volume is attached.',
-  Detach: 'The attacher retries while it is running. This object goes away once the volume is detached.',
-}
-
 export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNavigate?: (ref: ResourceRef) => void }) {
   const spec = data.spec ?? {}
   const state = getVolumeAttachmentStatus(data)
@@ -20,25 +15,28 @@ export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNa
   const volume = spec.source?.persistentVolumeName
   const deletedAt = data.metadata?.deletionTimestamp
   const stillAttached = attached === true && !deletedAt
+  const retries = `${spec.attacher} retries while its controller runs. If this continues, check that controller's logs.`
   const metadata = Object.entries(data.status?.attachmentMetadata ?? {})
   return <>
     {error && <AlertBanner
       variant={stillAttached ? 'warning' : 'error'}
-      title={`${stillAttached ? 'Last attach attempt' : error.action} failed${error.time ? `, ${formatRelativeAgeTime(error.time)}` : ''}`}
-      message={<>{error.message}<span className="mt-1 block">{stillAttached ? 'Kubernetes still counts the volume as attached.' : RETRY_NOTE[error.action]}</span></>}
+      title={`Last ${error.action.toLowerCase()} attempt failed${error.time ? `, ${formatRelativeAgeTime(error.time)}` : ''}`}
+      message={<>{error.message}<span className="mt-1 block">{stillAttached ? 'Kubernetes still counts the volume as attached, but the driver may not. Check the Pod that uses it.'
+        : deletedAt ? `${retries} Force delete removes only this record; the disk can stay attached to the node.` : retries}</span></>}
     />}
     <Section title="Volume Attachment" icon={HardDrive} defaultExpanded>
       <PropertyList>
         <Property label="Status" value={<Badge severity={healthToSeverity(state.level)}>{state.text}</Badge>} />
-        {deletedAt && <Property label="Attached" value={attached === true ? 'Yes' : attached === false ? 'No' : 'Not reported'} />}
+        {deletedAt && <Property label="Attached" value={attached === true ? 'Yes' : 'Never confirmed'} />}
         <Property label="Volume" value={volume ? <ResourceLink kind="persistentvolumes" name={volume} onNavigate={onNavigate} /> : 'Inline volume'} />
         <Property label="Node" value={spec.nodeName && <ResourceLink kind="nodes" name={spec.nodeName} onNavigate={onNavigate} />} />
         <Property label="Attacher" value={spec.attacher} />
+        {!deletedAt && attached !== true && <Property label="Attach requested" value={<TimeValue timestamp={data.metadata?.creationTimestamp} />} />}
         {deletedAt && <Property label="Detach requested" value={<TimeValue timestamp={deletedAt} />} />}
       </PropertyList>
-      {!error && !deletedAt && attached === false && <p className="mt-3 text-xs text-theme-text-tertiary">The attacher hasn't reported a result yet.</p>}
+      {!error && (deletedAt || attached === false) && <p className="mt-3 text-xs text-theme-text-tertiary">The attacher hasn't reported a result yet.{deletedAt && ' This object goes away once the volume is detached.'}</p>}
     </Section>
-    {metadata.length > 0 && <Section title={`Attachment metadata (${metadata.length})`} icon={Database} defaultExpanded={false}>
+    {metadata.length > 0 && <Section title={`Driver metadata (${metadata.length})`} icon={Database} defaultExpanded={false}>
       <PropertyList>
         {metadata.map(([key, value]) => <Property key={key} label={key} value={String(value)} />)}
       </PropertyList>

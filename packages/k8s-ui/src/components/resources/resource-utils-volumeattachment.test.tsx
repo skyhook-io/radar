@@ -20,7 +20,7 @@ describe('getVolumeAttachmentStatus', () => {
     ['attached', () => {}, 'Attached', 'healthy'],
     ['not attached and no error', d => { d.status = { attached: false } }, 'Not attached yet', 'neutral'],
     ['attach error', d => { d.status = { attached: false, attachError: failure } }, 'Attach failed', 'unhealthy', failure.message],
-    ['attached, but a later attach failed', d => { d.status.attachError = failure }, 'Attached', 'degraded', failure.message],
+    ['attached, but a later attach failed', d => { d.status.attachError = failure }, 'Attached, error', 'degraded', failure.message],
     ['being deleted', d => { d.metadata.deletionTimestamp = deleting }, 'Detaching', 'neutral'],
     ['old attach error while being deleted', d => { d.metadata.deletionTimestamp = deleting; d.status.attachError = failure }, 'Detaching', 'neutral'],
     ['detach error', d => { d.metadata.deletionTimestamp = deleting; d.status.detachError = failure }, 'Detach failed', 'unhealthy', failure.message],
@@ -62,7 +62,7 @@ describe('VolumeAttachmentRenderer', () => {
     const html = render()
     expect(html).toMatch(/<button[^>]*>[^<]*(<[^>]*>)*pv-1/)
     expect(html).toMatch(/<button[^>]*>[^<]*(<[^>]*>)*node-1/)
-    expect(html).toContain('Attachment metadata (1)')
+    expect(html).toContain('Driver metadata (1)')
     expect(html).toContain('/dev/xvdaa')
     expect(html).not.toContain('Radar hides these values')
     expect(html).not.toContain('>Yes<')
@@ -78,17 +78,18 @@ describe('VolumeAttachmentRenderer', () => {
   })
   it('explains a failed attach and a failed detach', () => {
     const attach = render(d => { d.status = { attached: false, attachError: failure } })
-    expect(attach).toContain('Attach failed, ')
+    expect(attach).toContain('Last attach attempt failed, ')
     expect(attach).toContain('pv-1&quot; not found')
-    expect(attach).toContain('The error clears once the volume is attached.')
+    expect(attach).toContain('ebs.csi.aws.com retries while its controller runs.')
+    expect(attach).toContain('Attach requested')
     const detach = render(d => { d.metadata.deletionTimestamp = deleting; d.status.detachError = failure })
-    expect(detach).toContain('Detach failed, ')
+    expect(detach).toContain('Last detach attempt failed, ')
     expect(detach).toContain('Detach requested')
     expect(detach).toContain('>Yes<')
-    expect(detach).toContain('This object goes away once the volume is detached.')
+    expect(detach).toContain('Force delete removes only this record')
     const attached = render(d => { d.status.attachError = failure })
     expect(attached).toContain('Last attach attempt failed, ')
-    expect(attached).toContain('Kubernetes still counts the volume as attached.')
+    expect(attached).toContain('Kubernetes still counts the volume as attached, but the driver may not.')
     expect(attached).not.toContain('retries')
   })
   it('does not call a pending attach a failure', () => {

@@ -1025,10 +1025,10 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
   ],
   volumeattachments: [
     { key: 'name', label: 'Name' },
-    { key: 'status', label: 'Status', width: 'w-36', tooltip: 'What the attacher last reported. Not attached yet is normal while a Pod starts; only a reported error is a failure.' },
+    { key: 'status', label: 'Status', width: 'w-36', tooltip: 'What the attacher last reported. Not attached yet is normal while a Pod starts; only a reported error is a failure. Attached doesn\'t mean the node is up.' },
     { key: 'volume', label: 'Volume', width: 'w-48', sizing: 'grow' },
     { key: 'node', label: 'Node', width: 'w-48' },
-    { key: 'attacher', label: 'Attacher', width: 'w-48', tooltip: 'The storage driver asked to attach the volume.' },
+    { key: 'attacher', label: 'Attacher', width: 'w-48', tooltip: 'The storage driver that attaches the volume.', dropOrder: 1 },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   certificaterequests: [
@@ -6235,14 +6235,16 @@ export function ResourcesView({
         if (re) {
           result = result.filter((r: any) =>
             re.test(r.metadata?.name ?? '') ||
-            re.test(r.metadata?.namespace ?? '')
+            re.test(r.metadata?.namespace ?? '') ||
+            re.test(getVolumeAttachmentColumnValue(r, 'volume') ?? '')
           )
         }
       } else if (!isTrivyKind) {
         const term = deferredSearchTerm.toLowerCase()
         result = result.filter((r: any) =>
           r.metadata?.name?.toLowerCase().includes(term) ||
-          r.metadata?.namespace?.toLowerCase().includes(term)
+          r.metadata?.namespace?.toLowerCase().includes(term) ||
+          getVolumeAttachmentColumnValue(r, 'volume')?.toLowerCase().includes(term)
         )
       }
     }
@@ -8673,7 +8675,7 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
   const volumeAttachmentValue = getVolumeAttachmentColumnValue(resource, column)
   if (volumeAttachmentValue !== undefined) {
     if (column === 'status') return <GenericCell resource={resource} column={column} />
-    return <span className="text-sm text-theme-text-secondary break-all">{volumeAttachmentValue || '-'}</span>
+    return <TruncatedText text={volumeAttachmentValue || '-'} className="text-sm text-theme-text-secondary" />
   }
   const metalLBValue = getMetalLBColumnValue(resource, column)
   if (metalLBValue !== undefined) {
