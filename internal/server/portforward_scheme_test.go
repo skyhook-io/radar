@@ -11,6 +11,7 @@ import (
 )
 
 func TestFindPodForServiceScheme(t *testing.T) {
+	https := "https"
 	cases := []struct {
 		name      string
 		headless  bool
@@ -25,6 +26,7 @@ func TestFindPodForServiceScheme(t *testing.T) {
 		{name: "https next to http3", port: corev1.ServicePort{Name: "https", Port: 443, TargetPort: intstr.FromInt32(7777)}, container: corev1.ContainerPort{Name: "https", ContainerPort: 7777}, want: "https"},
 		{name: "unnamed Service port next to http3", port: corev1.ServicePort{Port: 9000, TargetPort: intstr.FromInt32(7777)}, container: corev1.ContainerPort{Name: "https", ContainerPort: 7777}, want: "https"},
 		{name: "a TLS name doesn't override a database", port: corev1.ServicePort{Name: "postgresql", Port: 5432}, container: corev1.ContainerPort{Name: "pg-tls", ContainerPort: 5432}, want: "tcp"},
+		{name: "appProtocol outranks the container name", port: corev1.ServicePort{Port: 443, AppProtocol: &https, TargetPort: intstr.FromInt32(7777)}, container: corev1.ContainerPort{Name: "http", ContainerPort: 7777}, want: "https"},
 		{name: "nothing says", port: corev1.ServicePort{Name: "dashboard", Port: 8265}, container: corev1.ContainerPort{Name: "dashboard", ContainerPort: 8265}, want: ""},
 		{name: "headless ignores the target port", headless: true, port: corev1.ServicePort{Port: 9000, TargetPort: intstr.FromInt32(5432)}, container: corev1.ContainerPort{ContainerPort: 9000}, want: ""},
 	}
