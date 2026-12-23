@@ -28,10 +28,14 @@ export function nodeListMetricsGate(
 }
 
 /**
- * The rows the Nodes list may show. An older Radar counts every Pod in the
- * cluster without saying so, which must not appear under a namespace filter.
+ * The rows the Nodes list may show. An older Radar counts every Pod it holds
+ * without saying so: more than a selected namespace, and 0 when it has none.
  */
-export function nodeListRows(answer: TopNodes | undefined, namespaceSelected: boolean): TopNodes['nodes'] | undefined {
-  if (!answer || answer.sumCoverage || !namespaceSelected) return answer?.nodes
+export function nodeListRows(
+  answer: TopNodes | undefined,
+  counts: ResourceCountsResponse | undefined,
+  namespaceSelected: boolean,
+): TopNodes['nodes'] | undefined {
+  if (!answer || answer.sumCoverage || (counts?.counts.Pod !== undefined && !namespaceSelected)) return answer?.nodes
   return answer.nodes.map((node) => ({ ...node, podCount: undefined }))
 }

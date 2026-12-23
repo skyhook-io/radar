@@ -39,10 +39,13 @@ describe('older Radar', () => {
     expect(topNodesFrom({ nodes, ...sums })).toEqual({ nodes, sumCoverage: sums })
   })
 
-  it("drops an older Radar's cluster-wide Pod counts under a namespace filter, and keeps usage", () => {
-    expect(nodeListRows({ nodes }, true)).toEqual([{ ...nodes[0], podCount: undefined }])
-    expect(nodeListRows({ nodes }, false)).toEqual(nodes)
-    expect(nodeListRows({ nodes, sumCoverage: sums }, true)).toEqual(nodes)
-    expect(nodeListRows(undefined, true)).toBeUndefined()
+  it('loses its Pod counts under a namespace filter or when Pods are not readable, and keeps usage', () => {
+    const counted = { counts: { Pod: 9 } }
+    const withoutCounts = [{ ...nodes[0], podCount: undefined }]
+    expect(nodeListRows({ nodes }, counted, false)).toEqual(nodes)
+    expect(nodeListRows({ nodes }, counted, true)).toEqual(withoutCounts)
+    expect(nodeListRows({ nodes }, { counts: {}, forbidden: ['Pod'] }, false)).toEqual(withoutCounts)
+    expect(nodeListRows({ nodes, sumCoverage: sums }, { counts: {}, forbidden: ['Pod'] }, true)).toEqual(nodes)
+    expect(nodeListRows(undefined, counted, true)).toBeUndefined()
   })
 })

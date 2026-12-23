@@ -45,6 +45,14 @@ describe('Nodes list usage bar', () => {
     }
   })
 
+  it('keeps usage on a node with nothing allocatable, without a share', () => {
+    const html = usage({ ...metrics, cpuAllocatable: 0 }, exact)
+    expect(html).toContain('1000m / 0m')
+    expect(html).not.toContain('data-marker-percent')
+    expect(html).not.toMatch(/undefined|NaN|Infinity|\d%<\/span>/)
+    expect(nodeUsageLabel(read({ ...metrics, cpuAllocatable: 0 }, exact), format)).toEqual({ used: '1000m', total: '0m', percent: '' })
+  })
+
   it('names the reason when the list did not load', () => {
     expect(usage(undefined, overLimit)).toContain('Too many Pods.')
   })
@@ -108,7 +116,7 @@ describe('Pods cell', () => {
     expect(pods(undefined, partial)).not.toContain('unavailable')
     expect(pods(undefined, unknown)).not.toContain('0 / 110')
     expect(pods(12, olderRadar)).toContain('12 / 110')
-    expect(pods(undefined, olderRadar)).toContain('too old to count Pods while a namespace is selected')
+    expect(pods(undefined, olderRadar)).toContain('too old to say which Pods it counted')
     expect(renderToStaticMarkup(<NodePodsCell metrics={undefined} max={110} state={olderRadar} />)).not.toContain('too old')
   })
 })

@@ -338,7 +338,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // Metrics
   const { data: topPodMetrics } = useTopPodMetrics({ enabled: topPodMetricsEnabled, namespaces })
   const topNodes = useTopNodeMetrics({ enabled: nodeMetricsGate.enabled, podSums: viewingNodes })
-  const topNodeRows = useMemo(() => nodeListRows(topNodes.data, viewingNodes && namespaces.length > 0), [topNodes.data, viewingNodes, namespaces.length])
+  const topNodeRows = useMemo(() => nodeListRows(topNodes.data, clusterCounts.data, namespaces.length > 0), [topNodes.data, clusterCounts.data, namespaces.length])
   const nodeMetricsUnavailable = nodeMetricsGate.unavailable ??
     (topNodes.isError && !topNodes.data && !isStillLoadingError(topNodes.error) ? `Radar could not load node metrics: ${topNodes.error.message}` : undefined)
 

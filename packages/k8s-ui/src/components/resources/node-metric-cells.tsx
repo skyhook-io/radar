@@ -30,7 +30,7 @@ export interface NodeReading {
   olderRadar?: boolean
 }
 
-const OLDER_RADAR_PODS_NOTE = "This cluster's Radar is too old to count Pods while a namespace is selected. Update Radar, or clear the namespace filter."
+const OLDER_RADAR_PODS_NOTE = "This cluster's Radar is too old to say which Pods it counted. Update Radar to see this."
 const OLDER_RADAR_NOTE = "This cluster's Radar is too old to report requests in this list. Update Radar to see them."
 
 function sumsNote(sums: NodePodSumCoverage): string | undefined {
@@ -78,17 +78,22 @@ export function nodeRequestedSortValue({ requested, allocatable }: NodeReading):
 }
 
 function showsUsageBar({ used, allocatable, olderRadar }: NodeReading): boolean {
-  return allocatable > 0 && (used !== undefined || !olderRadar)
+  return used !== undefined || (allocatable > 0 && !olderRadar)
+}
+
+function usagePercent({ used, allocatable }: NodeReading): number | undefined {
+  return used === undefined || allocatable <= 0 ? undefined : (used / allocatable) * 100
 }
 
 /** The text NodeUsageCell shows, for measuring its column. */
 export function nodeUsageLabel(reading: NodeReading, format: (n: number) => string): UsageLabel | null {
   if (!showsUsageBar(reading)) return null
   const { used, allocatable } = reading
+  const percent = usagePercent(reading)
   return {
     used: used === undefined ? '–' : format(used),
     total: format(allocatable),
-    percent: used === undefined ? '' : `${Math.round((used / allocatable) * 100)}%`,
+    percent: percent === undefined ? '' : `${Math.round(percent)}%`,
   }
 }
 
@@ -145,13 +150,14 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
       ? <CertaintyGlyph certainty="unknown" title={`${label}: unavailable. ${requested.note}`} />
       : <Missing />
   }
-  const percent = used === undefined ? undefined : (used / allocatable) * 100
-  const exact = requested?.certainty === 'exact' ? requested.value : undefined
+  const percent = usagePercent(reading)
+  const exact = requested?.certainty === 'exact' && allocatable > 0 ? requested.value : undefined
+  const share = (text: string, percent: string | null) => (percent ? `${text} (${percent})` : text)
   const requestedText = !requested || requested.certainty === 'unknown'
     ? 'Unavailable'
     : requested.certainty === 'lower_bound'
       ? `at least ${format(requested.shown)}`
-      : `${format(requested.value)} (${formatExactRequestPercent(requested.value, allocatable)})`
+      : share(format(requested.value), formatExactRequestPercent(requested.value, allocatable))
   return (
     <ResourceBar
       used={used === undefined ? '–' : format(used)}
@@ -160,7 +166,7 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
       markerPercent={exact === undefined ? undefined : Math.min(100, (exact / allocatable) * 100)}
       tooltip={(
         <div className="flex w-56 flex-col gap-1 whitespace-normal py-0.5 text-xs">
-          <TooltipRow name={`${label} used`}>{used === undefined ? 'Unavailable' : `${format(used)} (${Math.round(percent!)}%)`}</TooltipRow>
+          <TooltipRow name={`${label} used`}>{used === undefined ? 'Unavailable' : share(format(used), percent === undefined ? null : `${Math.round(percent)}%`)}</TooltipRow>
           <TooltipRow name="Requested by Pods">{requestedText}</TooltipRow>
           <TooltipRow name="Allocatable">{format(allocatable)}</TooltipRow>
           {used === undefined && <div className="text-theme-text-tertiary">No usage reading from metrics-server.</div>}
