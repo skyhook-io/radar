@@ -6236,8 +6236,7 @@ export function ResourcesView({
         if (re) {
           result = result.filter((r: any) =>
             re.test(r.metadata?.name ?? '') ||
-            re.test(r.metadata?.namespace ?? '') ||
-            getVolumeAttachmentSearchFields(r).some(field => re.test(field))
+            re.test(r.metadata?.namespace ?? '')
           )
         }
       } else if (!isTrivyKind) {

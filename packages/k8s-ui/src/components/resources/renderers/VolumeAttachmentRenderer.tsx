@@ -5,7 +5,7 @@ import { formatRelativeAgeTime } from '../../../utils/format'
 import { Badge } from '../../ui/Badge'
 import { AlertBanner, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 import { TimeValue } from '../../ui/ScheduleValue'
-import { getVolumeAttachmentError, getVolumeAttachmentStatus } from '../resource-utils-volumeattachment'
+import { getVolumeAttachmentError, getVolumeAttachmentStatus, isHeldByAttacher } from '../resource-utils-volumeattachment'
 
 export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNavigate?: (ref: ResourceRef) => void }) {
   const spec = data.spec ?? {}
@@ -15,6 +15,7 @@ export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNa
   const volume = spec.source?.persistentVolumeName
   const deletedAt = data.metadata?.deletionTimestamp
   const stillAttached = attached === true && !deletedAt
+  const detaching = !!deletedAt && isHeldByAttacher(data)
   const forceDelete = 'Force delete removes only this record; the disk can stay attached to the node.'
   const retries = `${spec.attacher} retries while its controller runs. If the error doesn't say what to fix, check that controller's logs. Some cloud providers run it outside the cluster.`
   const metadata = Object.entries(data.status?.attachmentMetadata ?? {})
@@ -28,16 +29,19 @@ export function VolumeAttachmentRenderer({ data, onNavigate }: { data: any; onNa
     <Section title="Volume Attachment" icon={HardDrive} defaultExpanded>
       <PropertyList>
         <Property label="Status" value={<Badge severity={healthToSeverity(state.level)}>{state.text}</Badge>} />
-        {deletedAt && <Property label="Attached" value={attached === true ? 'Yes' : 'Not confirmed'} />}
+        {detaching && <Property label="Attached" value={attached === true ? 'Yes' : 'Not confirmed'} />}
         {deletedAt && data.status?.attachError?.message && <Property label="Last attach error" value={data.status.attachError.message} />}
+        {deletedAt && !detaching && data.status?.detachError?.message && <Property label="Last detach error" value={data.status.detachError.message} />}
         <Property label="Volume" value={volume ? <ResourceLink kind="persistentvolumes" name={volume} onNavigate={onNavigate} /> : 'Inline volume'} />
         <Property label="Node" value={spec.nodeName && <ResourceLink kind="nodes" name={spec.nodeName} onNavigate={onNavigate} />} />
         <Property label="Attacher" value={spec.attacher} />
         {!deletedAt && attached !== true && <Property label="Attach requested" value={<TimeValue timestamp={data.metadata?.creationTimestamp} />} />}
-        {deletedAt && <Property label="Detach requested" value={<TimeValue timestamp={deletedAt} />} />}
+        {deletedAt && <Property label={detaching ? 'Detach requested' : 'Deletion requested'} value={<TimeValue timestamp={deletedAt} />} />}
       </PropertyList>
       {!error && (deletedAt || attached === false) && <p className="mt-3 text-xs text-theme-text-tertiary">
-        {deletedAt ? "The storage driver hasn't reported an error." : "The storage driver hasn't reported a result yet."} If this takes more than a few minutes, check that its controller runs.{deletedAt && ` ${forceDelete}`}
+        {deletedAt && !detaching
+          ? "The storage driver doesn't hold this record any more, or never did. Something else does: see the finalizers in the YAML."
+          : <>{detaching ? "The storage driver hasn't reported an error." : "The storage driver hasn't reported a result yet."} If this takes more than a few minutes, check that its controller runs.{detaching && ` ${forceDelete}`}</>}
       </p>}
     </Section>
     {metadata.length > 0 && <Section title={`Driver metadata (${metadata.length})`} icon={Database} defaultExpanded={false}>

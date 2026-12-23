@@ -6,6 +6,16 @@ export function isVolumeAttachment(data: any): boolean {
 }
 
 /**
+ * The external-attacher adds its finalizer before it calls the driver and
+ * removes it once the volume is detached. A deleted object without it waits for
+ * something else.
+ */
+export function isHeldByAttacher(data: any): boolean {
+  const driver = String(data?.spec?.attacher ?? '').replace(/[^a-zA-Z0-9-]/g, '-').replace(/-$/, '-X')
+  return !!data?.metadata?.finalizers?.includes(`external-attacher/${driver}`)
+}
+
+/**
  * The attacher's latest failure. It clears attachError only when an attach
  * succeeds, and writes detachError only while the object is being deleted.
  * An attached volume can carry an attachError: the attacher attaches again when
@@ -14,7 +24,7 @@ export function isVolumeAttachment(data: any): boolean {
  */
 export function getVolumeAttachmentError(data: any): { action: 'Attach' | 'Detach'; message: string; time?: string } | undefined {
   const deleting = !!data?.metadata?.deletionTimestamp
-  const error = deleting ? data.status?.detachError : data?.status?.attachError
+  const error = !deleting ? data?.status?.attachError : isHeldByAttacher(data) ? data.status?.detachError : undefined
   if (!error) return undefined
   return {
     action: deleting ? 'Detach' : 'Attach',
@@ -29,7 +39,7 @@ export function getVolumeAttachmentStatus(data: any): StatusBadge {
   const deleting = !!data?.metadata?.deletionTimestamp
   if (data?.status?.attached === true && !deleting) return error ? badge('Attached, error', 'degraded') : badge('Attached', 'healthy')
   if (error) return badge(`${error.action} failed`, 'unhealthy')
-  if (deleting) return badge('Detaching', 'neutral')
+  if (deleting) return badge(isHeldByAttacher(data) ? 'Detaching' : 'Deleting', 'neutral')
   if (data?.status?.attached === false) return badge('Not attached yet', 'neutral')
   return badge('Not reported', 'unknown')
 }
@@ -45,7 +55,7 @@ export function getVolumeAttachmentColumnValue(data: any, column: string): strin
   }
 }
 
-/** What the list search matches besides the name, which is a hash. Empty for other kinds. */
+/** What a plain list search matches besides the name, which is a hash. Empty for other kinds. */
 export function getVolumeAttachmentSearchFields(data: any): string[] {
   if (!isVolumeAttachment(data)) return []
   return [data.spec?.source?.persistentVolumeName, data.spec?.nodeName].filter(Boolean)

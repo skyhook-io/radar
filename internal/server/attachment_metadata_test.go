@@ -93,7 +93,7 @@ func TestVolumeAttachmentMetadataValuesStayOnTheServer(t *testing.T) {
 				"/api/resources/volumeattachments?group=storage.k8s.io":                         true,
 				"/api/resources/volumeattachments/_/" + name + "?group=storage.k8s.io":          true,
 				"/api/ai/resources/volumeattachments?group=storage.k8s.io":                      false,
-				"/api/ai/resources/volumeattachments/_/" + name + "?group=storage.k8s.io":       false,
+				"/api/ai/resources/volumeattachments/_/" + name + "?group=storage.k8s.io":       true,
 				"/api/search?context=none&include=raw&q=kind:VolumeAttachment%20" + name:        false,
 				"/api/search?context=none&include=raw&q=kind:VolumeAttachment%20" + secret[:12]: false,
 			} {
@@ -122,7 +122,7 @@ func TestVolumeAttachmentMetadataValuesStayOnTheServer(t *testing.T) {
 				if err != nil || result.IsError || len(result.Content) == 0 {
 					t.Fatalf("%s failed: %v %+v", tool, err, result)
 				}
-				check("MCP "+tool, result.Content[0].(*mcpsdk.TextContent).Text, tool == "wait_for")
+				check("MCP "+tool, result.Content[0].(*mcpsdk.TextContent).Text, tool == "wait_for" || tool == "get_resource")
 			}
 
 			direct := map[string]func() (any, error){
