@@ -474,7 +474,7 @@ export const Omnibar = forwardRef<OmnibarHandle, OmnibarProps>(function Omnibar(
     const update = () => {
       // The panel is placed in the page's own pixels, which CSS zoom (Radar
       // Desktop on Windows) makes a different size from the measured ones.
-      const zoom = el.currentCSSZoom ?? 1
+      const zoom = document.body.currentCSSZoom ?? 1
       const r = el.getBoundingClientRect()
       const gutter = 16
       const viewportWidth = document.documentElement.clientWidth / zoom

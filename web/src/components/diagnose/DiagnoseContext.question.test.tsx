@@ -276,3 +276,28 @@ it("sends the exact pinned resource and question, without the composer's local s
     question: question.question, namespaces: question.namespaces, lookBack: "1h",
   });
 });
+
+describe("the panel's place", () => {
+  afterEach(() => {
+    delete (document.body as { currentCSSZoom?: number }).currentCSSZoom;
+    window.innerWidth = 1024;
+  });
+
+  it("follows the width the page really has when Radar Desktop scales it", () => {
+    const zoomTo = (zoom: number) =>
+      act(() => {
+        Object.defineProperty(document.body, "currentCSSZoom", {
+          configurable: true,
+          value: zoom,
+        });
+        window.dispatchEvent(new CustomEvent("radar:desktop-zoom"));
+      });
+    window.innerWidth = 1280;
+    zoomTo(1);
+    expect(layout.panelNarrow).toBe(true);
+    zoomTo(1 / 1.5);
+    expect(layout.panelNarrow).toBe(false);
+    zoomTo(1.5);
+    expect(layout.panelNarrow).toBe(true);
+  });
+});

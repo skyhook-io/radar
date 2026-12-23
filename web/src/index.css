@@ -186,7 +186,9 @@ html.radar-custom-titlebar #radar .h-screen {
   height: calc(100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h));
 }
 /* Only dialogs that scroll inside: in the others a cap would push the buttons
-   out below it. */
+   out below it. The confirm dialogs have no cap of their own, so a start at a
+   high zoom, which leaves --radar-zoom at 1, needs it too. */
+html.radar-custom-titlebar .confirm-dialog,
 html.radar-custom-titlebar.radar-zoomed-in :is(.dialog, [aria-modal="true"]):is(.flex-col, .overflow-y-auto) {
   max-height: calc(100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h) - 2rem);
 }

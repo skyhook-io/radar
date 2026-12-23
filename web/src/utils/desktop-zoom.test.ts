@@ -162,7 +162,17 @@ describe('window heights in a zoomed page', () => {
     expect(css.match(/html\.radar-custom-titlebar #radar \{[^}]*\}/)?.[0]).toContain('overflow: clip;')
   })
 
-  it('has dialogs capped only while zoomed in', () => {
+  it('caps the confirm dialogs at a start zoom too, when the page is not scaling itself', () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../index.css'), 'utf8')
+    const cap = [...css.matchAll(/([^{}]*)\{\s*max-height: calc\(100vh[^}]*\}/g)].map(([, selectors]) => selectors.replace(/\/\*[\s\S]*?\*\//g, '').split(',\n').map((x) => x.trim())).flat()
+    expect(cap).toContain('html.radar-custom-titlebar .confirm-dialog')
+    for (const name of ['ActionConfirmDialog', 'ReviewedActionDialog']) {
+      const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), `../../../packages/k8s-ui/src/components/shared/${name}.tsx`), 'utf8')
+      expect(source).toMatch(/confirm-dialog flex/)
+    }
+  })
+
+  it('caps other dialogs only while zoomed in', () => {
     inWebView2()
     installDesktopZoom()
     const zoomedIn = [0.9, 1.2, 1].map((zoom) => {
