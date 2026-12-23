@@ -76,8 +76,8 @@ describe('PushSecretRenderer', () => {
   })
 
   it('says when a changed source is not pushed on its own', () => {
-    expect(text(pushSecret({ spec: { refreshInterval: '0s' } }))).toContain('0s Pushed once.')
-    expect(text(pushSecret())).not.toContain('Pushed once.')
+    expect(text(pushSecret({ spec: { refreshInterval: '0s' } }))).toContain('0s Pushes once. After a successful push')
+    expect(text(pushSecret())).not.toContain('Pushes once.')
   })
 
   it('shows mappings, with a whole Secret as all keys', () => {
@@ -109,6 +109,12 @@ describe('PushSecretRenderer', () => {
     expect(page).not.toContain('SecretStore/empty')
   })
 
+  it('mentions entries found and kept only where the operator keeps them', () => {
+    const page = (updatePolicy: string) => text(pushSecret({ spec: { updatePolicy }, status: { syncedPushSecrets: { 'SecretStore/aws': { db: {} } } } }))
+    expect(page('IfNotExists')).toContain('in each store, including ones it found there and kept.')
+    expect(page('Replace')).toMatch(/in each store ?\./)
+  })
+
   it('never shows provider metadata or template text', () => {
     const data = { match: { secretKey: 'password', remoteRef: { remoteKey: 'shop/db' } }, metadata: { token: 'LEAK-metadata' } }
     const page = html(pushSecret({
@@ -126,6 +132,10 @@ describe('PushSecretRenderer', () => {
     expect(page).not.toContain('LEAK')
     expect(plain(page)).toContain('Keys url')
     expect(plain(page)).toContain('Templates From inline text, ConfigMap tpl')
+  })
+
+  it('has no Template section when a template sets only the type or metadata', () => {
+    expect(text(pushSecret({ spec: { template: { type: 'Opaque', metadata: { labels: { a: 'b' } } } } }))).not.toContain('Template')
   })
 
   it('shows a failed push, a deleted source and a pending request', () => {

@@ -485,12 +485,10 @@ export function getPushSecretRecordedKeys(resource: any): Array<{ store: string;
 
 export function getPushSecretTemplate(resource: any): { keys: string[]; from: string[] } | null {
   const template = resource.spec?.template
-  if (!template) return null
-  return {
-    keys: Object.keys(template.data ?? {}).sort(),
-    from: (template.templateFrom ?? []).map((source: any) =>
-      source.configMap ? `ConfigMap ${source.configMap.name}` : source.secret ? `Secret ${source.secret.name}` : 'inline text'),
-  }
+  const keys = Object.keys(template?.data ?? {}).sort()
+  const from = (template?.templateFrom ?? []).map((source: any) =>
+    source.configMap ? `ConfigMap ${source.configMap.name}` : source.secret ? `Secret ${source.secret.name}` : 'inline text')
+  return keys.length || from.length ? { keys, from } : null
 }
 
 /** Interval 0. The operator doesn't watch the source, so later changes to it

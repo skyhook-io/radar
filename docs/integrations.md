@@ -1310,7 +1310,7 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 - Mappings (Secret key → remote key, property) and bulk rules (`dataTo`)
 - Entries the operator recorded in each store, by name
 - Template: key names only. Template text and provider `metadata` can hold values, so the page doesn't show them; they are in the YAML
-- A failed push is an Issue, as for the other kinds here. Its message is short; the operator's log has the full error
+- A failed push is an Issue, as for the other kinds here. Its message is short; the operator's log has the full error. An error in the template is only in that log: the operator doesn't report it on the object
 
 **Sync now** (ExternalSecret and PushSecret) asks the operator for a sync at once, by writing the time to the `external-secrets.io/force-sync` annotation. Radar says "requested"; the result comes from the object's status.
 - It needs `get` and `patch` on the object. Without them there is no button.

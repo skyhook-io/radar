@@ -74,6 +74,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
   const template = getPushSecretTemplate(data)
   const sourceDeleted = readyCond?.reason === 'SourceDeleted'
   const failed = readyCond?.status === 'False' && !sourceDeleted
+  const keepsExisting = data.spec?.updatePolicy === 'IfNotExists'
   const removesWhenSourceGone = source?.type === 'secret' && !isPushedOnce(data)
 
   return (
@@ -101,7 +102,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
               {getExternalSecretRefreshInterval(data)}
               {isPushedOnce(data) && (
                 <span className="mt-0.5 block text-xs text-theme-text-secondary">
-                  Pushed once. After that, the operator runs it again only when this PushSecret changes or a sync is requested.
+                  Pushes once. After a successful push, the operator runs it again only when this PushSecret changes or a sync is requested.
                 </span>
               )}
             </span>
@@ -126,7 +127,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
               {stores.map((store, i) => <div key={i}><StoreRef store={store} namespace={namespace} onNavigate={onNavigate} /></div>)}
             </div>
           )} />
-          <Property label="Update Policy" value={data.spec?.updatePolicy === 'IfNotExists'
+          <Property label="Update Policy" value={keepsExisting
             ? "IfNotExists: writes an entry only if the provider doesn't have it yet. Later changes to the source don't update it."
             : "Replace: overwrites entries that already exist in the provider. Some providers refuse entries that the operator didn't create."} />
           <Property label="Deletion Policy" value={data.spec?.deletionPolicy === 'Delete'
@@ -182,7 +183,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
       {recorded.length > 0 && (
         <Section title="Recorded in Stores" defaultExpanded>
           <div className="mb-2 text-xs text-theme-text-secondary">
-            Entries the operator tracks in each store, including ones it found there and kept.
+            Entries the operator tracks in each store{keepsExisting && ', including ones it found there and kept'}.
           </div>
           <div className="space-y-1">
             {recorded.map(({ store, keys }) => <RecordedKeys key={store} store={store} keys={keys} />)}
@@ -191,7 +192,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
       )}
 
       {template && (
-        <Section title="Template" defaultExpanded={false}>
+        <Section title="Template" defaultExpanded>
           <PropertyList>
             <Property label="Keys" value={template.keys.join(', ')} />
             <Property label="Templates From" value={template.from.join(', ')} />
