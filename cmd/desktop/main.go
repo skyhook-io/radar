@@ -347,6 +347,13 @@ func main() {
 
 	disableTextSubstitutions()
 
+	// The address actually bound, not "localhost", which may resolve to [::1]
+	// where another service can hold the same port.
+	startPage := NewRedirectHandler(net.JoinHostPort("127.0.0.1", strconv.Itoa(srv.ActualPort())), cfg.Namespace, cfg.Namespaces)
+	if pageScalesItself {
+		startPage.zoom = desktopApp.currentZoom
+	}
+
 	// Pick a roomy default window on large displays (1920x1150) while clamping
 	// cleanly to smaller laptop/high-DPI screens before Wails creates the window.
 	winW, winH, minW, minH, startState := initialWindowBounds(primaryScreenBounds())
@@ -367,9 +374,7 @@ func main() {
 		HideWindowOnClose: hideOnClose,
 
 		AssetServer: &assetserver.Options{
-			// The address actually bound, not "localhost", which may resolve to
-			// [::1] where another service can hold the same port.
-			Handler: NewRedirectHandler(net.JoinHostPort("127.0.0.1", strconv.Itoa(srv.ActualPort())), cfg.Namespace, cfg.Namespaces),
+			Handler: startPage,
 		},
 
 		Menu:                   desktopApp.menu,

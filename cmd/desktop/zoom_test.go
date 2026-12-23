@@ -1,7 +1,7 @@
 package main
 
 import (
-	"context"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -56,9 +56,11 @@ func TestZoomSurvivesRestart(t *testing.T) {
 	}
 
 	second := startZoomApp(t, path)
-	second.domReady(context.Background())
+	if got := second.currentZoom(); got != 120 {
+		t.Fatalf("zoom after a restart = %d, want 120", got)
+	}
 	second.click("Zoom Out")
-	if want := []int{120, 110}; !reflect.DeepEqual(second.applied, want) {
+	if want := []int{110}; !reflect.DeepEqual(second.applied, want) {
 		t.Fatalf("applied after a restart = %v, want %v", second.applied, want)
 	}
 }
@@ -162,30 +164,49 @@ func TestZoomWorksWhenItCannotBeSaved(t *testing.T) {
 	}
 }
 
-func TestPageLoadReappliesZoom(t *testing.T) {
+// Every start and View → Reload goes through the start page.
+func TestStartPageCarriesTheCurrentZoom(t *testing.T) {
 	app := startZoomApp(t, zoomFile(t, "130"))
-	app.domReady(context.Background())
-	app.click("Zoom In")
-	app.domReady(context.Background())
-	if want := []int{130, 140, 140}; !reflect.DeepEqual(app.applied, want) {
-		t.Fatalf("applied = %v, want %v", app.applied, want)
+	page := NewRedirectHandler("127.0.0.1:9521", "team-a", nil)
+	target := func() string {
+		rec := httptest.NewRecorder()
+		page.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+		_, rest, _ := strings.Cut(rec.Body.String(), `window.location.replace("`)
+		url, _, _ := strings.Cut(rest, `"`)
+		return url
+	}
+
+	const base = "http://127.0.0.1:9521?namespace=team-a"
+	if got := target(); got != base {
+		t.Fatalf("where the web view zooms: %s, want %s", got, base)
+	}
+	page.zoom = app.currentZoom
+	for _, tc := range []struct{ click, want string }{
+		{"", base + "#desktop-zoom=1.3"},
+		{"Zoom In", base + "#desktop-zoom=1.4"},
+		// 100% is sent too, so it replaces what the page remembers.
+		{"Reset Zoom", base + "#desktop-zoom=1"},
+	} {
+		if tc.click != "" {
+			app.click(tc.click)
+		}
+		if got := target(); got != tc.want {
+			t.Errorf("after %q: %s, want %s", tc.click, got, tc.want)
+		}
 	}
 }
 
-func TestZoomScriptMatchesThePage(t *testing.T) {
-	for percent, want := range map[int]string{
-		120: "window.dispatchEvent(new CustomEvent('radar:desktop-zoom',{detail:1.2}))",
-		100: "window.dispatchEvent(new CustomEvent('radar:desktop-zoom',{detail:1}))",
-	} {
-		if got := zoomScript(percent); got != want {
-			t.Errorf("zoomScript(%d) = %s, want %s", percent, got, want)
-		}
+func TestPageListensForTheZoomDesktopSends(t *testing.T) {
+	if got, want := zoomScript(120), "window.dispatchEvent(new CustomEvent('radar:desktop-zoom',{detail:1.2}))"; got != want {
+		t.Errorf("zoomScript(120) = %s, want %s", got, want)
 	}
 	page, err := os.ReadFile("../../web/src/utils/desktop-zoom.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(page), "'radar:desktop-zoom'") {
-		t.Fatal("the page doesn't listen for the zoom event")
+	for _, name := range []string{"'radar:desktop-zoom'", "#desktop-zoom="} {
+		if !strings.Contains(string(page), name) {
+			t.Errorf("the page doesn't use %s", name)
+		}
 	}
 }

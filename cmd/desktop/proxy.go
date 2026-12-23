@@ -15,6 +15,12 @@ type RedirectHandler struct {
 	serverAddr string   // e.g. "localhost:54321"
 	namespace  string   // initial namespace filter (empty = all)
 	namespaces []string // initial namespace filters from --namespaces
+
+	// zoom is set where the page scales itself. The webview comes through here
+	// on every start and View → Reload, which makes this the one place that
+	// reaches a page before it draws; OnDomReady can wait on the page's
+	// long-lived requests.
+	zoom func() int
 }
 
 func NewRedirectHandler(serverAddr, namespace string, namespaces []string) *RedirectHandler {
@@ -29,7 +35,12 @@ func (h *RedirectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		target += "?namespace=" + url.QueryEscape(h.namespace)
 	}
 
+	if h.zoom != nil {
+		target += zoomFragment(h.zoom())
+	}
+
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	fmt.Fprintf(w, `<!DOCTYPE html>
 <html>
 <head>

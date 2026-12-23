@@ -10,9 +10,8 @@ import (
 )
 
 // The zoom is a whole percentage in its own file, which exists only while the
-// zoom isn't 100%. It can't live in the page's storage alone: that belongs to
-// an address with a port in it, and the macOS web view needs the zoom before
-// it has a page.
+// zoom isn't 100%. The page's storage can't hold it: that belongs to an address
+// with a port in it, and the macOS web view needs the zoom before it has a page.
 const (
 	desktopZoomFile = "desktop-zoom"
 
@@ -50,6 +49,12 @@ func (a *DesktopApp) loadZoom(path string) {
 	a.zoomPath, a.zoom = path, savedZoom(path)
 }
 
+func (a *DesktopApp) currentZoom() int {
+	a.zoomMu.Lock()
+	defer a.zoomMu.Unlock()
+	return a.zoom
+}
+
 func (a *DesktopApp) zoomBy(delta int) {
 	a.zoomMu.Lock()
 	defer a.zoomMu.Unlock()
@@ -65,13 +70,6 @@ func (a *DesktopApp) resetZoom() {
 	a.setZoomLocked(defaultZoom)
 }
 
-// refreshZoom gives a newly loaded page the current zoom.
-func (a *DesktopApp) refreshZoom() {
-	a.zoomMu.Lock()
-	defer a.zoomMu.Unlock()
-	a.applyZoom(a.zoom)
-}
-
 func (a *DesktopApp) setZoomLocked(percent int) {
 	a.zoom = percent
 	a.applyZoom(percent)
@@ -80,8 +78,15 @@ func (a *DesktopApp) setZoomLocked(percent int) {
 	}
 }
 
-// zoomScript tells the page to scale itself (web/src/utils/desktop-zoom.ts).
+// Where the page scales itself (web/src/utils/desktop-zoom.ts), it gets the
+// zoom from its address when it loads and from an event when it changes.
+
+func zoomFactor(percent int) string {
+	return strconv.FormatFloat(float64(percent)/100, 'f', -1, 64)
+}
+
+func zoomFragment(percent int) string { return "#desktop-zoom=" + zoomFactor(percent) }
+
 func zoomScript(percent int) string {
-	factor := strconv.FormatFloat(float64(percent)/100, 'f', -1, 64)
-	return "window.dispatchEvent(new CustomEvent('radar:desktop-zoom',{detail:" + factor + "}))"
+	return "window.dispatchEvent(new CustomEvent('radar:desktop-zoom',{detail:" + zoomFactor(percent) + "}))"
 }

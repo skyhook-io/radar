@@ -1,31 +1,26 @@
 import { hasDesktopMenu, runDesktopMenuItem } from '../desktop/WindowsTitleBar'
+import { createTabStorage } from './tabStorage'
 
-// Radar Desktop owns the zoom and saves it (cmd/desktop/zoom.go). On Windows
-// and Linux its web view can't be zoomed from outside, so Desktop sends the
-// zoom and the page scales itself. The copy kept here only lets the next load
-// start at the right size; Desktop sends the real value after every load.
 const ZOOM_KEY = 'radar-desktop-zoom'
 
-function applyZoom(zoom: number) {
-  document.body.style.zoom = zoom === 1 ? '' : String(zoom)
-  document.body.style.setProperty('--radar-zoom', String(zoom))
-}
-
+// Radar Desktop owns the zoom and saves it (cmd/desktop/zoom.go). Its Windows
+// and Linux web views can't be zoomed from outside, so there the page scales
+// itself: Desktop puts the zoom in the address it opens and sends an event when
+// it changes. The tab's copy is for the page reloading itself.
 export function installDesktopZoom() {
-  let copy = NaN
-  try {
-    copy = Number(localStorage.getItem(ZOOM_KEY))
-  } catch { /* storage blocked: Desktop sends the zoom after the load */ }
-  if (copy >= 0.5 && copy <= 2) applyZoom(copy)
+  const tab = createTabStorage()
+  const applyZoom = (zoom: number) => {
+    document.body.style.zoom = zoom === 1 ? '' : String(zoom)
+    document.body.style.setProperty('--radar-zoom', String(zoom))
+    tab.set(ZOOM_KEY, String(zoom))
+  }
 
-  window.addEventListener('radar:desktop-zoom', (e) => {
-    const zoom = (e as CustomEvent<number>).detail
-    applyZoom(zoom)
-    try {
-      if (zoom === 1) localStorage.removeItem(ZOOM_KEY)
-      else localStorage.setItem(ZOOM_KEY, String(zoom))
-    } catch { /* storage blocked: the next load starts at 100% until Desktop sends the zoom */ }
-  })
+  const opened = /^#desktop-zoom=([\d.]+)$/.exec(window.location.hash)?.[1]
+  if (opened) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+  const zoom = Number(opened ?? tab.get(ZOOM_KEY))
+  if (zoom >= 0.5 && zoom <= 2) applyZoom(zoom)
+
+  window.addEventListener('radar:desktop-zoom', (e) => applyZoom((e as CustomEvent<number>).detail))
 }
 
 /** The View menu item a Windows zoom key stands for, if any. */

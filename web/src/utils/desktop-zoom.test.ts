@@ -23,7 +23,8 @@ afterEach(() => {
   added.forEach((args) => window.removeEventListener(...args))
   added = []
   vi.restoreAllMocks()
-  localStorage.clear()
+  sessionStorage.clear()
+  window.history.replaceState(null, '', '/')
   document.body.removeAttribute('style')
   document.body.innerHTML = ''
   delete (window as unknown as { chrome?: unknown }).chrome
@@ -78,50 +79,41 @@ describe('installDesktopZoom', () => {
   const send = (zoom: number) => window.dispatchEvent(new CustomEvent('radar:desktop-zoom', { detail: zoom }))
   const applied = () => [document.body.style.zoom, document.body.style.getPropertyValue('--radar-zoom')]
 
-  it('starts at the zoom the last page had', () => {
-    localStorage.setItem(ZOOM_KEY, '1.2')
+  it('opens at the zoom in the address and removes it from there', () => {
+    window.history.replaceState(null, '', '/?namespace=team-a#desktop-zoom=1.3')
     installDesktopZoom()
-    expect(applied()).toEqual(['1.2', '1.2'])
-  })
-
-  it.each(['abc', '', '0', '5', '-1'])('starts at 100%% when the copy is %j', (copy) => {
-    localStorage.setItem(ZOOM_KEY, copy)
-    installDesktopZoom()
-    expect(applied()).toEqual(['', ''])
-  })
-
-  it('applies and keeps the zoom Desktop sends, and forgets it at 100%', () => {
-    installDesktopZoom()
-    expect(applied()).toEqual(['', ''])
-
-    send(1.3)
     expect(applied()).toEqual(['1.3', '1.3'])
-    expect(localStorage.getItem(ZOOM_KEY)).toBe('1.3')
-
-    send(1)
-    expect(applied()).toEqual(['', '1'])
-    expect(localStorage.getItem(ZOOM_KEY)).toBeNull()
+    expect(window.location.href).toMatch(/\/\?namespace=team-a$/)
   })
 
-  it('follows Desktop when it disagrees with the copy', () => {
-    localStorage.setItem(ZOOM_KEY, '1.5')
+  it('keeps the zoom when the page reloads itself', () => {
     installDesktopZoom()
     send(1.2)
     expect(applied()).toEqual(['1.2', '1.2'])
-    expect(localStorage.getItem(ZOOM_KEY)).toBe('1.2')
+
+    document.body.removeAttribute('style')
+    installDesktopZoom()
+    expect(applied()).toEqual(['1.2', '1.2'])
   })
 
-  it('still zooms when storage is blocked', () => {
-    vi.stubGlobal('localStorage', {
-      getItem: () => { throw new Error('blocked') },
-      setItem: () => { throw new Error('blocked') },
-    })
-    try {
-      installDesktopZoom()
-      send(1.4)
-      expect(applied()).toEqual(['1.4', '1.4'])
-    } finally {
-      vi.unstubAllGlobals()
-    }
+  it('takes the address over what the tab remembers, also at 100%', () => {
+    sessionStorage.setItem(ZOOM_KEY, '1.5')
+    window.history.replaceState(null, '', '/#desktop-zoom=1')
+    installDesktopZoom()
+    expect(applied()).toEqual(['', '1'])
+    expect(sessionStorage.getItem(ZOOM_KEY)).toBe('1')
+  })
+
+  it.each(['', 'abc', '0', '5'])('leaves the page alone when the tab holds %j', (copy) => {
+    sessionStorage.setItem(ZOOM_KEY, copy)
+    installDesktopZoom()
+    expect(applied()).toEqual(['', ''])
+  })
+
+  it('leaves a page Desktop did not open alone', () => {
+    window.history.replaceState(null, '', '/resources/pods#logs')
+    installDesktopZoom()
+    expect(applied()).toEqual(['', ''])
+    expect(window.location.hash).toBe('#logs')
   })
 })

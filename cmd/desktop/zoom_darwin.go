@@ -25,13 +25,11 @@ static void setPageZoom(double factor) {
 */
 import "C"
 
-// The web view exists before its first page and keeps its zoom across pages,
-// so the first frame is already the right size.
-const zoomBeforeFirstPage = true
+const pageScalesItself = false
 
-// setWebViewZoom uses the web view's own zoom rather than scaling the page:
-// inside a page scaled with CSS, menus placed at measured positions land away
-// from their button.
+// setWebViewZoom uses the web view's own zoom, which lasts across pages. In a
+// page scaled with CSS, menus placed at measured positions land away from
+// their button.
 func (a *DesktopApp) setWebViewZoom(percent int) {
 	C.setPageZoom(C.double(float64(percent) / 100))
 }

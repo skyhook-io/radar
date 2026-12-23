@@ -101,8 +101,8 @@ func (a *DesktopApp) startup(ctx context.Context) {
 	a.srv.SetSaveFileFunc(a.saveFile)
 	a.srv.SetSaveFileStreamFunc(a.saveFileStream)
 	a.installTitleBar()
-	if zoomBeforeFirstPage {
-		a.refreshZoom()
+	if !pageScalesItself {
+		a.applyZoom(a.currentZoom())
 	}
 
 	// The OS titlebar must track the active kubeconfig context for the same
@@ -260,7 +260,6 @@ func windowsSafeName(name string) string {
 // domReady is called when the webview DOM is ready.
 func (a *DesktopApp) domReady(ctx context.Context) {
 	a.updateWindowTitle(k8s.GetContextName())
-	a.refreshZoom()
 	a.windowReady.Do(func() {
 		if a.onWindowReady != nil {
 			a.onWindowReady()
