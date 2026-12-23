@@ -38,7 +38,7 @@ import {
 } from '../cost/source'
 import { costSourceApplyLabel, pendingSectionLabels, pendingSections, shouldShowSettingsFooter, showsSubstrateSection } from './settings-state'
 import { PrometheusConfigField } from './PrometheusConfigField'
-import { LocalConnectionSettings, type IntegrationProfiles, type IntegrationKind } from './LocalConnectionSettings'
+import { LocalConnectionSettings, type ConnectionResponse, type IntegrationProfiles, type IntegrationKind } from './LocalConnectionSettings'
 import { LocalIntegrationStatus } from './LocalIntegrationStatus'
 import { MetricsBackendSwitch } from './MetricsBackendSwitch'
 import { LocalConfigurationDetails, SavedClusterConnections, PreviousIntegrationSettingsNotice } from './LocalConfigurationDetails'
@@ -148,6 +148,19 @@ function normalizeStartup(c: Config) {
 }
 
 const localIntegrationCaption = 'Saved for this cluster · applies when you save, no restart.'
+
+// Counts the times another cluster took this one's place. The name alone can't
+// tell: it is missing until cluster info first answers, and again after every
+// reconnect. Settings reload when a switch ends, so a name that arrives after
+// that belongs to the cluster they were loaded for.
+function useClusterChanges(context: string | undefined, isSwitching: boolean): number {
+  const [known, setKnown] = useState({ context, changes: 0 })
+  if (context !== known.context && (isSwitching || context !== undefined)) {
+    const changed = !isSwitching && known.context !== undefined
+    setKnown({ context, changes: changed ? known.changes + 1 : known.changes })
+  }
+  return known.changes
+}
 
 export function SettingsDialog({
   open,
@@ -296,10 +309,11 @@ export function SettingsDialog({
   const formDirty = pending.length > 0
   const reviewSection = pending.find(item => item !== section)
   const settingsBusy = saving || costCurrencySaving || integrationBusy || storageBusy || substrateBusy
-  const metricsDraft = useRef({ open, scope: `${settingsApiBase}:${settingsCluster?.context}`, dirty: false })
+  const clusterChanges = useClusterChanges(settingsCluster?.context, isSwitching)
+  const settingsScope = `${settingsApiBase}:${clusterChanges}`
+  const metricsDraft = useRef({ open, scope: settingsScope, dirty: false })
   const [draftFrozen, setDraftFrozen] = useState(false)
   const [reloadVersion, setReloadVersion] = useState(0)
-  const settingsScope = `${settingsApiBase}:${settingsCluster?.context}`
   const targetChangedWithDraft = open && metricsDraft.current.open && metricsDraft.current.dirty && (isSwitching || metricsDraft.current.scope !== settingsScope)
   const showLocalStatus = open && !draftFrozen && !targetChangedWithDraft && !isSwitching
   const metricsProfile = configData?.integrationProfiles?.metrics
@@ -356,7 +370,32 @@ export function SettingsDialog({
     return () => controller.abort()
     // Snapshot-on-open only; we don't want late diag updates to wipe staged edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, isSwitching, settingsCluster?.context, settingsApiBase, draftFrozen, reloadVersion])
+  }, [open, isSwitching, clusterChanges, settingsApiBase, draftFrozen, reloadVersion])
+
+  // Reconnecting to the same cluster gives it a new target, and the server refuses
+  // a save made against the old one. A form starts over when its target changes,
+  // so with unsaved edits the old target stays and Save reports the conflict.
+  const clusterKnown = settingsCluster?.context !== undefined
+  const latestConfig = useRef(configData)
+  latestConfig.current = configData
+  useEffect(() => {
+    const loaded = latestConfig.current
+    if (!clusterKnown || !loaded?.integrationProfiles || !metricsDraft.current.open || metricsDraft.current.dirty) return
+    const controller = new AbortController()
+    fetch(apiUrl('/integrations/connections'), { signal: controller.signal, credentials: getCredentialsMode(), headers: getAuthHeaders() })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        return res.json()
+      })
+      .then((data: ConnectionResponse) => {
+        if (controller.signal.aborted || metricsDraft.current.dirty) return
+        setConfigData((current) => (current === loaded ? { ...current, integrationProfiles: data.profiles } : current))
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) console.warn('[settings] Failed to refresh integration settings:', err)
+      })
+    return () => controller.abort()
+  }, [clusterKnown])
 
   useEffect(() => {
     if (open) setSection(initialSection)
