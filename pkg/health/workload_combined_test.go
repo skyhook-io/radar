@@ -350,6 +350,28 @@ func TestGradeSeparatesStartupFromFailure(t *testing.T) {
 		Status:     appsv1.DaemonSetStatus{ObservedGeneration: 2, DesiredNumberScheduled: 10, UpdatedNumberScheduled: 4, NumberReady: 9, NumberAvailable: 9},
 	}
 	job := &batchv1.Job{Status: batchv1.JobStatus{Active: 1}}
+	failingJob := job.DeepCopy()
+	failingJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, Reason: "DeadlineExceeded"}}
+	quota := deployment(old, 2, 2, 0)
+	quota.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Reason: "FailedCreate"}}
+	recreating := deployment(old, 1, 0, 1)
+	recreating.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "ReplicaSetUpdated"}}
+	statefulSet := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Generation: 2, CreationTimestamp: metav1.NewTime(now.Add(-old))},
+		Spec:       appsv1.StatefulSetSpec{Replicas: i32(1)},
+		Status:     appsv1.StatefulSetStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, CurrentRevision: "a", UpdateRevision: "b"},
+	}
+	argo := func(age time.Duration, phase string, available int64) *unstructured.Unstructured {
+		r := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+			"spec": map[string]any{"replicas": int64(3)},
+		}}
+		r.SetCreationTimestamp(metav1.NewTime(now.Add(-age)))
+		if phase != "" {
+			r.Object["status"] = map[string]any{"phase": phase, "updatedReplicas": int64(3), "readyReplicas": available, "availableReplicas": available}
+		}
+		return r
+	}
 
 	for _, tt := range []struct {
 		name        string
@@ -371,6 +393,19 @@ func TestGradeSeparatesStartupFromFailure(t *testing.T) {
 		{"no Pods to explain the shortfall", deployment(old, 3, 2, 3), []*corev1.Pod{pod(old, true, nil)}, LevelDegraded, "PartiallyReady", false},
 		{"stalled rollout", stalled, []*corev1.Pod{pod(recent, false, nil)}, LevelUnhealthy, "RolloutStalled", false},
 		{"DaemonSet update waiting for the old Pod", daemonSet, []*corev1.Pod{pod(old, true, nil), pod(old, false, terminating)}, LevelNeutral, "Starting", true},
+		{"upgrade whose Pods are rejected", quota, []*corev1.Pod{pod(old, true, nil)}, LevelDegraded, "FailedCreate", false},
+		{"Recreate upgrade of one replica", recreating, []*corev1.Pod{pod(recent, false, nil)}, LevelNeutral, "Starting", true},
+		{"Recreate upgrade that never gets ready", recreating, []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "NoneReady", false},
+		{"StatefulSet upgrade of one replica", statefulSet, []*corev1.Pod{pod(recent, false, nil)}, LevelNeutral, "Starting", true},
+		{"Argo install, no status yet", argo(recent, "", 0), nil, LevelNeutral, "Starting", true},
+		{"Argo Rollout no controller acted on", argo(old, "", 0), nil, LevelUnhealthy, "NoneReady", false},
+		{"Argo rolling out", argo(old, "Progressing", 2), []*corev1.Pod{pod(old, true, nil), pod(recent, false, nil)}, LevelNeutral, "Starting", true},
+		{"Argo progressing with nothing serving", argo(old, "Progressing", 0), []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "NoneReady", false},
+		{"Argo paused and serving", argo(old, "Paused", 3), []*corev1.Pod{pod(old, true, nil)}, LevelNeutral, "Paused", false},
+		{"Argo paused with nothing serving", argo(old, "Paused", 0), []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "NoneReady", false},
+		{"Argo paused below capacity", argo(old, "Paused", 1), []*corev1.Pod{pod(old, true, nil), pod(old, false, nil)}, LevelDegraded, "PartiallyReady", false},
+		{"Argo failed revision with nothing serving", argo(old, "Degraded", 0), []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "RolloutStalled", false},
+		{"Job past its deadline, Pods stopping", failingJob, []*corev1.Pod{pod(old, true, nil)}, LevelUnhealthy, "DeadlineExceeded", false},
 		{"Job waiting for a node", job, []*corev1.Pod{pod(recent, false, unschedulable)}, LevelNeutral, "Running", true},
 		{"Job that can't be scheduled", job, []*corev1.Pod{pod(old, false, unschedulable)}, LevelUnhealthy, corev1.PodReasonUnschedulable, false},
 	} {

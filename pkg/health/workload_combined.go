@@ -39,15 +39,28 @@ func isImpaired(l Level) bool { return l == LevelDegraded || l == LevelUnhealthy
 func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) WorkloadGrade {
 	base := Workload(obj, now)
 	rollout := WorkloadRollout(obj)
-	available := rollout.Available
+	available, rollingOut := rollout.Available, rollout.Active
+	controllerFailure := ""
 	var created time.Time
 	switch o := obj.(type) {
 	case *batchv1.CronJob:
 		return verdictGrade(base)
 	case *batchv1.Job:
-		return gradeJob(base, activePods, now)
+		return gradeJob(o, base, activePods, now)
 	case *appsv1.Deployment:
 		created = o.CreationTimestamp.Time
+		if rollout.Phase != RolloutApplying {
+			for _, c := range o.Status.Conditions {
+				switch {
+				case c.Status != corev1.ConditionTrue:
+				case c.Type == appsv1.DeploymentReplicaFailure:
+					controllerFailure = cmp.Or(c.Reason, string(c.Type))
+				// Still set after every replica is updated, until they are available.
+				case c.Type == appsv1.DeploymentProgressing && (c.Reason == "ReplicaSetUpdated" || c.Reason == "NewReplicaSetCreated"):
+					rollingOut = true
+				}
+			}
+		}
 	case *appsv1.StatefulSet:
 		created, available = o.CreationTimestamp.Time, o.Status.AvailableReplicas
 	case *appsv1.DaemonSet:
@@ -76,13 +89,16 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 	if reason := fatalPodReason(activePods, now, false); reason != "" {
 		return WorkloadGrade{Level: impaired, Reason: reason}
 	}
+	if controllerFailure != "" {
+		return WorkloadGrade{Level: impaired, Reason: controllerFailure}
+	}
 	if rollout.Phase == RolloutStalled {
 		return WorkloadGrade{Level: impaired, Reason: "RolloutStalled"}
 	}
 	if isImpaired(base.Level) {
-		// Nothing available on an older workload is an outage, however new its Pods are.
+		// Nothing available on an older workload that isn't rolling out is an outage, however new its Pods are.
 		isNew := now.Sub(created) <= PodStartupGrace
-		if rollout.Phase == RolloutApplying || isNew || available > 0 && podsStarting(activePods, rollout.Active, now) {
+		if isNew || (available > 0 || rollingOut) && podsStarting(activePods, rollingOut, now) {
 			return WorkloadGrade{Level: LevelNeutral, Reason: "Starting", Progressing: true}
 		}
 		return verdictGrade(base)
@@ -97,13 +113,21 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 	return grade
 }
 
-func gradeJob(base Verdict, activePods []*corev1.Pod, now time.Time) WorkloadGrade {
+func gradeJob(job *batchv1.Job, base Verdict, activePods []*corev1.Pod, now time.Time) WorkloadGrade {
 	grade := verdictGrade(base)
 	if base.Level == LevelDegraded || base.Reason == "Completed" {
 		return grade
 	}
 	if reason := fatalPodReason(activePods, now, base.Level == LevelUnhealthy); reason != "" {
 		return WorkloadGrade{Level: LevelUnhealthy, Reason: reason}
+	}
+	if !isImpaired(base.Level) {
+		for _, c := range job.Status.Conditions {
+			// Set as soon as the Job is bound to fail, while its Pods still shut down.
+			if c.Type == batchv1.JobFailureTarget && c.Status == corev1.ConditionTrue {
+				return WorkloadGrade{Level: LevelUnhealthy, Reason: cmp.Or(c.Reason, "Failed")}
+			}
+		}
 	}
 	grade.Progressing = base.Reason == "Running"
 	return grade
@@ -136,24 +160,17 @@ func argoRolloutBaseVerdict(r *unstructured.Unstructured, rollout WorkloadRollou
 	}
 	phase, _, _ := unstructured.NestedString(r.Object, "status", "phase")
 	switch strings.ToLower(phase) {
-	case "healthy":
-		return Verdict{Level: LevelHealthy}
-	case "paused":
-		return Verdict{Level: LevelNeutral, Reason: "Paused"}
-	case "progressing":
-		if rollout.Available >= rollout.Desired {
-			return Verdict{Level: LevelHealthy}
-		}
-		return Verdict{Level: LevelNeutral, Reason: "Progressing"}
 	case "degraded", "error", "failed", "aborted":
 		// Defer to active child Pod failure or RolloutStalled so Pod causes surface directly.
 		return Verdict{Level: LevelNeutral, Reason: phase}
-	default:
-		if rollout.Phase == RolloutIdle && rollout.Available >= rollout.Desired {
-			return Verdict{Level: LevelHealthy}
+	case "paused":
+		if rollout.Available >= rollout.Desired {
+			return Verdict{Level: LevelNeutral, Reason: "Paused"}
 		}
-		return Verdict{Level: LevelUnknown}
 	}
+	// With no phase the controller has never acted, so there is no lag to forgive.
+	converging := phase != "" && rollout.Phase == RolloutApplying
+	return replicaVerdict(rollout.Desired, rollout.Available, rollout.Available, true, converging)
 }
 
 // GradeCronJobWithJobs grades a CronJob by evaluating each selected active or

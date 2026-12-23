@@ -296,6 +296,9 @@ func (r *managedHealthRead) grade(obj metav1.Object, kind string) (grade health.
 		}
 		return health.GradeCronJobWithJobs(cj, jobs, pods, r.now), !complete
 	}
+	if grade := health.GradeWorkloadWithPods(obj, nil, r.now); grade.Reason == "ScaledToZero" {
+		return grade, false
+	}
 	var pods []*corev1.Pod
 	switch o := obj.(type) {
 	case *appsv1.Deployment, *unstructured.Unstructured:

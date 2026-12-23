@@ -61,7 +61,7 @@ type ManagedHealthRollup struct {
 	// running to completion. It never overlaps NotHealthy.
 	Progressing int `json:"progressing"`
 	// WithoutPods counts workloads whose Pods couldn't be read, so a failure only
-	// their Pods show is missed.
+	// their Pods show is missed, and a shortfall of starting Pods reads as one.
 	WithoutPods int           `json:"withoutPods"`
 	Worst       *ManagedWorst `json:"worst,omitempty"` // set when notHealthy > 0
 }
