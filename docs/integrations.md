@@ -564,7 +564,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 ### What Radar Shows
 
-**Topology:** Full network path — GatewayClass → Gateway → HTTPRoute/GRPCRoute/TCPRoute/TLSRoute/UDPRoute → Service → Pod. Visualize how traffic flows from the gateway controller through routes to your backend services.
+**Topology:** Full network path — GatewayClass → Gateway → HTTPRoute/GRPCRoute/TCPRoute/TLSRoute/UDPRoute → Service → Pod, with a ListenerSet drawn between the Gateway it names and the routes that name it. Visualize how traffic flows from the gateway controller through routes to your backend services.
 
 <p align="center">
   <img src="screenshots/integrations/gateway-topology.png" alt="Gateway API Topology" width="800">
@@ -585,6 +585,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 |-----|-------|----------|-------------|------------|
 | GatewayClass | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | Gateway | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
+| ListenerSet | `gateway.networking.k8s.io/v1` | Yes | — | — |
 | HTTPRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | GRPCRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | TCPRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
@@ -842,9 +843,9 @@ Every view lists the most severe rows first, and exposed first within each sever
 - a LoadBalancer Service that selects the workload's Pods and has an address or node ports
 - a NodePort Service that selects them
 - an Ingress with an address whose backend Service selects them
-- an HTTPRoute, GRPCRoute, TCPRoute, TLSRoute or UDPRoute attached to a Gateway that has an address, whose backend Service selects them. A backend that a request mirror copies requests to counts too. A route the Gateway rejected (`Accepted=False`) doesn't count, and neither does a backend with weight 0 or a mirror set to copy no requests, since they get no traffic.
+- an HTTPRoute, GRPCRoute, TCPRoute, TLSRoute or UDPRoute attached to a Gateway that has an address, whose backend Service selects them. A backend that a request mirror copies requests to counts too. A route attached through a ListenerSet counts when that ListenerSet is attached to such a Gateway: the Gateway's `spec.allowedListeners` allows it and the ListenerSet's status says `Accepted=True`. A route the Gateway rejected (`Accepted=False`) doesn't count, and neither does a backend with weight 0 or a mirror set to copy no requests, since they get no traffic.
 
-A route is something Radar sees configured, not proof that traffic reaches the workload: a NetworkPolicy or a firewall can still block it. "Outside the cluster" isn't the same as public: an internal LoadBalancer or a NodePort on private nodes counts too. When the Gateway controller reports that a route refers to a Service in another namespace it isn't allowed to (`ResolvedRefs=False`, `RefNotPermitted`), Radar checks that route's cross-namespace backends against the ReferenceGrants in their namespaces: a backend no grant allows doesn't count, and where Radar can't read the grants, or you may not, those workloads read Unknown. Until a controller writes that status, a route to a Service in another namespace counts, so such a workload can be marked although the route doesn't reach it.
+A route is something Radar sees configured, not proof that traffic reaches the workload: a NetworkPolicy or a firewall can still block it. "Outside the cluster" isn't the same as public: an internal LoadBalancer or a NodePort on private nodes counts too. When the Gateway controller reports that a route refers to a Service in another namespace it isn't allowed to (`ResolvedRefs=False`, `RefNotPermitted`), Radar checks that route's cross-namespace backends against the ReferenceGrants in their namespaces: a backend no grant allows doesn't count, and where Radar can't read the grants, or you may not, those workloads read Unknown. Until a controller writes that status, a route to a Service in another namespace counts, so such a workload can be marked although the route doesn't reach it. Where Radar or you can't read the ListenerSet a route is attached through, the namespaces of that route's backends read Unknown; one that doesn't exist carries no traffic.
 
 Radar does not count these, so a workload reached only through one of them has no mark: an Ingress or Gateway without an address, hostNetwork and hostPort Pods, Istio Gateways and VirtualServices, Traefik IngressRoutes, Contour HTTPProxies, Knative Services, and Services without a selector. No mark never means a workload can't be reached. When the cluster serves any of those Istio, Traefik, Contour or Knative route kinds, the API lists them in `exposure.unchecked`. Where Radar can't read Ingresses, Gateways or routes, the page says so and those workloads read Unknown rather than unmarked. The same goes for your own access: Services and Ingresses you can't read in a workload's namespace, or Gateways and routes you can't read in every namespace (a shared Gateway can sit in any of them), leave your workloads without a route you can see reading Unknown. This depends only on your access, never on what exists where you can't look. Gateways and routes are read in every namespace you can see, whatever the namespace picker shows, since a shared Gateway often sits in its own namespace.
 

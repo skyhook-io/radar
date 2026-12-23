@@ -344,6 +344,7 @@ func relationsAnswer(session relations.Session, access, traverse ownership.Acces
 		n.contextDirectEvidence(session, relations.NewView(session, access), subject, obj)
 	}
 	n.answer(session, v, families, selectors, subject, obj, false)
+	n.throughListenerSets(session, v, subject, obj)
 	for _, f := range relations.Compositions() {
 		joined := v.Composed(f, subject, obj)
 		n.cover(f.Name, joined.Coverage)
