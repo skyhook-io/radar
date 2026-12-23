@@ -302,10 +302,12 @@ func (r *managedHealthRead) grade(obj metav1.Object, kind string) (grade health.
 	var pods []*corev1.Pod
 	switch o := obj.(type) {
 	case *appsv1.Deployment, *unstructured.Unstructured:
+		// A set scaled to zero still owns the Pods a rollout is waiting on to stop.
+		rollingOut := health.WorkloadRollout(obj).Active
 		rs := managedChildren[*appsv1.ReplicaSet](r, managedHealthKind{"ReplicaSet", "apps", "replicasets"}, obj, kind, &complete)
 		for _, owner := range rs {
 			if owner == nil || owner.DeletionTimestamp != nil ||
-				(owner.Spec.Replicas != nil && *owner.Spec.Replicas <= 0) {
+				(!rollingOut && owner.Spec.Replicas != nil && *owner.Spec.Replicas <= 0) {
 				continue
 			}
 			pods = append(pods, podsOf(owner, "ReplicaSet")...)

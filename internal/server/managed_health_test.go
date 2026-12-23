@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -129,6 +130,44 @@ func TestManagedHealth(t *testing.T) {
 				t.Fatalf("unexpected rollups: %s", w.Body)
 			}
 		})
+	}
+}
+
+// A Recreate upgrade scales the old ReplicaSet to zero and waits for its Pods to
+// stop before creating the new one, so those Pods are the only sign of progress.
+func TestManagedHealthRecreateUpgradeWaitingForOldPod(t *testing.T) {
+	const ns = "recreate"
+	old := metav1.NewTime(time.Now().Add(-time.Hour))
+	db := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: ns, UID: "db", Generation: 2, CreationTimestamp: old, Annotations: map[string]string{
+			"meta.helm.sh/release-namespace": ns, "meta.helm.sh/release-name": "db",
+		}},
+		Spec:   appsv1.DeploymentSpec{Replicas: new(int32(1)), Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}},
+		Status: appsv1.DeploymentStatus{ObservedGeneration: 2},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-old", Namespace: ns, UID: "rs", CreationTimestamp: old,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(db, appsv1.SchemeGroupVersion.WithKind("Deployment"))}},
+		Spec: appsv1.ReplicaSetSpec{Replicas: new(int32(0))},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-old-1", Namespace: ns, UID: "pod", CreationTimestamp: old,
+			DeletionTimestamp: new(metav1.Now()), Finalizers: []string{"test/hold"},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	useTestResourceCache(t, fake.NewClientset(append(testNamespaces(ns), db, rs, pod)...))
+	seedSyncedCNPGWorkspace(t, nil)
+	t.Cleanup(k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected}))
+	srv := New(Config{})
+	t.Cleanup(srv.Stop)
+	w := getManagedHealth(srv.Handler(), "", "same-origin")
+	var got health.ManagedHealthResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Rollups) != 1 {
+		t.Fatalf("GET managed-health = %d %s", w.Code, w.Body)
+	}
+	if r := got.Rollups[0]; r.Level != health.LevelNeutral || r.Progressing != 1 {
+		t.Fatalf("upgrade waiting for the old Pod to stop: %s", w.Body)
 	}
 }
 

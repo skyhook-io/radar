@@ -65,6 +65,10 @@ func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) Wor
 		created, available = o.CreationTimestamp.Time, o.Status.AvailableReplicas
 	case *appsv1.DaemonSet:
 		created = o.CreationTimestamp.Time
+		if o.Status.ObservedGeneration == 0 && o.Generation > 0 {
+			// No desired count yet, which is not a count of zero.
+			base = Verdict{Level: LevelUnhealthy, Reason: "NoneReady"}
+		}
 	case *unstructured.Unstructured:
 		group, kind := resourceid.GroupFromAPIVersion(o.GetAPIVersion()), o.GetKind()
 		if !strings.EqualFold(group, "argoproj.io") || !strings.EqualFold(kind, "Rollout") {
@@ -118,16 +122,21 @@ func gradeJob(job *batchv1.Job, base Verdict, activePods []*corev1.Pod, now time
 	if base.Level == LevelDegraded || base.Reason == "Completed" {
 		return grade
 	}
-	if reason := fatalPodReason(activePods, now, base.Level == LevelUnhealthy); reason != "" {
+	// Failure is the controller's call: until it gives up, failed attempts are retried.
+	failure := ""
+	for _, c := range job.Status.Conditions {
+		if c.Status == corev1.ConditionTrue && (c.Type == batchv1.JobFailed || c.Type == batchv1.JobFailureTarget) {
+			failure = cmp.Or(c.Reason, "Failed")
+		}
+	}
+	if reason := fatalPodReason(activePods, now, failure != ""); reason != "" {
 		return WorkloadGrade{Level: LevelUnhealthy, Reason: reason}
 	}
-	if !isImpaired(base.Level) {
-		for _, c := range job.Status.Conditions {
-			// Set as soon as the Job is bound to fail, while its Pods still shut down.
-			if c.Type == batchv1.JobFailureTarget && c.Status == corev1.ConditionTrue {
-				return WorkloadGrade{Level: LevelUnhealthy, Reason: cmp.Or(c.Reason, "Failed")}
-			}
-		}
+	if failure != "" {
+		return WorkloadGrade{Level: LevelUnhealthy, Reason: failure}
+	}
+	if base.Level == LevelUnhealthy {
+		return WorkloadGrade{Level: LevelNeutral, Reason: "Retrying", Progressing: true}
 	}
 	grade.Progressing = base.Reason == "Running"
 	return grade

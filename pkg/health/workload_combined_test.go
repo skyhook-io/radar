@@ -333,6 +333,10 @@ func TestGradeSeparatesStartupFromFailure(t *testing.T) {
 		p.Status.Phase = corev1.PodPending
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}
 	}
+	failed := func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed }
+	unseenDaemonSet := func(age time.Duration) *appsv1.DaemonSet {
+		return &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Generation: 1, CreationTimestamp: metav1.NewTime(now.Add(-age))}}
+	}
 	terminating := func(p *corev1.Pod) { p.DeletionTimestamp = &metav1.Time{Time: now.Add(-10 * time.Second)} }
 	deployment := func(age time.Duration, desired, ready, updated int32) *appsv1.Deployment {
 		return &appsv1.Deployment{
@@ -406,6 +410,9 @@ func TestGradeSeparatesStartupFromFailure(t *testing.T) {
 		{"Argo paused below capacity", argo(old, "Paused", 1), []*corev1.Pod{pod(old, true, nil), pod(old, false, nil)}, LevelDegraded, "PartiallyReady", false},
 		{"Argo failed revision with nothing serving", argo(old, "Degraded", 0), []*corev1.Pod{pod(old, false, nil)}, LevelUnhealthy, "RolloutStalled", false},
 		{"Job past its deadline, Pods stopping", failingJob, []*corev1.Pod{pod(old, true, nil)}, LevelUnhealthy, "DeadlineExceeded", false},
+		{"Job between attempts", &batchv1.Job{Status: batchv1.JobStatus{Failed: 1}}, []*corev1.Pod{pod(recent, false, failed)}, LevelNeutral, "Retrying", true},
+		{"DaemonSet just installed", unseenDaemonSet(recent), nil, LevelNeutral, "Starting", true},
+		{"DaemonSet no controller acted on", unseenDaemonSet(old), nil, LevelUnhealthy, "NoneReady", false},
 		{"Job waiting for a node", job, []*corev1.Pod{pod(recent, false, unschedulable)}, LevelNeutral, "Running", true},
 		{"Job that can't be scheduled", job, []*corev1.Pod{pod(old, false, unschedulable)}, LevelUnhealthy, corev1.PodReasonUnschedulable, false},
 	} {
