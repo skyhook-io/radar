@@ -98,6 +98,7 @@ var (
 	errDownloadDestination = errors.New("download destination is not allowed")
 	errMalformedURL        = errors.New("Velero returned a URL that cannot be parsed")
 	errStorageUntrusted    = errors.New("the object store's certificate could not be verified")
+	errStoragePlainHTTP    = errors.New("the object store answered an https link without TLS")
 	errStorageInterrupted  = errors.New("the download ended before the whole file arrived")
 	// The connection the run was read on has closed.
 	errVeleroConnectionChanged = errors.New("the cluster connection changed during the download")
@@ -376,6 +377,8 @@ func veleroArtifactFetchMessage(err error, artifact, rawURL string) string {
 		return pointing + ", which did not answer. " + remedy
 	case errors.Is(err, errStorageUntrusted):
 		return pointing + ", whose certificate Radar could not verify. It must be current, issued for that name and trusted where Radar runs. " + remedy
+	case errors.Is(err, errStoragePlainHTTP):
+		return pointing + ", which answered without TLS although the link uses https. Correct the scheme of that address in the storage location's config."
 	case errors.Is(err, errStorageInterrupted) && veleroTimedOut(err):
 		return link + fmt.Sprintf(", but the file did not arrive within Radar's %d-second limit.", int(veleroFetchTimeout.Seconds()))
 	case errors.Is(err, errStorageInterrupted):
@@ -467,6 +470,9 @@ func fetchVeleroArtifact(ctx context.Context, rawURL string, dial veleroDial, co
 	if err != nil {
 		if errors.Is(err, errDownloadDestination) {
 			return out, errDownloadDestination
+		}
+		if errors.Is(err, http.ErrSchemeMismatch) {
+			return out, errStoragePlainHTTP
 		}
 		var untrusted *tls.CertificateVerificationError
 		if errors.As(err, &untrusted) {

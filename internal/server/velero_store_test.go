@@ -282,6 +282,15 @@ func TestVeleroForwardKeepsTheTLSName(t *testing.T) {
 	}
 }
 
+func TestVeleroHTTPSLinkToAPlainStore(t *testing.T) {
+	cluster := forwardedCluster(veleroLogStore(t, nil))
+	cluster.link = strings.Replace(cluster.link, "http://", "https://", 1)
+	cluster.start(t)
+	if rec := readVeleroLog(t, Config{}); !strings.Contains(rec.Body.String(), "which answered without TLS although the link uses https") {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestVeleroInterruptedDownloadIsNotCalledAWrongFile(t *testing.T) {
 	whole := gzipped(t, strings.Repeat("level=info msg=\"backed up\"\n", 50))
 	for name, tc := range map[string]struct {
@@ -360,7 +369,7 @@ func TestVeleroForwardSaysWhyItCouldNotHelp(t *testing.T) {
 		t.Cleanup(func() { portforward.SetAutoDisabled(false) })
 		cluster := forwardedCluster(veleroLogStore(t, nil))
 		cluster.start(t)
-		if body := readVeleroLog(t, Config{}).Body.String(); !strings.Contains(body, "through a port-forward (automatic port-forwarding is turned off (--disable-auto-port-forward)). If Radar") {
+		if body := readVeleroLog(t, Config{}).Body.String(); !strings.Contains(body, "through a port-forward (automatic port-forwarding is turned off, see --disable-auto-port-forward). If Radar") {
 			t.Error(body)
 		}
 		if got := cluster.reads(); len(got) != 0 {

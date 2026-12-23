@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/url"
 	"strconv"
@@ -111,7 +112,7 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 		return nil, ""
 	}
 	if portforward.AutoDisabled() {
-		return nil, portforward.ErrAutoDisabled.Error() + " (--disable-auto-port-forward)"
+		return nil, portforward.ErrAutoDisabled.Error() + ", see --disable-auto-port-forward"
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, portforward.EstablishTimeout)
@@ -165,6 +166,7 @@ func (s *Server) fetchFromVeleroStore(ctx context.Context, veleroNamespace, rawU
 			return result, err
 		}
 		blocked = "it opened, but nothing answered through it"
+		log.Printf("[velero] No answer from the object store through a port-forward: %s", sanitizeForLog(err.Error()))
 	}
 	if blocked != "" && conn.PortForwards().Closed() {
 		return nil, errVeleroConnectionChanged
