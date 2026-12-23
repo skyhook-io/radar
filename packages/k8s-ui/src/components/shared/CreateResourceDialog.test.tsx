@@ -438,6 +438,12 @@ it('names what is still to be filled in as the user fills it in', async () => {
     expect(document.body.textContent).not.toContain('Replace')
     await act(async () => button('Apply')!.click())
     expect(document.body.textContent).toContain('Replace <role-name>, <hostname> before continuing')
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(input, 'files', { value: [{ name: 'role.json', size: 2, text: async () => '{}' }] })
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(document.body.textContent).toContain('role.json')
+    expect(document.body.textContent).not.toContain('Replace')
+    await act(async () => button('Apply')!.click())
     await type('role: view\nhost: <hostname>')
     expect(document.body.textContent).toContain('Replace <hostname> before continuing')
     await type('role: view\nhost: shop.test')

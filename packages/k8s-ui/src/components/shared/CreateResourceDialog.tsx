@@ -265,6 +265,7 @@ export function CreateResourceDialog({
       setImporting(null)
       if (result.ok === false) { // not !result.ok: consumers without strictNullChecks don't narrow on it
         setSuccess(null)
+        setRefused(false)
         setError(result.message)
         return
       }
