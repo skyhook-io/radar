@@ -301,7 +301,7 @@ spec:
   persistentVolumeReclaimPolicy: Retain
   nfs:
     server: <nfs-server>
-    path: <exported-path>`,
+    path: /<exported-path>`,
 
   'velero.io/Backup': `apiVersion: velero.io/v1
 kind: Backup
