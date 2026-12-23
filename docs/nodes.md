@@ -38,7 +38,7 @@ The GPUs Devices list offers the same reviewed Cordon, Uncordon and Drain on eve
 A Pending Pod blocked by a quarantine taint is never advised to tolerate or remove it: the scheduling diagnosis says what the taint marks, names a node whose fault has its own Issue, and says the Pod waits for healthy capacity when every candidate node is quarantined. Every other taint keeps the usual advice. Radar recognises a taint in two ways:
 
 - **NVSentinel's own record on the node**, for callers who can list Nodes: a taint listed in `quarantineHealthEventAppliedTaints` that the node still carries, whatever its key. The record speaks for its own node only: the same taint on another node is ordinary there, though a Pod that targets both still gets no advice to tolerate it. A dry run, a quarantine that ended and a taint that was there before the quarantine don't count.
-- **Known taints** (`NodeQuarantineTaints` in `pkg/health/node_faults.go`), for everyone when the scheduler's message names the taint. Newer schedulers say only "untolerated taint(s)", so a caller who can't list Nodes then gets the general advice.
+- **Known taints** (`NodeQuarantineTaints` in `pkg/health/node_faults.go`), for everyone when the scheduler's message names the taint. Newer schedulers say only "untolerated taint(s)", so a caller who can't list Nodes is told Radar can't tell which taint blocks the Pod, and to ask someone who can see the nodes before adding a toleration.
 
 | Applied by | Taint | Marks a node |
 | --- | --- | --- |

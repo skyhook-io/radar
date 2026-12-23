@@ -610,6 +610,10 @@ func schedulingSeverity(d time.Duration) string {
 // confidently actionable (Other / unparseable verdict).
 const genericUnschedulableAction = "Use the scheduler message to decide: free or add capacity, or fix the pod's nodeSelector / affinity / tolerations so it matches an available node."
 
+// unknownTaintAction is the advice when the scheduler names no taint and no
+// node says which one it is: it may be a health monitor's quarantine.
+const unknownTaintAction = "Radar can't tell which taint blocks this Pod. Ask someone who can see the nodes what it's for before adding a toleration: some taints mark a faulty node."
+
 // diagnoseUnschedulable parses the scheduler verdict ONCE and returns both the
 // operator-facing message and a targeted next-step action, so the two can't be
 // derived from different parses. Pure over its inputs.
@@ -622,7 +626,7 @@ func diagnoseUnschedulable(pod *corev1.Pod, schedMsg string, nodes []NodeFacts) 
 // set, names the PersistentVolume pinning the pod ahead of the scheduler
 // summary, and a rollout deadlock replaces the per-class action.
 func diagnoseParsedUnschedulable(pod *corev1.Pod, schedMsg string, total int, reasons []SchedulingReason, nodes []NodeFacts, nodesLoaded bool, vol *volumePlacement) (message, action string) {
-	sc := schedulingContext{defaultOrder: usesDefaultScheduler(pod)}
+	sc := schedulingContext{defaultOrder: usesDefaultScheduler(pod), noNodes: len(nodes) == 0}
 	message, sc.selectorUnsatisfiable = renderUnschedulableMessage(pod, schedMsg, total, reasons, nodes, sc)
 	action = quarantineAction(pod, reasons, nodes, nodesLoaded, sc)
 	if action == "" {
@@ -656,6 +660,11 @@ type schedulingContext struct {
 	defaultOrder bool
 	// selectorUnsatisfiable: no node carries a label the pod requires.
 	selectorUnsatisfiable bool
+	// noNodes: nothing about the nodes may be used, so a taint the verdict
+	// doesn't name stays unknown.
+	noNodes bool
+	// taintKeys, when set, are the taints an unnamed verdict stands for.
+	taintKeys []string
 }
 
 func hasLaterFilterReason(reasons []SchedulingReason) bool {
@@ -784,12 +793,12 @@ func unschedulableAction(reasons []SchedulingReason, sc schedulingContext) strin
 		return base
 	}
 	if selector && sc.selectorUnsatisfiable {
-		return moreThan(1, actionForSchedClass(SchedulingReason{Class: SchedNodeAffinitySelector}))
+		return moreThan(1, actionForSchedClass(SchedulingReason{Class: SchedNodeAffinitySelector}, sc))
 	}
 	if selector && sc.defaultOrder {
 		// The selector excluded some nodes and the rest failed a later filter:
 		// that filter is the blocker on the nodes the pod actually targets.
-		if base := dominantAction(reasons, func(r SchedulingReason) bool { return schedAfterNodeAffinity[r.Class] }); base != "" {
+		if base := dominantAction(reasons, sc, func(r SchedulingReason) bool { return schedAfterNodeAffinity[r.Class] }); base != "" {
 			const matching = "The nodes that match the pod's nodeSelector/affinity"
 			if rest, ok := strings.CutPrefix(base, "Candidate nodes "); ok {
 				base = matching + " " + rest
@@ -810,13 +819,13 @@ func unschedulableAction(reasons []SchedulingReason, sc schedulingContext) strin
 		if unclassified {
 			return ""
 		}
-		if early := dominantReason(reasons, func(r SchedulingReason) bool {
+		if early := dominantReason(reasons, sc, func(r SchedulingReason) bool {
 			return !schedAfterNodeAffinity[r.Class] && r.Class != SchedNodeAffinitySelector
 		}); early != nil {
-			return moreThan(2, "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, "+targetNodesAction(*early)+" Otherwise, "+lowerFirst(actionForSchedClass(SchedulingReason{Class: SchedNodeAffinitySelector})))
+			return moreThan(2, "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, "+targetNodesAction(*early, sc)+" Otherwise, "+lowerFirst(actionForSchedClass(SchedulingReason{Class: SchedNodeAffinitySelector}, sc)))
 		}
 	}
-	base := dominantAction(reasons, func(SchedulingReason) bool { return true })
+	base := dominantAction(reasons, sc, func(SchedulingReason) bool { return true })
 	if base == "" {
 		return ""
 	}
@@ -847,10 +856,10 @@ var schedAfterNodeAffinity = map[SchedReasonClass]bool{
 }
 
 // dominantReason is dominantAction's reason, for callers that word it themselves.
-func dominantReason(reasons []SchedulingReason, eligible func(SchedulingReason) bool) *SchedulingReason {
+func dominantReason(reasons []SchedulingReason, sc schedulingContext, eligible func(SchedulingReason) bool) *SchedulingReason {
 	var best *SchedulingReason
 	for i, r := range reasons {
-		if eligible(r) && actionForSchedClass(r) != "" && (best == nil || r.NodeCount > best.NodeCount) {
+		if eligible(r) && actionForSchedClass(r, sc) != "" && (best == nil || r.NodeCount > best.NodeCount) {
 			best = &reasons[i]
 		}
 	}
@@ -859,25 +868,29 @@ func dominantReason(reasons []SchedulingReason, eligible func(SchedulingReason) 
 
 // targetNodesAction words an earlier-filter blocker for nodes that may be the
 // pod's targets.
-func targetNodesAction(r SchedulingReason) string {
+func targetNodesAction(r SchedulingReason, sc schedulingContext) string {
 	if r.Class == SchedNodeUnschedulable {
 		return "they're cordoned, not ready, or reserved by a taint — uncordon or recover one, or tolerate the reservation taint."
 	}
-	return lowerFirst(actionForSchedClass(r))
+	action := actionForSchedClass(r, sc)
+	if action == unknownTaintAction {
+		return action
+	}
+	return lowerFirst(action)
 }
 
 // dominantAction returns the action of the eligible reason that rejected the
 // most nodes and is actionable. Picking the highest NodeCount overall would fall
 // back to generic when an unparsed (SchedOther) clause rejects the most nodes,
 // even though a smaller, actionable clause (e.g. VolumeBinding) is present.
-func dominantAction(reasons []SchedulingReason, eligible func(SchedulingReason) bool) string {
+func dominantAction(reasons []SchedulingReason, sc schedulingContext, eligible func(SchedulingReason) bool) string {
 	base := ""
 	bestCount := -1
 	for _, r := range reasons {
 		if !eligible(r) {
 			continue
 		}
-		if a := actionForSchedClass(r); a != "" && r.NodeCount > bestCount {
+		if a := actionForSchedClass(r, sc); a != "" && r.NodeCount > bestCount {
 			base, bestCount = a, r.NodeCount
 		}
 	}
@@ -888,7 +901,7 @@ func dominantAction(reasons []SchedulingReason, eligible func(SchedulingReason) 
 // deliberately non-absolute (the verdict counts a candidate set, not provably
 // every node) and class-accurate (max-pods isn't fixed by lowering CPU; node-
 // role taints aren't broken nodes; volume binding ≠ volume node-affinity).
-func actionForSchedClass(r SchedulingReason) string {
+func actionForSchedClass(r SchedulingReason, sc schedulingContext) string {
 	switch r.Class {
 	case SchedInsufficientResource:
 		switch {
@@ -900,8 +913,17 @@ func actionForSchedClass(r SchedulingReason) string {
 			return "Candidate nodes don't have enough capacity — lower the pod's requests, free capacity, or add nodes."
 		}
 	case SchedUntoleratedTaint:
+		keys := sc.taintKeys
 		if r.TaintKey != "" {
-			return fmt.Sprintf("Add a toleration for taint %q, or remove it from the target nodes.", r.TaintKey)
+			keys = []string{r.TaintKey}
+		}
+		switch {
+		case len(keys) == 1:
+			return fmt.Sprintf("Add a toleration for taint %q, or remove it from the target nodes.", keys[0])
+		case len(keys) > 1:
+			return fmt.Sprintf("Add a toleration for the blocking taint(s) %s, or remove them from the target nodes.", quotedList(keys))
+		case sc.noNodes:
+			return unknownTaintAction
 		}
 		return "Add a toleration for the blocking taint(s), or remove them from the target nodes."
 	case SchedNodeAffinitySelector:

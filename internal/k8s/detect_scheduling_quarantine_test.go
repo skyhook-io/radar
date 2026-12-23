@@ -15,6 +15,7 @@ import (
 
 const (
 	waitsForCapacity = "Every candidate node is quarantined, so the Pod waits for healthy capacity: a repaired node or a new one."
+	unknownTaint     = "Radar can't tell which taint blocks this Pod. Ask someone who can see the nodes what it's for before adding a toleration: some taints mark a faulty node."
 	unnamedTaints    = "Add a toleration for the blocking taint(s), or remove them from the target nodes."
 )
 
@@ -62,6 +63,7 @@ func TestDetectSchedulingProblems_QuarantineTaints(t *testing.T) {
 		node("shared-1", "shared", applied(customApplied), custom),
 		otherFault,
 		node("both-1", "both", nil, known, gpu),
+		node("two-1", "two", nil, known, taint("team", "a"), gpu),
 		node("some-1", "some", nil, known),
 		node("some-2", "some", nil, gpu),
 		node("open-1", "open", nil, known),
@@ -97,14 +99,14 @@ func TestDetectSchedulingProblems_QuarantineTaints(t *testing.T) {
 	}{
 		{"known key, not named", "known", unnamed,
 			fault + " Node known-1 has a fault Issue with the details.", leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity,
-			"", unnamedTaints},
+			"", unknownTaint},
 		{"known key, named", "known", named("nvidia.com/gpu-error: true"),
 			fault + " Node known-1 has a fault Issue with the details.", leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity,
 			faultPod, leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity},
 		{"custom key, not named", "custom", unnamed,
 			"Blocking taint acme.io/bad-node=true:NoSchedule marks a node NVSentinel quarantined as unhealthy. It isn't a valid target for a regular workload.",
 			leaveTaint("acme.io/bad-node") + " " + waitsForCapacity,
-			"", unnamedTaints},
+			"", unknownTaint},
 		{"custom key, named", "custom", named("acme.io/bad-node: true"),
 			"Blocking taint acme.io/bad-node=true:NoSchedule marks a node NVSentinel quarantined as unhealthy. It isn't a valid target for a regular workload.",
 			leaveTaint("acme.io/bad-node") + " " + waitsForCapacity,
@@ -112,7 +114,7 @@ func TestDetectSchedulingProblems_QuarantineTaints(t *testing.T) {
 			`Add a toleration for taint "acme.io/bad-node", or remove it from the target nodes.`},
 		{"taint only another node records, not named", "site", unnamed,
 			"Blocking taint acme.io/bad-node=true:NoSchedule. This Pod has no toleration for it.", unnamedTaints,
-			"", unnamedTaints},
+			"", unknownTaint},
 		{"taint only another node records, named", "site", named("acme.io/bad-node: true"),
 			"Blocking taint acme.io/bad-node=true:NoSchedule. This Pod has no toleration for it.",
 			`Add a toleration for taint "acme.io/bad-node", or remove it from the target nodes.`,
@@ -121,7 +123,7 @@ func TestDetectSchedulingProblems_QuarantineTaints(t *testing.T) {
 		{"taint one of two targets records, not named", "shared", "0/2 nodes are available: 2 node(s) had untolerated taint(s).",
 			"Blocking taint acme.io/bad-node=true:NoSchedule marks a node NVSentinel quarantined as unhealthy. It isn't a valid target for a regular workload.",
 			leaveTaint("acme.io/bad-node"),
-			"", unnamedTaints},
+			"", unknownTaint},
 		{"taint one of two targets records, named", "shared", "0/2 nodes are available: 2 node(s) had untolerated taint {acme.io/bad-node: true}.",
 			"Blocking taint acme.io/bad-node=true:NoSchedule marks a node NVSentinel quarantined as unhealthy. It isn't a valid target for a regular workload.",
 			leaveTaint("acme.io/bad-node"),
@@ -133,10 +135,14 @@ func TestDetectSchedulingProblems_QuarantineTaints(t *testing.T) {
 			`Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, add a toleration for taint "acme.io/bad-node", or remove it from the target nodes. Otherwise, ` + lowerFirst(selector)},
 		{"both taints on one node", "both", unnamed,
 			fault + " " + noTol, leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity + " " + tolerate,
-			"", unnamedTaints},
+			"", unknownTaint},
+		{"quarantine beside two ordinary taints", "two", unnamed,
+			fault + " " + noTol + " Blocking taint team=a:NoSchedule. This Pod has no toleration for it.",
+			leaveTaint("nvidia.com/gpu-error") + " " + waitsForCapacity + ` Add a toleration for the blocking taint(s) "nvidia.com/gpu", "team", or remove them from the target nodes.`,
+			"", unknownTaint},
 		{"some nodes quarantined, others tainted", "some", "0/2 nodes are available: 2 node(s) had untolerated taint(s).",
 			fault + " " + noTol, tolerate + " " + leaveTaint("nvidia.com/gpu-error"),
-			"", unnamedTaints},
+			"", unknownTaint},
 		{"some nodes quarantined, others full", "open", "0/2 nodes are available: 1 Insufficient cpu, 1 node(s) had untolerated taint {nvidia.com/gpu-error: true}.",
 			fault, "Candidate nodes don't have enough cpu — lower the pod's cpu request, free capacity, or add nodes. " + leaveTaint("nvidia.com/gpu-error"),
 			faultPod, "Candidate nodes don't have enough cpu — lower the pod's cpu request, free capacity, or add nodes. " + leaveTaint("nvidia.com/gpu-error")},
@@ -149,14 +155,14 @@ func TestDetectSchedulingProblems_QuarantineTaints(t *testing.T) {
 		{"quarantine on nodes the Pod doesn't target", "absent", "0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {nvidia.com/gpu-error: true}.",
 			"", selector + " " + leaveTaint("nvidia.com/gpu-error"),
 			faultPod, "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, the Pod waits for healthy capacity: a repaired node or a new one. Otherwise, " + lowerFirst(selector) + " " + leaveTaint("nvidia.com/gpu-error")},
-		{"annotation without its taint", "left", unnamed, noTol, unnamedTaints, "", unnamedTaints},
+		{"annotation without its taint", "left", unnamed, noTol, unnamedTaints, "", unknownTaint},
 		{"annotation after the quarantine ended", "ended", unnamed,
-			"Blocking taint acme.io/ended=true:NoSchedule. This Pod has no toleration for it.", unnamedTaints, "", unnamedTaints},
+			"Blocking taint acme.io/ended=true:NoSchedule. This Pod has no toleration for it.", unnamedTaints, "", unknownTaint},
 		{"dry run", "dry", unnamed,
-			"Blocking taint acme.io/dry-run=true:NoSchedule. This Pod has no toleration for it.", unnamedTaints, "", unnamedTaints},
+			"Blocking taint acme.io/dry-run=true:NoSchedule. This Pod has no toleration for it.", unnamedTaints, "", unknownTaint},
 		{"the operator's own taint", "own", unnamed,
-			"Blocking taint acme.io/own=true:NoSchedule. This Pod has no toleration for it.", unnamedTaints, "", unnamedTaints},
-		{"ordinary taint", "ordinary", unnamed, noTol, unnamedTaints, "", unnamedTaints},
+			"Blocking taint acme.io/own=true:NoSchedule. This Pod has no toleration for it.", unnamedTaints, "", unknownTaint},
+		{"ordinary taint", "ordinary", unnamed, noTol, unnamedTaints, "", unknownTaint},
 		{"ordinary taint, named", "ordinary", named("nvidia.com/gpu: present"), noTol, tolerate,
 			"Blocking taint nvidia.com/gpu=present. This Pod has no toleration for it.", tolerate},
 		{"ordinary taint beside quarantined nodes the Pod doesn't target", "ordinary", mixedFleet,
@@ -236,10 +242,55 @@ func TestDetectSchedulingProblems_QuarantineTaints(t *testing.T) {
 			t.Errorf("without NodePools = %+v, want action %q behind list nodes", p.Degraded, want)
 		}
 	})
+	t.Run("Karpenter fallbacks without Nodes", func(t *testing.T) {
+		for name, want := range map[string]string{
+			"ready-pool":       "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, " + unknownTaint + " Otherwise, " + lowerFirst(selector),
+			"declared-by-pool": unknownTaint,
+		} {
+			p, _ := detectionFor(problems, name)
+			if d := p.Degraded; d == nil || !requiresNodes(d.RequiredReads) || d.Degraded == nil || d.Degraded.Action != want {
+				t.Errorf("%s: degraded = %+v, want action %q behind the form with Nodes", name, d, want)
+			}
+		}
+	})
 	t.Run("a NodePool that declares the taint is the operator's choice", func(t *testing.T) {
 		p, _ := detectionFor(problems, "declared-by-pool")
 		if p.KarpenterPinnedPool == nil || !strings.HasPrefix(p.Action, "Add a matching toleration for nvidia.com/gpu-error=true:NoSchedule") {
 			t.Errorf("pinned = %+v action = %q, want today's toleration advice", p.KarpenterPinnedPool, p.Action)
 		}
 	})
+}
+
+func TestDiagnoseUnschedulable_UnnamedTaintWithoutNodes(t *testing.T) {
+	const more = " More than one constraint blocks scheduling — the message lists them all."
+	nodes := []NodeFacts{{Name: "a", Labels: map[string]string{"group": "a"}, Taints: []corev1.Taint{{Key: "team", Value: "a", Effect: corev1.TaintEffectNoSchedule}}}}
+	pod := &corev1.Pod{Spec: corev1.PodSpec{NodeSelector: map[string]string{"group": "a"}}}
+	unavailable := "Candidate nodes are unavailable (cordoned, not-ready, or reserved by a taint) — uncordon/recover a node, or tolerate the reservation taint."
+	early := "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, "
+	otherwise := " Otherwise, no node matches the pod's nodeSelector/affinity — relax it, or label (or add) a matching node."
+	cpu := "Candidate nodes don't have enough cpu — lower the pod's cpu request, free capacity, or add nodes."
+	for _, tt := range []struct{ name, clauses, withNodes, withoutNodes string }{
+		{"unnamed", "3 node(s) had untolerated taint(s)", unnamedTaints, unknownTaint},
+		{"unnamed and cpu", "1 Insufficient cpu, 2 node(s) had untolerated taint(s)", unnamedTaints + more, unknownTaint + more},
+		{"cpu rejects more nodes than an unnamed taint", "2 Insufficient cpu, 1 node(s) had untolerated taint(s)", cpu + more, cpu + more},
+		{"unnamed and selector", "1 node(s) didn't match Pod's node affinity/selector, 2 node(s) had untolerated taint(s)",
+			early + lowerFirst(unnamedTaints) + otherwise, early + unknownTaint + otherwise},
+		{"unnamed, selector and cordon", "1 node(s) didn't match Pod's node affinity/selector, 1 node(s) were unschedulable, 2 node(s) had untolerated taint(s)",
+			early + lowerFirst(unnamedTaints) + otherwise + more, early + unknownTaint + otherwise + more},
+		{"named", "3 node(s) had untolerated taint {team: a}",
+			`Add a toleration for taint "team", or remove it from the target nodes.`, `Add a toleration for taint "team", or remove it from the target nodes.`},
+		{"control plane, named", "3 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }", unavailable, unavailable},
+		{"not ready, named", "3 node(s) had untolerated taint {node.kubernetes.io/not-ready: }", unavailable, unavailable},
+		{"cordoned", "3 node(s) were unschedulable", unavailable, unavailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := "0/3 nodes are available: " + tt.clauses + "."
+			if _, got := diagnoseUnschedulable(pod, msg, nodes); got != tt.withNodes {
+				t.Errorf("with nodes\n got  %q\n want %q", got, tt.withNodes)
+			}
+			if _, got := diagnoseUnschedulable(pod, msg, nil); got != tt.withoutNodes {
+				t.Errorf("without nodes\n got  %q\n want %q", got, tt.withoutNodes)
+			}
+		})
+	}
 }

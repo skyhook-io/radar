@@ -62,6 +62,7 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 	}
 	// A toleration one target needs would also admit the Pod to a quarantined one.
 	ordinary = slices.DeleteFunc(ordinary, func(key string) bool { return slices.Contains(quarantine, key) })
+	slices.Sort(ordinary)
 
 	var named []string
 	var rest []SchedulingReason
@@ -73,10 +74,8 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 		switch {
 		case r.Class == SchedUntoleratedTaint && r.TaintKey == "" && held > 0:
 			unnamed = true
-			if len(ordinary) == 1 {
-				r.TaintKey = ordinary[0]
-			}
 			if len(ordinary) > 0 {
+				sc.taintKeys = ordinary
 				rest = append(rest, r)
 			}
 		case r.Class == SchedUntoleratedTaint && !slices.Contains(ordinary, r.TaintKey) && quarantineMarks(r.TaintKey, r.TaintValue, nodes) != "":
@@ -121,7 +120,7 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 	selectorOnly := len(rest) > 0 && !slices.ContainsFunc(rest, func(r SchedulingReason) bool { return r.Class != SchedNodeAffinitySelector })
 	if selectorOnly && len(nodes) == 0 && sc.defaultOrder {
 		return "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, " + waitForHealthyCapacity +
-			" Otherwise, " + lowerFirst(actionForSchedClass(rest[0])) + " " + keep
+			" Otherwise, " + lowerFirst(actionForSchedClass(rest[0], sc)) + " " + keep
 	}
 	if held > 0 && !hasLaterFilterReason(rest) {
 		// A quarantined node matches the selector, so the mismatch elsewhere is
@@ -143,11 +142,15 @@ func leaveQuarantineTaints(keys []string) string {
 	if len(keys) > 1 {
 		word, them = "taints", "they keep"
 	}
+	return fmt.Sprintf("Don't tolerate or remove quarantine %s %s for a regular workload: %s Pods off a node that isn't fit to run them.", word, quotedList(keys), them)
+}
+
+func quotedList(keys []string) string {
 	quoted := make([]string, len(keys))
 	for i, k := range keys {
 		quoted[i] = fmt.Sprintf("%q", k)
 	}
-	return fmt.Sprintf("Don't tolerate or remove quarantine %s %s for a regular workload: %s Pods off a node that isn't fit to run them.", word, strings.Join(quoted, ", "), them)
+	return strings.Join(quoted, ", ")
 }
 
 // faultIssuePointer names the nodes held by taint whose fault has its own Issue.

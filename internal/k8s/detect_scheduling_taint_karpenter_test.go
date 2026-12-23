@@ -142,12 +142,14 @@ func TestDetectSchedulingProblems_BlockingTaintBesidePinnedNodePool(t *testing.T
 			wantNodesRead: true,
 		},
 		{
-			name: "another filter also rejects nodes and the count differs",
-			pod:  mkPod("other-blocker", tooSmall, corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-tainted"}}),
+			name:          "another filter also rejects nodes and the count differs",
+			pod:           mkPod("other-blocker", tooSmall, corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-tainted"}}),
+			wantNodesRead: true,
 		},
 		{
-			name: "NodePool is healthy and tolerated and the count differs",
-			pod:  mkPod("healthy-pool", offPool, corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-tainted"}, Tolerations: gpuToleration}),
+			name:          "NodePool is healthy and tolerated and the count differs",
+			pod:           mkPod("healthy-pool", offPool, corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-tainted"}, Tolerations: gpuToleration}),
+			wantNodesRead: true,
 		},
 	}
 

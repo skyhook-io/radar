@@ -76,8 +76,11 @@ func TestSchedulingAdviceNeverToleratesAQuarantineTaint(t *testing.T) {
 				t.Errorf("list nodes = %v, %s: names the node's taint = %v: %s", canListNodes, path, got, body)
 			}
 		}
-		if got := strings.Contains(custom, "Add a toleration"); got == canListNodes {
-			t.Errorf("list nodes = %v, custom key: toleration advice = %v: %s", canListNodes, got, custom)
+		if strings.Contains(custom, "Add a toleration") {
+			t.Errorf("list nodes = %v, custom key: advises tolerating a quarantine: %s", canListNodes, custom)
+		}
+		if got := strings.Contains(custom, "can't tell which taint blocks this Pod"); got == canListNodes {
+			t.Errorf("list nodes = %v, custom key: says the taint is unknown = %v: %s", canListNodes, got, custom)
 		}
 	}
 }
