@@ -761,6 +761,17 @@ describe('ExternalLinksSection', () => {
     expect(html).toContain('javascript:alert(1)')
   })
 
+  it('links a Slack address only as the a8r.io chat value', () => {
+    const slack = 'slack://channel?team=T1&id=C1'
+    const { html, hrefs } = render({ 'a8r.io/chat': slack, 'a8r.io/logs': slack, 'link.argocd.argoproj.io/x': slack })
+    expect(hrefs).toEqual(['slack://channel?team=T1&amp;id=C1'])
+    expect(html).toContain('>Slack app<')
+  })
+
+  it.each(['javascript:alert(1)', 'javascript://slack/%0aalert(1)', 'slack:', 'slackx://channel', 'java\nscript:alert(1)'])('keeps the chat value %j as text', value => {
+    expect(render({ 'a8r.io/chat': value }).hrefs).toEqual([])
+  })
+
   it('shows an unsafe Argo CD value as text, without a link', () => {
     const { html, hrefs } = render({ 'link.argocd.argoproj.io/x': 'click me|javascript:alert(1)' })
     expect(hrefs).toEqual([])

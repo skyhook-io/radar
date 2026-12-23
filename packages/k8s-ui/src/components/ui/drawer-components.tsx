@@ -702,6 +702,16 @@ function addressWithoutUserInfo(url: URL): string {
   return shown.href
 }
 
+// Slack's own address for opening a channel in its app.
+function parseSlackUrl(value: string): URL | null {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'slack:' && url.host ? url : null
+  } catch {
+    return null
+  }
+}
+
 export function ExternalLinksSection({ data }: { data: any }) {
   const annotations = data.metadata?.annotations
   if (!annotations) return null
@@ -719,7 +729,7 @@ export function ExternalLinksSection({ data }: { data: any }) {
   for (const [key, label] of Object.entries(A8R_LINK_KEYS)) {
     const val = annotations[key]?.trim()
     if (!val) continue
-    const url = parseHttpUrl(val)
+    const url = parseHttpUrl(val) ?? (key === 'a8r.io/chat' ? parseSlackUrl(val) : null)
     if (url) links.push({ key, title: label, url })
     else textProps.push({ key, label, value: val })
   }
@@ -752,7 +762,7 @@ export function ExternalLinksSection({ data }: { data: any }) {
                     <span className={clsx('group-hover:underline', title ? 'truncate' : 'break-all')}>{title ?? address}</span>
                     <ExternalLink className="w-3 h-3 shrink-0" aria-hidden />
                   </span>{' '}
-                  {title && <span className="break-all text-xs text-theme-text-tertiary">{url.host}</span>}
+                  {title && <span className="break-all text-xs text-theme-text-tertiary">{url.protocol === 'slack:' ? 'Slack app' : url.host}</span>}
                 </a>
               </Tooltip>
             </div>
