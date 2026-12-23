@@ -162,6 +162,12 @@ func (c *certManagerChain) currentRequest(cert *unstructured.Unstructured) (*uns
 	return current[0], chainRead
 }
 
+// hasRequest reports whether the Certificate owns any request, of whatever
+// attempt. Meaningful only once the requests were read.
+func (c *certManagerChain) hasRequest(cert *unstructured.Unstructured) bool {
+	return len(c.ownedBy(configrefs.CertManagerGroup, "certificaterequests", "CertificateRequest", cert).items) > 0
+}
+
 // requestFailed reports whether the request is in one of the states in which
 // cert-manager fails an attempt.
 func requestFailed(req *unstructured.Unstructured) bool {
@@ -213,6 +219,11 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 				Message: fmt.Sprintf("cert-manager is trying to issue this certificate from %s and hasn't finished.%s", ref, gapNote(gap, "CertificateRequests", cert.GetNamespace())),
 				Action:  fmt.Sprintf("Check the Certificate's newest CertificateRequest and %s, or ask someone who can read them.", ref),
 			}, true
+		case issuing.Status == "True" && !c.hasRequest(cert):
+			return issuanceExplanation{
+				Message: "cert-manager hasn't created a request for this certificate yet.",
+				Action:  fmt.Sprintf("Read the events of Certificate %q and the cert-manager controller's logs. A quota or an admission policy can keep cert-manager from creating the CertificateRequest.", cert.GetName()),
+			}, true
 		}
 		return issuanceExplanation{}, false
 	}
@@ -246,6 +257,7 @@ func (c *certManagerChain) explain(cert *unstructured.Unstructured) (issuanceExp
 	orders := c.ownedBy(configrefs.CertManagerACMEGroup, "orders", "Order", req)
 	order := currentOrder(orders.items, ready.Message)
 	if order != nil {
+		out.Attempt = append(out.Attempt, chainRef(order, configrefs.CertManagerACMEGroup, "Order"))
 		// A failed request is over, whatever its Order still waits for.
 		withOrder := out
 		if c.explainOrder(cert, order, ref, &withOrder) && (withOrder.Failed || ready.Reason != "Failed") {
@@ -344,8 +356,6 @@ func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, 
 	if state == "valid" {
 		return false
 	}
-	orderRef := chainRef(order, configrefs.CertManagerACMEGroup, "Order")
-	out.Attempt = append(out.Attempt, orderRef)
 	challenges := c.ownedBy(configrefs.CertManagerACMEGroup, "challenges", "Challenge", order)
 	open := openChallenges(challenges.items)
 	for _, ch := range open {
@@ -375,7 +385,7 @@ func (c *certManagerChain) explainOrder(cert, order *unstructured.Unstructured, 
 		return true
 	}
 	reason, _, _ := unstructured.NestedString(order.Object, "status", "reason")
-	out.Blocker = orderRef
+	out.Blocker = chainRef(order, configrefs.CertManagerACMEGroup, "Order")
 	note := gapNote(challenges.gap, "Challenges", cert.GetNamespace())
 	if state == "ready" || state == "processing" {
 		out.Message = withReport("The domain checks passed, but the certificate authority hasn't issued the certificate yet", reason)

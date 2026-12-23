@@ -3221,8 +3221,10 @@ func TestSymptomNamesSecret(t *testing.T) {
 	}{
 		{`references Secret "foo" which does not exist`, "prod", true},
 		{`MountVolume.SetUp failed: secret "foo" not found`, "prod", true},
-		{`secrets "foo" not found`, "prod", true},                          // plural kubelet path
-		{`couldn't find key tls.crt in Secret prod/foo`, "prod", true},     // namespaced missing-key
+		{`secrets "foo" not found`, "prod", true},                      // plural kubelet path
+		{`couldn't find key tls.crt in Secret prod/foo`, "prod", true}, // namespaced missing-key
+		{`couldn't find key tls.crt in Secret prod/foo-backup`, "prod", false},
+		{`couldn't find key tls.crt in Secret prod/foo-backup, or in Secret prod/foo.`, "prod", true},
 		{`references ConfigMap "foo" which does not exist`, "prod", false}, // same name, wrong kind
 		{`waiting on something else`, "prod", false},
 	}

@@ -280,7 +280,6 @@ func TestCertificateIssueIgnoresOtherAttempts(t *testing.T) {
 		"previous attempt":  func(c *certChain) { c.request("web-1", "1", before, failed) },
 		"other revision":    func(c *certChain) { c.request("web-4", "4", nil, failed) },
 		"no revision":       func(c *certChain) { c.request("web-1", "", nil, failed) },
-		"another owner":     func(c *certChain) { c.request("web-1", "1", nil, failed).SetOwnerReferences(nil) },
 		"another issuer":    func(c *certChain) { c.request("web-1", "1", nil, failed).Object["spec"] = issuerSpec("Issuer") },
 		"ambiguous attempt": func(c *certChain) { c.request("web-1", "1", nil, failed); c.request("web-1b", "1", nil, failed) },
 	} {
@@ -312,6 +311,41 @@ func TestCertificateIssueQuotesTheFailureOverALeftoverRequest(t *testing.T) {
 				t.Fatalf("%+v", got)
 			}
 		})
+	}
+}
+
+func TestCertificateIssueWithoutARequest(t *testing.T) {
+	const want = "hasn't created a request"
+	for name, tc := range map[string]struct {
+		build  func(c *certChain)
+		denied string
+		want   bool
+	}{
+		"none":            {build: func(*certChain) {}, want: true},
+		"another owner's": {build: func(c *certChain) { c.request("web-1", "1", nil).SetOwnerReferences(nil) }, want: true},
+		"several":         {build: func(c *certChain) { c.request("web-1", "1", nil); c.request("web-1b", "1", nil) }},
+		"an older one":    {build: func(c *certChain) { c.request("web-4", "4", nil) }},
+		"unreadable":      {build: func(*certChain) {}, denied: "certificaterequests"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCertChain("True", time.Hour)
+			tc.build(c)
+			got := certificateIssue(t, Compose(c.provider(), certFilters(tc.denied)))
+			if strings.Contains(got.Message, want) != tc.want || strings.Contains(got.Action, `events of Certificate "web"`) != tc.want {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
+func TestCertificateIssueShowsOnAnOrderWithoutItsCertificate(t *testing.T) {
+	c := newCertChain("True", time.Hour)
+	waiting := pendingRequest
+	waiting.message = "Waiting for order-controller to add certificate data to Order shop/web-1-order"
+	c.order(c.request("web-1", "1", nil, approvedRequest, waiting), "valid", "")
+	got := certificateIssue(t, Compose(c.provider(), certFilters()))
+	if !slices.ContainsFunc(got.AffectedRefs, func(r Ref) bool { return r.Kind == "Order" }) || !strings.Contains(got.Message, "add certificate data") {
+		t.Fatalf("%+v", got)
 	}
 }
 
