@@ -113,3 +113,32 @@ func TestHPADiagnosisReadsTheNewestLivePod(t *testing.T) {
 		t.Fatalf("an injected sidecar's request counts: %+v", s)
 	}
 }
+
+func TestHPADiagnosisWaitsForAPodResize(t *testing.T) {
+	yes, one := true, resource.MustParse("1")
+	limits := corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: one}}
+	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "db", Resources: limits}}}
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "db"},
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "db"},
+			MaxReplicas:    4,
+			Metrics: []autoscalingv2.MetricSpec{{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{
+				Name: corev1.ResourceCPU, Target: autoscalingv2.MetricTarget{Type: autoscalingv2.AverageValueMetricType, AverageValue: &one},
+			}}},
+		},
+	}
+	for condition, want := range map[corev1.PodConditionType]bool{corev1.PodResizePending: false, corev1.PodResizeInProgress: false, corev1.PodReady: true} {
+		useTestResourceCache(t, fake.NewClientset(
+			&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "db", UID: "sts"}, Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: spec}}},
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "db-0", OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "db", UID: "sts", Controller: &yes}}},
+				Spec:       spec,
+				Status:     corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: condition, Status: corev1.ConditionTrue}}},
+			},
+		))
+		if s := hpaDiagnosisFor(t.Context(), k8s.GetResourceCache(), hpa).Metrics[0].Sizing; (s != nil) != want {
+			t.Errorf("%s: sizing = %+v", condition, s)
+		}
+	}
+}

@@ -3202,7 +3202,7 @@ func hpaDiagnosisFor(ctx context.Context, cache *k8s.ResourceCache, resource any
 // target's newest live pod, as the controller reads requests from pods, or the
 // target's template when there is none. Both are read from the cache in the
 // HPA's own namespace, which the caller was admitted to. Nil for other target
-// kinds, or when the target isn't cached.
+// kinds, while that pod is being resized, or when the target isn't cached.
 func hpaPodSpec(ctx context.Context, cache *k8s.ResourceCache, hpa *autoscalingv2.HorizontalPodAutoscaler) (*corev1.PodSpec, hpadiag.SpecSource) {
 	target, ok := configrefs.HPAScaleTarget(hpa)
 	if !ok || target.Ref.Group != "apps" || !slices.Contains([]string{"Deployment", "StatefulSet", "ReplicaSet"}, target.Ref.Kind) {
@@ -3219,6 +3219,12 @@ func hpaPodSpec(ctx context.Context, cache *k8s.ResourceCache, hpa *autoscalingv
 		}
 	}
 	if newest != nil {
+		for _, c := range newest.Status.Conditions {
+			if (c.Type == corev1.PodResizePending || c.Type == corev1.PodResizeInProgress) && c.Status == corev1.ConditionTrue {
+				// The spec already has the new limit; the container may still run with the old one.
+				return nil, ""
+			}
+		}
 		return &newest.Spec, hpadiag.SpecFromPod
 	}
 	if kind == "ReplicaSet" {
