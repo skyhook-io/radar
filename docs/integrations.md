@@ -689,6 +689,7 @@ TLS references resolve local Secret names and delegated `namespace/name` names c
 - It needs `get` on the Certificate and `update` on `certificates/status`, which cert-manager's default roles give to `edit` and `admin`. Without them there is no button.
 - Radar says "Renewal requested" while cert-manager works. Whether it worked shows in the Certificate's own status: a new revision and new dates, or a failed attempt and its reason.
 - The button is disabled while cert-manager is already issuing. A renewal does nothing until that attempt ends, and Radar can't cancel one. If the attempt doesn't end, look at the Certificate's newest CertificateRequest. While the current certificate still works, there may be no Issue about it.
+- If an approval policy denied the last request, delete that CertificateRequest before you renew. Otherwise the renewal can fail on the old denial.
 - It is off on a [shared Radar without sign-in](authentication.md#without-authentication).
 - With `rotationPolicy` unset, cert-manager older than 1.18 keeps the private key. The dialog warns only when the policy is set to `Never`.
 

@@ -122,6 +122,24 @@ tests:
   # Document order without rbac.namespaces: 0 cluster role, 1 its binding,
   # 2 read, 3 its binding, then one ClusterRole per capability: 4 operate,
   # 5 edit, 6 shell, 7 secrets, 8 helm, 9 nodes, 10 node-debug.
+  - it: reads the issuers a certificate renewal warns about
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: ["cert-manager.io"]
+            resources: ["clusterissuers"]
+            verbs: ["impersonate-on:user-info:get"]
+      - documentIndex: 2
+        contains:
+          path: rules
+          content:
+            apiGroups: ["cert-manager.io"]
+            resources: ["issuers"]
+            verbs: ["impersonate-on:user-info:get"]
+
   - it: read lists logs but no Secrets, terminal, proxy or wildcard
     template: templates/clusterrole-impersonation.yaml
     asserts:
