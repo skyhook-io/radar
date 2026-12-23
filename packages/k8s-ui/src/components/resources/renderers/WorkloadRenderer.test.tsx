@@ -178,9 +178,9 @@ describe('WorkloadRenderer', () => {
     const volumeClaimTemplates = [{ metadata: { name: 'data' } }]
 
     const scaled = strategy({ volumeClaimTemplates, persistentVolumeClaimRetentionPolicy: { whenScaled: 'Delete', whenDeleted: 'Retain' } })
-    expect(scaled).toContain('PVC Policy on Scale-down Delete those from claim templates')
+    expect(scaled).toContain('PVC Policy on Scale-down Delete template claims of removed pods')
     expect(scaled).toContain('PVC Policy on Delete Retain')
-    expect(strategy({ volumeClaimTemplates, persistentVolumeClaimRetentionPolicy: { whenDeleted: 'Delete' } })).toContain('PVC Policy on Delete Delete those from claim templates')
+    expect(strategy({ volumeClaimTemplates, persistentVolumeClaimRetentionPolicy: { whenDeleted: 'Delete' } })).toContain('PVC Policy on Delete Delete template claims')
     expect(strategy({ volumeClaimTemplates })).toContain('PVC Policy on Scale-down Retain')
     expect(strategy({})).not.toContain('PVC Policy')
   })

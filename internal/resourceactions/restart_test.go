@@ -186,7 +186,10 @@ func TestRestartDigestInputsAcrossWorkloadKinds(t *testing.T) {
 			},
 		}}
 	}
+	stsFrom5 := sts("21", 3, "pg:16", "1")
+	_ = unstructured.SetNestedField(stsFrom5.Object, int64(5), "spec", "ordinals", "start")
 	assertDigest(t, "apps/StatefulSet/restart", sts("20", 3, "pg:16", "1"), sts("21", 3, "pg:16", "1"), map[string]*unstructured.Unstructured{
+		"ordinals.start": stsFrom5,
 		"replicas":       sts("21", 5, "pg:16", "1"),
 		"image":          sts("21", 3, "pg:17", "1"),
 		"updateStrategy": sts("21", 3, "pg:16", "2"),

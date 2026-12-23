@@ -160,7 +160,9 @@ export function describeImageUpdateBehavior(
       return 'This controller uses OnDelete. Existing Pods keep running until they are deleted.'
     case 'partitioned': {
       const partition = behavior.partition ?? 0
-      return `This StatefulSet has an update partition: ${partitionReach(partition, (behavior.firstUpdatedOrdinal ?? partition) - partition)}.`
+      return behavior.firstUpdatedOrdinal === undefined
+        ? `This StatefulSet has an update partition of ${partition}, so not all of its pods are updated.`
+        : `This StatefulSet has an update partition: ${partitionReach(partition, behavior.firstUpdatedOrdinal - partition)}.`
     }
     case 'canary':
       return behavior.gated

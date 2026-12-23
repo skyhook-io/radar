@@ -473,8 +473,8 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
               {spec.ordinals?.start > 0 && <Property label="First Pod Number" value={spec.ordinals.start} />}
               {spec.volumeClaimTemplates?.length > 0 && (
                 <>
-                  <Property label="PVC Policy on Scale-down" value={spec.persistentVolumeClaimRetentionPolicy?.whenScaled === 'Delete' ? 'Delete those from claim templates' : 'Retain'} />
-                  <Property label="PVC Policy on Delete" value={spec.persistentVolumeClaimRetentionPolicy?.whenDeleted === 'Delete' ? 'Delete those from claim templates' : 'Retain'} />
+                  <Property label="PVC Policy on Scale-down" value={spec.persistentVolumeClaimRetentionPolicy?.whenScaled === 'Delete' ? 'Delete template claims of removed pods' : 'Retain'} />
+                  <Property label="PVC Policy on Delete" value={spec.persistentVolumeClaimRetentionPolicy?.whenDeleted === 'Delete' ? 'Delete template claims' : 'Retain'} />
                 </>
               )}
             </>

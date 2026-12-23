@@ -63,6 +63,9 @@ describe('describeImageUpdateBehavior', () => {
     )
     expect(
       describeImageUpdateBehavior({ type: 'partitioned', partition: 3 }),
+    ).toContain('an update partition of 3, so not all of its pods are updated')
+    expect(
+      describeImageUpdateBehavior({ type: 'partitioned', partition: 3, firstUpdatedOrdinal: 3 }),
     ).toContain('only pods numbered 3 and up are updated.')
     expect(
       describeImageUpdateBehavior({ type: 'partitioned', partition: 3, firstUpdatedOrdinal: 8 }),
