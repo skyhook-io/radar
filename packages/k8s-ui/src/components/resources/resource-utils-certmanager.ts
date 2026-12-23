@@ -20,6 +20,15 @@ export function isFirstCertificateIssuance(cert: any): boolean {
     && Date.now() - Date.parse(issuing?.lastTransitionTime || ready.lastTransitionTime) < FIRST_ISSUANCE_GRACE_MS
 }
 
+export function isCertificateIssuing(cert: any): boolean {
+  return !!cert?.status?.conditions?.some((c: any) => c.type === 'Issuing' && c.status === 'True')
+}
+
+// cmctl renew writes the same reason, so this also covers a renewal asked for there.
+export function isCertificateRenewalRequested(cert: any): boolean {
+  return !!cert?.status?.conditions?.some((c: any) => c.type === 'Issuing' && c.status === 'True' && c.reason === 'ManuallyTriggered')
+}
+
 export function getCertificateStatus(cert: any): StatusBadge {
   const conditions = cert.status?.conditions || []
   const readyCond = conditions.find((c: any) => c.type === 'Ready')
