@@ -4,7 +4,7 @@ import { useVeleroWorkspace } from '../../api/velero'
 import { VeleroLocations } from './VeleroLocations'
 import { VeleroSchedules } from './VeleroSchedules'
 import { VeleroBackups, VeleroRestores } from './VeleroRunLists'
-import { VELERO_BACKUP_KIND, VELERO_RESTORE_KIND } from './routes'
+import { VELERO_BACKUP_KIND, VELERO_RESTORE_KIND, VELERO_SCHEDULE_KIND } from './routes'
 import { VeleroScreenGate, useVeleroInstallation, type VeleroScreenProps } from './shared'
 
 /**
@@ -33,7 +33,7 @@ function veleroKindList(Screen: ComponentType<VeleroScreenProps>, kind?: HostKin
   }
 }
 
-export const VeleroSchedulesKindList = veleroKindList(VeleroSchedules)
+export const VeleroSchedulesKindList = veleroKindList(VeleroSchedules, VELERO_SCHEDULE_KIND)
 export const VeleroLocationsKindList = veleroKindList(VeleroLocations)
 export const VeleroBackupsKindList = veleroKindList(VeleroBackups, VELERO_BACKUP_KIND)
 export const VeleroRestoresKindList = veleroKindList(VeleroRestores, VELERO_RESTORE_KIND)
