@@ -24,7 +24,7 @@ type SpecSource string
 const (
 	// SpecFromPod: the scale target's newest live pod, admission changes included.
 	SpecFromPod SpecSource = "pod"
-	// SpecFromTemplate: the scale target's pod template, when no live pod could be read.
+	// SpecFromTemplate: the scale target's pod template, when it has no live pod.
 	SpecFromTemplate SpecSource = "template"
 )
 
@@ -42,15 +42,15 @@ type MetricSizing struct {
 	RequestPartial bool   `json:"requestPartial,omitempty"`
 	Limit          string `json:"limit,omitempty"`
 	LimitPartial   bool   `json:"limitPartial,omitempty"`
-	// TargetAmount is the target as a quantity, rounded for display: the
-	// AverageValue, or the Utilization percentage of Request. Empty when there
-	// is no request to take a percentage of.
+	// TargetAmount is the target as a quantity: the AverageValue, or the
+	// Utilization percentage of Request, rounded as shareOf describes. Empty
+	// when there is no request to take a percentage of.
 	TargetAmount string `json:"targetAmount,omitempty"`
 	// RequestMultiple is the target over Request, rounded to two decimals. Zero
 	// when either is unknown.
 	RequestMultiple float64 `json:"requestMultiple,omitempty"`
-	// TargetAtOrAboveLimit compares the exact amounts, not the rounded text.
-	// False also when Limit is empty.
+	// TargetAtOrAboveLimit compares TargetAmount with Limit. False also when
+	// Limit is empty.
 	TargetAtOrAboveLimit bool `json:"targetAtOrAboveLimit,omitempty"`
 }
 

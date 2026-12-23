@@ -1122,7 +1122,7 @@ export interface HPAMetricSummary {
 
 /** One pod's effective requests and limits. Per pod for a Resource metric, for `container` alone for a ContainerResource metric. */
 export interface HPAMetricSizing {
-  /** The scale target's newest live pod, or its pod template when no live pod could be read. */
+  /** The scale target's newest live pod, or its pod template when it has no live pod. */
   source: 'pod' | 'template'
   container?: string
   /** Absent when nothing sets a request, or when only some containers do and the total is unknown (requestPartial). Same for limit. */
@@ -1130,7 +1130,7 @@ export interface HPAMetricSizing {
   requestPartial?: boolean
   limit?: string
   limitPartial?: boolean
-  /** Rounded for display. Absent when a percentage target has no request to apply to. */
+  /** A percentage target is rounded. Absent when it has no request to apply to. */
   targetAmount?: string
   requestMultiple?: number
   /** Absent also when the limit is unknown. */
