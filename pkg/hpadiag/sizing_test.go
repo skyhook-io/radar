@@ -219,9 +219,7 @@ func TestAnalyzeWithPodSpecPodLevelDefaults(t *testing.T) {
 		{"request falls back to what containers request", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", ""), container("log", "", "")}, Resources: podLimit("1")}, "200m", "1"},
 		{"the largest init container counts", &corev1.PodSpec{InitContainers: []corev1.Container{container("init", "500m", "")}, Containers: []corev1.Container{container("app", "200m", "")}, Resources: podLimit("1")}, "500m", "1"},
 		{"a pod limit on another resource still counts init containers", &corev1.PodSpec{InitContainers: []corev1.Container{container("init", "500m", "1")}, Containers: []corev1.Container{container("app", "200m", "1")}, Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}}, "500m", "1"},
-		{"a pod request for another resource counts what containers request", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", "1"), {Name: "log"}}, Resources: memoryRequest}, "200m", ""},
-		{"and the largest init container", &corev1.PodSpec{InitContainers: []corev1.Container{container("init", "500m", "")}, Containers: []corev1.Container{container("app", "200m", "1")}, Resources: memoryRequest}, "500m", "1"},
-		{"the runtime's overhead counts", &corev1.PodSpec{Overhead: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}, Containers: []corev1.Container{container("app", "200m", "")}, Resources: podLimit("1")}, "250m", "1"},
+		{"a pod request for another resource leaves what containers request", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", "1")}, Resources: memoryRequest}, "200m", "1"},
 		{"lower container limits still cap", &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "500m")}, Resources: podLimit("2")}, "100m", "500m"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -230,5 +228,24 @@ func TestAnalyzeWithPodSpecPodLevelDefaults(t *testing.T) {
 				t.Fatalf("sizing = %+v", got)
 			}
 		})
+	}
+}
+
+func TestAnalyzeWithPodSpecSkipsRequestsKubernetesVersionsDisagreeOn(t *testing.T) {
+	memory := &corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}
+	cpu := &corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}}
+	app := container("app", "200m", "1")
+	for name, pod := range map[string]*corev1.PodSpec{
+		"runtime overhead on a pod-level request":          {Overhead: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}, Containers: []corev1.Container{app}, Resources: cpu},
+		"an init container above the containers":           {InitContainers: []corev1.Container{container("init", "500m", "")}, Containers: []corev1.Container{app}, Resources: memory},
+		"a container without a request beside one with it": {Containers: []corev1.Container{app, {Name: "log"}}, Resources: memory},
+	} {
+		if got := sized(cpuHPA(averageValue("2")), pod); got.Metrics[0].Sizing != nil || got.hasReason(ReasonTargetAtOrAboveLimit) {
+			t.Errorf("%s: sizing = %+v", name, got.Metrics[0].Sizing)
+		}
+	}
+	overheadOnly := &corev1.PodSpec{Overhead: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}, Containers: []corev1.Container{app}}
+	if got := sized(cpuHPA(averageValue("2")), overheadOnly).Metrics[0].Sizing; got == nil || got.Request != "200m" {
+		t.Errorf("without pod-level resources no version counts overhead: %+v", got)
 	}
 }

@@ -172,10 +172,10 @@ type resourceSums struct {
 
 // sumResources is the request and limit of one container, or their totals over
 // the pod's containers and sidecars, as the HPA controller adds up requests,
-// with pod-level resources applied. Not ok when the spec has no such container
-// or an amount too large to add up.
+// with pod-level resources applied. Not ok when the spec has no such container,
+// an amount too large to add up, or a request Kubernetes versions disagree on.
 func sumResources(spec *corev1.PodSpec, name corev1.ResourceName, container string) (s resourceSums, ok bool) {
-	lists := []corev1.ResourceList{spec.Overhead}
+	lists := []corev1.ResourceList{}
 	if spec.Resources != nil {
 		lists = append(lists, spec.Resources.Requests, spec.Resources.Limits)
 	}
@@ -220,10 +220,11 @@ func sumResources(spec *corev1.PodSpec, name corev1.ResourceName, container stri
 	}
 
 	podLimit := spec.Resources.Limits[name]
-	s.request, s.requestPartial = podLevelRequest(spec, name), false
-	if s.request == nil && !podLimit.IsZero() {
-		s.request = &podLimit
+	podRequest, ok := podLevelRequest(spec, name, s.request)
+	if !ok {
+		return resourceSums{}, false
 	}
+	s.request, s.requestPartial = podRequest, false
 	// Containers stay capped by their own limits, so the lower cap applies.
 	if !podLimit.IsZero() && (s.limit == nil || podLimit.Cmp(*s.limit) < 0) {
 		s.limit, s.limitPartial = &podLimit, false
@@ -232,22 +233,38 @@ func sumResources(spec *corev1.PodSpec, name corev1.ResourceName, container stri
 }
 
 // podLevelRequest is the request the HPA controller reads from a pod that sets
-// any pod-level resources: the pod-level one, or else what the containers
-// request together, init containers included, plus the runtime's overhead. Nil
-// when none requests any.
-func podLevelRequest(spec *corev1.PodSpec, name corev1.ResourceName) *resource.Quantity {
+// pod-level resources, given what its containers and sidecars request together.
+// Not ok when that depends on the Kubernetes version. 1.34 to 1.37 add the
+// runtime's overhead, and count init containers when the pod-level request is
+// only for another resource; Kubernetes after 1.37 does neither.
+func podLevelRequest(spec *corev1.PodSpec, name corev1.ResourceName, containers *resource.Quantity) (request *resource.Quantity, ok bool) {
 	pod := &corev1.Pod{Spec: *spec.DeepCopy()}
-	for _, containers := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
-		for i := range containers {
-			request, ok := rightsizing.EffectiveContainerRequests(containers[i].Resources)[name]
-			containers[i].Resources.Requests = nil
+	for _, list := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
+		for i := range list {
+			q, ok := rightsizing.EffectiveContainerRequests(list[i].Resources)[name]
+			list[i].Resources.Requests = nil
 			if ok {
-				containers[i].Resources.Requests = corev1.ResourceList{name: request}
+				list[i].Resources.Requests = corev1.ResourceList{name: q}
 			}
 		}
 	}
-	if q, ok := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})[name]; ok {
-		return &q
+	if q, ok := resourcehelper.AggregateContainerRequests(pod, resourcehelper.PodResourcesOptions{})[name]; ok {
+		request = &q
 	}
-	return nil
+	podRequest, set := spec.Resources.Requests[name]
+	podLimit := spec.Resources.Limits[name]
+	switch {
+	case set:
+		request = &podRequest
+	case len(spec.Resources.Limits) == 0:
+		if (request == nil) != (containers == nil) || request != nil && request.Cmp(*containers) != 0 {
+			return nil, false
+		}
+	case request == nil && !podLimit.IsZero():
+		// With a pod-level limit, the API server fills in the pod-level request:
+		// what the containers request, or else the limit.
+		request = &podLimit
+	}
+	overhead := spec.Overhead[name]
+	return request, overhead.IsZero()
 }
