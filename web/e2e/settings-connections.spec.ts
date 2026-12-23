@@ -1766,8 +1766,9 @@ test('Overview links to the per-cluster settings list at the end of Connection',
     binding: 'old', integration: 'metrics', context: 'old-cluster', source: '/test/old', inFileName: 'old-cluster', availability: 'removed', revision: 'old-revision' })
   const dialog = await openSettings(page, 'Overview')
   await dialog.getByRole('button', { name: 'Configuration files', exact: true }).click()
-  // Playwright scrolls the clipped panel to reach a button inside it. While the
-  // panel is still growing, that button moves between mouse down and mouse up.
+  // Playwright scrolls the clipped panel to reach the button, after its own check
+  // that the button is still. As the panel grows that scroll shrinks, so the
+  // button can move between mouse down and mouse up.
   await motionFinished(dialog)
   await dialog.getByRole('button', { name: 'Review integration settings by cluster', exact: true }).click()
   const heading = dialog.getByRole('heading', { name: 'Integration settings by cluster', exact: true })
