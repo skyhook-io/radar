@@ -5917,7 +5917,7 @@ func extractNodeStatus(node corev1.Node) HealthStatus {
 
 // extractKedaScaledObjectStatus reads the pause state and conditions of a KEDA ScaledObject
 func extractKedaScaledObjectStatus(so unstructured.Unstructured) HealthStatus {
-	if v, ok := health.KEDAPauseVerdict(&so); ok {
+	if v, ok := health.KEDAScalerVerdict(&so); ok {
 		return healthLevelToStatus(v.Level)
 	}
 
@@ -5926,25 +5926,18 @@ func extractKedaScaledObjectStatus(so unstructured.Unstructured) HealthStatus {
 		return StatusUnknown
 	}
 
-	var activeCond, readyCond, fallbackCond map[string]any
+	var activeCond, readyCond map[string]any
 	for _, c := range conditions {
 		cond, ok := c.(map[string]any)
 		if !ok {
 			continue
 		}
 		switch cond["type"] {
-		case "Fallback":
-			fallbackCond = cond
 		case "Ready":
 			readyCond = cond
 		case "Active":
 			activeCond = cond
 		}
-	}
-
-	// Fallback active means triggers are failing
-	if fallbackCond != nil && fallbackCond["status"] == "True" {
-		return StatusUnhealthy
 	}
 
 	// Ready=False means ScaledObject is not operational
@@ -5973,7 +5966,7 @@ func extractKedaScaledObjectStatus(so unstructured.Unstructured) HealthStatus {
 
 // extractKedaScaledJobStatus reads the pause state and conditions of a KEDA ScaledJob
 func extractKedaScaledJobStatus(sj unstructured.Unstructured) HealthStatus {
-	if v, ok := health.KEDAPauseVerdict(&sj); ok {
+	if v, ok := health.KEDAScalerVerdict(&sj); ok {
 		return healthLevelToStatus(v.Level)
 	}
 

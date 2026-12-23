@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { getKedaPause, getKedaPauseStatus, getScaledJobStatus, getScaledObjectStatus, kedaConditionTone } from './resource-utils-keda'
+import { getKedaPause, getKedaScalerStatus, getScaledJobStatus, getScaledObjectStatus, kedaConditionTone } from './resource-utils-keda'
 import { getCellFilterValue } from './resource-utils'
 import { KedaPauseNotice } from './renderers/KedaPauseNotice'
 import { KedaScaledJobRenderer } from './renderers/KedaScaledJobRenderer'
@@ -37,19 +37,18 @@ const notice = (data: any) => renderToStaticMarkup(<KedaPauseNotice data={data} 
 describe('KEDA pause state across surfaces', () => {
   for (const vector of vectors) it(vector.name, () => {
     expect(getKedaPause(vector.object)).toEqual({ ...NO_PAUSE, ...vector.pause })
-    expect(getKedaPauseStatus(vector.object)?.text ?? '').toBe(vector.text)
+    expect(getKedaScalerStatus(vector.object)?.text ?? '').toBe(vector.text)
     if (!vector.text) return
     const plural = vector.object.kind === 'ScaledJob' ? 'scaledjobs' : 'scaledobjects'
     const status = vector.object.kind === 'ScaledJob' ? getScaledJobStatus : getScaledObjectStatus
-    expect(status(vector.object)).toMatchObject({ text: vector.text, level: 'neutral' })
-    expect(getResourceStatus(plural, vector.object)).toMatchObject({ text: vector.text, level: 'neutral' })
+    expect(status(vector.object)).toMatchObject({ text: vector.text, level: vector.level })
+    expect(getResourceStatus(plural, vector.object)).toMatchObject({ text: vector.text, level: vector.level })
     expect(getCellFilterValue(vector.object, 'status', plural)).toBe(vector.text)
   })
 
   it('leaves unpaused scalers to their own conditions', () => {
     expect(getScaledObjectStatus(scaler({}, RUNNING)).text).toBe('Active')
     expect(getScaledObjectStatus(scaler({}, { ...RUNNING, Active: 'False' })).text).toBe('Idle')
-    expect(getScaledObjectStatus(scaler({ 'paused-scale-in': 'true' }, { ...PAUSED, Fallback: 'True' })).text).toBe('Fallback')
     expect(getScaledObjectStatus(scaler({ paused: 'true' }, { ...PAUSED, Ready: 'False' })).level).toBe('unhealthy')
   })
 })
@@ -81,9 +80,9 @@ describe('KEDA conditions', () => {
 
 describe('KEDA pause notice', () => {
   it.each([
-    ['kept', scaler({ paused: 'true' }, PAUSED), 'Autoscaling paused<', 'has deleted its HPA'],
+    ['kept', scaler({ paused: 'true' }, PAUSED), 'Autoscaling paused<', 'The replica count stays as it is'],
     ['held', scaler({ 'paused-replicas': '3' }, PAUSED, { count: 3 }), 'Autoscaling paused at 3 replicas', 'whatever the load'],
-    ['held at 0', scaler({ 'paused-replicas': '0' }, PAUSED, { count: 0 }), 'Autoscaling paused at 0 replicas', 'No Pods run'],
+    ['held at 0', scaler({ 'paused-replicas': '0' }, PAUSED, { count: 0 }), 'Autoscaling paused at 0 replicas', 'KEDA scaled this workload to 0'],
     ['not confirmed', scaler({ paused: 'true' }, RUNNING), 'Pause requested<', 'may still be scaling'],
     ['new count not confirmed', scaler({ 'paused-replicas': '5' }, PAUSED, { count: 3 }), 'Pause requested at 5 replicas', "hasn't confirmed this replica count"],
     ['unreadable count', scaler({ 'paused-replicas': 'three' }, { ...PAUSED, Ready: 'False' }), "KEDA can't read the paused replica count", "KEDA doesn't scale the workload while it is set."],
@@ -111,11 +110,13 @@ describe('Generated HPA', () => {
   const html = (data: any) => renderToStaticMarkup(<KedaScaledObjectRenderer data={data} />)
   const hpaName = 'keda-hpa-worker'
 
-  it("says when KEDA has deleted the HPA it still names", () => {
-    expect(html(scaler({ paused: 'true' }, PAUSED, { hpaName }))).toContain('keda-hpa-worker (deleted while paused)')
-    expect(html(scaler({ 'paused-replicas': '3' }, PAUSED, { hpaName, count: 3 }))).toContain('(may be deleted while paused)')
-    expect(html(scaler({ paused: 'true' }, { ...PAUSED, Ready: 'False' }, { hpaName }))).toContain('(may be deleted while paused)')
-    expect(html(scaler({}, PAUSED, { hpaName }))).toContain('(may not be recreated yet)')
+  it('does not link to an HPA that a pause may have deleted', () => {
+    for (const data of [
+      scaler({ paused: 'true' }, PAUSED, { hpaName }),
+      scaler({ 'paused-replicas': '3' }, PAUSED, { hpaName, count: 3 }),
+      scaler({ paused: 'true' }, { ...PAUSED, Ready: 'False' }, { hpaName }),
+      scaler({}, PAUSED, { hpaName }),
+    ]) expect(html(data)).toContain('keda-hpa-worker (may be deleted while paused)')
   })
 
   it('keeps the plain name while the HPA still works', () => {

@@ -9,7 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func TestKEDAPauseSummaryContract(t *testing.T) {
+func TestKEDAScalerSummaryContract(t *testing.T) {
 	raw, err := os.ReadFile("../../health/testdata/keda.json")
 	if err != nil {
 		t.Fatal(err)

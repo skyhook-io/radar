@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func TestKEDAPauseAgentHealthContract(t *testing.T) {
+func TestKEDAScalerAgentHealthContract(t *testing.T) {
 	raw, err := os.ReadFile("../health/testdata/keda.json")
 	if err != nil {
 		t.Fatal(err)
@@ -16,15 +16,16 @@ func TestKEDAPauseAgentHealthContract(t *testing.T) {
 	var cases []struct {
 		Name   string
 		Object unstructured.Unstructured
-		Text   string
+		Level  string
 	}
 	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			if got, want := unstructuredHealth(&tc.Object), tc.Text != ""; (got == "neutral") != want {
-				t.Fatalf("health = %q, want neutral = %v", got, want)
+			got := unstructuredHealth(&tc.Object)
+			if tc.Level == "" && got == "neutral" || tc.Level != "" && got != tc.Level {
+				t.Fatalf("health = %q, want %q", got, tc.Level)
 			}
 		})
 	}

@@ -190,7 +190,7 @@ func unstructuredHealth(u *unstructured.Unstructured) string {
 	if u.GroupVersionKind().Group == "flagger.app" && u.GetKind() == "MetricTemplate" {
 		return "neutral"
 	}
-	if v, ok := health.KEDAPauseVerdict(u); ok {
+	if v, ok := health.KEDAScalerVerdict(u); ok {
 		return levelToString(v.Level)
 	}
 	conditions, found, _ := unstructured.NestedSlice(u.Object, "status", "conditions")

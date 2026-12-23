@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/pkg/health"
 )
 
-func TestKEDAPauseTopologyContract(t *testing.T) {
+func TestKEDAScalerTopologyContract(t *testing.T) {
 	raw, err := os.ReadFile("../health/testdata/keda.json")
 	if err != nil {
 		t.Fatal(err)
@@ -16,7 +18,7 @@ func TestKEDAPauseTopologyContract(t *testing.T) {
 	var cases []struct {
 		Name   string
 		Object unstructured.Unstructured
-		Text   string
+		Level  health.Level
 	}
 	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatal(err)
@@ -28,9 +30,15 @@ func TestKEDAPauseTopologyContract(t *testing.T) {
 				extract = extractKedaScaledJobStatus
 			}
 			got := extract(tc.Object)
-			// An idle scaler is neutral too, without being paused.
-			if want := tc.Text != "" || tc.Name == "idle"; (got == StatusNeutral) != want {
-				t.Fatalf("status = %s, want neutral = %v", got, want)
+			if tc.Level == "" {
+				// An idle scaler is neutral too, without being paused.
+				if got == StatusNeutral && tc.Name != "idle" {
+					t.Fatal("status is neutral without a pause")
+				}
+				return
+			}
+			if want := healthLevelToStatus(tc.Level); got != want {
+				t.Fatalf("status = %s, want %s", got, want)
 			}
 		})
 	}

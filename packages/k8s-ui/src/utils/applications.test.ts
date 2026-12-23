@@ -243,6 +243,12 @@ describe('batchActivityForApp', () => {
     expect(activity[1]).toMatchObject({ tone: 'sky', label: '1 active run', activeRuns: 1 })
     expect(activity[3]).toMatchObject({ tone: 'muted', label: 'Latest run succeeded', retainedRuns: 2 })
   })
+
+  it('names a paused ScaledJob without calling it a schedule', () => {
+    const paused = app([workload('ScaledJob', 'queue-worker', { suspended: true, retainedRuns: 1, latestRunPhase: 'Succeeded' })])
+    expect(batchActivityForApp(paused)[0]).toMatchObject({ tone: 'sky', label: 'Scaling paused' })
+    expect(batchSignalForApp(paused)).toMatchObject({ tone: 'sky', label: 'scaling paused' })
+  })
 })
 
 // Position-preserving env switch: exact match, stem fallback (suffix, prefix,

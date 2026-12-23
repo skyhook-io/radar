@@ -1156,12 +1156,12 @@ func summarizeKedaScaledObject(obj *unstructured.Unstructured) *ResourceSummary 
 }
 
 func kedaScalerStatus(obj *unstructured.Unstructured) string {
-	verdict, paused := health.KEDAPauseVerdict(obj)
-	if !paused {
+	verdict, ok := health.KEDAScalerVerdict(obj)
+	if !ok {
 		return extractReadyCondition(obj)
 	}
 	held := health.KEDAPauseOf(obj).Replicas
-	if held == nil {
+	if held == nil || verdict.Level != health.LevelNeutral {
 		return verdict.Reason
 	}
 	if *held == 1 {

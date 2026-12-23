@@ -1362,7 +1362,7 @@ function batchSignalForWorkload(workload: AppWorkload): BatchSignal | null {
   if (batch.suspended) {
     return {
       tone: "sky",
-      label: "schedule suspended",
+      label: workload.kind === "ScaledJob" ? "scaling paused" : "schedule suspended",
       detail: `${name} will not create new runs until resumed.`,
       workload,
     };
@@ -1656,7 +1656,7 @@ function batchActivityForWorkload(
       workload,
       tone: "sky",
       rank: 30,
-      label: "Schedule suspended",
+      label: workload.kind === "ScaledJob" ? "Scaling paused" : "Schedule suspended",
       detail: `${name} will not create new runs until resumed.`,
       latestRunName: batch.latestRunName,
       latestRunPhase: latestPhase,

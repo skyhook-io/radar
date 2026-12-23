@@ -71,13 +71,13 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
     if (held === undefined) {
       return {
         title: 'Autoscaling paused',
-        message: `KEDA isn't scaling this workload and has deleted its HPA. The replica count stays as it is, even at 0, while the ${KEDA_PAUSED_ANNOTATION} annotation is set.`,
+        message: `KEDA isn't scaling this workload. The replica count stays as it is, even at 0, while the ${KEDA_PAUSED_ANNOTATION} annotation is set.`,
       }
     }
     return {
       title: `Autoscaling paused ${atReplicas(held)}`,
       message: held === 0
-        ? `No Pods run, and triggers can't start any while the ${KEDA_PAUSED_REPLICAS_ANNOTATION} annotation is set.`
+        ? `KEDA scaled this workload to 0, and triggers can't start Pods while the ${KEDA_PAUSED_REPLICAS_ANNOTATION} annotation is set.`
         : `KEDA isn't scaling this workload, whatever the load, while the ${KEDA_PAUSED_REPLICAS_ANNOTATION} annotation is set.`,
     }
   }
@@ -104,7 +104,7 @@ export function KedaPauseNotice({ data, className }: { data: any; className?: st
   const notice = data?.kind === 'ScaledJob' ? scaledJobNotice(pause) : scaledObjectNotice(data, pause)
   if (!notice) return null
   if (kedaCheckFailed(data) && !pause.replicasUnreadable) {
-    notice.message = `KEDA's last check failed, so this may not be in effect. The Ready condition says why.`
+    notice.message = "KEDA's last check failed, so this may not be in effect."
   }
   return (
     <AlertBanner

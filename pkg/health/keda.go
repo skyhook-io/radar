@@ -39,17 +39,13 @@ type KEDAPause struct {
 // for anything but a keda.sh ScaledObject or ScaledJob.
 func KEDAPauseOf(u *unstructured.Unstructured) KEDAPause {
 	var p KEDAPause
-	if u == nil || u.GroupVersionKind().Group != "keda.sh" {
-		return p
-	}
-	kind := u.GetKind()
-	if kind != "ScaledObject" && kind != "ScaledJob" {
+	if !isKEDAScaler(u) {
 		return p
 	}
 
 	annotations := u.GetAnnotations()
 	p.Full = kedaBoolAnnotation(annotations, KEDAPausedAnnotation)
-	if kind == "ScaledObject" {
+	if u.GetKind() == "ScaledObject" {
 		// The key alone pauses, whatever its value, and wins over paused: "false".
 		if raw, ok := annotations[KEDAPausedReplicasAnnotation]; ok {
 			p.Full = true
@@ -79,23 +75,30 @@ func KEDAPauseOf(u *unstructured.Unstructured) KEDAPause {
 	return p
 }
 
-// KEDAPauseVerdict returns the pause state to show, or false when the object's
-// own conditions should decide. A failed check outranks any pause, and an
-// active fallback outranks a one-way pause.
-func KEDAPauseVerdict(u *unstructured.Unstructured) (Verdict, bool) {
+// KEDAScalerVerdict returns the pause or fallback state to show, or false when
+// Ready and Active should decide. A failed check outranks any pause. An active
+// fallback outranks everything but a full pause, which leaves the condition at
+// its last value.
+func KEDAScalerVerdict(u *unstructured.Unstructured) (Verdict, bool) {
+	if !isKEDAScaler(u) {
+		return Verdict{}, false
+	}
 	p := KEDAPauseOf(u)
+	failed := kedaConditionStatus(u, "Ready") == "False"
 	reason := ""
 	switch {
-	case p == (KEDAPause{}) || kedaConditionStatus(u, "Ready") == "False":
-		return Verdict{}, false
-	case p.Full && p.Reported:
+	case p.Full && !failed && p.Reported:
 		reason = "Paused"
-	case p.Full:
+	case p.Full && !failed:
 		reason = "Pause requested"
 	case kedaConditionStatus(u, "Fallback") == "True":
+		return Verdict{Level: LevelUnhealthy, Reason: "Fallback"}, true
+	case failed:
 		return Verdict{}, false
 	case p.ResumeRequested:
 		reason = "Resume requested"
+	case !p.ScaleIn && !p.ScaleOut:
+		return Verdict{}, false
 	case !p.Reported:
 		reason = "Pause requested"
 	case p.ScaleIn && p.ScaleOut:
@@ -106,6 +109,10 @@ func KEDAPauseVerdict(u *unstructured.Unstructured) (Verdict, bool) {
 		reason = "Scale-out paused"
 	}
 	return Verdict{Level: LevelNeutral, Reason: reason}, true
+}
+
+func isKEDAScaler(u *unstructured.Unstructured) bool {
+	return u != nil && u.GroupVersionKind().Group == "keda.sh" && (u.GetKind() == "ScaledObject" || u.GetKind() == "ScaledJob")
 }
 
 // kedaBoolAnnotation reads a value KEDA can't parse as true.

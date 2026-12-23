@@ -2,7 +2,7 @@
 
 import type { StatusBadge } from './resource-utils'
 import { healthColors } from './resource-utils'
-import { isApiGroup } from './resource-utils-cnpg'
+import { isApiGroup } from './resource-primitives'
 import type { ConditionTone } from '../ui/drawer-components'
 
 // ============================================================================
@@ -84,19 +84,20 @@ export function getKedaPause(resource: any): KedaPause {
 }
 
 /**
- * The pause state to show, or null when the object's own conditions should
- * decide. A failed check outranks any pause, and an active fallback outranks a
- * one-way pause.
+ * The pause or fallback state to show, or null when Ready and Active should
+ * decide. A failed check outranks any pause. An active fallback outranks
+ * everything but a full pause, which leaves the condition at its last value.
  */
-export function getKedaPauseStatus(resource: any): StatusBadge | null {
+export function getKedaScalerStatus(resource: any): StatusBadge | null {
+  if (!isApiGroup(resource?.apiVersion, 'keda.sh')) return null
   const pause = getKedaPause(resource)
+  const failed = kedaCheckFailed(resource)
   const badge = (text: string): StatusBadge => ({ text, color: healthColors.neutral, level: 'neutral' })
-  const oneWay = pause.scaleIn || pause.scaleOut
-  if (!pause.full && !oneWay && !pause.resumeRequested) return null
-  if (kedaCheckFailed(resource)) return null
-  if (pause.full) return badge(pause.reported ? 'Paused' : 'Pause requested')
-  if (conditionStatus(resource, 'Fallback') === 'True') return null
+  if (pause.full && !failed) return badge(pause.reported ? 'Paused' : 'Pause requested')
+  if (conditionStatus(resource, 'Fallback') === 'True') return { text: 'Fallback', color: healthColors.unhealthy, level: 'unhealthy' }
+  if (failed) return null
   if (pause.resumeRequested) return badge('Resume requested')
+  if (!pause.scaleIn && !pause.scaleOut) return null
   if (!pause.reported) return badge('Pause requested')
   if (pause.scaleIn && pause.scaleOut) return badge('Scale-in/out paused')
   return badge(pause.scaleIn ? 'Scale-in paused' : 'Scale-out paused')
@@ -127,16 +128,10 @@ export function kedaConditionTone(resource: any): (condition: any) => ConditionT
 // ============================================================================
 
 export function getScaledObjectStatus(resource: any): StatusBadge {
-  const pause = getKedaPauseStatus(resource)
-  if (pause) return pause
+  const scaler = getKedaScalerStatus(resource)
+  if (scaler) return scaler
 
   const conditions = resource.status?.conditions || []
-
-  // Check Fallback condition
-  const fallbackCond = conditions.find((c: any) => c.type === 'Fallback')
-  if (fallbackCond?.status === 'True') {
-    return { text: 'Fallback', color: healthColors.unhealthy, level: 'unhealthy' }
-  }
 
   // Check Ready condition
   const readyCond = conditions.find((c: any) => c.type === 'Ready')
@@ -219,8 +214,8 @@ export function getScaledObjectCooldownPeriod(resource: any): number {
 // ============================================================================
 
 export function getScaledJobStatus(resource: any): StatusBadge {
-  const pause = getKedaPauseStatus(resource)
-  if (pause) return pause
+  const scaler = getKedaScalerStatus(resource)
+  if (scaler) return scaler
 
   const conditions = resource.status?.conditions || []
 

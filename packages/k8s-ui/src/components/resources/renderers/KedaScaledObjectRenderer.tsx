@@ -39,7 +39,6 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
   const soStatus = getScaledObjectStatus(data)
   const triggers = getScaledObjectTriggers(data)
   const fallback = data.spec?.fallback
-  const pause = getKedaPause(data)
 
   // Problem detection
   const isFallback = soStatus.text === 'Fallback'
@@ -93,10 +92,9 @@ export function KedaScaledObjectRenderer({ data, onNavigate }: KedaScaledObjectR
           <Property label="Generated HPA" value={(() => {
             const hpaName = getScaledObjectHpaName(data)
             if (hpaName && hpaName !== '-') {
-              // KEDA keeps status.hpaName after deleting the HPA. KEDA 2.18 and
-              // 2.19 recreate the HPA to hold a set count.
-              if (kedaScalingStopped(data)) return `${hpaName} (${pause.reported && pause.replicas === undefined ? 'deleted while paused' : 'may be deleted while paused'})`
-              if (pause.resumeRequested) return `${hpaName} (may not be recreated yet)`
+              // KEDA keeps status.hpaName after deleting the HPA, but some
+              // versions keep the HPA to hold a set count.
+              if (kedaScalingStopped(data) || getKedaPause(data).resumeRequested) return `${hpaName} (may be deleted while paused)`
               return <ResourceLink name={hpaName} kind="horizontalpodautoscalers" namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />
             }
             return hpaName
