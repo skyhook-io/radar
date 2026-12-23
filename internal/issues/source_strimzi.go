@@ -107,7 +107,7 @@ func StrimziNotReadyIssues(gvr schema.GroupVersionResource, u *unstructured.Unst
 			continue
 		}
 		reason := "Strimzi" + kind + "NotReady"
-		message := "Strimzi reports this " + kind + " as NotReady; inspect its conditions and the cluster operator logs. This is an operator snapshot; runtime state may have changed."
+		message := "Strimzi reports this " + kind + " as NotReady; inspect its conditions and the Strimzi operator logs. This is an operator snapshot; runtime state may have changed."
 		out, _ := filterShapedIssues([]Issue{newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, reason, message, time.Time{}, false, "", u.GetCreationTimestamp().Time)}, Filters{})
 		return out
 	}

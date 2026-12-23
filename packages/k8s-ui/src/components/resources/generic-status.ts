@@ -124,26 +124,35 @@ function findCondition(conditions: any[], type: string): any {
 }
 
 function getFailingStatus(resource: any, conditions: any[], phase: string): GenericStatus | null {
+  const suspended = resource?.spec?.suspend === true
   let healthySignal = HEALTHY_PHASES.has(phase)
+  // Kept as a fallback: a failure further down says more than "not done yet".
+  let inProgress: GenericStatus | null = null
   for (const type of FAILING_WHEN_FALSE) {
     const cond = findCondition(conditions, type)
     if (cond?.status === 'True') healthySignal = true
     if (cond?.status !== 'False' || isExpectedCrossplanePauseCondition(resource, cond)) continue
-    if ((type === 'Ready' || type === 'Available') && FINISHED_PHASES.has(phase) && COMPLETED_REASONS.has(conditionReason(cond) ?? '')) continue
-    const reason = conditionMessage(cond)
-    const text = conditionReason(cond) ?? `Not ${type}`
-    if (resource?.spec?.suspend === true) return { text, tone: 'neutral', reason }
-    const softened = healthySignal || IN_PROGRESS_REASONS.has(conditionReason(cond) ?? '')
-    return { text, tone: softened ? 'degraded' : 'unhealthy', reason }
+    const why = conditionReason(cond) ?? ''
+    if ((type === 'Ready' || type === 'Available') && FINISHED_PHASES.has(phase) && COMPLETED_REASONS.has(why)) continue
+    const failing = { text: why || `Not ${type}`, reason: conditionMessage(cond) }
+    if (suspended) return { ...failing, tone: 'neutral' }
+    if (!IN_PROGRESS_REASONS.has(why)) return { ...failing, tone: healthySignal ? 'degraded' : 'unhealthy' }
+    inProgress ??= { ...failing, tone: 'degraded' }
   }
   for (const type of FAILING_WHEN_TRUE) {
     const cond = findCondition(conditions, type)
     if (cond?.status !== 'True') continue
-    const reason = conditionMessage(cond) ?? conditionReason(cond)
-    const text = type === 'NotReady' ? conditionReason(cond) ?? 'Not Ready' : type
-    return { text, tone: resource?.spec?.suspend === true ? 'neutral' : 'degraded', reason }
+    const reason = conditionReason(cond)
+    const failing: GenericStatus = {
+      ...(type === 'NotReady'
+        ? { text: reason ?? 'Not Ready', reason: conditionMessage(cond) }
+        : { text: type, reason: conditionMessage(cond) ?? reason }),
+      tone: suspended ? 'neutral' : 'degraded',
+    }
+    if (suspended || !IN_PROGRESS_REASONS.has(reason ?? '')) return failing
+    inProgress ??= failing
   }
-  return null
+  return inProgress
 }
 
 /**
@@ -218,11 +227,12 @@ export function getGenericResourceStatus(resource: any): GenericStatus | null {
   // both, and suppressing its conditions would hide a Ready=False behind an
   // empty ancestor list.
   const policy = getGatewayPolicyStatus(resource)
-  if (policy) return policy
+  if (policy && policy.tone !== 'healthy') return policy
 
   const phase = typeof status.phase === 'string' ? status.phase.trim() : ''
   const conditions = Array.isArray(status.conditions) ? status.conditions : []
   const failing = getFailingStatus(resource, conditions, phase)
+  if (policy) return failing ?? policy
   if (phase) {
     const reason = typeof status.message === 'string' && status.message.trim()
       ? status.message.trim()
@@ -232,8 +242,8 @@ export function getGenericResourceStatus(resource: any): GenericStatus | null {
     if (HEALTHY_PHASES.has(phase)) {
       if (failing) return failing
       const undetermined = FINISHED_PHASES.has(phase) ? undefined
-        : [findCondition(conditions, 'Ready'), findCondition(conditions, 'Available')].find(c => c?.status === 'Unknown')
-      if (undetermined) return { text: phase, tone: 'unknown', reason: conditionMessage(undetermined) ?? conditionReason(undetermined) }
+        : findCondition(conditions, 'Ready') ?? findCondition(conditions, 'Available')
+      if (undetermined?.status === 'Unknown') return { text: phase, tone: 'unknown', reason: conditionMessage(undetermined) ?? conditionReason(undetermined) }
       return { text: phase, tone: 'healthy' }
     }
     if (DEGRADED_PHASES.has(phase)) return { text: phase, tone: 'degraded', reason }

@@ -30,6 +30,7 @@ func TestCrossplanePauseSummary(t *testing.T) {
 				{"ack ready", "true", "True", "False", "ReconcilePaused", resourcecontext.CrossplanePauseAcknowledged, ""},
 				{"ack unavailable", "true", "False", "False", "ReconcilePaused", resourcecontext.CrossplanePauseAcknowledged, ""},
 				{"independent sync error", "true", "True", "False", "ReconcileError", resourcecontext.CrossplanePauseRequested, "ReconcileError"},
+				{"independent sync error while unavailable", "true", "False", "False", "ReconcileError", resourcecontext.CrossplanePauseRequested, "ReconcileError"},
 				{"independent sync no reason", "true", "True", "False", "", resourcecontext.CrossplanePauseRequested, "NotSynced"},
 				{"intent only", "true", "", "", "", resourcecontext.CrossplanePauseRequested, ""},
 				{"not exact", "True", "True", "False", "ReconcilePaused", "", "ReconcilePaused"},

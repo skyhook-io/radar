@@ -673,8 +673,6 @@ func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.C
 		}
 	}
 
-	failure := failingConditionText(obj, pause)
-
 	// Gateway API policies (GEP-713) report per-ancestor, at
 	// status.ancestors[].conditions, so the top-level lookups below find
 	// nothing and the status comes back empty. Matched on the shape rather
@@ -682,9 +680,7 @@ func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.C
 	// should read one it has never heard of.
 	if status, ok := gatewayPolicyStatus(obj); ok {
 		s.Status = status
-		if failure != status {
-			s.Issue = failure
-		}
+		s.Issue = failingConditionText(obj, pause, status)
 		return s
 	}
 
@@ -694,16 +690,14 @@ func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.C
 		s.Status = phase
 	}
 	if s.Status == "" {
-		s.Status = failure
+		s.Status = failingConditionText(obj, pause, "")
 	}
 	if s.Status == "" {
 		s.Status = extractReadyCondition(obj)
 	}
 	// A failure the status text doesn't already name: Ready=True with
 	// Synced=False means the last change was not applied.
-	if failure != s.Status {
-		s.Issue = failure
-	}
+	s.Issue = failingConditionText(obj, pause, s.Status)
 
 	return s
 }
@@ -728,9 +722,10 @@ func genericCRDConditionStatus(obj *unstructured.Unstructured) string {
 	return ""
 }
 
-// failingConditionText names the first condition that reports a problem Issues
-// would raise, or "" when none does.
-func failingConditionText(obj *unstructured.Unstructured, pause resourcecontext.CrossplanePauseState) string {
+// failingConditionText names the first failing condition that shown doesn't
+// already name, or "" when none does. Unlike Issues it doesn't wait for the
+// controller to observe the latest generation: this is what the object records.
+func failingConditionText(obj *unstructured.Unstructured, pause resourcecontext.CrossplanePauseState, shown string) string {
 	if suspended, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend"); suspended {
 		return ""
 	}
@@ -739,7 +734,9 @@ func failingConditionText(obj *unstructured.Unstructured, pause resourcecontext.
 			cond, _ := conditions.Find(obj, condType)
 			paused := pause != "" && condType == "Synced" && cond.Reason == "ReconcilePaused"
 			if cond.Status == status && !paused && !conditions.IsInProgressForIssues(cond.Reason) && !conditions.IsCompletedReadiness(obj, condType, cond.Reason) {
-				return failingText(condType, status, cond.Reason)
+				if text := failingText(condType, status, cond.Reason); text != shown {
+					return text
+				}
 			}
 		}
 		return ""
