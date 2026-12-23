@@ -242,9 +242,15 @@ func indexExposure(ctx context.Context, src routeSources, may func(group, kind, 
 		}
 		attached, unread := routeAttached(route, addressed, listenerSetReach)
 		if !attached {
-			for _, code := range unread {
-				visitForwardingBackends(route, func(namespace, _ string) { unknownIn("ListenerSet", code, namespace) })
-			}
+			// A backend with no Service that selects Pods exposes nothing either way.
+			visitForwardingBackends(route, func(namespace, name string) {
+				if services[namespace+"/"+name] == nil {
+					return
+				}
+				for _, code := range unread {
+					unknownIn("ListenerSet", code, namespace)
+				}
+			})
 			continue
 		}
 		r := Route{Via: route.GetKind(), Namespace: route.GetNamespace(), Name: route.GetName()}

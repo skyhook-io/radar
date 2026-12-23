@@ -127,3 +127,15 @@ func TestExposureDoesNotTellARestrictedCallerAboutAListenerSet(t *testing.T) {
 		t.Fatalf("a namespace whose Services are hidden was named: %+v", gaps)
 	}
 }
+
+func TestMissingListenerSetIsNoGapWhereItsRouteReachesNoPods(t *testing.T) {
+	src := listenerSetSources("All", "True")
+	src.listenerSets = nil
+	if gaps := mustIndex(src, nil, nil).gaps(); len(gaps) != 1 {
+		t.Fatalf("a missing ListenerSet leaves its backend unknown, got %+v", gaps)
+	}
+	src.services = nil
+	if gaps := mustIndex(src, nil, nil).gaps(); len(gaps) != 0 {
+		t.Errorf("the backend Service doesn't exist, so nothing is unknown, got %+v", gaps)
+	}
+}

@@ -2043,7 +2043,7 @@ func (p *routeParents) gatewayHop(id resourceid.Ref, gw *unstructured.Unstructur
 	// denial, transient failure) marks the hop unverifiable instead, so the
 	// verdict surfaces uncertainty rather than reporting the parent as missing.
 	switch {
-	case confirmedNotFound(gwErr):
+	case p.missing(p.gateways, id, gwErr):
 		namedBy := "parentRef"
 		if listenerSet != nil {
 			namedBy = fmt.Sprintf("ListenerSet %s/%s", listenerSet.GetNamespace(), listenerSet.GetName())
@@ -2077,7 +2077,7 @@ func (p *routeParents) addListenerSet(id resourceid.Ref) {
 		ls, err = p.deps.Dynamic.Get(gvr, id.Namespace, id.Name)
 	}
 	switch {
-	case confirmedNotFound(err):
+	case served && p.missing(gvr, id, err):
 		hop.Findings = append(hop.Findings, Finding{
 			Code:     "listenerset:missing-parent",
 			Severity: SeverityCritical,
@@ -2102,7 +2102,7 @@ func (p *routeParents) addListenerSet(id resourceid.Ref) {
 		attachment = configrefs.ListenerSetAcceptance(ls)
 		if p.deps.NamespaceAllowed(gateway.Ref.Namespace) {
 			gw, err := p.deps.Dynamic.Get(p.gateways, gateway.Ref.Namespace, gateway.Ref.Name)
-			if gw == nil && confirmedNotFound(err) {
+			if p.missing(p.gateways, gateway.Ref, err) {
 				p.addGateway(gateway.Ref, ls)
 				return
 			}
@@ -2143,10 +2143,17 @@ func resourceRefFor(r resourceid.Ref) ResourceRef {
 	return ResourceRef{Group: r.Group, Kind: r.Kind, Namespace: r.Namespace, Name: r.Name}
 }
 
-// confirmedNotFound accepts both NotFound shapes: the dynamic cache wraps its
-// own sentinel on a miss, and a direct apiserver read returns a StatusError.
-func confirmedNotFound(err error) bool {
-	return errors.Is(err, k8score.ErrResourceNotFound) || apierrors.IsNotFound(err)
+// missing is whether err, from reading id, means it doesn't exist. A miss in a
+// cache that hasn't finished its first list says nothing.
+func (p *routeParents) missing(gvr schema.GroupVersionResource, id resourceid.Ref, err error) bool {
+	if apierrors.IsNotFound(err) {
+		return true
+	}
+	if !errors.Is(err, k8score.ErrResourceNotFound) {
+		return false
+	}
+	_, found, complete := p.deps.Dynamic.ReadableObject(gvr, id.Namespace, id.Name)
+	return complete && !found
 }
 
 // traceGatewayEntry: a Gateway's downstream is its attached routes as
