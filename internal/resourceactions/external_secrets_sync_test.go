@@ -73,8 +73,10 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 		return spec
 	}
 	const mayDelete = "may_delete_values: deletionPolicy is Delete: entries recorded from earlier pushes are deleted from their stores if they are no longer part of the push. That can include entries that were already there, and stores this PushSecret no longer uses."
-	const mayDrop = "may_delete_values: dataFrom copies whatever keys the provider returns: keys it no longer returns are removed from Secret shop/db."
+	const mayDrop = "may_delete_values: refreshPolicy is OnChange, so nothing refreshes Secret shop/db until a change or a request like this one. Keys that dataFrom no longer finds are then removed from it."
 	const bypassesWindows = "bypasses_sync_windows: syncWindows limits when scheduled refreshes run. This sync runs now, even if they are blocked at the moment."
+	extract := []any{map[string]any{"extract": map[string]any{"key": "prod/db"}}}
+	template := map[string]any{"data": map[string]any{"url": "postgres://{{ .user }}@db"}}
 	windows := map[string]any{"kind": "deny", "windows": []any{map[string]any{"schedule": "0 8 * * 1-5", "duration": "9h"}}}
 	const newValue = "generates_new_value: Generator Password/gen runs again on every sync and usually returns a new value, which replaces the current one."
 
@@ -114,16 +116,48 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 			summary: "Request a sync of ExternalSecret shop/db",
 		},
 		{
-			name: "ExternalSecret that copies a provider entry", describe: describeExternalSecretSync,
-			spec:     map[string]any{"dataFrom": []any{map[string]any{"extract": map[string]any{"key": "prod/db"}}}, "target": map[string]any{"deletionPolicy": "Retain"}},
+			name: "ExternalSecret that copies a provider entry on a schedule", describe: describeExternalSecretSync,
+			spec:    map[string]any{"dataFrom": extract},
+			summary: "Request a sync of ExternalSecret shop/db",
+		},
+		{
+			name: "ExternalSecret that copies a provider entry only on change", describe: describeExternalSecretSync,
+			spec:     map[string]any{"dataFrom": extract, "refreshPolicy": "OnChange"},
 			summary:  "Request a sync of ExternalSecret shop/db",
 			warnings: []string{mayDrop},
 		},
 		{
-			name: "ExternalSecret that finds entries", describe: describeExternalSecretSync,
-			spec:     map[string]any{"dataFrom": []any{map[string]any{"find": map[string]any{"name": map[string]any{"regexp": "^prod/"}}}}},
+			name: "ExternalSecret that finds entries only on change", describe: describeExternalSecretSync,
+			spec:     map[string]any{"dataFrom": []any{map[string]any{"find": map[string]any{"name": map[string]any{"regexp": "^prod/"}}}}, "refreshPolicy": "OnChange"},
 			summary:  "Request a sync of ExternalSecret shop/db",
 			warnings: []string{mayDrop},
+		},
+		{
+			name: "ExternalSecret whose template sets the keys, only on change", describe: describeExternalSecretSync,
+			spec:    map[string]any{"dataFrom": extract, "refreshPolicy": "OnChange", "target": map[string]any{"template": template}},
+			summary: "Request a sync of ExternalSecret shop/db",
+		},
+		{
+			name: "ExternalSecret that deletes, whose template sets the keys", describe: describeExternalSecretSync,
+			spec:     map[string]any{"dataFrom": extract, "target": map[string]any{"template": template, "deletionPolicy": "Delete"}},
+			summary:  "Request a sync of ExternalSecret shop/db",
+			warnings: []string{"may_delete_values: deletionPolicy is Delete: Secret shop/db is deleted if the provider has none of its values left."},
+		},
+		{
+			name: "ExternalSecret that merges, whose template sets the keys", describe: describeExternalSecretSync,
+			spec:    map[string]any{"dataFrom": extract, "target": map[string]any{"template": template, "deletionPolicy": "Merge"}},
+			summary: "Request a sync of ExternalSecret shop/db",
+		},
+		{
+			name: "ExternalSecret that merges, whose template adds to the keys", describe: describeExternalSecretSync,
+			spec:     map[string]any{"dataFrom": extract, "target": map[string]any{"template": map[string]any{"mergePolicy": "Merge", "data": template["data"]}, "deletionPolicy": "Merge"}},
+			summary:  "Request a sync of ExternalSecret shop/db",
+			warnings: []string{"may_delete_values: deletionPolicy is Merge: keys the provider no longer has are removed from Secret shop/db."},
+		},
+		{
+			name: "ExternalSecret that never writes a Secret", describe: describeExternalSecretSync,
+			spec:    map[string]any{"dataFrom": extract, "refreshPolicy": "OnChange", "target": map[string]any{"creationPolicy": "None"}},
+			summary: "Request a sync of ExternalSecret shop/db",
 		},
 		{
 			name: "ExternalSecret with sync windows", describe: describeExternalSecretSync,
@@ -307,6 +341,15 @@ func TestExternalSecretSyncDispatch(t *testing.T) {
 		}}}
 		if !reflect.DeepEqual(stub.patches, want) {
 			t.Fatalf("patches = %+v, want %+v", stub.patches, want)
+		}
+	})
+
+	t.Run("shows its warnings before it writes", func(t *testing.T) {
+		stub := newExternalSecretsStub()
+		stub.object["spec"] = map[string]any{"target": map[string]any{"deletionPolicy": "Delete"}}
+		prev, err := eng.Preview(context.Background(), def, stub.call(t, now), pkgactions.PreviewRequest{Target: target})
+		if err != nil || len(prev.Warnings) != 1 || prev.Warnings[0].Code != "may_delete_values" {
+			t.Fatalf("preview = (%+v, %+v)", prev, err)
 		}
 	})
 
