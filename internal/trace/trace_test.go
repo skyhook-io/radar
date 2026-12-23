@@ -1106,6 +1106,15 @@ func cr5Setup(t *testing.T, typed *fake.Clientset, objs ...runtime.Object) Deps 
 // informer never syncs.
 func cr5SetupDenying(t *testing.T, denied string, typed *fake.Clientset, objs ...runtime.Object) Deps {
 	t.Helper()
+	return cr5SetupUnread(t, denied, func() error {
+		return apierrors.NewForbidden(schema.GroupResource{Group: "gateway.networking.k8s.io", Resource: denied}, "", nil)
+	}, typed, objs...)
+}
+
+// cr5SetupUnread is cr5Setup with one resource not read yet. Each list of it
+// calls onList first, and fails with its error if it returns one.
+func cr5SetupUnread(t *testing.T, unread string, onList func() error, typed *fake.Clientset, objs ...runtime.Object) Deps {
+	t.Helper()
 	if err := k8s.InitTestResourceCache(typed); err != nil {
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
@@ -1133,9 +1142,10 @@ func cr5SetupDenying(t *testing.T, denied string, typed *fake.Clientset, objs ..
 			t.Fatalf("create Gateway: %v", err)
 		}
 	}
-	if denied != "" {
-		dynClient.PrependReactor("list", denied, func(k8stesting.Action) (bool, runtime.Object, error) {
-			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "gateway.networking.k8s.io", Resource: denied}, "", nil)
+	if unread != "" {
+		dynClient.PrependReactor("list", unread, func(k8stesting.Action) (bool, runtime.Object, error) {
+			err := onList()
+			return err != nil, nil, err
 		})
 	}
 	if err := k8s.InitTestDynamicResourceCache(dynClient, []k8s.APIResource{
@@ -1147,7 +1157,7 @@ func cr5SetupDenying(t *testing.T, denied string, typed *fake.Clientset, objs ..
 	}
 	dynCache := k8s.GetDynamicResourceCache()
 	for _, gvr := range []schema.GroupVersionResource{gwGVR, routeGVR, setGVR} {
-		if gvr.Resource == denied {
+		if gvr.Resource == unread {
 			continue
 		}
 		if err := dynCache.EnsureWatching(gvr); err != nil {
@@ -1283,11 +1293,11 @@ func TestAttachedRoutes_UnreadableIndexNotComplete(t *testing.T) {
 	deps := cr5Setup(t, fake.NewClientset())
 	deps.Dynamic = nil
 
-	attached := attachedRoutes(context.Background(), deps, gatewayObject("gw", "ns"), nil)
-	if len(attached.routes) != 0 || attached.total != 0 {
-		t.Errorf("unreadable index should list nothing, got %+v", attached)
+	routes := readGatewayRoutes(context.Background(), deps, "ns")
+	if len(routes.items) != 0 {
+		t.Errorf("unreadable index should list nothing, got %+v", routes)
 	}
-	if attached.complete {
+	if routes.complete {
 		t.Error("a discovered-but-unreadable route kind must not claim a complete inventory")
 	}
 }

@@ -2,9 +2,11 @@ package trace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -192,21 +194,30 @@ func TestGatewayTraceKeepsDirectRoutesUnderTheCap(t *testing.T) {
 		hidden          string
 	}{
 		{"through a ListenerSet", "shop", throughSet("extra"), true, ""},
-		{"through a ListenerSet, unreadable", "hidden", throughSet("extra"), false, "20 HTTPRoutes"},
-		{"direct, unreadable", "hidden", gateway, false, "20 HTTPRoutes"},
+		{"through a ListenerSet, unreadable", "hidden", throughSet("extra"), false, "25 HTTPRoutes"},
+		{"direct, unreadable", "hidden", gateway, false, "25 HTTPRoutes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			objs := []runtime.Object{gatewayAllowing("All"), listenerSetObject("extra", "True"), routeWithParents("web", gateway)}
-			for i := range gatewayRouteCap {
+			direct := []string{"web-1", "web-2", "web-3"}
+			objs := []runtime.Object{gatewayAllowing("All"), listenerSetObject("extra", "True")}
+			for _, name := range direct {
+				objs = append(objs, routeWithParents(name, gateway))
+			}
+			for i := range gatewayRouteCap + 5 {
 				route := routeWithParents(fmt.Sprintf("a%02d", i), tc.parent)
 				route.SetNamespace(tc.namespace)
 				objs = append(objs, route)
 			}
 			tr := listenerSetTrace(t, []string{"infra", "team", "shop"}, "Gateway", "infra", "front-door", objs...)
-			if !slices.ContainsFunc(tr.Downstream, func(h Hop) bool { return h.Resource.Name == "web" }) {
-				t.Errorf("the readable route naming the Gateway was pushed out: %+v", tr.Downstream)
+			for i, name := range direct {
+				if got := tr.Downstream[i+1].Resource.Name; got != name {
+					t.Errorf("route %d = %q, want %q, which names the Gateway", i+1, got, name)
+				}
 			}
-			if tr.Truncated != tc.truncated {
+			cut := slices.ContainsFunc(tr.Downstream, func(h Hop) bool {
+				return h.Resource.Kind == "Routes" && strings.HasPrefix(h.Findings[0].Message, "Showing 20 of 28 ")
+			})
+			if tr.Truncated != tc.truncated || cut != tc.truncated {
 				t.Errorf("truncated = %v, want %v", tr.Truncated, tc.truncated)
 			}
 			counted := slices.ContainsFunc(tr.Downstream, func(h Hop) bool {
@@ -260,8 +271,51 @@ func TestATraceOutOfTimeStartsNoMoreListenerSetReads(t *testing.T) {
 	if sets := gatewayListenerSets(spent(0), deps, gw); sets.complete || len(sets.attached) != 0 {
 		t.Errorf("spent before the Gateway's ListenerSets: %+v", sets)
 	}
-	if routes := attachedRoutes(spent(0), deps, gw, nil); routes.complete || routes.total != 0 {
+	if routes := readGatewayRoutes(spent(0), deps, "infra"); routes.complete || len(routes.items) != 0 {
 		t.Errorf("spent before the Gateway's routes: %+v", routes)
+	}
+}
+
+// A slow ListenerSet read costs a Gateway only the routes that need it.
+func TestGatewayTraceListsItsOwnRoutesWhenTheListenerSetReadTakesAllItsTime(t *testing.T) {
+	gateway := map[string]any{"name": "front-door", "namespace": "infra"}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"read in the end", nil},
+		{"failed in the end", errors.New("too slow")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(k8s.ResetTestState)
+			t.Cleanup(k8s.ResetTestDynamicState)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var listed atomic.Bool
+			deps := cr5SetupUnread(t, "listenersets", func() error {
+				listed.Store(true)
+				cancel()
+				return tc.err
+			}, fake.NewClientset(), gatewayAllowing("All"), listenerSetObject("extra", "True"),
+				routeWithParents("api", gateway), routeWithParents("both", gateway, throughSet("extra")), routeWithParents("web", gateway),
+				routeWithParents("a-through", throughSet("extra")))
+
+			tr, err := BuildTraceWithOptions(ctx, deps, "Gateway", "infra", "front-door", Options{})
+			if err != nil || !listed.Load() {
+				t.Fatalf("err = %v, ListenerSets listed = %v", err, listed.Load())
+			}
+			var names []string
+			for _, h := range tr.Downstream[1:] {
+				names = append(names, h.Resource.Name)
+			}
+			if !slices.Equal(names, []string{"api", "both", "web"}) {
+				t.Errorf("routes = %v, want every route naming the Gateway", names)
+			}
+			f := findingByCode(tr.Downstream[0].Findings, "trace:attached-routes-incomplete")
+			if f == nil || !strings.Contains(f.Message, "every ListenerSet") || strings.Contains(f.Message, "route index") {
+				t.Errorf("incomplete finding = %+v", f)
+			}
+		})
 	}
 }
 
