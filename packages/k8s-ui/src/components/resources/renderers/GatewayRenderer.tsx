@@ -1,5 +1,6 @@
 import { Globe } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
+import { staleConditionsNote } from '../../../utils/condition-generation'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
 import { failingListeners, gatewayListenerSetsText } from '../resource-utils-gateway'
 import { ConditionBadge, FailingListenersBanner, GatewayListeners } from './GatewayListeners'
@@ -23,6 +24,7 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
   const hasOwnCause = (condition: any) => condition?.status === 'False' && !(listenersFailing && condition.reason === 'ListenersNotValid')
   const isNotAccepted = hasOwnCause(acceptedCond)
   const isNotProgrammed = hasOwnCause(programmedCond)
+  const stale = staleConditionsNote([acceptedCond, programmedCond].filter(Boolean), data.metadata?.generation)
 
   // Merge spec and status addresses for display
   const allAddresses = statusAddresses.length > 0 ? statusAddresses : specAddresses
@@ -56,6 +58,7 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
           } />
           <Property label="Accepted" value={<ConditionBadge condition={acceptedCond} />} />
           <Property label="Programmed" value={<ConditionBadge condition={programmedCond} />} />
+          {stale && <p className="text-xs text-theme-text-tertiary">{stale}</p>}
           <Property label="ListenerSets" value={gatewayListenerSetsText(data)} />
         </PropertyList>
       </Section>

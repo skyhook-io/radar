@@ -38,6 +38,23 @@ describe('listener failures', () => {
     expect(isListenerFailing({ conditions })).toBe(failing)
   })
 
+  // The list has no room for a note, so an old report must not reach it as a verdict.
+  it('reads reports about an older spec as pending, in either direction', () => {
+    const at = (kind: string, observedGeneration: number, status: 'True' | 'False') => {
+      const conditions = [{ ...cond('Accepted', status, 'Whatever'), observedGeneration }, { ...cond('Programmed', status, 'Whatever'), observedGeneration }]
+      const entry = { name: 'https', ancestorRef: { name: 'gw' }, conditions }
+      return { ...object(kind, { listeners: [{ name: 'https', protocol: 'HTTPS', port: 443 }] }, { conditions, listeners: [entry], ancestors: [entry] }), metadata: { name: 'x', generation: 2 } }
+    }
+    for (const status of ['True', 'False'] as const) {
+      expect(getListenerSetStatus(at('ListenerSet', 1, status))).toMatchObject({ text: 'Pending', level: 'unknown', reason: expect.stringContaining('generation 1, now 2') })
+      expect(getBackendTLSPolicyStatus(at('BackendTLSPolicy', 1, status))).toMatchObject({ text: 'Pending', level: 'unknown', reason: expect.stringContaining('generation 1, now 2') })
+    }
+    expect(getGatewayApiColumnValue(at('ListenerSet', 1, 'False'), 'listeners')).toBe('HTTPS:443')
+    expect(getGatewayApiColumnValue(at('ListenerSet', 2, 'False'), 'listeners')).toBe('1 failing · HTTPS:443')
+    expect(getListenerSetStatus(at('ListenerSet', 2, 'True')).text).toBe('Programmed')
+    expect(getBackendTLSPolicyStatus(at('BackendTLSPolicy', 2, 'False')).text).toBe('Whatever')
+  })
+
   it('gives the cause and leaves out "see other conditions"', () => {
     expect(listenerProblems(noCertificate)).toEqual([{ type: 'ResolvedRefs', reason: 'InvalidCertificateRef', message: 'Secret shop/store-tls does not exist.' }])
   })

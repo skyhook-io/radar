@@ -968,7 +968,9 @@ export function ResourceRendererDispatch({
     || (kind === 'ingresses' && ['networking.k8s.io', 'extensions', 'networking.internal.knative.dev'].some(group => isApiGroup(data?.apiVersion, group)))
     || (kind === 'certificates' && ['cert-manager.io', 'networking.internal.knative.dev'].some(group => isApiGroup(data?.apiVersion, group)))
     || (kind === 'gateways' && ['gateway.networking.k8s.io', 'networking.istio.io'].some(group => isApiGroup(data?.apiVersion, group)))
-    || (['httproutes', 'grpcroutes', 'listenersets', 'backendtlspolicies', 'referencegrants'].includes(kind) && isApiGroup(data?.apiVersion, 'gateway.networking.k8s.io'))
+    || (['httproutes', 'grpcroutes', 'listenersets', 'backendtlspolicies', 'referencegrants'].includes(kind) && isApiGroup(data?.apiVersion, 'gateway.networking.k8s.io')
+      // v1alpha2 has other field names, which the BackendTLSPolicy page would show as not set.
+      && !(kind === 'backendtlspolicies' && data.apiVersion.endsWith('/v1alpha2')))
     || (kind === 'clusters' && (isCNPGApiVersion || isApiGroup(data?.apiVersion, 'cluster.x-k8s.io')))
     || (kind === 'backups' && (isCNPGApiVersion || isApiGroup(data?.apiVersion, 'velero.io')))
     || ((kind === 'scheduledbackups' || kind === 'poolers') && isCNPGApiVersion)

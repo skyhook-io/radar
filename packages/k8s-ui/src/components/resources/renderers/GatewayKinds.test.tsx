@@ -76,9 +76,12 @@ describe('listener cards on a Gateway', () => {
     expect(page(cond('Accepted', 'True'))).not.toContain('as a whole')
   })
 
-  it('says when a listener failure was reported for an older spec', () => {
+  it("doesn't count a listener failure reported for an older spec, and says what it was", () => {
     const page = (generation: number) => render(<GatewayRenderer data={{ ...gateway, metadata: { ...gateway.metadata, generation }, spec: { listeners: [http, https] }, status: { listeners: [workingStatus, deadStatus] } }} />)
-    expect(page(2)).toContain('Reported for an earlier version of this object (generation 1, now 2).')
+    const text = page(2)
+    expect(text).not.toContain('failing')
+    expect(text).toContain('InvalidCertificateRef: Secret certs/store-tls does not exist.Reported for an earlier version of this object (generation 1, now 2).')
+    expect([...host.querySelectorAll('[role="img"]')].map(e => e.getAttribute('aria-label'))).toEqual(Array(2).fill('No report on the latest change yet'))
     expect(page(1)).not.toContain('Reported for an earlier version')
   })
 
@@ -107,6 +110,7 @@ describe('ListenerSet page', () => {
     ['refused, in another namespace than the Gateway', set([cond('Accepted', 'False', 'NotAllowed', 'not allowed by Gateway'), cond('Programmed', 'False', 'NotAllowed')], [deadStatus]), 0, ['NotAllowed: not allowed by Gateway', 'must be All, or Selector with a selector that matches the labels of namespace shop.']],
     ['refused, in the namespace of the Gateway', set([cond('Accepted', 'False', 'NotAllowed')], [], { namespace: 'edge' }), 0, ['Without it, no ListenerSet is allowed. Setting namespaces.from to Same or All allows this one.']],
     ['refused because of its listeners, with the failing one named', set([cond('Accepted', 'False', 'ListenersNotValid', 'No valid listeners'), cond('Programmed', 'False', 'ListenersNotValid')], [deadStatus]), 2, ['https: InvalidCertificateRef']],
+    ['not programmed, without a verdict on acceptance', set([cond('Accepted', 'Unknown', 'Pending'), cond('Programmed', 'False', 'AddressNotAssigned', 'no address')]), 3, ['AddressNotAssigned: no address']],
     ['waiting', set([cond('Accepted', 'Unknown', 'Pending'), cond('Programmed', 'Unknown', 'Pending')]), 1, ['Open the Gateway: if it is missing, waiting too or not working, start there and check its GatewayClass.']],
     ['without any status', set(undefined), 1, []],
     ['partly failing', set([accepted, cond('Programmed', 'True')], [workingStatus, deadStatus]), 2, ['1 of 2 listeners failinghttps: InvalidCertificateRef: Secret certs/store-tls does not exist.']],
@@ -130,8 +134,14 @@ describe('ListenerSet page', () => {
     expect(text).toContain('+2 more')
   })
 
-  it('says when the status describes an older spec', () => {
-    expect(render(<ListenerSetRenderer data={set([accepted, cond('Programmed', 'True')], [workingStatus], { generation: 2 })} />)).toContain('Reported for an earlier version of this object (generation 1, now 2).')
+  it.each([
+    ['working', [accepted, cond('Programmed', 'True')], [workingStatus, deadStatus]],
+    ['refused', [cond('Accepted', 'False', 'NotAllowed')], []],
+  ])('waits for a new report when the only one, %s, is about an older spec', (_name, conditions, listeners) => {
+    const text = render(<ListenerSetRenderer data={set(conditions, listeners, { generation: 2 })} />)
+    expect(text).toContain('Waiting for the Controller')
+    expect(text).toContain('Reported for an earlier version of this object (generation 1, now 2).')
+    expect(BANNERS.filter(b => text.includes(b))).toEqual([])
   })
 })
 
@@ -206,10 +216,14 @@ describe('BackendTLSPolicy page', () => {
     expect(text).toContain('fail with a 5xx response')
   })
 
-  it('explains a conflict, and marks a report about an older spec', () => {
-    const text = render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(gateway('front-door', 'shop'), cond('Accepted', 'False', 'Conflicted'))])} />)
-    expect(text).toContain('takes precedence')
+  it('explains a conflict, unless the report is about an older spec', () => {
+    const page = (generation: number) => render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(gateway('front-door', 'shop'), cond('Accepted', 'False', 'Conflicted', '', generation))])} />)
+    expect(page(2)).toContain('takes precedence')
+    const text = page(1)
+    expect(text).toContain('Waiting for the Controller')
     expect(text).toContain('Reported for an earlier version of this object (generation 1, now 2).')
+    expect(text).not.toContain('Policy Not Accepted')
+    expect(text).not.toContain('takes precedence')
   })
 
   it("doesn't call a current failure old because another report is", () => {

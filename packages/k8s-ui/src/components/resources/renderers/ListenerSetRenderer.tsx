@@ -1,10 +1,9 @@
-import type { ReactNode } from 'react'
 import { Globe } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { staleConditionsNote } from '../../../utils/condition-generation'
 import { AlertBanner, ConditionsSection, Property, PropertyList, Section } from '../../ui/drawer-components'
-import { failingListeners, getListenerSetStatus, listenerSetGatewayRef } from '../resource-utils-gateway'
-import { ConditionBadge, FailingListenersBanner, GatewayListeners, NamespacedRefBadge } from './GatewayListeners'
+import { currentConditions, failingListeners, getListenerSetStatus, listenerSetGatewayRef } from '../resource-utils-gateway'
+import { ConditionBadge, FailingListenersBanner, GatewayListeners, NamespacedRefBadge, StaleReportBanner } from './GatewayListeners'
 
 interface ListenerSetRendererProps {
   data: any
@@ -17,19 +16,19 @@ const LISTENER_REASONS = ['ListenersNotValid', 'PortUnavailable', 'Invalid', 'Pe
 export function ListenerSetRenderer({ data, onNavigate }: ListenerSetRendererProps) {
   const namespace = data.metadata?.namespace || ''
   const conditions = data.status?.conditions || []
-  const accepted = conditions.find((c: any) => c.type === 'Accepted')
-  const programmed = conditions.find((c: any) => c.type === 'Programmed')
+  const generation = data.metadata?.generation
+  const find = (from: any[], type: string) => from.find((c: any) => c.type === type)
+  const current = currentConditions(conditions, generation)
+  const accepted = find(current, 'Accepted')
+  const programmed = find(current, 'Programmed')
   const status = getListenerSetStatus(data)
   const wholeSetFailed = programmed?.status === 'False' && !!programmed.reason && !LISTENER_REASONS.includes(programmed.reason)
   const listenersFailed = failingListeners(data).length > 0 && status.level !== 'unknown' &&
     (accepted?.status === 'False' ? accepted.reason === 'ListenersNotValid' : !wholeSetFailed)
   const gateway = listenerSetGatewayRef(data)
-  const stale = staleConditionsNote([accepted, programmed].filter(Boolean), data.metadata?.generation)
-  const reported = (condition: any, fallback: string): ReactNode => (
-    <>
-      {condition.reason && <span className="font-medium">{condition.reason}: </span>}{condition.message || fallback}
-      {stale && <span className="block mt-1">{stale}</span>}
-    </>
+  const stale = staleConditionsNote(conditions, generation)
+  const reported = (condition: any, fallback: string) => (
+    <>{condition.reason && <span className="font-medium">{condition.reason}: </span>}{condition.message || fallback}</>
   )
 
   return (
@@ -46,6 +45,8 @@ export function ListenerSetRenderer({ data, onNavigate }: ListenerSetRendererPro
             </p>
           )}
         </AlertBanner>
+      ) : status.level === 'unknown' && stale && !accepted ? (
+        <StaleReportBanner note={stale} />
       ) : status.level === 'unknown' ? (
         <AlertBanner
           variant="unknown"
@@ -59,8 +60,8 @@ export function ListenerSetRenderer({ data, onNavigate }: ListenerSetRendererPro
       <Section title="ListenerSet" icon={Globe}>
         <PropertyList>
           <Property label="Gateway" value={gateway ? <NamespacedRefBadge resourceRef={gateway} namespace={namespace} onNavigate={onNavigate} /> : 'Not set'} />
-          <Property label="Accepted" value={<ConditionBadge condition={accepted} />} />
-          <Property label="Programmed" value={<ConditionBadge condition={programmed} />} />
+          <Property label="Accepted" value={<ConditionBadge condition={find(conditions, 'Accepted')} />} />
+          <Property label="Programmed" value={<ConditionBadge condition={find(conditions, 'Programmed')} />} />
           {stale && <p className="text-xs text-theme-text-tertiary">{stale}</p>}
         </PropertyList>
       </Section>

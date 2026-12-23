@@ -7,7 +7,7 @@ import { gatewayCertificateResourceRef } from '../../../utils/gateway-references
 import { Badge } from '../../ui/Badge'
 import { toneTextClass } from '../../ui/status-tone'
 import { AlertBanner, LabelSelectorDisplay, ResourceRefBadge, Section } from '../../ui/drawer-components'
-import { allowedNamespacesText, failingListeners, isListenerFailing, listenerProblems, problemLine } from '../resource-utils-gateway'
+import { allowedNamespacesText, currentConditions, failingListeners, isListenerFailing, listenerProblems, problemLine } from '../resource-utils-gateway'
 
 type Navigate = (ref: ResourceRef) => void
 
@@ -35,9 +35,7 @@ export function FailingListenersBanner({ data }: { data: any }) {
   const failing = failingListeners(data)
   const total = (data.spec?.listeners || []).length
   if (failing.length === 0) return null
-  const failed = failing.flatMap(l => l.conditions).filter((c: any) => c.status === (c.type === 'Conflicted' ? 'True' : 'False'))
-  const stale = staleConditionsNote(failed, data.metadata?.generation)
-  const refused = (data.status?.conditions || []).some((c: any) => c.type === 'Accepted' && c.status === 'False' && c.reason === 'ListenersNotValid')
+  const refused = currentConditions(data.status?.conditions, data.metadata?.generation).some((c: any) => c.type === 'Accepted' && c.status === 'False' && c.reason === 'ListenersNotValid')
   return (
     <AlertBanner
       variant={failing.length < total && !refused ? 'warning' : 'error'}
@@ -51,8 +49,18 @@ export function FailingListenersBanner({ data }: { data: any }) {
       {refused && failing.length < total && (
         <p className="mt-1 text-xs text-theme-text-secondary">Because of this, the controller did not accept the {data.kind || 'object'} as a whole.</p>
       )}
-      {stale && <p className="mt-1 text-xs text-theme-text-secondary">{stale}</p>}
     </AlertBanner>
+  )
+}
+
+/** Shown in place of a verdict while the only report is about an earlier spec. */
+export function StaleReportBanner({ note }: { note: string }) {
+  return (
+    <AlertBanner
+      variant="unknown"
+      title="Waiting for the Controller"
+      message={`The controller hasn't reported on the latest change yet. Its last report is below. ${note}`}
+    />
   )
 }
 
@@ -71,6 +79,7 @@ export function GatewayListeners({ data, onNavigate }: { data: any; onNavigate?:
             listener={listener}
             status={statusListeners.find((sl: any) => sl.name === listener.name)}
             namespace={namespace}
+            generation={data.metadata?.generation}
             onNavigate={onNavigate}
           />
         ))}
@@ -79,16 +88,19 @@ export function GatewayListeners({ data, onNavigate }: { data: any; onNavigate?:
   )
 }
 
-function ListenerCard({ listener, status, namespace, onNavigate }: { listener: any; status: any; namespace: string; onNavigate?: Navigate }) {
-  const condition = (type: string) => (status?.conditions || []).find((c: any) => c.type === type)
+function ListenerCard({ listener, status, namespace, generation, onNavigate }: { listener: any; status: any; namespace: string; generation?: number; onNavigate?: Navigate }) {
+  const conditions = currentConditions(status?.conditions, generation)
+  const condition = (type: string) => conditions.find((c: any) => c.type === type)
   const accepted = condition('Accepted')
-  const failing = isListenerFailing(status)
+  const stale = staleConditionsNote(status?.conditions || [], generation)
+  const failing = isListenerFailing({ conditions })
   const problems = listenerProblems(status)
   const isTLS = listener.protocol === 'HTTPS' || listener.protocol === 'TLS'
   const mark = failing ? { symbol: '\u2717', label: 'Failing', color: 'status-red' }
     : accepted?.status === 'True' ? { symbol: '\u2713', label: 'Accepted', color: 'status-green' }
-      : accepted ? { symbol: '?', label: 'Not accepted yet', color: BADGE_INACTIVE }
-        : null
+      : stale ? { symbol: '?', label: 'No report on the latest change yet', color: BADGE_INACTIVE }
+        : accepted ? { symbol: '?', label: 'Not accepted yet', color: BADGE_INACTIVE }
+          : null
 
   return (
     <div className="card-inner-lg">
@@ -120,8 +132,9 @@ function ListenerCard({ listener, status, namespace, onNavigate }: { listener: a
       </div>
 
       {problems.length > 0 && (
-        <div className={clsx('mb-2 space-y-1 text-xs break-words', toneTextClass(failing ? 'unhealthy' : 'degraded'))}>
+        <div className={clsx('mb-2 space-y-1 text-xs break-words', toneTextClass(failing ? 'unhealthy' : stale ? 'neutral' : 'degraded'))}>
           {problems.map(problem => <p key={problem.type}>{problemLine(problem)}</p>)}
+          {stale && <p className="text-theme-text-tertiary">{stale}</p>}
         </div>
       )}
 

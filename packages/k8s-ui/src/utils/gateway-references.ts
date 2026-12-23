@@ -30,11 +30,14 @@ export function gatewayParentResourceRef(ref: GatewayObjectReference, routeNames
   }
 }
 
+/** Traefik also accepts `core` for the core group, which no API server serves under that name. */
+const referencedGroup = (group: string | undefined) => (!group || group === 'core' ? '' : group)
+
 /** A listener's certificateRefs entry: a core Secret unless it says otherwise. */
 export function gatewayCertificateResourceRef(ref: GatewayObjectReference, namespace: string): ResourceRef {
   return {
     kind: ref.kind ?? 'Secret',
-    group: ref.group ?? '',
+    group: referencedGroup(ref.group),
     namespace: ref.namespace ?? namespace,
     name: ref.name,
   }
@@ -46,5 +49,5 @@ export function gatewayCertificateResourceRef(ref: GatewayObjectReference, names
 export function gatewayLocalResourceRef(ref: Partial<GatewayObjectReference> | undefined, namespace: string): ResourceRef | undefined {
   if (!ref?.kind || !ref.name) return undefined
   const clusterScoped = ref.kind === 'ClusterTrustBundle' && ref.group === 'certificates.k8s.io'
-  return { kind: ref.kind, group: ref.group ?? '', namespace: clusterScoped ? '' : namespace, name: ref.name }
+  return { kind: ref.kind, group: referencedGroup(ref.group), namespace: clusterScoped ? '' : namespace, name: ref.name }
 }

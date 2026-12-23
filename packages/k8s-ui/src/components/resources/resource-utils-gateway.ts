@@ -2,6 +2,7 @@
 // (gateway.networking.k8s.io). Other projects can publish the same plurals, so
 // the column reader is gated on the group.
 import type { ResourceRef } from '../../types'
+import { isConditionStale, staleConditionsNote } from '../../utils/condition-generation'
 import { GATEWAY_API_GROUP, gatewayParentResourceRef } from '../../utils/gateway-references'
 import { ancestorLabel, getGatewayPolicyStatus, isPolicyEffectFailure } from './gateway-policy-status'
 import { isApiGroup } from './resource-utils-cnpg'
@@ -17,17 +18,31 @@ const problemOf = (c: any): ConditionProblem => ({ type: c?.type || '', reason: 
 
 export const problemLine = ({ reason, message }: ConditionProblem) => (message ? `${reason}: ${message}` : reason)
 
+/** The conditions reported for the current spec. Older ones are history, not a verdict on it. */
+export function currentConditions(conditions: any, generation?: number): any[] {
+  return list(conditions).filter(c => !isConditionStale(c, generation))
+}
+
+/** Listener or ancestor status entries with only their current conditions. */
+function currentEntries(entries: any, data: any): any[] {
+  return list(entries).map(e => ({ ...e, conditions: currentConditions(e?.conditions, data?.metadata?.generation) }))
+}
+
 export function getListenerSetStatus(data: any): GatewayKindStatus {
-  const accepted = findCondition(data?.status?.conditions, 'Accepted')
+  const reported = list(data?.status?.conditions)
+  const conditions = currentConditions(reported, data?.metadata?.generation)
+  const accepted = findCondition(conditions, 'Accepted')
   if (accepted?.status === 'False') {
     return { text: 'Not Accepted', level: 'unhealthy', color: healthColors.unhealthy, reason: problemLine(problemOf(accepted)) }
   }
-  const programmed = findCondition(data?.status?.conditions, 'Programmed')
-  if (accepted?.status === 'True' && programmed?.status === 'False') {
+  const programmed = findCondition(conditions, 'Programmed')
+  if (programmed?.status === 'False') {
     return { text: 'Not Programmed', level: 'degraded', color: healthColors.degraded, reason: problemLine(problemOf(programmed)) }
   }
-  const status = getGatewayStatus(data)
+  const status = getGatewayStatus({ status: { conditions } })
   if (status.level === 'unknown') {
+    const stale = accepted ? undefined : staleConditionsNote(reported, data?.metadata?.generation)
+    if (stale) return { ...status, text: 'Pending', reason: stale }
     return { ...status, text: accepted?.reason || 'Not reported', reason: accepted?.message || 'No controller has reported on this ListenerSet.' }
   }
   if (status.level === 'degraded') {
@@ -53,10 +68,15 @@ export function gatewayListenerSetsText(gateway: any): string {
 }
 
 export function getBackendTLSPolicyStatus(data: any): GatewayKindStatus {
-  const status = getGatewayPolicyStatus(data)
-  return status
-    ? { text: status.text, level: status.tone, color: healthColors[status.tone], reason: status.reason }
-    : { text: 'Not reported', level: 'unknown', color: healthColors.unknown, reason: 'No controller has reported on this policy.' }
+  const status = getGatewayPolicyStatus({ status: { ancestors: currentEntries(data?.status?.ancestors, data) } })
+  if (!status) return { text: 'Not reported', level: 'unknown', color: healthColors.unknown, reason: 'No controller has reported on this policy.' }
+  const stale = status.text.startsWith('Pending') ? stalePolicyNote(data) : undefined
+  if (stale) return { text: status.text, level: 'unknown', color: healthColors.unknown, reason: stale }
+  return { text: status.text, level: status.tone, color: healthColors[status.tone], reason: status.reason }
+}
+
+export function stalePolicyNote(data: any): string | undefined {
+  return staleConditionsNote(list(data?.status?.ancestors).flatMap(a => list(a?.conditions)), data?.metadata?.generation)
 }
 
 const isFailed = (c: any) => c?.status === 'False' && c.reason !== 'Pending'
@@ -77,12 +97,13 @@ export function isListenerFailing(listenerStatus: any): boolean {
 }
 
 /**
- * Status entries of the listeners the controller reports as failing. A listener
- * removed from the spec keeps its entry until the controller catches up, and doesn't count.
+ * Status entries of the listeners the controller reports as failing for the
+ * current spec. A listener removed from it keeps its entry until the
+ * controller catches up, and doesn't count.
  */
 export function failingListeners(data: any): any[] {
   const names = new Set(list(data?.spec?.listeners).map((l: any) => l?.name))
-  return list(data?.status?.listeners).filter((l: any) => names.has(l?.name) && isListenerFailing(l))
+  return currentEntries(data?.status?.listeners, data).filter(l => names.has(l.name) && isListenerFailing(l))
 }
 
 /**
@@ -118,7 +139,7 @@ export interface PolicyFailure extends ConditionProblem {
  */
 export function policyFailures(data: any): PolicyFailure[] {
   const failures: PolicyFailure[] = []
-  const ancestors = list(data?.status?.ancestors)
+  const ancestors = currentEntries(data?.status?.ancestors, data)
   const labels = ancestors.map(a => ancestorLabel(a) || 'unnamed')
   for (const [i, ancestor] of ancestors.entries()) {
     // Two controllers can report on one Gateway.
@@ -154,11 +175,12 @@ function kindLabel(kind: string | undefined, group: string | undefined): string 
 }
 
 function trustedCAText(validation: any): string {
-  const refs = list(validation?.caCertificateRefs)
+  if (!validation) return '-'
+  const refs = list(validation.caCertificateRefs)
   if (refs.length > 0) {
     return `${refs[0]?.kind || '?'}/${refs[0]?.name || '?'}${refs.length > 1 ? ` +${refs.length - 1}` : ''}`
   }
-  return validation?.wellKnownCACertificates === 'System' ? 'System trust store' : validation?.wellKnownCACertificates || 'Not set'
+  return validation.wellKnownCACertificates === 'System' ? 'System trust store' : validation.wellKnownCACertificates || 'Not set'
 }
 
 function policyTargetText(ref: any): string {

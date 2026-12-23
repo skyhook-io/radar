@@ -5,8 +5,8 @@ import { GATEWAY_API_GROUP, gatewayLocalResourceRef, gatewayParentResourceRef } 
 import { Badge } from '../../ui/Badge'
 import { AlertBanner, ConditionsSection, KeyValueBadgeList, Property, PropertyList, ResourceRefBadge, Section } from '../../ui/drawer-components'
 import { isPolicyEffectFailure } from '../gateway-policy-status'
-import { getBackendTLSPolicyStatus, policyFailures, problemLine, type PolicyFailure } from '../resource-utils-gateway'
-import { NamespacedRefBadge } from './GatewayListeners'
+import { currentConditions, getBackendTLSPolicyStatus, policyFailures, problemLine, stalePolicyNote, type PolicyFailure } from '../resource-utils-gateway'
+import { NamespacedRefBadge, StaleReportBanner } from './GatewayListeners'
 
 interface BackendTLSPolicyRendererProps {
   data: any
@@ -104,9 +104,12 @@ function PolicyBanner({ data }: { data: any }) {
     )
   }
   const failures = policyFailures(data)
-  if (failures.length === 0) return null
+  if (failures.length === 0) {
+    const stale = stalePolicyNote(data)
+    return stale ? <StaleReportBanner note={stale} /> : null
+  }
 
-  const failing = (type?: string) => ancestors.filter(a => (a.conditions || []).some((c: any) => isPolicyEffectFailure(c) && (!type || c.type === type))).length
+  const failing = (type?: string) => ancestors.filter(a => currentConditions(a.conditions, data.metadata?.generation).some(c => isPolicyEffectFailure(c) && (!type || c.type === type))).length
   const [verdict, count] = failing('Accepted') ? ['Policy Not Accepted', failing('Accepted')]
     : failing('ResolvedRefs') ? ['Unresolved References', failing('ResolvedRefs')]
       : ['Policy Not Applied', failing()]
@@ -114,7 +117,6 @@ function PolicyBanner({ data }: { data: any }) {
   const line = (f: PolicyFailure) => <><span className="font-medium">{f.ancestors.join(', ')}</span>: {problemLine(f)}</>
   const reportedBy = (reason: string) => [...new Set(failures.filter(f => f.reason === reason).flatMap(f => f.ancestors))]
   const consequences = [...new Set(failures.map(f => advice(f.reason, reportedBy(f.reason), data.spec?.validation)).filter((text): text is string => !!text))]
-  const stale = staleConditionsNote(ancestors.flatMap(a => (a.conditions || []).filter(isPolicyEffectFailure)), data.metadata?.generation)
   return (
     <AlertBanner
       variant="error"
@@ -122,7 +124,7 @@ function PolicyBanner({ data }: { data: any }) {
       message={failures.length === 1 ? line(failures[0]) : undefined}
       items={failures.length > 1 ? failures.map(line) : undefined}
     >
-      {[...consequences, ...(stale ? [stale] : [])].map(text => (
+      {consequences.map(text => (
         <p key={text} className="mt-1 text-xs text-theme-text-secondary">{text}</p>
       ))}
     </AlertBanner>
