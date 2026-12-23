@@ -744,6 +744,13 @@ describe('ExternalLinksSection', () => {
     expect(hrefs).toEqual(['https://grafana.example.com/d/1', 'https://runbooks.example.com/app'])
     expect(html).toContain('>Grafana<')
     expect(html).not.toContain('Grafana|')
+    expect(html).toContain('>grafana.example.com<')
+    expect(html).toContain('>runbooks.example.com<')
+  })
+
+  it('names the host a link opens, not the user info before it', () => {
+    const { html } = render({ 'link.argocd.argoproj.io/x': 'https://grafana.example.com@other.example/login' })
+    expect(html).toContain('>https://other.example/login<')
   })
 
   it('shows a8r.io values that are not http(s) addresses as text', () => {

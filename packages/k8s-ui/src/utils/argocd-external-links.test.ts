@@ -3,7 +3,7 @@ import { argoCDExternalLinks } from './argocd-external-links'
 
 const P = 'link.argocd.argoproj.io/'
 const shown = (annotations: Record<string, string>) =>
-  argoCDExternalLinks(annotations).map(l => [l.title ?? l.address, l.href])
+  argoCDExternalLinks(annotations).map(l => [l.title ?? l.url.href, l.url.href])
 
 describe('argoCDExternalLinks', () => {
   it('reads url and title|url under any key with the prefix', () => {

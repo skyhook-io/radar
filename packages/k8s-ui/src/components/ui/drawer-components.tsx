@@ -12,7 +12,6 @@ import { getEffectiveResources } from '../../utils/extended-resources'
 import { getNodeFaultConditionTone } from '../../utils/node-faults'
 import { Tooltip } from './Tooltip'
 import { MiddleEllipsis } from './MiddleEllipsis'
-import { TruncatedText } from './TruncatedText'
 import { argoCDExternalLinks } from '../../utils/argocd-external-links'
 import { parseHttpUrl } from '../../utils/url-path'
 import { getKindColorClass } from '../ui/Badge'
@@ -661,25 +660,33 @@ const A8R_TEXT_KEYS: Record<string, string> = {
   'a8r.io/description': 'Description',
 }
 
+// `https://grafana.example.com@other.example/` opens other.example, so the part
+// before the @ must not read as the destination.
+function addressWithoutUserInfo(url: URL): string {
+  const shown = new URL(url)
+  shown.username = ''
+  shown.password = ''
+  return shown.href
+}
+
 export function ExternalLinksSection({ data }: { data: any }) {
   const annotations = data.metadata?.annotations
   if (!annotations) return null
 
-  const links: { key: string; label: string; href: string; tooltip?: string }[] = argoCDExternalLinks(annotations)
-    .map(({ key, title, address, href }) => ({ key, label: title ?? address, href, tooltip: title && address }))
+  const links: { key: string; title?: string; url: URL }[] = argoCDExternalLinks(annotations)
   const textProps: { label: string; value: string }[] = []
 
   for (const [key, label] of Object.entries(A8R_TEXT_KEYS)) {
-    const val = annotations[key]
+    const val = annotations[key]?.trim()
     if (val) textProps.push({ label, value: val })
   }
 
   // a8r.io allows a name here instead of an address, such as a chat channel.
   for (const [key, label] of Object.entries(A8R_LINK_KEYS)) {
-    const val = annotations[key]
+    const val = annotations[key]?.trim()
     if (!val) continue
     const url = parseHttpUrl(val)
-    if (url) links.push({ key, label, href: url.href, tooltip: val })
+    if (url) links.push({ key, title: label, url })
     else textProps.push({ label, value: val })
   }
 
@@ -694,19 +701,25 @@ export function ExternalLinksSection({ data }: { data: any }) {
             <span className="text-theme-text-primary">{value}</span>
           </div>
         ))}
-        {links.map(({ key, label, href, tooltip }) => (
-          <div key={key} className="text-sm">
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-accent-text hover:underline inline-flex max-w-full items-center gap-1"
-            >
-              <TruncatedText text={label} tooltip={tooltip} />
-              <ExternalLink className="w-3 h-3 shrink-0" aria-hidden />
-            </a>
-          </div>
-        ))}
+        {links.map(({ key, title, url }) => {
+          const address = addressWithoutUserInfo(url)
+          return (
+            <div key={key} className="text-sm">
+              <Tooltip content={address}>
+                <a
+                  href={url.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="group inline-flex min-w-0 items-center gap-1 text-accent-text"
+                >
+                  <span className="truncate group-hover:underline">{title ?? address}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" aria-hidden />
+                  {title && <span className="ml-1 truncate text-xs text-theme-text-tertiary">{url.host}</span>}
+                </a>
+              </Tooltip>
+            </div>
+          )
+        })}
       </div>
     </Section>
   )
