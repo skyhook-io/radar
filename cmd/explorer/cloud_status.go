@@ -265,7 +265,9 @@ func printCloudStatusWithStyle(out io.Writer, target cloudinstall.RadarTarget, s
 		fmt.Fprintln(out, "Cloud mode: configured from a referenced value (value not inspected)")
 	}
 	if runtime.UsesEnrollment() {
-		if runtime.HubURL != "" {
+		if runtime.HubURL != "" && runtime.EnrollmentServiceAccountTokenConfigured {
+			fmt.Fprintf(out, "Hub: %s (joins with its ServiceAccount token)\n", cloud.HostOf(runtime.HubURL))
+		} else if runtime.HubURL != "" {
 			fmt.Fprintf(out, "Hub: %s (joins with an enrollment key)\n", cloud.HostOf(runtime.HubURL))
 		} else if runtime.HubURLUnresolved {
 			fmt.Fprintln(out, "Hub: configured from a referenced value (value not inspected)")
@@ -465,8 +467,12 @@ func checkHubTunnelStatus(ctx context.Context, kc kubernetes.Interface, target c
 	if runtime.UsesEnrollment() {
 		// Radar holds the token it got by joining in memory only, so there
 		// is nothing here to ask the Hub with.
+		summary := "not checked - this Radar joins the Hub with an enrollment key"
+		if runtime.EnrollmentServiceAccountTokenConfigured {
+			summary = "not checked - this Radar joins the Hub with its ServiceAccount token"
+		}
 		return hubTunnelResult{
-			summary: "not checked - this Radar joins the Hub with an enrollment key",
+			summary: summary,
 			next:    fmt.Sprintf("check its log, which says whether it joined and, if not, why: kubectl -n %s logs deploy/%s", target.Namespace, target.DeploymentName),
 		}
 	}

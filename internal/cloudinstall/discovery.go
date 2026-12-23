@@ -92,10 +92,12 @@ type DeploymentRuntime struct {
 	// Enrollment mode: Radar joins with a shared key instead of a configured
 	// token.
 	EnrollmentConfigured bool
-	HubURL               string
-	HubURLConfigured     bool
-	HubURLUnresolved     bool
-	AlreadyCloud         bool
+	// Radar joins with its own projected ServiceAccount token.
+	EnrollmentServiceAccountTokenConfigured bool
+	HubURL                                  string
+	HubURLConfigured                        bool
+	HubURLUnresolved                        bool
+	AlreadyCloud                            bool
 }
 
 type DiscoveryOptions struct {
@@ -251,6 +253,10 @@ func inspectDeploymentRuntime(deployment *appsv1.Deployment) DeploymentRuntime {
 	if keyFile, ok := argumentValue(container.Args, "--cloud-enrollment-key-file"); ok && keyFile != "" {
 		runtime.EnrollmentConfigured = true
 	}
+	if tokenFile, ok := argumentValue(container.Args, "--cloud-enrollment-service-account-token-file"); ok && tokenFile != "" {
+		runtime.EnrollmentConfigured = true
+		runtime.EnrollmentServiceAccountTokenConfigured = true
+	}
 
 	for _, env := range container.Env {
 		switch env.Name {
@@ -282,6 +288,11 @@ func inspectDeploymentRuntime(deployment *appsv1.Deployment) DeploymentRuntime {
 		case "RADAR_CLOUD_ENROLLMENT_KEY_FILE":
 			if env.Value != "" || env.ValueFrom != nil {
 				runtime.EnrollmentConfigured = true
+			}
+		case "RADAR_CLOUD_ENROLLMENT_SERVICE_ACCOUNT_TOKEN_FILE":
+			if env.Value != "" || env.ValueFrom != nil {
+				runtime.EnrollmentConfigured = true
+				runtime.EnrollmentServiceAccountTokenConfigured = true
 			}
 		case "RADAR_CLOUD_TOKEN":
 			runtime.CloudTokenConfigured = env.Value != "" || env.ValueFrom != nil
