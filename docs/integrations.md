@@ -1268,6 +1268,15 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 - Sync failure detection (AlertBanner when Ready condition is False)
 - **Sync Requested**: a sync asked for but not completed, whether from Radar, kubectl or another tool. It stays until the operator reports a later sync, and says when it has no effect
 
+**PushSecret Detail View:**
+- Sync status, last sync time, refresh interval, and **Sync Requested** as on an ExternalSecret. With an interval of 0 the page says that a changed source isn't pushed on its own
+- Source: the Secret, the label selector or the generator, and every destination store
+- Whether existing entries in the provider are overwritten (`updatePolicy`) and whether pushed entries are removed (`deletionPolicy`)
+- Mappings (Secret key → remote key, property) and bulk rules (`dataTo`)
+- Entries the operator recorded in each store, by name
+- Template: key names only. Template text and provider `metadata` can hold values, so the page doesn't show them; they are in the YAML
+- A failed push is an Issue, as for the other kinds here
+
 **Sync now** (ExternalSecret and PushSecret) asks the operator for a sync at once, by writing the time to the `external-secrets.io/force-sync` annotation. Radar says "requested"; the result comes from the object's status.
 - It needs `get` and `patch` on the object. Without them there is no button.
 - For an ExternalSecret one click sends the request. Radar asks first when a generator would replace the current value, or when `deletionPolicy` is `Delete` or `Merge`, because a sync then removes what the provider no longer has.
@@ -1276,6 +1285,7 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 - The button is disabled, with the reason, where a sync would change nothing. That is an ExternalSecret that has synced and has `refreshPolicy: CreatedOnce` or `refreshInterval` 0 (unless `refreshPolicy: OnChange`), where the operator ignores requests, or `spec.target.immutable`, where it never changes the Secret.
 - A requested sync runs even inside a `syncWindows` deny window, which only holds back scheduled refreshes.
 - On an ExternalSecret that a ClusterExternalSecret created, the sync runs, but the operator may not update Last Sync: the ClusterExternalSecret restores the object at the same moment, and the operator's status write is lost. To sync every namespace and see it recorded, set the annotation on the ClusterExternalSecret itself.
+- On a PushSecret that a ClusterPushSecret created, one request can push twice, because the ClusterPushSecret restores the object and the operator treats that as another change. With a generator, each push writes a new value.
 - The time comes from Radar's clock. If it runs more than ten seconds ahead of the operator's, a completed request can still show as not completed.
 
 **ClusterExternalSecret Detail View:**
@@ -1302,7 +1312,7 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 | ClusterExternalSecret | `external-secrets.io/v1` | — | Yes | — |
 | SecretStore | `external-secrets.io/v1` | — | Yes | — |
 | ClusterSecretStore | `external-secrets.io/v1` | — | Yes | — |
-| PushSecret | `external-secrets.io/v1alpha1` | — | Generic, with Sync now | — |
+| PushSecret | `external-secrets.io/v1alpha1` | — | Yes | — |
 
 ---
 

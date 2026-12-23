@@ -371,11 +371,11 @@ function trueReadyReason(resource: any): string | undefined {
   return ready && (ready.reason ?? '')
 }
 
-function isZeroOrNegativeDuration(value: unknown): boolean {
-  if (typeof value !== 'string') return false
+function signedDurationMs(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined
   const unsigned = value.replace(/^[+-]/, '')
   const ms = unsigned === '0' ? 0 : parseSpecDuration(unsigned)
-  return ms !== undefined && (ms === 0 || value.startsWith('-'))
+  return ms !== undefined && value.startsWith('-') ? -ms : ms
 }
 
 /** Why a sync request would change nothing on this ExternalSecret, or null when
@@ -391,10 +391,105 @@ export function getExternalSecretSyncNoEffectReason(resource: any): string | nul
   if (spec.refreshPolicy === 'CreatedOnce') {
     return 'refreshPolicy is CreatedOnce, so the operator syncs once and ignores sync requests. Change refreshPolicy to sync again.'
   }
-  if ((!spec.refreshPolicy || spec.refreshPolicy === 'Periodic') && isZeroOrNegativeDuration(spec.refreshInterval)) {
+  const interval = signedDurationMs(spec.refreshInterval)
+  if ((!spec.refreshPolicy || spec.refreshPolicy === 'Periodic') && interval !== undefined && interval <= 0) {
     return 'refreshInterval is 0, so the operator syncs once and ignores sync requests. Set an interval, or refreshPolicy OnChange, to sync again.'
   }
   return null
+}
+
+// ============================================================================
+// PUSHSECRET UTILITIES
+// `metadata` and template text are free-form and can hold values, so none of
+// these return them.
+// ============================================================================
+
+export interface PushSecretStoreRef {
+  kind: string
+  /** Unset when the stores are chosen by label. */
+  name?: string
+  selector?: any
+}
+
+export type PushSecretSource =
+  | { type: 'secret'; name: string }
+  | { type: 'selector'; selector: any }
+  | { type: 'generator'; kind: string; name: string }
+
+export function getPushSecretStatus(resource: any): StatusBadge {
+  const ready = (resource.status?.conditions ?? []).find((c: any) => c.type === 'Ready')
+  if (ready?.status === 'False' && ready.reason === 'SourceDeleted') {
+    return { text: 'Source deleted', color: healthColors.degraded, level: 'degraded' }
+  }
+  return getExternalSecretStatus(resource)
+}
+
+export function getPushSecretSource(resource: any): PushSecretSource | null {
+  const { secret, generatorRef } = resource.spec?.selector ?? {}
+  if (generatorRef) return { type: 'generator', kind: generatorRef.kind || '', name: generatorRef.name || '' }
+  if (secret?.name) return { type: 'secret', name: secret.name }
+  if (secret?.selector) return { type: 'selector', selector: secret.selector }
+  return null
+}
+
+function toStoreRef(ref: any): PushSecretStoreRef {
+  const kind = ref.kind || 'SecretStore'
+  return ref.name ? { kind, name: ref.name } : { kind, selector: ref.labelSelector }
+}
+
+export function getPushSecretStores(resource: any): PushSecretStoreRef[] {
+  return (resource.spec?.secretStoreRefs ?? []).map(toStoreRef)
+}
+
+export function getPushSecretStoreSummary(resource: any): string {
+  const [first, ...rest] = getPushSecretStores(resource)
+  if (!first) return '-'
+  return `${first.name ?? 'By labels'}${rest.length > 0 ? ` +${rest.length}` : ''}`
+}
+
+/** An empty `secretKey` means the whole Secret is pushed as one entry. */
+export function getPushSecretMappings(resource: any): Array<{ secretKey: string; remoteKey: string; property: string }> {
+  return (resource.spec?.data ?? []).map((d: any) => ({
+    secretKey: d.match?.secretKey || '',
+    remoteKey: d.match?.remoteRef?.remoteKey || '',
+    property: d.match?.remoteRef?.property || '',
+  }))
+}
+
+/** `spec.dataTo`: rules that push many keys at once. With a `remoteKey` the
+ *  keys go into one JSON value; without it each becomes its own entry. */
+export function getPushSecretBulkRules(resource: any): Array<{ store: PushSecretStoreRef | null; keyPattern: string; remoteKey: string; rewrites: number }> {
+  return (resource.spec?.dataTo ?? []).map((rule: any) => ({
+    store: rule.storeRef ? toStoreRef(rule.storeRef) : null,
+    keyPattern: rule.match?.regexp || '',
+    remoteKey: rule.remoteKey || '',
+    rewrites: (rule.rewrite ?? []).length,
+  }))
+}
+
+/** What the operator recorded per store ("SecretStore/aws"), as "remoteKey" or
+ *  "remoteKey/property". */
+export function getPushSecretRecordedKeys(resource: any): Array<{ store: string; keys: string[] }> {
+  return Object.entries<any>(resource.status?.syncedPushSecrets ?? {})
+    .map(([store, entries]) => ({ store, keys: Object.keys(entries ?? {}).sort() }))
+    .filter(({ keys }) => keys.length > 0)
+    .sort((a, b) => a.store.localeCompare(b.store))
+}
+
+export function getPushSecretTemplate(resource: any): { keys: string[]; from: string[] } | null {
+  const template = resource.spec?.template
+  if (!template) return null
+  return {
+    keys: Object.keys(template.data ?? {}).sort(),
+    from: (template.templateFrom ?? []).map((source: any) =>
+      source.configMap ? `ConfigMap ${source.configMap.name}` : source.secret ? `Secret ${source.secret.name}` : 'inline text'),
+  }
+}
+
+/** Interval 0. The operator doesn't watch the source, so later changes to it
+ *  aren't pushed on their own. */
+export function isPushedOnce(resource: any): boolean {
+  return signedDurationMs(resource.spec?.refreshInterval) === 0
 }
 
 // ============================================================================

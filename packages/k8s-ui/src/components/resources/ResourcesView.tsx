@@ -237,7 +237,7 @@ import { PolicyReportCell, ClusterPolicyReportCell, KyvernoPolicyCell, ClusterPo
 import { KyvernoModernPolicyCell, KyvernoPolicyExceptionCell, KyvernoCleanupPolicyCell } from './renderers/kyverno-modern-cells'
 import { KYVERNO_MODERN_PLURALS, isModernKyvernoPolicy } from './resource-utils-kyverno-modern'
 import { isAnyKyvernoPolicyException } from './resource-utils-kyverno-exceptions'
-import { ExternalSecretCell, ClusterExternalSecretCell, SecretStoreCell, ClusterSecretStoreCell } from './renderers/eso-cells'
+import { ExternalSecretCell, PushSecretCell, ClusterExternalSecretCell, SecretStoreCell, ClusterSecretStoreCell } from './renderers/eso-cells'
 import { BackupCell, RestoreCell, ScheduleCell, BackupStorageLocationCell, VolumeSnapshotLocationCell, BackupRepositoryCell } from './renderers/velero-cells'
 import { isVeleroResource } from './resource-utils-velero'
 import { CNPGClusterCell, CNPGBackupCell, CNPGScheduledBackupCell, CNPGPoolerCell, CNPGObjectStoreCell, CNPGDeclarativeCell, CNPGImageCatalogCell } from './renderers/cnpg-cells'
@@ -2270,6 +2270,15 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'lastSync', label: 'Last Sync', width: 'w-28' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
+  pushsecrets: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'status', label: 'Status', width: 'w-32' },
+    { key: 'store', label: 'Store', width: 'w-36' },
+    { key: 'refreshInterval', label: 'Refresh', width: 'w-24', tooltip: 'How often the source is pushed again. Zero means it is pushed once, and again only when the PushSecret changes or a sync is requested.' },
+    { key: 'lastSync', label: 'Last Sync', width: 'w-28' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
   clusterexternalsecrets: [
     { key: 'name', label: 'Name' },
     { key: 'status', label: 'Status', width: 'w-24' },
@@ -3318,6 +3327,7 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   clusterexternalsecrets: ['external-secrets.io'],
   clustersecretstores: ['external-secrets.io'],
   externalsecrets: ['external-secrets.io'],
+  pushsecrets: ['external-secrets.io'],
   secretstores: ['external-secrets.io'],
   parallels: ['flows.knative.dev'],
   sequences: ['flows.knative.dev'],
@@ -8925,6 +8935,8 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
     // External Secrets Operator
     case 'externalsecrets':
       return <ExternalSecretCell resource={resource} column={column} storeProviders={storeProviders} />
+    case 'pushsecrets':
+      return <PushSecretCell resource={resource} column={column} />
     case 'clusterexternalsecrets':
       return <ClusterExternalSecretCell resource={resource} column={column} />
     case 'secretstores':

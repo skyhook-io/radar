@@ -1,0 +1,140 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PushSecretRenderer } from './PushSecretRenderer'
+import { PushSecretCell } from './eso-cells'
+
+const NOW = Date.parse('2026-12-01T10:00:00Z')
+const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1000).toISOString()
+const plain = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').replace(/ ,/g, ',')
+
+function pushSecret({ spec = {}, status = {}, annotations = {} }: { spec?: any; status?: any; annotations?: any } = {}) {
+  return {
+    apiVersion: 'external-secrets.io/v1alpha1',
+    kind: 'PushSecret',
+    metadata: { name: 'db', namespace: 'shop', annotations },
+    spec: {
+      refreshInterval: '1h0m0s',
+      updatePolicy: 'Replace',
+      deletionPolicy: 'None',
+      secretStoreRefs: [{ name: 'aws', kind: 'SecretStore' }],
+      selector: { secret: { name: 'db-credentials' } },
+      ...spec,
+    },
+    status: { refreshTime: at(600), conditions: [{ type: 'Ready', status: 'True', reason: 'Synced' }], ...status },
+  }
+}
+
+const html = (object: any) => renderToStaticMarkup(<PushSecretRenderer data={object} onNavigate={() => {}} />)
+const text = (object: any) => plain(html(object))
+
+describe('PushSecretRenderer', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW) })
+  afterEach(() => vi.useRealTimers())
+
+  it('names each kind of source', () => {
+    expect(text(pushSecret())).toContain('Source Secret db-credentials')
+    expect(text(pushSecret({ spec: { selector: { secret: { selector: { matchLabels: { team: 'shop' } } } } } }))).toMatch(/Source Secrets team ?= ?shop/)
+    expect(text(pushSecret({ spec: { selector: { secret: { selector: {} } } } }))).toContain('Source Secrets Every Secret in this namespace')
+    expect(text(pushSecret({ spec: { selector: { generatorRef: { kind: 'Password', name: 'gen' } } } }))).toContain('Source Generator Password/gen')
+  })
+
+  it('lists stores chosen by name and by label', () => {
+    const page = text(pushSecret({ spec: { secretStoreRefs: [
+      { name: 'aws' },
+      { name: 'vault', kind: 'ClusterSecretStore' },
+      { kind: 'ClusterSecretStore', labelSelector: { matchLabels: { env: 'prod' } } },
+    ] } }))
+    expect(page).toContain('Stores aws SecretStore vault ClusterSecretStore')
+    expect(page).toMatch(/Every ClusterSecretStore with env ?= ?prod/)
+  })
+
+  it('explains both policies', () => {
+    const defaults = text(pushSecret({ spec: { updatePolicy: undefined, deletionPolicy: undefined } }))
+    expect(defaults).toContain('Replace: overwrites entries')
+    expect(defaults).toContain('None: pushed entries stay')
+    const other = text(pushSecret({ spec: { updatePolicy: 'IfNotExists', deletionPolicy: 'Delete' } }))
+    expect(other).toContain('IfNotExists: keeps entries')
+    expect(other).toContain('Delete: pushed entries are removed')
+  })
+
+  it('says when a changed source is not pushed on its own', () => {
+    expect(text(pushSecret({ spec: { refreshInterval: '0s' } }))).toContain('0s Pushed once.')
+    expect(text(pushSecret())).not.toContain('Pushed once.')
+  })
+
+  it('shows mappings, with a whole Secret as all keys', () => {
+    const page = text(pushSecret({ spec: { data: [
+      { match: { secretKey: 'password', remoteRef: { remoteKey: 'shop/db', property: 'pw' } } },
+      { match: { remoteRef: { remoteKey: 'shop/all' } } },
+    ] } }))
+    expect(page).toContain('Secret Mappings (2)')
+    expect(page).toContain('password shop/db pw')
+    expect(page).toContain('All keys shop/all -')
+  })
+
+  it('shows bulk rules', () => {
+    const page = text(pushSecret({ spec: { dataTo: [
+      { storeRef: { name: 'aws' }, match: { regexp: '^DB_' }, rewrite: [{ regexp: {} }] },
+      { storeRef: { name: 'aws' }, remoteKey: 'shop/config' },
+    ] } }))
+    expect(page).toContain('Bulk Rules (2)')
+    expect(page).toContain('Keys Matching ^DB_ Pushed As One entry per key Store aws SecretStore Renaming 1 rewrite rule')
+    expect(page).toContain('Keys All keys Pushed As One JSON value in shop/config')
+  })
+
+  it('folds a long list of recorded entries', () => {
+    const entries = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`key-${String(i).padStart(3, '0')}`, {}]))
+    const page = text(pushSecret({ status: { syncedPushSecrets: { 'SecretStore/aws': entries, 'SecretStore/empty': {} } } }))
+    expect(page).toContain('SecretStore/aws key-000')
+    expect(page).toContain('key-049 Show all 200')
+    expect(page).not.toContain('key-050')
+    expect(page).not.toContain('SecretStore/empty')
+  })
+
+  it('never shows provider metadata or template text', () => {
+    const data = { match: { secretKey: 'password', remoteRef: { remoteKey: 'shop/db' } }, metadata: { token: 'LEAK-metadata' } }
+    const page = html(pushSecret({
+      spec: {
+        data: [data],
+        dataTo: [{ storeRef: { name: 'aws' }, metadata: { token: 'LEAK-bulk' } }],
+        template: {
+          data: { url: 'LEAK-template' },
+          templateFrom: [{ literal: 'LEAK-literal' }, { configMap: { name: 'tpl', items: [{ key: 'a' }] } }],
+          metadata: { annotations: { note: 'LEAK-annotation' } },
+        },
+      },
+      status: { syncedPushSecrets: { 'SecretStore/aws': { 'shop/db': data } } },
+    }))
+    expect(page).not.toContain('LEAK')
+    expect(plain(page)).toContain('Keys url')
+    expect(plain(page)).toContain('Templates From inline text, ConfigMap tpl')
+  })
+
+  it('shows a failed push, a deleted source and a pending request', () => {
+    const failed = text(pushSecret({ status: { conditions: [{ type: 'Ready', status: 'False', reason: 'Errored', message: 'could not write' }] } }))
+    expect(failed).toContain('PushSecret Not Synced could not write')
+    expect(failed).toContain('Status Errored')
+    const gone = text(pushSecret({ status: { conditions: [{ type: 'Ready', status: 'False', reason: 'SourceDeleted', message: 'source secret deleted' }] } }))
+    expect(gone).toContain('Source Secret Deleted source secret deleted')
+    expect(gone).toContain('Status Source deleted')
+    expect(text(pushSecret({ annotations: { 'external-secrets.io/force-sync': at(12) } }))).toContain('Sync Requested 12s ago, not completed yet')
+  })
+
+  it('renders an object the operator has not touched', () => {
+    const page = text(pushSecret({ status: { refreshTime: undefined, conditions: undefined } }))
+    expect(page).toContain('Status Unknown')
+    expect(page).not.toContain('Not Synced')
+  })
+})
+
+describe('PushSecretCell', () => {
+  const cell = (column: string, object: any) => plain(renderToStaticMarkup(<PushSecretCell resource={object} column={column} />)).trim()
+
+  it('shows the store, refresh interval and status', () => {
+    expect(cell('store', pushSecret())).toBe('aws')
+    expect(cell('store', pushSecret({ spec: { secretStoreRefs: [{ name: 'aws' }, { labelSelector: {} }] } }))).toBe('aws +1')
+    expect(cell('store', pushSecret({ spec: { secretStoreRefs: [{ labelSelector: {} }] } }))).toBe('By labels')
+    expect(cell('refreshInterval', pushSecret())).toBe('1h0m0s')
+    expect(cell('status', pushSecret())).toBe('Synced')
+  })
+})

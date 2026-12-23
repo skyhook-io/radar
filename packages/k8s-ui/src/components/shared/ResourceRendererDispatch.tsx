@@ -127,7 +127,7 @@ import { LonghornVolumeRenderer } from '../resources/renderers/LonghornVolumeRen
 import { getLonghornVolumeStatus, LONGHORN_GROUP } from '../resources/resource-utils-longhorn'
 import { isCoreNode } from '../resources/resource-utils'
 import { getCNPGClusterStatus, getCNPGBackupStatus, getCNPGScheduledBackupStatus, getCNPGPoolerStatus, getCNPGObjectStoreStatus, getCNPGDeclarativeStatus, isApiGroup, CNPG_GROUP } from '../resources/resource-utils-cnpg'
-import { getExternalSecretStatus, getClusterExternalSecretStatus, getSecretStoreStatus, getClusterSecretStoreStatus } from '../resources/resource-utils-eso'
+import { getExternalSecretStatus, getPushSecretStatus, getClusterExternalSecretStatus, getSecretStoreStatus, getClusterSecretStoreStatus } from '../resources/resource-utils-eso'
 import {
   getKnativeConditionStatus,
   getRevisionStatus,
@@ -275,6 +275,7 @@ import {
   CNPGScheduledBackupRenderer,
   CNPGPoolerRenderer,
   ExternalSecretRenderer,
+  PushSecretRenderer,
   ClusterExternalSecretRenderer,
   SecretStoreRenderer,
   IstioVirtualServiceRenderer,
@@ -650,7 +651,7 @@ const KNOWN_KINDS = new Set([
   'verticalpodautoscalers',
   'backups', 'restores', 'schedules', 'backupstoragelocations', 'volumesnapshotlocations',
   'backuprepositories',
-  'externalsecrets', 'clusterexternalsecrets', 'secretstores', 'clustersecretstores',
+  'externalsecrets', 'pushsecrets', 'clusterexternalsecrets', 'secretstores', 'clustersecretstores',
   'clusters', 'scheduledbackups', 'poolers', 'objectstores',
   'globalcontextentries', 'updaterequests', 'ephemeralreports', 'clusterephemeralreports',
   'databases', 'publications', 'imagecatalogs', 'clusterimagecatalogs', 'databaseroles',
@@ -917,6 +918,7 @@ export function ResourceRendererDispatch({
     ['helmcharts', 'helmchartconfigs'].includes(kind) ||
     kind === 'plans' ||
     kind === 'secretproviderclasses' ||
+    kind === 'pushsecrets' ||
     isFluxKind || kind === 'applications' || kind === 'services' || kind === 'ingresses' || kind === 'certificates' || kind === 'gateways'
     || kind === 'httproutes' || kind === 'grpcroutes'
     || kind === 'clusters' || kind === 'backups' || kind === 'scheduledbackups' || kind === 'poolers'
@@ -951,6 +953,7 @@ export function ResourceRendererDispatch({
     (kind === 'bgppeers' && isMetalLBBGPPeer(data)) ||
     (kind === 'configurationstates' && isMetalLBConfigurationState(data)) ||
     (kind === 'agents' && isKagentAgent(data)) ||
+    (kind === 'pushsecrets' && isApiGroup(data?.apiVersion, 'external-secrets.io')) ||
     (['opentelemetrycollectors', 'instrumentations'].includes(kind) && isApiGroup(data?.apiVersion, 'opentelemetry.io')) ||
     (['canaries', 'metrictemplates'].includes(kind) && isApiGroup(data?.apiVersion, 'flagger.app')) ||
     (TRAEFIK_PLURALS.includes(kind) && isTraefikResource) ||
@@ -1314,6 +1317,7 @@ export function ResourceRendererDispatch({
         {kind === 'backuprepositories' && isVeleroResource(data) && <VeleroBackupRepositoryRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'volumesnapshotlocations' && isVeleroResource(data) && <VeleroVSLRenderer data={data} />}
         {kind === 'externalsecrets' && <ExternalSecretRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'pushsecrets' && isApiGroup(data?.apiVersion, 'external-secrets.io') && <PushSecretRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'clusterexternalsecrets' && <ClusterExternalSecretRenderer data={data} onNavigate={onNavigate} />}
         {(kind === 'secretstores' || kind === 'clustersecretstores') && <SecretStoreRenderer data={data} />}
         {kind === 'clusters' && isApiGroup(data?.apiVersion, CNPG_GROUP) && <CNPGClusterComp data={data} onNavigate={onNavigate} />}
@@ -1714,6 +1718,7 @@ export function getResourceStatus(kind: string, data: any): { text: string; colo
   // renderer for this kind, and listing it there suppresses GenericRenderer.
   if (k === 'backuprepositories' && isVeleroResource(data)) return getBackupRepositoryStatus(data)
   if (k === 'externalsecrets') return getExternalSecretStatus(data)
+  if (k === 'pushsecrets' && isApiGroup(data?.apiVersion, 'external-secrets.io')) return getPushSecretStatus(data)
   if (k === 'clusterexternalsecrets') return getClusterExternalSecretStatus(data)
   if (k === 'secretstores') return getSecretStoreStatus(data)
   if (k === 'clustersecretstores') return getClusterSecretStoreStatus(data)

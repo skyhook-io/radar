@@ -473,6 +473,7 @@ describe('ResourceRendererDispatch — colliding plurals fall through', () => {
     // Velero's BackupRepository joined KNOWN_KINDS when it got a renderer, so
     // it needs the same fall-through as its siblings.
     ['backuprepositories', 'other.io/v1'],
+    ['pushsecrets', 'other.io/v1'],
   ])('renders something for a foreign %s CRD', (kind, apiVersion) => {
     expect(renderCollidingKind(kind, apiVersion)).toContain(COLLISION_PROBE)
   })
