@@ -45,7 +45,11 @@ func TestInferPortScheme(t *testing.T) {
 		{"port 3000", "", "", 3000, "http"},
 		{"port 5000", "", "", 5000, "http"},
 
-		{"name grpc-web on a gRPC port", "grpc-web", "", 50051, "http"},
+		{"name grpc-web on 8443", "grpc-web", "", 8443, "https"},
+		{"name grpc-web on 8080", "grpc-web", "", 8080, "http"},
+		{"name grpc-web on 50051 -> empty", "grpc-web", "", 50051, ""},
+		{"name grpc on 50051", "grpc", "", 50051, "tcp"},
+		{"name amqps", "amqps", "", 5671, "tcp"},
 		{"name grpc on a web port", "grpc", "", 8080, "tcp"},
 		{"name postgres on another port", "postgres", "", 15432, "tcp"},
 		{"name tcp-redis", "tcp-redis", "", 7777, "tcp"},

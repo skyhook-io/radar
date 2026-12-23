@@ -29,7 +29,7 @@ func InferPortScheme(name, appProtocol string, port int32) string {
 		// fall through
 	case strings.Contains(lname, "https"), strings.Contains(lname, "tls"):
 		return "https"
-	case strings.Contains(lname, "http"), strings.Contains(lname, "h2c"), lname == "grpc-web":
+	case strings.Contains(lname, "http"), strings.Contains(lname, "h2c"):
 		return "http"
 	}
 
@@ -42,8 +42,9 @@ func InferPortScheme(name, appProtocol string, port int32) string {
 	}
 
 	switch port {
-	// Kafka's 9092 is left out: metrics endpoints commonly use it.
-	case 1433, 2181, 3306, 4317, 5432, 5672, 6379, 9042, 11211, 27017, 50051:
+	// Kafka's 9092 and gRPC's 50051 are left out: metrics endpoints and gRPC-Web
+	// servers use them too.
+	case 1433, 2181, 3306, 4317, 5432, 5671, 5672, 6379, 9042, 11211, 27017:
 		return PortSchemeTCP
 	case 443, 6443, 8443, 9443:
 		return "https"
@@ -57,5 +58,5 @@ func InferPortScheme(name, appProtocol string, port int32) string {
 var nonHTTPProtocols = map[string]bool{
 	"postgres": true, "postgresql": true, "mysql": true, "redis": true,
 	"mongo": true, "mongodb": true, "memcached": true, "cassandra": true,
-	"kafka": true, "amqp": true, "nats": true, "grpc": true,
+	"kafka": true, "amqp": true, "amqps": true, "nats": true, "grpc": true,
 }
