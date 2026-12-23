@@ -6,9 +6,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useResourceIssues } from './client'
 import { setApiBase } from './config'
 
-interface Props { instance?: number; namespace?: string; observation?: string; enabled?: boolean; name?: string }
-function Probe({ observation, enabled = true, name = 'collector', namespace = 'test' }: Props) {
-  const query = useResourceIssues('opentelemetrycollectors', 'opentelemetry.io', namespace, name, enabled, observation)
+interface Props { instance?: number; namespace?: string; observation?: string; enabled?: boolean; name?: string; kind?: string; group?: string }
+function Probe({ observation, enabled = true, name = 'collector', namespace = 'test', kind = 'opentelemetrycollectors', group = 'opentelemetry.io' }: Props) {
+  const query = useResourceIssues(kind, group, namespace, name, enabled, observation)
   return <span>{query.data?.length ?? 'pending'}</span>
 }
 
@@ -199,6 +199,16 @@ it('does not automatically rescan cluster-scoped drawers', async () => {
   await h.render({ namespace: '', observation: 'changed' })
   await h.advance(180001)
   expect(h.issueRequests()).toHaveLength(1)
+})
+
+it('rereads a PersistentVolume that changed, without polling', async () => {
+  const volume = { kind: 'persistentvolumes', group: '', namespace: '' }
+  const h = await setup({ ...volume, observation: 'Failed' })
+  await h.advance(180001)
+  expect(h.issueRequests()).toHaveLength(1)
+  await h.render({ ...volume, observation: 'Available' })
+  await h.advance(10001)
+  expect(h.issueRequests()).toHaveLength(2)
 })
 
 it('does not duplicate an in-flight reopen when a newer root arrives', async () => {
