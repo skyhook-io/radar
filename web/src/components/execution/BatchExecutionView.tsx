@@ -288,9 +288,12 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
 
   if (runsQuery.isLoading && !jobSetRoot) {
     return (
-      <div className="flex h-full min-h-0 flex-col">
-        {leadContent && <div className="p-4">{leadContent}</div>}
-        <FetchResult loading className="min-h-0 flex-1" />
+      <div className="flex h-full min-h-0 flex-col overflow-auto">
+        <div className="shrink-0 space-y-4 p-4 empty:hidden">
+          {leadContent && <div>{leadContent}</div>}
+          <ExternalLinksSection data={resource} variant="card" />
+        </div>
+        <FetchResult loading className="min-h-40 flex-1" />
       </div>
     )
   }

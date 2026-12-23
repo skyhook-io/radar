@@ -63,16 +63,14 @@ it.each(['loading', 'error'])('keeps scheduling evidence visible while run histo
   }
 })
 
-it.each([
-  ['Job', false],
-  ['CronJob', false],
-  ['CronJob', true],
-])('shows the %s\'s own external links (run history failed: %s)', (kind, failed) => {
-  runQueryState.error = failed ? new Error('history unavailable') : undefined
+it.each(['Job', 'CronJob'].flatMap(kind => ['loaded', 'loading', 'failed'].map(state => [kind, state])))('shows the %s\'s own external links once while run history is %s', (kind, state) => {
+  runQueryState.isLoading = state === 'loading'
+  runQueryState.error = state === 'failed' ? new Error('history unavailable') : undefined
   try {
     const html = renderToStaticMarkup(<BatchExecutionFullscreen kind={kind} apiKind={`${kind.toLowerCase()}s`} namespace="default" name="nightly" resource={{ metadata: { annotations: { 'link.argocd.argoproj.io/logs': 'Logs|https://logs.example.com/' } }, spec: {} }} />)
     expect(html.match(/href="https:\/\/logs\.example\.com\/"/g)).toHaveLength(1)
   } finally {
+    runQueryState.isLoading = false
     runQueryState.error = undefined
   }
 })
