@@ -30,7 +30,9 @@ it('reads an invalid request as failed even while Ready says Pending', () => {
   const data = request('Pending')
   data.status.conditions!.push({ type: 'InvalidRequest', status: 'True', reason: 'Invalid', message: 'usages differ' })
   expect(getCertificateRequestStatus(data)).toMatchObject({ text: 'Invalid', level: 'unhealthy' })
-  expect(renderToString(<CertificateRequestRenderer data={data} />)).toContain('status-red')
+  const html = renderToString(<CertificateRequestRenderer data={data} />)
+  expect(html).toContain('status-red')
+  expect(html.split('usages differ').length).toBe(3)
 })
 
 it('shows an Order issuer without a kind as an Issuer', () => {
