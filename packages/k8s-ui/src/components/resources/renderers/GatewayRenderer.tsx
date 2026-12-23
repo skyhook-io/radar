@@ -1,12 +1,12 @@
-import { Globe, Radio, Lock } from 'lucide-react'
-import { clsx } from 'clsx'
+import { Globe } from 'lucide-react'
+import type { ResourceRef } from '../../../types'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
-import { BADGE_INACTIVE } from '../../../utils/badge-colors'
 import { Badge } from '../../ui/Badge'
+import { GatewayListeners } from './GatewayListeners'
 
 interface GatewayRendererProps {
   data: any
-  onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
+  onNavigate?: (ref: ResourceRef) => void
 }
 
 export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
@@ -27,11 +27,6 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
 
   // Merge spec and status addresses for display
   const allAddresses = statusAddresses.length > 0 ? statusAddresses : specAddresses
-
-  // Helper to find status for a listener by name
-  function getListenerStatus(name: string) {
-    return statusListeners.find((sl: any) => sl.name === name)
-  }
 
   return (
     <>
@@ -91,102 +86,7 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
         </Section>
       )}
 
-      {/* Listeners section */}
-      <Section title={`Listeners (${listeners.length})`} icon={Radio} defaultExpanded>
-        <div className="space-y-3">
-          {listeners.map((listener: any) => {
-            const listenerStatus = getListenerStatus(listener.name)
-            const listenerConditions = listenerStatus?.conditions || []
-            const listenerAccepted = listenerConditions.find((c: any) => c.type === 'Accepted')
-            const listenerConflicted = listenerConditions.find((c: any) => c.type === 'Conflicted')
-            const listenerResolvedRefs = listenerConditions.find((c: any) => c.type === 'ResolvedRefs')
-            const isListenerAccepted = listenerAccepted?.status === 'True'
-            const isListenerNotAccepted = listenerAccepted?.status === 'False'
-            const isConflicted = listenerConflicted?.status === 'True'
-            const hasUnresolvedRefs = listenerResolvedRefs?.status === 'False'
-            const isHTTPS = listener.protocol === 'HTTPS' || listener.protocol === 'TLS'
-
-            return (
-              <div key={listener.name} className="card-inner-lg">
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    {isHTTPS && <Lock className="w-3.5 h-3.5 text-green-400" />}
-                    <span className="text-sm font-medium text-theme-text-primary">{listener.name}</span>
-                    <Badge protocol={listener.protocol} size="sm">
-                      {listener.protocol}:{listener.port}
-                    </Badge>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    {isConflicted && (
-                      <Badge severity="error" size="sm">
-                        Conflicted
-                      </Badge>
-                    )}
-                    {hasUnresolvedRefs && (
-                      <Badge severity="warning" size="sm">
-                        Unresolved Refs
-                      </Badge>
-                    )}
-                    {listenerAccepted && (
-                      <span className={clsx(
-                        'w-4 h-4 rounded-full flex items-center justify-center text-xs shrink-0',
-                        isListenerAccepted
-                          ? 'status-green'
-                          : isListenerNotAccepted
-                            ? 'status-red'
-                            : BADGE_INACTIVE
-                      )}>
-                        {isListenerAccepted ? '\u2713' : isListenerNotAccepted ? '\u2717' : '?'}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-1 text-xs text-theme-text-secondary">
-                  {listener.hostname && (
-                    <div>
-                      <span className="text-theme-text-tertiary">Hostname: </span>
-                      <span>{listener.hostname}</span>
-                    </div>
-                  )}
-
-                  {isHTTPS && listener.tls && (
-                    <div>
-                      <span className="text-theme-text-tertiary">TLS Mode: </span>
-                      <span>{listener.tls.mode || 'Terminate'}</span>
-                      {listener.tls.certificateRefs?.length > 0 && (
-                        <span className="ml-2">
-                          <span className="text-theme-text-tertiary">Certs: </span>
-                          {listener.tls.certificateRefs.map((ref: any, ci: number) => (
-                            <span key={ci}>
-                              {ci > 0 && ', '}
-                              <ResourceLink name={ref.name} kind="secrets" namespace={ref.namespace || data.metadata?.namespace || ''} onNavigate={onNavigate} />
-                            </span>
-                          ))}
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  {listener.allowedRoutes && (
-                    <div>
-                      <span className="text-theme-text-tertiary">Allowed Routes: </span>
-                      <span>{listener.allowedRoutes.namespaces?.from || 'Same'}</span>
-                    </div>
-                  )}
-
-                  {listenerStatus && (
-                    <div>
-                      <span className="text-theme-text-tertiary">Attached Routes: </span>
-                      <span className="text-theme-text-primary font-medium">{listenerStatus.attachedRoutes ?? 0}</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      </Section>
+      <GatewayListeners listeners={listeners} statusListeners={statusListeners} namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />
 
       {/* Conditions */}
       <ConditionsSection conditions={conditions} />

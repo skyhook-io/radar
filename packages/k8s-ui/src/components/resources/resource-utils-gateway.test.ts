@@ -1,0 +1,142 @@
+import { describe, expect, it } from 'vitest'
+import { getCellFilterValue } from './resource-utils'
+import {
+  failingListeners, getBackendTLSPolicyStatus, getGatewayApiColumnValue, getListenerSetStatus,
+  isListenerFailing, listenerProblems, policyFailures,
+} from './resource-utils-gateway'
+
+const GROUP = 'gateway.networking.k8s.io'
+const cond = (type: string, status: string, reason = type, message = '') => ({ type, status, reason, message })
+const object = (kind: string, spec: any, status?: any, apiVersion = `${GROUP}/v1`) => ({ apiVersion, kind, metadata: { name: 'x', namespace: 'shop' }, spec, status })
+
+// As Envoy Gateway 1.10 writes them.
+const working = { name: 'http', attachedRoutes: 1, conditions: [cond('Accepted', 'True'), cond('Programmed', 'True'), cond('ResolvedRefs', 'True'), cond('Conflicted', 'False', 'NoConflicts')] }
+const noCertificate = {
+  name: 'https', attachedRoutes: 0, conditions: [
+    cond('ResolvedRefs', 'False', 'InvalidCertificateRef', 'Secret shop/store-tls does not exist.'),
+    cond('Accepted', 'True'),
+    cond('Programmed', 'False', 'ListenersNotValid', 'Listener is invalid, see other Conditions for details.'),
+  ],
+}
+
+describe('listener failures', () => {
+  it('finds a dead listener in a set whose own conditions are all True', () => {
+    const set = object('ListenerSet', {}, { conditions: [cond('Accepted', 'True'), cond('Programmed', 'True')], listeners: [working, noCertificate] })
+    expect(getListenerSetStatus(set)).toMatchObject({ text: 'Programmed', level: 'healthy' })
+    expect(failingListeners(set)).toEqual([noCertificate])
+  })
+
+  it.each([
+    ['an unresolved reference on a listener that is programmed', [cond('Programmed', 'True'), cond('ResolvedRefs', 'False', 'PartiallyInvalidCertificateRef')], false],
+    ['a listener still being set up', [cond('Accepted', 'True'), cond('Programmed', 'False', 'Pending')], false],
+    ['a refused listener', [cond('Accepted', 'False', 'TooManyListeners')], true],
+    ['a conflicted listener', [cond('Conflicted', 'True', 'HostnameConflict')], true],
+    ['a listener with no conditions', [], false],
+  ])('%s: failing = %s', (_name, conditions, failing) => {
+    expect(isListenerFailing({ conditions })).toBe(failing)
+  })
+
+  it('gives the cause and leaves out "see other conditions"', () => {
+    expect(listenerProblems(noCertificate)).toEqual([{ type: 'ResolvedRefs', reason: 'InvalidCertificateRef', message: 'Secret shop/store-tls does not exist.' }])
+  })
+
+  it('uses Programmed when nothing else explains the failure', () => {
+    expect(listenerProblems({ conditions: [cond('Accepted', 'True'), cond('Programmed', 'False', 'Invalid', 'no data plane')] }))
+      .toEqual([{ type: 'Programmed', reason: 'Invalid', message: 'no data plane' }])
+  })
+
+  it('shows a conflict repeated in three conditions once', () => {
+    const message = 'All listeners for a given port must use a compatible protocol'
+    expect(listenerProblems({ conditions: [cond('Accepted', 'False', 'PortConflict', message), cond('Programmed', 'False', 'PortConflict', message), cond('Conflicted', 'True', 'PortConflict', message)] }))
+      .toEqual([{ type: 'Conflicted', reason: 'PortConflict', message }])
+  })
+})
+
+describe('ListenerSet status', () => {
+  it.each([
+    ['refused', [cond('Accepted', 'False', 'NotAllowed', 'no'), cond('Programmed', 'False', 'NotAllowed')], { text: 'Not Accepted', level: 'unhealthy', reason: 'NotAllowed: no' }],
+    ['untouched since creation', [cond('Accepted', 'Unknown', 'Pending', 'Waiting for controller')], { text: 'Pending', level: 'unknown', reason: 'Waiting for controller' }],
+    ['without conditions', undefined, { text: 'Not reported', level: 'unknown' }],
+    ['accepted but not programmed', [cond('Accepted', 'True'), cond('Programmed', 'False', 'Invalid', 'bad')], { text: 'Accepted', level: 'degraded', reason: 'Invalid: bad' }],
+  ])('%s', (_name, conditions, expected) => {
+    expect(getListenerSetStatus(object('ListenerSet', {}, { conditions }))).toMatchObject(expected)
+  })
+})
+
+describe('policy failures', () => {
+  const ancestor = (name: string, ...conditions: any[]) => ({ ancestorRef: { kind: 'Gateway', name, namespace: 'shop' }, controllerName: 'example.com/c', conditions })
+
+  it('groups one failure reported by several Gateways, whichever condition comes first', () => {
+    const message = 'Configmap billing-ca not found.'
+    const accepted = cond('Accepted', 'False', 'NoValidCACertificate', message)
+    const refs = cond('ResolvedRefs', 'False', 'InvalidCACertificateRef', message)
+    expect(policyFailures({ status: { ancestors: [ancestor('front-door', refs, accepted), ancestor('admin', accepted, refs)] } }))
+      .toEqual([{ type: 'Accepted', reason: 'NoValidCACertificate', message, ancestors: ['shop/front-door', 'shop/admin'] }])
+  })
+
+  it('keeps different failures apart and ignores a policy still settling', () => {
+    expect(policyFailures({
+      status: {
+        ancestors: [
+          ancestor('a', cond('Accepted', 'False', 'Conflicted')),
+          ancestor('b', cond('Accepted', 'False', 'Invalid')),
+          ancestor('c', cond('Accepted', 'False', 'Pending')),
+        ],
+      },
+    }).map(f => [f.reason, f.ancestors])).toEqual([['Conflicted', ['shop/a']], ['Invalid', ['shop/b']]])
+  })
+
+  it('reads a policy nobody reported on as not reported', () => {
+    expect(getBackendTLSPolicyStatus(object('BackendTLSPolicy', {}))).toMatchObject({ text: 'Not reported', level: 'unknown' })
+  })
+})
+
+describe('list columns', () => {
+  it('shows a ListenerSet', () => {
+    const spec = { parentRef: { name: 'front-door', namespace: 'edge' }, listeners: [{ name: 'http', port: 80, protocol: 'HTTP' }, { name: 'https', port: 443, protocol: 'HTTPS' }] }
+    const set = object('ListenerSet', spec, { listeners: [working, noCertificate] })
+    expect(getGatewayApiColumnValue(set, 'gateway')).toBe('edge/front-door')
+    expect(getGatewayApiColumnValue(set, 'listeners')).toBe('1 failing · HTTP:80, HTTPS:443')
+    expect(getGatewayApiColumnValue(set, 'routes')).toBe('1')
+    const untouched = object('ListenerSet', { ...spec, parentRef: { name: 'front-door' } })
+    expect(getGatewayApiColumnValue(untouched, 'gateway')).toBe('front-door')
+    expect(getGatewayApiColumnValue(untouched, 'routes')).toBe('-')
+  })
+
+  it.each([
+    [{ wellKnownCACertificates: 'System' }, 'System'],
+    [{ wellKnownCACertificates: 'example.com/corporate-ca' }, 'example.com/corporate-ca'],
+    [{ caCertificateRefs: [{ group: '', kind: 'ConfigMap', name: 'ca' }] }, 'ConfigMap/ca'],
+    [{ caCertificateRefs: [{ group: '', kind: 'ConfigMap', name: 'ca' }, { group: '', kind: 'Secret', name: 'b' }] }, 'ConfigMap/ca +1'],
+    [{}, 'Not set'],
+  ])('shows the trusted CA %j as %s', (validation, expected) => {
+    expect(getGatewayApiColumnValue(object('BackendTLSPolicy', { validation }), 'ca')).toBe(expected)
+  })
+
+  it('shows policy targets with the Service port name', () => {
+    const targetRefs = [{ group: '', kind: 'Service', name: 'checkout', sectionName: 'https' }, { group: '', kind: 'Service', name: 'cart' }, { group: 'example.com', kind: 'Backend', name: 'ext' }]
+    expect(getGatewayApiColumnValue(object('BackendTLSPolicy', { targetRefs }), 'targets')).toBe('checkout:https, cart, Backend.example.com/ext')
+  })
+
+  it('says "any" for a grant target without a name', () => {
+    const grant = object('ReferenceGrant', {
+      from: [{ group: GROUP, kind: 'HTTPRoute', namespace: 'web' }],
+      to: [{ group: '', kind: 'Service' }, { group: '', kind: 'Secret', name: 'api-cert' }],
+    }, undefined, `${GROUP}/v1beta1`)
+    expect(getGatewayApiColumnValue(grant, 'from')).toBe('HTTPRoute in web')
+    expect(getGatewayApiColumnValue(grant, 'to')).toBe('any Service, Secret/api-cert')
+  })
+
+  it('answers only for the exact group and kinds', () => {
+    expect(getGatewayApiColumnValue(object('ListenerSet', {}, undefined, 'example.com/v1'), 'gateway')).toBeUndefined()
+    expect(getGatewayApiColumnValue(object('XListenerSet', {}, undefined, 'gateway.networking.x-k8s.io/v1alpha1'), 'gateway')).toBeUndefined()
+    expect(getGatewayApiColumnValue(object('Gateway', {}), 'listeners')).toBeUndefined()
+  })
+
+  it.each([undefined, {}, { targetRef: { kind: 'Service', name: 'old' } }])('survives the sparse spec %j', spec => {
+    const columns = { ListenerSet: ['status', 'gateway', 'listeners', 'routes'], BackendTLSPolicy: ['status', 'targets', 'hostname', 'ca'], ReferenceGrant: ['from', 'to'] }
+    for (const [kind, keys] of Object.entries(columns)) {
+      for (const key of keys) expect(getCellFilterValue(object(kind, spec), key, kind), `${kind} ${key}`).toMatch(/^(-|Not set|Not reported)$/)
+    }
+  })
+})

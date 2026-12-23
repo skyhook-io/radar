@@ -1,0 +1,166 @@
+import { Lock } from 'lucide-react'
+import type { ResourceRef } from '../../../types'
+import { staleConditionsNote } from '../../../utils/condition-generation'
+import { GATEWAY_API_GROUP, gatewayLocalResourceRef, gatewayParentResourceRef } from '../../../utils/gateway-references'
+import { Badge } from '../../ui/Badge'
+import { AlertBanner, ConditionsSection, KeyValueBadgeList, Property, PropertyList, ResourceRefBadge, Section } from '../../ui/drawer-components'
+import { policyFailures, problemLine, type PolicyFailure } from '../resource-utils-gateway'
+import { NamespacedRefBadge } from './GatewayListeners'
+
+interface BackendTLSPolicyRendererProps {
+  data: any
+  onNavigate?: (ref: ResourceRef) => void
+}
+
+const CONSEQUENCES: Record<string, string> = {
+  NoValidCACertificate: 'The Gateway API requires these connections to fail with a 5xx response until the policy names a valid CA certificate.',
+  Conflicted: "Another BackendTLSPolicy for the same target takes precedence, so this one isn't used for it.",
+}
+
+/** What a sectionName selects: a port on a Service, a listener on a Gateway or ListenerSet. */
+function sectionText(ref: { kind?: string; group?: string }, sectionName: string): string {
+  if (ref.kind === 'Service' && !ref.group) return `port ${sectionName}`
+  if (ref.group === GATEWAY_API_GROUP && (ref.kind === 'Gateway' || ref.kind === 'ListenerSet')) return `listener ${sectionName}`
+  return `section ${sectionName}`
+}
+
+export function BackendTLSPolicyRenderer({ data, onNavigate }: BackendTLSPolicyRendererProps) {
+  const spec = data.spec || {}
+  const validation = spec.validation || {}
+  const namespace = data.metadata?.namespace || ''
+  const targets = spec.targetRefs || []
+  const caRefs = validation.caCertificateRefs || []
+  const altNames = validation.subjectAltNames || []
+  const ancestors = data.status?.ancestors || []
+
+  return (
+    <>
+      <PolicyBanner data={data} />
+
+      <Section title="Backend TLS" icon={Lock}>
+        <PropertyList>
+          <Property label="Targets" value={targets.length > 0 ? (
+            <div className="space-y-1">
+              {targets.map((ref: any, i: number) => (
+                <TargetRow key={i} target={ref} namespace={namespace} onNavigate={onNavigate} />
+              ))}
+            </div>
+          ) : 'Not set'} />
+          <Property label="Server Name" value={validation.hostname || 'Not set'} />
+          <Property label="Certificate Must Match" value={altNames.length > 0 ? (
+            <div className="space-y-1">
+              {altNames.length > 1 && <div className="text-xs text-theme-text-tertiary">any of</div>}
+              {altNames.map((name: any, i: number) => (
+                <div key={i} className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 break-all">{name.hostname || name.uri || '-'}</span>
+                  <Badge tone="note" size="sm">{name.type === 'URI' ? 'URI' : 'hostname'}</Badge>
+                </div>
+              ))}
+            </div>
+          ) : validation.hostname || 'Not set'} />
+          <Property label="Trusted CA" value={caRefs.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              {caRefs.map((ref: any, i: number) => {
+                const resourceRef = gatewayLocalResourceRef(ref, namespace)
+                return resourceRef && <ResourceRefBadge key={i} resourceRef={resourceRef} onClick={onNavigate} />
+              })}
+            </div>
+          ) : validation.wellKnownCACertificates === 'System' ? 'System trust store' : validation.wellKnownCACertificates || 'Not set'} />
+          {spec.options && Object.keys(spec.options).length > 0 && <Property label="Options" value={<KeyValueBadgeList items={spec.options} />} />}
+        </PropertyList>
+      </Section>
+
+      {ancestors.length > 0 && (
+        <Section title={`Policy Status (${ancestors.length})`} defaultExpanded>
+          <div className="space-y-2">
+            {ancestors.map((ancestor: any, i: number) => (
+              <AncestorCard key={i} ancestor={ancestor} targets={targets} namespace={namespace} generation={data.metadata?.generation} onNavigate={onNavigate} />
+            ))}
+          </div>
+        </Section>
+      )}
+    </>
+  )
+}
+
+function PolicyBanner({ data }: { data: any }) {
+  const ancestors: any[] = data.status?.ancestors || []
+  if (ancestors.length === 0) {
+    return (
+      <AlertBanner
+        variant="unknown"
+        title="No Status Reported"
+        message="No controller has reported on this policy. Controllers usually report once a route sends traffic to one of its targets, so check that a route uses the target and that the target's name and port are right."
+      />
+    )
+  }
+  const failures = policyFailures(data)
+  if (failures.length === 0) return null
+
+  const types = new Set(failures.map(f => f.type))
+  const title = types.has('Accepted') ? 'Policy Not Accepted' : types.has('ResolvedRefs') ? 'Unresolved References' : 'Policy Not Applied'
+  const line = (f: PolicyFailure) => <><span className="font-medium">{f.ancestors.join(', ')}</span>: {problemLine(f)}</>
+  const consequences = [...new Set(failures.map(f => CONSEQUENCES[f.reason]).filter(Boolean))]
+  const stale = staleConditionsNote(ancestors.flatMap(a => a.conditions || []), data.metadata?.generation)
+  return (
+    <AlertBanner
+      variant="error"
+      title={title}
+      message={failures.length === 1 ? line(failures[0]) : undefined}
+      items={failures.length > 1 ? failures.map(line) : undefined}
+    >
+      {[...consequences, ...(stale ? [stale] : [])].map(text => (
+        <p key={text} className="mt-1 text-xs text-theme-text-secondary">{text}</p>
+      ))}
+    </AlertBanner>
+  )
+}
+
+function TargetRow({ target, namespace, onNavigate }: { target: any; namespace: string; onNavigate?: (ref: ResourceRef) => void }) {
+  const resourceRef = gatewayLocalResourceRef(target, namespace)
+  if (!resourceRef) return null
+  const covers = target.sectionName ? sectionText(target, target.sectionName)
+    : resourceRef.kind === 'Service' && !resourceRef.group ? 'all ports' : ''
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <ResourceRefBadge resourceRef={resourceRef} onClick={onNavigate} />
+      {covers && <span className="text-xs text-theme-text-secondary">{covers}</span>}
+    </div>
+  )
+}
+
+function AncestorCard({ ancestor, targets, namespace, generation, onNavigate }: {
+  ancestor: any
+  targets: any[]
+  namespace: string
+  generation?: number
+  onNavigate?: (ref: ResourceRef) => void
+}) {
+  const ref = ancestor.ancestorRef || {}
+  const conditions = ancestor.conditions || []
+  const resourceRef = ref.name ? gatewayParentResourceRef(ref, '') : undefined
+  // Controllers copy a route's parentRef, whose missing namespace means the
+  // route's own, which this policy doesn't record. Only the policy's targets
+  // are known to be in its namespace, so nothing else is linked on a guess.
+  const isTarget = !!resourceRef && targets.some(t => t.name === resourceRef.name && t.kind === resourceRef.kind && (t.group ?? '') === resourceRef.group)
+  const known = resourceRef && (ref.namespace || isTarget) ? { ...resourceRef, namespace: ref.namespace || namespace } : undefined
+  const stale = staleConditionsNote(conditions, generation)
+  return (
+    <div className="card-inner">
+      <div className="mb-1.5 flex flex-wrap items-center gap-2">
+        {known ? <NamespacedRefBadge resourceRef={known} namespace={namespace} onNavigate={onNavigate} />
+          : resourceRef ? (
+            <>
+              <ResourceRefBadge resourceRef={resourceRef} />
+              <span className="text-xs text-theme-text-tertiary">namespace not reported</span>
+            </>
+          ) : <span className="text-sm text-theme-text-secondary">unnamed</span>}
+        {ref.sectionName && <span className="text-xs text-theme-text-secondary">{sectionText(resourceRef ?? ref, ref.sectionName)}</span>}
+        {ref.port != null && <span className="text-xs text-theme-text-secondary">port {ref.port}</span>}
+      </div>
+      {ancestor.controllerName && <div className="mb-1.5 text-xs text-theme-text-tertiary break-all">Reported by {ancestor.controllerName}</div>}
+      {stale && <div className="mb-1.5 text-xs text-theme-text-tertiary">{stale}</div>}
+      <ConditionsSection variant="plain" conditions={conditions} />
+    </div>
+  )
+}

@@ -472,6 +472,13 @@ entries:
     decision: grant
     reason: "Operational configuration and status; full inline configuration is intentionally readable."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
+  - group: "gateway.networking.k8s.io"
+    resources: ["backendtlspolicies"]
+    scope: Namespaced
+    collection: "gatewayApi"
+    decision: withhold
+    reason: "Object references, server names and free-form options, with no dedicated credential field; granting Radar Cloud callers new reads is a separate review. Native visibility adds no caller grants."
+    source: "https://github.com/kubernetes-sigs/gateway-api/blob/v1.7.0/apis/v1/backendtlspolicy_types.go"
   - group: "helm.crossplane.io"
     resources: ["providerconfigs"]
     scope: Cluster

@@ -414,7 +414,8 @@ export function ConditionsSection({
               )}>
                 {/* Timestamp column — fixed width on the left */}
                 <div className="w-[48px] shrink-0 text-[10px] text-theme-text-tertiary text-right pr-2 pt-0.5">
-                  {cond.lastTransitionTime ? formatDuration(Date.now() - new Date(cond.lastTransitionTime).getTime(), true) : ''}
+                  {/* Gateway API CRDs default this to 1970 until a controller writes the condition. */}
+                  {new Date(cond.lastTransitionTime).getTime() > 0 ? formatDuration(Date.now() - new Date(cond.lastTransitionTime).getTime(), true) : ''}
                 </div>
                 {/* Timeline dot */}
                 <span className={clsx(
@@ -833,7 +834,9 @@ export function formatKindName(kind: string): string {
     pods: 'Pod', deployments: 'Deployment', daemonsets: 'DaemonSet', statefulsets: 'StatefulSet',
     replicasets: 'ReplicaSet', services: 'Service', endpointslices: 'EndpointSlice', ingresses: 'Ingress',
     gateways: 'Gateway', httproutes: 'HTTPRoute', grpcroutes: 'GRPCRoute',
-    tcproutes: 'TCPRoute', tlsroutes: 'TLSRoute', udproutes: 'UDPRoute', configmaps: 'ConfigMap',
+    tcproutes: 'TCPRoute', tlsroutes: 'TLSRoute', udproutes: 'UDPRoute',
+    listenersets: 'ListenerSet', backendtlspolicies: 'BackendTLSPolicy', referencegrants: 'ReferenceGrant',
+    configmaps: 'ConfigMap',
     secrets: 'Secret', jobs: 'Job', cronjobs: 'CronJob', hpas: 'HPA',
     horizontalpodautoscalers: 'HPA', nodes: 'Node', namespaces: 'Namespace',
     persistentvolumeclaims: 'PVC', persistentvolumes: 'PV',

@@ -9,6 +9,7 @@ import { K3S_HELM_GROUP, getK3sHelmChartColumnValue } from './resource-utils-k3s
 import { getAgentRuntimeSortValue } from './resource-utils-agent-runtimes'
 import { getKagentColumnValue } from './resource-utils-kagent'
 import { UPGRADE_PLAN_GROUP, getUpgradePlanColumnValue } from './resource-utils-upgrade-plan'
+import { failingListeners, getGatewayApiColumnValue } from './resource-utils-gateway'
 import { FLUX_OPERATOR_GROUP, FLUX_OPERATOR_PLURALS, getFluxOperatorColumnValue, getFluxOperatorStatus } from './resource-utils-flux-operator'
 
 import type { ResourceCoverage } from '../../types/resource-coverage'
@@ -1090,6 +1091,31 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'controller', label: 'Controller', width: 'w-64', tooltip: 'Gateway controller implementation (spec.controllerName)' },
     { key: 'description', label: 'Description', width: 'w-64', sizing: 'grow' },
     { key: 'status', label: 'Status', width: 'w-28' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  listenersets: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-48' },
+    { key: 'status', label: 'Status', width: 'w-28', tooltip: 'Programmed = the controller reports the set should take effect soon; traffic has not been tested. A set can read Programmed while one of its listeners fails: see Listeners.' },
+    { key: 'gateway', label: 'Gateway', width: 'w-40', sizing: 'fit', tooltip: 'The Gateway these listeners are added to' },
+    { key: 'listeners', label: 'Listeners', width: 'w-56', tooltip: 'Protocol:Port for each listener, and how many the controller reports as failing' },
+    { key: 'routes', label: 'Routes', width: 'w-20', tooltip: 'Sum of route counts reported by listeners; one route can count more than once.' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  backendtlspolicies: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-48' },
+    { key: 'status', label: 'Status', width: 'w-32', sizing: 'fit', tooltip: 'What controllers report across every Gateway using the policy. Not reported = no controller has reported; they usually do once a route sends traffic to a target.' },
+    { key: 'targets', label: 'Targets', width: 'w-48', sizing: 'grow', tooltip: 'What the policy applies to, with the Service port name when it covers one port' },
+    { key: 'hostname', label: 'Server Name', width: 'w-48', sizing: 'grow', tooltip: 'The TLS server name the Gateway sends to the backend' },
+    { key: 'ca', label: 'Trusted CA', width: 'w-40', sizing: 'fit', tooltip: 'Which certificate authorities the Gateway trusts for these connections' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  referencegrants: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-48' },
+    { key: 'from', label: 'From', width: 'w-64', sizing: 'grow', tooltip: 'Kinds and namespaces allowed to refer to this namespace' },
+    { key: 'to', label: 'To', width: 'w-56', sizing: 'grow', tooltip: 'What they may refer to here; "any" means every object of that kind' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   nodepools: [
@@ -3331,6 +3357,9 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   tcproutes: ['gateway.networking.k8s.io'],
   udproutes: ['gateway.networking.k8s.io'],
   tlsroutes: ['gateway.networking.k8s.io'],
+  listenersets: ['gateway.networking.k8s.io'],
+  backendtlspolicies: ['gateway.networking.k8s.io'],
+  referencegrants: ['gateway.networking.k8s.io'],
   helmreleases: ['helm.toolkit.fluxcd.io'],
   awsmachines: ['infrastructure.cluster.x-k8s.io'],
   awsmachinetemplates: ['infrastructure.cluster.x-k8s.io'],
@@ -8606,6 +8635,20 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
   if (isApiGroup(resource.apiVersion, UPGRADE_PLAN_GROUP) && kindLower === 'plans') {
     if (column === 'status') return <GenericCell resource={resource} column={column} />
     return <span className="text-sm text-theme-text-secondary break-all">{getUpgradePlanColumnValue(resource, column) || '-'}</span>
+  }
+  if (['listenersets', 'backendtlspolicies', 'referencegrants'].includes(kindLower)) {
+    const value = getGatewayApiColumnValue(resource, column)
+    if (value !== undefined) {
+      if (column === 'status') return <GenericCell resource={resource} column={column} />
+      const failing = column === 'listeners' ? failingListeners(resource).length : 0
+      if (failing === 0) return <TruncatedText text={value} className="text-sm text-theme-text-secondary" />
+      return (
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Badge severity="warning" size="sm" className="shrink-0">{failing} failing</Badge>
+          <TruncatedText text={getGatewayListeners(resource)} className="text-sm text-theme-text-secondary" />
+        </div>
+      )
+    }
   }
   switch (kindLower) {
     case 'pods':

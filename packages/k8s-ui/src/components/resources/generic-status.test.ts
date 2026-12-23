@@ -4,6 +4,14 @@ import { getGenericResourceStatus } from './generic-status'
 const withStatus = (status: any) => ({ status })
 
 describe('getGenericResourceStatus', () => {
+  it('reads the Gateway API kinds the generic ladder would get wrong', () => {
+    const apiVersion = 'gateway.networking.k8s.io/v1'
+    const conditions = [{ type: 'Accepted', status: 'False', reason: 'NotAllowed', message: 'not allowed' }]
+    expect(getGenericResourceStatus({ apiVersion, kind: 'ListenerSet', status: { conditions } })).toEqual({ text: 'Not Accepted', tone: 'unhealthy', reason: 'NotAllowed: not allowed' })
+    expect(getGenericResourceStatus({ apiVersion, kind: 'BackendTLSPolicy' })).toMatchObject({ text: 'Not reported', tone: 'unknown' })
+    expect(getGenericResourceStatus({ apiVersion: 'example.io/v1', kind: 'ListenerSet', status: { conditions } })).toMatchObject({ text: 'NotAllowed', tone: 'unknown' })
+  })
+
   describe('phase', () => {
     it('reports a known-healthy phase as healthy', () => {
       expect(getGenericResourceStatus(withStatus({ phase: 'Running' })))

@@ -1,0 +1,180 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ConditionsSection } from '../../ui/drawer-components'
+import { BackendTLSPolicyRenderer } from './BackendTLSPolicyRenderer'
+import { GatewayRenderer } from './GatewayRenderer'
+import { ListenerSetRenderer } from './ListenerSetRenderer'
+import { ReferenceGrantRenderer } from './ReferenceGrantRenderer'
+
+const GROUP = 'gateway.networking.k8s.io'
+const cond = (type: string, status: string, reason = type, message = '', observedGeneration = 1) => ({ type, status, reason, message, observedGeneration })
+
+let root: ReturnType<typeof createRoot>
+let host: HTMLDivElement
+const onNavigate = vi.fn()
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host); onNavigate.mockClear()
+})
+afterEach(() => { act(() => root.unmount()); host.remove() })
+const render = (node: React.ReactNode) => { act(() => root.render(node)); return host.textContent || '' }
+const button = (name: string) => [...host.querySelectorAll('button')].find(b => b.getAttribute('aria-label')?.endsWith(name) || b.textContent === name)
+const follow = (name: string) => { expect(button(name), `link to ${name}`).toBeDefined(); act(() => button(name)!.click()); return onNavigate.mock.lastCall![0] }
+
+const http = { name: 'http', port: 80, protocol: 'HTTP' }
+const https = { name: 'https', port: 443, protocol: 'HTTPS', tls: { certificateRefs: [{ name: 'store-tls', namespace: 'certs' }] } }
+const workingStatus = { name: 'http', attachedRoutes: 2, conditions: [cond('Accepted', 'True'), cond('Programmed', 'True')] }
+const deadStatus = {
+  name: 'https', attachedRoutes: 0, conditions: [
+    cond('Accepted', 'True'), cond('ResolvedRefs', 'False', 'InvalidCertificateRef', 'Secret certs/store-tls does not exist.'),
+    cond('Programmed', 'False', 'ListenersNotValid', 'see other Conditions'),
+  ],
+}
+
+describe('listener cards on a Gateway', () => {
+  const gateway = { metadata: { name: 'gw', namespace: 'shop' }, spec: { listeners: [http, https] }, status: { listeners: [workingStatus, deadStatus] } }
+
+  it('says why a listener is dead, though the controller accepted it', () => {
+    const text = render(<GatewayRenderer data={gateway} onNavigate={onNavigate} />)
+    expect(text).toContain('Listeners (2) · 1 failing')
+    expect(text).toContain('InvalidCertificateRef: Secret certs/store-tls does not exist.')
+    expect(text).not.toContain('see other Conditions')
+    expect([...host.querySelectorAll('[role="img"]')].map(e => e.getAttribute('aria-label'))).toEqual(['Accepted', 'Failing'])
+    expect(text).toContain('Attached Routes: 2')
+    expect(follow('certs/store-tls')).toEqual({ kind: 'Secret', group: '', namespace: 'certs', name: 'store-tls' })
+  })
+
+  it('leaves a healthy Gateway as it was', () => {
+    const text = render(<GatewayRenderer data={{ ...gateway, spec: { listeners: [http] }, status: { listeners: [workingStatus] } }} />)
+    expect(text).toContain('Listeners (1)')
+    expect(text).not.toContain('failing')
+  })
+})
+
+describe('ListenerSet page', () => {
+  const BANNERS = ['ListenerSet Not Accepted', 'Waiting for a Controller', 'listeners failing', 'ListenerSet Not Programmed']
+  const set = (conditions: any[] | undefined, listeners: any[] = [], extra: any = {}) => ({
+    apiVersion: `${GROUP}/v1`, kind: 'ListenerSet', metadata: { name: 'store', namespace: 'shop', generation: 1, ...extra },
+    spec: { parentRef: { name: 'front-door', namespace: 'edge' }, listeners: [http, https] }, status: { conditions, listeners },
+  })
+  const accepted = cond('Accepted', 'True')
+
+  it.each([
+    ['refused', set([cond('Accepted', 'False', 'NotAllowed', 'not allowed by Gateway'), cond('Programmed', 'False', 'NotAllowed')], [deadStatus]), 0, ['NotAllowed: not allowed by Gateway', 'spec.allowedListeners']],
+    ['waiting', set([cond('Accepted', 'Unknown', 'Pending'), cond('Programmed', 'Unknown', 'Pending')]), 1, ['The Gateway it names may not exist']],
+    ['without any status', set(undefined), 1, []],
+    ['partly failing', set([accepted, cond('Programmed', 'True')], [workingStatus, deadStatus]), 2, ['1 of 2 listeners failinghttps: InvalidCertificateRef: Secret certs/store-tls does not exist.']],
+    ['not programmed, with the failing listener named', set([accepted, cond('Programmed', 'False', 'ListenersNotValid')], [workingStatus, deadStatus]), 2, []],
+    ['not programmed', set([accepted, cond('Programmed', 'False', 'AddressNotAssigned', 'no address')], [workingStatus]), 3, ['AddressNotAssigned: no address']],
+    ['programmed', set([accepted, cond('Programmed', 'True')], [workingStatus]), -1, []],
+  ])('%s: shows at most its own banner', (_name, data, banner, texts) => {
+    const text = render(<ListenerSetRenderer data={data} onNavigate={onNavigate} />)
+    expect(BANNERS.map(b => text.includes(b))).toEqual(BANNERS.map((_, i) => i === banner))
+    for (const t of texts) expect(text).toContain(t)
+    expect(follow('edge/front-door')).toEqual({ kind: 'Gateway', group: GROUP, namespace: 'edge', name: 'front-door' })
+  })
+
+  it('lists the first five failing listeners and counts the rest', () => {
+    const text = render(<ListenerSetRenderer data={set([accepted, cond('Programmed', 'True')], Array.from({ length: 7 }, (_, i) => ({ ...deadStatus, name: `l${i}` })))} />)
+    expect(host.querySelectorAll('li')).toHaveLength(5)
+    expect(text).toContain('+2 more')
+  })
+
+  it('says when the status describes an older spec', () => {
+    expect(render(<ListenerSetRenderer data={set([accepted, cond('Programmed', 'True')], [workingStatus], { generation: 2 })} />)).toContain('Reported for generation 1 (now 2)')
+  })
+})
+
+describe('BackendTLSPolicy page', () => {
+  const service = { group: '', kind: 'Service', name: 'checkout' }
+  const policy = (validation: any, ancestors?: any[], spec: any = {}) => ({
+    apiVersion: `${GROUP}/v1`, kind: 'BackendTLSPolicy', metadata: { name: 'p', namespace: 'shop', generation: 2 },
+    spec: { targetRefs: [{ ...service, sectionName: 'https' }], validation, ...spec }, status: ancestors && { ancestors },
+  })
+  const ancestor = (ancestorRef: any, ...conditions: any[]) => ({ ancestorRef, controllerName: 'example.com/controller', conditions })
+  const gateway = (name: string, namespace?: string) => ({ group: GROUP, kind: 'Gateway', name, namespace })
+
+  it('shows what is checked, without a status', () => {
+    const text = render(<BackendTLSPolicyRenderer data={policy({ hostname: 'api.example.com', wellKnownCACertificates: 'System' })} onNavigate={onNavigate} />)
+    expect(text).toContain('No Status Reported')
+    expect(text).toContain('Certificate Must Matchapi.example.com')
+    expect(text).toContain('System trust store')
+    expect(text).toContain('port https')
+    expect(follow('shop/checkout')).toEqual({ ...service, namespace: 'shop' })
+  })
+
+  it('lists alternative names in place of the server name', () => {
+    const subjectAltNames = [{ type: 'Hostname', hostname: 'alt.example.com' }, { type: 'URI', uri: 'spiffe://example.com/x' }]
+    const text = render(<BackendTLSPolicyRenderer data={policy({ hostname: 'api.example.com', subjectAltNames }, undefined, { targetRefs: [service], options: { 'example.com/min-tls': '1.3' } })} />)
+    expect(text).toContain('Certificate Must Matchany ofalt.example.comhostnamespiffe://example.com/xURI')
+    expect(text).toContain('all ports')
+    expect(text).toContain('Trusted CANot set')
+    expect(text).toContain('example.com/min-tls=1.3')
+  })
+
+  it('names every Gateway with the same failure once, and what it means', () => {
+    const message = 'ConfigMap shop/ca not found'
+    const failed = [cond('Accepted', 'False', 'NoValidCACertificate', message, 2), cond('ResolvedRefs', 'False', 'InvalidCACertificateRef', message, 2)]
+    const text = render(<BackendTLSPolicyRenderer data={policy({ caCertificateRefs: [{ group: '', kind: 'ConfigMap', name: 'ca' }] }, [ancestor(gateway('front-door', 'shop'), ...failed), ancestor(gateway('admin', 'edge'), ...failed)])} onNavigate={onNavigate} />)
+    expect(text).toContain(`Policy Not Acceptedshop/front-door, edge/admin: NoValidCACertificate: ${message}`)
+    expect(text).toContain('fail with a 5xx response')
+    expect(text).not.toContain('Reported for generation')
+    expect(follow('shop/ca')).toEqual({ kind: 'ConfigMap', group: '', namespace: 'shop', name: 'ca' })
+    expect(follow('edge/admin')).toMatchObject({ kind: 'Gateway', namespace: 'edge', name: 'admin' })
+  })
+
+  it('explains a conflict, and marks a report about an older spec', () => {
+    const text = render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(gateway('front-door', 'shop'), cond('Accepted', 'False', 'Conflicted'))])} />)
+    expect(text).toContain('takes precedence')
+    expect(text).toContain('Reported for generation 1 (now 2)')
+  })
+
+  // Istio reports the target Service and Gateways without a namespace; Envoy
+  // Gateway copies the route's parentRef, which usually omits it too.
+  it('links the target Service, but not a Gateway whose namespace was not reported', () => {
+    const text = render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(service, cond('Accepted', 'True')), ancestor(gateway('front-door'), cond('Accepted', 'True')), ancestor({ ...gateway('store'), kind: 'ListenerSet', sectionName: 'http' }, cond('Accepted', 'True'))])} onNavigate={onNavigate} />)
+    expect(button('shop/checkout')).toBeDefined()
+    expect(button('front-door')).toBeUndefined()
+    expect(button('store')).toBeUndefined()
+    expect(text.match(/namespace not reported/g)).toHaveLength(2)
+    expect(text).toContain('listener http')
+  })
+
+  it('links a ClusterTrustBundle without a namespace', () => {
+    render(<BackendTLSPolicyRenderer data={policy({ caCertificateRefs: [{ group: 'certificates.k8s.io', kind: 'ClusterTrustBundle', name: 'corp' }] })} onNavigate={onNavigate} />)
+    expect(follow('corp').namespace).toBe('')
+  })
+})
+
+describe('ReferenceGrant page', () => {
+  it('spells out what an unnamed target means and shows groups as written', () => {
+    const text = render(<ReferenceGrantRenderer onNavigate={onNavigate} data={{
+      metadata: { name: 'g', namespace: 'shop' },
+      spec: {
+        from: [{ group: GROUP, kind: 'HTTPRoute', namespace: 'web' }],
+        to: [{ group: '', kind: 'Service' }, { group: 'core', kind: 'Secret', name: 'api-cert' }],
+      },
+    }} />)
+    expect(text).toContain('From (1)')
+    expect(text).toContain('In namespace shop:any ServiceAPI group "" (core)')
+    expect(text).toContain('API group core')
+    expect(text).toContain('has no status')
+    expect(follow('web')).toMatchObject({ kind: 'Namespace', name: 'web' })
+    expect(follow('shop/api-cert')).toEqual({ kind: 'Secret', group: 'core', namespace: 'shop', name: 'api-cert' })
+  })
+})
+
+describe('sparse objects', () => {
+  it.each([undefined, {}, { targetRef: { kind: 'Service', name: 'old' } }])('renders spec %j', spec => {
+    for (const Page of [ListenerSetRenderer, BackendTLSPolicyRenderer, ReferenceGrantRenderer]) {
+      expect(render(<Page data={{ metadata: { name: 'x', namespace: 'shop' }, spec }} />)).not.toBe('')
+    }
+  })
+})
+
+it('gives no age to a condition the CRD dated 1970', () => {
+  const pending = { ...cond('Accepted', 'Unknown', 'Pending', 'Waiting for controller'), lastTransitionTime: '1970-01-01T00:00:00Z' }
+  expect(render(<ConditionsSection conditions={[pending]} />)).toBe('Conditions (1)AcceptedPendingWaiting for controller')
+})

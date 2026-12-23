@@ -1,0 +1,134 @@
+import { Radio, Lock } from 'lucide-react'
+import { clsx } from 'clsx'
+import type { ResourceRef } from '../../../types'
+import { BADGE_INACTIVE } from '../../../utils/badge-colors'
+import { gatewayCertificateResourceRef } from '../../../utils/gateway-references'
+import { Badge } from '../../ui/Badge'
+import { ResourceRefBadge, Section } from '../../ui/drawer-components'
+import { isListenerFailing, listenerProblems, problemLine } from '../resource-utils-gateway'
+
+type Navigate = (ref: ResourceRef) => void
+
+/** A linked object, with its namespace beside it when that isn't the page's own. */
+export function NamespacedRefBadge({ resourceRef, namespace, onNavigate }: { resourceRef: ResourceRef; namespace: string; onNavigate?: Navigate }) {
+  return (
+    <span className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-1">
+      <ResourceRefBadge resourceRef={resourceRef} onClick={onNavigate} />
+      {resourceRef.namespace && resourceRef.namespace !== namespace && <Badge tone="note" size="sm">{resourceRef.namespace}</Badge>}
+    </span>
+  )
+}
+
+/** The listener cards of a Gateway or a ListenerSet. */
+export function GatewayListeners({ listeners, statusListeners, namespace, onNavigate }: {
+  listeners: any[]
+  statusListeners: any[]
+  namespace: string
+  onNavigate?: Navigate
+}) {
+  const failing = statusListeners.filter(isListenerFailing).length
+  return (
+    <Section title={`Listeners (${listeners.length})${failing > 0 ? ` · ${failing} failing` : ''}`} icon={Radio} defaultExpanded>
+      <div className="space-y-3">
+        {listeners.map((listener: any) => (
+          <ListenerCard
+            key={listener.name}
+            listener={listener}
+            status={statusListeners.find((sl: any) => sl.name === listener.name)}
+            namespace={namespace}
+            onNavigate={onNavigate}
+          />
+        ))}
+      </div>
+    </Section>
+  )
+}
+
+function ListenerCard({ listener, status, namespace, onNavigate }: { listener: any; status: any; namespace: string; onNavigate?: Navigate }) {
+  const condition = (type: string) => (status?.conditions || []).find((c: any) => c.type === type)
+  const accepted = condition('Accepted')
+  const failing = isListenerFailing(status)
+  const problems = listenerProblems(status)
+  const isTLS = listener.protocol === 'HTTPS' || listener.protocol === 'TLS'
+  const mark = failing ? { symbol: '\u2717', label: 'Failing', color: 'status-red' }
+    : accepted?.status === 'True' ? { symbol: '\u2713', label: 'Accepted', color: 'status-green' }
+      : accepted ? { symbol: '?', label: 'Not accepted yet', color: BADGE_INACTIVE }
+        : null
+
+  return (
+    <div className="card-inner-lg">
+      <div className="flex items-center justify-between mb-2">
+        <div className="flex items-center gap-2">
+          {isTLS && <Lock className="w-3.5 h-3.5 text-green-400" />}
+          <span className="text-sm font-medium text-theme-text-primary">{listener.name}</span>
+          <Badge protocol={listener.protocol} size="sm">
+            {listener.protocol}:{listener.port}
+          </Badge>
+        </div>
+        <div className="flex items-center gap-1">
+          {condition('Conflicted')?.status === 'True' && (
+            <Badge severity="error" size="sm">
+              Conflicted
+            </Badge>
+          )}
+          {condition('ResolvedRefs')?.status === 'False' && (
+            <Badge severity="warning" size="sm">
+              Unresolved Refs
+            </Badge>
+          )}
+          {mark && (
+            <span role="img" aria-label={mark.label} title={mark.label} className={clsx('w-4 h-4 rounded-full flex items-center justify-center text-xs shrink-0', mark.color)}>
+              {mark.symbol}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {problems.length > 0 && (
+        <div className={clsx('mb-2 space-y-1 text-xs break-words', failing ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400')}>
+          {problems.map(problem => <p key={problem.type}>{problemLine(problem)}</p>)}
+        </div>
+      )}
+
+      <div className="space-y-1 text-xs text-theme-text-secondary">
+        {listener.hostname && (
+          <div>
+            <span className="text-theme-text-tertiary">Hostname: </span>
+            <span>{listener.hostname}</span>
+          </div>
+        )}
+
+        {isTLS && listener.tls && (
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+              <span className="text-theme-text-tertiary">TLS Mode: </span>
+              <span>{listener.tls.mode || 'Terminate'}</span>
+            </span>
+            {listener.tls.certificateRefs?.length > 0 && (
+              <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
+                <span className="text-theme-text-tertiary">Certs:</span>
+                {listener.tls.certificateRefs.map((ref: any, i: number) => (
+                  <NamespacedRefBadge key={i} resourceRef={gatewayCertificateResourceRef(ref, namespace)} namespace={namespace} onNavigate={onNavigate} />
+                ))}
+              </span>
+            )}
+          </div>
+        )}
+
+        {listener.allowedRoutes && (
+          <div>
+            <span className="text-theme-text-tertiary">Allowed Routes: </span>
+            <span>{listener.allowedRoutes.namespaces?.from || 'Same'}</span>
+          </div>
+        )}
+
+        {status && (
+          <div>
+            <span className="text-theme-text-tertiary">Attached Routes: </span>
+            <span className="text-theme-text-primary font-medium">{status.attachedRoutes ?? 0}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

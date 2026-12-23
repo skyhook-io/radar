@@ -545,7 +545,13 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
   <br><em>Gateway API in Topology View — GatewayClass → Gateway → HTTPRoute → Service traffic path</em>
 </p>
 
-**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions.
+**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions. A listener the controller reports as failing shows its reason on its card, and the section title counts them.
+
+**ListenerSet Detail View:** Whether its Gateway accepted it and why not, the linked Gateway, and the same listener cards as a Gateway. A controller can report the set as Programmed while one of its listeners is dead, so failing listeners are counted from each listener's own conditions, on the page and in the list. A set no controller has reported on reads "Waiting for a Controller".
+
+**BackendTLSPolicy Detail View:** The Services it applies to (one port or all), the server name, the names the backend's certificate must match, and the trusted CA. Policy Status shows each Gateway's (or other ancestor's) answer; a failure several of them report is shown once, with their names. A Gateway is linked only when the controller reported its namespace. "Not reported" means no controller has written a status, which usually means no route sends traffic to a target.
+
+**ReferenceGrant Detail View:** Which kinds in which namespaces may refer to what in this one. A target without a name reads "any Service", and API groups are shown as written, since a wrong group never matches. A ReferenceGrant has no status, so Radar shows no health for it.
 
 **GatewayClass Detail View:** Controller name, description, parameters reference, and status conditions.
 
@@ -564,6 +570,8 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 | TCPRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
 | TLSRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
 | UDPRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
+| BackendTLSPolicy | `gateway.networking.k8s.io/v1` | — | Yes | — |
+| ReferenceGrant | `gateway.networking.k8s.io/v1`, `v1beta1` | — | Yes | — |
 
 ---
 
