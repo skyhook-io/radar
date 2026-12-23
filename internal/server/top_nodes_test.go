@@ -169,7 +169,7 @@ func TestTopResources_NodePodCountNeedsEveryPod(t *testing.T) {
 	}
 	t.Cleanup(stop)
 	counts := func(srv *Server, username string) map[string]*int {
-		req := httptest.NewRequest(http.MethodGet, "/api/metrics/top?kind=nodes", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/metrics/top/resources?kind=nodes", nil)
 		if username != "" {
 			req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: username}))
 		}

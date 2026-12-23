@@ -79,7 +79,7 @@ describe('requested column', () => {
   it('shows a lower bound without a share', () => {
     expect(requested(metrics, partial)).toContain('at least 3000m')
     expect(requested(metrics, partial)).not.toContain('75%')
-    expect(requested({ ...metrics, cpuRequest: 0 }, partial)).toContain('none by Pods you can read')
+    expect(requested({ ...metrics, cpuRequest: 0 }, partial)).toContain('at least 0m')
   })
 
   it('never shows zero when requests are not known', () => {
@@ -102,7 +102,7 @@ describe('Pods cell', () => {
   it('shows an exact count, a bound, or the reason there is none', () => {
     expect(pods(12, exact)).toContain('12 / 110')
     expect(pods(12, partial)).toContain('at least 12')
-    expect(pods(0, partial)).toContain('none you can read')
+    expect(pods(0, partial)).toContain('at least 0.')
     expect(pods(0, partial)).toContain('0 / 110')
     expect(pods(undefined, unknown)).toContain('permissions')
     expect(pods(undefined, partial)).not.toContain('unavailable')

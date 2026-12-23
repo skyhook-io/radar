@@ -98,10 +98,6 @@ export function nodeRequestedLabel({ requested, allocatable }: NodeReading, form
   return { usage: formatExactRequestPercent(requested.value, allocatable) ?? '', tag: format(requested.value) }
 }
 
-function atLeast({ value, shown }: { value: number; shown: number }, format: (n: number) => string): string {
-  return value > 0 ? `at least ${format(shown)}` : 'none by Pods you can read'
-}
-
 function Missing() {
   return <span className="text-sm text-theme-text-tertiary">-</span>
 }
@@ -115,7 +111,7 @@ export function NodeRequestedCell({ label, reading, format }: { label: string; r
       <span className="inline-flex min-w-0 items-center gap-1 text-sm text-theme-text-secondary">
         <CertaintyGlyph
           certainty="lower_bound"
-          title={`${label} requested: ${atLeast(requested, format)}. ${requested.note ?? ''}`}
+          title={`${label} requested: at least ${format(requested.shown)}. ${requested.note ?? ''}`}
         />
         <span className="font-mono tabular-nums">{format(requested.shown)}</span>
       </span>
@@ -153,7 +149,7 @@ export function NodeUsageCell({ label, reading, format }: { label: string; readi
   const requestedText = !requested || requested.certainty === 'unknown'
     ? 'Unavailable'
     : requested.certainty === 'lower_bound'
-      ? atLeast(requested, format)
+      ? `at least ${format(requested.shown)}`
       : `${format(requested.value)} (${formatExactRequestPercent(requested.value, allocatable)})`
   return (
     <ResourceBar
@@ -184,7 +180,7 @@ export function NodePodsCell({ count, max, state }: { count: number | undefined;
   if (state.sums?.certainty === 'lower_bound') {
     return (
       <span className="inline-flex min-w-0 items-center gap-1 font-mono text-xs tabular-nums text-theme-text-secondary">
-        <CertaintyGlyph certainty="lower_bound" title={`Pods: ${count > 0 ? `at least ${count}` : 'none you can read'}. ${note ?? ''}`} />
+        <CertaintyGlyph certainty="lower_bound" title={`Pods: at least ${count}. ${note ?? ''}`} />
         <span>{count}{total !== undefined && ` / ${total}`}</span>
       </span>
     )
