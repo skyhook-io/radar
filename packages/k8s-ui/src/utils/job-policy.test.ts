@@ -5,7 +5,7 @@ describe('formatJobBackoffLimit', () => {
   it.each([
     [{}, '6'],
     [{ backoffLimit: 0 }, '0'],
-    [{ backoffLimit: 2147483647 }, 'unlimited'],
+    [{ backoffLimit: 2147483647 }, '2147483647'],
     [{ backoffLimitPerIndex: 1 }, '1 per index'],
     [{ backoffLimitPerIndex: 0, backoffLimit: 2147483647 }, '0 per index'],
     [{ backoffLimitPerIndex: 1, backoffLimit: 10 }, '1 per index, 10 in total'],

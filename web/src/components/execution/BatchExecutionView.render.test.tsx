@@ -97,19 +97,23 @@ it('shows the settings a run was created with when they differ from the CronJob'
   }
 })
 
-it('does not call a ScaledJob run different because of rules its definition leaves out', () => {
-  const jobSpec = {
-    podFailurePolicy: { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [42] } }] },
+it('compares a ScaledJob run with the retry policies its definition leaves out', () => {
+  const jobSpec = (exitCode: number, extra: object = {}) => ({
+    backoffLimitPerIndex: 1,
+    podFailurePolicy: { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [exitCode] } }, { action: 'Ignore', onPodConditions: [{ type: 'DisruptionTarget', ...extra }] }] },
     template: { spec: { restartPolicy: 'Never', containers: [{ name: 'worker' }] } },
-  }
+  })
   const render = (jobTargetRef: object) => renderToStaticMarkup(
     <BatchExecutionFullscreen kind="ScaledJob" apiKind="scaledjobs" namespace="default" name="queue" resource={{ spec: { jobTargetRef } }} />,
   )
   runQueryState.runs = [{ kind: 'jobs', group: 'batch', namespace: 'default', name: 'queue-1', phase: 'Failed', active: false }]
-  runQueryState.resource = { kind: 'Job', spec: { ...jobSpec, backoffLimit: 6 } }
+  runQueryState.resource = { kind: 'Job', spec: { ...jobSpec(42, { status: 'True' }), backoffLimit: 2147483647 } }
   try {
-    expect(render(jobSpec)).toContain('Execution captured for this run')
-    expect(render({ ...jobSpec, backoffLimit: 2 })).toContain('Execution differs from current definition')
+    expect(render(jobSpec(42))).toContain('Execution captured for this run')
+    const changed = render(jobSpec(7))
+    expect(changed).toContain('Execution differs from current definition')
+    expect(changed).toContain('Exit code 42 → fail the whole Job')
+    expect(changed).not.toContain('Exit code 7 ')
   } finally {
     runQueryState.runs = []
     runQueryState.resource = undefined

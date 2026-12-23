@@ -10,14 +10,14 @@ export const POD_FAILURE_RULES_NOTE = 'When a pod fails, the first matching rule
 export const JOB_SUCCESS_RULES_NOTE = 'Meeting any one rule completes the Job. A failure that ends the Job takes precedence.'
 
 /**
- * A Job's retry limit: `6`, `1 per index`, `1 per index, 10 in total` or
- * `unlimited`. Reads the same from a Job and from a CronJob, ScaledJob or JobSet
- * template, where the API server has not filled in the default.
+ * A Job's retry limit: `6`, `1 per index` or `1 per index, 10 in total`. Reads
+ * the same from a Job and from a CronJob or JobSet template, where the API
+ * server has not filled in the default.
  */
 export function formatJobBackoffLimit(jobSpec: any): string {
   const perIndex = jobSpec?.backoffLimitPerIndex
   const overall = jobSpec?.backoffLimit ?? (perIndex != null ? NO_OVERALL_LIMIT : DEFAULT_BACKOFF_LIMIT)
-  if (perIndex == null) return overall === NO_OVERALL_LIMIT ? 'unlimited' : String(overall)
+  if (perIndex == null) return String(overall)
   // Kubernetes counts restarts inside a running pod only toward the overall limit.
   const scope = jobSpec.template?.spec?.restartPolicy === 'OnFailure' ? ' (container restarts not counted)' : ''
   return `${perIndex} per index${scope}${overall === NO_OVERALL_LIMIT ? '' : `, ${overall} in total`}`

@@ -63,6 +63,13 @@ export function executionDefinitionSummary(kind: string, resource: any): Executi
   }
 }
 
+// What a run is compared with: unlike the summary shown for a ScaledJob, this
+// includes the retry policies KEDA copies into its Jobs.
+export function executionDefinitionForRuns(kind: string, resource: any): ExecutionDefinitionSummary | null {
+  if (!resource || !/^scaledjobs?$/i.test(kind)) return executionDefinitionSummary(kind, resource)
+  return kubernetesJobSummary(resource.spec?.jobTargetRef ?? {}, 'OnFailure')
+}
+
 export function executionDefinitionFingerprint(summary: ExecutionDefinitionSummary | null): string {
   if (!summary) return ''
   return JSON.stringify(summary)
@@ -87,6 +94,7 @@ function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): Exe
   const parallelism = Number(jobSpec.parallelism ?? 1)
   const completions = Number(jobSpec.completions ?? 1)
   const completionMode = jobSpec.completionMode || 'NonIndexed'
+  const restartPolicy = podSpec.restartPolicy || defaultRestartPolicy
   const podFailureRules = describePodFailureRules(jobSpec)
   const successRules = describeJobSuccessRules(jobSpec)
   return {
@@ -97,7 +105,7 @@ function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): Exe
     secrets: dependencies.secrets,
     imagePullSecrets: pullSecretNames(podSpec),
     serviceAccount: podSpec.serviceAccountName || 'default',
-    retry: `Backoff limit ${formatJobBackoffLimit(jobSpec)} · restart ${podSpec.restartPolicy || defaultRestartPolicy}`,
+    retry: `Backoff limit ${formatJobBackoffLimit({ ...jobSpec, template: { spec: { restartPolicy } } })} · restart ${restartPolicy}`,
     ...(jobSpec.maxFailedIndexes != null ? { maxFailedIndexes: String(jobSpec.maxFailedIndexes) } : {}),
     ...(podFailureRules.length > 0 ? { podFailureRules } : {}),
     ...(successRules.length > 0 ? { successRules } : {}),

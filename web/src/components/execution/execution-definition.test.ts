@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { executionDefinitionDiffers, executionDefinitionFingerprint, executionDefinitionSummary } from './execution-definition'
+import { executionDefinitionDiffers, executionDefinitionFingerprint, executionDefinitionForRuns, executionDefinitionSummary } from './execution-definition'
 
 describe('executionDefinitionSummary', () => {
   it('explains a Kubernetes Job pod template and effective defaults', () => {
@@ -173,6 +173,12 @@ describe('executionDefinitionSummary', () => {
       podFailureRules: ['Exit code 42 → fail the whole Job'],
     })
     expect(executionDefinitionDiffers(current, executionDefinitionSummary('Job', { spec: { ...spec, backoffLimitPerIndex: 2, backoffLimit: 2147483647 } }))).toBe(true)
+  })
+
+  it('matches a per-index ScaledJob without a restart policy to the run KEDA created', () => {
+    const current = executionDefinitionForRuns('ScaledJob', { spec: { jobTargetRef: { backoffLimitPerIndex: 1 } } })
+    const run = executionDefinitionSummary('Job', { spec: { backoffLimitPerIndex: 1, backoffLimit: 2147483647, template: { spec: { restartPolicy: 'OnFailure' } } } })
+    expect(executionDefinitionDiffers(current, run)).toBe(false)
   })
 
   it('leaves retry policies out of a ScaledJob definition', () => {
