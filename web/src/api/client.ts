@@ -4392,7 +4392,7 @@ export function useTopPodMetrics(options?: {
 type TopNodesBody = TopNodeMetrics[] | ({ nodes: TopNodeMetrics[] } & NodePodSumCoverage);
 
 /** A Radar that predates coverage=1 ignores it and answers with a bare array. */
-export function topNodesFrom(body: TopNodesBody): TopNodes {
+function topNodesFrom(body: TopNodesBody): TopNodes {
   if (Array.isArray(body)) return { nodes: body };
   return {
     nodes: body.nodes,

@@ -58,7 +58,7 @@ async function openNodes(features: Record<string, boolean>, pods: number, namesp
     if (url.pathname.endsWith('/capabilities')) return json({ workloadWrites: {}, features })
     if (url.pathname.endsWith('/resource-counts')) return json({ counts: { Pod: pods, Node: 1 }, coverage: { Pod: complete, Node: complete } })
     if (url.pathname.endsWith('/metrics/top/nodes') && failure) return Promise.resolve(new Response(`{"error":"refused with ${failure}"}`, { status: failure }))
-    if (url.pathname.endsWith('/metrics/top/nodes') && url.searchParams.get('coverage')) return json(answer)
+    if (url.pathname.endsWith('/metrics/top/nodes')) return json(features.topNodesCoverage && url.searchParams.get('coverage') ? answer : answer.nodes)
     if (url.pathname.includes('/metrics/')) return json([])
     if (url.pathname.includes('/resources/')) return json({ items: [], coverage: complete })
     return json({})
@@ -83,8 +83,9 @@ it('leaves the Pod limit to a Radar that has one, without counting every namespa
   expect(await openNodes({ topNodesCoverage: true }, 60_000, ['team-a'])).toEqual({ topNodes: ['?coverage=1'], counts: ['team-a'] })
 })
 
-it('asks an older Radar only without a namespace filter and under the limit', async () => {
+it('asks an older Radar only without a namespace filter and under the limit, and reads its bare array', async () => {
   expect(await openNodes({}, 50_000, [])).toEqual({ topNodes: ['?coverage=1'], counts: [null] })
+  expect(table).toMatchObject({ topNodeMetrics: answer.nodes, nodePodSumCoverage: undefined })
 })
 
 it('does not ask an older Radar with a namespace selected', async () => {
