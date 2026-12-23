@@ -1,7 +1,7 @@
 import { Globe } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
 import { staleConditionsNote } from '../../../utils/condition-generation'
-import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, AlertBanner, LabelSelectorDisplay, ResourceLink } from '../../ui/drawer-components'
 import { failingListeners, gatewayListenerSetsText } from '../resource-utils-gateway'
 import { ConditionBadge, FailingListenersBanner, GatewayListeners } from './GatewayListeners'
 
@@ -16,6 +16,7 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
   const conditions = status.conditions || []
   const statusAddresses = status.addresses || []
   const specAddresses = spec.addresses || []
+  const listenerSetNamespaces = spec.allowedListeners?.namespaces
 
   const acceptedCond = conditions.find((c: any) => c.type === 'Accepted')
   const programmedCond = conditions.find((c: any) => c.type === 'Programmed')
@@ -59,7 +60,12 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
           <Property label="Accepted" value={<ConditionBadge condition={acceptedCond} />} />
           <Property label="Programmed" value={<ConditionBadge condition={programmedCond} />} />
           {stale && <p className="text-xs text-theme-text-tertiary">{stale}</p>}
-          <Property label="ListenerSets" value={gatewayListenerSetsText(data)} />
+          <Property label="ListenerSets" value={<>
+            {gatewayListenerSetsText(data)}
+            {listenerSetNamespaces?.from === 'Selector' && listenerSetNamespaces.selector && (
+              <div className="mt-1 text-xs text-theme-text-secondary">Namespace labels: <LabelSelectorDisplay selector={listenerSetNamespaces.selector} emptyText="(all)" inline /></div>
+            )}
+          </>} />
         </PropertyList>
       </Section>
 

@@ -3,12 +3,11 @@ import { Radio, Lock } from 'lucide-react'
 import { clsx } from 'clsx'
 import type { ResourceRef } from '../../../types'
 import { BADGE_INACTIVE } from '../../../utils/badge-colors'
-import { staleConditionsNote } from '../../../utils/condition-generation'
 import { gatewayCertificateResourceRef } from '../../../utils/gateway-references'
 import { Badge } from '../../ui/Badge'
 import { toneTextClass } from '../../ui/status-tone'
 import { AlertBanner, LabelSelectorDisplay, ResourceRefBadge, Section } from '../../ui/drawer-components'
-import { allowedNamespacesText, currentConditions, failingListeners, isListenerFailing, listenerProblems, problemLine } from '../resource-utils-gateway'
+import { allowedNamespacesText, currentConditions, failingListeners, isListenerFailing, listenerProblems, oldReportNote, problemLine } from '../resource-utils-gateway'
 
 type Navigate = (ref: ResourceRef) => void
 
@@ -60,7 +59,7 @@ export function StaleReportBanner({ note, children }: { note: string; children?:
     <AlertBanner
       variant="unknown"
       title="Waiting for the Controller"
-      message={`The controller hasn't reported on the latest change yet. Its last report is below. ${note}`}
+      message={`No controller has reported on the latest change yet. The last report is below. ${note}`}
     >
       {children}
     </AlertBanner>
@@ -95,16 +94,13 @@ function ListenerCard({ listener, status, namespace, generation, onNavigate }: {
   const conditions = currentConditions(status?.conditions, generation)
   const condition = (type: string) => conditions.find((c: any) => c.type === type)
   const accepted = condition('Accepted')
-  const stale = staleConditionsNote(status?.conditions || [], generation)
+  const oldNote = oldReportNote(status?.conditions, generation)
   const failing = isListenerFailing({ conditions })
-  // An old cause is shown only while no current one is known: it may be fixed.
-  const currentProblems = listenerProblems({ conditions })
-  const onlyOld = currentProblems.length === 0
-  const problems = onlyOld ? listenerProblems(status) : currentProblems
+  const problems = listenerProblems(oldNote ? status : { conditions })
   const isTLS = listener.protocol === 'HTTPS' || listener.protocol === 'TLS'
   const mark = failing ? { symbol: '\u2717', label: 'Failing', color: 'status-red' }
     : accepted?.status === 'True' ? { symbol: '\u2713', label: 'Accepted', color: 'status-green' }
-      : stale ? { symbol: '?', label: 'No report on the latest change yet', color: BADGE_INACTIVE }
+      : oldNote ? { symbol: '?', label: 'No report on the latest change yet', color: BADGE_INACTIVE }
         : accepted ? { symbol: '?', label: 'Not accepted yet', color: BADGE_INACTIVE }
           : null
 
@@ -138,9 +134,9 @@ function ListenerCard({ listener, status, namespace, generation, onNavigate }: {
       </div>
 
       {problems.length > 0 && (
-        <div className={clsx('mb-2 space-y-1 text-xs break-words', toneTextClass(failing ? 'unhealthy' : onlyOld ? 'neutral' : 'degraded'))}>
+        <div className={clsx('mb-2 space-y-1 text-xs break-words', toneTextClass(failing ? 'unhealthy' : oldNote ? 'neutral' : 'degraded'))}>
           {problems.map(problem => <p key={problem.type}>{problemLine(problem)}</p>)}
-          {onlyOld && <p className="text-theme-text-tertiary">{stale}</p>}
+          {oldNote && <p className="text-theme-text-tertiary">{oldNote}</p>}
         </div>
       )}
 

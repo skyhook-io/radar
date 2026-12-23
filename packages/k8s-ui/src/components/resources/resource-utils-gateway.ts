@@ -23,6 +23,15 @@ export function currentConditions(conditions: any, generation?: number): any[] {
   return list(conditions).filter(c => !isConditionStale(c, generation))
 }
 
+/**
+ * The note for a listener's or ancestor's report that is old: it has conditions
+ * and none is about the current spec. One left-over condition beside current
+ * ones doesn't make a report old.
+ */
+export function oldReportNote(conditions: any, generation?: number): string | undefined {
+  return currentConditions(conditions, generation).length > 0 ? undefined : staleConditionsNote(list(conditions), generation)
+}
+
 /** Listener or ancestor status entries with only their current conditions. */
 function currentEntries(entries: any, data: any): any[] {
   return list(entries).map(e => ({ ...e, conditions: currentConditions(e?.conditions, data?.metadata?.generation) }))
@@ -67,36 +76,35 @@ export function gatewayListenerSetsText(gateway: any): string {
     + (attached === 1 ? ', 1 attached; its listeners are on its own page' : attached > 1 ? `, ${attached} attached; their listeners are on their own pages` : '')
 }
 
+/** v1alpha2 has other spec fields (`targetRef`, `tls`), which the page and columns would call not set. */
+export function isBackendTLSPolicyV1Alpha2(resource: any): boolean {
+  return resource?.kind === 'BackendTLSPolicy' && resource.apiVersion === `${GATEWAY_API_GROUP}/v1alpha2`
+}
+
 export function getBackendTLSPolicyStatus(data: any): GatewayKindStatus {
   const reported = list(data?.status?.ancestors)
   const ancestors = currentEntries(reported, data)
   const status = getGatewayPolicyStatus({ status: { ancestors } })
   if (!status) return { text: 'Not reported', level: 'unknown', color: healthColors.unknown, reason: 'No controller has reported on this policy.' }
-  const stale = status.text.startsWith('Pending') ? stalePolicyNote(data) : undefined
-  if (stale) {
-    const reason = oldPolicyReportsText(data) ?? stale
-    // An entry can outlive its controller, so an old one that was accepted
-    // doesn't hold back the current ones for good.
+  const old = oldPolicyReports(data)
+  if (old && status.text.startsWith('Pending') && !status.reason) {
+    // An entry can outlive its controller, so "Pending" could stay for good.
+    // Not green either: that controller, if it still runs, may refuse the policy.
     const current = ancestors.filter(a => a.conditions.length > 0)
-    const [now, last] = [current, reported].map(entries => getGatewayPolicyStatus({ status: { ancestors: entries } }))
-    if (now?.tone === 'healthy' && last?.tone === 'healthy') {
-      return { text: `${now.text} (${current.length}/${reported.length})`, level: 'healthy', color: healthColors.healthy, reason }
-    }
-    return { text: status.text, level: 'unknown', color: healthColors.unknown, reason }
+    const now = getGatewayPolicyStatus({ status: { ancestors: current } })
+    const text = now?.tone === 'healthy' ? `${now.text} (${current.length}/${reported.length})` : status.text
+    return { text, level: 'unknown', color: healthColors.unknown, reason: old.text }
   }
   return { text: status.text, level: status.tone, color: healthColors[status.tone], reason: status.reason }
 }
 
-/** Says how many reports are only about an earlier spec, or undefined when none or all of them are. */
-export function oldPolicyReportsText(data: any): string | undefined {
-  const reported = list(data?.status?.ancestors)
-  const old = currentEntries(reported, data).filter((a, i) => a.conditions.length === 0 && list(reported[i]?.conditions).length > 0).length
-  if (old === 0 || old === reported.length) return undefined
-  return `${old} of ${reported.length} reports ${old === 1 ? 'is' : 'are'} about an earlier version`
-}
-
-export function stalePolicyNote(data: any): string | undefined {
-  return staleConditionsNote(list(data?.status?.ancestors).flatMap(a => list(a?.conditions)), data?.metadata?.generation)
+/** What to say about the policy's old reports, or undefined when it has none. */
+export function oldPolicyReports(data: any): { all: boolean; text: string } | undefined {
+  const reports = list(data?.status?.ancestors)
+  const notes = reports.map(a => oldReportNote(a?.conditions, data?.metadata?.generation)).filter((note): note is string => !!note)
+  if (notes.length === 0) return undefined
+  if (notes.length === reports.length) return { all: true, text: notes[0] }
+  return { all: false, text: `${notes.length} of ${reports.length} reports ${notes.length === 1 ? 'is' : 'are'} from before the last edit` }
 }
 
 const isFailed = (c: any) => c?.status === 'False' && c.reason !== 'Pending'
@@ -212,6 +220,7 @@ function policyTargetText(ref: any): string {
 /** Text for one curated column, or undefined when another reader owns it. */
 export function getGatewayApiColumnValue(resource: any, column: string): string | undefined {
   if (!isApiGroup(resource?.apiVersion, GATEWAY_API_GROUP)) return undefined
+  if (isBackendTLSPolicyV1Alpha2(resource) && ['targets', 'hostname', 'ca'].includes(column)) return 'See YAML'
   const spec = resource?.spec
   switch (`${resource?.kind}:${column}`) {
     case 'ListenerSet:status': return getListenerSetStatus(resource).text

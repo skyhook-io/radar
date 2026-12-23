@@ -55,16 +55,21 @@ describe('listener failures', () => {
     expect(getBackendTLSPolicyStatus(at('BackendTLSPolicy', 2, 'False')).text).toBe('Whatever')
   })
 
-  // An entry can outlive its controller, so an old "accepted" must not keep the policy pending for good.
+  // An entry can outlive its controller, so one old report must not keep the policy pending for good.
   it.each([
-    [['True', 2], ['True', 1], 'Accepted (1/2)', 'healthy'],
-    [['True', 2], ['False', 1], 'Pending (1/2)', 'unknown'],
-    [['False', 2], ['True', 1], 'Whatever (1/2)', 'unhealthy'],
-  ])('reads a policy with reports %j and %j as %s', (first, second, text, level) => {
-    const ancestors = [first, second].map(([status, observedGeneration], i) => ({ ancestorRef: { name: `gw-${i}` }, conditions: [{ ...cond('Accepted', status as string, 'Whatever'), observedGeneration }] }))
-    const status = getBackendTLSPolicyStatus({ ...object('BackendTLSPolicy', {}, { ancestors }), metadata: { name: 'x', generation: 2 } })
-    expect(status).toMatchObject({ text, level })
-    if (level !== 'unhealthy') expect(status.reason).toBe('1 of 2 reports is about an earlier version')
+    ['accepted, old accepted', 'Accepted (1/2)', 'unknown', '1 of 2 reports is from before the last edit'],
+    ['accepted, old refused', 'Accepted (1/2)', 'unknown', '1 of 2 reports is from before the last edit'],
+    ['accepted, old accepted, old refused', 'Accepted (1/3)', 'unknown', '2 of 3 reports are from before the last edit'],
+    ['accepted, accepted, old refused', 'Accepted (2/3)', 'unknown', '1 of 3 reports is from before the last edit'],
+    ['refused, old accepted', 'Invalid (1/2)', 'unhealthy', 'why'],
+    ['waiting, old accepted', 'Pending (1/2)', 'degraded', 'why'],
+    ['old accepted, old refused', 'Pending (2/2)', 'unknown', 'Reported for an earlier version of this object (generation 1, now 2).'],
+  ])('reads the reports "%s" as %s', (reports, text, level, reason) => {
+    const conditions: Record<string, any> = { accepted: cond('Accepted', 'True'), refused: cond('Accepted', 'False', 'Invalid', 'why'), waiting: cond('Accepted', 'False', 'Pending', 'why') }
+    const ancestors = reports.split(', ').map((report, i) => ({
+      ancestorRef: { name: `gw-${i}` }, conditions: [{ ...conditions[report.replace('old ', '')], observedGeneration: report.startsWith('old ') ? 1 : 2 }],
+    }))
+    expect(getBackendTLSPolicyStatus({ ...object('BackendTLSPolicy', {}, { ancestors }), metadata: { name: 'x', generation: 2 } })).toMatchObject({ text, level, reason })
   })
 
   it('gives the cause and leaves out "see other conditions"', () => {
@@ -166,6 +171,13 @@ describe('list columns', () => {
     })
     expect(getGatewayApiColumnValue(swapped, 'from')).toBe('HTTPRoute (core group) in web, Edge.example.com in web')
     expect(getGatewayApiColumnValue(swapped, 'to')).toBe(`any Service.${GROUP}, Secret.core/api-cert`)
+  })
+
+  it("sends the reader of a v1alpha2 BackendTLSPolicy to the YAML, where the values are", () => {
+    const spec = { targetRef: { group: '', kind: 'Service', name: 'checkout' }, tls: { hostname: 'api.example.com', wellKnownCACerts: 'System' } }
+    const cells = (apiVersion: string) => ['targets', 'hostname', 'ca', 'status'].map(c => getGatewayApiColumnValue(object('BackendTLSPolicy', spec, undefined, apiVersion), c))
+    expect(cells(`${GROUP}/v1alpha2`)).toEqual(['See YAML', 'See YAML', 'See YAML', 'Not reported'])
+    expect(cells(`${GROUP}/v1`)).toEqual(['-', '-', '-', 'Not reported'])
   })
 
   it('answers only for the exact group and kinds', () => {

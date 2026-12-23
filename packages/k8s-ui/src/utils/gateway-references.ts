@@ -36,9 +36,9 @@ const referencedGroup = (group: string | undefined) => (!group || group === 'cor
 /** A listener's certificateRefs entry: a core Secret unless it says otherwise. */
 export function gatewayCertificateResourceRef(ref: GatewayObjectReference, namespace: string): ResourceRef {
   return {
-    kind: ref.kind ?? 'Secret',
+    kind: ref.kind || 'Secret',
     group: referencedGroup(ref.group),
-    namespace: ref.namespace ?? namespace,
+    namespace: ref.namespace || namespace,
     name: ref.name,
   }
 }

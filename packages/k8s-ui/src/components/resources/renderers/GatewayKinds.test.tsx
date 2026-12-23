@@ -52,7 +52,7 @@ describe('listener cards on a Gateway', () => {
     [undefined, 1, 'None allowed (default)'],
     [{ namespaces: { from: 'None' } }, 0, 'None allowed'],
     [{ namespaces: { from: 'Same' } }, 2, 'Allowed from: same namespace, 2 attached; their listeners are on their own pages'],
-    [{ namespaces: { from: 'Selector' } }, 0, 'Allowed from: selected namespaces'],
+    [{ namespaces: { from: 'Selector', selector: { matchLabels: { team: 'shop' } } } }, 0, 'Allowed from: selected namespacesNamespace labels: team=shop'],
   ])('says which ListenerSets it allows: %j', (allowedListeners, attachedListenerSets, expected) => {
     const text = render(<GatewayRenderer data={{ ...gateway, spec: { listeners: [http], allowedListeners }, status: { listeners: [workingStatus], attachedListenerSets } }} />)
     expect(text).toContain(`ListenerSets${expected}`)
@@ -87,10 +87,11 @@ describe('listener cards on a Gateway', () => {
 
   // Istio keeps the ResolvedRefs it wrote before when it reports a conflict.
   it.each([
-    ['a conflict', [cond('Conflicted', 'True', 'HostnameConflict', 'Same hostname as admin.', 2)], 'HostnameConflict: Same hostname as admin.', 'status-red'],
-    ['one bad certificate of two', [cond('Accepted', 'True', 'Accepted', '', 2), cond('ResolvedRefs', 'False', 'PartiallyInvalidCertificateRef', 'Secret certs/old-tls does not exist.', 2)], 'PartiallyInvalidCertificateRef: Secret certs/old-tls does not exist.', 'status-green'],
-  ])('leaves out an older cause when the current report names %s', (_name, current, problem, mark) => {
-    const old = [cond('Accepted', 'False', 'PortUnavailable', 'Port 443 is taken.'), ...deadStatus.conditions].filter(c => !current.some(n => n.type === c.type))
+    ['there is a conflict', [cond('Conflicted', 'True', 'HostnameConflict', 'Same hostname as admin.', 2)], 'HostnameConflict: Same hostname as admin.', 'status-red'],
+    ['one certificate of two is bad', [cond('Accepted', 'True', 'Accepted', '', 2), cond('ResolvedRefs', 'False', 'PartiallyInvalidCertificateRef', 'Secret certs/old-tls does not exist.', 2)], 'PartiallyInvalidCertificateRef: Secret certs/old-tls does not exist.', 'status-green'],
+    ['that it works', [cond('Accepted', 'True', 'Accepted', '', 2), cond('Programmed', 'True', 'Programmed', '', 2)], '', 'status-green'],
+  ])('leaves out an older cause when the current report says %s', (_name, current, problem, mark) => {
+    const old = [cond('Conflicted', 'True', 'PortConflict', 'Port 443 is taken.'), ...deadStatus.conditions].filter(c => !current.some(n => n.type === c.type))
     const page = (conditions: any[]) => render(<GatewayRenderer data={{ ...gateway, metadata: { ...gateway.metadata, generation: 2 }, spec: { listeners: [https] }, status: { listeners: [{ ...deadStatus, conditions }] } }} />)
     const text = page([...current, ...old])
     expect(text).toContain(problem)
@@ -203,7 +204,7 @@ describe('BackendTLSPolicy page', () => {
     const refused = { ...ancestor(front, cond('Accepted', 'False', 'Conflicted', '', 2)), controllerName: 'example.com/other' }
     const unresolved = ancestor(gateway('admin', 'edge'), cond('Accepted', 'True'), cond('ResolvedRefs', 'False', 'InvalidKind', '', 2))
     const text = render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(front, cond('Accepted', 'True')), refused, unresolved])} />)
-    expect(text).toContain('Policy Not Accepted (1 of 3 reports)')
+    expect(text).toContain('Policy Not Applied (2 of 3 reports)')
     expect(text).toContain('shop/front-door (example.com/other): Conflicted')
     expect(text).toContain('edge/admin: InvalidKind')
   })
@@ -249,20 +250,17 @@ describe('BackendTLSPolicy page', () => {
   })
 
   // Istio, NGINX Gateway Fabric and Traefik keep the entries of other controllers, so one can outlive its own.
-  it('says which part is old when only some reports are, and keeps an accepted policy accepted', () => {
-    const page = (oldStatus: string) => render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(gateway('front-door', 'shop'), cond('Accepted', 'True', 'Accepted', '', 2)), ancestor(gateway('admin', 'edge'), cond('Accepted', oldStatus, 'Whatever'))])} />)
-    for (const oldStatus of ['True', 'False']) {
-      const text = page(oldStatus)
-      expect(text).toContain('1 of 2 reports is about an earlier version')
-      expect(text).not.toContain('Waiting for the Controller')
-      expect(text.match(/Reported for an earlier version/g)).toHaveLength(1)
-      expect(text.includes("It doesn't test the connection.")).toBe(oldStatus === 'True')
-    }
+  it.each(['True', 'False'])('says how many reports are old when only some are, whatever they said (Accepted=%s)', oldStatus => {
+    const text = render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(gateway('front-door', 'shop'), cond('Accepted', 'True', 'Accepted', '', 2)), ancestor(gateway('admin', 'edge'), cond('Accepted', oldStatus, 'Whatever'))])} />)
+    expect(text).toContain('1 of 2 reports is from before the last edit')
+    expect(text).not.toContain('Waiting for the Controller')
+    expect(text.match(/Reported for an earlier version/g)).toHaveLength(1)
   })
 
-  it('shows no waiting banner when the verdict itself is current', () => {
-    const text = render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(gateway('front-door', 'shop'), cond('Accepted', 'True', 'Accepted', '', 2), cond('ResolvedRefs', 'True'))])} />)
+  it.each(['True', 'Unknown'])('names the old condition of a report that is otherwise current (Accepted=%s)', status => {
+    const text = render(<BackendTLSPolicyRenderer data={policy({}, [ancestor(gateway('front-door', 'shop'), cond('Accepted', status, 'Accepted', '', 2), cond('ResolvedRefs', 'True'))])} />)
     expect(text).not.toContain('Waiting for the Controller')
+    expect(text).toContain('ResolvedRefs: Reported for an earlier version of this object (generation 1, now 2).')
   })
 
   // Istio reports the target Service and Gateways without a namespace; Envoy

@@ -103,7 +103,7 @@ import { getKaiQueueStatus, getKaiPodGroupStatus } from '../resources/resource-u
 import { getKaitoWorkspaceStatus, getRAGEngineStatus } from '../resources/resource-utils-kaito'
 import { getSandboxClaimStatus, getSandboxStatus, getSandboxWarmPoolStatus, getWorkerPoolStatus, isAgentSandboxExtensionResource, isAgentSandboxResource, isSubstrateResource } from '../resources/resource-utils-agent-runtimes'
 import { getNIMServiceStatus, getNIMCacheStatus, getNIMPipelineStatus } from '../resources/resource-utils-nim'
-import { getBackendTLSPolicyStatus, getListenerSetStatus } from '../resources/resource-utils-gateway'
+import { getBackendTLSPolicyStatus, getListenerSetStatus, isBackendTLSPolicyV1Alpha2 } from '../resources/resource-utils-gateway'
 import { getAgentgatewayBackendStatus, getAgentgatewayPolicyStatus, isAgentgatewayResource } from '../resources/resource-utils-agentgateway'
 import {
   getDynamoComponentDeploymentStatus,
@@ -969,8 +969,7 @@ export function ResourceRendererDispatch({
     || (kind === 'certificates' && ['cert-manager.io', 'networking.internal.knative.dev'].some(group => isApiGroup(data?.apiVersion, group)))
     || (kind === 'gateways' && ['gateway.networking.k8s.io', 'networking.istio.io'].some(group => isApiGroup(data?.apiVersion, group)))
     || (['httproutes', 'grpcroutes', 'listenersets', 'backendtlspolicies', 'referencegrants'].includes(kind) && isApiGroup(data?.apiVersion, 'gateway.networking.k8s.io')
-      // v1alpha2 has other field names, which the BackendTLSPolicy page would show as not set.
-      && !(kind === 'backendtlspolicies' && data.apiVersion.endsWith('/v1alpha2')))
+      && !isBackendTLSPolicyV1Alpha2(data))
     || (kind === 'clusters' && (isCNPGApiVersion || isApiGroup(data?.apiVersion, 'cluster.x-k8s.io')))
     || (kind === 'backups' && (isCNPGApiVersion || isApiGroup(data?.apiVersion, 'velero.io')))
     || ((kind === 'scheduledbackups' || kind === 'poolers') && isCNPGApiVersion)

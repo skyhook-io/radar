@@ -1,11 +1,11 @@
 import { Lock } from 'lucide-react'
 import type { ResourceRef } from '../../../types'
-import { staleConditionsNote } from '../../../utils/condition-generation'
+import { isConditionStale, staleConditionsNote } from '../../../utils/condition-generation'
 import { GATEWAY_API_GROUP, gatewayLocalResourceRef, gatewayParentResourceRef } from '../../../utils/gateway-references'
 import { Badge } from '../../ui/Badge'
 import { AlertBanner, ConditionsSection, KeyValueBadgeList, Property, PropertyList, ResourceRefBadge, Section } from '../../ui/drawer-components'
 import { isPolicyEffectFailure } from '../gateway-policy-status'
-import { currentConditions, getBackendTLSPolicyStatus, oldPolicyReportsText, policyFailures, problemLine, stalePolicyNote, type PolicyFailure } from '../resource-utils-gateway'
+import { currentConditions, getBackendTLSPolicyStatus, oldPolicyReports, policyFailures, problemLine, type PolicyFailure } from '../resource-utils-gateway'
 import { NamespacedRefBadge, StaleReportBanner } from './GatewayListeners'
 
 interface BackendTLSPolicyRendererProps {
@@ -105,30 +105,31 @@ function PolicyBanner({ data }: { data: any }) {
   }
   const failures = policyFailures(data)
   if (failures.length === 0) {
-    const someOld = oldPolicyReportsText(data)
-    if (someOld) {
+    const old = oldPolicyReports(data)
+    if (!old) return null
+    if (!old.all) {
       return (
         <AlertBanner
           variant="unknown"
-          title={someOld}
-          message="An old report is replaced once its controller has seen the latest change. It can stay if that controller was removed or no longer uses this policy. Old reports are marked below."
+          title={old.text}
+          message="Every other report is about the current policy. An old one is replaced when its controller sees the edit, and can stay if that controller was removed or no longer uses this policy. Old reports are marked below."
         />
       )
     }
-    const stale = getBackendTLSPolicyStatus(data).level === 'unknown' ? stalePolicyNote(data) : undefined
-    return stale ? (
-      <StaleReportBanner note={stale}>
+    return (
+      <StaleReportBanner note={old.text}>
         <p className="mt-1 text-xs text-theme-text-secondary">
           If this doesn't change, check that a route uses one of the targets as a backend, and that the target's name and port are right.
         </p>
       </StaleReportBanner>
-    ) : null
+    )
   }
 
   const failing = (type?: string) => ancestors.filter(a => currentConditions(a.conditions, data.metadata?.generation).some(c => isPolicyEffectFailure(c) && (!type || c.type === type))).length
-  const [verdict, count] = failing('Accepted') ? ['Policy Not Accepted', failing('Accepted')]
-    : failing('ResolvedRefs') ? ['Unresolved References', failing('ResolvedRefs')]
-      : ['Policy Not Applied', failing()]
+  const count = failing()
+  const verdict = failing('Accepted') === count ? 'Policy Not Accepted'
+    : failing('ResolvedRefs') === count ? 'Unresolved References'
+      : 'Policy Not Applied'
   const title = count === ancestors.length ? verdict : `${verdict} (${count} of ${ancestors.length} reports)`
   const line = (f: PolicyFailure) => <><span className="font-medium">{f.ancestors.join(', ')}</span>: {problemLine(f)}</>
   const reportedBy = (reason: string) => [...new Set(failures.filter(f => f.reason === reason).flatMap(f => f.ancestors))]
@@ -150,7 +151,7 @@ function PolicyBanner({ data }: { data: any }) {
 function TargetRow({ target, namespace, onNavigate }: { target: any; namespace: string; onNavigate?: (ref: ResourceRef) => void }) {
   const resourceRef = gatewayLocalResourceRef(target, namespace)
   if (!resourceRef) return null
-  const covers = target.sectionName ? sectionText(target, target.sectionName)
+  const covers = target.sectionName ? sectionText(resourceRef, target.sectionName)
     : resourceRef.kind === 'Service' && !resourceRef.group ? 'all ports' : ''
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -175,7 +176,8 @@ function AncestorCard({ ancestor, targets, namespace, generation, onNavigate }: 
   // are known to be in its namespace, so nothing else is linked on a guess.
   const isTarget = !!resourceRef && targets.some(t => t.name === resourceRef.name && t.kind === resourceRef.kind && (t.group ?? '') === resourceRef.group)
   const known = resourceRef && (ref.namespace || isTarget) ? { ...resourceRef, namespace: ref.namespace || namespace } : undefined
-  const stale = staleConditionsNote(conditions, generation)
+  const old = conditions.filter((c: any) => isConditionStale(c, generation))
+  const oldNote = staleConditionsNote(old, generation)
   return (
     <div className="card-inner">
       <div className="mb-1.5 flex flex-wrap items-center gap-2">
@@ -190,7 +192,11 @@ function AncestorCard({ ancestor, targets, namespace, generation, onNavigate }: 
         {ref.port != null && <span className="text-xs text-theme-text-secondary">port {ref.port}</span>}
       </div>
       {ancestor.controllerName && <div className="mb-1.5 text-xs text-theme-text-tertiary break-all">Reported by {ancestor.controllerName}</div>}
-      {stale && <div className="mb-1.5 text-xs text-theme-text-tertiary">{stale}</div>}
+      {oldNote && (
+        <div className="mb-1.5 text-xs text-theme-text-tertiary">
+          {old.length < conditions.length && `${old.map((c: any) => c.type).join(', ')}: `}{oldNote}
+        </div>
+      )}
       <ConditionsSection variant="plain" conditions={conditions} />
     </div>
   )
