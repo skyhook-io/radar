@@ -2,6 +2,7 @@ import { Shield, Clock, Globe, Key } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOperationalIssuesShown} from '../../ui/drawer-components'
 import { pluralize } from '../../../utils/pluralize'
+import { isFirstCertificateIssuance } from '../resource-utils-certmanager'
 
 interface CertificateRendererProps {
   data: any
@@ -35,6 +36,7 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
   const isReady = readyCond?.status === 'True'
   const isNotReady = readyCond?.status === 'False'
   const operationalIssuesShown = useOperationalIssuesShown()
+  const isFirstIssuance = isFirstCertificateIssuance(data)
 
   const notAfter = status.notAfter
   const notBefore = status.notBefore
@@ -72,9 +74,9 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
       {/* Problem detection alerts */}
       {isNotReady && !operationalIssuesShown && (
         <AlertBanner
-          variant="error"
-          title="Certificate Not Ready"
-          message={<>{readyCond.reason && <span className="font-medium">{readyCond.reason}: </span>}{readyCond.message || 'The certificate is not in a ready state.'}</>}
+          variant={isFirstIssuance ? 'info' : 'error'}
+          title={isFirstIssuance ? 'Certificate is being issued' : 'Certificate Not Ready'}
+          message={<>{!isFirstIssuance && readyCond.reason && <span className="font-medium">{readyCond.reason}: </span>}{readyCond.message || 'The certificate is not in a ready state.'}</>}
         />
       )}
 
@@ -121,9 +123,11 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
                   'badge',
                   isReady
                     ? 'status-green'
-                    : 'status-red'
+                    : isFirstIssuance
+                      ? 'status-amber'
+                      : 'status-red'
                 )}>
-                  {isReady ? 'Ready' : 'Not Ready'}
+                  {isReady ? 'Ready' : isFirstIssuance ? 'Issuing' : 'Not Ready'}
                 </span>
                 {spec.isCA && (
                   <span className="badge status-purple">

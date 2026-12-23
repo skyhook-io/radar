@@ -19,21 +19,24 @@ export function CertificateRequestRenderer({ data }: CertificateRequestRendererP
   const deniedCond = conditions.find((c: any) => c.type === 'Denied')
 
   const isReady = readyCond?.status === 'True'
-  const isNotReady = readyCond?.status === 'False'
   const operationalIssuesShown = useOperationalIssuesShown()
   const isApproved = approvedCond?.status === 'True'
   const isDenied = deniedCond?.status === 'True'
+  const invalidCond = conditions.find((c: any) => c.type === 'InvalidRequest' && c.status === 'True')
+  // Issuance in progress, not a failure.
+  const isPending = !isReady && !isDenied && !invalidCond && (readyCond?.status !== 'False' || readyCond.reason === 'Pending')
+  const failedCond = invalidCond ?? (readyCond?.status === 'False' && !isPending ? readyCond : undefined)
 
   const ownerCertificate = ownerRefs.find((ref: any) => ref.kind === 'Certificate')
 
   return (
     <>
       {/* Problem detection alerts */}
-      {isNotReady && !operationalIssuesShown && (
+      {failedCond && !operationalIssuesShown && (
         <AlertBanner
           variant="error"
           title="Certificate Request Not Ready"
-          message={<>{readyCond.reason && <span className="font-medium">{readyCond.reason}: </span>}{readyCond.message || 'The certificate request is not in a ready state.'}</>}
+          message={<>{failedCond.reason && <span className="font-medium">{failedCond.reason}: </span>}{failedCond.message || 'The certificate request is not in a ready state.'}</>}
         />
       )}
 
@@ -55,9 +58,11 @@ export function CertificateRequestRenderer({ data }: CertificateRequestRendererP
                 'badge',
                 isReady
                   ? 'status-green'
-                  : 'status-red'
+                  : isPending
+                    ? 'status-amber'
+                    : 'status-red'
               )}>
-                {isReady ? 'Ready' : 'Not Ready'}
+                {isReady ? 'Ready' : isPending ? 'Pending' : 'Not Ready'}
               </span>
             }
           />
