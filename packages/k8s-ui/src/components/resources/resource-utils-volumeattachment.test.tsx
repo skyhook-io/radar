@@ -37,7 +37,10 @@ describe('getVolumeAttachmentStatus', () => {
     expect(getVolumeAttachmentError(d)?.message).toBe(reason)
     const generic = getGenericResourceStatus(d)
     expect([generic?.text, generic?.reason]).toEqual([text, reason])
-    expect(getVolumeAttachmentSortValue(d, 'status')).toBeGreaterThanOrEqual(0)
+  })
+  it('sorts by urgency', () => {
+    const ranks = Object.fromEntries(cases.map(([, change, text]) => { const d = attachment(); change(d); return [text, getVolumeAttachmentSortValue(d, 'status')] }))
+    expect(ranks).toEqual({ 'Attach failed': 0, 'Detach failed': 1, 'Attached, error': 2, Detaching: 3, Deleting: 4, 'Not attached yet': 5, 'Not reported': 6, Attached: 7 })
   })
 })
 
@@ -93,7 +96,7 @@ describe('VolumeAttachmentRenderer', () => {
     expect(attach).toContain('pv-1&quot; not found')
     expect(attach).toContain('ebs.csi.aws.com retries while its controller runs.')
     expect(attach).toContain('controller Pod, often in kube-system')
-    expect(attach).toContain('own container, not helpers such as csi-attacher. Some cloud providers run this controller outside the cluster.')
+    expect(attach).toContain('own container first. The csi-attacher container mostly repeats this error. Some cloud providers run this controller outside the cluster.')
     expect(attach).not.toContain('Check that the node is up')
     expect(attach).not.toContain('force delete')
     expect(attach).toContain('Attach requested')
@@ -121,7 +124,7 @@ describe('VolumeAttachmentRenderer', () => {
   it('warns about force delete when a detach has no reported error', () => {
     const html = render(d => { startDetach(d); d.status = { attached: false, attachError: failure } })
     expect(html).toContain('Detaching')
-    expect(html).toContain('Never confirmed by the driver')
+    expect(html).toContain('Not recorded as attached')
     expect(html).toContain('Last attach error')
     expect(html).toContain('pv-1&quot; not found')
     expect(html).toContain('check that the node is up and that the driver')
@@ -134,7 +137,7 @@ describe('VolumeAttachmentRenderer', () => {
     expect(html).not.toContain('attempt failed')
     expect(html).toContain('Deletion requested')
     expect(html).not.toContain('controller Pod')
-    expect(html).not.toContain('Never confirmed')
+    expect(html).not.toContain('Not recorded')
   })
 })
 

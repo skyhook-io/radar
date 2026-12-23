@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ResourcesView } from './ResourcesView'
+import { ResourcesView, isColumnSortable } from './ResourcesView'
 import { KeyboardShortcutProvider } from '../../hooks/useKeyboardShortcuts'
 import type { APIResource } from '../../types'
 
@@ -79,5 +79,8 @@ describe('VolumeAttachment list order', () => {
     expect(sortedBy('volume')).toBe('bdace')
     act(() => root.unmount()); host.remove(); localStorage.clear()
     expect(sortedBy('node')).toBe('cabde')
+  })
+  it('leaves the volume and node columns of other lists unsortable', () => {
+    expect(['volume', 'node'].filter(key => isColumnSortable({ key, label: key }))).toEqual([])
   })
 })
