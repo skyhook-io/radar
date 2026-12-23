@@ -2112,9 +2112,9 @@ func pvcErrorIsCurrent(pvc *corev1.PersistentVolumeClaim, cond corev1.Persistent
 	resizeStage := string(pvc.Status.AllocatedResourceStatuses[corev1.ResourceStorage])
 	switch cond.Type {
 	case corev1.PersistentVolumeClaimNodeResizeError:
-		return !strings.HasPrefix(resizeStage, "ControllerResize") && !pvcFailedAfterNodeRejection(pvc)
+		return !strings.HasPrefix(resizeStage, "ControllerResize") && !pvcDriverRefusesAgain(pvc)
 	case corev1.PersistentVolumeClaimControllerResizeError:
-		return !strings.HasPrefix(resizeStage, "NodeResize") || pvcFailedAfterNodeRejection(pvc)
+		return !strings.HasPrefix(resizeStage, "NodeResize") || pvcDriverRefusesAgain(pvc)
 	case corev1.PersistentVolumeClaimVolumeModifyVolumeError:
 		change := pvc.Status.ModifyVolumeStatus
 		if change == nil {
@@ -2135,26 +2135,27 @@ func pvcErrorIsCurrent(pvc *corev1.PersistentVolumeClaim, cond corev1.Persistent
 	return false
 }
 
-// pvcFailedAfterNodeRejection reports whether the driver refused a size it was
-// asked about again after a node rejected it. That adds a newer controller
-// error but leaves the stage at NodeResizeInfeasible.
-func pvcFailedAfterNodeRejection(pvc *corev1.PersistentVolumeClaim) bool {
+// pvcDriverRefusesAgain reports whether the driver now refuses a size that a
+// node rejected. The resizer asks the driver again in that stage without
+// changing it, and renews FileSystemResizePending each time the driver accepts.
+// NodeResizeError can't be compared: the kubelet keeps the time of its first failure.
+func pvcDriverRefusesAgain(pvc *corev1.PersistentVolumeClaim) bool {
 	if pvc.Status.AllocatedResourceStatuses[corev1.ResourceStorage] != corev1.PersistentVolumeClaimNodeResizeInfeasible {
 		return false
 	}
-	var node, controller time.Time
+	var accepted, refused time.Time
 	for _, cond := range pvc.Status.Conditions {
 		if cond.Status != corev1.ConditionTrue {
 			continue
 		}
 		switch cond.Type {
-		case corev1.PersistentVolumeClaimNodeResizeError:
-			node = cond.LastTransitionTime.Time
+		case corev1.PersistentVolumeClaimFileSystemResizePending:
+			accepted = cond.LastTransitionTime.Time
 		case corev1.PersistentVolumeClaimControllerResizeError:
-			controller = cond.LastTransitionTime.Time
+			refused = cond.LastTransitionTime.Time
 		}
 	}
-	return !node.IsZero() && controller.After(node)
+	return !accepted.IsZero() && refused.After(accepted)
 }
 
 // pvcAwaitsFirstConsumer reports whether a Pending PVC is bound to a

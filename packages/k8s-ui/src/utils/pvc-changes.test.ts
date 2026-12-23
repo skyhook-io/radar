@@ -39,7 +39,7 @@ describe('getPVCResize', () => {
     ['node failed, conditions only', { conditions: [nodeError] }, 'Failed on the node', 'error', nodeError],
     ['node rejected the size', { stage: 'NodeResizeInfeasible', conditions: [nodeError] }, 'Rejected on the node', 'error', nodeError],
     ['another node rejected a size the claim already has', { requested: '2Gi', stage: 'NodeResizeInfeasible', allocatedResources: { storage: '2Gi' }, conditions: [nodeError] }, 'Rejected on the node', 'error', nodeError],
-    ['driver refused again after the node rejected the size', { stage: 'NodeResizeInfeasible', conditions: [{ ...nodeError, lastTransitionTime: '2026-12-01T10:00:00Z' }, laterControllerError] }, 'Failed', 'error', laterControllerError],
+    ['driver refused again after the node rejected the size', { stage: 'NodeResizeInfeasible', conditions: [on('FileSystemResizePending', { lastTransitionTime: '2026-12-01T10:00:00Z' }), nodeError, laterControllerError] }, 'Failed', 'error', laterControllerError],
     ['nothing reported', {}, 'Not started', 'neutral', undefined],
     ['a new request after a finished resize left its stage', { requested: '4Gi', stage: 'NodeResizePending', allocatedResources: { storage: '2Gi' } }, 'Not started', 'neutral', undefined],
     ['unknown stage', { stage: 'SomethingNew' }, 'SomethingNew', 'neutral', undefined],

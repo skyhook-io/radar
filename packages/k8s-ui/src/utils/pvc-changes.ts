@@ -47,17 +47,18 @@ function describeResize(pvc: any): PVCChange | undefined {
   const recordedStage: string | undefined = status.allocatedResourceStatuses?.storage
   const lastControllerError = activeCondition(pvc, 'ControllerResizeError')
   const lastNodeError = activeCondition(pvc, 'NodeResizeError')
-  // After a node rejects a size, the driver is asked about it again. A refusal
-  // then is newer than the node's error but leaves the stage as it was.
+  // After a node rejects a size, the driver is asked about it again and the stage
+  // stays. FileSystemResizePending is renewed each time the driver accepts;
+  // NodeResizeError keeps the time of its first failure, so it can't be compared.
   const refusedAgain = recordedStage === 'NodeResizeInfeasible' &&
-    Date.parse(lastControllerError?.lastTransitionTime) > Date.parse(lastNodeError?.lastTransitionTime)
+    Date.parse(lastControllerError?.lastTransitionTime) > Date.parse(activeCondition(pvc, 'FileSystemResizePending')?.lastTransitionTime)
   // A controller error can outlive the controller stage.
   const controllerError = recordedStage?.startsWith('NodeResize') && !refusedAgain ? undefined : lastControllerError
   const nodeError = refusedAgain ? undefined : lastNodeError
   // A kubelet older than the API server finishes the resize but leaves its stage on the claim.
   const allocated = status.allocatedResources?.storage
   const finished = allocated && !exceedsSize(allocated, capacity) && !nodeError
-  const stage = refusedAgain ? 'ControllerResizeInProgress' : finished ? undefined : recordedStage
+  const stage = refusedAgain || finished ? undefined : recordedStage
 
   const sizeAdvice = `${SEE_ERROR} If it's about the size, lower the request, but keep it above ${capacity}.`
   const growing: PVCChange = { label: 'Growing the volume', severity: 'info', note: "If this lasts more than a few minutes, the claim's events may say why." }

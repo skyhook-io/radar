@@ -882,10 +882,16 @@
           },
           "conditions": [
             {
+              "type": "FileSystemResizePending",
+              "status": "True",
+              "message": "FileSystemResizePending message",
+              "lastTransitionTime": "2026-12-01T10:01:00Z"
+            },
+            {
               "type": "NodeResizeError",
               "status": "True",
               "message": "NodeResizeError message",
-              "lastTransitionTime": "2026-12-01T10:00:00Z"
+              "lastTransitionTime": "2026-12-01T10:02:00Z"
             },
             {
               "type": "ControllerResizeError",
@@ -900,6 +906,96 @@
         }
       },
       "failing": "ControllerResizeError"
+    },
+    {
+      "name": "driver accepts the size again after that",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "3Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "3Gi"
+          },
+          "conditions": [
+            {
+              "type": "FileSystemResizePending",
+              "status": "True",
+              "message": "FileSystemResizePending message",
+              "lastTransitionTime": "2026-12-01T10:06:00Z"
+            },
+            {
+              "type": "NodeResizeError",
+              "status": "True",
+              "message": "NodeResizeError message",
+              "lastTransitionTime": "2026-12-01T10:02:00Z"
+            },
+            {
+              "type": "ControllerResizeError",
+              "status": "True",
+              "message": "ControllerResizeError message",
+              "lastTransitionTime": "2026-12-01T10:05:00Z"
+            }
+          ],
+          "allocatedResourceStatuses": {
+            "storage": "NodeResizePending"
+          }
+        }
+      },
+      "failing": "NodeResizeError"
+    },
+    {
+      "name": "node rejects the size again after the driver accepted it",
+      "claim": {
+        "spec": {
+          "resources": {
+            "requests": {
+              "storage": "3Gi"
+            }
+          }
+        },
+        "status": {
+          "phase": "Bound",
+          "capacity": {
+            "storage": "2Gi"
+          },
+          "allocatedResources": {
+            "storage": "3Gi"
+          },
+          "conditions": [
+            {
+              "type": "FileSystemResizePending",
+              "status": "True",
+              "message": "FileSystemResizePending message",
+              "lastTransitionTime": "2026-12-01T10:06:00Z"
+            },
+            {
+              "type": "NodeResizeError",
+              "status": "True",
+              "message": "NodeResizeError message",
+              "lastTransitionTime": "2026-12-01T10:02:00Z"
+            },
+            {
+              "type": "ControllerResizeError",
+              "status": "True",
+              "message": "ControllerResizeError message",
+              "lastTransitionTime": "2026-12-01T10:05:00Z"
+            }
+          ],
+          "allocatedResourceStatuses": {
+            "storage": "NodeResizeInfeasible"
+          }
+        }
+      },
+      "failing": "NodeResizeError"
     },
     {
       "name": "node rejects the size after an old controller error",
@@ -924,7 +1020,13 @@
               "type": "ControllerResizeError",
               "status": "True",
               "message": "ControllerResizeError message",
-              "lastTransitionTime": "2026-12-01T10:00:00Z"
+              "lastTransitionTime": "2026-12-01T10:01:00Z"
+            },
+            {
+              "type": "FileSystemResizePending",
+              "status": "True",
+              "message": "FileSystemResizePending message",
+              "lastTransitionTime": "2026-12-01T10:02:00Z"
             },
             {
               "type": "NodeResizeError",
@@ -941,7 +1043,7 @@
       "failing": "NodeResizeError"
     },
     {
-      "name": "both errors at the same time after a node rejected the size",
+      "name": "driver refused and accepted at the same time",
       "claim": {
         "spec": {
           "resources": {
@@ -960,16 +1062,22 @@
           },
           "conditions": [
             {
+              "type": "FileSystemResizePending",
+              "status": "True",
+              "message": "FileSystemResizePending message",
+              "lastTransitionTime": "2026-12-01T10:05:00Z"
+            },
+            {
               "type": "ControllerResizeError",
               "status": "True",
               "message": "ControllerResizeError message",
-              "lastTransitionTime": "2026-12-01T10:00:00Z"
+              "lastTransitionTime": "2026-12-01T10:05:00Z"
             },
             {
               "type": "NodeResizeError",
               "status": "True",
               "message": "NodeResizeError message",
-              "lastTransitionTime": "2026-12-01T10:00:00Z"
+              "lastTransitionTime": "2026-12-01T10:02:00Z"
             }
           ],
           "allocatedResourceStatuses": {
@@ -980,7 +1088,7 @@
       "failing": "NodeResizeError"
     },
     {
-      "name": "both errors without times after a node rejected the size",
+      "name": "no times reported after a node rejected the size",
       "claim": {
         "spec": {
           "resources": {
@@ -998,6 +1106,11 @@
             "storage": "3Gi"
           },
           "conditions": [
+            {
+              "type": "FileSystemResizePending",
+              "status": "True",
+              "message": "FileSystemResizePending message"
+            },
             {
               "type": "ControllerResizeError",
               "status": "True",
@@ -1011,45 +1124,6 @@
           ],
           "allocatedResourceStatuses": {
             "storage": "NodeResizeInfeasible"
-          }
-        }
-      },
-      "failing": "NodeResizeError"
-    },
-    {
-      "name": "back to waiting for the node after the driver had refused again",
-      "claim": {
-        "spec": {
-          "resources": {
-            "requests": {
-              "storage": "3Gi"
-            }
-          }
-        },
-        "status": {
-          "phase": "Bound",
-          "capacity": {
-            "storage": "2Gi"
-          },
-          "allocatedResources": {
-            "storage": "3Gi"
-          },
-          "conditions": [
-            {
-              "type": "NodeResizeError",
-              "status": "True",
-              "message": "NodeResizeError message",
-              "lastTransitionTime": "2026-12-01T10:00:00Z"
-            },
-            {
-              "type": "ControllerResizeError",
-              "status": "True",
-              "message": "ControllerResizeError message",
-              "lastTransitionTime": "2026-12-01T10:05:00Z"
-            }
-          ],
-          "allocatedResourceStatuses": {
-            "storage": "NodeResizePending"
           }
         }
       },
