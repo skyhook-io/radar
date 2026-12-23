@@ -196,17 +196,21 @@ describe('MiddleEllipsis shared resources', () => {
     expect(wrapper.lastElementChild?.textContent).toBe('ten-chars!')
   })
 
-  it('shows a name in full when its box is exactly as wide, even if the canvas measures it wider', async () => {
+  it.each([
+    { boxWidth: 100, shown: 'ten-chars!' },
+    { boxWidth: 99.99999, shown: 'ten-chars!' },
+    { boxWidth: 99, shown: 'ten-…ars!' },
+  ])('shows a 100px name as $shown in a box of $boxWidth px, though the canvas measures it wider', async ({ boxWidth, shown }) => {
     const ctx = makeMockCtx()
     ctx.measureText = (s: string) => ({ width: s.length * 10.02 }) as TextMetrics
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext
-    mockLayout(() => 100)
+    mockLayout(() => boxWidth)
     const { MiddleEllipsis } = await import('./MiddleEllipsis')
     host = document.createElement('div')
     document.body.appendChild(host)
     root = createRoot(host)
     act(() => root!.render(<MiddleEllipsis text="ten-chars!" />))
-    expect(host.querySelector('span')?.lastElementChild?.textContent).toBe('ten-chars!')
+    expect(host.querySelector('span')?.lastElementChild?.textContent).toBe(shown)
   })
 
   it('unmounts cleanly when ResizeObserver omits unobserve (minimal test stubs)', async () => {

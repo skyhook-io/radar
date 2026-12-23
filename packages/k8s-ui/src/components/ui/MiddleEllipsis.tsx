@@ -119,9 +119,11 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
       // The ghost is the full text as the browser laid it out, so it decides
       // whether the text fits. A canvas width differs by a fraction of a pixel
       // under browser zoom, display scaling or CSS zoom, and that is enough to
-      // shorten a name whose box is exactly as wide as the name.
+      // shorten a name whose box is exactly as wide as the name. The tolerance is
+      // for menus measured during their scale() entry animation, where the two
+      // widths differ in the last digit.
       const fullWidth = node.firstElementChild!.getBoundingClientRect().width
-      if (fullWidth <= width) {
+      if (fullWidth <= width + 0.05) {
         show(text)
         return
       }
@@ -139,8 +141,8 @@ export function MiddleEllipsis({ text, className, title, onTruncatedChange }: Mi
         setDisplay(text)
         return
       }
-      // Both rects carry any zoom and any ancestor transform (a menu's scale()
-      // entry animation); the canvas knows neither, so convert with their ratio.
+      // Both rects carry any zoom and any ancestor transform; the canvas knows
+      // neither, so convert with their ratio.
       show(fitMiddleTruncate(text, width * (ctx.measureText(text).width / fullWidth), ctx))
     }
 
