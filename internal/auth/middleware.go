@@ -262,6 +262,7 @@ type AuditActionDetails struct {
 	RequestedName string
 	SelectedUID   string
 	Node          string
+	Profile       string
 	// File is a file a write targets; Directory and Bytes describe it.
 	// Never the file's contents.
 	Directory string
@@ -295,6 +296,9 @@ func AuditLogAction(r *http.Request, details AuditActionDetails) {
 	}
 	if details.Node != "" {
 		line += fmt.Sprintf(" node=%q", details.Node)
+	}
+	if details.Profile != "" {
+		line += fmt.Sprintf(" profile=%q", details.Profile)
 	}
 	if details.File != "" {
 		line += fmt.Sprintf(" dir=%q file=%q bytes=%d", details.Directory, details.File, details.Bytes)

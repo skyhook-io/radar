@@ -10,7 +10,7 @@ import { getApiBase } from '../../api/config'
 import { useReviewedActionMutation } from '../../api/reviewedActionMutation'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { useNavCustomization } from '../../context/NavCustomization'
-import { createPodDebugContainer, usePodDebugAccess } from '../../api/podDebug'
+import { createPodDebugContainer, usePodDebugAccess, type DebugProfile } from '../../api/podDebug'
 
 export interface PodDebugTarget {
   apiVersion: string
@@ -21,6 +21,7 @@ export interface PodDebugTarget {
     ephemeralContainers?: { name: string; image: string; targetContainerName?: string }[]
     initContainers?: { name: string; restartPolicy?: string }[]
     os?: { name?: string }
+    hostPID?: boolean
     nodeSelector?: Record<string, string>
   }
   status: {
@@ -39,6 +40,12 @@ interface ContainerStatus {
   name: string
   state?: Partial<Record<'running' | 'waiting' | 'terminated', object>>
 }
+
+const DEBUG_PROFILES: { value: DebugProfile | ''; label: string; hint: string }[] = [
+  { value: '', label: 'Automatic', hint: 'Standard permissions, or restricted ones where the namespace requires them. Choose General to trace processes or read files of a container that doesn’t run as root.' },
+  { value: 'general', label: 'General', hint: 'Runs as root and can trace processes and read the target container’s files. The image must include the tools, such as strace.' },
+  { value: 'restricted', label: 'Restricted', hint: 'Runs as a non-root user with no extra permissions. Choose it when a policy refuses the others or the Pod must not run as root.' },
+]
 
 export function runningPodDebugTargets(pod: PodDebugTarget): string[] | undefined {
   const os = pod.spec?.os?.name || pod.spec?.nodeSelector?.['kubernetes.io/os'] || pod.spec?.nodeSelector?.['beta.kubernetes.io/os']
@@ -82,6 +89,14 @@ export function usePodDetailAccess(pod: PodDebugTarget | undefined, namespace: {
   }
 }
 
+function profileOption(profile: DebugProfile | '') {
+  return DEBUG_PROFILES.find(({ value }) => value === profile)!
+}
+
+function refusedByPolicy(error: unknown) {
+  return error instanceof ApiError && error.data?.error_code === 'admission_denied'
+}
+
 export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedReview, debugDenial, reviewStatus, hideLauncher }: {
   pod: PodDebugTarget; defaultImage?: string; hideLauncher?: boolean; failedContainer?: string; debugDenial?: { refusal?: string; reason?: string }; unverifiedReview?: ReturnType<typeof usePodDebugAccess>['unverifiedReview']; reviewStatus?: ReturnType<typeof usePodDetailAccess>['reviewStatus']
 }) {
@@ -89,7 +104,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
   const eligibleTargets = runningPodDebugTargets(pod)
   const targets = eligibleTargets ?? []
   const context = usePodDebugContext()
-  const [draft, setDraft] = useState<{ target: string; image: string; base: string; connection?: string; context?: string }>()
+  const [draft, setDraft] = useState<{ target: string; image: string; profile: DebugProfile | ''; base: string; connection?: string; context?: string }>()
   const [result, setResult] = useState<ActionConfirmResult>()
   const submitting = useRef(false)
   const mounted = useRef(false)
@@ -102,12 +117,12 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
   const connection = connectionHeaderValue()
   const mutation = useReviewedActionMutation(
     JSON.stringify([getApiBase(), 'pod-debug', uid]), connection ?? '', {
-      mutationFn: ({ request }: { request: { reviewedContext: string; base: string; targetContainer: string; image?: string } }) => {
+      mutationFn: ({ request }: { request: { reviewedContext: string; base: string; targetContainer: string; image?: string; profile?: DebugProfile } }) => {
         if (getApiBase() !== request.base || (connectionHeaderValue() ?? '') !== request.reviewedContext) {
           throw new ApiError('The cluster connection changed. Reopen the Pod to debug it.', 409)
         }
         return createPodDebugContainer(namespace, name, request.reviewedContext || undefined, {
-          uid, targetContainer: request.targetContainer, image: request.image,
+          uid, targetContainer: request.targetContainer, image: request.image, profile: request.profile,
         })
       },
     }, '',
@@ -120,7 +135,8 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
   const previousRefusal = !changedConnection && (debugDenial?.refusal || (blockedMessage && reviewStatus?.refusal))
   const busy = mutation.isPending
   const refused = unverifiedReview?.refused
-  const refusedNow = result?.state === 'error' && mutation.error instanceof ApiError && mutation.error.status === 403 && !!unverifiedReview
+  // Policies run after the permission check, so their refusal says nothing about access.
+  const refusedNow = result?.state === 'error' && mutation.error instanceof ApiError && mutation.error.status === 403 && !refusedByPolicy(mutation.error) && !!unverifiedReview
   const recheckRequired = !!refused && !refused.rechecked
   const outcome = result ?? actionDialogResult(mutation.outcomeError, {
     unknown: 'Radar could not confirm whether the debug container was added',
@@ -129,7 +145,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
     if (!defaultImage && !debugDenial) return
     const preferred = failedContainer || getDefaultContainerName(pod)
     const connection = connectionHeaderValue()
-    setDraft({ target: preferred && targets.includes(preferred) ? preferred : targets[0], image: defaultImage ?? '', base: getApiBase(), connection, context })
+    setDraft({ target: preferred && targets.includes(preferred) ? preferred : targets[0], image: defaultImage ?? '', profile: '', base: getApiBase(), connection, context })
   }
 
   async function start() {
@@ -140,6 +156,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
     try {
       const { containerName, image } = await mutation.mutateAsync({ request: {
         base: draft.base, reviewedContext: draft.connection ?? '', targetContainer: draft.target, image: draft.image.trim() === defaultImage ? undefined : draft.image.trim() || undefined,
+        profile: draft.profile || undefined,
       } })
       unverifiedReview?.clearRefusal()
       if (!sameConnection()) return
@@ -151,6 +168,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
     } catch (error) {
       if (mounted.current && sameConnection()) setResult(actionDialogResult(error instanceof Error ? error : new Error(String(error)), {
         unknown: 'Radar could not confirm whether the debug container was added',
+        error: refusedByPolicy(error) ? `The cluster’s policy refused a debug container with the ${profileOption(draft.profile).label} profile. Nothing was added to the Pod.` : undefined,
       }))
     } finally {
       submitting.current = false
@@ -167,6 +185,7 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
     </button>)}
     <ActionConfirmDialog open={!!draft} title="Debug Pod" context={draft?.context} writes={canReview ? [{ summary: `Update pods/ephemeralcontainers on ${namespace}/${name}` }] : []} subject={{ kind: 'Pod', namespace, name }}
       effect={blockedMessage || (debugDenial ? debugDenial.reason ?? <PodDebugPermission namespace={namespace} name={name} /> : 'Start an ephemeral container and open a terminal in it. Its entry stays on the Pod until the Pod is deleted.')}
+      warnings={canReview && draft?.profile === 'general' && pod.spec.hostPID ? ['This Pod shares the node’s processes, so General can reach every process on the node and, through them, the node’s files.'] : []}
       onClose={() => {
         if (submitting.current) return
         setDraft(undefined)
@@ -205,6 +224,13 @@ export function PodDebugAction({ pod, defaultImage, failedContainer, unverifiedR
               ? <>Server default: <code className="inline-code">{defaultImage}</code></>
               : 'Using the server default. Edit to override it for this container.'}
           </span>
+        </label>
+        <label className="grid gap-1">Permission profile
+          <select className="rounded border border-theme-border bg-theme-surface px-2 py-1.5" value={draft.profile} disabled={busy}
+            onChange={event => setDraft({ ...draft, profile: event.target.value as DebugProfile | '' })}>
+            {DEBUG_PROFILES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <span className="text-xs text-theme-text-tertiary">{profileOption(draft.profile).hint}</span>
         </label>
       </div>}
     </ActionConfirmDialog>

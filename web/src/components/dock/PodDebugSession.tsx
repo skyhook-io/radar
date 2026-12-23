@@ -40,7 +40,7 @@ function startup(pod: PodDebugTarget, uid: string, container: string): Startup {
     case 'CreateContainerConfigError':
     case 'CreateContainerError':
     case 'RunContainerError':
-      return { state: 'blocked', title: 'Kubernetes could not start the debug container', hint: 'Inspect the kubelet message. Start a new session if the image or its configuration must change.', ...waiting }
+      return { state: 'blocked', title: 'Kubernetes could not start the debug container', hint: 'Inspect the kubelet message. Start a new session with another image or permission profile if needed.', ...waiting }
     default:
       return { state: 'waiting', title: 'Waiting for the debug container', ...waiting }
   }

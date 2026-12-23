@@ -975,6 +975,7 @@ func TestAuditLogActionOptionalFieldsAreGeneric(t *testing.T) {
 		dir           string
 		file          string
 		bytes         int64
+		profile       string
 		suffix        string
 	}{
 		{name: "unset"},
@@ -982,11 +983,12 @@ func TestAuditLogActionOptionalFieldsAreGeneric(t *testing.T) {
 		{name: "zero exit", code: &code, suffix: ` exitCode=0`},
 		{name: "duration", duration: time.Second, suffix: ` duration=1s`},
 		{name: "file", dir: "/data", file: "a.txt", bytes: 3, suffix: ` dir="/data" file="a.txt" bytes=3`},
+		{name: "profile", profile: "general", suffix: ` profile="general"`},
 		{name: "all", executable: "true", commandHash: "digest", code: &code, duration: time.Second, suffix: ` executable="true" argumentCount=0 commandHash="digest" exitCode=0 duration=1s`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			output.Reset()
-			AuditLogAction(request, AuditActionDetails{Kind: "ConfigMap", Action: "example", Namespace: "shop", Name: "web", Container: "app", Variable: "TOKEN", Source: "test", Outcome: "done", Executable: tc.executable, ArgumentCount: tc.argumentCount, CommandHash: tc.commandHash, ExitCode: tc.code, Duration: tc.duration, Directory: tc.dir, File: tc.file, Bytes: tc.bytes})
+			AuditLogAction(request, AuditActionDetails{Kind: "ConfigMap", Action: "example", Namespace: "shop", Name: "web", Container: "app", Variable: "TOKEN", Source: "test", Outcome: "done", Executable: tc.executable, ArgumentCount: tc.argumentCount, CommandHash: tc.commandHash, ExitCode: tc.code, Duration: tc.duration, Directory: tc.dir, File: tc.file, Bytes: tc.bytes, Profile: tc.profile})
 			_, line, found := strings.Cut(output.String(), "[audit]")
 			if !found || "[audit]"+strings.TrimSuffix(line, "\n") != base+tc.suffix {
 				t.Fatalf("line=%q want=%q", output.String(), base+tc.suffix)

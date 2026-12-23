@@ -48,7 +48,7 @@ it('keeps watching a pull backoff and opens only the accepted container once it 
 })
 it.each([
   [() => reply({ waiting: { reason: 'InvalidImageName' } }), 'Start a new debug session with a valid image reference'],
-  [() => reply({ waiting: { reason: 'CreateContainerConfigError', message: 'image runs as root' } }), 'Kubernetes could not start the debug container'],
+  [() => reply({ waiting: { reason: 'CreateContainerConfigError', message: 'image runs as root' } }), 'another image or permission profile'],
   [() => reply({ terminated: { exitCode: 17, reason: 'Error' } }), 'exited with code 17'],
   [() => reply({ running: {} }, 'replacement'), 'original Pod was replaced'],
   [() => new Response(JSON.stringify({ error: 'pods is forbidden' }), { status: 403 }), 'Access denied'],

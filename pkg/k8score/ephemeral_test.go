@@ -15,7 +15,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 )
 
-func TestCreateEphemeralContainerDefaultsToGeneralSecurityContext(t *testing.T) {
+func TestCreateEphemeralContainerAutomaticSetsNoSecurityContext(t *testing.T) {
 	client := fake.NewSimpleClientset(&corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "team-a",
@@ -399,5 +399,108 @@ func TestReviewedPodDebugTargetStopped(t *testing.T) {
 	})
 	if !apierrors.IsConflict(err) || len(client.Actions()) != 1 {
 		t.Fatalf("expected conflict after one GET; err=%v, actions=%v", err, client.Actions())
+	}
+}
+
+func TestCreateEphemeralContainerProfileSecurityContexts(t *testing.T) {
+	root, appUser, podUser, sharedUser := int64(0), int64(1001), int64(2002), defaultDebugRunAsUser
+	general := &corev1.SecurityContext{
+		RunAsUser:    &root,
+		RunAsNonRoot: boolPtr(false),
+		Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"SYS_PTRACE"}},
+	}
+	restricted := func(user *int64) *corev1.SecurityContext {
+		return &corev1.SecurityContext{
+			AllowPrivilegeEscalation: boolPtr(false),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			RunAsNonRoot:             boolPtr(true),
+			RunAsUser:                user,
+			SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+		}
+	}
+	plain := corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}}
+	podLevel := corev1.PodSpec{
+		SecurityContext: &corev1.PodSecurityContext{RunAsUser: &podUser, RunAsNonRoot: boolPtr(true)},
+		Containers:      []corev1.Container{{Name: "app"}},
+	}
+	containerLevel := corev1.PodSpec{Containers: []corev1.Container{{
+		Name: "app", SecurityContext: &corev1.SecurityContext{RunAsUser: &appUser},
+	}}}
+
+	for _, tc := range []struct {
+		name    string
+		spec    corev1.PodSpec
+		profile DebugProfile
+		want    *corev1.SecurityContext
+	}{
+		{"automatic, pod-level user", podLevel, DebugProfileAutomatic, nil},
+		{"general, no user set", plain, DebugProfileGeneral, general},
+		{"general, pod-level user", podLevel, DebugProfileGeneral, general},
+		{"general, container-level user", containerLevel, DebugProfileGeneral, general},
+		{"restricted, no user set", plain, DebugProfileRestricted, restricted(&sharedUser)},
+		{"restricted, pod-level user", podLevel, DebugProfileRestricted, restricted(&podUser)},
+		{"restricted, container-level user", containerLevel, DebugProfileRestricted, restricted(&appUser)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "app-0"}, Spec: tc.spec})
+			if _, err := CreateEphemeralContainer(context.Background(), client, EphemeralContainerOptions{
+				Namespace: "team-a", PodName: "app-0", TargetContainer: "app", Profile: tc.profile,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			updates := updatedPodsFromEphemeralActions(t, client.Actions())
+			if len(updates) != 1 {
+				t.Fatalf("got %d updates, want 1", len(updates))
+			}
+			if got := updates[0].Spec.EphemeralContainers[0].SecurityContext; !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("security context = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCreateEphemeralContainerNeverWeakensChosenProfile(t *testing.T) {
+	for _, profile := range []DebugProfile{DebugProfileGeneral, DebugProfileRestricted} {
+		t.Run(string(profile), func(t *testing.T) {
+			client := fake.NewSimpleClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "app-0"}})
+			rejectFirstRestrictedPodSecurityUpdate(client)
+			_, err := CreateEphemeralContainer(context.Background(), client, EphemeralContainerOptions{
+				Namespace: "team-a", PodName: "app-0", TargetContainer: "app", Profile: profile,
+			})
+			if !apierrors.IsForbidden(err) {
+				t.Fatalf("err = %v, want the policy's refusal", err)
+			}
+			if updates := updatedPodsFromEphemeralActions(t, client.Actions()); len(updates) != 1 {
+				t.Fatalf("got %d updates, want only the chosen profile's", len(updates))
+			}
+		})
+	}
+}
+
+func TestCreateEphemeralContainerRejectsUnusableProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		profile DebugProfile
+		os      corev1.OSName
+	}{
+		{"unknown", "sysadmin", corev1.Linux},
+		{"general on Windows", DebugProfileGeneral, corev1.Windows},
+		{"restricted on Windows", DebugProfileRestricted, corev1.Windows},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "app-0"},
+				Spec:       corev1.PodSpec{OS: &corev1.PodOS{Name: tc.os}},
+			})
+			_, err := CreateEphemeralContainer(context.Background(), client, EphemeralContainerOptions{
+				Namespace: "team-a", PodName: "app-0", Profile: tc.profile,
+			})
+			if !apierrors.IsBadRequest(err) {
+				t.Fatalf("err = %v, want BadRequest", err)
+			}
+			if updates := updatedPodsFromEphemeralActions(t, client.Actions()); len(updates) != 0 {
+				t.Fatalf("got %d updates, want none", len(updates))
+			}
+		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -824,10 +825,11 @@ func (s *Server) handleNodeDebugCleanup(w http.ResponseWriter, r *http.Request) 
 
 // DebugContainerRequest is the request body for creating a debug container
 type DebugContainerRequest struct {
-	PodUID            types.UID `json:"uid,omitempty"`
-	TargetContainer   string    `json:"targetContainer,omitempty"`
-	Image             string    `json:"image,omitempty"`
-	ReturnImmediately bool      `json:"returnImmediately,omitempty"`
+	PodUID            types.UID            `json:"uid,omitempty"`
+	TargetContainer   string               `json:"targetContainer,omitempty"`
+	Image             string               `json:"image,omitempty"`
+	Profile           k8score.DebugProfile `json:"profile,omitempty"`
+	ReturnImmediately bool                 `json:"returnImmediately,omitempty"`
 }
 
 // DebugContainerResponse is the response after creating a debug container
@@ -836,6 +838,10 @@ type DebugContainerResponse struct {
 	Image         string `json:"image"`
 	Status        string `json:"status"`
 }
+
+// A policy picks the HTTP status of its refusal, so the refusal is recognized by
+// the API server's wording. Any other 403 is missing access or Radar's own.
+var debugAdmissionRefusal = regexp.MustCompile(`violates PodSecurity "|admission webhook "[^"\n]+" denied the request|ValidatingAdmissionPolicy '[^'\n]+'(?: with binding '[^'\n]*')? denied request|against any security context constraint`)
 
 // handleCreateDebugContainer creates an ephemeral debug container in a pod
 func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Request) {
@@ -851,8 +857,14 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	audit := auth.AuditActionDetails{Action: "debug_container", Kind: "Pod", Namespace: namespace, Name: podName,
+		Container: req.TargetContainer, Source: "ui", Outcome: "failed", Profile: string(req.Profile)}
+	if req.Profile == k8score.DebugProfileAutomatic {
+		audit.Profile = "automatic"
+	}
+	defer func() { auth.AuditLogAction(r, audit) }()
+
 	// Create ephemeral container (impersonated when auth is enabled)
-	auth.AuditLog(r, namespace, podName)
 	client := s.getClientForRequest(r)
 	if client == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
@@ -864,10 +876,17 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 		PodUID:          req.PodUID,
 		TargetContainer: req.TargetContainer,
 		Image:           s.resolveDebugImage(req.Image),
+		Profile:         req.Profile,
 	}, client)
 	if err != nil {
 		errMsg := err.Error()
+		if debugAdmissionRefusal.MatchString(errMsg) {
+			audit.Outcome = "denied"
+			s.writeErrorFields(w, http.StatusForbidden, errMsg, map[string]string{"error_code": "admission_denied"})
+			return
+		}
 		if apierrors.IsForbidden(err) {
+			audit.Outcome = "denied"
 			s.writeError(w, http.StatusForbidden, errMsg)
 			return
 		}
@@ -887,10 +906,12 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 			s.writeError(w, http.StatusBadRequest, "ephemeral containers are not enabled on this cluster")
 			return
 		}
+		audit.Outcome = "unknown"
 		log.Printf("[exec] Failed to create debug container for %s/%s: %v", namespace, podName, err)
 		s.writeError(w, http.StatusInternalServerError, errMsg)
 		return
 	}
+	audit.Outcome = "success"
 
 	status := "pending"
 	if !req.ReturnImmediately {

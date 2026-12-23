@@ -5,10 +5,14 @@ import { getApiBase } from './config'
 import { fetchJSON, useRadarFeature } from './client'
 import { connectionHeaders, connectionHeaderValue, useCurrentConnectionId } from './connectionBinding'
 
+/** Leaving the profile out is Automatic. */
+export type DebugProfile = 'general' | 'restricted'
+
 export function createPodDebugContainer(namespace: string, podName: string, connection: string | undefined, request: {
   targetContainer: string
   uid: string
   image?: string
+  profile?: DebugProfile
 }) {
   return fetchJSON<{ containerName: string; image: string; status: 'running' | 'pending' }>(
     `/pods/${namespace}/${podName}/debug`, {

@@ -155,3 +155,71 @@ it.each([
   expect(dialog.textContent?.includes('Ask your cluster admin for access')).toBe(state === 'named denial')
   expect(dialog.textContent?.includes('Recheck access')).toBe(!canSubmit && state !== 'hosted' && state !== 'changed connection')
 })
+
+const policyRefusal = {
+  error: 'failed to create ephemeral container: pods "api" is forbidden: violates PodSecurity "baseline:latest": must not include "SYS_PTRACE"',
+  error_code: 'admission_denied',
+}
+const dialogText = () => document.querySelector('[role="dialog"]')?.textContent ?? ''
+const startButton = () => [...document.querySelectorAll('button')].find(button => button.textContent === 'Start debug container')!
+const profileSelect = () => [...document.querySelectorAll('select')].at(-1)!
+function chooseProfile(value: string) {
+  act(() => {
+    profileSelect().value = value
+    profileSelect().dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+function renderAction(props: Partial<Parameters<typeof PodDebugAction>[0]>) {
+  client = new QueryClient()
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  act(() => root.render(<QueryClientProvider client={client}><DockProvider><PodDebugAction pod={pod} defaultImage="mirror.example/debug" {...props} /><Tabs /></DockProvider></QueryClientProvider>))
+}
+
+it('keeps a policy refusal retryable with another profile, and names the profile that was refused', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify(policyRefusal), { status: 403 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ containerName: 'debug-2', status: 'pending' })))
+  vi.stubGlobal('fetch', fetch)
+  render()
+  click('Debug')
+  expect(Array.from(profileSelect().options, o => o.textContent)).toEqual(['Automatic', 'General', 'Restricted'])
+  chooseProfile('general')
+  expect(dialogText()).toContain('Runs as root')
+  await act(async () => { click('Start debug container') })
+  const refused = 'The cluster’s policy refused a debug container with the General profile. Nothing was added to the Pod.'
+  expect(dialogText()).toContain(refused)
+  expect(dialogText()).toContain('SYS_PTRACE')
+  chooseProfile('restricted')
+  expect(dialogText()).toContain(refused)
+  await act(async () => { click('Start debug container') })
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(init.body).profile)).toEqual(['general', 'restricted'])
+  expect(document.querySelector('output')!.textContent).toBe('debug-2')
+  click('Debug')
+  expect(profileSelect().value).toBe('')
+})
+
+it.each([
+  ['a policy refusal', policyRefusal, false],
+  ['a missing permission', { error: 'User "u" cannot update resource "pods/ephemeralcontainers"' }, true],
+] as const)('with access unconfirmed, %s locks the dialog only when access is what was refused', async (_, body, locks) => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 403 })))
+  const rememberRefusal = vi.fn()
+  renderAction({ unverifiedReview: { refused: undefined, recheckAccess: vi.fn(), rememberRefusal, clearRefusal: vi.fn() } })
+  click('Review debug container')
+  await act(async () => { click('Start debug container') })
+  expect(startButton().disabled).toBe(locks)
+  click('Cancel')
+  expect(rememberRefusal).toHaveBeenCalledTimes(locks ? 1 : 0)
+})
+
+it('warns that General reaches the node only for a Pod that shares its processes', () => {
+  renderAction({ pod: { ...pod, spec: { ...pod.spec, hostPID: true } } })
+  click('Debug')
+  expect(dialogText()).not.toContain('every process on the node')
+  chooseProfile('general')
+  expect(dialogText()).toContain('every process on the node')
+  chooseProfile('restricted')
+  expect(dialogText()).not.toContain('every process on the node')
+})

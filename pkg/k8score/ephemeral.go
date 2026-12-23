@@ -19,6 +19,19 @@ const DefaultDebugImage = "busybox:latest"
 
 const defaultDebugRunAsUser int64 = 65532
 
+// DebugProfile names the permissions an ephemeral debug container asks for.
+type DebugProfile string
+
+const (
+	// DebugProfileAutomatic adds no security settings, and retries with the
+	// restricted ones when Pod Security requires them.
+	DebugProfileAutomatic DebugProfile = ""
+	// DebugProfileGeneral runs as root with SYS_PTRACE.
+	DebugProfileGeneral DebugProfile = "general"
+	// DebugProfileRestricted meets the restricted Pod Security Standard.
+	DebugProfileRestricted DebugProfile = "restricted"
+)
+
 // EphemeralContainerOptions configures debug container creation.
 type EphemeralContainerOptions struct {
 	Namespace       string
@@ -27,6 +40,7 @@ type EphemeralContainerOptions struct {
 	Image           string    // Debug image (default: busybox:latest)
 	PodUID          types.UID // When provided, only the reviewed Pod may be updated.
 	ContainerName   string    // Name for ephemeral container (auto-generated if empty)
+	Profile         DebugProfile
 }
 
 // CreateEphemeralContainer adds an ephemeral debug container to a pod.
@@ -46,14 +60,20 @@ func CreateEphemeralContainer(ctx context.Context, client kubernetes.Interface, 
 		return nil, fmt.Errorf("failed to get pod: %w", err)
 	}
 
-	ec := newEphemeralContainer(opts, nil)
+	securityContext, err := debugProfileSecurityContext(pod, opts.TargetContainer, opts.Profile)
+	if err != nil {
+		return nil, err
+	}
+	ec := newEphemeralContainer(opts, securityContext)
 	updateErr := updateEphemeralContainer(ctx, client, pod, ec, opts.PodUID)
-	if updateErr != nil && isRestrictedPodSecurityError(updateErr) {
+	// A chosen profile is sent once: a weaker container would not do what the
+	// user chose it for, and its entry can't be removed from the Pod.
+	if opts.Profile == DebugProfileAutomatic && updateErr != nil && isRestrictedPodSecurityError(updateErr) {
 		pod, err = client.CoreV1().Pods(opts.Namespace).Get(ctx, opts.PodName, metav1.GetOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("failed to get pod: %w", err)
 		}
-		securityContext := debugContainerSecurityContext(pod, opts.TargetContainer)
+		securityContext = debugContainerSecurityContext(pod, opts.TargetContainer)
 		if securityContext != nil {
 			ec = newEphemeralContainer(opts, securityContext)
 			updateErr = updateEphemeralContainer(ctx, client, pod, ec, opts.PodUID)
@@ -125,6 +145,30 @@ func isRestrictedPodSecurityError(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "violates PodSecurity") && strings.Contains(msg, "restricted")
+}
+
+func debugProfileSecurityContext(pod *corev1.Pod, targetContainer string, profile DebugProfile) (*corev1.SecurityContext, error) {
+	if profile == DebugProfileAutomatic {
+		return nil, nil
+	}
+	if pod.Spec.OS != nil && pod.Spec.OS.Name == corev1.Windows {
+		return nil, apierrors.NewBadRequest("debug profiles apply to Linux Pods only")
+	}
+	switch profile {
+	case DebugProfileGeneral:
+		// Root even when the Pod sets another user: added capabilities have no
+		// effect for a non-root process.
+		root := int64(0)
+		return &corev1.SecurityContext{
+			RunAsUser:    &root,
+			RunAsNonRoot: boolPtr(false),
+			Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"SYS_PTRACE"}},
+		}, nil
+	case DebugProfileRestricted:
+		return debugContainerSecurityContext(pod, targetContainer), nil
+	default:
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("unknown debug profile %q; use general or restricted, or leave it out", profile))
+	}
 }
 
 func debugContainerSecurityContext(pod *corev1.Pod, targetContainer string) *corev1.SecurityContext {
