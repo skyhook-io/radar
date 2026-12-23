@@ -184,6 +184,7 @@ func main() {
 	authOIDCClientSecret := flag.String("auth-oidc-client-secret", "", "OIDC client secret")
 	authOIDCRedirectURL := flag.String("auth-oidc-redirect-url", "", "OIDC redirect URL")
 	authOIDCUsernameClaim := flag.String("auth-oidc-username-claim", "", "ID token claim used as the Kubernetes username (must match kube-apiserver --oidc-username-claim); empty uses email, falling back to sub")
+	authOIDCDisplayNameClaim := flag.String("auth-oidc-display-name-claim", "", "Optional ID token claim shown as the signed-in user's name in the UI; it never affects Kubernetes impersonation or RBAC. Empty shows the Kubernetes username")
 	authOIDCGroupsClaim := flag.String("auth-oidc-groups-claim", "groups", "JWT claim for groups")
 	authOIDCScopes := flag.String("auth-oidc-scopes", "openid,profile,email,groups", "Comma-separated OAuth2 scopes requested at OIDC authorization (e.g. 'openid,profile,email,groups,offline_access')")
 	authOIDCPostLogoutRedirectURL := flag.String("auth-oidc-post-logout-redirect-url", "", "URL to redirect after OIDC provider logout (must be registered with IdP)")
@@ -564,6 +565,7 @@ func main() {
 			OIDCClientSecret:          *authOIDCClientSecret,
 			OIDCRedirectURL:           *authOIDCRedirectURL,
 			OIDCUsernameClaim:         *authOIDCUsernameClaim,
+			OIDCDisplayNameClaim:      *authOIDCDisplayNameClaim,
 			OIDCGroupsClaim:           *authOIDCGroupsClaim,
 			OIDCScopes:                parseCSV(*authOIDCScopes),
 			OIDCPostLogoutRedirectURL: *authOIDCPostLogoutRedirectURL,

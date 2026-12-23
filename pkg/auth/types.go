@@ -47,6 +47,7 @@ type Config struct {
 	OIDCClientSecret          string
 	OIDCRedirectURL           string
 	OIDCUsernameClaim         string   // ID token claim used as the username; empty = email, falling back to sub
+	OIDCDisplayNameClaim      string   // optional ID token claim shown as the user's name in the UI; never used for auth
 	OIDCGroupsClaim           string   // default "groups"
 	OIDCScopes                []string // OAuth2 scopes requested at authorization; default ["openid", "profile", "email", "groups"]
 	OIDCPostLogoutRedirectURL string   // optional, URL to redirect after IdP logout
@@ -68,6 +69,8 @@ type SessionRevoker interface {
 type User struct {
 	Username string   `json:"username"`
 	Groups   []string `json:"groups"`
+	// DisplayName is a UI label only; Username remains the Kubernetes identity.
+	DisplayName string `json:"displayName,omitempty"`
 
 	// User-token mode only. Token is the user's Kubernetes bearer token,
 	// UID and Extra come from the API server's SelfSubjectReview of it.

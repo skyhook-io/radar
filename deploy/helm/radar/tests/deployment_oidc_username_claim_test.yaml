@@ -27,3 +27,21 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --auth-oidc-username-claim=preferred_username
+
+  - it: renders no empty display-name flag by default
+    templates:
+      - deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --auth-oidc-display-name-claim=
+
+  - it: passes the configured display-name claim
+    templates:
+      - deployment.yaml
+    set:
+      auth.oidc.displayNameClaim: name
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --auth-oidc-display-name-claim=name

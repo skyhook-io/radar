@@ -2910,6 +2910,8 @@ export interface AuthMe {
   authEnabled: boolean;
   authMode?: string;
   username?: string;
+  /** UI label from the configured OIDC display-name claim; absent when not configured. */
+  displayName?: string;
   groups?: string[];
   /** Pre-computed Cloud tier from `cloud:<tier>` group prefix.
    *  Absent when not running under Cloud (OSS, OIDC, no role group). */

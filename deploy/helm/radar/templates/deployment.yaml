@@ -219,6 +219,9 @@ spec:
             {{- if .Values.auth.oidc.usernameClaim }}
             - {{ printf "--auth-oidc-username-claim=%s" .Values.auth.oidc.usernameClaim | quote }}
             {{- end }}
+            {{- if .Values.auth.oidc.displayNameClaim }}
+            - {{ printf "--auth-oidc-display-name-claim=%s" .Values.auth.oidc.displayNameClaim | quote }}
+            {{- end }}
             {{- if .Values.auth.oidc.groupsClaim }}
             - {{ printf "--auth-oidc-groups-claim=%s" .Values.auth.oidc.groupsClaim | quote }}
             {{- end }}

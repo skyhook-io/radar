@@ -5883,6 +5883,9 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if user := auth.UserFromContext(r.Context()); user != nil {
 		resp["username"] = user.Username
+		if user.DisplayName != "" {
+			resp["displayName"] = user.DisplayName
+		}
 		resp["groups"] = user.Groups
 		// Pre-compute the Cloud role so the frontend doesn't have to
 		// re-parse `cloud:<tier>` group prefixes. Empty string means

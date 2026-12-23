@@ -583,6 +583,11 @@ func (h *OIDCHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	displayName := oidcDisplayName(claims, h.cfg.OIDCDisplayNameClaim)
+	if h.cfg.OIDCDisplayNameClaim != "" && displayName == "" {
+		log.Printf("[oidc] Display-name claim %q is missing, empty, or not a string; showing the Kubernetes username", h.cfg.OIDCDisplayNameClaim)
+	}
+
 	// Extract groups from configured claim
 	var groups []string
 	if groupsClaim, ok := claims[h.cfg.OIDCGroupsClaim]; ok {
@@ -614,7 +619,7 @@ func (h *OIDCHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := &User{Username: username, Groups: groups}
+	user := &User{Username: username, DisplayName: displayName, Groups: groups}
 
 	// Extract session ID from ID token if present (needed for backchannel logout matching),
 	// otherwise generate a random one.
@@ -898,4 +903,19 @@ func oidcUsername(claims map[string]any, claim string) (string, string, error) {
 		}
 	}
 	return username, claim, nil
+}
+
+// oidcDisplayName returns the optional UI-only display name from the
+// configured claim. Missing, non-string, or whitespace-only values leave it
+// empty so the interface falls back to the Kubernetes username; display
+// claims never fail sign-in and are never used for impersonation or RBAC.
+func oidcDisplayName(claims map[string]any, claim string) string {
+	if claim == "" {
+		return ""
+	}
+	value, ok := claims[claim].(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(value)
 }
