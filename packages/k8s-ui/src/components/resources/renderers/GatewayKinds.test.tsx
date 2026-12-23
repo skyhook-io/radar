@@ -52,7 +52,7 @@ describe('listener cards on a Gateway', () => {
     [undefined, 1, 'None allowed (default)'],
     [{ namespaces: { from: 'None' } }, 0, 'None allowed'],
     [{ namespaces: { from: 'Same' } }, 2, 'Allowed from: same namespace, 2 attached; their listeners are on their own pages'],
-    [{ namespaces: { from: 'Selector', selector: { matchLabels: { team: 'shop' } } } }, 0, 'Allowed from: selected namespacesNamespace labels: team=shop'],
+    [{ namespaces: { from: 'Selector', selector: { matchLabels: { team: 'shop' } } } }, 0, 'Allowed from: selected namespacesNamespaces must match: team=shop'],
   ])('says which ListenerSets it allows: %j', (allowedListeners, attachedListenerSets, expected) => {
     const text = render(<GatewayRenderer data={{ ...gateway, spec: { listeners: [http], allowedListeners }, status: { listeners: [workingStatus], attachedListenerSets } }} />)
     expect(text).toContain(`ListenerSets${expected}`)

@@ -59,7 +59,7 @@ export function StaleReportBanner({ note, children }: { note: string; children?:
     <AlertBanner
       variant="unknown"
       title="Waiting for the Controller"
-      message={`No controller has reported on the latest change yet. The last report is below. ${note}`}
+      message={`No controller has reported on the latest change yet. What was last reported is below. ${note}`}
     >
       {children}
     </AlertBanner>

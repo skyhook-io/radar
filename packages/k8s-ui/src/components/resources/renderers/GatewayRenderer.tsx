@@ -63,7 +63,7 @@ export function GatewayRenderer({ data, onNavigate }: GatewayRendererProps) {
           <Property label="ListenerSets" value={<>
             {gatewayListenerSetsText(data)}
             {listenerSetNamespaces?.from === 'Selector' && listenerSetNamespaces.selector && (
-              <div className="mt-1 text-xs text-theme-text-secondary">Namespace labels: <LabelSelectorDisplay selector={listenerSetNamespaces.selector} emptyText="(all)" inline /></div>
+              <div className="mt-1 text-xs text-theme-text-secondary">Namespaces must match: <LabelSelectorDisplay selector={listenerSetNamespaces.selector} emptyText="(all)" inline /></div>
             )}
           </>} />
         </PropertyList>
