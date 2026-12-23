@@ -310,7 +310,7 @@ metadata:
   name: my-backup
   namespace: <velero-installation-namespace>
 spec:
-  # Namespaces to back up. "*", or leaving this out, backs up every one.
+  # Namespaces to back up. "*" backs up every one.
   includedNamespaces:
     - <namespace-to-back-up>`,
 
@@ -355,11 +355,9 @@ metadata:
 spec:
   cluster:
     name: <cluster-name>
-  # What the Cluster is set up for: barmanObjectStore, volumeSnapshot or plugin.
-  method: <backup-method>
-  # Only for method: plugin
-  # pluginConfiguration:
-  #   name: barman-cloud.cloudnative-pg.io`,
+  # barmanObjectStore or volumeSnapshot, as the Cluster is set up. A backup
+  # plugin also needs its name, in pluginConfiguration.
+  method: <backup-method>`,
 
   'postgresql.cnpg.io/ScheduledBackup': `apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
@@ -371,11 +369,9 @@ spec:
   schedule: "0 0 3 * * *"
   cluster:
     name: <cluster-name>
-  # What the Cluster is set up for: barmanObjectStore, volumeSnapshot or plugin.
-  method: <backup-method>
-  # Only for method: plugin
-  # pluginConfiguration:
-  #   name: barman-cloud.cloudnative-pg.io`,
+  # barmanObjectStore or volumeSnapshot, as the Cluster is set up. A backup
+  # plugin also needs its name, in pluginConfiguration.
+  method: <backup-method>`,
 
   'postgresql.cnpg.io/Pooler': `apiVersion: postgresql.cnpg.io/v1
 kind: Pooler

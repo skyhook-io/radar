@@ -62,7 +62,7 @@ export interface CreateResourceDialogProps {
   schemaLoader?: YamlSchemaLoader
   /** Receives the first result and the exact submitted manifest, after a successful write. */
   onCreated?: (result: ApplyResult, submittedYaml: string) => void
-  /** Start in strict create mode (e.g. a prefilled manifest that must not update an existing object). Importing a file over `initialYaml` switches to Apply. */
+  /** Start in strict create mode (e.g. a prefilled manifest that must not update an existing object). Importing a file switches to Apply, and says so, unless the user picked a mode. */
   initialMode?: 'apply' | 'create'
   /** Stay in `initialMode` with the Apply/Create choice and Force hidden, even after an import or a partial create (e.g. a new object that must only be created). */
   lockMode?: boolean
@@ -92,6 +92,7 @@ export function CreateResourceDialog({
   const [yaml, setYaml] = useState(initialYaml)
   const pauseContextYaml = useDebouncedValue(onPreview ? '' : yaml, 200)
   const [mode, setMode] = useState<'apply' | 'create'>(initialMode)
+  const [modeSetBy, setModeSetBy] = useState<'host' | 'user' | 'import'>('host')
   const [dryRun, setDryRun] = useState(false)
   const [force, setForce] = useState(false)
   const [yamlValid, setYamlValid] = useState(true)
@@ -158,6 +159,7 @@ export function CreateResourceDialog({
     setRefused(false)
     setYaml(initialYaml)
     setMode(initialMode)
+    setModeSetBy('host')
     setDryRun(false)
     setForce(false)
     setYamlValid(true)
@@ -229,8 +231,10 @@ export function CreateResourceDialog({
         scheduleFrame(generation, () => {
           setStarter('')
           setYaml(content)
-          // Only for the file that replaces the starter: after that the mode is the user's pick.
-          if (!lockMode && initialMode === 'create' && starter) setMode('apply')
+          if (!lockMode && initialMode === 'create' && modeSetBy !== 'user') {
+            setMode('apply')
+            setModeSetBy('import')
+          }
           // Clearing it in this same callback would batch it into the very
           // render that blocks, retiring the status while the editor is still
           // unusable. Wait for a frame to arrive on time instead: that is the
@@ -249,7 +253,7 @@ export function CreateResourceDialog({
         })
       })
     },
-    [initialMode, lockMode, scheduleFrame, starter],
+    [initialMode, lockMode, modeSetBy, scheduleFrame],
   )
 
   const loadFiles = useCallback(
@@ -544,7 +548,10 @@ export function CreateResourceDialog({
                       <button
                         type="button"
                         key={option}
-                        onClick={() => setMode(option)}
+                        onClick={() => {
+                          setMode(option)
+                          setModeSetBy('user')
+                        }}
                         role="radio"
                         aria-checked={mode === option}
                         className={`rounded px-2.5 py-1 text-xs font-medium capitalize transition-colors ${
@@ -595,6 +602,10 @@ export function CreateResourceDialog({
                     Force
                   </label>
                 </Tooltip>
+              )}
+
+              {showModeControls && modeSetBy === 'import' && (
+                <span role="status" className="text-xs text-theme-text-secondary">Switched to Apply for the imported file</span>
               )}
             </div>
 

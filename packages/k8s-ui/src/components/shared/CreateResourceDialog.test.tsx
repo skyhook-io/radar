@@ -453,7 +453,10 @@ it('names what is still to be filled in as the user fills it in', async () => {
   } finally { await act(async () => root.unmount()); host.remove() }
 })
 
-it('keeps Create for a second file when the user went back to it after the first', async () => {
+it.each([
+  { picked: false, first: 'apply' },
+  { picked: true, first: 'create' },
+] as const)('keeps a mode the user picked through an import, and says when it switches by itself (picked first: $picked)', async ({ picked, first }) => {
   vi.useFakeTimers()
   const onPreview = vi.fn(async () => ({ documents: [], nonAtomic: true }))
   const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host)
@@ -470,9 +473,13 @@ it('keeps Create for a second file when the user went back to it after the first
   }
   try {
     await act(async () => root.render(<CreateResourceDialog open onClose={() => {}} initialYaml="spec: <spec>" initialMode="create" onApply={vi.fn()} isApplying={false} onPreview={onPreview} />))
+    expect(document.body.textContent).not.toContain('Switched to Apply')
+    if (picked) await act(async () => button('create')!.click())
     await load('kind: ConfigMap\n')
-    expect(await reviewedMode()).toMatchObject({ yaml: 'kind: ConfigMap\n', mode: 'apply' })
+    expect(document.body.textContent?.includes('Switched to Apply for the imported file')).toBe(!picked)
+    expect(await reviewedMode()).toMatchObject({ yaml: 'kind: ConfigMap\n', mode: first })
     await act(async () => button('create')!.click())
+    expect(document.body.textContent).not.toContain('Switched to Apply')
     await load('kind: Service\n')
     await act(async () => { button('Replace')!.click(); await vi.advanceTimersByTimeAsync(400) })
     expect(await reviewedMode()).toMatchObject({ yaml: 'kind: Service\n', mode: 'create' })
