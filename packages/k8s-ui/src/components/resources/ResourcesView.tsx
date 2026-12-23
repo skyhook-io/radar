@@ -438,7 +438,7 @@ const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
   'poolAddresses', 'poolAssigned', 'poolAutoAssign', 'poolAvoidBuggyIPs', 'advertisedPools', 'advertisedNodes', 'l2Interfaces', 'bgpPeers', 'bgpCommunities',
   'peerAddress', 'peerASN', 'myASN', 'bfdProfile', 'ebgpMultiHop', 'configComponent', 'configErrors',
   'name', 'namespace', 'age', 'status', 'ready', 'restarts', 'type', 'version',
-  'desired', 'available', 'upToDate', 'lastSeen', 'count', 'reason', 'object',
+  'desired', 'available', 'upToDate', 'lastSeen', 'lastSync', 'count', 'reason', 'object',
   'cpu', 'memory', 'containers',
 ])
 
@@ -6132,6 +6132,8 @@ export function ResourcesView({
         const lastTs = resource.lastTimestamp || meta.creationTimestamp
         return lastTs ? new Date(lastTs).getTime() : 0
       }
+      case 'lastSync':
+        return status.refreshTime ? new Date(status.refreshTime).getTime() : 0
       case 'count':
         return resource.count || 0
       case 'reason':
