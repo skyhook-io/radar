@@ -38,7 +38,12 @@ vi.mock('./MyPermissionsDialog', () => ({ MyPermissionsContent: () => null }))
 vi.mock('./PrivacySection', () => ({ PrivacySection: () => null }))
 vi.mock('./SubstrateSettings', () => ({ SubstrateSettings: () => null }))
 vi.mock('./LocalIntegrationStatus', () => ({ LocalIntegrationStatus: () => null }))
-vi.mock('./MetricsBackendSwitch', () => ({ MetricsBackendSwitch: () => null }))
+vi.mock('./MetricsBackendSwitch', () => ({
+  MetricsBackendSwitch: () => {
+    useEffect(() => { clusterReads.push(served.context) }, [])
+    return null
+  },
+}))
 vi.mock('./LocalConnectionSettings', () => ({
   integrationNames: { metrics: 'Metrics', argocd: 'Argo CD', cost: 'Cost' },
   LocalConnectionSettings: ({ kind, profiles, onDirtyChange, onBusyChange }: { kind: 'argocd' | 'cost'; profiles: ReturnType<typeof profilesFor>; onDirtyChange: (dirty: boolean) => void; onBusyChange: (busy: boolean) => void }) => <>
@@ -61,6 +66,8 @@ let clusterInfo: { context: string } | undefined
 let substrateSaved = false
 let openedOn: SettingsSectionId = 'advanced'
 let requests: string[] = []
+// Each time the Metrics form starts and reads the cluster.
+let clusterReads: string[] = []
 let held: Array<() => void> | undefined
 let tab: ReturnType<typeof useConnection> & ReturnType<typeof useContextSwitch>
 let container: HTMLDivElement
@@ -78,6 +85,7 @@ beforeEach(() => {
   substrateSaved = false
   openedOn = 'advanced'
   requests = []
+  clusterReads = []
   held = undefined
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     // The tab hears its status from the event stream here, not from the poll.
@@ -181,6 +189,17 @@ describe('Settings when the cluster name becomes known', () => {
     await connected('cluster-a')
     expect(readOnlySwitch()).toBe(shown)
     expect(configLoads()).toBe(1)
+  })
+
+  it('lets the Metrics form read the cluster again once it is connected', async () => {
+    await openSettings()
+    const early = clusterReads.length
+    expect(early).toBeGreaterThan(0)
+    await connected('cluster-a')
+    expect(clusterReads.length).toBeGreaterThan(early)
+    const connectedReads = clusterReads.length
+    await openSettings()
+    expect(clusterReads.length).toBe(connectedReads)
   })
 
   it('works the same when the name arrives before the configuration', async () => {

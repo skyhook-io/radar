@@ -318,6 +318,8 @@ export function SettingsDialog({
   const targetChangedWithDraft = open && metricsDraft.current.open && metricsDraft.current.dirty && (isSwitching || metricsDraft.current.scope !== settingsScope)
   const showLocalStatus = open && !draftFrozen && !targetChangedWithDraft && !isSwitching
   const metricsProfile = configData?.integrationProfiles?.metrics
+  // This form reads the cluster itself, which can fail until Radar is connected to it.
+  const metricsFormKey = `${discardGeneration}:${profilesConnection}:${JSON.stringify(metricsProfile?.target)}`
   const metricsStatus = metricsProfile && showLocalStatus && section === 'prometheus' && !['error', 'target_changed'].includes(metricsProfile.state)
     ? <LocalIntegrationStatus kind="metrics" profile={metricsProfile} argo={argoStatusQuery} busy={integrationBusy} changedAt={connectionsChangedAt} />
     : undefined
@@ -869,9 +871,9 @@ export function SettingsDialog({
               caption={configData?.integrationProfiles ? localIntegrationCaption : 'Connect and manage your metrics backend.'}
               live
               locked={!canEditConfig}
-              lockedContent={configData?.integrationProfiles ? <MetricsBackendSwitch key={`${discardGeneration}:${JSON.stringify(configData.integrationProfiles.metrics.target)}`} locked onChanged={openObserveChanged} status={metricsStatus} prometheus={() => null} /> : undefined}
+              lockedContent={configData?.integrationProfiles ? <MetricsBackendSwitch key={metricsFormKey} locked onChanged={openObserveChanged} status={metricsStatus} prometheus={() => null} /> : undefined}
             >
-              {configData?.integrationProfiles ? <MetricsBackendSwitch key={`${discardGeneration}:${JSON.stringify(configData.integrationProfiles.metrics.target)}`} onChanged={openObserveChanged} onDirtyChange={metricsDirtyChange} onBusyChange={metricsBusyChange}
+              {configData?.integrationProfiles ? <MetricsBackendSwitch key={metricsFormKey} onChanged={openObserveChanged} onDirtyChange={metricsDirtyChange} onBusyChange={metricsBusyChange}
                 status={metricsStatus}
                 prometheus={({ status, onDirtyChange, onBusyChange }) => <LocalConnectionSettings kind="metrics" profiles={configData.integrationProfiles!} onChange={connectionsChanged} onDirtyChange={onDirtyChange} onBusyChange={onBusyChange} status={status} />} /> : <PrometheusConfigField
                 key={`${settingsApiBase}:${discardGeneration}`}
