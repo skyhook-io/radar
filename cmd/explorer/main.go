@@ -202,6 +202,7 @@ func main() {
 	cloudClusterName := flag.String("cluster-name", os.Getenv("RADAR_CLOUD_CLUSTER_NAME"), "Human-readable cluster name shown in Radar (required with --cloud-url). With an enrollment key it is the exact name, and Radar picks one when it is empty. Env: RADAR_CLOUD_CLUSTER_NAME")
 	cloudHubURL := flag.String("cloud-hub-url", os.Getenv("RADAR_CLOUD_HUB_URL"), "Radar Hub https:// address to join with an enrollment key. Replaces --cloud-url when --cloud-enrollment-key-file is set. Env: RADAR_CLOUD_HUB_URL")
 	cloudEnrollmentKeyFile := flag.String("cloud-enrollment-key-file", os.Getenv("RADAR_CLOUD_ENROLLMENT_KEY_FILE"), "File holding a Radar Hub enrollment key (rhe_...). Radar joins the Hub with it on every start. Ignored when --cloud-token is set. Env: RADAR_CLOUD_ENROLLMENT_KEY_FILE")
+	cloudEnrollmentServiceAccountTokenFile := flag.String("cloud-enrollment-service-account-token-file", os.Getenv("RADAR_CLOUD_ENROLLMENT_SERVICE_ACCOUNT_TOKEN_FILE"), "Projected ServiceAccount token file. Radar joins a Hub that has Cluster API join turned on by presenting this token; the token's audience must be the Hub address's scheme and host, without the path of a Hub served under one. Cannot be combined with an enrollment key or --cloud-token. Env: RADAR_CLOUD_ENROLLMENT_SERVICE_ACCOUNT_TOKEN_FILE")
 	cloudCAFile := flag.String("cloud-ca-file", os.Getenv("RADAR_CLOUD_CA_FILE"), "With an enrollment key: PEM file of extra CA certificates to trust for the Radar Hub, read once at startup. Env: RADAR_CLOUD_CA_FILE")
 	clusterNamePrefix := flag.String("cluster-name-prefix", os.Getenv("RADAR_CLUSTER_NAME_PREFIX"), "With an enrollment key: text put before the cluster name Radar picks. Ignored when --cluster-name is set. Env: RADAR_CLUSTER_NAME_PREFIX")
 	clusterNameSuffix := flag.String("cluster-name-suffix", os.Getenv("RADAR_CLUSTER_NAME_SUFFIX"), "With an enrollment key: text put after the cluster name Radar picks. Ignored when --cluster-name is set. Env: RADAR_CLUSTER_NAME_SUFFIX")
@@ -252,18 +253,20 @@ func main() {
 	// in both the preflight line (so early failures retain it) and the startup
 	// summary after the HTTP listener binds.
 	cloudStart, err := resolveCloudStartup(cloudStartupFlags{
-		CloudURL:           *cloudURL,
-		Token:              *cloudToken,
-		ClusterName:        *cloudClusterName,
-		InsecureSkipVerify: *cloudInsecureSkipVerify,
-		HubURL:             *cloudHubURL,
-		EnrollmentKeyFile:  *cloudEnrollmentKeyFile,
-		CAFile:             *cloudCAFile,
-		NamePrefix:         *clusterNamePrefix,
-		NameSuffix:         *clusterNameSuffix,
-		CloudMode:          cloud.Mode(),
-		PodNamespace:       os.Getenv("MY_POD_NAMESPACE"),
-		HelmRelease:        os.Getenv("RADAR_HELM_RELEASE"),
+		CloudURL:                *cloudURL,
+		Token:                   *cloudToken,
+		ClusterName:             *cloudClusterName,
+		InsecureSkipVerify:      *cloudInsecureSkipVerify,
+		HubURL:                  *cloudHubURL,
+		EnrollmentKeyFile:       *cloudEnrollmentKeyFile,
+		ServiceAccountTokenFile: *cloudEnrollmentServiceAccountTokenFile,
+		CAFile:                  *cloudCAFile,
+		NamePrefix:              *clusterNamePrefix,
+		NameSuffix:              *clusterNameSuffix,
+		RemoteCluster:           *remoteCluster,
+		CloudMode:               cloud.Mode(),
+		PodNamespace:            os.Getenv("MY_POD_NAMESPACE"),
+		HelmRelease:             os.Getenv("RADAR_HELM_RELEASE"),
 	})
 	if err != nil {
 		log.Fatalf("%v", err)
@@ -343,11 +346,7 @@ func main() {
 	_ = flag.Set("alsologtostderr", "false")
 	klog.SetOutput(os.Stderr)
 
-	startupMode := "local"
-	if cloudMode {
-		startupMode = "Radar Cloud"
-	}
-	log.Printf("Radar %s starting (mode=%s, auth=%s)...", version, startupMode, *authMode)
+	log.Printf("Radar %s starting (mode=%s, auth=%s)...", version, startupModeName(cloudMode, joinedHubOrigin(cloudStart, *cloudURL)), *authMode)
 	memlimit.Apply()
 
 	// Validate flags
@@ -542,7 +541,7 @@ func main() {
 		CloudTunnelConfigured:       cloudTunnelConfigured,
 		// The raw variable, not hubAppURL: that one is derived from RADAR_HUB_URL
 		// when unset, and a derived value must not override the joined Hub.
-		JoinedHubOrigin:   joinedHubOrigin(cloudStart, *cloudURL, strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL"))),
+		JoinedHubOrigin:   joinedHubOrigin(cloudStart, *cloudURL),
 		HubAppURLExplicit: strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL")) != "",
 		AuthConfig: auth.Config{
 			Mode:                      *authMode,
@@ -736,9 +735,10 @@ func main() {
 					return
 				}
 				runErr = cloud.RunEnrollment(rootCtx, cloud.EnrollmentConfig{
-					HubOrigin: cloudStart.hubOrigin,
-					KeyFile:   *cloudEnrollmentKeyFile,
-					CA:        cloudStart.ca,
+					HubOrigin:               cloudStart.hubOrigin,
+					KeyFile:                 *cloudEnrollmentKeyFile,
+					ServiceAccountTokenFile: *cloudEnrollmentServiceAccountTokenFile,
+					CA:                      cloudStart.ca,
 					// Called until the cluster UID resolves; each call reads the
 					// current connection, so rebuilt credentials are used.
 					Client: func() kubernetes.Interface {

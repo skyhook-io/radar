@@ -220,6 +220,7 @@ there removes it.
 | `cloud.hubURL` | The Hub's address, with its path when the Hub is served under one (`https://example.com/hub`). `https://`, or `http://` for localhost only. |
 | `cloud.enrollment.existingSecret` / `existingSecretKey` | The Secret holding the key (key `key` by default). |
 | `cloud.enrollment.key` | The key (`rhe_...`) inline, for trials. It ends up in the Helm release; prefer `existingSecret`. |
+| `cloud.enrollment.serviceAccountToken.enabled` / `expirationSeconds` | Join with Radar's own ServiceAccount token instead of a key. Only for Cluster API workload clusters on a Hub with Cluster API join turned on. Needs Radar 1.24.2 or later. See [docs/service-account-token-enrollment.md](../../../docs/service-account-token-enrollment.md). |
 | `cloud.clusterName` | The exact name shown in the Hub. |
 | `cloud.clusterNamePrefix` / `clusterNameSuffix` | Text put before or after the name Radar picks. Ignored when `clusterName` is set. |
 | `cloud.caBundle` | Extra CA certificates (PEM) for a Hub with a self-signed or private certificate. Used for joining and for the tunnel. Read once at startup; a `helm upgrade` with a new bundle restarts Radar. |

@@ -188,7 +188,8 @@ cloud.existingSecret wins, so a token install renders exactly as before.
 {{- define "radar.cloudEnrollmentMode" -}}
 {{- $c := .Values.cloud -}}
 {{- $e := $c.enrollment | default dict -}}
-{{- if and $c.enabled $c.hubURL (or $e.key $e.existingSecret) (not (or $c.token $c.existingSecret)) -}}
+{{- $t := include "radar.cloudServiceAccountToken" . | fromJson -}}
+{{- if and $c.enabled $c.hubURL (or $e.key $e.existingSecret $t.enabled) (not (or $c.token $c.existingSecret)) -}}
 true
 {{- else -}}
 false
@@ -309,3 +310,35 @@ The roles and the agent admission list must come from the same chart gates.
 {{- define "radar.ownerAccessGrants" -}}
 {{- toJson ((include "radar.ownerAccessPolicy" . | fromJson).grants) -}}
 {{- end -}}
+
+{{/*
+cloud.enrollment.serviceAccountToken as JSON, with its defaults filled in.
+Values reused from a release that predates it (helm upgrade --reuse-values)
+have no serviceAccountToken block, or no enrollment block at all.
+*/}}
+{{- define "radar.cloudServiceAccountToken" -}}
+{{- $c := .Values.cloud -}}
+{{- $c = ternary $c dict (kindIs "map" $c) -}}
+{{- $e := dig "enrollment" dict $c -}}
+{{- $e = ternary $e dict (kindIs "map" $e) -}}
+{{- $t := dig "serviceAccountToken" dict $e -}}
+{{- $t = ternary $t dict (kindIs "map" $t) -}}
+{{- toJson (dict "enabled" (eq (toString (dig "enabled" false $t)) "true") "expirationSeconds" (dig "expirationSeconds" 600 $t)) -}}
+{{- end -}}
+
+{{/*
+The audience of the ServiceAccount token Radar presents to the Hub: the
+scheme and host of cloud.hubURL in lower case, without a default port or a
+path. The Hub accepts a token only when this equals its own address.
+*/}}
+{{- define "radar.cloudHubAudience" -}}
+{{- $hub := urlParse (toString .Values.cloud.hubURL) -}}
+{{- $scheme := lower $hub.scheme -}}
+{{- $host := lower $hub.host -}}
+{{- if eq $scheme "https" -}}
+{{- $host = trimSuffix ":443" $host -}}
+{{- else if eq $scheme "http" -}}
+{{- $host = trimSuffix ":80" $host -}}
+{{- end -}}
+{{- printf "%s://%s" $scheme $host -}}
+{{- end }}
