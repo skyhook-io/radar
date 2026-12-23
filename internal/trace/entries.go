@@ -2173,6 +2173,9 @@ func (p *routeParents) addListenerSet(ctx context.Context, id resourceid.Ref) {
 	if ok {
 		attachment = configrefs.ListenerSetAcceptance(ls)
 		if p.deps.NamespaceAllowed(gateway.Ref.Namespace) {
+			if _, read := p.reads[gateway.Ref]; !read && ctx.Err() != nil {
+				p.reads[gateway.Ref] = gatewayRead{err: ctx.Err()}
+			}
 			gw, err := p.gateway(gateway.Ref)
 			if p.missing(p.gateways, gateway.Ref, err) {
 				p.addGateway(gateway.Ref, ls)
@@ -2269,7 +2272,7 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 	}}
 
 	listenerSets := gatewayListenerSets(ctx, deps, gw)
-	attached := attachedRoutes(deps, gw, listenerSets.attached)
+	attached := attachedRoutes(ctx, deps, gw, listenerSets.attached)
 	if n := len(listenerSets.notAttached); n > 0 {
 		hops[0].Findings = append(hops[0].Findings, Finding{
 			Code:     "gateway:listenersets-not-attached",
@@ -2529,7 +2532,7 @@ type attachedRoutesRead struct {
 
 // attachedRoutes enumerates every route attached to the Gateway, by name or
 // through one of listenerSets.
-func attachedRoutes(deps Deps, gw *unstructured.Unstructured, listenerSets map[resourceid.Ref]bool) attachedRoutesRead {
+func attachedRoutes(ctx context.Context, deps Deps, gw *unstructured.Unstructured, listenerSets map[resourceid.Ref]bool) attachedRoutesRead {
 	if deps.Discovery == nil {
 		// Discovery failed to init - we can't resolve any route GVR, so the
 		// inventory is unreadable, not empty. Never claim completeness.
@@ -2542,7 +2545,7 @@ func attachedRoutes(deps Deps, gw *unstructured.Unstructured, listenerSets map[r
 			// Kind not served in this cluster - nothing can attach through it.
 			continue
 		}
-		if deps.Dynamic == nil {
+		if deps.Dynamic == nil || ctx.Err() != nil {
 			// Kind exists but can't be read - the inventory is incomplete.
 			out.complete = false
 			continue

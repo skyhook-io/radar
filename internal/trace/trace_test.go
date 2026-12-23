@@ -1283,7 +1283,7 @@ func TestAttachedRoutes_UnreadableIndexNotComplete(t *testing.T) {
 	deps := cr5Setup(t, fake.NewClientset())
 	deps.Dynamic = nil
 
-	attached := attachedRoutes(deps, gatewayObject("gw", "ns"), nil)
+	attached := attachedRoutes(context.Background(), deps, gatewayObject("gw", "ns"), nil)
 	if len(attached.routes) != 0 || attached.total != 0 {
 		t.Errorf("unreadable index should list nothing, got %+v", attached)
 	}

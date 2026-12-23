@@ -219,23 +219,49 @@ func TestGatewayTraceKeepsDirectRoutesUnderTheCap(t *testing.T) {
 	}
 }
 
+// spentAfter is a context whose time runs out after it was checked n times.
+type spentAfter struct {
+	context.Context
+	n int
+}
+
+func (c *spentAfter) Err() error {
+	if c.n == 0 {
+		return context.DeadlineExceeded
+	}
+	c.n--
+	return nil
+}
+
 // A read can wait for its cache, so none starts once the trace's time is spent:
-// the ListenerSet reads as not read, never as missing.
-func TestListenerSetsAreNotReadOnceTheTraceIsOutOfTime(t *testing.T) {
+// what is left reads as not read, never as missing.
+func TestATraceOutOfTimeStartsNoMoreListenerSetReads(t *testing.T) {
 	defer k8s.ResetTestState()
 	defer k8s.ResetTestDynamicState()
 	gw := gatewayAllowing("All")
-	route := routeWithParents("web", throughSet("extra"), map[string]any{"name": "front-door", "namespace": "infra"})
-	deps := cr5Setup(t, fake.NewClientset(), gw, listenerSetObject("extra", "True"), route)
-	spent, cancel := context.WithCancel(context.Background())
-	cancel()
+	gateway := map[string]any{"name": "front-door", "namespace": "infra"}
+	route, both := routeWithParents("web", throughSet("extra")), routeWithParents("both", gateway, throughSet("extra"))
+	deps := cr5Setup(t, fake.NewClientset(), gw, listenerSetObject("extra", "True"), route, both)
+	spent := func(checks int) context.Context { return &spentAfter{context.Background(), checks} }
+	unread := func(h Hop) bool { return h.Meta["endpointSource"] == "unknown" }
 
-	hops := routeParentGateways(spent, deps, route)
-	if len(hops) != 2 || hops[0].Resource.Kind != "Gateway" || hops[1].Resource.Kind != "ListenerSet" || !slices.ContainsFunc(hops[1].Findings, func(f Finding) bool { return f.Code == "listenerset:unreadable" }) {
-		t.Errorf("hops = %+v", hops)
+	hops := routeParentGateways(spent(0), deps, both)
+	if len(hops) != 2 || hops[0].Resource.Kind != "Gateway" || unread(hops[0]) || hops[1].Resource.Kind != "ListenerSet" || !unread(hops[1]) || hops[1].Findings[0].Code != "listenerset:unreadable" {
+		t.Errorf("spent before the ListenerSet: %+v", hops)
 	}
-	if sets := gatewayListenerSets(spent, deps, gw); sets.complete || len(sets.attached) != 0 {
-		t.Errorf("ListenerSets of the Gateway = %+v", sets)
+	hops = routeParentGateways(spent(1), deps, route)
+	if len(hops) != 1 || hops[0].Resource.Kind != "Gateway" || !unread(hops[0]) || hops[0].Config != nil || len(hops[0].Findings) != 0 {
+		t.Errorf("spent before its Gateway: %+v", hops)
+	}
+	if hops = routeParentGateways(spent(1), deps, both); len(hops) != 1 || unread(hops[0]) || hops[0].Config == nil {
+		t.Errorf("the Gateway was already read: %+v", hops)
+	}
+
+	if sets := gatewayListenerSets(spent(0), deps, gw); sets.complete || len(sets.attached) != 0 {
+		t.Errorf("spent before the Gateway's ListenerSets: %+v", sets)
+	}
+	if routes := attachedRoutes(spent(0), deps, gw, nil); routes.complete || routes.total != 0 {
+		t.Errorf("spent before the Gateway's routes: %+v", routes)
 	}
 }
 
