@@ -1,6 +1,6 @@
 // Package portforward provides low-level K8s port-forwarding primitives.
-// These are the pure K8s API building blocks: finding pods, finding ports,
-// and running tunnels. Lifecycle management and singleton state live in each
+// These are the pure K8s API building blocks: finding pods and running
+// tunnels. Lifecycle management and singleton state live in each
 // consumer (e.g., Radar's internal/portforward for metrics proxying).
 package portforward
 
@@ -47,11 +47,12 @@ func NewDialer(config *rest.Config, u *url.URL) (httpstream.Dialer, error) {
 	return portforward.NewFallbackDialer(wsDialer, spdyDialer, shouldFallback), nil
 }
 
-// RunPortForward runs a port-forward from localPort to targetPort on the given pod.
+// RunPortForward runs a port-forward from a free local port to targetPort on the given pod.
 // It blocks until the port-forward terminates (stopCh closed or context cancelled).
-// readyCh is closed once the tunnel is established and ready to accept connections.
+// Once the tunnel accepts connections, its local port is sent on ready, which
+// needs room for one value.
 func RunPortForward(ctx context.Context, client kubernetes.Interface, config *rest.Config,
-	namespace, podName string, localPort, targetPort int, stopCh chan struct{}, readyCh chan struct{},
+	namespace, podName string, targetPort int, stopCh <-chan struct{}, ready chan<- int,
 ) error {
 	req := client.CoreV1().RESTClient().Post().
 		Resource("pods").
@@ -72,14 +73,42 @@ func RunPortForward(ctx context.Context, client kubernetes.Interface, config *re
 		return err
 	}
 
-	ports := []string{fmt.Sprintf("%d:%d", localPort, targetPort)}
+	return forwardPort(dialer, 0, targetPort, attempt.Done(), ready)
+}
 
-	pf, err := portforward.New(dialer, ports, attempt.Done(), readyCh, io.Discard, io.Discard)
+// forwardPort lets the forwarder choose the local port (0) while it binds it. A
+// port chosen beforehand could be taken by another program before the bind, and
+// that program would then receive what Radar sends.
+func forwardPort(dialer httpstream.Dialer, localPort, targetPort int, stopCh <-chan struct{}, ready chan<- int) error {
+	listening := make(chan struct{})
+	pf, err := portforward.NewOnAddresses(dialer, loopbackAddresses(), []string{fmt.Sprintf("%d:%d", localPort, targetPort)}, stopCh, listening, io.Discard, io.Discard)
 	if err != nil {
 		return fmt.Errorf("failed to create port forwarder: %w", err)
 	}
-
+	ended := make(chan struct{})
+	defer close(ended)
+	go func() {
+		select {
+		case <-listening:
+			if ports, err := pf.GetPorts(); err == nil {
+				ready <- int(ports[0].Local)
+			}
+		case <-ended:
+		}
+	}()
 	return pf.ForwardPorts()
+}
+
+// loopbackAddresses returns every address "localhost" can lead to here. Named
+// one by one, the forwarder has to bind the port on all of them; given
+// "localhost", it would settle for one and leave the other to any program.
+func loopbackAddresses() []string {
+	probe, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		return []string{"127.0.0.1"}
+	}
+	probe.Close()
+	return []string{"127.0.0.1", "::1"}
 }
 
 // FindPodForService finds a running pod backing the given service by selector matching.
@@ -150,20 +179,4 @@ func podReady(pod *corev1.Pod) bool {
 		}
 	}
 	return false
-}
-
-// FindFreePort finds an available local TCP port.
-func FindFreePort() (int, error) {
-	addr, err := net.ResolveTCPAddr("tcp", "localhost:0")
-	if err != nil {
-		return 0, err
-	}
-
-	l, err := net.ListenTCP("tcp", addr)
-	if err != nil {
-		return 0, err
-	}
-	defer l.Close()
-
-	return l.Addr().(*net.TCPAddr).Port, nil
 }

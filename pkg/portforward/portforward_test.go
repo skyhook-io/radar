@@ -2,11 +2,17 @@ package portforward
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/http"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/portforward"
 )
 
 func relayPod(name string, ready bool, deleting bool) *corev1.Pod {
@@ -84,4 +90,46 @@ func TestFindPodForServicePrefersAPodThatCanServe(t *testing.T) {
 			t.Errorf("got %q, want an error: no pod can serve", got)
 		}
 	})
+}
+
+type openTunnel struct{ closed chan bool }
+
+func (t openTunnel) Dial(...string) (httpstream.Connection, string, error) {
+	return t, portforward.PortForwardProtocolV1Name, nil
+}
+func (t openTunnel) CreateStream(http.Header) (httpstream.Stream, error) {
+	return nil, errors.New("no streams in this test")
+}
+func (t openTunnel) Close() error                       { return nil }
+func (t openTunnel) CloseChan() <-chan bool             { return t.closed }
+func (t openTunnel) SetIdleTimeout(time.Duration)       {}
+func (t openTunnel) RemoveStreams(...httpstream.Stream) {}
+
+func TestForwardNeverSharesItsPort(t *testing.T) {
+	for _, held := range loopbackAddresses() {
+		t.Run(held, func(t *testing.T) {
+			other, err := net.Listen("tcp", net.JoinHostPort(held, "0"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			stop, ready := make(chan struct{}), make(chan int, 1)
+			ended := make(chan error, 1)
+			go func() {
+				ended <- forwardPort(openTunnel{make(chan bool)}, other.Addr().(*net.TCPAddr).Port, 80, stop, ready)
+			}()
+			select {
+			case err := <-ended:
+				if err == nil {
+					t.Fatal("the forward ended without an error")
+				}
+			case port := <-ready:
+				close(stop)
+				t.Fatalf("the forward is ready on port %d, which another program holds on %s", port, held)
+			case <-time.After(5 * time.Second):
+				close(stop)
+				t.Fatal("the forward neither failed nor became ready")
+			}
+		})
+	}
 }
