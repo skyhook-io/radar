@@ -76,7 +76,7 @@ export function CertificateRenderer({ data }: CertificateRendererProps) {
           variant="info"
           icon={Clock}
           title="Renewal requested"
-          message={`Waiting for cert-manager to issue a new certificate.${isReady ? ' The current one stays in use until then. If it takes long, the newest CertificateRequest says why.' : ''}`}
+          message={`Waiting for cert-manager to issue a new certificate.${isReady ? ' The current one stays in use until then. If it takes long, the newest CertificateRequest and the events of this Certificate say why.' : ''}`}
         />
       )}
 

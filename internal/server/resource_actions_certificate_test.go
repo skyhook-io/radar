@@ -33,7 +33,7 @@ func newCertificateStub(t *testing.T) *certificateStub {
 	st := &certificateStub{cert: map[string]any{
 		"apiVersion": "cert-manager.io/v1", "kind": "Certificate",
 		"metadata": map[string]any{"namespace": "shop", "name": "web-tls", "uid": "cert-uid-1", "resourceVersion": "10", "generation": int64(2)},
-		"spec":     map[string]any{"secretName": "web-tls", "issuerRef": map[string]any{"name": "ca"}},
+		"spec":     map[string]any{"secretName": "web-tls", "issuerRef": map[string]any{"name": "ca"}, "privateKey": map[string]any{"rotationPolicy": "Always"}},
 		"status": map[string]any{
 			"revision":   int64(3),
 			"conditions": []any{map[string]any{"type": "Ready", "status": "True", "reason": "Ready"}},

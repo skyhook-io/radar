@@ -29,6 +29,7 @@ func certificateForRenewTest(mutate func(spec, status map[string]any)) *unstruct
 		"secretName": "web-tls",
 		"dnsNames":   []any{"web.example.com"},
 		"issuerRef":  map[string]any{"name": "ca"},
+		"privateKey": map[string]any{"rotationPolicy": "Always"},
 	}
 	status := map[string]any{
 		"revision":    int64(4),
@@ -113,7 +114,7 @@ func executeCertificateRenew(t *testing.T, call ActionCall, prev *pkgactions.Pre
 func certificateStatusUpdates(fake *clienttesting.Fake) []*unstructured.Unstructured {
 	var out []*unstructured.Unstructured
 	for _, a := range fake.Actions() {
-		if a.GetVerb() == "get" {
+		if verb := a.GetVerb(); verb == "get" || verb == "list" {
 			continue
 		}
 		update, ok := a.(clienttesting.UpdateAction)
@@ -398,12 +399,25 @@ func TestCertificateRenewWarnings(t *testing.T) {
 			status["conditions"] = []any{map[string]any{"type": "Issuing", "status": "False", "reason": "Failed", "message": message}}
 		}
 	}
+	notReady := func(reason string) func(spec, status map[string]any) {
+		return func(_, status map[string]any) {
+			status["conditions"] = []any{map[string]any{"type": "Ready", "status": "False", "reason": reason}}
+		}
+	}
+	otherCertificate := func(namespace, name, secret string) *unstructured.Unstructured {
+		other := certificateForRenewTest(func(spec, _ map[string]any) { spec["secretName"] = secret })
+		other.SetNamespace(namespace)
+		other.SetName(name)
+		return other
+	}
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Group: "cert-manager.io", Resource: "issuers"}, "ca", errors.New("no"))
 	for _, tc := range []struct {
 		name      string
 		mutate    func(spec, status map[string]any)
 		issuer    *unstructured.Unstructured
 		issuerErr error
+		others    []runtime.Object
+		listErr   error
 		want      []string
 	}{
 		{name: "private_ca", issuer: issuerForRenewTest("Issuer", "shop", "ca", "True", nil)},
@@ -454,16 +468,37 @@ func TestCertificateRenewWarnings(t *testing.T) {
 			},
 		},
 		{
-			name: "shared_secret_and_kept_key",
-			mutate: func(spec, status map[string]any) {
-				spec["privateKey"] = map[string]any{"rotationPolicy": "Never"}
-				status["conditions"] = []any{map[string]any{"type": "Ready", "status": "False", "reason": "IncorrectCertificate"}}
-			},
+			name:   "kept_key",
+			mutate: func(spec, _ map[string]any) { spec["privateKey"] = map[string]any{"rotationPolicy": "Never"} },
 			issuer: issuerForRenewTest("Issuer", "shop", "ca", "True", nil),
-			want: []string{
-				"secret_shared: Secret web-tls holds a certificate issued for another Certificate. If that one still uses it, this renewal replaces its certificate.",
-				"private_key_reused: If Secret web-tls already has a private key, the new certificate keeps it, because spec.privateKey.rotationPolicy is Never. If that key leaked, change the policy to Always first.",
-			},
+			want:   []string{"private_key_reused: If Secret web-tls already has a private key, the new certificate keeps it, because spec.privateKey.rotationPolicy is Never. If that key leaked, change the policy to Always first."},
+		},
+		{
+			name:   "key_policy_not_set",
+			mutate: func(spec, _ map[string]any) { delete(spec, "privateKey") },
+			issuer: issuerForRenewTest("Issuer", "shop", "ca", "True", nil),
+			want:   []string{"private_key_reused: The new certificate may keep the private key in Secret web-tls, because spec.privateKey.rotationPolicy isn't set. cert-manager before 1.18 keeps the key then. If that key leaked, set the policy to Always first."},
+		},
+		{
+			name: "secret_of_another_issuers_certificate", mutate: notReady("IncorrectIssuer"),
+			issuer: issuerForRenewTest("Issuer", "shop", "ca", "True", nil),
+			others: []runtime.Object{otherCertificate("shop", "web-b", "web-tls"), otherCertificate("shop", "api", "api-tls"), otherCertificate("billing", "web-c", "web-tls")},
+			want:   []string{"secret_shared: Secret web-tls is also used by Certificate web-b. This renewal replaces the certificate in it, whichever Certificate it was issued for."},
+		},
+		{
+			name:   "secret_of_several_certificates",
+			issuer: issuerForRenewTest("Issuer", "shop", "ca", "True", nil),
+			others: []runtime.Object{otherCertificate("shop", "web-b", "web-tls"), otherCertificate("shop", "web-c", "web-tls")},
+			want:   []string{"secret_shared: Secret web-tls is also used by Certificates web-b, web-c. This renewal replaces the certificate in it, whichever Certificate it was issued for."},
+		},
+		{
+			name: "secret_left_by_a_deleted_certificate", mutate: notReady("IncorrectCertificate"),
+			issuer: issuerForRenewTest("Issuer", "shop", "ca", "True", nil),
+		},
+		{
+			name: "shared_secret_without_list_access", mutate: notReady("IncorrectCertificate"), listErr: forbidden,
+			issuer: issuerForRenewTest("Issuer", "shop", "ca", "True", nil),
+			want:   []string{"secret_shared: Secret web-tls holds a certificate issued for another Certificate. If that one still uses it, this renewal replaces its certificate."},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -471,7 +506,10 @@ func TestCertificateRenewWarnings(t *testing.T) {
 			if tc.issuer != nil {
 				objs = append(objs, tc.issuer)
 			}
-			call, fake := certificateRenewCall(objs...)
+			call, fake := certificateRenewCall(append(objs, tc.others...)...)
+			if tc.listErr != nil {
+				fake.PrependReactor("list", "certificates", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, tc.listErr })
+			}
 			if tc.issuerErr != nil {
 				fake.PrependReactor("get", "issuers", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, tc.issuerErr })
 			}

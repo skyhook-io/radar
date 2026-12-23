@@ -13,7 +13,7 @@ function render(ready: string, issuing?: { status: string; reason: string }) {
 
 describe('CertificateRenderer renewal request', () => {
   const requested = 'Waiting for cert-manager to issue a new certificate.'
-  const kept = 'The current one stays in use until then. If it takes long, the newest CertificateRequest says why.'
+  const kept = 'The current one stays in use until then. If it takes long, the newest CertificateRequest and the events of this Certificate say why.'
 
   it('says a requested renewal is running', () => {
     const html = render('True', { status: 'True', reason: 'ManuallyTriggered' })

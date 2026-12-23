@@ -92,7 +92,7 @@ func registerCertificateRenewAction(e *Engine) error {
 			Target:   target,
 			Summary:  fmt.Sprintf("Ask cert-manager to issue a new certificate for %s now. %s changes only if issuance succeeds.", targetDesc, certificateSecret(live)),
 			Changes:  changes,
-			Warnings: certificateRenewWarnings(ctx, call, live),
+			Warnings: certificateRenewWarnings(ctx, call, gvr, live),
 			Preconditions: []Precondition{{
 				Object:          objRef,
 				Strategy:        PreconditionResourceVersion,
@@ -187,7 +187,7 @@ func certificateSecret(cert *unstructured.Unstructured) string {
 	return "Secret " + name
 }
 
-func certificateRenewWarnings(ctx context.Context, call ActionCall, cert *unstructured.Unstructured) []pkgactions.Warning {
+func certificateRenewWarnings(ctx context.Context, call ActionCall, gvr schema.GroupVersionResource, cert *unstructured.Unstructured) []pkgactions.Warning {
 	var out []pkgactions.Warning
 	warn := func(code, message string) {
 		out = append(out, pkgactions.Warning{Code: code, Severity: pkgactions.WarningSeverityWarn, Message: message})
@@ -219,13 +219,41 @@ func certificateRenewWarnings(ctx context.Context, call ActionCall, cert *unstru
 		}
 	}
 
-	if ready, _ := conditions.Find(cert, "Ready"); ready.Status == "False" && ready.Reason == "IncorrectCertificate" {
-		warn("secret_shared", certificateSecret(cert)+" holds a certificate issued for another Certificate. If that one still uses it, this renewal replaces its certificate.")
+	if sharing, err := certificatesSharingSecret(ctx, call, gvr, cert); err != nil {
+		if ready, _ := conditions.Find(cert, "Ready"); ready.Status == "False" && ready.Reason == "IncorrectCertificate" {
+			warn("secret_shared", certificateSecret(cert)+" holds a certificate issued for another Certificate. If that one still uses it, this renewal replaces its certificate.")
+		}
+	} else if len(sharing) > 0 {
+		others := "Certificate "
+		if len(sharing) > 1 {
+			others = "Certificates "
+		}
+		warn("secret_shared", certificateSecret(cert)+" is also used by "+others+cappedList(sharing)+". This renewal replaces the certificate in it, whichever Certificate it was issued for.")
 	}
-	if policy, _, _ := unstructured.NestedString(cert.Object, "spec", "privateKey", "rotationPolicy"); policy == "Never" {
+	switch policy, _, _ := unstructured.NestedString(cert.Object, "spec", "privateKey", "rotationPolicy"); policy {
+	case "Never":
 		warn("private_key_reused", "If "+certificateSecret(cert)+" already has a private key, the new certificate keeps it, because spec.privateKey.rotationPolicy is Never. If that key leaked, change the policy to Always first.")
+	case "":
+		warn("private_key_reused", "The new certificate may keep the private key in "+certificateSecret(cert)+", because spec.privateKey.rotationPolicy isn't set. cert-manager before 1.18 keeps the key then. If that key leaked, set the policy to Always first.")
 	}
 	return out
+}
+
+// certificatesSharingSecret names the other Certificates that write the same
+// Secret. cert-manager doesn't issue for the ones that don't own it, but a
+// manual renewal skips that check.
+func certificatesSharingSecret(ctx context.Context, call ActionCall, gvr schema.GroupVersionResource, cert *unstructured.Unstructured) ([]string, error) {
+	list, err := call.Client.Resource(gvr).Namespace(cert.GetNamespace()).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for i := range list.Items {
+		if other := &list.Items[i]; other.GetName() != cert.GetName() && certificateSecret(other) == certificateSecret(cert) {
+			names = append(names, other.GetName())
+		}
+	}
+	return names, nil
 }
 
 func acmeRateLimitWarning(issuerDesc string, acme map[string]any) string {

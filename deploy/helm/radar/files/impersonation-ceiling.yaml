@@ -203,11 +203,15 @@ read:
       resources: ["rayclusters"]
       verbs: [get]
       collection: kuberay
-    # Issuer warnings before a certificate renewal
+    # Issuer and shared-Secret warnings before a certificate renewal
     # (internal/resourceactions/certificate_renew.go).
     - groups: ["cert-manager.io"]
       resources: ["issuers"]
       verbs: [get]
+      collection: certManager
+    - groups: ["cert-manager.io"]
+      resources: ["certificates"]
+      verbs: [list]
       collection: certManager
     # Kueue pending position (internal/kueuevisibility/position.go:217).
     - groups: ["visibility.kueue.x-k8s.io"]

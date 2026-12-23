@@ -715,10 +715,11 @@ TLS references resolve local Secret names and delegated `namespace/name` names c
 - It needs `get` on the Certificate and `update` on `certificates/status`, which cert-manager's default roles give to `edit` and `admin`. Without them there is no button.
 - Radar says "Renewal requested" while cert-manager works. Whether it worked shows in the Certificate's own status: a new revision and new dates, or a failed attempt and its reason.
 - If the renewal of a working certificate fails, cert-manager tries again only when that certificate is due. Failures add up until one attempt succeeds: each one doubles the wait between automatic retries, up to 32 hours by default.
-- The button is disabled while cert-manager is already issuing. A renewal does nothing until that attempt ends, and Radar can't cancel one. If the attempt doesn't end, look at the Certificate's newest CertificateRequest. While the current certificate still works, there may be no Issue about it.
+- The button is disabled while cert-manager is already issuing. A renewal does nothing until that attempt ends, and Radar can't cancel one. If the attempt doesn't end, look at the Certificate's events and its newest CertificateRequest. While the current certificate still works, there may be no Issue about it.
 - If an approval policy denied the last request, delete that CertificateRequest before you renew. Otherwise the renewal can fail on the old denial.
 - It is off on a [shared Radar without sign-in](authentication.md#without-authentication).
-- With `rotationPolicy` unset, cert-manager older than 1.18 keeps the private key. The dialog warns only when the policy is set to `Never`.
+- Before you renew because a private key leaked, set `spec.privateKey.rotationPolicy` to `Always`. With `Never`, and before cert-manager 1.18 also with no policy set, the new certificate keeps the old key. The dialog warns in both cases.
+- cert-manager doesn't issue on its own for a second Certificate that uses the same Secret, but a renewal does, and replaces what the Secret holds. The dialog names the other Certificates if you can list them.
 
 **Stuck certificates:** when a Certificate isn't ready, or its renewal failed, its Issue says where the current attempt stopped, quotes what the controller or certificate authority reported there, names and links that object, and gives the next step. Radar follows the attempt from the Certificate to its CertificateRequest, the Issuer or ClusterIssuer, and for ACME the Order and Challenge.
 

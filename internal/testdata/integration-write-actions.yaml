@@ -56,6 +56,14 @@ entries:
     actions:
       - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=cert-manager.io/Certificate/renew"
   - group: "cert-manager.io"
+    resources: ["certificates"]
+    verbs: ["list"]
+    scope: Namespaced
+    reason: "Read as the caller to name other Certificates that use the same Secret; without it the renewal still runs."
+    source: "internal/resourceactions/certificate_renew.go"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=cert-manager.io/Certificate/renew"
+  - group: "cert-manager.io"
     resources: ["issuers"]
     verbs: ["get"]
     scope: Namespaced

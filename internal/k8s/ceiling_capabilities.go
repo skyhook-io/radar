@@ -112,6 +112,7 @@ var ceilingCapabilityRules = []ceilingCapabilityRule{
 	{CapabilityRead, []string{"notification.toolkit.fluxcd.io"}, []string{"alerts"}, []string{"get"}},
 	{CapabilityRead, []string{"ray.io"}, []string{"rayclusters"}, []string{"get"}},
 	{CapabilityRead, []string{"cert-manager.io"}, []string{"issuers"}, []string{"get"}},
+	{CapabilityRead, []string{"cert-manager.io"}, []string{"certificates"}, []string{"list"}},
 	{CapabilityRead, []string{"visibility.kueue.x-k8s.io"}, []string{"localqueues/pendingworkloads"}, []string{"get"}},
 	{CapabilityRead, []string{"velero.io"}, []string{"backups", "restores", "deletebackuprequests"}, []string{"get", "list"}},
 	{CapabilityRead, []string{"postgresql.cnpg.io"}, []string{"clusters", "backups", "scheduledbackups", "poolers", "databases", "publications", "subscriptions", "failoverquorums"}, []string{"get", "list"}},
