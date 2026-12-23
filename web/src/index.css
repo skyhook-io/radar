@@ -170,15 +170,17 @@ body {
    (desktop/WindowsTitleBar.tsx); the shell gives up that height. It zooms by
    scaling the body, which scales vh too, so the window's height is divided
    back out. */
+/* A page larger than the window lets scrollIntoView shift the whole app, and
+   with the overflow hidden nothing can scroll it back. So the body gives up its
+   minimum height, and the shell clips what does not fit. */
 html.radar-custom-titlebar body {
-  /* A page taller than the window lets scrollIntoView shift the whole app,
-     and with the overflow hidden nothing can scroll it back. */
   min-height: 0;
   overflow: hidden;
 }
 html.radar-custom-titlebar #radar {
   margin-top: var(--radar-titlebar-h);
   height: calc(100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h));
+  overflow: clip;
 }
 html.radar-custom-titlebar #radar .h-screen {
   height: calc(100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h));

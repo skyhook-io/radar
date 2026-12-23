@@ -149,9 +149,10 @@ describe('window heights in a zoomed page', () => {
     for (const height of heights) expect(height).toContain('100vh / var(--radar-zoom, 1) - var(--radar-titlebar-h)')
   })
 
-  it('has no page taller than the window', () => {
+  it('has the rules that keep the page from outgrowing the window', () => {
     const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../index.css'), 'utf8')
     expect(css.match(/html\.radar-custom-titlebar body \{[^}]*\}/)?.[0]).toContain('min-height: 0;')
+    expect(css.match(/html\.radar-custom-titlebar #radar \{[^}]*\}/)?.[0]).toContain('overflow: clip;')
   })
 
   it('has dialogs capped only while zoomed in', () => {
