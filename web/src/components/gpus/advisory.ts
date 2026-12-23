@@ -15,7 +15,7 @@ const REASON_LABELS: Record<string, string> = {
   window_incomplete: 'under 24h of readings',
   no_pod_uid: 'no Pod UID on readings',
   serving: 'inference server',
-  serving_unknown: 'possible inference server',
+  serving_unknown: "couldn't be checked for an inference server",
   not_evaluated: 'not read yet',
   evaluation_expired: 'reading expired',
   no_reading: 'not in node read',

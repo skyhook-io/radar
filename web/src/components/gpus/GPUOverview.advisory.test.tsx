@@ -97,7 +97,7 @@ describe('GPUOverview advisory split', () => {
   it('words a GPU whose Pod could not be ruled out as an inference server', () => {
     expect(text(advisoryFixture({
       classes: [{ classId: ADVISORY_CLASS, requested: 7, active: 1, computeQuiet: 2, notJudged: 4, notJudgedByReason: { serving_unknown: 4 }, lowerBound: false }],
-    }))).toContain('4 not judged(4 possible inference server)')
+    }))).toContain("4 not judged(4 couldn't be checked for an inference server)")
   })
 
   it('labels the split and the count kept while Prometheus is unreachable as last known', () => {
