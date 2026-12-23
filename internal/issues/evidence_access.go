@@ -47,6 +47,15 @@ func ViewEvidence(reads []EvidenceRead, degraded *DegradedFinding, expected bool
 	return EvidenceWithheld
 }
 
+// DegradedFor returns the degraded form the caller can be told: the first one
+// down the chain whose own reads it can make.
+func DegradedFor(degraded *DegradedFinding, canRead func(EvidenceRead) bool) *DegradedFinding {
+	for ViewEvidence(degraded.RequiredReads, degraded.Degraded, false, canRead, false) == EvidenceDegraded {
+		degraded = degraded.Degraded
+	}
+	return degraded
+}
+
 // ExactEvidenceRead reports a namespaced read that namespace access does not
 // authorize, so the evidence gates check the caller's own permission for it,
 // as the views read those kinds: Secrets, Velero storage locations (whose name
@@ -140,6 +149,7 @@ func forEvidence(issue Issue, canRead func(EvidenceRead) bool, allowUnfiltered b
 		issue.SchedulingBlocker = nil
 	}
 	if view == EvidenceDegraded {
+		issue.Degraded = DegradedFor(issue.Degraded, canRead)
 		issue = degradeIssue(issue)
 		issue.ExpectedWhenVerified = false
 	}
