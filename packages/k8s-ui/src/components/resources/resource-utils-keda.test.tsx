@@ -102,7 +102,7 @@ describe('KEDA pause notice', () => {
     ['paused=false on an old KEDA', scaler({ paused: 'false' }, PAUSED), 'Resume requested', 'so remove it.'],
     ['job paused', scaler({ paused: 'true' }, PAUSED, { kind: 'ScaledJob' }), 'Paused<', 'Jobs already running continue'],
     ['job not confirmed', scaler({ paused: 'true' }, RUNNING, { kind: 'ScaledJob' }), 'Pause requested<', 'may still start Jobs'],
-    ['job resumed', scaler({}, PAUSED, { kind: 'ScaledJob' }), 'Resume requested', 'may not start Jobs'],
+    ['job resumed', scaler({}, PAUSED, { kind: 'ScaledJob', lastActiveTime: '2026-12-23T10:00:00Z' }), 'Resume requested', 'may not start Jobs. No annotation pauses scaling any more. This normally takes seconds. If it stays, check'],
   ])('%s', (_name, data, title, message) => {
     expect(notice(data)).toContain(title)
     expect(notice(data)).toContain(message)
