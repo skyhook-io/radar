@@ -162,6 +162,12 @@ describe('window heights in a zoomed page', () => {
     expect(css.match(/html\.radar-custom-titlebar #radar \{[^}]*\}/)?.[0]).toContain('overflow: clip;')
   })
 
+  it('keeps the zoom change itself out of the reduced-motion transitions', () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../index.css'), 'utf8')
+    const reduced = css.slice(css.indexOf('*, *::before, *::after {\n    animation-duration: 0.01ms'))
+    expect(reduced.slice(0, reduced.indexOf('\n}\n'))).toMatch(/\n {2}body \{\s*transition-property: none !important;/)
+  })
+
   it('caps the confirm dialogs at a start zoom too, when the page is not scaling itself', () => {
     const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../index.css'), 'utf8')
     const cap = [...css.matchAll(/([^{}]*)\{\s*max-height: calc\(100vh[^}]*\}/g)].map(([, selectors]) => selectors.replace(/\/\*[\s\S]*?\*\//g, '').split(',\n').map((x) => x.trim())).flat()

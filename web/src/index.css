@@ -566,6 +566,11 @@ html[data-arch-transition="zoom-out"]::view-transition-new(arch-k8s-canvas) {
     animation-duration: 1s !important;
     animation-iteration-count: infinite !important;
   }
+  /* Desktop zoom sets the body's zoom and layout reads it back at once; during
+     a transition, however short, it would still read the old one. */
+  body {
+    transition-property: none !important;
+  }
 }
 
 /* "Thinking" status text — an accent light-sweep across muted text, the now-standard
