@@ -148,7 +148,7 @@ func SetGlobals(cfg AppConfig) {
 	mcppkg.SetAuthEnabled(cfg.AuthConfig.Enabled())
 	portforward.SetAutoDisabled(cfg.DisableAutoPortForward)
 	if cfg.DisableAutoPortForward {
-		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD and Agent Substrate will not open port-forwards")
+		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads will not open port-forwards")
 	}
 	k8s.ForceDisableLocalTerminal = cfg.DisableLocalTerminal
 	k8s.ListPageSize = cfg.ListPageSize

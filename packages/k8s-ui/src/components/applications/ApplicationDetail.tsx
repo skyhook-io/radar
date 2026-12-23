@@ -2543,9 +2543,12 @@ function workloadRuntimeStatus(workload: AppWorkload): {
     return { label: "Running", health: "neutral" };
   if (batch.latestRunPhase === "Failed" || batch.latestRunPhase === "Error")
     return { label: "Failed", health: "unhealthy" };
+  if (batch.latestRunPhase === "Scheduling blocked")
+    return { label: "Scheduling blocked", health: "degraded" };
+  if (batch.suspended)
+    return { label: workload.kind === "ScaledJob" ? "Paused" : "Suspended", health: "neutral" };
   if (batch.latestRunPhase === "Succeeded")
     return { label: "Succeeded", health: "healthy" };
-  if (batch.suspended) return { label: "Suspended", health: "neutral" };
   return { label: "Idle", health: "neutral" };
 }
 
