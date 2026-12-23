@@ -2319,6 +2319,7 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 		if len(ref.through) > 0 {
 			message := "Via " + countOf(len(ref.through), "ListenerSet") + ". The route's parentRefs name " + listSome(ref.through, 5) + "."
 			if !ref.direct {
+				hop.Meta = map[string]any{"listenerSetOnly": true}
 				message += " This trace tests only the Gateway's own listeners."
 				if ref.Kind == "HTTPRoute" || ref.Kind == "GRPCRoute" {
 					message += " The route's own trace tests the ListenerSet listeners it uses."

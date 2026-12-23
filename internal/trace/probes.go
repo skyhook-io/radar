@@ -551,6 +551,11 @@ func pathDivergenceFindings(probes []probe.Result) []Finding {
 // available. The user never sees this distinction at the primary level;
 // it surfaces only in the Detail tag of each result.
 func probeHop(ctx context.Context, h *Hop, vantage probe.Vantage, client kubernetes.Interface, path string) []probe.Result {
+	if v, _ := h.Meta["listenerSetOnly"].(bool); v {
+		// The Gateway's own listeners, which its trace tests, don't serve this
+		// route, so it is no gap in that test.
+		return nil
+	}
 	switch h.Resource.Kind {
 	case "Service":
 		return probeService(ctx, h, vantage, client, path)

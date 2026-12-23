@@ -14,6 +14,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/probe"
 )
 
 func gatewayAllowing(from string) *unstructured.Unstructured {
@@ -242,6 +243,22 @@ func TestGatewayTraceKeepsDirectRoutesUnderTheCap(t *testing.T) {
 				t.Errorf("verdict = %s, want %s", tr.Verdict, tc.verdict)
 			}
 		})
+	}
+}
+
+// Listing a route attached only through a ListenerSet doesn't turn a Gateway
+// whose own listeners answered into one with untested routes.
+func TestGatewayTestedAloneStaysHealthyWithListenerSetRoutes(t *testing.T) {
+	tr := listenerSetTrace(t, nil, "Gateway", "infra", "front-door",
+		gatewayAllowing("All"), listenerSetObject("extra", "True"), routeWithParents("web", throughSet("extra")))
+	if len(tr.Downstream) != 2 {
+		t.Fatalf("downstream = %+v", tr.Downstream)
+	}
+	tr.Downstream[0].Probes = []probe.Result{{Layer: probe.LayerHTTP, Path: probe.PathData, Port: 80, OK: true, Tone: probe.ToneHealthy, Detail: "HTTP 200"}}
+	tr.Downstream[1].Probes = probeHop(context.Background(), &tr.Downstream[1], probe.VantageInCluster, nil, "/")
+	computeCoverage(tr)
+	if got := CoverageVerdict(tr); got != VerdictHealthy {
+		t.Errorf("verdict = %s (%s), want healthy", got, tr.Headline)
 	}
 }
 
