@@ -1301,10 +1301,25 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 - Data sources with type badges
 - Target secret configuration and creation policies
 - Sync failure detection (AlertBanner when Ready condition is False)
+- **Sync Requested**: a sync asked for but not completed, whether from Radar, kubectl or another tool. It stays until the operator reports a later sync, and says when it has no effect
+
+**Sync now** (ExternalSecret and PushSecret) asks the operator for a sync at once, by writing the time to the `external-secrets.io/force-sync` annotation. Radar says "requested"; the result comes from the object's status.
+- It needs `get` and `patch` on the object. Without them there is no button.
+- For an ExternalSecret one click sends the request. Radar asks first when the sync can lose something: a generator would replace the current value, `deletionPolicy` is `Delete` or `Merge`, or `refreshPolicy` is `OnChange`, where nothing else refreshes the Secret. It also asks when `syncWindows` is set, because a requested sync ignores the windows.
+- On a schedule with the default `deletionPolicy: Retain`, one click is enough. The sync still removes a key that disappeared from a `dataFrom` source, and with `creationPolicy: Orphan` it overwrites edits made by hand, as the next refresh would.
+- A PushSecret always asks, because it writes to the provider. The dialog names the source and stores, says whether existing entries are overwritten, and warns when `deletionPolicy: Delete` can delete entries from a provider or a generator makes a new value.
+- The button is disabled, with the reason, where a sync would change nothing. That is an ExternalSecret that has synced and has `refreshPolicy: CreatedOnce` or `refreshInterval` 0 (unless `refreshPolicy: OnChange`), where the operator ignores requests, or `spec.target.immutable`, where it never changes the Secret.
+- In a few rare cases Radar refuses although the operator would act on the request. Set the annotation with kubectl there:
+  - interval 0 with operator 0.10 or older
+  - `CreatedOnce`, interval 0 or an immutable target, when the first sync found nothing in the provider and created no Secret. For the first two with `creationPolicy: Orphan`, the operator ignores the annotation too: switch to `refreshPolicy: OnChange`
+  - an immutable target, when its Secret was deleted by hand (`creationPolicy: Orphan`) or the provider no longer has the value (`deletionPolicy: Delete`)
+- On an ExternalSecret that a ClusterExternalSecret created, the sync usually runs, but Last Sync may not change: the ClusterExternalSecret restores the object at once, so the operator's status write is lost, and a busy operator can miss the request. To sync every namespace and see it recorded, set the annotation on the ClusterExternalSecret itself (operator 0.20.4 or newer).
+- On a PushSecret that a ClusterPushSecret created, one request can push twice, because the ClusterPushSecret removes the request and the operator treats that as another change. The dialog says so when a generator would then make a second new value.
+- The time comes from Radar's clock. If it runs more than ten seconds ahead of the operator's, a completed request can still show as not completed.
 
 **ClusterExternalSecret Detail View:**
 - Overview: provisioned vs failed namespace counts
-- Namespace selection: explicit list or label selector
+- Namespace selection: listed names and every label selector. The operator selects a namespace that matches any of them
 - Provisioned namespaces (green badges)
 - Failed namespaces with per-namespace error details (AlertBanner)
 - ExternalSecret spec: refresh interval, store reference, data/source counts
@@ -1322,10 +1337,11 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 
 | CRD | Group | Topology | Detail View | AI Summary |
 |-----|-------|----------|-------------|------------|
-| ExternalSecret | `external-secrets.io/v1beta1` | — | Yes | — |
-| ClusterExternalSecret | `external-secrets.io/v1beta1` | — | Yes | — |
-| SecretStore | `external-secrets.io/v1beta1` | — | Yes | — |
-| ClusterSecretStore | `external-secrets.io/v1beta1` | — | Yes | — |
+| ExternalSecret | `external-secrets.io/v1` | — | Yes | — |
+| ClusterExternalSecret | `external-secrets.io/v1` | — | Yes | — |
+| SecretStore | `external-secrets.io/v1` | — | Yes | — |
+| ClusterSecretStore | `external-secrets.io/v1` | — | Yes | — |
+| PushSecret | `external-secrets.io/v1alpha1` | — | Generic, with Sync now | — |
 
 ---
 

@@ -300,6 +300,8 @@ export interface FeatureCapabilities {
   veleroDeleteBackup?: boolean
   veleroRunArtifacts?: boolean
   veleroRunVolumes?: boolean
+  /** POST /api/velero/{backups|restores}/{namespace}/{name}/log/download */
+  veleroLogDownload?: boolean
   /** DELETE /api/resources/... honours ?uid=&resourceVersion= preconditions */
   resourceDeletePreconditions?: boolean
   /** POST /api/workloads/{kind}/{ns}/{name}/restart accepts {uid, resourceVersion}; an older Radar ignores the body and restarts unconditionally. */

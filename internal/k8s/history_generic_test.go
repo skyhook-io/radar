@@ -538,3 +538,23 @@ func TestTimelineUpdateDiff_AuditedCRDSpecEditStillRecorded(t *testing.T) {
 		t.Fatalf("audited spec edit fallback changed: record=%v diff=%+v", record, diff)
 	}
 }
+
+// An open page refetches only for recorded changes, so a sync that writes
+// nothing else must still count as one.
+func TestTimelineUpdateDiff_ExternalSecretSync(t *testing.T) {
+	old := collisionObject("external-secrets.io/v1", "ExternalSecret", map[string]any{
+		"spec": map[string]any{"refreshInterval": "1h"},
+		"status": map[string]any{
+			"refreshTime":           "2026-12-01T09:00:00Z",
+			"syncedResourceVersion": "1-aaaa",
+			"conditions":            []any{map[string]any{"type": "Ready", "status": "True", "reason": "SecretSynced"}},
+		},
+	})
+	new := old.DeepCopy()
+	status := new.Object["status"].(map[string]any)
+	status["refreshTime"] = "2026-12-01T10:00:00Z"
+	status["syncedResourceVersion"] = "1-bbbb"
+	if _, record := timelineUpdateDiff("ExternalSecret", old, new, nil, false); !record {
+		t.Fatal("a completed sync was treated as noise")
+	}
+}

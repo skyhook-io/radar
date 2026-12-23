@@ -449,6 +449,7 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
       detail: 'Kubernetes accepted the eviction request. Termination and controller follow-up happen separately.',
     },
   },
+  sync: { applied: 'Sync requested' },
   'Node/cordon': { applied: 'Node cordoned', noop: 'Node already cordoned' },
   'Node/uncordon': { applied: 'Node uncordoned', noop: 'Node already schedulable' },
   'Node/drain': {
