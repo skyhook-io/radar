@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { renderToString } from 'react-dom/server'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { NavCustomizationProvider } from '../../context/NavCustomization'
 vi.mock('../../hooks/usePreviousIntegrationSettings', () => ({ usePreviousIntegrationSettings: () => ({ metrics: false }) }))
 
@@ -16,9 +17,11 @@ vi.mock('../../api/client', async (importActual) => ({
 
 const { PrometheusCharts } = await import('./PrometheusCharts')
 const render = () => renderToString(
-  <NavCustomizationProvider value={{}}>
-    <PrometheusCharts kind="Deployment" namespace="demo" name="web" showEmptyState />
-  </NavCustomizationProvider>,
+  <QueryClientProvider client={new QueryClient()}>
+    <NavCustomizationProvider value={{}}>
+      <PrometheusCharts kind="Deployment" namespace="demo" name="web" showEmptyState />
+    </NavCustomizationProvider>
+  </QueryClientProvider>,
 )
 
 beforeEach(() => { status = { available: false, connected: false } })

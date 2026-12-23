@@ -46,14 +46,14 @@ const PROVENANCE: Record<string, { label: string; title: string }> = {
   device_only: { label: 'Device only', title: 'The reading is not attributed to a Pod.' },
 }
 
-function gpuSharingLabel(device: Pick<GPUDeviceTelemetry, 'sharing' | 'migProfile'>): string {
+export function gpuSharingLabel(device: Pick<GPUDeviceTelemetry, 'sharing' | 'migProfile'>): string {
   const label = SHARING_LABELS[device.sharing] ?? 'Sharing unknown'
   return device.sharing === 'mig' && device.migProfile ? `MIG ${device.migProfile}` : label
 }
 
 // DCGM's graphics-engine activity is the profiling metric; GPU_UTIL is the
 // coarser "any kernel running" fallback, so the label says which one this is.
-function gpuComputeMetricLabel(family: string | undefined): string {
+export function gpuComputeMetricLabel(family: string | undefined): string {
   if (family === 'gr_engine_util_ratio' || family === 'gr_engine_active') return 'graphics engine active'
   if (family === 'dev_gpu_util_ratio' || family === 'dev_gpu_util') return 'GPU utilization'
   return 'compute'
@@ -67,7 +67,7 @@ function formatAgeSeconds(seconds: number): string {
   return `${Math.floor(s / 86400)}d`
 }
 
-function deviceName(device: GPUDeviceTelemetry): string {
+export function deviceName(device: GPUDeviceTelemetry): string {
   const index = device.gpu ? `GPU ${device.gpu}` : device.device || device.uuid || 'GPU'
   const mig = device.migInstanceId ? ` · slice ${device.migInstanceId}${device.migComputeInstanceId ? `/${device.migComputeInstanceId}` : ''}` : ''
   return index + mig

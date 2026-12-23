@@ -1,5 +1,7 @@
 import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from '../../api/prometheusCharts'
 import { useState, useMemo } from 'react'
+import { PaneLoader } from '@skyhook-io/k8s-ui/components/ui/PaneLoader'
+import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
 import { Loader2 } from 'lucide-react'
 import {
   PrometheusChartsView,
@@ -18,6 +20,7 @@ import {
 import { parseQuantity } from '@skyhook-io/k8s-ui/utils/format'
 import { MetricsNotConnected, OpenObserveUnavailable } from './MetricsNotConnected'
 import { buildSparseRestartAnnotations } from './RestartChart'
+import { GPUHistoryLatest, GPUHistoryPlot, useGPUHistory } from './GPUHistoryCharts'
 
 // ============================================================================
 // Radar-specific category config (lives here, not in k8s-ui, so consumers
@@ -98,6 +101,7 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
   const connectMutation = usePrometheusConnect()
 
   const [selectedCategory, setActiveCategory] = useState<PrometheusMetricCategory>('cpu')
+  const [selectedGpuTab, setSelectedGpuTab] = useState<string>()
   const [timeRange, setTimeRange] = useState<PrometheusTimeRange>('1h')
 
   const isConnected = hasPrometheusCharts(status)
@@ -134,6 +138,24 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
     return computeRequestLimitLines(resource, kind, activeCategory)
   }, [resource, kind, activeCategory])
 
+  // Current Pods only, like the CPU and memory tabs beside it.
+  const gpu = useGPUHistory({ kind, namespace, name, resource, range: timeRange, enabled: isConnected && isSupported })
+  const gpuTabs = gpu.panels.map((panel) => ({
+    key: `gpu-${panel.metric}`,
+    label: panel.label,
+    content: gpu.loading ? <PaneLoader label="Loading metrics…" className="min-h-[240px]" />
+      : gpu.error ? <p role="alert" className={`text-xs ${SEVERITY_TEXT.error}`}>Failed to load metrics: {gpu.error.message}</p>
+      : panel.chart && gpu.data && (
+        <div className="space-y-4">
+          <div className="flex items-baseline gap-3 text-xs text-theme-text-tertiary">
+            <GPUHistoryLatest chart={panel.chart} />
+            {panel.chart.measure}
+          </div>
+          <GPUHistoryPlot panel={panel} chart={panel.chart} data={gpu.data} layout="full" coverage />
+        </div>
+      ),
+  }))
+
   if (showEmptyState && isSupported && status) {
     if (metricsSourceUnavailable(status)) return <OpenObserveUnavailable status={status} />
     if (metricsSourceChecking(status)) {
@@ -161,7 +183,10 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
       connecting={connectMutation.isPending}
       discovering={status?.discovering === true}
       category={activeCategory}
-      onCategoryChange={setActiveCategory}
+      onCategoryChange={(next) => { setSelectedGpuTab(undefined); setActiveCategory(next) }}
+      extraTabs={gpuTabs}
+      activeExtraTab={selectedGpuTab}
+      onExtraTabChange={setSelectedGpuTab}
       range={timeRange}
       onRangeChange={(r) => { setTimeRange(r); onTimeRangeChange?.(r) }}
       metrics={metrics}

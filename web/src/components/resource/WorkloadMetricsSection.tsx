@@ -32,6 +32,7 @@ interface Props {
   nameMatchedCharts?: Partial<Record<'cpu' | 'memory', ReactNode>>;
   controls?: ReactNode;
   workloadTotals?: ReactNode;
+  gpuCharts?: ReactNode;
 }
 
 export function WorkloadMetricsSection(props: Props) {
@@ -105,6 +106,7 @@ export function WorkloadMetricsSection(props: Props) {
           </div>
         </Disclosure>}
       </section>
+      {props.gpuCharts}
       {nameMatchedFallbacks.length > 0 && <details aria-label="Name-matched resource metrics">
         <summary className="mb-2 cursor-pointer text-xs text-theme-text-secondary">Basic {nameMatchedFallbacks.map((key) => key === 'cpu' ? 'CPU' : 'memory').join(' / ')} · {NAME_MATCHED_SUMMARY[nameMatchedScope]}</summary>
         {nameMatchedNote
@@ -125,7 +127,7 @@ export function WorkloadMetricsSection(props: Props) {
   );
 }
 
-function HistoryNotice({ scope, omitReason }: { scope?: WorkloadMetrics['history']['cpu']; omitReason?: string }) {
+export function HistoryNotice({ scope, omitReason }: { scope?: WorkloadMetrics['history']['cpu']; omitReason?: string }) {
   if (!scope) return null;
   return <Disclosure className={`text-xs ${scope.mode === 'workload-history' ? 'text-theme-text-tertiary' : SEVERITY_TEXT.warning}`} summary={scope.mode === 'workload-history' ? 'Workload history' : scope.mode === 'current-pods' ? 'Current Pods only' : 'Workload history unavailable'}>
     <div className="my-2 max-w-2xl space-y-2 text-sm leading-relaxed text-theme-text-secondary">
