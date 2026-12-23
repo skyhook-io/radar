@@ -51,6 +51,7 @@ func TestInferPortScheme(t *testing.T) {
 		{"name redis-exporter -> empty", "redis-exporter", "", 9121, ""},
 		{"name metrics on 9092 -> empty", "metrics", "", 9092, ""},
 		{"name kafka on 9092", "kafka", "", 9092, "tcp"},
+		{"name tcp-clients (Strimzi)", "tcp-clients", "", 9092, "tcp"},
 		{"port 22 (ssh) -> empty", "", "", 22, ""},
 		{"port 5432 (postgres)", "db", "", 5432, "tcp"},
 		{"all empty -> empty", "", "", 0, ""},

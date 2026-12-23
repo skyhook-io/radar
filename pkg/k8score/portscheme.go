@@ -37,6 +37,9 @@ func InferPortScheme(name, appProtocol string, port int32) string {
 	if nonHTTPProtocols[strings.ToLower(strings.TrimSpace(appProtocol))] || nonHTTPProtocols[strings.TrimPrefix(lname, "tcp-")] {
 		return PortSchemeTCP
 	}
+	if lname == "tcp-clients" { // Strimzi's Kafka client port
+		return PortSchemeTCP
+	}
 
 	switch port {
 	// Kafka's 9092 is left out: metrics endpoints commonly use it.
