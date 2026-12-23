@@ -6,7 +6,7 @@ const NO_OVERALL_LIMIT = 2147483647
 const DEFAULT_BACKOFF_LIMIT = 6
 const MAX_INDEX_RANGES = 20
 
-export const POD_FAILURE_RULES_NOTE = 'The first matching rule applies. Other failures count toward the backoff limit.'
+export const POD_FAILURE_RULES_NOTE = 'When a pod fails, the first matching rule applies. Other failures count toward the backoff limit.'
 export const JOB_SUCCESS_RULES_NOTE = 'Meeting any one rule completes the Job. A failure that ends the Job takes precedence.'
 
 /**
@@ -68,8 +68,8 @@ function describeExitCodes({ operator, values = [], containerName }: { operator:
 function describePodConditions(conditions: { type: string; status?: string }[]): string {
   return conditions
     .map(({ type, status }) => {
-      if (status && status !== 'True') return `Pod condition ${type} is ${status}`
-      return type === 'DisruptionTarget' ? 'Pod disrupted, such as by eviction or preemption (DisruptionTarget)' : `Pod condition ${type}`
+      const expected = status || 'True'
+      return type === 'DisruptionTarget' && expected === 'True' ? 'Pod disrupted, such as by eviction or preemption (DisruptionTarget)' : `Pod condition ${type} is ${expected}`
     })
     .join(' or ')
 }
@@ -78,7 +78,7 @@ function describeFailureAction(action: string): string {
   switch (action) {
     case 'FailJob': return 'fail the whole Job'
     case 'FailIndex': return 'fail the index without more retries'
-    case 'Ignore': return 'replace the pod without counting a failure'
+    case 'Ignore': return 'retry without counting the failure'
     case 'Count': return 'count toward the backoff limit'
     default: return action
   }

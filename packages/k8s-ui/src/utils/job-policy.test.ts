@@ -37,8 +37,8 @@ describe('describePodFailureRules', () => {
     ] } })).toEqual([
       'bad-config: Exit code 1, 2 or 42 in container main → fail the whole Job',
       'Any non-zero exit code except 5 → fail the index without more retries',
-      'Pod disrupted, such as by eviction or preemption (DisruptionTarget) → replace the pod without counting a failure',
-      'Pod condition ConfigIssue or Pod condition Ready is False → count toward the backoff limit',
+      'Pod disrupted, such as by eviction or preemption (DisruptionTarget) → retry without counting the failure',
+      'Pod condition ConfigIssue is True or Pod condition Ready is False → count toward the backoff limit',
     ])
     expect(describePodFailureRules({})).toEqual([])
   })
