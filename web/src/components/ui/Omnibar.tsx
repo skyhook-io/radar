@@ -520,7 +520,7 @@ export const Omnibar = forwardRef<OmnibarHandle, OmnibarProps>(function Omnibar(
   // reads as a glitch. The last open-frame content is frozen for the exit.
   const panelContent = (
     <>
-          <div ref={listRef} className="max-h-[60vh] overflow-y-auto py-1">
+          <div ref={listRef} className="max-h-[calc(60vh/var(--radar-zoom,1))] overflow-y-auto py-1">
             {recentRows.length > 0 && (
               <div>
                 <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-theme-text-tertiary">Recently viewed</div>
