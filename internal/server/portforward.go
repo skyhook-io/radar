@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -558,16 +559,17 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 	return "", 0, "", fmt.Errorf("no running pod found (pods being deleted are skipped)")
 }
 
-// servicePortScheme infers a scheme from the Service port, then from the
-// container port the tunnel reaches. One named exactly http or https comes
-// before the Service port's name, because the tunnel bypasses any TLS terminated
-// in front of the Service. An appProtocol describes the pod, so it stands.
+// servicePortScheme infers a scheme from the Service port and the container port
+// the tunnel reaches, names before numbers. A container port named exactly http
+// or https comes before the Service port's name, because the tunnel bypasses any
+// TLS terminated in front of the Service. An appProtocol describes the pod, so it
+// stands.
 func servicePortScheme(svc *corev1.Service, port corev1.ServicePort, pods []corev1.Pod) string {
 	appProtocol := ""
 	if port.AppProtocol != nil {
 		appProtocol = *port.AppProtocol
 	}
-	scheme := k8score.InferPortScheme(port.Name, appProtocol, port.Port)
+	scheme := k8score.InferPortScheme(port.Name, appProtocol, 0)
 	if svc.Spec.ClusterIP == corev1.ClusterIPNone {
 		port.TargetPort = intstr.FromInt32(port.Port)
 	}
@@ -583,10 +585,12 @@ func servicePortScheme(svc *corev1.Service, port corev1.ServicePort, pods []core
 		if appProtocol == "" && (name == "http" || name == "https") {
 			return name
 		}
-		if scheme == "" {
-			return k8score.InferPortScheme(name, "", int32(target))
-		}
-		break
+		return cmp.Or(
+			scheme,
+			k8score.InferPortScheme(name, "", 0),
+			k8score.InferPortScheme("", "", port.Port),
+			k8score.InferPortScheme("", "", int32(target)),
+		)
 	}
 	return scheme
 }
@@ -605,7 +609,7 @@ func containerPortName(pod *corev1.Pod, port int) string {
 }
 
 // validatePodPort checks if the pod actually exposes the requested port and
-// returns the URL scheme inferred from the matching container port.
+// returns the scheme inferred from the matching container port.
 // Uses the caller-supplied impersonated client so the pod read is subject
 // to the user's K8s RBAC.
 func validatePodPort(ctx context.Context, client kubernetes.Interface, namespace, podName string, port int) (string, error) {
@@ -641,7 +645,7 @@ func validatePodPort(ctx context.Context, client kubernetes.Interface, namespace
 }
 
 // podPortScheme finds the container port matching `port` and returns the
-// inferred URL scheme. Second return is false if no container exposes the port.
+// inferred scheme. Second return is false if no container exposes the port.
 // ContainerPort has no AppProtocol field (unlike ServicePort), so we infer
 // from name + number only.
 func podPortScheme(pod *corev1.Pod, port int) (string, bool) {

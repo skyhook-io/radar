@@ -22,6 +22,8 @@ func TestFindPodForServiceScheme(t *testing.T) {
 		{name: "Service port says it", port: corev1.ServicePort{Name: "postgresql", Port: 5432}, container: corev1.ContainerPort{ContainerPort: 5432}, want: "tcp"},
 		{name: "container port name", port: corev1.ServicePort{Port: 15432, TargetPort: intstr.FromInt32(7777)}, container: corev1.ContainerPort{Name: "postgresql", ContainerPort: 7777}, want: "tcp"},
 		{name: "container port number", port: corev1.ServicePort{Port: 15432, TargetPort: intstr.FromInt32(5432)}, container: corev1.ContainerPort{ContainerPort: 8080}, want: "tcp"},
+		{name: "gRPC behind port 80", port: corev1.ServicePort{Port: 80, TargetPort: intstr.FromString("grpc")}, container: corev1.ContainerPort{Name: "grpc", ContainerPort: 4245}, want: "tcp"},
+		{name: "database behind a web port number", port: corev1.ServicePort{Port: 8080, TargetPort: intstr.FromInt32(7777)}, container: corev1.ContainerPort{Name: "postgresql", ContainerPort: 7777}, want: "tcp"},
 		{name: "TLS ends before the Service", port: corev1.ServicePort{Name: "https", Port: 443, TargetPort: intstr.FromString("http")}, container: corev1.ContainerPort{Name: "http", ContainerPort: 7777}, want: "http"},
 		{name: "https next to http3", port: corev1.ServicePort{Name: "https", Port: 443, TargetPort: intstr.FromInt32(7777)}, container: corev1.ContainerPort{Name: "https", ContainerPort: 7777}, want: "https"},
 		{name: "unnamed Service port next to http3", port: corev1.ServicePort{Port: 9000, TargetPort: intstr.FromInt32(7777)}, container: corev1.ContainerPort{Name: "https", ContainerPort: 7777}, want: "https"},
@@ -53,5 +55,14 @@ func TestFindPodForServiceScheme(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestValidatePodPortScheme(t *testing.T) {
+	pod := backendPod("db", true, false)
+	pod.Spec.Containers[0].Ports = []corev1.ContainerPort{{Name: "postgresql", ContainerPort: 5432}}
+	got, err := validatePodPort(context.Background(), fake.NewClientset(pod), "shop", "db", 5432)
+	if err != nil || got != "tcp" {
+		t.Fatalf("got %q, %v, want tcp", got, err)
 	}
 }

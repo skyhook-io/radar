@@ -50,7 +50,7 @@ afterEach(() => {
 it.each([
   { scheme: 'https', port: 8443, label: 'Copy URL', copied: 'https://localhost:8443', opens: 'https://localhost:8443' },
   { scheme: 'http', port: 8080, label: 'Copy URL', copied: 'http://localhost:8080', opens: 'http://localhost:8080' },
-  { scheme: undefined, port: 9999, label: 'Copy address', copied: 'localhost:9999', opens: 'http://localhost:9999' },
+  { scheme: undefined, port: 9999, label: 'Copy URL', copied: 'http://localhost:9999', opens: 'http://localhost:9999' },
   { scheme: 'tcp', port: 5432, label: 'Copy address', copied: 'localhost:5432', opens: null },
 ])('offers $label and browser link $opens for scheme $scheme', async ({ scheme, port, label, copied, opens }) => {
   await renderPanel(scheme, port)

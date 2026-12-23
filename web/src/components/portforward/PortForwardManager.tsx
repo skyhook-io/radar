@@ -58,14 +58,14 @@ function sessionUrl(session: PortForwardSession): string {
   return `${session.scheme || 'http'}://localhost:${session.localPort}`
 }
 
-// Many web apps run on ports the server can't classify, so those keep the
-// browser link but copy the bare address, which works in any client.
+// Many web apps run on ports the server can't classify, so only a port known not
+// to be HTTP loses its URL.
 function canOpenInBrowser(session: PortForwardSession): boolean {
   return session.scheme !== 'tcp'
 }
 
 function copyTarget(session: PortForwardSession): { text: string; noun: 'URL' | 'address' } {
-  return session.scheme === 'http' || session.scheme === 'https'
+  return canOpenInBrowser(session)
     ? { text: sessionUrl(session), noun: 'URL' }
     : { text: `localhost:${session.localPort}`, noun: 'address' }
 }
