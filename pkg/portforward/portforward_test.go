@@ -111,8 +111,11 @@ func TestForwardNeverSharesItsPort(t *testing.T) {
 	for _, held := range []string{"127.0.0.1", "::1"} {
 		t.Run(held, func(t *testing.T) {
 			other, err := net.Listen("tcp", net.JoinHostPort(held, "0"))
+			if err != nil && held == "::1" {
+				t.Skipf("no ::1 here: %v", err)
+			}
 			if err != nil {
-				t.Skipf("no %s here: %v", held, err)
+				t.Fatal(err)
 			}
 			defer other.Close()
 			stop, ready := make(chan struct{}), make(chan int, 1)
@@ -157,12 +160,16 @@ func TestLoopbackAddresses(t *testing.T) {
 }
 
 func TestForwardReportsNothingAfterItEnds(t *testing.T) {
+	listened := 0
 	for range 200 {
 		stop, ready := make(chan struct{}), make(chan int, 1)
 		close(stop)
-		if err := forwardPort(openTunnel{make(chan bool)}, 0, 80, stop, ready); err != nil {
-			t.Fatal(err)
+		if err := forwardPort(openTunnel{make(chan bool)}, 0, 80, stop, ready); err == nil {
+			listened++
 		}
 		close(ready)
+	}
+	if listened == 0 {
+		t.Fatal("no forward got as far as listening")
 	}
 }

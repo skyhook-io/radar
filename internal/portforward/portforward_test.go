@@ -393,8 +393,12 @@ func TestForwardHoldsItsPortWhereverLocalhostLeads(t *testing.T) {
 	}
 	for _, address := range []string{"127.0.0.1", "::1"} {
 		free, err := net.Listen("tcp", net.JoinHostPort(address, "0"))
-		if err != nil {
+		if err != nil && address == "::1" {
+			t.Logf("no ::1 here: %v", err)
 			continue
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 		free.Close()
 		if other, err := net.Listen("tcp", net.JoinHostPort(address, port)); err == nil {
