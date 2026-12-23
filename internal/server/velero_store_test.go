@@ -78,7 +78,7 @@ func (c *veleroStoreCluster) reads() []string {
 
 func (c *veleroStoreCluster) start(t *testing.T) {
 	t.Helper()
-	resolveNames(t, false)
+	resolveNames(t, dnsmessage.RCodeNameError, 0)
 	write := func(w http.ResponseWriter, status int, body any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -292,12 +292,27 @@ func TestVeleroForwardKeepsTheTLSName(t *testing.T) {
 	}
 }
 
-func TestVeleroHTTPSLinkToAPlainStore(t *testing.T) {
+func TestVeleroHTTPSLinkToAPlainPort(t *testing.T) {
 	cluster := forwardedCluster(veleroLogStore(t, nil))
 	cluster.link = strings.Replace(cluster.link, "http://", "https://", 1)
 	cluster.start(t)
-	if rec := readVeleroLog(t, Config{}); !strings.Contains(rec.Body.String(), "uses https, but the object store at minio.store.svc:9000 does not use TLS. Change that address to http") {
+	if rec := readVeleroLog(t, Config{}); !strings.Contains(rec.Body.String(), "points at minio.store.svc:9000. Radar could not reach it directly, and the port a port-forward reaches does not use TLS, while the link uses https. If the object store has no TLS, change the address to http in the storage location's config, or set publicUrl") {
 		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+
+	// The link's own address may still answer with TLS. The test's certificate
+	// is not trusted, so reaching that check proves the attempt.
+	direct := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(direct.Close)
+	_, port, _ := net.SplitHostPort(direct.Listener.Addr().String())
+	number, _ := strconv.Atoi(port)
+	cluster = forwardedCluster(veleroLogStore(t, nil))
+	cluster.link = strings.NewReplacer("http://", "https://", ":9000", ":"+port).Replace(cluster.link)
+	cluster.services["store/minio"] = storeService("minio", func(s *corev1.Service) { s.Spec.Ports[0].Port = int32(number) })
+	cluster.start(t)
+	resolveNames(t, dnsmessage.RCodeSuccess, 0)
+	if rec := readVeleroLog(t, Config{}); cluster.tunnels.Load() == 0 || !strings.Contains(rec.Body.String(), "whose certificate Radar could not verify") {
+		t.Errorf("%d %s, want the direct attempt's answer", rec.Code, rec.Body)
 	}
 }
 
@@ -382,8 +397,8 @@ func TestVeleroForwardSaysWhyItCouldNotHelp(t *testing.T) {
 		if body := readVeleroLog(t, Config{}).Body.String(); !strings.Contains(body, "Radar could not reach it directly, and automatic port-forwarding is turned off. Restart Radar without --disable-auto-port-forward (disableAutoPortForward in its config file), or set publicUrl") {
 			t.Error(body)
 		}
-		if got := cluster.tunnels.Load(); got != 0 {
-			t.Errorf("%d tunnels opened with forwards turned off", got)
+		if got := cluster.reads(); len(got) != 0 {
+			t.Errorf("read %v with forwards turned off", got)
 		}
 	})
 
@@ -431,17 +446,20 @@ func TestVeleroForwardSaysWhyItCouldNotHelp(t *testing.T) {
 }
 
 func TestVeleroShortHostIsOnlyCalledAServiceWhenItIsOne(t *testing.T) {
-	for name, setup := range map[string]func(*veleroStoreCluster){
-		"forwards turned off": func(*veleroStoreCluster) { portforward.SetAutoDisabled(true) },
-		"may not get Service": func(c *veleroStoreCluster) { c.denied = "get services" },
+	for name, tc := range map[string]struct {
+		setup func(*veleroStoreCluster)
+		want  string
+	}{
+		"forwards turned off": {func(*veleroStoreCluster) { portforward.SetAutoDisabled(true) }, "points at nas.office:9000, a name Radar could not resolve."},
+		"may not get Service": {func(c *veleroStoreCluster) { c.denied = "get services" }, "points at nas.office:9000. Radar could not reach it directly, and it could not check for a Service of that name: your cluster access does not allow get services in namespace office. Ask for that access, or set publicUrl"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Cleanup(func() { portforward.SetAutoDisabled(false) })
 			cluster := forwardedCluster(veleroLogStore(t, nil))
 			cluster.link = strings.Replace(cluster.link, "minio.store.svc", "nas.office", 1)
-			setup(cluster)
+			tc.setup(cluster)
 			cluster.start(t)
-			if body := readVeleroLog(t, Config{}).Body.String(); !strings.Contains(body, "points at nas.office:9000, a name Radar could not resolve.") {
+			if body := readVeleroLog(t, Config{}).Body.String(); !strings.Contains(body, tc.want) {
 				t.Error(body)
 			}
 		})
@@ -500,10 +518,9 @@ func TestVeleroSilentForwardIsFollowedByADirectAttempt(t *testing.T) {
 	expectVeleroForwardsClosed(t, cluster)
 }
 
-// resolveNames answers a direct dial's name lookups: with 127.0.0.1, as a VPN
-// could make a cluster name resolve on a laptop, or as a name that does not
-// exist.
-func resolveNames(t *testing.T, exist bool) {
+// resolveNames answers name lookups after a delay: with 127.0.0.1, as a VPN
+// could make a cluster name resolve on a laptop, or with a failure.
+func resolveNames(t *testing.T, code dnsmessage.RCode, delay time.Duration) {
 	t.Helper()
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -522,17 +539,15 @@ func resolveNames(t *testing.T, exist bool) {
 				continue
 			}
 			question := query.Questions[0]
-			answer := dnsmessage.Message{Header: dnsmessage.Header{ID: query.ID, Response: true, RecursionAvailable: true}, Questions: query.Questions}
-			if !exist {
-				answer.RCode = dnsmessage.RCodeNameError
-			} else if question.Type == dnsmessage.TypeA {
+			answer := dnsmessage.Message{Header: dnsmessage.Header{ID: query.ID, Response: true, RecursionAvailable: true, RCode: code}, Questions: query.Questions}
+			if code == dnsmessage.RCodeSuccess && question.Type == dnsmessage.TypeA {
 				answer.Answers = []dnsmessage.Resource{{
 					Header: dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET, TTL: 1},
 					Body:   &dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}},
 				}}
 			}
 			if packed, err := answer.Pack(); err == nil {
-				_, _ = conn.WriteTo(packed, from)
+				time.AfterFunc(delay, func() { _, _ = conn.WriteTo(packed, from) })
 			}
 		}
 	}()
@@ -559,7 +574,7 @@ func TestVeleroStoreThatResolvesHereNeedsNoForward(t *testing.T) {
 			cluster.services["store/minio"] = storeService("minio", func(s *corev1.Service) { s.Spec.Ports[0].Port = int32(number) })
 			change(cluster)
 			cluster.start(t)
-			resolveNames(t, true)
+			resolveNames(t, dnsmessage.RCodeSuccess, 0)
 			if rec := readVeleroLog(t, Config{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "backed up") {
 				t.Errorf("%d %s", rec.Code, rec.Body)
 			}
@@ -574,16 +589,22 @@ func TestVeleroShortHostIsForwardedOnlyWhenItDoesNotResolveHere(t *testing.T) {
 			_, _ = w.Write(gzipped(t, "level=info msg=\""+message+"\"\n"))
 		})
 	}
+	saved := veleroLookupTimeout
+	t.Cleanup(func() { veleroLookupTimeout = saved })
+	const slow = 200 * time.Millisecond
 	for name, tc := range map[string]struct {
-		host     string
-		resolves bool
-		want     string
+		host  string
+		code  dnsmessage.RCode
+		delay time.Duration
+		want  string
 	}{
-		"two labels, resolves":     {"minio.store", true, "from the address"},
-		"one label, resolves":      {"minio", true, "from the address"},
-		"two labels, unknown here": {"minio.store", false, "through the forward"},
-		"one label, unknown here":  {"minio", false, "through the forward"},
-		"full name, resolves":      {"minio.store.svc", true, "through the forward"},
+		"two labels, resolves":          {"minio.store", dnsmessage.RCodeSuccess, 0, "from the address"},
+		"one label, resolves":           {"minio", dnsmessage.RCodeSuccess, 0, "from the address"},
+		"two labels, resolves too late": {"minio.store", dnsmessage.RCodeSuccess, slow, "from the address"},
+		"two labels, lookup fails":      {"minio.store", dnsmessage.RCodeServerFailure, 0, "a name Radar could not resolve"},
+		"two labels, unknown here":      {"minio.store", dnsmessage.RCodeNameError, 0, "through the forward"},
+		"one label, unknown here":       {"minio", dnsmessage.RCodeNameError, 0, "through the forward"},
+		"full name, resolves":           {"minio.store.svc", dnsmessage.RCodeSuccess, 0, "through the forward"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			direct := answers("from the address")
@@ -594,12 +615,16 @@ func TestVeleroShortHostIsForwardedOnlyWhenItDoesNotResolveHere(t *testing.T) {
 			cluster.link = strings.Replace(cluster.link, "minio.store.svc:9000", tc.host+":"+port, 1)
 			cluster.services = map[string]corev1.Service{"store/minio": svc, "velero/minio": svc}
 			cluster.start(t)
-			resolveNames(t, tc.resolves)
-			if rec := readVeleroLog(t, Config{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
-				t.Errorf("%d %s, want the log %s", rec.Code, rec.Body, tc.want)
+			resolveNames(t, tc.code, tc.delay)
+			veleroLookupTimeout = saved
+			if tc.delay > 0 {
+				veleroLookupTimeout = tc.delay / 4
 			}
-			if got := cluster.reads(); tc.want == "from the address" && len(got) != 0 {
-				t.Errorf("read %v for a name that resolves here", got)
+			if body := readVeleroLog(t, Config{}).Body.String(); !strings.Contains(body, tc.want) {
+				t.Errorf("%s, want %q", body, tc.want)
+			}
+			if got := cluster.reads(); (len(got) != 0) != (tc.want == "through the forward") {
+				t.Errorf("cluster reads = %v for a log that came %s", got, tc.want)
 			}
 		})
 	}

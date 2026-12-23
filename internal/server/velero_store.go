@@ -30,8 +30,12 @@ import (
 
 type veleroDial func(ctx context.Context, network, address string) (net.Conn, error)
 
-// Tests replace it; nil is the system's resolver.
-var veleroStoreResolver *net.Resolver
+// Tests replace these. A nil resolver is the system's. It gives a dead name
+// server 5 seconds before it asks the next one.
+var (
+	veleroStoreResolver *net.Resolver
+	veleroLookupTimeout = 8 * time.Second
+)
 
 // veleroPolicyDial dials the link's own address. Control receives the resolved
 // address, so DNS changes cannot bypass the destination check.
@@ -133,8 +137,11 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 	if !ok {
 		return nil, nil
 	}
-	if !target.serviceOnly && veleroHostResolves(ctx, link.Hostname()) {
+	if !target.serviceOnly && (portforward.AutoDisabled() || !veleroHostUnknown(ctx, link.Hostname())) {
 		return nil, nil
+	}
+	if portforward.AutoDisabled() {
+		return nil, &veleroForwardBlocked{reason: portforward.ErrAutoDisabled.Error(), step: "Restart Radar without --disable-auto-port-forward (disableAutoPortForward in its config file)", ownAddress: true}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, portforward.EstablishTimeout)
@@ -142,9 +149,6 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 	failed := func(err error) *veleroForwardBlocked {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil
-		}
-		if portforward.AutoDisabled() {
-			return &veleroForwardBlocked{reason: portforward.ErrAutoDisabled.Error(), step: "Restart Radar without --disable-auto-port-forward (disableAutoPortForward in its config file)", ownAddress: true}
 		}
 		if grant := portforward.DeniedGrant(err); grant != "" {
 			return &veleroForwardBlocked{
@@ -164,6 +168,13 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 	client := conn.ClientInterface()
 	svc, err := client.CoreV1().Services(target.namespace).Get(ctx, target.name, metav1.GetOptions{})
 	if err != nil && !target.serviceOnly {
+		if apierrors.IsForbidden(err) {
+			return nil, &veleroForwardBlocked{
+				reason:     "it could not check for a Service of that name: your cluster access does not allow get services in namespace " + target.namespace,
+				step:       "Ask for that access",
+				ownAddress: true,
+			}
+		}
 		if !apierrors.IsNotFound(err) && !errors.Is(ctx.Err(), context.Canceled) {
 			log.Printf("[velero] Could not check whether %s/%s is a Service: %s", target.namespace, target.name, sanitizeForLog(err.Error()))
 		}
@@ -205,20 +216,21 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 	return forward, nil
 }
 
-// veleroHostResolves reports whether a direct dial would find an address. A
-// resolver gives a dead name server 5 seconds before it asks the next one.
-func veleroHostResolves(ctx context.Context, host string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+// veleroHostUnknown reports whether this machine's resolver answers that a host
+// does not exist. A timeout or a temporary failure is no such answer.
+func veleroHostUnknown(ctx context.Context, host string) bool {
+	ctx, cancel := context.WithTimeout(ctx, veleroLookupTimeout)
 	defer cancel()
-	addresses, err := veleroStoreResolver.LookupNetIP(ctx, "ip", host)
-	return err == nil && len(addresses) > 0
+	_, err := veleroStoreResolver.LookupNetIP(ctx, "ip", host)
+	var failure *net.DNSError
+	return errors.As(err, &failure) && failure.IsNotFound
 }
 
 // fetchFromVeleroStore downloads and decodes one of Velero's files. A full
 // Service name goes through a port-forward first: every cluster shares those
 // names, so on a VPN a direct dial can reach another cluster's store, whose
-// answer would read as this run's. A shorter name is forwarded only when this
-// machine cannot resolve it.
+// answer would read as this run's. A shorter name is forwarded only when it
+// does not exist on this machine.
 func (s *Server) fetchFromVeleroStore(ctx context.Context, veleroNamespace, rawURL string, compressedLimit, decodedLimit int64, decode func(io.Reader) (any, error)) (any, error) {
 	conn := k8s.BoundOrCurrent(ctx)
 	// One limit for the port-forward and both attempts: the request itself has
@@ -229,14 +241,21 @@ func (s *Server) fetchFromVeleroStore(ctx context.Context, veleroNamespace, rawU
 	if forward != nil {
 		defer forward.Stop()
 		result, err := fetchVeleroArtifact(ctx, rawURL, veleroForwardDial(forward.Info().LocalPort), compressedLimit, decodedLimit, decode)
-		// A tunnel opens before its Pod is contacted, so a store that listens
-		// only on its Pod's address shows up here, and a direct dial may still
-		// reach it.
-		if !errors.Is(err, errStorageUnreachable) || ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
+			return result, err
+		case errors.Is(err, errStorageUnreachable):
+			// A tunnel opens before its Pod is contacted, so a store that listens
+			// only on its Pod's address shows up here, and a direct dial may still
+			// reach it.
+			blocked = &veleroForwardBlocked{reason: "a port-forward to it opened but got no usable answer", step: "Check that the object store is running and that the address has the right port and scheme", ownAddress: true}
+		case errors.Is(err, errStoragePlainHTTP):
+			// Something in front of the Pod may add the TLS the link asks for.
+			blocked = &veleroForwardBlocked{reason: "the port a port-forward reaches does not use TLS, while the link uses https", step: "If the object store has no TLS, change the address to http in the storage location's config", ownAddress: true}
+		default:
 			return result, err
 		}
 		forward.Stop()
-		blocked = &veleroForwardBlocked{reason: "a port-forward to it opened but got no usable answer", step: "Check that the object store is running and that the address has the right port and scheme", ownAddress: true}
 		log.Printf("[velero] No usable answer from the object store through a port-forward: %s", sanitizeForLog(err.Error()))
 	} else if err := ctx.Err(); err != nil {
 		return nil, err
