@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { executionDefinitionDiffers, executionDefinitionFingerprint, executionDefinitionForRuns, executionDefinitionSummary } from './execution-definition'
+import { executionDefinitionDiffers, executionDefinitionFingerprint, executionDefinitionSummary } from './execution-definition'
 
 describe('executionDefinitionSummary', () => {
   it('explains a Kubernetes Job pod template and effective defaults', () => {
@@ -176,27 +176,19 @@ describe('executionDefinitionSummary', () => {
   })
 
   it('matches a per-index ScaledJob without a restart policy to the run KEDA created', () => {
-    const current = executionDefinitionForRuns('ScaledJob', { spec: { jobTargetRef: { backoffLimitPerIndex: 1 } } })
+    const current = executionDefinitionSummary('ScaledJob', { spec: { jobTargetRef: { backoffLimitPerIndex: 1 } } })
     const run = executionDefinitionSummary('Job', { spec: { backoffLimitPerIndex: 1, backoffLimit: 2147483647, template: { spec: { restartPolicy: 'OnFailure' } } } })
     expect(executionDefinitionDiffers(current, run)).toBe(false)
   })
 
-  it('leaves retry policies out of a ScaledJob definition', () => {
-    const summary = executionDefinitionSummary('ScaledJob', {
-      spec: {
-        jobTargetRef: {
-          backoffLimit: 4,
-          backoffLimitPerIndex: 1,
-          maxFailedIndexes: 2,
-          podFailurePolicy: { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [42] } }] },
-          successPolicy: { rules: [{ succeededCount: 1 }] },
-        },
-      },
-    })
-    expect(summary?.retry).toBe('Backoff limit 4 · restart OnFailure')
-    expect(summary).not.toHaveProperty('maxFailedIndexes')
-    expect(summary).not.toHaveProperty('podFailureRules')
-    expect(summary).not.toHaveProperty('successRules')
+  it('leaves out ScaledJob failure rules that Kubernetes would reject', () => {
+    const podFailurePolicy = { rules: [{ action: 'FailJob', onExitCodes: { operator: 'In', values: [42] } }] }
+    const rules = (restartPolicy?: string) => executionDefinitionSummary('ScaledJob', {
+      spec: { jobTargetRef: { podFailurePolicy, template: { spec: { restartPolicy } } } },
+    })?.podFailureRules
+    expect(rules('Never')).toEqual(['Exit code 42 → fail the whole Job'])
+    expect(rules('OnFailure')).toBeUndefined()
+    expect(rules()).toBeUndefined()
   })
 
   it('reads a ScaledJob embedded Job target', () => {

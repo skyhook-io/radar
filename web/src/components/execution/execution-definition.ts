@@ -38,15 +38,7 @@ export function executionDefinitionSummary(kind: string, resource: any): Executi
       return kubernetesJobSummary(resource.spec?.jobTemplate?.spec ?? {})
     case 'scaledjob':
     case 'scaledjobs':
-      // KEDA accepts per-index limits and rules that Kubernetes then rejects or
-      // applies differently, so the definition doesn't describe them.
-      return kubernetesJobSummary({
-        ...resource.spec?.jobTargetRef,
-        backoffLimitPerIndex: undefined,
-        maxFailedIndexes: undefined,
-        podFailurePolicy: undefined,
-        successPolicy: undefined,
-      }, 'OnFailure')
+      return kubernetesJobSummary(resource.spec?.jobTargetRef ?? {}, 'OnFailure')
     case 'cronworkflow':
     case 'cronworkflows':
       return argoWorkflowSummary(resource.spec?.workflowSpec ?? {})
@@ -61,13 +53,6 @@ export function executionDefinitionSummary(kind: string, resource: any): Executi
     default:
       return null
   }
-}
-
-// What a run is compared with: unlike the summary shown for a ScaledJob, this
-// includes the retry policies KEDA copies into its Jobs.
-export function executionDefinitionForRuns(kind: string, resource: any): ExecutionDefinitionSummary | null {
-  if (!resource || !/^scaledjobs?$/i.test(kind)) return executionDefinitionSummary(kind, resource)
-  return kubernetesJobSummary(resource.spec?.jobTargetRef ?? {}, 'OnFailure')
 }
 
 export function executionDefinitionFingerprint(summary: ExecutionDefinitionSummary | null): string {
@@ -95,7 +80,8 @@ function kubernetesJobSummary(jobSpec: any, defaultRestartPolicy = 'Never'): Exe
   const completions = Number(jobSpec.completions ?? 1)
   const completionMode = jobSpec.completionMode || 'NonIndexed'
   const restartPolicy = podSpec.restartPolicy || defaultRestartPolicy
-  const podFailureRules = describePodFailureRules(jobSpec)
+  // KEDA accepts failure rules with any restart policy, but Kubernetes then rejects the Job.
+  const podFailureRules = restartPolicy === 'Never' ? describePodFailureRules(jobSpec) : []
   const successRules = describeJobSuccessRules(jobSpec)
   return {
     shape: `Pod · ${shapeParts.join(' · ')}`,

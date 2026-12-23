@@ -31,7 +31,7 @@ import { Tooltip } from '../ui/Tooltip'
 import { ImageFilesystemModal } from '../resources/ImageFilesystemModal'
 import { useIsAuthEnabled } from '../../contexts/CapabilitiesContext'
 import { WorkflowRunStopAction } from './WorkflowRunStopAction'
-import { executionDefinitionDiffers, executionDefinitionForRuns, executionDefinitionSummary, type ExecutionDefinitionSummary, type ExecutionUnitSummary } from './execution-definition'
+import { executionDefinitionDiffers, executionDefinitionSummary, type ExecutionDefinitionSummary, type ExecutionUnitSummary } from './execution-definition'
 import { batchRunHasContainerOutcome, batchRunNextStep, isFailedRunPhase, type BatchRunNextStep } from './batch-run-actions'
 import { JobSetAdmission } from './JobSetAdmission'
 import { runStateLabel } from './runState'
@@ -1170,7 +1170,7 @@ function RunContext({ run, resource, definitionResource, workflowExecution, curr
   const arguments_ = workflowRunArguments(resource, currentWorkload.kind, definitionResource)
   const outputs = workflowOutputParameters(resource)
   const runDefinition = executionDefinitionSummary(run.kind, resource)
-  const currentDefinition = executionDefinitionForRuns(currentWorkload.kind, definitionResource)
+  const currentDefinition = executionDefinitionSummary(currentWorkload.kind, definitionResource)
   const parentDefinesRun = !isDirectRunKind(currentWorkload.kind, run.kind)
   const showRunConfiguration = parentDefinesRun && Boolean(runDefinition)
   const definitionDiffers = showRunConfiguration && executionDefinitionDiffers(currentDefinition, runDefinition)
