@@ -143,6 +143,7 @@ type workspaceBuilder struct {
 	podsByNodeKey                   map[nodeKeyPair]int64
 	gpuPodKeys                      map[string]bool
 	gpuPodClasses                   map[string]map[string]struct{}
+	gpuPodNode                      map[string]string
 	attentionGPUNodeNames           map[string]bool
 	gpuPodPending                   map[string]podPendingMeta
 	pendingGPUPodCount              int64
@@ -194,6 +195,7 @@ func newWorkspaceBuilder(in WorkspaceInput) *workspaceBuilder {
 		podsByNodeKey:         map[nodeKeyPair]int64{},
 		gpuPodKeys:            map[string]bool{},
 		gpuPodClasses:         map[string]map[string]struct{}{},
+		gpuPodNode:            map[string]string{},
 		attentionGPUNodeNames: map[string]bool{},
 		gpuPodPending:         map[string]podPendingMeta{},
 		pendingReqsByKey:      map[string]int64{},
@@ -630,6 +632,7 @@ func (b *workspaceBuilder) ingestPods() {
 			b.gpuPodKeys[podSubject] = true
 			if pod.Spec.NodeName != "" {
 				b.attentionGPUNodeNames[pod.Spec.NodeName] = true
+				b.gpuPodNode[podSubject] = pod.Spec.NodeName
 			}
 			for claimKey := range draClaimKeys {
 				for _, cid := range b.model.ClaimClassesByKey[claimKey] {

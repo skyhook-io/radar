@@ -149,6 +149,29 @@ type AttentionItem struct {
 	RequestedByKey      []PendingResourceRequest `json:"requestedByKey,omitempty"`
 	WaitingSince        *time.Time               `json:"waitingSince,omitempty"`
 	IssueTarget         *AttentionTarget         `json:"issueTarget,omitempty"`
+	// MoreFaults and AffectedPods are set only on a Node's accelerator fault
+	// row: its other accelerator faults, and the caller-visible Pods on the
+	// Node whose kubelet reports an unhealthy device. Sharing the Node is all
+	// that links them; the device may differ from the faulted one.
+	MoreFaults   []AttentionFault       `json:"moreFaults,omitempty"`
+	AffectedPods []AttentionAffectedPod `json:"affectedPods,omitempty"`
+}
+
+// AttentionFault is a further fault folded into its Node's attention row.
+type AttentionFault struct {
+	ID       string             `json:"id"`
+	Severity issuesapi.Severity `json:"severity"`
+	Reason   string             `json:"reason"`
+	Title    string             `json:"title"`
+}
+
+// AttentionAffectedPod is a Pod whose device issue is folded into its Node's
+// attention row. Workload is its caller-authorized controller root, if any.
+type AttentionAffectedPod struct {
+	Namespace string           `json:"namespace"`
+	Name      string           `json:"name"`
+	Message   string           `json:"message,omitempty"`
+	Workload  *AttentionTarget `json:"workload,omitempty"`
 }
 
 // AttentionInput wraps an AttentionItem with optional permission-filtered
@@ -163,6 +186,10 @@ type AttentionInput struct {
 	OwnerNamespace string
 	OwnerName      string
 	IssueTarget    *AttentionTarget
+	// AcceleratorNodeFault marks a health monitor's accelerator fault on a Node;
+	// UnhealthyDevice marks a Pod's kubelet-reported unhealthy device.
+	AcceleratorNodeFault bool
+	UnhealthyDevice      bool
 }
 
 // AttentionDedupKey returns the canonical deduplication key for an
