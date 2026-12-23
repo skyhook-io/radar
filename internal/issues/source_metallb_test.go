@@ -156,7 +156,7 @@ func TestGenericCRDPassReportsMetalLBRejectionOnce(t *testing.T) {
 		kinds:      map[schema.GroupVersionResource]string{metalLBConfigurationStateGVR: "ConfigurationState"},
 		namespaced: map[schema.GroupVersionResource]bool{metalLBConfigurationStateGVR: true},
 	}
-	got := detectGenericCRDIssues(p, Filters{}, nil, nil)
+	got := detectGenericCRDIssues(p, Filters{}, nil, nil, nil)
 	if len(got) != 1 || got[0].Reason != ReasonMetalLBConfigurationInvalid || got[0].Name != "speaker-a" {
 		t.Fatalf("got %+v", got)
 	}

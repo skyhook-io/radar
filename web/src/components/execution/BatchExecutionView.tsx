@@ -7,6 +7,7 @@ import {
   useDebouncedValue,
   CollapseChevron,
   EmptyState,
+  ExternalLinksSection,
   FetchResult,
   StatusDot,
   mapHealthToTone,
@@ -18,6 +19,7 @@ import {
 } from '@skyhook-io/k8s-ui'
 import { copyText } from '@skyhook-io/k8s-ui/utils/clipboard'
 import { buildWorkflowExecutionModel, flattenWorkflowExecution, type WorkflowExecutionActivity, type WorkflowExecutionModel, type WorkflowExecutionNode, type WorkflowExecutionRow, type WorkflowTemplateReference } from '@skyhook-io/k8s-ui/utils/workflow-execution'
+import { formatJobBackoffLimit, formatJobIndexes, JOB_SUCCESS_RULES_NOTE } from '@skyhook-io/k8s-ui/utils/job-policy'
 import { midTruncate } from '@skyhook-io/k8s-ui/utils/format'
 import { isJobSetV1Alpha2 } from '@skyhook-io/k8s-ui/components/resources/resource-utils-jobset-lws'
 import { JobSetRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/JobSetRenderer'
@@ -287,16 +289,19 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
 
   if (runsQuery.isLoading && !jobSetRoot) {
     return (
-      <div className="flex h-full min-h-0 flex-col">
-        {leadContent && <div className="p-4">{leadContent}</div>}
-        <FetchResult loading className="min-h-0 flex-1" />
+      <div className="flex h-full min-h-0 flex-col overflow-auto">
+        <div className="shrink-0 space-y-4 p-4 empty:hidden">
+          {leadContent && <div>{leadContent}</div>}
+          <ExternalLinksSection data={resource} variant="card" />
+        </div>
+        <FetchResult loading className="min-h-40 flex-1" />
       </div>
     )
   }
 
   if (runsQuery.error && !jobSetRoot) {
     return (
-      <div className="space-y-4 p-4">
+      <div className="h-full space-y-4 overflow-auto p-4">
         {leadContent && <div className="space-y-4">{leadContent}</div>}
         <EmptyState
           tone="neutral"
@@ -304,6 +309,7 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
           headline="Run history unavailable"
           body={runsErrorMessage}
         />
+        <ExternalLinksSection data={resource} variant="card" />
       </div>
     )
   }
@@ -518,6 +524,8 @@ function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, re
                   )}
                 </div>
               </section>
+
+              <ExternalLinksSection data={resource} variant="card" />
 
               {selectedRun && !memberCollection && (
                 <RunActivityPanel run={selectedRun} resource={selectedResource} workflowExecution={workflowExecution} />
@@ -748,7 +756,7 @@ function SourceFacts({ source, namespace, definitionLoading = false, definitionE
   )
 }
 
-function ExecutionDefinitionDetails({ summary, namespace, compact = false }: { summary: ExecutionDefinitionSummary; namespace: string; compact?: boolean }) {
+function ExecutionDefinitionDetails({ summary, namespace, compact = false, showSettings = !compact }: { summary: ExecutionDefinitionSummary; namespace: string; compact?: boolean; showSettings?: boolean }) {
   const visibleUnits = summary.units.slice(0, compact ? 1 : 3)
   return (
     <div className={clsx(!compact && 'border-t border-theme-border pt-3')}>
@@ -758,9 +766,11 @@ function ExecutionDefinitionDetails({ summary, namespace, compact = false }: { s
         {visibleUnits.map((unit) => <ExecutionUnitDetails key={`${unit.type}/${unit.name}`} unit={unit} namespace={namespace} pullSecrets={summary.imagePullSecrets} compact={compact} />)}
         {summary.units.length > visibleUnits.length && <div className="text-right text-xs text-theme-text-tertiary">+{summary.units.length - visibleUnits.length} more executable {summary.units.length - visibleUnits.length === 1 ? 'template' : 'templates'}</div>}
         {summary.externalTemplates.length > 0 && <DefinitionFact label="Uses" value={summary.externalTemplates.join(', ')} mono />}
-        {!compact && (
+        {showSettings && (
           <>
             <DefinitionFact label="Retries" value={summary.retry} />
+            {summary.podFailureRules && <DefinitionRules label="Pod failure rules" rules={summary.podFailureRules} note={summary.podFailureNote} />}
+            {summary.successRules && <DefinitionRules label="Success rules" rules={summary.successRules} note={JOB_SUCCESS_RULES_NOTE} />}
             {summary.deadline && <DefinitionFact label="Deadline" value={summary.deadline} />}
             {summary.parallelism && <DefinitionFact label="Parallelism" value={summary.parallelism} />}
             <DefinitionFact label="Service account" value={summary.serviceAccount} mono />
@@ -882,6 +892,18 @@ function DefinitionFact({ label, value, mono = false, onClick, tooltip, hint = f
   )
 }
 
+function DefinitionRules({ label, rules, note }: { label: string; rules: string[]; note?: string }) {
+  return (
+    <div className="text-sm">
+      <div className="text-theme-text-tertiary">{label}</div>
+      <ul className="mt-1 list-disc space-y-1 pl-4 text-theme-text-primary [overflow-wrap:anywhere]">
+        {rules.map((rule, index) => <li key={index}>{rule}</li>)}
+      </ul>
+      {note && <p className="mt-1 text-xs text-theme-text-tertiary">{note}</p>}
+    </div>
+  )
+}
+
 interface WorkflowParameter {
   name: string
   value?: unknown
@@ -931,6 +953,11 @@ function parameterValue(parameter: WorkflowParameter): string {
 
 function RunDetailList({ run, resource, workflowExecution, scheduledParent, memberCollection }: { run: WorkloadRun; resource: any; workflowExecution: WorkflowExecutionModel | null; scheduledParent: boolean; memberCollection: boolean }) {
   const isWorkflowRun = run.kind === 'workflows' || !!workflowExecution
+  // A JobSet recreates members under the same name, so the fetched Job can be a
+  // different attempt than this run.
+  const status = run.jobset ? undefined : resource?.status
+  const completedIndexes = formatJobIndexes(status?.completedIndexes, resource?.spec?.completions)
+  const failedIndexes = formatJobIndexes(status?.failedIndexes, resource?.spec?.completions)
   const advancedRows: Array<[string, string]> = [
     ...(run.jobset?.jobIndex ? [['Job index', formatIndexedCount(run.jobset?.jobIndex, run.jobset?.replicatedJobReplicas)]] as Array<[string, string]> : []),
     ...(run.jobset?.globalIndex ? [['Global index', formatIndexedCount(run.jobset?.globalIndex, run.jobset?.globalReplicas)]] as Array<[string, string]> : []),
@@ -952,13 +979,15 @@ function RunDetailList({ run, resource, workflowExecution, scheduledParent, memb
       ['Cron scheduled', formatTimeAgo(run.scheduledAt)],
       ['Start delay', formatScheduleDelay(run) || '-'],
     ] as Array<[string, string]> : []),
-    ['Parallelism', run.parallelism ? String(run.parallelism) : '-'],
+    ['Parallelism', String((isWorkflowRun || run.jobset ? undefined : resource?.spec?.parallelism) ?? run.parallelism ?? '-')],
     ['Pods', podBreakdown(run, workflowExecution) || '-'],
     ...(isWorkflowRun ? [
       ['Execution nodes', executionNodeBreakdown(workflowExecution) || '-'],
       ...(workflowExecution?.resourcesDuration ? [['Resource duration', formatResourceDuration(workflowExecution.resourcesDuration)]] as Array<[string, string]> : []),
     ] as Array<[string, string]> : [
-      ['Retry limit', jobRetryLimitValue(resource)],
+      ['Backoff limit', resource ? formatJobBackoffLimit(resource.spec) : '-'],
+      ...(completedIndexes ? [['Completed indexes', completedIndexes]] as Array<[string, string]> : []),
+      ...(failedIndexes ? [['Failed indexes', failedIndexes]] as Array<[string, string]> : []),
     ] as Array<[string, string]>),
   ]
   return (
@@ -1180,7 +1209,7 @@ function RunContext({ run, resource, definitionResource, workflowExecution, curr
               {definitionDiffers ? 'Execution differs from current definition' : 'Execution captured for this run'}
             </span>
           </div>
-          <ExecutionDefinitionDetails summary={runDefinition} namespace={run.namespace} compact />
+          <ExecutionDefinitionDetails summary={runDefinition} namespace={run.namespace} compact showSettings={definitionDiffers} />
         </div>
       )}
     </div>
@@ -1540,12 +1569,6 @@ function workCount(run: WorkloadRun): string {
   }
   if (run.desired) return `${run.succeeded ?? 0}/${run.desired} completions`
   return 'work unknown'
-}
-
-function jobRetryLimitValue(resource: any): string {
-  const limit = resource?.spec?.backoffLimit
-  const n = Number(limit ?? 6)
-  return `${n} ${n === 1 ? 'retry' : 'retries'}`
 }
 
 function podBreakdown(run: WorkloadRun, workflowExecution?: WorkflowExecutionModel | null): string | null {

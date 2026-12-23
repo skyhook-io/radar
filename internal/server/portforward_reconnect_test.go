@@ -723,9 +723,9 @@ func TestPortForwardRealSPDYReleasesLocalPortOnReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewForConfig: %v", err)
 	}
-	localPort, err := findFreePort()
+	localPort, err := findLocalPort(0, "127.0.0.1")
 	if err != nil {
-		t.Fatalf("findFreePort: %v", err)
+		t.Fatalf("findLocalPort: %v", err)
 	}
 
 	m := newPortForwardManager()
@@ -1196,9 +1196,9 @@ func TestPortForwardRealSPDYEndsWhenThePodKeepsRefusingTheConnection(t *testing.
 	if err != nil {
 		t.Fatalf("NewForConfig: %v", err)
 	}
-	localPort, err := findFreePort()
+	localPort, err := findLocalPort(0, "127.0.0.1")
 	if err != nil {
-		t.Fatalf("findFreePort: %v", err)
+		t.Fatalf("findLocalPort: %v", err)
 	}
 
 	m := newPortForwardManager()

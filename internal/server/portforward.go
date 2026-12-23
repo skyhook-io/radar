@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +47,7 @@ type PortForwardSession struct {
 	ListenAddress string    `json:"listenAddress"`         // "127.0.0.1" or "0.0.0.0"
 	ServiceName   string    `json:"serviceName,omitempty"` // If forwarding to a service
 	ServicePort   int       `json:"servicePort,omitempty"` // Original service port the user picked, when service-resolved (PodPort holds the resolved container port)
-	Scheme        string    `json:"scheme,omitempty"`      // "https", "http", or "" if unknown
+	Scheme        string    `json:"scheme,omitempty"`      // "https", "http", "tcp" (known not HTTP), or "" if unknown
 	StartedAt     time.Time `json:"startedAt"`
 	Status        string    `json:"status"` // "starting", "running", "reconnecting", "stopped", "error"
 	Error         string    `json:"error,omitempty"`
@@ -134,6 +136,33 @@ func (m *PortForwardManager) listForAdmission(admissionID string) []*PortForward
 		}
 	}
 	return sessions
+}
+
+// holdsLocalPort reports whether a live forward owns the local port,
+// including one that is starting or reconnecting and has not bound it yet.
+func (m *PortForwardManager) holdsLocalPort(port int) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, session := range m.sessions {
+		if session.LocalPort == port && (session.Status == "starting" || session.Status == "running" || session.Status == "reconnecting") {
+			return true
+		}
+	}
+	return false
+}
+
+// autoLocalPort picks the local port for a forward that did not ask for one:
+// the remote port when free (see findLocalPort), otherwise an ephemeral one.
+// A forward binds only after its Kubernetes connection is set up, so a port
+// another forward has chosen can still look free to the probe.
+func (m *PortForwardManager) autoLocalPort(remotePort int, listenAddr string) (int, error) {
+	if m.holdsLocalPort(remotePort) {
+		remotePort = 0
+	}
+	return findLocalPort(remotePort, listenAddr)
 }
 
 func (m *PortForwardManager) stopForAdmission(sessionID, admissionID string) bool {
@@ -330,21 +359,25 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 		podUID = uid
 	}
 
-	// Find available local port if not specified
+	listenAddr, err := normalizePortForwardAddress(req.ListenAddress)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// If no local port was requested, mirror kubectl port-forward and use the
+	// remote port the user picked when it is available on this machine. This
+	// keeps the common case (for example 9898 -> 9898) from needing an edit
+	// after the forward starts. Fall back to an ephemeral port when the local
+	// port is already taken or cannot be bound.
 	localPort := req.LocalPort
 	if localPort == 0 {
-		port, err := findFreePort()
+		port, err := s.portForwards.autoLocalPort(req.PodPort, listenAddr)
 		if err != nil {
 			s.writeError(w, http.StatusInternalServerError, "Failed to find free port")
 			return
 		}
 		localPort = port
-	}
-
-	listenAddr, err := normalizePortForwardAddress(req.ListenAddress)
-	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error())
-		return
 	}
 
 	admission, ok := k8s.AdmissionFrom(r.Context())
@@ -962,8 +995,7 @@ func (b *pfTailBuffer) LastLine() string {
 
 // findPodForService resolves a service port to a backing pod and the container target port.
 // It returns the pod name, the resolved container port to forward to, and the
-// inferred URL scheme ("https"/"http"/"") guessed from the matching service
-// port's appProtocol/name/number.
+// inferred scheme (see servicePortScheme).
 // This follows the same resolution logic as kubectl port-forward:
 //   - Headless services (ClusterIP=None): use the service port directly
 //   - Integer targetPort: use the targetPort value (defaults to service port if unset)
@@ -982,22 +1014,21 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 		return nil, 0, "", fmt.Errorf("failed to get service: %w", err)
 	}
 
+	return findPodForServicePort(ctx, client, svc, servicePort)
+}
+
+// findPodForServicePort is findPodForService for a Service already read.
+func findPodForServicePort(ctx context.Context, client kubernetes.Interface, svc *corev1.Service, servicePort int) (*corev1.Pod, int, string, error) {
 	if len(svc.Spec.Selector) == 0 {
 		return nil, 0, "", permanentServiceError{fmt.Errorf("service has no selector")}
 	}
 
 	// Find the matching service port entry
 	var servicePortSpec corev1.ServicePort
-	var scheme string
 	found := false
 	for _, port := range svc.Spec.Ports {
 		if int(port.Port) == servicePort {
 			servicePortSpec = port
-			appProto := ""
-			if port.AppProtocol != nil {
-				appProto = *port.AppProtocol
-			}
-			scheme = k8score.InferPortScheme(port.Name, appProto, port.Port)
 			found = true
 			break
 		}
@@ -1007,7 +1038,7 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 	}
 
 	// Find pods matching selector
-	pods, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
+	pods, err := client.CoreV1().Pods(svc.Namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.Set(svc.Spec.Selector).String(),
 	})
 	if err != nil {
@@ -1017,6 +1048,8 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 	if len(pods.Items) == 0 {
 		return nil, 0, "", fmt.Errorf("no pods found matching selector")
 	}
+
+	scheme := servicePortScheme(svc, servicePortSpec, pods.Items)
 
 	// Headless services (ClusterIP=None) skip targetPort resolution (matches kubectl behavior)
 	if svc.Spec.ClusterIP == corev1.ClusterIPNone {
@@ -1046,8 +1079,60 @@ func findPodForService(ctx context.Context, client kubernetes.Interface, namespa
 	return nil, 0, "", fmt.Errorf("no running pod found (pods being deleted are skipped)")
 }
 
+// servicePortScheme infers a scheme from the Service port and the container port
+// the tunnel reaches, names before numbers. A container port named exactly http
+// or https comes before the Service port's name, because the tunnel bypasses any
+// TLS terminated in front of the Service. An appProtocol that names a protocol
+// describes the pod, so it stands.
+func servicePortScheme(svc *corev1.Service, port corev1.ServicePort, pods []corev1.Pod) string {
+	appProtocol := ""
+	if port.AppProtocol != nil {
+		appProtocol = *port.AppProtocol
+	}
+	if port.Name == "grpc-web" { // serves browsers, even in front of a container port named grpc
+		return k8score.InferPortScheme(port.Name, appProtocol, port.Port)
+	}
+	scheme := k8score.InferPortScheme(port.Name, appProtocol, 0)
+	if svc.Spec.ClusterIP == corev1.ClusterIPNone {
+		port.TargetPort = intstr.FromInt32(port.Port)
+	}
+	for _, pod := range pfpkg.ServingPods(pods) {
+		target, ok := k8score.ResolveServiceTargetPort(port, pod.Spec.Containers)
+		if !ok {
+			continue
+		}
+		name := port.TargetPort.StrVal
+		if name == "" {
+			name = containerPortName(pod, target)
+		}
+		if (name == "http" || name == "https") && k8score.InferPortScheme("", appProtocol, 0) == "" {
+			return name
+		}
+		return cmp.Or(
+			scheme,
+			k8score.InferPortScheme(name, "", 0),
+			k8score.InferPortScheme("", "", port.Port),
+			k8score.InferPortScheme("", "", int32(target)),
+		)
+	}
+	return scheme
+}
+
+// containerPortName reads TCP ports only: the tunnel is TCP, and a UDP port can
+// share its number, as http3 does with https.
+func containerPortName(pod *corev1.Pod, port int) string {
+	for _, container := range pod.Spec.Containers {
+		for _, p := range container.Ports {
+			if int(p.ContainerPort) == port && (p.Protocol == "" || p.Protocol == corev1.ProtocolTCP) {
+				return p.Name
+			}
+		}
+	}
+	return ""
+}
+
 // validatePodPort checks if the pod actually exposes the requested port and
-// returns the URL scheme inferred from the matching container port.
+// returns the scheme inferred from the matching container port.
 // Uses the caller-supplied impersonated client so the pod read is subject
 // to the user's K8s RBAC.
 func validatePodPort(ctx context.Context, client kubernetes.Interface, namespace, podName string, port int) (string, types.UID, error) {
@@ -1083,7 +1168,7 @@ func validatePodPort(ctx context.Context, client kubernetes.Interface, namespace
 }
 
 // podPortScheme finds the container port matching `port` and returns the
-// inferred URL scheme. Second return is false if no container exposes the port.
+// inferred scheme. Second return is false if no container exposes the port.
 // ContainerPort has no AppProtocol field (unlike ServicePort), so we infer
 // from name + number only.
 func podPortScheme(pod *corev1.Pod, port int) (string, bool) {
@@ -1097,13 +1182,15 @@ func podPortScheme(pod *corev1.Pod, port int) (string, bool) {
 	return "", false
 }
 
-func findFreePort() (int, error) {
-	addr, err := net.ResolveTCPAddr("tcp", "localhost:0")
-	if err != nil {
-		return 0, err
+// findLocalPort returns preferred when nothing on this machine holds it and an
+// ephemeral port otherwise. The probe listeners are closed before returning so
+// the forwarder can bind the selected port itself.
+func findLocalPort(preferred int, listenAddr string) (int, error) {
+	if preferred > 0 && preferred <= 65535 && localPortFree(preferred, listenAddr) {
+		return preferred, nil
 	}
 
-	l, err := net.ListenTCP("tcp", addr)
+	l, err := net.Listen("tcp", net.JoinHostPort(listenAddr, "0"))
 	if err != nil {
 		return 0, err
 	}
@@ -1112,13 +1199,36 @@ func findFreePort() (int, error) {
 	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
+// localPortFree reports whether port can be bound on listenAddr and is not
+// held on another local address. A bind on 127.0.0.1 succeeds even while a
+// process (a Docker-published port, a dev server on ::1) listens on the
+// wildcard or on ::1, and that process would then answer some connections to
+// localhost:<port>. A machine without IPv6 loopback skips the ::1 check.
+func localPortFree(port int, listenAddr string) bool {
+	for _, addr := range []string{listenAddr, "127.0.0.1", "0.0.0.0", "::1"} {
+		if !canListen(addr, port) && (addr != "::1" || canListen(addr, 0)) {
+			return false
+		}
+	}
+	return true
+}
+
+func canListen(addr string, port int) bool {
+	l, err := net.Listen("tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	_ = l.Close()
+	return true
+}
+
 // AvailablePort represents a port that can be forwarded
 type AvailablePort struct {
 	Port          int    `json:"port"`
 	Protocol      string `json:"protocol"`
 	ContainerName string `json:"containerName"`
 	Name          string `json:"name,omitempty"`   // Named port
-	Scheme        string `json:"scheme,omitempty"` // "https", "http", or "" if unknown
+	Scheme        string `json:"scheme,omitempty"` // "https", "http", "tcp" (known not HTTP), or "" if unknown
 }
 
 // AvailablePortsResponse is the response for the available ports endpoint

@@ -1,5 +1,7 @@
 package issues
 
+import aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+
 // issueToActivation projects an Issue into the top-level CEL bindings
 // declared by internal/filter.envIssue. Time is exposed as a unix-second
 // integer so the agent can compare with `last_seen > 1700000000` or
@@ -33,12 +35,13 @@ func issueToActivation(i Issue) map[string]any {
 		// `ns` rather than `namespace` — `namespace` is a CEL reserved
 		// identifier and bare references fail at parse time. See
 		// internal/filter.envIssue for the rationale.
-		"ns":                 i.Namespace,
-		"name":               i.Name,
-		"reason":             i.Reason,
-		"message":            i.Message,
-		"cause":              i.Cause,
-		"action":             i.Action,
+		"ns":     i.Namespace,
+		"name":   i.Name,
+		"reason": i.Reason,
+		// A filter that could see a secret could be used to guess it.
+		"message":            aicontext.RedactKnownSecrets(i.Message),
+		"cause":              aicontext.RedactKnownSecrets(i.Cause),
+		"action":             aicontext.RedactKnownSecrets(i.Action),
 		"remediation_kind":   i.RemediationKind,
 		"remediation_target": i.RemediationTarget,
 		"count":              int64(i.Count),

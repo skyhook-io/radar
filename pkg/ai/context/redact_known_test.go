@@ -49,14 +49,14 @@ func TestRedactKnownSecrets(t *testing.T) {
 	if RedactKnownSecrets(long64) != long64 || RedactSecrets(long64) != "[REDACTED]" {
 		t.Errorf("long key body line: known %q, secrets %q", RedactKnownSecrets(long64), RedactSecrets(long64))
 	}
-	// RedactSecrets hides the long runs that RedactKnownSecrets keeps.
-	for _, in := range []string{
-		"GET /api/v1/namespaces/production/deployments/checkout/pods",
-		"request_id=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-	} {
-		if got := RedactSecrets(in); !strings.Contains(got, "[REDACTED]") {
-			t.Errorf("RedactSecrets(%q) = %q, want a redaction", in, got)
-		}
+	// RedactSecrets hides the long runs that RedactKnownSecrets keeps, but not a
+	// path: an agent greps for those.
+	if got := RedactSecrets("request_id=" + strings.Repeat("0123456789abcdef", 4)); !strings.Contains(got, "[REDACTED]") {
+		t.Errorf("RedactSecrets kept a long run: %q", got)
+	}
+	path := "GET /api/v1/namespaces/production/deployments/checkout/pods"
+	if got := RedactSecrets(path); got != path {
+		t.Errorf("RedactSecrets(%q) = %q", path, got)
 	}
 	// The catch-all still runs in RedactSecrets.
 	long := strings.Repeat("Ab1+", 15)

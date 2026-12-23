@@ -88,6 +88,12 @@ read:
     - groups: ["rbac.authorization.k8s.io"]
       resources: ["clusterroles", "clusterrolebindings"]
       verbs: [list]
+    # Issuer warnings before a certificate renewal
+    # (internal/resourceactions/certificate_renew.go).
+    - groups: ["cert-manager.io"]
+      resources: ["clusterissuers"]
+      verbs: [get]
+      collection: certManager
     # API server /metrics for upgrade checks (internal/upgrade/collectors_live.go:112).
     - nonResourceURLs: ["/metrics"]
       verbs: [get]
@@ -197,6 +203,16 @@ read:
       resources: ["rayclusters"]
       verbs: [get]
       collection: kuberay
+    # Issuer and shared-Secret warnings before a certificate renewal
+    # (internal/resourceactions/certificate_renew.go).
+    - groups: ["cert-manager.io"]
+      resources: ["issuers"]
+      verbs: [get]
+      collection: certManager
+    - groups: ["cert-manager.io"]
+      resources: ["certificates"]
+      verbs: [list]
+      collection: certManager
     # Kueue pending position (internal/kueuevisibility/position.go:217).
     - groups: ["visibility.kueue.x-k8s.io"]
       resources: ["localqueues/pendingworkloads"]
@@ -315,12 +331,34 @@ capabilities:
       resources: ["alerts"]
       verbs: [get, patch]
       collection: flux
+    # cert-manager Renew now, which reads the Certificate and updates its status
+    # (internal/resourceactions/certificate_renew.go).
+    - groups: ["cert-manager.io"]
+      resources: ["certificates"]
+      verbs: [get]
+      collection: certManager
+    - groups: ["cert-manager.io"]
+      resources: ["certificates/status"]
+      verbs: [update]
+      collection: certManager
     # Kueue Workload Stop and Resume, which read the Workload and patch
     # spec.active (internal/resourceactions/scalar.go:245).
     - groups: ["kueue.x-k8s.io"]
       resources: ["workloads"]
       verbs: [get, patch]
       collection: kueue
+    # KEDA pause and resume, which read the scaler and patch its pause
+    # annotations (internal/resourceactions/keda_pause.go).
+    - groups: ["keda.sh"]
+      resources: ["scaledobjects", "scaledjobs"]
+      verbs: [get, patch]
+      collection: keda
+    # External Secrets Operator Sync now, which reads the object and patches its
+    # force-sync annotation (internal/resourceactions/external_secrets_sync.go).
+    - groups: ["external-secrets.io"]
+      resources: ["externalsecrets", "pushsecrets"]
+      verbs: [get, patch]
+      collection: externalSecrets
     # Velero Back up now, schedule pause/resume, delete backup
     # (internal/server/velero_backup_now.go:163, internal/server/velero_schedule_pause.go,
     # internal/server/velero_delete.go:160).
@@ -381,7 +419,7 @@ capabilities:
   # Terminals, MCP exec_pod and the file browser go through pods/exec:
   # WebSocket first (get), SPDY fallback (create) (pkg/k8score/exec.go:49,
   # pkg/remotecommand/remotecommand.go:17,21, internal/server/copy.go:81).
-  # Pod debug containers (pkg/k8score/ephemeral.go:95). CNPG sessions and
+  # Pod debug containers (pkg/k8score/ephemeral.go:116). CNPG sessions and
   # backend signals (internal/cnpg/sessions.go:49). Radar sends no attach
   # requests, and port-forward stays off.
   shell:
@@ -474,7 +512,7 @@ collections:
   gatewayApi: ["gateway.networking.k8s.io", "gateway.networking.x-k8s.io"]
   gcpMonitoring: ["monitoring.googleapis.com"]
   grafana: ["monitoring.grafana.com", "tempo.grafana.com", "loki.grafana.com", "grafana.integreatly.org"]
-  inferenceGateway: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai"]
+  inferenceGateway: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai", "agentgateway.dev", "kubeai.org"]
   istio: ["networking.istio.io", "security.istio.io"]
   jobset: ["jobset.x-k8s.io"]
   k3sHelm: ["helm.cattle.io"]
@@ -533,6 +571,9 @@ collections:
 # role reads "*" (Trivy). A kind in neither list is outside the ceiling. Each
 # group renders when its collection (collections, above) is on.
 credentialKinds:
+  agentgateway.dev:
+    credential: ["agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"]
+    other: []
   api.kagent.dev:
     credential: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
     other: ["agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"]

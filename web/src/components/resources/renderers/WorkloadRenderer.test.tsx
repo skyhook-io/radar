@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CapabilitiesProvider } from '../../../contexts/CapabilitiesContext'
 import { WorkloadRenderer } from './WorkloadRenderer'
+import type { ResourceRef } from '../../../types'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -20,6 +21,10 @@ const deployment = {
   metadata: { namespace: 'shop', name: 'api', uid: 'dep-1' },
   spec: { replicas: 2 },
   status: { replicas: 2, readyReplicas: 2, availableReplicas: 2, updatedReplicas: 2 },
+}
+
+function Search() {
+  return <output>{useLocation().search}</output>
 }
 
 const writes = (deployments: boolean) => ({ deployments, daemonSets: false, statefulSets: false, rollouts: false })
@@ -40,7 +45,7 @@ afterEach(async () => {
   onlineManager.setOnline(wasOnline)
 })
 
-async function render(canPatchInNamespace: boolean, reason?: 'radar_ceiling' | 'user_denied') {
+async function render(canPatchInNamespace: boolean, reason?: 'radar_ceiling' | 'user_denied', scaleBlockedBy?: ResourceRef[]) {
   const refusal = reason && {
     reasons: { 'workloadWrites.deployments': reason },
     needs: reason === 'radar_ceiling' ? { 'workloadWrites.deployments': { capabilities: ['operate'], namespace: 'shop' } } : undefined,
@@ -52,7 +57,8 @@ async function render(canPatchInNamespace: boolean, reason?: 'radar_ceiling' | '
       <QueryClientProvider client={client}>
         <CapabilitiesProvider>
           <MemoryRouter>
-            <WorkloadRenderer kind="deployments" data={deployment} />
+            <WorkloadRenderer kind="deployments" data={deployment} scaleBlockedBy={scaleBlockedBy} />
+            <Search />
           </MemoryRouter>
         </CapabilitiesProvider>
       </QueryClientProvider>,
@@ -85,4 +91,21 @@ describe('WorkloadRenderer Scale', () => {
     expect(scaleButton()?.disabled).toBe(true)
     expect(scaleButton()?.getAttribute('aria-label')).toBe("Can't scale: Not enabled for Radar on this cluster: needs operate in shop.")
   })
+})
+
+it('links View Pods to the workload and its namespace', async () => {
+  await render(false)
+  await act(async () => [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('View Pods'))!.click())
+  const params = new URLSearchParams(host.querySelector('output')!.textContent!)
+  expect(Object.fromEntries(params)).toEqual({ ownerGroup: 'apps', ownerKind: 'Deployment', ownerName: 'api', ownerNamespace: 'shop', namespace: 'shop' })
+})
+
+it('keeps reading the HPA, whose stabilization wait can end without a change event', async () => {
+  const queryKey = ['resource', 'horizontalpodautoscalers', 'shop', 'api', 'autoscaling']
+  await render(true, undefined, [{ kind: 'HorizontalPodAutoscaler', group: 'autoscaling', namespace: 'shop', name: 'api' }])
+  const query = client.getQueryCache().find({ queryKey })!
+  const interval = query.observers[0].options.refetchInterval as (q: typeof query) => number | undefined
+  expect(interval(query)).toBeUndefined()
+  await act(async () => { client.setQueryData(queryKey, { resource: {} }) })
+  expect(interval(query)).toBe(15_000)
 })

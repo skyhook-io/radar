@@ -219,3 +219,29 @@ func TestCachedClusterUIDIdentity_NilClientNotNegativelyCached(t *testing.T) {
 		t.Errorf("a nil-client miss must not block the next real lookup, got %q", got)
 	}
 }
+
+func TestClusterUIDWithoutAClientIsEmpty(t *testing.T) {
+	if got := ClusterUID(context.Background()); got != "" {
+		t.Errorf("ClusterUID with no client = %q, want empty", got)
+	}
+}
+
+// The UID lives on the connection: a new connection under the same context
+// name asks its own cluster instead of reusing the old answer.
+func TestConnectionClusterUIDIsPerConnection(t *testing.T) {
+	ctx := context.Background()
+	firstClient := fake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID("first-uid")}})
+	secondClient := fake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID("second-uid")}})
+	first := &Connection{contextName: "prod"}
+	second := &Connection{contextName: "prod"}
+	if got := first.readClusterUID(ctx, firstClient); got != "first-uid" {
+		t.Fatalf("first connection = %q", got)
+	}
+	// Remembered: a later read on the same connection doesn't ask again.
+	if got := first.readClusterUID(ctx, secondClient); got != "first-uid" {
+		t.Fatalf("first connection re-read = %q, want the remembered UID", got)
+	}
+	if got := second.readClusterUID(ctx, secondClient); got != "second-uid" {
+		t.Fatalf("second connection = %q, want its own cluster's UID", got)
+	}
+}

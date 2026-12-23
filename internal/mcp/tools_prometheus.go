@@ -20,6 +20,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/internal/prometheus"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -831,7 +832,7 @@ func promHTTPError(err error, noun, value string) error {
 	if !errors.As(err, &httpErr) {
 		return nil
 	}
-	body := strings.TrimSpace(string(httpErr.Body))
+	body := aicontext.BeforeCut(strings.TrimSpace(string(httpErr.Body)), 1024)
 	if len(body) > 1024 {
 		body = strings.ToValidUTF8(body[:1024], "") + "…"
 	}

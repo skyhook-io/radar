@@ -4,12 +4,11 @@ import type { BadgeSeverity } from '../ui/Badge'
 import type { StatusBadge } from './resource-utils'
 import type { KueueAdmissionState } from '../../types/scheduling'
 import { healthColors } from './resource-utils'
+import { isConditionStale as isKueueConditionStale } from '../../utils/condition-generation'
 
 const failedFinishedReasons = new Set(['Failed', 'FailedToStart', 'OutOfSync', 'OwnerNotFound'])
 
-export function isKueueConditionStale(condition: { observedGeneration?: number } | undefined, generation?: number): boolean {
-  return !!condition?.observedGeneration && !!generation && condition.observedGeneration < generation
-}
+export { isKueueConditionStale }
 
 export function isKueueWorkloadFailureReason(reason: string): boolean {
   return failedFinishedReasons.has(reason)

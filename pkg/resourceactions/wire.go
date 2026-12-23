@@ -434,6 +434,12 @@ type ScaleParams struct {
 	Replicas int32 `json:"replicas"`
 }
 
+// KEDAPauseParams are the closed parameters for pausing a ScaledObject. Nil
+// Replicas holds no fixed count and clears one already set.
+type KEDAPauseParams struct {
+	Replicas *int32 `json:"replicas,omitempty"`
+}
+
 // DrainParams are the closed parameters for Node drain. Omitted fields are
 // false, the same defaults as the drain plan.
 type DrainParams struct {

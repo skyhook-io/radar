@@ -85,7 +85,7 @@ func stopPodLogStreams(active *sync.Map, cursors map[string]*podlogs.StreamCurso
 	})
 	for key := range cursors {
 		if strings.HasPrefix(key, podName+"/") {
-			delete(cursors, key)
+			podlogs.RetireCursor(cursors, key)
 		}
 	}
 }
@@ -248,10 +248,23 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If no container specified, get the first one
-	if container == "" {
-		if pod := cachedPod(ctx, namespace, podName); pod != nil && len(pod.Spec.Containers) > 0 {
+	// Capture the cached pod UID when opening the stream so EOF does not attribute
+	// restart history from a recreated pod of the same name to this stream.
+	var initialPodUID types.UID
+	connectedPayload := map[string]any{
+		"pod":       podName,
+		"namespace": namespace,
+		"container": container,
+	}
+	if pod := cachedPod(ctx, namespace, podName); pod != nil {
+		initialPodUID = pod.UID
+		// If no container specified, get the first one
+		if container == "" && len(pod.Spec.Containers) > 0 {
 			container = pod.Spec.Containers[0].Name
+			connectedPayload["container"] = container
+		}
+		if hadEarlier, _ := podlogs.EarlierRun(pod, container); hadEarlier {
+			connectedPayload["hasPreviousRun"] = true
 		}
 	}
 
@@ -260,11 +273,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 	// blocking apiserver call that can stall (and a buffering OIDC/ALB proxy in
 	// front of Radar holds back unflushed bytes); flushing first means the
 	// browser EventSource opens immediately instead of pending with 0 bytes.
-	sendSSEEvent(w, flusher, "connected", map[string]any{
-		"pod":       podName,
-		"namespace": namespace,
-		"container": container,
-	})
+	sendSSEEvent(w, flusher, "connected", connectedPayload)
 
 	// A container that has not started has no logs yet, but often will soon
 	// (ContainerCreating, an image still pulling). The stream waits for it and
@@ -305,6 +314,11 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 				Follow:       true,
 			})
 			if err == nil {
+				if initialPodUID == "" {
+					if p := cachedPod(ctx, namespace, podName); p != nil {
+						initialPodUID = p.UID
+					}
+				}
 				break
 			}
 			if follow.endIfRetired(w, flusher) || ctx.Err() != nil {
@@ -344,6 +358,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 
 	// Stream logs line by line
 	reader := bufio.NewReader(stream)
+	var redactor podlogs.Redactor
 	for {
 		select {
 		case <-ctx.Done():
@@ -359,7 +374,9 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 			if followErr := k8score.LogFollowError(line); followErr != nil {
 				// Coded like the snapshot answer, so the viewer shows it as an
 				// answer about the pod rather than a Radar failure.
-				sendSSEEvent(w, flusher, "error", map[string]string{"error": followErr.Error(), "error_code": "logs_unavailable"})
+				errPayload := map[string]any{"error": followErr.Error(), "error_code": "logs_unavailable"}
+				attachPodRestartState(ctx, namespace, podName, container, initialPodUID, errPayload)
+				sendSSEEvent(w, flusher, "error", errPayload)
 				return
 			}
 
@@ -371,7 +388,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 
 				sendSSEEvent(w, flusher, "log", map[string]string{
 					"timestamp": timestamp,
-					"content":   content,
+					"content":   redactor.Line(content),
 					"container": container,
 				})
 			}
@@ -381,7 +398,9 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 				}
 				if err == io.EOF {
 					// Stream ended (pod terminated or container finished)
-					sendSSEEvent(w, flusher, "end", map[string]string{"reason": "stream ended"})
+					endPayload := map[string]any{"reason": "stream ended"}
+					attachPodRestartState(ctx, namespace, podName, container, initialPodUID, endPayload)
+					sendSSEEvent(w, flusher, "end", endPayload)
 					return
 				}
 				// Check if context was cancelled
@@ -402,6 +421,20 @@ var containerStartPollInterval = 2 * time.Second
 // waitingKeepaliveInterval bounds how long a waiting pod log stream stays
 // silent, well under common proxy idle timeouts.
 var waitingKeepaliveInterval = 15 * time.Second
+
+func attachPodRestartState(ctx context.Context, namespace, podName, container string, initialPodUID types.UID, payload map[string]any) {
+	pod := cachedPod(ctx, namespace, podName)
+	if pod == nil {
+		return
+	}
+	if initialPodUID != "" && pod.UID != initialPodUID {
+		payload["podReplaced"] = true
+		return
+	}
+	if hadEarlier, _ := podlogs.EarlierRun(pod, container); hadEarlier {
+		payload["hasPreviousRun"] = true
+	}
+}
 
 func cachedPod(ctx context.Context, namespace, name string) *corev1.Pod {
 	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
@@ -442,7 +475,7 @@ func (s *Server) fetchContainerLogs(ctx context.Context, client kubernetes.Inter
 		return "", k8score.ErrLogsUnavailable
 	}
 
-	return string(content), nil
+	return podlogs.RedactLog(string(content)), nil
 }
 
 // sendSSEEvent sends an SSE event

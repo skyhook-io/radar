@@ -77,6 +77,9 @@ func curlServiceResult(result servicehttp.Response) (*mcp.CallToolResult, any, e
 	result.Headers = headers
 	// Keep the UI's larger response preview while bounding agent context like exec.
 	buf := &cappedBuffer{limit: execOutputCap}
+	if result.Truncated { // its end may be half a secret
+		result.Body = redactStart(result.Body, cutContext)
+	}
 	_, _ = buf.Write([]byte(result.Body))
 	output := map[string]any{}
 	addTruncation(output, "body", buf)

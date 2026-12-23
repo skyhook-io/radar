@@ -859,7 +859,15 @@ func TestResourceIssuesReportAKueueQueueCheckTheCallerCannotMake(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	perms.SetCanI("list", cqGVR.Group, cqGVR.Resource, "", false)
 	perms.SetCanI("get", cqGVR.Group, cqGVR.Resource, "", false)
+	perms.SetCanI("get", wlGVR.Group, wlGVR.Resource, "team", false)
+	perms.SetCanI("list", wlGVR.Group, wlGVR.Resource, "team", false)
 	s.seedUserPerms("pg-user", nil, perms)
+	// Without Workload RBAC, the Workload issues drawer is forbidden.
+	if denied := resourceIssuesRequest(t, s, "/api/issues/resource/Workload/team/w?coverage=1&group=kueue.x-k8s.io"); denied.Code != http.StatusForbidden {
+		t.Fatalf("Workload issues without workloads RBAC: status=%d body=%s, want 403", denied.Code, denied.Body.String())
+	}
+	perms.SetCanI("get", wlGVR.Group, wlGVR.Resource, "team", true)
+	perms.SetCanI("list", wlGVR.Group, wlGVR.Resource, "team", true)
 	for _, path := range []string{
 		"/api/issues/resource/LocalQueue/team/q?coverage=1&group=kueue.x-k8s.io",
 		"/api/issues/resource/Workload/team/w?coverage=1&group=kueue.x-k8s.io",

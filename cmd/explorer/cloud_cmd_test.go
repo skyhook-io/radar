@@ -252,6 +252,7 @@ func TestNormalizeHubOrigin(t *testing.T) {
 		{raw: "http://127.0.0.2:9091", want: "http://127.0.0.2:9091"},
 		{raw: "http://[::1]:9091", want: "http://[::1]:9091"},
 		{raw: "https://[::1]:8443/", want: "https://[::1]:8443"},
+		{raw: "https://example.com/hub/", want: "https://example.com/hub"},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
 			got, err := normalizeHubOrigin(tc.raw)
@@ -264,7 +265,7 @@ func TestNormalizeHubOrigin(t *testing.T) {
 
 func TestNormalizeHubOriginRejectsNonOrigins(t *testing.T) {
 	for _, raw := range []string{
-		"", "hub.example", "ftp://hub.example", "https://", "https://hub.example/api",
+		"", "hub.example", "ftp://hub.example", "https://", "https://hub.example/api", "https://hub.example/hub/../other",
 		"https://hub.example?org=acme", "https://hub.example#fragment",
 		"https://user:password@hub.example", "https://hub.example:0", "https://hub.example:65536",
 		"http://hub.example", "http://10.0.0.1", "http://localhost.example",

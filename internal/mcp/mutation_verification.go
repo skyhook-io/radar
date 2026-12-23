@@ -132,10 +132,34 @@ func beforeAfterPreviewDiff(before, after *unstructured.Unstructured) map[string
 	if len(differences) == 0 {
 		return nil
 	}
+	// A value alone does not tell that it is the one of DB_PASSWORD.
+	cleanBefore, cleanAfter := redactedCopy(before), redactedCopy(after)
+	for _, entry := range differences {
+		path := entry["path"].(string)
+		for side, obj := range map[string]*unstructured.Unstructured{"before": cleanBefore, "after": cleanAfter} {
+			if _, ok := entry[side]; !ok {
+				continue
+			}
+			if clean, ok := getJSONPointerValue(obj, path); ok {
+				entry[side] = previewValue(path, clean)
+			} else {
+				entry[side] = aicontext.HiddenValue
+			}
+		}
+	}
 	return map[string]any{
 		"mode":        "before_after",
 		"differences": differences,
 	}
+}
+
+func redactedCopy(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	if obj == nil {
+		return nil
+	}
+	clean := obj.DeepCopy()
+	aicontext.RedactObject(clean.Object)
+	return clean
 }
 
 func mutationPreviewObject(obj *unstructured.Unstructured) any {
@@ -246,7 +270,7 @@ func previewValue(path string, val any) any {
 	case string:
 		redacted := aicontext.RedactSecrets(v)
 		if isSensitivePreviewPath(path) && redacted == v {
-			return "[redacted]"
+			return aicontext.HiddenValue
 		}
 		if len(redacted) > 160 {
 			return redacted[:160] + "..."

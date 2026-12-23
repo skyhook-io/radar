@@ -15,8 +15,11 @@ All routes accept an optional `?range=10m|30m|1h|3h|6h|12h|24h|48h|7d|14d` query
 | Route | Required RBAC | Notes |
 |-------|---------------|-------|
 | `GET /api/prometheus/gpu/cluster` | `list pods` (all namespaces) + `list nodes` | Redacts Pod identity (`pod`, `attributionMismatch`, `distinctPodUids`, `coResidentPods`) on devices in namespaces where the caller lacks `get pods` or the cache is pinned away. Range `samples` contain only numeric device metrics. |
+| `GET /api/prometheus/gpu/cluster-summary` | `list pods` (all namespaces) + `list nodes` | Instant-only (HTTP `400` if `range`, `start`, or `end` is supplied; detected by HTTP `404` on older Radars). Projects cluster telemetry rows inside Radar into bounded `O(buckets)` keyed by `(product, sharing, migProfile, measurementUnit, computeMetricFamily)` where `measurementUnit` is `"mig_compute_instance"`, `"mig_slice"`, or `"physical_gpu"`. Returns `status`, `reason`, `schema`, `evaluatedAt`, `clusterScope`, `observedPhysicalDeviceCount` (distinct physical GPUs, omitted when non-available), `freshDevices`, `staleDevices`, `totalDevices`, `podAccessWithheldCount` (telemetry row counts including MIG instances/compute instances; callers must inspect `status` first), and `buckets[]`. |
 | `GET /api/prometheus/gpu/nodes/{name}` | `get nodes` | Same per-namespace Pod redaction as cluster scope. |
 | `GET /api/prometheus/gpu/workloads/{kind}/{namespace}/{name}` | `get <kind>` in `{namespace}` (+ `list pods` in `{namespace}` for controller kinds) | Accepts `Pod`, `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`, `Job`, `CronJob` (case-insensitive; canonical casing echoed in `target.kind`). Controller kinds resolve current owned Pods (capped at 500): `pods` reports the selected Pod count (including explicit `0`, populated before backend/scope checks), and `podsTotal` is emitted for any positive workload scope total (not only when capped). |
+
+The `/gpus` Devices and Workloads columns read `GET /api/gpus/telemetry`, which runs the cluster read under Radar's identity (memoized per connection for 30 seconds) and projects it per caller instead of applying this route's gate; see [gpus.md](gpus.md#api-contract-featurecapabilitiesgpuworkspace).
 
 AI clients read the Node and workload routes through MCP `get_resource` with `include=gpu`: the same handler serves it, so the body under `gpu` (an instant read, no `range`), its states and its gate are the route's own. `get_resource`'s own read gate applies first. MCP adds two things: a target that cannot be using a GPU is answered `no_gpu_requested` without querying (decided from the Pods the read would query, or the Node's GPU signals; the REST routes never return this state), and the device list is bounded with a summary over all devices. See [mcp.md](mcp.md).
 
@@ -34,7 +37,7 @@ Callers must inspect `status` before interpreting `devices` or device counts. Mi
 | `no_dcgm_series` | `200` | `none` | `reason`, `clusterScope` | Prometheus is reachable and passed cluster-scope checks, but the scoped presence probe found zero `DCGM_FI_*` series. |
 | `no_series_for_target` | `200` | `none` | `reason`, `clusterScope` | No usable curated measurements matched this target — either `DCGM_FI_*` series exist without matching curated metrics for this target, matching series were intentionally withheld (for example, `vgpu`-labeled series with ambiguous per-Pod vs whole-device provenance on a shared GPU without unattributed whole-device metrics, named directly in `reason`), or a workload controls zero current Pods (which short-circuits to `no_series_for_target` before probing DCGM). |
 
-HTTP `400` (`{"error": ...}`) is returned for unsupported workload kinds, and HTTP `409` when the Prometheus connection changes mid-request.
+HTTP `400` (`{"error": ...}`) is returned for unsupported workload kinds or range parameters (`range`, `start`, `end`) on `/api/prometheus/gpu/cluster-summary`, and HTTP `409` when the Prometheus connection changes mid-request.
 
 ## Dual-schema normalization & preference
 

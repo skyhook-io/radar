@@ -401,7 +401,7 @@ export async function executeReviewedActionWithRecovery<P extends Record<string,
   }
 }
 
-function invalidateQueriesForAction(queryClient: QueryClient, actionId: ResourceActionID, kind: string, target: ResourceActionTarget) {
+export function actionQueryKeys(actionId: ResourceActionID, kind: string, target: ResourceActionTarget): unknown[][] {
   const parsed = parseResourceActionId(actionId)
   const namespace = target.namespace ?? ''
   const name = target.name
@@ -421,9 +421,14 @@ function invalidateQueriesForAction(queryClient: QueryClient, actionId: Resource
           ['resources', kind],
           ['resource', kind, namespace, name],
           ...(parsed?.verb === 'rollback' ? [['workload-revisions', kind, namespace, name]] : []),
+          ...(parsed?.group === 'core' && parsed.kind === 'Node' ? [['gpus']] : []),
           ['topology'],
         ]
-  for (const queryKey of keys) queryClient.invalidateQueries({ queryKey })
+  return keys
+}
+
+function invalidateQueriesForAction(queryClient: QueryClient, actionId: ResourceActionID, kind: string, target: ResourceActionTarget) {
+  for (const queryKey of actionQueryKeys(actionId, kind, target)) queryClient.invalidateQueries({ queryKey })
 }
 
 const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; accepted?: { title: string; detail?: string } }> = {
@@ -433,8 +438,13 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
   'Deployment/resume': { applied: 'Rollout resumed', noop: 'Rollout already running' },
   rollback: { applied: 'Rollback initiated', noop: 'Already at selected revision' },
   'CronJob/trigger': { applied: 'CronJob triggered' },
+  'Certificate/renew': { applied: 'Renewal requested' },
   'CronJob/suspend': { applied: 'CronJob suspended', noop: 'CronJob already suspended' },
   'CronJob/resume': { applied: 'CronJob resumed', noop: 'CronJob already active' },
+  'ScaledObject/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'ScaledObject/resume': { applied: 'Resume requested', noop: 'Not paused' },
+  'ScaledJob/pause': { applied: 'Pause requested', noop: 'Already paused' },
+  'ScaledJob/resume': { applied: 'Resume requested', noop: 'Not paused' },
   'Workload/stop': { applied: 'Workload stopping', noop: 'Workload already inactive' },
   'Workload/resume': { applied: 'Workload reactivated', noop: 'Workload already active' },
   'Pod/evict': {
@@ -444,13 +454,26 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
       detail: 'Kubernetes accepted the eviction request. Termination and controller follow-up happen separately.',
     },
   },
+  sync: { applied: 'Sync requested' },
+  'Node/cordon': { applied: 'Node cordoned', noop: 'Node already cordoned' },
+  'Node/uncordon': { applied: 'Node uncordoned', noop: 'Node already schedulable' },
+  'Node/drain': {
+    applied: 'Node drained',
+    noop: 'Node already drained',
+    accepted: { title: 'Drain accepted', detail: "Pod deletion not yet confirmed. Check the node's pods." },
+  },
+}
+
+export function actionSuccessCopy(actionId: ResourceActionID) {
+  const parsed = parseResourceActionId(actionId)
+  return (
+    (parsed ? ACTION_SUCCESS_COPY[`${parsed.kind}/${parsed.verb}`] ?? ACTION_SUCCESS_COPY[parsed.verb] : undefined) ??
+    { applied: 'Action completed', noop: 'No change required' }
+  )
 }
 
 function reportActionSuccess(actionId: ResourceActionID, response: ResourceActionExecuteResponse, successMessage?: string) {
-  const parsed = parseResourceActionId(actionId)
-  const copy =
-    (parsed ? ACTION_SUCCESS_COPY[`${parsed.kind}/${parsed.verb}`] ?? ACTION_SUCCESS_COPY[parsed.verb] : undefined) ??
-    { applied: 'Action completed', noop: 'No change required' }
+  const copy = actionSuccessCopy(actionId)
   if (response.outcome === 'noop') showApiNotice(copy.noop ?? 'No change required', undefined, 'info')
   else if (response.outcome === 'accepted') showApiSuccess(copy.accepted?.title ?? 'Action accepted', copy.accepted?.detail)
   else showApiSuccess(successMessage ?? copy.applied)

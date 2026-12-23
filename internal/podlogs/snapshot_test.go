@@ -237,3 +237,25 @@ func TestCollectPodsReadsInitContainerOfInitializingPod(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotHidesASecretWhoseKindComesLast(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, line := range []string{"applying", "apiVersion: v1", "data:", "  foo: aHVudGVyMnh5eg==", "  conf: |", "    aHVudGVyMnh5eg==", "kind: Secret", "done"} {
+			fmt.Fprintln(w, "2026-11-08T03:46:34Z "+line)
+		}
+	}))
+	defer api.Close()
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: api.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _, err := fetchPodContainerLogs(context.Background(), client, "apps", "a", "c", 100, nil, false, false)
+	if err != nil || len(entries) != 8 || entries[0].Content != "applying" || entries[7].Content != "done" {
+		t.Fatalf("%v %+v", err, entries)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Content, "aHVud") {
+			t.Error(e.Content)
+		}
+	}
+}

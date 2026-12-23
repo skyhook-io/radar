@@ -255,7 +255,9 @@ func TestFailedClusterUIDReadIsRetried(t *testing.T) {
 
 	kube := kubeWithUID(uidB)
 	var reads atomic.Int32
+	answer := make(chan struct{})
 	kube.PrependReactor("get", "namespaces", func(k8stesting.Action) (bool, runtime.Object, error) {
+		<-answer
 		if reads.Add(1) == 1 {
 			return true, nil, errors.New("apiserver timeout")
 		}
@@ -263,8 +265,12 @@ func TestFailedClusterUIDReadIsRetried(t *testing.T) {
 	})
 
 	ta.Apply(Target{Context: "kind-oo-b", Fingerprint: "fp-b", Client: kube})
+	if st := client.GetStatus(); st.Source == nil || !st.Source.Pending {
+		t.Errorf("while reading the cluster ID: source=%+v, want pending", st.Source)
+	}
+	close(answer)
 	ta.wait(t)
-	if st := client.GetStatus(); client.RelayActive() || st.Source == nil || !strings.Contains(st.Source.Error, "Couldn't read this cluster's ID") {
+	if st := client.GetStatus(); client.RelayActive() || st.Source == nil || st.Source.Pending || !strings.Contains(st.Source.Error, "Couldn't read this cluster's ID") {
 		t.Fatalf("after the failed read: relay=%v source=%+v", client.RelayActive(), st.Source)
 	}
 	ta.wait(t)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { vpaTargetRef, vpaTargetRequests } from './vpa'
+import { vpaRecommendedTargets, vpaTargetRef, vpaTargetRequests } from './vpa'
 
 const vpa = (targetRef: any) => ({ metadata: { namespace: 'shop' }, spec: { targetRef } })
 
@@ -36,5 +36,18 @@ describe('vpaTargetRequests', () => {
   })
   it('is unknown without a target', () => {
     expect(vpaTargetRequests(undefined)).toBeUndefined()
+  })
+})
+
+describe('vpaRecommendedTargets', () => {
+  it('maps each container to its target', () => {
+    const vpa = { status: { recommendation: { containerRecommendations: [
+      { containerName: 'app', target: { cpu: '23m', memory: '351198544' }, upperBound: { cpu: '1' } },
+      { containerName: 'idle' },
+    ] } } }
+    expect(vpaRecommendedTargets(vpa)).toEqual({ app: { cpu: '23m', memory: '351198544' } })
+  })
+  it('is empty before the recommender reports', () => {
+    expect(vpaRecommendedTargets({ status: {} })).toEqual({})
   })
 })

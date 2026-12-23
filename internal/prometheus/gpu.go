@@ -359,6 +359,52 @@ type GPUTelemetryResponse struct {
 	Devices []GPUDeviceTelemetry `json:"devices"`
 }
 
+// GPUTelemetryBucket aggregates instant GPU telemetry rows sharing one
+// homogeneous (product, sharing, migProfile, measurementUnit, computeMetricFamily)
+// key so multi-cluster rollups compute exact count-weighted means without
+// blending incompatible metric families or measurement granularities.
+type GPUTelemetryBucket struct {
+	Product             string                   `json:"product,omitempty"`
+	Sharing             accelerators.SharingMode `json:"sharing"`
+	MIGProfile          string                   `json:"migProfile,omitempty"`
+	MeasurementUnit     GPUMeasurementUnit       `json:"measurementUnit"`
+	ComputeMetricFamily GPUMetricFamily          `json:"computeMetricFamily,omitempty"`
+	ObservedCount       int                      `json:"observedCount"`
+	FreshComputeCount   int                      `json:"freshComputeCount"`
+	StaleCount          int                      `json:"staleCount"`
+	PodScopedCount      int                      `json:"podScopedCount"`
+	DeviceScopedCount   int                      `json:"deviceScopedCount"`
+	ComputePercentSum   float64                  `json:"computePercentSum"`
+	FBUsedBytes         int64                    `json:"fbUsedBytes"`
+	FBTotalBytes        int64                    `json:"fbTotalBytes"`
+	FBMeasuredCount     int                      `json:"fbMeasuredCount"`
+}
+
+// GPUClusterSummaryResponse is the bounded O(buckets) cluster-wide instant
+// DCGM telemetry summary returned by GET /api/prometheus/gpu/cluster-summary.
+// Callers must inspect Status before interpreting Buckets or device counts;
+// non-available responses carry Schema="none", Buckets=[], and omit
+// ObservedPhysicalDeviceCount.
+//
+// ObservedPhysicalDeviceCount counts distinct physical GPUs, whereas
+// TotalDevices, FreshDevices, StaleDevices, and PodAccessWithheldCount count
+// observed GPUDeviceTelemetry rows (including MIG slices and MIG compute
+// instances).
+type GPUClusterSummaryResponse struct {
+	Status                      GPUTelemetryState    `json:"status"`
+	Reason                      string               `json:"reason,omitempty"`
+	Error                       string               `json:"error,omitempty"`
+	Schema                      GPUTelemetrySchema   `json:"schema"`
+	ClusterScope                *ClusterScope        `json:"clusterScope,omitempty"`
+	EvaluatedAt                 int64                `json:"evaluatedAt"`
+	ObservedPhysicalDeviceCount *int                 `json:"observedPhysicalDeviceCount,omitempty"`
+	FreshDevices                int                  `json:"freshDevices"`
+	StaleDevices                int                  `json:"staleDevices"`
+	TotalDevices                int                  `json:"totalDevices"`
+	PodAccessWithheldCount      int                  `json:"podAccessWithheldCount"`
+	Buckets                     []GPUTelemetryBucket `json:"buckets"`
+}
+
 type gpuTelemetryOptions struct {
 	rangeName   string
 	useRange    bool
@@ -1491,7 +1537,7 @@ func (c *gpuNormalizeCtx) buildDevice(
 			// other-tenant Pod counts from node-wide inventory on shared GPUs.
 			dev.CoResidentPods, _ = collectObservedCoResidentPods(rawObservedPods, c.opts.canReadPod)
 			dev.CoResidentWithheld = 0
-		} else if physicalCount == 1 && !isMIGSlice {
+		} else if physicalCount == 1 && !isMIGSlice && len(c.gpuPodsByNode[obs.node]) > 0 {
 			dev.CoResidentPods, dev.CoResidentWithheld = collectCoResidentPodsFromList(c.gpuPodsByNode[obs.node], c.opts.canReadPod)
 		} else {
 			dev.CoResidentPods, dev.CoResidentWithheld = collectObservedCoResidentPods(rawObservedPods, c.opts.canReadPod)
@@ -2058,7 +2104,12 @@ func detectDeviceSharingMode(
 		}
 	}
 	if node == nil {
-		if multiPodSameTS || hasVGPULabel || parentCardHasMIG {
+		// Even when Node metadata is unavailable, inspect any observed Pods we
+		// can read so affirmative HAMi/KAI sharing signals still prevent
+		// misattributing a shared card as exclusive.
+		if observedHAMi, observedKAI := observedPodsSharingSignals(cache, "", rawObservedPods); observedHAMi {
+			return accelerators.SharingHAMi, 0, true, hasDCGMMIGLabel || parentCardHasMIG
+		} else if observedKAI || multiPodSameTS || hasVGPULabel || parentCardHasMIG {
 			return accelerators.SharingUnknown, 0, true, hasDCGMMIGLabel || parentCardHasMIG
 		}
 		return accelerators.SharingUnknown, 0, false, hasDCGMMIGLabel
@@ -2074,35 +2125,28 @@ func detectDeviceSharingMode(
 	isMIGSlice = res.MIG || hasDCGMMIGLabel
 
 	// Layer telemetry-only runtime facts on top of the canonical node classifier:
-	// 1. Live HAMi Pod annotations/requests (when HAMi metadata is Pod-only).
+	// 1. Live HAMi / KAI Pod annotations/requests (when sharing metadata is Pod-only).
 	// Skip when the node classifier already established sharing (so a stale
 	// annotation never overwrites MPS/time-slicing/conflicting unknown) or for
-	// identified MIG slices. On multi-GPU nodes, only inspect Pods actually
-	// observed on this device so a HAMi Pod on another GPU cannot mark an
-	// exclusive GPU as HAMi.
+	// identified MIG slices. On single-GPU nodes with a global Pod index, inspect
+	// all GPU Pods on the node; also ALWAYS inspect observed Pods on this device
+	// so namespace-scoped caches (where gpuPodsByNode is empty) and multi-GPU
+	// nodes still detect affirmative HAMi/KAI sharing.
 	if !sharedPhysical && !isMIGSlice {
 		if physicalCount == 1 {
 			for _, p := range gpuPodsByNode[node.Name] {
 				if podHasHAMi(p) {
 					return accelerators.SharingHAMi, physicalCount, true, isMIGSlice
 				}
-			}
-		} else if cache != nil && cache.Pods() != nil {
-			for _, ref := range rawObservedPods {
-				if ref.Namespace == "" || ref.Name == "" {
-					continue
-				}
-				p, err := cache.Pods().Pods(ref.Namespace).Get(ref.Name)
-				if err != nil || p == nil || p.Spec.NodeName != node.Name {
-					continue
-				}
-				if ref.UID != "" && string(p.UID) != ref.UID {
-					continue
-				}
-				if podHasHAMi(p) {
-					return accelerators.SharingHAMi, physicalCount, true, isMIGSlice
+				if accelerators.PodHasKAISharing(p) {
+					return accelerators.SharingUnknown, physicalCount, true, isMIGSlice
 				}
 			}
+		}
+		if observedHAMi, observedKAI := observedPodsSharingSignals(cache, node.Name, rawObservedPods); observedHAMi {
+			return accelerators.SharingHAMi, physicalCount, true, isMIGSlice
+		} else if observedKAI {
+			return accelerators.SharingUnknown, physicalCount, true, isMIGSlice
 		}
 	}
 	// 2. Multiple Pods observed on the same device at the same timestamp, or a
@@ -2118,6 +2162,40 @@ func detectDeviceSharingMode(
 		return accelerators.SharingUnknown, physicalCount, false, isMIGSlice
 	}
 	return mode, physicalCount, sharedPhysical, isMIGSlice
+}
+
+func observedPodsSharingSignals(cache *k8s.ResourceCache, nodeName string, rawObservedPods []GPUPodRef) (hasHAMi, hasKAI bool) {
+	for _, ref := range rawObservedPods {
+		if ref.Namespace == "" || ref.Name == "" {
+			continue
+		}
+		// Recognize KAI reservation pods directly from DCGM pod/namespace labels
+		// even when a namespace-scoped cache cannot read kai-resource-reservation.
+		if accelerators.IsKAIReservationPodRef(ref.Namespace, ref.Name) {
+			hasKAI = true
+			continue
+		}
+		if cache == nil || cache.Pods() == nil {
+			continue
+		}
+		p, err := cache.Pods().Pods(ref.Namespace).Get(ref.Name)
+		if err != nil || p == nil {
+			continue
+		}
+		if nodeName != "" && p.Spec.NodeName != nodeName {
+			continue
+		}
+		if ref.UID != "" && string(p.UID) != ref.UID {
+			continue
+		}
+		if podHasHAMi(p) {
+			hasHAMi = true
+		}
+		if accelerators.PodHasKAISharing(p) {
+			hasKAI = true
+		}
+	}
+	return hasHAMi, hasKAI
 }
 
 func podHasHAMi(pod *corev1.Pod) bool {
@@ -2150,6 +2228,9 @@ func physicalGPUCountForNode(node *corev1.Node) int {
 func podRequestsAnyGPU(pod *corev1.Pod) bool {
 	if pod == nil {
 		return false
+	}
+	if accelerators.HasFractionalGPURequest(pod) {
+		return true
 	}
 	check := func(list corev1.ResourceList) bool {
 		for k, q := range list {
@@ -2425,4 +2506,116 @@ func compareNumericString(a, b string) int {
 		return ai - bi
 	}
 	return strings.Compare(a, b)
+}
+
+type gpuSummaryBucketKey struct {
+	product             string
+	sharing             accelerators.SharingMode
+	migProfile          string
+	measurementUnit     GPUMeasurementUnit
+	computeMetricFamily GPUMetricFamily
+}
+
+// SummarizeClusterGPUTelemetry projects an instant cluster GPUTelemetryResponse
+// into a bounded O(buckets) GPUClusterSummaryResponse keyed by
+// (product, sharing, migProfile, measurementUnit, computeMetricFamily).
+func SummarizeClusterGPUTelemetry(resp GPUTelemetryResponse) GPUClusterSummaryResponse {
+	out := GPUClusterSummaryResponse{
+		Status:       resp.Status,
+		Reason:       resp.Reason,
+		Error:        resp.Error,
+		Schema:       resp.Schema,
+		ClusterScope: resp.ClusterScope,
+		EvaluatedAt:  resp.EvaluatedAt,
+		Buckets:      []GPUTelemetryBucket{},
+	}
+	if resp.Status != GPUTelemetryAvailable {
+		return out
+	}
+	if resp.ObservedPhysicalDeviceCount != nil {
+		n := *resp.ObservedPhysicalDeviceCount
+		out.ObservedPhysicalDeviceCount = &n
+	}
+	// A MIG-partitioned card's parent row can retain a metric its slices lack;
+	// exclude parent rows when any MIG slice/compute-instance exists for the same card.
+	partitioned := map[string]bool{}
+	for _, d := range resp.Devices {
+		if id := physicalGPUIdentity(d); id != "" && gpuDeviceMeasurementUnit(d) != GPUMeasurementUnitPhysicalGPU {
+			partitioned[d.Node+"\x00"+id] = true
+		}
+	}
+	byKey := make(map[gpuSummaryBucketKey]*GPUTelemetryBucket)
+	for _, d := range resp.Devices {
+		unit := gpuDeviceMeasurementUnit(d)
+		if unit == GPUMeasurementUnitPhysicalGPU && partitioned[d.Node+"\x00"+physicalGPUIdentity(d)] {
+			continue
+		}
+		out.TotalDevices++
+		key := gpuSummaryBucketKey{
+			product:             accelerators.HumanizeProductName(d.ModelName),
+			sharing:             d.Sharing,
+			migProfile:          strings.TrimSpace(d.MIGProfile),
+			measurementUnit:     unit,
+			computeMetricFamily: d.ComputeMetricFamily,
+		}
+		b, ok := byKey[key]
+		if !ok {
+			b = &GPUTelemetryBucket{
+				Product:             key.product,
+				Sharing:             key.sharing,
+				MIGProfile:          key.migProfile,
+				MeasurementUnit:     key.measurementUnit,
+				ComputeMetricFamily: key.computeMetricFamily,
+			}
+			byKey[key] = b
+		}
+		b.ObservedCount++
+		if d.Fresh {
+			out.FreshDevices++
+			if d.ComputePercent != nil && !math.IsNaN(*d.ComputePercent) && !math.IsInf(*d.ComputePercent, 0) {
+				b.FreshComputeCount++
+				b.ComputePercentSum += *d.ComputePercent
+			}
+			if d.FBUsedBytes != nil && d.FBTotalBytes != nil && *d.FBTotalBytes > 0 {
+				b.FBUsedBytes += *d.FBUsedBytes
+				b.FBTotalBytes += *d.FBTotalBytes
+				b.FBMeasuredCount++
+			}
+		} else {
+			out.StaleDevices++
+			b.StaleCount++
+		}
+		if d.ReadingScope == GPUReadingScopePod {
+			b.PodScopedCount++
+		} else {
+			b.DeviceScopedCount++
+		}
+		if d.PodAccessWithheld {
+			out.PodAccessWithheldCount++
+		}
+	}
+	if len(byKey) == 0 {
+		return out
+	}
+	buckets := make([]GPUTelemetryBucket, 0, len(byKey))
+	for _, b := range byKey {
+		buckets = append(buckets, *b)
+	}
+	sort.Slice(buckets, func(i, j int) bool {
+		if buckets[i].Product != buckets[j].Product {
+			return buckets[i].Product < buckets[j].Product
+		}
+		if buckets[i].Sharing != buckets[j].Sharing {
+			return buckets[i].Sharing < buckets[j].Sharing
+		}
+		if buckets[i].MIGProfile != buckets[j].MIGProfile {
+			return buckets[i].MIGProfile < buckets[j].MIGProfile
+		}
+		if buckets[i].MeasurementUnit != buckets[j].MeasurementUnit {
+			return buckets[i].MeasurementUnit < buckets[j].MeasurementUnit
+		}
+		return buckets[i].ComputeMetricFamily < buckets[j].ComputeMetricFamily
+	})
+	out.Buckets = buckets
+	return out
 }

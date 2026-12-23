@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/redact"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -373,6 +374,9 @@ func apiServiceConditionDetail(state conditions.State) string {
 	message := strings.Join(strings.Fields(state.Message), " ")
 	if message != "" {
 		const maxRunes = 180
+		if len(message) > maxRunes {
+			message = redact.Text(message) // the cut could leave half a secret
+		}
 		runes := []rune(message)
 		if len(runes) > maxRunes {
 			message = string(runes[:maxRunes-1]) + "…"

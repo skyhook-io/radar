@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 // Large ConfigMaps (init scripts, bundled JSON configs) can dominate a
@@ -202,6 +204,11 @@ func truncateLargeConfigMapData(resourceData any) (any, string) {
 			if !ok || len(s) <= valueCap {
 				continue
 			}
+			s = aicontext.RedactField(k, s) // the cut could leave half a secret, or half a JSON document
+			if len(s) <= valueCap {
+				section[k] = s
+				continue
+			}
 			replacement := s[:valueCap] + fmt.Sprintf("\n…[truncated by radar: value is %d bytes, showing first %d]", len(s), valueCap)
 			// Marker overhead can exceed the bytes saved for values only just
 			// over the cap — never grow a value in the name of truncating it.
@@ -217,7 +224,7 @@ func truncateLargeConfigMapData(resourceData any) (any, string) {
 		// shrink the payload (many small keys) — leave them intact, but the
 		// size still deserves a warning.
 		return resourceData, fmt.Sprintf(
-			"large ConfigMap (%d bytes total across %d keys): values left intact — none large enough that truncation would reduce the payload",
+			"large ConfigMap (%d bytes total across %d keys): no value truncated — none large enough that truncation would reduce the payload",
 			total, valueCount,
 		)
 	}

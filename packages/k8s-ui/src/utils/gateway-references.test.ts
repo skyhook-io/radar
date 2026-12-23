@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { gatewayBackendResourceRef, gatewayParentResourceRef } from './gateway-references'
+import { gatewayBackendResourceRef, gatewayCertificateResourceRef, gatewayLocalResourceRef, gatewayParentResourceRef } from './gateway-references'
 
 describe('Gateway API references', () => {
   it('applies the distinct backend and parent defaults', () => {
@@ -13,5 +13,11 @@ describe('Gateway API references', () => {
     expect(gatewayBackendResourceRef({ name: 'api', kind: 'Service', group: 'serving.knative.dev' }, 'app').group).toBe('serving.knative.dev')
     expect(gatewayParentResourceRef({ name: 'mesh', kind: 'Service', group: '', namespace: 'front' }, 'app'))
       .toEqual({ kind: 'Service', group: '', namespace: 'front', name: 'mesh' })
+  })
+
+  it('reads the group `core` as the core group, as Traefik does', () => {
+    const ref = { group: 'core', kind: 'Secret', name: 'tls' }
+    expect(gatewayCertificateResourceRef(ref, 'shop')).toEqual({ kind: 'Secret', group: '', namespace: 'shop', name: 'tls' })
+    expect(gatewayLocalResourceRef({ ...ref, kind: 'ConfigMap' }, 'shop')).toEqual({ kind: 'ConfigMap', group: '', namespace: 'shop', name: 'tls' })
   })
 })

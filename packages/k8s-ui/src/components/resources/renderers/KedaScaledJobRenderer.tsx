@@ -5,7 +5,9 @@ import {
   getScaledJobTarget,
   getScaledJobStrategy,
   getScaledJobTriggers,
+  kedaConditionTone,
 } from '../resource-utils-keda'
+import { KedaPauseNotice } from './KedaPauseNotice'
 
 interface KedaScaledJobRendererProps {
   data: any
@@ -32,6 +34,8 @@ export function KedaScaledJobRenderer({ data }: KedaScaledJobRendererProps) {
           message={readyCond?.message || 'The ScaledJob is not in a ready state.'}
         />
       )}
+
+      <KedaPauseNotice data={data} />
 
       {/* Job Target section */}
       <Section title="Job Scaling" icon={Cpu}>
@@ -88,7 +92,7 @@ export function KedaScaledJobRenderer({ data }: KedaScaledJobRendererProps) {
         </Section>
       )}
 
-      <ConditionsSection conditions={conditions} />
+      <ConditionsSection conditions={conditions} getConditionTone={kedaConditionTone(data)} />
     </>
   )
 }

@@ -366,7 +366,46 @@ tests:
           existingSecret: hub-enrollment
     asserts:
       - failedTemplate:
-          errorPattern: "must not include a path"
+          errorPattern: "must not end in /api"
+
+  - it: refuses a cloud.hubURL path that steps out of itself
+    templates:
+      - validate.yaml
+    set:
+      cloud:
+        enabled: true
+        hubURL: "https://example.com/hub/../other"
+        enrollment:
+          existingSecret: hub-enrollment
+    asserts:
+      - failedTemplate:
+          errorPattern: "has a path Radar can't use"
+
+  - it: passes a Hub served under a path to Radar
+    templates:
+      - deployment.yaml
+    set:
+      cloud:
+        enabled: true
+        hubURL: "https://example.com/hub"
+        enrollment:
+          existingSecret: hub-enrollment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --cloud-hub-url=https://example.com/hub
+
+  - it: accepts cloud.hubURL https://example.com/hub//
+    template: deployment.yaml
+    set:
+      cloud:
+        enabled: true
+        hubURL: "https://example.com/hub//"
+        enrollment:
+          existingSecret: hub-enrollment
+    asserts:
+      - hasDocuments:
+          count: 1
 
   - it: refuses cloud.hubURL http://hub.example.com
     templates:

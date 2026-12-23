@@ -381,7 +381,7 @@
     "name": "scale down stabilized",
     "expectedState": "stabilized",
     "expectedReasons": ["scale_down_stabilized"],
-    "expectedSummary": "HPA is holding replicas during scale-down stabilization",
+    "expectedSummary": "HPA wants fewer replicas but is waiting out its scale-down stabilization window",
     "expectedTableState": "ok",
     "hpa": {
       "apiVersion": "autoscaling/v2",
@@ -397,7 +397,248 @@
         "currentReplicas": 5,
         "desiredReplicas": 5,
         "conditions": [
-          { "type": "ScalingLimited", "status": "True", "reason": "ScaleDownStabilized", "message": "recent recommendations were higher than current one" }
+          { "type": "AbleToScale", "status": "True", "reason": "ScaleDownStabilized", "message": "recent recommendations were higher than current one, applying the highest recent recommendation" },
+          { "type": "ScalingLimited", "status": "False", "reason": "DesiredWithinRange", "message": "the desired count is within the acceptable range" }
+        ]
+      }
+    }
+  },
+  {
+    "name": "scale up stabilized",
+    "expectedState": "scale_up_stabilized",
+    "expectedReasons": ["scale_up_stabilized"],
+    "expectedSummary": "HPA wants more replicas but is waiting out its scale-up stabilization window",
+    "expectedTableState": "ok",
+    "hpa": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "metadata": { "name": "web", "namespace": "default", "generation": 1 },
+      "spec": {
+        "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "web" },
+        "minReplicas": 2,
+        "maxReplicas": 10,
+        "behavior": { "scaleUp": { "stabilizationWindowSeconds": 300 } }
+      },
+      "status": {
+        "observedGeneration": 1,
+        "currentReplicas": 5,
+        "desiredReplicas": 5,
+        "conditions": [
+          { "type": "AbleToScale", "status": "True", "reason": "ScaleUpStabilized", "message": "recent recommendations were lower than current one, applying the lowest recent recommendation" },
+          { "type": "ScalingLimited", "status": "False", "reason": "DesiredWithinRange", "message": "the desired count is within the acceptable range" }
+        ]
+      }
+    }
+  },
+  {
+    "name": "scale down stabilized at the minimum",
+    "expectedState": "ok",
+    "expectedReasons": [],
+    "expectedTableState": "ok",
+    "hpa": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "metadata": { "name": "web", "namespace": "default", "generation": 1 },
+      "spec": {
+        "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "web" },
+        "minReplicas": 2,
+        "maxReplicas": 10
+      },
+      "status": {
+        "observedGeneration": 1,
+        "currentReplicas": 2,
+        "desiredReplicas": 2,
+        "conditions": [
+          { "type": "AbleToScale", "status": "True", "reason": "ScaleDownStabilized", "message": "recent recommendations were higher than current one, applying the highest recent recommendation" },
+          { "type": "ScalingLimited", "status": "False", "reason": "DesiredWithinRange", "message": "the desired count is within the acceptable range" }
+        ]
+      }
+    }
+  },
+  {
+    "name": "scale up stabilized at the maximum",
+    "expectedState": "ok",
+    "expectedReasons": [],
+    "expectedTableState": "ok",
+    "hpa": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "metadata": { "name": "web", "namespace": "default", "generation": 1 },
+      "spec": {
+        "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "web" },
+        "minReplicas": 2,
+        "maxReplicas": 5,
+        "behavior": { "scaleUp": { "stabilizationWindowSeconds": 300 } }
+      },
+      "status": {
+        "observedGeneration": 1,
+        "currentReplicas": 5,
+        "desiredReplicas": 5,
+        "conditions": [
+          { "type": "AbleToScale", "status": "True", "reason": "ScaleUpStabilized", "message": "recent recommendations were lower than current one, applying the lowest recent recommendation" },
+          { "type": "ScalingLimited", "status": "False", "reason": "DesiredWithinRange", "message": "the desired count is within the acceptable range" }
+        ]
+      }
+    }
+  },
+  {
+    "name": "scale down stabilized while the scaling policy holds",
+    "expectedState": "ok",
+    "expectedReasons": [],
+    "expectedTableState": "ok",
+    "hpa": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "metadata": { "name": "web", "namespace": "default", "generation": 1 },
+      "spec": {
+        "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "web" },
+        "minReplicas": 2,
+        "maxReplicas": 10,
+        "behavior": { "scaleDown": { "policies": [{ "type": "Pods", "value": 1, "periodSeconds": 60 }] } }
+      },
+      "status": {
+        "observedGeneration": 1,
+        "currentReplicas": 5,
+        "desiredReplicas": 5,
+        "conditions": [
+          { "type": "AbleToScale", "status": "True", "reason": "ScaleDownStabilized", "message": "recent recommendations were higher than current one, applying the highest recent recommendation" },
+          { "type": "ScalingLimited", "status": "True", "reason": "ScaleDownLimit", "message": "the desired replica count is decreasing faster than the maximum scale rate" }
+        ]
+      }
+    }
+  },
+  {
+    "name": "scale up stabilized with a metric missing",
+    "expectedState": "metrics_incomplete",
+    "expectedReasons": ["scale_up_stabilized", "missing_current_metric"],
+    "expectedTableState": "ok",
+    "hpa": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "metadata": { "name": "web", "namespace": "default", "generation": 1 },
+      "spec": {
+        "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "web" },
+        "minReplicas": 2,
+        "maxReplicas": 10,
+        "behavior": { "scaleUp": { "stabilizationWindowSeconds": 300 } },
+        "metrics": [
+          { "type": "Resource", "resource": { "name": "cpu", "target": { "type": "Utilization", "averageUtilization": 70 } } },
+          { "type": "Resource", "resource": { "name": "memory", "target": { "type": "Utilization", "averageUtilization": 70 } } }
+        ]
+      },
+      "status": {
+        "observedGeneration": 1,
+        "currentReplicas": 5,
+        "desiredReplicas": 5,
+        "currentMetrics": [
+          { "type": "Resource", "resource": { "name": "cpu", "current": { "averageUtilization": 120 } } }
+        ],
+        "conditions": [
+          { "type": "AbleToScale", "status": "True", "reason": "ScaleUpStabilized", "message": "recent recommendations were lower than current one, applying the lowest recent recommendation" },
+          { "type": "ScalingLimited", "status": "False", "reason": "DesiredWithinRange", "message": "the desired count is within the acceptable range" }
+        ]
+      }
+    }
+  },
+  {
+    "name": "scale down stabilized with that direction disabled",
+    "expectedState": "ok",
+    "expectedReasons": [],
+    "expectedTableState": "ok",
+    "hpa": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "metadata": { "name": "web", "namespace": "default", "generation": 1 },
+      "spec": {
+        "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "web" },
+        "minReplicas": 2,
+        "maxReplicas": 10,
+        "behavior": { "scaleDown": { "stabilizationWindowSeconds": 600, "selectPolicy": "Disabled" } }
+      },
+      "status": {
+        "observedGeneration": 1,
+        "currentReplicas": 5,
+        "desiredReplicas": 5,
+        "conditions": [
+          { "type": "AbleToScale", "status": "True", "reason": "ScaleDownStabilized", "message": "recent recommendations were higher than current one, applying the highest recent recommendation" },
+          { "type": "ScalingLimited", "status": "False", "reason": "DesiredWithinRange", "message": "the desired count is within the acceptable range" }
+        ]
+      }
+    }
+  },
+  {
+    "name": "scale up stabilized with that direction disabled",
+    "expectedState": "ok",
+    "expectedReasons": [],
+    "expectedTableState": "ok",
+    "hpa": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "metadata": { "name": "web", "namespace": "default", "generation": 1 },
+      "spec": {
+        "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "web" },
+        "minReplicas": 2,
+        "maxReplicas": 10,
+        "behavior": { "scaleUp": { "stabilizationWindowSeconds": 600, "selectPolicy": "Disabled" } }
+      },
+      "status": {
+        "observedGeneration": 1,
+        "currentReplicas": 5,
+        "desiredReplicas": 5,
+        "conditions": [
+          { "type": "AbleToScale", "status": "True", "reason": "ScaleUpStabilized", "message": "recent recommendations were lower than current one, applying the lowest recent recommendation" },
+          { "type": "ScalingLimited", "status": "False", "reason": "DesiredWithinRange", "message": "the desired count is within the acceptable range" }
+        ]
+      }
+    }
+  },
+  {
+    "name": "scale down stabilized while capped at the maximum",
+    "expectedState": "limited_max",
+    "expectedReasons": ["limited_max", "scale_down_stabilized"],
+    "expectedSummary": "HPA is capped at maxReplicas=5, following the highest recommendation in its scale-down stabilization window",
+    "expectedTableState": "limited_max",
+    "hpa": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "metadata": { "name": "web", "namespace": "default", "generation": 1 },
+      "spec": {
+        "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "web" },
+        "minReplicas": 2,
+        "maxReplicas": 5
+      },
+      "status": {
+        "observedGeneration": 1,
+        "currentReplicas": 5,
+        "desiredReplicas": 5,
+        "conditions": [
+          { "type": "AbleToScale", "status": "True", "reason": "ScaleDownStabilized", "message": "recent recommendations were higher than current one, applying the highest recent recommendation" },
+          { "type": "ScalingLimited", "status": "True", "reason": "TooManyReplicas", "message": "the desired replica count is more than the maximum replica count" }
+        ]
+      }
+    }
+  },
+  {
+    "name": "scale down stabilized before the latest spec",
+    "expectedState": "stale",
+    "expectedReasons": ["stale_status"],
+    "expectedTableState": "ok",
+    "hpa": {
+      "apiVersion": "autoscaling/v2",
+      "kind": "HorizontalPodAutoscaler",
+      "metadata": { "name": "web", "namespace": "default", "generation": 2 },
+      "spec": {
+        "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "web" },
+        "minReplicas": 2,
+        "maxReplicas": 10
+      },
+      "status": {
+        "observedGeneration": 1,
+        "currentReplicas": 5,
+        "desiredReplicas": 5,
+        "conditions": [
+          { "type": "AbleToScale", "status": "True", "reason": "ScaleDownStabilized", "message": "recent recommendations were higher than current one, applying the highest recent recommendation" },
+          { "type": "ScalingLimited", "status": "False", "reason": "DesiredWithinRange", "message": "the desired count is within the acceptable range" }
         ]
       }
     }

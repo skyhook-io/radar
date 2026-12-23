@@ -158,8 +158,9 @@ type Capabilities struct {
 	// doesn't impersonate (sign-in off, or user-token mode).
 	Impersonation *ImpersonationCapability `json:"impersonation,omitempty"`
 	// NodeDebug is whether the node terminal can run: Radar creates its debug
-	// pod in default and execs into it. Constrained impersonation only; absent
-	// otherwise, where the node terminal follows exec.
+	// pod in default and execs into it. Set under constrained impersonation, and
+	// false on a shared Radar without sign-in; absent otherwise, where the node
+	// terminal follows exec.
 	NodeDebug *bool `json:"nodeDebug,omitempty"`
 	// Reasons says why each false capability above is false, keyed by its
 	// JSON name ("exec", "workloadWrites.deployments"). Constrained
@@ -220,7 +221,13 @@ type CloudConnectCapability struct {
 // here in the same change, plus an entry in web/src/api/radarFeatures.ts
 // (TestFeatureFlagsHaveFrontendGates enforces the pairing).
 type FeatureCapabilities struct {
-	HelmSourceIdentity bool `json:"helmSourceIdentity"`
+	// GET /api/architecture — heuristic business-architecture view in Topology.
+	Architecture bool `json:"architecture"`
+	// GET /api/architecture?signals=1 — opt-in Health & Changes and Entry & Policy lens signals.
+	ArchitectureSignals bool `json:"architectureSignals"`
+	// GET /api/architecture/endpoints — compact structured ingress/outbound/cloud-identity inventory.
+	ArchitectureEndpoints bool `json:"architectureEndpoints"`
+	HelmSourceIdentity    bool `json:"helmSourceIdentity"`
 	// GET /api/helm/inventory and /api/helm/inventory/{namespace}/{name}, and
 	// error_code release_read_denied on a Helm release read.
 	HelmInventory bool `json:"helmInventory"`
@@ -249,6 +256,10 @@ type FeatureCapabilities struct {
 	// names.
 	IssueCorrelation bool `json:"issueCorrelation"`
 	PodDebugAccess   bool `json:"podDebugAccess"`
+	// POST /api/pods/{namespace}/{name}/debug accepts {profile}; an older Radar
+	// ignores it and starts an Automatic container.
+	PodDebugProfiles bool `json:"podDebugProfiles"`
+	PodDebugStop     bool `json:"podDebugStop"`    // POST /api/pods/{namespace}/{name}/debug/stop
 	PodEnvironment   bool `json:"podEnvironment"`  // GET /api/pods/{namespace}/{name}/environment
 	PolicyResource   bool `json:"policyResource"`  // GET /api/policy/resource/{kind}/{namespace}/{name}
 	WorkloadHistory  bool `json:"workloadHistory"` // GET /api/workloads/{kind}/{namespace}/{name}/history
@@ -275,6 +286,7 @@ type FeatureCapabilities struct {
 	VeleroSchedulePause bool `json:"veleroSchedulePause"` // POST /api/velero/schedules/{namespace}/{name}/{pause|resume}
 	VeleroRunVolumes    bool `json:"veleroRunVolumes"`    // Run volume record and current operations
 	VeleroRunArtifacts  bool `json:"veleroRunArtifacts"`  // POST /api/velero/{backups|restores}/{namespace}/{name}/{contents|log}
+	VeleroLogDownload   bool `json:"veleroLogDownload"`   // POST /api/velero/{backups|restores}/{namespace}/{name}/log/download
 	VeleroRuns          bool `json:"veleroRuns"`          // GET /api/velero/runs/{backups|restores}
 	// POST /api/velero/backups/{namespace}/{name}/delete and GET .../deletion
 	VeleroDeleteBackup bool `json:"veleroDeleteBackup"`
@@ -327,6 +339,7 @@ type FeatureCapabilities struct {
 	// GET /api/capacity carries kueueAdmission when Kueue is detected.
 	CapacityKueueAdmission  bool `json:"capacityKueueAdmission"`
 	PodFileUpload           bool `json:"podFileUpload"`           // POST /api/pods/{namespace}/{name}/files/upload
+	PodFileEdit             bool `json:"podFileEdit"`             // PUT /api/pods/{namespace}/{name}/files/content
 	Vulnerabilities         bool `json:"vulnerabilities"`         // GET /api/vulnerabilities
 	VulnerabilitiesExport   bool `json:"vulnerabilitiesExport"`   // GET /api/vulnerabilities/export
 	RuntimeAdvisoryChecks   bool `json:"runtimeAdvisoryChecks"`   // GET /api/vulnerabilities/java4shell
@@ -345,14 +358,20 @@ type FeatureCapabilities struct {
 	WorkflowStop bool `json:"workflowStop"`
 	// POST /api/workflowtemplates/{namespace}/{name}/submit
 	WorkflowTemplateSubmit bool `json:"workflowTemplateSubmit"`
+	// POST /api/resource-actions/keda.sh/{ScaledObject,ScaledJob}/{pause,resume}/...
+	KedaPause bool `json:"kedaPause"`
 
 	// GET /api/metrics/openobserve/collector.
 	OpenObserveCollectorPresence bool `json:"openobserveCollectorPresence"`
 	// GET/DELETE /api/integrations/openobserve, POST .../setup and DELETE
 	// .../cluster: local Radar's OpenObserve setup in Settings → Metrics.
 	OpenObserveLocalSetup bool `json:"openobserveLocalSetup"`
+	// GET /api/integrations/openobserve/links.
+	OpenObserveLinks bool `json:"openobserveLinks"`
 	// GET /api/nodes/{name}/allocated — per-node scheduled resource requests with Pod visibility coverage.
 	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
+	// GET /api/metrics/top/nodes?coverage=1 — the same sums for every Node, with a Pod limit of its own.
+	TopNodesCoverage bool `json:"topNodesCoverage"`
 	// GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}.
 	GPUTelemetry bool `json:"gpuTelemetry"`
 	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.
@@ -361,8 +380,14 @@ type FeatureCapabilities struct {
 	// /api/prometheus/gpu/nodes/{name}/advisory, served only while
 	// Capabilities.GPUAdvisory is on.
 	GPUAdvisory bool `json:"gpuAdvisory"`
-	// GET /api/gpus/advisories, served only while Capabilities.GPUAdvisory is on.
+	// GET /api/gpus/advisories.
 	GPUAdvisoryFleet bool `json:"gpuAdvisoryFleet"`
+	// GET /api/gpus/telemetry: live Compute and GPU memory for the /gpus
+	// Devices and Workloads tabs.
+	GPUFleetTelemetry bool `json:"gpuFleetTelemetry"`
+	// GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}: curated
+	// vLLM & SGLang serving telemetry on the Workload Metrics tab.
+	ServingMetrics bool `json:"servingMetrics"`
 
 	// Capabilities' impersonation and reasons, error_code radar_ceiling,
 	// impersonation_identity_unsupported and impersonation_unavailable, and

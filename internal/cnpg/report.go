@@ -29,6 +29,7 @@ import (
 
 	auth "github.com/skyhook-io/radar/internal/auth"
 	integration "github.com/skyhook-io/radar/internal/integration"
+	"github.com/skyhook-io/radar/internal/podlogs"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/cnpg"
 )
@@ -110,11 +111,18 @@ func (z *reportZip) add(path string, data []byte) error {
 }
 
 func (b *cnpgReportBuilder) record(item CNPGReportItem) {
+	item.Reason = aicontext.RedactKnownSecrets(item.Reason)
+	item.Note = aicontext.RedactKnownSecrets(item.Note)
 	b.index.Contents = append(b.index.Contents, item)
 }
 
 func (b *cnpgReportBuilder) write(item CNPGReportItem, file string, v any, count int) {
-	data, err := yaml.Marshal(v)
+	data, err := json.Marshal(v)
+	if err == nil {
+		// People share reports. What the cleaners above do not know is hidden
+		// here, such as a password in an annotation or a status message.
+		data, err = yaml.JSONToYAML(aicontext.RedactJSON(data))
+	}
 	if err != nil {
 		item.ReadSource = integration.ReadSource{State: cnpgReadError, Reason: err.Error()}
 		b.record(item)
@@ -424,12 +432,14 @@ func (b *cnpgReportBuilder) readJSON(item, file string, value any, err error) {
 		b.record(CNPGReportItem{Item: item, ReadSource: integration.ReadSource{State: state, Reason: fmt.Sprintf("HTTP %d %s", status, err)}})
 		return
 	}
-	body, err := json.MarshalIndent(value, "", "  ")
+	body, err := json.Marshal(value)
 	if err != nil {
 		b.record(CNPGReportItem{Item: item, ReadSource: integration.ReadSource{State: cnpgReadError, Reason: err.Error()}})
 		return
 	}
-	b.writeBytes(CNPGReportItem{Item: item}, file, body, nil)
+	var out bytes.Buffer
+	_ = json.Indent(&out, aicontext.RedactJSON(body), "", "  ")
+	b.writeBytes(CNPGReportItem{Item: item}, file, out.Bytes(), nil)
 }
 
 type cnpgReportOperatorConfig struct {
@@ -502,7 +512,7 @@ func (b *cnpgReportBuilder) containerLog(p corev1.Pod, container string, previou
 		b.record(item)
 		return
 	}
-	limit := int64(cnpgReportLogCap)
+	limit := int64(cnpgReportLogCap) + 1 // one more byte tells that there is more
 	tail := opts.TailLines
 	stream, err := b.typed.CoreV1().Pods(p.Namespace).GetLogs(p.Name, &corev1.PodLogOptions{
 		Container: container, Previous: previous, Timestamps: true, TailLines: &tail, LimitBytes: &limit,
@@ -514,13 +524,21 @@ func (b *cnpgReportBuilder) containerLog(p corev1.Pod, container string, previou
 	}
 	defer stream.Close()
 	var out bytes.Buffer
-	scanner := bufio.NewScanner(io.LimitReader(stream, limit))
+	limited := &io.LimitedReader{R: stream, N: limit}
+	scanner := bufio.NewScanner(limited)
 	scanner.Buffer(make([]byte, 64<<10), int(limit))
-	lines := 0
+	lines, last := 0, 0
+	redactor := podlogs.Redactor{Always: true}
 	for scanner.Scan() {
-		out.WriteString(cnpgReportLogLine(scanner.Text(), opts.QueryText))
+		last = out.Len()
+		out.WriteString(cnpgReportLogLine(&redactor, scanner.Text(), opts.QueryText))
 		out.WriteByte('\n')
 		lines++
+	}
+	if limited.N == 0 && lines > 0 { // the last line was cut, and may end in half a secret
+		out.Truncate(last)
+		lines--
+		item.Note = strings.TrimPrefix(item.Note+fmt.Sprintf("; only the first %d MiB", cnpgReportLogCap>>20), "; ")
 	}
 	if err := scanner.Err(); err != nil {
 		item.Note = strings.TrimSpace(item.Note + "; read stopped early: " + err.Error())
@@ -572,15 +590,15 @@ func cnpgRedactSQLText(msg string) (string, bool) {
 // in record.detail; without the query-text opt-in those are
 // replaced, and plain-text lines are cut where SQL starts. Every line also
 // gets the high-confidence secret patterns.
-func cnpgReportLogLine(line string, queryText bool) string {
+func cnpgReportLogLine(redactor *podlogs.Redactor, line string, queryText bool) string {
 	ts, body := "", line
 	if i := strings.IndexByte(line, ' '); i > 0 && i < 40 && strings.HasPrefix(strings.TrimSpace(line[i:]), "{") {
 		ts, body = line[:i+1], line[i+1:]
 	}
-	if !queryText {
+	if !queryText { // before anything else: it is found by the fields of the record
 		body = cnpgRedactQueryText(body)
 	}
-	return ts + aicontext.RedactSecrets(body)
+	return aicontext.RedactSecrets(redactor.Text(ts + body))
 }
 
 func cnpgRedactQueryText(body string) string {

@@ -2,15 +2,18 @@ import { getCRDColumnValue } from './resource-utils-crd'
 import { getStrimziConnectorColumnValue, getStrimziClusterColumnValue } from './resource-utils-strimzi'
 import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getVolumeSnapshotColumnValue } from './resource-utils-volumesnapshot'
+import { getVolumeAttachmentColumnValue } from './resource-utils-volumeattachment'
 import { getMetalLBColumnValue } from './resource-utils-metallb'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
 import { getK3sHelmChartColumnValue } from './resource-utils-k3s'
 import { getUpgradePlanColumnValue } from './resource-utils-upgrade-plan'
+import { getGatewayApiColumnValue } from './resource-utils-gateway'
 import { FLUX_OPERATOR_GROUP, getFluxOperatorColumnValue, getFluxOperatorStatus } from './resource-utils-flux-operator'
 // Utility functions for resource display in tables
 
 import { getNodeLifecycle } from '../../utils/node-lifecycle'
 import { effectivePolicyTypeNames } from '../../utils/network-policy'
+import { GATEWAY_API_GROUP } from '../../utils/gateway-references'
 import { formatCPUString, formatMemoryString, formatBytes, splitCamelCase } from '../../utils/format'
 import {
   type HealthLevel,
@@ -35,9 +38,11 @@ export {
   RESOURCE_LIST_FILTER_PARAMS,
   kindFiltersFromSearch,
   columnFiltersParam,
+  unreadableColumnFilters,
   kindFiltersToSearch,
 } from './resource-primitives'
 import { pluralize } from '../../utils/pluralize'
+import { apiVersionToGroup } from '../../utils/navigation'
 import type { WorkloadPodInfo } from '../../types/core'
 import { getArgoRolloutStepNumber, getObservedGeneration, getRolloutStatus, getWorkloadRolloutActivity, isArgoRolloutResource, isRolloutActivityVisible, rolloutActivityBadge, type WorkloadRolloutActivity } from '../../utils/workload-rollout'
 export { getRolloutStatus } from '../../utils/workload-rollout'
@@ -66,7 +71,7 @@ import { getNIMServiceStatus as _getNIMServiceStatus, getNIMCacheStatus as _getN
 import { getAMDDeviceConfigStatus as _getAMDDeviceConfigStatus } from './resource-utils-amd-gpu'
 import { getPyTorchJobStatus as _getPyTorchJobStatus, getTFJobStatus as _getTFJobStatus, getMPIJobStatus as _getMPIJobStatus, getTrainJobStatus as _getTrainJobStatus } from './resource-utils-kubeflow-training'
 import { getBackupStatus as _getBackupStatus, getRestoreStatus as _getRestoreStatus, getScheduleStatus as _getScheduleStatus, getBSLStatus as _getBSLStatus, getBackupRepositoryStatus as _getBackupRepositoryStatus } from './resource-utils-velero'
-import { getExternalSecretStatus as _getExternalSecretStatus, getClusterExternalSecretStatus as _getClusterExternalSecretStatus, getSecretStoreStatus as _getSecretStoreStatus, getClusterSecretStoreStatus as _getClusterSecretStoreStatus, getSecretStoreProviderType as _getSecretStoreProviderType } from './resource-utils-eso'
+import { getExternalSecretStatus as _getExternalSecretStatus, getPushSecretStatus as _getPushSecretStatus, getClusterExternalSecretStatus as _getClusterExternalSecretStatus, getSecretStoreStatus as _getSecretStoreStatus, getClusterSecretStoreStatus as _getClusterSecretStoreStatus, getSecretStoreProviderType as _getSecretStoreProviderType } from './resource-utils-eso'
 import { getHPATableState, hpaStatusFromState } from './resource-utils-hpa'
 import { getCNPGClusterStatus as _getCNPGClusterStatus, getCNPGBackupStatus as _getCNPGBackupStatus, getCNPGScheduledBackupStatus as _getCNPGScheduledBackupStatus, getCNPGPoolerStatus as _getCNPGPoolerStatus, isApiGroup as _isApiGroup, CNPG_GROUP as _CNPG_GROUP } from './resource-utils-cnpg'
 import { getGenericResourceStatus } from './generic-status'
@@ -899,6 +904,18 @@ export function getInitContainerNames(pod: any): string[] {
   return (pod?.spec?.initContainers || []).map((c: any) => c.name).filter(Boolean)
 }
 
+/** Containers whose Pod status records an earlier run (restartCount > 0 or lastState.terminated). */
+export function getRestartedContainerNames(pod: any): string[] {
+  const statuses = [
+    ...(pod?.status?.initContainerStatuses || []),
+    ...(pod?.status?.containerStatuses || []),
+  ]
+  return statuses
+    .filter((s: any) => (s?.restartCount ?? 0) > 0 || Boolean(s?.lastState?.terminated))
+    .map((s: any) => s.name)
+    .filter(Boolean)
+}
+
 /** The containers that can have logs: init containers (in run order), then the regular ones. */
 export function getLogContainerNames(pod: any): string[] {
   return [...(pod?.spec?.initContainers || []), ...(pod?.spec?.containers || [])]
@@ -1254,6 +1271,29 @@ export function getReplicaSetOwner(rs: any): string | null {
   return null
 }
 
+/** A workload named by a link; `group` and `namespace` are '' when the link doesn't say. */
+export interface WorkloadOwner { group: string; kind: string; name: string; namespace: string }
+
+/**
+ * Whether a list row belongs to a workload.
+ * A Deployment's Pod points at its ReplicaSet, which the Deployment controller
+ * names `<deployment>-<pod-template-hash>` and whose hash it labels the Pod with.
+ * Matching both keeps out `api-gateway` (another Deployment) and an Argo Rollout
+ * also named `api`, whose Pods carry a different label.
+ * Kinds repeat across API groups (OpenKruise has its own StatefulSet), so the
+ * controller must be in the link's group; a Deployment's ReplicaSets share its
+ * group. A link without a group matches by kind and name.
+ */
+export function isOwnedByWorkload(resource: any, owner: WorkloadOwner): boolean {
+  if (owner.namespace && resource?.metadata?.namespace !== owner.namespace) return false
+  const controller = resource?.metadata?.ownerReferences?.find((ref: any) => ref.controller)
+  if (!controller) return false
+  if (owner.group && apiVersionToGroup(controller.apiVersion) !== owner.group) return false
+  if (controller.kind === owner.kind && controller.name === owner.name) return true
+  const hash = resource.metadata.labels?.['pod-template-hash']
+  return owner.kind === 'Deployment' && !!hash && controller.kind === 'ReplicaSet' && controller.name === `${owner.name}-${hash}`
+}
+
 export function isReplicaSetActive(rs: any): boolean {
   const replicas = rs.spec?.replicas || 0
   return replicas > 0
@@ -1526,7 +1566,7 @@ export function getJobStatus(job: any): StatusBadge {
 }
 
 export function getJobCompletions(job: any): { succeeded: number; total: number } {
-  const completions = job.spec?.completions || 1
+  const completions = job.spec?.completions ?? 1
   const succeeded = job.status?.succeeded || 0
   return { succeeded, total: completions }
 }
@@ -2067,8 +2107,6 @@ export function getGatewayClassDescription(gc: any): string {
 // GATEWAY API ROUTE UTILITIES (shared by HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute)
 // ============================================================================
 
-const GATEWAY_API_GROUP = 'gateway.networking.k8s.io'
-
 /**
  * Whether a status report describes a parent the spec still asks for.
  *
@@ -2447,6 +2485,8 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
   if (strimziClusterValue !== undefined) return strimziClusterValue
   const volumeSnapshotValue = getVolumeSnapshotColumnValue(resource, column)
   if (volumeSnapshotValue !== undefined) return volumeSnapshotValue
+  const volumeAttachmentValue = getVolumeAttachmentColumnValue(resource, column)
+  if (volumeAttachmentValue !== undefined) return volumeAttachmentValue
   const metalLBValue = getMetalLBColumnValue(resource, column)
   if (metalLBValue !== undefined) return metalLBValue
   const otelValue = getOpenTelemetryColumnValue(resource, column)
@@ -2461,6 +2501,8 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
   if (kagentValue !== undefined) return String(kagentValue)
   const planValue = getUpgradePlanColumnValue(resource, column)
   if (planValue !== undefined) return planValue
+  const gatewayApiValue = getGatewayApiColumnValue(resource, column)
+  if (gatewayApiValue !== undefined) return gatewayApiValue
   if (_isApiGroup(resource?.apiVersion, FLUX_OPERATOR_GROUP)) {
     if (column === 'status') return getFluxOperatorStatus(resource).text
     const fluxOperatorValue = getFluxOperatorColumnValue(kind.toLowerCase(), resource, column)
@@ -2596,6 +2638,10 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
         return getGenericResourceStatus(resource)?.text ?? ''
       }
       if (kindLower === 'externalsecrets') return _getExternalSecretStatus(resource).text
+      if (kindLower === 'pushsecrets') {
+        if (_isApiGroup(resource.apiVersion, 'external-secrets.io')) return _getPushSecretStatus(resource).text
+        return getGenericResourceStatus(resource)?.text ?? ''
+      }
       if (kindLower === 'clusterexternalsecrets') return _getClusterExternalSecretStatus(resource).text
       if (kindLower === 'secretstores') return _getSecretStoreStatus(resource).text
       if (kindLower === 'clustersecretstores') return _getClusterSecretStoreStatus(resource).text

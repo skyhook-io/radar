@@ -544,3 +544,22 @@ func TestFlowMatchKeepsLikelyOverlayApart(t *testing.T) {
 		t.Errorf("an overlay record belongs to the overlay edge only: other=%t overlay=%t", other.Matches(f), overlay.Matches(f))
 	}
 }
+
+func TestAggregateFlowsClearsDisagreeingDNSName(t *testing.T) {
+	src := Endpoint{Name: "api", Namespace: "shop", Kind: "Workload"}
+	same := AggregateFlows([]Flow{
+		{Source: src, Destination: Endpoint{Name: "world", Kind: "External", DNSName: "api.stripe.com"}, Port: 443, Connections: 1},
+		{Source: src, Destination: Endpoint{Name: "world", Kind: "External", DNSName: "api.stripe.com"}, Port: 443, Connections: 2},
+	})
+	if len(same) != 1 || same[0].Destination.DNSName != "api.stripe.com" {
+		t.Fatalf("expected agreeing DNSName to be preserved, got %+v", same)
+	}
+
+	mixed := AggregateFlows([]Flow{
+		{Source: src, Destination: Endpoint{Name: "world", Kind: "External", DNSName: "api.stripe.com"}, Port: 443, Connections: 1},
+		{Source: src, Destination: Endpoint{Name: "world", Kind: "External", DNSName: "s3.amazonaws.com"}, Port: 443, Connections: 2},
+	})
+	if len(mixed) != 1 || mixed[0].Destination.DNSName != "" {
+		t.Fatalf("expected disagreeing DNSName on merged world aggregate to be cleared, got %+v", mixed)
+	}
+}

@@ -1,6 +1,7 @@
 package relations
 
 import (
+	"slices"
 	"strings"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -25,6 +26,7 @@ var (
 	kindSecret       = resourceid.GroupKind{Kind: "Secret"}
 	kindScaledObject = resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledObject"}
 	kindGateway      = resourceid.GroupKind{Group: configrefs.GatewayAPIGroup, Kind: "Gateway"}
+	kindListenerSet  = resourceid.GroupKind{Group: configrefs.GatewayAPIGroup, Kind: "ListenerSet"}
 	kindCertificate  = resourceid.GroupKind{Group: configrefs.CertManagerGroup, Kind: "Certificate"}
 )
 
@@ -160,18 +162,27 @@ var CertificateSecrets = &Family{
 	},
 }
 
-// GatewayParents is the family of the Gateways a Gateway API route attaches
-// to, which may be in another namespace.
+// GatewayParents is the family of the Gateways and ListenerSets a Gateway API
+// route attaches to, and of the Gateway a ListenerSet adds listeners to, each
+// possibly in another namespace. A route naming a ListenerSet declares only
+// that; the Gateway behind it is the ListenerSet's own declaration.
 var GatewayParents = &Family{
 	ReferrersIndex: referrersIndex("gatewayParents"),
 	Name:           "gatewayParents",
-	Projection:     project("routes-to", true, "Gateways", "Backends"),
-	Sources:        gatewayRoutes,
-	Targets:        []resourceid.GroupKind{kindGateway},
+	Projection:     project("routes-to", true, "Gateways", "Backends").whenTarget(kindListenerSet, "routes-to", true, "RoutedFrom", "Backends"),
+	Sources:        append(slices.Clone(gatewayRoutes), Source{Kind: kindListenerSet, Targets: []resourceid.GroupKind{kindGateway}}),
+	Targets:        []resourceid.GroupKind{kindGateway, kindListenerSet},
 	CrossNamespace: true,
 	Declared: func(obj runtime.Object, visit func(Declaration)) error {
+		if u, ok := unstructuredOf(obj, kindListenerSet); ok {
+			if r, ok := configrefs.ListenerSetGateway(u); ok {
+				visitPathRef(visit, r)
+			}
+			return nil
+		}
 		if u, ok := obj.(*unstructured.Unstructured); ok {
 			configrefs.VisitGatewayRouteParents(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
+			configrefs.VisitGatewayRouteListenerSets(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
 		}
 		return nil
 	},
@@ -190,6 +201,73 @@ var GatewayBackends = &Family{
 	Declared: func(obj runtime.Object, visit func(Declaration)) error {
 		if u, ok := obj.(*unstructured.Unstructured); ok {
 			configrefs.VisitGatewayRouteBackendServices(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
+		}
+		return nil
+	},
+}
+
+var (
+	kindInferencePoolV1    = resourceid.GroupKind{Group: configrefs.InferenceExtensionGroup, Kind: "InferencePool"}
+	kindInferencePoolAlpha = resourceid.GroupKind{Group: configrefs.InferenceExtensionAlphaGroup, Kind: "InferencePool"}
+	kindInferenceObjAlpha  = resourceid.GroupKind{Group: configrefs.InferenceExtensionAlphaGroup, Kind: "InferenceObjective"}
+	kindInferenceObjLLMD   = resourceid.GroupKind{Group: configrefs.LLMDGroup, Kind: "InferenceObjective"}
+)
+
+// InferencePoolBackends is the family of Gateway API Inference Extension
+// InferencePools (v1 and v1alpha2) a Gateway API route sends traffic to.
+// Kept separate from GatewayBackends so core Service routing semantics and
+// same-name Service disambiguation stay untouched.
+var InferencePoolBackends = &Family{
+	ReferrersIndex: referrersIndex("inferencePoolBackends"),
+	Name:           "inferencePoolBackends",
+	Projection:     project("routes-to", false, "Backends", "Routes"),
+	Sources: []Source{
+		{Kind: resourceid.GroupKind{Group: configrefs.GatewayAPIGroup, Kind: "HTTPRoute"}},
+		{Kind: resourceid.GroupKind{Group: configrefs.GatewayAPIGroup, Kind: "GRPCRoute"}},
+	},
+	Targets:        []resourceid.GroupKind{kindInferencePoolV1, kindInferencePoolAlpha},
+	CrossNamespace: true,
+	Declared: func(obj runtime.Object, visit func(Declaration)) error {
+		if u, ok := obj.(*unstructured.Unstructured); ok {
+			configrefs.VisitGatewayRouteBackendInferencePools(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
+		}
+		return nil
+	},
+}
+
+// InferencePoolExtensions is the family of Endpoint Picker (EPP) core Services
+// referenced by an InferencePool's endpointPickerRef (v1) or extensionRef (v1alpha2).
+var InferencePoolExtensions = &Family{
+	ReferrersIndex: referrersIndex("inferencePoolExtensions"),
+	Name:           "inferencePoolExtensions",
+	Projection:     project("uses", false, "Dependencies", "Dependents"),
+	Sources: []Source{
+		{Kind: kindInferencePoolV1},
+		{Kind: kindInferencePoolAlpha},
+	},
+	Targets: []resourceid.GroupKind{kindService},
+	Declared: func(obj runtime.Object, visit func(Declaration)) error {
+		if u, ok := obj.(*unstructured.Unstructured); ok {
+			configrefs.VisitInferencePoolExtensionService(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
+		}
+		return nil
+	},
+}
+
+// InferenceObjectivePools is the family of InferencePools referenced by an
+// InferenceObjective's spec.poolRef.
+var InferenceObjectivePools = &Family{
+	ReferrersIndex: referrersIndex("inferenceObjectivePools"),
+	Name:           "inferenceObjectivePools",
+	Projection:     project("uses", false, "Dependencies", "Dependents"),
+	Sources: []Source{
+		{Kind: kindInferenceObjAlpha},
+		{Kind: kindInferenceObjLLMD},
+	},
+	Targets: []resourceid.GroupKind{kindInferencePoolV1, kindInferencePoolAlpha},
+	Declared: func(obj runtime.Object, visit func(Declaration)) error {
+		if u, ok := obj.(*unstructured.Unstructured); ok {
+			configrefs.VisitInferenceObjectivePool(u, func(r configrefs.PathRef) { visitPathRef(visit, r) })
 		}
 		return nil
 	},

@@ -1,6 +1,7 @@
 import { dedupeResourceRefs } from '../../utils/resource-refs'
 import { orderById } from '../shared/order-by-id'
 import { pluralize } from '../../utils/pluralize'
+import { formatJobBackoffLimit } from '../../utils/job-policy'
 import { isKubeRayClusterIdentity } from '../resources/resource-utils-ray'
 import { PodRow, PodListFrame, PodListToggle, workloadPodDetail } from './PodList'
 export { workloadPodDetail, podStatusLabel, podStatusClass, podDotClass } from './PodList'
@@ -69,11 +70,12 @@ import { ResourceRendererDispatch, getResourceStatus, diagnoseHealthHint, type D
 import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
 import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
-import { AlertBanner, getKindColorOutline, displayKindName, OperationalIssuesShownContext, ResourceRefBadge, SummaryOwnsDiagnosisContext } from '../ui/drawer-components'
+import { AlertBanner, getKindColorOutline, displayKindName, ExternalLinksSection, OperationalIssuesShownContext, ResourceRefBadge, SummaryOwnsDiagnosisContext } from '../ui/drawer-components'
 import { SummaryDrawerContext } from '../ui/summary-drawer'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
 import { midTruncate } from '../../utils/format'
+import { naturalSort } from '../../utils/natural-sort'
 import { isManagedResource, isComposite, getCrossplanePauseState } from '../resources/resource-utils-crossplane'
 import { CrossplanePauseChip } from '../resources/renderers/CrossplanePauseContext'
 import { hpaStateLabel } from '../resources/resource-utils-hpa'
@@ -104,6 +106,9 @@ export type WorkloadTabType = typeof WORKLOAD_TABS[number]
 /** A built-in tab or a host-supplied tab ID. */
 export type WorkloadDetailTab = WorkloadTabType | (string & {})
 type TabType = WorkloadDetailTab
+// Hosts with extraTabs pass this callback. Consumers that compile this source
+// without strictNullChecks can't narrow the props union to it, hence the cast.
+type SelectDetailTab = (tab: WorkloadDetailTab, options?: { replace?: boolean }) => void
 
 function isBuiltInTab(tab: TabType): tab is WorkloadTabType {
   return WORKLOAD_TABS.some((id) => id === tab)
@@ -164,6 +169,12 @@ export interface ServingResourceDetail {
 // ============================================================================
 // MAIN WORKLOAD VIEW — presentation only, data injected via props
 // ============================================================================
+
+export interface ExternalResourceLink {
+  label: string
+  href: string
+  description: string
+}
 
 type WorkloadViewBaseProps = {
   kind: string
@@ -372,6 +383,12 @@ type WorkloadViewBaseProps = {
   onNavigateGitOpsPath?: (path: string) => void
   /** Opens the live traffic view focused on this workload. */
   onOpenLiveTraffic?: () => void
+  /** This resource in other tools, shown as chips that open a new tab. */
+  externalLinks?: ExternalResourceLink[]
+  /** The host's Logs tab can reach logs kept outside the cluster, so it stays when no Pods are left. */
+  hasStoredLogs?: boolean
+  /** `hasStoredLogs` isn't known yet, so a requested Logs tab isn't given up. */
+  storedLogsLoading?: boolean
 
   // ── Render props for platform-specific content ───────────────────────────
   /** Render the logs tab content */
@@ -648,6 +665,9 @@ export function WorkloadView({
   onOpenHelmRelease,
   onNavigateGitOpsPath,
   onOpenLiveTraffic,
+  externalLinks,
+  hasStoredLogs,
+  storedLogsLoading,
 }: WorkloadViewProps) {
   // The live object preserves exact CRD capitalization (RayJob, TFJob); the URL
   // plural remains the API resource name used by fetches and mutations.
@@ -659,7 +679,7 @@ export function WorkloadView({
   const activeTab = controlledTab ?? internalTab
   const hasExtraTabs = extraTabs !== undefined
   const notifyTabChange = useCallback((tab: TabType, options?: { replace?: boolean }) => {
-    if (hasExtraTabs) onTabChange?.(tab, options)
+    if (hasExtraTabs) (onTabChange as SelectDetailTab | undefined)?.(tab, options)
     else if (isBuiltInTab(tab)) onTabChange?.(tab, options)
   }, [hasExtraTabs, onTabChange])
   const handleSetTab = useCallback((tab: TabType) => {
@@ -1077,13 +1097,13 @@ export function WorkloadView({
   const showMetricsTab = isMetricsAvailable ? isMetricsAvailable(kind, resource) : false
   const showCostTab = isCostAvailable ? isCostAvailable(kind, resource) : false
   const normalizedKind = kindToPlural(kind).toLowerCase()
-  const logsWithoutPods = actionsBarProps?.replicaSetLogTab || supportsLogsWithoutPods(normalizedKind, kind, group, resource?.apiVersion)
+  const logsWithoutPods = hasStoredLogs || actionsBarProps?.replicaSetLogTab || supportsLogsWithoutPods(normalizedKind, kind, group, resource?.apiVersion)
   const isCorePod = normalizedKind === 'pods' && resolvedGroup === ''
   const logsTabVisible = Boolean(renderLogsTab) && (isCorePod ? Boolean(resource) : allPods.length > 0 || logsWithoutPods)
   const metricsTabVisible = Boolean(showMetricsTab && renderMetricsTab)
   const costTabVisible = Boolean(showCostTab && renderCostTab)
   const podEvidenceLoading = resourceLoading || workloadPodsLoading || eventsLoading
-  const logsFallbackReady = !renderLogsTab || (!logsTabVisible && !podEvidenceLoading)
+  const logsFallbackReady = !renderLogsTab || (!logsTabVisible && !podEvidenceLoading && !storedLogsLoading)
   const requestedTab: TabType = activeTab
   const summaryContext = {
     kind, apiKind, namespace, name, group, resource, onNavigate: onNavigateToResource,
@@ -1265,7 +1285,7 @@ export function WorkloadView({
                 <span className="text-xs text-theme-text-tertiary truncate">{namespace}</span>
               )}
             </div>
-            {(showGitOpsChip || helmOwner || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic) && (
+            {(showGitOpsChip || helmOwner || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic || !!externalLinks?.length) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 {showGitOpsChip && <ManagedByChip manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} />}
                 {helmOwner && <HelmManagedByChip manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} />}
@@ -1273,6 +1293,7 @@ export function WorkloadView({
                   <OpenInGitOpsChip onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
                 )}
                 {onOpenLiveTraffic && <LiveTrafficChip onClick={onOpenLiveTraffic} />}
+                {externalLinks?.map((link) => <ExternalLinkChip key={link.href} link={link} />)}
               </div>
             )}
           </div>
@@ -1472,6 +1493,7 @@ export function WorkloadView({
       <OpenInGitOpsChip key="open-gitops" onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
     ),
     onOpenLiveTraffic && <LiveTrafficChip key="live-traffic" onClick={onOpenLiveTraffic} />,
+    ...(externalLinks ?? []).map((link) => <ExternalLinkChip key={link.href} link={link} />),
     relationships?.owner && !showOwnershipHeading && (
       <span key="owner">Owner: <button onClick={() => onNavigateToResource?.(refToSelectedResource(relationships.owner!))} className="text-blue-500 hover:underline">{relationships.owner.name}</button></span>
     ),
@@ -1906,13 +1928,26 @@ function OpenInGitOpsChip({ onClick }: { onClick: () => void }) {
   )
 }
 
+const HEADER_CHIP_CLASS = 'inline-flex items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover transition-colors'
+
+function ExternalLinkChip({ link }: { link: ExternalResourceLink }) {
+  return (
+    <Tooltip content={link.description} delay={150}>
+      <a href={link.href} target="_blank" rel="noopener noreferrer" className={HEADER_CHIP_CLASS}>
+        {link.label}
+        <ExternalLink aria-hidden="true" className="h-3 w-3 shrink-0" />
+      </a>
+    </Tooltip>
+  )
+}
+
 function LiveTrafficChip({ onClick }: { onClick: () => void }) {
   return (
     <Tooltip content="What this workload talks to, from the cluster's traffic source" delay={150}>
       <button
         type="button"
         onClick={onClick}
-        className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-hover transition-colors"
+        className={HEADER_CHIP_CLASS}
       >
         Live traffic
         <ArrowRight className="h-3 w-3 shrink-0" />
@@ -2743,6 +2778,7 @@ function WorkloadOverviewTab({
             </div>
 
             <div className="min-w-0 space-y-4">
+              <ExternalLinksSection data={resource} variant="card" />
               <ActivityCard
                 events={events}
                 updates={updates}
@@ -2831,6 +2867,7 @@ function WorkloadOverviewTab({
           </div>
 
           <div className="min-w-0 space-y-4">
+            <ExternalLinksSection data={resource} variant="card" />
             <ActivityCard
               events={events}
               updates={updates}
@@ -3311,7 +3348,7 @@ function getScalingSummary(
         { label: 'Parallelism', value: spec.parallelism ?? 1 },
         { label: 'Completions', value: spec.completions ?? 1 },
         { label: 'Completion mode', value: spec.completionMode ?? 'NonIndexed' },
-        { label: 'Backoff limit', value: spec.backoffLimit ?? 6 },
+        { label: 'Backoff limit', value: formatJobBackoffLimit(spec) },
         { label: 'TTL after finish', value: spec.ttlSecondsAfterFinished != null ? `${spec.ttlSecondsAfterFinished}s` : 'None' },
       ],
     }
@@ -3679,7 +3716,7 @@ function PodsListContent({
   relationshipPods?: ResourceRef[]
   onNavigate?: NavigateToResource
 }) {
-  const sortedPods = [...(workloadPods ?? [])].sort(compareWorkloadPods)
+  const sortedPods = useMemo(() => naturalSort(workloadPods ?? [], (pod) => pod.name).sort(compareWorkloadPods), [workloadPods])
   const [expandedPods, setExpandedPods] = useState(false)
   const hasPodOverflow = sortedPods.length > POD_VISIBLE_LIMIT
   const visiblePods = sortedPods.slice(0, POD_VISIBLE_LIMIT)
@@ -3783,9 +3820,7 @@ function PodsListContent({
 function compareWorkloadPods(a: WorkloadPodInfo, b: WorkloadPodInfo): number {
   const severity = podSeverityRank(b) - podSeverityRank(a)
   if (severity !== 0) return severity
-  const restartDiff = (b.restartCount ?? 0) - (a.restartCount ?? 0)
-  if (restartDiff !== 0) return restartDiff
-  return a.name.localeCompare(b.name)
+  return (b.restartCount ?? 0) - (a.restartCount ?? 0)
 }
 
 function podSeverityRank(pod: WorkloadPodInfo): number {

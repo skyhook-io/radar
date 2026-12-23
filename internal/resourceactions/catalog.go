@@ -6,6 +6,7 @@ import (
 
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
 	velerosvc "github.com/skyhook-io/radar/internal/velero"
+	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
@@ -25,9 +26,12 @@ const (
 	FamilyCronJob           Family = pkgactions.FamilyCronJob
 	FamilyRolloutDelivery   Family = pkgactions.FamilyRolloutDelivery
 	FamilyArgoWorkflows     Family = pkgactions.FamilyArgoWorkflows
+	FamilyCertManager       Family = pkgactions.FamilyCertManager
 	FamilyArgoCD            Family = "argocd"
 	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
+	FamilyKEDA              Family = pkgactions.FamilyKEDA
 	FamilyKueue             Family = pkgactions.FamilyKueue
+	FamilyExternalSecrets   Family = pkgactions.FamilyExternalSecrets
 	FamilyCNPG              Family = "cnpg"
 	FamilyVelero            Family = "velero"
 	FamilyNode              Family = pkgactions.FamilyNode
@@ -92,7 +96,9 @@ const (
 	// Pod interactive, debug, file, env, and port-forward sessions.
 	ActionPodExec              ActionID = "core/Pod/exec"
 	ActionPodDebug             ActionID = "core/Pod/debug"
+	ActionPodDebugStop         ActionID = "core/Pod/debug-stop"
 	ActionPodUploadFile        ActionID = "core/Pod/upload-file"
+	ActionPodEditFile          ActionID = "core/Pod/edit-file"
 	ActionPodSaveFile          ActionID = "core/Pod/save-file"
 	ActionSecretReveal         ActionID = "core/Secret/reveal"
 	ActionPodRevealEnvironment ActionID = "core/Pod/reveal-environment"
@@ -201,9 +207,14 @@ func registerExistingCatalog(r *Registry) error {
 		Group: rollouts.GVR.Group,
 		Kind:  "Rollout",
 	}
+	certificateTarget := resourceid.GroupKind{Group: configrefs.CertManagerGroup, Kind: "Certificate"}
 	workflowTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Workflow"}
 	workflowTemplateTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "WorkflowTemplate"}
 	kueueWorkloadTarget := resourceid.GroupKind{Group: "kueue.x-k8s.io", Kind: "Workload"}
+	scaledObjectTarget := resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledObject"}
+	scaledJobTarget := resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledJob"}
+	externalSecretTarget := resourceid.GroupKind{Group: "external-secrets.io", Kind: "ExternalSecret"}
+	pushSecretTarget := resourceid.GroupKind{Group: "external-secrets.io", Kind: "PushSecret"}
 	argoAppTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Application"}
 	cnpgClusterTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "Cluster"}
 	cnpgScheduleTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "ScheduledBackup"}
@@ -233,9 +244,22 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop"),
 		catalogEntry(FamilyArgoWorkflows, workflowTemplateTarget, "submit"),
 
+		// cert-manager Certificate renewal (1).
+		catalogEntry(FamilyCertManager, certificateTarget, "renew"),
+
 		// Kueue Workload activation (2).
 		catalogEntry(FamilyKueue, kueueWorkloadTarget, "stop"),
 		catalogEntry(FamilyKueue, kueueWorkloadTarget, "resume"),
+
+		// KEDA autoscaling pause (4).
+		catalogEntry(FamilyKEDA, scaledObjectTarget, "pause"),
+		catalogEntry(FamilyKEDA, scaledObjectTarget, "resume"),
+		catalogEntry(FamilyKEDA, scaledJobTarget, "pause"),
+		catalogEntry(FamilyKEDA, scaledJobTarget, "resume"),
+
+		// External Secrets Operator sync requests (2).
+		catalogEntry(FamilyExternalSecrets, externalSecretTarget, "sync"),
+		catalogEntry(FamilyExternalSecrets, pushSecretTarget, "sync"),
 
 		// Argo CD (7).
 		catalogEntry(FamilyArgoCD, argoAppTarget, "sync"),
@@ -262,10 +286,12 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyNode, nodeTarget, "debug"),
 		catalogEntry(FamilyNode, nodeTarget, "debug-cleanup"),
 
-		// Pod interactive, debug, file, env, and port-forward sessions (7) + Pod eviction (1).
+		// Pod interactive, debug, file, env, and port-forward sessions (9) + Pod eviction (1).
 		catalogEntry(FamilyPodSession, podTarget, "exec"),
 		catalogEntry(FamilyPodSession, podTarget, "debug"),
+		catalogEntry(FamilyPodSession, podTarget, "debug-stop"),
 		catalogEntry(FamilyPodSession, podTarget, "upload-file"),
+		catalogEntry(FamilyPodSession, podTarget, "edit-file"),
 		catalogEntry(FamilyPodSession, podTarget, "save-file"),
 		catalogEntry(FamilyPodSession, podTarget, "reveal-environment"),
 		catalogEntry(FamilyPodSession, podTarget, "port-forward"),

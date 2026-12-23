@@ -40,3 +40,10 @@ function pick(requests: any): { cpu?: string; memory?: string } {
   if (requests?.memory) out.memory = String(requests.memory)
   return out
 }
+
+/** A VPA's recommended target per container, from its status. */
+export function vpaRecommendedTargets(vpa: any): ContainerRequests {
+  const recs = vpa?.status?.recommendation?.containerRecommendations
+  if (!Array.isArray(recs)) return {}
+  return Object.fromEntries(recs.filter((r: any) => r?.containerName && r.target).map((r: any) => [r.containerName, pick(r.target)]))
+}

@@ -99,6 +99,8 @@ export type WorkloadUpdateBehaviorType =
 export interface WorkloadUpdateBehavior {
   type: WorkloadUpdateBehaviorType
   partition?: number
+  /** The lowest pod number a partitioned rolling update changes: spec.ordinals.start + partition. When partition >= replicas no pod has a number that high. Absent for other types and from older Radar. */
+  firstUpdatedOrdinal?: number
   autoPromote?: boolean
   gated?: boolean
 }
@@ -134,7 +136,7 @@ export interface Capabilities {
   podDebugImage?: string
   podDebug?: boolean
   exec: boolean           // Terminal feature (pods/exec)
-  /** Whether the node terminal can run (its debug pod lives in default). Constrained impersonation only; absent means it follows exec. */
+  /** Whether the node terminal can run (its debug pod lives in default). Set under constrained impersonation, and false on a shared Radar without sign-in; absent means it follows exec. */
   nodeDebug?: boolean
   localTerminal: boolean  // Local terminal available (not in-cluster, not disabled)
   /** Shell family where a hand-off command runs; absent from older Radars. */
@@ -237,6 +239,12 @@ export interface CloudConnectCapability {
 }
 
 export interface FeatureCapabilities {
+  /** GET /api/architecture — heuristic business-architecture view in Topology. */
+  architecture?: boolean
+  /** GET /api/architecture?signals=1 — opt-in Health & Changes and Entry & Policy lens signals. */
+  architectureSignals?: boolean
+  /** GET /api/architecture/endpoints — compact structured ingress/outbound/cloud-identity inventory. */
+  architectureEndpoints?: boolean
   gitopsActionCapabilities?: boolean
   ownerAccessGrantReview?: boolean
   cloudClusterAccess?: boolean
@@ -249,6 +257,7 @@ export interface FeatureCapabilities {
   datadogAgentPresence?: boolean
   openobserveCollectorPresence?: boolean
   openobserveLocalSetup?: boolean
+  openobserveLinks?: boolean
   resourceReadCoverage?: boolean
   searchCoverage?: boolean
  applicationEvidence?: boolean
@@ -269,6 +278,9 @@ export interface FeatureCapabilities {
   // GET /api/issues/resource/... with ?correlate=<issueID>
   issueCorrelation?: boolean
   podDebugAccess?: boolean
+  /** POST /api/pods/{namespace}/{name}/debug accepts {profile} */
+  podDebugProfiles?: boolean
+  podDebugStop?: boolean
   podEnvironment?: boolean
   policyResource?: boolean
   workloadHistory?: boolean
@@ -291,6 +303,8 @@ export interface FeatureCapabilities {
   veleroDeleteBackup?: boolean
   veleroRunArtifacts?: boolean
   veleroRunVolumes?: boolean
+  /** POST /api/velero/{backups|restores}/{namespace}/{name}/log/download */
+  veleroLogDownload?: boolean
   /** DELETE /api/resources/... honours ?uid=&resourceVersion= preconditions */
   resourceDeletePreconditions?: boolean
   /** POST /api/workloads/{kind}/{ns}/{name}/restart accepts {uid, resourceVersion}; an older Radar ignores the body and restarts unconditionally. */
@@ -316,6 +330,7 @@ export interface FeatureCapabilities {
   kueueQueueWorkloads?: boolean
   capacityKueueAdmission?: boolean
   podFileUpload?: boolean
+  podFileEdit?: boolean
   vulnerabilities?: boolean
   vulnerabilitiesExport?: boolean // GET /api/vulnerabilities/export
   runtimeAdvisoryChecks?: boolean
@@ -327,13 +342,17 @@ export interface FeatureCapabilities {
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
   workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
+  kedaPause?: boolean // POST /api/resource-actions/keda.sh/{ScaledObject,ScaledJob}/{pause,resume}/...
   constrainedImpersonation?: boolean // capabilities.impersonation and capabilities.reasons
   resourceDeleteAccess?: boolean // GET /api/resources/{kind}/{namespace}/{name}/delete-access
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
+  topNodesCoverage?: boolean // GET /api/metrics/top/nodes?coverage=1
   gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}
   gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
   gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory
   gpuAdvisoryFleet?: boolean // GET /api/gpus/advisories
+  gpuFleetTelemetry?: boolean // GET /api/gpus/telemetry
+  servingMetrics?: boolean // GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.
@@ -362,6 +381,7 @@ export type CoreNodeKind =
   | 'Internet'
   | 'Ingress'
   | 'Gateway'
+  | 'ListenerSet'
   | 'HTTPRoute'
   | 'GRPCRoute'
   | 'TCPRoute'
@@ -705,9 +725,13 @@ export interface Namespace {
 export type MainView = 'home' | 'topology' | 'resources' | 'timeline' | 'helm'
 
 // Topology view mode (for backwards compatibility, also exported as ViewMode)
-// NOTE: Must match Go backend constants in internal/topology/types.go
-export type TopologyMode = 'resources' | 'traffic' | 'fleet'
-export type ViewMode = 'resources' | 'traffic' | 'fleet'
+// NOTE: 'resources' matches Go backend constant in pkg/topology/types.go;
+// 'architecture' is backed by /api/architecture.
+// 'traffic' is deprecated (removed in Radar) and retained in the union only so
+// older @skyhook-io/radar-app consumers remain type-compatible with newer k8s-ui
+// minor/patch builds; TopologyGraph treats it identically to 'resources'.
+export type TopologyMode = 'architecture' | 'resources' | 'fleet' | 'traffic'
+export type ViewMode = 'architecture' | 'resources' | 'fleet' | 'traffic'
 
 // Grouping mode
 export type GroupingMode = 'none' | 'namespace' | 'app' | 'label'
@@ -1055,6 +1079,7 @@ export type HPADiagnosisState =
   | 'pinned'
   | 'stale'
   | 'stabilized'
+  | 'scale_up_stabilized'
   | 'unknown'
 
 export interface HPABounds {
@@ -1102,6 +1127,25 @@ export interface HPAMetricSummary {
   current?: string
   target?: string
   status: string
+  /** Resource metrics: the target beside the scale target's pod requests and limits. Absent from older Radar. */
+  sizing?: HPAMetricSizing
+}
+
+/** One pod's effective requests and limits. Per pod for a Resource metric, for `container` alone for a ContainerResource metric. */
+export interface HPAMetricSizing {
+  /** The scale target's newest live pod, or its pod template when it has no live pod. */
+  source: 'pod' | 'template'
+  container?: string
+  /** Absent when nothing sets a request, or when only some containers do and the total is unknown (requestPartial). Same for limit. */
+  request?: string
+  requestPartial?: boolean
+  limit?: string
+  limitPartial?: boolean
+  /** A percentage target is rounded. Absent when it has no request to apply to. */
+  targetAmount?: string
+  requestMultiple?: number
+  /** Absent also when the limit is unknown. */
+  targetAtOrAboveLimit?: boolean
 }
 
 /** Current findings from one bounded local inventory, independent of parent health.
@@ -1789,9 +1833,17 @@ export interface TopNodeMetrics {
   cpu: number              // nanocores (usage)
   memory: number           // bytes (usage)
   observedAt?: string      // exact metrics sample time; absent when no sample exists
-  podCount: number         // pods scheduled on this node
+  podCount?: number        // non-terminal pods on this node; absent when they were not added up
+  cpuRequest?: number      // nanocores those pods request; absent as podCount, and always when the answer carries no coverage
+  memoryRequest?: number   // bytes, likewise
   cpuAllocatable: number   // nanocores
   memoryAllocatable: number // bytes
+}
+
+/** How complete the per-node Pod sums on a set of TopNodeMetrics are. */
+export interface NodePodSumCoverage {
+  certainty: 'exact' | 'lower_bound' | 'unknown'
+  podCoverage: ResourceReadCoverage
 }
 
 export interface MetricsDataPoint {

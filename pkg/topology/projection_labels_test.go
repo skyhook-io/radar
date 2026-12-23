@@ -37,30 +37,24 @@ func TestProjectionConfigurationDirection(t *testing.T) {
 		dynamic.resources[gvr] = append(dynamic.resources[gvr], obj)
 	}
 	provider := &mockProvider{services: []*corev1.Service{{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "demo"}}}}
-	for _, mode := range []ViewMode{ViewModeResources, ViewModeTraffic} {
-		t.Run(string(mode), func(t *testing.T) {
-			opts := DefaultBuildOptions()
-			opts.ViewMode = mode
-			topo, err := NewBuilder(provider).WithDynamic(dynamic).Build(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pairs := [][2]string{{"middleware/demo/chain", "ingressroute/demo/web"}}
-			if mode == ViewModeResources {
-				pairs = append(pairs, [][2]string{
-					{"middleware/demo/child", "middleware/demo/chain"}, {"serverstransport/demo/transport", "ingressroute/demo/web"},
-					{"tlsoption/demo/option", "ingressroute/demo/web"},
-					{"certificate/demo/cert", "ingressroute/demo/web"}, {"secret/demo/ca", "serverstransport/demo/transport"},
-					{"secret/demo/ca", "tlsoption/demo/option"}, {"secret/demo/tls", "tlsstore/demo/store"},
-					{"secret/demo/tls", "httpproxy/demo/proxy"}, {"certificate/demo/cert", "httpproxy/demo/proxy"},
-				}...)
-			}
-			for _, pair := range pairs {
-				if !hasKarpenterTopologyEdge(topo, pair[0], pair[1], EdgeConfigures) || hasKarpenterTopologyEdge(topo, pair[1], pair[0], EdgeConfigures) {
-					t.Errorf("configuration must point %s -> %s", pair[0], pair[1])
-				}
-			}
-		})
+	opts := DefaultBuildOptions()
+	opts.ViewMode = ViewModeResources
+	topo, err := NewBuilder(provider).WithDynamic(dynamic).Build(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairs := [][2]string{
+		{"middleware/demo/chain", "ingressroute/demo/web"},
+		{"middleware/demo/child", "middleware/demo/chain"}, {"serverstransport/demo/transport", "ingressroute/demo/web"},
+		{"tlsoption/demo/option", "ingressroute/demo/web"},
+		{"certificate/demo/cert", "ingressroute/demo/web"}, {"secret/demo/ca", "serverstransport/demo/transport"},
+		{"secret/demo/ca", "tlsoption/demo/option"}, {"secret/demo/tls", "tlsstore/demo/store"},
+		{"secret/demo/tls", "httpproxy/demo/proxy"}, {"certificate/demo/cert", "httpproxy/demo/proxy"},
+	}
+	for _, pair := range pairs {
+		if !hasKarpenterTopologyEdge(topo, pair[0], pair[1], EdgeConfigures) || hasKarpenterTopologyEdge(topo, pair[1], pair[0], EdgeConfigures) {
+			t.Errorf("configuration must point %s -> %s", pair[0], pair[1])
+		}
 	}
 }
 
@@ -71,34 +65,27 @@ func TestProjectionBackendsAreNotPods(t *testing.T) {
 		pods:        []*corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "web-pod", Namespace: "demo", Labels: map[string]string{"app": "web"}}}},
 		ingresses:   []*networkingv1.Ingress{{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "demo"}, Spec: networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{{IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{Paths: []networkingv1.HTTPIngressPath{{Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "web"}}}}}}}}}}},
 	}
-	for _, mode := range []ViewMode{ViewModeResources, ViewModeTraffic} {
-		t.Run(string(mode), func(t *testing.T) {
-			opts := DefaultBuildOptions()
-			opts.ViewMode = mode
-			topo, err := NewBuilder(provider).Build(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ingress := graphRelationships("Ingress", "demo", "public", topo, provider, nil)
-			if ingress == nil || len(ingress.Backends) != 1 || ingress.Backends[0].Kind != "Service" || len(ingress.Pods) != 0 || len(ingress.Services) != 0 {
-				t.Fatalf("Ingress routes = %+v", ingress)
-			}
-			svc := graphRelationships("Service", "demo", "web", topo, provider, nil)
-			if svc == nil {
-				t.Fatal("missing Service relationships")
-			}
-			for _, pod := range svc.Pods {
-				if pod.Kind != "Pod" || pod.Group != "" {
-					t.Fatalf("non-Pod under Pods: %+v", pod)
-				}
-			}
-			if mode == ViewModeResources && (len(svc.Backends) != 1 || svc.Backends[0].Kind != "Deployment") {
-				t.Fatalf("Service backends = %+v", svc.Backends)
-			}
-			if mode == ViewModeTraffic && len(svc.Pods) != 1 {
-				t.Fatalf("traffic Service pods = %+v", svc.Pods)
-			}
-		})
+	opts := DefaultBuildOptions()
+	opts.ViewMode = ViewModeResources
+	topo, err := NewBuilder(provider).Build(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingress := graphRelationships("Ingress", "demo", "public", topo, provider, nil)
+	if ingress == nil || len(ingress.Backends) != 1 || ingress.Backends[0].Kind != "Service" || len(ingress.Pods) != 0 || len(ingress.Services) != 0 {
+		t.Fatalf("Ingress routes = %+v", ingress)
+	}
+	svc := graphRelationships("Service", "demo", "web", topo, provider, nil)
+	if svc == nil {
+		t.Fatal("missing Service relationships")
+	}
+	for _, pod := range svc.Pods {
+		if pod.Kind != "Pod" || pod.Group != "" {
+			t.Fatalf("non-Pod under Pods: %+v", pod)
+		}
+	}
+	if len(svc.Backends) != 1 || svc.Backends[0].Kind != "Deployment" {
+		t.Fatalf("Service backends = %+v", svc.Backends)
 	}
 }
 

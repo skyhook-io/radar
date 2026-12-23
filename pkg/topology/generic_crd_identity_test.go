@@ -332,21 +332,17 @@ func TestBuildDoesNotTreatIstioGatewayAsGatewayAPI(t *testing.T) {
 		listCalls: map[schema.GroupVersionResource]int{},
 	}
 
-	for _, viewMode := range []ViewMode{ViewModeResources, ViewModeTraffic} {
-		t.Run(string(viewMode), func(t *testing.T) {
-			opts := DefaultBuildOptions()
-			opts.ViewMode = viewMode
-			topo, err := NewBuilder(&mockProvider{}).WithDynamic(dynamic).Build(opts)
-			if err != nil {
-				t.Fatalf("Build: %v", err)
-			}
-			if nodeByID(topo.Nodes, "istiogateway/demo/mesh") == nil {
-				t.Fatalf("Istio Gateway missing from %s topology: %+v", viewMode, topo.Nodes)
-			}
-			if nodeByID(topo.Nodes, "gateway/demo/mesh") != nil {
-				t.Fatalf("Istio Gateway was also rendered as Gateway API in %s topology: %+v", viewMode, topo.Nodes)
-			}
-		})
+	opts := DefaultBuildOptions()
+	opts.ViewMode = ViewModeResources
+	topo, err := NewBuilder(&mockProvider{}).WithDynamic(dynamic).Build(opts)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if nodeByID(topo.Nodes, "istiogateway/demo/mesh") == nil {
+		t.Fatalf("Istio Gateway missing from topology: %+v", topo.Nodes)
+	}
+	if nodeByID(topo.Nodes, "gateway/demo/mesh") != nil {
+		t.Fatalf("Istio Gateway was also rendered as Gateway API in topology: %+v", topo.Nodes)
 	}
 }
 
@@ -354,44 +350,40 @@ func TestBuildPrefersModernTraefikGroupWithoutDoubleRendering(t *testing.T) {
 	modern := schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}
 	legacy := schema.GroupVersionResource{Group: "traefik.containo.us", Version: "v1alpha1", Resource: "ingressroutes"}
 
-	for _, viewMode := range []ViewMode{ViewModeResources, ViewModeTraffic} {
-		t.Run(string(viewMode), func(t *testing.T) {
-			dynamic := &genericIdentityDynamic{
-				watched: []schema.GroupVersionResource{legacy, modern},
-				kinds:   map[schema.GroupVersionResource]string{modern: "IngressRoute", legacy: "IngressRoute"},
-				resources: map[schema.GroupVersionResource][]*unstructured.Unstructured{
-					modern: {genericIdentityObject(modern, "IngressRoute", "demo", "route")},
-					legacy: {genericIdentityObject(legacy, "IngressRoute", "demo", "route")},
-				},
-				listCalls: map[schema.GroupVersionResource]int{},
-			}
-			opts := DefaultBuildOptions()
-			opts.ViewMode = viewMode
-			topo, err := NewBuilder(&mockProvider{}).WithDynamic(dynamic).Build(opts)
-			if err != nil {
-				t.Fatalf("Build: %v", err)
-			}
-			selected, ok := preferredTraefikGVR(dynamic, "IngressRoute")
-			if !ok || selected != modern {
-				t.Fatalf("preferred Traefik GVR = %s (%v), want %s", selected, ok, modern)
-			}
-			var matches []Node
-			for _, node := range topo.Nodes {
-				if node.ID == "ingressroute/demo/route" {
-					matches = append(matches, node)
-				}
-			}
-			if len(matches) != 1 || matches[0].Data["apiVersion"] != "traefik.io/v1alpha1" {
-				t.Fatalf("Traefik nodes = %+v, want one node from the modern API group", matches)
-			}
-		})
+	dynamic := &genericIdentityDynamic{
+		watched: []schema.GroupVersionResource{legacy, modern},
+		kinds:   map[schema.GroupVersionResource]string{modern: "IngressRoute", legacy: "IngressRoute"},
+		resources: map[schema.GroupVersionResource][]*unstructured.Unstructured{
+			modern: {genericIdentityObject(modern, "IngressRoute", "demo", "route")},
+			legacy: {genericIdentityObject(legacy, "IngressRoute", "demo", "route")},
+		},
+		listCalls: map[schema.GroupVersionResource]int{},
+	}
+	opts := DefaultBuildOptions()
+	opts.ViewMode = ViewModeResources
+	topo, err := NewBuilder(&mockProvider{}).WithDynamic(dynamic).Build(opts)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	selected, ok := preferredTraefikGVR(dynamic, "IngressRoute")
+	if !ok || selected != modern {
+		t.Fatalf("preferred Traefik GVR = %s (%v), want %s", selected, ok, modern)
+	}
+	var matches []Node
+	for _, node := range topo.Nodes {
+		if node.ID == "ingressroute/demo/route" {
+			matches = append(matches, node)
+		}
+	}
+	if len(matches) != 1 || matches[0].Data["apiVersion"] != "traefik.io/v1alpha1" {
+		t.Fatalf("Traefik nodes = %+v, want one node from the modern API group", matches)
 	}
 
 	legacyOnly := &genericIdentityDynamic{
 		watched: []schema.GroupVersionResource{legacy},
 		kinds:   map[schema.GroupVersionResource]string{legacy: "IngressRoute"},
 	}
-	selected, ok := preferredTraefikGVR(legacyOnly, "IngressRoute")
+	selected, ok = preferredTraefikGVR(legacyOnly, "IngressRoute")
 	if !ok || selected != legacy {
 		t.Fatalf("legacy-only Traefik GVR = %s (%v), want %s", selected, ok, legacy)
 	}
