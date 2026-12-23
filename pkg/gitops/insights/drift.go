@@ -79,8 +79,7 @@ func computeDriftFromLastApplied(live *unstructured.Unstructured, ignorePointers
 	case "Job":
 		adoptJobServerFields(desiredSpec, liveSpec, live.GetName(), string(live.GetUID()))
 	case "CronJob":
-		dropEmptyTemplateMetadata(desiredSpec)
-		dropEmptyTemplateMetadata(liveSpec)
+		clearEmptyTemplateMetadata(desiredSpec, liveSpec)
 	}
 	entries := diffValues("spec", desiredSpec, liveSpec, nil)
 	// Strip server-assigned fields (clusterIP, nodeName, etc.) from the
@@ -306,10 +305,10 @@ func adoptJobServerFields(desired, live map[string]any, name, uid string) {
 	generated := map[string]string{
 		"batch.kubernetes.io/controller-uid": uid,
 		"controller-uid":                     uid,
-		"batch.kubernetes.io/job-name":       name,
-		"job-name":                           name,
 	}
 	adoptGeneratedLabels(desired, live, generated, "selector", "matchLabels")
+	generated["batch.kubernetes.io/job-name"] = name
+	generated["job-name"] = name
 	adoptGeneratedLabels(desired, live, generated, "template", "metadata", "labels")
 }
 
@@ -336,22 +335,29 @@ func adoptGeneratedLabels(desired, live map[string]any, generated map[string]str
 	}
 }
 
-// dropEmptyTemplateMetadata removes metadata keys that hold nothing from a
-// CronJob's templates: empty labels or annotations, and the null
+// clearEmptyTemplateMetadata drops a CronJob template's metadata when neither
+// side says anything in it: empty labels or annotations, or the null
 // creationTimestamp that API servers before 1.34 write there.
-func dropEmptyTemplateMetadata(cronJobSpec map[string]any) {
+func clearEmptyTemplateMetadata(desired, live map[string]any) {
 	for _, path := range [][]string{
 		{"jobTemplate", "metadata"},
 		{"jobTemplate", "spec", "template", "metadata"},
 	} {
-		value, _, _ := unstructured.NestedFieldNoCopy(cronJobSpec, path...)
-		metadata, _ := value.(map[string]any)
-		for key, field := range metadata {
-			if isNilish(field) {
-				delete(metadata, key)
-			}
+		if allNilishAt(desired, path) && allNilishAt(live, path) {
+			unstructured.RemoveNestedField(desired, path...)
+			unstructured.RemoveNestedField(live, path...)
 		}
 	}
+}
+
+func allNilishAt(spec map[string]any, path []string) bool {
+	fields, _, _ := unstructured.NestedMap(spec, path...)
+	for _, v := range fields {
+		if !isNilish(v) {
+			return false
+		}
+	}
+	return true
 }
 
 func applyCronJobSpecDefaults(spec map[string]any) {

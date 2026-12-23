@@ -749,6 +749,9 @@ func TestComputeDrift_JobSelectorAndLabels(t *testing.T) {
 		{"unprefixed selector from an older cluster", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"selector": map[string]any{"matchLabels": map[string]any{"controller-uid": "uid-1"}},
 		}), nil},
+		{"job-name added to the selector", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
+			"selector": map[string]any{"matchLabels": map[string]any{"batch.kubernetes.io/controller-uid": "uid-1", "job-name": "x"}},
+		}), []string{"spec.selector.matchLabels.job-name"}},
 		{"label added outside Git", `{"template":{"spec":{"restartPolicy":"Never"}}}`, live(map[string]any{
 			"template": map[string]any{"spec": podSpec, "metadata": map[string]any{"labels": map[string]any{"job-name": "x", "team": "ml"}}},
 		}), []string{"spec.template.metadata.labels.team"}},
@@ -783,8 +786,8 @@ func TestComputeDrift_CronJobTemplateMetadata(t *testing.T) {
 		{"empty in Git, absent live", emptyInGit, nil, nil},
 		{"empty in Git, null timestamp live", emptyInGit, map[string]any{"creationTimestamp": nil}, nil},
 		{"absent in Git, null timestamp live", `null`, map[string]any{"creationTimestamp": nil}, nil},
-		{"label added outside Git", emptyInGit, map[string]any{"labels": map[string]any{"team": "ml"}}, []string{"metadata"}},
-		{"label removed outside Git", `{"labels":{"team":"ml"}}`, map[string]any{"creationTimestamp": nil}, []string{"metadata"}},
+		{"label added outside Git", emptyInGit, map[string]any{"labels": map[string]any{"team": "ml"}}, []string{"metadata.labels"}},
+		{"label removed outside Git", `{"labels":{"team":"ml"}}`, map[string]any{"creationTimestamp": nil}, []string{"metadata.labels"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
