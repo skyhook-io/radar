@@ -247,18 +247,36 @@ func TestGatewayTraceKeepsDirectRoutesUnderTheCap(t *testing.T) {
 }
 
 // Listing a route attached only through a ListenerSet doesn't turn a Gateway
-// whose own listeners answered into one with untested routes.
-func TestGatewayTestedAloneStaysHealthyWithListenerSetRoutes(t *testing.T) {
-	tr := listenerSetTrace(t, nil, "Gateway", "infra", "front-door",
-		gatewayAllowing("All"), listenerSetObject("extra", "True"), routeWithParents("web", throughSet("extra")))
-	if len(tr.Downstream) != 2 {
-		t.Fatalf("downstream = %+v", tr.Downstream)
-	}
-	tr.Downstream[0].Probes = []probe.Result{{Layer: probe.LayerHTTP, Path: probe.PathData, Port: 80, OK: true, Tone: probe.ToneHealthy, Detail: "HTTP 200"}}
-	tr.Downstream[1].Probes = probeHop(context.Background(), &tr.Downstream[1], probe.VantageInCluster, nil, "/")
-	computeCoverage(tr)
-	if got := CoverageVerdict(tr); got != VerdictHealthy {
-		t.Errorf("verdict = %s (%s), want healthy", got, tr.Headline)
+// whose own listeners answered into one with untested routes. A route that also
+// names the Gateway still counts, as any direct one does.
+func TestGatewayVerdictCountsOnlyDirectRoutesAsUntested(t *testing.T) {
+	gateway := map[string]any{"name": "front-door", "namespace": "infra"}
+	for _, tc := range []struct {
+		name    string
+		parents []any
+		note    string
+		verdict string
+	}{
+		{"only through a ListenerSet", []any{throughSet("extra")}, "Not tested here: attached only through 1 ListenerSet. ", VerdictHealthy},
+		{"both", []any{gateway, throughSet("extra")}, "Via 1 ListenerSet. ", VerdictUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := listenerSetTrace(t, nil, "Gateway", "infra", "front-door",
+				gatewayAllowing("All"), listenerSetObject("extra", "True"), routeWithParents("web", tc.parents...))
+			if len(tr.Downstream) != 2 {
+				t.Fatalf("downstream = %+v", tr.Downstream)
+			}
+			route := &tr.Downstream[1]
+			if f := findingByCode(route.Findings, "route:via-listenerset"); f == nil || !strings.HasPrefix(f.Message, tc.note) {
+				t.Errorf("route findings = %+v, want a note starting %q", route.Findings, tc.note)
+			}
+			tr.Downstream[0].Probes = []probe.Result{{Layer: probe.LayerHTTP, Path: probe.PathData, Port: 80, OK: true, Tone: probe.ToneHealthy, Detail: "HTTP 200"}}
+			route.Probes = probeHop(context.Background(), route, probe.VantageInCluster, nil, "/")
+			computeCoverage(tr)
+			if got := CoverageVerdict(tr); got != tc.verdict {
+				t.Errorf("verdict = %s (%s), want %s", got, tr.Headline, tc.verdict)
+			}
+		})
 	}
 }
 

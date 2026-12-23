@@ -2317,7 +2317,11 @@ func traceGatewayEntry(ctx context.Context, deps Deps, t *Trace) {
 	for i, hop := range routeHops {
 		ref := attached.routes[i]
 		if len(ref.through) > 0 {
-			message := "Via " + countOf(len(ref.through), "ListenerSet") + ". The route's parentRefs name " + listSome(ref.through, 5) + "."
+			message := "Via "
+			if !ref.direct {
+				message = "Not tested here: attached only through "
+			}
+			message += countOf(len(ref.through), "ListenerSet") + ". The route's parentRefs name " + listSome(ref.through, 5) + "."
 			if !ref.direct {
 				hop.Meta = map[string]any{"listenerSetOnly": true}
 				message += " This trace tests only the Gateway's own listeners."
