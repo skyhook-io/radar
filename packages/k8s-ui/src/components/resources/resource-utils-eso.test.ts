@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { getSecretStoreProviderType, getSecretStoreProviderKey, getExternalSecretStoreKey } from './resource-utils-eso'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  getExternalSecretDataFromSources, getExternalSecretStoreKey, getExternalSecretSyncIgnoredReason,
+  getPendingSyncRequest, getSecretStoreProviderKey, getSecretStoreProviderType, getSyncRequestedAt,
+} from './resource-utils-eso'
+
+const syncFixture: { cases: Array<{ name: string; object: any; ignored: string }> } = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../../internal/resourceactions/testdata/external_secrets_sync.json', import.meta.url)), 'utf8'))
 
 // The provider label answers "which backend holds these secrets?", so it has to
 // track the upstream `spec.provider` field names rather than plausible ones.
@@ -77,5 +84,64 @@ describe('getExternalSecretStoreKey', () => {
       metadata: { namespace: 'prod' },
       spec: { secretStoreRef: { name: 'aws' } },
     })).toBe('prod/aws')
+  })
+})
+
+describe('getExternalSecretDataFromSources', () => {
+  const details = (source: any) => getExternalSecretDataFromSources({ spec: { dataFrom: [source] } })[0]
+
+  it('names the generator', () => {
+    expect(details({ sourceRef: { generatorRef: { apiVersion: 'generators.external-secrets.io/v1alpha1', kind: 'Password', name: 'gen' } } }))
+      .toEqual({ type: 'generator', details: 'Password/gen' })
+  })
+
+  it('says how a find source searches', () => {
+    expect(details({ find: { name: { regexp: '^db/' } } }).details).toBe('by name')
+    expect(details({ find: { tags: { env: 'prod' } } }).details).toBe('by tags')
+    expect(details({ find: { name: { regexp: '^db/' }, tags: { env: 'prod' } } }).details).toBe('by name and tags')
+  })
+})
+
+describe('getExternalSecretSyncIgnoredReason', () => {
+  // The server refuses by the same rule, so both sides read the same examples.
+  it.each(syncFixture.cases)('$name', ({ object, ignored }) => {
+    expect(getExternalSecretSyncIgnoredReason(object)).toBe(ignored || null)
+  })
+})
+
+describe('sync requests', () => {
+  const NOW = Date.parse('2026-12-01T10:00:00Z')
+  const requested = (annotations: Record<string, string>, status?: any) => ({ metadata: { annotations }, status })
+  const KEY = 'external-secrets.io/force-sync'
+
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW) })
+  afterEach(() => vi.useRealTimers())
+
+  it('reads both annotations and both time formats, newest first', () => {
+    const older = '2026-12-01T09:00:00Z'
+    const newer = Date.parse('2026-12-01T09:30:00Z')
+    expect(getSyncRequestedAt(requested({ [KEY]: older }))).toBe(Date.parse(older))
+    expect(getSyncRequestedAt(requested({ 'force-sync': String(newer / 1000) }))).toBe(newer)
+    expect(getSyncRequestedAt(requested({ [KEY]: older, 'force-sync': String(newer / 1000) }))).toBe(newer)
+    expect(getSyncRequestedAt(requested({ [KEY]: '2026-12-01T09:30:00.123456789Z' }))).toBe(newer + 123)
+  })
+
+  it('ignores values that are not a past time', () => {
+    for (const value of ['v2', '', 'true', String(NOW), '2026-12-01T10:06:00Z', '2026']) {
+      expect(getSyncRequestedAt(requested({ [KEY]: value }))).toBeNull()
+    }
+    expect(getSyncRequestedAt({ metadata: {} })).toBeNull()
+  })
+
+  it('is pending until a sync at or after the request, with ten seconds for clock differences', () => {
+    const annotations = { [KEY]: '2026-12-01T09:59:30Z' }
+    const pending = (refreshTime?: string, conditions?: any[]) => getPendingSyncRequest(requested(annotations, { refreshTime, conditions })) !== null
+    expect(pending('2026-12-01T09:00:00Z')).toBe(true)
+    expect(pending('2026-12-01T09:59:19Z')).toBe(true)
+    expect(pending('2026-12-01T09:59:20Z')).toBe(false)
+    expect(pending('2026-12-01T09:59:31Z')).toBe(false)
+    expect(pending(undefined)).toBe(true)
+    expect(pending(undefined, [{ type: 'Ready', status: 'False', reason: 'SecretSyncedError' }])).toBe(true)
+    expect(pending(undefined, [{ type: 'Ready', status: 'True', reason: 'Synced' }])).toBe(false)
   })
 })

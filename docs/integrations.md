@@ -1266,10 +1266,19 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 - Data sources with type badges
 - Target secret configuration and creation policies
 - Sync failure detection (AlertBanner when Ready condition is False)
+- **Sync Requested**: a sync asked for but not completed, whether from Radar, kubectl or another tool. It stays until the operator reports a later sync, and says when the operator ignores the request
+
+**Sync now** (ExternalSecret and PushSecret) asks the operator for a sync at once, by writing the time to the `external-secrets.io/force-sync` annotation. Radar says "requested"; the result comes from the object's status.
+- It needs `get` and `patch` on the object. Without them there is no button.
+- For an ExternalSecret one click sends the request. Radar asks first when a generator would replace the current value, or when `deletionPolicy` is `Delete` or `Merge`, because a sync then removes what the provider no longer has.
+- A PushSecret always asks, because it writes to the provider. The dialog names the source and stores, says whether existing entries are overwritten, and warns when `deletionPolicy: Delete` can delete pushed values.
+- The button is disabled, with the reason, for an ExternalSecret the operator would ignore: once synced, `refreshPolicy: CreatedOnce`, `refreshInterval` 0 (unless `refreshPolicy: OnChange`) or `spec.target.immutable`.
+- On an ExternalSecret that a ClusterExternalSecret created, the sync runs, but the operator may not update Last Sync: the ClusterExternalSecret restores the object at the same moment, and the operator's status write is lost. To sync every namespace and see it recorded, set the annotation on the ClusterExternalSecret itself.
+- The time comes from Radar's clock. If it runs more than ten seconds ahead of the operator's, a completed request can still show as not completed.
 
 **ClusterExternalSecret Detail View:**
 - Overview: provisioned vs failed namespace counts
-- Namespace selection: explicit list or label selector
+- Namespace selection: listed names and every label selector. The operator selects a namespace that matches any of them
 - Provisioned namespaces (green badges)
 - Failed namespaces with per-namespace error details (AlertBanner)
 - ExternalSecret spec: refresh interval, store reference, data/source counts
@@ -1287,10 +1296,11 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 
 | CRD | Group | Topology | Detail View | AI Summary |
 |-----|-------|----------|-------------|------------|
-| ExternalSecret | `external-secrets.io/v1beta1` | — | Yes | — |
-| ClusterExternalSecret | `external-secrets.io/v1beta1` | — | Yes | — |
-| SecretStore | `external-secrets.io/v1beta1` | — | Yes | — |
-| ClusterSecretStore | `external-secrets.io/v1beta1` | — | Yes | — |
+| ExternalSecret | `external-secrets.io/v1` | — | Yes | — |
+| ClusterExternalSecret | `external-secrets.io/v1` | — | Yes | — |
+| SecretStore | `external-secrets.io/v1` | — | Yes | — |
+| ClusterSecretStore | `external-secrets.io/v1` | — | Yes | — |
+| PushSecret | `external-secrets.io/v1alpha1` | — | Generic, with Sync now | — |
 
 ---
 

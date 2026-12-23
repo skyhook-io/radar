@@ -2,6 +2,7 @@
 
 import type { StatusBadge } from './resource-utils'
 import { healthColors, formatAge } from './resource-utils'
+import { parseSpecDuration } from '../../utils/node-activity'
 
 // ============================================================================
 // PROVIDER DETECTION
@@ -301,10 +302,12 @@ export function getExternalSecretDataFromSources(resource: any): Array<{
       return { type: 'extract', details: df.extract.key || '' }
     }
     if (df.find) {
-      return { type: 'find', details: df.find.name?.regexp || df.find.tags ? 'by tags' : 'by name' }
+      const by = [df.find.name && 'name', df.find.tags && 'tags'].filter(Boolean).join(' and ')
+      return { type: 'find', details: by && `by ${by}` }
     }
-    if (df.sourceRef) {
-      return { type: 'sourceRef', details: `${df.sourceRef.kind || ''}/${df.sourceRef.name || ''}` }
+    const generator = df.sourceRef?.generatorRef
+    if (generator) {
+      return { type: 'generator', details: `${generator.kind || ''}/${generator.name || ''}` }
     }
     return { type: 'unknown', details: '' }
   })
@@ -320,6 +323,77 @@ export function getExternalSecretProvider(resource: any): string {
   // The provider is on the SecretStore. Return the store name as a hint.
   const store = getExternalSecretStore(resource)
   return store.name !== '-' ? store.name : '-'
+}
+
+// ============================================================================
+// SYNC REQUESTS
+// ============================================================================
+
+// Any annotation change asks the operator for a sync. Radar writes the first
+// key; the operator's own docs show the second.
+const FORCE_SYNC_ANNOTATIONS = ['external-secrets.io/force-sync', 'force-sync']
+const MAX_REQUEST_AHEAD_MS = 5 * 60_000
+const SYNC_CLOCK_TOLERANCE_MS = 10_000
+
+function parseRequestTime(value: unknown): number | null {
+  if (typeof value !== 'string') return null
+  const time = /^\d{9,10}$/.test(value)
+    ? Number(value) * 1000
+    : /^\d{4}-\d{2}-\d{2}T/.test(value) ? Date.parse(value) : NaN
+  return Number.isFinite(time) && time <= Date.now() + MAX_REQUEST_AHEAD_MS ? time : null
+}
+
+/** When a sync of an ExternalSecret or PushSecret was last requested, by Radar
+ *  or with kubectl, in epoch milliseconds. Null when neither annotation holds a
+ *  time, or it is more than five minutes in the future. */
+export function getSyncRequestedAt(resource: any): number | null {
+  const annotations = resource?.metadata?.annotations ?? {}
+  const times = FORCE_SYNC_ANNOTATIONS
+    .map(key => parseRequestTime(annotations[key]))
+    .filter(time => time !== null)
+  return times.length > 0 ? Math.max(...times) : null
+}
+
+/** The latest sync request, when no sync has completed since. A sync up to ten
+ *  seconds older than the request counts as its answer, because the two times
+ *  come from different clocks. Null too when the operator reports success
+ *  without a sync time, because nothing can be compared. */
+export function getPendingSyncRequest(resource: any): { requestedAt: number } | null {
+  const requestedAt = getSyncRequestedAt(resource)
+  if (requestedAt === null) return null
+  const syncedAt = Date.parse(resource.status?.refreshTime ?? '')
+  if (Number.isFinite(syncedAt)) return syncedAt >= requestedAt - SYNC_CLOCK_TOLERANCE_MS ? null : { requestedAt }
+  return trueReadyReason(resource) === undefined ? { requestedAt } : null
+}
+
+function trueReadyReason(resource: any): string | undefined {
+  const ready = (resource?.status?.conditions ?? []).find((c: any) => c.type === 'Ready' && c.status === 'True')
+  return ready && (ready.reason ?? '')
+}
+
+function isZeroOrNegativeDuration(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  if (value === '0') return true
+  return value.startsWith('-') ? parseSpecDuration(value.slice(1)) !== undefined : parseSpecDuration(value) === 0
+}
+
+/** Why the operator would ignore a sync request for this ExternalSecret, or
+ *  null when it would act on one. The server refuses by the same rule and with
+ *  the same sentences (external_secrets_sync.go), and both read the same examples. */
+export function getExternalSecretSyncIgnoredReason(resource: any): string | null {
+  const reason = trueReadyReason(resource)
+  if (reason !== 'SecretSynced' && reason !== 'ResourceSynced') return null
+  const spec = resource.spec ?? {}
+  if (spec.target?.immutable === true && reason === 'SecretSynced') {
+    return 'spec.target.immutable is on, so the operator never changes this Secret after creating it.'
+  }
+  if (spec.refreshPolicy === 'CreatedOnce') {
+    return 'refreshPolicy is CreatedOnce, so the operator syncs once and ignores sync requests. Change refreshPolicy to sync again.'
+  }
+  if ((!spec.refreshPolicy || spec.refreshPolicy === 'Periodic') && isZeroOrNegativeDuration(spec.refreshInterval)) {
+    return 'refreshInterval is 0, so the operator syncs once and ignores sync requests. Set an interval, or refreshPolicy OnChange, to sync again.'
+  }
+  return null
 }
 
 // ============================================================================
@@ -367,8 +441,12 @@ export function getClusterExternalSecretNamespaces(resource: any): string[] {
   return resource.spec?.namespaces || []
 }
 
-export function getClusterExternalSecretNamespaceSelector(resource: any): Record<string, string> | null {
-  return resource.spec?.namespaceSelector?.matchLabels || null
+/** Every namespace label selector, the deprecated single one included. The
+ *  operator selects the union of these and the listed names: an empty selector
+ *  matches every namespace, and no selector matches none. */
+export function getClusterExternalSecretNamespaceSelectors(resource: any): any[] {
+  const spec = resource.spec
+  return [spec?.namespaceSelector, ...(spec?.namespaceSelectors ?? [])].filter(Boolean)
 }
 
 export function getClusterExternalSecretProvisionedNamespaces(resource: any): string[] {

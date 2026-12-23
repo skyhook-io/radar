@@ -37,6 +37,8 @@ export const RESOURCE_ACTION_IDS = {
   podEvict: 'core/Pod/evict',
   kueueWorkloadStop: 'kueue.x-k8s.io/Workload/stop',
   kueueWorkloadResume: 'kueue.x-k8s.io/Workload/resume',
+  externalSecretSync: 'external-secrets.io/ExternalSecret/sync',
+  pushSecretSync: 'external-secrets.io/PushSecret/sync',
   nodeCordon: 'core/Node/cordon',
   nodeUncordon: 'core/Node/uncordon',
   nodeDrain: 'core/Node/drain',
@@ -212,8 +214,12 @@ export function formatResourceActionObject(ref: ResourceActionObjectRef): string
   return [ref.kind, where].filter(Boolean).join(' ')
 }
 
+// The server's stand-in for a time it only picks when the action runs.
+const GENERATED_AT_EXECUTE = '<generated-at-execute>'
+
 export function formatPreviewValue(value: unknown): string {
   if (value === undefined) return 'unset'
+  if (value === GENERATED_AT_EXECUTE) return 'the time you confirm'
   if (value === null) return 'null'
   if (typeof value === 'string') return value
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
@@ -232,8 +238,9 @@ export function previewDeltaLines(preview: ResourceActionPreviewResponse | null 
     return change.deltas.map((d) => ({
       object,
       changeType: change.changeType,
-      path: d.path,
-      before: d.before !== undefined ? formatPreviewValue(d.before) : undefined,
+      path: d.path.replace(/~1/g, '/').replace(/~0/g, '~'),
+      // Null beside a generated value can mean "not shown", so it isn't given as the old value.
+      before: d.before === undefined || (d.before === null && d.after === GENERATED_AT_EXECUTE) ? undefined : formatPreviewValue(d.before),
       after: d.after !== undefined ? formatPreviewValue(d.after) : undefined,
     }))
   })

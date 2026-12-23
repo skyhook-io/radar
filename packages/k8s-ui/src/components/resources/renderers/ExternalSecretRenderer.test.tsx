@@ -1,0 +1,49 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ExternalSecretRenderer } from './ExternalSecretRenderer'
+
+const NOW = Date.parse('2026-12-01T10:00:00Z')
+const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1000).toISOString()
+
+function text({ requested, synced, spec = {}, ready = 'True' }: { requested?: number; synced?: number; spec?: any; ready?: string }) {
+  const html = renderToStaticMarkup(<ExternalSecretRenderer data={{
+    metadata: { name: 'db', namespace: 'shop', annotations: requested === undefined ? {} : { 'external-secrets.io/force-sync': at(requested) } },
+    spec: { refreshInterval: '1h', ...spec },
+    status: {
+      refreshTime: synced === undefined ? undefined : at(synced),
+      conditions: [{ type: 'Ready', status: ready, reason: ready === 'True' ? 'SecretSynced' : 'SecretSyncedError' }],
+    },
+  }} />)
+  return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').replace(/ ,/g, ',')
+}
+
+describe('ExternalSecretRenderer sync request', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW) })
+  afterEach(() => vi.useRealTimers())
+
+  it('shows no row without a request, or once a sync has answered it', () => {
+    expect(text({ synced: 3600 })).not.toContain('Sync Requested')
+    expect(text({ requested: 30, synced: 28 })).not.toContain('Sync Requested')
+  })
+
+  it('says a fresh request is not completed yet', () => {
+    const html = text({ requested: 12, synced: 3600 })
+    expect(html).toContain('12s ago, not completed yet')
+    expect(html).not.toContain('may be stopped')
+  })
+
+  it('suggests a stopped operator when nothing answers for a minute', () => {
+    expect(text({ requested: 180, synced: 3600 })).toContain('3m ago, not completed The operator may be stopped or may not manage this object.')
+  })
+
+  it('leaves the operator out of it while syncs fail', () => {
+    const html = text({ requested: 180, ready: 'False' })
+    expect(html).toContain('3m ago, not completed yet')
+    expect(html).not.toContain('may be stopped')
+  })
+
+  it('explains a request the operator ignores', () => {
+    expect(text({ requested: 3 * 86400, synced: 5 * 86400, spec: { refreshPolicy: 'CreatedOnce' } }))
+      .toContain('3d ago, ignored by the operator refreshPolicy is CreatedOnce')
+  })
+})
