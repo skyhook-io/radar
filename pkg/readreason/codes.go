@@ -208,18 +208,18 @@ func AffectsWholeCluster(c Code) bool {
 // itself, since a retry then returns at least part of the answer; act on
 // their own access and namespace targeting; then Radar's identity and setup,
 // a load that is overdue, and what Radar doesn't collect. Search filter
-// failures, incomplete findings scans and the unclassified read_error come
+// failures, incomplete findings scans, a cut-off response and the unclassified read_error come
 // last among failures, so an error names a specific cause when it has one.
 // object_not_found is an
 // answer, not a failure.
 var precedence = []Code{
-	NamespaceRequired, KindUnknown, KindNotWatchable, KindNotSearchable, ListTooLarge, ResponseTruncated,
+	NamespaceRequired, KindUnknown, KindNotWatchable, KindNotSearchable, ListTooLarge,
 	ClusterDisconnected, ClusterConnecting, ConnectionChanged,
 	KindSyncPending, UserPermissionCheckFailed,
 	UserForbidden, UserNoNamespaceAccess, UserNamespaceNotVisible, NamespaceNotFound,
 	OutsideNamespacePin,
 	RadarCeiling, RadarCredentialsRejected, RadarForbidden, RadarKindNotCollected,
-	KindSyncTimedOut, RadarNamespaceNotCollected, FilterEvalFailed, FindingsScanIncomplete, ReadError,
+	KindSyncTimedOut, RadarNamespaceNotCollected, FilterEvalFailed, FindingsScanIncomplete, ResponseTruncated, ReadError,
 	LegacyGroupOnly, ObjectNotFound,
 }
 

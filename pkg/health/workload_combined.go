@@ -16,122 +16,118 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
-// FleetLevel extends Level with Progressing for fleet workload rollups without
-// altering pkg/health.Level or Rank (which topology and packages depend on).
-type FleetLevel string
-
-const (
-	FleetHealthy     FleetLevel = "healthy"
-	FleetNeutral     FleetLevel = "neutral"
-	FleetProgressing FleetLevel = "progressing"
-	FleetDegraded    FleetLevel = "degraded"
-	FleetUnhealthy   FleetLevel = "unhealthy"
-	FleetUnknown     FleetLevel = "unknown"
-)
-
-var fleetLevelRanks = map[FleetLevel]int{
-	FleetUnhealthy: 4, FleetDegraded: 3, FleetProgressing: 2, FleetHealthy: 1, FleetNeutral: 0,
-}
-
-// fleetLevelRank ranks observed health levels from best to worst.
-func fleetLevelRank(l FleetLevel) int {
-	if r, ok := fleetLevelRanks[l]; ok {
-		return r
-	}
-	return -1
-}
-
-// worseFleetLevel returns the less healthy of two observed levels.
-func worseFleetLevel(a, b FleetLevel) FleetLevel {
-	if a == "" || (b != "" && fleetLevelRank(b) > fleetLevelRank(a)) {
-		return b
-	}
-	return a
-}
-
 // WorkloadGrade carries a workload verdict and the evidence used to explain it.
 type WorkloadGrade struct {
-	Level   FleetLevel
-	Reason  string
-	podName string
+	Level  Level
+	Reason string
+	// Progressing marks a workload that is rolling out, starting or running to
+	// completion with nothing wrong found. Never set on a degraded or unhealthy one.
+	Progressing bool
 }
 
 func verdictGrade(v Verdict) WorkloadGrade {
-	lvl := FleetLevel(v.Level)
-	if _, ok := fleetLevelRanks[lvl]; !ok {
-		lvl = FleetUnknown
-	}
-	return WorkloadGrade{Level: lvl, Reason: v.Reason}
+	return WorkloadGrade{Level: v.Level, Reason: v.Reason}
 }
 
-// GradeWorkloadWithPods grades a workload using its state and active pod evidence.
-func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) WorkloadGrade {
-	if obj == nil {
-		return WorkloadGrade{Level: FleetUnknown}
-	}
-	var base Verdict
-	var rollout WorkloadRolloutActivity
-	var hasRollout bool
-	var available int32
+func isImpaired(l Level) bool { return l == LevelDegraded || l == LevelUnhealthy }
 
-	var isJob bool
+// GradeWorkloadWithPods grades a workload using its state and its current Pods.
+//
+// Without a cause, a replica shortfall is what a normal install, scale-up or
+// rolling update looks like too. A failing Pod or a rollout past its deadline
+// decides first; then the shortfall is forgiven only while its Pods are new.
+func GradeWorkloadWithPods(obj any, activePods []*corev1.Pod, now time.Time) WorkloadGrade {
+	base := Workload(obj, now)
+	rollout := WorkloadRollout(obj)
+	available := rollout.Available
+	var created time.Time
 	switch o := obj.(type) {
-	case *appsv1.Deployment:
-		base, rollout, hasRollout, available = Workload(o, now), WorkloadRollout(o), true, o.Status.AvailableReplicas
-	case *appsv1.StatefulSet:
-		base, rollout, hasRollout, available = Workload(o, now), WorkloadRollout(o), true, o.Status.AvailableReplicas
-	case *appsv1.DaemonSet:
-		base, rollout, hasRollout, available = Workload(o, now), WorkloadRollout(o), true, o.Status.NumberAvailable
-	case *batchv1.Job:
-		base, isJob = Workload(o, now), true
 	case *batchv1.CronJob:
-		base = Workload(o, now)
+		return verdictGrade(base)
+	case *batchv1.Job:
+		return gradeJob(base, activePods, now)
+	case *appsv1.Deployment:
+		created = o.CreationTimestamp.Time
+	case *appsv1.StatefulSet:
+		created, available = o.CreationTimestamp.Time, o.Status.AvailableReplicas
+	case *appsv1.DaemonSet:
+		created = o.CreationTimestamp.Time
 	case *unstructured.Unstructured:
 		group, kind := resourceid.GroupFromAPIVersion(o.GetAPIVersion()), o.GetKind()
 		if !strings.EqualFold(group, "argoproj.io") || !strings.EqualFold(kind, "Rollout") {
-			return WorkloadGrade{Level: FleetUnknown}
+			return WorkloadGrade{Level: LevelUnknown}
 		}
-		rollout, hasRollout = WorkloadRollout(o), true
-		available, base = rollout.Available, argoRolloutBaseVerdict(o, rollout)
+		base, created = argoRolloutBaseVerdict(o, rollout), o.GetCreationTimestamp().Time
 	default:
-		return WorkloadGrade{Level: FleetUnknown}
+		return WorkloadGrade{Level: LevelUnknown}
 	}
 
-	if base.Level == LevelUnhealthy || base.Level == LevelDegraded {
-		g := verdictGrade(base)
-		if isJob && base.Level == LevelUnhealthy {
-			if podName, podReason, fatal := worstFatalPod(activePods, now, true); fatal {
-				g.podName = podName
-				if podReason != "" {
-					g.Reason = podReason
-				}
-			}
-		}
-		return g
-	}
 	// Leftover Pods and rollout conditions say nothing about a workload meant to have no Pods.
-	if base.Level == LevelNeutral && (base.Reason == "ScaledToZero" || isJob && base.Reason == "Completed") {
+	if base.Reason == "ScaledToZero" {
 		return verdictGrade(base)
 	}
-	if podName, podReason, fatal := worstFatalPod(activePods, now, false); fatal {
-		lvl := FleetDegraded
+	impaired := base.Level
+	if !isImpaired(impaired) {
+		impaired = LevelDegraded
 		if available == 0 {
-			lvl = FleetUnhealthy
+			impaired = LevelUnhealthy
 		}
-		return WorkloadGrade{Level: lvl, Reason: podReason, podName: podName}
 	}
-	if isJob && base.Level == LevelNeutral && base.Reason == "Running" {
-		return WorkloadGrade{Level: FleetProgressing, Reason: "Running"}
+	if reason := fatalPodReason(activePods, now, false); reason != "" {
+		return WorkloadGrade{Level: impaired, Reason: reason}
 	}
-	if hasRollout {
+	if rollout.Phase == RolloutStalled {
+		return WorkloadGrade{Level: impaired, Reason: "RolloutStalled"}
+	}
+	if isImpaired(base.Level) {
+		// Nothing available on an older workload is an outage, however new its Pods are.
+		isNew := now.Sub(created) <= PodStartupGrace
+		if rollout.Phase == RolloutApplying || isNew || available > 0 && podsStarting(activePods, rollout.Active, now) {
+			return WorkloadGrade{Level: LevelNeutral, Reason: "Starting", Progressing: true}
+		}
+		return verdictGrade(base)
+	}
+	grade := verdictGrade(base)
+	if !rollout.Manual {
 		switch rollout.Phase {
-		case RolloutStalled:
-			return WorkloadGrade{Level: FleetDegraded, Reason: "RolloutStalled"}
 		case RolloutApplying, RolloutProgressing, RolloutWaiting:
-			return WorkloadGrade{Level: FleetProgressing, Reason: rollout.Label}
+			grade.Progressing = true
 		}
 	}
-	return verdictGrade(base)
+	return grade
+}
+
+func gradeJob(base Verdict, activePods []*corev1.Pod, now time.Time) WorkloadGrade {
+	grade := verdictGrade(base)
+	if base.Level == LevelDegraded || base.Reason == "Completed" {
+		return grade
+	}
+	if reason := fatalPodReason(activePods, now, base.Level == LevelUnhealthy); reason != "" {
+		return WorkloadGrade{Level: LevelUnhealthy, Reason: reason}
+	}
+	grade.Progressing = base.Reason == "Running"
+	return grade
+}
+
+// podsStarting reports whether new Pods can account for a replica shortfall: at
+// least one is inside the startup grace, and none is unready past it. During a
+// rollout a Pod on its way out counts too, since its replacement waits for it.
+func podsStarting(pods []*corev1.Pod, rollingOut bool, now time.Time) bool {
+	starting := false
+	for _, pod := range pods {
+		switch {
+		case pod == nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed:
+		case pod.DeletionTimestamp != nil:
+			starting = starting || rollingOut && !IsStuckTerminating(pod, now)
+		case now.Sub(pod.CreationTimestamp.Time) <= PodStartupGrace:
+			starting = true
+		case !slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		}):
+			return false
+		}
+	}
+	return starting
 }
 
 func argoRolloutBaseVerdict(r *unstructured.Unstructured, rollout WorkloadRolloutActivity) Verdict {
@@ -145,6 +141,9 @@ func argoRolloutBaseVerdict(r *unstructured.Unstructured, rollout WorkloadRollou
 	case "paused":
 		return Verdict{Level: LevelNeutral, Reason: "Paused"}
 	case "progressing":
+		if rollout.Available >= rollout.Desired {
+			return Verdict{Level: LevelHealthy}
+		}
 		return Verdict{Level: LevelNeutral, Reason: "Progressing"}
 	case "degraded", "error", "failed", "aborted":
 		// Defer to active child Pod failure or RolloutStalled so Pod causes surface directly.
@@ -159,60 +158,55 @@ func argoRolloutBaseVerdict(r *unstructured.Unstructured, rollout WorkloadRollou
 
 // GradeCronJobWithJobs grades a CronJob by evaluating each selected active or
 // latest Job's terminal status before considering its Pods, so retained failed
-// attempts from a retried-and-succeeded Job do not degrade the CronJob.
+// attempts from a retried-and-succeeded Job do not degrade the CronJob. A
+// suspended CronJob is graded only by Jobs still running: nothing will replace
+// an old failure.
 func GradeCronJobWithJobs(cj *batchv1.CronJob, selectedJobs []*batchv1.Job, podsByJob map[types.UID][]*corev1.Pod, now time.Time) WorkloadGrade {
 	if cj == nil {
-		return WorkloadGrade{Level: FleetUnknown}
+		return WorkloadGrade{Level: LevelUnknown}
 	}
 	base := verdictGrade(Workload(cj, now))
 	var worst *WorkloadGrade
 	for _, j := range selectedJobs {
-		if j == nil {
+		if j == nil || base.Reason == "Suspended" && j.Status.Active == 0 {
 			continue
 		}
 		jg := GradeWorkloadWithPods(j, podsByJob[j.UID], now)
-		if jg.Level != FleetUnhealthy && jg.Level != FleetDegraded {
+		if !isImpaired(jg.Level) {
 			continue
 		}
-		if worst == nil ||
-			fleetLevelRank(jg.Level) > fleetLevelRank(worst.Level) ||
-			(jg.Level == worst.Level && jg.podName < worst.podName) {
+		if worst == nil || Rank(jg.Level) > Rank(worst.Level) {
 			cp := jg
 			worst = &cp
 		}
 	}
-	if worst != nil && fleetLevelRank(worst.Level) > fleetLevelRank(base.Level) {
+	if worst != nil && Rank(worst.Level) > Rank(base.Level) {
 		return *worst
 	}
 	return base
 }
 
-func worstFatalPod(pods []*corev1.Pod, now time.Time, includeFailedPhase bool) (name, reason string, found bool) {
+// fatalPodReason returns the failure of the first failing Pod by name, or "".
+func fatalPodReason(pods []*corev1.Pod, now time.Time, includeFailedPhase bool) string {
+	name, reason := "", ""
 	for _, pod := range pods {
-		if pod == nil || pod.DeletionTimestamp != nil {
+		if pod == nil || pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded ||
+			!includeFailedPhase && pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
-		if pod.Status.Phase == corev1.PodSucceeded {
-			continue
-		}
-		if !includeFailedPhase && pod.Status.Phase == corev1.PodFailed {
-			continue
-		}
-		r, fatal := fatalPodFailure(pod, now)
-		if fatal && (!found || pod.Name < name) {
-			name, reason, found = pod.Name, r, true
+		if r, fatal := fatalPodFailure(pod, now); fatal && (reason == "" || pod.Name < name) {
+			name, reason = pod.Name, r
 		}
 	}
-	return
+	return reason
 }
 
 func fatalPodFailure(pod *corev1.Pod, now time.Time) (string, bool) {
-	for _, statuses := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
-		for i := range statuses {
-			if w := statuses[i].State.Waiting; w != nil && isFatalWaitingReason(w.Reason) {
-				return w.Reason, true
-			}
-		}
+	if PodCannotSchedule(pod, now) {
+		return corev1.PodReasonUnschedulable, true
+	}
+	if _, reason, _ := PodBlockingReason(pod); reason != "" {
+		return reason, true
 	}
 	if podHasActiveOOMKilled(pod, now) {
 		return "OOMKilled", true

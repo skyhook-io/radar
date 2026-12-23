@@ -79,13 +79,13 @@ func TestManagedHealth(t *testing.T) {
 	for _, tt := range []struct {
 		name, denied string
 		rollups      int
-		webLevel     health.FleetLevel
+		webLevel     health.Level
 		wantGap      string
 	}{
 		{"denied kind", "deployments", 0, "", "Deployment"},
-		{"denied namespace", "", 2, health.FleetDegraded, ""},
-		{"unreadable replica sets", "replicasets", 2, health.FleetHealthy, "ReplicaSet"},
-		{"unreadable pods", "pods", 2, health.FleetHealthy, "Pod"},
+		{"denied namespace", "", 2, health.LevelDegraded, ""},
+		{"unreadable replica sets", "replicasets", 2, health.LevelHealthy, "ReplicaSet"},
+		{"unreadable pods", "pods", 2, health.LevelHealthy, "Pod"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &auth.UserPermissions{AllowedNamespaces: []string{ns}}
@@ -119,12 +119,13 @@ func TestManagedHealth(t *testing.T) {
 				return
 			}
 			healthy, graded := got.Rollups[0], got.Rollups[1]
-			if tt.webLevel == health.FleetDegraded && (graded.Worst == nil || graded.Worst.Name != "web") {
+			if tt.webLevel == health.LevelDegraded && (graded.Worst == nil || graded.Worst.Name != "web") {
 				t.Fatalf("expected web as the worst workload: %s", w.Body)
 			}
-			if healthy.Owners.Helm.ReleaseName != "other" || healthy.Checked != 1 || healthy.Level != health.FleetHealthy ||
+			if healthy.Owners.Helm.ReleaseName != "other" || healthy.Checked != 1 || healthy.Level != health.LevelHealthy ||
 				graded.Owners.Helm != (health.HelmOwner{ReleaseNamespace: ns, ReleaseName: "web"}) ||
-				graded.Checked != 1 || graded.Level != tt.webLevel {
+				graded.Checked != 1 || graded.Level != tt.webLevel ||
+				(graded.WithoutPods == 1) != (tt.wantGap != "") {
 				t.Fatalf("unexpected rollups: %s", w.Body)
 			}
 		})

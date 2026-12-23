@@ -14,7 +14,7 @@ func TestGroupManagedHealth(t *testing.T) {
 	ref := func(name string) resourceid.Ref {
 		return resourceid.NewRef("apps", "Deployment", "shop", name)
 	}
-	workload := func(owners ManagedOwners, name string, level FleetLevel) ManagedWorkload {
+	workload := func(owners ManagedOwners, name string, level Level) ManagedWorkload {
 		return ManagedWorkload{Owners: owners, Ref: ref(name), Grade: WorkloadGrade{Level: level}}
 	}
 	for _, tt := range []struct {
@@ -22,20 +22,20 @@ func TestGroupManagedHealth(t *testing.T) {
 		in   []ManagedWorkload
 		want []ManagedHealthRollup
 	}{
-		{"unmanaged", []ManagedWorkload{workload(ManagedOwners{}, "web", FleetUnhealthy)}, []ManagedHealthRollup{}},
+		{"unmanaged", []ManagedWorkload{workload(ManagedOwners{}, "web", LevelUnhealthy)}, []ManagedHealthRollup{}},
 		{"separate releases", []ManagedWorkload{
-			workload(ungraded, "api", FleetUnknown), workload(worker, "worker", FleetNeutral), workload(web, "web", FleetHealthy),
+			workload(ungraded, "api", LevelUnknown), workload(worker, "worker", LevelNeutral), workload(web, "web", LevelHealthy),
 		}, []ManagedHealthRollup{
-			{Owners: web, Level: FleetHealthy, Checked: 1},
-			{Owners: worker, Level: FleetNeutral, Checked: 1},
-			{Owners: ungraded, Level: FleetUnknown, NotGraded: 1},
+			{Owners: web, Level: LevelHealthy, Checked: 1},
+			{Owners: worker, Level: LevelNeutral, Checked: 1},
+			{Owners: ungraded, Level: LevelUnknown, NotGraded: 1},
 		}},
 		{"mixed grades and deterministic worst", []ManagedWorkload{
-			workload(web, "z", FleetUnhealthy), workload(web, "b", FleetDegraded), workload(web, "a", FleetUnhealthy),
-			workload(web, "c", FleetProgressing), workload(web, "d", FleetHealthy), workload(web, "e", FleetNeutral),
-			workload(web, "f", FleetUnknown),
+			workload(web, "z", LevelUnhealthy), workload(web, "b", LevelDegraded), workload(web, "a", LevelUnhealthy),
+			{Owners: web, Ref: ref("c"), Grade: WorkloadGrade{Level: LevelNeutral, Progressing: true}, WithoutPods: true}, workload(web, "d", LevelHealthy), workload(web, "e", LevelNeutral),
+			workload(web, "f", LevelUnknown),
 		}, []ManagedHealthRollup{
-			{Owners: web, Level: FleetUnhealthy, Checked: 6, NotHealthy: 3, NotGraded: 1,
+			{Owners: web, Level: LevelUnhealthy, Checked: 6, NotHealthy: 3, NotGraded: 1, Progressing: 1, WithoutPods: 1,
 				Worst: &ManagedWorst{Ref: ref("a")}},
 		}},
 	} {

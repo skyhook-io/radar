@@ -154,6 +154,9 @@ func (s *Server) handleManagedHealth(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return
+	}
 	parents := make(map[managedController]bool, len(candidates))
 	for _, c := range candidates {
 		parents[managedController{c.obj.GetNamespace(), c.obj.GetUID(), c.workload.Ref.Kind, c.workload.Ref.Group}] = true
@@ -167,7 +170,7 @@ func (s *Server) handleManagedHealth(w http.ResponseWriter, r *http.Request) {
 		if owner != nil && owner.UID != "" && parents[managedController{c.obj.GetNamespace(), owner.UID, owner.Kind, resourceid.GroupFromAPIVersion(owner.APIVersion)}] {
 			continue
 		}
-		c.workload.Grade = read.grade(c.obj, c.workload.Ref.Kind)
+		c.workload.Grade, c.workload.WithoutPods = read.grade(c.obj, c.workload.Ref.Kind)
 		workloads = append(workloads, c.workload)
 	}
 	body, err := packManagedHealth(health.ManagedHealthResponse{Rollups: health.GroupManagedHealth(workloads), Coverage: coverage, ObservedAt: read.now})
@@ -275,9 +278,9 @@ func managedChildren[T metav1.Object](r *managedHealthRead, child managedHealthK
 	return children
 }
 
-func (r *managedHealthRead) grade(obj metav1.Object, kind string) health.WorkloadGrade {
+func (r *managedHealthRead) grade(obj metav1.Object, kind string) (grade health.WorkloadGrade, withoutPods bool) {
 	if obj.GetUID() == "" {
-		return health.GradeWorkloadWithPods(obj, nil, r.now)
+		return health.GradeWorkloadWithPods(obj, nil, r.now), true
 	}
 	complete := true
 	podsOf := func(parent metav1.Object, kind string) []*corev1.Pod {
@@ -291,14 +294,14 @@ func (r *managedHealthRead) grade(obj metav1.Object, kind string) health.Workloa
 				pods[job.UID] = podsOf(job, "Job")
 			}
 		}
-		return health.GradeCronJobWithJobs(cj, jobs, pods, r.now)
+		return health.GradeCronJobWithJobs(cj, jobs, pods, r.now), !complete
 	}
 	var pods []*corev1.Pod
 	switch o := obj.(type) {
 	case *appsv1.Deployment, *unstructured.Unstructured:
 		rs := managedChildren[*appsv1.ReplicaSet](r, managedHealthKind{"ReplicaSet", "apps", "replicasets"}, obj, kind, &complete)
 		for _, owner := range rs {
-			if owner == nil || owner.DeletionTimestamp != nil || !health.IsControlledBy(owner, obj.GetUID(), kind) ||
+			if owner == nil || owner.DeletionTimestamp != nil ||
 				(owner.Spec.Replicas != nil && *owner.Spec.Replicas <= 0) {
 				continue
 			}
@@ -314,7 +317,7 @@ func (r *managedHealthRead) grade(obj metav1.Object, kind string) health.Workloa
 	if !complete {
 		pods = nil
 	}
-	return health.GradeWorkloadWithPods(obj, pods, r.now)
+	return health.GradeWorkloadWithPods(obj, pods, r.now), !complete
 }
 
 func packManagedHealth(response health.ManagedHealthResponse) ([]byte, error) {

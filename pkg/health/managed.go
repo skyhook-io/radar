@@ -44,19 +44,29 @@ type ManagedWorkload struct {
 	Owners ManagedOwners
 	Ref    resourceid.Ref
 	Grade  WorkloadGrade
+	// WithoutPods is set when Pod evidence the grade would use couldn't be read.
+	WithoutPods bool
 }
 
-// ManagedHealthRollup summarizes observed health for one set of owner stamps.
+// ManagedHealthRollup summarizes the workloads carrying one combination of owner
+// stamps. Workloads of one owner can span several rollups when they differ in
+// another owner, so a consumer asking about one owner merges its rollups.
 type ManagedHealthRollup struct {
 	Owners     ManagedOwners `json:"owners"`
-	Level      FleetLevel    `json:"level"`
+	Level      Level         `json:"level"` // worst checked workload; unknown when none was checked
 	Checked    int           `json:"checked"`
-	NotHealthy int           `json:"notHealthy"`
-	NotGraded  int           `json:"notGraded"`
-	Worst      *ManagedWorst `json:"worst,omitempty"`
+	NotHealthy int           `json:"notHealthy"` // of checked, degraded or unhealthy
+	NotGraded  int           `json:"notGraded"`  // not in checked: status too incomplete to grade
+	// Progressing counts checked workloads still rolling out, starting or
+	// running to completion. It never overlaps NotHealthy.
+	Progressing int `json:"progressing"`
+	// WithoutPods counts workloads whose Pods couldn't be read, so a failure only
+	// their Pods show is missed.
+	WithoutPods int           `json:"withoutPods"`
+	Worst       *ManagedWorst `json:"worst,omitempty"` // set when notHealthy > 0
 }
 
-// ManagedWorst identifies the worst observed workload in a rollup.
+// ManagedWorst identifies the worst degraded or unhealthy workload in a rollup.
 type ManagedWorst struct {
 	resourceid.Ref
 	Reason string `json:"reason,omitempty"`
@@ -71,21 +81,24 @@ func GroupManagedHealth(workloads []ManagedWorkload) []ManagedHealthRollup {
 		}
 		r := groups[w.Owners]
 		if r == nil {
-			r = &ManagedHealthRollup{Owners: w.Owners, Level: FleetUnknown}
+			r = &ManagedHealthRollup{Owners: w.Owners, Level: LevelUnknown}
 			groups[w.Owners] = r
 		}
+		if w.WithoutPods {
+			r.WithoutPods++
+		}
 		level := w.Grade.Level
-		if fleetLevelRank(level) < 0 {
+		if level == LevelUnknown {
 			r.NotGraded++
 			continue
 		}
-		r.Checked++
-		if level == FleetDegraded || level == FleetUnhealthy {
-			r.NotHealthy++
+		if w.Grade.Progressing {
+			r.Progressing++
 		}
-		if level == FleetDegraded || level == FleetUnhealthy || level == FleetProgressing {
+		if isImpaired(level) {
+			r.NotHealthy++
 			if r.Worst == nil || cmp.Or(
-				cmp.Compare(fleetLevelRank(r.Level), fleetLevelRank(level)),
+				cmp.Compare(Rank(r.Level), Rank(level)),
 				cmp.Compare(w.Ref.Kind, r.Worst.Kind),
 				cmp.Compare(w.Ref.Group, r.Worst.Group),
 				cmp.Compare(w.Ref.Namespace, r.Worst.Namespace),
@@ -94,8 +107,11 @@ func GroupManagedHealth(workloads []ManagedWorkload) []ManagedHealthRollup {
 				r.Worst = &ManagedWorst{Ref: w.Ref, Reason: w.Grade.Reason}
 			}
 		}
-		// Select the worst workload against the previous rollup level.
-		r.Level = worseFleetLevel(r.Level, level)
+		if r.Checked == 0 {
+			r.Level = level
+		}
+		r.Checked++
+		r.Level = WorseOf(r.Level, level)
 	}
 	out := make([]ManagedHealthRollup, 0, len(groups))
 	for _, r := range groups {
