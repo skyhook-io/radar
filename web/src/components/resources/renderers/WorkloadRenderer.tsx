@@ -53,7 +53,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
   const resourceActionAdapter = useResourceActionAdapter()
 
   const metadata = data.metadata || {}
-  const viewPodsUrl = `/resources/pods?ownerKind=${encodeURIComponent(getOwnerKind(kind))}&ownerName=${encodeURIComponent(metadata.name || '')}&namespace=${encodeURIComponent(metadata.namespace || '')}`
+  const viewPodsUrl = `/resources/pods?ownerGroup=${encodeURIComponent(apiVersionToGroup(data.apiVersion))}&ownerKind=${encodeURIComponent(getOwnerKind(kind))}&ownerName=${encodeURIComponent(metadata.name || '')}&ownerNamespace=${encodeURIComponent(metadata.namespace || '')}&namespace=${encodeURIComponent(metadata.namespace || '')}`
 
   // SA reverse-lookup for the workload's pod template. "default" when unset
   // (matches PodRenderer's semantics — the SA every Pod uses by default).
