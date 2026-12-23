@@ -7949,6 +7949,7 @@ export function ResourcesView({
                                   onClick={(e) => {
                                     e.stopPropagation()
                                     clearColumnFilter(col.key)
+                                    setOpenColumnFilter(null)
                                   }}
                                   className="rounded-r px-0.5 py-0.5 -my-0.5 selection-strong selection-text hover:bg-skyhook-500/30 transition-colors"
                                   title="Clear filter"

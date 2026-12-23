@@ -217,6 +217,15 @@ it('leaves another column’s menu open when a filter is cleared', () => {
   expect(host!.querySelector('th[data-column-key="label:team"]')!.textContent).toContain('Include')
 })
 
+it('closes any open menu from the × on a column header', () => {
+  open(serializeColumnFilters({ 'annotation:x.io/tier': ['gold'], 'label:team': ['web'] }))
+  const header = (key: string) => host!.querySelector(`th[data-column-key="${key}"]`)!
+  click(header('label:team').querySelector<HTMLElement>('[data-column-filter-trigger]')!)
+  expect(header('label:team').textContent).toContain('Include')
+  click(header('annotation:x.io/tier').querySelector<HTMLElement>('[title="Clear filter"]')!)
+  expect(header('label:team').textContent).not.toContain('Include')
+})
+
 it.each([
   ['bogus:x', 'This list has nothing to filter on for “bogus”, so no row matches.'],
   ['bogus:exclude:x', 'This list has nothing to filter on for “bogus”, so this hides nothing.'],
@@ -224,6 +233,7 @@ it.each([
   vi.useFakeTimers()
   try {
     open(filters)
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
     act(() => { button('nothing to filter on')!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
     act(() => { vi.advanceTimersByTime(1000) })
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(reason)
