@@ -46,12 +46,12 @@ it('shows an Order issuer without a kind as an Issuer', () => {
 })
 
 describe('Certificate readiness', () => {
-  const certificate = (status: object = {}, issuing = 'True') => ({
+  const certificate = (status: object = {}, issuing = 'True', minutes = 1) => ({
     apiVersion: 'cert-manager.io/v1',
     metadata: { name: 'web', namespace: 'shop' },
     spec: { secretName: 'web-tls', issuerRef: { name: 'le' } },
     status: {
-      conditions: ['Ready', 'Issuing'].map((type) => ({ type, status: type === 'Ready' ? 'False' : issuing, reason: 'DoesNotExist', message: 'Issuing certificate as Secret does not exist' })),
+      conditions: ['Ready', 'Issuing'].map((type) => ({ type, status: type === 'Ready' ? 'False' : issuing, reason: 'DoesNotExist', message: 'Issuing certificate as Secret does not exist', lastTransitionTime: new Date(Date.now() - minutes * 60_000).toISOString() })),
       ...status,
     },
   })
@@ -74,6 +74,7 @@ describe('Certificate readiness', () => {
     ['has a failure time', certificate({ lastFailureTime: '2026-01-01T00:00:00Z' })],
     ['was issued before', certificate({ revision: 1 })],
     ['is not being issued', certificate({}, 'False')],
+    ['has been stuck for longer', certificate({}, 'True', 6)],
   ])('is an error when the certificate %s', (_, data) => {
     const html = renderToString(<CertificateRenderer data={data} />)
     expect(html).toContain('Certificate Not Ready')

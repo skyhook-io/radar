@@ -7,14 +7,17 @@ import { healthColors } from './resource-utils'
 // CERTIFICATE UTILITIES (cert-manager CRD)
 // ============================================================================
 
-// A certificate that was never issued, with no failed attempt, is in progress.
-// The Issues engine waits a few minutes before it reports one.
+// Matches how long the Issues engine waits before it reports a first issuance
+// (certificateFirstIssuanceGrace). One that takes longer is stuck.
+const FIRST_ISSUANCE_GRACE_MS = 5 * 60 * 1000
+
 export function isFirstCertificateIssuance(cert: any): boolean {
   const { conditions = [], revision, failedIssuanceAttempts, lastFailureTime } = cert.status || {}
   const ready = conditions.find((c: any) => c.type === 'Ready')
   const issuing = conditions.find((c: any) => c.type === 'Issuing')
   return ready?.status === 'False' && ready.reason === 'DoesNotExist' && issuing?.status !== 'False'
     && !revision && !failedIssuanceAttempts && !lastFailureTime
+    && Date.now() - Date.parse((issuing ?? ready).lastTransitionTime) < FIRST_ISSUANCE_GRACE_MS
 }
 
 export function getCertificateStatus(cert: any): StatusBadge {
