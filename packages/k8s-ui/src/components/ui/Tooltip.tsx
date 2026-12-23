@@ -292,12 +292,12 @@ export function Tooltip({
   )
 }
 
-/** Simple wrapper that adds tooltip to any element - use for quick migrations from title="" */
 /** onFocus for a trigger inside a clickable row: the click's own focus must not reopen the tooltip it just closed. */
 export function openTooltipOnKeyboardFocusOnly(event: FocusEvent<HTMLElement>) {
   if (!event.currentTarget.matches(':focus-visible')) event.stopPropagation()
 }
 
+/** Simple wrapper that adds tooltip to any element - use for quick migrations from title="" */
 export function WithTooltip({
   tip,
   children,

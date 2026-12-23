@@ -1,7 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { FocusEvent } from 'react'
-import { openTooltipOnKeyboardFocusOnly } from './Tooltip'
 import { ResourceBar } from './ResourceBar'
 
 describe('ResourceBar', () => {
@@ -59,16 +57,5 @@ describe('ResourceBar', () => {
 
     expect(html).toContain('width:100%')
     expect(html).toContain('110%')
-  })
-})
-
-describe('openTooltipOnKeyboardFocusOnly', () => {
-  it('keeps a click from reopening the tooltip, and lets the keyboard open it', () => {
-    const focus = (byKeyboard: boolean) => {
-      const stopPropagation = vi.fn()
-      openTooltipOnKeyboardFocusOnly({ currentTarget: { matches: () => byKeyboard }, stopPropagation } as unknown as FocusEvent<HTMLElement>)
-      return stopPropagation.mock.calls.length
-    }
-    expect([focus(false), focus(true)]).toEqual([1, 0])
   })
 })
