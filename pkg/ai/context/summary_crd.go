@@ -722,6 +722,9 @@ func genericCRDConditionStatus(obj *unstructured.Unstructured) string {
 		}
 		return failingText(condType, "False", cond.Reason)
 	}
+	if failed, _ := conditions.Find(obj, "Failed"); failed.Status == "True" {
+		return failingText("Failed", "True", failed.Reason)
+	}
 	return ""
 }
 

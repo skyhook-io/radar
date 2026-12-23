@@ -35,6 +35,7 @@
     {"name": "NotReady=False is not a failure", "status": {"phase": "Running", "conditions": [{"type": "NotReady", "status": "False"}]}, "text": "Running", "tone": "healthy", "issue": "", "summary": "Running", "summaryIssue": ""},
     {"name": "degraded while available", "status": {"phase": "Running", "conditions": [{"type": "Available", "status": "True"}, {"type": "Degraded", "status": "True", "reason": "ShardOffline"}]}, "text": "Degraded", "tone": "degraded", "issue": "Degraded: ShardOffline", "summary": "Available", "summaryIssue": "Degraded"},
     {"name": "ready with an advisory warning", "status": {"conditions": [{"type": "Warning", "status": "True", "reason": "KafkaStorage"}, {"type": "Ready", "status": "True"}]}, "text": "Ready", "tone": "healthy", "issue": "", "summary": "Ready", "summaryIssue": ""},
+    {"name": "Failed=True behind a healthy phase", "status": {"phase": "Running", "conditions": [{"type": "Failed", "status": "True", "reason": "OperatorError"}]}, "text": "Running", "tone": "healthy", "issue": "", "summary": "OperatorError", "summaryIssue": ""},
     {"name": "settled: Progressing=False", "status": {"phase": "Running", "conditions": [{"type": "Progressing", "status": "False"}]}, "text": "Running", "tone": "healthy", "issue": "", "summary": "Running", "summaryIssue": ""}
   ]
 }
