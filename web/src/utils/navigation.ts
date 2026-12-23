@@ -83,11 +83,11 @@ export function openExternal(url: string): void {
   })
     .then((res) => {
       if (!res.ok) {
-        window.open(url, '_blank')
+        window.open(url, '_blank', 'noopener,noreferrer')
       }
     })
     .catch(() => {
-      window.open(url, '_blank')
+      window.open(url, '_blank', 'noopener,noreferrer')
     })
 }
 
