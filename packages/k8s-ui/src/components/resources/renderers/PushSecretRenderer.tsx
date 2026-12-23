@@ -123,7 +123,7 @@ export function PushSecretRenderer({ data, onNavigate }: { data: any; onNavigate
             ? 'IfNotExists: keeps entries that already exist in the provider'
             : 'Replace: overwrites entries that already exist in the provider'} />
           <Property label="Deletion Policy" value={data.spec?.deletionPolicy === 'Delete'
-            ? 'Delete: pushed entries are removed from the provider when this PushSecret or a mapping is deleted, and by newer operators when the source Secret is gone'
+            ? 'Delete: recorded entries are removed from the provider when this PushSecret or their mapping is deleted, and by newer operators when the source Secret is gone'
             : 'None: pushed entries stay in the provider when this PushSecret is deleted'} />
         </PropertyList>
       </Section>

@@ -48,13 +48,19 @@ describe('PushSecretRenderer', () => {
     expect(page).toMatch(/Every ClusterSecretStore with env ?= ?prod/)
   })
 
+  it('follows the operator when a store has both a name and a selector', () => {
+    const both = { name: 'aws', labelSelector: { matchLabels: { env: 'prod' } } }
+    expect(text(pushSecret({ spec: { secretStoreRefs: [both] } }))).toMatch(/Store Every SecretStore with env ?= ?prod/)
+    expect(text(pushSecret({ spec: { dataTo: [{ storeRef: both }] } }))).not.toContain('Every SecretStore')
+  })
+
   it('explains both policies', () => {
     const defaults = text(pushSecret({ spec: { updatePolicy: undefined, deletionPolicy: undefined } }))
     expect(defaults).toContain('Replace: overwrites entries')
     expect(defaults).toContain('None: pushed entries stay')
     const other = text(pushSecret({ spec: { updatePolicy: 'IfNotExists', deletionPolicy: 'Delete' } }))
     expect(other).toContain('IfNotExists: keeps entries')
-    expect(other).toContain('Delete: pushed entries are removed')
+    expect(other).toContain('Delete: recorded entries are removed')
   })
 
   it('says when a changed source is not pushed on its own', () => {

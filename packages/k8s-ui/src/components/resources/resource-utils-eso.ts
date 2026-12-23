@@ -434,13 +434,18 @@ export function getPushSecretSource(resource: any): PushSecretSource | null {
   return null
 }
 
-function toStoreRef(ref: any): PushSecretStoreRef {
-  const kind = ref.kind || 'SecretStore'
-  return ref.name ? { kind, name: ref.name } : { kind, selector: ref.labelSelector }
+/** With both a selector and a name set, the operator uses the selector here and
+ *  the name in `dataTo`. */
+export function getPushSecretStores(resource: any): PushSecretStoreRef[] {
+  return (resource.spec?.secretStoreRefs ?? []).map((ref: any) => {
+    const kind = ref.kind || 'SecretStore'
+    return ref.labelSelector ? { kind, selector: ref.labelSelector } : { kind, name: ref.name }
+  })
 }
 
-export function getPushSecretStores(resource: any): PushSecretStoreRef[] {
-  return (resource.spec?.secretStoreRefs ?? []).map(toStoreRef)
+function bulkRuleStore(ref: any): PushSecretStoreRef {
+  const kind = ref.kind || 'SecretStore'
+  return ref.name ? { kind, name: ref.name } : { kind, selector: ref.labelSelector }
 }
 
 export function getPushSecretStoreSummary(resource: any): string {
@@ -462,7 +467,7 @@ export function getPushSecretMappings(resource: any): Array<{ secretKey: string;
  *  keys go into one JSON value; without it each becomes its own entry. */
 export function getPushSecretBulkRules(resource: any): Array<{ store: PushSecretStoreRef | null; keyPattern: string; remoteKey: string; rewrites: number }> {
   return (resource.spec?.dataTo ?? []).map((rule: any) => ({
-    store: rule.storeRef ? toStoreRef(rule.storeRef) : null,
+    store: rule.storeRef ? bulkRuleStore(rule.storeRef) : null,
     keyPattern: rule.match?.regexp || '',
     remoteKey: rule.remoteKey || '',
     rewrites: (rule.rewrite ?? []).length,
