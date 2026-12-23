@@ -240,6 +240,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				condition, ok = findActionableCondition(u, condTypes...)
 			}
 			failingStatus := "False"
+			// The Strimzi detector already judged NotReady, skipping paused and stale status.
 			if !ok && gvr.Group != strimziGroup {
 				failingStatus = "True"
 				condition, ok = findActionableConditionWithStatus(u, failingStatus, conditions.DefaultTrueConditionTypes...)
