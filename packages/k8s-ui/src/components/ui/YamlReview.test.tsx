@@ -90,3 +90,16 @@ it.each(['create', 'unavailable'] as const)('keeps per-document pause evidence p
   expect(result).not.toContain('Server preview requests a pause on Bucket archive')
   expect(result.includes('Live pause state is unverified for Bucket fresh')).toBe(firstState === 'unavailable')
 })
+
+it.each([
+  { offersApply: true, action: 'update', error: 'failed to create resource: configmaps "settings" already exists', hint: true },
+  { offersApply: false, action: 'update', error: 'failed to create resource: configmaps "settings" already exists', hint: false },
+  { offersApply: true, action: 'unknown', error: 'failed to create resource: configmaps "settings" already exists', hint: true },
+  { offersApply: true, action: 'update', error: 'Kubernetes rejected this Secret.', hint: true },
+  { offersApply: true, action: 'create', error: 'spec.foo: unknown field', hint: false },
+] as const)('points a refused create at Apply when the object exists: $offersApply $action $error', ({ offersApply, action, error, hint }) => {
+  const submittedYaml = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n'
+  const result = renderToString(<YamlReview submittedYaml={submittedYaml} mode="create" offersApply={offersApply} documents={[{ index: 0, status: 'rejected', action, submittedYaml, error }]} onBack={() => {}} onApply={() => {}} />).replaceAll('<!-- -->', '')
+  expect(result.includes('switch to Apply')).toBe(hint)
+  expect(result).not.toContain('Will ')
+})
