@@ -349,6 +349,15 @@ func InitTestDynamicResourceCache(dynClient dynamic.Interface, resources []APIRe
 	return InitDynamicResourceCache(nil)
 }
 
+// InitTestStreamingDynamicResourceCache is InitTestDynamicResourceCache with
+// changes sent to the event stream, as in production.
+func InitTestStreamingDynamicResourceCache(dynClient dynamic.Interface, resources []APIResource) error {
+	if err := installTestDynamicClient(dynClient, resources); err != nil {
+		return err
+	}
+	return InitDynamicResourceCache(GetResourceCache().ChangesRaw())
+}
+
 func installTestDynamicClient(dynClient dynamic.Interface, resources []APIResource) error {
 	// Bootstrap discovery from a fake clientset so NewResourceDiscovery has a
 	// non-nil discovery client; AddAPIResource then registers the test-only

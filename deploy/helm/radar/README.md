@@ -1185,7 +1185,7 @@ Always granted (required for basic functionality):
 | Core (`""`) | pods, services, configmaps, events, namespaces, nodes, persistentvolumes, pvcs, serviceaccounts, podtemplates, endpoints, limitranges, resourcequotas |
 | `discovery.k8s.io` | endpointslices |
 | `policy` | poddisruptionbudgets |
-| `storage.k8s.io` | storageclasses |
+| `storage.k8s.io` | storageclasses, volumeattachments |
 | `apps` | deployments, daemonsets, statefulsets, replicasets, controllerrevisions |
 | `networking.k8s.io` | ingresses, networkpolicies |
 | `batch` | jobs, cronjobs |
@@ -1195,6 +1195,8 @@ Always granted (required for basic functionality):
 | `apiextensions.k8s.io` | customresourcedefinitions (for CRD discovery) |
 
 Upgrade impact also gets list-only access to CSIStorageCapacities, FlowSchemas, PriorityLevelConfigurations, and PodSecurityPolicies on clusters where those kinds are served. These reads inspect source-manifest evidence and do not add the kinds to Radar's resource browser.
+
+When Radar reads a VolumeAttachment, it hides the values in `status.attachmentMetadata`, because some storage drivers put a connection password there. Radar Cloud's default roles don't include `volumeattachments`: with that grant a person could read the values with `kubectl`.
 
 ### Privileged Permissions (Opt-in)
 

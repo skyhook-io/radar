@@ -1,0 +1,97 @@
+import { describe, it, expect } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { getGenericResourceStatus } from './generic-status'
+import { getCellFilterValue } from './resource-utils'
+import { resourceToYaml } from '../../utils/yaml'
+import { getVolumeAttachmentColumnValue, getVolumeAttachmentError, getVolumeAttachmentStatus } from './resource-utils-volumeattachment'
+import { VolumeAttachmentRenderer } from './renderers/VolumeAttachmentRenderer'
+
+const attachment = (): any => ({
+  apiVersion: 'storage.k8s.io/v1', kind: 'VolumeAttachment',
+  metadata: { name: 'csi-1' },
+  spec: { attacher: 'ebs.csi.aws.com', nodeName: 'node-1', source: { persistentVolumeName: 'pv-1' } },
+  status: { attached: true, attachmentMetadata: { devicePath: '/dev/xvdaa' } },
+})
+const failure = { message: 'persistentvolume "pv-1" not found', time: '2026-12-23T07:00:00Z' }
+const deleting = '2026-12-23T07:05:00Z'
+
+describe('getVolumeAttachmentStatus', () => {
+  const cases: [string, (d: any) => void, string, string, string?][] = [
+    ['attached', () => {}, 'Attached', 'healthy'],
+    ['not attached and no error', d => { d.status = { attached: false } }, 'Not attached yet', 'neutral'],
+    ['attach error', d => { d.status = { attached: false, attachError: failure } }, 'Attach failed', 'unhealthy', failure.message],
+    // The attacher clears attachError on success, so one beside attached: true is newer.
+    ['attach error while still attached', d => { d.status.attachError = failure }, 'Attach failed', 'unhealthy', failure.message],
+    ['being deleted', d => { d.metadata.deletionTimestamp = deleting }, 'Detaching', 'neutral'],
+    ['old attach error while being deleted', d => { d.metadata.deletionTimestamp = deleting; d.status.attachError = failure }, 'Detaching', 'neutral'],
+    ['detach error', d => { d.metadata.deletionTimestamp = deleting; d.status.detachError = failure }, 'Detach failed', 'unhealthy', failure.message],
+    ['error without a message', d => { d.status = { attached: false, attachError: {} } }, 'Attach failed', 'unhealthy', 'The attacher recorded an error without a message.'],
+    ['no status', d => { delete d.status }, 'Not reported', 'unknown'],
+  ]
+  for (const [name, change, text, level, reason] of cases) it(name, () => {
+    const d = attachment(); change(d)
+    const status = getVolumeAttachmentStatus(d)
+    expect([status.text, status.level]).toEqual([text, level])
+    expect(getVolumeAttachmentError(d)?.message).toBe(reason)
+    const generic = getGenericResourceStatus(d)
+    expect([generic?.text, generic?.reason]).toEqual([text, reason])
+  })
+})
+
+describe('VolumeAttachment columns', () => {
+  it('reads the volume, node and attacher for cells and filters', () => {
+    const d = attachment()
+    expect(['status', 'volume', 'node', 'attacher'].map(c => getVolumeAttachmentColumnValue(d, c))).toEqual(['Attached', 'pv-1', 'node-1', 'ebs.csi.aws.com'])
+    expect(getCellFilterValue(d, 'node', 'volumeattachments')).toBe('node-1')
+    expect(getVolumeAttachmentColumnValue(d, 'age')).toBeUndefined()
+  })
+  it('names a volume defined inside the Pod', () => {
+    const d = attachment(); d.spec.source = { inlineVolumeSpec: {} }
+    expect(getVolumeAttachmentColumnValue(d, 'volume')).toBe('Inline volume')
+  })
+  it('leaves the Longhorn kind of the same name alone', () => {
+    expect(getVolumeAttachmentColumnValue({ ...attachment(), apiVersion: 'longhorn.io/v1beta2' }, 'status')).toBeUndefined()
+  })
+})
+
+describe('VolumeAttachmentRenderer', () => {
+  const render = (change: (d: any) => void = () => {}) => {
+    const d = attachment(); change(d)
+    return renderToStaticMarkup(<VolumeAttachmentRenderer data={d} onNavigate={() => {}} />)
+  }
+  it('links the volume and node, and shows the driver metadata', () => {
+    const html = render()
+    expect(html).toMatch(/<button[^>]*>[^<]*(<[^>]*>)*pv-1/)
+    expect(html).toMatch(/<button[^>]*>[^<]*(<[^>]*>)*node-1/)
+    expect(html).toContain('Attachment metadata (1)')
+    expect(html).toContain('/dev/xvdaa')
+    expect(html).not.toContain('Radar hides these values')
+    expect(html).not.toContain('>Yes<')
+    expect(html).not.toContain('failed')
+  })
+  it('says why the server hid the driver metadata', () => {
+    expect(render(d => { d.status.attachmentMetadata.devicePath = '[REDACTED]' })).toContain('Radar hides these values')
+  })
+  it('leaves hidden values out of the YAML a person edits and saves', () => {
+    const d = attachment(); d.status.attachmentMetadata.devicePath = '[REDACTED]'
+    expect(resourceToYaml(d)).toContain('nodeName: node-1')
+    expect(resourceToYaml(d)).not.toContain('REDACTED')
+  })
+  it('explains a failed attach and a failed detach', () => {
+    const attach = render(d => { d.status = { attached: false, attachError: failure } })
+    expect(attach).toContain('Attach failed, ')
+    expect(attach).toContain('pv-1&quot; not found')
+    expect(attach).toContain('The error clears once the volume is attached.')
+    const detach = render(d => { d.metadata.deletionTimestamp = deleting; d.status.detachError = failure })
+    expect(detach).toContain('Detach failed, ')
+    expect(detach).toContain('Detach requested')
+    expect(detach).toContain('>Yes<')
+    expect(detach).toContain('This object goes away once the volume is detached.')
+  })
+  it('does not call a pending attach a failure', () => {
+    const html = render(d => { d.status = { attached: false } })
+    expect(html).toContain('Not attached yet')
+    expect(html).toContain('reported a result yet.')
+    expect(html).not.toContain('failed')
+  })
+})

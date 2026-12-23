@@ -216,6 +216,7 @@ export { SecretProviderClassRenderer, SecretsStoreMountsSection } from './Secret
 export { StrimziConnectorRenderer } from './StrimziConnectorRenderer'
 export { StrimziKafkaRenderer, StrimziKafkaNodePoolRenderer } from './StrimziKafkaRenderer'
 export { VolumeSnapshotRenderer, VolumeSnapshotContentRenderer, VolumeSnapshotClassRenderer } from './VolumeSnapshotRenderers'
+export { VolumeAttachmentRenderer } from './VolumeAttachmentRenderer'
 export { MetalLBIPAddressPoolRenderer, MetalLBL2AdvertisementRenderer, MetalLBBGPAdvertisementRenderer, MetalLBBGPPeerRenderer, MetalLBConfigurationStateRenderer } from './MetalLBRenderers'
 
 export { CustomResourceDefinitionRenderer } from './CustomResourceDefinitionRenderer'

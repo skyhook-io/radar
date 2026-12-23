@@ -2,6 +2,7 @@ import { CRDVersionsCell } from './renderers/crd-cells'
 import { getCRDColumnValue } from './resource-utils-crd'
 import { getStrimziConnectorColumnValue, getStrimziClusterColumnValue } from './resource-utils-strimzi'
 import { getVolumeSnapshotColumnValue, getVolumeSnapshotSortValue } from './resource-utils-volumesnapshot'
+import { getVolumeAttachmentColumnValue } from './resource-utils-volumeattachment'
 import { getMetalLBColumnValue, getMetalLBSortValue } from './resource-utils-metallb'
 import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
 import { getFlaggerColumnValue } from './resource-utils-flagger'
@@ -1016,6 +1017,14 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'reclaimPolicy', label: 'Reclaim', width: 'w-20', tooltip: 'Default policy for volumes this class provisions — Delete removes the backing storage when the claim goes away; Retain leaves it for manual reclamation.' },
     { key: 'bindingMode', label: 'Binding Mode', width: 'w-36', tooltip: "When the volume is provisioned — WaitForFirstConsumer waits for a pod so the disk lands in the right zone; Immediate provisions before the pod's placement is known, which can leave the pod unschedulable." },
     { key: 'expansion', label: 'Expansion', width: 'w-24', tooltip: 'Whether volumes can be expanded after creation' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  volumeattachments: [
+    { key: 'name', label: 'Name' },
+    { key: 'status', label: 'Status', width: 'w-36', tooltip: 'What the attacher last reported. Not attached yet is normal while a Pod starts; only a reported error is a failure.' },
+    { key: 'volume', label: 'Volume', width: 'w-48', sizing: 'grow' },
+    { key: 'node', label: 'Node', width: 'w-48' },
+    { key: 'attacher', label: 'Attacher', width: 'w-48', tooltip: 'The storage driver asked to attach the volume.' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
   certificaterequests: [
@@ -6039,6 +6048,8 @@ export function ResourcesView({
     }
     const volumeSnapshotValue = getVolumeSnapshotSortValue(resource, column)
     if (volumeSnapshotValue !== undefined) return volumeSnapshotValue
+    const volumeAttachmentValue = getVolumeAttachmentColumnValue(resource, column)
+    if (volumeAttachmentValue !== undefined) return volumeAttachmentValue
     const metalLBValue = getMetalLBSortValue(resource, column)
     if (metalLBValue !== undefined) return metalLBValue
     const otelValue = getOpenTelemetryColumnValue(resource, column)
@@ -8662,6 +8673,11 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
   if (volumeSnapshotValue !== undefined) {
     if (column === 'status') return <GenericCell resource={resource} column={column} />
     return <span className="text-sm text-theme-text-secondary break-all">{volumeSnapshotValue || '-'}</span>
+  }
+  const volumeAttachmentValue = getVolumeAttachmentColumnValue(resource, column)
+  if (volumeAttachmentValue !== undefined) {
+    if (column === 'status') return <GenericCell resource={resource} column={column} />
+    return <span className="text-sm text-theme-text-secondary break-all">{volumeAttachmentValue || '-'}</span>
   }
   const metalLBValue = getMetalLBColumnValue(resource, column)
   if (metalLBValue !== undefined) {

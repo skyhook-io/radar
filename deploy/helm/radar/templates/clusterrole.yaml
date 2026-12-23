@@ -37,10 +37,11 @@ rules:
       - poddisruptionbudgets
     verbs: ["get", "list", "watch"]
 
-  # Storage classes (cluster-scoped, separate API group)
+  # Storage classes and volume attachments (cluster-scoped, separate API group)
   - apiGroups: ["storage.k8s.io"]
     resources:
       - storageclasses
+      - volumeattachments
     verbs: ["get", "list", "watch"]
 
   # Upgrade impact evidence. These kinds are not cached or browsable.

@@ -539,7 +539,7 @@ The Helm chart grants read access to common built-in Kubernetes kinds; Secrets, 
 | **Workloads** | Deployments, DaemonSets, StatefulSets, ReplicaSets, Pods, Jobs, CronJobs |
 | **Networking** | Services, Ingresses, NetworkPolicies, Endpoints, EndpointSlices, PodDisruptionBudgets |
 | **Configuration** | ConfigMaps, Secrets (names only, values hidden), LimitRanges, ResourceQuotas |
-| **Storage** | PersistentVolumeClaims, PersistentVolumes, StorageClasses |
+| **Storage** | PersistentVolumeClaims, PersistentVolumes, StorageClasses, VolumeAttachments |
 | **Autoscaling** | HorizontalPodAutoscalers, VerticalPodAutoscalers |
 | **Cluster** | Nodes, Namespaces, ServiceAccounts, Events |
 | **Other Kubernetes APIs** | CertificateSigningRequests; Workloads, PodGroups, CompositePodGroups, PodCertificateRequests, ClusterTrustBundles (only when served by the cluster) |

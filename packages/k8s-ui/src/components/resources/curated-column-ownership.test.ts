@@ -78,7 +78,7 @@ describe('Radar Cloud integration read baseline coverage', () => {
 const CORE_KEYS = new Set([
   'pods', 'services', 'deployments', 'replicasets', 'statefulsets', 'daemonsets', 'jobs',
   'cronjobs', 'configmaps', 'secrets', 'ingresses', 'ingressclasses', 'endpoints',
-  'endpointslices', 'persistentvolumeclaims', 'persistentvolumes', 'storageclasses', 'nodes',
+  'endpointslices', 'persistentvolumeclaims', 'persistentvolumes', 'storageclasses', 'volumeattachments', 'nodes',
   'namespaces', 'serviceaccounts', 'roles', 'rolebindings', 'clusterroles', 'clusterrolebindings',
   'horizontalpodautoscalers', 'hpas', 'poddisruptionbudgets', 'networkpolicies', 'events',
   'leases', 'priorityclasses', 'runtimeclasses', 'resourcequotas', 'limitranges', 'csidrivers',
@@ -108,7 +108,7 @@ describe('curated column ownership', () => {
   // Brace-counting, not parsing: assert the extraction actually saw the whole
   // table, or a silently-missed key would let the guard above pass vacuously.
   it('extracted every curated key', () => {
-    expect(CURATED.length).toBe(276)
+    expect(CURATED.length).toBe(277)
     expect(OWNED.size).toBe(236)
     expect(CURATED).toContain('pods')
     expect(CURATED).toContain('crossplanemanagedresources')

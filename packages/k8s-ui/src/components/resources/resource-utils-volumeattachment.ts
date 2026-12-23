@@ -1,0 +1,42 @@
+import { isApiGroup } from './resource-utils-cnpg'
+import { healthColors, type StatusBadge } from './resource-utils'
+
+export function isVolumeAttachment(data: any): boolean {
+  return data?.kind === 'VolumeAttachment' && isApiGroup(data.apiVersion, 'storage.k8s.io')
+}
+
+/**
+ * The attacher's latest failure. It clears attachError only when an attach
+ * succeeds, and writes detachError only while the object is being deleted.
+ */
+export function getVolumeAttachmentError(data: any): { action: 'Attach' | 'Detach'; message: string; time?: string } | undefined {
+  const deleting = !!data?.metadata?.deletionTimestamp
+  const error = deleting ? data.status?.detachError : data?.status?.attachError
+  if (!error) return undefined
+  return {
+    action: deleting ? 'Detach' : 'Attach',
+    message: error.message?.trim() || 'The attacher recorded an error without a message.',
+    time: error.time,
+  }
+}
+
+export function getVolumeAttachmentStatus(data: any): StatusBadge {
+  const badge = (text: string, level: StatusBadge['level']): StatusBadge => ({ text, level, color: healthColors[level] })
+  const error = getVolumeAttachmentError(data)
+  if (error) return badge(`${error.action} failed`, 'unhealthy')
+  if (data?.metadata?.deletionTimestamp) return badge('Detaching', 'neutral')
+  if (data?.status?.attached === true) return badge('Attached', 'healthy')
+  if (data?.status?.attached === false) return badge('Not attached yet', 'neutral')
+  return badge('Not reported', 'unknown')
+}
+
+export function getVolumeAttachmentColumnValue(data: any, column: string): string | undefined {
+  if (!isVolumeAttachment(data)) return undefined
+  switch (column) {
+    case 'status': return getVolumeAttachmentStatus(data).text
+    case 'volume': return data.spec?.source?.persistentVolumeName ?? 'Inline volume'
+    case 'node': return data.spec?.nodeName ?? ''
+    case 'attacher': return data.spec?.attacher ?? ''
+    default: return undefined
+  }
+}

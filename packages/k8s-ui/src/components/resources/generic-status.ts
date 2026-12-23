@@ -3,6 +3,7 @@ import { getArgoApplicationSetStatus } from './resource-utils-argo'
 import { getCRDStatus } from './resource-utils-crd'
 import { getStrimziConnectorStatus, getStrimziClusterStatus, isStrimziKafka, isStrimziKafkaNodePool } from './resource-utils-strimzi'
 import { getVolumeSnapshotStatus, getVolumeSnapshotErrorMessage, isVolumeSnapshot, isVolumeSnapshotContent } from './resource-utils-volumesnapshot'
+import { getVolumeAttachmentError, getVolumeAttachmentStatus, isVolumeAttachment } from './resource-utils-volumeattachment'
 import { getMetalLBPoolStatus, getMetalLBConfigurationStateStatus, getMetalLBConfigurationErrors, isMetalLBIPAddressPool, isMetalLBConfigurationState } from './resource-utils-metallb'
 import { getOpenTelemetryCollectorStatus, getOpenTelemetryInstrumentationStatus } from './resource-utils-opentelemetry'
 import { getFlaggerCanaryStatus } from './resource-utils-flagger'
@@ -195,6 +196,10 @@ export function getGenericResourceStatus(resource: any): GenericStatus | null {
   if (isVolumeSnapshot(resource) || isVolumeSnapshotContent(resource)) {
     const native = getVolumeSnapshotStatus(resource)
     return { text: native.text, tone: native.level, reason: native.text === 'Error' ? getVolumeSnapshotErrorMessage(resource) : undefined }
+  }
+  if (isVolumeAttachment(resource)) {
+    const native = getVolumeAttachmentStatus(resource)
+    return { text: native.text, tone: native.level, reason: getVolumeAttachmentError(resource)?.message }
   }
   if (isMetalLBIPAddressPool(resource)) {
     const native = getMetalLBPoolStatus(resource)

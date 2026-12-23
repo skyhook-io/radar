@@ -479,6 +479,20 @@ func TransformOmitsFields(gvr schema.GroupVersionResource) bool {
 	return false
 }
 
+// HideAttachmentMetadata replaces the values of a VolumeAttachment's
+// status.attachmentMetadata in place and keeps their names. Drivers may return
+// anything there, and some return a connection password.
+func HideAttachmentMetadata(u *unstructured.Unstructured) {
+	if u.GetKind() != "VolumeAttachment" || !strings.HasPrefix(u.GetAPIVersion(), "storage.k8s.io/") {
+		return
+	}
+	metadata, _, _ := unstructured.NestedFieldNoCopy(u.Object, "status", "attachmentMetadata")
+	values, _ := metadata.(map[string]any)
+	for name := range values {
+		values[name] = "[REDACTED]"
+	}
+}
+
 // StripUnstructuredFields removes managedFields and heavy internal annotations
 // from a deep copy of an unstructured object, so outward readers never leak a
 // full desired manifest through last-applied. The informer transform already
