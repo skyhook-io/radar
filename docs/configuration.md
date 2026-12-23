@@ -737,8 +737,8 @@ Unsaved edits stay in the dialog when switching Settings tabs. Closing it asks
 before discarding them. If another client changes the active cluster while you
 are editing, Radar freezes the old draft; explicitly discard and reload to edit
 the new cluster. A stale save is rejected rather than applied to a different
-context or merged with a concurrent file edit. Reconnecting to the same cluster
-keeps the draft, but integration edits from before the reconnect are stale:
+context or merged with a concurrent file edit. If Radar loses the cluster and
+reconnects, the draft stays, but integration edits from before that are stale:
 saving them is refused, and reloading the form discards them.
 
 #### File editing and refresh

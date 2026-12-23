@@ -174,7 +174,6 @@ export function SettingsDialog({
   const { data: versionInfo } = useVersionCheck()
   const { canAtLeast } = useCloudRole()
   const capabilities = useCapabilitiesContext()
-  const { data: settingsCluster } = useClusterInfo()
   const { connection } = useConnection()
   const connectionId = useCurrentConnectionId()
   const { isSwitching } = useContextSwitch()
@@ -413,15 +412,15 @@ export function SettingsDialog({
   const substrateLeftover = useSubstrateConnection(open && apiResources !== undefined && !substrateHere && substrateSupported && canReadSavedSubstrate)
   const substrateSaved = canReadSavedSubstrate && substrateLeftover.data?.view === 'local' && substrateLeftover.data.saved
   // Kept until the dialog closes or the cluster changes, so Disconnect doesn't pull the section away mid-use.
-  const [substrateSavedOn, setSubstrateSavedOn] = useState<string | undefined>()
+  const [substrateSavedOn, setSubstrateSavedOn] = useState<number>()
   useEffect(() => {
     if (!open) setSubstrateSavedOn(undefined)
-    else if (substrateSaved) setSubstrateSavedOn(settingsCluster?.context)
-  }, [open, substrateSaved, settingsCluster?.context])
+    else if (substrateSaved) setSubstrateSavedOn(clusterChanges)
+  }, [open, substrateSaved, clusterChanges])
   const showSubstrate = showsSubstrateSection({
     supported: substrateSupported,
     discovered: substrateHere,
-    saved: substrateSaved || (substrateSavedOn !== undefined && substrateSavedOn === settingsCluster?.context),
+    saved: substrateSaved || substrateSavedOn === clusterChanges,
     dirty: substrateDirty,
   })
   const substrateKnown = apiResources !== undefined && (substrateHere || !substrateSupported ||

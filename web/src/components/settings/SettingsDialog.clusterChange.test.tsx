@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,22 +8,22 @@ import { ConnectionProvider, useConnection } from '../../context/ConnectionConte
 import { ContextSwitchProvider, useContextSwitch } from '../../context/ContextSwitchContext'
 import { resetConnectionBindingForTest } from '../../api/connectionBinding'
 import { parseContextName } from '../../utils/context-name'
-import { SettingsDialog } from './SettingsDialog'
+import { SettingsDialog, type SettingsSectionId } from './SettingsDialog'
 
 vi.mock('../../api/client', async (original) => ({
   ...(await original<typeof import('../../api/client')>()),
   useCloudRole: () => ({ canAtLeast: () => true }),
   useVersionCheck: () => ({ data: undefined }),
-  useClusterInfo: () => ({ data: undefined }),
+  useClusterInfo: () => ({ data: clusterInfo }),
   usePrometheusStatus: () => ({ data: { connected: true, address: 'http://prom:9090' } }),
   useArgoStatus: () => ({ data: { connected: false } }),
   useOpenCostSummary: () => ({ data: undefined, error: null }),
   useMetricsRelayCheck: () => {},
   useMetricsRelayChecking: () => false,
-  useRadarFeature: () => ({ support: 'unsupported' }),
+  useRadarFeature: () => ({ support: 'supported' }),
 }))
 vi.mock('../../contexts/CapabilitiesContext', () => ({
-  useCapabilitiesContext: () => ({ deployment: { mode: 'local' }, mcpEnabled: true, mcpReadOnly: false, substrateLocalConnection: false }),
+  useCapabilitiesContext: () => ({ deployment: { mode: 'local' }, mcpEnabled: true, mcpReadOnly: false, substrateLocalConnection: true }),
 }))
 vi.mock('../diagnose/DiagnoseContext', () => ({
   useDiagnose: () => ({
@@ -33,7 +33,7 @@ vi.mock('../diagnose/DiagnoseContext', () => ({
 }))
 vi.mock('../cloudHints/cloudHints', () => ({ useCloudHintsEnabled: () => false }))
 vi.mock('../../api/apiResources', () => ({ useAPIResources: () => ({ data: [] }) }))
-vi.mock('../../api/substrateWorkspace', () => ({ useSubstrateConnection: () => ({ data: undefined, isFetched: true }) }))
+vi.mock('../../api/substrateWorkspace', () => ({ useSubstrateConnection: () => ({ data: { view: 'local', saved: substrateSaved }, isFetched: true }) }))
 vi.mock('./MyPermissionsDialog', () => ({ MyPermissionsContent: () => null }))
 vi.mock('./PrivacySection', () => ({ PrivacySection: () => null }))
 vi.mock('./SubstrateSettings', () => ({ SubstrateSettings: () => null }))
@@ -54,6 +54,10 @@ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 const frozenNotice = 'The cluster changed while you had unsaved edits.'
 // What the server answers for: the cluster it points at, and how often it reconnected.
 let served = { context: 'cluster-a', operationGeneration: 1 }
+// The browser's cached answer for the cluster, which every reconnect clears.
+let clusterInfo: { context: string } | undefined
+let substrateSaved = false
+let openedOn: SettingsSectionId = 'advanced'
 let requests: string[] = []
 let held: Array<() => void> | undefined
 let tab: ReturnType<typeof useConnection> & ReturnType<typeof useContextSwitch>
@@ -68,6 +72,9 @@ function profilesFor(target: typeof served) {
 
 beforeEach(() => {
   served = { context: 'cluster-a', operationGeneration: 1 }
+  clusterInfo = undefined
+  substrateSaved = false
+  openedOn = 'advanced'
   requests = []
   held = undefined
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -96,11 +103,14 @@ afterEach(async () => {
 })
 
 function Tab() {
-  tab = { ...useConnection(), ...useContextSwitch() }
+  const connection = useConnection()
+  const contextSwitch = useContextSwitch()
+  useEffect(() => { tab = { ...connection, ...contextSwitch } })
   return null
 }
 
-async function openSettings() {
+async function openSettings(section = openedOn) {
+  openedOn = section
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
@@ -108,7 +118,7 @@ async function openSettings() {
           <ContextSwitchProvider>
             <Tab />
             <NavCustomizationProvider value={{}}>
-              <SettingsDialog open onClose={vi.fn()} initialSection="advanced" />
+              <SettingsDialog open onClose={vi.fn()} initialSection={section} />
             </NavCustomizationProvider>
           </ContextSwitchProvider>
         </ConnectionProvider>
@@ -125,6 +135,15 @@ async function hear(status: Status) {
 async function connected(context: string, generation = served.operationGeneration) {
   served = { context, operationGeneration: generation }
   await hear({ state: 'connected', context, connectionId: `id-${generation}` })
+  clusterInfo = { context }
+  await openSettings()
+}
+async function reconnect(generation: number) {
+  await hear({ state: 'disconnected', context: 'cluster-a', error: 'timeout' })
+  await hear({ state: 'connecting', context: '' })
+  clusterInfo = undefined
+  await openSettings()
+  await connected('cluster-a', generation)
 }
 const startSwitch = (context: string) => act(async () => tab.startSwitch(parseContextName(context)))
 const endSwitch = () => act(async () => tab.endSwitch())
@@ -135,6 +154,7 @@ const readOnlySwitch = () => document.querySelector<HTMLButtonElement>('[role="s
 const saveButton = () => [...document.querySelectorAll('button')].find((button) => button.textContent === 'Save startup settings')
 const configLoads = () => requests.filter((url) => url.endsWith('/config')).length
 const target = () => document.querySelector('[data-testid="argocd-target"]')?.textContent
+const selectedTab = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent
 const text = () => document.body.textContent ?? ''
 
 async function edit() {
@@ -173,12 +193,6 @@ describe('Settings when the cluster name becomes known', () => {
 })
 
 describe('Settings when the same cluster reconnects', () => {
-  async function reconnect(generation: number) {
-    await hear({ state: 'disconnected', context: 'cluster-a', error: 'timeout' })
-    await hear({ state: 'connecting', context: '' })
-    await connected('cluster-a', generation)
-  }
-
   it('keeps an unsaved edit', async () => {
     await openSettings()
     await connected('cluster-a')
@@ -200,6 +214,18 @@ describe('Settings when the same cluster reconnects', () => {
     expect(readOnlySwitch()).toBe(shown)
     expect(readOnlySwitch().getAttribute('aria-checked')).toBe('true')
     expect(configLoads()).toBe(1)
+  })
+
+  it('stays on a leftover Agent Substrate connection that was just disconnected', async () => {
+    substrateSaved = true
+    await openSettings('substrate')
+    await connected('cluster-a')
+    expect(selectedTab()).toBe('Agent Substrate')
+    substrateSaved = false
+    await reconnect(2)
+    expect(selectedTab()).toBe('Agent Substrate')
+    await connected('cluster-b', 3)
+    expect(selectedTab()).toBe('Overview')
   })
 
   it('leaves an integration edit on its target until the edit is gone', async () => {
@@ -252,6 +278,7 @@ describe('Settings when the cluster changes', () => {
     await openSettings()
     await connected('cluster-a')
     await edit()
+    await hear({ state: 'disconnected', context: 'cluster-a', error: 'timeout' })
     await hear({ state: 'connecting', context: '' })
     expect(text()).not.toContain(frozenNotice)
     await connected('cluster-b', 2)
