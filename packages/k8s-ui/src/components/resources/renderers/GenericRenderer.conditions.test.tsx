@@ -18,6 +18,8 @@ describe('genericConditionTone', () => {
     ['MemoryPressure', 'True', 'fail'],
     ['Degraded', 'False', 'ok'],
     ['Degraded', 'True', 'warning'],
+    ['NotReady', 'True', 'fail'],
+    ['NotReady', 'False', 'ok'],
     ['PredictorReady', 'False', 'unclear'],
     ['PredictorReady', 'Unknown', 'unknown'],
     ['Stopped', 'Unknown', 'unknown'],
