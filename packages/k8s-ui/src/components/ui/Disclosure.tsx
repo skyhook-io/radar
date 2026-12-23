@@ -26,6 +26,7 @@ export function Disclosure({
   chevronClassName = 'h-3.5 w-3.5',
   inheritColor = true,
   defaultOpen = false,
+  mountLazily,
   open: controlledOpen,
   onOpenChange,
 }: {
@@ -39,6 +40,7 @@ export function Disclosure({
   /** False pins the caret to the tertiary grey regardless of the header's color. */
   inheritColor?: boolean
   defaultOpen?: boolean
+  mountLazily?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
 }) {
@@ -61,7 +63,7 @@ export function Disclosure({
         <CollapseChevron open={open} inheritColor={inheritColor} className={chevronClassName} />
         {summary}
       </button>
-      <Collapse open={open} id={disclosure.panelId}>
+      <Collapse open={open} id={disclosure.panelId} mountLazily={mountLazily}>
         {children}
       </Collapse>
     </div>
