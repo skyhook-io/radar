@@ -22,8 +22,8 @@ const SYNC_KINDS = {
     actionId: RESOURCE_ACTION_IDS.externalSecretSync,
     plural: 'externalsecrets',
     fallbackEffect: 'Asks the operator to read the provider now and update the Secret.',
-    // This reads the provider as a refresh does, so it runs on one click unless
-    // the preview has a warning.
+    // This only reads the provider, so it runs on one click unless the preview
+    // has a warning.
     autoExecuteIfClean: true,
     noEffectReason: getExternalSecretSyncNoEffectReason,
     // The ClusterExternalSecret puts the object back as it was at once. The
@@ -73,8 +73,8 @@ export function SyncNowAction({ resource, kind }: { resource: any; kind: keyof t
   const disabledReason = radarRefusal ?? config.noEffectReason(resource)
   const tooltip = disabledReason ?? config.hint(resource)
 
-  const locator = JSON.stringify([connectionId ?? '', adapter.context ?? '', namespace, name])
-  const identity = JSON.stringify([connectionId ?? '', adapter.context ?? '', namespace, name, uid])
+  const locator = JSON.stringify([connectionId ?? '', adapter.context ?? '', config.actionId, namespace, name])
+  const identity = JSON.stringify([connectionId ?? '', adapter.context ?? '', config.actionId, namespace, name, uid])
   const session = useReviewedActionSession(adapter, identity, locator)
   const busy = session.isBusy()
 

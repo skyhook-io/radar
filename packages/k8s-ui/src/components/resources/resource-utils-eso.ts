@@ -2,7 +2,6 @@
 
 import type { StatusBadge } from './resource-utils'
 import { healthColors, formatAge } from './resource-utils'
-import { parseSpecDuration } from '../../utils/node-activity'
 
 // ============================================================================
 // PROVIDER DETECTION
@@ -371,11 +370,15 @@ function trueReadyReason(resource: any): string | undefined {
   return ready && (ready.reason ?? '')
 }
 
-function signedDurationMs(value: unknown): number | undefined {
-  if (typeof value !== 'string') return undefined
-  const unsigned = value.replace(/^[+-]/, '')
-  const ms = unsigned === '0' ? 0 : parseSpecDuration(unsigned)
-  return ms !== undefined && value.startsWith('-') ? -ms : ms
+// Go's duration syntax, which is what the server and the operator parse.
+const GO_DURATION = /^[+-]?(?:0|(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+)$/
+
+function isZeroDuration(value: unknown): boolean {
+  return typeof value === 'string' && GO_DURATION.test(value) && !/[1-9]/.test(value)
+}
+
+function isZeroOrNegativeDuration(value: unknown): boolean {
+  return isZeroDuration(value) || (typeof value === 'string' && value.startsWith('-') && GO_DURATION.test(value))
 }
 
 /** Why a sync request would change nothing on this ExternalSecret, or null when
@@ -391,8 +394,7 @@ export function getExternalSecretSyncNoEffectReason(resource: any): string | nul
   if (spec.refreshPolicy === 'CreatedOnce') {
     return 'refreshPolicy is CreatedOnce, so the operator syncs once and ignores sync requests. Change refreshPolicy to sync again.'
   }
-  const interval = signedDurationMs(spec.refreshInterval)
-  if ((!spec.refreshPolicy || spec.refreshPolicy === 'Periodic') && interval !== undefined && interval <= 0) {
+  if ((!spec.refreshPolicy || spec.refreshPolicy === 'Periodic') && isZeroOrNegativeDuration(spec.refreshInterval)) {
     return 'refreshInterval is 0, so the operator syncs once and ignores sync requests. Set an interval, or refreshPolicy OnChange, to sync again.'
   }
   return null
@@ -489,7 +491,7 @@ export function getPushSecretTemplate(resource: any): { keys: string[]; from: st
 /** Interval 0. The operator doesn't watch the source, so later changes to it
  *  aren't pushed on their own. */
 export function isPushedOnce(resource: any): boolean {
-  return signedDurationMs(resource.spec?.refreshInterval) === 0
+  return isZeroDuration(resource.spec?.refreshInterval)
 }
 
 // ============================================================================

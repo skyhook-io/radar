@@ -12,6 +12,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
@@ -71,13 +72,17 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 		}
 		return spec
 	}
-	const mayDelete = "may_delete_values: deletionPolicy is Delete: values this PushSecret wrote earlier are deleted from the provider if they are no longer part of the push"
+	const mayDelete = "may_delete_values: deletionPolicy is Delete: entries recorded from earlier pushes are deleted from their stores if they are no longer part of the push. That can include entries that were already there, and stores this PushSecret no longer uses."
+	const mayDrop = "may_delete_values: dataFrom copies whatever keys the provider returns: keys it no longer returns are removed from Secret shop/db."
+	const bypassesWindows = "bypasses_sync_windows: syncWindows limits when scheduled refreshes run. This sync runs now, even if they are blocked at the moment."
+	windows := map[string]any{"kind": "deny", "windows": []any{map[string]any{"schedule": "0 8 * * 1-5", "duration": "9h"}}}
 	const newValue = "generates_new_value: Generator Password/gen runs again on every sync and usually returns a new value, which replaces the current one."
 
 	for _, tc := range []struct {
 		name     string
-		describe func(string, string, map[string]any) (string, []pkgactions.Warning)
+		describe func(*unstructured.Unstructured, map[string]any) (string, []pkgactions.Warning)
 		spec     map[string]any
+		owner    string
 		summary  string
 		warnings []string
 	}{
@@ -109,6 +114,29 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 			summary: "Request a sync of ExternalSecret shop/db",
 		},
 		{
+			name: "ExternalSecret that copies a provider entry", describe: describeExternalSecretSync,
+			spec:     map[string]any{"dataFrom": []any{map[string]any{"extract": map[string]any{"key": "prod/db"}}}, "target": map[string]any{"deletionPolicy": "Retain"}},
+			summary:  "Request a sync of ExternalSecret shop/db",
+			warnings: []string{mayDrop},
+		},
+		{
+			name: "ExternalSecret that finds entries", describe: describeExternalSecretSync,
+			spec:     map[string]any{"dataFrom": []any{map[string]any{"find": map[string]any{"name": map[string]any{"regexp": "^prod/"}}}}},
+			summary:  "Request a sync of ExternalSecret shop/db",
+			warnings: []string{mayDrop},
+		},
+		{
+			name: "ExternalSecret with sync windows", describe: describeExternalSecretSync,
+			spec:     map[string]any{"syncWindows": windows},
+			summary:  "Request a sync of ExternalSecret shop/db",
+			warnings: []string{bypassesWindows},
+		},
+		{
+			name: "ExternalSecret whose policy has no windows", describe: describeExternalSecretSync,
+			spec:    map[string]any{"syncWindows": windows, "refreshPolicy": "OnChange"},
+			summary: "Request a sync of ExternalSecret shop/db",
+		},
+		{
 			name: "ExternalSecret that deletes", describe: describeExternalSecretSync,
 			spec:     map[string]any{"target": map[string]any{"name": "app", "deletionPolicy": "Delete"}},
 			summary:  "Request a sync of ExternalSecret shop/db",
@@ -127,13 +155,13 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 		{
 			name: "PushSecret keeps existing values", describe: describePushSecretSync,
 			spec:    pushSpec(map[string]any{"updatePolicy": "IfNotExists"}),
-			summary: "Push Secret shop/db to SecretStore aws now. Entries that already exist there are kept.",
+			summary: "Push Secret shop/db to SecretStore aws now. Entries that already exist there are not overwritten.",
 		},
 		{
 			name: "PushSecret that deletes", describe: describePushSecretSync,
 			spec:     pushSpec(map[string]any{"deletionPolicy": "Delete"}),
 			summary:  "Push Secret shop/db to SecretStore aws now. Entries that already exist there are overwritten.",
-			warnings: []string{mayDelete + ", and all of them if Secret shop/db no longer exists."},
+			warnings: []string{mayDelete + " If Secret shop/db no longer exists, all of them are deleted."},
 		},
 		{
 			name: "PushSecret with selectors", describe: describePushSecretSync,
@@ -143,7 +171,7 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 				"deletionPolicy":  "Delete",
 			}),
 			summary:  "Push the Secrets matching its label selector to the ClusterSecretStores matching its label selector now. Entries that already exist there are overwritten.",
-			warnings: []string{mayDelete + "."},
+			warnings: []string{mayDelete},
 		},
 		{
 			name: "PushSecret to many stores", describe: describePushSecretSync,
@@ -159,13 +187,30 @@ func TestDescribeExternalSecretsSync(t *testing.T) {
 			warnings: []string{newValue},
 		},
 		{
+			name: "PushSecret from a generator, under a ClusterPushSecret", describe: describePushSecretSync,
+			spec: pushSpec(map[string]any{"selector": generatorRef("gen")}), owner: "ClusterPushSecret",
+			summary:  "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are overwritten.",
+			warnings: []string{newValue + " ClusterPushSecret shared removes the request at once. The operator can treat that as another change and push a second new value."},
+		},
+		{
+			name: "PushSecret from a generator, under something else", describe: describePushSecretSync,
+			spec: pushSpec(map[string]any{"selector": generatorRef("gen")}), owner: "Application",
+			summary:  "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are overwritten.",
+			warnings: []string{newValue},
+		},
+		{
 			name: "PushSecret from a generator that keeps existing values", describe: describePushSecretSync,
 			spec:    pushSpec(map[string]any{"selector": generatorRef("gen"), "updatePolicy": "IfNotExists"}),
-			summary: "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are kept.",
+			summary: "Push a new value from Password/gen to SecretStore aws now. Entries that already exist there are not overwritten.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			summary, warnings := tc.describe("shop", "db", tc.spec)
+			live := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"namespace": "shop", "name": "db"}}}
+			if tc.owner != "" {
+				controller := true
+				live.SetOwnerReferences([]metav1.OwnerReference{{Kind: tc.owner, Name: "shared", Controller: &controller}})
+			}
+			summary, warnings := tc.describe(live, tc.spec)
 			if summary != tc.summary {
 				t.Errorf("summary = %q, want %q", summary, tc.summary)
 			}
@@ -310,5 +355,10 @@ func TestExternalSecretSyncDigest(t *testing.T) {
 	}
 	if got := digest(func(o map[string]any) { o["spec"] = map[string]any{"refreshInterval": "2h"} }); got == base {
 		t.Error("a spec change kept the digest")
+	}
+	if got := digest(func(o map[string]any) {
+		o["metadata"].(map[string]any)["ownerReferences"] = []any{map[string]any{"kind": "ClusterPushSecret", "name": "shared", "controller": true}}
+	}); got == base {
+		t.Error("an owner that a warning depends on kept the digest")
 	}
 }

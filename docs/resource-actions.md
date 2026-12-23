@@ -35,7 +35,7 @@ Radar exposes one generic, reviewed Resource Actions API alongside its frozen le
 
 ### Preview Warnings and Detail Schemas
 
-Preview `warnings` entries have shape `{"code": "...", "severity": "warn", "message": "..."}`. In v1, `"warn"` is the only emitted warning severity, and thirteen warning codes are defined (five emitted by `core/Pod/evict`, three by `core/Node/drain`, two of them shared with eviction, four emitted by workload `set-images` and rollback actions, two by External Secrets `sync`, and one by Service routing):
+Preview `warnings` entries have shape `{"code": "...", "severity": "warn", "message": "..."}`. In v1, `"warn"` is the only emitted warning severity, and fourteen warning codes are defined (five emitted by `core/Pod/evict`, three by `core/Node/drain`, two of them shared with eviction, four emitted by workload `set-images` and rollback actions, three by External Secrets `sync`, and one by Service routing):
 
 | Warning `code` | Meaning |
 | --- | --- |
@@ -50,8 +50,9 @@ Preview `warnings` entries have shape `{"code": "...", "severity": "warn", "mess
 | `recreate_strategy` | The target `Deployment` uses the `Recreate` strategy; existing pods will be terminated before new pods are created. |
 | `on_delete_strategy` | The target `StatefulSet` or `DaemonSet` uses the `OnDelete` update strategy; existing pods will not update until manually deleted. |
 | `partitioned_rollout` | The target `StatefulSet` rolling update partition is positive; only pods with ordinal `>= partition` will be updated. |
-| `generates_new_value` | External Secrets `sync`: the value comes from a generator (`spec.dataFrom` of an ExternalSecret, `spec.selector` of a PushSecret), which runs again on every sync and usually returns a new value. Not emitted for a `PushSecret` with `updatePolicy: IfNotExists`. |
-| `may_delete_values` | External Secrets `sync`: the object's deletion policy lets a sync delete. An ExternalSecret with `spec.target.deletionPolicy` `Delete` or `Merge` loses keys the provider no longer has, and with `Delete` the whole target when none are left. A PushSecret with `spec.deletionPolicy: Delete` deletes values it pushed earlier that are no longer part of the push, all of them when its source Secret is gone. |
+| `generates_new_value` | External Secrets `sync`: the value comes from a generator (`spec.dataFrom` of an ExternalSecret, `spec.selector` of a PushSecret), which runs again on every sync and usually returns a new value. Not emitted for a `PushSecret` with `updatePolicy: IfNotExists`. The message says when a ClusterPushSecret controls the PushSecret, because one request can then push two new values. |
+| `may_delete_values` | External Secrets `sync` can delete. An ExternalSecret with `spec.target.deletionPolicy` `Delete` or `Merge`, or with a `spec.dataFrom` `extract` or `find`, loses keys the provider no longer has, and with `Delete` the whole target when none are left. A PushSecret with `spec.deletionPolicy: Delete` deletes the entries recorded in `status.syncedPushSecrets` that are no longer part of the push, in every store recorded there, and all of them when its source Secret is gone. |
+| `bypasses_sync_windows` | `external-secrets.io/ExternalSecret/sync`: `spec.syncWindows` limits scheduled refreshes, and a requested sync runs regardless. |
 
 Actions with `preview.detail` include the following.
 
@@ -103,7 +104,7 @@ The preview digest has format `v1:sha256:<64-lowercase-hex>` over the determinis
   - Restarts: canonical SHA-256 of the live pod template (failing closed with `422` if missing or empty), normalized `spec.replicas` (Deployment, StatefulSet, Rollout), full native `spec.strategy` or `spec.updateStrategy`, `spec.paused` (Deployment, Rollout), raw prior restart marker or cutoff (plus `alreadyCovered` for Rollouts), and for `spec.workloadRef` Rollouts the referenced workload identity/UID, raw `spec.workloadRef`, and referenced pod template hash.
   - `argoproj.io/Rollout/abort` and `argoproj.io/Rollout/retry`: `/status/abort` before/after transition, `operation`, `metadata.generation`, `status.currentPodHash`, and `status.stableRS` (`metadata.generation` conservatively binds spec changes without duplicating `spec.replicas`, `spec.strategy`, or `spec.paused`; volatile controller status fields such as `conditions`, `phase`, `currentStepIndex`, `pauseConditions`, `observedGeneration`, replica counts, and `resourceVersion` are excluded).
   - Flux `reconcile`: canonical SHA-256 of the non-empty live `spec` (failing closed with `422` if missing or empty); excludes prior `reconcile.fluxcd.io/requestedAt` annotations and status-only changes so concurrent reconcile requests (for example, from a Flux `Receiver` or another actor) do not invalidate an approved target and spec.
-  - External Secrets `sync`: canonical SHA-256 of the non-empty live `spec`, by the same rules as Flux `reconcile`; excludes prior `external-secrets.io/force-sync` annotations and status.
+  - External Secrets `sync`: canonical SHA-256 of the non-empty live `spec`, by the same rules as Flux `reconcile`, plus the name of the ClusterPushSecret that controls the object, if any; excludes prior `external-secrets.io/force-sync` annotations and status.
 - Excluded: `resourceVersion`, `facts`, `warnings`, display strings (`summary`, `message`), caller identity, and execute-time one-off values (generated restart, Flux reconcile or External Secrets sync timestamps, derived Job names, `executionId`).
 - Normalization rules:
   - Object keys are sorted lexicographically by UTF-8 byte order; arrays preserve element order.
