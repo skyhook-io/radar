@@ -470,6 +470,19 @@
         "observe": true
       },
       {
+        "id": "cert-manager.io/Certificate/renew",
+        "actionVersion": 1,
+        "family": "cert-manager",
+        "verb": "renew",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "core/Node/cordon",
         "actionVersion": 1,
         "family": "node",

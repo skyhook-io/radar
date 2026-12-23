@@ -1807,7 +1807,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.Features = advertisedFeatures()
 	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
 		ContractVersion: pkgactions.ContractVersion,
-		Actions:         s.resourceActionEngine().ActionIDs(),
+		Actions:         s.offeredResourceActionIDs(r),
 	}
 	// handlePodFileUpload and handlePodFileEdit refuse in Radar Cloud; hide
 	// the controls to match.

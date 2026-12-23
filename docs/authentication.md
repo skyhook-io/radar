@@ -215,6 +215,7 @@ Two things still hold on a shared listener without authentication:
 2. **Radar grants no more than its Kubernetes identity.** It gives no access to
    the machine or process it runs in:
    - Agent Substrate API reads are off: without sign-in, Radar cannot tell who is asking, and it never lends its own access;
+   - renewing a cert-manager Certificate is off: anyone who reaches Radar could use up a certificate authority's rate limit;
    - Velero downloads open no port-forward to a store inside the cluster;
    - the host local terminal is unavailable;
    - profiling is off unless `RADAR_PPROF` turns it on;

@@ -43,20 +43,56 @@ it.each([
   ['a hidden drawer layer', { active: false }, undefined],
   ['a custom resource of the same name', { group: 'example.com' }, undefined],
   ['another kind', { kind: 'configmaps', group: '' }, undefined],
-] as const)('sets the re-read interval for %s', (_, props, expected) => {
+  ['the full page', { expanded: true }, 15_000],
+  ['the Timeline tab', { expanded: true, tab: 'timeline' }, undefined],
+] as const)('sets the re-read interval for %s', (_, { tab, ...props }: { tab?: string; [prop: string]: unknown }, expected) => {
   const client = new QueryClient()
   const hook = vi.spyOn(api, 'useResourceWithRelationships')
   try {
     renderToString(
       <QueryClientProvider client={client}>
         <ToastProvider><DockProvider>
-          <MemoryRouter>
+          <MemoryRouter initialEntries={[tab ? `/?tab=${tab}` : '/']}>
             <WorkloadView kind="horizontalpodautoscalers" group="autoscaling" namespace="shop" name="web" expanded={false} onBack={() => {}} {...props} />
           </MemoryRouter>
         </DockProvider></ToastProvider>
       </QueryClientProvider>,
     )
     expect(hook.mock.calls[0][4]?.refetchInterval).toBe(expected)
+  } finally {
+    hook.mockRestore()
+    client.clear()
+  }
+})
+
+it.each([
+  ['an open Certificate', {}, 15_000],
+  ['a Certificate opened without its group', { group: '' }, 15_000],
+  ['the YAML view', { initialTab: 'yaml' }, undefined],
+  ['a hidden drawer layer', { active: false }, undefined],
+  ['the full page', { expanded: true }, 15_000],
+  ['the Timeline tab', { expanded: true, tab: 'timeline' }, 15_000],
+  ['the YAML tab', { expanded: true, tab: 'yaml' }, undefined],
+] as const)('re-reads %s only while cert-manager issues it', (_, { tab, ...props }: { tab?: string; [prop: string]: unknown }, whileIssuing) => {
+  const client = new QueryClient()
+  const hook = vi.spyOn(api, 'useResourceWithRelationships')
+  const certificate = (issuing: string) => ({ apiVersion: 'cert-manager.io/v1', kind: 'Certificate', status: { conditions: [{ type: 'Ready', status: 'True' }, { type: 'Issuing', status: issuing }] } })
+  try {
+    renderToString(
+      <QueryClientProvider client={client}>
+        <ToastProvider><DockProvider>
+          <MemoryRouter initialEntries={[tab ? `/?tab=${tab}` : '/']}>
+            <WorkloadView kind="certificates" group="cert-manager.io" namespace="shop" name="web-tls" expanded={false} onBack={() => {}} {...props} />
+          </MemoryRouter>
+        </DockProvider></ToastProvider>
+      </QueryClientProvider>,
+    )
+    const interval = hook.mock.calls[0][4]?.refetchInterval
+    const at = (resource: unknown) => (typeof interval === 'function' ? interval(resource) : interval)
+    expect(at(certificate('True'))).toBe(whileIssuing)
+    expect(at(certificate('False'))).toBeUndefined()
+    expect(at({ ...certificate('True'), apiVersion: 'example.com/v1' })).toBeUndefined()
+    expect(at({ apiVersion: 'cert-manager.io/v1', kind: 'Certificate' })).toBeUndefined()
   } finally {
     hook.mockRestore()
     client.clear()

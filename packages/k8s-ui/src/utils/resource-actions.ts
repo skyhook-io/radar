@@ -35,6 +35,7 @@ export const RESOURCE_ACTION_IDS = {
   statefulSetRollback: 'apps/StatefulSet/rollback',
   daemonSetRollback: 'apps/DaemonSet/rollback',
   cronJobTrigger: 'batch/CronJob/trigger',
+  certificateRenew: 'cert-manager.io/Certificate/renew',
   podEvict: 'core/Pod/evict',
   scaledObjectPause: 'keda.sh/ScaledObject/pause',
   scaledObjectResume: 'keda.sh/ScaledObject/resume',

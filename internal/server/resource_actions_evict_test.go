@@ -55,7 +55,7 @@ func setupTypedAndDynamicK8sRoundTripStub(t *testing.T, rt roundTripFunc) *Serve
 }
 
 func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
-	s := setupMountedD4TestServer(t, Config{}, nil, nil, nil)
+	s := setupMountedD4TestServer(t, Config{ListenAddress: DefaultListenAddress}, nil, nil, nil)
 
 	rec := doD4Request(t, s.router, http.MethodGet, "/api/resource-actions", nil, nil)
 	if rec.Code != http.StatusOK {
@@ -90,6 +90,7 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		"apps/DaemonSet/rollback":                             {observe: false, scope: pkgactions.ScopeNamespaced},
 		"argoproj.io/Rollout/rollback":                        {observe: false, scope: pkgactions.ScopeNamespaced},
 		"batch/CronJob/trigger":                               {observe: true, scope: pkgactions.ScopeNamespaced},
+		"cert-manager.io/Certificate/renew":                   {observe: false, scope: pkgactions.ScopeNamespaced},
 		"core/Pod/evict":                                      {observe: false, scope: pkgactions.ScopeNamespaced},
 		"helm.toolkit.fluxcd.io/HelmRelease/reconcile":        {observe: false, scope: pkgactions.ScopeNamespaced},
 		"helm.toolkit.fluxcd.io/HelmRelease/resume":           {observe: false, scope: pkgactions.ScopeNamespaced},
