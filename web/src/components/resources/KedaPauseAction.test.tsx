@@ -238,6 +238,20 @@ describe('KedaPauseAction', () => {
     await vi.waitFor(() => expect(showApiSuccess).toHaveBeenCalledWith('Replica count requested'))
   })
 
+  it.each([
+    ['a pause without a count', { [PAUSED]: 'true' }],
+    ['an unreadable count', { [REPLICAS]: 'three' }],
+  ])('can hold the count already running after %s', async (_name, annotations) => {
+    await open(scaler(annotations as Record<string, string>), 'Set replicas…')
+    expect(text()).toContain('Choose a replica count')
+    await vi.waitFor(() => expect(text()).toContain('Current: 2 replicas'))
+    for (const label of ['Increase replicas', 'Decrease replicas']) {
+      await act(async () => (document.querySelector(`[aria-label="${label}"]`) as HTMLButtonElement).click())
+    }
+    await vi.waitFor(() => expect(previews().at(-1)).toEqual({ replicas: 2 }))
+    await vi.waitFor(() => expect(buttons('Set replicas')[0].disabled).toBe(false))
+  })
+
   it('resumes without a replica choice', async () => {
     await open(scaler({ [PAUSED]: 'true' }), 'Resume…')
     expect(text()).toContain('Resume autoscaling for web-scaler')

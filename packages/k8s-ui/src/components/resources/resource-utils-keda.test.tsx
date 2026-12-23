@@ -86,7 +86,7 @@ describe('KEDA pause notice', () => {
     ['held at 0', scaler({ 'paused-replicas': '0' }, PAUSED, { count: 0 }), 'Autoscaling paused at 0 replicas', "Triggers can't start Pods"],
     ['not confirmed', scaler({ paused: 'true' }, RUNNING), 'Pause requested<', 'may still be scaling'],
     ['count not confirmed', scaler({ 'paused-replicas': '5' }, RUNNING), 'Pause requested at 5 replicas', 'may still be scaling'],
-    ['paused, count never recorded', scaler({ 'paused-replicas': '1' }, PAUSED), 'Autoscaling paused, 1 replica requested', "hasn't recorded the requested count"],
+    ['paused, count never recorded', scaler({ 'paused-replicas': '1' }, PAUSED), 'Autoscaling paused, 1 replica requested', "hasn't recorded the requested count yet. This normally takes seconds."],
     ['unreadable count', scaler({ 'paused-replicas': 'three' }, { ...PAUSED, Ready: 'False' }), "KEDA can't read the paused replica count", 'is &quot;three&quot;, but it must be a whole number, 0 or more. Scaling is paused'],
     ['unreadable count KEDA has not acted on', scaler({ 'paused-replicas': 'three' }, RUNNING), "KEDA can't read the paused replica count", 'so it may still be scaling'],
     ['pause failed', scaler({ paused: 'true' }, { ...PAUSED, Ready: 'False' }), 'Pause requested<', "KEDA's last check failed, so the pause may not be in effect. The Ready condition has the reason. Resume removes the autoscaling.keda.sh/paused annotation."],
@@ -102,7 +102,7 @@ describe('KEDA pause notice', () => {
     ['paused=false on an old KEDA', scaler({ paused: 'false' }, PAUSED), 'Resume requested', 'Resume removes it.'],
     ['job paused', scaler({ paused: 'true' }, PAUSED, { kind: 'ScaledJob' }), 'Paused<', 'Jobs already running continue'],
     ['job not confirmed', scaler({ paused: 'true' }, RUNNING, { kind: 'ScaledJob' }), 'Pause requested<', 'may still start Jobs'],
-    ['job resumed', scaler({}, PAUSED, { kind: 'ScaledJob', lastActiveTime: '2026-12-23T10:00:00Z' }), 'Resume requested', 'may not start Jobs. No annotation pauses scaling any more. This normally takes seconds. If it stays while new Jobs keep appearing, KEDA has resumed'],
+    ['job resumed', scaler({}, PAUSED, { kind: 'ScaledJob', lastActiveTime: '2026-12-23T10:00:00Z' }), 'Resume requested', 'may not start Jobs. No annotation pauses scaling any more. This normally takes seconds. If it stays while new Jobs keep appearing, KEDA has resumed and its Paused condition is out of date, a known KEDA bug. If a trigger is active but no new Jobs appear, check'],
   ])('%s', (_name, data, title, message) => {
     expect(notice(data)).toContain(title)
     expect(notice(data)).toContain(message)

@@ -12,7 +12,7 @@ import {
 
 const OPERATOR_RUNS = 'check that the KEDA operator (usually keda-operator in the keda namespace) is running and watches this namespace.'
 const CHECK_OPERATOR = `This normally takes seconds. If it stays, ${OPERATOR_RUNS}`
-const stuckOrOperator = (sign: string) => `This normally takes seconds. If it stays while ${sign}, KEDA has resumed and its Paused condition is out of date, a known KEDA bug. Otherwise, ${OPERATOR_RUNS}`
+const stuckOrOperator = (sign: string, otherwise: string) => `This normally takes seconds. If it stays while ${sign}, KEDA has resumed and its Paused condition is out of date, a known KEDA bug. ${otherwise}, ${OPERATOR_RUNS}`
 
 interface Notice {
   title: string
@@ -42,8 +42,8 @@ function pauseRequested(data: any, consequence: string): string {
 }
 
 function resumeHint(data: any): string {
-  if (data.kind === 'ScaledJob') return stuckOrOperator('new Jobs keep appearing')
-  return data.status?.lastActiveTime ? stuckOrOperator('Last Active keeps updating') : CHECK_OPERATOR
+  if (data.kind === 'ScaledJob') return stuckOrOperator('new Jobs keep appearing', 'If a trigger is active but no new Jobs appear')
+  return data.status?.lastActiveTime ? stuckOrOperator('Last Active keeps updating', 'Otherwise') : CHECK_OPERATOR
 }
 
 function resumeRequested(data: any, consequence: string): Notice {
@@ -92,7 +92,7 @@ function scaledObjectNotice(data: any, pause: KedaPause): Notice | null {
     if (!pause.replicasReported) {
       return {
         title: `Autoscaling paused, ${replicaCount(held)} requested`,
-        message: `KEDA isn't scaling this workload, but it hasn't recorded the requested count. Some KEDA versions, including 2.18 and 2.19, can leave out a count the workload already runs. Otherwise, if this stays, check that the KEDA operator is running and watches this namespace. ${switched}${resumeStep(data)}`,
+        message: `KEDA isn't scaling this workload, but it hasn't recorded the requested count yet. This normally takes seconds. Some KEDA versions, including 2.18 and 2.19, can leave out a count the workload already runs. Otherwise, if this stays, check that the KEDA operator is running and watches this namespace. ${switched}${resumeStep(data)}`,
       }
     }
     return {

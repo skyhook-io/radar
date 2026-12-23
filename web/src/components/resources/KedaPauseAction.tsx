@@ -206,12 +206,12 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
   const [holding, setHolding] = useState(slot === 'replicas')
   const baseline = held ?? current
   const replicas = chosen ?? baseline ?? Math.max(scaler.spec?.minReplicaCount ?? 0, 1)
-  const unchanged = slot === 'replicas' && (chosen === null || chosen === baseline)
+  const unchanged = slot === 'replicas' && (chosen === null || chosen === held)
 
   const choose = (next: number) => {
     const count = Math.min(MAX_REPLICAS, Math.max(0, next))
     setChosen(count)
-    if (slot === 'replicas' && count === baseline) session.clearPreview({ replicas: count })
+    if (slot === 'replicas' && count === held) session.clearPreview({ replicas: count })
     else session.repreview({ replicas: count })
   }
   const hold = (next: boolean) => {
@@ -236,7 +236,7 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
       session={session}
       adapter={adapter}
       disruptive={holding && replicas === 0}
-      incompleteReason={unchanged ? (baseline === undefined ? 'Choose a replica count' : 'Choose a different replica count') : undefined}
+      incompleteReason={unchanged ? (held === undefined ? 'Choose a replica count' : 'Choose a different replica count') : undefined}
       warnings={slot === 'pause' && choosesReplicas && !holding && current === 0
         ? [`${targetRef!.kind} ${targetRef!.name} has 0 replicas now and stays at 0. Triggers can’t start Pods until autoscaling is resumed.`]
         : undefined}
