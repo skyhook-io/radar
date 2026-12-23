@@ -230,7 +230,7 @@ The chart's default values don't give them to Radar's ServiceAccount; binding
 them, or `rbac.helm: true`, does, and a kubeconfig identity may already have
 them. Everyone who reaches Radar can then start a debug container, with the
 Automatic or Restricted profile only: Radar refuses General here, since in a Pod
-with `hostPID` it reaches the node. Everyone who can open a terminal in a running
+with `hostPID` it can read the node's files and trace its processes. Everyone who can open a terminal in a running
 debug container can also stop it, whoever started it. Radar refuses to start node
 debug here too, but still removes a node debug Pod. `--disable-exec` turns all of
 this off.
