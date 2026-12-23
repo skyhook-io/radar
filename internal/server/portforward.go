@@ -569,6 +569,9 @@ func servicePortScheme(svc *corev1.Service, port corev1.ServicePort, pods []core
 	if port.AppProtocol != nil {
 		appProtocol = *port.AppProtocol
 	}
+	if port.Name == "grpc-web" { // serves browsers, even in front of a container port named grpc
+		return k8score.InferPortScheme(port.Name, appProtocol, port.Port)
+	}
 	scheme := k8score.InferPortScheme(port.Name, appProtocol, 0)
 	if svc.Spec.ClusterIP == corev1.ClusterIPNone {
 		port.TargetPort = intstr.FromInt32(port.Port)

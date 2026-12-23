@@ -17,7 +17,7 @@ const PortSchemeTCP = "tcp"
 // to guess. Callers that need a default should treat "" as http.
 func InferPortScheme(name, appProtocol string, port int32) string {
 	switch strings.ToLower(strings.TrimSpace(appProtocol)) {
-	case "https", "tls":
+	case "https", "tls", "kubernetes.io/wss":
 		return "https"
 	case "http", "http2", "h2c", "grpc-web":
 		return "http"
