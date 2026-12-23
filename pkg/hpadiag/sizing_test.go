@@ -140,10 +140,13 @@ func TestAnalyzeWithPodSpecUtilizationTargets(t *testing.T) {
 		multiple       float64
 		aboveLimit     bool
 	}{
-		// 819.2Mi: the comparison uses the exact value, not the rounded text.
 		{corev1.ResourceMemory, 80, "1Gi", "819Mi", "819Mi", 0.8, true},
 		{corev1.ResourceMemory, 80, "512Ki", "400Ki", "410Ki", 0.8, true},
-		{corev1.ResourceMemory, 1000000, "16Gi", "16Gi", "160000.00Gi", 10000, true},
+		{corev1.ResourceMemory, 125, "1280Mi", "1600Mi", "1600Mi", 1.25, true},
+		{corev1.ResourceMemory, 80, "20Gi", "16Gi", "16Gi", 0.8, true},
+		// The text says 1600Mi, which is below this limit though the exact target isn't.
+		{corev1.ResourceMemory, 125, "1342391911", "1677989888", "1600Mi", 1.25, false},
+		{corev1.ResourceMemory, 2000000000, "16Gi", "16Gi", "", 0, false},
 		{corev1.ResourceCPU, 50, "15m", "7m", "7.5m", 0.5, true},
 		{corev1.ResourceCPU, 600, "200m", "2", "1200m", 6, false},
 	} {

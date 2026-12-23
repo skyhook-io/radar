@@ -6,6 +6,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/hpadiag"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -139,6 +140,35 @@ func TestHPADiagnosisWaitsForAPodResize(t *testing.T) {
 		))
 		if s := hpaDiagnosisFor(t.Context(), k8s.GetResourceCache(), hpa).Metrics[0].Sizing; (s != nil) != want {
 			t.Errorf("%s: sizing = %+v", condition, s)
+		}
+	}
+}
+
+func TestHPADiagnosisNeedsAReadablePodInventory(t *testing.T) {
+	one := resource.MustParse("1")
+	limits := corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: one}}
+	template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Resources: limits}}}}
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api"},
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "api"},
+			MaxReplicas:    4,
+			Metrics: []autoscalingv2.MetricSpec{{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{
+				Name: corev1.ResourceCPU, Target: autoscalingv2.MetricTarget{Type: autoscalingv2.AverageValueMetricType, AverageValue: &one},
+			}}},
+		},
+	}
+	for unreadable, want := range map[string]bool{"": true, "pods": false, "replicasets": false} {
+		scopes := map[string]k8score.ResourceScope{}
+		for _, kind := range []string{"pods", "replicasets", "deployments", "namespaces"} {
+			scopes[kind] = k8score.ResourceScope{Enabled: kind != unreadable}
+		}
+		client := fake.NewClientset(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api", UID: "dep"}, Spec: appsv1.DeploymentSpec{Template: template}})
+		installDashboardCache(t, func() error {
+			return k8s.InitTestResourceCacheFromConfig(k8score.CacheConfig{Client: client, ResourceScopes: scopes})
+		})
+		if s := hpaDiagnosisFor(t.Context(), k8s.GetResourceCache(), hpa).Metrics[0].Sizing; (s != nil) != want {
+			t.Errorf("unreadable %q: sizing = %+v", unreadable, s)
 		}
 	}
 }

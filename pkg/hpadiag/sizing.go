@@ -101,8 +101,7 @@ func AnalyzeWithPodSpec(hpa *autoscalingv2.HorizontalPodAutoscaler, spec *corev1
 			amount = new(target.AverageValue.DeepCopy())
 			amountText = amount.String()
 		case target.Type == autoscalingv2.UtilizationMetricType && target.AverageUtilization != nil && request != nil && !request.IsZero():
-			amount = shareOf(*request, *target.AverageUtilization)
-			amountText = formatShare(*amount, name)
+			amount, amountText = shareOf(*request, *target.AverageUtilization, name)
 		}
 		if amount == nil || !bounded(*amount) {
 			continue
@@ -136,34 +135,35 @@ func AnalyzeWithPodSpec(hpa *autoscalingv2.HorizontalPodAutoscaler, spec *corev1
 	return d
 }
 
+// maxAmount is more cores or bytes than a pod can have, and fits an int64 in
+// the smallest unit shareOf rounds to.
+const maxAmount = 1e14
+
 // bounded reports whether q is an amount a pod could mean. Cmp and Add write a
 // quantity out in full, so one like 1e1000000000, which the API server accepts,
 // would take the process's memory.
 func bounded(q resource.Quantity) bool {
-	return math.Abs(q.AsApproximateFloat64()) < 1e21
+	return math.Abs(q.AsApproximateFloat64()) < maxAmount
 }
 
-// shareOf is percent of q, exactly: integer arithmetic on milli-units drops
-// fractions of small CPU requests and overflows on large memory ones.
-func shareOf(q resource.Quantity, percent int32) *resource.Quantity {
-	share := resource.NewScaledQuantity(int64(percent), -2).AsDec()
-	share.Mul(share, q.AsDec())
-	return resource.NewDecimalQuantity(*share, q.Format)
-}
-
-// formatShare writes a share of a request the way people write requests. The
-// exact quantity seldom is one: 80% of 1Gi is 858993459200m.
-func formatShare(q resource.Quantity, name corev1.ResourceName) string {
-	v := q.AsApproximateFloat64()
-	switch {
-	case name == corev1.ResourceMemory && v < 1<<20:
-		return fmt.Sprintf("%.0fKi", v/(1<<10))
-	case name == corev1.ResourceMemory:
-		return rightsizing.FormatObservedValue(v, "memory")
-	case name == corev1.ResourceCPU:
-		return strconv.FormatFloat(math.Round(v*10000)/10, 'f', -1, 64) + "m"
+// shareOf is percent of q and its text, rounded the way people write requests:
+// whole Mi, or Ki below 1Mi, and tenths of a millicore. The limit is compared
+// with the rounded amount, so the text can't contradict the warning.
+func shareOf(q resource.Quantity, percent int32, name corev1.ResourceName) (*resource.Quantity, string) {
+	v := q.AsApproximateFloat64() * float64(percent) / 100
+	if v >= maxAmount {
+		return nil, ""
 	}
-	return q.String()
+	if name == corev1.ResourceMemory {
+		unit := 1 << 20
+		if v < 1<<20 {
+			unit = 1 << 10
+		}
+		share := resource.NewQuantity(int64(math.Round(v/float64(unit)))*int64(unit), resource.BinarySI)
+		return share, share.String()
+	}
+	tenths := int64(math.Round(v * 10000))
+	return resource.NewScaledQuantity(tenths, -4), strconv.FormatFloat(float64(tenths)/10, 'f', -1, 64) + "m"
 }
 
 type resourceSums struct {

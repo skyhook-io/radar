@@ -3202,7 +3202,8 @@ func hpaDiagnosisFor(ctx context.Context, cache *k8s.ResourceCache, resource any
 // target's newest live pod, as the controller reads requests from pods, or the
 // target's template when there is none. Both are read from the cache in the
 // HPA's own namespace, which the caller was admitted to. Nil for other target
-// kinds, while that pod is being resized, or when the target isn't cached.
+// kinds, while that pod is being resized, or when the target or its pods can't
+// be read.
 func hpaPodSpec(ctx context.Context, cache *k8s.ResourceCache, hpa *autoscalingv2.HorizontalPodAutoscaler) (*corev1.PodSpec, hpadiag.SpecSource) {
 	target, ok := configrefs.HPAScaleTarget(hpa)
 	if !ok || target.Ref.Group != "apps" || !slices.Contains([]string{"Deployment", "StatefulSet", "ReplicaSet"}, target.Ref.Kind) {
@@ -3210,8 +3211,10 @@ func hpaPodSpec(ctx context.Context, cache *k8s.ResourceCache, hpa *autoscalingv
 	}
 	kind, name := target.Ref.Kind, target.Ref.Name
 	var newest *corev1.Pod
-	// A read that fails leaves no pods, and the answer names the template.
-	pods, _ := k8s.WorkloadPods(ctx, cache, kind, hpa.Namespace, name)
+	pods, err := k8s.WorkloadPods(ctx, cache, kind, hpa.Namespace, name)
+	if err != nil {
+		return nil, ""
+	}
 	for _, p := range pods {
 		live := p.DeletionTimestamp == nil && p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed
 		if live && (newest == nil || p.CreationTimestamp.After(newest.CreationTimestamp.Time)) {
