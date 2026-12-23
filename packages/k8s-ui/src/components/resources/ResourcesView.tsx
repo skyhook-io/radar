@@ -4184,7 +4184,6 @@ function getInitialFiltersFromURL() {
     search: params.get('search') || '',
     regex: params.get('regex') === 'true',
     ...kindFiltersFromSearch(window.location.search),
-    unreadableFilters: unreadableColumnFilters(params.get('filters')),
     showInactive: params.get('showInactive') === 'true',
     labelSelector: params.get('labels') || '', // e.g., "app=caretta,version=v1"
     ownerKind: params.get('ownerKind') || '', // e.g., "DaemonSet"
@@ -4309,7 +4308,6 @@ export function ResourcesView({
   const [columnFilters, setColumnFilters] = useState<Record<string, string[]>>(initialFilters.columnFilters)
   const [columnFilterExcludes, setColumnFilterExcludes] = useState<Record<string, boolean>>(initialFilters.columnFilterExcludes)
   const [problemFilters, setProblemFilters] = useState<string[]>(initialFilters.problemFilters)
-  const [unreadableFilters, setUnreadableFilters] = useState<string[]>(initialFilters.unreadableFilters)
   // The kind the filter state belongs to. During a kind switch one render
   // pairs the new kind with the old kind's filters; saving then would file
   // them under the wrong kind.
@@ -4519,6 +4517,7 @@ export function ResourcesView({
     return [...keys].filter(key => !customColumnKeySet.has(key)).map(parseCustomColumnKey).filter(def => def !== null)
   }, [columnFilters, openColumnFilter, customColumnKeySet])
   const filterOnlyColumns = useMemo(() => filterOnlyColumnDefs.map(buildCustomColumn), [filterOnlyColumnDefs])
+  const filterOnlyColumnKeys = useMemo(() => new Set(filterOnlyColumns.map(c => c.key)), [filterOnlyColumns])
 
   // Prepend extraLeadingColumns (host-injected leading columns) before
   // the kind-specific KNOWN_COLUMNS entries. When extras are undefined,
@@ -5356,10 +5355,6 @@ export function ResourcesView({
     if (newFilters.problemFilters.join(',') !== problemFilters.join(',')) {
       setProblemFilters(newFilters.problemFilters)
     }
-    // Our own URL writes drop the unreadable parts, so an echo of one keeps them on screen.
-    if (kindChanged || newFilters.unreadableFilters.length > 0 || kindFiltersToSearch(newFilters) !== kindFiltersSearch) {
-      setUnreadableFilters(newFilters.unreadableFilters)
-    }
     if (kindChanged || kindFiltersToSearch(newFilters) !== kindFiltersSearch) {
       filtersArrivedRef.current = restored ? 'restore' : 'url'
     }
@@ -5398,6 +5393,9 @@ export function ResourcesView({
   ) => {
     // Preserve existing params (like namespace from App)
     const params = new URLSearchParams(window.location.search)
+    const newPath = `${basePath}/${kindInfo.name}`
+    const sameKind = window.location.pathname.endsWith(newPath) &&
+      (!params.has('apiGroup') || params.get('apiGroup') === kindInfo.group)
 
     // Kind is now in the path (/resources/{kind}), not a query param
     params.delete('kind')
@@ -5418,7 +5416,9 @@ export function ResourcesView({
     }
     // Write column filters as `filters` param; the exclude operator is folded
     // into each column entry, so it can never drift from the values it negates.
-    const filtersStr = columnFiltersParam(colFilters, colExcludes)
+    // Parts of a link that couldn't be read stay until the user dismisses them.
+    const unreadable = sameKind ? unreadableColumnFilters(params.get('filters')) : []
+    const filtersStr = [columnFiltersParam(colFilters, colExcludes), ...unreadable].filter(Boolean).join('|')
     if (filtersStr) {
       params.set('filters', filtersStr)
     } else {
@@ -5446,7 +5446,6 @@ export function ResourcesView({
       params.delete('tab')
     }
 
-    const newPath = `${basePath}/${kindInfo.name}`
     const queryStr = params.toString()
 
     // No-op guard: if the target URL already matches the address bar, skip the
@@ -5476,13 +5475,21 @@ export function ResourcesView({
     navigate({ pathname: newPath, search: queryStr }, { replace: !pushHistory })
   }, [navigate, basePath])
 
+  const unreadableFilters = unreadableColumnFilters(new URLSearchParams(locationSearch ?? window.location.search).get('filters'))
+  const clearUnreadableFilters = () => {
+    const params = new URLSearchParams(window.location.search)
+    const filters = columnFiltersParam(columnFilters, columnFilterExcludes)
+    if (filters) params.set('filters', filters)
+    else params.delete('filters')
+    navigate({ pathname: window.location.pathname, search: params.toString() }, { replace: true })
+  }
+
   const clearAllFilters = useCallback(() => {
     setSearchTerm('')
     setRegexMode(false)
     setColumnFilters({})
     setColumnFilterExcludes({})
     setProblemFilters([])
-    setUnreadableFilters([])
     setLabelSelector('')
     setOwnerKind('')
     setOwnerName('')
@@ -5502,7 +5509,6 @@ export function ResourcesView({
     setColumnFilters({})
     setColumnFilterExcludes({})
     setProblemFilters([])
-    setUnreadableFilters([])
   }, [])
 
   // Update URL when any filter changes
@@ -5899,7 +5905,6 @@ export function ResourcesView({
     setColumnFilters(remembered.columnFilters)
     setColumnFilterExcludes(remembered.columnFilterExcludes)
     setProblemFilters(remembered.problemFilters)
-    setUnreadableFilters([])
     setRestoredKindSearch(restored)
   }, [selectedKindIdentity, selectedKind, rememberedKindSearch])
 
@@ -5953,8 +5958,10 @@ export function ResourcesView({
 
     setSortColumn(newColumn)
     setSortDirection(newDirection)
+    // A column that leaves with its filter must not replace the saved sort.
+    if (filterOnlyColumnKeys.has(column)) return
     saveSavedSort(selectedKind.name, selectedKind.group, newColumn && newDirection ? { column: newColumn, direction: newDirection } : null)
-  }, [sortColumn, sortDirection, canSortBy, selectedKind.name, selectedKind.group])
+  }, [sortColumn, sortDirection, canSortBy, filterOnlyColumnKeys, selectedKind.name, selectedKind.group])
 
   const getDisplayFilterValue = useCallback((resource: { metadata?: { namespace?: string; name?: string } }, column: string, kind: string): string => {
     if (column === 'status' && selectedKind.group === 'batch' && kind === 'cronjobs') {
@@ -6145,17 +6152,15 @@ export function ResourcesView({
 
   const isTrivyKind = selectedKind.group === TRIVY_GROUP
 
-  // Filters on something this list has no value for: a column of another kind
-  // or version, or one whose cells can't be filtered. Including by it would
-  // hide every row and excluding by it would hide none, so neither is applied.
-  const notAppliedColumns = useMemo(() => {
-    const cellFilterKind = getCellFilterKind(selectedKind.name, selectedKind.group)
-    return new Set(Object.keys(columnFilters).filter(key => {
-      if (!columnFilters[key].length || extraColumnsByKey.get(key)?.getFilterValue) return false
-      if (!SKIP_FILTER_COLUMNS.has(key) && !extraColumnsByKey.has(key) && allColumns.some(c => c.key === key)) return false
-      return !resources?.some((r: any) => getDisplayFilterValue(r, key, cellFilterKind))
-    }))
-  }, [columnFilters, extraColumnsByKey, allColumns, resources, getDisplayFilterValue, selectedKind.name, selectedKind.group])
+  // Filters on a column this list doesn't have (another kind's or version's)
+  // or can't filter by. Including by one would hide every row and excluding by
+  // it would hide none, so neither is applied.
+  const notAppliedColumns = useMemo(() => new Set(Object.keys(columnFilters).filter(key => {
+    if (!columnFilters[key].length) return false
+    if (SKIP_FILTER_COLUMNS.has(key)) return true
+    const extra = extraColumnsByKey.get(key)
+    return extra ? !extra.getFilterValue : !allColumns.some(c => c.key === key)
+  })), [columnFilters, extraColumnsByKey, allColumns])
 
   // Filter resources by search term, status, problems, and sort
   const { list: filteredResources, findings: findingsSearch } = useMemo((): { list: any[]; findings: TrivyFindingsSearch | null } => {
@@ -6583,12 +6588,12 @@ export function ResourcesView({
     return new Set([...visibleColumns, ...dataShownColumns])
   }, [visibleColumns, dataShownColumns])
   const visibleTableColumns = useMemo(() => tableColumns.filter(c => {
-    if (filterOnlyColumns.some(f => f.key === c.key)) return true
+    if (filterOnlyColumnKeys.has(c.key)) return true
     if (c.key === 'namespace' && singleNamespaceInScope) return false
     if (dataShownColumns.has(c.key)) return true
     if (visibleColumns.size === 0) return c.defaultVisible !== false
     return visibleColumns.has(c.key)
-  }), [tableColumns, filterOnlyColumns, visibleColumns, dataShownColumns, singleNamespaceInScope])
+  }), [tableColumns, filterOnlyColumnKeys, visibleColumns, dataShownColumns, singleNamespaceInScope])
   const columns = visibleTableColumns
 
   const toggleColumnVisibility = useCallback((colKey: string) => {
@@ -7459,7 +7464,7 @@ export function ResourcesView({
                 <div className="shrink-0 border-t border-theme-border pt-2 px-3 pb-1">
                   {filterOnlyColumnDefs.map(def => (
                     <div key={customColumnKey(def)} className="mb-2 flex items-center gap-2 text-xs text-theme-text-secondary">
-                      <span className="min-w-0 flex-1 break-words">{def.path} is shown while its filter is on.</span>
+                      <span className="min-w-0 flex-1 break-words">{def.source === 'label' ? 'Label' : 'Annotation'} {def.path} is shown while its filter is on.</span>
                       <button type="button" onClick={() => addCustomColumn(def)} className="shrink-0 text-theme-text-primary underline underline-offset-2">
                         Keep column
                       </button>
@@ -7670,7 +7675,7 @@ export function ResourcesView({
             columnFilterExcludes={columnFilterExcludes}
             notAppliedColumns={notAppliedColumns}
             unreadableFilters={unreadableFilters}
-            onClearUnreadable={() => setUnreadableFilters([])}
+            onClearUnreadable={clearUnreadableFilters}
             problemFilters={problemFilters}
             labelSelector={labelSelector}
             onClearColumn={clearColumnFilter}
@@ -7780,7 +7785,7 @@ export function ResourcesView({
                 columnFilterExcludes={columnFilterExcludes}
                 notAppliedColumns={notAppliedColumns}
                 unreadableFilters={unreadableFilters}
-                onClearUnreadable={() => setUnreadableFilters([])}
+                onClearUnreadable={clearUnreadableFilters}
                 problemFilters={problemFilters}
                 labelSelector={labelSelector}
                 onClearColumn={clearColumnFilter}
@@ -8048,9 +8053,10 @@ export function ResourcesView({
                             </div>
                           )
                         })()}
-                        {/* Resize handle with visible divider */}
+                        {/* Resize handle with visible divider. A width is a saved setting,
+                            so a column that leaves with its filter has no handle. */}
                         <div
-                          className="absolute right-0 top-0 bottom-0 w-3 cursor-col-resize flex items-center justify-end phone:hidden"
+                          className={clsx('absolute right-0 top-0 bottom-0 w-3 flex items-center justify-end phone:hidden', filterOnlyColumnKeys.has(col.key) ? 'pointer-events-none' : 'cursor-col-resize')}
                           style={{ zIndex: 10 }}
                           onMouseDown={(e) => {
                             const th = e.currentTarget.parentElement!

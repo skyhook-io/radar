@@ -29,6 +29,10 @@ function columnName(key: string): string {
   return `${custom.source === 'label' ? 'Label' : 'Annotation'} ${custom.path}`
 }
 
+function decoded(part: string): string {
+  try { return decodeURIComponent(part) } catch { return part }
+}
+
 export function ActiveFilterBar({
   columnFilters,
   columnFilterExcludes,
@@ -87,7 +91,7 @@ export function ActiveFilterBar({
       {unreadableFilters.length > 0 && (
         <button type="button" onClick={onClearUnreadable} className={NOT_APPLIED_CHIP}>
           <AlertTriangle className="w-3 h-3" />
-          <span>{unreadableFilters.join(', ')} (not applied: the link’s filter is incomplete)</span>
+          <span>{unreadableFilters.map(decoded).join(', ')} (not applied: the link’s filter is incomplete)</span>
           <X className="w-3 h-3" />
         </button>
       )}

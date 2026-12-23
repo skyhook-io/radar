@@ -21,6 +21,7 @@ export function customColumnKey(d: CustomColumnDef): string {
 /** Inverse of customColumnKey; null when the key isn't a custom column's. */
 export function parseCustomColumnKey(key: string): CustomColumnDef | null {
   const colon = key.indexOf(':')
+  if (colon < 0) return null
   const source = key.slice(0, colon)
   const path = key.slice(colon + 1)
   if ((source !== 'label' && source !== 'annotation') || !path || path !== path.trim()) return null

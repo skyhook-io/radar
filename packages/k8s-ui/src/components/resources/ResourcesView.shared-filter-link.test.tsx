@@ -30,25 +30,34 @@ afterEach(() => {
   localStorage.clear(); window.history.replaceState(null, '', '/')
 })
 
+let inAct = false
 function open(filters: string, plural = 'configmaps') {
-  const search = filters ? `?${new URLSearchParams({ filters })}` : ''
-  window.history.replaceState(null, '', `/resources/${plural}${search}`)
+  window.history.replaceState(null, '', `/resources/${plural}${filters ? `?${new URLSearchParams({ filters })}` : ''}`)
+  render()
+}
+// The host renders whatever the address bar says, as the app's router does.
+function render() {
+  const { pathname, search } = window.location
+  const plural = pathname.split('/').pop()!
   if (!root) { host = document.createElement('div'); document.body.append(host); root = createRoot(host) }
-  act(() => root!.render(
+  const draw = () => root!.render(
     <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 40 }}><KeyboardShortcutProvider><ResourcesView
       namespaces={[]}
       apiResources={[kind('ConfigMap', 'configmaps'), kind('Service', 'services')]}
       resourceCounts={{ ConfigMap: 3, Service: 1 }}
       selectedKindQuery={{ isLoading: false, data: items[plural], resourceName: plural, group: '' }}
-      locationPathname={`/resources/${plural}`}
+      locationPathname={pathname}
       locationSearch={search}
-      onNavigate={() => {}}
+      onNavigate={(path: string) => { window.history.replaceState(null, '', path); render() }}
     /></KeyboardShortcutProvider></VirtuosoMockContext.Provider>,
-  ))
+  )
+  if (inAct) draw()
+  else { inAct = true; try { act(draw) } finally { inAct = false } }
 }
 const rows = () => [...host!.querySelectorAll('tbody td[data-column-key="name"]')].map(td => items.configmaps.concat(items.services).find(i => td.textContent?.includes(i.metadata.name))?.metadata.name)
 const headers = () => [...host!.querySelectorAll<HTMLElement>('thead th[data-column-key]')].map(th => th.dataset.columnKey)
 const button = (text: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.includes(text))
+const click = (el: HTMLElement) => { inAct = true; try { act(() => el.click()) } finally { inAct = false } }
 const settings = () => localStorage.getItem('radar-columns-configmaps')
 
 it.each([
@@ -68,7 +77,7 @@ it('drops the column with its filter, and leaves the saved columns alone', () =>
   localStorage.setItem('radar-columns-configmaps', saved)
   open(serializeColumnFilters({ 'label:team': ['web'] }))
   expect(headers()).toContain('label:team')
-  act(() => button('Label team: web')!.click())
+  click(button('Label team: web')!)
   expect(rows()).toHaveLength(3)
   expect(headers()).not.toContain('label:team')
   expect(settings() ?? '').not.toContain('label:team')
@@ -76,8 +85,8 @@ it('drops the column with its filter, and leaves the saved columns alone', () =>
 
 it('saves the column only when the reader keeps it', () => {
   open(serializeColumnFilters({ 'label:team': ['web'] }))
-  act(() => { host!.querySelector<HTMLButtonElement>('button[aria-label="Configure columns"]')!.click() })
-  act(() => button('Keep column')!.click())
+  click(host!.querySelector('button[aria-label="Configure columns"]')!)
+  click(button('Keep column')!)
   expect(JSON.parse(settings()!).custom).toEqual([{ source: 'label', path: 'team' }])
   expect(headers().filter(k => k === 'label:team')).toHaveLength(1)
   expect(button('Keep column')).toBeUndefined()
@@ -93,14 +102,35 @@ it('follows navigation between filters and kinds', () => {
   expect(headers()).toContain('label:team')
 })
 
+it('sorts by a borrowed column without replacing the saved sort', () => {
+  const mine = JSON.stringify({ column: 'name', direction: 'desc' })
+  localStorage.setItem('radar-sort-configmaps', mine)
+  open(serializeColumnFilters({ 'label:team': ['web', 'db'] }))
+  click(host!.querySelector<HTMLElement>('th[data-column-key="label:team"]')!)
+  expect(rows()).toEqual(['two', 'one'])
+  expect(localStorage.getItem('radar-sort-configmaps')).toBe(mine)
+})
+
 it.each([
-  ['an unknown column, include', 'bogus:x', 'bogus: x (not applied'],
-  ['an unknown column, exclude', 'bogus:exclude:x', 'bogus: not x (not applied'],
-  ['a cut-off filter', 'label%3Ateam:', 'label%3Ateam: (not applied'],
+  ['a column this list lacks, include', 'bogus:x', 'bogus: x (not applied'],
+  ['a column this list lacks, exclude', 'bogus:exclude:x', 'bogus: not x (not applied'],
+  ['a raw field that is no column', 'kind:Other', 'kind: Other (not applied'],
+  ['a cut-off filter', 'label%3Ateam:', 'label:team: (not applied'],
 ])('says so when a filter can’t be applied: %s', (_, filters, text) => {
   open(filters)
   expect(rows()).toHaveLength(3)
   expect(host!.textContent).toContain(text)
-  act(() => button('not applied')!.click())
+  click(button('not applied')!)
+  expect(host!.textContent).not.toContain('not applied')
+  expect(window.location.search).not.toContain('filters')
+})
+
+it('keeps the unreadable part of a link until it is dismissed or left', () => {
+  open('namespace:a|label%3Ateam:')
+  click(button('namespace: a')!)
+  expect(host!.textContent).toContain('label:team: (not applied')
+  expect(new URLSearchParams(window.location.search).get('filters')).toBe('label%3Ateam:')
+  open('namespace:a|label%3Ateam:')
+  open('namespace:a')
   expect(host!.textContent).not.toContain('not applied')
 })

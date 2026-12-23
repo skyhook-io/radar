@@ -27,7 +27,7 @@ describe('parseCustomColumnKey', () => {
     expect(parseCustomColumnKey(customColumnKey(def))).toEqual(def)
   })
 
-  it.each(['status', 'label', 'label:', 'label: x', 'printer:Ready', ':x', ''])('rejects %j', (key) => {
+  it.each(['status', 'label', 'labels', 'annotations', 'label:', 'label: x', 'printer:Ready', ':x', ''])('rejects %j', (key) => {
     expect(parseCustomColumnKey(key)).toBeNull()
   })
 })
