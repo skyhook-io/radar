@@ -229,13 +229,14 @@ function HPABehaviorSection({ behavior }: { behavior?: any }) {
       : policies[0]
     const defaultRule = !behavior || (set.selectPolicy !== 'Min' && [...policies].sort().join() === DEFAULT_POLICIES[direction].join())
     const window = set.stabilizationWindowSeconds ?? DEFAULT_WINDOW[direction]
+    const windowDefault = direction === 'scaleUp' ? window === 0 && 'Kubernetes' : set.stabilizationWindowSeconds === undefined && 'controller'
     const value = set.selectPolicy === 'Disabled' ? 'Disabled' : (
       <span>
         {rule}{defaultRule && <Defaulted />}
         {/* Without spec.behavior one window covers both directions; it is shown on scale-down. */}
         {(behavior || direction === 'scaleDown') && <>
           {' · '}stabilization window {window > 0 ? seconds(window) : 'none'}
-          {window === DEFAULT_WINDOW[direction] && <Defaulted by={set.stabilizationWindowSeconds === undefined ? 'controller' : undefined} />}
+          {windowDefault && <Defaulted by={windowDefault} />}
         </>}
         {/* Unset tolerance means the controller's own setting, which Radar can't read. */}
         {set.tolerance !== undefined && <> · tolerance {formatTolerance(set.tolerance)}</>}

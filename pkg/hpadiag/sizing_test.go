@@ -181,11 +181,10 @@ func TestAnalyzeWithPodSpecLeavesTheHPAUntouched(t *testing.T) {
 func TestAnalyzeWithPodSpecSkipsAmountsTooLargeToCompare(t *testing.T) {
 	const huge = "1e1000000000"
 	for name, tt := range map[string]struct{ target, request, limit string }{
-		"target":           {huge, "100m", "1"},
-		"request":          {"1", huge, "1"},
-		"limit":            {"1", "100m", huge},
-		"all, just finite": {"1e308", "1e308", "1e308"},
-		"their ratio":      {"1e308", "1m", "1e308"},
+		"target":    {huge, "100m", "1"},
+		"request":   {"1", huge, "1"},
+		"limit":     {"1", "100m", huge},
+		"the total": {"1e308", "1e308", "1e308"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := sized(cpuHPA(averageValue(tt.target)), &corev1.PodSpec{Containers: []corev1.Container{container("app", tt.request, tt.limit), container("log", tt.request, tt.limit)}})
@@ -222,6 +221,7 @@ func TestAnalyzeWithPodSpecPodLevelDefaults(t *testing.T) {
 		{"a pod limit on another resource still counts init containers", &corev1.PodSpec{InitContainers: []corev1.Container{container("init", "500m", "1")}, Containers: []corev1.Container{container("app", "200m", "1")}, Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}}, "500m", "1"},
 		{"a pod request for another resource counts what containers request", &corev1.PodSpec{Containers: []corev1.Container{container("app", "200m", "1"), {Name: "log"}}, Resources: memoryRequest}, "200m", ""},
 		{"and the largest init container", &corev1.PodSpec{InitContainers: []corev1.Container{container("init", "500m", "")}, Containers: []corev1.Container{container("app", "200m", "1")}, Resources: memoryRequest}, "500m", "1"},
+		{"the runtime's overhead counts", &corev1.PodSpec{Overhead: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}, Containers: []corev1.Container{container("app", "200m", "")}, Resources: podLimit("1")}, "250m", "1"},
 		{"lower container limits still cap", &corev1.PodSpec{Containers: []corev1.Container{container("app", "100m", "500m")}, Resources: podLimit("2")}, "100m", "500m"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

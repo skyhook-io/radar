@@ -105,21 +105,18 @@ func AnalyzeWithPodSpec(hpa *autoscalingv2.HorizontalPodAutoscaler, spec *corev1
 			amount = shareOf(*request, *target.AverageUtilization)
 			amountText = formatShare(*amount, name)
 		}
-		if amount == nil || !finite(*amount) {
+		if amount == nil || !bounded(*amount) {
 			continue
 		}
 		sizing.TargetAmount = amountText
 		if request != nil && !request.IsZero() {
-			// JSON has no infinity or NaN.
-			if m := math.Round(amount.AsApproximateFloat64()/request.AsApproximateFloat64()*100) / 100; !math.IsInf(m, 0) && !math.IsNaN(m) {
-				sizing.RequestMultiple = m
-			}
+			sizing.RequestMultiple = math.Round(amount.AsApproximateFloat64()/request.AsApproximateFloat64()*100) / 100
 		}
 		if limit == nil || amount.Cmp(*limit) < 0 {
 			continue
 		}
 		sizing.TargetAtOrAboveLimit = true
-		of, detail := "the newest pod", "Usage normally stays within the limit, so this metric is unlikely to add replicas."
+		of, detail := "the newest pod", "Usage normally stays within the limit, so pods with this limit are unlikely to make this metric add replicas."
 		if source == SpecFromTemplate {
 			of = "the pod template"
 			detail += " Radar found no pod to read, and pods can differ from their template: injected sidecars, LimitRange defaults and VPA change them."
@@ -137,11 +134,11 @@ func AnalyzeWithPodSpec(hpa *autoscalingv2.HorizontalPodAutoscaler, spec *corev1
 	return d
 }
 
-// finite reports whether q fits a float64. Cmp and Add write a quantity out in
-// full, so one like 1e1000000000, which the API server accepts, would take the
-// process's memory.
-func finite(q resource.Quantity) bool {
-	return !math.IsInf(q.AsApproximateFloat64(), 0)
+// bounded reports whether q is an amount a pod could mean. Cmp and Add write a
+// quantity out in full, so one like 1e1000000000, which the API server accepts,
+// would take the process's memory.
+func bounded(q resource.Quantity) bool {
+	return math.Abs(q.AsApproximateFloat64()) < 1e21
 }
 
 // shareOf is percent of q, exactly: integer arithmetic on milli-units drops
@@ -178,7 +175,7 @@ type resourceSums struct {
 // with pod-level resources applied. Not ok when the spec has no such container
 // or an amount too large to add up.
 func sumResources(spec *corev1.PodSpec, name corev1.ResourceName, container string) (s resourceSums, ok bool) {
-	lists := []corev1.ResourceList{}
+	lists := []corev1.ResourceList{spec.Overhead}
 	if spec.Resources != nil {
 		lists = append(lists, spec.Resources.Requests, spec.Resources.Limits)
 	}
@@ -187,7 +184,7 @@ func sumResources(spec *corev1.PodSpec, name corev1.ResourceName, container stri
 			lists = append(lists, c.Resources.Requests, c.Resources.Limits)
 		}
 	}
-	if slices.ContainsFunc(lists, func(l corev1.ResourceList) bool { return !finite(l[name]) }) {
+	if slices.ContainsFunc(lists, func(l corev1.ResourceList) bool { return !bounded(l[name]) }) {
 		return s, false
 	}
 
@@ -236,7 +233,8 @@ func sumResources(spec *corev1.PodSpec, name corev1.ResourceName, container stri
 
 // podLevelRequest is the request the HPA controller reads from a pod that sets
 // any pod-level resources: the pod-level one, or else what the containers
-// request together, init containers included. Nil when none requests any.
+// request together, init containers included, plus the runtime's overhead. Nil
+// when none requests any.
 func podLevelRequest(spec *corev1.PodSpec, name corev1.ResourceName) *resource.Quantity {
 	pod := &corev1.Pod{Spec: *spec.DeepCopy()}
 	for _, containers := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
@@ -248,7 +246,7 @@ func podLevelRequest(spec *corev1.PodSpec, name corev1.ResourceName) *resource.Q
 			}
 		}
 	}
-	if q, ok := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{ExcludeOverhead: true})[name]; ok {
+	if q, ok := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})[name]; ok {
 		return &q
 	}
 	return nil

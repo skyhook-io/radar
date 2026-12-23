@@ -9,7 +9,7 @@ import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
 import type { ReadGap, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
-import { kindToPlural, knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
+import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react'
 import { argoSyncOptionsForRequest, issueOccurrence, issueRowKey, radarCapabilityCopy, type IssueRowChange } from '@skyhook-io/k8s-ui'
 import { useClusterConnected } from '../context/clusterConnected'
@@ -3444,22 +3444,6 @@ export function refetchOnResourceEvents(
   return namedObjects.has(resourceEventKey(kind, String(namespace ?? ""), String(name ?? "")));
 }
 
-/**
- * Whether a ['resource', …] query holds an autoscaler whose scale target is in
- * the batch: an HPA's diagnosis compares its metrics with the target's pods, so
- * a change to the target alone changes the answer.
- */
-export function scalesChangedObject(
-  query: { queryKey: readonly unknown[]; state: { data: unknown; error: unknown } },
-  changedObjects: ReadonlySet<string>,
-): boolean {
-  if (isNotFoundError(query.state.error)) return false;
-  const data = query.state.data as { resource?: { spec?: { scaleTargetRef?: { kind?: string; name?: string } } } } | undefined;
-  const target = data?.resource?.spec?.scaleTargetRef;
-  if (!target?.kind || !target.name) return false;
-  return changedObjects.has(resourceEventKey(kindToPlural(target.kind), String(query.queryKey[2] ?? ""), target.name));
-}
-
 // The query behind useResource, for callers that read several resources at
 // once (useQueries) and must keep its key, polling and retry rules.
 export function resourceQueryOptions<T>(
@@ -3551,13 +3535,14 @@ export function useResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { cacheScope?: string; pollPendingOwnership?: boolean },
+  options?: { cacheScope?: string; pollPendingOwnership?: boolean; refetchInterval?: number },
 ) {
   const client = useQueryClient();
   const cacheScope = options?.cacheScope;
+  const refetchInterval = options?.refetchInterval;
   const resourceOptions = useMemo(
-    () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope }),
-    [kind, namespace, name, group, cacheScope],
+    () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope, refetchInterval }),
+    [kind, namespace, name, group, cacheScope, refetchInterval],
   );
   const query = useQuery<ResourceWithRelationships<T>>({ ...resourceOptions, refetchIntervalInBackground: false });
   const { refetch } = query;
