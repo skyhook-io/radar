@@ -217,12 +217,13 @@ func TestDetectSchedulingProblems_QuarantineTaints(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p, ok := detectionFor(problems, podName(tt.name))
-			if !ok || p.Degraded == nil {
+			denied := told(p)
+			if !ok || denied == nil {
 				t.Fatalf("detection = %+v, want one with a degraded form", p)
 			}
 			for _, c := range []struct{ what, got, want string }{
 				{"cause", p.Cause, tt.cause}, {"action", p.Action, tt.action},
-				{"cause without Nodes", p.Degraded.Cause, tt.podCause}, {"action without Nodes", p.Degraded.Action, tt.podAction},
+				{"cause without Nodes", denied.Cause, tt.podCause}, {"action without Nodes", denied.Action, tt.podAction},
 			} {
 				if c.got != c.want {
 					t.Errorf("%s\n got  %q\n want %q", c.what, c.got, c.want)

@@ -424,8 +424,6 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			total, reasons := parseSchedulerMessage(cond.Message)
 			vol := volumePlacementFor(cache, pod, pods, ownerKind, ownerName, reasons)
 			nodeReasons := withNVSentinelCordonReason(pod, cond.Message, reasons, nodes)
-			schedMessage, schedAction := diagnoseParsedUnschedulable(pod, cond.Message, total, nodeReasons, nodes, nodesLoaded, vol)
-			podMessage, podAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nil, false, vol)
 			pools := karpenterPools()
 			var karpenterProv *KarpenterPoolProvisioning
 			var karpenterPinned *KarpenterPinnedPoolDiagnosis
@@ -444,15 +442,49 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				}
 				taintCause = strings.TrimSpace(taintCause + " " + cordonCause + pointer)
 			}
+			// The scheduler diagnosis as each caller can be told it. Node labels
+			// and taints, and where a PersistentVolume attaches, come from
+			// cluster-scoped objects the Pod's own verdict doesn't name.
+			schedulerDiagnosis := func(nodeCause, podCause string) *issuesapi.DegradedFinding {
+				form := func(nodes []NodeFacts, vol *volumePlacement, cause string) *issuesapi.DegradedFinding {
+					visibleReasons := reasons
+					if nodes != nil {
+						visibleReasons = nodeReasons
+					}
+					message, action := diagnoseParsedUnschedulable(pod, cond.Message, total, visibleReasons, nodes, nodes != nil && nodesLoaded, vol)
+					return &issuesapi.DegradedFinding{Message: message, Cause: cause, Action: action, KeepSubjectOnset: true}
+				}
+				unplaced := vol.withoutPersistentVolume()
+				podOnly, withNodes := form(nil, unplaced, podCause), form(nodes, unplaced, nodeCause)
+				nodeDerived := withNodes.Message != podOnly.Message || withNodes.Action != podOnly.Action || nodeCause != podCause
+				volumeDerived := vol != nil && len(vol.terms) > 0
+				told := podOnly
+				if volumeDerived {
+					withVolume := form(nil, vol, podCause)
+					withVolume.RequiredReads, withVolume.Degraded = listPersistentVolumesRead, told
+					told = withVolume
+				}
+				if nodeDerived {
+					withNodes.RequiredReads, withNodes.Degraded = listNodesRead, told
+					told = withNodes
+				}
+				if nodeDerived && volumeDerived {
+					withBoth := form(nodes, vol, nodeCause)
+					withBoth.RequiredReads, withBoth.Degraded = slices.Concat(listNodesRead, listPersistentVolumesRead), told
+					told = withBoth
+				}
+				return told
+			}
+			told := schedulerDiagnosis(taintCause, podTaintCause)
 			detection := Detection{
 				Kind:                       "Pod",
 				Namespace:                  pod.Namespace,
 				Name:                       pod.Name,
 				Severity:                   schedulingSeverity(dur),
 				Reason:                     "Unschedulable",
-				Action:                     schedAction,
-				Message:                    schedMessage,
-				Cause:                      taintCause,
+				Action:                     told.Action,
+				Message:                    told.Message,
+				Cause:                      told.Cause,
 				Age:                        timeutil.FormatAgeShort(ageDur),
 				AgeSeconds:                 int64(ageDur.Seconds()),
 				ResourceCreatedAt:          pod.CreationTimestamp.Time,
@@ -462,31 +494,19 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				CapacityRelevant:           podRequiresKarpenterNodePool(pod),
 				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, pools),
 			}
-			// Node labels and taints are cluster-scoped: a caller who can't list
-			// Nodes gets only what the Pod's own scheduler verdict names. Degraded
-			// is set even without the read, so a workload row folding pods
-			// with and without node-derived text can still be degraded.
-			detection.Degraded = &issuesapi.DegradedFinding{
-				Message:          podMessage,
-				Cause:            podTaintCause,
-				Action:           podAction,
-				KeepSubjectOnset: true,
-			}
-			nodeDerivedText := schedMessage != podMessage || schedAction != podAction
-			if nodeDerivedText || taintCause != podTaintCause {
-				detection.RequiredReads = listNodesRead
-			}
+			// Degraded starts at this row's own form, and is set even without
+			// reads: a workload row takes every member's reads but only its
+			// representative's forms, so a caller missing just another member's
+			// read must find all of this one there.
+			detection.RequiredReads, detection.Degraded = told.RequiredReads, told
 			// withoutKarpenter is the scheduler diagnosis for a caller who can't
-			// make a Karpenter diagnosis's reads. It has Node reads of its own.
+			// make a Karpenter diagnosis's reads.
 			withoutKarpenter := func(cause string) *issuesapi.DegradedFinding {
-				d := &issuesapi.DegradedFinding{Message: podMessage, Cause: cause, Action: podAction, KeepSubjectOnset: true, ClearRawMessage: true}
-				if !nodeDerivedText {
-					return d
+				first := schedulerDiagnosis(cause, cause)
+				for d := first; d != nil; d = d.Degraded {
+					d.ClearRawMessage = true
 				}
-				return &issuesapi.DegradedFinding{
-					Message: schedMessage, Cause: cause, Action: schedAction, KeepSubjectOnset: true, ClearRawMessage: true,
-					RequiredReads: listNodesRead, Degraded: d,
-				}
+				return first
 			}
 			if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
 				detection.SchedulingBlocker = missingNodeSelectorBlocker(pod.Spec.NodeSelector, total, freshNodes())
@@ -522,7 +542,10 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 	return problems
 }
 
-var listNodesRead = []issuesapi.EvidenceRead{{Resource: "nodes", Verb: "list"}}
+var (
+	listNodesRead             = []issuesapi.EvidenceRead{{Resource: "nodes", Verb: "list"}}
+	listPersistentVolumesRead = []issuesapi.EvidenceRead{{Resource: "persistentvolumes", Verb: "list"}}
+)
 
 func selectorBlockerCandidate(pod *corev1.Pod, total int, reasons []SchedulingReason) bool {
 	if total <= 0 || len(pod.Spec.NodeSelector) == 0 || !usesDefaultScheduler(pod) || hasLaterFilterReason(reasons) {
