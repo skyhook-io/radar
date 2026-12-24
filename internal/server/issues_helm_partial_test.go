@@ -236,6 +236,9 @@ func TestHelmProtectedNamespaceCoverage(t *testing.T) {
 	if inventory.StorageReadNowhere || inventory.StorageDenied == nil || !reflect.DeepEqual(inventory.StorageDenied.Names, []string{"radar"}) || inventory.ObjectCoverage == nil {
 		t.Fatalf("inventory = %+v", inventory)
 	}
+	if inventory.StorageProtectedNamespace != "radar" || !strings.Contains(inventory.Summary(), "Radar protects its own namespace") || strings.Contains(inventory.Summary(), "need get and list") {
+		t.Fatalf("misleading access guidance: %s", inventory.Summary())
+	}
 	ctx := k8s.CaptureConnection(auth.ContextWithUser(t.Context(), &auth.User{Username: "reader"}))
 	_, unavailable, _, _, err := helm.GetClient(ctx).ListManifestResourcesAcrossNamespaces(ctx, nil, auth.UserFromContext(ctx))
 	if err != nil || !reflect.DeepEqual(unavailable, []string{"radar"}) {

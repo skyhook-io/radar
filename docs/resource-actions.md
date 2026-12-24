@@ -93,6 +93,7 @@ Actions with `preview.detail` include the following.
 
 ## Caller Identity and Authorization
 
+- When Radar protects its installation namespace, the access check returns `denied` with `reasonCode: radar_namespace_protected` for actions that would change resources there. This includes a reviewed node drain when it would evict a Pod from that namespace.
 - Every preview, access, observe, and execute call runs under the caller's request-bound cluster connection (`X-Radar-Connection`) and Kubernetes identity. Radar never falls back to its own ServiceAccount to satisfy a denied read or write.
 - Read-only stages (`access`, `preview`, `observe`) may run under an authorized read-only background identity (such as `radar:ai:*` / `radar:system:*`) subject to that identity's own Kubernetes RBAC.
 - `execute` requires an acting human identity whenever Radar runs with authentication enabled, in cloud mode, over a configured cloud tunnel, or on a request carrying the trusted tunnel marker — enforced server-side with `401`/`403 identity_required`, without relying on a request flag.

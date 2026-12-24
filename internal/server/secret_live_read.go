@@ -132,7 +132,7 @@ func liveSecretFailure(err error, namespaces []string, limit int) *resourceReadF
 	refusal, blocked := k8s.BlockedRefusalIn(err.Error())
 	switch code := k8s.LiveSecretErrorCode(err); {
 	case blocked:
-		return readFailuref(readreason.UserForbidden, "%s", refusal)
+		return readFailuref(readreason.RadarNamespaceProtected, "%s", refusal)
 	case code == readreason.RadarCeiling:
 		return ceilingReadFailure(err, namespaces)
 	case code == readreason.ListTooLarge:

@@ -261,6 +261,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 		Platform:                             platform,
 		ManifestResources:                    manifestResources,
 		HelmUnavailableNamespaces:            helmUnavailableNamespaces,
+		HelmProtectedNamespace:               k8s.ProtectedNamespace(),
 		HelmScopedNamespaces:                 helmScopedNamespaces,
 		HelmRadarCeiling:                     helmCeiling.refused,
 		HelmRadarCeilingNamespaces:           helmCeiling.namespaces,

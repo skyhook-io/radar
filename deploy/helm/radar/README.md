@@ -177,6 +177,7 @@ namespace. Other applications in that namespace get the same restrictions.
 - Members, viewers and owners can still inspect workloads, logs and events as
   their permissions allow. Radar refuses changes, shells, port-forwards, Pod
   and Service proxy requests, and Secret reads in that namespace.
+- Radar refuses a reviewed node drain that would evict a Pod from its protected namespace.
 - This also applies to background identities such as `radar:system`. Helm
   storage there is unchecked. Inventory can still show releases inferred from
   readable objects. Owners can still upgrade Radar through Radar Cloud.

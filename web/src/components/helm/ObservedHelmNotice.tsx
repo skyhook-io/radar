@@ -3,7 +3,8 @@ import { Info } from 'lucide-react'
 import { Disclosure } from '@skyhook-io/k8s-ui/components/ui/Disclosure'
 import { gapReasonText } from '@skyhook-io/k8s-ui/utils/read-actions'
 import { SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE } from '@skyhook-io/k8s-ui/utils/secret-collection'
-import type { HelmInventory, ObservedHelmReleaseDetail } from '../../types'
+import type { HelmInventoryResponse as HelmInventory } from '../../api/client'
+import type { ObservedHelmReleaseDetail } from '../../types'
 
 const TITLE = 'Built from labels and annotations, not Helm’s own records'
 
@@ -118,11 +119,15 @@ export function ObservedHelmNotice({ inventory }: { inventory: HelmInventory }) 
         </p>
       )}
       {coverage && <p className="mt-1">{coverage}</p>}
-      {!notCollected && (
+      {inventory.storageProtectedNamespace ? (
         <p className="mt-2">
-          <span className="font-medium text-theme-text-primary">How to get the full view:</span> get and list access to Secrets in the
-          namespace where Helm stores a release, usually the release’s namespace. That opens every Secret there to whoever holds it. Without
-          sign-in, Radar’s own identity holds it, so it reaches everyone who can open Radar.
+          Radar protects its own namespace, <Code>{inventory.storageProtectedNamespace}</Code>. Even owners need to use Helm outside
+          Radar to inspect release records there.
+        </p>
+      ) : !notCollected && (
+        <p className="mt-2">
+          If Kubernetes denied the read, Helm needs get and list access to Secrets in the storage namespace. That opens every Secret there
+          to whoever holds it. Without sign-in, that includes everyone who can open Radar.
         </p>
       )}
       <Disclosure summary="What’s affected" className="mt-3" summaryClassName="font-medium text-accent-text">

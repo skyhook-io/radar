@@ -903,6 +903,10 @@ func TestHandleListResources_Secrets_BlockedNamespaceLeftOut(t *testing.T) {
 			if err != nil {
 				t.Fatalf("list secrets: %v", err)
 			}
+			_, coverage := partialListBody(t, result)
+			if !slices.Equal(coverage.GapNamespaces["radar_namespace_protected"], []string{"beta"}) {
+				t.Fatalf("coverage = %+v", coverage)
+			}
 			body := extractText(t, result)
 			if !containsName(body, "alpha-secret") || !containsName(body, "gamma-secret") || containsName(body, "beta-secret") {
 				t.Errorf("list secrets = %s, want only alpha and gamma", body)

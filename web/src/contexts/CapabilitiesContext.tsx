@@ -184,6 +184,7 @@ export function useNamespacedCapabilities(namespace: string | undefined) {
     // Outside local mode Forward offers a kubectl command and Curl runs in-cluster.
     showPortForward: !hideConnectionActions && (!isLocal || (nsCaps?.portForward ?? globalCaps.portForward)),
     showCurl: !hideConnectionActions && !isLocal,
+    namespaceProtected: nsCaps?.namespaceProtected === true,
     canHelmWrite: nsCaps?.helmWrite ?? globalCaps.helmWrite,
     workloadWrites: nsCaps?.workloadWrites ?? globalCaps.workloadWrites,
     // Once the namespace answer exists it is the whole answer: no reasons

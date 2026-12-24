@@ -313,7 +313,7 @@ func resourcePermissionErrorNext(ctx context.Context, checked bool, verb, group,
 	name := qualifiedResource(group, resource)
 	if namespace != "" && !strings.Contains(namespace, ",") {
 		if msg, refused := k8s.BlockedRefusal(pkgauth.UserFromContext(ctx), namespace, verb, group, resource, "", ""); refused {
-			return &readError{code: readreason.UserForbidden, err: errors.New(msg), next: next}
+			return &readError{code: readreason.RadarNamespaceProtected, err: errors.New(msg), next: next}
 		}
 	}
 	if !checked {
@@ -1103,13 +1103,25 @@ func narrowByExactAccess(ctx context.Context, target []string, group, resource, 
 		}
 		// The cluster-wide grant already covers every other namespace.
 		// A nil scope keeps a live filtered list, an empty scope reads nothing.
-		gaps.add(readreason.UserForbidden, resourcePermissionError(ctx, true, verb, group, resource, namespaceForError(blocked)), blocked...)
+		gaps.add(readreason.RadarNamespaceProtected, resourcePermissionError(ctx, true, verb, group, resource, namespaceForError(blocked)), blocked...)
 		if rest != nil && len(rest) == 0 {
+			switch _, state := k8s.BoundOrCurrent(ctx).ReadableCacheForKind(resource); state {
+			case k8s.KindPending:
+				return nil, gaps, errKindLoading(resource)
+			case k8s.KindFailed:
+				return nil, gaps, errKindLoadFailed(resource)
+			}
 			return nil, gaps, gaps.failure()
 		}
 		return rest, gaps, nil
 	}
 	allowed, denied, unchecked := partitionNamespacesByCanRead(ctx, group, resource, verb, target)
+	if len(denied) > 0 {
+		if rest, blocked, ok := k8s.WithoutBlockedSecretNamespaces(k8s.BoundOrCurrent(ctx), pkgauth.UserFromContext(ctx), group, resource, denied); ok {
+			gaps.add(readreason.RadarNamespaceProtected, resourcePermissionError(ctx, true, verb, group, resource, namespaceForError(blocked)), blocked...)
+			denied = rest
+		}
+	}
 	if len(denied) > 0 {
 		gaps.add(readreason.UserForbidden, resourcePermissionError(ctx, true, verb, group, resource, namespaceForError(denied)), denied...)
 	}

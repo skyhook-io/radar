@@ -35,6 +35,8 @@ type ReleaseInventory struct {
 	// namespaces it asked about. Absent when nothing was denied, the only case
 	// where the list comes entirely from Helm.
 	StorageDenied *resourceapi.NameSet `json:"storageDenied,omitempty"`
+	// Only identify the installation when the denied set names it already.
+	StorageProtectedNamespace string `json:"storageProtectedNamespace,omitempty"`
 	// StorageNotCollected means Helm's storage went unread because Radar's
 	// Secret collection is turned off, not because the caller was refused.
 	// StorageDenied is then every namespace.
@@ -119,6 +121,11 @@ func (c *Client) ReadInventory(ctx context.Context, req InventoryRequest) (*Rele
 	if inventory.StorageDenied == nil {
 		return inventory, nil
 	}
+	for _, ns := range k8s.BlockedSecretNamespaces(req.User, "", "secrets") {
+		if slices.Contains(inventory.StorageDenied.Names, ns) {
+			inventory.StorageProtectedNamespace = ns
+		}
+	}
 	inventory.StorageReadNowhere = len(read) == 0
 	if req.Scope == nil {
 		return nil, ErrObjectsUnavailable
@@ -149,7 +156,10 @@ func (i *ReleaseInventory) Summary() string {
 		where = "in some namespaces"
 	}
 	unreadWhy := fmt.Sprintf("Helm's release Secrets can't be read %s", where)
-	access := " Helm's records need get and list on Secrets for the identity Radar reads as here, which also exposes every Secret in those namespaces."
+	access := " If Kubernetes denied the read, Helm's records need get and list on Secrets for the reading identity, which exposes every Secret in those namespaces."
+	if ns := i.StorageProtectedNamespace; ns != "" {
+		access = fmt.Sprintf(" Radar protects its own namespace %q. Kubernetes grants cannot override this restriction.", ns)
+	}
 	if i.StorageNotCollected {
 		unreadWhy = k8s.SecretCollectionDisabledMessage + ", so Helm's release Secrets aren't read"
 		access = ""

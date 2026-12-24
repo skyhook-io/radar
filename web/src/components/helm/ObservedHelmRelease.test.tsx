@@ -216,7 +216,7 @@ describe('ObservedHelmNotice', () => {
     const toggle = container.querySelector('button')!
     expect(toggle.textContent).toContain('What’s affected')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(container.textContent).toContain('How to get the full view: get and list access to Secrets')
+    expect(container.textContent).toContain('If Kubernetes denied the read')
     expect(container.textContent).toContain('That opens every Secret there')
     act(() => toggle.click())
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
@@ -224,6 +224,13 @@ describe('ObservedHelmNotice', () => {
     for (const heading of ['Not shown', 'Not listed', 'Can differ from Helm']) {
       expect(container.querySelector(`section[aria-label="${heading}"]`)).not.toBeNull()
     }
+  })
+
+  it('explains a protected release without suggesting broader Secret access', () => {
+    const inventory = { ...denied([]), storageDenied: { count: 1, names: ['radar'] }, storageProtectedNamespace: 'radar' }
+    const text = mount(<ObservedHelmNotice inventory={inventory} />).textContent
+    expect(text).toContain('Radar protects its own namespace, radar')
+    expect(text).not.toContain('get and list access')
   })
 
   it('counts namespaces it cannot name', () => {
@@ -254,7 +261,7 @@ describe('Helm list when Radar does not collect Secrets', () => {
     expect(callout).not.toBeNull()
     expect(callout!.textContent).toContain(SECRETS_NOT_COLLECTED_BODY)
     expect(callout!.textContent).toContain('this list comes from labels and annotations on deployed objects')
-    expect(callout!.textContent).not.toContain('How to get the full view')
+    expect(callout!.textContent).not.toContain('If Kubernetes denied the read')
     expect(callout!.textContent).not.toContain('Radar can’t read Helm’s release Secrets')
     expect(row(container, 'api')).toContain('api-1.2.3')
   })
@@ -269,7 +276,7 @@ describe('Helm list when Radar does not collect Secrets', () => {
   it('keeps the access wording for a denied caller', () => {
     const onReleaseClick = vi.fn()
     const container = renderView({ data: denied([observed]) }, onReleaseClick)
-    expect(container.textContent).toContain('How to get the full view')
+    expect(container.textContent).toContain('If Kubernetes denied the read')
     expect(container.textContent).not.toContain(SECRETS_NOT_COLLECTED_TITLE)
     act(() => (container.querySelector('tbody tr') as HTMLElement).click())
     expect(onReleaseClick).toHaveBeenCalledWith('team-b', 'api', undefined, true, false)

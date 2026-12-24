@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,6 +27,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/topology"
@@ -76,42 +76,24 @@ func TestCanReadUserSAR_RadarsNamespace(t *testing.T) {
 	}
 }
 
-// The sealing certificate stays readable when the controller shares Radar's
-// namespace: it is a public certificate, and Radar alone picks the Service,
-// port and path from the controller it discovered. Nothing in the request
-// can point the fetch at anything else in that namespace.
-func TestSealedSecretsCertInRadarsNamespaceCannotBeSteered(t *testing.T) {
+func TestSealedSecretsCertInRadarsNamespace(t *testing.T) {
 	seedSealedSecretsCertFixture(t)
 	certPEM, _ := sealingCertRSA()
 	f := newFakeCertAPIServer(t, certPEM)
 	f.grantProxyName = certProxyName
 	useFakeAPIServer(t, f)
 	t.Cleanup(k8s.SetTestProtectedNamespace(f.URL, "kube-system"))
-	prevForce := k8s.ForceInCluster
-	k8s.ForceInCluster = true
-	prevDial := sealedSecretsCertDialContext
-	var dialed []string
-	sealedSecretsCertDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		dialed = append(dialed, addr)
-		return (&net.Dialer{}).DialContext(ctx, network, f.Listener.Addr().String())
-	}
-	t.Cleanup(func() {
-		k8s.ForceInCluster = prevForce
-		sealedSecretsCertDialContext = prevDial
-	})
-	env := newAuthTestServer(t)
-
-	resp := env.authGet(t, "/api/sealedsecrets/cert?sealedSecretNamespace=team&service=radar&name=radar&port=9280&path=/api/health&namespace=kube-system", "dana", "team-a")
-	got, _ := decodeCert(t, resp, http.StatusOK)
-	if got.CertPEM != string(certPEM) {
-		t.Fatalf("cert = %q, want the controller's certificate", got.CertPEM)
-	}
-	if len(dialed) != 1 || dialed[0] != "sealed-secrets-controller.kube-system.svc:8080" {
-		t.Fatalf("dialed %v, want only the controller's Service", dialed)
-	}
-	reqs := f.certRequests()
-	if len(reqs) != 1 || reqs[0].URL.Path != sealedSecretsCertPath || reqs[0].URL.RawQuery != "" {
-		t.Fatalf("requests %v, want one GET of %s", requestPaths(reqs), sealedSecretsCertPath)
+	previous := pkgauth.CurrentCredentialMode()
+	t.Cleanup(func() { pkgauth.SetCredentialMode(previous) })
+	for _, mode := range []pkgauth.CredentialMode{pkgauth.CredentialsImpersonate, pkgauth.CredentialsUserToken} {
+		pkgauth.SetCredentialMode(mode)
+		req := requestWithUser(http.MethodGet, "/api/sealedsecrets/cert?sealedSecretNamespace=team", &auth.User{Username: "dana", Token: "test"})
+		rec := httptest.NewRecorder()
+		(&Server{}).handleSealedSecretsCert(rec, req)
+		_, failure := decodeCert(t, rec.Result(), http.StatusForbidden)
+		if failure["error_code"] != string(readreason.RadarNamespaceProtected) || len(f.certRequests()) != 0 {
+			t.Fatalf("protected controller in %s mode: %v", mode, failure)
+		}
 	}
 }
 
@@ -421,8 +403,8 @@ func testSecretsInRadarsNamespace(t *testing.T, clusterWideSecrets, namespacesCo
 			ErrorCode string `json:"error_code"`
 		}
 		_ = json.Unmarshal(raw, &body)
-		if !k8s.IsBlockedRefusal(body.Error) || body.ErrorCode != "user_forbidden" {
-			t.Errorf("member list of radar refused with %s, want user_forbidden and Radar's own refusal", raw)
+		if !k8s.IsBlockedRefusal(body.Error) || body.ErrorCode != "radar_namespace_protected" {
+			t.Errorf("member list of radar refused with %s, want radar_namespace_protected and Radar's own refusal", raw)
 		}
 	}
 	if clusterWideSecrets {
@@ -534,8 +516,8 @@ func TestLiveSecretListFailureInRadarsNamespaceGivesRadarsReason(t *testing.T) {
 	reason, _ := k8s.BlockedRefusal(&auth.User{Username: "alice", Groups: []string{"radar:member"}}, "radar", "list", "", "secrets", "", "")
 	refused := apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New(reason))
 	refused.ErrStatus.Message = reason
-	if failure := liveSecretFailure(fmt.Errorf("list Secrets: %w", refused), []string{"radar"}, 0); failure.code != readreason.UserForbidden || failure.message != reason {
-		t.Fatalf("failure = %s %q, want %s %q", failure.code, failure.message, readreason.UserForbidden, reason)
+	if failure := liveSecretFailure(fmt.Errorf("list Secrets: %w", refused), []string{"radar"}, 0); failure.code != readreason.RadarNamespaceProtected || failure.message != reason {
+		t.Fatalf("failure = %s %q, want %s %q", failure.code, failure.message, readreason.RadarNamespaceProtected, reason)
 	}
 }
 
