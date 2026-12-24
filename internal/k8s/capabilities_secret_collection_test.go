@@ -112,3 +112,18 @@ func TestHelmWriteAvailable(t *testing.T) {
 		}
 	}
 }
+
+func TestUserTokenOwnerCannotWriteHelmInInstallNamespace(t *testing.T) {
+	installAllowAllClient(t)
+	t.Cleanup(SetTestProtectedNamespace("", "radar"))
+	owner := &pkgauth.User{Username: "alice", Groups: []string{"system:authenticated"}, Token: "t", HubGroups: []string{"radar:owner"}}
+	for _, ns := range []string{"radar", "shop"} {
+		caps, err := CheckNamespaceCapabilitiesForUser(t.Context(), owner, ns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if caps.HelmWrite != (ns == "shop") {
+			t.Errorf("helmWrite for %s = %v", ns, caps.HelmWrite)
+		}
+	}
+}
