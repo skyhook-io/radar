@@ -913,8 +913,8 @@ type userNSCapEntry struct {
 	expiresAt time.Time
 }
 
-func userNamespaceCapabilitiesCacheKey(username string, groups []string, namespace string) string {
-	return pkgauth.IdentityCacheKey(username, groups) + "\x00" + namespace
+func userNamespaceCapabilitiesCacheKey(user *pkgauth.User, namespace string) string {
+	return pkgauth.UserIdentityCacheKey(user) + "\x00" + namespace
 }
 
 // CheckCapabilitiesForUser runs SubjectAccessReview as the given user
@@ -923,10 +923,10 @@ func userNamespaceCapabilitiesCacheKey(username string, groups []string, namespa
 // when a check errored (the result then fails closed and says so).
 // Concurrent callers for one identity share a single check; while the
 // re-check after a failed one runs, callers get the last complete result.
-func CheckCapabilitiesForUser(ctx context.Context, username string, groups []string) (*Capabilities, error) {
+func CheckCapabilitiesForUser(ctx context.Context, user *pkgauth.User) (*Capabilities, error) {
 	conn := BoundOrCurrent(ctx)
 	state := conn.permissions()
-	identityKey := pkgauth.IdentityCacheKey(username, groups)
+	identityKey := pkgauth.UserIdentityCacheKey(user)
 	var lastGood *Capabilities
 	if entry, ok := state.userCapabilitiesCache.Load(identityKey); ok {
 		e := entry.(*userCapEntry)
@@ -941,7 +941,7 @@ func CheckCapabilitiesForUser(ctx context.Context, username string, groups []str
 
 	fallbackNs := conn.capabilityProbeNamespace()
 	ch := state.userCapabilitiesFlight.DoChan(identityKey, func() (any, error) {
-		return state.checkCapabilitiesForUser(conn, fallbackNs, identityKey, username, groups), nil
+		return state.checkCapabilitiesForUser(conn, fallbackNs, identityKey, user), nil
 	})
 	var shared *Capabilities
 	if lastGood != nil {
@@ -958,7 +958,8 @@ func CheckCapabilitiesForUser(ctx context.Context, username string, groups []str
 	return &caps, nil
 }
 
-func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbackNs, identityKey, username string, groups []string) *Capabilities {
+func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbackNs, identityKey string, user *pkgauth.User) *Capabilities {
+	username, groups := user.Username, user.Groups
 	k8sClient := conn.Client()
 	if k8sClient == nil || GetConnectionStatus().State == StateDisconnected {
 		caps := &Capabilities{}
@@ -1102,14 +1103,15 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 
 // CheckNamespaceCapabilitiesForUser runs namespace-scoped SubjectAccessReview
 // checks as the authenticated user.
-func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, groups []string, namespace string) (*NamespaceCapabilities, error) {
+func CheckNamespaceCapabilitiesForUser(ctx context.Context, user *pkgauth.User, namespace string) (*NamespaceCapabilities, error) {
 	if namespace == "" {
 		return nil, nil
 	}
 
+	username, groups := user.Username, user.Groups
 	conn := BoundOrCurrent(ctx)
 	state := conn.permissions()
-	cacheKey := userNamespaceCapabilitiesCacheKey(username, groups, namespace)
+	cacheKey := userNamespaceCapabilitiesCacheKey(user, namespace)
 	if entry, ok := state.userNamespaceCapabilitiesCache.Load(cacheKey); ok {
 		e := entry.(*userNSCapEntry)
 		if time.Now().Before(e.expiresAt) {
