@@ -360,6 +360,11 @@ spec:
             # startup-config fields that don't apply under hosted Radar Cloud.
             - name: RADAR_CLOUD_MODE
               value: "true"
+            {{- /* Older releases upgraded with --reuse-values lack this key. */}}
+            {{- if and (ne (toString .Values.cloud.protectNamespace) "false") (not $remoteSecret) }}
+            - name: RADAR_CLOUD_PROTECT_NAMESPACE
+              value: "true"
+            {{- end }}
             {{- $ownerAccess := include "radar.ownerAccessPolicy" . | fromJson }}
             - name: RADAR_CLOUD_OWNER_ACCESS
               value: {{ $ownerAccess.grants | keys | sortAlpha | join "," | quote }}

@@ -137,6 +137,10 @@ CLOUD_WITHOUT=$(grep -v 'checksum/rbac' <<< "$OUT")
 render "Radar Cloud install values with rbac.secrets" "${CLOUD_SETS[@]}" --set rbac.secrets=true
 CLOUD_WITH=$(grep -v 'checksum/rbac' <<< "$OUT")
 assert_same "$CLOUD_WITH" "$CLOUD_WITHOUT"             "rbac.secrets changes nothing in cloud mode but the RBAC checksum"
+render "Cloud upgrade with the namespace setting absent" "${CLOUD_SETS[@]}" --set cloud.protectNamespace=null
+assert_contains 'name: RADAR_CLOUD_PROTECT_NAMESPACE' "existing Cloud installs get protection"
+render "Cloud upgrade with an explicit opt-out" "${CLOUD_SETS[@]}" --set cloud.protectNamespace=false
+assert_not_contains 'name: RADAR_CLOUD_PROTECT_NAMESPACE' "operator opt-out is preserved"
 rbac_checksum "checksum/rbac — unrelated values" \
   --set image.tag=v0.0.0-test \
   --set resources.limits.memory=2Gi \
@@ -1028,8 +1032,8 @@ while IFS= read -r path; do
   [[ -z "$path" ]] && continue
   # Templates read auth.oidc only with sign-in on.
   extra=(); [[ "$path" == auth.oidc.* ]] && extra=(--set auth.mode=proxy)
-  # Nothing reads Radar Cloud's bindings without Radar Cloud.
-  [[ "$path" == cloud.defaultRbac.* || "$path" == cloud.systemRbac || "$path" == cloud.aiRbac || "$path" == cloud.insecureSkipVerify ]] && extra=(--set cloud.enabled=true --set cloud.url=wss://cloud.example --set cloud.clusterName=c1 --set cloud.existingSecret=radar-cloud-config)
+  # These settings only take effect with Radar Cloud enabled.
+  [[ "$path" == cloud.defaultRbac.* || "$path" == cloud.systemRbac || "$path" == cloud.aiRbac || "$path" == cloud.insecureSkipVerify || "$path" == cloud.protectNamespace ]] && extra=(--set cloud.enabled=true --set cloud.url=wss://cloud.example --set cloud.clusterName=c1 --set cloud.existingSecret=radar-cloud-config)
   if OUT=$(helm template radar "$CHART_DIR" ${extra[@]+"${extra[@]}"} --set-string "$path=false" --skip-schema-validation 2>&1) \
      || ! grep -q -- "$path must be true or false" <<< "$OUT"; then
     UNCHECKED+=("$path")

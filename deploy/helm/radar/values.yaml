@@ -669,6 +669,10 @@ auth:
 # deployments.
 cloud:
   enabled: false
+  # For in-cluster Cloud installs, keep Radar's own namespace read-only
+  # through Radar and hide its Secrets, including from owners. Cloud
+  # self-upgrades still work. Set false to rely on Kubernetes RBAC alone.
+  protectNamespace: true
   # Cloud WebSocket URL. Must start with wss:// (ws:// only for localhost or a loopback address). Example:
   # wss://api.radarhq.io/agent
   url: ""

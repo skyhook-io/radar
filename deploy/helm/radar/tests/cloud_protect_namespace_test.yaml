@@ -1,0 +1,73 @@
+suite: Protect the Cloud agent namespace
+templates:
+  - deployment.yaml
+  - validate.yaml
+set:
+  cloud:
+    enabled: true
+    url: wss://hub.example.com/agent
+    clusterName: prod
+    existingSecret: radar-cloud-config
+tests:
+  - it: protects in-cluster Cloud installations by default
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_CLOUD_PROTECT_NAMESPACE
+            value: "true"
+
+  - it: protects upgrades with no stored setting
+    template: deployment.yaml
+    set:
+      cloud.protectNamespace: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_CLOUD_PROTECT_NAMESPACE
+            value: "true"
+
+  - it: allows operators to opt out
+    template: deployment.yaml
+    set:
+      cloud.protectNamespace: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_CLOUD_PROTECT_NAMESPACE
+          any: true
+
+  - it: leaves standalone installs alone
+    template: deployment.yaml
+    set:
+      cloud.enabled: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_CLOUD_PROTECT_NAMESPACE
+          any: true
+
+  - it: leaves remote kubeconfig installs alone
+    template: deployment.yaml
+    set:
+      remoteCluster.kubeconfigSecret.name: other-cluster-kubeconfig
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_CLOUD_PROTECT_NAMESPACE
+          any: true
+
+  - it: rejects a second control in env
+    template: validate.yaml
+    set:
+      env:
+        - name: RADAR_CLOUD_PROTECT_NAMESPACE
+          value: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: "Remove RADAR_CLOUD_PROTECT_NAMESPACE from env and set cloud.protectNamespace instead."

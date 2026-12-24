@@ -168,6 +168,29 @@ applies to GitOps users: manage the Secret with SealedSecrets / SOPS /
 External Secrets and reference it via `cloud.existingSecret`; Helm never
 touches its contents.
 
+### Protecting Radar's namespace
+
+With `cloud.enabled: true`, Radar protects the namespace it runs in by default
+when it connects with its in-cluster ServiceAccount. Install Radar in a dedicated
+namespace. Other applications in that namespace get the same restrictions.
+
+- Members, viewers and owners can still inspect workloads, logs and events as
+  their permissions allow. Radar refuses changes, shells, port-forwards, Pod
+  and Service proxy requests, and Secret reads in that namespace.
+- This also applies to background identities such as `radar:system`. Helm
+  storage there is unchecked. Inventory can still show releases inferred from
+  readable objects. Owners can still upgrade Radar through Radar Cloud.
+- This is a check inside Radar. Kubernetes RBAC, GitOps controllers, external
+  clients and privileged workloads in other namespaces (including node debug)
+  are unchanged. Enforce Pod Security at admission to restrict privileged Pods.
+
+The chart sets `RADAR_CLOUD_PROTECT_NAMESPACE=true` on the Deployment.
+Both the chart and image must support protection. Upgrading only the image on
+an older chart leaves the previous behavior in place. A chart upgrade with
+`--reuse-values` enables protection unless you set `cloud.protectNamespace: false`.
+Use that setting to opt out with Helm or GitOps. Standalone and remote-cluster
+installs are unaffected.
+
 ### Joining a Radar Hub with an enrollment key
 
 For a fleet, give every cluster the same enrollment key instead of a token per

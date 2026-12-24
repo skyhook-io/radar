@@ -568,6 +568,7 @@
             }
           }
         },
+        "protectNamespace": { "type": "boolean" },
         "systemRbac": { "type": "boolean" },
         "aiRbac": { "type": "boolean" },
         "insecureSkipVerify": { "type": "boolean" },
