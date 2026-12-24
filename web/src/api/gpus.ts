@@ -99,6 +99,20 @@ export interface PendingResourceRequest {
   quantity: number
 }
 
+export interface GPUAttentionFault {
+  id: string
+  severity: AttentionSeverity
+  reason: string
+  title: string
+}
+
+export interface GPUAttentionAffectedPod {
+  namespace: string
+  name: string
+  message?: string
+  workload?: GPUAttentionTarget
+}
+
 export interface GPUAttentionItem {
   id: string
   severity: AttentionSeverity
@@ -115,6 +129,10 @@ export interface GPUAttentionItem {
   requestedByKey?: PendingResourceRequest[]
   waitingSince?: string
   issueTarget?: GPUAttentionTarget
+  /** A faulted Node's other accelerator faults; absent on an older Radar. */
+  moreFaults?: GPUAttentionFault[]
+  /** Readable Pods on a faulted Node with an unhealthy device; absent on an older Radar. */
+  affectedPods?: GPUAttentionAffectedPod[]
 }
 
 export interface GPUDeviceRow {
