@@ -1855,17 +1855,20 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[capabilities] namespace-scoped check for %q failed: %v", ns, err)
 		} else if nsCaps != nil {
 			mergeNamespaceCapabilities(caps, nsCaps)
-			if _, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), ns, "get", "", "secrets", "", ""); refused {
-				caps.Secrets = false
-				caps.SecretsUpdate = false
-				caps.NamespaceProtected = true
-			}
 			if caps.PodDebug {
 				caps.PodDebugImage = s.resolveDebugImage("")
 			}
 			if nsCaps.Errors != (k8s.NamespaceCapabilityErrors{}) {
 				caps.ChecksIncomplete = true
 			}
+		}
+	}
+
+	if ns := r.URL.Query().Get("namespace"); ns != "" {
+		if _, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), ns, "get", "", "secrets", "", ""); refused {
+			caps.Secrets, caps.SecretsUpdate, caps.NamespaceProtected = false, false, true
+			caps.Exec, caps.PodExecUID, caps.PodDebug, caps.HelmWrite = false, false, false, false
+			caps.WorkloadWrites = k8s.WorkloadWritePermissions{}
 		}
 	}
 

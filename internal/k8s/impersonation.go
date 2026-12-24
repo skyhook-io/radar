@@ -110,6 +110,8 @@ func ReviewStatusReason(status authv1.SubjectAccessReviewStatus) AccessReason {
 	switch {
 	case status.Allowed:
 		return ""
+	case IsBlockedRefusal(status.Reason):
+		return ReasonNamespaceProtected
 	case status.Reason == string(ReasonRadarCeiling):
 		return ReasonRadarCeiling
 	case status.EvaluationError != "" && !status.Denied:

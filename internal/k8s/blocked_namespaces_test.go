@@ -546,6 +546,9 @@ func TestUserRESTConfig_AnswersSelfAccessReviewsForRadarsNamespace(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if IsBlockedRefusal(got.Status.Reason) && ReviewStatusReason(got.Status) != ReasonNamespaceProtected {
+				t.Fatalf("lost namespace protection reason: %+v", got.Status)
+			}
 			return got.Status.Allowed, got.Status.Reason
 		}
 		spec, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(&attrs)

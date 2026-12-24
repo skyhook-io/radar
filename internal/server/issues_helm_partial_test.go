@@ -231,6 +231,12 @@ func TestHelmProtectedNamespaceCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	resp := env.authGet(t, "/api/helm/releases?namespace=radar", "reader", "")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !k8s.IsBlockedRefusal(string(body)) {
+		t.Fatalf("protected release list: %d %s", resp.StatusCode, body)
+	}
 	var inventory helm.ReleaseInventory
 	get("/api/helm/inventory", &inventory)
 	if inventory.StorageReadNowhere || inventory.StorageDenied == nil || !reflect.DeepEqual(inventory.StorageDenied.Names, []string{"radar"}) || inventory.ObjectCoverage == nil {
@@ -246,13 +252,14 @@ func TestHelmProtectedNamespaceCoverage(t *testing.T) {
 	}
 	var issues struct {
 		Unchecked []struct {
+			Reason     string   `json:"reason"`
 			Source     string   `json:"source"`
 			Namespaces []string `json:"namespaces"`
 		} `json:"unchecked_sources"`
 	}
 	get("/api/issues", &issues)
 	for _, entry := range issues.Unchecked {
-		if entry.Source == "helm" && reflect.DeepEqual(entry.Namespaces, []string{"radar"}) {
+		if entry.Source == "helm" && entry.Reason == "radar_namespace_protected" && reflect.DeepEqual(entry.Namespaces, []string{"radar"}) {
 			return
 		}
 	}

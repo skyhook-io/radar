@@ -318,6 +318,10 @@ func (h *Handlers) handleListReleases(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(r.Context().Err(), context.Canceled) {
 			return // the caller left; this is not a Helm failure
 		}
+		if msg, protected := k8s.BlockedRefusalIn(err.Error()); protected {
+			writeError(w, http.StatusForbidden, msg)
+			return
+		}
 		if ReleaseReadDeniedForCaller(err) {
 			writeError(w, http.StatusForbidden, "insufficient permissions to list Helm releases")
 			return
