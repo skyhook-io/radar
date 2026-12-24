@@ -5,6 +5,8 @@
 package cronsched
 
 import (
+	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +21,9 @@ var monthNumbers = strings.NewReplacer(
 	"jan", "1", "feb", "2", "mar", "3", "apr", "4", "may", "5", "jun", "6",
 	"jul", "7", "aug", "8", "sep", "9", "oct", "10", "nov", "11", "dec", "12",
 )
+
+// monthDays is the length of each month, with February in a common year.
+var monthDays = [12]int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
 
 // MinInterval estimates a representative interval between runs of a standard
 // 5-field cron schedule (minute hour dom month dow), plus the common @-macros.
@@ -59,7 +64,7 @@ func MinInterval(schedule string) (time.Duration, bool) {
 	case month != "*":
 		// Constrained months → cadence is the largest gap between firing months
 		// (yearly if a single month, quarterly for */4, etc.), not a flat month.
-		if gap, ok := maxMonthGapDays(month); ok {
+		if gap, ok := maxMonthGapDays(month, dom, dow); ok {
 			return gap, true
 		}
 		return 28 * day, true
@@ -135,10 +140,20 @@ func maxDomGapDays(field string) (time.Duration, bool) {
 // consecutive entries (wrapping past December). Months are valued at 31 days so
 // the estimate stays an upper bound — staleness should never trip on a healthy
 // rare-cadence job. ok=false when the field can't be parsed.
-func maxMonthGapDays(field string) (time.Duration, bool) {
-	months, ok := cronFieldValues(monthNumbers.Replace(strings.ToLower(field)), 1, 12)
+//
+// Months too short for the day-of-month don't count: "0 0 31 1,4,7,10 *" never
+// runs in April, so it can go from January to July.
+func maxMonthGapDays(month, dom, dow string) (time.Duration, bool) {
+	months, ok := cronFieldValues(monthNumbers.Replace(strings.ToLower(month)), 1, 12)
 	if !ok || len(months) == 0 {
 		return 0, false
+	}
+	// With a day-of-week too, cron runs on either, so every month has a run.
+	if days, ok := cronFieldValues(dom, 1, 31); ok && dow == "*" {
+		months = slices.DeleteFunc(months, func(m int) bool { return days[0] > monthDays[m-1] })
+		if len(months) == 0 {
+			return (4*365 + 1) * day, true // February 29
+		}
 	}
 	if len(months) == 1 {
 		return 365 * day, true
@@ -214,9 +229,8 @@ func cronFieldValues(field string, lo, hi int) ([]int, bool) {
 func StaleThreshold(schedule string) time.Duration {
 	threshold := day
 	if interval, ok := MinInterval(schedule); ok {
-		if grace := interval + interval/2; grace > threshold {
-			threshold = grace
-		}
+		// Capped, because a huge "@every" interval plus its grace can overflow.
+		threshold = max(threshold, interval+min(interval/2, math.MaxInt64-interval))
 	}
 	return threshold
 }

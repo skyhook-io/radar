@@ -1,6 +1,7 @@
 package cronsched
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -70,6 +71,8 @@ func TestMinInterval_MultiDayOfMonth(t *testing.T) {
 		// "N/step" runs from N to the end of the field.
 		{"0 0 1/5 * *", 11 * day, "every fifth day, written from the 1st"},
 		{"0 0 1 1/3 *", 93 * day, "quarterly, written from January"},
+		// Cron runs on either day field, so Mondays keep this one yearly.
+		{"0 0 31 2 MON", 365 * day, "Mondays in February"},
 	}
 	for _, c := range cases {
 		got, ok := MinInterval(c.schedule)
@@ -102,6 +105,7 @@ func TestStaleThreshold(t *testing.T) {
 		{"0 0 * * *", 36 * time.Hour},       // daily → 24h + 50% grace
 		{"0 0 * * 1", 7*day + 84*time.Hour}, // weekly → 7d + 50% grace
 		{"unparseable", day},                // fallback → flat 24h
+		{"@every 2000000h", math.MaxInt64},  // the grace would overflow → capped
 	}
 	for _, c := range cases {
 		if got := StaleThreshold(c.schedule); got != c.want {
@@ -126,6 +130,11 @@ func TestStaleThreshold_OutlastsRealGap(t *testing.T) {
 		"0 0 1 JAN-DEC/2 *",
 		"0 0 1/7 * *",
 		"0 0 31 * *",
+		"0 0 31 1/1 *",
+		"0 0 31 JAN,APR,JUL,OCT *",
+		"0 0 29 2 *",
+		"0 0 30 1/1 *",
+		"0 0 31 2 MON",
 		"0 0 * * MON",
 		"@every 72h",
 		"@monthly",
