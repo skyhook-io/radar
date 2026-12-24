@@ -191,11 +191,12 @@ export function getScaledObjectReplicas(resource: any): string {
   return parts.join(' ')
 }
 
-export function getScaledObjectTriggers(resource: any): Array<{ type: string; name?: string; metadata?: Record<string, string>; authenticationRef?: { name: string; kind?: string } }> {
+export function getScaledObjectTriggers(resource: any): Array<{ type: string; name?: string; metricType?: string; metadata?: Record<string, string>; authenticationRef?: { name: string; kind?: string } }> {
   return (resource.spec?.triggers || []).map((t: any) => ({
     type: t.type,
     name: t.name,
     metadata: t.metadata,
+    metricType: t.metricType,
     ...(t.authenticationRef ? { authenticationRef: { name: t.authenticationRef.name, kind: t.authenticationRef.kind } } : {}),
   }))
 }
@@ -268,14 +269,7 @@ export function getScaledJobTriggerCount(resource: any): number {
   return (resource.spec?.triggers || []).length
 }
 
-export function getScaledJobTriggers(resource: any): Array<{ type: string; name?: string; metadata?: Record<string, string>; authenticationRef?: { name: string; kind?: string } }> {
-  return (resource.spec?.triggers || []).map((t: any) => ({
-    type: t.type,
-    name: t.name,
-    metadata: t.metadata,
-    ...(t.authenticationRef ? { authenticationRef: { name: t.authenticationRef.name, kind: t.authenticationRef.kind } } : {}),
-  }))
-}
+export const getScaledJobTriggers = getScaledObjectTriggers
 
 export function getScaledJobTriggerTypes(resource: any): string {
   return extractTriggerTypes(resource)

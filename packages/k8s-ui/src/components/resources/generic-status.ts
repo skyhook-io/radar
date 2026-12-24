@@ -38,8 +38,7 @@ import { getGatewayPolicyStatus } from './gateway-policy-status'
  *
  * Issues (internal/issues) and the Go summarizer behind MCP
  * (pkg/ai/context/summary_crd.go) derive this separately; all three run
- * pkg/conditions/testdata/generic_status.json. The summarizer still reads
- * `Unknown` as false.
+ * pkg/conditions/testdata/generic_status.json.
  */
 export interface GenericStatus {
   /** Display text. Never empty when a GenericStatus is returned. */

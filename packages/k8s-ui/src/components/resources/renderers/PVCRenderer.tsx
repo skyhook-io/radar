@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import type { ResourceRef } from '../../../types'
 import { HardDrive } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown, type ConditionTone } from '../../ui/drawer-components'
@@ -9,7 +10,7 @@ import { formatAge } from '../resource-utils'
 
 interface PVCRendererProps {
   data: any
-  onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
+  onNavigate?: (ref: ResourceRef) => void
   /** Optional host-provided section, used for a Prometheus-derived usage gauge. */
   extraSections?: ReactNode
 }
@@ -72,6 +73,9 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
   const classChange = getPVCClassChange(data)
   const requestedClass = spec.volumeAttributesClassName
   const currentClass = status.currentVolumeAttributesClassName
+  const classLink = (name: string) => (
+    <ResourceLink name={name} kind="volumeattributesclasses" group="storage.k8s.io" onNavigate={onNavigate} />
+  )
   const unused = Array.isArray(status.conditions)
     ? status.conditions.find((condition: any) => condition?.type === 'Unused' && condition.status === 'True')
     : undefined
@@ -143,9 +147,9 @@ export function PVCRenderer({ data, onNavigate, extraSections }: PVCRendererProp
           {(requestedClass || currentClass || classChange) && (
             <Property label="Attributes Class" value={
               <span>
-                <span className="break-words">{requestedClass || (classChange ? 'None' : currentClass)}</span>
+                <span className="break-words">{requestedClass ? classLink(requestedClass) : classChange ? 'None' : classLink(currentClass)}</span>
                 {classChange && (requestedClass || '') !== (currentClass || '') && (
-                  <span className="block text-xs text-theme-text-secondary break-words">In use: {currentClass || 'none'}</span>
+                  <span className="block text-xs text-theme-text-secondary break-words">In use: {currentClass ? classLink(currentClass) : 'none'}</span>
                 )}
                 {classChange && <span className="mt-1 block"><ChangeState change={classChange} /></span>}
               </span>
