@@ -63,7 +63,7 @@ func dial(ctx context.Context, cfg Config, selfUpgrade bool, onText func([]byte)
 			if cfg.Enrolled && resp.StatusCode == http.StatusUnauthorized {
 				return nil, &handshakeStatusError{err: errEnrolledTokenRejected, status: resp.StatusCode}
 			}
-			return nil, handshakeRejectionError(resp.StatusCode, err)
+			return nil, handshakeRejectionError(HubName(cfg.hubOrigin()), resp.StatusCode, err)
 		}
 		return nil, fmt.Errorf("ws dial: %w", err)
 	}
@@ -153,11 +153,11 @@ func tunnelYamuxConfig() *yamux.Config {
 // self-hosted Hubs, where the gateway in front may be an authenticating one:
 // there a 403 IS a credential verdict, just not on the cluster token. So 403
 // says where to look, never what is fine.
-func handshakeRejectionError(statusCode int, dialErr error) error {
+func handshakeRejectionError(hubName string, statusCode int, dialErr error) error {
 	var explained error
 	switch {
 	case statusCode == http.StatusUnauthorized:
-		explained = fmt.Errorf("Radar Cloud rejected the cluster token (401). Check --cloud-token: it may have been rotated or revoked")
+		explained = fmt.Errorf("%s rejected the cluster token (401). Check --cloud-token: it may have been rotated or revoked", hubName)
 	case statusCode == http.StatusForbidden:
 		explained = fmt.Errorf("Cloud tunnel refused with 403. A bad cluster token answers 401, so look at the proxy or gateway in front and any credentials it requires")
 	case statusCode == http.StatusNotFound:

@@ -21,7 +21,7 @@ func TestEscalationWarningKeepsFlagGuidanceOffAnsweredHandshakes(t *testing.T) {
 	// rotation. It must not appear for ANY answered status, 401 included:
 	// the 401 message points at --cloud-token on its own terms.
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable} {
-		got := escalationWarning(5, handshakeRejectionError(status, dialErr))
+		got := escalationWarning(5, handshakeRejectionError("Radar Cloud", status, dialErr))
 		if strings.Contains(got, "Verify --cloud-url") {
 			t.Fatalf("status %d escalation appended the flag list: %q", status, got)
 		}
@@ -92,6 +92,32 @@ func TestRunEscalationUsesTheAnsweredHandshakeWording(t *testing.T) {
 	}
 	if !strings.Contains(got, "403") {
 		t.Fatalf("Run's escalation dropped the status the handshake returned:\n%s", got)
+	}
+	// A Hub off radarhq.io is self-hosted, so the log must not call it Radar Cloud.
+	if !strings.Contains(got, "dialing Radar Hub: ") || strings.Contains(got, "Radar Cloud") {
+		t.Fatalf("Run's log does not name the self-hosted Hub as Radar Hub:\n%s", got)
+	}
+}
+
+// Log lines and errors name the Hub from the address Radar joins, the same
+// one the status page uses.
+func TestConfigHubNameFollowsTheJoinedHub(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"hosted token mode", Config{URL: "wss://agent.radarhq.io/agent"}, "Radar Cloud"},
+		{"self-hosted token mode", Config{URL: "wss://hub.example.com/agent"}, "Radar Hub"},
+		{"enrolled with a self-hosted Hub", Config{APIOrigin: "https://hub.example.com", URL: "wss://hub.example.com/agent"}, "Radar Hub"},
+		{"enrolled origin wins over the tunnel host", Config{APIOrigin: "https://hub.example.com", URL: "wss://agent.radarhq.io/agent"}, "Radar Hub"},
+	} {
+		if got := HubName(tc.cfg.hubOrigin()); got != tc.want {
+			t.Errorf("%s: hub name = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := handshakeRejectionError("Radar Hub", http.StatusUnauthorized, nil).Error(); !strings.HasPrefix(got, "Radar Hub rejected the cluster token") {
+		t.Errorf("401 against a self-hosted Hub = %q, want it to name Radar Hub", got)
 	}
 }
 

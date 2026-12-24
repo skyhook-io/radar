@@ -216,3 +216,37 @@ func TestHubLinksKeepTheHubPath(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeEnrollmentOrigin(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"https://Hub.Example.com:443/", "https://hub.example.com"},
+		{"http://LOCALHOST:80/", "http://localhost"},
+		{"https://[::1]:443/", "https://[::1]"},
+		{"https://xn--bcher-kva.example/", "https://xn--bcher-kva.example"},
+		{"https://Hub.Example.com:443/radar-hub/", "https://hub.example.com/radar-hub"},
+	} {
+		got, err := NormalizeEnrollmentOrigin(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("origin %q = %q, %v; want %q", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, raw := range []string{"https://bücher.example", "https://hub.example.com/radar%20hub", "http://hub.example.com", "https://hub.example.com?query", "https://hub.example.com\n"} {
+		if _, err := NormalizeEnrollmentOrigin(raw); err == nil {
+			t.Errorf("invalid origin %q accepted", raw)
+		}
+	}
+}
+
+func TestHubName(t *testing.T) {
+	for _, tc := range []struct{ origin, want string }{
+		{"https://api.radarhq.io", "Radar Cloud"},
+		{"https://radar.example.com", "Radar Hub"},
+		{"https://example.com/radar-hub", "Radar Hub"},
+		{"https://radarhq.io.example.com", "Radar Hub"},
+		{"", "Radar Cloud"},
+	} {
+		if got := HubName(tc.origin); got != tc.want {
+			t.Errorf("HubName(%q) = %q, want %q", tc.origin, got, tc.want)
+		}
+	}
+}

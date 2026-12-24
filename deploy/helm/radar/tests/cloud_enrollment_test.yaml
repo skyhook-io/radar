@@ -342,6 +342,30 @@ tests:
       - matchRegexRaw:
           pattern: "kubectl -n radar logs deploy/radar"
 
+  - it: notes name a self-hosted Hub as Radar Hub
+    template: NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        hubURL: https://hub.example.com
+        enrollment:
+          existingSecret: hub-enrollment
+    asserts:
+      - matchRegexRaw:
+          pattern: "only a page that links to Radar Hub\\."
+
+  - it: notes name the hosted Hub as Radar Cloud
+    template: NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        hubURL: https://app.radarhq.io
+        enrollment:
+          existingSecret: hub-enrollment
+    asserts:
+      - matchRegexRaw:
+          pattern: "only a page that links to Radar Cloud\\."
+
   - it: a key that is not an enrollment key says where keys come from
     templates:
       - validate.yaml

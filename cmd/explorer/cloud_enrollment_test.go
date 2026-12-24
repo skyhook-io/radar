@@ -176,17 +176,109 @@ func TestCloudCAFileFlagLoads(t *testing.T) {
 }
 
 func TestJoinedHubOrigin(t *testing.T) {
-	if got := joinedHubOrigin(cloudStartup{mode: cloudEnrollMode, hubOrigin: "https://radar.example.com"}, "wss://ignored.example/agent", ""); got != "https://radar.example.com" {
+	if got := joinedHubOrigin(cloudStartup{mode: cloudEnrollMode, hubOrigin: "https://radar.example.com"}, "wss://ignored.example/agent"); got != "https://radar.example.com" {
 		t.Fatalf("enrollment: %q", got)
 	}
-	if got := joinedHubOrigin(cloudStartup{mode: cloudTokenMode}, "wss://api.radarhq.io/agent", ""); got != "https://api.radarhq.io" {
+	if got := joinedHubOrigin(cloudStartup{mode: cloudTokenMode}, "wss://api.radarhq.io/agent"); got != "https://api.radarhq.io" {
 		t.Fatalf("token: %q", got)
 	}
-	if got := joinedHubOrigin(cloudStartup{}, "wss://api.radarhq.io/agent", ""); got != "" {
+	if got := joinedHubOrigin(cloudStartup{}, "wss://api.radarhq.io/agent"); got != "" {
 		t.Fatalf("local: %q", got)
 	}
-	// An explicit frontend address wins over the joined API origin.
-	if got := joinedHubOrigin(cloudStartup{mode: cloudEnrollMode, hubOrigin: "https://api.example.com"}, "", "https://radar.example.com"); got != "" {
-		t.Fatalf("explicit app URL: %q", got)
+}
+
+func serviceAccountTokenFlags() cloudStartupFlags {
+	return cloudStartupFlags{
+		HubURL:                  "https://Hub.example.com:443/",
+		ServiceAccountTokenFile: "/etc/radar/cloud-enrollment/token",
+		PodNamespace:            "radar",
+		HelmRelease:             "radar",
+	}
+}
+
+func TestResolveCloudStartupWithAServiceAccountToken(t *testing.T) {
+	got, err := resolveCloudStartup(serviceAccountTokenFlags())
+	if err != nil || got.mode != cloudEnrollMode || got.hubOrigin != "https://hub.example.com" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*cloudStartupFlags)
+		want   string
+	}{
+		{"with an enrollment key", func(f *cloudStartupFlags) { f.EnrollmentKeyFile = "/etc/radar/cloud-enrollment/key" }, "--cloud-enrollment-service-account-token-file cannot be combined"},
+		{"with a cluster token", func(f *cloudStartupFlags) { f.Token = "rhc_x" }, "--cloud-enrollment-service-account-token-file cannot be combined"},
+		{"with a tunnel URL", func(f *cloudStartupFlags) { f.CloudURL = "wss://hub.example.com/agent" }, "--cloud-enrollment-service-account-token-file cannot be combined"},
+		{"no hub URL", func(f *cloudStartupFlags) { f.HubURL = "" }, "--cloud-enrollment-service-account-token-file needs --cloud-hub-url"},
+		{"plaintext remote hub", func(f *cloudStartupFlags) { f.HubURL = "http://hub.example.com" }, "https://"},
+		{"non-ASCII hub", func(f *cloudStartupFlags) { f.HubURL = "https://bücher.example" }, "punycode"},
+		{"insecure skip verify", func(f *cloudStartupFlags) { f.InsecureSkipVerify = true }, "--cloud-ca-file"},
+		{"no namespace env", func(f *cloudStartupFlags) { f.PodNamespace = "" }, "MY_POD_NAMESPACE"},
+		{"reading another cluster", func(f *cloudStartupFlags) { f.RemoteCluster = true }, "--cloud-enrollment-service-account-token-file cannot be used with --remote-cluster"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := serviceAccountTokenFlags()
+			tc.mutate(&f)
+			if _, err := resolveCloudStartup(f); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestServiceAccountTokenStatusNamesTheMode(t *testing.T) {
+	d := enrolledDeployment()
+	d.Labels = map[string]string{"helm.sh/chart": "radar-1.24.2", "app.kubernetes.io/instance": "radar"}
+	d.Spec.Template.Spec.Containers[0].Args = []string{"--cloud-hub-url=https://hub.example.com", "--cloud-enrollment-service-account-token-file=/etc/radar/cloud-enrollment/token"}
+	result, err := cloudinstall.DiscoverRadarTargets(context.Background(), fake.NewClientset(d), nil, cloudinstall.DiscoveryOptions{Namespace: "radar", ReleaseName: "radar"})
+	if err != nil || len(result.Selected) != 1 {
+		t.Fatalf("discovery: %+v %v", result, err)
+	}
+	target := result.Selected[0]
+	rt := target.Runtime
+	if !rt.AlreadyCloud || !rt.UsesEnrollment() || !rt.EnrollmentServiceAccountTokenConfigured {
+		t.Fatalf("runtime = %+v", rt)
+	}
+	if missing := missingCloudConfiguration(rt); len(missing) != 0 {
+		t.Fatalf("token-only config reported missing %v", missing)
+	}
+	fromEnv := enrolledDeployment()
+	fromEnv.Labels = d.Labels
+	fromEnv.Spec.Template.Spec.Containers[0].Args = []string{"--cloud-hub-url=https://hub.example.com"}
+	fromEnv.Spec.Template.Spec.Containers[0].Env = append(fromEnv.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: "RADAR_CLOUD_ENROLLMENT_SERVICE_ACCOUNT_TOKEN_FILE", Value: "/etc/radar/cloud-enrollment/token"})
+	envResult, err := cloudinstall.DiscoverRadarTargets(context.Background(), fake.NewClientset(fromEnv), nil, cloudinstall.DiscoveryOptions{Namespace: "radar", ReleaseName: "radar"})
+	if err != nil || len(envResult.Selected) != 1 || !envResult.Selected[0].Runtime.EnrollmentServiceAccountTokenConfigured {
+		t.Fatalf("discovery from env: %+v %v", envResult, err)
+	}
+	kc := fake.NewClientset()
+	res := checkHubTunnelStatus(context.Background(), kc, target)
+	if res.verdict != hubTunnelUnavailable || !strings.Contains(res.summary, "ServiceAccount token") || !strings.HasSuffix(res.next, "kubectl -n radar logs deploy/radar") {
+		t.Fatalf("result = %+v", res)
+	}
+	if len(kc.Actions()) != 0 {
+		t.Fatalf("status made Kubernetes calls: %v", kc.Actions())
+	}
+	var out bytes.Buffer
+	printCloudStatus(&out, target)
+	if !strings.Contains(out.String(), "Hub: hub.example.com (joins with its ServiceAccount token)") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+// The startup line names the Hub the same way the status page does.
+func TestStartupModeName(t *testing.T) {
+	for _, tc := range []struct {
+		cloudMode bool
+		origin    string
+		want      string
+	}{
+		{false, "https://hub.example.com", "local"},
+		{true, "https://api.radarhq.io", "Radar Cloud"},
+		{true, "https://hub.example.com", "Radar Hub"},
+		{true, "", "Radar Cloud"},
+	} {
+		if got := startupModeName(tc.cloudMode, tc.origin); got != tc.want {
+			t.Errorf("startupModeName(%v, %q) = %q, want %q", tc.cloudMode, tc.origin, got, tc.want)
+		}
 	}
 }

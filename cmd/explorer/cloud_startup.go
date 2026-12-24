@@ -26,15 +26,17 @@ const (
 )
 
 type cloudStartupFlags struct {
-	CloudURL           string
-	Token              string
-	ClusterName        string
-	InsecureSkipVerify bool
-	HubURL             string
-	EnrollmentKeyFile  string
-	CAFile             string
-	NamePrefix         string
-	NameSuffix         string
+	CloudURL                string
+	Token                   string
+	ClusterName             string
+	InsecureSkipVerify      bool
+	HubURL                  string
+	EnrollmentKeyFile       string
+	ServiceAccountTokenFile string
+	CAFile                  string
+	NamePrefix              string
+	NameSuffix              string
+	RemoteCluster           bool
 	// RADAR_CLOUD_MODE, which the chart sets with Radar Cloud on.
 	CloudMode bool
 	// From the chart's downward-API env.
@@ -51,12 +53,8 @@ type cloudStartup struct {
 }
 
 // joinedHubOrigin is the Hub this process joins: the enrollment address, or
-// the origin of the token-mode WebSocket URL. An explicit RADAR_HUB_APP_URL
-// names the Hub's frontend outright, so it returns "" to let that win.
-func joinedHubOrigin(start cloudStartup, cloudURL, explicitAppURL string) string {
-	if explicitAppURL != "" {
-		return ""
-	}
+// the origin of the token-mode WebSocket URL.
+func joinedHubOrigin(start cloudStartup, cloudURL string) string {
 	switch start.mode {
 	case cloudEnrollMode:
 		return start.hubOrigin
@@ -70,10 +68,25 @@ func joinedHubOrigin(start cloudStartup, cloudURL, explicitAppURL string) string
 	return ""
 }
 
+// startupModeName is the mode the startup log line names: "local", or the
+// Hub this process joins, named as the status page names it.
+func startupModeName(cloudMode bool, hubOrigin string) string {
+	if !cloudMode {
+		return "local"
+	}
+	return cloud.HubName(hubOrigin)
+}
+
 // resolveCloudStartup decides how this process connects to a Hub, before
 // anything starts, so a configuration that can never work fails at once.
 func resolveCloudStartup(f cloudStartupFlags) (cloudStartup, error) {
 	var out cloudStartup
+	if f.ServiceAccountTokenFile != "" && (f.EnrollmentKeyFile != "" || f.Token != "" || f.CloudURL != "") {
+		return out, errors.New("--cloud-enrollment-service-account-token-file cannot be combined with --cloud-token, --cloud-url or --cloud-enrollment-key-file: keep one way to join and unset the others")
+	}
+	if f.ServiceAccountTokenFile != "" && f.RemoteCluster {
+		return out, errors.New("--cloud-enrollment-service-account-token-file cannot be used with --remote-cluster: the ServiceAccount token proves which cluster Radar runs in, not the cluster it reads. Run Radar in the cluster it should show, or join with an enrollment key instead")
+	}
 	switch {
 	case f.Token != "":
 		if f.EnrollmentKeyFile != "" {
@@ -99,19 +112,26 @@ func resolveCloudStartup(f cloudStartupFlags) (cloudStartup, error) {
 			return out, fmt.Errorf("--cloud-url: %w", err)
 		}
 		out.mode = cloudTokenMode
-	case f.EnrollmentKeyFile != "":
+	case f.EnrollmentKeyFile != "" || f.ServiceAccountTokenFile != "":
+		flagName, credential := "--cloud-enrollment-key-file", "an enrollment key"
 		origin, err := cloud.NormalizeHubOrigin(strings.TrimSpace(f.HubURL))
+		if f.ServiceAccountTokenFile != "" {
+			// The token's audience is the Hub's address, so it must be one
+			// exact spelling.
+			flagName, credential = "--cloud-enrollment-service-account-token-file", "its ServiceAccount token"
+			origin, err = cloud.NormalizeEnrollmentOrigin(f.HubURL)
+		}
 		if err != nil {
 			if f.HubURL == "" {
-				return out, errors.New("--cloud-enrollment-key-file needs --cloud-hub-url, the Hub's https:// address")
+				return out, fmt.Errorf("%s needs --cloud-hub-url, the Hub's https:// address", flagName)
 			}
 			return out, fmt.Errorf("--cloud-hub-url: %w", err)
 		}
 		if f.InsecureSkipVerify {
-			return out, errors.New("--cloud-insecure-skip-verify cannot be used with an enrollment key: the key would be sent to an unverified server. Pass the Hub's CA with --cloud-ca-file instead")
+			return out, fmt.Errorf("--cloud-insecure-skip-verify cannot be used when Radar joins with %s: it would be sent to an unverified server. Pass the Hub's CA with --cloud-ca-file instead", credential)
 		}
 		if f.PodNamespace == "" || f.HelmRelease == "" {
-			return out, errors.New("joining with an enrollment key needs MY_POD_NAMESPACE and RADAR_HELM_RELEASE, which the Radar Helm chart sets")
+			return out, fmt.Errorf("joining with %s needs MY_POD_NAMESPACE and RADAR_HELM_RELEASE, which the Radar Helm chart sets", credential)
 		}
 		out.names = cloud.NameOptions{Exact: f.ClusterName, Prefix: f.NamePrefix, Suffix: f.NameSuffix}
 		if err := out.names.Validate(); err != nil {

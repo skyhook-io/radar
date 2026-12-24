@@ -237,7 +237,7 @@ func TestHandshakeRejectionErrorOnlyBlamesTheTokenOn401(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := handshakeRejectionError(tt.status, dialErr).Error()
+			got := handshakeRejectionError("Radar Cloud", tt.status, dialErr).Error()
 			for _, want := range tt.wantContains {
 				if !strings.Contains(got, want) {
 					t.Fatalf("status %d message %q does not mention %q", tt.status, got, want)
@@ -260,10 +260,10 @@ func TestHandshakeRejectionErrorKeepsTheDialErrorWhenItAddsSomething(t *testing.
 	// "bad handshake" adds nothing. Everything else keeps it: it is the only
 	// detail distinguishing one unexpected answer from another.
 	dialErr := errors.New("websocket: bad handshake")
-	if !errors.Is(handshakeRejectionError(http.StatusBadGateway, dialErr), dialErr) {
+	if !errors.Is(handshakeRejectionError("Radar Cloud", http.StatusBadGateway, dialErr), dialErr) {
 		t.Fatal("502 dropped the underlying dial error")
 	}
-	if !errors.Is(handshakeRejectionError(http.StatusTeapot, dialErr), dialErr) {
+	if !errors.Is(handshakeRejectionError("Radar Cloud", http.StatusTeapot, dialErr), dialErr) {
 		t.Fatal("unexpected status dropped the underlying dial error")
 	}
 }
