@@ -141,18 +141,16 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
     podColorIndexRef.current = podColorIndex
   }, [podColorIndex])
 
-  const previousSnapshotPods = useRef<string[] | null>(null)
+  // Whether the selection means every Pod, including ones that appear later, or
+  // only the Pods picked by the host or the user. null until a Pod is listed.
+  const followAllPodsRef = useRef<boolean | null>(null)
   const syncPodSelection = useCallback((nextPods: string[]) => {
-    const previousPods = previousSnapshotPods.current
-    previousSnapshotPods.current = nextPods
-    setSelectedPods(selected => {
-      if (previousPods === null) {
-        const wanted = nextPods.filter(n => initialPodsRef.current?.includes(n))
-        return new Set(wanted.length > 0 ? wanted : nextPods)
-      }
-      const isInitialOnly = selected.size > 0 && [...selected].every(pod => initialPodsRef.current?.includes(pod))
-      return new Set(!isInitialOnly && previousPods.every(pod => selected.has(pod)) ? nextPods : nextPods.filter(pod => selected.has(pod)))
-    })
+    if (followAllPodsRef.current === null && nextPods.length > 0) {
+      const wanted = nextPods.filter(n => initialPodsRef.current?.includes(n))
+      followAllPodsRef.current = wanted.length === 0
+      setSelectedPods(new Set(wanted))
+    }
+    if (followAllPodsRef.current) setSelectedPods(new Set(nextPods))
   }, [])
 
   const loadLogs = useCallback(async () => {
@@ -272,7 +270,6 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
             setOutputKeys(prev => withoutPods(prev, added))
             const known = new Set(podsRef.current.map(p => p.name))
             podsRef.current = [...podsRef.current, ...newPods.filter(p => !known.has(p.name))]
-            previousSnapshotPods.current = podsRef.current.map(p => p.name)
             setPods(prev => {
               const existing = new Set(prev.map(p => p.name))
               const toAdd = newPods.filter(p => !existing.has(p.name))
@@ -307,7 +304,6 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
           if (data?.pod) {
             const removedName = data.pod as string
             podsRef.current = podsRef.current.filter(p => p.name !== removedName)
-            previousSnapshotPods.current = podsRef.current.map(p => p.name)
             setOutputKeys(prev => withoutPods(prev, new Set([removedName])))
             setPods(prev => prev.filter(p => p.name !== removedName))
             // Don't remove from selectedPods — keep old log entries visible
@@ -374,16 +370,15 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
   }, [pods])
 
   const togglePod = useCallback((podName: string) => {
-    setSelectedPods(prev => {
-      const next = new Set(prev)
-      if (next.has(podName)) next.delete(podName)
-      else next.add(podName)
-      return next
-    })
-  }, [])
+    const next = new Set(selectedPods)
+    if (!next.delete(podName)) next.add(podName)
+    followAllPodsRef.current = pods.every(p => next.has(p.name))
+    setSelectedPods(next)
+  }, [selectedPods, pods])
 
   const toggleAllPods = useCallback(() => {
     const allSelected = pods.every(p => selectedPods.has(p.name))
+    followAllPodsRef.current = !allSelected
     setSelectedPods(allSelected ? new Set() : new Set(pods.map(p => p.name)))
   }, [selectedPods, pods])
 

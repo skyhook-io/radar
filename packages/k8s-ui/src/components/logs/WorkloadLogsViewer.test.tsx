@@ -319,7 +319,7 @@ it('counts time-range caps per Pod and container in snapshots and live replay, c
   await act(async () => rootInterval.unmount())
   const hostIntervalOverflow = document.createElement('div'); const rootIntervalOverflow = createRoot(hostIntervalOverflow)
   await act(async () => rootIntervalOverflow.render(<WorkloadLogsViewer name="pg" fetchAll={async () => ({ pods, logs: makeLogs('web-0', 'app', 10001) })} disableRangeSelect />))
-  expect(hostIntervalOverflow.textContent).toContain('Showing 10,000 lines, the most Radar keeps on screen. Some of the requested lines are missing.')
+  expect(hostIntervalOverflow.textContent).toContain('Radar keeps the newest 10,000 lines on screen. Some of the requested lines may be missing.')
   expect(hostIntervalOverflow.textContent).not.toContain('Older lines may be missing')
   await act(async () => rootIntervalOverflow.unmount())
 })
@@ -441,7 +441,7 @@ it('shows the buffer-size notice instead of the per-container notice when a time
   const pods = Array.from({ length: 11 }, (_, i) => ({ name: `web-${i}`, containers: ['app'], ready: true }))
   const makePodLogs = (pod: string, n: number, ts = '2026-10-20T10:00:00Z') =>
     Array.from({ length: n }, (_, i) => ({ pod, container: 'app', timestamp: ts, content: `line ${i}` }))
-  const bufferNote = 'Showing 10,000 lines, the most Radar keeps on screen. Some of the requested lines are missing.'
+  const bufferNote = 'Radar keeps the newest 10,000 lines on screen. Some of the requested lines may be missing.'
 
   // Snapshot: 10,000 lines fits (no buffer notice); 10,010 exceeds it (buffer notice replaces per-container notice even after narrowing Pods).
   let logs = Array.from({ length: 10 }, (_, p) => makePodLogs(`web-${p}`, 1000)).flat()
@@ -503,7 +503,7 @@ it('shows the overflow note for live line counts above 10,000 even when only the
   try {
     vi.setSystemTime(new Date('2026-10-20T10:00:00Z'))
     const pods = Array.from({ length: 11 }, (_, i) => ({ name: `web-${i}`, containers: ['app'], ready: true }))
-    const bufferNote = 'Showing 10,000 lines, the most Radar keeps on screen. Some of the requested lines are missing.'
+    const bufferNote = 'Radar keeps the newest 10,000 lines on screen. Some of the requested lines may be missing.'
     const host = document.createElement('div'); const root = createRoot(host)
     await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods, logs: [] })} createStream={() => new EventSource('/stream')} autoStream />))
     await act(async () => FakeEventSource.last?.emit('connected', { pods }))
@@ -615,4 +615,49 @@ it('keeps preselected initialPods when later Pod lists grow, while selecting all
   await act(async () => FakeEventSource.last?.emit('connected', { pods: [pg1, pg2] }))
   expect(host2.textContent).toContain('2/2 pods')
   await act(async () => root2.unmount())
+})
+
+it('keeps picked Pods picked while the listed Pods change', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  const pod = (name: string) => ({ name, containers: ['app'], ready: true })
+  const connect = async (host: HTMLElement, names: string[]) => {
+    await act(async () => findButton(host, 'Stream').click())
+    await act(async () => FakeEventSource.last?.emit('connected', { pods: names.map(pod) }))
+  }
+  const stop = async (host: HTMLElement) => act(async () => findButton(host, 'Stop').click())
+  const mount = async (initialPods?: string[]) => {
+    const host = document.createElement('div'); const root = createRoot(host)
+    const fetchAll = async () => ({ pods: [pod('a'), pod('b')], logs: [] })
+    await act(async () => root.render(<WorkloadLogsViewer name="app" initialPods={initialPods} fetchAll={fetchAll} createStream={() => new EventSource('/stream')} />))
+    return { host, root }
+  }
+
+  // Picked by the host: gone for one connection, then for an empty one.
+  const pinned = await mount(['a'])
+  expect(pinned.host.textContent).toContain('1/2 pods')
+  await connect(pinned.host, ['b'])
+  expect(pinned.host.textContent).toContain('0/1 pods')
+  await stop(pinned.host)
+  await connect(pinned.host, [])
+  await stop(pinned.host)
+  await connect(pinned.host, ['a', 'b'])
+  expect(pinned.host.textContent).toContain('1/2 pods')
+  await act(async () => pinned.root.unmount())
+
+  // Picked by the user: the only listed Pod for a while is still a pick, not "all".
+  const picked = await mount()
+  expect(picked.host.textContent).toContain('2/2 pods')
+  await act(async () => findButton(picked.host, '2/2 pods').click())
+  await act(async () => picked.host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
+  await connect(picked.host, ['b'])
+  expect(picked.host.textContent).toContain('1/1 pods')
+  await stop(picked.host)
+  await connect(picked.host, ['a', 'b'])
+  expect(picked.host.textContent).toContain('1/2 pods')
+  // Selecting every Pod again follows Pods that appear later.
+  await act(async () => findButton(picked.host, 'Select all').click())
+  await stop(picked.host)
+  await connect(picked.host, ['c', 'd', 'e'])
+  expect(picked.host.textContent).toContain('3/3 pods')
+  await act(async () => picked.root.unmount())
 })
