@@ -15,7 +15,7 @@ vi.mock('../../../api/client', () => ({
   useServiceEndpointSlices: (...args: any[]) => { mock.serviceReads.push(args); return mock.serviceQuery },
   useResources: (...args: any[]) => { mock.namespaceReads.push(args); return mock.namespaceQuery },
 }))
-vi.mock('../../../contexts/CapabilitiesContext', () => ({ useNamespacedCapabilities: () => ({ canPortForward: false, hideConnectionActions: mock.hideConnectionActions }), useIsLocalDeployment: () => mock.local }))
+vi.mock('../../../contexts/CapabilitiesContext', () => ({ useNamespacedCapabilities: () => ({ showPortForward: !mock.local && !mock.hideConnectionActions, showCurl: !mock.local && !mock.hideConnectionActions }) }))
 vi.mock('../../portforward/PortForwardButton', () => ({ PortForwardInlineButton: () => <button>Service forward</button> }))
 vi.mock('../../curl/ServiceCurlButton', () => ({ CurlButton: () => <button>Service curl</button>, CurlPanel: () => null, isHttpishPort: () => true, defaultScheme: () => '', defaultPathForPort: () => '' }))
 

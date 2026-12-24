@@ -8,7 +8,6 @@ vi.mock('../api/client', () => ({
 
 import { useCapabilities, useNamespaceCapabilities } from '../api/client'
 import { CapabilitiesProvider, useCapabilitiesContext, useNamespacedCapabilities, useSharedServiceAccount } from './CapabilitiesContext'
-import { showsPortForward } from '../components/portforward/portForwardVisibility'
 
 function LocalTerminalCapability() {
   return <span>{String(useCapabilitiesContext().localTerminal)}</span>
@@ -70,32 +69,26 @@ describe('useSharedServiceAccount', () => {
 })
 
 function ConnectionActions() {
-  return <span>{useNamespacedCapabilities('radar').hideConnectionActions ? 'hidden' : 'visible'}</span>
+  const { showPortForward, showCurl } = useNamespacedCapabilities('radar')
+  return <span>{showPortForward && 'Forward'}{showCurl && 'Curl'}</span>
 }
 
 describe('connection actions in a namespace', () => {
   it.each([
-    ['cloud', { namespaceProtected: true }, null, 'hidden'],
-    ['cloud', {}, null, 'visible'],
-    ['cloud', undefined, null, 'hidden'],
-    ['cloud', undefined, new Error('unavailable'), 'hidden'],
-    ['cloud', { namespaceProtected: true }, new Error('refetch failed'), 'hidden'],
-    ['local', undefined, null, 'visible'],
-    ['in-cluster', undefined, null, 'visible'],
-    [undefined, undefined, null, 'hidden'],
+    ['cloud', { namespaceProtected: true }, null, ''],
+    ['cloud', { portForward: false }, null, 'ForwardCurl'],
+    ['cloud', undefined, null, ''],
+    ['cloud', undefined, new Error('unavailable'), ''],
+    ['cloud', { namespaceProtected: true }, new Error('refetch failed'), ''],
+    ['local', { portForward: true }, null, 'Forward'],
+    ['local', { portForward: false }, null, ''],
+    ['local', undefined, null, 'Forward'],
+    ['in-cluster', undefined, null, 'ForwardCurl'],
+    [undefined, undefined, null, ''],
   ] as const)('mode %s, answer %j, error %s → %s', (mode, data, error, want) => {
-    const global = mode ? { deployment: { mode } } : undefined
+    const global = mode ? { deployment: { mode }, portForward: true } : undefined
     vi.mocked(useCapabilities).mockReturnValue({ data: global, error: null } as never)
     vi.mocked(useNamespaceCapabilities).mockReturnValue({ data, error, isPending: !data && !error } as never)
     expect(renderToStaticMarkup(<CapabilitiesProvider><ConnectionActions /></CapabilitiesProvider>)).toBe(`<span>${want}</span>`)
-  })
-
-  it('hides Forward, both the live forward and the kubectl command', () => {
-    expect(showsPortForward(true, true, true)).toBe(false)
-    expect(showsPortForward(false, true, false)).toBe(false)
-    // Otherwise as before: live forward locally with RBAC, the command elsewhere.
-    expect(showsPortForward(true, false, true)).toBe(true)
-    expect(showsPortForward(false, false, true)).toBe(false)
-    expect(showsPortForward(false, false, false)).toBe(true)
   })
 })

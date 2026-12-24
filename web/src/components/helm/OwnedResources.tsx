@@ -11,7 +11,7 @@ import { useOpenTerminal, useOpenLogs } from '../dock'
 import { PortForwardInlineButton } from '../portforward/PortForwardButton'
 import { useAvailablePorts } from '../../api/client'
 import { apiUrl, getAuthHeaders, getCredentialsMode } from '../../api/config'
-import { useNamespacedCapabilities, useIsLocalDeployment } from '../../contexts/CapabilitiesContext'
+import { useNamespacedCapabilities } from '../../contexts/CapabilitiesContext'
 import { pluralize, getExecContainerNames, getLogContainerNames, getDefaultLogContainerName, getInitContainerNames } from '@skyhook-io/k8s-ui'
 import { readActionFor } from '@skyhook-io/k8s-ui/utils/read-actions'
 import { Tooltip } from '../ui/Tooltip'
@@ -384,11 +384,7 @@ function PodQuickActions({ namespace, podName, isRunning }: PodQuickActionsProps
   const { data: portsData, isLoading: portsLoading } = useAvailablePorts('pod', namespace, podName)
 
   // Capabilities (namespace-scoped: re-checks RBAC if globally denied)
-  const { canExec, canViewLogs, canPortForward } = useNamespacedCapabilities(namespace)
-  // Live forward (local + RBAC) or the kubectl copy-command (in-cluster/Cloud);
-  // PortForwardInlineButton picks which by deployment mode.
-  const isLocal = useIsLocalDeployment()
-  const showPortForward = canPortForward || !isLocal
+  const { canExec, canViewLogs, showPortForward } = useNamespacedCapabilities(namespace)
 
   const [isLoadingAction, setIsLoadingAction] = useState(false)
 
@@ -496,9 +492,7 @@ interface ServiceQuickActionsProps {
 
 function ServiceQuickActions({ namespace, serviceName }: ServiceQuickActionsProps) {
   const { data: portsData, isLoading: portsLoading } = useAvailablePorts('service', namespace, serviceName)
-  const { canPortForward } = useNamespacedCapabilities(namespace)
-  const isLocal = useIsLocalDeployment()
-  const showPortForward = canPortForward || !isLocal
+  const { showPortForward } = useNamespacedCapabilities(namespace)
 
   const ports = portsData?.ports || []
 
