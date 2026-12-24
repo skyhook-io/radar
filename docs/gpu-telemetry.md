@@ -79,8 +79,24 @@ Rules for shared devices (`time_sliced`, `mps`, `hami`, shared MIG, invalid/unre
 ## Phase-1 boundaries & design notes
 
 - **Cluster scope (`ViewScopeUnlabeled`):** GPU routes follow Radar's repo-wide `ResolveChartScope` contract (`internal/prometheus/view_scope.go`). Single-cluster OSS backends without partition labels return `ViewScopeUnlabeled` (`Withheld: false`), while ambiguous multi-cluster stores fail closed with `scope_unprovable`.
-- **Lean range samples:** `GPUSamplePoint` intentionally carries only numeric values (`timestamp`, `computePercent`, `fbUsedBytes`, `fbFreeBytes`) to keep 7d/14d payloads compact. Pod attribution and `distinctPodUids` live on `GPUDeviceTelemetry`. The efficiency advisory reads per-sample attribution server-side (below) rather than inferring it from chart samples.
+- **Lean range samples:** `GPUSamplePoint` carries only `timestamp`, `computePercent`, `fbUsedBytes` and `fbFreeBytes` to keep 7d/14d payloads compact, plus `computeMetricFamily` on a sample whose compute value comes from another metric than the device's own `computeMetricFamily` (the exporter changed inside the window). Pod attribution and `distinctPodUids` live on `GPUDeviceTelemetry`. The efficiency advisory reads per-sample attribution server-side (below) rather than inferring it from chart samples.
 - **Instant sample timestamps:** Instant queries use Prometheus's evaluation timestamp bounded by Prometheus's lookback delta (default 5m, matching `gpuMaxFreshSampleAge = 5m`). `lastSampleTimestamp` reflects the latest timestamp across merged compute and framebuffer samples on the device timeline, while `sampleAgeSeconds` and `fresh` track the latest compute sample when `computePercent` is present (falling back to `lastSampleTimestamp` when compute is absent).
+
+## Charts over time
+
+The Metrics tab and the drawer draw **GPU compute** and **GPU memory** from the range routes for GPU Nodes and workloads that request GPUs, once there is a sample to draw (`features.gpuHistory`; an older Radar shows no GPU charts). Each GPU or MIG slice has its own line. Different compute metrics get separate lines, except the old and new names of the same DCGM metric. A missing reading is a gap, never 0.
+
+**Replaced Pods.** `?range=…&previousPods=true` on the workload route includes the Pods a Deployment, StatefulSet or DaemonSet has replaced. The Metrics tab sends it; the drawer does not, so its GPU tabs cover current Pods like its CPU and memory tabs. Other kinds and instant reads ignore the parameter. It uses the [ownership and cluster proof of the workload charts](workload-metrics.md#historical-scope-and-query-limits), and the DCGM series must carry the same proven cluster labels. The response says what it covers in `history`:
+
+| `history.mode` | Meaning |
+|----------------|---------|
+| `workload-history` | Every retained Pod the workload owned at each point in time. |
+| `current-pods` | Current Pods only, because retained ownership or this cluster's identity could not be proven or had no samples; `reason` says why. |
+| `unavailable` | The ownership or cluster lookup itself failed, so `status` is `query_failed` and no Pods were read. |
+
+**Failed reads.** A `query_failed` range read shows "Could not read GPU history" in place of the charts, never current Pods instead. `scope_unprovable` shows the cluster-scope note in their place on every screen: the check covers the whole range, so it can fail while the GPU activity strip, which checks the last few minutes, has readings. `prometheus_unavailable` and `access_denied` are explained by the strip on the same screen; the Node page's Metrics tab has no strip, so there the chart panels explain them. The remaining states mean there is nothing to chart, and no GPU chart appears.
+
+**Sharing in the past.** `sharing` comes from the Node's labels now, which do not prove how a GPU was shared when a replaced Pod ran. A device with a replaced Pod's samples therefore reports `unknown` instead of `exclusive` or `mig`; a known shared mode stays. `sharingUnknownFromPreviousPods: true` marks a device whose `sharing` is `unknown` for that reason alone; it is absent when sharing is also unknown for a current Pod's GPU, or when something shows the GPU was shared. The Metrics tab explains the marked devices once, in the GPU section's **Workload history** details. Under the charts it says when a line covers a whole shared device, and when sharing is unknown for any other reason.
 
 ## Efficiency advisory
 

@@ -3,7 +3,7 @@ import type { Certainty } from '@skyhook-io/k8s-ui'
 import type { GPUAdvisoryDevice, GPUAdvisoryResponse, GPUTelemetryResponse } from '@skyhook-io/k8s-ui/types/gpu-telemetry'
 import type { WorkspaceKindCoverage } from '../components/workspace/coverage'
 import { getApiBase } from './config'
-import { ApiError, fetchJSON, useCapabilities, useRadarFeature } from './client'
+import { ApiError, fetchJSON, useCapabilities, useRadarFeature, type PrometheusTimeRange } from './client'
 import { shouldRetryRadarQuery } from './radarFeatures'
 import { useIsFeatureDisabled } from '../context/NavCustomization'
 
@@ -634,6 +634,30 @@ export function useNodeGPUTelemetry(name: string | undefined, enabled: boolean) 
 export function useWorkloadGPUTelemetry(kind: string, namespace: string, name: string, enabled: boolean) {
   const path = `/prometheus/gpu/workloads/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`
   return useGPUTelemetry(path, enabled && Boolean(kind && namespace && name))
+}
+
+export function useGPUHistoryTelemetry(
+  { kind, namespace, name, range, previousPods }: { kind: string; namespace: string; name: string; range: PrometheusTimeRange; previousPods: boolean },
+  enabled: boolean,
+) {
+  const gpusEnabled = useGPUsFeatureEnabled()
+  const { support, guard, gatedKey } = useRadarFeature('gpuHistory')
+  const base = getApiBase()
+  const path = kind === 'Node'
+    ? `/prometheus/gpu/nodes/${encodeURIComponent(name)}`
+    : `/prometheus/gpu/workloads/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`
+  const params = new URLSearchParams({ range, ...(previousPods && { previousPods: 'true' }) })
+  const supported = gpusEnabled && support === 'supported'
+  const query = useQuery<GPUTelemetryResponse>({
+    queryKey: ['gpu-history', base, path, previousPods, range, ...gatedKey],
+    queryFn: ({ signal }) => guard(() => fetchGPUTelemetry(`${path}?${params}`, signal, base)),
+    enabled: enabled && supported,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === base && prevQuery?.queryKey[2] === path ? prev : undefined),
+    retry: shouldRetryRadarQuery,
+  })
+  return { ...query, supported }
 }
 
 // The efficiency advisory: read whenever the connected Radar advertises the

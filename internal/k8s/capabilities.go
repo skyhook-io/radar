@@ -385,6 +385,9 @@ type FeatureCapabilities struct {
 	GPUAdvisory bool `json:"gpuAdvisory"`
 	// GET /api/gpus/advisories.
 	GPUAdvisoryFleet bool `json:"gpuAdvisoryFleet"`
+	// ?range= on the GPU telemetry routes labels samples of another compute
+	// metric, and the workload route accepts ?previousPods=true.
+	GPUHistory bool `json:"gpuHistory"`
 	// GET /api/gpus/telemetry: live Compute and GPU memory for the /gpus
 	// Devices and Workloads tabs.
 	GPUFleetTelemetry bool `json:"gpuFleetTelemetry"`
