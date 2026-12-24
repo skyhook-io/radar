@@ -210,8 +210,9 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
   // Without a held count, start from the count running now, not a cached one.
   // It is stored, so the number shown stays the one previewed when the workload
   // changes later.
-  const counted = !workload.isFetching && !workload.isError
-  const preselected = slot === 'replicas' && held === undefined && chosen === null && counted ? current : undefined
+  const needsCount = slot === 'replicas' && held === undefined && chosen === null
+  const waitingForCount = needsCount && workload.isFetching && workload.failureCount === 0
+  const preselected = needsCount && !workload.isFetching && !workload.isError ? current : undefined
   const { repreview } = session
   useEffect(() => {
     if (preselected === undefined) return
@@ -243,7 +244,9 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
   const acknowledged = guardKey !== '' && acknowledgedKey === guardKey
   const ownerRoute = guard?.owner ? gitOpsRouteForOwner(guard.owner) : null
 
-  const stepper = (
+  const stepper = waitingForCount ? (
+    <p className="text-theme-text-secondary">Reading the current replica count…</p>
+  ) : (
     <div className="space-y-2">
       <ReplicaStepper value={replicas} current={slot === 'replicas' ? current : undefined} disabled={session.isExecuting} onChange={choose} />
     </div>

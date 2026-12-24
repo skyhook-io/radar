@@ -81,7 +81,7 @@ describe('KedaPauseAction', () => {
   let calls: Array<{ url: string; body?: Record<string, any> }>
   let originalApiBase: string
   let access: Record<string, unknown>
-  let replicas: number | undefined
+  let replicas: number | Promise<number> | undefined
 
   beforeEach(() => {
     originalApiBase = getApiBase()
@@ -108,7 +108,7 @@ describe('KedaPauseAction', () => {
       if (url.endsWith('/preview')) return Response.json(preview(url.slice('/api/resource-actions/'.length, -'/preview'.length), body))
       if (url.endsWith('/execute')) return Response.json({ executionId: body.executionId, outcome: 'applied', executedAs: { user: 'alice@example.com' }, effects: [] })
       if (url.includes('/resources/deployments/shop/web')) {
-        return replicas === undefined ? Response.json({ error: 'forbidden' }, { status: 403 }) : Response.json({ resource: { spec: { replicas } } })
+        return replicas === undefined ? Response.json({ error: 'forbidden' }, { status: 403 }) : Response.json({ resource: { spec: { replicas: await replicas } } })
       }
       return Response.json({})
     }))
@@ -210,25 +210,23 @@ describe('KedaPauseAction', () => {
   })
 
   it('waits for the current count before offering to hold one', async () => {
-    let answer!: () => void
-    const pending = new Promise<void>((resolve) => { answer = resolve })
-    const respond = vi.mocked(fetch).getMockImplementation()!
-    vi.mocked(fetch).mockImplementation(async (input, init) => {
-      if (String(input).includes('/resources/deployments/shop/web')) await pending
-      return respond(input, init)
-    })
-    replicas = 5
+    let answer!: (count: number) => void
+    replicas = new Promise<number>((resolve) => { answer = resolve })
     await open(scaler(), 'Pause…')
     expect(radioInput('Hold at a set count').disabled).toBe(true)
-    await act(async () => answer())
+    await act(async () => answer(5))
     await radio('Hold at a set count')
     await vi.waitFor(() => expect(previews().at(-1)).toEqual({ replicas: 5 }))
   })
 
   it('asks for a different count before setting replicas', async () => {
+    let answer!: (count: number) => void
+    replicas = new Promise<number>((resolve) => { answer = resolve })
     await open(scaler({ [REPLICAS]: '3' }), 'Set replicas…')
     expect(document.querySelector('[role="dialog"]')?.textContent).toMatch(/Set replicas for web(?!-scaler)/)
     expect(text()).toContain('Choose a different replica count')
+    expect(document.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('3')
+    await act(async () => answer(2))
     await vi.waitFor(() => expect(text()).toContain('Current: 2 replicas'))
     expect(previews()).toEqual([])
     await act(async () => (document.querySelector('[aria-label="Increase replicas"]') as HTMLButtonElement).click())
@@ -242,14 +240,25 @@ describe('KedaPauseAction', () => {
     ['a pause without a count', { [PAUSED]: 'true' }],
     ['an unreadable count', { [REPLICAS]: 'three' }],
   ])('can hold the count already running after %s', async (_name, annotations) => {
-    await open(scaler(annotations as Record<string, string>), 'Set replicas…')
+    let answer!: (count: number) => void
+    replicas = new Promise<number>((resolve) => { answer = resolve })
+    const data = scaler(annotations as Record<string, string>)
+    await open(data, 'Set replicas…')
+    expect(document.querySelector('input[type="number"], [aria-label="Increase replicas"]')).toBeNull()
+    expect(text()).toContain('Reading the current replica count…')
+    await act(async () => answer(2))
     await vi.waitFor(() => expect(buttons('Set replicas')[0].disabled).toBe(false))
+    const input = document.querySelector<HTMLInputElement>('input[type="number"]')
+    expect(input?.value).toBe('2')
     expect(text()).toContain('Current: 2 replicas')
     expect(previews()).toEqual([{ replicas: 2 }])
-    replicas = 3
-    await act(async () => { await client.invalidateQueries() })
+    replicas = new Promise<number>((resolve) => { answer = resolve })
+    await act(async () => { void client.invalidateQueries({ queryKey: ['resource'] }) })
+    await render(data)
+    expect(document.querySelector('input[type="number"]')).toBe(input)
+    await act(async () => answer(3))
     await vi.waitFor(() => expect(text()).toContain('Current: 3 replicas'))
-    expect((document.querySelector('input[type="number"]') as HTMLInputElement).value).toBe('2')
+    expect(document.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('2')
     expect(previews()).toEqual([{ replicas: 2 }])
   })
 
@@ -257,9 +266,12 @@ describe('KedaPauseAction', () => {
     await open(scaler(), 'Pause…')
     await vi.waitFor(() => expect(text()).toContain('Keep current replicas (2 now)'))
     await press('Cancel')
-    replicas = 6
+    let answer!: (count: number) => void
+    replicas = new Promise<number>((resolve) => { answer = resolve })
     await client.invalidateQueries({ refetchType: 'none' })
     await open(scaler({ [PAUSED]: 'true' }), 'Set replicas…')
+    expect(document.querySelector('input[type="number"]')).toBeNull()
+    await act(async () => answer(6))
     await vi.waitFor(() => expect(text()).toContain('Current: 6 replicas'))
     await vi.waitFor(() => expect(buttons('Set replicas')[0].disabled).toBe(false))
     expect(previews()).toEqual([{}, { replicas: 6 }])
@@ -268,10 +280,13 @@ describe('KedaPauseAction', () => {
   it('asks for a count when the running one is unreadable', async () => {
     replicas = undefined
     await open(scaler({ [PAUSED]: 'true' }), 'Set replicas…')
-    await vi.waitFor(() => expect(calls.some((c) => c.url.includes('/resources/deployments/'))).toBe(true))
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Increase replicas"]')).not.toBeNull())
+    expect(client.isFetching({ queryKey: ['resource'] })).toBe(1)
     expect(text()).toContain('Choose a replica count')
     expect(buttons('Set replicas')[0].disabled).toBe(true)
     expect(previews()).toEqual([])
+    await act(async () => (document.querySelector('[aria-label="Increase replicas"]') as HTMLButtonElement).click())
+    await vi.waitFor(() => expect(previews()).toEqual([{ replicas: 2 }]))
   })
 
   it('resumes without a replica choice', async () => {
