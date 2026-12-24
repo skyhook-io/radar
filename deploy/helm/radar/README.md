@@ -1349,9 +1349,9 @@ It creates a namespace-scoped Role (not a ClusterRole) with `get` + `patch` on t
 --set rbac.selfUpgrade=true
 ```
 
-One-click upgrades accept newer stable releases. Requesting the running version makes no change. Radar refuses a target older than the running binary or a newer release already set on the Deployment. Use Helm or GitOps to roll back or to replace a build whose version Radar cannot compare.
+One-click upgrades accept newer stable releases. Requesting the running version makes no change. Radar refuses a target older than the running binary or a newer release already set on the Deployment. If the Deployment uses a digest or a custom tag with no comparable version, Radar waits until the rollout is complete and then uses the running version. Use Helm or GitOps to roll back or to replace a build whose version Radar cannot compare.
 
-For test installations only, setting `RADAR_SELF_UPGRADE_ALLOW_TEST_BUILDS=true` in the chart's `env` also allows owners to select alpha, beta and release candidate versions and pinned `dev-<sha>` images. Pinning a commit lets you switch between test builds and return to a stable release. Commits have no release ordering, so these transitions cannot guarantee a newer build. Downgrades between numbered releases remain refused. Floating tags such as `dev` and `latest` are never upgrade targets.
+For test installations only, setting `RADAR_SELF_UPGRADE_ALLOW_TEST_BUILDS=true` in the chart's `env` also allows owners to select numbered alpha, beta and release candidate versions and pinned `dev-<sha>` images. Pinning a commit lets you switch between test builds and return to a stable release. Commits have no release ordering, so these transitions cannot guarantee a newer build. Downgrades between numbered releases remain refused. Floating tags such as `dev` and `latest` are never upgrade targets.
 
 To keep in-app upgrades off even where Radar's ServiceAccount could patch its own Deployment, for example with RBAC you manage yourself, set `disableSelfUpgrade: true` (with `rbac.selfUpgrade: false`).
 

@@ -158,7 +158,7 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 	if releaseName == "" {
 		releaseName = deployment
 	}
-	targetImage, desiredTag, err := selfUpgradeImage(deploy.Spec.Template.Spec.Containers, tag)
+	targetImage, desiredImage, err := selfUpgradeImage(deploy.Spec.Template.Spec.Containers, tag)
 	if err != nil {
 		log.Printf("[self-upgrade] resolve current Radar image failed: ns=%s deploy=%s tag=%s err=%v", ns, deployment, logsafe.Sanitize(tag), err)
 		s.writeError(w, http.StatusServiceUnavailable, "current Radar image is not available")
@@ -166,23 +166,33 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// An older Pod can still answer while its replacement rolls out.
-	if desiredTag != version.Current && version.CanSelfUpgradeFrom(desiredTag) {
-		if _, err := version.CheckSelfUpgrade(desiredTag, tag); err != nil {
+	desiredTag := imageutil.ImageTag(desiredImage)
+	if version.CanSelfUpgradeFrom(desiredTag) {
+		targeted, err := version.CheckSelfUpgrade(desiredTag, tag)
+		if err != nil {
 			s.writeErrorCode(w, http.StatusConflict, selfUpgradeVersionCode, "Deployment already targets "+desiredTag+". "+err.Error())
+			return
+		}
+		if targeted && !same {
+			s.writeJSON(w, map[string]string{"status": "already targeted", "image": desiredImage})
+			return
+		}
+		if same && !targeted {
+			s.writeErrorCode(w, http.StatusConflict, selfUpgradeVersionCode, "Radar is running the requested version but its Deployment targets a different image. Check the rollout or use Helm.")
+			return
+		}
+	} else {
+		// A digest or mirror alias has no version to compare. Only trust the
+		// running binary once all replicas have rolled over to that image.
+		st := deploy.Status
+		if st.ObservedGeneration < deploy.Generation || int(st.UpdatedReplicas) != appDesiredReplicas(deploy.Spec.Replicas) ||
+			st.Replicas != st.UpdatedReplicas || st.AvailableReplicas != st.UpdatedReplicas {
+			s.writeErrorCode(w, http.StatusConflict, selfUpgradeVersionCode, "Radar can't compare the image being rolled out. Wait for the rollout to finish or use Helm.")
 			return
 		}
 	}
 	if same {
-		if desiredTag != "" && strings.TrimPrefix(desiredTag, "v") != tag {
-			s.writeErrorCode(w, http.StatusConflict, selfUpgradeVersionCode, "Radar is running the requested version but its Deployment targets a different image. Check the rollout or use Helm.")
-			return
-		}
 		s.writeJSON(w, map[string]string{"status": "already running", "message": "Radar already runs " + tag + "."})
-		return
-	}
-
-	if desiredTag == tag {
-		s.writeJSON(w, map[string]string{"status": "already targeted", "image": targetImage})
 		return
 	}
 
@@ -233,7 +243,7 @@ func isValidRadarImageTag(tag string) bool {
 // container and changes only its tag. Hub still supplies an allowlisted Radar
 // tag, but installations using a private mirror must not be silently switched
 // back to GHCR by the convenience action.
-func selfUpgradeImage(containers []corev1.Container, tag string) (targetImage, desiredTag string, err error) {
+func selfUpgradeImage(containers []corev1.Container, tag string) (targetImage, desiredImage string, err error) {
 	for _, container := range containers {
 		if container.Name != "radar" {
 			continue
@@ -242,7 +252,7 @@ func selfUpgradeImage(containers []corev1.Container, tag string) (targetImage, d
 		if repository == "" {
 			return "", "", errors.New("Radar container image repository is empty")
 		}
-		return repository + ":" + tag, imageutil.ImageTag(container.Image), nil
+		return repository + ":" + tag, container.Image, nil
 	}
 	return "", "", errors.New("Radar container not found")
 }

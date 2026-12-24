@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -338,8 +339,23 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 			_, _ = io.WriteString(w, `{"major":"1","minor":"30","gitVersion":"v1.30.0"}`)
 		case "GET " + path:
 			gets.Add(1)
-			live := strings.Replace(manifest, `"name":"web"`, `"name":"web","resourceVersion":"52"`, 1)
-			_, _ = io.WriteString(w, strings.Replace(live, "ghcr.io/skyhook-io/radar:1.20.0", "mirror:5000/radar:"+desired.Load().(string), 1))
+			var live appsv1.Deployment
+			if err := json.Unmarshal([]byte(manifest), &live); err != nil {
+				t.Error(err)
+				return
+			}
+			live.ResourceVersion = "52"
+			live.Generation = 2
+			live.Status = appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
+			ref := desired.Load().(string)
+			if ref == "custom" || ref == "@sha256:abc" {
+				live.Status.ObservedGeneration = 1
+			}
+			if !strings.HasPrefix(ref, "@") {
+				ref = ":" + ref
+			}
+			live.Spec.Template.Spec.Containers[0].Image = "mirror:5000/radar" + ref
+			_ = json.NewEncoder(w).Encode(live)
 		case "GET /api/v1/namespaces/default/secrets":
 			_ = json.NewEncoder(w).Encode(corev1.SecretList{Items: []corev1.Secret{*secret}})
 		case "PATCH " + path:
@@ -378,6 +394,11 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 		{"same", "v1.24.0", "1.24.0", "1.24.0", "", 200, "already running"},
 		{"stable", "1.24.0", "1.24.0", "1.25.0", "", 200, "upgrade initiated"},
 		{"already rolling out", "1.24.0", "1.25.0", "1.25.0", "", 200, "already targeted"},
+		{"mirror already rolling out", "1.24.0", "v1.25.0", "1.25.0", "", 200, "already targeted"},
+		{"custom rollout", "1.24.0", "custom", "1.25.0", "", 409, selfUpgradeVersionCode},
+		{"digest rollout", "1.24.0", "@sha256:abc", "1.24.0", "", 409, selfUpgradeVersionCode},
+		{"settled digest", "1.24.0", "@sha256:def", "1.25.0", "", 200, "upgrade initiated"},
+		{"settled alias", "1.24.0", "latest", "1.24.0", "", 200, "already running"},
 		{"stale pod", "1.24.0", "1.26.0", "1.25.0", "", 409, selfUpgradeVersionCode},
 		{"same pod but newer rollout", "1.24.0", "1.26.0", "1.24.0", "", 409, selfUpgradeVersionCode},
 		{"concurrent change", "1.24.1", "1.24.1", "1.25.0", "", 409, "concurrent modification"},

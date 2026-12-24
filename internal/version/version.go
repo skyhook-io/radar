@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -460,9 +461,11 @@ func allowedDevImage(value string) bool {
 	return ok && isCommitVersion(sha) && allowTestBuilds()
 }
 
+var upgradePrerelease = regexp.MustCompile(`^(alpha|beta|rc)\.?[0-9]+$`)
+
 func upgradeRelease(value string) *semver.Version {
 	v, err := semver.StrictNewVersion(value)
-	if err != nil || v.Metadata() != "" || (v.Prerelease() != "" && !isNamedPrerelease(v.Prerelease())) {
+	if err != nil || v.Metadata() != "" || (v.Prerelease() != "" && !upgradePrerelease.MatchString(v.Prerelease())) {
 		return nil
 	}
 	return v
@@ -473,7 +476,7 @@ func CanSelfUpgradeFrom(value string) bool {
 }
 
 // CheckSelfUpgrade returns whether the requested version is already running.
-// Only the running binary can carry a leading v. Published image tags omit it.
+// The running binary or a mirror can carry a leading v. Published image tags omit it.
 // A dev image has no release order, so only test installs can switch between
 // pinned commits and return to a release.
 func CheckSelfUpgrade(running, target string) (same bool, err error) {

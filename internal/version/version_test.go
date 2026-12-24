@@ -925,6 +925,9 @@ func TestCheckSelfUpgrade(t *testing.T) {
 		{"1.24.0", "1.24.0-rc.1", true, false, false},
 		{"1.24.0", "1.25.0-rc.1", false, false, false},
 		{"1.24.0", "1.25.0-rc.1", true, true, false},
+		{"1.24.0", "1.25.0-rc1", true, true, false},
+		{"1.24.0", "1.25.0-beta.2", true, true, false},
+		{"1.24.0", "1.25.0-alpha.3", true, true, false},
 		{"1.25.0-rc.1", "1.25.0", false, true, false},
 		{"dev", "1.25.0", true, false, false},
 		{"dev-abc1234", "1.25.0", false, false, false},
@@ -940,7 +943,7 @@ func TestCheckSelfUpgrade(t *testing.T) {
 		})
 	}
 	t.Setenv("RADAR_SELF_UPGRADE_ALLOW_TEST_BUILDS", "true")
-	for _, tag := range []string{"1.18", "01.18.0", "latest", "v1.25.0", "1.25.0-dirty", "dev", "dev-foo", "dev-123456", "dev-123456g"} {
+	for _, tag := range []string{"1.18", "01.18.0", "latest", "v1.25.0", "1.25.0-rc", "1.25.0-alpha", "1.25.0-rc-", "1.25.0-dirty", "dev", "dev-foo", "dev-123456", "dev-123456g"} {
 		if _, err := CheckSelfUpgrade("1.24.0", tag); err == nil {
 			t.Errorf("accepted %q", tag)
 		}
