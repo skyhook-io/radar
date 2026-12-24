@@ -106,7 +106,7 @@ func (c *Client) ReadInventory(ctx context.Context, req InventoryRequest) (*Rele
 				return nil, err
 			}
 			denied = append(denied, refused...)
-			if req.StorageNamespaces == nil && len(denied) == 0 {
+			if req.StorageNamespaces == nil && len(denied) == 0 && len(req.StorageSkipped) == 0 {
 				return inventory, nil
 			}
 		}
@@ -128,7 +128,7 @@ func (c *Client) ReadInventory(ctx context.Context, req InventoryRequest) (*Rele
 		return nil, err
 	}
 	inventory.ObjectCoverage = &scan.coverage
-	inventory.Observed = observedOutsideStorage(scan, read, req.Scope.Requested, inventory.Releases)
+	inventory.Observed = observedOutsideStorage(scan, read, req.StorageSkipped, req.Scope.Requested, inventory.Releases)
 	// Keep the same conflict response as the observed detail when a scan outlives its caches.
 	if !req.Scope.Provider.Current() {
 		return nil, ErrConnectionChanged
@@ -228,6 +228,9 @@ func (m *UninstallMemo) listReleasesRecordingAccess(ctx context.Context, client 
 // the request: it leaves out namespaces where the caller may not list Secrets,
 // so the storage read never reports those as denied.
 func unreadStorage(conn *k8s.Connection, req InventoryRequest, read, denied []string) *resourceapi.NameSet {
+	if slices.Contains(read, "") {
+		return namesOrNil(req.StorageSkipped)
+	}
 	if len(read) == 0 && (len(denied) == 0 || slices.Contains(denied, "")) {
 		return resourceapi.AllNames()
 	}
@@ -291,21 +294,27 @@ func namesOrNil(namespaces []string) *resourceapi.NameSet {
 // stores it, or its own namespace when none does. Two HelmReleases can deploy
 // one release from different storage namespaces, and a row credited to
 // neither still has to be judged by both.
-func storageWasRead(key releaseKey, flux []fluxEvidence, read []string) bool {
+func storageWasRead(key releaseKey, flux []fluxEvidence, read, skipped []string) bool {
+	covered := func(ns string) bool {
+		if slices.Contains(read, "") {
+			return !slices.Contains(skipped, ns)
+		}
+		return slices.Contains(read, ns)
+	}
 	stored := false
 	for _, f := range flux {
 		if f.releaseNamespace != key.namespace || f.releaseName != key.name {
 			continue
 		}
 		stored = true
-		if !slices.Contains(read, f.storageNamespace) {
+		if !covered(f.storageNamespace) {
 			return false
 		}
 	}
-	return stored || slices.Contains(read, key.namespace)
+	return stored || covered(key.namespace)
 }
 
-func observedOutsideStorage(scan *stampScan, read, requested []string, releases []HelmRelease) []ObservedRelease {
+func observedOutsideStorage(scan *stampScan, read, skipped, requested []string, releases []HelmRelease) []ObservedRelease {
 	known := make(map[releaseKey]bool, len(releases))
 	for _, release := range releases {
 		known[releaseKey{release.Namespace, release.Name}] = true
@@ -314,7 +323,7 @@ func observedOutsideStorage(scan *stampScan, read, requested []string, releases 
 	partial := scan.coverage.Status != resourceapi.CoverageComplete
 	for key, objects := range groupStamped(scan.stamped) {
 		row := observedRow(key, objects, scan.flux, scan.k3s)
-		if known[key] || storageWasRead(key, scan.flux, read) || (requested != nil && !slices.Contains(requested, row.Namespace)) {
+		if known[key] || storageWasRead(key, scan.flux, read, skipped) || (requested != nil && !slices.Contains(requested, row.Namespace)) {
 			continue
 		}
 		addObservedHealth(scan.conn, &row, objects, partial)

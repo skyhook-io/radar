@@ -142,7 +142,7 @@ func resolveHelmStorageScope(ctx context.Context, namespace string) (namespaces 
 			return allowed, true, nil
 		}
 		if clusterWide, _ := canReadInNamespaceDecision(ctx, "", "secrets", "", "list"); clusterWide {
-			return nil, true, nil
+			return nil, true, k8s.BlockedSecretNamespaces(pkgauth.UserFromContext(ctx), "", "secrets")
 		}
 		all := mcpAllNamespaceNames(ctx)
 		scoped, complete := filterNamespacesByCanReadDecision(ctx, "", "secrets", "list", all)

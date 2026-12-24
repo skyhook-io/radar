@@ -37,6 +37,10 @@ func useHelmStoragePerNamespace(t *testing.T, readable ...string) {
 		case r.URL.Path == "/apis":
 			_, _ = io.WriteString(w, `{"kind":"APIGroupList","apiVersion":"v1","groups":[]}`)
 		case strings.HasSuffix(r.URL.Path, "/secrets") && strings.Contains(r.URL.RawQuery, "owner"):
+			if r.URL.Path == "/api/v1/secrets" && r.URL.Query().Get("fieldSelector") == "metadata.namespace!=radar" {
+				_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"SecretList","items":[]}`)
+				return
+			}
 			for _, ns := range readable {
 				if strings.Contains(r.URL.Path, "/namespaces/"+ns+"/") {
 					_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"SecretList","items":[]}`)
@@ -203,4 +207,51 @@ func TestHelmUnansweredChecksAreNotReportedAsDenials(t *testing.T) {
 	if len(helmEntries) != 1 || helmEntries[0]["reason"] != "read_failed" {
 		t.Fatalf("helm unchecked = %v, want one read_failed entry", helmEntries)
 	}
+}
+
+func TestHelmProtectedNamespaceCoverage(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(testNamespaces("team-a", "radar")...))
+	useHelmStoragePerNamespace(t, "team-a")
+	t.Cleanup(k8s.SetTestProtectedNamespace(k8s.GetConfig().Host, "radar"))
+	env := newAuthTestServer(t)
+	perms := &auth.UserPermissions{}
+	perms.SetCanI("list", "", "secrets", "", true)
+	env.srv.seedUserPerms("reader", nil, perms)
+	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("reader", nil, perms)
+
+	get := func(path string, out any) {
+		t.Helper()
+		resp := env.authGet(t, path, "reader", "")
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("%s: %d %s", path, resp.StatusCode, body)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var inventory helm.ReleaseInventory
+	get("/api/helm/inventory", &inventory)
+	if inventory.StorageReadNowhere || inventory.StorageDenied == nil || !reflect.DeepEqual(inventory.StorageDenied.Names, []string{"radar"}) || inventory.ObjectCoverage == nil {
+		t.Fatalf("inventory = %+v", inventory)
+	}
+	ctx := k8s.CaptureConnection(auth.ContextWithUser(t.Context(), &auth.User{Username: "reader"}))
+	_, unavailable, _, _, err := helm.GetClient(ctx).ListManifestResourcesAcrossNamespaces(ctx, nil, auth.UserFromContext(ctx))
+	if err != nil || !reflect.DeepEqual(unavailable, []string{"radar"}) {
+		t.Fatalf("upgrade manifests unavailable=%v, err=%v", unavailable, err)
+	}
+	var issues struct {
+		Unchecked []struct {
+			Source     string   `json:"source"`
+			Namespaces []string `json:"namespaces"`
+		} `json:"unchecked_sources"`
+	}
+	get("/api/issues", &issues)
+	for _, entry := range issues.Unchecked {
+		if entry.Source == "helm" && reflect.DeepEqual(entry.Namespaces, []string{"radar"}) {
+			return
+		}
+	}
+	t.Fatalf("missing Helm coverage gap: %+v", issues.Unchecked)
 }

@@ -90,6 +90,21 @@ func TestResolveHelmNamespacesForAuthorizerDecisions(t *testing.T) {
 
 	})
 
+	t.Run("live cluster-wide Helm list reports the filtered namespace", func(t *testing.T) {
+		t.Cleanup(k8s.SetTestProtectedNamespace("https://cluster", "radar"))
+		prev := k8s.ForceDisableSecretCollection
+		t.Cleanup(func() { k8s.ForceDisableSecretCollection = prev })
+		ctxUser := auth.ContextWithUser(ctx, &auth.User{Username: "alice"})
+		authz := &fakeUpgradeAuthorizer{canList: map[string]bool{"/secrets/": true}}
+		for _, off := range []bool{false, true} {
+			k8s.ForceDisableSecretCollection = off
+			got, ok, checked, unread := ResolveHelmNamespacesChecked(ctxUser, authz, nil)
+			if !ok || !checked || got != nil || !slices.Equal(unread, []string{"radar"}) {
+				t.Fatalf("collection off=%v: got %v ok=%v checked=%v unread=%v", off, got, ok, checked, unread)
+			}
+		}
+	})
+
 	t.Run("authenticated cluster-wide with secrets stays cluster-wide", func(t *testing.T) {
 		authz := &fakeUpgradeAuthorizer{canList: map[string]bool{"/secrets/": true}}
 		ctxUser := auth.ContextWithUser(ctx, &auth.User{Username: "alice"})
