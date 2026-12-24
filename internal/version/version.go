@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -449,6 +450,57 @@ func fetchLatestRelease(ctx context.Context, options checkOptions) *UpdateInfo {
 	result.UpdateAvail = newer
 
 	return result
+}
+
+func allowTestBuilds() bool {
+	return os.Getenv("RADAR_SELF_UPGRADE_ALLOW_TEST_BUILDS") == "true"
+}
+
+func allowedDevImage(value string) bool {
+	sha, ok := strings.CutPrefix(value, "dev-")
+	return ok && isCommitVersion(sha) && allowTestBuilds()
+}
+
+var upgradePrerelease = regexp.MustCompile(`^(alpha|beta|rc)\.?[0-9]+$`)
+
+func upgradeRelease(value string) *semver.Version {
+	v, err := semver.StrictNewVersion(value)
+	if err != nil || v.Metadata() != "" || (v.Prerelease() != "" && !upgradePrerelease.MatchString(v.Prerelease())) {
+		return nil
+	}
+	return v
+}
+
+func CanSelfUpgradeFrom(value string) bool {
+	return upgradeRelease(strings.TrimPrefix(value, "v")) != nil || allowedDevImage(value)
+}
+
+// CheckSelfUpgrade returns whether the requested version is already running.
+// The running binary or a mirror can carry a leading v. Published image tags omit it.
+// A dev image has no release order, so only test installs can switch between
+// pinned commits and return to a release.
+func CheckSelfUpgrade(running, target string) (same bool, err error) {
+	from := upgradeRelease(strings.TrimPrefix(running, "v"))
+	if from == nil && !allowedDevImage(running) {
+		return false, fmt.Errorf("Radar can't compare its build %q with a release. Upgrade Radar with Helm.", running)
+	}
+	if strings.TrimPrefix(running, "v") == target {
+		return true, nil
+	}
+	if allowedDevImage(target) {
+		return false, nil
+	}
+	to := upgradeRelease(target)
+	if to == nil {
+		return false, fmt.Errorf("%q isn't a supported Radar release. Use Helm to install a custom build.", target)
+	}
+	if from != nil && to.LessThan(from) {
+		return false, fmt.Errorf("%s is older than %s. To go back, use Helm or GitOps.", target, running)
+	}
+	if to.Prerelease() != "" && !allowTestBuilds() {
+		return false, fmt.Errorf("%s is a pre-release. Use Helm to install it.", target)
+	}
+	return false, nil
 }
 
 // IsReleaseVersion accepts only stable x.y.z builds.

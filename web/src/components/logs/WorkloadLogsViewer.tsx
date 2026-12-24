@@ -24,7 +24,7 @@ export function WorkloadLogsViewer({ kind, namespace, name, autoStream = true, s
     const query = new URLSearchParams()
     if (params.container) query.set('container', params.container)
     if (role) query.set('role', role)
-    if (params.tailLines) query.set('tailLines', String(params.tailLines))
+    if (params.tailLines && !(snapshotOnly && params.sinceSeconds)) query.set('tailLines', String(params.tailLines))
     if (params.sinceSeconds) query.set('sinceSeconds', String(params.sinceSeconds))
     const qs = query.toString()
     const data = await fetchJSON<WorkloadLogsResult>(
@@ -39,6 +39,7 @@ export function WorkloadLogsViewer({ kind, namespace, name, autoStream = true, s
 
   return (
     <SharedWorkloadLogsViewer
+      key={`${kind}/${namespace}/${name}/${role ?? ''}`}
       name={name}
       fetchAll={fetchAll}
       createStream={snapshotOnly ? undefined : makeStream}

@@ -1,8 +1,11 @@
+import type { SveltosResourceFacts } from './sveltos'
 import type { Issue, IssueResourceRef } from '../components/issues/types'
 import type { CapacityIntegrationState } from './capacity'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
 import type { ResourceReadCoverage } from './resource-coverage'
 import type { ReviewedActionsCapability } from './resource-actions'
+
+export type { SveltosResourceFacts } from './sveltos'
 
 // Topology types matching the Go backend
 
@@ -1183,6 +1186,7 @@ export interface ResourceWithRelationships<T = unknown> {
   hpaDiagnosis?: HPADiagnosis
   /** Absent from Radar versions that predate CertificateSigningRequest decoding. */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  sveltos?: SveltosResourceFacts
   /** Explains why policy blocks an explicit Secret reveal. */
   secretValuesWithheld?: SecretValuesWithheld
 }

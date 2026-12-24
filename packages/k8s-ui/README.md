@@ -2,6 +2,13 @@
 
 Shared, source-distributed Kubernetes UI components used by Radar.
 
+## Sveltos resource details
+
+Pass `ResourceWithRelationships.sveltos` through the optional `sveltos` prop on
+`WorkloadView` or `ResourceRendererDispatch` and as the third argument to
+`getResourceStatus` for Sveltos profile, summary and registration details.
+Without it these kinds use the generic view. Set and ClusterSet read the object directly.
+
 ## Workload rightsizing
 
 `components/rightsizing/RightsizingEvidence` renders per-container measurements, request guidance, and the evidence behind each recommendation. `components/rightsizing/DatadogRightsizingEvidence` adds the lookback and current replica count. Both consume the response types in `types/rightsizing`. The host owns data fetching, authorization, and error states.

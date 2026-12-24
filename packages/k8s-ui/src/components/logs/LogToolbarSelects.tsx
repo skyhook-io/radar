@@ -55,18 +55,20 @@ interface LogRangeSelectProps {
   disabledReason?: string
 }
 
+export const DEFAULT_LOG_LINE_OPTIONS = [100, 500, 1000, 5000]
+
 export function LogRangeSelect({
   value,
   onChange,
-  lineOptions = [100, 500, 1000, 5000],
+  lineOptions = DEFAULT_LOG_LINE_OPTIONS,
   tooltip = 'How many logs to load — by line count or time range',
   isDark = true,
   disabled = false,
-  disabledReason = 'Stop streaming to change the log range',
+  disabledReason,
 }: LogRangeSelectProps) {
   const palette = getLogPalette(isDark)
   return (
-    <Tooltip content={disabled ? disabledReason : tooltip} position="bottom">
+    <Tooltip content={disabled && disabledReason ? disabledReason : tooltip} position="bottom">
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}

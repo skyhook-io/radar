@@ -39,7 +39,7 @@ function errorCodeOf(data: Record<string, unknown> | null): string | null {
  * Manages an SSE log stream: EventSource lifecycle, isStreaming state, cleanup.
  * Callers provide a factory function that creates the EventSource with current params.
  */
-export function useLogStream() {
+export function useLogStream(initialConnecting = true) {
   const [isStreaming, setIsStreaming] = useState(false)
   // Set when the connection fails (and not on a clean end — see endedRef).
   const [streamError, setStreamError] = useState<string | null>(null)
@@ -49,13 +49,15 @@ export function useLogStream() {
   // error / stop). Lets callers show a connecting spinner that won't reappear
   // after a clean end. Starts true so an auto-stream viewer paints the spinner
   // immediately instead of flashing the empty state.
-  const [connecting, setConnecting] = useState(true)
+  const [connecting, setConnecting] = useState(initialConnecting)
   const eventSourceRef = useRef<EventSource | null>(null)
   // EventSource fires a generic 'error' on the normal close that follows the
   // server's 'end'; this distinguishes a clean end from a real failure.
   const endedRef = useRef(false)
+  const streamOpenRef = useRef(false)
 
   const stopStreaming = useCallback(() => {
+    streamOpenRef.current = false
     eventSourceRef.current?.close()
     eventSourceRef.current = null
     setIsStreaming(false)
@@ -69,6 +71,7 @@ export function useLogStream() {
     handlers: LogStreamHandlers,
     errorContext = 'Log stream error',
   ) => {
+    streamOpenRef.current = true
     eventSourceRef.current?.close()
     endedRef.current = false
     setStreamError(null)
@@ -138,6 +141,7 @@ export function useLogStream() {
     es.addEventListener('end', (event) => {
       if (!isCurrent()) return
       endedRef.current = true
+      streamOpenRef.current = false
       setIsStreaming(false)
       setConnecting(false)
       if (handlers.onEnd) {
@@ -149,6 +153,7 @@ export function useLogStream() {
 
     es.addEventListener('error', (event) => {
       if (!isCurrent()) { es.close(); return }
+      streamOpenRef.current = false
       setIsStreaming(false)
       setConnecting(false)
       es.close()
@@ -166,7 +171,7 @@ export function useLogStream() {
   }, [])
 
   // Cleanup on unmount
-  useEffect(() => () => { eventSourceRef.current?.close() }, [])
+  useEffect(() => () => { streamOpenRef.current = false; eventSourceRef.current?.close() }, [])
 
-  return { isStreaming, streamError, streamErrorCode, connecting, startStreaming, stopStreaming }
+  return { isStreaming, streamError, streamErrorCode, connecting, streamOpenRef, startStreaming, stopStreaming }
 }
