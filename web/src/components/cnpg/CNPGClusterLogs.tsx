@@ -68,7 +68,7 @@ export function CNPGClusterLogs({ namespace, name }: { namespace: string; name: 
   )
   const stream = useCallback(
     (params: WorkloadLogsFetchParams) =>
-      new EventSource(`${getApiBase()}${logsPath(namespace, name)}/stream${query(params, 50, allContainersSupported)}`, {
+      new EventSource(`${getApiBase()}${logsPath(namespace, name)}/stream${query(params, 100, allContainersSupported)}`, {
         withCredentials: getCredentialsMode() === 'include',
       }),
     [namespace, name, allContainersSupported],
@@ -99,6 +99,7 @@ export function CNPGClusterLogs({ namespace, name }: { namespace: string; name: 
           name={name}
           allowAllContainers={allContainersSupported}
           disableSourceControlsWithoutSource
+          disableRangeSelect={Boolean(interval)}
           emptySourceState={<div className="space-y-2 text-sm text-theme-text-secondary">
             <p>No instance log source yet. {row?.hibernated ? 'The Cluster is hibernated.' : problem?.title}</p>
             <button type="button" className="text-accent-text hover:underline" onClick={() => navigate(inPlace ?? overviewPath, { replace: !!inPlace, state: location.state })}>{problem ? 'See Overview’s problem →' : 'Open Overview →'}</button>

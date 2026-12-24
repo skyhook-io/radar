@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../ui/Toast'
 import { LIVE_EMPTY_FALLBACK_DELAY_MS, LogsViewer, type LogsFetchParams } from './LogsViewer'
+import { LIVE_REPLAY_WINDOW_MS } from './useTimeRangeCap'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -345,10 +346,30 @@ it('a manual Stop on one pod does not stop the next pod from streaming', async (
   expect(FakeEventSource.last?.url).toBe('/pods/default/web-1/logs/stream')
 })
 
-it('Previous and the range are locked while an auto-stream opens', async () => {
-  await renderViewer(async () => ({ app: '' }), true)
+it('Previous stays locked while an auto-stream opens, while the range picker reopens the stream once', async () => {
+  const fetchLogs = vi.fn(async () => ({ app: '' }))
+  const createStream = vi.fn(() => new EventSource('/pods/default/web-0/logs/stream'))
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <LogsViewer namespace="default" podName="web-0" containers={['app']} fetchLogs={fetchLogs} createStream={createStream} autoStream />
+      </ToastProvider>,
+    ),
+  )
   expect(previousCheckbox().disabled).toBe(true)
-  expect(rangeSelect().disabled).toBe(true)
+  expect(rangeSelect().disabled).toBe(false)
+  expect(createStream).toHaveBeenCalledTimes(1)
+  expect(createStream).toHaveBeenLastCalledWith({ container: 'app', tailLines: 500, sinceSeconds: undefined })
+
+  const opening = FakeEventSource.last
+  await act(async () => {
+    rangeSelect().value = '1000'
+    rangeSelect().dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(opening?.closed).toBe(true)
+  expect(createStream).toHaveBeenCalledTimes(2)
+  expect(createStream).toHaveBeenLastCalledWith({ container: 'app', tailLines: 1000, sinceSeconds: undefined })
+  expect(fetchLogs).not.toHaveBeenCalled()
 
   await act(async () => FakeEventSource.last?.emit('connected', {}))
   await act(async () => FakeEventSource.last?.emit('end', {}))
@@ -356,14 +377,35 @@ it('Previous and the range are locked while an auto-stream opens', async () => {
   expect(rangeSelect().disabled).toBe(false)
 })
 
-it('Previous and the range are locked while a manually started stream opens', async () => {
-  await renderViewer(async () => ({ app: '' }))
+it('Previous stays locked while a manually started stream opens, while the range picker reopens it once', async () => {
+  const fetchLogs = vi.fn(async () => ({ app: '' }))
+  const createStream = vi.fn(() => new EventSource('/pods/default/web-0/logs/stream'))
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <LogsViewer namespace="default" podName="web-0" containers={['app']} fetchLogs={fetchLogs} createStream={createStream} />
+      </ToastProvider>,
+    ),
+  )
   expect(previousCheckbox().disabled).toBe(false)
+  const snapshotsBeforeStream = fetchLogs.mock.calls.length
 
   await act(async () => button('Stream').click())
 
   expect(previousCheckbox().disabled).toBe(true)
-  expect(rangeSelect().disabled).toBe(true)
+  expect(rangeSelect().disabled).toBe(false)
+  expect(createStream).toHaveBeenCalledTimes(1)
+  expect(createStream).toHaveBeenLastCalledWith({ container: 'app', tailLines: 500, sinceSeconds: undefined })
+
+  const opening = FakeEventSource.last
+  await act(async () => {
+    rangeSelect().value = '5000'
+    rangeSelect().dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(opening?.closed).toBe(true)
+  expect(createStream).toHaveBeenCalledTimes(2)
+  expect(createStream).toHaveBeenLastCalledWith({ container: 'app', tailLines: 5000, sinceSeconds: undefined })
+  expect(fetchLogs).toHaveBeenCalledTimes(snapshotsBeforeStream)
 })
 
 it('a stream that is still opening can be stopped, which unlocks Previous', async () => {
@@ -978,4 +1020,183 @@ it('processes podReplaced and hasPreviousRun on EOF even after the stream emitte
   expect(fetchLogs2).toHaveBeenLastCalledWith(expect.objectContaining({ previous: true }))
   expect(previousCheckbox().checked).toBe(true)
   expect(element.textContent).toContain('Showing the previous run because the current run has no output.')
+})
+
+function pickRange(value: string) {
+  const selects = element.querySelectorAll<HTMLSelectElement>('select')
+  const range = selects[selects.length - 1]
+  if (!range) throw new Error('range select not rendered')
+  range.value = value
+  range.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+it('changing the range while live reopens the stream once with that range, keeps the container, and loads a snapshot after Stop', async () => {
+  const fetchLogs = vi.fn(async () => ({ sidecar: '' }))
+  const createStream = vi.fn(() => new EventSource('/pods/default/web-0/logs/stream'))
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <LogsViewer namespace="default" podName="web-0" containers={['app', 'sidecar']} initialContainer="sidecar" fetchLogs={fetchLogs} createStream={createStream} autoStream />
+      </ToastProvider>,
+    ),
+  )
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  expect(createStream).toHaveBeenCalledTimes(1)
+  expect(createStream).toHaveBeenLastCalledWith({ container: 'sidecar', tailLines: 500, sinceSeconds: undefined })
+
+  const first = FakeEventSource.last
+  await act(async () => pickRange('5000'))
+  expect(first?.closed).toBe(true)
+  expect(createStream).toHaveBeenCalledTimes(2)
+  expect(createStream).toHaveBeenLastCalledWith({ container: 'sidecar', tailLines: 5000, sinceSeconds: undefined })
+  expect(fetchLogs).not.toHaveBeenCalled()
+  expect(button('Stop')).toBeTruthy()
+
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => pickRange('since:300'))
+  expect(createStream).toHaveBeenCalledTimes(3)
+  expect(createStream).toHaveBeenLastCalledWith({ container: 'sidecar', tailLines: 5000, sinceSeconds: 300 })
+  expect(fetchLogs).not.toHaveBeenCalled()
+  expect(element.querySelector('button[aria-label="Scroll to bottom"]')).toBeNull()
+
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => button('Stop').click())
+  await act(async () => pickRange('1000'))
+  expect(createStream).toHaveBeenCalledTimes(3)
+  expect(fetchLogs).toHaveBeenCalledTimes(1)
+  expect(fetchLogs).toHaveBeenLastCalledWith({ container: 'sidecar', tailLines: 1000, sinceSeconds: undefined, previous: false })
+
+  await act(async () => button('Stream').click())
+  expect(createStream).toHaveBeenCalledTimes(4)
+  expect(createStream).toHaveBeenLastCalledWith({ container: 'sidecar', tailLines: 1000, sinceSeconds: undefined })
+})
+
+it('changing the range while a manually started stream is live reopens it once without a snapshot', async () => {
+  const fetchLogs = vi.fn(async () => ({ app: '' }))
+  const createStream = vi.fn(() => new EventSource('/pods/default/web-0/logs/stream'))
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <LogsViewer namespace="default" podName="web-0" containers={['app']} fetchLogs={fetchLogs} createStream={createStream} />
+      </ToastProvider>,
+    ),
+  )
+  expect(fetchLogs).toHaveBeenCalledTimes(1)
+  await act(async () => button('Stream').click())
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+
+  await act(async () => pickRange('since:60'))
+  expect(createStream).toHaveBeenCalledTimes(2)
+  expect(createStream).toHaveBeenLastCalledWith({ container: 'app', tailLines: 5000, sinceSeconds: 60 })
+  expect(fetchLogs).toHaveBeenCalledTimes(1)
+  expect(button('Stop')).toBeTruthy()
+})
+
+it('notes when a time range hits the 5,000-line cap in snapshots and clears it on a new load, never for line counts', async () => {
+  const makeLines = (n: number) => Array.from({ length: n }, (_, i) => `2026-10-20T10:00:00Z line ${i}`).join('\n')
+  let count = 5000
+  const fetchLogs = vi.fn(async () => ({ app: makeLines(count) }))
+  await renderViewer(fetchLogs)
+  expect(element.textContent).not.toContain('Older lines may be missing')
+
+  await act(async () => pickRange('5000'))
+  expect(fetchLogs).toHaveBeenLastCalledWith({ container: 'app', tailLines: 5000, sinceSeconds: undefined, previous: false })
+  expect(element.textContent).not.toContain('Older lines may be missing')
+
+  await act(async () => pickRange('since:3600'))
+  expect(fetchLogs).toHaveBeenLastCalledWith({ container: 'app', tailLines: 5000, sinceSeconds: 3600, previous: false })
+  expect(element.textContent).toContain('Showing the newest 5,000 lines of this range. Older lines may be missing.')
+
+  count = 4999
+  await act(async () => pickRange('since:300'))
+  expect(element.textContent).not.toContain('Older lines may be missing')
+})
+
+it('notes a live time-range cap only from the initial replay, not from lines arriving over an hour', async () => {
+  vi.useFakeTimers()
+  try {
+    await renderViewer(async () => ({ app: '' }), true)
+    await act(async () => FakeEventSource.last?.emit('connected', {}))
+    await act(async () => pickRange('since:3600'))
+    await act(async () => FakeEventSource.last?.emit('connected', {}))
+    await act(async () => {
+      for (let i = 0; i < 5000; i++) {
+        FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T10:00:00Z', content: `replayed ${i}`, container: 'app' })
+      }
+    })
+    expect(element.textContent).toContain('Showing the newest 5,000 lines of this range. Older lines may be missing.')
+
+    // Switching range replaces the load and clears the notice.
+    await act(async () => pickRange('since:1800'))
+    expect(element.textContent).not.toContain('Older lines may be missing')
+    await act(async () => FakeEventSource.last?.emit('connected', {}))
+    await act(async () => {
+      for (let i = 0; i < 10; i++) {
+        FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T10:00:00Z', content: `initial ${i}`, container: 'app' })
+      }
+    })
+    // Advance well past the replay window (1 hour) and stream 5,000 live lines.
+    await act(async () => { await vi.advanceTimersByTimeAsync(Math.max(LIVE_REPLAY_WINDOW_MS + 1000, 3_600_000)) })
+    await act(async () => {
+      for (let i = 0; i < 5000; i++) {
+        FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T11:00:00Z', content: `live ${i}`, container: 'app' })
+      }
+    })
+    expect(element.textContent).not.toContain('Older lines may be missing')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('does not fall back to the previous run when a time range is empty on a restarted container, while line counts still do', async () => {
+  vi.useFakeTimers()
+  try {
+    const fetchLogs = vi.fn(async (params: LogsFetchParams) =>
+      ({ app: params.previous ? '2026-10-13T10:00:00Z prior crash' : '' }))
+    await renderRestartedViewer(fetchLogs, { autoStream: true, restartedContainers: ['app'] })
+    await act(async () => FakeEventSource.last?.emit('connected', {}))
+    await act(async () => FakeEventSource.last?.emit('log', { timestamp: '2026-10-14T10:00:00Z', content: 'old startup line', container: 'app' }))
+
+    // Switch to a short time range on the quiet restarted container while live.
+    await act(async () => pickRange('since:60'))
+    await act(async () => FakeEventSource.last?.emit('connected', {}))
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_EMPTY_FALLBACK_DELAY_MS * 2) })
+    expect(fetchLogs).not.toHaveBeenCalled()
+    expect(previousCheckbox().checked).toBe(false)
+    expect(button('Stop')).toBeTruthy()
+
+    // Switching back to a line count while live on an empty restarted container still falls back.
+    await act(async () => pickRange('500'))
+    await act(async () => FakeEventSource.last?.emit('connected', {}))
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_EMPTY_FALLBACK_DELAY_MS) })
+    expect(fetchLogs).toHaveBeenCalledTimes(1)
+    expect(fetchLogs).toHaveBeenCalledWith(expect.objectContaining({ container: 'app', previous: true }))
+    expect(previousCheckbox().checked).toBe(true)
+
+    // Even if a time-range stream ends empty with hasPreviousRun, do not jump to the previous run.
+    const fetchLogs2 = vi.fn(async (params: LogsFetchParams) =>
+      ({ app: params.previous ? '2026-10-13T10:00:00Z prior crash' : '' }))
+    await act(async () =>
+      root.render(
+        <ToastProvider>
+          <LogsViewer
+            namespace="default"
+            podName="crash-1"
+            containers={['app']}
+            restartedContainers={['app']}
+            fetchLogs={fetchLogs2}
+            createStream={() => new EventSource('/pods/default/crash-1/logs/stream')}
+            autoStream
+          />
+        </ToastProvider>,
+      ),
+    )
+    await act(async () => pickRange('since:60'))
+    await act(async () => FakeEventSource.last?.emit('connected', {}))
+    await act(async () => FakeEventSource.last?.emit('end', { reason: 'stream ended', hasPreviousRun: true }))
+    expect(fetchLogs2).not.toHaveBeenCalled()
+    expect(previousCheckbox().checked).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
 })

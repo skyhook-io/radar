@@ -5,6 +5,7 @@ import { triggerDownload } from '../../utils/download'
 import { useLogBuffer } from './useLogBuffer'
 import { useLogStream } from './useLogStream'
 import { ContainerSelect, LogRangeSelect } from './LogToolbarSelects'
+import { useTimeRangeCap } from './useTimeRangeCap'
 import { LogCore } from './LogCore'
 import type { LogExportPayload } from '../../utils/log-export'
 import type { LogPalette } from './log-palette'
@@ -42,6 +43,8 @@ export interface WorkloadLogsResult {
 export interface WorkloadLogsViewerProps {
   /** Disable streaming and the source filters while no log source exists. Off by default: streams can wait for Pods to appear. */
   disableSourceControlsWithoutSource?: boolean
+  /** Disable the log range selector when the host fixes the time window itself (e.g. an interval view). */
+  disableRangeSelect?: boolean
   /** Workload name — used for the download filename */
   name: string
   /**
@@ -79,7 +82,10 @@ export interface WorkloadLogsViewerProps {
   emptySourceAction?: ReactNode
 }
 
-export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownload, forceDark, defaultDark, autoStream = false, initialPods, initialContainer, allowAllContainers = true, emptySourceState, emptySourceAction, disableSourceControlsWithoutSource = false }: WorkloadLogsViewerProps) {
+const WORKLOAD_LINE_OPTIONS = [50, 100, 500, 1000]
+const WORKLOAD_MAX_TAIL_LINES = Math.max(...WORKLOAD_LINE_OPTIONS)
+
+export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownload, forceDark, defaultDark, autoStream = false, initialPods, initialContainer, allowAllContainers = true, emptySourceState, emptySourceAction, disableSourceControlsWithoutSource = false, disableRangeSelect = false }: WorkloadLogsViewerProps) {
   const initialSelection = (names: string[]) => {
     const wanted = names.filter((n) => initialPods?.includes(n))
     return new Set(wanted.length > 0 ? wanted : names)
@@ -109,15 +115,30 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
   const [logRange, setLogRange] = useState('100')
   const { showError, showSuccess } = useToast()
 
-  const { tailLines, sinceSeconds } = parseLogRange(logRange)
+  const { tailLines, sinceSeconds } = parseLogRange(logRange, WORKLOAD_MAX_TAIL_LINES)
   const { entries, isFollowing, pendingLineCount, retainedLineCount, missingLineCount, getRetainedEntries, setFollowing, append, set, clear } = useLogBuffer()
   const { isStreaming, streamError, connecting, startStreaming, stopStreaming } = useLogStream()
+  const {
+    notice: rangeCapNotice,
+    reset: resetRangeCap,
+    startLive: startLiveRangeCap,
+    markConnected: markRangeCapConnected,
+    recordLiveLine: recordRangeCapLine,
+    checkSnapshot: checkSnapshotRangeCap,
+  } = useTimeRangeCap(WORKLOAD_MAX_TAIL_LINES, true)
 
   const willAutoStream = autoStream && !!createStream
   const sourceUnavailable = disableSourceControlsWithoutSource && pods.length === 0
   // null sentinel so the initial selectedContainer ('' = all) still arms once.
   const autoStartedForRef = useRef<string | null>(null)
   const userStoppedRef = useRef(false)
+  const logRangeRef = useRef(logRange)
+  logRangeRef.current = logRange
+  const streamOpenRef = useRef(false)
+  const stopStream = useCallback(() => {
+    streamOpenRef.current = false
+    stopStreaming()
+  }, [stopStreaming])
 
   // Map pod.name → index. Color classes are resolved at render time from the
   // current palette (see LogCore / pod-filter dropdown below) so toggling
@@ -169,6 +190,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
       resultPods.forEach((pod, i) => indexByPod.set(pod.name, i))
 
       setOutputKeys(new Set(resultLogs.map(log => podContainerKey(log.pod, log.container))))
+      checkSnapshotRangeCap(!disableRangeSelect && sinceSeconds !== undefined, resultLogs)
       set(resultLogs.map(log => ({
         containerRole: containerRole(resultPods, log.pod, log.container),
         timestamp: log.timestamp,
@@ -185,46 +207,52 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
     } finally {
       if (!controller.signal.aborted) setIsLoading(false)
     }
-  }, [fetchAll, selectedContainer, tailLines, sinceSeconds, set])
+  }, [fetchAll, selectedContainer, tailLines, sinceSeconds, set, disableRangeSelect, checkSnapshotRangeCap])
 
-  // When auto-streaming the stream supplies the initial tail, so the static
-  // snapshot fetch is skipped to avoid a redundant request and a flash of
-  // snapshot content before the stream takes over. If the user has Stopped we
-  // won't auto-start, so fall back to the snapshot — otherwise a container
-  // switch would keep showing the previous selection's lines.
-  useEffect(() => {
-    if (!willAutoStream || userStoppedRef.current) loadLogs()
-  }, [loadLogs, willAutoStream])
-  useEffect(() => { stopStreaming() }, [selectedContainer, stopStreaming])
+  useEffect(() => { stopStream() }, [selectedContainer, stopStream])
   useEffect(() => () => { fetchController.current?.abort() }, [])
 
   // If auto-stream turns off while a stream is open, stop following so live
   // appends don't race the snapshot.
   const prevWillAutoStreamRef = useRef(willAutoStream)
   useEffect(() => {
-    if (prevWillAutoStreamRef.current && !willAutoStream && isStreaming) stopStreaming()
+    if (prevWillAutoStreamRef.current && !willAutoStream && streamOpenRef.current) stopStream()
     prevWillAutoStreamRef.current = willAutoStream
-  }, [willAutoStream, isStreaming, stopStreaming])
+  }, [willAutoStream, stopStream])
 
-  const handleStartStreaming = useCallback(() => {
+  // When auto-streaming the stream supplies the initial tail, so the static
+  // snapshot fetch is skipped to avoid a redundant request and a flash of
+  // snapshot content before the stream takes over. If the user has Stopped or
+  // the stream ended by itself, fall back to a snapshot.
+  useEffect(() => {
+    const willAutoStartCurrent = willAutoStream && !userStoppedRef.current && autoStartedForRef.current !== selectedContainer
+    if (!streamOpenRef.current && !willAutoStartCurrent) loadLogs()
+  }, [loadLogs, willAutoStream, selectedContainer])
+
+  const openStream = useCallback((range: string) => {
     if (!createStream) return
+    const { tailLines: streamTailLines, sinceSeconds: streamSinceSeconds } = parseLogRange(range, WORKLOAD_MAX_TAIL_LINES)
     // The stream replays the last N lines per pod (TailLines + Follow); clear
     // first so they don't duplicate lines already in the buffer (the snapshot on
     // the manual path, or an earlier stream on restart).
     fetchController.current?.abort()
+    streamOpenRef.current = true
     setIsLoading(false)
     setNotice('')
     setCapturedAt('')
     setFetchError(null)
     clear()
+    startLiveRangeCap(!disableRangeSelect && streamSinceSeconds !== undefined)
     startStreaming(
-      () => createStream({ container: selectedContainer || undefined, tailLines: 50, sinceSeconds }),
+      () => createStream({ container: selectedContainer || undefined, tailLines: streamTailLines, sinceSeconds: streamSinceSeconds }),
       {
         onConnected: (data: any) => {
+          markRangeCapConnected()
           if (data?.pods) {
             const nextPods = data.pods as WorkloadPodInfo[]
             podColorIndexRef.current = new Map(nextPods.map((pod, i) => [pod.name, i]))
             podsRef.current = nextPods
+            previousSnapshotPods.current = nextPods.map(p => p.name)
             setPods(nextPods)
             setOutputKeys(new Set())
             setEmptyMessage(data.emptyMessage || null)
@@ -236,12 +264,14 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
         },
         onLog: (data: any) => {
           if (data?.pod && data.content !== undefined) {
-            recordOutput(data.pod, data.container || '')
+            const container = data.container || ''
+            recordOutput(data.pod, container)
+            recordRangeCapLine(data.pod, container)
             append({
-              containerRole: containerRole(podsRef.current, data.pod, data.container || ''),
+              containerRole: containerRole(podsRef.current, data.pod, container),
               timestamp: data.timestamp || '',
               content: data.content || '',
-              container: data.container || '',
+              container,
               pod: data.pod || '',
               sourceLabel: data.sourceLabel,
               podColorIndex: podColorIndexRef.current.get(data.pod || ''),
@@ -255,6 +285,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
             setOutputKeys(prev => withoutPods(prev, added))
             const known = new Set(podsRef.current.map(p => p.name))
             podsRef.current = [...podsRef.current, ...newPods.filter(p => !known.has(p.name))]
+            previousSnapshotPods.current = podsRef.current.map(p => p.name)
             setPods(prev => {
               const existing = new Set(prev.map(p => p.name))
               const toAdd = newPods.filter(p => !existing.has(p.name))
@@ -289,6 +320,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
           if (data?.pod) {
             const removedName = data.pod as string
             podsRef.current = podsRef.current.filter(p => p.name !== removedName)
+            previousSnapshotPods.current = podsRef.current.map(p => p.name)
             setOutputKeys(prev => withoutPods(prev, new Set([removedName])))
             setPods(prev => prev.filter(p => p.name !== removedName))
             // Don't remove from selectedPods — keep old log entries visible
@@ -299,7 +331,11 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
           const notice = typeof data === 'object' && data !== null && 'notice' in data ? data.notice : ''
           setNotice(typeof notice === 'string' ? notice : '')
         },
+        onError: () => {
+          streamOpenRef.current = false
+        },
         onEnd: (data: any) => {
+          streamOpenRef.current = false
           // The connection closed: keep the lines, the Pods and the notice that
           // says why the stream stopped.
           if (data?.reason === 'connection_closed') return
@@ -313,24 +349,45 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
       },
       'Workload log stream connection failed',
     )
-  }, [createStream, startStreaming, selectedContainer, sinceSeconds, append, clear, recordOutput])
+  }, [createStream, startStreaming, selectedContainer, append, clear, recordOutput, disableRangeSelect, startLiveRangeCap, markRangeCapConnected, recordRangeCapLine])
+
+  const openStreamRef = useRef(openStream)
+  openStreamRef.current = openStream
+
+  const handleStartStreaming = useCallback(() => {
+    openStream(logRangeRef.current)
+  }, [openStream])
+
+  const handleRangeChange = useCallback((nextRange: string) => {
+    if (nextRange === logRange) return
+    setLogRange(nextRange)
+    if (streamOpenRef.current) {
+      openStream(nextRange)
+    }
+  }, [logRange, openStream])
 
   const handleStopStreaming = useCallback(() => {
     userStoppedRef.current = true
-    stopStreaming()
-  }, [stopStreaming])
+    stopStream()
+  }, [stopStream])
+
+  const handleClear = useCallback(() => {
+    clear()
+    resetRangeCap()
+  }, [clear, resetRangeCap])
 
   useEffect(() => {
     if (!willAutoStream) return
     if (userStoppedRef.current) return
     if (autoStartedForRef.current === selectedContainer) return
     autoStartedForRef.current = selectedContainer
-    handleStartStreaming()
+    openStreamRef.current(logRangeRef.current)
     // Reset the arm latch on teardown so a re-run re-streams — without this,
     // React Strict Mode's mount→unmount→mount closes the stream but the latch
-    // stays set, leaving the viewer static.
-    return () => { autoStartedForRef.current = null }
-  }, [willAutoStream, selectedContainer, handleStartStreaming])
+    // stays set, leaving the viewer static. Only while a stream is open: one
+    // that ended by itself stays ended, and a range change loads a snapshot.
+    return () => { if (streamOpenRef.current) autoStartedForRef.current = null }
+  }, [willAutoStream, selectedContainer])
 
   const allContainers = useMemo(() => {
     const s = new Set<string>()
@@ -460,17 +517,18 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
 
       <LogRangeSelect
         value={logRange}
-        onChange={setLogRange}
-        lineOptions={[50, 100, 500, 1000]}
+        onChange={handleRangeChange}
+        lineOptions={WORKLOAD_LINE_OPTIONS}
         tooltip="How many logs to load per pod — by line count or time range"
         isDark={isDark}
-        disabled={isStreaming || sourceUnavailable}
-        disabledReason={sourceUnavailable ? 'No log source is available yet' : undefined}
+        disabled={sourceUnavailable || disableRangeSelect}
+        disabledReason={sourceUnavailable ? 'No log source is available yet' : disableRangeSelect ? 'The log range selector does not apply to this view' : undefined}
       />
       </fieldset>
     </>
   )
 
+  const streamBusy = isStreaming || connecting
   // While the auto-stream is opening (before it first settles), show the
   // loading state rather than the empty-logs placeholder.
   const isConnecting = willAutoStream && connecting && entries.length === 0
@@ -479,13 +537,13 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
     <div className="flex h-full min-h-0 flex-col">
     {/* One status line. A notice says what the snapshot could not show, so it
         stays marked; the capture time alone is quiet. */}
-    {(notice || initNotice || capturedAt) && (
+    {(notice || initNotice || rangeCapNotice || capturedAt) && (
       <div
         role="status"
-        className={`flex shrink-0 flex-wrap items-baseline gap-x-2 border-b border-theme-border px-3 py-1 text-xs ${notice || initNotice ? 'bg-theme-elevated text-theme-text-secondary' : 'text-theme-text-tertiary'}`}
+        className={`flex shrink-0 flex-wrap items-baseline gap-x-2 border-b border-theme-border px-3 py-1 text-xs ${notice || initNotice || rangeCapNotice ? 'bg-theme-elevated text-theme-text-secondary' : 'text-theme-text-tertiary'}`}
       >
         {capturedAt && <span className="whitespace-nowrap">Snapshot {new Date(capturedAt).toLocaleTimeString()}</span>}
-        {[initNotice, notice].filter(Boolean).map((text, index) => (
+        {[initNotice, notice, rangeCapNotice].filter((text): text is string => Boolean(text)).map((text, index) => (
           <span key={text} className="inline-flex min-w-0 items-baseline gap-2">
             {(capturedAt || index > 0) && <span aria-hidden>·</span>}
             <span className="inline-flex min-w-0 items-baseline gap-1.5">
@@ -512,13 +570,13 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
       getRetainedEntries={getRetainedEntries}
       allEntries={entries}
       isLoading={isLoading || isConnecting}
-      isStreaming={isStreaming}
+      isStreaming={streamBusy}
       onStartStream={createStream ? handleStartStreaming : undefined}
       sourceUnavailable={sourceUnavailable}
       onStopStream={handleStopStreaming}
       onRefresh={loadLogs}
       onDownload={downloadLogs}
-      onClear={clear}
+      onClear={handleClear}
       toolbarExtra={renderToolbarExtra}
       showPodName={showPodName}
       showContainerName={showContainerName}
