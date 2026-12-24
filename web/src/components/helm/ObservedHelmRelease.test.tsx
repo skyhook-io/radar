@@ -233,6 +233,12 @@ describe('ObservedHelmNotice', () => {
     expect(text).not.toContain('get and list access')
   })
 
+  it('keeps separate guidance when both protection and Kubernetes access limit the list', () => {
+    const text = mount(<ObservedHelmNotice inventory={{ ...denied([]), storageProtectedNamespace: 'team-a' }} />).textContent
+    expect(text).toContain('Radar protects its own namespace, team-a')
+    expect(text).toContain('In the other namespaces, Helm needs get and list access')
+  })
+
   it('counts namespaces it cannot name', () => {
     const text = mount(<ObservedHelmNotice inventory={{ ...denied([]), storageDenied: { count: 80 } }} />).textContent
     expect(text).toContain('in 80 namespaces')

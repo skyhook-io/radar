@@ -119,14 +119,15 @@ export function ObservedHelmNotice({ inventory }: { inventory: HelmInventory }) 
         </p>
       )}
       {coverage && <p className="mt-1">{coverage}</p>}
-      {inventory.storageProtectedNamespace ? (
+      {inventory.storageProtectedNamespace && (
         <p className="mt-2">
           Radar protects its own namespace, <Code>{inventory.storageProtectedNamespace}</Code>. Even owners need to use Helm outside
           Radar to inspect release records there.
         </p>
-      ) : !notCollected && (
+      )}
+      {!notCollected && (!inventory.storageProtectedNamespace || (inventory.storageDenied?.count ?? 0) > 1) && (
         <p className="mt-2">
-          If Kubernetes denied the read, Helm needs get and list access to Secrets in the storage namespace. That opens every Secret there
+          {inventory.storageProtectedNamespace ? 'In the other namespaces' : 'If Kubernetes denied the read'}, Helm needs get and list access to Secrets in the storage namespace. That opens every Secret there
           to whoever holds it. Without sign-in, that includes everyone who can open Radar.
         </p>
       )}

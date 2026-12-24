@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -77,6 +78,14 @@ func TestListReleasesRecordingAccessKeepsOtherFailures(t *testing.T) {
 
 func scopeSeeing(namespaces []string, requested []string) *ObjectScope {
 	return &ObjectScope{Access: search.ScanAccess{Selection: readscope.Selection{Namespaces: namespaces}}, Requested: requested}
+}
+
+func TestMixedHelmStorageDenials(t *testing.T) {
+	inventory := ReleaseInventory{StorageDenied: namesOrNil([]string{"radar", "app"}), StorageProtectedNamespace: "radar"}
+	summary := inventory.Summary()
+	if !strings.Contains(summary, "Radar protects its own namespace") || !strings.Contains(summary, "In the other namespaces") {
+		t.Fatalf("mixed denial guidance: %s", summary)
+	}
 }
 
 func TestUnreadStorage(t *testing.T) {

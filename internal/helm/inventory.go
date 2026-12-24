@@ -159,6 +159,9 @@ func (i *ReleaseInventory) Summary() string {
 	access := " If Kubernetes denied the read, Helm's records need get and list on Secrets for the reading identity, which exposes every Secret in those namespaces."
 	if ns := i.StorageProtectedNamespace; ns != "" {
 		access = fmt.Sprintf(" Radar protects its own namespace %q. Kubernetes grants cannot override this restriction.", ns)
+		if i.StorageDenied != nil && i.StorageDenied.Count > 1 {
+			access += " In the other namespaces, reading Helm records needs get and list on Secrets, which exposes every Secret there."
+		}
 	}
 	if i.StorageNotCollected {
 		unreadWhy = k8s.SecretCollectionDisabledMessage + ", so Helm's release Secrets aren't read"

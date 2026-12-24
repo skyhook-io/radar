@@ -23,6 +23,8 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
@@ -118,6 +120,46 @@ func nodeUnschedulable(t *testing.T, client *fake.Clientset) bool {
 		t.Fatal(err)
 	}
 	return node.Spec.Unschedulable
+}
+
+func TestNodeDrainProtectionBeforeCordon(t *testing.T) {
+	client, evicted := newDrainTestClient(t)
+	prev, err := previewDrain(t, client, "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.SetTestProtectedNamespace("https://cluster", "shop"))
+	ctx := auth.ContextWithUser(t.Context(), &auth.User{Username: "owner", Groups: []string{"radar:owner"}})
+	eng, def := drainDef(t)
+	call := ActionCall{TypedClient: client}
+	target := pkgactions.TargetRef{Name: "worker-1"}
+	_, previewErr := eng.Preview(ctx, def, call, pkgactions.PreviewRequest{Target: target, Parameters: json.RawMessage("{}")})
+	_, _, _, executeErr := eng.Execute(ctx, def, call, pkgactions.ExecuteRequest{
+		Target: target, Parameters: json.RawMessage("{}"), ExecutionID: "drain-1", FromPreview: &prev.FromPreview,
+	})
+	for _, failure := range []*Error{previewErr, executeErr} {
+		if failure == nil || failure.Code != pkgactions.ErrCodeForbidden || failure.Dispatch != pkgactions.DispatchNotDispatched || !strings.Contains(failure.Message, "shop/web-1") {
+			t.Fatalf("expected protected eviction refusal, got %+v", failure)
+		}
+	}
+	if _, err := k8s.DrainNodeWithClient(ctx, "worker-1", k8s.DrainOptions{}, client); !apierrors.IsForbidden(err) {
+		t.Fatalf("direct drain = %v, want forbidden", err)
+	}
+	if nodeUnschedulable(t, client) || len(*evicted) != 0 {
+		t.Fatalf("drain changed the node or evicted pods: %v", *evicted)
+	}
+}
+
+func TestNodeDrainProtectionIgnoresSkippedPods(t *testing.T) {
+	client, _ := newDrainTestClient(t)
+	t.Cleanup(k8s.SetTestProtectedNamespace("https://cluster", "kube-system"))
+	ctx := auth.ContextWithUser(t.Context(), &auth.User{Username: "owner"})
+	eng, def := drainDef(t)
+	if _, err := eng.Preview(ctx, def, ActionCall{TypedClient: client}, pkgactions.PreviewRequest{
+		Target: pkgactions.TargetRef{Name: "worker-1"}, Parameters: json.RawMessage("{}"),
+	}); err != nil {
+		t.Fatalf("a skipped DaemonSet pod must not block drain: %v", err)
+	}
 }
 
 func TestNodeDrainPreviewIsTheDrainPlan(t *testing.T) {
