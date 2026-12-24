@@ -139,7 +139,9 @@ var ceilingCredentialGroupKinds = map[string][]string{
 	"api.kagent.dev":                 {"agents", "agenttemplates", "modelproviderconfigs", "egresspolicies"},
 	"aquasecurity.github.io":         {"vulnerabilityreports", "clustervulnerabilityreports", "configauditreports", "clusterconfigauditreports", "rbacassessmentreports", "clusterrbacassessmentreports", "infraassessmentreports", "clusterinfraassessmentreports", "sbomreports", "clustersbomreports", "clustercompliancereports"},
 	"clickhouse.altinity.com":        {"clickhousebackups", "clickhousebackupschedules", "clickhouserestores"},
+	"config.projectsveltos.io":       {"clusterprofiles", "profiles", "clustersummaries"},
 	"generators.external-secrets.io": {"acraccesstokens", "beyondtrustworkloadcredentialsdynamicsecrets", "cloudsmithaccesstokens", "ecrauthorizationtokens", "gcraccesstokens", "githubaccesstokens", "gitlabdeploytokens", "grafanas", "mfas", "passwords", "quayaccesstokens", "sshkeys", "stssessiontokens", "uuids", "vaultdynamicsecrets"},
+	"lib.projectsveltos.io":          {"sveltosclusters", "sets", "clustersets"},
 	"logging.banzaicloud.io":         {"loggings", "flows", "clusterflows", "syslogngflows", "syslogngclusterflows", "fluentbitagents", "fluentdconfigs", "syslogngconfigs", "axosyslogs", "loggingroutes"},
 	"metallb.io":                     {"ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates"},
 }

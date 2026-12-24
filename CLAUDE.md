@@ -127,6 +127,7 @@ After `make <name>-demo`, run `kubectl config use-context kind-radar-<name>-demo
 | Cilium | `make cilium-demo` | `internal/traffic/hubble.go` — every Hubble connection lane. Modes `tls` / `netpol` / `install-radar` |
 | Kubecost | `make kubecost-demo` | Kubecost 3 current costs — real allocation/assets, local port-forward and in-cluster Service DNS. Modes `query` / `install-radar` / `radar-smoke` |
 | Calico | `make calico-demo` | Calico surfaces — both API groups, staged policies, tiers |
+| Sveltos | `make sveltos-demo` | Flux applies profiles on a kind management cluster. Sveltos deploys to two spokes. Use context `kind-radar-sveltos-mgmt` |
 | Crossplane | `make crossplane-demo` | Crossplane renderers and spec-shape dispatch |
 | Rollouts | `make rollouts-demo` | Argo Rollouts progression. `-roll` advances a rollout |
 | GPU ecosystem | `make gpu-ecosystem-demo` | All 37 curated GPU, batch, distributed-training, and inference resource identities. `install-radar` verifies default chart RBAC and group-aware discovery |

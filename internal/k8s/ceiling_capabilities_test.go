@@ -231,6 +231,7 @@ func TestCeilingNeedFor(t *testing.T) {
 		{"kagent model config read", authv1.ResourceAttributes{Verb: "get", Group: "api.kagent.dev", Resource: "modelconfigs", Namespace: "kagent"}, "secrets in kagent", true},
 		{"logging output yaml apply", authv1.ResourceAttributes{Verb: "update", Group: "logging.banzaicloud.io", Resource: "outputs", Namespace: "logging"}, "edit and secrets in logging", true},
 		{"exposed secret report read", authv1.ResourceAttributes{Verb: "get", Group: "aquasecurity.github.io", Resource: "exposedsecretreports", Namespace: "shop"}, "secrets in shop", true},
+		{"Sveltos report read", authv1.ResourceAttributes{Verb: "get", Group: "config.projectsveltos.io", Resource: "clusterreports", Namespace: "fleet"}, "secrets in fleet", true},
 		{"cluster-scoped credential kind read", authv1.ResourceAttributes{Verb: "get", Group: "generators.external-secrets.io", Resource: "clustergenerators", Name: "g"}, "", false},
 		{"BGP peer list across namespaces", authv1.ResourceAttributes{Verb: "list", Group: "metallb.io", Resource: "bgppeers"}, "", false},
 		{"cluster-scoped credential kind write", authv1.ResourceAttributes{Verb: "patch", Group: "generators.external-secrets.io", Resource: "clustergenerators"}, "", false},

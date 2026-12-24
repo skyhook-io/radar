@@ -36,6 +36,11 @@ writes, or wildcard groups/resources. Existing role grants are not changed.
 Trivy RBAC assessment reports remain readable as derived findings; this does not
 grant access to the underlying Role or ClusterRole objects.
 
+By default, the viewer, member and owner roles can read Sveltos ClusterProfiles and
+ClusterSets cluster-wide, and Profiles, ClusterSummaries, SveltosClusters and Sets in every namespace.
+This includes inline Helm values and the profile spec copied into ClusterSummaries.
+Set `rbac.crdGroups.sveltos=false` to exclude these grants when `rbac.crdGroups.all=false`.
+
 ## Intentional exceptions
 
 Withholding a kind leaves it out of the user's own Kubernetes grants. It does not
@@ -45,6 +50,7 @@ can see its namespace, apart from the few kinds Radar checks exactly, as
 
 | Resources withheld by this add-on | Why / effect |
 |---|---|
+| Sveltos ClusterReports, ClusterConfigurations, ConfigurationBundles, HealthCheckReports and EventReports | These can expose Secret data or other teams’ deployments. Radar checks permission on each kind. |
 | Kubernetes PodTemplate | Pod templates can contain inline container credentials. Relationship collection adds no caller grants, and native visibility adds no default caller grant. |
 | Kubernetes VolumeAttachment | `status.attachmentMetadata` holds whatever the storage driver returns, and some drivers return a connection password. Radar in the cluster hides those values, but a grant would also let the caller read them with `kubectl`. Radar checks this kind exactly, so withholding it also hides it inside Radar. |
 | Knative JobSink | Newly collected relationship dependency; no default caller grant pending review of inline Job configuration. |

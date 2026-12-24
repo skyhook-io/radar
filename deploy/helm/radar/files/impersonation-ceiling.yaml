@@ -551,6 +551,7 @@ collections:
   sealedSecrets: ["bitnami.com"]
   secretsStoreCsi: ["secrets-store.csi.x-k8s.io"]
   strimzi: ["strimzi.io", "kafka.strimzi.io", "core.strimzi.io"]
+  sveltos: ["config.projectsveltos.io", "lib.projectsveltos.io"]
   systemUpgrade: ["upgrade.cattle.io"]
   tekton: ["tekton.dev"]
   traefik: ["traefik.io", "traefik.containo.us"]
@@ -583,9 +584,15 @@ credentialKinds:
   clickhouse.altinity.com:
     credential: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"]
     other: ["clickhousebackups", "clickhousebackupschedules", "clickhouserestores"]
+  config.projectsveltos.io:
+    credential: ["clusterreports", "clusterconfigurations"]
+    other: ["clusterprofiles", "profiles", "clustersummaries"]
   generators.external-secrets.io:
     credential: ["fakes", "generatorstates", "clustergenerators", "webhooks"]
     other: ["acraccesstokens", "beyondtrustworkloadcredentialsdynamicsecrets", "cloudsmithaccesstokens", "ecrauthorizationtokens", "gcraccesstokens", "githubaccesstokens", "gitlabdeploytokens", "grafanas", "mfas", "passwords", "quayaccesstokens", "sshkeys", "stssessiontokens", "uuids", "vaultdynamicsecrets"]
+  lib.projectsveltos.io:
+    credential: ["configurationbundles", "healthcheckreports", "eventreports"]
+    other: ["sveltosclusters", "sets", "clustersets"]
   logging.banzaicloud.io:
     credential: ["outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"]
     other: ["loggings", "flows", "clusterflows", "syslogngflows", "syslogngclusterflows", "fluentbitagents", "fluentdconfigs", "syslogngconfigs", "axosyslogs", "loggingroutes"]
