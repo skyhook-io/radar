@@ -63,7 +63,7 @@ export function CNPGClusterLogs({ namespace, name }: { namespace: string; name: 
     (params: WorkloadLogsFetchParams) =>
       since && until
         ? guard(() => fetchJSON<WorkloadLogsResult>(`${logsPath(namespace, name)}${intervalQuery(params, since, until)}`, { signal: params.signal }))
-        : fetchJSON<WorkloadLogsResult>(`${logsPath(namespace, name)}${query(params, undefined, allContainersSupported)}`, { signal: params.signal }),
+        : fetchJSON<WorkloadLogsResult>(`${logsPath(namespace, name)}${query(params.sinceSeconds ? { ...params, tailLines: undefined } : params, undefined, allContainersSupported)}`, { signal: params.signal }),
     [guard, namespace, name, since, until, allContainersSupported],
   )
   const stream = useCallback(
@@ -95,10 +95,11 @@ export function CNPGClusterLogs({ namespace, name }: { namespace: string; name: 
       )}
       <div className="min-h-0 flex-1">
         <WorkloadLogsViewer
-          key={`${pod ?? ''}|${container ?? ''}|${since ?? ''}|${until ?? ''}|${allContainersSupported}`}
+          key={`${namespace}|${name}|${pod ?? ''}|${container ?? ''}|${since ?? ''}|${until ?? ''}|${allContainersSupported}`}
           name={name}
           allowAllContainers={allContainersSupported}
           disableSourceControlsWithoutSource
+          disableRangeSelect={Boolean(interval)}
           emptySourceState={<div className="space-y-2 text-sm text-theme-text-secondary">
             <p>No instance log source yet. {row?.hibernated ? 'The Cluster is hibernated.' : problem?.title}</p>
             <button type="button" className="text-accent-text hover:underline" onClick={() => navigate(inPlace ?? overviewPath, { replace: !!inPlace, state: location.state })}>{problem ? 'See Overview’s problem →' : 'Open Overview →'}</button>

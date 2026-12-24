@@ -349,9 +349,10 @@ export function parseLogLine(line: string): { timestamp: string; content: string
 /**
  * Parse a log range string (e.g. "500" or "since:300") into tailLines/sinceSeconds params.
  */
-export function parseLogRange(logRange: string): { tailLines?: number; sinceSeconds?: number } {
+export function parseLogRange(logRange: string, timeRangeMaxLines?: number): { tailLines?: number; sinceSeconds?: number } {
   if (logRange.startsWith('since:')) {
-    return { sinceSeconds: Number(logRange.slice(6)) }
+    const sinceSeconds = Number(logRange.slice(6))
+    return timeRangeMaxLines !== undefined ? { sinceSeconds, tailLines: timeRangeMaxLines } : { sinceSeconds }
   }
   return { tailLines: Number(logRange) }
 }
