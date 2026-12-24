@@ -65,7 +65,7 @@ func TestFindPodForServiceScheme(t *testing.T) {
 func TestValidatePodPortScheme(t *testing.T) {
 	pod := backendPod("db", true, false)
 	pod.Spec.Containers[0].Ports = []corev1.ContainerPort{{Name: "postgresql", ContainerPort: 5432}}
-	got, err := validatePodPort(context.Background(), fake.NewClientset(pod), "shop", "db", 5432)
+	got, _, err := validatePodPort(context.Background(), fake.NewClientset(pod), "shop", "db", 5432)
 	if err != nil || got != "tcp" {
 		t.Fatalf("got %q, %v, want tcp", got, err)
 	}

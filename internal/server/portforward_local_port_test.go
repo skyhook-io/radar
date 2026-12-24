@@ -84,7 +84,15 @@ func TestFindLocalPortFallsBackWhenAnotherLocalAddressHoldsThePort(t *testing.T)
 	}
 }
 
-func TestAutoLocalPortSkipsAPortAStartingForwardHolds(t *testing.T) {
+func TestAutoLocalPortSkipsAPortAnUnboundForwardHolds(t *testing.T) {
+	// Neither has the port bound: one still sets up its Kubernetes connection,
+	// the other has closed its listener and binds the same port again.
+	for _, status := range []string{"starting", "reconnecting"} {
+		t.Run(status, func(t *testing.T) { testAutoLocalPortSkipsAHeldPort(t, status) })
+	}
+}
+
+func testAutoLocalPortSkipsAHeldPort(t *testing.T, status string) {
 	reserved, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("reserve a free port: %v", err)
@@ -92,10 +100,8 @@ func TestAutoLocalPortSkipsAPortAStartingForwardHolds(t *testing.T) {
 	port := reserved.Addr().(*net.TCPAddr).Port
 	_ = reserved.Close()
 
-	// The first forward has chosen port but not bound it yet: its Kubernetes
-	// connection is still being set up.
 	m := &PortForwardManager{sessions: map[string]*PortForwardSession{
-		"pf-1": {ID: "pf-1", LocalPort: port, Status: "starting"},
+		"pf-1": {ID: "pf-1", LocalPort: port, Status: status},
 	}}
 
 	got, err := m.autoLocalPort(port, "127.0.0.1")
@@ -103,7 +109,7 @@ func TestAutoLocalPortSkipsAPortAStartingForwardHolds(t *testing.T) {
 		t.Fatalf("autoLocalPort(%d): %v", port, err)
 	}
 	if got == port {
-		t.Fatalf("autoLocalPort(%d) returned the port a starting forward holds", port)
+		t.Fatalf("autoLocalPort(%d) returned the port a %s forward holds", port, status)
 	}
 
 	m.sessions["pf-1"].Status = "stopped"
