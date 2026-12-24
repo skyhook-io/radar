@@ -32,12 +32,17 @@ import (
 	"github.com/skyhook-io/radar/internal/vulnerabilities"
 	"github.com/skyhook-io/radar/internal/vulnintel"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/prom"
 	"golang.org/x/net/http/httpguts"
 	authv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/metadata"
 	_ "k8s.io/client-go/plugin/pkg/client/auth" // Register all auth provider plugins (OIDC, GCP, Azure, etc.)
+	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 )
 
@@ -714,15 +719,12 @@ func main() {
 					return nil
 				},
 				InsecureSkipVerify: *cloudInsecureSkipVerify,
-				// Ask the apiserver whether this ServiceAccount may actually
-				// patch its own Deployment. Env presence is NOT the signal:
-				// identity ships on every install for read-only
-				// self-description, and a chart-set marker would go stale on
-				// exactly the path that matters — Hub's self-upgrade patches
-				// only the image, leaving an older pod template in place.
-				SelfUpgradeAvailable: func() bool { return canSelfUpgrade(rootCtx, k8s.GetClient(), namespace, deploymentName) },
-				Handler:              srv.Handler(),
-				OnMetricsSource:      func(d cloud.MetricsSourceDecision) { app.ApplyHubMetricsSource(cfg.IntegrationRuntime, d) },
+				SelfUpgradeAvailable: func() bool {
+					c := tunnelConn()
+					return canSelfUpgrade(rootCtx, c.ClientInterface(), c.Config(), namespace, deploymentName)
+				},
+				Handler:         srv.Handler(),
+				OnMetricsSource: func(d cloud.MetricsSourceDecision) { app.ApplyHubMetricsSource(cfg.IntegrationRuntime, d) },
 				OnCustomRelations: func(r cloud.CustomRelationsResponse) {
 					_ = customrelations.Default.SetHub(r.Revision, r.YAML)
 				},
@@ -973,51 +975,48 @@ func (h *headerFromEnvFlag) Set(raw string) error {
 	return nil
 }
 
-// canSelfUpgrade reports whether Radar's ServiceAccount may patch its own
-// Deployment, which is what rbac.selfUpgrade's Role grants. Advertising this
-// to Hub from anything other than the apiserver's own answer produces an
-// upgrade button that 403s: a chart-set env marker is invisible to an
-// image-only self-upgrade, and identity env vars ship unconditionally.
-// With --disable-self-upgrade it is off whatever RBAC allows, and with
-// --secret-access=none the upgrade can't read the Helm release manifest out of
-// its storage Secrets. Skip the probes too when no upgrade can be offered
-// from this build.
-func canSelfUpgrade(ctx context.Context, client kubernetes.Interface, namespace, deploymentName string) bool {
+// A chart flag can go stale after an image-only upgrade. Probe the actual
+// reads and check patch permission on the named Deployment (resourceNames).
+func canSelfUpgrade(ctx context.Context, client kubernetes.Interface, cfg *rest.Config, namespace, deploymentName string) bool {
 	if k8s.ForceDisableSelfUpgrade || k8s.ForceDisableSecretCollection || !versionpkg.CanSelfUpgradeFrom(versionpkg.Current) {
 		return false
 	}
-	if namespace == "" || deploymentName == "" {
-		return false
-	}
-	if client == nil {
+	if namespace == "" || deploymentName == "" || client == nil || cfg == nil {
 		return false
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	// Every operation the endpoint performs, not just the mutation: it gets the
-	// Deployment, reads the Helm release manifest out of the storage Secrets,
-	// then patches. A stock chart grants these together, but a BYO-RBAC install
-	// can pass a patch-only probe and still fail mid-upgrade.
-	//
-	// The Deployment reviews MUST name it: rbac.selfUpgrade's Role is scoped
-	// with resourceNames, so an unnamed "can I patch deployments here" review
-	// answers no even where self-upgrade is correctly enabled.
-	for _, probe := range []authv1.ResourceAttributes{
-		{Namespace: namespace, Group: "apps", Resource: "deployments", Name: deploymentName, Verb: "get"},
-		{Namespace: namespace, Group: "apps", Resource: "deployments", Name: deploymentName, Verb: "patch"},
-		{Namespace: namespace, Resource: "secrets", Verb: "list"},
-	} {
-		review := &authv1.SelfSubjectAccessReview{
-			Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &probe},
-		}
-		result, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(probeCtx, review, metav1.CreateOptions{})
-		if err != nil {
-			log.Printf("[cloud] self-upgrade capability probe failed, advertising unavailable: %v", err)
-			return false
-		}
-		if !result.Status.Allowed {
-			return false
-		}
+	review := &authv1.SelfSubjectAccessReview{
+		Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authv1.ResourceAttributes{
+			Namespace: namespace, Group: "apps", Resource: "deployments", Name: deploymentName, Verb: "patch",
+		}},
 	}
-	return true
+	result, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(probeCtx, review, metav1.CreateOptions{})
+	if err != nil {
+		log.Printf("[cloud] self-upgrade capability probe failed, advertising unavailable: %v", err)
+		return false
+	}
+	if !result.Status.Allowed {
+		return false
+	}
+	deploy, err := client.AppsV1().Deployments(namespace).Get(probeCtx, deploymentName, metav1.GetOptions{})
+	if err != nil {
+		return false
+	}
+	release, err := server.SelfUpgradeRelease(deploy)
+	if err != nil {
+		return false
+	}
+	// Avoid downloading the release manifest on every tunnel recheck.
+	meta, err := metadata.NewForConfig(cfg)
+	if err != nil {
+		return false
+	}
+	secrets := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	list, err := meta.Resource(secrets).Namespace(namespace).List(probeCtx, metav1.ListOptions{
+		LabelSelector: labels.Set{"owner": "helm", "name": release}.String(),
+		FieldSelector: "type=" + string(k8score.HelmReleaseSecretType),
+		Limit:         1,
+	})
+	return err == nil && len(list.Items) > 0
 }

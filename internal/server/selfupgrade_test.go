@@ -9,9 +9,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -331,7 +333,8 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 	}
 	secret := helmReleaseSecretFixture(base64.StdEncoding.EncodeToString(payload))
 	var desired, patched atomic.Value
-	var gets atomic.Int32
+	var gets, releaseStatus atomic.Int32
+	var flux atomic.Bool
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
@@ -343,6 +346,10 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 			if err := json.Unmarshal([]byte(manifest), &live); err != nil {
 				t.Error(err)
 				return
+			}
+			live.Annotations = map[string]string{"meta.helm.sh/release-name": "web", "meta.helm.sh/release-namespace": "default"}
+			if flux.Load() {
+				live.Labels = map[string]string{"helm.toolkit.fluxcd.io/name": "web", "helm.toolkit.fluxcd.io/namespace": "flux-system"}
 			}
 			live.ResourceVersion = "52"
 			live.Generation = 2
@@ -357,6 +364,25 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 			live.Spec.Template.Spec.Containers[0].Image = "mirror:5000/radar" + ref
 			_ = json.NewEncoder(w).Encode(live)
 		case "GET /api/v1/namespaces/default/secrets":
+			if flux.Load() {
+				t.Error("read release storage for a Flux-managed Deployment")
+			}
+			switch status := releaseStatus.Load(); status {
+			case http.StatusOK:
+				_ = json.NewEncoder(w).Encode(corev1.SecretList{Items: []corev1.Secret{}})
+				return
+			case http.StatusForbidden, http.StatusInternalServerError:
+				reason := metav1.StatusReasonInternalError
+				if status == http.StatusForbidden {
+					reason = metav1.StatusReasonForbidden
+				}
+				w.WriteHeader(int(status))
+				_ = json.NewEncoder(w).Encode(metav1.Status{
+					TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
+					Status:   metav1.StatusFailure, Reason: reason, Code: status, Message: "internal storage detail",
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(corev1.SecretList{Items: []corev1.Secret{*secret}})
 		case "PATCH " + path:
 			body, _ := io.ReadAll(r.Body)
@@ -384,6 +410,13 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 	helm.ResetTestClient()
 	helm.Initialize(nil)
 	t.Cleanup(helm.ResetTestClient)
+	post := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/self-upgrade", strings.NewReader(`{"image":"ghcr.io/skyhook-io/radar:`+target+`"}`))
+		req = req.WithContext(auth.ContextWithUser(req.Context(), userWithGroups("radar:owner")))
+		rec := httptest.NewRecorder()
+		(&Server{}).handleSelfUpgrade(rec, req)
+		return rec
+	}
 	for _, tc := range []struct {
 		name, running, live, target, optIn string
 		code                               int
@@ -413,10 +446,7 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 			desired.Store(tc.live)
 			patched.Store("")
 			gets.Store(0)
-			req := httptest.NewRequest(http.MethodPost, "/api/agent/self-upgrade", strings.NewReader(`{"image":"ghcr.io/skyhook-io/radar:`+tc.target+`"}`))
-			req = req.WithContext(auth.ContextWithUser(req.Context(), userWithGroups("radar:owner")))
-			rec := httptest.NewRecorder()
-			(&Server{}).handleSelfUpgrade(rec, req)
+			rec := post(tc.target)
 			if rec.Code != tc.code || !strings.Contains(rec.Body.String(), tc.want) {
 				t.Fatalf("got %d %s, want %d %s", rec.Code, rec.Body, tc.code, tc.want)
 			}
@@ -429,6 +459,48 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 				}
 			} else if patch != "" {
 				t.Fatalf("unexpected patch: %s", patch)
+			}
+		})
+	}
+
+	t.Run("Flux took over since the last capability check", func(t *testing.T) {
+		flux.Store(true)
+		t.Cleanup(func() { flux.Store(false) })
+		version.SetCurrent("1.24.0")
+		desired.Store("1.24.0")
+		patched.Store("")
+		rec := post("1.25.0")
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "Update the version in Git") || patched.Load() != "" {
+			t.Fatalf("got %d %s, patch %v", rec.Code, rec.Body, patched.Load())
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status int32
+		want   []string
+	}{
+		{"missing release", http.StatusOK, []string{"couldn't find its Helm release", "Argo CD or helm template", "release name and namespace"}},
+		{"access denied", http.StatusForbidden, []string{"Kubernetes denied access", "ServiceAccount", "list Secrets", "helm upgrade"}},
+		{"storage failure", http.StatusInternalServerError, []string{"Helm release manifest", "logs", "Helm or GitOps"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			version.SetCurrent("1.24.0")
+			desired.Store("1.24.0")
+			patched.Store("")
+			releaseStatus.Store(tc.status)
+			rec := post("1.25.0")
+			var body struct{ Error string }
+			if rec.Code != http.StatusServiceUnavailable || json.Unmarshal(rec.Body.Bytes(), &body) != nil || patched.Load() != "" {
+				t.Fatalf("got %d %s, patch %v", rec.Code, rec.Body, patched.Load())
+			}
+			if utf8.RuneCountInString(body.Error) > 200 || strings.Contains(body.Error, "internal storage detail") {
+				t.Errorf("unexpected Hub message: %q", body.Error)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(body.Error, want) {
+					t.Errorf("message %q missing %q", body.Error, want)
+				}
 			}
 		})
 	}
