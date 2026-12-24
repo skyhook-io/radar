@@ -32,20 +32,23 @@ type GitOpsHandoffConfig struct {
 	Current             GitOpsVersionSummary
 	TargetVersion       GitOpsVersionSummary
 	EnableCloudFeatures bool
+	// DisableNamespaceProtection adds namespaceProtection.enabled: false.
+	DisableNamespaceProtection bool
 }
 
 type GitOpsHandoff struct {
-	Tool                 GitOpsTool
-	Controller           subject.Ref
-	Namespace            string
-	ReleaseName          string
-	StorageNamespace     string
-	Current              GitOpsVersionSummary
-	TargetVersion        GitOpsVersionSummary
-	ValuesFragment       string
-	SecretCommand        string
-	CloudFeaturesEnabled bool
-	Guidance             string
+	Tool                        GitOpsTool
+	Controller                  subject.Ref
+	Namespace                   string
+	ReleaseName                 string
+	StorageNamespace            string
+	Current                     GitOpsVersionSummary
+	TargetVersion               GitOpsVersionSummary
+	ValuesFragment              string
+	SecretCommand               string
+	CloudFeaturesEnabled        bool
+	NamespaceProtectionDisabled bool
+	Guidance                    string
 }
 
 // BuildGitOpsHandoff produces instructions only; it never mutates a controller,
@@ -77,7 +80,7 @@ func BuildGitOpsHandoff(cfg GitOpsHandoffConfig) (GitOpsHandoff, error) {
 		return GitOpsHandoff{}, err
 	}
 
-	values := cloudAdoptionValues(cfg.CloudURL, cfg.ClusterID, cfg.EnableCloudFeatures, true)
+	values := withNamespaceProtectionChoice(cloudAdoptionValues(cfg.CloudURL, cfg.ClusterID, cfg.EnableCloudFeatures, true), cfg.DisableNamespaceProtection)
 	// Make the selected stable chart's AppVersion authoritative, matching native
 	// Helm adoption. If this key were absent, merging into existing values would
 	// preserve an old image.tag pin.
@@ -94,16 +97,17 @@ func BuildGitOpsHandoff(cfg GitOpsHandoffConfig) (GitOpsHandoff, error) {
 	)
 
 	handoff := GitOpsHandoff{
-		Tool:                 tool,
-		Controller:           candidate.Ref,
-		Namespace:            cfg.Target.Namespace,
-		ReleaseName:          cfg.Target.ReleaseName,
-		StorageNamespace:     candidate.StorageNamespace,
-		Current:              cfg.Current,
-		TargetVersion:        cfg.TargetVersion,
-		ValuesFragment:       valuesFragment,
-		SecretCommand:        secretCommand,
-		CloudFeaturesEnabled: cfg.EnableCloudFeatures,
+		Tool:                        tool,
+		Controller:                  candidate.Ref,
+		Namespace:                   cfg.Target.Namespace,
+		ReleaseName:                 cfg.Target.ReleaseName,
+		StorageNamespace:            candidate.StorageNamespace,
+		Current:                     cfg.Current,
+		TargetVersion:               cfg.TargetVersion,
+		ValuesFragment:              valuesFragment,
+		SecretCommand:               secretCommand,
+		CloudFeaturesEnabled:        cfg.EnableCloudFeatures,
+		NamespaceProtectionDisabled: cfg.DisableNamespaceProtection,
 	}
 	handoff.Guidance = renderGitOpsGuidance(handoff)
 	return handoff, nil
@@ -198,6 +202,11 @@ func renderGitOpsGuidance(handoff GitOpsHandoff) string {
 		rbacInstruction = "This fragment explicitly enables the Cloud feature RBAC for Helm, port-forward, and metrics."
 	}
 	rbacInstruction += " With the chart's own RBAC, connecting lets Radar read Secrets, cluster-wide by default, unless rbac.secretAccess is none or manual (chart 1.23.0 and later); each person still sees only the Secrets their own access allows. Plain manifests keep the roles and bindings they commit."
+	if handoff.NamespaceProtectionDisabled {
+		rbacInstruction += " Namespace protection is turned off by this fragment."
+	} else {
+		rbacInstruction += " Connecting also turns on namespace protection unless the source sets namespaceProtection.enabled (chart 1.25.0 and later): people using Radar can't change anything or read Secrets in Radar's namespace through it."
+	}
 	rbacInstruction += " Once connected, shells run as each signed-in person: if the source sets rbac.podExec: true, set it to false to drop the chart's exec rule for Radar's ServiceAccount."
 
 	return fmt.Sprintf(`Radar GitOps handoff

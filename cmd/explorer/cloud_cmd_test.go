@@ -585,3 +585,29 @@ func TestPrintFreshInstallConflict(t *testing.T) {
 		t.Fatal("untyped error was classified as a release conflict")
 	}
 }
+
+func TestNamespaceProtectionPlan(t *testing.T) {
+	if got := namespaceProtectionPlan(true, false, "radar"); !strings.HasPrefix(got, "on. ") || !strings.Contains(got, `"radar"`) || !strings.Contains(got, "--no-namespace-protection") {
+		t.Errorf("on plan = %q", got)
+	}
+	if got := namespaceProtectionPlan(false, true, "radar"); got != "off, by --no-namespace-protection" {
+		t.Errorf("opt-out plan = %q", got)
+	}
+	if got := namespaceProtectionPlan(false, false, "radar"); got != "" {
+		t.Errorf("a chart that doesn't turn it on prints %q", got)
+	}
+}
+
+func TestGitOpsInstallPlanShowsNamespaceProtection(t *testing.T) {
+	plan := cloudInstallPlan{Namespace: "radar", Target: &cloudinstall.RadarTarget{}}
+	for disable, want := range map[bool]string{
+		false: "Namespace protection: with chart 1.25.0 and later, on unless",
+		true:  "Namespace protection: the merge fragment will turn it off",
+	} {
+		var out bytes.Buffer
+		printGitOpsInstallPlan(&out, plan, helm.PreparedChartSummary{}, false, disable)
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("disable=%v: plan missing %q:\n%s", disable, want, out.String())
+		}
+	}
+}

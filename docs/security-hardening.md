@@ -112,11 +112,15 @@ With `manual`, the chart drops the `rbac.traffic` rule (grant those two Secrets 
 
 Anyone who can run something in Radar's namespace can act as Radar's ServiceAccount. Namespace protection makes Radar refuse to change anything there for the people using it, whatever their Kubernetes role allows.
 
+With Radar Cloud it is on by default from chart 1.25.0. A cluster you connected earlier gets it with its next `helm upgrade` to that chart. Without Radar Cloud, turn it on yourself. To protect more namespaces, list them:
+
 ```yaml
 namespaceProtection:
   enabled: true
   additionalNamespaces: [kube-system]
 ```
+
+To turn it off, set `namespaceProtection.enabled: false`.
 
 People signed in to Radar then can't do these through Radar, in the namespace Radar runs in or in `additionalNamespaces`:
 
@@ -128,7 +132,9 @@ They still see workloads, logs and events in those namespaces, and everything ou
 
 It works with any sign-in: Radar Cloud, OIDC or an auth proxy. Without sign-in the chart refuses it, because everyone using Radar then acts as Radar itself and there is nobody to block. It needs Radar 1.25.0 or later.
 
-### Before you turn it on
+### Before it goes on
+
+This matters both when you turn it on yourself and before you upgrade a connected cluster to chart 1.25.0:
 
 - Check what else runs in Radar's namespace. People won't be able to change it through Radar any more. If they need to, move Radar to a namespace of its own first.
 - Make sure you can manage Radar with kubectl, `helm upgrade` or your GitOps tool. That is also how you turn protection off again.
@@ -146,7 +152,7 @@ Namespace protection doesn't change upgrades from Radar Cloud: owners can still 
 
 ### Radar reading another cluster
 
-When Radar reads another cluster through `remoteCluster.kubeconfigSecret`, set `namespaceProtection` on the install Radar runs in, and list the namespace the `rbacOnly` install uses in the other cluster:
+When Radar reads another cluster through `remoteCluster.kubeconfigSecret`, set `namespaceProtection` on the install Radar runs in, and list the namespace the `rbacOnly` install uses in the other cluster. Until you list one, it stays off, also with Radar Cloud:
 
 ```yaml
 namespaceProtection:

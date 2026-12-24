@@ -444,7 +444,7 @@ error. Radar checks its own addresses fully at startup.
 {{- /* namespaceProtection. */ -}}
 {{- $blocked := include "radar.namespaceProtection" . | fromJson -}}
 {{- if and (not $blocked.enabled) $blocked.additionalNamespaces -}}
-{{- $errs = append $errs "namespaceProtection.additionalNamespaces is set, but namespaceProtection.enabled is false, so nothing is blocked. Set namespaceProtection.enabled=true, or remove additionalNamespaces." -}}
+{{- $errs = append $errs "namespaceProtection.additionalNamespaces is set, but namespace protection is off, so nothing is blocked. Set namespaceProtection.enabled=true, or remove additionalNamespaces." -}}
 {{- end -}}
 {{- if and $blocked.enabled (not $v.rbacOnly) (dig "kubeconfigSecret" "name" "" (ternary $v.remoteCluster dict (kindIs "map" $v.remoteCluster))) (empty $blocked.additionalNamespaces) -}}
 {{- $errs = append $errs "namespaceProtection is on, but Radar reads another cluster (remoteCluster.kubeconfigSecret), so the namespace it runs in is not there to block. List the namespace Radar's RBAC is installed in on that cluster in namespaceProtection.additionalNamespaces." -}}
@@ -483,12 +483,7 @@ error. Radar checks its own addresses fully at startup.
        while this chart drops the impersonate grant: every call would 403.
        Only release-style tags are checked; others can't be compared. */ -}}
 {{- $tag := toString (dig "tag" "" (ternary $v.image dict (kindIs "map" $v.image))) -}}
-{{- /* The release the tag starts with. Every check compares against the
-       lowest prerelease of a release, so a suffix can't change the answer. */ -}}
-{{- $version := "" -}}
-{{- if regexMatch "^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)($|[-+@])" $tag -}}
-{{- $version = regexFind "^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)" $tag -}}
-{{- end -}}
+{{- $version := include "radar.imageTagVersion" . -}}
 {{- $releaseTag := ne $version "" -}}
 {{- if and $userToken (not $v.rbacOnly) $releaseTag (semverCompare "<1.18.0-0" $version) -}}
 {{- $errs = append $errs (printf "auth.kubernetesCredentials=user-token requires Radar 1.18.0 or later, but image.tag pins Radar %s. Unset image.tag to use the chart's version, or pin 1.18.0 or later." $version) -}}

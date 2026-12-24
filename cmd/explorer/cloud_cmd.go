@@ -112,6 +112,9 @@ Flags (install):
                    disableSelfUpgrade: true, rbac.secretAccess: none,
                    rbac.create: false, auth.impersonation.mode: constrained
                    or --disable-self-upgrade in extraArgs)
+  --no-namespace-protection
+                   Let people using Radar change its own namespace and read
+                   Secrets there, as far as their Kubernetes access allows
   --hub-url URL    Radar Hub API (default `+defaultHubBase+`; set for Radar Cloud Self-Managed)
   --name NAME      Cluster name shown in Radar (default: selected Kubernetes context)
   --chart-version  Stable chart target (default: latest published, including adoption)
@@ -182,6 +185,7 @@ func cloudInstall(args []string) {
 	adoptExisting := fs.Bool("adopt-existing", false, "Confirm automation may connect a detected existing installation")
 	enableCloudFeatures := fs.Bool("enable-cloud-features", false, "Enable optional Cloud feature RBAC while adopting")
 	noSelfUpgrade := fs.Bool("no-self-upgrade", false, "Disable Radar's in-app self-upgrade capability")
+	noNamespaceProtection := fs.Bool("no-namespace-protection", false, "Let people using Radar change Radar's own namespace")
 	yes := false
 	fs.BoolVar(&yes, "y", false, "Skip confirmation when using the current context")
 	fs.BoolVar(&yes, "yes", false, "Skip confirmation when using the current context")
@@ -292,19 +296,20 @@ func cloudInstall(args []string) {
 	if plan.Mode == cloudInstallGitOps {
 		gitOpsTarget, err = cloudinstall.ResolveCloudChartSummary(ctx, clients.Helm, *chartVersion)
 		if err == nil {
-			_, err = buildGitOpsHandoff(plan, gitOpsTarget, "wss://preflight.invalid/agent", "preflight-cluster-id", *enableCloudFeatures)
+			_, err = buildGitOpsHandoff(plan, gitOpsTarget, "wss://preflight.invalid/agent", "preflight-cluster-id", *enableCloudFeatures, *noNamespaceProtection)
 		}
 		if err == nil {
-			printGitOpsInstallPlan(os.Stdout, plan, gitOpsTarget, *enableCloudFeatures)
+			printGitOpsInstallPlan(os.Stdout, plan, gitOpsTarget, *enableCloudFeatures, *noNamespaceProtection)
 		}
 	} else {
 		prepared, err = cloudinstall.Prepare(ctx, clients.Helm, clients.Kubernetes, cloudinstall.PrepareConfig{
-			Namespace:           plan.Namespace,
-			ReleaseName:         plan.Release,
-			ChartVersion:        *chartVersion,
-			AdoptExisting:       plan.Mode == cloudInstallAdopt,
-			EnableCloudFeatures: *enableCloudFeatures,
-			DisableSelfUpgrade:  disableSelfUpgrade,
+			Namespace:                  plan.Namespace,
+			ReleaseName:                plan.Release,
+			ChartVersion:               *chartVersion,
+			AdoptExisting:              plan.Mode == cloudInstallAdopt,
+			EnableCloudFeatures:        *enableCloudFeatures,
+			DisableSelfUpgrade:         disableSelfUpgrade,
+			DisableNamespaceProtection: *noNamespaceProtection,
 		})
 		if err == nil {
 			printPreparedInstallPlan(os.Stdout, prepared, *enableCloudFeatures)
@@ -393,7 +398,7 @@ func cloudInstall(args []string) {
 	}
 
 	if plan.Mode == cloudInstallGitOps {
-		if err := printApprovedGitOpsHandoff(os.Stdout, plan, gitOpsTarget, pr.WSSURL, pr.ClusterID, pr.Token, *enableCloudFeatures); err != nil {
+		if err := printApprovedGitOpsHandoff(os.Stdout, plan, gitOpsTarget, pr.WSSURL, pr.ClusterID, pr.Token, *enableCloudFeatures, *noNamespaceProtection); err != nil {
 			printGitOpsHandoffFailure(os.Stderr, err, pr.ClusterID, cloudClusterURL(cr.ConnectURL, pr.ClusterID))
 			os.Exit(1)
 		}

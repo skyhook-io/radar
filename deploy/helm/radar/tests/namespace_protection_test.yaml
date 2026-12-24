@@ -12,7 +12,7 @@ capabilities:
 set:
   auth.mode: proxy
 tests:
-  - it: is off by default
+  - it: is off by default without Radar Cloud
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].args
@@ -127,7 +127,7 @@ tests:
     template: validate.yaml
     asserts:
       - failedTemplate:
-          errorPattern: "^namespaceProtection.additionalNamespaces is set, but namespaceProtection.enabled is false"
+          errorPattern: "^namespaceProtection.additionalNamespaces is set, but namespace protection is off"
 
   - it: refuses namespace protection in remote mode without the namespace to protect
     set:
@@ -179,7 +179,7 @@ tests:
     template: validate.yaml
     asserts:
       - failedTemplate:
-          errorPattern: '1\. namespaceProtection.additionalNamespaces is set, but namespaceProtection.enabled is false'
+          errorPattern: '1\. namespaceProtection.additionalNamespaces is set, but namespace protection is off'
       - failedTemplate:
           errorPattern: '2\. namespaceProtection.exemptGroups entry 1 must be one group name'
 
@@ -203,3 +203,94 @@ tests:
     template: validate.yaml
     asserts:
       - notFailedTemplate: {}
+
+  - it: is on by default with Radar Cloud
+    set:
+      cloud.enabled: true
+      cloud.token: t
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: prod
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection
+
+  - it: is on with Radar Cloud after an upgrade that reuses values from an older chart
+    set:
+      cloud.enabled: true
+      cloud.token: t
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: prod
+      namespaceProtection: null
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection
+
+  - it: stays off with Radar Cloud when turned off
+    set:
+      cloud.enabled: true
+      cloud.token: t
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: prod
+      namespaceProtection.enabled: false
+    template: deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection
+
+  - it: stays off by default with Radar Cloud when image.tag pins a Radar without the flag
+    set:
+      cloud.enabled: true
+      cloud.token: t
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: prod
+      image.tag: "1.24.2"
+    template: deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection
+
+  - it: stays off by default with Radar Cloud when Radar reads another cluster
+    set:
+      cloud.enabled: true
+      cloud.token: t
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: prod
+      remoteCluster.kubeconfigSecret.name: workload
+    template: deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection
+
+  - it: is on with Radar Cloud when only additionalNamespaces is set
+    set:
+      cloud.enabled: true
+      cloud.token: t
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: prod
+      remoteCluster.kubeconfigSecret.name: workload
+      namespaceProtection.additionalNamespaces: [radar]
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection
+
+  - it: refuses additionalNamespaces with a pinned Radar that would ignore them
+    set:
+      cloud.enabled: true
+      cloud.token: t
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: prod
+      image.tag: "1.24.2"
+      namespaceProtection.additionalNamespaces: [kube-system]
+    template: validate.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires Radar 1.25.0 or later, but image.tag pins Radar 1.24.2, "

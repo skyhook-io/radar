@@ -78,6 +78,9 @@ type PrepareConfig struct {
 	// default: self-upgrade on, except when adopting a release that turns it
 	// off (see adoptionSelfUpgradeOffReason).
 	DisableSelfUpgrade *bool
+	// DisableNamespaceProtection turns off namespaceProtection, which the chart
+	// otherwise turns on with Radar Cloud unless the release sets it.
+	DisableNamespaceProtection bool
 }
 
 func (c PrepareConfig) namespace() string {
@@ -120,7 +123,8 @@ type PreparedProvision struct {
 	disableSelfUpgrade  bool
 	// selfUpgradeOffReason says why the default left self-upgrade off; empty
 	// when the operator chose, or self-upgrade is on.
-	selfUpgradeOffReason string
+	selfUpgradeOffReason       string
+	disableNamespaceProtection bool
 }
 
 // SelfUpgradeDisabled reports whether the prepared values leave Radar's
@@ -135,6 +139,38 @@ func (p *PreparedProvision) SelfUpgradeOffReason() string {
 		return ""
 	}
 	return p.selfUpgradeOffReason
+}
+
+// ProtectsNamespace reports whether the prepared chart turns on namespace
+// protection. It reads the rendered workload, since the chart decides from the
+// release's own values too, and charts before 1.25.0 have no such setting.
+func (p *PreparedProvision) ProtectsNamespace() bool {
+	if p == nil {
+		return false
+	}
+	manifest := ""
+	switch {
+	case p.upgrade != nil:
+		manifest = p.upgrade.TargetManifest()
+	case p.install != nil:
+		manifest = p.install.TargetManifest()
+	}
+	return rendersNamespaceProtection(manifest)
+}
+
+func rendersNamespaceProtection(manifest string) bool {
+	for line := range strings.Lines(manifest) {
+		if strings.TrimSpace(line) == "- --namespace-protection" {
+			return true
+		}
+	}
+	return false
+}
+
+// NamespaceProtectionDisabled reports whether the operator turned namespace
+// protection off.
+func (p *PreparedProvision) NamespaceProtectionDisabled() bool {
+	return p != nil && p.disableNamespaceProtection
 }
 
 // adoptionSelfUpgrade resolves self-upgrade for an adoption: the operator's
@@ -305,10 +341,20 @@ func (p *PreparedProvision) ReleaseName() string {
 }
 
 func (p *PreparedProvision) values(cloudURL, clusterID string) map[string]any {
+	values := cloudInstallValues(cloudURL, clusterID, p.disableSelfUpgrade)
 	if p.Mode() == ProvisionAdopt {
-		return cloudAdoptionValues(cloudURL, clusterID, p.enableCloudFeatures, p.disableSelfUpgrade)
+		values = cloudAdoptionValues(cloudURL, clusterID, p.enableCloudFeatures, p.disableSelfUpgrade)
 	}
-	return cloudInstallValues(cloudURL, clusterID, p.disableSelfUpgrade)
+	return withNamespaceProtectionChoice(values, p.disableNamespaceProtection)
+}
+
+// withNamespaceProtectionChoice adds the operator's opt-out. Without one the
+// chart's default applies, or what an adopted release already sets.
+func withNamespaceProtectionChoice(values map[string]any, disable bool) map[string]any {
+	if disable {
+		values["namespaceProtection"] = map[string]any{"enabled": false}
+	}
+	return values
 }
 
 func (c ProvisionConfig) namespace() string {
@@ -450,7 +496,7 @@ func prepare(ctx context.Context, hc releasePreparer, kc kubernetes.Interface, c
 		return nil, err
 	}
 	disableSelfUpgrade := cfg.DisableSelfUpgrade != nil && *cfg.DisableSelfUpgrade
-	values := cloudInstallValues(preflightCloudURL, preflightClusterID, disableSelfUpgrade)
+	values := withNamespaceProtectionChoice(cloudInstallValues(preflightCloudURL, preflightClusterID, disableSelfUpgrade), cfg.DisableNamespaceProtection)
 	if cfg.AdoptExisting {
 		// Read the release before rendering the new chart with cloud.enabled:
 		// the chart refuses some releases (auth.mode=oidc, for one), and the
@@ -470,7 +516,7 @@ func prepare(ctx context.Context, hc releasePreparer, kc kubernetes.Interface, c
 		if err != nil {
 			return nil, err
 		}
-		values = cloudAdoptionValues(preflightCloudURL, preflightClusterID, cfg.EnableCloudFeatures, disableSelfUpgrade)
+		values = withNamespaceProtectionChoice(cloudAdoptionValues(preflightCloudURL, preflightClusterID, cfg.EnableCloudFeatures, disableSelfUpgrade), cfg.DisableNamespaceProtection)
 		prepared, err := hc.PrepareCloudUpgrade(ctx, &helm.InstallRequest{
 			ReleaseName: cfg.releaseName(), Namespace: namespace,
 			ChartName: chartName, Version: cfg.ChartVersion, Repository: chartRepo,
@@ -498,6 +544,7 @@ func prepare(ctx context.Context, hc releasePreparer, kc kubernetes.Interface, c
 		return &PreparedProvision{
 			upgrade: prepared, enableCloudFeatures: cfg.EnableCloudFeatures,
 			disableSelfUpgrade: disableSelfUpgrade, selfUpgradeOffReason: offReason,
+			disableNamespaceProtection: cfg.DisableNamespaceProtection,
 		}, nil
 	}
 
@@ -517,7 +564,10 @@ func prepare(ctx context.Context, hc releasePreparer, kc kubernetes.Interface, c
 	if err != nil {
 		return nil, err
 	}
-	return &PreparedProvision{install: prepared, disableSelfUpgrade: disableSelfUpgrade}, nil
+	return &PreparedProvision{
+		install: prepared, disableSelfUpgrade: disableSelfUpgrade,
+		disableNamespaceProtection: cfg.DisableNamespaceProtection,
+	}, nil
 }
 
 // ProvisionPrepared validates final Hub values, creates the token Secret once,

@@ -49,6 +49,9 @@ func printPreparedInstallPlan(w io.Writer, prepared *cloudinstall.PreparedProvis
 		fmt.Fprintf(w, "  Secrets: %s\n", secretsPlan(current.SecretAccess))
 		fmt.Fprintf(w, "  Failure rollback: Helm atomic rollback to the pre-adoption release (currently revision %d)\n", prepared.CurrentRevision())
 	}
+	if line := namespaceProtectionPlan(prepared.ProtectsNamespace(), prepared.NamespaceProtectionDisabled(), prepared.Namespace()); line != "" {
+		fmt.Fprintf(w, "  Namespace protection: %s\n", line)
+	}
 	fmt.Fprintf(w, "  Future one-click agent upgrades: %s\n", selfUpgradePlan(prepared.SelfUpgradeDisabled(), prepared.SelfUpgradeOffReason()))
 	fmt.Fprintln(w)
 }
@@ -76,6 +79,18 @@ func retainedExecPlan(retained bool) string {
 	return "Radar's own pod exec: the release's rbac.podExec: true is kept. Once connected, shells run as each signed-in person, so set rbac.podExec=false to drop the chart's exec rule for Radar"
 }
 
+// namespaceProtectionPlan is the plan's namespace protection line, or "" when
+// neither the chart nor the operator says anything about it.
+func namespaceProtectionPlan(on, disabledByFlag bool, namespace string) string {
+	switch {
+	case on:
+		return fmt.Sprintf("on. People using Radar, owners included, can't change anything or read Secrets in %q through it; kubectl, Helm and GitOps still work (opt out with --no-namespace-protection)", namespace)
+	case disabledByFlag:
+		return "off, by --no-namespace-protection"
+	}
+	return ""
+}
+
 // selfUpgradePlan is the plan's self-upgrade line. offReason is the existing
 // release's setting that kept it off by default.
 func selfUpgradePlan(disabled bool, offReason string) string {
@@ -92,7 +107,7 @@ func selfUpgradePlan(disabled bool, offReason string) string {
 	return "enabled for organization owners; no upgrade runs automatically (opt out with --no-self-upgrade)"
 }
 
-func printGitOpsInstallPlan(w io.Writer, plan cloudInstallPlan, target helm.PreparedChartSummary, enableCloudFeatures bool) {
+func printGitOpsInstallPlan(w io.Writer, plan cloudInstallPlan, target helm.PreparedChartSummary, enableCloudFeatures, disableNamespaceProtection bool) {
 	fmt.Fprintln(w, cliui.New(w).Bold("Plan:"))
 	fmt.Fprintf(w, "  Kubernetes target: namespace %q, Helm release %q, Deployment %q\n",
 		plan.Namespace, plan.Release, plan.Target.DeploymentName)
@@ -106,6 +121,11 @@ func printGitOpsInstallPlan(w io.Writer, plan cloudInstallPlan, target helm.Prep
 		fmt.Fprintln(w, "  Cloud feature RBAC: omitted from the merge fragment so existing settings stay unchanged")
 	}
 	fmt.Fprintln(w, "  Secrets: with the chart's RBAC, read cluster-wide by default unless rbac.secretAccess is none or manual (chart 1.23.0 and later); each person sees only the ones their own access allows")
+	if disableNamespaceProtection {
+		fmt.Fprintln(w, "  Namespace protection: the merge fragment will turn it off, by --no-namespace-protection")
+	} else {
+		fmt.Fprintf(w, "  Namespace protection: with chart 1.25.0 and later, on unless your source sets namespaceProtection.enabled. People using Radar, owners included, can't change anything or read Secrets in %q through it (opt out with --no-namespace-protection)\n", plan.Namespace)
+	}
 	fmt.Fprintln(w, "  Future one-click agent upgrades: disabled because live image patches would drift from Git")
 	fmt.Fprintln(w)
 }
@@ -180,9 +200,9 @@ func printApprovedGitOpsHandoff(
 	plan cloudInstallPlan,
 	target helm.PreparedChartSummary,
 	cloudURL, clusterID, token string,
-	enableCloudFeatures bool,
+	enableCloudFeatures, disableNamespaceProtection bool,
 ) error {
-	handoff, err := buildGitOpsHandoff(plan, target, cloudURL, clusterID, enableCloudFeatures)
+	handoff, err := buildGitOpsHandoff(plan, target, cloudURL, clusterID, enableCloudFeatures, disableNamespaceProtection)
 	if err != nil {
 		return err
 	}
@@ -199,7 +219,7 @@ func buildGitOpsHandoff(
 	plan cloudInstallPlan,
 	target helm.PreparedChartSummary,
 	cloudURL, clusterID string,
-	enableCloudFeatures bool,
+	enableCloudFeatures, disableNamespaceProtection bool,
 ) (cloudinstall.GitOpsHandoff, error) {
 	if plan.Target == nil {
 		return cloudinstall.GitOpsHandoff{}, errors.New("verified GitOps target is missing")
@@ -216,7 +236,8 @@ func buildGitOpsHandoff(
 			Chart: target.ChartVersion,
 			App:   target.AppVersion,
 		},
-		EnableCloudFeatures: enableCloudFeatures,
+		EnableCloudFeatures:        enableCloudFeatures,
+		DisableNamespaceProtection: disableNamespaceProtection,
 	})
 	if err != nil {
 		return cloudinstall.GitOpsHandoff{}, err

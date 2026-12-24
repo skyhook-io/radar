@@ -232,7 +232,7 @@
       "additionalProperties": false,
       "description": "Block signed-in people from changes, shells, port-forwards and Secret reads through Radar in Radar's namespace and additionalNamespaces.",
       "properties": {
-        "enabled": { "type": "boolean", "description": "Turn namespace protection on. The namespace Radar runs in is always protected." },
+        "enabled": { "type": ["boolean", "null"], "description": "Turn namespace protection on or off. Unset, it is on with Radar Cloud (cloud.enabled=true) and off otherwise. The namespace Radar runs in is always protected." },
         "additionalNamespaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" }, "description": "More namespaces to block. Required with remoteCluster.kubeconfigSecret." },
         "exemptGroups": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Groups namespace protection does not apply to. Empty by default, so everyone signed in is blocked, Radar Cloud owners included. Set [radar:owner] to exempt owners." }
       }

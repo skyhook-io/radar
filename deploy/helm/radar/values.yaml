@@ -1025,9 +1025,12 @@ disableSelfUpgrade: false
 # ServiceAccount, so protecting it keeps people from using Radar's access as
 # their own.
 namespaceProtection:
-  # Turn namespace protection on. The namespace Radar runs in is always
+  # true or false. Leave it unset to follow Radar Cloud: on when cloud.enabled
+  # is true, off otherwise. Unset, it also stays off when image.tag pins a Radar
+  # before 1.25.0, and when Radar reads another cluster and
+  # additionalNamespaces is empty. The namespace Radar runs in is always
   # protected.
-  enabled: false
+  enabled: null
   # More namespaces to protect, for example kube-system. Required when Radar
   # reads another cluster (remoteCluster.kubeconfigSecret): list the namespace
   # Radar's RBAC is installed in there.

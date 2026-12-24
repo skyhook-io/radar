@@ -275,3 +275,32 @@ func TestBuildGitOpsHandoffRejectsChartDowngrade(t *testing.T) {
 		t.Fatalf("downgrade error = %v", err)
 	}
 }
+
+func TestGitOpsHandoffNamespaceProtection(t *testing.T) {
+	candidate := ControllerCandidate{
+		Ref: subject.Ref{
+			Group: "helm.toolkit.fluxcd.io", Kind: "HelmRelease",
+			Namespace: "flux-system", Name: "radar-prod",
+		},
+		Verification: ControllerVerified,
+		ReleaseName:  "prod", TargetNamespace: "observability", StorageNamespace: "flux-system",
+	}
+	for _, off := range []bool{false, true} {
+		cfg := handoffConfig(candidate)
+		cfg.DisableNamespaceProtection = off
+		handoff, err := BuildGitOpsHandoff(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(handoff.ValuesFragment, "namespaceProtection:\n  enabled: false\n"); got != off {
+			t.Errorf("opt-out=%v fragment:\n%s", off, handoff.ValuesFragment)
+		}
+		want := "Connecting also turns on namespace protection"
+		if off {
+			want = "Namespace protection is turned off by this fragment"
+		}
+		if !strings.Contains(handoff.Guidance, want) {
+			t.Errorf("opt-out=%v guidance lacks %q", off, want)
+		}
+	}
+}

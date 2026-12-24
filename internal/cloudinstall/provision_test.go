@@ -453,3 +453,33 @@ func TestChartRefusalReadsHelmsRenderError(t *testing.T) {
 		t.Fatalf("reason = %q, want %q", reason, want)
 	}
 }
+
+// The chart decides whether Radar's namespace is protected, so the installer
+// sends a value only for an explicit opt-out.
+func TestNamespaceProtectionIsSentOnlyToTurnItOff(t *testing.T) {
+	for name, values := range map[string]map[string]any{
+		"fresh":    cloudInstallValues("wss://api.radarhq.io/agent", "cluster", false),
+		"adoption": cloudAdoptionValues("wss://api.radarhq.io/agent", "cluster", true, false),
+	} {
+		if v, ok := withNamespaceProtectionChoice(values, false)["namespaceProtection"]; ok {
+			t.Errorf("%s sends namespaceProtection %#v without an opt-out", name, v)
+		}
+		off, _ := withNamespaceProtectionChoice(values, true)["namespaceProtection"].(map[string]any)
+		if off["enabled"] != false {
+			t.Errorf("%s opt-out sends %#v, want enabled false", name, off)
+		}
+	}
+}
+
+func TestRendersNamespaceProtection(t *testing.T) {
+	for manifest, want := range map[string]bool{
+		"args:\n  - --port=9280\n  - --namespace-protection\n": true,
+		"args:\n  - --port=9280\n":                             false,
+		"args:\n  - --namespace-protection-exempt-groups=a\n":  false,
+		"": false,
+	} {
+		if got := rendersNamespaceProtection(manifest); got != want {
+			t.Errorf("rendersNamespaceProtection(%q) = %v, want %v", manifest, got, want)
+		}
+	}
+}

@@ -314,10 +314,38 @@ The roles and the agent admission list must come from the same chart gates.
 namespaceProtection with every field defaulted, as JSON. An --reuse-values upgrade
 from an older chart reuses that chart's values, which have no namespaceProtection
 block, so each field falls back to its default here. Anything but a map reads
-as off; radar.validate refuses it.
+as unset; radar.validate refuses it.
+
+With enabled unset, protection follows Radar Cloud. It stays off where turning it
+on would make an upgrade that worked before fail: an image.tag pinned to a Radar
+without the flag, and a Radar that reads another cluster with no namespace listed.
+additionalNamespaces asks for protection, so there the checks in radar.validate
+apply as if enabled were true.
 */}}
 {{- define "radar.namespaceProtection" -}}
 {{- $b := ternary .Values.namespaceProtection dict (kindIs "map" .Values.namespaceProtection) -}}
 {{- $groups := (dig "exemptGroups" list $b) | default list -}}
-{{- toJson (dict "enabled" (eq (toString (dig "enabled" false $b)) "true") "additionalNamespaces" ((dig "additionalNamespaces" list $b) | default list) "exemptGroups" $groups) -}}
+{{- $namespaces := (dig "additionalNamespaces" list $b) | default list -}}
+{{- $enabled := eq (toString (get $b "enabled")) "true" -}}
+{{- if or (not (hasKey $b "enabled")) (kindIs "invalid" $b.enabled) -}}
+{{- $cloud := ternary .Values.cloud dict (kindIs "map" .Values.cloud) -}}
+{{- $remote := ternary .Values.remoteCluster dict (kindIs "map" .Values.remoteCluster) -}}
+{{- $version := include "radar.imageTagVersion" . -}}
+{{- $tooOld := and $version (semverCompare "<1.25.0-0" $version) -}}
+{{- $readsRemote := dig "kubeconfigSecret" "name" "" $remote -}}
+{{- $enabled = and (eq (toString (get $cloud "enabled")) "true") (or (not (empty $namespaces)) (not (or $tooOld $readsRemote))) -}}
+{{- end -}}
+{{- toJson (dict "enabled" (ternary true false (not (empty $enabled))) "additionalNamespaces" $namespaces "exemptGroups" $groups) -}}
+{{- end -}}
+
+{{/*
+The release image.tag starts with, or "" when it is unset or not a release-style
+tag. Every check compares against the lowest prerelease of a release, so a suffix
+can't change the answer.
+*/}}
+{{- define "radar.imageTagVersion" -}}
+{{- $tag := toString (dig "tag" "" (ternary .Values.image dict (kindIs "map" .Values.image))) -}}
+{{- if regexMatch "^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)($|[-+@])" $tag -}}
+{{- regexFind "^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)" $tag -}}
+{{- end -}}
 {{- end -}}
