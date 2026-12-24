@@ -1017,6 +1017,12 @@ disableHelmWrite: false
 # if rbac.selfUpgrade is true.
 disableSelfUpgrade: false
 
+# Let an upgrade from Radar Cloud go to a pre-release (such as 1.25.0-rc.1) or
+# a development build. Without it, Radar upgrades itself only to a newer stable
+# release: it refuses older versions, pre-releases and builds that aren't a
+# release. Going back to an older version is a Helm rollback.
+selfUpgradeAllowPrerelease: false
+
 # Install only Radar's RBAC: its ServiceAccount, ClusterRoles and bindings, and
 # the Radar Cloud bindings for people, alerts and AI. No Deployment, Service or
 # other objects. Use it in a cluster that a Radar running elsewhere reads

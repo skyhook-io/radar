@@ -155,6 +155,9 @@ spec:
             {{- if .Values.disableSelfUpgrade }}
             - --disable-self-upgrade
             {{- end }}
+            {{- if .Values.selfUpgradeAllowPrerelease }}
+            - --self-upgrade-allow-prerelease
+            {{- end }}
             {{- if include "radar.secretAccessRestricted" . | eq "true" }}
             - --secret-access={{ .Values.rbac.secretAccess }}
             {{- end }}

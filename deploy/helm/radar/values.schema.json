@@ -226,6 +226,7 @@
     "showSecretsInLogs": { "type": "boolean", "description": "Show logs as they are, without hiding the passwords, keys and tokens in them. What AI agents read is redacted either way." },
     "disableExec": { "type": "boolean", "description": "Turn off pod exec through Radar for everyone on this cluster. Wins over rbac.podExec and mcp.execTools." },
     "disableHelmWrite": { "type": "boolean", "description": "Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster. Can't be combined with rbac.helm." },
+    "selfUpgradeAllowPrerelease": { "type": "boolean", "description": "Let an upgrade from Radar Cloud go to a pre-release or development build. Without it, Radar upgrades itself only to a newer stable release." },
     "disableSelfUpgrade": { "type": "boolean", "description": "Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows. Can't be combined with rbac.selfUpgrade." },
     "rbacOnly": { "type": "boolean", "description": "Install only Radar's RBAC (ServiceAccount, ClusterRoles, bindings and the Radar Cloud bindings), for a cluster that a Radar running elsewhere reads through a kubeconfig. Requires rbac.create=true." },
     "remoteCluster": {

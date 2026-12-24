@@ -672,6 +672,7 @@ refuses to render.
 | `disableExec` | Turn off pod exec through Radar for everyone on this cluster. See [Turning exec off](#turning-exec-off) | `false` |
 | `disableHelmWrite` | Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster (`--disable-helm-write`). Refuses to render with `rbac.helm: true` | `false` |
 | `disableSelfUpgrade` | Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows (`--disable-self-upgrade`). Radar Cloud offers no one-click upgrade; upgrade with Helm. Refuses to render with `rbac.selfUpgrade: true` | `false` |
+| `selfUpgradeAllowPrerelease` | Let an upgrade from Radar Cloud go to a pre-release, such as `1.25.0-rc.1`, or a development build (`--self-upgrade-allow-prerelease`). Without it, Radar upgrades itself only to a newer stable release, and refuses older versions; go back with `helm rollback`. Needs Radar 1.25.0 or later | `false` |
 | `rbac.secretAccess` | `none` and `manual` remove every Secret read this chart gives Radar's ServiceAccount and `radar:system`, and the reads that share it on objects that can hold credentials inline (VictoriaMetrics, MetalLB BGPPeers, kagent, External Secrets generators, Logging operator outputs and ClickHouse), and the `rbac.traffic` rule. With `none` Radar never reads Secrets, and signed-in people's Secrets list and Secret pages are read from Kubernetes as them on each request; with `manual` it reads them wherever you grant its ServiceAccount access yourself, for example only in its own and cert-manager's namespaces. See [Hardening Radar's permissions](../../../docs/security-hardening.md#choosing-who-grants-radars-secret-access) | `auto` |
 | `rbacOnly` | Install only Radar's RBAC: its ServiceAccount, ClusterRoles and bindings, and the Radar Cloud bindings for people, alerts and AI. No Radar pod, Service or Secret. See [Radar reading another cluster](#radar-reading-another-cluster). Requires `rbac.create: true` | `false` |
 | `rbac.create` | `false` renders no Role, ClusterRole or binding, for Radar or for people; you supply them (see Hardening Radar's permissions in the docs). Requires `cloud.defaultRbac.create: false` and `rbac.selfUpgrade: false` | `true` |
@@ -870,6 +871,8 @@ the first problem. The chart checks values even when schema validation is skippe
   - `--namespace-scope` and `--rbac-namespaces` where `rbac.namespaces` is
     set, and `--kubeconfig`, `--kubeconfig-dir` and `--remote-cluster` where
     `remoteCluster.kubeconfigSecret` is.
+  - `--self-upgrade-allow-prerelease`, always: set `selfUpgradeAllowPrerelease`
+    instead.
 - The same through `env`, where Radar reads a variable as its flag's default:
   `RADAR_AUTH_K8S_CREDENTIALS`, `RADAR_AUTH_K8S_USER_TOKEN_SERVER`,
   `RADAR_AUTH_K8S_USER_TOKEN_CA_FILE`, `RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME`,
@@ -1345,6 +1348,8 @@ It creates a namespace-scoped Role (not a ClusterRole) with `get` + `patch` on t
 ```bash
 --set rbac.selfUpgrade=true
 ```
+
+Radar upgrades itself only to a newer stable release. It refuses an older version, which is a rollback for `helm rollback`, and a pre-release or development build unless `selfUpgradeAllowPrerelease: true`. When the requested version is the one Radar runs, nothing changes.
 
 To keep in-app upgrades off even where Radar's ServiceAccount could patch its own Deployment, for example with RBAC you manage yourself, set `disableSelfUpgrade: true` (with `rbac.selfUpgrade: false`).
 

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	"helm.sh/helm/v3/pkg/releaseutil"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,12 +24,18 @@ import (
 	"github.com/skyhook-io/radar/internal/imageutil"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/logsafe"
+	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
 // selfUpgradeDisabledCode is the error_code of the refusal under
 // --disable-self-upgrade.
 const selfUpgradeDisabledCode = "self_upgrade_disabled"
+
+// selfUpgradeVersionCode is the error_code of a refusal for the requested
+// version: older than the running one, a pre-release without
+// --self-upgrade-allow-prerelease, or a running version Radar can't read.
+const selfUpgradeVersionCode = "self_upgrade_version_refused"
 
 var radarImageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
 
@@ -121,6 +128,17 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid image tag")
 		return
 	}
+	// The version rules are local: Radar Cloud picks the target, but can't
+	// relax them.
+	switch decision, msg := selfUpgradeVersionDecision(version.Current, tag, k8s.SelfUpgradeAllowPrerelease); decision {
+	case upgradeSameVersion:
+		s.writeJSON(w, map[string]string{"status": "already running", "message": msg})
+		return
+	case upgradeRefused:
+		log.Printf("[self-upgrade] refused: running=%s target=%s", logsafe.Sanitize(version.Current), logsafe.Sanitize(tag))
+		s.writeErrorCode(w, http.StatusConflict, selfUpgradeVersionCode, msg)
+		return
+	}
 
 	// Use the SA's ambient client, not the impersonated user client.
 	// The SA has patch rights on its own Deployment; a hub-forwarded user
@@ -194,6 +212,46 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[self-upgrade] initiated: ns=%s deploy=%s tag=%s", ns, deployment, logsafe.Sanitize(tag))
 	s.writeJSON(w, map[string]string{"status": "upgrade initiated", "image": targetImage})
+}
+
+type upgradeDecision int
+
+const (
+	upgradeAllowed upgradeDecision = iota
+	upgradeSameVersion
+	upgradeRefused
+)
+
+// selfUpgradeVersionDecision applies the version rules to an upgrade from
+// running to target, both image tags. A newer stable release is allowed. The
+// running version is a no-op. An older one is refused: going back is a
+// rollback, for whoever manages the Helm release. A pre-release or a tag that
+// isn't a version (a development build) is refused unless allowPrerelease,
+// and even then can't be older than the running version. When Radar can't
+// read its own version it refuses everything, since it can't tell newer from
+// older.
+func selfUpgradeVersionDecision(running, target string, allowPrerelease bool) (upgradeDecision, string) {
+	runningVersion, err := semver.StrictNewVersion(strings.TrimPrefix(running, "v"))
+	if err != nil {
+		return upgradeRefused, fmt.Sprintf("Radar can't tell which version it runs (%q), so it won't upgrade itself. Upgrade Radar with Helm.", running)
+	}
+	targetVersion, err := semver.StrictNewVersion(strings.TrimPrefix(target, "v"))
+	if err != nil {
+		if !allowPrerelease {
+			return upgradeRefused, fmt.Sprintf("%q isn't a Radar release, so Radar won't upgrade to it from Radar Cloud. To allow development builds, set selfUpgradeAllowPrerelease=true in Radar's Helm values.", target)
+		}
+		return upgradeAllowed, ""
+	}
+	switch cmp := targetVersion.Compare(runningVersion); {
+	case cmp == 0:
+		return upgradeSameVersion, fmt.Sprintf("Radar already runs %s.", runningVersion)
+	case cmp < 0:
+		return upgradeRefused, fmt.Sprintf("Radar runs %s, and %s is older. Radar Cloud only upgrades to a newer version. To go back, use helm rollback or helm upgrade with the version you want.", runningVersion, targetVersion)
+	}
+	if targetVersion.Prerelease() != "" && !allowPrerelease {
+		return upgradeRefused, fmt.Sprintf("%s is a pre-release, so Radar won't upgrade to it from Radar Cloud. To allow pre-releases, set selfUpgradeAllowPrerelease=true in Radar's Helm values.", targetVersion)
+	}
+	return upgradeAllowed, ""
 }
 
 func isValidRadarImageTag(tag string) bool {

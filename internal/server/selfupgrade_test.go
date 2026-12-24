@@ -11,6 +11,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
@@ -306,5 +307,76 @@ func TestSelfUpgradeRefusedWhenDisabled(t *testing.T) {
 	want := "Self-upgrade is turned off on this cluster (disableSelfUpgrade). Upgrade Radar with Helm."
 	if body["error_code"] != selfUpgradeDisabledCode || body["error"] != want {
 		t.Fatalf("body = %v, want %s with %q", body, selfUpgradeDisabledCode, want)
+	}
+}
+
+func TestSelfUpgradeVersionDecision(t *testing.T) {
+	cases := []struct {
+		name            string
+		running, target string
+		allowPrerelease bool
+		want            upgradeDecision
+		wantMsg         string
+	}{
+		{"newer patch", "1.24.0", "1.24.1", false, upgradeAllowed, ""},
+		{"newer minor", "1.24.0", "1.25.0", false, upgradeAllowed, ""},
+		{"running version carries a v", "v1.24.0", "1.25.0", false, upgradeAllowed, ""},
+		{"same version", "1.24.0", "1.24.0", false, upgradeSameVersion, "Radar already runs 1.24.0."},
+		{"older", "1.24.0", "1.18.0", false, upgradeRefused, "Radar runs 1.24.0, and 1.18.0 is older."},
+		{"older even with pre-releases allowed", "1.24.0", "1.18.0", true, upgradeRefused, "is older"},
+		{"release candidate of the running version is older", "1.24.0", "1.24.0-rc.1", true, upgradeRefused, "is older"},
+		{"newer release candidate", "1.24.0", "1.25.0-rc.1", false, upgradeRefused, "1.25.0-rc.1 is a pre-release"},
+		{"newer release candidate, allowed", "1.24.0", "1.25.0-rc.1", true, upgradeAllowed, ""},
+		{"stable after its release candidate", "1.25.0-rc.1", "1.25.0", false, upgradeAllowed, ""},
+		{"development build", "1.24.0", "dev", false, upgradeRefused, `"dev" isn't a Radar release`},
+		{"development build, allowed", "1.24.0", "dev", true, upgradeAllowed, ""},
+		{"partial version is not a release", "1.24.0", "1.25", false, upgradeRefused, "isn't a Radar release"},
+		{"running a development build", "dev", "1.25.0", false, upgradeRefused, `Radar can't tell which version it runs ("dev")`},
+		{"running a development build, pre-releases allowed", "dev-abc1234", "1.25.0", true, upgradeRefused, "Upgrade Radar with Helm."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, msg := selfUpgradeVersionDecision(tc.running, tc.target, tc.allowPrerelease)
+			if got != tc.want {
+				t.Fatalf("decision = %d (%q), want %d", got, msg, tc.want)
+			}
+			if !strings.Contains(msg, tc.wantMsg) {
+				t.Fatalf("message = %q, want it to contain %q", msg, tc.wantMsg)
+			}
+		})
+	}
+}
+
+// The version rules run in Radar, before it reads its Deployment: Radar Cloud
+// can't send a downgrade or a pre-release past them.
+func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
+	previous := version.Current
+	version.SetCurrent("1.24.0")
+	t.Cleanup(func() { version.SetCurrent(previous) })
+	t.Setenv("MY_POD_NAMESPACE", "radar")
+	t.Setenv("MY_DEPLOYMENT_NAME", "radar")
+	post := func(image string) (int, map[string]string) {
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/self-upgrade", strings.NewReader(`{"image":"`+image+`"}`))
+		req = req.WithContext(auth.ContextWithUser(req.Context(), userWithGroups("radar:owner")))
+		rec := httptest.NewRecorder()
+		(&Server{}).handleSelfUpgrade(rec, req)
+		var body map[string]string
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		return rec.Code, body
+	}
+
+	if code, body := post("ghcr.io/skyhook-io/radar:1.18.0"); code != http.StatusConflict || body["error_code"] != selfUpgradeVersionCode {
+		t.Fatalf("downgrade: %d %v, want 409 %s", code, body, selfUpgradeVersionCode)
+	}
+	if code, body := post("ghcr.io/skyhook-io/radar:1.25.0-rc.1"); code != http.StatusConflict || !strings.Contains(body["error"], "selfUpgradeAllowPrerelease=true") {
+		t.Fatalf("pre-release: %d %v, want 409 naming selfUpgradeAllowPrerelease", code, body)
+	}
+	if code, body := post("ghcr.io/skyhook-io/radar:1.24.0"); code != http.StatusOK || body["status"] != "already running" {
+		t.Fatalf("same version: %d %v, want 200 already running", code, body)
+	}
+	// A newer stable release gets past the version rules; with no cluster in
+	// this test, the next step reports the missing client.
+	if code, body := post("ghcr.io/skyhook-io/radar:1.24.1"); code == http.StatusConflict || body["error_code"] == selfUpgradeVersionCode {
+		t.Fatalf("newer stable: %d %v, want past the version rules", code, body)
 	}
 }
