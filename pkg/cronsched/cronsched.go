@@ -13,6 +13,13 @@ import (
 
 const day = 24 * time.Hour
 
+// monthNumbers turns the month names cron accepts ("JAN", "jan-jun") into
+// numbers. The field must be lowercased first.
+var monthNumbers = strings.NewReplacer(
+	"jan", "1", "feb", "2", "mar", "3", "apr", "4", "may", "5", "jun", "6",
+	"jul", "7", "aug", "8", "sep", "9", "oct", "10", "nov", "11", "dec", "12",
+)
+
 // MinInterval estimates a representative interval between runs of a standard
 // 5-field cron schedule (minute hour dom month dow), plus the common @-macros.
 // It is deliberately approximate — its only job is to keep staleness checks from
@@ -38,6 +45,10 @@ func MinInterval(schedule string) (time.Duration, bool) {
 		return day, true
 	case "@hourly":
 		return time.Hour, true
+	}
+	if every, found := strings.CutPrefix(s, "@every "); found {
+		interval, err := time.ParseDuration(strings.TrimSpace(every))
+		return interval, err == nil && interval > 0
 	}
 	fields := strings.Fields(s)
 	if len(fields) != 5 {
@@ -125,7 +136,7 @@ func maxDomGapDays(field string) (time.Duration, bool) {
 // the estimate stays an upper bound — staleness should never trip on a healthy
 // rare-cadence job. ok=false when the field can't be parsed.
 func maxMonthGapDays(field string) (time.Duration, bool) {
-	months, ok := cronFieldValues(field, 1, 12)
+	months, ok := cronFieldValues(monthNumbers.Replace(strings.ToLower(field)), 1, 12)
 	if !ok || len(months) == 0 {
 		return 0, false
 	}
@@ -148,12 +159,15 @@ func cronFieldValues(field string, lo, hi int) ([]int, bool) {
 	set := make(map[int]bool)
 	for _, part := range strings.Split(field, ",") {
 		step := 1
-		if i := strings.Index(part, "/"); i >= 0 {
+		i := strings.Index(part, "/")
+		if i >= 0 {
 			st, err := strconv.Atoi(part[i+1:])
 			if err != nil || st <= 0 {
 				return nil, false
 			}
-			step = st
+			// A step past the end fires once. Capping it keeps a huge one from
+			// overflowing the loop below.
+			step = min(st, hi+1)
 			part = part[:i]
 		}
 		start, end := lo, hi
@@ -174,6 +188,10 @@ func cronFieldValues(field string, lo, hi int) ([]int, bool) {
 				return nil, false
 			}
 			start, end = v, v
+			if i >= 0 {
+				// "1/3" means "from 1, every 3rd", not just 1.
+				end = hi
+			}
 		}
 		if start < lo || end > hi || start > end {
 			return nil, false

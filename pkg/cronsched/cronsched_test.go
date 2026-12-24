@@ -3,6 +3,8 @@ package cronsched
 import (
 	"testing"
 	"time"
+
+	"github.com/robfig/cron/v3"
 )
 
 func TestMinInterval(t *testing.T) {
@@ -25,7 +27,12 @@ func TestMinInterval(t *testing.T) {
 		{"@daily", true, day},            //
 		{"@weekly", true, 7 * day},       //
 		{"@yearly", true, 365 * day},     //
-		{"not a schedule", false, 0},     //
+		// A step past the end leaves only the 1st.
+		{"0 0 1/9223372036854775807 * *", true, 31 * day},
+		{"@every 72h", true, 3 * day}, //
+		{"@every soon", false, 0},     //
+		{"@every -1h", false, 0},      //
+		{"not a schedule", false, 0},  //
 	}
 	for _, c := range cases {
 		got, ok := MinInterval(c.schedule)
@@ -60,6 +67,9 @@ func TestMinInterval_MultiDayOfMonth(t *testing.T) {
 		// A contiguous run fires daily inside the window; the wrap off the 7th
 		// is the widest gap.
 		{"0 0 1-7 * *", 26 * day, "first week of each month"},
+		// "N/step" runs from N to the end of the field.
+		{"0 0 1/5 * *", 11 * day, "every fifth day, written from the 1st"},
+		{"0 0 1 1/3 *", 93 * day, "quarterly, written from January"},
 	}
 	for _, c := range cases {
 		got, ok := MinInterval(c.schedule)
@@ -96,6 +106,43 @@ func TestStaleThreshold(t *testing.T) {
 	for _, c := range cases {
 		if got := StaleThreshold(c.schedule); got != c.want {
 			t.Errorf("%q: threshold=%s, want %s", c.schedule, got, c.want)
+		}
+	}
+}
+
+// A healthy CronJob must never read as stale, so the threshold has to outlast
+// the longest real gap between two runs. The real gaps come from the cron
+// library Kubernetes itself uses.
+func TestStaleThreshold_OutlastsRealGap(t *testing.T) {
+	for _, schedule := range []string{
+		"0 0 1 1 *",
+		"0 0 1 JAN *",
+		"0 0 1 1,4,7,10 *",
+		"0 0 1 JAN,APR,JUL,OCT *",
+		"0 0 1 1/3 *",
+		"0 0 1 */3 *",
+		"0 0 1 jan-jun *",
+		"0 0 * Jan-Mar *",
+		"0 0 1 JAN-DEC/2 *",
+		"0 0 1/7 * *",
+		"0 0 31 * *",
+		"0 0 * * MON",
+		"@every 72h",
+		"@monthly",
+	} {
+		parsed, err := cron.ParseStandard(schedule)
+		if err != nil {
+			t.Fatalf("%q: %v", schedule, err)
+		}
+		var longest time.Duration
+		start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+		for prev := parsed.Next(start); prev.Before(start.AddDate(4, 0, 0)); {
+			next := parsed.Next(prev)
+			longest = max(longest, next.Sub(prev))
+			prev = next
+		}
+		if got := StaleThreshold(schedule); got <= longest {
+			t.Errorf("%q: threshold=%s, but a healthy job can go %s between runs", schedule, got, longest)
 		}
 	}
 }
