@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/internal/portforward/forwardtest"
@@ -158,7 +159,11 @@ func readVeleroLog(t *testing.T, cfg Config) *httptest.ResponseRecorder {
 	srv := New(cfg)
 	t.Cleanup(srv.Stop)
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://localhost/api/velero/backups/velero/nightly/log?levels=info", nil))
+	handler := srv.Handler()
+	if k8s.RemoteClusterConfigured() {
+		handler = cloud.AuthenticatedTunnelHandler(handler)
+	}
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://localhost/api/velero/backups/velero/nightly/log?levels=info", nil))
 	return rec
 }
 

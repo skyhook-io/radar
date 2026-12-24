@@ -602,6 +602,9 @@ The kubeconfig's server address must work from inside this cluster, and its
 identity, such as a ServiceAccount token, needs Radar's permissions in the
 cluster it reads.
 
+The pod's `/api/health` probe returns only `status` (`healthy` or `degraded`).
+Radar Cloud can request detailed runtime and cluster diagnostics over the tunnel.
+
 Radar then reaches that cluster only through its API server:
 
 - It never dials the other cluster's Service names, ClusterIPs or Pod IPs. From

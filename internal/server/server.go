@@ -96,6 +96,7 @@ type Server struct {
 	// advisory read (tests).
 	gpuFleetSnapshot        func(context.Context) (prometheuspkg.GPUFleetSnapshot, error)
 	router                  *chi.Mux
+	tunnelHandler           http.Handler
 	broadcaster             *SSEBroadcaster
 	portForwards            *PortForwardManager
 	execSessions            *execSessionManager
@@ -452,20 +453,34 @@ func (s *Server) applyAdmissionEffect(event k8s.AdmissionEvent, recordLastContex
 }
 
 func (s *Server) setupRoutes() {
+	root := s.router
+	if k8s.RemoteClusterConfigured() {
+		// The hosting cluster probes the pod. Only the Hub gets routes
+		// backed by the target cluster, including detailed diagnostics.
+		s.router.With(s.protectUnauthenticatedHost, s.requireSameOrigin).Get("/api/health", s.handleRemoteProbe)
+		root = chi.NewRouter()
+		s.tunnelHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !cloud.IsAuthenticatedTunnelRequest(r.Context()) {
+				http.NotFound(w, r)
+				return
+			}
+			root.ServeHTTP(w, r)
+		})
+	}
 	if s.basePath != "" {
 		if s.mcpOAuth != nil {
-			s.mountMCPOAuthMetadata(s.router, s.basePath)
+			s.mountMCPOAuthMetadata(root, s.basePath)
 		}
 		appRouter := chi.NewRouter()
 		s.setupAppRoutes(appRouter)
-		s.router.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		root.Get("/", func(w http.ResponseWriter, r *http.Request) {
 			s.hintRootRequestUnderBasePath()
 			http.Redirect(w, r, s.basePath+"/"+querySuffix(r), http.StatusFound)
 		})
-		s.router.Mount(s.basePath, s.basePathHandler(appRouter))
+		root.Mount(s.basePath, s.basePathHandler(appRouter))
 		return
 	}
-	s.setupAppRoutes(s.router)
+	s.setupAppRoutes(root)
 }
 
 // basePathHandler adapts the prefixed public URL space to the app router, which
@@ -1566,6 +1581,9 @@ func (s *Server) SetSaveFileStreamFunc(fn func(defaultFilename string, r io.Read
 // tunnel and httptest. In Cloud mode, Start exposes only the health-only wrapper
 // on the ordinary TCP listener.
 func (s *Server) Handler() http.Handler {
+	if s.tunnelHandler != nil {
+		return s.tunnelHandler
+	}
 	return s.router
 }
 
@@ -1597,13 +1615,20 @@ func (s *Server) Stop() {
 
 // Handlers
 
+func cacheHealth(cache *k8s.ResourceCache) string {
+	if cache == nil {
+		return "degraded"
+	}
+	return "healthy"
+}
+
+func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, map[string]string{"status": cacheHealth(k8s.BoundOrCurrent(r.Context()).ResourceCache())})
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	conn := k8s.BoundOrCurrent(r.Context())
 	cache := conn.ResourceCache()
-	status := "healthy"
-	if cache == nil {
-		status = "degraded"
-	}
 
 	// Timeline store status is informational only and doesn't affect overall status.
 	var timelineStats map[string]any
@@ -1641,7 +1666,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.writeJSON(w, map[string]any{
-		"status":        status,
+		"status":        cacheHealth(cache),
 		"resourceCount": cache.GetResourceCount(),
 		"timeline":      timelineStats,
 		"runtime":       runtimeStats,
