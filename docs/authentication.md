@@ -218,6 +218,8 @@ Two things still hold on a shared listener without authentication:
    - renewing a cert-manager Certificate is off: anyone who reaches Radar could use up a certificate authority's rate limit;
    - Velero downloads open no port-forward to a store inside the cluster;
    - the host local terminal is unavailable;
+   - a cluster proxy can't be saved, so no one can send Radar's Kubernetes
+     traffic through a proxy of their choosing;
    - profiling is off unless `RADAR_PPROF` turns it on;
    - in a cluster, integration settings are set by the operator (Helm values or
      flags), not from the UI;

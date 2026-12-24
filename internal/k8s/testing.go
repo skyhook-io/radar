@@ -847,6 +847,7 @@ func ResetTestState() {
 	activeSourceFile = ""
 	activeSourceName = ""
 	activeSourceConfig = nil
+	activeClusterProxy = ""
 	initializationStarted = false
 	remoteCluster = false
 	pinnedServer = ""
