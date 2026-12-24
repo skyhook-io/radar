@@ -599,10 +599,6 @@ var (
 	// (--disable-self-upgrade): the capability is advertised as unavailable and
 	// the self-upgrade endpoint refuses, whatever Radar's RBAC allows.
 	ForceDisableSelfUpgrade bool
-	// SelfUpgradeAllowPrerelease lets an upgrade from Radar Cloud go to a
-	// pre-release or development build (--self-upgrade-allow-prerelease).
-	// Without it, Radar upgrades itself only to a newer stable release.
-	SelfUpgradeAllowPrerelease bool
 )
 
 // HelmWriteAvailable reports whether Helm writes can run at all, before any

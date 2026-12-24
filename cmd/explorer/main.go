@@ -117,7 +117,6 @@ func main() {
 	showSecretsInLogs := flag.Bool("show-secrets-in-logs", fileCfg.ShowSecretsInLogs, "Show logs as they are in the log viewers and their downloads. By default Radar hides the passwords, keys and tokens it recognizes there. What AI agents read and reports made for sharing are redacted either way")
 	disableExec := flag.Bool("disable-exec", false, "Disable pod exec: terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP exec_pod")
 	disableSelfUpgrade := flag.Bool("disable-self-upgrade", false, "Disable upgrading Radar from Radar Cloud, even when Radar's ServiceAccount may patch its own Deployment. Upgrade with Helm instead")
-	selfUpgradeAllowPrerelease := flag.Bool("self-upgrade-allow-prerelease", false, "Let upgrades from Radar Cloud go to a pre-release or development build. Without it, Radar upgrades itself only to a newer stable release")
 	disableLocalTerminal := flag.Bool("disable-local-terminal", false, "Disable the host local terminal")
 	secretAccess := flag.String("secret-access", string(k8s.SecretAccessAuto), "Whether Radar's own identities read Secrets: auto (whenever its RBAC allows), manual (whenever its RBAC allows; set by the chart, which then grants no Secret access, so Radar reads Secrets only in the namespaces a cluster admin granted) or none (no Secret collection: Secrets, TLS Secret certificates, image pull Secrets, background Helm checks and traffic TLS client certificates are not read; requests made as a signed-in person still use their own access)")
 	disableAutoPortForward := flag.Bool("disable-auto-port-forward", fileCfg.DisableAutoPortForward, "Never open port-forwards on Radar's own initiative (metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads); port-forwards you start still work")
@@ -499,7 +498,6 @@ func main() {
 		ShowSecretsInLogs:           *showSecretsInLogs,
 		DisableExec:                 *disableExec,
 		DisableSelfUpgrade:          *disableSelfUpgrade,
-		SelfUpgradeAllowPrerelease:  *selfUpgradeAllowPrerelease,
 		SecretAccess:                parsedSecretAccess,
 		DisableAutoPortForward:      *disableAutoPortForward,
 		DisableLocalTerminal:        *disableLocalTerminal,
@@ -982,9 +980,10 @@ func (h *headerFromEnvFlag) Set(raw string) error {
 // image-only self-upgrade, and identity env vars ship unconditionally.
 // With --disable-self-upgrade it is off whatever RBAC allows, and with
 // --secret-access=none the upgrade can't read the Helm release manifest out of
-// its storage Secrets; either way it is unavailable without probing.
+// its storage Secrets. Skip the probes too when no upgrade can be offered
+// from this build.
 func canSelfUpgrade(ctx context.Context, client kubernetes.Interface, namespace, deploymentName string) bool {
-	if k8s.ForceDisableSelfUpgrade || k8s.ForceDisableSecretCollection {
+	if k8s.ForceDisableSelfUpgrade || k8s.ForceDisableSecretCollection || !versionpkg.CanSelfUpgradeFrom(versionpkg.Current) {
 		return false
 	}
 	if namespace == "" || deploymentName == "" {

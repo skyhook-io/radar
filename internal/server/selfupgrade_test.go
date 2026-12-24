@@ -1,15 +1,21 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -84,7 +90,7 @@ func TestSelfUpgradeImagePreservesConfiguredRepository(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := selfUpgradeImage(tt.containers, "1.9.0")
+			got, _, err := selfUpgradeImage(tt.containers, "1.9.0")
 			if (err != nil) != tt.wantErr || got != tt.want {
 				t.Fatalf("selfUpgradeImage() = (%q, %v), want (%q, err=%v)", got, err, tt.want, tt.wantErr)
 			}
@@ -170,7 +176,7 @@ spec:
           image: "example.com/sidecar:v1"
 `
 
-	patch, err := buildSelfUpgradeApplyPatch(manifest, "radar", "radar", "radar", "ghcr.io/skyhook-io/radar:1.6.2")
+	patch, err := buildSelfUpgradeApplyPatch(manifest, "radar", "radar", "radar", "ghcr.io/skyhook-io/radar:1.6.2", "42")
 	if err != nil {
 		t.Fatalf("buildSelfUpgradeApplyPatch() error = %v", err)
 	}
@@ -215,7 +221,7 @@ spec:
 }
 
 func TestBuildSelfUpgradeApplyPatchRejectsMissingDeployment(t *testing.T) {
-	_, err := buildSelfUpgradeApplyPatch("apiVersion: v1\nkind: Service\nmetadata:\n  name: radar\n", "radar", "radar", "radar", "ghcr.io/skyhook-io/radar:1.6.2")
+	_, err := buildSelfUpgradeApplyPatch("apiVersion: v1\nkind: Service\nmetadata:\n  name: radar\n", "radar", "radar", "radar", "ghcr.io/skyhook-io/radar:1.6.2", "42")
 	if err == nil {
 		t.Fatal("buildSelfUpgradeApplyPatch() error = nil, want missing deployment error")
 	}
@@ -310,73 +316,99 @@ func TestSelfUpgradeRefusedWhenDisabled(t *testing.T) {
 	}
 }
 
-func TestSelfUpgradeVersionDecision(t *testing.T) {
-	cases := []struct {
-		name            string
-		running, target string
-		allowPrerelease bool
-		want            upgradeDecision
-		wantMsg         string
-	}{
-		{"newer patch", "1.24.0", "1.24.1", false, upgradeAllowed, ""},
-		{"newer minor", "1.24.0", "1.25.0", false, upgradeAllowed, ""},
-		{"running version carries a v", "v1.24.0", "1.25.0", false, upgradeAllowed, ""},
-		{"same version", "1.24.0", "1.24.0", false, upgradeSameVersion, "Radar already runs 1.24.0."},
-		{"older", "1.24.0", "1.18.0", false, upgradeRefused, "Radar runs 1.24.0, and 1.18.0 is older."},
-		{"older even with pre-releases allowed", "1.24.0", "1.18.0", true, upgradeRefused, "is older"},
-		{"release candidate of the running version is older", "1.24.0", "1.24.0-rc.1", true, upgradeRefused, "is older"},
-		{"newer release candidate", "1.24.0", "1.25.0-rc.1", false, upgradeRefused, "1.25.0-rc.1 is a pre-release"},
-		{"newer release candidate, allowed", "1.24.0", "1.25.0-rc.1", true, upgradeAllowed, ""},
-		{"stable after its release candidate", "1.25.0-rc.1", "1.25.0", false, upgradeAllowed, ""},
-		{"development build", "1.24.0", "dev", false, upgradeRefused, `"dev" isn't a Radar release`},
-		{"development build, allowed", "1.24.0", "dev", true, upgradeAllowed, ""},
-		{"partial version is not a release", "1.24.0", "1.25", false, upgradeRefused, "isn't a Radar release"},
-		{"running a development build", "dev", "1.25.0", false, upgradeRefused, `Radar can't tell which version it runs ("dev")`},
-		{"running a development build, pre-releases allowed", "dev-abc1234", "1.25.0", true, upgradeRefused, "Upgrade Radar with Helm."},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, msg := selfUpgradeVersionDecision(tc.running, tc.target, tc.allowPrerelease)
-			if got != tc.want {
-				t.Fatalf("decision = %d (%q), want %d", got, msg, tc.want)
-			}
-			if !strings.Contains(msg, tc.wantMsg) {
-				t.Fatalf("message = %q, want it to contain %q", msg, tc.wantMsg)
-			}
-		})
-	}
-}
-
-// The version rules run in Radar, before it reads its Deployment: Radar Cloud
-// can't send a downgrade or a pre-release past them.
 func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 	previous := version.Current
-	version.SetCurrent("1.24.0")
 	t.Cleanup(func() { version.SetCurrent(previous) })
-	t.Setenv("MY_POD_NAMESPACE", "radar")
-	t.Setenv("MY_DEPLOYMENT_NAME", "radar")
-	post := func(image string) (int, map[string]string) {
-		req := httptest.NewRequest(http.MethodPost, "/api/agent/self-upgrade", strings.NewReader(`{"image":"`+image+`"}`))
-		req = req.WithContext(auth.ContextWithUser(req.Context(), userWithGroups("radar:owner")))
-		rec := httptest.NewRecorder()
-		(&Server{}).handleSelfUpgrade(rec, req)
-		var body map[string]string
-		_ = json.Unmarshal(rec.Body.Bytes(), &body)
-		return rec.Code, body
-	}
+	t.Setenv("MY_POD_NAMESPACE", "default")
+	t.Setenv("MY_DEPLOYMENT_NAME", "web")
 
-	if code, body := post("ghcr.io/skyhook-io/radar:1.18.0"); code != http.StatusConflict || body["error_code"] != selfUpgradeVersionCode {
-		t.Fatalf("downgrade: %d %v, want 409 %s", code, body, selfUpgradeVersionCode)
+	const path = "/apis/apps/v1/namespaces/default/deployments/web"
+	const manifest = `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"name":"radar","image":"ghcr.io/skyhook-io/radar:1.20.0"}]}}}}`
+	payload, err := json.Marshal(map[string]any{"name": "web", "namespace": "default", "version": 3, "manifest": manifest, "info": map[string]string{"status": "deployed"}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if code, body := post("ghcr.io/skyhook-io/radar:1.25.0-rc.1"); code != http.StatusConflict || !strings.Contains(body["error"], "selfUpgradeAllowPrerelease=true") {
-		t.Fatalf("pre-release: %d %v, want 409 naming selfUpgradeAllowPrerelease", code, body)
-	}
-	if code, body := post("ghcr.io/skyhook-io/radar:1.24.0"); code != http.StatusOK || body["status"] != "already running" {
-		t.Fatalf("same version: %d %v, want 200 already running", code, body)
-	}
-	// A newer stable release gets past the version rules; with no cluster in
-	// this test, the next step reports the missing client.
-	if code, body := post("ghcr.io/skyhook-io/radar:1.24.1"); code == http.StatusConflict || body["error_code"] == selfUpgradeVersionCode {
-		t.Fatalf("newer stable: %d %v, want past the version rules", code, body)
+	secret := helmReleaseSecretFixture(base64.StdEncoding.EncodeToString(payload))
+	var desired, patched atomic.Value
+	var gets atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /version":
+			_, _ = io.WriteString(w, `{"major":"1","minor":"30","gitVersion":"v1.30.0"}`)
+		case "GET " + path:
+			gets.Add(1)
+			live := strings.Replace(manifest, `"name":"web"`, `"name":"web","resourceVersion":"52"`, 1)
+			_, _ = io.WriteString(w, strings.Replace(live, "ghcr.io/skyhook-io/radar:1.20.0", "mirror:5000/radar:"+desired.Load().(string), 1))
+		case "GET /api/v1/namespaces/default/secrets":
+			_ = json.NewEncoder(w).Encode(corev1.SecretList{Items: []corev1.Secret{*secret}})
+		case "PATCH " + path:
+			body, _ := io.ReadAll(r.Body)
+			patched.Store(string(body))
+			if !strings.Contains(string(body), `"resourceVersion":"52"`) {
+				t.Errorf("patch missing the live Deployment version: %s", body)
+			}
+			if desired.Load() == "1.24.1" {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Conflict","code":409}`)
+				return
+			}
+			_, _ = io.WriteString(w, manifest)
+		default:
+			t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(api.Close)
+	cfg := &rest.Config{Host: api.URL, QPS: -1}
+	prev := k8s.SetTestClient(kubernetes.NewForConfigOrDie(cfg))
+	t.Cleanup(func() { k8s.SetTestClient(prev) })
+	old := k8s.SetTestConfig(cfg)
+	t.Cleanup(func() { k8s.SetTestConfig(old) })
+	helm.ResetTestClient()
+	helm.Initialize(nil)
+	t.Cleanup(helm.ResetTestClient)
+	for _, tc := range []struct {
+		name, running, live, target, optIn string
+		code                               int
+		want                               string
+	}{
+		{"older", "1.24.0", "1.24.0", "1.18.0", "", 409, selfUpgradeVersionCode},
+		{"prerelease", "1.24.0", "1.24.0", "1.25.0-rc.1", "", 409, selfUpgradeVersionCode},
+		{"same", "v1.24.0", "1.24.0", "1.24.0", "", 200, "already running"},
+		{"stable", "1.24.0", "1.24.0", "1.25.0", "", 200, "upgrade initiated"},
+		{"already rolling out", "1.24.0", "1.25.0", "1.25.0", "", 200, "already targeted"},
+		{"stale pod", "1.24.0", "1.26.0", "1.25.0", "", 409, selfUpgradeVersionCode},
+		{"same pod but newer rollout", "1.24.0", "1.26.0", "1.24.0", "", 409, selfUpgradeVersionCode},
+		{"concurrent change", "1.24.1", "1.24.1", "1.25.0", "", 409, "concurrent modification"},
+		{"dev off", "1.24.0", "1.24.0", "dev-123abcd", "false", 409, selfUpgradeVersionCode},
+		{"to dev", "1.24.0", "1.24.0", "dev-123abcd", "true", 200, "upgrade initiated"},
+		{"switch dev", "dev-123abcd", "dev-123abcd", "dev-abc1234", "true", 200, "upgrade initiated"},
+		{"return to stable", "dev-abc1234", "dev-abc1234", "1.24.0", "true", 200, "upgrade initiated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RADAR_SELF_UPGRADE_ALLOW_TEST_BUILDS", tc.optIn)
+			version.SetCurrent(tc.running)
+			desired.Store(tc.live)
+			patched.Store("")
+			gets.Store(0)
+			req := httptest.NewRequest(http.MethodPost, "/api/agent/self-upgrade", strings.NewReader(`{"image":"ghcr.io/skyhook-io/radar:`+tc.target+`"}`))
+			req = req.WithContext(auth.ContextWithUser(req.Context(), userWithGroups("radar:owner")))
+			rec := httptest.NewRecorder()
+			(&Server{}).handleSelfUpgrade(rec, req)
+			if rec.Code != tc.code || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Fatalf("got %d %s, want %d %s", rec.Code, rec.Body, tc.code, tc.want)
+			}
+			if tc.want == selfUpgradeVersionCode && tc.running == tc.live && gets.Load() != 0 {
+				t.Fatal("read the Deployment before refusing the target")
+			}
+			if patch := patched.Load().(string); tc.want == "upgrade initiated" || tc.want == "concurrent modification" {
+				if !strings.Contains(patch, `"image":"mirror:5000/radar:`+tc.target+`"`) {
+					t.Fatalf("wrong patch: %s", patch)
+				}
+			} else if patch != "" {
+				t.Fatalf("unexpected patch: %s", patch)
+			}
+		})
 	}
 }

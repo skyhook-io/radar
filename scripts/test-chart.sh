@@ -512,9 +512,6 @@ echo
 render_refused "string 'false' rbac.helm is refused" 'rbac\.helm must be true or false' --set-string rbac.helm=false --skip-schema-validation
 echo
 
-render_refused "string 'true' selfUpgradeAllowPrerelease is refused" 'selfUpgradeAllowPrerelease must be true or false, not the string "true"' --set-string selfUpgradeAllowPrerelease=true --skip-schema-validation
-echo
-
 # The templates keep their own fail-closed gates for values the chart refuses,
 # so a gap in the chart's checks can't turn into a grant. Render a copy
 # without templates/validate.yaml to exercise them.
