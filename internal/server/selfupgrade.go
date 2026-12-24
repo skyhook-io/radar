@@ -24,12 +24,15 @@ import (
 	"github.com/skyhook-io/radar/internal/imageutil"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/logsafe"
+	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
 // selfUpgradeDisabledCode is the error_code of the refusal under
 // --disable-self-upgrade.
 const selfUpgradeDisabledCode = "self_upgrade_disabled"
+
+const selfUpgradeVersionCode = "self_upgrade_version_refused"
 
 var radarImageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
 
@@ -122,6 +125,11 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid image tag")
 		return
 	}
+	same, err := version.CheckSelfUpgrade(version.Current, tag)
+	if err != nil {
+		s.writeErrorCode(w, http.StatusConflict, selfUpgradeVersionCode, err.Error())
+		return
+	}
 
 	// Use the SA's ambient client, not the impersonated user client.
 	// The SA has patch rights on its own Deployment; a hub-forwarded user
@@ -151,14 +159,45 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 	if releaseName == "" {
 		releaseName = deployment
 	}
-	targetImage, err := selfUpgradeImage(deploy.Spec.Template.Spec.Containers, tag)
+	targetImage, desiredImage, err := selfUpgradeImage(deploy.Spec.Template.Spec.Containers, tag)
 	if err != nil {
 		log.Printf("[self-upgrade] resolve current Radar image failed: ns=%s deploy=%s tag=%s err=%v", ns, deployment, logsafe.Sanitize(tag), err)
 		s.writeError(w, http.StatusServiceUnavailable, "current Radar image is not available")
 		return
 	}
 
-	patch, err := selfUpgradeApplyPatch(r.Context(), ns, releaseName, deployment, targetImage)
+	// An older Pod can still answer while its replacement rolls out.
+	desiredTag := imageutil.ImageTag(desiredImage)
+	if version.CanSelfUpgradeFrom(desiredTag) {
+		targeted, err := version.CheckSelfUpgrade(desiredTag, tag)
+		if err != nil {
+			s.writeErrorCode(w, http.StatusConflict, selfUpgradeVersionCode, "Deployment already targets "+desiredTag+". "+err.Error())
+			return
+		}
+		if targeted && !same {
+			s.writeJSON(w, map[string]string{"status": "already targeted", "image": desiredImage})
+			return
+		}
+		if same && !targeted {
+			s.writeErrorCode(w, http.StatusConflict, selfUpgradeVersionCode, "Radar is running the requested version but its Deployment targets a different image. Check the rollout or use Helm.")
+			return
+		}
+	} else {
+		// A digest or mirror alias has no version to compare. Only trust the
+		// running binary once all replicas have rolled over to that image.
+		st := deploy.Status
+		if st.ObservedGeneration < deploy.Generation || int(st.UpdatedReplicas) != appDesiredReplicas(deploy.Spec.Replicas) ||
+			st.Replicas != st.UpdatedReplicas || st.AvailableReplicas != st.UpdatedReplicas {
+			s.writeErrorCode(w, http.StatusConflict, selfUpgradeVersionCode, "Radar can't compare the image being rolled out. Wait for the rollout to finish or use Helm.")
+			return
+		}
+	}
+	if same {
+		s.writeJSON(w, map[string]string{"status": "already running", "message": "Radar already runs " + tag + "."})
+		return
+	}
+
+	patch, err := selfUpgradeApplyPatch(r.Context(), ns, releaseName, deployment, targetImage, deploy.ResourceVersion)
 	if err != nil {
 		log.Printf("[self-upgrade] failed to build apply patch: ns=%s deploy=%s tag=%s err=%v", ns, deployment, logsafe.Sanitize(tag), err)
 		s.writeError(w, http.StatusServiceUnavailable, selfUpgradeReleaseReadMessage(err))
@@ -205,38 +244,33 @@ func isValidRadarImageTag(tag string) bool {
 // container and changes only its tag. Hub still supplies an allowlisted Radar
 // tag, but installations using a private mirror must not be silently switched
 // back to GHCR by the convenience action.
-func selfUpgradeImage(containers []corev1.Container, tag string) (string, error) {
+func selfUpgradeImage(containers []corev1.Container, tag string) (targetImage, desiredImage string, err error) {
 	for _, container := range containers {
 		if container.Name != "radar" {
 			continue
 		}
 		repository := imageutil.Repository(container.Image)
 		if repository == "" {
-			return "", errors.New("Radar container image repository is empty")
+			return "", "", errors.New("Radar container image repository is empty")
 		}
-		return repository + ":" + tag, nil
+		return repository + ":" + tag, container.Image, nil
 	}
-	return "", errors.New("Radar container not found")
+	return "", "", errors.New("Radar container not found")
 }
 
-// selfUpgradeReleaseReadMessage explains a failure to build the apply body
-// from Radar's Helm release. Radar Cloud shows this text to the owner who
-// clicked Upgrade and cuts it at 200 characters, so each stays shorter.
+// Hub truncates the agent's explanation at 200 characters.
 func selfUpgradeReleaseReadMessage(err error) string {
 	switch {
 	case errors.Is(err, driver.ErrReleaseNotFound):
-		// Argo CD and helm template install the chart without a Helm release.
-		return "Radar can't upgrade itself because it can't find its Helm release, which happens when it was installed with Argo CD or helm template. " +
-			"Change the chart version where you manage Radar instead."
+		return "Radar couldn't find its Helm release. For Argo CD or helm template, update the chart in your deployment configuration. For Helm, check the release name and namespace."
 	case apierrors.IsForbidden(err):
-		return "Radar can't upgrade itself because it isn't allowed to read its Helm release, a Secret in its own namespace. " +
-			"Use helm upgrade, or let Radar's ServiceAccount get and list Secrets there."
+		return "Kubernetes denied access while Radar was reading its Helm release. Check whether Radar's ServiceAccount can list Secrets in its namespace, or use helm upgrade."
 	default:
-		return "Radar can't upgrade itself, because it couldn't use the Helm release it was installed from. Upgrade Radar with helm upgrade."
+		return "Radar couldn't use its Helm release manifest. Check Radar's logs or upgrade through Helm or GitOps."
 	}
 }
 
-func selfUpgradeApplyPatch(ctx context.Context, namespace, releaseName, deployment, image string) ([]byte, error) {
+func selfUpgradeApplyPatch(ctx context.Context, namespace, releaseName, deployment, image, resourceVersion string) ([]byte, error) {
 	helmClient := helm.GetClient(ctx)
 	if helmClient == nil {
 		return nil, fmt.Errorf("helm client not initialized")
@@ -247,10 +281,10 @@ func selfUpgradeApplyPatch(ctx context.Context, namespace, releaseName, deployme
 		return nil, fmt.Errorf("get release manifest: %w", err)
 	}
 
-	return buildSelfUpgradeApplyPatch(manifest, namespace, releaseName, deployment, image)
+	return buildSelfUpgradeApplyPatch(manifest, namespace, releaseName, deployment, image, resourceVersion)
 }
 
-func buildSelfUpgradeApplyPatch(manifest, namespace, releaseName, deployment, image string) ([]byte, error) {
+func buildSelfUpgradeApplyPatch(manifest, namespace, releaseName, deployment, image, resourceVersion string) ([]byte, error) {
 	for _, doc := range releaseutil.SplitManifests(manifest) {
 		var obj map[string]any
 		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
@@ -272,6 +306,9 @@ func buildSelfUpgradeApplyPatch(manifest, namespace, releaseName, deployment, im
 			return nil, err
 		}
 
+		// Force resolves field ownership, but a concurrent rollout must
+		// invalidate the version decision made from the live Deployment.
+		metadata["resourceVersion"] = resourceVersion
 		metadata["namespace"] = namespace
 		annotations, ok := metadata["annotations"].(map[string]any)
 		if !ok {

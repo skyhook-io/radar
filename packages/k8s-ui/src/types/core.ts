@@ -1,8 +1,11 @@
+import type { SveltosResourceFacts } from './sveltos'
 import type { Issue, IssueResourceRef } from '../components/issues/types'
 import type { CapacityIntegrationState } from './capacity'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
 import type { ResourceReadCoverage } from './resource-coverage'
 import type { ReviewedActionsCapability } from './resource-actions'
+
+export type { SveltosResourceFacts } from './sveltos'
 
 // Topology types matching the Go backend
 
@@ -353,7 +356,9 @@ export interface FeatureCapabilities {
   gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
   gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory
   gpuAdvisoryFleet?: boolean // GET /api/gpus/advisories
+  gpuHistory?: boolean // ?range= on the GPU telemetry routes, for charts over time
   gpuFleetTelemetry?: boolean // GET /api/gpus/telemetry
+  gpuTelemetrySort?: boolean // ?sort=compute|memory on GET /api/gpus/{devices,workloads}
   servingMetrics?: boolean // GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}
 }
 
@@ -574,6 +579,7 @@ export interface FieldChange {
 export interface OwnerInfo {
   kind: string
   name: string
+  apiVersion?: string
 }
 
 // Event source types for the new timeline API
@@ -1179,6 +1185,7 @@ export interface ResourceWithRelationships<T = unknown> {
   hpaDiagnosis?: HPADiagnosis
   /** Absent from Radar versions that predate CertificateSigningRequest decoding. */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  sveltos?: SveltosResourceFacts
   /** Explains why policy blocks an explicit Secret reveal. */
   secretValuesWithheld?: SecretValuesWithheld
 }

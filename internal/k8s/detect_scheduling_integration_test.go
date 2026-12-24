@@ -948,6 +948,11 @@ func TestDetectSchedulingProblems_PersistentVolumeRolloutDeadlock(t *testing.T) 
 		if strings.Contains(p.Message, "selector") || strings.Contains(p.Action, "nodeSelector") {
 			t.Errorf("volume pin read as a node selector mismatch: %+v", p)
 		}
+		const withoutVolume = `Rollout deadlock: pod db-old-x1 from the previous ReplicaSet db-old still holds ReadWriteOnce PVC "data"; ` +
+			"2 node(s) volume node-affinity conflict, 1 node(s) pod anti-affinity conflict (0/3 nodes available)"
+		if got := told(p, "nodes"); got == nil || got.Message != withoutVolume || got.Action != p.Action {
+			t.Errorf("without PersistentVolumes: %+v, want the deadlock without where the volume attaches", got)
+		}
 	})
 
 	// Recreate never runs old and new pods together, so the same verdict is a

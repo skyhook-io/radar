@@ -95,29 +95,16 @@ func (s *Server) handleGPUsTelemetry(w http.ResponseWriter, r *http.Request) {
 	}
 	nodesOnly := r.URL.Query().Get("view") == "nodes"
 	snap.nodes, snap.nodesState, _ = s.readGPUNodes(r, snap.cache)
-	if snap.nodesState == gpus.SourceDenied {
-		// A caller denied Node list gets nothing from view=nodes; for workloads,
-		// not even whether GPU metrics exist is told to a caller who could see
-		// none of them.
-		anyPods := false
-		if !nodesOnly {
-			_, _, _, anyPods = s.listScopeWithCandidates(r, snap.clusterScope, "", "pods", gpuKnownNamespaces(snap.cache))
-		}
-		if nodesOnly || !anyPods {
-			reason := "Live GPU readings need permission to list Nodes or Pods."
-			if nodesOnly {
-				reason = "Node GPU readings need permission to list Nodes."
-			}
-			s.writeJSON(w, GPUFleetTelemetryResponse{
-				Status:             prometheuspkg.GPUTelemetryAccessDenied,
-				Reason:             reason,
-				NodesWithheld:      true,
-				Nodes:              []prometheuspkg.GPUFleetNodeTelemetry{},
-				Workloads:          []GPUWorkloadTelemetry{},
-				SelectedNamespaces: nonNilStrings(selected),
-			})
-			return
-		}
+	if reason, denied := s.gpuTelemetryDenied(r, snap, nodesOnly); denied {
+		s.writeJSON(w, GPUFleetTelemetryResponse{
+			Status:             prometheuspkg.GPUTelemetryAccessDenied,
+			Reason:             reason,
+			NodesWithheld:      true,
+			Nodes:              []prometheuspkg.GPUFleetNodeTelemetry{},
+			Workloads:          []GPUWorkloadTelemetry{},
+			SelectedNamespaces: nonNilStrings(selected),
+		})
+		return
 	}
 	var roots map[string]GPUWorkloadRef
 	if !nodesOnly {
@@ -145,6 +132,34 @@ func (s *Server) handleGPUsTelemetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	resp := projectGPUFleetTelemetry(snap, roots, selected, nodesOnly, fleet)
+	if !snap.stillCurrent(r.Context()) {
+		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
+		return
+	}
+	s.writeJSON(w, resp)
+}
+
+// gpuTelemetryDenied says whether the caller gets no GPU readings at all, so
+// the fleet read must not run for them. A caller denied Node list gets nothing
+// from the Node view; for workloads, not even whether GPU metrics exist is told
+// to a caller who could see none of them.
+func (s *Server) gpuTelemetryDenied(r *http.Request, snap *gpuClusterSnapshot, nodesOnly bool) (string, bool) {
+	if snap.nodesState != gpus.SourceDenied {
+		return "", false
+	}
+	if nodesOnly {
+		return "Node GPU readings need permission to list Nodes.", true
+	}
+	if _, _, _, anyPods := s.listScopeWithCandidates(r, snap.clusterScope, "", "pods", gpuKnownNamespaces(snap.cache)); !anyPods {
+		return "Live GPU readings need permission to list Nodes or Pods.", true
+	}
+	return "", false
+}
+
+// projectGPUFleetTelemetry reduces the shared fleet read to what the caller's
+// snapshot may see.
+func projectGPUFleetTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUWorkloadRef, selected []string, nodesOnly bool, fleet prometheuspkg.GPUTelemetryResponse) GPUFleetTelemetryResponse {
 	nodesWithheld := snap.nodesState == gpus.SourceDenied
 	if fleet.Status == prometheuspkg.GPUTelemetryScopeUnprovable {
 		// The resolver's note can name the store's partition labels and values.
@@ -172,11 +187,7 @@ func (s *Server) handleGPUsTelemetry(w http.ResponseWriter, r *http.Request) {
 			resp.Workloads = projectGPUWorkloadTelemetry(snap, roots, selected, prometheuspkg.NewGPUFleetPodView(fleet), !nodesWithheld)
 		}
 	}
-	if !snap.stillCurrent(r.Context()) {
-		s.writeError(w, http.StatusServiceUnavailable, "Cluster context changed while building GPU response; retry")
-		return
-	}
-	s.writeJSON(w, resp)
+	return resp
 }
 
 func projectGPUWorkloadTelemetry(snap *gpuClusterSnapshot, roots map[string]GPUWorkloadRef, selected []string, view prometheuspkg.GPUFleetPodView, deviceReadings bool) []GPUWorkloadTelemetry {

@@ -507,6 +507,48 @@ entries:
     decision: withhold
     reason: "Default grant deferred pending review of provider spec/status and connection details; not a claim that inline Helm values alone are unsafe."
     source: "https://github.com/crossplane-contrib/provider-helm"
+  - group: "config.projectsveltos.io"
+    resources: ["clusterprofiles"]
+    scope: Cluster
+    collection: "sveltos"
+    decision: grant
+    reason: "Cluster-wide configuration, including inline Helm values."
+    source: "deploy/helm/radar/templates/clusterrole.yaml (sveltos)"
+  - group: "config.projectsveltos.io"
+    resources: ["profiles","clustersummaries"]
+    scope: Namespaced
+    collection: "sveltos"
+    decision: grant
+    reason: "Namespaced configuration and delivery status, including the profile spec copied into each summary."
+    source: "deploy/helm/radar/templates/clusterrole.yaml (sveltos)"
+  - group: "lib.projectsveltos.io"
+    resources: ["sveltosclusters","sets"]
+    scope: Namespaced
+    collection: "sveltos"
+    decision: grant
+    reason: "Cluster registrations, connection status and selected clusters. Kubeconfigs are referenced by Secret name."
+    source: "deploy/helm/radar/templates/clusterrole.yaml (sveltos)"
+  - group: "lib.projectsveltos.io"
+    resources: ["clustersets"]
+    scope: Cluster
+    collection: "sveltos"
+    decision: grant
+    reason: "Cluster selectors and selected cluster references."
+    source: "deploy/helm/radar/templates/clusterrole.yaml (sveltos)"
+  - group: "config.projectsveltos.io"
+    resources: ["clusterreports","clusterconfigurations"]
+    scope: Namespaced
+    collection: "sveltos"
+    decision: withhold
+    reason: "Reports can include Secret diffs. Configurations inventory other teams' deployments on the same cluster."
+    source: "internal/k8s/sveltos_exact_access.go"
+  - group: "lib.projectsveltos.io"
+    resources: ["configurationbundles","healthcheckreports","eventreports"]
+    scope: Namespaced
+    collection: "sveltos"
+    decision: withhold
+    reason: "Rendered manifests and collected objects can contain Secret data."
+    source: "internal/k8s/sveltos_exact_access.go"
   - group: "helm.toolkit.fluxcd.io"
     resources: ["helmreleases"]
     scope: Namespaced

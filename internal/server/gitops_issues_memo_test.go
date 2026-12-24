@@ -21,6 +21,9 @@ func TestGitopsIssuesMemo_ComposesOncePerKeyWithinTTL(t *testing.T) {
 	alice := gitopsIssuesMemoKey(&auth.User{Username: "alice", Groups: []string{"b", "a"}}, []string{"prod", "dev"})
 	aliceAgain := gitopsIssuesMemoKey(&auth.User{Username: "alice", Groups: []string{"a", "b"}}, []string{"dev", "prod"})
 	bob := gitopsIssuesMemoKey(&auth.User{Username: "bob"}, []string{"prod", "dev"})
+	if gitopsIssuesMemoKey(&auth.User{Username: "alice", HubGroups: []string{"radar:member"}}, nil) == gitopsIssuesMemoKey(&auth.User{Username: "alice", HubGroups: []string{"radar:owner"}}, nil) {
+		t.Fatal("a member and an owner on one Kubernetes identity share the memo key")
+	}
 
 	m.load(alice, compose)
 	m.load(aliceAgain, compose)

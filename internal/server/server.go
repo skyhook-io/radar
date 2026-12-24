@@ -1766,7 +1766,9 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
 		GPUAdvisoryFleet:             true,
+		GPUHistory:                   true,
 		GPUFleetTelemetry:            true,
+		GPUTelemetrySort:             true,
 		ServingMetrics:               true,
 	}
 }
@@ -1788,7 +1790,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		caps = &k8s.Capabilities{HelmWriteUnavailable: true}
 	} else if user := auth.UserFromContext(r.Context()); user != nil {
 		// When auth is enabled, check capabilities for the specific user
-		caps, err = k8s.CheckCapabilitiesForUser(r.Context(), user.Username, user.Groups)
+		caps, err = k8s.CheckCapabilitiesForUser(r.Context(), user)
 	} else {
 		caps, err = k8s.CheckCapabilities(r.Context())
 	}
@@ -1845,7 +1847,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	if ns := r.URL.Query().Get("namespace"); ns != "" && connected {
 		var nsCaps *k8s.NamespaceCapabilities
 		if user := auth.UserFromContext(r.Context()); user != nil {
-			nsCaps, err = k8s.CheckNamespaceCapabilitiesForUser(r.Context(), user.Username, user.Groups, ns)
+			nsCaps, err = k8s.CheckNamespaceCapabilitiesForUser(r.Context(), user, ns)
 		} else {
 			nsCaps, err = k8s.CheckNamespaceCapabilities(r.Context(), ns)
 		}

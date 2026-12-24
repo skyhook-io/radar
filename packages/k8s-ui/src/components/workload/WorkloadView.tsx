@@ -1,3 +1,4 @@
+import type { SveltosResourceFacts } from '../../types/sveltos'
 import { dedupeResourceRefs } from '../../utils/resource-refs'
 import { orderById } from '../shared/order-by-id'
 import { pluralize } from '../../utils/pluralize'
@@ -255,6 +256,7 @@ type WorkloadViewBaseProps = {
   certificateInfo?: any
   /** Decoded request and certificate for CertificateSigningRequest detail responses */
   certificateSigningRequest?: CertificateSigningRequestDetails
+  sveltos?: SveltosResourceFacts
   /** Why a Secret detail response came without its values */
   secretValuesWithheld?: SecretValuesWithheld
   /** HPA diagnosis for HorizontalPodAutoscaler detail responses */
@@ -566,6 +568,7 @@ export function WorkloadView({
   relationships,
   certificateInfo,
   certificateSigningRequest,
+  sveltos,
   secretValuesWithheld,
   hpaDiagnosis,
   scalerDiagnostics,
@@ -1022,7 +1025,7 @@ export function WorkloadView({
   const workflowShutdownBadge = !resourceGone && <WorkflowShutdownBadge data={resource} />
   const status = resourceGone
     ? { text: 'Deleted', color: 'status-unknown' }
-    : rolloutDisplay?.status ?? getResourceStatus(apiKind, resource)
+    : rolloutDisplay?.status ?? getResourceStatus(apiKind, resource, sveltos)
   // The host's actions, and the host's renderers with their per-container
   // terminal, logs, scale and env controls, would act on an object that no
   // longer exists. The plain renderers show the last copy without them.
@@ -1090,7 +1093,7 @@ export function WorkloadView({
     group,
     namespace,
     name,
-    health: diagnoseHealthHint(apiKind, resource),
+    health: diagnoseHealthHint(apiKind, resource, sveltos),
     createdAt: resource?.metadata?.creationTimestamp,
   })
 
@@ -1369,6 +1372,7 @@ export function WorkloadView({
                 trackedBy={trackedBy}
                 certificateInfo={certificateInfo}
                 certificateSigningRequest={certificateSigningRequest}
+                sveltos={sveltos}
                 secretValuesWithheld={secretValuesWithheld}
                 hpaDiagnosis={hpaDiagnosis}
                 scalerDiagnostics={scalerDiagnostics}
@@ -1635,6 +1639,7 @@ export function WorkloadView({
               trackedBy={trackedBy}
               certificateInfo={certificateInfo}
               certificateSigningRequest={certificateSigningRequest}
+              sveltos={sveltos}
               secretValuesWithheld={secretValuesWithheld}
               hpaDiagnosis={hpaDiagnosis}
               scalerDiagnostics={scalerDiagnostics}
@@ -2359,6 +2364,7 @@ function InfoTab({
   trackedBy,
   certificateInfo,
   certificateSigningRequest,
+  sveltos,
   secretValuesWithheld,
   hpaDiagnosis,
   scalerDiagnostics,
@@ -2403,6 +2409,7 @@ function InfoTab({
   trackedBy?: string
   certificateInfo?: any
   certificateSigningRequest?: CertificateSigningRequestDetails
+  sveltos?: SveltosResourceFacts
   secretValuesWithheld?: SecretValuesWithheld
   hpaDiagnosis?: HPADiagnosis
   scalerDiagnostics?: ScalerDiagnosis[]
@@ -2476,6 +2483,7 @@ function InfoTab({
           trackedBy={trackedBy}
           certificateInfo={certificateInfo}
           certificateSigningRequest={certificateSigningRequest}
+          sveltos={sveltos}
           secretValuesWithheld={secretValuesWithheld}
           hpaDiagnosis={hpaDiagnosis}
           scalerDiagnostics={scalerDiagnostics}

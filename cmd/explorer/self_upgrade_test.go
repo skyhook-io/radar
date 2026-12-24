@@ -11,9 +11,17 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	versionpkg "github.com/skyhook-io/radar/internal/version"
 )
 
+func setSelfUpgradeVersion(t *testing.T, v string) {
+	previous := versionpkg.Current
+	t.Cleanup(func() { versionpkg.SetCurrent(previous) })
+	versionpkg.SetCurrent(v)
+}
+
 func TestCanSelfUpgradeProbesEveryOperationTheEndpointPerforms(t *testing.T) {
+	setSelfUpgradeVersion(t, "1.24.0")
 	kc := fake.NewSimpleClientset()
 	var seen []authv1.ResourceAttributes
 	kc.PrependReactor("create", "selfsubjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -43,9 +51,21 @@ func TestCanSelfUpgradeProbesEveryOperationTheEndpointPerforms(t *testing.T) {
 			t.Fatalf("probe %d = %+v, want %+v", i, seen[i], want[i])
 		}
 	}
+	t.Run("pinned dev builds require a local opt-in", func(t *testing.T) {
+		setSelfUpgradeVersion(t, "dev-abc1234")
+		t.Setenv("RADAR_SELF_UPGRADE_ALLOW_TEST_BUILDS", "")
+		if canSelfUpgrade(t.Context(), kc, "radar", "radar") {
+			t.Fatal("offered an upgrade that Radar would refuse")
+		}
+		t.Setenv("RADAR_SELF_UPGRADE_ALLOW_TEST_BUILDS", "true")
+		if !canSelfUpgrade(t.Context(), kc, "radar", "radar") {
+			t.Fatal("test install can't return to a stable release")
+		}
+	})
 }
 
 func TestCanSelfUpgradeFailsClosed(t *testing.T) {
+	setSelfUpgradeVersion(t, "1.24.0")
 	t.Run("any denied probe", func(t *testing.T) {
 		kc := fake.NewSimpleClientset()
 		kc.PrependReactor("create", "selfsubjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -81,6 +101,7 @@ func TestCanSelfUpgradeFailsClosed(t *testing.T) {
 // With --secret-access=none the upgrade can't read the Helm release manifest,
 // so the capability is off and no probe reaches the apiserver.
 func TestCanSelfUpgradeOffWhenSecretCollectionDisabled(t *testing.T) {
+	setSelfUpgradeVersion(t, "1.24.0")
 	previous := k8s.ForceDisableSecretCollection
 	k8s.ForceDisableSecretCollection = true
 	t.Cleanup(func() { k8s.ForceDisableSecretCollection = previous })
@@ -102,6 +123,7 @@ func TestCanSelfUpgradeOffWhenSecretCollectionDisabled(t *testing.T) {
 // --disable-self-upgrade wins over RBAC: with every probe allowed the
 // capability is still off, and no probe reaches the apiserver.
 func TestCanSelfUpgradeOffWhenDisabled(t *testing.T) {
+	setSelfUpgradeVersion(t, "1.24.0")
 	previous := k8s.ForceDisableSelfUpgrade
 	k8s.ForceDisableSelfUpgrade = true
 	t.Cleanup(func() { k8s.ForceDisableSelfUpgrade = previous })

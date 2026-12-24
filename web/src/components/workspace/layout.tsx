@@ -2,7 +2,7 @@ import type { ComponentType, ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { clsx } from 'clsx'
 import { AlertTriangle, X } from 'lucide-react'
-import { Tooltip, formatUpdatedAgo, grantParts, pluralNoun, toneTextClass, type Grant } from '@skyhook-io/k8s-ui'
+import { SortableTh, Tooltip, formatUpdatedAgo, grantParts, pluralNoun, toneTextClass, type Grant, type SortDir } from '@skyhook-io/k8s-ui'
 import type { SelectedResource } from '../../types'
 import { sameSelectedResource } from '../../utils/drawer-trail'
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH, TH_BASE } from './table'
@@ -114,6 +114,8 @@ export interface TableColumn<T> {
   width?: string
   cell: (row: T) => ReactNode
   className?: string
+  /** Makes the header a sort button; the caller orders the rows. */
+  sort?: { direction: SortDir | null; onSort: () => void }
 }
 
 /** A workspace table. Rows inspect in the drawer; the inspected row is highlighted. */
@@ -170,7 +172,17 @@ export function SectionTable<T>({
               </colgroup>
               <thead className={TABLE_HEAD}>
                 <tr>
-                  {columns.map((c, i) => (
+                  {columns.map((c, i) => c.sort ? (
+                    <SortableTh
+                      key={i}
+                      label={c.header}
+                      sortKey={String(i)}
+                      activeKey={c.sort.direction ? String(i) : null}
+                      direction={c.sort.direction ?? 'desc'}
+                      onSort={c.sort.onSort}
+                      className="border-b-0! px-3! text-[11px]! text-theme-text-tertiary! whitespace-nowrap"
+                    />
+                  ) : (
                     <th key={i} className={wrapHeaders ? `${TH_BASE} whitespace-normal` : TH}>{c.header}</th>
                   ))}
                 </tr>

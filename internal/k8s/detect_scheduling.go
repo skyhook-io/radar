@@ -29,6 +29,7 @@ import (
 	capacitymodel "github.com/skyhook-io/radar/internal/capacity"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/gkedisk"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/karpenter"
@@ -116,6 +117,12 @@ type NodeFacts struct {
 	Name   string
 	Labels map[string]string
 	Taints []corev1.Taint
+	// NVSentinelTaints are the Taints NVSentinel applied to quarantine the node.
+	NVSentinelTaints []corev1.Taint
+	// Cordoned: the node is unschedulable. NVSentinelCordoned: NVSentinel did it.
+	Cordoned, NVSentinelCordoned bool
+	// Faulted: a known health monitor reports a fault, which has its own Issue.
+	Faulted bool
 }
 
 // MatchExpr is a node-affinity match expression (key, operator, values).
@@ -349,7 +356,14 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 	}
 	var problems []Detection
 	now := time.Now()
+	// A store still loading can't show that a NodePool has no node. Readiness is
+	// read first, so a load that finishes in between isn't taken as complete.
+	nodesLoaded := cache.IsKindReady(k8score.Nodes)
 	nodes := schedulingNodeFacts(cache)
+	var allNodes []NodeFacts
+	if nodesLoaded {
+		allNodes = nodes
+	}
 	// Lazy (and shared across namespaces when scope is provided): most sweeps
 	// have zero unschedulable pods, and loading NodePools or activity history
 	// is only worth it once a candidate pod appears.
@@ -409,7 +423,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			ownerGroup, ownerKind, ownerName := podOwnerKindName(cache, pod)
 			total, reasons := parseSchedulerMessage(cond.Message)
 			vol := volumePlacementFor(cache, pod, pods, ownerKind, ownerName, reasons)
-			schedMessage, schedAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nodes, vol)
+			nodeReasons := withNVSentinelCordonReason(pod, cond.Message, reasons, nodes)
 			pools := karpenterPools()
 			var karpenterProv *KarpenterPoolProvisioning
 			var karpenterPinned *KarpenterPinnedPoolDiagnosis
@@ -417,20 +431,60 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			if vol == nil && len(pools) > 0 {
 				karpenterProv = matchKarpenterProvisioning(pod, reasons, pools, karpenterLaunchFailures)
 				if karpenterProv == nil {
-					karpenterPinned, karpenterPinnedCheckedNodes = matchKarpenterPinnedPoolBlocker(pod, total, reasons, nodes, pools)
+					karpenterPinned, karpenterPinnedCheckedNodes = matchKarpenterPinnedPoolBlocker(pod, total, reasons, allNodes, pools)
 				}
 			}
-			taintCause := taintToleranceCause(pod, reasons, nodes)
+			taintCause := taintToleranceCause(pod, nodeReasons, nodes)
 			podTaintCause := taintToleranceCause(pod, reasons, nil)
+			if cordonCause, pointer := nvsentinelCordonCause(pod, nodeReasons, nodes); cordonCause != "" {
+				if strings.Contains(taintCause, pointer) {
+					pointer = ""
+				}
+				taintCause = strings.TrimSpace(taintCause + " " + cordonCause + pointer)
+			}
+			// The scheduler diagnosis as each caller can be told it. Node labels
+			// and taints, and where a PersistentVolume attaches, come from
+			// cluster-scoped objects the Pod's own verdict doesn't name.
+			schedulerDiagnosis := func(nodeCause, podCause string) *issuesapi.DegradedFinding {
+				form := func(nodes []NodeFacts, vol *volumePlacement, cause string) *issuesapi.DegradedFinding {
+					visibleReasons := reasons
+					if nodes != nil {
+						visibleReasons = nodeReasons
+					}
+					message, action := diagnoseParsedUnschedulable(pod, cond.Message, total, visibleReasons, nodes, nodes != nil && nodesLoaded, vol)
+					return &issuesapi.DegradedFinding{Message: message, Cause: cause, Action: action, KeepSubjectOnset: true}
+				}
+				unplaced := vol.withoutPersistentVolume()
+				podOnly, withNodes := form(nil, unplaced, podCause), form(nodes, unplaced, nodeCause)
+				nodeDerived := withNodes.Message != podOnly.Message || withNodes.Action != podOnly.Action || nodeCause != podCause
+				volumeDerived := vol != nil && len(vol.terms) > 0
+				told := podOnly
+				if volumeDerived {
+					withVolume := form(nil, vol, podCause)
+					withVolume.RequiredReads, withVolume.Degraded = listPersistentVolumesRead, told
+					told = withVolume
+				}
+				if nodeDerived {
+					withNodes.RequiredReads, withNodes.Degraded = listNodesRead, told
+					told = withNodes
+				}
+				if nodeDerived && volumeDerived {
+					withBoth := form(nodes, vol, nodeCause)
+					withBoth.RequiredReads, withBoth.Degraded = slices.Concat(listNodesRead, listPersistentVolumesRead), told
+					told = withBoth
+				}
+				return told
+			}
+			told := schedulerDiagnosis(taintCause, podTaintCause)
 			detection := Detection{
 				Kind:                       "Pod",
 				Namespace:                  pod.Namespace,
 				Name:                       pod.Name,
 				Severity:                   schedulingSeverity(dur),
 				Reason:                     "Unschedulable",
-				Action:                     schedAction,
-				Message:                    schedMessage,
-				Cause:                      taintCause,
+				Action:                     told.Action,
+				Message:                    told.Message,
+				Cause:                      told.Cause,
 				Age:                        timeutil.FormatAgeShort(ageDur),
 				AgeSeconds:                 int64(ageDur.Seconds()),
 				ResourceCreatedAt:          pod.CreationTimestamp.Time,
@@ -440,18 +494,19 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				CapacityRelevant:           podRequiresKarpenterNodePool(pod),
 				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, pools),
 			}
-			// Node taints are cluster-scoped: a caller who can't list Nodes
-			// gets only what the Pod's own scheduler verdict names. Degraded
-			// is set even without the read, so a workload row folding pods
-			// with and without node-derived causes can still be degraded.
-			detection.Degraded = &issuesapi.DegradedFinding{
-				Message:          schedMessage,
-				Cause:            podTaintCause,
-				Action:           schedAction,
-				KeepSubjectOnset: true,
-			}
-			if taintCause != podTaintCause {
-				detection.RequiredReads = []issuesapi.EvidenceRead{{Resource: "nodes", Verb: "list"}}
+			// Degraded starts at this row's own form, and is set even without
+			// reads: a workload row takes every member's reads but only its
+			// representative's forms, so a caller missing just another member's
+			// read must find all of this one there.
+			detection.RequiredReads, detection.Degraded = told.RequiredReads, told
+			// withoutKarpenter is the scheduler diagnosis for a caller who can't
+			// make a Karpenter diagnosis's reads.
+			withoutKarpenter := func(cause string) *issuesapi.DegradedFinding {
+				first := schedulerDiagnosis(cause, cause)
+				for d := first; d != nil; d = d.Degraded {
+					d.ClearRawMessage = true
+				}
+				return first
 			}
 			if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
 				detection.SchedulingBlocker = missingNodeSelectorBlocker(pod.Spec.NodeSelector, total, freshNodes())
@@ -468,13 +523,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				detection.KarpenterPoolProvisioning = karpenterProv
 				detection.SuppressSchedulingBlockerWhenVerified = true
 				detection.RequiredReads = karpenterProvisioningRequiredReads(karpenterProv)
-				detection.Degraded = &issuesapi.DegradedFinding{
-					Message:          schedMessage,
-					Cause:            podTaintCause,
-					Action:           schedAction,
-					KeepSubjectOnset: true,
-					ClearRawMessage:  true,
-				}
+				detection.Degraded = withoutKarpenter(podTaintCause)
 			} else if karpenterPinned != nil {
 				kMsg, kCause, kAction := formatKarpenterPinnedPoolDiagnosis(karpenterPinned, total)
 				detection.Message = kMsg
@@ -484,12 +533,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				detection.KarpenterPinnedPool = karpenterPinned
 				detection.SuppressSchedulingBlockerWhenVerified = true
 				detection.RequiredReads = karpenterPinnedPoolRequiredReads(karpenterPinnedCheckedNodes)
-				detection.Degraded = &issuesapi.DegradedFinding{
-					Message:          schedMessage,
-					Action:           schedAction,
-					KeepSubjectOnset: true,
-					ClearRawMessage:  true,
-				}
+				detection.Degraded = withoutKarpenter("")
 			}
 			setDetectionOnset(&detection, now, cond.LastTransitionTime.Time)
 			problems = append(problems, detection)
@@ -497,6 +541,11 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 	}
 	return problems
 }
+
+var (
+	listNodesRead             = []issuesapi.EvidenceRead{{Resource: "nodes", Verb: "list"}}
+	listPersistentVolumesRead = []issuesapi.EvidenceRead{{Resource: "persistentvolumes", Verb: "list"}}
+)
 
 func selectorBlockerCandidate(pod *corev1.Pod, total int, reasons []SchedulingReason) bool {
 	if total <= 0 || len(pod.Spec.NodeSelector) == 0 || !usesDefaultScheduler(pod) || hasLaterFilterReason(reasons) {
@@ -593,21 +642,28 @@ func schedulingSeverity(d time.Duration) string {
 // confidently actionable (Other / unparseable verdict).
 const genericUnschedulableAction = "Use the scheduler message to decide: free or add capacity, or fix the pod's nodeSelector / affinity / tolerations so it matches an available node."
 
+// unknownTaintAction is the advice when the scheduler names no taint and no
+// node says which one it is: it may be a health monitor's quarantine.
+const unknownTaintAction = "Radar can't tell which taint blocks this Pod. Ask someone who can see the nodes what it's for before adding a toleration: some taints mark a faulty node."
+
 // diagnoseUnschedulable parses the scheduler verdict ONCE and returns both the
 // operator-facing message and a targeted next-step action, so the two can't be
 // derived from different parses. Pure over its inputs.
 func diagnoseUnschedulable(pod *corev1.Pod, schedMsg string, nodes []NodeFacts) (message, action string) {
 	total, reasons := parseSchedulerMessage(schedMsg)
-	return diagnoseParsedUnschedulable(pod, schedMsg, total, reasons, nodes, nil)
+	return diagnoseParsedUnschedulable(pod, schedMsg, total, reasons, nodes, true, nil)
 }
 
 // diagnoseParsedUnschedulable renders an already-parsed verdict. vol, when
 // set, names the PersistentVolume pinning the pod ahead of the scheduler
 // summary, and a rollout deadlock replaces the per-class action.
-func diagnoseParsedUnschedulable(pod *corev1.Pod, schedMsg string, total int, reasons []SchedulingReason, nodes []NodeFacts, vol *volumePlacement) (message, action string) {
-	sc := schedulingContext{defaultOrder: usesDefaultScheduler(pod)}
+func diagnoseParsedUnschedulable(pod *corev1.Pod, schedMsg string, total int, reasons []SchedulingReason, nodes []NodeFacts, nodesLoaded bool, vol *volumePlacement) (message, action string) {
+	sc := schedulingContext{defaultOrder: usesDefaultScheduler(pod), noNodes: len(nodes) == 0}
 	message, sc.selectorUnsatisfiable = renderUnschedulableMessage(pod, schedMsg, total, reasons, nodes, sc)
-	action = unschedulableAction(reasons, sc)
+	action = quarantineAction(pod, reasons, nodes, nodesLoaded, sc)
+	if action == "" {
+		action = unschedulableAction(reasons, sc)
+	}
 	if action == "" {
 		action = genericUnschedulableAction
 	}
@@ -636,6 +692,14 @@ type schedulingContext struct {
 	defaultOrder bool
 	// selectorUnsatisfiable: no node carries a label the pod requires.
 	selectorUnsatisfiable bool
+	// noNodes: nothing about the nodes may be used, so a taint the verdict
+	// doesn't name stays unknown.
+	noNodes bool
+	// taintKeys, when set, are the taints an unnamed verdict stands for.
+	taintKeys []string
+	// recoverNodes, when set, are the only nodes a cordon or not-ready verdict
+	// may be acted on for; a quarantine holds the others.
+	recoverNodes []string
 }
 
 func hasLaterFilterReason(reasons []SchedulingReason) bool {
@@ -764,12 +828,12 @@ func unschedulableAction(reasons []SchedulingReason, sc schedulingContext) strin
 		return base
 	}
 	if selector && sc.selectorUnsatisfiable {
-		return moreThan(1, actionForSchedClass(SchedulingReason{Class: SchedNodeAffinitySelector}))
+		return moreThan(1, actionForSchedClass(SchedulingReason{Class: SchedNodeAffinitySelector}, sc))
 	}
 	if selector && sc.defaultOrder {
 		// The selector excluded some nodes and the rest failed a later filter:
 		// that filter is the blocker on the nodes the pod actually targets.
-		if base := dominantAction(reasons, func(r SchedulingReason) bool { return schedAfterNodeAffinity[r.Class] }); base != "" {
+		if base := dominantAction(reasons, sc, func(r SchedulingReason) bool { return schedAfterNodeAffinity[r.Class] }); base != "" {
 			const matching = "The nodes that match the pod's nodeSelector/affinity"
 			if rest, ok := strings.CutPrefix(base, "Candidate nodes "); ok {
 				base = matching + " " + rest
@@ -790,13 +854,13 @@ func unschedulableAction(reasons []SchedulingReason, sc schedulingContext) strin
 		if unclassified {
 			return ""
 		}
-		if early := dominantReason(reasons, func(r SchedulingReason) bool {
+		if early := dominantReason(reasons, sc, func(r SchedulingReason) bool {
 			return !schedAfterNodeAffinity[r.Class] && r.Class != SchedNodeAffinitySelector
 		}); early != nil {
-			return moreThan(2, "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, "+targetNodesAction(*early)+" Otherwise, "+lowerFirst(actionForSchedClass(SchedulingReason{Class: SchedNodeAffinitySelector})))
+			return moreThan(2, "Some nodes were rejected before the nodeSelector/affinity check. If they're the pod's target nodes, "+targetNodesAction(*early, sc)+" Otherwise, "+lowerFirst(actionForSchedClass(SchedulingReason{Class: SchedNodeAffinitySelector}, sc)))
 		}
 	}
-	base := dominantAction(reasons, func(SchedulingReason) bool { return true })
+	base := dominantAction(reasons, sc, func(SchedulingReason) bool { return true })
 	if base == "" {
 		return ""
 	}
@@ -827,10 +891,10 @@ var schedAfterNodeAffinity = map[SchedReasonClass]bool{
 }
 
 // dominantReason is dominantAction's reason, for callers that word it themselves.
-func dominantReason(reasons []SchedulingReason, eligible func(SchedulingReason) bool) *SchedulingReason {
+func dominantReason(reasons []SchedulingReason, sc schedulingContext, eligible func(SchedulingReason) bool) *SchedulingReason {
 	var best *SchedulingReason
 	for i, r := range reasons {
-		if eligible(r) && actionForSchedClass(r) != "" && (best == nil || r.NodeCount > best.NodeCount) {
+		if eligible(r) && actionForSchedClass(r, sc) != "" && (best == nil || r.NodeCount > best.NodeCount) {
 			best = &reasons[i]
 		}
 	}
@@ -839,25 +903,29 @@ func dominantReason(reasons []SchedulingReason, eligible func(SchedulingReason) 
 
 // targetNodesAction words an earlier-filter blocker for nodes that may be the
 // pod's targets.
-func targetNodesAction(r SchedulingReason) string {
-	if r.Class == SchedNodeUnschedulable {
+func targetNodesAction(r SchedulingReason, sc schedulingContext) string {
+	if r.Class == SchedNodeUnschedulable && len(sc.recoverNodes) == 0 {
 		return "they're cordoned, not ready, or reserved by a taint — uncordon or recover one, or tolerate the reservation taint."
 	}
-	return lowerFirst(actionForSchedClass(r))
+	action := actionForSchedClass(r, sc)
+	if action == unknownTaintAction {
+		return action
+	}
+	return lowerFirst(action)
 }
 
 // dominantAction returns the action of the eligible reason that rejected the
 // most nodes and is actionable. Picking the highest NodeCount overall would fall
 // back to generic when an unparsed (SchedOther) clause rejects the most nodes,
 // even though a smaller, actionable clause (e.g. VolumeBinding) is present.
-func dominantAction(reasons []SchedulingReason, eligible func(SchedulingReason) bool) string {
+func dominantAction(reasons []SchedulingReason, sc schedulingContext, eligible func(SchedulingReason) bool) string {
 	base := ""
 	bestCount := -1
 	for _, r := range reasons {
 		if !eligible(r) {
 			continue
 		}
-		if a := actionForSchedClass(r); a != "" && r.NodeCount > bestCount {
+		if a := actionForSchedClass(r, sc); a != "" && r.NodeCount > bestCount {
 			base, bestCount = a, r.NodeCount
 		}
 	}
@@ -868,7 +936,7 @@ func dominantAction(reasons []SchedulingReason, eligible func(SchedulingReason) 
 // deliberately non-absolute (the verdict counts a candidate set, not provably
 // every node) and class-accurate (max-pods isn't fixed by lowering CPU; node-
 // role taints aren't broken nodes; volume binding ≠ volume node-affinity).
-func actionForSchedClass(r SchedulingReason) string {
+func actionForSchedClass(r SchedulingReason, sc schedulingContext) string {
 	switch r.Class {
 	case SchedInsufficientResource:
 		switch {
@@ -880,8 +948,17 @@ func actionForSchedClass(r SchedulingReason) string {
 			return "Candidate nodes don't have enough capacity — lower the pod's requests, free capacity, or add nodes."
 		}
 	case SchedUntoleratedTaint:
+		keys := sc.taintKeys
 		if r.TaintKey != "" {
-			return fmt.Sprintf("Add a toleration for taint %q, or remove it from the target nodes.", r.TaintKey)
+			keys = []string{r.TaintKey}
+		}
+		switch {
+		case len(keys) == 1:
+			return fmt.Sprintf("Add a toleration for taint %q, or remove it from the target nodes.", keys[0])
+		case len(keys) > 1:
+			return fmt.Sprintf("Add a toleration for the blocking taint(s) %s, or remove them from the target nodes.", quotedList(keys))
+		case sc.noNodes:
+			return unknownTaintAction
 		}
 		return "Add a toleration for the blocking taint(s), or remove them from the target nodes."
 	case SchedNodeAffinitySelector:
@@ -901,6 +978,13 @@ func actionForSchedClass(r SchedulingReason) string {
 	case SchedNoPorts:
 		return "The requested hostPort is taken on every candidate node — change the port, or free it."
 	case SchedNodeUnschedulable:
+		switch len(sc.recoverNodes) {
+		case 0:
+		case 1:
+			return fmt.Sprintf("Node %s is cordoned or not ready — uncordon or recover it.", sc.recoverNodes[0])
+		default:
+			return fmt.Sprintf("Node %s are cordoned or not ready — uncordon or recover one.", nodeNames(sc.recoverNodes))
+		}
 		return "Candidate nodes are unavailable (cordoned, not-ready, or reserved by a taint) — uncordon/recover a node, or tolerate the reservation taint."
 	}
 	return ""
@@ -915,7 +999,8 @@ func actionForSchedClass(r SchedulingReason) string {
 // nodes, and is left out when they disagree or none is known. A taint the Pod
 // already tolerates on every target node carrying it, that target nodes carry
 // only as PreferNoSchedule, or that no target node carries (the scheduler
-// checks taints before node affinity), gets no sentence.
+// checks taints before node affinity), gets no sentence. A quarantine taint
+// says what it marks instead, and comes first.
 func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeFacts) string {
 	if !slices.ContainsFunc(reasons, func(r SchedulingReason) bool { return r.Class == SchedUntoleratedTaint }) {
 		return ""
@@ -923,7 +1008,8 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 	type taintID struct{ key, value string }
 	untolerated := map[taintID]map[corev1.TaintEffect]bool{}
 	var derived []taintID
-	for _, n := range placementNodes(pod, nodes) {
+	targets := placementNodes(pod, nodes)
+	for _, n := range targets {
 		for _, t := range n.Taints {
 			id := taintID{t.Key, t.Value}
 			effects, ok := untolerated[id]
@@ -968,7 +1054,7 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 		}
 	}
 
-	var sentences []string
+	var quarantined, sentences []string
 	for _, taint := range blocking {
 		effects, carried := untolerated[taintID{taint.Key, taint.Value}]
 		if (carried && len(effects) == 0) || (!carried && len(nodes) > 0) {
@@ -996,6 +1082,11 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 		if taint.Effect != "" {
 			name += ":" + string(taint.Effect)
 		}
+		if marks := quarantineMarks(taint.Key, taint.Value, targets); marks != "" {
+			quarantined = append(quarantined, fmt.Sprintf("Blocking taint %s marks a node %s. It isn't a valid target for a regular workload.%s",
+				name, marks, faultIssuePointer(heldByTaint(taint, targets))))
+			continue
+		}
 		lead := "Blocking taint " + name + "."
 		switch {
 		case len(effects) == 0 && (wildcard || len(sameKey) > 0):
@@ -1011,6 +1102,7 @@ func taintToleranceCause(pod *corev1.Pod, reasons []SchedulingReason, nodes []No
 			sentences = append(sentences, fmt.Sprintf("%s This Pod's toleration for %s doesn't match it (%s).", lead, taint.Key, strings.Join(described, "; ")))
 		}
 	}
+	sentences = append(quarantined, sentences...)
 	if len(sentences) > maxBlockingTaintSentences {
 		sentences = append(sentences[:maxBlockingTaintSentences], fmt.Sprintf("%d more blocking taints.", len(sentences)-maxBlockingTaintSentences))
 	}
@@ -1322,7 +1414,12 @@ func schedulingNodeFacts(cache *ResourceCache) []NodeFacts {
 	nodeList, _ := lister.List(labels.Everything())
 	facts := make([]NodeFacts, 0, len(nodeList))
 	for _, n := range nodeList {
-		facts = append(facts, NodeFacts{Name: n.Name, Labels: n.Labels, Taints: n.Spec.Taints})
+		facts = append(facts, NodeFacts{
+			Name: n.Name, Labels: n.Labels, Taints: n.Spec.Taints,
+			NVSentinelTaints: health.NVSentinelQuarantineTaints(n),
+			Cordoned:         n.Spec.Unschedulable, NVSentinelCordoned: health.NVSentinelCordoned(n),
+			Faulted: len(health.NodeFaults(n)) > 0,
+		})
 	}
 	return facts
 }
@@ -2011,6 +2108,7 @@ func detectPostBindProblems(cache *ResourceCache, namespace string, now time.Tim
 		ownerGroup, ownerKind, ownerName := podOwnerKindName(cache, pod)
 		eventMessage, onset := c.ev.Message, eventFirstTime(c.ev)
 		var cause, action string
+		var fromNode bool
 		if c.reason == "VolumeAttach" {
 			if inf := informativeAttach[key+"\x00"+attachEventVolume(eventMessage)]; inf != nil && gkedisk.IsAttachBackoffEcho(eventMessage) {
 				eventMessage = inf.Message
@@ -2018,7 +2116,7 @@ func detectPostBindProblems(cache *ResourceCache, namespace string, now time.Tim
 					onset = t
 				}
 			}
-			cause, action = attachFailureDiagnosis(cache, pod, eventMessage)
+			cause, action, fromNode = attachFailureDiagnosis(cache, pod, eventMessage)
 		} else if ma := multiAttach[key]; ma != nil && (c.reason == "VolumeMultiAttach" || c.reason == "VolumeMount") && ownerKind == "Deployment" {
 			// The diagnosis rechecks the holder in the cache, so an old event
 			// only explains the mount timeout while that replica still exists.
@@ -2039,6 +2137,13 @@ func detectPostBindProblems(cache *ResourceCache, namespace string, now time.Tim
 			OwnerGroup:        ownerGroup,
 			OwnerKind:         ownerKind,
 			OwnerName:         ownerName,
+		}
+		// Every row carries its form without Nodes: a workload's rows fold into
+		// one that takes any member's reads but only its representative's form.
+		detection.Degraded = &issuesapi.DegradedFinding{Message: detection.Message, Cause: cause, Action: action, KeepSubjectOnset: true}
+		if fromNode {
+			detection.RequiredReads = listNodesRead
+			detection.Degraded.Cause, detection.Degraded.Action = "", ""
 		}
 		setDetectionOnset(&detection, now, onset)
 		problems = append(problems, detection)
@@ -2320,23 +2425,23 @@ func rollingUpdateMultiAttachCause(cache *ResourceCache, d *appsv1.Deployment, c
 // because the node's machine type can't use the volume's disk type. The
 // Compute Engine error says so directly; when only backoff echoes remain,
 // the same answer is derived from the node's machine type and the disk types
-// of the pod's GCE volumes.
-func attachFailureDiagnosis(cache *ResourceCache, pod *corev1.Pod, eventMessage string) (cause, action string) {
+// of the pod's GCE volumes, and fromNode is true.
+func attachFailureDiagnosis(cache *ResourceCache, pod *corev1.Pod, eventMessage string) (cause, action string, fromNode bool) {
 	if diskType, machineType, ok := gkedisk.ParseIncompatibleAttach(eventMessage); ok {
-		return gkedisk.IncompatibilityCause(diskType, machineType), gkedisk.IncompatibilityAction(diskType)
+		return gkedisk.IncompatibilityCause(diskType, machineType), gkedisk.IncompatibilityAction(diskType), false
 	}
 	if !gkedisk.IsAttachBackoffEcho(eventMessage) {
-		return "", ""
+		return "", "", false
 	}
 	machineType := nodeInstanceType(cache, pod.Spec.NodeName)
 	if !gkedisk.HyperdiskOnly(machineType) {
-		return "", ""
+		return "", "", false
 	}
 	// Only the volume the echo names; another of the pod's disks may be fine.
 	if diskType := podGCEDiskType(cache, pod, attachEventVolume(eventMessage)); gkedisk.IsPersistentDisk(diskType) {
-		return gkedisk.IncompatibilityCause(diskType, machineType), gkedisk.IncompatibilityAction(diskType)
+		return gkedisk.IncompatibilityCause(diskType, machineType), gkedisk.IncompatibilityAction(diskType), true
 	}
-	return "", ""
+	return "", "", false
 }
 
 func nodeInstanceType(cache *ResourceCache, nodeName string) string {

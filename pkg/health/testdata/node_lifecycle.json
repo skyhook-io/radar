@@ -1551,6 +1551,383 @@
       "problems": [
         "NetworkUnavailable"
       ]
+    },
+    {
+      "name": "hyperpod-replacement",
+      "node": {
+        "metadata": {
+          "name": "hyperpod-replacement",
+          "creationTimestamp": "2026-10-08T12:00:00Z",
+          "labels": {
+            "sagemaker.amazonaws.com/node-health-status": "UnschedulablePendingReplacement"
+          }
+        },
+        "spec": {
+          "unschedulable": false,
+          "taints": [
+            {
+              "key": "sagemaker.amazonaws.com/node-health-status",
+              "value": "Unschedulable",
+              "effect": "NoSchedule"
+            }
+          ]
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Pending replacement (HyperPod)",
+      "level": "degraded",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": true,
+      "actor": "HyperPod",
+      "pending": "replacement",
+      "problems": []
+    },
+    {
+      "name": "hyperpod-replacement-untainted",
+      "node": {
+        "metadata": {
+          "name": "hyperpod-replacement-untainted",
+          "creationTimestamp": "2026-10-08T12:00:00Z",
+          "labels": {
+            "sagemaker.amazonaws.com/node-health-status": "UnschedulablePendingReplacement"
+          }
+        },
+        "spec": {
+          "unschedulable": false,
+          "taints": []
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Pending replacement (HyperPod)",
+      "level": "degraded",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": true,
+      "actor": "HyperPod",
+      "pending": "replacement",
+      "problems": []
+    },
+    {
+      "name": "hyperpod-replacement-not-ready",
+      "node": {
+        "metadata": {
+          "name": "hyperpod-replacement-not-ready",
+          "creationTimestamp": "2026-10-08T12:00:00Z",
+          "labels": {
+            "sagemaker.amazonaws.com/node-health-status": "UnschedulablePendingReplacement"
+          }
+        },
+        "spec": {
+          "unschedulable": false,
+          "taints": [
+            {
+              "key": "sagemaker.amazonaws.com/node-health-status",
+              "value": "Unschedulable",
+              "effect": "NoSchedule"
+            }
+          ]
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "Unknown",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Pending replacement (HyperPod) \u00b7 NotReady",
+      "level": "unhealthy",
+      "readinessFailed": true,
+      "delayed": false,
+      "removing": true,
+      "actor": "HyperPod",
+      "pending": "replacement",
+      "problems": []
+    },
+    {
+      "name": "hyperpod-reboot",
+      "node": {
+        "metadata": {
+          "name": "hyperpod-reboot",
+          "creationTimestamp": "2026-10-08T12:00:00Z",
+          "labels": {
+            "sagemaker.amazonaws.com/node-health-status": "UnschedulablePendingReboot"
+          }
+        },
+        "spec": {
+          "unschedulable": false,
+          "taints": [
+            {
+              "key": "sagemaker.amazonaws.com/node-health-status",
+              "value": "Unschedulable",
+              "effect": "NoSchedule"
+            }
+          ]
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Pending reboot (HyperPod)",
+      "level": "degraded",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": false,
+      "actor": "HyperPod",
+      "pending": "reboot",
+      "problems": []
+    },
+    {
+      "name": "hyperpod-reboot-cordoned",
+      "node": {
+        "metadata": {
+          "name": "hyperpod-reboot-cordoned",
+          "creationTimestamp": "2026-10-08T12:00:00Z",
+          "labels": {
+            "sagemaker.amazonaws.com/node-health-status": "UnschedulablePendingReboot"
+          }
+        },
+        "spec": {
+          "unschedulable": true,
+          "taints": [
+            {
+              "key": "sagemaker.amazonaws.com/node-health-status",
+              "value": "Unschedulable",
+              "effect": "NoSchedule"
+            }
+          ]
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Pending reboot (HyperPod)",
+      "level": "degraded",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": false,
+      "actor": "HyperPod",
+      "pending": "reboot",
+      "problems": []
+    },
+    {
+      "name": "hyperpod-reboot-not-ready",
+      "node": {
+        "metadata": {
+          "name": "hyperpod-reboot-not-ready",
+          "creationTimestamp": "2026-10-08T12:00:00Z",
+          "labels": {
+            "sagemaker.amazonaws.com/node-health-status": "UnschedulablePendingReboot"
+          }
+        },
+        "spec": {
+          "unschedulable": false,
+          "taints": [
+            {
+              "key": "sagemaker.amazonaws.com/node-health-status",
+              "value": "Unschedulable",
+              "effect": "NoSchedule"
+            }
+          ]
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "False",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Pending reboot (HyperPod) \u00b7 NotReady",
+      "level": "unhealthy",
+      "readinessFailed": true,
+      "delayed": false,
+      "removing": false,
+      "actor": "HyperPod",
+      "pending": "reboot",
+      "problems": []
+    },
+    {
+      "name": "hyperpod-replacement-karpenter",
+      "node": {
+        "metadata": {
+          "name": "hyperpod-replacement-karpenter",
+          "creationTimestamp": "2026-10-08T12:00:00Z",
+          "labels": {
+            "sagemaker.amazonaws.com/node-health-status": "UnschedulablePendingReplacement"
+          }
+        },
+        "spec": {
+          "unschedulable": false,
+          "taints": [
+            {
+              "key": "sagemaker.amazonaws.com/node-health-status",
+              "value": "Unschedulable",
+              "effect": "NoSchedule"
+            },
+            {
+              "key": "karpenter.sh/disrupted",
+              "effect": "NoSchedule"
+            }
+          ]
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Removing (Karpenter)",
+      "level": "neutral",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": true,
+      "actor": "Karpenter",
+      "problems": []
+    },
+    {
+      "name": "hyperpod-replacement-deleted",
+      "node": {
+        "metadata": {
+          "name": "hyperpod-replacement-deleted",
+          "creationTimestamp": "2026-10-08T12:00:00Z",
+          "labels": {
+            "sagemaker.amazonaws.com/node-health-status": "UnschedulablePendingReplacement"
+          },
+          "deletionTimestamp": "2026-10-10T11:58:00Z"
+        },
+        "spec": {
+          "unschedulable": false,
+          "taints": [
+            {
+              "key": "sagemaker.amazonaws.com/node-health-status",
+              "value": "Unschedulable",
+              "effect": "NoSchedule"
+            }
+          ]
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Removing",
+      "level": "neutral",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": true,
+      "startedAt": "2026-10-10T11:58:00Z",
+      "problems": []
+    },
+    {
+      "name": "hyperpod-schedulable",
+      "node": {
+        "metadata": {
+          "name": "hyperpod-schedulable",
+          "creationTimestamp": "2026-10-08T12:00:00Z",
+          "labels": {
+            "sagemaker.amazonaws.com/node-health-status": "Schedulable"
+          }
+        },
+        "spec": {
+          "unschedulable": false,
+          "taints": []
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Ready",
+      "level": "healthy",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": false,
+      "problems": []
+    },
+    {
+      "name": "hyperpod-deep-check",
+      "node": {
+        "metadata": {
+          "name": "hyperpod-deep-check",
+          "creationTimestamp": "2026-10-08T12:00:00Z",
+          "labels": {
+            "sagemaker.amazonaws.com/node-health-status": "Unschedulable"
+          }
+        },
+        "spec": {
+          "unschedulable": false,
+          "taints": [
+            {
+              "key": "sagemaker.amazonaws.com/node-health-status",
+              "value": "Unschedulable",
+              "effect": "NoSchedule"
+            }
+          ]
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "lastTransitionTime": "2026-10-10T11:59:00Z"
+            }
+          ]
+        }
+      },
+      "label": "Ready",
+      "level": "healthy",
+      "readinessFailed": false,
+      "delayed": false,
+      "removing": false,
+      "problems": []
     }
   ]
 }

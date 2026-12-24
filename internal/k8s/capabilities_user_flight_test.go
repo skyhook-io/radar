@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	authv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -91,7 +92,7 @@ func expireUserCapabilities() {
 // Concurrent requests from one identity share one round of reviews.
 func TestCheckCapabilitiesForUserCoalescesConcurrentChecks(t *testing.T) {
 	s := useSARServer(t)
-	if _, err := CheckCapabilitiesForUser(t.Context(), "alice", nil); err != nil {
+	if _, err := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"}); err != nil {
 		t.Fatal(err)
 	}
 	perRound := s.reviews.Swap(0)
@@ -104,7 +105,7 @@ func TestCheckCapabilitiesForUserCoalescesConcurrentChecks(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i], _ = CheckCapabilitiesForUser(t.Context(), "alice", nil)
+			results[i], _ = CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"})
 		}()
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -127,12 +128,12 @@ func TestCheckCapabilitiesForUserCoalescesConcurrentChecks(t *testing.T) {
 // fail-closed answer while it runs: they get the last complete result.
 func TestCheckCapabilitiesForUserServesLastGoodDuringRecheck(t *testing.T) {
 	s := useSARServer(t)
-	if caps, _ := CheckCapabilitiesForUser(t.Context(), "alice", nil); !caps.Exec || caps.ChecksIncomplete {
+	if caps, _ := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"}); !caps.Exec || caps.ChecksIncomplete {
 		t.Fatalf("first check = %+v", caps)
 	}
 	s.failing.Store(true)
 	expireUserCapabilities()
-	if caps, _ := CheckCapabilitiesForUser(t.Context(), "alice", nil); caps.Exec || !caps.ChecksIncomplete {
+	if caps, _ := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"}); caps.Exec || !caps.ChecksIncomplete {
 		t.Fatalf("failed check = %+v, want fail-closed and incomplete", caps)
 	}
 
@@ -141,7 +142,7 @@ func TestCheckCapabilitiesForUserServesLastGoodDuringRecheck(t *testing.T) {
 	expireUserCapabilities()
 	done := make(chan *Capabilities, 1)
 	go func() {
-		caps, _ := CheckCapabilitiesForUser(t.Context(), "alice", nil)
+		caps, _ := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"})
 		done <- caps
 	}()
 	select {
@@ -155,7 +156,7 @@ func TestCheckCapabilitiesForUserServesLastGoodDuringRecheck(t *testing.T) {
 	release()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if caps, _ := CheckCapabilitiesForUser(t.Context(), "alice", nil); !caps.ChecksIncomplete {
+		if caps, _ := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"}); !caps.ChecksIncomplete {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -172,7 +173,7 @@ func TestUserCapabilityFlightsStayOnTheirConnection(t *testing.T) {
 	check := func(ctx context.Context) <-chan *Capabilities {
 		done := make(chan *Capabilities, 1)
 		go func() {
-			caps, _ := CheckCapabilitiesForUser(ctx, "alice", nil)
+			caps, _ := CheckCapabilitiesForUser(ctx, &pkgauth.User{Username: "alice"})
 			done <- caps
 		}()
 		return done
@@ -203,7 +204,7 @@ func TestUserCapabilityFlightsStayOnTheirConnection(t *testing.T) {
 		t.Errorf("B cached %v before its reviews completed", key)
 		return true
 	})
-	if caps, _ := CheckCapabilitiesForUser(WithConnection(t.Context(), connA), "alice", nil); !caps.Exec {
+	if caps, _ := CheckCapabilitiesForUser(WithConnection(t.Context(), connA), &pkgauth.User{Username: "alice"}); !caps.Exec {
 		t.Fatal("a request bound to A lost its cached grant")
 	}
 	releaseB()
@@ -211,7 +212,7 @@ func TestUserCapabilityFlightsStayOnTheirConnection(t *testing.T) {
 		t.Fatalf("B's result = %+v", caps)
 	}
 	reviews := b.reviews.Load()
-	if caps, _ := CheckCapabilitiesForUser(t.Context(), "alice", nil); caps.Exec || !caps.ChecksIncomplete || b.reviews.Load() != reviews {
+	if caps, _ := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"}); caps.Exec || !caps.ChecksIncomplete || b.reviews.Load() != reviews {
 		t.Fatalf("B did not cache its own result: %+v", caps)
 	}
 }

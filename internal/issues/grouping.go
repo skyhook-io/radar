@@ -401,6 +401,7 @@ func foldGroup(members []Issue) Issue {
 			d.Cause = ""
 			d.Action = ""
 			d.ClearRawMessage = true
+			d.RequiredReads, d.Degraded = nil, nil
 			g.Degraded = &d
 		} else if len(g.RequiredReads) > 0 {
 			allDegraded := true

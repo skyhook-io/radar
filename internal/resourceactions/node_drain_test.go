@@ -1021,3 +1021,30 @@ func TestNodeDrainCordonsOnceWithUIDOnly(t *testing.T) {
 		t.Fatalf("cordon patch = %s, want UID precondition", nodePatches[0])
 	}
 }
+
+func TestNodeActionsStayAvailableWhileHyperPodReplacementIsPending(t *testing.T) {
+	client, evicted := newDrainTestClient(t)
+	node, err := client.CoreV1().Nodes().Get(context.Background(), "worker-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.Labels = map[string]string{"sagemaker.amazonaws.com/node-health-status": "UnschedulablePendingReplacement"}
+	if err := client.Tracker().Update(corev1.SchemeGroupVersion.WithResource("nodes"), node, ""); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := runtime.DefaultUnstructuredConverter.ToUnstructured(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rejectRemovingNode(&unstructured.Unstructured{Object: raw}, "Node worker-1", time.Now()); err != nil {
+		t.Fatalf("cordon check = %v, want allowed", err)
+	}
+	prev, pErr := previewDrain(t, client, `{"force":true}`)
+	if pErr != nil {
+		t.Fatalf("preview = %+v, want allowed", pErr)
+	}
+	resp, _, eErr := executeDrain(t, client, `{"force":true}`, &prev.FromPreview)
+	if eErr != nil || resp.Outcome != pkgactions.OutcomeApplied || len(*evicted) == 0 {
+		t.Fatalf("execute = %+v %+v evicted=%v, want applied", resp, eErr, *evicted)
+	}
+}

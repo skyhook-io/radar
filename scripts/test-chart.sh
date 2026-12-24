@@ -1148,8 +1148,13 @@ while IFS= read -r group; do
   [[ -z "$BOTH" ]] || SPLIT_FAIL+=" $group:in-edit-and-secrets($BOTH)"
   [[ "$SECRETS_KINDS" == "$HELM_KINDS" ]] || SPLIT_FAIL+=" $group:secrets-and-helm-differ"
   if ! grep -qxF -- '*' <<< "$ROLE_KINDS"; then
-    UNION=$(printf '%s\n%s\n' "$EDIT_KINDS" "$SECRETS_KINDS" | awk 'NF' | sort -u)
-    DIFF=$(comm -3 <(echo "$ROLE_KINDS") <(echo "$UNION") | tr -d '\t' | tr '\n' ',')
+    # Radar collects only the edit kinds in the two Sveltos groups.
+    if [[ "$group" == config.projectsveltos.io || "$group" == lib.projectsveltos.io ]]; then
+      EXPECTED=$EDIT_KINDS
+    else
+      EXPECTED=$(printf '%s\n%s\n' "$EDIT_KINDS" "$SECRETS_KINDS" | awk 'NF' | sort -u)
+    fi
+    DIFF=$(comm -3 <(echo "$ROLE_KINDS") <(echo "$EXPECTED") | tr -d '\t' | tr '\n' ',')
     [[ -z "$DIFF" ]] || SPLIT_FAIL+=" $group:not-what-Radar-reads($DIFF)"
   fi
 done <<< "$CREDENTIAL_GROUPS"

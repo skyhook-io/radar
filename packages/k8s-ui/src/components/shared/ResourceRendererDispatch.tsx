@@ -1,3 +1,6 @@
+import { getSveltosStatus, isSveltosResource } from '../gitops/sveltos-display'
+import { SveltosRenderer } from '../resources/renderers/SveltosRenderers'
+import type { SveltosResourceFacts } from '../../types/sveltos'
 import { getCRDStatus } from '../resources/resource-utils-crd'
 import { FLUX_OPERATOR_GROUP, FLUX_OPERATOR_PLURALS, getFluxOperatorStatus } from '../resources/resource-utils-flux-operator'
 import { getStrimziConnectorStatus, getStrimziClusterStatus, isStrimziKafka, isStrimziKafkaNodePool } from '../resources/resource-utils-strimzi'
@@ -737,6 +740,7 @@ interface ResourceRendererDispatchProps {
   trackedBy?: string
   certificateInfo?: SecretCertificateInfo
   certificateSigningRequest?: CertificateSigningRequestDetails
+  sveltos?: SveltosResourceFacts
   secretValuesWithheld?: SecretValuesWithheld
   hpaDiagnosis?: HPADiagnosis
   scalerDiagnostics?: ScalerDiagnosis[]
@@ -798,6 +802,7 @@ export function ResourceRendererDispatch({
   trackedBy,
   certificateInfo,
   certificateSigningRequest,
+  sveltos,
   secretValuesWithheld,
   hpaDiagnosis,
   scalerDiagnostics,
@@ -1042,7 +1047,8 @@ export function ResourceRendererDispatch({
     && !!data?.apiVersion
     && !data.apiVersion.startsWith('batch/')
 
-  const isKnownKind = KNOWN_KINDS.has(kind) || isCrossplaneMR || isCrossplaneClaim || isCrossplaneXR
+  const showSveltos = isSveltosResource(kind, data, sveltos)
+  const isKnownKind = showSveltos || KNOWN_KINDS.has(kind) || isCrossplaneMR || isCrossplaneClaim || isCrossplaneXR
 
   const JobComp = rendererOverrides?.JobRenderer ?? JobRenderer
   const KagentAgentComp = rendererOverrides?.KagentAgentRenderer ?? KagentAgentRenderer
@@ -1236,6 +1242,7 @@ export function ResourceRendererDispatch({
         {kind === 'persistentvolumes' && <PersistentVolumeRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'storageclasses' && <StorageClassRenderer data={data} />}
         {kind === 'certificaterequests' && <CertificateRequestRenderer data={data} />}
+        {showSveltos && <SveltosRenderer data={data} facts={sveltos} onNavigate={onNavigate} />}
         {kind === 'certificatesigningrequests' && isCertificateSigningRequest(data) && <CertificateSigningRequestRenderer data={data} details={certificateSigningRequest} />}
         {kind === 'clusterissuers' && <ClusterIssuerRenderer data={data} />}
         {kind === 'issuers' && <IssuerRenderer data={data} />}
@@ -1501,8 +1508,8 @@ export function ResourceRendererDispatch({
 // return it) — NOT the color string, which varies by helper. 'unknown' for kinds
 // without a level (we don't assert "Diagnose" when we can't tell → quiet variant).
 export type DiagnoseHealthHint = 'problem' | 'healthy' | 'unknown'
-export function diagnoseHealthHint(kind: string, data: any): DiagnoseHealthHint {
-  const st = getResourceStatus(kind, data) as { level?: string } | null
+export function diagnoseHealthHint(kind: string, data: any, sveltos?: SveltosResourceFacts): DiagnoseHealthHint {
+  const st = getResourceStatus(kind, data, sveltos) as { level?: string } | null
   switch (st?.level) {
     case 'unhealthy':
     case 'degraded':
@@ -1515,9 +1522,10 @@ export function diagnoseHealthHint(kind: string, data: any): DiagnoseHealthHint 
   }
 }
 
-export function getResourceStatus(kind: string, data: any): { text: string; color: string } | null {
+export function getResourceStatus(kind: string, data: any, sveltos?: SveltosResourceFacts): { text: string; color: string } | null {
   if (!data) return null
   const k = kind.toLowerCase()
+  if (isSveltosResource(k, data, sveltos)) return getSveltosStatus(data, sveltos)
   if (k === 'customresourcedefinitions' && isApiGroup(data.apiVersion, 'apiextensions.k8s.io')) {
     const status = getCRDStatus(data)
     const badge = { text: status.text, color: HEALTH_BADGE_COLORS[status.tone], level: status.tone }

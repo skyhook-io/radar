@@ -189,6 +189,7 @@
             "sealedSecrets": { "type": "boolean" },
             "secretsStoreCsi": { "type": "boolean" },
             "strimzi": { "type": "boolean" },
+            "sveltos": { "type": "boolean" },
             "tekton": { "type": "boolean" },
             "traefik": { "type": "boolean" },
             "trivy": { "type": "boolean" },

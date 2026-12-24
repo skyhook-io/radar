@@ -451,8 +451,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			case issues.EvidenceWithheld, issues.EvidenceExpected:
 				continue
 			case issues.EvidenceDegraded:
-				p.Message = p.degraded.Message
-				if !p.degraded.KeepSubjectOnset {
+				degraded := issues.DegradedFor(p.degraded, canReadEvidence)
+				p.Message = degraded.Message
+				if !degraded.KeepSubjectOnset {
 					p.Duration, p.DurationSeconds, p.OnsetUnknown = "", 0, true
 				}
 			}

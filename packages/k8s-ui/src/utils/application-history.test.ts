@@ -580,6 +580,20 @@ describe('buildApplicationHistoryItems', () => {
     })
   })
 
+  it("links a problem to its owner's API group", () => {
+    const [item] = buildApplicationHistoryItems(undefined, [
+      event({
+        kind: 'Pod',
+        name: 'db-1',
+        healthState: 'unhealthy',
+        message: 'Back-off restarting failed container',
+        diff: undefined,
+        owner: { kind: 'Cluster', name: 'db', apiVersion: 'postgresql.cnpg.io/v1' },
+      }),
+    ])
+    expect(item.resource).toEqual({ kind: 'Cluster', group: 'postgresql.cnpg.io', namespace: 'prod', name: 'db' })
+  })
+
   it('keeps unexplained degraded workload snapshots as problems', () => {
     const items = buildApplicationHistoryItems(undefined, [
       event({

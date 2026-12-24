@@ -6220,8 +6220,9 @@ func genericCRDExcluded(gvr schema.GroupVersionResource, kind string) bool {
 // ClusterGenerator can hold literal or generated secret values, a Logging
 // operator output takes literal credential values, and a ClickHouse
 // installation, installation template or operator configuration can hold
-// plaintext passwords. Topology frames are authorized per namespace, so these
-// kinds are excluded.
+// plaintext passwords. Sveltos reports, configurations and bundles can
+// expose managed cluster objects across namespace boundaries.
+// Topology frames are authorized per namespace, so these kinds are excluded.
 func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
 	return gvr.Group == "aquasecurity.github.io" || slices.Contains(exactAccessCRDResources[gvr.Group], gvr.Resource)
 }
@@ -6235,6 +6236,8 @@ var exactAccessCRDResources = map[string][]string{
 	"generators.external-secrets.io": {"fakes", "generatorstates", "clustergenerators", "webhooks"},
 	"logging.banzaicloud.io":         {"outputs", "clusteroutputs", "syslogngoutputs", "syslogngclusteroutputs"},
 	"clickhouse.altinity.com":        {"clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"},
+	"config.projectsveltos.io":       {"clusterreports", "clusterconfigurations"},
+	"lib.projectsveltos.io":          {"configurationbundles", "healthcheckreports", "eventreports"},
 }
 
 // ExactAccessCRDResources returns, by API group, the resources ExactAccessCRD

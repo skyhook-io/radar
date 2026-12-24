@@ -129,6 +129,18 @@ func IdentityCacheKey(username string, groups []string) string {
 	return cacheKey(username, groups)
 }
 
+// UserIdentityCacheKey is IdentityCacheKey plus, in user-token mode, the Hub
+// groups, which decide a person's Radar Cloud role. Two people can share one
+// Kubernetes identity and differ only there, so use it for any answer cached
+// per person that can depend on who they are in Radar Cloud.
+func UserIdentityCacheKey(user *User) string {
+	key := IdentityCacheKey(user.Username, user.Groups)
+	if user.HubGroups != nil {
+		key += "\x00hub\x00" + IdentityCacheKey("", user.HubGroups)
+	}
+	return key
+}
+
 // canonicalGroups returns a group set sorted and deduped. Empty-string
 // elements are dropped (an empty group is not a real principal), so nil, [],
 // [""], and ["", ""] are all one identity. The proxy path already trims
