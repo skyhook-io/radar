@@ -19,9 +19,9 @@ interface ServiceRendererProps {
 export function ServiceRenderer({ data, onCopy, copied, onNavigate }: ServiceRendererProps) {
   const namespace = data.metadata?.namespace
   const serviceName = data.metadata?.name
-  const { canPortForward, namespaceProtected } = useNamespacedCapabilities(namespace)
+  const { canPortForward, hideConnectionActions } = useNamespacedCapabilities(namespace)
   const isLocal = useIsLocalDeployment()
-  const showPortForward = showsPortForward(canPortForward, namespaceProtected, isLocal)
+  const showPortForward = showsPortForward(canPortForward, hideConnectionActions, isLocal)
   // Curl dials the Service directly from in-cluster, so it's only available when
   // Radar runs in-cluster/Cloud — locally you'd port-forward instead. Radar
   // refuses it in a namespace it protects.
@@ -36,7 +36,7 @@ export function ServiceRenderer({ data, onCopy, copied, onNavigate }: ServiceRen
   }, [])
   const spec = data.spec || {}
   const hasNoSelector = !spec.selector || Object.keys(spec.selector).length === 0
-  const showCurl = !isLocal && !namespaceProtected
+  const showCurl = !isLocal && !hideConnectionActions
   const canListEndpointSlices = Boolean(namespace && serviceName && spec.type !== 'ExternalName')
   const serviceSlices = useServiceEndpointSlices(namespace, serviceName, canListEndpointSlices)
   // A Radar without the per-Service endpoint keeps its earlier behavior: only

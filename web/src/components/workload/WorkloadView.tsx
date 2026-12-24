@@ -413,14 +413,14 @@ function useActionsBarProps(
   const openWorkloadLogs = useOpenWorkloadLogs()
   const openNodeTerminal = useOpenNodeTerminal()
   const nsCaps = useNamespacedCapabilities(namespace)
-  const { canViewLogs, canPortForward, namespaceProtected, workloadWritesPending } = nsCaps
+  const { canViewLogs, canPortForward, hideConnectionActions, workloadWritesPending } = nsCaps
   // A write the Radar ceiling refuses stays offered; the actions bar shows it
   // disabled with the reason instead of hiding it like the user's own denial.
   const workloadWrites = offeredWorkloadWrites(nsCaps.workloadWrites, nsCaps)
   const { canExec, debugImage, unverifiedReview, debugDenial, reviewStatus } = usePodDetailAccess(pod, nsCaps)
   const queryClient = useQueryClient()
   const isLocal = useIsLocalDeployment()
-  const showPortForward = showsPortForward(canPortForward, namespaceProtected, isLocal)
+  const showPortForward = showsPortForward(canPortForward, hideConnectionActions, isLocal)
 
   const deleteMutation = useDeleteResource()
   const resourceActionAdapter = useResourceActionAdapter()
@@ -1006,12 +1006,12 @@ export function WorkloadView({
   const { features, karpenter, resources: resourcePermissions } = useCapabilitiesContext()
   const canListNodes = resourcePermissions?.nodes !== false
   const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
-  const { canPortForward, namespaceProtected, workloadWrites, workloadWritesPending } = useNamespacedCapabilities(namespace)
+  const { canPortForward, hideConnectionActions, workloadWrites, workloadWritesPending } = useNamespacedCapabilities(namespace)
   // The Overview's scale control checks the same permission.
   const canScaleWorkload = !workloadWritesPending && canPatchWorkloadKind({ name: apiKind, group: effectiveGroup }, workloadWrites)
   const isLocalDeployment = useIsLocalDeployment()
-  const showServingPortForward = showsPortForward(canPortForward, namespaceProtected, isLocalDeployment)
-  const showServingCurl = !isLocalDeployment && !namespaceProtected
+  const showServingPortForward = showsPortForward(canPortForward, hideConnectionActions, isLocalDeployment)
+  const showServingCurl = !isLocalDeployment && !hideConnectionActions
   const [servingCurl, setServingCurl] = useState<{
     namespace: string
     serviceName: string

@@ -122,7 +122,7 @@ export function RestrictedState({ kindLabel, group = '', resource, reason, compa
         <>
           <p className="text-theme-text-secondary font-medium">Radar protects its own namespace</p>
           <p className="text-sm mt-1 max-w-md">
-            Radar hides Secrets in this namespace for everyone, including owners.
+            Radar hides {kindLabel} resources in this namespace for everyone, including owners.
             Use kubectl if your own access allows it, or ask a cluster admin.
           </p>
         </>

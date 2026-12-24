@@ -2,6 +2,6 @@
 // still the copy-paste kubectl command. The button picks live vs. copy by
 // deployment mode. A namespace blocked in Radar for this person gets neither,
 // like Terminal.
-export function showsPortForward(canPortForward: boolean, namespaceProtected: boolean, isLocal: boolean): boolean {
-  return !namespaceProtected && (canPortForward || !isLocal)
+export function showsPortForward(canPortForward: boolean, hideConnectionActions: boolean, isLocal: boolean): boolean {
+  return !hideConnectionActions && (canPortForward || !isLocal)
 }

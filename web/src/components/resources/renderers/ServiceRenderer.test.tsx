@@ -5,7 +5,7 @@ import { ServiceRenderer } from './ServiceRenderer'
 
 const mock = vi.hoisted(() => ({
   local: true,
-  namespaceProtected: false,
+  hideConnectionActions: false,
   serviceQuery: {} as any,
   namespaceQuery: {} as any,
   serviceReads: [] as any[],
@@ -15,7 +15,7 @@ vi.mock('../../../api/client', () => ({
   useServiceEndpointSlices: (...args: any[]) => { mock.serviceReads.push(args); return mock.serviceQuery },
   useResources: (...args: any[]) => { mock.namespaceReads.push(args); return mock.namespaceQuery },
 }))
-vi.mock('../../../contexts/CapabilitiesContext', () => ({ useNamespacedCapabilities: () => ({ canPortForward: false, namespaceProtected: mock.namespaceProtected }), useIsLocalDeployment: () => mock.local }))
+vi.mock('../../../contexts/CapabilitiesContext', () => ({ useNamespacedCapabilities: () => ({ canPortForward: false, hideConnectionActions: mock.hideConnectionActions }), useIsLocalDeployment: () => mock.local }))
 vi.mock('../../portforward/PortForwardButton', () => ({ PortForwardInlineButton: () => <button>Service forward</button> }))
 vi.mock('../../curl/ServiceCurlButton', () => ({ CurlButton: () => <button>Service curl</button>, CurlPanel: () => null, isHttpishPort: () => true, defaultScheme: () => '', defaultPathForPort: () => '' }))
 
@@ -27,7 +27,7 @@ const unsupported = () => new RadarFeatureUnsupportedError('serviceEndpointSlice
 
 beforeEach(() => {
   mock.local = true
-  mock.namespaceProtected = false
+  mock.hideConnectionActions = false
   mock.serviceQuery = {}
   mock.namespaceQuery = {}
   mock.serviceReads = []
@@ -100,7 +100,7 @@ it('offers neither Curl nor Forward in a namespace blocked in Radar', () => {
   const data = { ...service, spec: { ...service.spec, ports: [{ port: 80 }] } }
   expect(render(data)).toContain('Service curl')
   expect(render(data)).toContain('Service forward')
-  mock.namespaceProtected = true
+  mock.hideConnectionActions = true
   expect(render(data)).not.toContain('Service curl')
   expect(render(data)).not.toContain('Service forward')
 })

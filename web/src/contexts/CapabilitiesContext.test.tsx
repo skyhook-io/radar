@@ -69,17 +69,25 @@ describe('useSharedServiceAccount', () => {
   })
 })
 
-function NamespaceProtected() {
-  return <span>{String(useNamespacedCapabilities('radar').namespaceProtected)}</span>
+function ConnectionActions() {
+  return <span>{useNamespacedCapabilities('radar').hideConnectionActions ? 'hidden' : 'visible'}</span>
 }
 
-describe('a namespace blocked in Radar', () => {
-  it('reaches the page from the namespace answer, and only from it', () => {
-    const answer = vi.mocked(useNamespaceCapabilities)
-    answer.mockReturnValue({ data: { namespaceProtected: true }, error: null, isPending: false } as unknown as ReturnType<typeof useNamespaceCapabilities>)
-    expect(renderToStaticMarkup(<CapabilitiesProvider><NamespaceProtected /></CapabilitiesProvider>)).toBe('<span>true</span>')
-    answer.mockReturnValue({ data: undefined, error: null, isPending: true } as unknown as ReturnType<typeof useNamespaceCapabilities>)
-    expect(renderToStaticMarkup(<CapabilitiesProvider><NamespaceProtected /></CapabilitiesProvider>)).toBe('<span>false</span>')
+describe('connection actions in a namespace', () => {
+  it.each([
+    ['cloud', { namespaceProtected: true }, null, 'hidden'],
+    ['cloud', {}, null, 'visible'],
+    ['cloud', undefined, null, 'hidden'],
+    ['cloud', undefined, new Error('unavailable'), 'hidden'],
+    ['cloud', { namespaceProtected: true }, new Error('refetch failed'), 'hidden'],
+    ['local', undefined, null, 'visible'],
+    ['in-cluster', undefined, null, 'visible'],
+    [undefined, undefined, null, 'hidden'],
+  ] as const)('mode %s, answer %j, error %s → %s', (mode, data, error, want) => {
+    const global = mode ? { deployment: { mode } } : undefined
+    vi.mocked(useCapabilities).mockReturnValue({ data: global, error: null } as never)
+    vi.mocked(useNamespaceCapabilities).mockReturnValue({ data, error, isPending: !data && !error } as never)
+    expect(renderToStaticMarkup(<CapabilitiesProvider><ConnectionActions /></CapabilitiesProvider>)).toBe(`<span>${want}</span>`)
   })
 
   it('hides Forward, both the live forward and the kubectl command', () => {
