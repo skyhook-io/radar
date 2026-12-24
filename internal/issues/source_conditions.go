@@ -377,12 +377,28 @@ func detectGatewayConditionIssues(gvr schema.GroupVersionResource, kind string, 
 	case "GatewayClass":
 		return detectObjectConditionIssues(gvr, kind, u, SeverityWarning, "Accepted", "Programmed")
 	case "Gateway":
-		return append(detectObjectConditionIssues(gvr, kind, u, SeverityWarning, "Accepted", "Programmed"), detectGatewayListenerIssues(gvr, kind, u)...)
+		gwCond, hasGWCond := findActionableCondition(u, "Accepted", "Programmed")
+		var out []Issue
+		var gwProg *gatewayProgrammedIssue
+		if hasGWCond {
+			out = append(out, newConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), SeverityWarning, condTypeReason(gwCond.Type, gwCond.Reason), gwCond.Message, gwCond.LastTransitionTime, gwCond.HasLastTransitionTime, "", u.GetCreationTimestamp().Time))
+			isStale := u.GetGeneration() > 0 && gwCond.ObservedGeneration > 0 && gwCond.ObservedGeneration < u.GetGeneration()
+			if gwCond.Type == "Programmed" && !isStale && gwCond.Reason != "" {
+				gwProg = &gatewayProgrammedIssue{reason: gwCond.Reason, message: gwCond.Message}
+			}
+		}
+		return append(out, detectGatewayListenerIssues(gvr, kind, u, gwProg)...)
 	case "HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute":
 		return detectGatewayRouteParentIssues(gvr, kind, u)
 	default:
 		return nil
 	}
+}
+
+// gatewayProgrammedIssue records a current Gateway-level Programmed=False
+// issue so identical listener-level Programmed=False conditions aren't repeated.
+type gatewayProgrammedIssue struct {
+	reason, message string
 }
 
 // gatewayListenerFailures are the listener conditions that mean the listener
@@ -393,20 +409,17 @@ var gatewayListenerFailures = []struct{ condType, status string }{
 }
 
 // detectGatewayListenerIssues raises one issue per (condition, reason) across a
-// Gateway's listeners, naming the listeners, the same way route parents
-// collapse. Each listener contributes only its first failing condition, so a
-// bad certificate is reported once, not again as Programmed=False. Listener
-// Programmed=False is skipped while the Gateway itself is not Programmed: the
-// Gateway-level issue already says it.
-func detectGatewayListenerIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured) []Issue {
+// Gateway's failing listeners, naming the listeners, the same way route parents
+// collapse. Whether a listener is failing mirrors k8s-ui's isListenerFailing
+// (Conflicted=True, Accepted=False, Programmed=False, or ResolvedRefs=False
+// when neither Accepted nor Programmed is reported for the current generation).
+// Each failing listener contributes only its first failing condition, so a bad
+// certificate is reported once, not again as Programmed=False. Listener
+// Programmed=False is skipped when the Gateway already emitted a current
+// Programmed=False with the same reason and no distinct listener detail.
+func detectGatewayListenerIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured, gwProg *gatewayProgrammedIssue) []Issue {
 	listeners, _, _ := unstructured.NestedSlice(u.Object, "status", "listeners")
 	generation := u.GetGeneration()
-	// Only an actionable Gateway-level Programmed failure covers a listener's
-	// own: a transient one (Pending) raises nothing and must not hide it.
-	gatewayNotProgrammed := false
-	if c, ok := conditions.Find(u, "Programmed"); ok && c.Status == "False" && !conditions.IsInProgressForIssues(c.Reason) {
-		gatewayNotProgrammed = true
-	}
 	declared := map[string]bool{}
 	specListeners, _, _ := unstructured.NestedSlice(u.Object, "spec", "listeners")
 	for _, l := range specListeners {
@@ -416,8 +429,8 @@ func detectGatewayListenerIssues(gvr schema.GroupVersionResource, kind string, u
 		}
 	}
 	type group struct {
-		condType, reason string
-		members          []gwListenerCond
+		condType, failingStatus, reason string
+		members                         []gwListenerCond
 	}
 	groups := map[string]*group{}
 	var order []string
@@ -434,10 +447,27 @@ func detectGatewayListenerIssues(gvr schema.GroupVersionResource, kind string, u
 		conds, _ := lm["conditions"].([]any)
 		byType := map[string]map[string]any{}
 		for _, c := range conds {
-			if cm, ok := c.(map[string]any); ok {
-				t, _ := cm["type"].(string)
-				byType[t] = cm
+			cm, ok := c.(map[string]any)
+			if !ok || gatewayConditionOlderThan(cm, generation) {
+				continue
 			}
+			t, _ := cm["type"].(string)
+			byType[t] = cm
+		}
+		isFailed := func(condType string) bool {
+			cm := byType[condType]
+			if cm == nil {
+				return false
+			}
+			status, _ := cm["status"].(string)
+			reason, _ := cm["reason"].(string)
+			return status == "False" && reason != "Pending"
+		}
+		conflicted := byType["Conflicted"] != nil && byType["Conflicted"]["status"] == "True"
+		_, hasAccepted := byType["Accepted"]
+		_, hasProgrammed := byType["Programmed"]
+		if !conflicted && !isFailed("Accepted") && !isFailed("Programmed") && (hasAccepted || hasProgrammed || !isFailed("ResolvedRefs")) {
+			continue
 		}
 		for _, f := range gatewayListenerFailures {
 			cm := byType[f.condType]
@@ -448,17 +478,17 @@ func detectGatewayListenerIssues(gvr schema.GroupVersionResource, kind string, u
 				continue
 			}
 			reason, _ := cm["reason"].(string)
-			if conditions.IsInProgressForIssues(reason) || gatewayConditionOlderThan(cm, generation) {
+			if f.status == "False" && reason == "Pending" {
 				continue
 			}
-			if f.condType == "Programmed" && gatewayNotProgrammed {
+			msg, _ := cm["message"].(string)
+			if f.condType == "Programmed" && gwProg != nil && reason == gwProg.reason && (msg == "" || msg == gwProg.message) {
 				break
 			}
-			msg, _ := cm["message"].(string)
 			key := f.condType + "\x00" + reason
 			g := groups[key]
 			if g == nil {
-				g = &group{condType: f.condType, reason: reason}
+				g = &group{condType: f.condType, failingStatus: f.status, reason: reason}
 				groups[key] = g
 				order = append(order, key)
 			}
@@ -471,7 +501,11 @@ func detectGatewayListenerIssues(gvr schema.GroupVersionResource, kind string, u
 	for _, key := range order {
 		g := groups[key]
 		sort.SliceStable(g.members, func(i, j int) bool { return g.members[i].section < g.members[j].section })
-		out = append(out, newGroupedConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), condTypeReason(g.condType, g.reason), strings.TrimSpace(gatewayRouteMessage("", g.members)), g.members, "listener:"+g.condType+":"+g.reason, u.GetCreationTimestamp().Time))
+		issueReason := condTypeReason(g.condType, g.reason)
+		if g.reason == "" {
+			issueReason = g.condType + "=" + g.failingStatus
+		}
+		out = append(out, newGroupedConditionIssue(gvr, kind, u.GetNamespace(), u.GetName(), issueReason, strings.TrimSpace(gatewayRouteMessage("", g.members)), g.members, "listener:"+g.condType+":"+g.reason, u.GetCreationTimestamp().Time))
 	}
 	return out
 }
@@ -506,13 +540,16 @@ func newGroupedConditionIssue(gvr schema.GroupVersionResource, kind, ns, name, r
 }
 
 // gatewayConditionOlderThan reports a condition recorded for an earlier
-// generation. A condition without observedGeneration counts as current.
+// generation. A missing or zero observedGeneration counts as current.
 func gatewayConditionOlderThan(cond map[string]any, generation int64) bool {
+	if generation <= 0 {
+		return false
+	}
 	switch v := cond["observedGeneration"].(type) {
 	case int64:
-		return v < generation
+		return v > 0 && v < generation
 	case float64:
-		return int64(v) < generation
+		return int64(v) > 0 && int64(v) < generation
 	default:
 		return false
 	}
@@ -943,6 +980,8 @@ func gatewayRouteMessage(gwLabel string, members []gwListenerCond) string {
 		switch {
 		case m.section != "" && m.msg != "":
 			parts = append(parts, m.section+" — "+m.msg)
+		case m.section != "":
+			parts = append(parts, m.section)
 		case m.msg != "":
 			parts = append(parts, m.msg)
 		}

@@ -164,3 +164,117 @@ func TestGroupedListenersWithAMissingTransitionHaveAPartialOnset(t *testing.T) {
 		t.Errorf("timing %q claimed for a partly unknown onset", got[0].IssueTiming)
 	}
 }
+
+func TestGatewayListenerResolvedRefsWhileAcceptedAndProgrammedStaysQuiet(t *testing.T) {
+	// A listener with one bad cert out of two stays Accepted=True and Programmed=True
+	// and keeps serving; matching k8s-ui isListenerFailing, it does not raise an Issue.
+	gw := gatewayWithListeners(map[string][]listenerCond{
+		"https": {
+			{"Accepted", "True", "Accepted", ""},
+			{"Programmed", "True", "Programmed", ""},
+			badCert,
+		},
+	})
+	if got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw); len(got) != 0 {
+		t.Fatalf("want no issue when listener is still Accepted and Programmed, got %+v", got)
+	}
+}
+
+func TestGatewayProgrammedDoesNotHideDistinctListenerProgrammedFailure(t *testing.T) {
+	t.Run("same reason different message", func(t *testing.T) {
+		gw := gatewayWithListeners(map[string][]listenerCond{
+			"https": {{"Programmed", "False", "Invalid", "TLS handshake config rejected"}},
+		})
+		_ = unstructured.SetNestedSlice(gw.Object, []any{
+			cond(listenerCond{"Accepted", "True", "Accepted", ""}, 2),
+			cond(listenerCond{"Programmed", "False", "Invalid", "gateway config invalid"}, 2),
+		}, "status", "conditions")
+		got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw)
+		if len(got) != 2 {
+			t.Fatalf("want both Gateway and listener issues when messages differ, got %+v", got)
+		}
+		if got[1].Reason != "Programmed: Invalid" || got[1].Message != "listener https: TLS handshake config rejected" {
+			t.Fatalf("listener issue = %+v", got[1])
+		}
+	})
+
+	t.Run("different reason", func(t *testing.T) {
+		gw := gatewayWithListeners(map[string][]listenerCond{
+			"https": {{"Programmed", "False", "Invalid", "listener is invalid"}},
+		})
+		_ = unstructured.SetNestedSlice(gw.Object, []any{
+			cond(listenerCond{"Accepted", "True", "Accepted", ""}, 2),
+			cond(listenerCond{"Programmed", "False", "AddressNotAssigned", "no address"}, 2),
+		}, "status", "conditions")
+		got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw)
+		if len(got) != 2 {
+			t.Fatalf("want both Gateway and listener issues when reasons differ, got %+v", got)
+		}
+	})
+
+	t.Run("stale Gateway Programmed does not hide current listener failure", func(t *testing.T) {
+		gw := gatewayWithListeners(map[string][]listenerCond{
+			"http": {{"Programmed", "False", "AddressNotAssigned", "no address"}},
+		})
+		_ = unstructured.SetNestedSlice(gw.Object, []any{
+			cond(listenerCond{"Accepted", "True", "Accepted", ""}, 2),
+			cond(listenerCond{"Programmed", "False", "AddressNotAssigned", "no address"}, 1),
+		}, "status", "conditions")
+		got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw)
+		if len(got) != 2 {
+			t.Fatalf("want current listener issue alongside stale Gateway fallback, got %+v", got)
+		}
+	})
+
+	t.Run("Gateway Accepted=False does not hide listener Programmed=False", func(t *testing.T) {
+		gw := gatewayWithListeners(map[string][]listenerCond{
+			"http": {{"Programmed", "False", "Invalid", "listener is invalid"}},
+		})
+		_ = unstructured.SetNestedSlice(gw.Object, []any{
+			cond(listenerCond{"Accepted", "False", "InvalidParameters", "bad params"}, 2),
+			cond(listenerCond{"Programmed", "False", "Invalid", "listener is invalid"}, 2),
+		}, "status", "conditions")
+		got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw)
+		if len(got) != 2 {
+			t.Fatalf("want listener issue when Gateway emitted Accepted=False only, got %+v", got)
+		}
+	})
+}
+
+func TestGatewayListenerZeroObservedGenerationCountsAsCurrent(t *testing.T) {
+	gw := gatewayWithListeners(map[string][]listenerCond{"https": {badCert}})
+	listeners, _, _ := unstructured.NestedSlice(gw.Object, "status", "listeners")
+	listeners[0].(map[string]any)["conditions"].([]any)[0].(map[string]any)["observedGeneration"] = int64(0)
+	_ = unstructured.SetNestedSlice(gw.Object, listeners, "status", "listeners")
+	got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw)
+	if len(got) != 1 || got[0].Reason != "ResolvedRefs: InvalidCertificateRef" {
+		t.Fatalf("observedGeneration=0 must count as current, got %+v", got)
+	}
+}
+
+func TestGroupedListenersKeepMemberWithEmptyMessage(t *testing.T) {
+	gw := gatewayWithListeners(map[string][]listenerCond{
+		"http":  {badCert},
+		"https": {{"ResolvedRefs", "False", "InvalidCertificateRef", ""}},
+	})
+	got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw)
+	if len(got) != 1 {
+		t.Fatalf("want 1 grouped issue, got %+v", got)
+	}
+	if !strings.Contains(got[0].Message, "http — secret infra/edge-tls not found") || !strings.Contains(got[0].Message, "https") {
+		t.Errorf("grouped message must keep empty-message listener name, got %q", got[0].Message)
+	}
+}
+
+func TestGatewayListenerConflictedWithEmptyReasonReportsTrue(t *testing.T) {
+	gw := gatewayWithListeners(map[string][]listenerCond{
+		"http": {{"Conflicted", "True", "", "port conflict"}},
+	})
+	got := detectGatewayConditionIssues(gatewayGVR, "Gateway", gw)
+	if len(got) != 1 {
+		t.Fatalf("want 1 issue, got %+v", got)
+	}
+	if got[0].Reason != "Conflicted=True" {
+		t.Errorf("reason = %q, want Conflicted=True", got[0].Reason)
+	}
+}
