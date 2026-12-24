@@ -17,6 +17,13 @@ entries:
     decision: withhold
     reason: "Pod templates can contain inline container credentials; relationship collection adds no caller grants, and native visibility adds no default caller grant."
     source: "k8s.io/api/core/v1 (PodTemplate.template.spec.containers[].env)"
+  - group: "storage.k8s.io"
+    resources: ["volumeattachments"]
+    scope: Cluster
+    collection: ""
+    decision: withhold
+    reason: "status.attachmentMetadata holds whatever the storage driver returns, and some drivers return a connection password. Radar hides those values, but a grant would also let the caller read them with kubectl."
+    source: "k8s.io/api/storage/v1 (VolumeAttachment)"
   - group: "eks.amazonaws.com"
     resources: ["nodeclasses"]
     scope: Cluster
@@ -431,6 +438,13 @@ entries:
     reason: "Operational configuration and status; full inline configuration is intentionally readable."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
   - group: "external-secrets.io"
+    resources: ["pushsecrets"]
+    scope: Namespaced
+    collection: "externalSecrets"
+    decision: withhold
+    reason: "spec.data[].metadata, spec.dataTo[].metadata and spec.template are free-form and can contain inline values. Native visibility adds no caller grants."
+    source: "https://github.com/external-secrets/external-secrets/blob/v3.0.0/apis/externalsecrets/v1alpha1/pushsecret_types.go"
+  - group: "external-secrets.io"
     resources: ["clustersecretstores"]
     scope: Cluster
     collection: "externalSecrets"
@@ -466,12 +480,19 @@ entries:
     reason: "Operational configuration and status; full inline configuration is intentionally readable."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
   - group: "gateway.networking.k8s.io"
-    resources: ["gateways","grpcroutes","httproutes","referencegrants","tcproutes","tlsroutes","udproutes"]
+    resources: ["gateways","grpcroutes","httproutes","listenersets","referencegrants","tcproutes","tlsroutes","udproutes"]
     scope: Namespaced
     collection: "gatewayApi"
     decision: grant
     reason: "Operational configuration and status; full inline configuration is intentionally readable."
     source: "internal/k8s/dynamic_cache.go (supportedCRDFallbacks)"
+  - group: "gateway.networking.k8s.io"
+    resources: ["backendtlspolicies"]
+    scope: Namespaced
+    collection: "gatewayApi"
+    decision: grant
+    reason: "Targets, server names, CA references and controller status. No dedicated credential field: CA certificates are referenced, not inline. spec.options is free-form string pairs."
+    source: "https://github.com/kubernetes-sigs/gateway-api/blob/v1.7.0/apis/v1/backendtlspolicy_types.go"
   - group: "helm.crossplane.io"
     resources: ["providerconfigs"]
     scope: Cluster
@@ -1046,3 +1067,38 @@ entries:
     decision: withhold
     reason: "Cluster-scoped runtime configuration: sandbox asset locations and CSI driver endpoints and TLS settings. Native visibility adds no caller grants."
     source: "https://github.com/agent-substrate/substrate/tree/a46464663fa076221ae059e1fd4a273edd2d8b09/api/infra/k8s/ate/v1"
+  - group: "chaos-mesh.org"
+    resources: ["podchaos", "networkchaos", "stresschaos", "dnschaos", "iochaos", "timechaos", "schedules"]
+    scope: Namespaced
+    collection: "chaosMesh"
+    decision: grant
+    reason: "Chaos experiment selectors, fault parameters, schedules and injection status hold no literal credential fields; operational fault-injection state is intentionally readable."
+    source: "https://github.com/chaos-mesh/chaos-mesh/tree/v2.7.0/api/v1alpha1"
+  - group: "chaos-mesh.org"
+    resources: ["httpchaos"]
+    scope: Namespaced
+    collection: "chaosMesh"
+    decision: grant
+    reason: "spec.tls references Secrets by name; inline replace/patch headers and bodies remain visible under the inline-config policy, consistent with HTTPRoute, Istio VirtualService and Traefik Middleware."
+    source: "https://github.com/chaos-mesh/chaos-mesh/blob/v2.7.0/api/v1alpha1/httpchaos_types.go"
+  - group: "agentgateway.dev"
+    resources: ["agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"]
+    scope: Namespaced
+    collection: "inferenceGateway"
+    decision: withhold
+    reason: "AgentgatewayBackend, AgentgatewayPolicy, and AgentgatewayParameters can hold inline API keys, auth headers, basicAuthentication htpasswd entries, proxy env vars, and rawConfig credentials. Radar enforces exact kind RBAC; native visibility adds no default caller grants."
+    source: "https://github.com/agentgateway/agentgateway/tree/v1.8.1/controller/api/v1alpha1/agentgateway"
+  - group: "nvidia.com"
+    resources: ["dynamographdeployments", "dynamocomponentdeployments", "dynamomodels"]
+    scope: Namespaced
+    collection: "nvidia"
+    decision: withhold
+    reason: "Dynamo graph and component specs carry PodTemplates with inline environment values and container arguments that may contain model registry tokens. Native visibility adds no default caller grants."
+    source: "https://pkg.go.dev/github.com/ai-dynamo/dynamo/deploy/operator/api/v1beta1"
+  - group: "kubeai.org"
+    resources: ["models"]
+    scope: Namespaced
+    collection: "inferenceGateway"
+    decision: withhold
+    reason: "KubeAI Model specs carry inline env maps, mounted file contents, and inference server args that may contain credentials. Native visibility adds no default caller grants."
+    source: "https://www.kubeai.org/reference/kubernetes-api/"

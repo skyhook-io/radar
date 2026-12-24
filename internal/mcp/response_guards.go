@@ -3,6 +3,9 @@ package mcp
 import (
 	"fmt"
 	"sort"
+	"strings"
+
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 // Large ConfigMaps (init scripts, bundled JSON configs) can dominate a
@@ -123,6 +126,39 @@ func multiPodLogBundleNarrowHint(namespace string, stats multiPodLogBundleCap, p
 	)
 }
 
+// logStreamTailNarrowHint formats the per-stream tail-cap steering hint for
+// get_pod_logs (multiPod=false) and get_workload_logs (multiPod=true), omitting
+// parameters the caller already provided and reflecting Kubernetes PodLogOptions
+// semantics (tail_lines caps the fetched tail before client-side grep=, and
+// sinceSeconds intersects tail_lines rather than widening past it).
+func logStreamTailNarrowHint(multiPod bool, tailLines int64, hasSince, hasGrep, hasContainer bool) string {
+	if hasGrep {
+		prefix := fmt.Sprintf("grep= only scanned the fetched tail (tail_lines=%d cap reached)", tailLines)
+		if multiPod {
+			prefix = fmt.Sprintf("grep= only scanned each container's fetched tail (at least one reached tail_lines=%d)", tailLines)
+		}
+		if multiPod && !hasContainer {
+			return prefix + " — raise tail_lines, or narrow with container="
+		}
+		return prefix + " — raise tail_lines"
+	}
+
+	var filterOpts []string
+	if !hasSince {
+		filterOpts = append(filterOpts, "since= (e.g. 10m)")
+	}
+	filterOpts = append(filterOpts, "grep= regex")
+	if !hasContainer {
+		filterOpts = append(filterOpts, "container=")
+	}
+
+	prefix := fmt.Sprintf("log stream tailed to %d lines (cap reached)", tailLines)
+	if multiPod {
+		prefix = fmt.Sprintf("at least one pod's log stream tailed to %d lines (cap reached)", tailLines)
+	}
+	return fmt.Sprintf("%s — raise tail_lines for earlier lines, or filter with %s", prefix, strings.Join(filterOpts, ", "))
+}
+
 // truncateLargeConfigMapData truncates oversized values in a minified
 // ConfigMap payload (map[string]any with "data" / "binaryData" sections),
 // mutating the payload in place. binaryData counts too — base64 blobs (cert
@@ -168,6 +204,11 @@ func truncateLargeConfigMapData(resourceData any) (any, string) {
 			if !ok || len(s) <= valueCap {
 				continue
 			}
+			s = aicontext.RedactField(k, s) // the cut could leave half a secret, or half a JSON document
+			if len(s) <= valueCap {
+				section[k] = s
+				continue
+			}
 			replacement := s[:valueCap] + fmt.Sprintf("\n…[truncated by radar: value is %d bytes, showing first %d]", len(s), valueCap)
 			// Marker overhead can exceed the bytes saved for values only just
 			// over the cap — never grow a value in the name of truncating it.
@@ -183,7 +224,7 @@ func truncateLargeConfigMapData(resourceData any) (any, string) {
 		// shrink the payload (many small keys) — leave them intact, but the
 		// size still deserves a warning.
 		return resourceData, fmt.Sprintf(
-			"large ConfigMap (%d bytes total across %d keys): values left intact — none large enough that truncation would reduce the payload",
+			"large ConfigMap (%d bytes total across %d keys): no value truncated — none large enough that truncation would reduce the payload",
 			total, valueCount,
 		)
 	}

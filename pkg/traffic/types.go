@@ -128,6 +128,10 @@ type Endpoint struct {
 	// EndpointNetworkPublic or EndpointNetworkPrivate. Empty when the plugin
 	// did not classify it.
 	Network string `json:"network,omitempty"`
+	// DNSName carries optional DNS attribution (e.g. Hubble source_names /
+	// destination_names for External endpoints) without altering Endpoint.Name
+	// identity used for aggregation and record matching.
+	DNSName string `json:"dnsName,omitempty"`
 }
 
 // Endpoint.Network values.
@@ -187,6 +191,10 @@ type FlowOptions struct {
 	// A source may use it to fetch less; the result still has to be filtered
 	// with Match.Matches, since a source's own filters can be coarser.
 	Match *FlowMatch
+	// NoReconnect prevents read-only callers (such as Architecture or MCP) from
+	// starting, replacing, or re-probing port-forwards/connections when the active
+	// source is not already connected or encounters a transient read error.
+	NoReconnect bool
 }
 
 // Excludes reports whether a flow falls under ExcludeNamespaces or ExcludeHost.

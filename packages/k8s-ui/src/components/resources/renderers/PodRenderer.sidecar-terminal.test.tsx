@@ -88,6 +88,22 @@ describe('PodRenderer native sidecar terminal', () => {
   })
 })
 
+describe('PodRenderer running debug containers', () => {
+  const debugged = {
+    apiVersion: 'v1', kind: 'Pod', ...pod,
+    spec: { ...pod.spec, ephemeralContainers: [{ name: 'debug-running', image: 'busybox' }, { name: 'debug-ended', image: 'busybox' }] },
+    status: { ...pod.status, ephemeralContainerStatuses: [{ name: 'debug-running', state: running }, { name: 'debug-ended', state: { terminated: { exitCode: 137 } } }] },
+  }
+  it.each([[true, ['debug-running']], [false, []]])('offers the host\'s actions on running ones only (exec: %s)', (canExec, expected) => {
+    act(() => {
+      root.render(
+        <PodRenderer data={debugged} onCopy={() => undefined} copied={null} canExec={canExec} onOpenEphemeralTerminal={vi.fn()} renderEphemeralActions={(name) => <i data-stop={name} />} />,
+      )
+    })
+    expect(Array.from(container.querySelectorAll('[data-stop]'), (e) => e.getAttribute('data-stop'))).toEqual(expected)
+  })
+})
+
 describe('PodRenderer sidecar files and image', () => {
   it('switches between a sidecar\'s files and its image, not the first container\'s', () => {
     let browser: { containers: string[]; initialContainer: string; onSwitchToImageFiles: (c?: string) => void } | undefined

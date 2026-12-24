@@ -137,6 +137,7 @@ type workspaceBuilder struct {
 
 	kueueAwaitingCount            int64
 	hasUnresolvedKueueDRAAwaiting bool
+	hasUnresolvedKueueDRA         bool
 
 	requestedByNodeKey              map[nodeKeyPair]int64
 	podsByNodeKey                   map[nodeKeyPair]int64
@@ -494,15 +495,18 @@ func (b *workspaceBuilder) ingestResourceClaims() {
 // and terse awaiting count linking to Capacity).
 func (b *workspaceBuilder) ingestKueueWorkloads() {
 	for _, wl := range b.in.KueueWorkloads {
-		requestsGPU, awaiting, unresolvedDRAAwaiting := kueueWorkloadGPUState(wl)
+		requestsGPU, awaiting, unresolvedDRA := kueueWorkloadGPUState(wl)
 		if requestsGPU {
 			b.hasGPU = true
 			b.addSource(DiscoveryKueueWorkloads)
 			if awaiting {
 				b.kueueAwaitingCount++
 			}
-		} else if unresolvedDRAAwaiting {
-			b.hasUnresolvedKueueDRAAwaiting = true
+		} else if unresolvedDRA {
+			b.hasUnresolvedKueueDRA = true
+			if awaiting {
+				b.hasUnresolvedKueueDRAAwaiting = true
+			}
 		}
 	}
 }
@@ -600,7 +604,8 @@ func (b *workspaceBuilder) ingestPods() {
 		b.recordUnresolvedDRAPod(pod)
 		reqs := accelerators.EffectivePodAcceleratorRequests(pod)
 		draClaimKeys := PodGPUClaimKeys(pod, b.gpuClaimDrivers)
-		if len(reqs) == 0 && len(draClaimKeys) == 0 {
+		hasFractional := accelerators.HasFractionalGPURequest(pod)
+		if len(reqs) == 0 && len(draClaimKeys) == 0 && !hasFractional {
 			continue
 		}
 		podHasGPU := false
@@ -610,6 +615,11 @@ func (b *workspaceBuilder) ingestPods() {
 				podHasGPU = true
 				b.addSource(DiscoveryPods)
 			}
+		}
+		if hasFractional {
+			b.hasGPU = true
+			podHasGPU = true
+			b.addSource(DiscoveryPods)
 		}
 		if len(draClaimKeys) > 0 {
 			b.hasGPU = true
@@ -765,6 +775,19 @@ func (b *workspaceBuilder) finalizeDiscoveryAndPhysicalInventory() {
 		return b.model.DiscoverySources[i] < b.model.DiscoverySources[j]
 	})
 	b.model.Discovered = b.hasGPU
+	b.model.HasUnresolvedKueueDRADemand = b.hasUnresolvedKueueDRAAwaiting
+	unresolvedDRADemand := b.hasUnresolvedKueueDRA ||
+		len(b.model.UnresolvedDRAPodNamespaces) > 0 ||
+		len(b.model.UnresolvedBoundDRAPodNamespaces) > 0
+	b.model.Presence = presenceFromCoverage(
+		b.hasGPU,
+		b.in.NodesState,
+		b.in.PodsState,
+		b.in.ResourceSlicesState,
+		b.in.ResourceClaimsState,
+		b.in.KueueWorkloadsState,
+		b.draIncomplete || unresolvedDRADemand,
+	)
 
 	// Physical GPU inventory certainty. Omit node tallies when Nodes are
 	// unreadable so denied clusters never serialize zero GPU nodes. Never claim
@@ -1027,10 +1050,12 @@ func (b *workspaceBuilder) buildDevices() {
 			node := b.nodeByName[nodeName]
 			var ready *bool
 			var unsched *bool
+			var nodeUID string
 			if node != nil {
 				ready = isNodeReady(node)
 				u := node.Spec.Unschedulable
 				unsched = &u
+				nodeUID = string(node.UID)
 			}
 			issues := b.nodeIssues[nodeName]
 			if issues == nil {
@@ -1068,6 +1093,7 @@ func (b *workspaceBuilder) buildDevices() {
 				b.model.Devices = append(b.model.Devices, DeviceRow{
 					ID:             fmt.Sprintf("%s/%s", nodeName, e.ResourceKey),
 					NodeName:       nodeName,
+					NodeUID:        nodeUID,
 					NodeAccessible: node != nil,
 					ClassID:        cid,
 					Family:         e.Family,
@@ -1134,10 +1160,14 @@ func (b *workspaceBuilder) buildDevices() {
 		}
 		var ready *bool
 		var unsched *bool
+		var nodeUID string
 		if node != nil {
 			ready = isNodeReady(node)
 			u := node.Spec.Unschedulable
 			unsched = &u
+			if b.nodesReadable {
+				nodeUID = string(node.UID)
+			}
 		}
 		issues := b.nodeIssues[nodeName]
 		if issues == nil {
@@ -1171,6 +1201,7 @@ func (b *workspaceBuilder) buildDevices() {
 		b.model.Devices = append(b.model.Devices, DeviceRow{
 			ID:             rowID,
 			NodeName:       nodeName,
+			NodeUID:        nodeUID,
 			PoolName:       poolName,
 			SliceName:      rec.info.Name,
 			NodeAccessible: b.nodesReadable && node != nil,

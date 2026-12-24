@@ -1,0 +1,15 @@
+{{- if not .Values.rbacOnly }}
+{{- $uts := include "radar.userTokenServer" . | fromJson }}
+{{- if and $uts.set $uts.caSet }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "radar.fullname" . }}-user-token-server-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "radar.labels" . | nindent 4 }}
+data:
+  ca.crt: |
+    {{- $uts.caBundle | nindent 4 }}
+{{- end }}
+{{- end }}

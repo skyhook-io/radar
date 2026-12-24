@@ -25,12 +25,17 @@ const (
 	// impersonationModeHeader reports the configured impersonation mode:
 	// what the chart set, not proof that the cluster enforces it.
 	impersonationModeHeader = "X-Radar-Impersonation-Mode"
+	// admissionMessagesHeader tells the Hub this Radar reads admission
+	// messages (admission.go). A Hub must not send them without it: an older
+	// Radar would feed them to the tunnel as data.
+	admissionMessagesHeader = "X-Radar-Admission-Messages"
 )
 
 // dial establishes a WebSocket to Radar Cloud, authenticates with the
 // cluster bearer token, and returns a yamux session with this side as the
 // *server*. Cloud opens streams (one per browser request); we accept them.
-func dial(ctx context.Context, cfg Config, selfUpgrade bool) (*yamux.Session, error) {
+// onText receives the Hub's text messages; nil drops them.
+func dial(ctx context.Context, cfg Config, selfUpgrade bool, onText func([]byte) error) (*yamux.Session, error) {
 	u, err := url.Parse(cfg.URL)
 	if err != nil {
 		// url.Error quotes the whole URL, whose path or query can carry a
@@ -65,7 +70,9 @@ func dial(ctx context.Context, cfg Config, selfUpgrade bool) (*yamux.Session, er
 
 	// We are the yamux *server* (accepts streams). Cloud is the client
 	// (opens streams when browser requests arrive).
-	mux, err := yamux.Server(newWSConn(ws), tunnelYamuxConfig())
+	conn := newWSConn(ws)
+	conn.onText = onText
+	mux, err := yamux.Server(conn, tunnelYamuxConfig())
 	if err != nil {
 		ws.Close()
 		return nil, fmt.Errorf("yamux server setup: %w", err)
@@ -82,6 +89,7 @@ func cloudHandshakeHeaders(cfg Config, selfUpgrade bool) http.Header {
 	headers.Set("Authorization", "Bearer "+cfg.Token)
 	headers.Set("X-Radar-Version", Version)
 	headers.Set(selfUpgradeAvailableHeader, strconv.FormatBool(selfUpgrade))
+	headers.Set(admissionMessagesHeader, "1")
 	headers.Set(kubernetesCredentialsHeader, string(pkgauth.CurrentCredentialMode()))
 	if !pkgauth.UserTokenMode() {
 		headers.Set(impersonationModeHeader, string(pkgauth.CurrentImpersonationConfig().Mode))

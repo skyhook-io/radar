@@ -8,11 +8,12 @@ import {
   SearchBox,
   TruncatedText,
   formatUpdatedAgo,
+  pluralNoun,
   useDebouncedValue,
   type StatusTone,
 } from '@skyhook-io/k8s-ui'
 import { getApiBase } from '../../api/config'
-import { useGPUWorkloads, type GPUWorkloadRow } from '../../api/gpus'
+import { useGPUFleetTelemetry, useGPUWorkloads, type GPUWorkloadRow } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import type { SelectedResource } from '../../types'
 import {
@@ -33,9 +34,11 @@ import {
   ListSkeleton,
   LoadErrorState,
   OffsetPager,
+  formatUnitNoun,
   pageRangeText,
   useRetriableLoadError,
 } from './shared'
+import { ComputeCell, MemoryCell, workloadTelemetryCell } from './telemetryCells'
 
 const PAGE_SIZE = 50
 
@@ -104,6 +107,7 @@ function GPUWorkloadsList({
     limit: PAGE_SIZE,
     offset,
   })
+  const telemetry = useGPUFleetTelemetry(effectiveNamespaces)
 
   const clearClassFilter = () => {
     const next = new URLSearchParams(params)
@@ -238,18 +242,22 @@ function GPUWorkloadsList({
     )
   }
 
+  const showTelemetry = telemetry.supported
   const columns: TableColumn<GPUWorkloadRow>[] = [
     {
       header: 'Workload',
-      width: singleNamespacePicked ? '34%' : '26%',
+      width: showTelemetry ? (singleNamespacePicked ? '36%' : '25%') : singleNamespacePicked ? '40%' : '26%',
       cell: (row) => (
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
-            <Badge kind={row.ref.kind} size="sm">
+            <Badge kind={row.ref.kind} size="sm" className="shrink-0">
               {row.ref.kind}
             </Badge>
             <TruncatedText text={row.ref.name} className="font-medium text-theme-text-primary" />
           </div>
+          {row.kaiQueue && (
+            <Sub>KAI queue: {row.kaiQueue}</Sub>
+          )}
           {row.issues.length > 0 && (
             <Sub>{row.issues[0].title}</Sub>
           )}
@@ -260,7 +268,7 @@ function GPUWorkloadsList({
       ? [
           {
             header: 'Namespace',
-            width: '14%',
+            width: showTelemetry ? '11%' : '14%',
             cell: (row: GPUWorkloadRow) => (
               <TruncatedText
                 text={row.ref.namespace || '—'}
@@ -272,21 +280,37 @@ function GPUWorkloadsList({
       : []),
     {
       header: 'Requested',
-      width: '24%',
+      width: showTelemetry ? '14%' : '24%',
       cell: (row) => (
-        <div className="space-y-0.5">
-          {row.requests.map((req) => (
+        <div className="space-y-0.5 leading-5">
+          {row.requests.map((req) => {
+            const unitText = formatUnitNoun(req.unitLabel, req.quantity)
+            const keepUnitAtomic = !unitText.includes('/')
+            return (
+              <div
+                key={req.id}
+                className="font-mono text-xs text-theme-text-primary tabular-nums [overflow-wrap:anywhere]"
+              >
+                <span className={keepUnitAtomic ? 'whitespace-nowrap' : undefined}>
+                  {req.quantity.toLocaleString()}{' '}
+                  <span className="font-sans text-theme-text-secondary">{unitText}</span>
+                </span>
+                {req.product && (
+                  <span className="ml-1.5 font-sans text-theme-text-tertiary">· {req.product}</span>
+                )}
+              </div>
+            )
+          })}
+          {row.fractionalRequests?.map((frac) => (
             <div
-              key={req.id}
-              className="font-mono text-xs text-theme-text-primary tabular-nums"
+              key={`${frac.provider}:${frac.label}`}
+              className="font-mono text-xs text-theme-text-primary tabular-nums [overflow-wrap:anywhere]"
             >
-              <span>
-                {req.quantity.toLocaleString()}{' '}
-                <span className="font-sans text-theme-text-secondary">{req.unitLabel}</span>
-              </span>
-              {req.product && (
-                <span className="ml-1.5 font-sans text-theme-text-tertiary">· {req.product}</span>
-              )}
+              <div>{frac.label}</div>
+              <div className="font-sans text-[11px] text-theme-text-tertiary">
+                {frac.provider === 'kai' ? 'KAI request' : 'HAMi request'}
+                {frac.pods > 1 ? ` (${frac.pods} pods)` : ''}
+              </div>
             </div>
           ))}
         </div>
@@ -294,14 +318,16 @@ function GPUWorkloadsList({
     },
     {
       header: 'Pods',
-      width: '16%',
+      width: showTelemetry ? '13%' : '16%',
       cell: (row) => (
-        <div className="flex items-center gap-1.5 text-xs">
-          <StatusDot tone={workloadStatusTone(row.status)} size="sm" />
-          <span className="font-mono text-theme-text-primary">
-            {row.runningPods}/{row.podCount}
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-5">
+          <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+            <StatusDot tone={workloadStatusTone(row.status)} size="sm" />
+            <span className="font-mono text-theme-text-primary">
+              {row.runningPods}/{row.podCount}
+            </span>
           </span>
-          <span className="text-theme-text-tertiary">
+          <span className="whitespace-nowrap text-theme-text-tertiary">
             {row.pendingPods > 0
               ? `${row.pendingPods} pending`
               : row.unknownPods > 0
@@ -311,25 +337,42 @@ function GPUWorkloadsList({
         </div>
       ),
     },
+    ...(showTelemetry
+      ? [
+          {
+            header: 'Compute',
+            width: '11%',
+            cell: (row: GPUWorkloadRow) => <ComputeCell cell={workloadTelemetryCell(row, telemetry)} />,
+          },
+          {
+            header: 'GPU memory',
+            width: '14%',
+            cell: (row: GPUWorkloadRow) => <MemoryCell cell={workloadTelemetryCell(row, telemetry)} />,
+          },
+        ]
+      : []),
     {
       header: 'Nodes',
-      width: '20%',
+      width: showTelemetry ? '12%' : '20%',
       cell: (row) =>
         row.nodeCount === 0 ? (
-          <span className="text-xs text-theme-text-tertiary">Unscheduled</span>
+          <span className="text-xs leading-5 text-theme-text-tertiary">Unscheduled</span>
         ) : (
-          <div className="min-w-0 font-mono text-xs text-theme-text-secondary">
+          <div className="min-w-0 font-mono text-xs leading-5 text-theme-text-secondary">
             <TruncatedText text={row.nodes.join(', ')} />
             {row.nodeCount > row.nodes.length && (
-              <Sub>+{row.nodeCount - row.nodes.length} more nodes</Sub>
+              <Sub>
+                +{row.nodeCount - row.nodes.length} more{' '}
+                {pluralNoun(row.nodeCount - row.nodes.length, 'node')}
+              </Sub>
             )}
           </div>
         ),
     },
     {
       header: <span className="sr-only">Actions</span>,
-      width: '44px',
-      className: 'text-right',
+      width: '48px',
+      className: 'px-2 text-right',
       cell: (row) => <GPUWorkloadRowActions row={row} onStart={onStartAction} />,
     },
   ]
@@ -370,7 +413,7 @@ function GPUWorkloadsList({
         )}
       </div>
 
-      <RefreshFailedNotice queries={[query]} />
+      <RefreshFailedNotice queries={[query, telemetry]} />
 
       {podsIncomplete && data && (
         <Notice>
@@ -443,7 +486,7 @@ function GPUWorkloadsList({
               ? 'No GPU workloads on this page.'
               : emptyWorkloadsMessage
           }
-          minWidth={780}
+          minWidth={showTelemetry ? 960 : 720}
         />
       )}
 

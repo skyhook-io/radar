@@ -135,12 +135,12 @@ The families so far:
 | Family | Sources → targets | File |
 |---|---|---|
 | `ConfigReferences` | Pods, pod-template workloads (Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob, Argo Rollout), Ingress TLS → ConfigMaps, Secrets, PersistentVolumeClaims, ServiceAccounts. ReplicaSets scaled explicitly to zero declare nothing: usually they are a Deployment's old revisions, which the Topology screen doesn't draw, and a Deployment scaled to zero still declares through its own template | `config_references.go` |
-| `Autoscalers` | HorizontalPodAutoscalers and KEDA ScaledObjects → Deployments, StatefulSets, ReplicaSets, Rollouts; VerticalPodAutoscalers → those and DaemonSets | `families.go` |
+| `Autoscalers` | HorizontalPodAutoscalers and KEDA ScaledObjects → Deployments, StatefulSets, ReplicaSets, Rollouts; VerticalPodAutoscalers → those, DaemonSets and CloudNativePG Clusters | `families.go` |
 | `KEDAAuthentication` | ScaledObjects, ScaledJobs → TriggerAuthentications, ClusterTriggerAuthentications | `families.go` |
 | `IngressBackends` | Ingresses → their default and rule backend Services | `families.go` |
 | `RolloutServices` | Argo Rollouts → the canary, stable, active and preview Services their strategy names | `families.go` |
 | `CertificateSecrets` | cert-manager Certificates → the Secret they write | `families.go` |
-| `GatewayParents` | Gateway API routes (HTTP, GRPC, TCP, TLS, UDP) → the Gateways their parentRefs attach to, in any namespace | `families.go` |
+| `GatewayParents` | Gateway API routes (HTTP, GRPC, TCP, TLS, UDP) → the Gateways and ListenerSets their parentRefs name, and ListenerSets → their Gateway, in any namespace. Related Resources also joins the two steps, so a route lists its ListenerSet's Gateway and a Gateway the routes attached through its ListenerSets, whether or not the controller accepted them; a ListenerSet the caller can't read isn't followed | `families.go` |
 | `GatewayBackends` | Gateway API routes → the Services their rules send traffic to, in any namespace, whether or not a ReferenceGrant permits it | `families.go` |
 | `GatewayClasses` | Gateways → the GatewayClass they name | `families.go` |
 | `CertManagerIssuers` | cert-manager Certificates, CertificateRequests, ACME Orders and Challenges → the Issuer or ClusterIssuer their `issuerRef` names (external issuers aren't followed) | `families.go` |
@@ -157,6 +157,7 @@ The families so far:
 | `TraefikBackends` | Traefik IngressRoutes and TraefikServices → the Services and TraefikServices they route, balance or mirror to; IngressRouteTCPs and IngressRouteUDPs → their Services; in any namespace | `traefik.go` |
 | `TraefikRouteConfig` | Traefik HTTP and TCP routes → their Middlewares (MiddlewareTCP), ServersTransports (ServersTransportTCP) and TLSOption, and chain Middlewares → the Middlewares they run, in any namespace | `traefik.go` |
 | `TraefikSecrets` | Traefik transports, TLSOptions, TLSStores and routes → the Secrets and ConfigMaps they read | `traefik.go` |
+| `GatewayTraefikMiddlewares` | Gateway API HTTPRoutes and GRPCRoutes → the Traefik Middlewares (`traefik.io`) their `ExtensionRef` filters run, in rules and on backendRefs, in the route's namespace | `traefik.go` |
 | `ContourBackends` | Contour HTTPProxies → the Services they send to and the HTTPProxies they include or their TCP proxy delegates to, in any namespace | `contour.go` |
 | `ContourSecrets` | Contour HTTPProxies → the Secrets they read for TLS and validation | `contour.go` |
 | `PodPlacement` | Pods → the Node they run on (a finished Pod runs nowhere); a Node's Pods are read from every Pod | `status_families.go` |

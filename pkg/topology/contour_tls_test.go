@@ -138,7 +138,7 @@ func TestHTTPProxyTCPProxyIncludeIsDrawnAsDelegation(t *testing.T) {
 	t.Errorf("no httpproxy/shop/parent -> httpproxy/apps/child delegation edge; edges: %+v", topo.Edges)
 }
 
-func TestTrafficViewRoutesHTTPProxiesToServicesAndIncludes(t *testing.T) {
+func TestHTTPProxyRoutesToServicesAndIncludes(t *testing.T) {
 	hpGVR := schema.GroupVersionResource{Group: "projectcontour.io", Version: "v1", Resource: "httpproxies"}
 	root := genericIdentityObject(hpGVR, "HTTPProxy", "shop", "root")
 	root.Object["spec"] = map[string]any{
@@ -165,7 +165,7 @@ func TestTrafficViewRoutesHTTPProxiesToServicesAndIncludes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := DefaultBuildOptions()
-			opts.ViewMode = ViewModeTraffic
+			opts.ViewMode = ViewModeResources
 			opts.Namespaces = tc.namespaces
 			topo, err := NewBuilder(&mockProvider{services: services}).WithDynamic(dynamic).Build(opts)
 			if err != nil {

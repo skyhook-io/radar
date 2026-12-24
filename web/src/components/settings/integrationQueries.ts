@@ -4,6 +4,7 @@ import type { IntegrationKind } from './LocalConnectionSettings'
 const metricsKeys = new Set([
   'workload-metrics', 'substrate-health', 'dashboard',
   'traffic-sources', 'traffic-flows', 'traffic-source-active', 'traffic-connection',
+  'gpu-telemetry', 'gpu-advisory', 'openobserve-links',
 ])
 const cnpgMetricsKeys = ['history', 'fleet-metrics', 'storage', 'disk']
 const argoKeys = new Set([
@@ -28,6 +29,7 @@ export async function invalidateIntegrationQueries(
       if (!metrics) return false
       if (root === 'prometheus-status') return includeStatus
       return root.startsWith('prometheus-') || metricsKeys.has(root) ||
+        (root === 'gpus' && section === 'advisories') ||
         (root === 'cnpg' && typeof section === 'string' && cnpgMetricsKeys.includes(section))
     },
   }

@@ -1,6 +1,6 @@
 import { clsx } from 'clsx'
 import { type ReactNode } from 'react'
-import { Tooltip } from './Tooltip'
+import { openTooltipOnKeyboardFocusOnly, Tooltip } from './Tooltip'
 
 type ColorScheme = 'utilization' | 'count' | 'quiet'
 
@@ -9,8 +9,9 @@ interface ResourceBarProps {
   used: string
   /** Formatted total/allocatable string (e.g., "1930m", "7.6Gi", "110") */
   total: string
-  /** Usage percentage (0–100) */
-  percent: number
+  /** Usage percentage (0–100). Omit when usage is unknown: the track stays
+   *  empty and no percentage is shown. */
+  percent?: number
   /** Color scheme:
    *  - "utilization": green/yellow/red — node/workload detail surfaces
    *  - "count": blue/yellow
@@ -24,6 +25,8 @@ interface ResourceBarProps {
   markerPercent?: number
   /** Optional tooltip content shown on hover */
   tooltip?: ReactNode
+  /** The tooltip as plain text. Lets the keyboard reach a stacked bar's tooltip. */
+  tooltipLabel?: string
   /** Layout: "stacked" (default — numbers row above the track) or "inline"
    *  (one row: label · track · percent) for dense cards. Inline requires
    *  `label` and omits the used/total numbers row — put them in `tooltip`. */
@@ -56,10 +59,11 @@ export function ResourceBar({
   colorScheme = 'utilization',
   markerPercent,
   tooltip,
+  tooltipLabel,
   layout = 'stacked',
   label,
 }: ResourceBarProps) {
-  const clampedPercent = Number.isFinite(percent) ? Math.max(0, Math.min(percent, 100)) : 0
+  const clampedPercent = percent !== undefined && Number.isFinite(percent) ? Math.max(0, Math.min(percent, 100)) : 0
   const hasMarker = markerPercent != null && Number.isFinite(markerPercent) && markerPercent > 0 && markerPercent <= 100
 
   const track = (
@@ -91,18 +95,23 @@ export function ResourceBar({
         <span className="w-7 shrink-0 text-[10px] font-medium uppercase tracking-wide text-theme-text-tertiary">{label}</span>
         {track}
         <span className="w-8 shrink-0 text-right text-[10.5px] font-mono tabular-nums text-theme-text-secondary">
-          {Math.round(percent)}%
+          {percent !== undefined && `${Math.round(percent)}%`}
         </span>
       </div>
     ) : (
-      <div className={clsx('flex flex-col gap-0.5 min-w-0', tooltip && 'w-full')}>
+      <div
+        className={clsx('flex flex-col gap-0.5 min-w-0', tooltip && 'w-full', tooltipLabel && 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500')}
+        {...(tooltipLabel ? { tabIndex: 0, role: 'note', 'aria-label': tooltipLabel, onFocus: openTooltipOnKeyboardFocusOnly } : undefined)}
+      >
         <div className="flex items-baseline justify-between gap-1">
           <span className="text-xs font-mono text-theme-text-secondary truncate">
             {used} / {total}
           </span>
-          <span className="text-[10px] font-mono text-theme-text-tertiary shrink-0">
-            {Math.round(percent)}%
-          </span>
+          {percent !== undefined && (
+            <span className="text-[10px] font-mono text-theme-text-tertiary shrink-0">
+              {Math.round(percent)}%
+            </span>
+          )}
         </div>
         {track}
       </div>
@@ -111,11 +120,12 @@ export function ResourceBar({
   // Tooltip's wrapper is inline-flex: it sizes the row to its content (hence
   // w-full on the row, or the track collapses to the labels' width) and it is
   // inline-level, so the block div keeps sibling bars stacked instead of
-  // sharing one line.
+  // sharing one line. align-top drops the baseline gap above a stacked bar,
+  // which would set it lower than one without a tooltip.
   if (tooltip) {
     return (
       <div className="min-w-0">
-        <Tooltip content={tooltip} delay={200} position="top" wrapperClassName="w-full min-w-0">
+        <Tooltip content={tooltip} delay={200} position="top" wrapperClassName={clsx('w-full min-w-0', layout === 'stacked' && 'align-top')}>
           {bar}
         </Tooltip>
       </div>

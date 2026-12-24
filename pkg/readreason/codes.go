@@ -90,6 +90,8 @@ const (
 	LegacyGroupOnly Code = "legacy_group_only"
 	// ListTooLarge: the list is over the request's size budget.
 	ListTooLarge Code = "list_too_large"
+	// ResponseTruncated: the response byte limit forced Radar to omit results.
+	ResponseTruncated Code = "response_truncated"
 	// FilterEvalFailed: a search filter could not be evaluated on objects
 	// Radar did read, so whether they match is unknown.
 	FilterEvalFailed Code = "filter_eval_failed"
@@ -133,7 +135,8 @@ const (
 	// ActionRadarConfig: Radar's identity, credentials or collection
 	// configuration has to change.
 	ActionRadarConfig Action = "radar_config"
-	// ActionNone: the code is an answer, not a failure.
+	// ActionNone: the code describes an answer; repeating or changing the
+	// request won't help.
 	ActionNone Action = "none"
 )
 
@@ -158,6 +161,7 @@ var actions = map[Code]Action{
 	ObjectNotFound:             ActionNone,
 	LegacyGroupOnly:            ActionNone,
 	ListTooLarge:               ActionChangeRequest,
+	ResponseTruncated:          ActionNone,
 	FilterEvalFailed:           ActionChangeRequest,
 	FindingsScanIncomplete:     ActionChangeRequest,
 	ClusterConnecting:          ActionRetry,
@@ -204,7 +208,7 @@ func AffectsWholeCluster(c Code) bool {
 // itself, since a retry then returns at least part of the answer; act on
 // their own access and namespace targeting; then Radar's identity and setup,
 // a load that is overdue, and what Radar doesn't collect. Search filter
-// failures, incomplete findings scans and the unclassified read_error come
+// failures, incomplete findings scans, a cut-off response and the unclassified read_error come
 // last among failures, so an error names a specific cause when it has one.
 // object_not_found is an
 // answer, not a failure.
@@ -215,7 +219,7 @@ var precedence = []Code{
 	UserForbidden, UserNoNamespaceAccess, UserNamespaceNotVisible, NamespaceNotFound,
 	OutsideNamespacePin,
 	RadarCeiling, RadarCredentialsRejected, RadarForbidden, RadarKindNotCollected,
-	KindSyncTimedOut, RadarNamespaceNotCollected, FilterEvalFailed, FindingsScanIncomplete, ReadError,
+	KindSyncTimedOut, RadarNamespaceNotCollected, FilterEvalFailed, FindingsScanIncomplete, ResponseTruncated, ReadError,
 	LegacyGroupOnly, ObjectNotFound,
 }
 

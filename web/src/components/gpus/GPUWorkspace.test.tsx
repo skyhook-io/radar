@@ -14,7 +14,7 @@ import { GPUDevices } from './GPUDevices'
 import { GPUOverview, type GPUOverviewProps } from './GPUOverview'
 import { GPUView } from './GPUView'
 import { GPUWorkloads } from './GPUWorkloads'
-import { DeviceHealthDot } from './shared'
+import { DeviceHealthDot, formatUnitNoun } from './shared'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -1479,7 +1479,7 @@ describe('GPUView coverage-aware empty states', () => {
       ],
     })
     expect(taintedDRAOverviewHtml).toContain('1 with blocking slice taint')
-    expect(taintedDRAOverviewHtml).toContain('adv DRA devices')
+    expect(taintedDRAOverviewHtml).toContain('adv DRA device')
     expect(taintedDRAOverviewHtml).not.toContain('not allocatable')
 
     // Direct /gpus with discovered: false and unresolved DRA pending demand
@@ -2796,5 +2796,145 @@ describe('GPUView coverage-aware empty states', () => {
     expect(emptyClassesHtml).toContain('GPU software')
     expect(emptyClassesHtml).toContain('Device plugin')
     expect(emptyClassesHtml).not.toContain('free across nodes, max')
+  })
+
+  it('singularizes known accelerator unit labels for count 1 and preserves raw resource keys', () => {
+    expect(formatUnitNoun('GPUs', 1)).toBe('GPU')
+    expect(formatUnitNoun('GPUs', 2)).toBe('GPUs')
+    expect(formatUnitNoun('GPUs', 0)).toBe('GPUs')
+    expect(formatUnitNoun('MIG slices', 1)).toBe('MIG slice')
+    expect(formatUnitNoun('DRA devices', 1)).toBe('DRA device')
+    expect(formatUnitNoun('DRA claims', 1)).toBe('DRA claim')
+    expect(formatUnitNoun('shares', 1)).toBe('share')
+    expect(formatUnitNoun('vGPUs', 1)).toBe('vGPU')
+    expect(formatUnitNoun('NeuronCores', 1)).toBe('NeuronCore')
+    expect(formatUnitNoun('nvidia.com/gpu', 1)).toBe('nvidia.com/gpu')
+    expect(formatUnitNoun('gpu.intel.com/i915', 1)).toBe('gpu.intel.com/i915')
+  })
+
+  it('deduplicates DRA pool names in GPUDevices group subtitle and wraps ResourceSlice links safely', () => {
+    const devicesData: GPUDevicesResponse = {
+      context: 'test',
+      generatedAt: '2026-01-01T00:00:00Z',
+      discovered: true,
+      coverage: { nodes: { state: 'full' }, pods: { state: 'full' }, resourceSlices: { state: 'full' } },
+      classes: [],
+      items: [
+        {
+          id: 'slice-a',
+          classId: 'dra-pool',
+          nodeName: '',
+          product: 'NVIDIA B200',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'dra_device',
+          unitLabel: 'DRA devices',
+          poolName: 'shared-b200-pool',
+          sliceName: 'shared-b200-pool-slice-00000000000000000001',
+          nodeAccessible: true,
+          allocatable: { value: 1, certainty: 'exact' },
+          requested: { value: 1, certainty: 'exact' },
+          pods: { value: 1, certainty: 'exact' },
+          issues: [],
+        },
+        {
+          id: 'slice-b',
+          classId: 'dra-pool',
+          nodeName: '',
+          product: 'NVIDIA B200',
+          family: 'gpu',
+          vendor: 'NVIDIA',
+          sharing: 'dra',
+          resourceKey: 'dra:gpu.nvidia.com',
+          unit: 'dra_device',
+          unitLabel: 'DRA devices',
+          poolName: 'shared-b200-pool',
+          sliceName: 'shared-b200-pool-slice-00000000000000000002',
+          nodeAccessible: true,
+          allocatable: { value: 2, certainty: 'exact' },
+          requested: { value: 0, certainty: 'exact' },
+          pods: { value: 0, certainty: 'exact' },
+          issues: [],
+        },
+      ],
+      total: 2,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(['gpus', 'devices', '/api', '', '', 50, 0], devicesData)
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/gpus/devices']}>
+          <GPUDevices onInspect={vi.fn()} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(html).toContain('1 pool')
+    expect(html).not.toContain('2 pools')
+    expect(plainText(html)).toContain('1DRA device')
+    expect(plainText(html)).not.toContain('1DRA devices')
+    expect(plainText(html)).toContain('2DRA devices')
+    expect(html).toContain('[overflow-wrap:anywhere]')
+  })
+
+  it('uses singular unit and remaining-node copy and prevents Kind badge/StatusDot shrinking in GPUWorkloads', () => {
+    const workloadsData: GPUWorkloadsResponse = {
+      context: 'test',
+      generatedAt: '2026-01-01T00:00:00Z',
+      selectedNamespaces: [],
+      discovered: true,
+      coverage: { nodes: { state: 'full' }, pods: { state: 'full' } },
+      classes: [],
+      items: [
+        {
+          id: 'wl-1',
+          ref: { kind: 'Deployment', group: 'apps', namespace: 'ml', name: 'trainer' },
+          status: 'pending',
+          podCount: 2,
+          runningPods: 1,
+          pendingPods: 1,
+          unknownPods: 0,
+          requests: [
+            {
+              id: 'req-1',
+              classId: 'gpu/nvidia/a10g',
+              product: 'NVIDIA A10G',
+              sharing: 'exclusive',
+              resourceKey: 'nvidia.com/gpu',
+              unit: 'gpu',
+              unitLabel: 'GPUs',
+              quantity: 1,
+            },
+          ],
+          nodes: ['n1', 'n2', 'n3', 'n4', 'n5'],
+          nodeCount: 6,
+          issues: [],
+        },
+      ],
+      total: 1,
+      visibleTotal: 1,
+      limit: 50,
+      offset: 0,
+      hasMore: false,
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(['gpus', 'workloads', '/api', '', '', '', 50, 0], workloadsData)
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/gpus/workloads']}>
+          <GPUWorkloads namespaces={[]} onClearNamespaces={vi.fn()} onInspect={vi.fn()} inspected={null} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const text = plainText(html)
+    expect(text).toContain('1 GPU')
+    expect(text).not.toContain('1 GPUs')
+    expect(text).toContain('+1 more node')
+    expect(text).not.toContain('+1 more nodes')
+    expect(html).toContain('shrink-0')
   })
 })

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { GITOPS_COUNT_GROUP_PREFIXES } from './gitops-count-group'
+export { isGitOpsCountGroup } from './gitops-count-group'
 import { clsx } from 'clsx'
 import {
   AlertTriangle,
@@ -68,25 +70,12 @@ import { FilterRailPanel } from '../shared/FilterRailPanel'
 //     undefined; the cells fall back to the standard rendering.
 //   - Optional `crossClusterCount` + destination filter chips render only
 //     when the caller passes them (Hub-only — single-cluster Radar omits)
-//   - All UI state (mode, search, filters, sort, view mode) is owned
+//   - All UI state (search, filters, sort, view mode) is owned
 //     internally; caller doesn't need to thread state through props
 // =============================================================================
 
 // ----- Types -----------------------------------------------------------------
 
-export type GitOpsMode = 'applications' | 'sources' | 'projects' | 'alerts'
-// Resource categories with an implemented view. Sources/Projects/Alerts are
-// still stubbed ("queued"), so only `applications` ships today — which is why
-// the Scope switcher stays hidden until a second category lands. A one-option
-// switcher is just noise (an always-selected pill that can't be changed).
-const AVAILABLE_MODES: GitOpsMode[] = ['applications']
-const GITOPS_COUNT_GROUP_PREFIXES = [
-  'argoproj.io/',
-  'source.toolkit.fluxcd.io/',
-  'kustomize.toolkit.fluxcd.io/',
-  'helm.toolkit.fluxcd.io/',
-  'notification.toolkit.fluxcd.io/',
-]
 export type GitOpsViewMode = 'table' | 'tiles'
 // 'urgency' is the curated DEFAULT order (what needs attention first) — not a
 // column, so no header shows it as active; clicking any header replaces it with
@@ -95,11 +84,6 @@ export type SortKey = 'urgency' | 'name' | 'health' | 'sync' | 'lastSync' | 'pro
 
 function isGitOpsCountKey(key: string): boolean {
   return GITOPS_COUNT_GROUP_PREFIXES.some((prefix) => key.startsWith(prefix))
-}
-
-/** Whether objects of this API group count toward the GitOps table's totals. */
-export function isGitOpsCountGroup(group: string | undefined): boolean {
-  return GITOPS_COUNT_GROUP_PREFIXES.includes(`${group ?? ''}/`)
 }
 
 // Row-level actions surfaced from the table's three-dot menu. The set
@@ -150,7 +134,6 @@ export interface FleetDestinationStamp {
 
 export interface GitOpsRow {
   id: string
-  mode: GitOpsMode
   tool: 'argo' | 'flux'
   kindName: string // URL-segment kind ('applications', 'kustomizations', …)
   kind: string     // human-facing kind ('Application', 'Kustomization', …)
@@ -211,15 +194,13 @@ export interface GitOpsTableViewProps {
   loading?: boolean
   error?: Error | null
   // counts keyed "group/Kind" — e.g. "argoproj.io/Application" → 17. Drives
-  // the Scope-section mode tabs and the empty-state check.
+  // the empty-state check.
   counts: Record<string, number>
   // Read coverage of `rows`, combined across every source and cluster that
   // contributes to them. `unknown` (the default) keeps the presentation that
   // predates coverage; only `partial` qualifies the view.
   coverageStatus?: 'complete' | 'partial' | 'unknown'
   countsUnavailable?: string[]
-  // Count keys whose counts are lower bounds.
-  countsPartial?: string[]
   // @deprecated Superseded by `freshnessSlot` — kept for source compatibility
   // with existing consumers; no longer drives any affordance here.
   onRefresh?: () => void
@@ -330,7 +311,6 @@ export function GitOpsTableView({
   error,
   counts,
   countsUnavailable,
-  countsPartial,
   coverageStatus = 'unknown',
   freshnessSlot,
   headerSlot,
@@ -355,7 +335,6 @@ export function GitOpsTableView({
   filtersSide = 'left',
 }: GitOpsTableViewProps) {
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const [mode, setMode] = useState<GitOpsMode>('applications')
   const [viewMode, setViewMode] = useState<GitOpsViewMode>('table')
   // Sync / health / project / automation / labels / lifecycle + search live in
   // the URL (shareable, bookmarkable) via the shared filter-state contract.
@@ -424,23 +403,6 @@ export function GitOpsTableView({
   const allRows = allRowsInput
   const statusSummary = summarizeGitOpsRows(allRows)
 
-  // Per-mode counts (Applications/Sources/Projects/Alerts) — fed from the
-  // caller's counts map.
-  const modeCounts: Record<GitOpsMode, number> = {
-    applications: allRows.length,
-    sources: (counts['source.toolkit.fluxcd.io/GitRepository'] ?? 0)
-      + (counts['source.toolkit.fluxcd.io/OCIRepository'] ?? 0)
-      + (counts['source.toolkit.fluxcd.io/HelmRepository'] ?? 0),
-    projects: counts['argoproj.io/AppProject'] ?? 0,
-    alerts: counts['notification.toolkit.fluxcd.io/Alert'] ?? 0,
-  }
-  const partialCountKeys = new Set(countsPartial ?? [])
-  const modeCountsPartial: Record<GitOpsMode, boolean> = {
-    applications: coverageStatus === 'partial',
-    sources: ['source.toolkit.fluxcd.io/GitRepository', 'source.toolkit.fluxcd.io/OCIRepository', 'source.toolkit.fluxcd.io/HelmRepository'].some(key => partialCountKeys.has(key)),
-    projects: partialCountKeys.has('argoproj.io/AppProject'),
-    alerts: partialCountKeys.has('notification.toolkit.fluxcd.io/Alert'),
-  }
   const totalGitOps = Object.entries(counts).reduce(
     (sum, [key, n]) => sum + (isGitOpsCountKey(key) ? n : 0),
     0,
@@ -492,7 +454,6 @@ export function GitOpsTableView({
       })
       .filter((label) => label.key && label.value)
     const rows = allRows.filter((row) => {
-      if (mode !== 'applications') return false
       if (q && ![
         row.name,
         row.namespace,
@@ -534,7 +495,7 @@ export function GitOpsTableView({
     })
     const eff = sort ?? { key: 'urgency' as SortKey, dir: 'asc' as SortDir }
     return [...rows].sort((a, b) => compareRows(a, b, eff.key) * (eff.dir === 'asc' ? 1 : -1))
-  }, [allRows, automationFilters, healthFilters, kindFilters, labelFilters, lifecycleFilter, mode, namespaceFilters, projectFilters, search, sort, syncFilters, destinationFilter])
+  }, [allRows, automationFilters, healthFilters, kindFilters, labelFilters, lifecycleFilter, namespaceFilters, projectFilters, search, sort, syncFilters, destinationFilter])
 
   const terminatingCount = useMemo(() => allRows.filter((row) => row.terminating).length, [allRows])
 
@@ -601,7 +562,7 @@ export function GitOpsTableView({
     )
   }
 
-  const showCrossClusterTile = typeof crossClusterCount === 'number' && mode === 'applications'
+  const showCrossClusterTile = typeof crossClusterCount === 'number'
 
   // First fetch, nothing to show yet. Drives the shape-stable loading
   // treatment: tiles pulse instead of reading "0" (a false zero), the table
@@ -713,10 +674,6 @@ export function GitOpsTableView({
       <GitOpsFilterSidebar
         loading={initialLoading}
         side={filtersSide}
-        mode={mode}
-        onModeChange={setMode}
-        modeCounts={modeCounts}
-        modeCountsPartial={modeCountsPartial}
         syncCounts={syncCounts}
         syncFilters={syncFilters}
         onToggleSync={(value) => filters.toggle('sync', value)}
@@ -742,7 +699,7 @@ export function GitOpsTableView({
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {forbiddenSecretsClusters && forbiddenSecretsClusters.length > 0 && mode === 'applications' && (
+        {forbiddenSecretsClusters && forbiddenSecretsClusters.length > 0 && (
           // Hub-only graceful-degradation note: when the user lacks `get
           // secrets` in the argocd namespace on a controller, the hub
           // can't resolve server-URL destinations to Argo-registered
@@ -791,7 +748,7 @@ export function GitOpsTableView({
                 onSearchChange={setLabelSearch}
               />
             )}
-            {onDestinationFilterChange && mode === 'applications' && (
+            {onDestinationFilterChange && (
               <div className="ml-auto flex items-center gap-1 text-[11px]">
                 <span className="text-theme-text-tertiary">Destination:</span>
                 {(['all', 'this-cluster', 'cross-cluster', 'unmatched'] as DestinationFilter[]).map((v) => (
@@ -840,11 +797,7 @@ export function GitOpsTableView({
             is present — consumers without onRowAction (e.g. Hub) skip the slack. */}
         <div className={clsx('@container/gitops-table min-h-0 min-w-0 flex-1 overflow-auto bg-theme-base', onRowAction && 'pb-20')}>
           {headerSlot}
-          {mode !== 'applications' ? (
-            <div className={clsx('flex items-center justify-center text-sm text-theme-text-secondary', headerSlot ? 'py-12' : 'h-full')}>
-              {modeLabel(mode)} view is queued behind the application list.
-            </div>
-          ) : initialLoading ? (
+          {initialLoading ? (
             <BoardTableSkeleton />
           ) : error ? (
             <div className="p-4 text-sm text-red-500">Failed to load GitOps applications: {error.message}</div>
@@ -901,10 +854,6 @@ export function GitOpsTableView({
 function GitOpsFilterSidebar({
   loading,
   side,
-  mode,
-  onModeChange,
-  modeCounts,
-  modeCountsPartial,
   syncCounts,
   syncFilters,
   onToggleSync,
@@ -929,10 +878,6 @@ function GitOpsFilterSidebar({
   onClear,
 }: {
   side: 'left' | 'right'
-  mode: GitOpsMode
-  onModeChange: (mode: GitOpsMode) => void
-  modeCounts: Record<GitOpsMode, number>
-  modeCountsPartial: Record<GitOpsMode, boolean>
   syncCounts: Map<string, number>
   syncFilters: Set<string>
   onToggleSync: (value: string) => void
@@ -987,31 +932,9 @@ function GitOpsFilterSidebar({
           />
         ) : (
           <>
-        {AVAILABLE_MODES.length > 1 && (
-        <GitOpsFilterSection icon={GitBranch} title="Scope">
-          <div className="grid grid-cols-2 gap-1">
-            {AVAILABLE_MODES.map((item) => (
-              <button
-                key={item}
-                type="button"
-                onClick={() => onModeChange(item)}
-                className={`rounded-md px-2 py-1.5 text-left text-[11px] transition-colors ${
-                  mode === item
-                    ? 'bg-skyhook-500 text-on-brand'
-                    : 'bg-theme-elevated text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
-                }`}
-              >
-                <div className="font-medium">{modeLabel(item)}</div>
-                <div className={mode === item ? 'text-white/70' : 'text-theme-text-tertiary'}>{modeCountsPartial[item] ? '≥' : ''}{modeCounts[item]}</div>
-              </button>
-            ))}
-          </div>
-        </GitOpsFilterSection>
-        )}
-
         <GitOpsFilterSection icon={CheckCircle2} title="Sync">
           <GitOpsFacetButton label="Synced" count={syncCounts.get('Synced') ?? 0} active={syncFilters.has('Synced')} tone="success" onClick={() => onToggleSync('Synced')} />
-          <GitOpsFacetButton label="OutOfSync" count={syncCounts.get('OutOfSync') ?? 0} active={syncFilters.has('OutOfSync')} tone="warning" onClick={() => onToggleSync('OutOfSync')} />
+          <GitOpsFacetButton label="Out of sync" count={syncCounts.get('OutOfSync') ?? 0} active={syncFilters.has('OutOfSync')} tone="warning" onClick={() => onToggleSync('OutOfSync')} />
           <GitOpsFacetButton label="Reconciling" count={syncCounts.get('Reconciling') ?? 0} active={syncFilters.has('Reconciling')} tone="info" onClick={() => onToggleSync('Reconciling')} />
           <GitOpsFacetButton label="Unknown" count={syncCounts.get('Unknown') ?? 0} active={syncFilters.has('Unknown')} onClick={() => onToggleSync('Unknown')} />
         </GitOpsFilterSection>
@@ -1919,10 +1842,6 @@ function syncRank(sync: string) {
   return ({ OutOfSync: 0, Reconciling: 1, Unknown: 2, Synced: 3 } as Record<string, number>)[sync] ?? 2
 }
 
-function modeLabel(mode: GitOpsMode) {
-  return ({ applications: 'Applications', sources: 'Sources', projects: 'Projects', alerts: 'Alerts' } as const)[mode]
-}
-
 function statusStripe(row: GitOpsRow) {
   if (row.terminating) return 'bg-orange-500'
   if (row.health === 'Degraded') return 'bg-red-500'
@@ -2032,7 +1951,6 @@ export function normalizeArgoApplication(resource: any): GitOpsRow {
   const argoLastSync = resource.status?.operationState?.finishedAt ?? (argoHistory && argoHistory.length > 0 ? argoHistory[argoHistory.length - 1]?.deployedAt : undefined)
   return {
     id: `argo/applications/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
-    mode: 'applications',
     tool: 'argo',
     kindName: 'applications',
     kind: 'Application',
@@ -2107,7 +2025,6 @@ export function normalizeArgoApplicationSet(resource: any): GitOpsRow {
       || resolvedTemplateValue(gitGenerator?.files?.[0]?.path))
   return {
     id: `argo/applicationsets/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
-    mode: 'applications',
     tool: 'argo',
     kindName: 'applicationsets',
     kind: 'ApplicationSet',
@@ -2165,7 +2082,6 @@ export function normalizeFluxKustomization(resource: any, fluxSourceUrls?: Map<s
   const repository = fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName)) || sourceName
   return {
     id: `flux/kustomizations/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
-    mode: 'applications',
     tool: 'flux',
     kindName: 'kustomizations',
     kind: 'Kustomization',
@@ -2212,7 +2128,6 @@ export function normalizeFluxHelmRelease(resource: any, fluxSourceUrls?: Map<str
   const repository = fluxSourceUrls?.get(fluxSourceKey(resource._cluster?.id, sourceKind, sourceNamespace, sourceName)) || sourceName
   return {
     id: `flux/helmreleases/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
-    mode: 'applications',
     tool: 'flux',
     kindName: 'helmreleases',
     kind: 'HelmRelease',

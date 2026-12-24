@@ -82,7 +82,11 @@ func newMountedFluxStub(t *testing.T, resources []k8s.APIResource, objects map[s
 						meta["annotations"] = ann
 					}
 					for k, v := range pAnn {
-						ann[k] = v
+						if v == nil {
+							delete(ann, k)
+						} else {
+							ann[k] = v
+						}
 					}
 				}
 			}

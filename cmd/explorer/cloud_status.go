@@ -497,7 +497,7 @@ func checkHubTunnelStatus(ctx context.Context, kc kubernetes.Interface, target c
 func addHubFrontendLinks(result hubTunnelResult, frontendURL string) hubTunnelResult {
 	result.openURL = strings.TrimRight(frontendURL, "/") + "/clusters"
 	if result.verdict == hubTunnelHealthy && result.hubClusterID != "" {
-		result.openURL = cloudClusterURL(frontendURL, result.hubClusterID)
+		result.openURL = cloud.ClusterURL(frontendURL, result.hubClusterID)
 	}
 	if result.reinstall {
 		result.next = "in the Clusters page above, choose the matching cluster, select Reinstall, ensure “Already running Radar” is selected, and run the generated command in this Kubernetes context. Then rerun this status command."

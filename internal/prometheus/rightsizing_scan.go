@@ -14,6 +14,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/rightsizing"
@@ -1051,7 +1052,7 @@ const maxWarningMessageBytes = 400
 // the backend and can carry credentials. Consumers key on Code, never on
 // Message, so the detail is diagnostic rather than load-bearing.
 func boundWarningMessage(message string) string {
-	message = prom.RedactURLs(message)
+	message = aicontext.BeforeCut(prom.RedactURLs(message), maxWarningMessageBytes)
 	if len(message) > maxWarningMessageBytes {
 		message = message[:maxWarningMessageBytes] + "… (truncated)"
 	}

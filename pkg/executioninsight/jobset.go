@@ -11,6 +11,7 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/jobset"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
+	"github.com/skyhook-io/redact"
 )
 
 const maxStateMessageBytes = 256
@@ -187,6 +188,9 @@ func conditionForExecution(conditions map[string]resourcecontext.ConditionSummar
 
 func truncateMessage(message string) string {
 	message = strings.TrimSpace(message)
+	if len(message) > maxStateMessageBytes {
+		message = redact.Text(message) // half a secret is not known for one
+	}
 	if len(message) <= maxStateMessageBytes {
 		return message
 	}

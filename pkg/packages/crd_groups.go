@@ -191,6 +191,8 @@ var crdGroupToChart = map[string]string{
 	"trainer.kubeflow.org":     "kubeflow-trainer",
 	"kaito.sh":                 "kaito",
 	"llm-d.ai":                 "llm-d",
+	"agentgateway.dev":         "agentgateway",
+	"kubeai.org":               "kubeai",
 
 	// AI agent runtimes. Agent Sandbox ships the agent-sandbox chart; Agent
 	// Substrate installs from manifests, with no chart. kagent's CRDs come
@@ -199,6 +201,9 @@ var crdGroupToChart = map[string]string{
 	"extensions.agents.x-k8s.io": "agent-sandbox",
 	"ate.dev":                    "agent-substrate",
 	"api.kagent.dev":             "kagent",
+
+	// Chaos Mesh
+	"chaos-mesh.org": "chaos-mesh",
 }
 
 // chartlessIntegrations name APIs that no Helm chart installs. Usage stats

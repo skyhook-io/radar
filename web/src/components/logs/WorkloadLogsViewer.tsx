@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { fetchJSON, createWorkloadLogStream } from '../../api/client'
 import { WorkloadLogsViewer as SharedWorkloadLogsViewer } from '@skyhook-io/k8s-ui'
+import { StoredLogsAction } from './WithStoredLogs'
 import type { WorkloadLogsFetchParams, WorkloadLogsResult } from '@skyhook-io/k8s-ui'
 import { useDesktopDownload } from '../../hooks/useDesktopDownload'
 import { useTheme } from '../../context/ThemeContext'
@@ -47,6 +48,7 @@ export function WorkloadLogsViewer({ kind, namespace, name, autoStream = true, s
       forceDark={theme === 'dark' ? true : undefined}
       defaultDark={false}
       autoStream={autoStream}
+      emptySourceAction={<StoredLogsAction />}
     />
   )
 }

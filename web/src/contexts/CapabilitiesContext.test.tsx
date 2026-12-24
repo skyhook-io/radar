@@ -7,7 +7,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { useCapabilities, useNamespaceCapabilities } from '../api/client'
-import { CapabilitiesProvider, useCapabilitiesContext, useNamespacedCapabilities } from './CapabilitiesContext'
+import { CapabilitiesProvider, useCapabilitiesContext, useNamespacedCapabilities, useSharedServiceAccount } from './CapabilitiesContext'
 
 function LocalTerminalCapability() {
   return <span>{String(useCapabilitiesContext().localTerminal)}</span>
@@ -49,5 +49,21 @@ describe('useNamespacedCapabilities reasons', () => {
 
   it('uses global reasons until the namespace answer arrives', () => {
     expect(render(undefined)).toContain('radar_ceiling')
+  })
+})
+
+function SharedServiceAccount() {
+  return <span>{String(useSharedServiceAccount())}</span>
+}
+
+describe('useSharedServiceAccount', () => {
+  it.each([
+    ['in-cluster without sign-in', { deployment: { mode: 'in-cluster' } }, true],
+    ['in-cluster with sign-in', { deployment: { mode: 'in-cluster' }, authEnabled: true }, false],
+    ['in-cluster for a named user', { deployment: { mode: 'in-cluster' }, username: 'dana' }, false],
+    ['local', { deployment: { mode: 'local' } }, false],
+  ])('%s', (_name, data, want) => {
+    vi.mocked(useCapabilities).mockReturnValue({ data, error: null } as never)
+    expect(renderToStaticMarkup(<CapabilitiesProvider><SharedServiceAccount /></CapabilitiesProvider>)).toBe(`<span>${want}</span>`)
   })
 })

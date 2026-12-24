@@ -22,6 +22,8 @@ type State struct {
 	Message string
 }
 
+// FalseCondition is a condition reporting a problem: a positive type that is
+// False, or a negative type (see DefaultTrueConditionTypes) that is True.
 type FalseCondition struct {
 	Type                  string
 	ObservedGeneration    int64
@@ -31,20 +33,26 @@ type FalseCondition struct {
 	HasLastTransitionTime bool
 }
 
+// conditionSlices returns the object's own condition lists, v1beta2 first. They
+// are not copies, because list views read them many times per object: callers
+// must not modify them.
+func conditionSlices(obj *unstructured.Unstructured) [2][]any {
+	var out [2][]any
+	for i, path := range [2][]string{{"status", "v1beta2", "conditions"}, {"status", "conditions"}} {
+		if raw, ok, _ := unstructured.NestedFieldNoCopy(obj.Object, path...); ok {
+			out[i], _ = raw.([]any)
+		}
+	}
+	return out
+}
+
 // Find returns the first condition with the requested type. The v1beta2 shape
 // is checked first to match FindFalseCondition's established precedence.
 func Find(obj *unstructured.Unstructured, condType string) (State, bool) {
 	if obj == nil || condType == "" {
 		return State{}, false
 	}
-	condSlices := [][]any{}
-	if v1b2, ok, _ := unstructured.NestedSlice(obj.Object, "status", "v1beta2", "conditions"); ok {
-		condSlices = append(condSlices, v1b2)
-	}
-	if v1b1, ok, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); ok {
-		condSlices = append(condSlices, v1b1)
-	}
-	for _, conds := range condSlices {
+	for _, conds := range conditionSlices(obj) {
 		for _, raw := range conds {
 			condition, ok := raw.(map[string]any)
 			if !ok {
@@ -70,7 +78,52 @@ func Find(obj *unstructured.Unstructured, condType string) (State, bool) {
 // Crossplane/CNPG (Ready/Synced/Active/…), Cluster API (Ready/…, though CAPI has
 // its own curated checker).
 var DefaultFalseConditionTypes = []string{
-	"Ready", "Available", "Reconciled", "Healthy", "Synced", "Released",
+	"Ready", "Available", "Healthy", "Health", "Synced", "Reconciled", "Released",
+}
+
+// DefaultTrueConditionTypes are the types that report a failure when True.
+// NotReady is how Strimzi reports a failed reconciliation: it never writes
+// Ready=False on most of its kinds.
+var DefaultTrueConditionTypes = []string{"NotReady", "Degraded"}
+
+// completedReasons are the reasons a controller gives for Ready=False or
+// Available=False on work that ended well. The last three are KubeVirt's, for a
+// guest whose launcher pod is shutting down or gone.
+var completedReasons = map[string]bool{
+	"PodCompleted": true, "Completed": true, "Succeeded": true,
+	"GuestNotRunning": true, "PodTerminating": true, "PodNotExists": true,
+}
+
+// pausedGateMessage is what kubelet records, and KubeVirt copies to the VM, when
+// the pause is the only readiness gate that fails.
+const pausedGateMessage = `the status of pod readiness gate "kubevirt.io/virtual-machine-unpaused" is not "True", but False`
+
+// IsSuspended reports whether someone asked for the object to stop, so not
+// being ready is expected. A paused KubeVirt VM counts only while the pause alone
+// explains why it isn't ready: a second failing gate or a container that isn't
+// ready may be a real problem, so it stays visible.
+func IsSuspended(obj *unstructured.Unstructured) bool {
+	if obj == nil {
+		return false
+	}
+	if suspend, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend"); suspend {
+		return true
+	}
+	paused, _ := Find(obj, "Paused")
+	ready, _ := Find(obj, "Ready")
+	return paused.Status == "True" && paused.Reason == "PausedByUser" &&
+		ready.Status == "False" && ready.Message == pausedGateMessage
+}
+
+// IsCompletedReadiness reports whether a False readiness condition is the
+// resting state of finished work. Both the phase and the reason must say so: a
+// Succeeded phase next to Ready=False/ReconcileFailed is still a failure.
+func IsCompletedReadiness(obj *unstructured.Unstructured, condType, reason string) bool {
+	if obj == nil || (condType != "Ready" && condType != "Available") || !completedReasons[reason] {
+		return false
+	}
+	phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+	return phase == "Succeeded" || phase == "Complete" || phase == "Completed"
 }
 
 // FindFalseCondition walks an unstructured object's status.conditions (with a
@@ -92,27 +145,27 @@ func FindFalseCondition(obj *unstructured.Unstructured, condTypes ...string) (co
 }
 
 func FindFalseConditionWithTime(obj *unstructured.Unstructured, condTypes ...string) (FalseCondition, bool) {
-	if obj == nil {
-		return FalseCondition{}, false
-	}
 	if len(condTypes) == 0 {
 		condTypes = DefaultFalseConditionTypes
 	}
-	condSlices := [][]any{}
-	if v1b2, ok, _ := unstructured.NestedSlice(obj.Object, "status", "v1beta2", "conditions"); ok {
-		condSlices = append(condSlices, v1b2)
+	return FindConditionWithStatus(obj, "False", condTypes...)
+}
+
+// FindConditionWithStatus returns the first entry whose type is in condTypes
+// and whose status is wantStatus, reading the same slices in the same order as
+// FindFalseCondition.
+func FindConditionWithStatus(obj *unstructured.Unstructured, wantStatus string, condTypes ...string) (FalseCondition, bool) {
+	if obj == nil {
+		return FalseCondition{}, false
 	}
-	if v1b1, ok, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); ok {
-		condSlices = append(condSlices, v1b1)
-	}
-	for _, conds := range condSlices {
+	for _, conds := range conditionSlices(obj) {
 		for _, c := range conds {
 			cond, ok := c.(map[string]any)
 			if !ok {
 				continue
 			}
 			ct, _ := cond["type"].(string)
-			if status, _ := cond["status"].(string); status != "False" {
+			if status, _ := cond["status"].(string); status != wantStatus {
 				continue
 			}
 			for _, wanted := range condTypes {
@@ -145,6 +198,7 @@ func FindFalseConditionWithTime(obj *unstructured.Unstructured, condTypes ...str
 //     ChartNotReady, ArtifactFailed
 //   - Argo/Crossplane: Reconciling, Creating
 //   - cert-manager: Issuing, Pending
+//   - KubeVirt:     UpdateInProgress, UpgradeStarted
 //   - generic:      InProgress, Initializing, Waiting (NOT "Unknown" — ambiguous,
 //     not in-progress; it stays loud/unhealthy)
 var transientConditionReasons = map[string]bool{
@@ -156,6 +210,8 @@ var transientConditionReasons = map[string]bool{
 	"Reconciling":              true,
 	"Creating":                 true,
 	"Issuing":                  true,
+	"UpdateInProgress":         true,
+	"UpgradeStarted":           true,
 	"Pending":                  true,
 	"InProgress":               true,
 	"Initializing":             true,

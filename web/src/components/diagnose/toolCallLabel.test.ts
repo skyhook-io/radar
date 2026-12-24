@@ -54,6 +54,16 @@ describe("describeToolCall", () => {
       ),
     ).toBe("Listing Configmaps in shop");
     expect(
+      describeToolCall(
+        "list_resources",
+        JSON.stringify({
+          kind: "pods",
+          namespace: "shop",
+          label_selector: "app=api",
+        }),
+      ),
+    ).toBe("Listing Pods in shop matching app=api");
+    expect(
       describeToolCall("search", JSON.stringify({ query: "metrics-server" })),
     ).toBe("Searching for “metrics-server”");
   });

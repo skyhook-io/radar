@@ -81,7 +81,7 @@ func ValidateParameters(id ActionID, raw json.RawMessage) error {
 
 // DecodeParameters validates raw JSON parameters against the closed v1
 // parameter schema for id and returns the typed parameter struct
-// (ServiceSelectorParams, ScaleParams, RollbackParams, SetImagesParams, DrainParams, or struct{}).
+// (ServiceSelectorParams, ScaleParams, RollbackParams, SetImagesParams, DrainParams, KEDAPauseParams, or struct{}).
 func DecodeParameters(id ActionID, raw json.RawMessage) (any, error) {
 	spec, ok := catalogByID[id]
 	if !ok {
@@ -122,6 +122,8 @@ func DecodeParameters(id ActionID, raw json.RawMessage) (any, error) {
 		return decodeSetImagesParams(raw)
 	case paramSchemaDrain:
 		return decodeDrainParams(raw)
+	case paramSchemaKEDAPause:
+		return decodeKEDAPauseParams(raw)
 	default:
 		return decodeNoParams(raw)
 	}
@@ -179,6 +181,20 @@ func decodeDrainParams(raw json.RawMessage) (DrainParams, error) {
 		}
 	}
 	return out, nil
+}
+
+func decodeKEDAPauseParams(raw json.RawMessage) (KEDAPauseParams, error) {
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 {
+		return KEDAPauseParams{}, nil
+	} else if fields, err := decodeStrictObjectMap(trimmed); err == nil && len(fields) == 0 {
+		return KEDAPauseParams{}, nil
+	}
+	n, err := decodeBoundedIntParam(raw, "replicas", minScaleReplicas, maxScaleReplicas)
+	if err != nil {
+		return KEDAPauseParams{}, err
+	}
+	replicas := int32(n)
+	return KEDAPauseParams{Replicas: &replicas}, nil
 }
 
 func decodeBoundedIntParam(raw json.RawMessage, field string, minVal, maxVal int64) (int64, error) {

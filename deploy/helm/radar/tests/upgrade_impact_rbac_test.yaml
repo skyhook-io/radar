@@ -32,7 +32,7 @@ tests:
           path: rules
           content:
             apiGroups: ["storage.k8s.io"]
-            resources: ["storageclasses"]
+            resources: ["storageclasses", "volumeattachments"]
             verbs: ["get", "list", "watch"]
       - contains:
           path: rules

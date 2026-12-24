@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   BarChart3,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 
@@ -125,6 +126,16 @@ export const EVIDENCE_KIND_TRAITS: Readonly<
     fullRow: false,
     icon: Activity,
     caveat: undefined,
+  },
+  // Active Chaos Mesh experiments explain failures when symptoms exist, but a
+  // healthy workload under a schedule or experiment does not contradict an all-clear.
+  chaos: {
+    adverse: false,
+    focused: false,
+    fullRow: false,
+    icon: Zap,
+    caveat:
+      "Active or recent Chaos Mesh experiments matched via controller records or selectors; verify fault timing against observed symptoms.",
   },
   network: {
     adverse: true,

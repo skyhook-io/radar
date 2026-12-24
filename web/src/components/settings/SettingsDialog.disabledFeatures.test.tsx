@@ -58,6 +58,10 @@ vi.mock('../diagnose/DiagnoseContext', () => ({
   }),
 }))
 
+vi.mock('../../context/ConnectionContext', () => ({
+  useConnection: () => ({ connection: { state: 'connected', context: 'prod-us' } }),
+}))
+
 vi.mock('../../context/ContextSwitchContext', () => ({
   useContextSwitch: () => ({ isSwitching: false }),
 }))

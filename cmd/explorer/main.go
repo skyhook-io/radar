@@ -114,11 +114,12 @@ func main() {
 	debugEvents := flag.Bool("debug-events", false, "Enable verbose event debugging (logs all event drops)")
 	fakeInCluster := flag.Bool("fake-in-cluster", false, "Simulate in-cluster mode for testing (shows kubectl copy buttons instead of port-forward)")
 	disableHelmWrite := flag.Bool("disable-helm-write", false, "Disable Helm release writes, per-release source updates, values previews and manage_helm; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue")
+	showSecretsInLogs := flag.Bool("show-secrets-in-logs", fileCfg.ShowSecretsInLogs, "Show logs as they are in the log viewers and their downloads. By default Radar hides the passwords, keys and tokens it recognizes there. What AI agents read and reports made for sharing are redacted either way")
 	disableExec := flag.Bool("disable-exec", false, "Disable pod exec: terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP exec_pod")
 	disableSelfUpgrade := flag.Bool("disable-self-upgrade", false, "Disable upgrading Radar from Radar Cloud, even when Radar's ServiceAccount may patch its own Deployment. Upgrade with Helm instead")
 	disableLocalTerminal := flag.Bool("disable-local-terminal", false, "Disable the host local terminal")
 	secretAccess := flag.String("secret-access", string(k8s.SecretAccessAuto), "Whether Radar's own identities read Secrets: auto (whenever its RBAC allows), manual (whenever its RBAC allows; set by the chart, which then grants no Secret access, so Radar reads Secrets only in the namespaces a cluster admin granted) or none (no Secret collection: Secrets, TLS Secret certificates, image pull Secrets, background Helm checks and traffic TLS client certificates are not read; requests made as a signed-in person still use their own access)")
-	disableAutoPortForward := flag.Bool("disable-auto-port-forward", fileCfg.DisableAutoPortForward, "Never open port-forwards on Radar's own initiative (metrics, traffic, cost, Argo CD and Agent Substrate); port-forwards you start still work")
+	disableAutoPortForward := flag.Bool("disable-auto-port-forward", fileCfg.DisableAutoPortForward, "Never open port-forwards on Radar's own initiative (metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads); port-forwards you start still work")
 	podShellDefault := flag.String("pod-shell-default", "", "Override the default pod exec shell command (runs as 'sh -c <value>'; empty = built-in bash -il → ash → sh cascade)")
 	debugImage := flag.String("debug-image", fileCfg.DebugImage, "Image for ephemeral debug containers and node debug pods (empty = busybox:latest; point at a mirror for air-gapped/private-registry clusters)")
 	reachabilityImage := flag.String("reachability-image", fileCfg.ReachabilityImage, "Image for the in-cluster reachability probe Job (empty = RADAR_IMAGE env, then the version-matched published Radar image; point at a mirror for air-gapped clusters)")
@@ -206,6 +207,9 @@ func main() {
 	clusterNameSuffix := flag.String("cluster-name-suffix", os.Getenv("RADAR_CLUSTER_NAME_SUFFIX"), "With an enrollment key: text put after the cluster name Radar picks. Ignored when --cluster-name is set. Env: RADAR_CLUSTER_NAME_SUFFIX")
 	cloudInsecureSkipVerify := flag.Bool("cloud-insecure-skip-verify", os.Getenv("RADAR_CLOUD_INSECURE_SKIP_VERIFY") == "true", "Skip TLS verification on the Radar Hub tunnel — for trials against a Radar Cloud Self-Managed control plane with a self-signed cert (insecure: encrypted but not authenticated). Env: RADAR_CLOUD_INSECURE_SKIP_VERIFY")
 	k8sCredentials := flag.String("auth-k8s-credentials", os.Getenv("RADAR_AUTH_K8S_CREDENTIALS"), "How Radar authenticates the Kubernetes calls it makes for a user: impersonate (default; Radar's ServiceAccount impersonates the user) or user-token (the user's own token, received with each request through the Radar Cloud tunnel; no impersonation). user-token requires RADAR_CLOUD_MODE and a verified tunnel. Env: RADAR_AUTH_K8S_CREDENTIALS")
+	userTokenServer := flag.String("auth-k8s-user-token-server", os.Getenv("RADAR_AUTH_K8S_USER_TOKEN_SERVER"), "user-token mode only: https:// address to send calls made with a person's token to, instead of the API server Radar uses, such as an OIDC proxy in front of it. Radar's own calls still go to the API server. Env: RADAR_AUTH_K8S_USER_TOKEN_SERVER")
+	userTokenServerCAFile := flag.String("auth-k8s-user-token-ca-file", os.Getenv("RADAR_AUTH_K8S_USER_TOKEN_CA_FILE"), "PEM file of the CA certificates Radar trusts for --auth-k8s-user-token-server, instead of the system roots. Radar reads it again when it changes, so a rotated CA needs no restart. Env: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE")
+	userTokenServerName := flag.String("auth-k8s-user-token-tls-server-name", os.Getenv("RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME"), "Name Radar checks the certificate of --auth-k8s-user-token-server against, when it differs from the host in its address. Env: RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME")
 	// Tunable deadlines for slow / high-latency / SSH-tunneled clusters.
 	// Defaults preserve the original behavior. Each flag falls back to an
 	// environment variable so Kubernetes deployments can source values from
@@ -307,6 +311,17 @@ func main() {
 		}
 		log.Printf("[auth] Kubernetes credentials: user-token (no impersonation)")
 	}
+	tokenServer, err := k8s.ParseUserTokenServer(*userTokenServer, *userTokenServerCAFile, *userTokenServerName)
+	if err != nil {
+		log.Fatalf("--auth-k8s-user-token-server: %v", err)
+	}
+	if tokenServer != nil {
+		if credentialMode != pkgauth.CredentialsUserToken {
+			log.Fatalf("--auth-k8s-user-token-server needs --auth-k8s-credentials=user-token: only calls made with a person's token go there")
+		}
+		log.Printf("[auth] Calls made with a person's token go to %s", tokenServer.Host)
+	}
+	k8s.SetUserTokenServer(tokenServer)
 	pkgauth.SetCredentialMode(credentialMode)
 	if *showVersion {
 		fmt.Printf("radar %s\n", version)
@@ -480,6 +495,7 @@ func main() {
 		FakeInCluster:               *fakeInCluster,
 		RemoteCluster:               *remoteCluster,
 		DisableHelmWrite:            *disableHelmWrite,
+		ShowSecretsInLogs:           *showSecretsInLogs,
 		DisableExec:                 *disableExec,
 		DisableSelfUpgrade:          *disableSelfUpgrade,
 		SecretAccess:                parsedSecretAccess,
@@ -531,6 +547,7 @@ func main() {
 		AuthConfig: auth.Config{
 			Mode:                      *authMode,
 			TokenReviewer:             k8s.ReviewUserToken,
+			TokenReviewViaProxy:       tokenServer != nil,
 			Secret:                    *authSecret,
 			CookieTTL:                 *authCookieTTL,
 			UserHeader:                *authUserHeader,

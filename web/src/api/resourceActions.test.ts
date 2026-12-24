@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ResourceActionError,
+  actionQueryKeys,
+  actionSuccessCopy,
   checkResourceActionAccess,
   executeResourceAction,
   executeReviewedActionWithRecovery,
@@ -835,5 +837,30 @@ describe('D4 resource actions HTTP client', () => {
       err.dispatch === 'not_dispatched' &&
       !isResourceActionDispatchUncertain(err),
     )
+  })
+})
+
+describe('External Secrets sync copy', () => {
+  it('says the sync was requested, not that it happened', () => {
+    expect(actionSuccessCopy('external-secrets.io/ExternalSecret/sync')).toEqual({ applied: 'Sync requested' })
+    expect(actionSuccessCopy('external-secrets.io/PushSecret/sync')).toEqual({ applied: 'Sync requested' })
+  })
+})
+
+describe('Node action copy and refresh', () => {
+  it('words applied, no-op and accepted outcomes for Node actions', () => {
+    expect(actionSuccessCopy('core/Node/cordon')).toMatchObject({ applied: 'Node cordoned', noop: 'Node already cordoned' })
+    expect(actionSuccessCopy('core/Node/uncordon')).toMatchObject({ applied: 'Node uncordoned', noop: 'Node already schedulable' })
+    expect(actionSuccessCopy('core/Node/drain')).toMatchObject({
+      applied: 'Node drained',
+      accepted: { title: 'Drain accepted', detail: "Pod deletion not yet confirmed. Check the node's pods." },
+    })
+  })
+
+  it('refreshes the GPU queries after a Node action and only then', () => {
+    const nodeKeys = actionQueryKeys('core/Node/cordon', 'nodes', { name: 'gpu-1' })
+    expect(nodeKeys).toContainEqual(['gpus'])
+    expect(nodeKeys).toContainEqual(['resource', 'nodes', '', 'gpu-1'])
+    expect(actionQueryKeys('apps/Deployment/scale', 'deployments', { namespace: 'ml', name: 'web' })).not.toContainEqual(['gpus'])
   })
 })

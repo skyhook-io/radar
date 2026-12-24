@@ -3,14 +3,18 @@ import { getArgoApplicationSetStatus } from './resource-utils-argo'
 import { getCRDStatus } from './resource-utils-crd'
 import { getStrimziConnectorStatus, getStrimziClusterStatus, isStrimziKafka, isStrimziKafkaNodePool } from './resource-utils-strimzi'
 import { getVolumeSnapshotStatus, getVolumeSnapshotErrorMessage, isVolumeSnapshot, isVolumeSnapshotContent } from './resource-utils-volumesnapshot'
+import { getVolumeAttachmentError, getVolumeAttachmentStatus, isVolumeAttachment } from './resource-utils-volumeattachment'
 import { getMetalLBPoolStatus, getMetalLBConfigurationStateStatus, getMetalLBConfigurationErrors, isMetalLBIPAddressPool, isMetalLBConfigurationState } from './resource-utils-metallb'
 import { getOpenTelemetryCollectorStatus, getOpenTelemetryInstrumentationStatus } from './resource-utils-opentelemetry'
 import { getFlaggerCanaryStatus } from './resource-utils-flagger'
 import { K3S_HELM_GROUP, getK3sHelmChartStatus } from './resource-utils-k3s'
 import { UPGRADE_PLAN_GROUP, getUpgradePlanStatus } from './resource-utils-upgrade-plan'
+import { getBackendTLSPolicyStatus, getListenerSetStatus } from './resource-utils-gateway'
+import { GATEWAY_API_GROUP } from '../../utils/gateway-references'
 import { isApiGroup } from './resource-utils-cnpg'
 import { getKagentStatus, isKagentResource } from './resource-utils-kagent'
 import type { HealthLevel } from './resource-utils'
+import { isComposite, isCrossplanePaused, isExpectedCrossplanePauseCondition, isManagedResource } from './resource-utils-crossplane'
 import { getGatewayPolicyStatus } from './gateway-policy-status'
 
 /**
@@ -19,18 +23,22 @@ import { getGatewayPolicyStatus } from './gateway-policy-status'
  * drawer dispatch and the generic renderer, so a row cannot show one status
  * and its filter dropdown offer another.
  *
- * Two rules it enforces:
+ * Three rules it enforces:
+ *   - A failing condition outranks anything that reads as healthy. A phase says
+ *     what the object is doing, not whether it works: `Running` with
+ *     `Ready=False` is a problem, shown as `degraded` because the object's own
+ *     signals disagree. A suspended object, finished work and a reason that
+ *     means work in progress are expected, not failures.
  *   - Polarity is only claimed for a fixed set of condition types. Any other
  *     type is reported as text with an `unknown` tone —
  *     `ConfigurationCreateSuccess=True` is informative, but reading health out
  *     of an arbitrary condition name is a guess.
  *   - `Unknown` is not `False`. A condition the controller can't evaluate is
- *     not a failure.
+ *     not a failure, and not health either.
  *
- * The Go summarizer behind MCP (pkg/ai/context/summary_crd.go) derives this
- * separately and does not agree: it is conditions-first where this is
- * phase-first, and reads `Unknown` as false. They differ on, for example,
- * {phase: Running, Ready: False}.
+ * Issues (internal/issues) and the Go summarizer behind MCP
+ * (pkg/ai/context/summary_crd.go) derive this separately; all three run
+ * pkg/conditions/testdata/generic_status.json.
  */
 export interface GenericStatus {
   /** Display text. Never empty when a GenericStatus is returned. */
@@ -44,6 +52,7 @@ export interface GenericStatus {
 const HEALTHY_PHASES = new Set([
   'Running', 'Active', 'Succeeded', 'Ready', 'Healthy', 'Available', 'Bound', 'Complete', 'Completed',
 ])
+const FINISHED_PHASES = new Set(['Succeeded', 'Complete', 'Completed'])
 const DEGRADED_PHASES = new Set([
   'Pending', 'Progressing', 'Unknown', 'Terminating', 'Waiting', 'Provisioning', 'Reconciling',
 ])
@@ -53,16 +62,34 @@ const UNHEALTHY_PHASES = new Set([
 
 /**
  * Condition types whose polarity is a convention rather than a guess, most
- * specific first. NOT the Go summarizer's order — it resolves Ready >
- * Available > Synced and knows neither Healthy nor Health; see the note above
- * on why the two are not yet aligned. `Progressing` is deliberately absent:
+ * specific first. `Progressing` is deliberately absent:
  * `Progressing=False` on a settled resource is normal, so treating it like a
  * failed `Ready` mislabels healthy objects.
  */
 export const KNOWN_POSITIVE_CONDITIONS = ['Ready', 'Available', 'Healthy', 'Health', 'Synced'] as const
 
 /** Condition types that mean trouble when True — the mirror of the set above. */
-export const KNOWN_NEGATIVE_CONDITIONS = ['Degraded', 'Warning', 'ScalingLimited'] as const
+export const KNOWN_NEGATIVE_CONDITIONS = ['NotReady', 'Degraded', 'Warning', 'ScalingLimited'] as const
+
+/** Failures when False. Reconciled and Released say little when True. */
+export const FAILING_WHEN_FALSE = [...KNOWN_POSITIVE_CONDITIONS, 'Reconciled', 'Released'] as const
+
+/**
+ * Failures when True. Warning and ScalingLimited are advisories that a healthy
+ * object can carry, so they don't outrank a healthy condition.
+ */
+export const FAILING_WHEN_TRUE = ['NotReady', 'Degraded'] as const
+
+/** Reasons for a False readiness on work that ended well (Go: conditions.IsCompletedReadiness). */
+export const COMPLETED_REASONS: ReadonlySet<string> = new Set([
+  'PodCompleted', 'Completed', 'Succeeded', 'GuestNotRunning', 'PodTerminating', 'PodNotExists',
+])
+
+/** Reasons that mean "not done yet" (Go: conditions.IsInProgressForIssues). */
+export const IN_PROGRESS_REASONS: ReadonlySet<string> = new Set([
+  'Progressing', 'DependencyNotReady', 'ReconciliationInProgress', 'Reconciling', 'Creating',
+  'Issuing', 'UpdateInProgress', 'UpgradeStarted', 'Pending', 'InProgress', 'Initializing', 'Waiting',
+])
 
 function conditionReason(cond: any): string | undefined {
   const reason = typeof cond?.reason === 'string' ? cond.reason.trim() : ''
@@ -94,6 +121,55 @@ function fromCondition(cond: any, polarityKnown: boolean): GenericStatus | null 
   return { text: conditionReason(cond) || type, tone: 'unknown', reason: conditionMessage(cond) }
 }
 
+function findCondition(conditions: any[], type: string): any {
+  return conditions.find((c: any) => c?.type === type)
+}
+
+// Kubelet's message when the pause is the only readiness gate that fails.
+const PAUSED_GATE_MESSAGE = 'the status of pod readiness gate "kubevirt.io/virtual-machine-unpaused" is not "True", but False'
+
+function getFailingStatus(resource: any, conditions: any[], phase: string): GenericStatus | null {
+  const paused = findCondition(conditions, 'Paused')
+  const userPause = paused?.status === 'True' && paused.reason === 'PausedByUser'
+  const ready = findCondition(conditions, 'Ready')
+  const pausedByUser = userPause && ready?.status === 'False' && ready.message === PAUSED_GATE_MESSAGE
+  // On a Crossplane object, spec.suspend belongs to what it composes.
+  const isCrossplane = isCrossplanePaused(resource) || isManagedResource(resource) || isComposite(resource)
+  const suspended = pausedByUser || (resource?.spec?.suspend === true && !isCrossplane)
+  let healthySignal = HEALTHY_PHASES.has(phase)
+  // Kept as a fallback: a failure further down says more than "not done yet".
+  let inProgress: GenericStatus | null = null
+  for (const type of FAILING_WHEN_FALSE) {
+    const cond = findCondition(conditions, type)
+    if (cond?.status === 'True') healthySignal = true
+    if (cond?.status !== 'False' || isExpectedCrossplanePauseCondition(resource, cond)) continue
+    const why = conditionReason(cond) ?? ''
+    if ((type === 'Ready' || type === 'Available') && FINISHED_PHASES.has(phase) && COMPLETED_REASONS.has(why)) continue
+    const failing = { text: pausedByUser ? 'Paused' : why || `Not ${type}`, reason: conditionMessage(cond) }
+    // The pause or a real problem can cause these, so name both.
+    if (userPause && !pausedByUser && (why === 'ContainersNotReady' || why === 'ReadinessGatesNotReady')) failing.text = `Paused, ${why}`
+    if (suspended) return { ...failing, tone: 'neutral' }
+    if (!IN_PROGRESS_REASONS.has(why)) return { ...failing, tone: healthySignal ? 'degraded' : 'unhealthy' }
+    inProgress ??= { ...failing, tone: 'degraded' }
+  }
+  for (const type of FAILING_WHEN_TRUE) {
+    const cond = findCondition(conditions, type)
+    if (cond?.status !== 'True') continue
+    const reason = conditionReason(cond)
+    const working = IN_PROGRESS_REASONS.has(reason ?? '')
+    if (type === 'Degraded' && working && healthySignal) continue
+    const failing: GenericStatus = {
+      ...(type === 'NotReady'
+        ? { text: reason ?? 'Not Ready', reason: conditionMessage(cond) }
+        : { text: type, reason: conditionMessage(cond) ?? reason }),
+      tone: suspended ? 'neutral' : 'degraded',
+    }
+    if (suspended || !working) return failing
+    inProgress ??= failing
+  }
+  return inProgress
+}
+
 /**
  * Derives a status for a resource with no kind-specific handling.
  * Returns null when the object carries nothing that reads as a status —
@@ -121,6 +197,10 @@ export function getGenericResourceStatus(resource: any): GenericStatus | null {
   if (isVolumeSnapshot(resource) || isVolumeSnapshotContent(resource)) {
     const native = getVolumeSnapshotStatus(resource)
     return { text: native.text, tone: native.level, reason: native.text === 'Error' ? getVolumeSnapshotErrorMessage(resource) : undefined }
+  }
+  if (isVolumeAttachment(resource)) {
+    const native = getVolumeAttachmentStatus(resource)
+    return { text: native.text, tone: native.level, reason: getVolumeAttachmentError(resource)?.message }
   }
   if (isMetalLBIPAddressPool(resource)) {
     const native = getMetalLBPoolStatus(resource)
@@ -153,6 +233,11 @@ export function getGenericResourceStatus(resource: any): GenericStatus | null {
     const native = getUpgradePlanStatus(resource)
     return { text: native.text, tone: native.level }
   }
+  if (isApiGroup(resource?.apiVersion, GATEWAY_API_GROUP)) {
+    const native = resource.kind === 'ListenerSet' ? getListenerSetStatus(resource)
+      : resource.kind === 'BackendTLSPolicy' ? getBackendTLSPolicyStatus(resource) : null
+    if (native) return { text: native.text, tone: native.level, reason: native.reason }
+  }
   const status = resource?.status
   if (!status || typeof status !== 'object') return null
 
@@ -166,27 +251,37 @@ export function getGenericResourceStatus(resource: any): GenericStatus | null {
   // both, and suppressing its conditions would hide a Ready=False behind an
   // empty ancestor list.
   const policy = getGatewayPolicyStatus(resource)
-  if (policy) return policy
+  if (policy && policy.tone !== 'healthy') return policy
 
   const phase = typeof status.phase === 'string' ? status.phase.trim() : ''
+  const conditions = Array.isArray(status.conditions) ? status.conditions : []
+  const failing = getFailingStatus(resource, conditions, phase)
+  if (policy) return failing ?? policy
   if (phase) {
     const reason = typeof status.message === 'string' && status.message.trim()
       ? status.message.trim()
       : typeof status.reason === 'string' && status.reason.trim()
         ? status.reason.trim()
         : undefined
-    if (HEALTHY_PHASES.has(phase)) return { text: phase, tone: 'healthy' }
+    if (HEALTHY_PHASES.has(phase)) {
+      if (failing) return failing
+      const undetermined = FINISHED_PHASES.has(phase) ? undefined
+        : findCondition(conditions, 'Ready') ?? findCondition(conditions, 'Available')
+      if (undetermined?.status === 'Unknown') return { text: phase, tone: 'unknown', reason: conditionMessage(undetermined) ?? conditionReason(undetermined) }
+      return { text: phase, tone: 'healthy' }
+    }
     if (DEGRADED_PHASES.has(phase)) return { text: phase, tone: 'degraded', reason }
     if (UNHEALTHY_PHASES.has(phase)) return { text: phase, tone: 'unhealthy', reason }
     // An unrecognized phase does NOT short-circuit. Its health is unknown to
-    // us, so a Ready=False condition or a failed replica count below is the
+    // us, so a healthy condition or a failed replica count below is the
     // better answer; the phase text is kept as the last resort. Returning here
     // would hide a real failure behind an operator's private vocabulary.
   }
 
-  const conditions = Array.isArray(status.conditions) ? status.conditions : []
+  if (failing) return failing
+
   for (const type of KNOWN_POSITIVE_CONDITIONS) {
-    const match = conditions.find((c: any) => c?.type === type)
+    const match = findCondition(conditions, type)
     if (match) {
       const derived = fromCondition(match, true)
       if (derived) return derived

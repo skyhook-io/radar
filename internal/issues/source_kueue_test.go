@@ -914,6 +914,35 @@ func TestKueueRunRowsCarryTheirOwnEvidence(t *testing.T) {
 	}
 }
 
+func TestKueueJobOwnedRunIssueRequiresWorkloadsListEvidence(t *testing.T) {
+	job := kueueJob("team", "train")
+	p := newFakeKueueProvider(job, ownedBy(actionableWorkload("team", "w", "q"), job))
+
+	// Caller can get workloads and read Jobs, but cannot list workloads in "team":
+	// the Job-owned Workload finding must be withheld.
+	getOnly := func(read EvidenceRead) bool {
+		if ExactEvidenceRead(read) {
+			return read.Verb == "get"
+		}
+		return true
+	}
+	if got := Compose(p, Filters{Limit: NoLimit, Grouped: true, CanReadEvidence: getOnly}); len(got) != 0 {
+		t.Fatalf("Job-owned Kueue finding leaked without list workloads: %+v", got)
+	}
+
+	// With list workloads in "team", the Job-owned finding is returned.
+	listAllowed := func(read EvidenceRead) bool {
+		if read.Group == kueueGroup && read.Resource == "workloads" {
+			return read.Namespace == "team" && read.Verb == "list"
+		}
+		return true
+	}
+	got := Compose(p, Filters{Limit: NoLimit, Grouped: true, CanReadEvidence: listAllowed})
+	if len(got) != 1 || got[0].Kind != "Job" || got[0].Name != "train" {
+		t.Fatalf("Job-owned Kueue finding with list workloads = %+v, want Job team/train", got)
+	}
+}
+
 func BenchmarkKueueCompose(b *testing.B) {
 	objects := []*unstructured.Unstructured{brokenClusterQueue("gpu")}
 	for n := 0; n < 20; n++ {

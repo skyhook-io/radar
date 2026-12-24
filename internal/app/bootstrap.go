@@ -25,6 +25,7 @@ import (
 	mcppkg "github.com/skyhook-io/radar/internal/mcp"
 	internalopencost "github.com/skyhook-io/radar/internal/opencost"
 	"github.com/skyhook-io/radar/internal/openobserve"
+	"github.com/skyhook-io/radar/internal/podlogs"
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/settings"
@@ -67,6 +68,7 @@ type AppConfig struct {
 	RemoteCluster               bool // --remote-cluster: Kubeconfig names a cluster this pod is not part of
 	DisableHelmWrite            bool
 	DisableExec                 bool
+	ShowSecretsInLogs           bool
 	DisableSelfUpgrade          bool
 	SecretAccess                k8s.SecretAccess
 	DisableAutoPortForward      bool
@@ -130,6 +132,7 @@ func SetGlobals(cfg AppConfig) {
 	mcppkg.SetHTTPToolsEnabled(cfg.MCPEnabled && cfg.MCPHTTPTools && !cfg.MCPReadOnly && k8s.IsInCluster())
 	k8s.ForceDisableHelmWrite = cfg.DisableHelmWrite
 	k8s.ForceDisableExec = cfg.DisableExec
+	podlogs.ShowSecrets = cfg.ShowSecretsInLogs
 	// In remote cluster mode Radar's own Deployment is not in the cluster it
 	// reads, so an upgrade would patch the wrong cluster.
 	k8s.ForceDisableSelfUpgrade = cfg.DisableSelfUpgrade || cfg.RemoteCluster
@@ -145,7 +148,7 @@ func SetGlobals(cfg AppConfig) {
 	mcppkg.SetAuthEnabled(cfg.AuthConfig.Enabled())
 	portforward.SetAutoDisabled(cfg.DisableAutoPortForward)
 	if cfg.DisableAutoPortForward {
-		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD and Agent Substrate will not open port-forwards")
+		log.Printf("[portforward] Automatic port-forwarding is turned off: metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads will not open port-forwards")
 	}
 	k8s.ForceDisableLocalTerminal = cfg.DisableLocalTerminal
 	k8s.ListPageSize = cfg.ListPageSize
@@ -498,6 +501,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 		PrometheusHeadersFromEnv:  cfg.PrometheusHeadersFromEnv,
 		DebugImage:                cfg.DebugImage,
 		ReachabilityImage:         cfg.ReachabilityImage,
+		ShowSecretsInLogs:         cfg.ShowSecretsInLogs,
 		MCP:                       &cfg.MCPEnabled,
 		MCPReadOnly:               &cfg.MCPReadOnly,
 		MCPExecTools:              &cfg.MCPExecTools,

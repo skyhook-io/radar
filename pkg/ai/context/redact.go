@@ -3,63 +3,27 @@ package context
 import (
 	"regexp"
 	"strings"
+
+	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/redact"
 )
 
-// highConfidenceSecretPatterns match strongly-typed secret shapes (prefixed
-// tokens, AWS key IDs, bearer headers, keyed password values). They have a low
-// false-positive rate, so they're safe to run over arbitrary CRD string values.
-// A pattern with capture groups redacts only its last group (the value),
-// keeping the key.
-var highConfidenceSecretPatterns = []*regexp.Regexp{
-	// PEM private keys through their END line, or, when truncated, through
-	// the base64 lines that follow. First, so no token rule marks up a key
-	// body before it is matched whole. The body class excludes quotes so a
-	// key inside a JSON string never swallows the next field, and a
-	// truncated body continues only on a new line, so prose naming the
-	// header survives. Certificates are public and stay.
-	regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[A-Za-z0-9+/=\s\\:,-]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:(?:[ \t]*(?:\r?\n|\\[nr]))+[ \t]*[A-Za-z0-9+/=]{16,})*)`),
-	regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`),                                                                 // Anthropic API keys
-	regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}`),                                              // OpenAI project/service/admin keys
-	regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`),                                                                         // OpenAI API keys
-	regexp.MustCompile(`ghp_[A-Za-z0-9]{36}`),                                                                         // GitHub personal access tokens
-	regexp.MustCompile(`gho_[A-Za-z0-9]{36}`),                                                                         // GitHub OAuth tokens
-	regexp.MustCompile(`ghs_[A-Za-z0-9]{36}`),                                                                         // GitHub App installation tokens
-	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`),                                                                // GitHub fine-grained PATs
-	regexp.MustCompile(`(?:AKIA|ASIA)[A-Z0-9]{16}`),                                                                   // AWS access key IDs
-	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}=*`),                                                      // Bearer tokens
-	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`),                                                             // Slack tokens
-	regexp.MustCompile(`\bxapp-[A-Za-z0-9-]{10,}`),                                                                    // Slack app-level tokens
-	regexp.MustCompile(`(hooks\.slack\.com/services/)([A-Za-z0-9/_-]+)`),                                              // Slack incoming webhooks
-	regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`),                                                  // Stripe secret/restricted keys
-	regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{20,}`),                                                                 // Stripe webhook secrets
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),                             // JWTs
-	regexp.MustCompile(`(?i)(aws_?secret_?access_?key["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9/+]{40,}=*)`),              // AWS secret access keys
-	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`), // password= values on the same line, any length
-	regexp.MustCompile(`(?i)((?:password|passwd|passphrase)[=:][ \t]*\r?\n\s*)(\S{8,})`),                              // password: then a value on a later line
-	regexp.MustCompile(`\$(?:apr1|2[aby]|5|6)\$[./A-Za-z0-9$]{8,}`),                                                   // htpasswd/crypt hashes (basicAuth users)
-}
-
-// envSecretAssignmentPattern matches env-style assignments (DB_PASS=…,
-// STRIPE_API_KEY: …). Upper-case only, and only in free text: lower-case
-// `secret:` / `token:` in specs usually name a Secret the reader needs.
-// Bare PASS and PWD need a prefix: test runners print "PASS:" and shells
-// set PWD.
-var envSecretAssignmentPattern = regexp.MustCompile(`\b((?:(?:[A-Z0-9]+_)+(?:PASS|PWD)|(?:[A-Z0-9]+_)*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY))[ \t]*[=:][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)`)
+// HiddenValue stands in the place of a secret.
+const HiddenValue = "[REDACTED]"
 
 var evidenceRefPattern = regexp.MustCompile(`ev_[a-z2-7]{26,128}_[a-z2-7]{26,128}`)
+var commitHashPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-var basicAuthHeaderPattern = regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization["'\]]?[ \t]*[:=][ \t]*\[?[ \t]*["']?[ \t]*basic[ \t]+)[A-Za-z0-9+/_-]+={0,2}`)
-var bearerSchemePrefix = regexp.MustCompile(`(?i)^bearer\s+`)
-var credentialURLPattern = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*)://([^:/@\s]*:)[^/\s?#]+@([A-Za-z0-9._~:%\[\]-]*)`)
 var sha256DigestPattern = regexp.MustCompile(`(?i)^sha256:[a-f0-9]{64}$`)
 var sha256DigestPrefixPattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])sha256:$`)
 var containerIDSchemePrefixPattern = regexp.MustCompile(`(?i)\b(?:docker|containerd|cri-o):$`)
 
-// base64SecretPattern is a broad catch-all for base64 blobs. It earns its keep
+// minBase64SecretLen is the shortest run of base64 characters (padding
+// included) that the base64 catch-all redacts. The catch-all earns its keep
 // in free-text (logs, env values) but over-redacts when applied to arbitrary
 // CRD fields (it eats SHA-like IDs, config hashes, generated names), so the
 // spec walker deliberately does NOT use it — see RedactInlineSecrets.
-var base64SecretPattern = regexp.MustCompile(`[A-Za-z0-9+/=]{50,}`)
+const minBase64SecretLen = 50
 
 // sensitiveValueKeys are exact key names (normalized: lowercased, '-'/'_'
 // stripped) whose string value is inline secret MATERIAL. Deliberately matched
@@ -101,46 +65,22 @@ func IsSensitiveEnvName(name string) bool {
 		strings.Contains(compact, "privatekey") || strings.Contains(compact, "clientsecret")
 }
 
-func applyPatterns(text string, patterns []*regexp.Regexp) string {
-	result := credentialURLPattern.ReplaceAllStringFunc(text, func(match string) string {
-		parts := credentialURLPattern.FindStringSubmatch(match)
-		if len(parts) != 4 {
-			return match
-		}
-		scheme := strings.ToLower(parts[1])
-		if (scheme == "docker" || scheme == "docker-pullable" || scheme == "oci") && sha256DigestPattern.MatchString(parts[3]) {
-			return match
-		}
-		return parts[1] + "://" + parts[2] + "[REDACTED]@" + parts[3]
-	})
-	result = basicAuthHeaderPattern.ReplaceAllString(result, "${1}[REDACTED]")
-	for _, pattern := range patterns {
-		result = pattern.ReplaceAllStringFunc(result, func(match string) string {
-			if loc := bearerSchemePrefix.FindStringIndex(match); loc != nil {
-				return match[:loc[1]] + "[REDACTED]"
-			}
-			if n := pattern.NumSubexp(); n > 0 {
-				loc := pattern.FindStringSubmatchIndex(match)
-				// Booleans are settings (allowEmptyPassword=false), not values.
-				if v := match[loc[2*n]:loc[2*n+1]]; strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
-					return match
-				}
-				return match[:loc[2*n]] + "[REDACTED]" + match[loc[2*n+1]:]
-			}
-			return "[REDACTED]"
-		})
-	}
-	return result
-}
-
-// RedactSecrets replaces common secret patterns in text with [REDACTED].
-// This is defense-in-depth — it catches obvious patterns but won't catch everything.
+// RedactSecrets hides the secrets in text that goes to a model. It also hides
+// long runs of base64 characters, which may be a secret of no known shape: a
+// model can do without a hash or an ID more easily than a person can.
 func RedactSecrets(text string) string {
 	if text == "" {
 		return text
 	}
-	return redactBase64Secrets(applyPatterns(text, freeTextSecretPatterns), nil)
+	return redactBase64Secrets(redact.Text(text), nil)
 }
+
+// RedactKnownSecrets hides the secrets in text that people read, such as a log
+// viewer. It leaves long runs of base64 characters that nothing says are a
+// secret: in logs those are mostly paths, hashes and IDs.
+//
+// A private key is only found whole when all its lines are passed together.
+func RedactKnownSecrets(text string) string { return redact.Text(text) }
 
 // RedactProse is RedactSecrets for model-written text. Evidence refs
 // (ev_<id>_<id>) are long enough to look like base64 secrets, and the
@@ -149,16 +89,39 @@ func RedactProse(text string) string {
 	if text == "" {
 		return text
 	}
-	text = applyPatterns(text, freeTextSecretPatterns)
+	text = redact.Text(text)
 	return redactBase64Secrets(text, evidenceRefPattern.FindAllStringIndex(text, -1))
 }
 
-var freeTextSecretPatterns = append(append([]*regexp.Regexp{}, highConfidenceSecretPatterns...), envSecretAssignmentPattern)
+func isBase64Char(c byte) bool {
+	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' || c == '='
+}
+
+// base64Runs returns the [start, end) spans of the maximal runs of at least
+// minBase64SecretLen base64 characters. A byte scan: a regexp would scan
+// every line at regexp speed for a rule that rarely fires.
+func base64Runs(text string) [][]int {
+	var runs [][]int
+	for i := 0; i < len(text); {
+		if !isBase64Char(text[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(text) && isBase64Char(text[i]) {
+			i++
+		}
+		if i-start >= minBase64SecretLen {
+			runs = append(runs, []int{start, i})
+		}
+	}
+	return runs
+}
 
 // redactBase64Secrets redacts base64-looking runs, except those inside a
 // keep span.
 func redactBase64Secrets(text string, keep [][]int) string {
-	matches := base64SecretPattern.FindAllStringIndex(text, -1)
+	matches := base64Runs(text)
 	if len(matches) == 0 {
 		return text
 	}
@@ -175,6 +138,12 @@ func redactBase64Secrets(text string, keep [][]int) string {
 		if strings.HasPrefix(value, "//") && sha256DigestPattern.MatchString("sha256:"+value[2:]) &&
 			containerIDSchemePrefixPattern.MatchString(prefix) {
 			preserve = true
+		}
+		if strings.Contains(value, "/") && !(strings.ContainsAny(value, "0123456789") && strings.ToLower(value) != value && strings.ToUpper(value) != value) {
+			preserve = true // a path, such as /api/v1/namespaces/production/deployments
+		}
+		if _, commit, ok := strings.Cut(value, "="); ok && commitHashPattern.MatchString(commit) {
+			preserve = true // gitCommit=…
 		}
 		for _, k := range keep {
 			if match[0] >= k[0] && match[1] <= k[1] {
@@ -193,22 +162,22 @@ func redactBase64Secrets(text string, keep [][]int) string {
 }
 
 // RedactInlineSecrets walks an unstructured subtree (a CRD's spec/status) in
-// place, redacting inline secret-shaped values. Key-aware: string values under
-// a sensitive key name are fully redacted; every other string value gets only
-// the high-confidence patterns (NOT the broad base64 rule), so legitimate
-// config — hashes, IDs, match expressions — survives. Closes the CRD-spec gap:
-// no value-level redaction reached unstructured specs before.
+// place, redacting inline secrets: every string under one of sensitiveValueKeys,
+// and what RedactObject finds. Not the broad base64 rule, so that hashes, IDs
+// and match expressions survive.
 func RedactInlineSecrets(node any) {
-	redactNode(node, false, isSensitiveKey)
+	redactNode(node, false)
+	RedactObject(node)
 }
 
 // RedactHelmValues walks Helm values in place, redacting scalars whose own key
 // holds credentials and strings inheriting credential sensitivity. Secret
 // references reset inherited sensitivity; high-confidence patterns still apply.
-// Helm keys are free-form (dbPassword, auth.postgresPassword), while CRD specs
-// need exact-key matching to preserve diagnostic references.
+// Helm keys are free-form (dbPassword, auth.postgresPassword).
 func RedactHelmValues(node any) {
+	redactObjectsIn(node)
 	redactHelmNode(node, false, false)
+	RedactObject(node)
 }
 
 func helmKeySensitivity(key string) (sensitive, reference bool) {
@@ -245,7 +214,7 @@ func redactHelmNode(node any, keySensitive, ownKeySensitive bool) any {
 		}
 		return v
 	case string:
-		return redactNode(v, keySensitive, isSensitiveKey)
+		return redactNode(v, keySensitive)
 	default:
 		if ownKeySensitive && node != nil {
 			return "[REDACTED]"
@@ -254,16 +223,30 @@ func redactHelmNode(node any, keySensitive, ownKeySensitive bool) any {
 	}
 }
 
-func redactNode(node any, keySensitive bool, sensitiveKey func(string) bool) any {
+// isFieldSchema reports whether v describes a field, as a
+// CustomResourceDefinition does for one called password.
+func isFieldSchema(v any) bool {
+	m, _ := v.(map[string]any)
+	switch m["type"] {
+	case "string", "object", "array", "integer", "number", "boolean":
+		_, hasValue := m["value"]
+		return !hasValue
+	}
+	return false
+}
+
+func redactNode(node any, keySensitive bool) any {
 	switch v := node.(type) {
 	case map[string]any:
 		for k, val := range v {
-			v[k] = redactNode(val, keySensitive || sensitiveKey(k), sensitiveKey)
+			_, reference := v["remoteRef"].(map[string]any)
+			reference = reference && k == "secretKey" // the name of a key, in an ExternalSecret
+			v[k] = redactNode(val, keySensitive || isSensitiveKey(k) && !reference && !isFieldSchema(val))
 		}
 		return v
 	case []any:
 		for i, item := range v {
-			v[i] = redactNode(item, keySensitive, sensitiveKey)
+			v[i] = redactNode(item, keySensitive)
 		}
 		return v
 	case string:
@@ -271,10 +254,115 @@ func redactNode(node any, keySensitive bool, sensitiveKey func(string) bool) any
 			return v
 		}
 		if keySensitive {
-			return "[REDACTED]"
+			return HiddenValue
 		}
-		return applyPatterns(v, highConfidenceSecretPatterns)
+		return v
 	default:
 		return node
 	}
+}
+
+// RedactField hides the secrets in the value of a field, such as an annotation.
+// Use it for a value that leaves its object: without its name, nothing tells
+// that hunter2 is a password.
+func RedactField(name, value string) string {
+	if out, err := redact.Object(map[string]string{name: value}); err == nil {
+		return out.(map[string]string)[name]
+	}
+	return HiddenValue
+}
+
+// RedactObject hides the secrets in node, a decoded JSON document, in place. A
+// path leads to the same field as before, or to none.
+func RedactObject(node any) {
+	if obj, ok := node.(map[string]any); ok {
+		redactCredentialFields(obj)
+	}
+	out, err := redact.Object(node)
+	switch v := node.(type) {
+	case map[string]any:
+		clean, _ := out.(map[string]any)
+		for k := range v {
+			if err != nil {
+				v[k] = HiddenValue // never show what could not be read
+			} else {
+				v[k] = clean[k]
+			}
+		}
+	case []any:
+		clean, _ := out.([]any)
+		for i := range v {
+			if err != nil {
+				v[i] = HiddenValue
+			} else {
+				v[i] = clean[i]
+			}
+		}
+	}
+}
+
+// redactObjectsIn is redactCredentialFields for the Kubernetes objects anywhere
+// in Helm values, such as those under extraObjects.
+func redactObjectsIn(node any) {
+	switch node := node.(type) {
+	case map[string]any:
+		_, hasVersion := node["apiVersion"].(string)
+		_, hasKind := node["kind"].(string)
+		if hasVersion && hasKind {
+			redactOwnCredentialFields(node)
+		}
+		for _, value := range node {
+			redactObjectsIn(value)
+		}
+	case []any:
+		for _, value := range node {
+			redactObjectsIn(value)
+		}
+	}
+}
+
+// redactCredentialFields hides the fields of custom resources that hold
+// credentials though nothing in their name or value tells: the spec.data of an
+// External Secrets Fake, the header values of a kagent RemoteMCPServer.
+func redactCredentialFields(obj map[string]any) {
+	if items, ok := obj["items"].([]any); ok { // a List
+		for _, item := range items {
+			if item, ok := item.(map[string]any); ok {
+				redactCredentialFields(item)
+			}
+		}
+	}
+	redactOwnCredentialFields(obj)
+}
+
+// redactOwnCredentialFields is redactCredentialFields without the items of a List.
+func redactOwnCredentialFields(obj map[string]any) {
+	redactSecretFindings(obj)
+	spec, _ := obj["spec"].(map[string]any)
+	for _, auth := range []string{"basicAuth", "digestAuth"} { // of a Traefik Middleware
+		if auth, ok := spec[auth].(map[string]any); ok {
+			redactAllStringsAt(auth, "users")
+			dropAppliedCopies(obj)
+		}
+	}
+	redactUpgradePlanEnvs(obj)
+	redactCredentialCRDs(obj)
+	apiVersion, _ := obj["apiVersion"].(string)
+	switch resourceid.GroupFromAPIVersion(apiVersion) {
+	case kagentGroup:
+		kind, _ := obj["kind"].(string)
+		RedactKagentLiterals(obj, kind)
+	case "helm.cattle.io":
+		stripK3sHelmValues(obj)
+	}
+}
+
+// BeforeCut returns the text that a cut to limit bytes or characters should
+// start from. What is left of a secret that was cut in two is not known for
+// one, such as postgres://app:hunter2 without the @db after it.
+func BeforeCut(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return RedactKnownSecrets(text)
 }

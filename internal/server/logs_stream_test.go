@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // TestPodLogsStream_FlushesConnectedBeforeFollow asserts the pod-log SSE
@@ -238,4 +239,112 @@ func TestLogFollowReadsRetirementDirectly(t *testing.T) {
 	if !f.endIfRetired(rec, rec) || !strings.Contains(rec.Body.String(), `"reason":"connection_closed"`) {
 		t.Fatalf("retirement not reported: %s", rec.Body.String())
 	}
+}
+
+func TestPodLogsStream_EndEventIncludesHasPreviousRunWhenRestarted(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		podName        string
+		restarts       int32
+		wantHasPrevRun bool
+	}{
+		{name: "restarted container", podName: "restarted-web", restarts: 2, wantHasPrevRun: true},
+		{name: "fresh container", podName: "fresh-web", restarts: 0, wantHasPrevRun: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "rad909", Name: tc.podName},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+				Status: corev1.PodStatus{
+					ContainerStatuses: []corev1.ContainerStatus{{
+						Name:         "app",
+						RestartCount: tc.restarts,
+					}},
+				},
+			}
+			seedCNPGPods(t, pod)
+			client := logAPIServer(t, http.StatusOK, "", "")
+			prev := k8s.SetTestClient(client)
+			t.Cleanup(func() { k8s.SetTestClient(prev) })
+
+			got := readSSEFor(t, "/api/pods/rad909/"+tc.podName+"/logs/stream?container=app", 5*time.Second)
+			if !strings.Contains(got, "event: end") {
+				t.Fatalf("expected end event, got: %s", got)
+			}
+			hasFlag := strings.Contains(got, `"hasPreviousRun":true`)
+			if hasFlag != tc.wantHasPrevRun {
+				t.Fatalf("hasPreviousRun=%v, want %v (body=%s)", hasFlag, tc.wantHasPrevRun, got)
+			}
+		})
+	}
+
+	t.Run("pod recreated with different UID omits hasPreviousRun", func(t *testing.T) {
+		original := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "rad909", Name: "recreated-web", UID: "uid-old"},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+			Status:     corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "app", RestartCount: 0}}},
+		}
+		seedCNPGPods(t, original)
+
+		unblock := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			// Replace the cached pod with a new incarnation (different UID, RestartCount > 0) before EOF.
+			_ = testFakeClient.CoreV1().Pods("rad909").Delete(context.Background(), "recreated-web", metav1.DeleteOptions{})
+			replacement := original.DeepCopy()
+			replacement.UID = "uid-new"
+			replacement.Status.ContainerStatuses[0].RestartCount = 3
+			_, _ = testFakeClient.CoreV1().Pods("rad909").Create(context.Background(), replacement, metav1.CreateOptions{})
+			lister := k8s.GetResourceCache().Pods()
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				if p, err := lister.Pods("rad909").Get("recreated-web"); err == nil && p.UID == "uid-new" {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			<-unblock
+		}))
+		t.Cleanup(srv.Close)
+
+		client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev := k8s.SetTestClient(client)
+		t.Cleanup(func() { k8s.SetTestClient(prev) })
+		close(unblock)
+
+		got := readSSEFor(t, "/api/pods/rad909/recreated-web/logs/stream?container=app", 5*time.Second)
+		if !strings.Contains(got, "event: end") {
+			t.Fatalf("expected end event, got: %s", got)
+		}
+		if strings.Contains(got, `"hasPreviousRun":true`) {
+			t.Fatalf("must not emit hasPreviousRun from a replaced pod UID: %s", got)
+		}
+		if !strings.Contains(got, `"podReplaced":true`) {
+			t.Fatalf("expected podReplaced:true on end event when pod UID changed, got: %s", got)
+		}
+	})
+
+	t.Run("logs_unavailable error carries hasPreviousRun and podReplaced", func(t *testing.T) {
+		restarted := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "rad909", Name: "unavail-restarted", UID: "uid-unavail-1"},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+			Status:     corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "app", RestartCount: 2}}},
+		}
+		seedCNPGPods(t, restarted)
+		client := logAPIServer(t, http.StatusOK, "", "unable to retrieve container logs for containerd://abc")
+		prev := k8s.SetTestClient(client)
+		t.Cleanup(func() { k8s.SetTestClient(prev) })
+
+		got := readSSEFor(t, "/api/pods/rad909/unavail-restarted/logs/stream?container=app", 5*time.Second)
+		if !strings.Contains(got, `"error_code":"logs_unavailable"`) || !strings.Contains(got, `"hasPreviousRun":true`) {
+			t.Fatalf("expected logs_unavailable error with hasPreviousRun:true, got: %s", got)
+		}
+	})
 }

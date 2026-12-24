@@ -4,6 +4,7 @@ import { Collapse, CollapseChevron, useDisclosure } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
 import { AlertBanner } from './drawer-components'
 import { CrossplaneDeleteNotice } from './CrossplaneOperationNotice'
+import { VolumeAttachmentDeleteNotice } from './VolumeAttachmentDeleteNotice'
 import { pluralize } from '../../utils/pluralize'
 
 export interface CascadeDependent {
@@ -165,6 +166,7 @@ export function ForceDeleteConfirmDialog({
         {!cascadeLoading && cascadePreviewFailed && <AlertBanner variant="warning" title="Deletion preview unavailable" message="Additional resources may be deleted." className="mb-0" />}
         {!cascadeLoading && !cascadePreviewFailed && cascadeDetail?.notEnumerated?.map(item => <p key={item} className="text-xs text-theme-text-secondary">Not enumerated: {item}.</p>)}
         <CrossplaneDeleteNotice resources={[resourceData]} force={forceDelete} />
+        <VolumeAttachmentDeleteNotice resources={[resourceData]} force={forceDelete} />
 
         {allowForce && <label className={`flex items-center gap-2 text-sm text-theme-text-secondary${forceDisabledReason ? ' opacity-60' : ''}`} title={forceDisabledReason}>
           <input

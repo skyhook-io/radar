@@ -1280,12 +1280,12 @@ func TestIsEntryKind_CaseInsensitive(t *testing.T) {
 	}
 }
 
-// TestRouteAttachedToGateway_RejectsNonGatewayKind pins that a Route's
+// TestRouteAttachment_RejectsNonGatewayKind pins that a Route's
 // parentRefs are only considered attached when the parentRef.kind is
 // Gateway. A Route whose parentRef points at a same-named non-Gateway
 // resource (e.g. another Route in a tree) must not appear on the
 // Gateway trace; that would skew attached-route diagnosis.
-func TestRouteAttachedToGateway_RejectsNonGatewayKind(t *testing.T) {
+func TestRouteAttachment_RejectsNonGatewayKind(t *testing.T) {
 	route := &unstructured.Unstructured{Object: map[string]any{
 		"metadata": map[string]any{"namespace": "ns", "name": "r1"},
 		"spec": map[string]any{
@@ -1294,15 +1294,15 @@ func TestRouteAttachedToGateway_RejectsNonGatewayKind(t *testing.T) {
 			},
 		},
 	}}
-	if routeAttachedToGateway(route, "ns", "my-gateway") {
+	if direct, _ := routeAttachment(route, "ns", "my-gateway", nil); direct {
 		t.Errorf("parentRef kind=HTTPRoute should not match Gateway 'my-gateway'")
 	}
 }
 
-// TestRouteAttachedToGateway_AllowsExplicitGatewayKind and the default
+// TestRouteAttachment_AllowsExplicitGatewayKind and the default
 // (empty kind) both attach to a same-named Gateway. The Gateway API
 // defaults parentRef.kind to "Gateway" when omitted.
-func TestRouteAttachedToGateway_AllowsExplicitGatewayKind(t *testing.T) {
+func TestRouteAttachment_AllowsExplicitGatewayKind(t *testing.T) {
 	cases := []map[string]any{
 		{"kind": "Gateway", "name": "my-gateway", "namespace": "ns"},
 		{"name": "my-gateway", "namespace": "ns"}, // kind omitted defaults to Gateway
@@ -1313,7 +1313,7 @@ func TestRouteAttachedToGateway_AllowsExplicitGatewayKind(t *testing.T) {
 			"metadata": map[string]any{"namespace": "ns", "name": "r1"},
 			"spec":     map[string]any{"parentRefs": []any{pr}},
 		}}
-		if !routeAttachedToGateway(route, "ns", "my-gateway") {
+		if direct, _ := routeAttachment(route, "ns", "my-gateway", nil); !direct {
 			t.Errorf("case %d: parentRef %+v should attach", i, pr)
 		}
 	}
@@ -1948,6 +1948,16 @@ func TestProbeHop_L4RouteSkips(t *testing.T) {
 	out := probeHop(context.Background(), &Hop{Resource: ResourceRef{Kind: "UDPRoute"}}, probe.VantageLocal, nil, "/")
 	if len(out) != 1 || !out[0].Skipped || !strings.Contains(out[0].Reason, "UDP listeners aren't probed") {
 		t.Errorf("UDPRoute: want a single UDP skip, got %+v", out)
+	}
+}
+
+// The hop that only counts ListenerSets outside the caller's access gets no note
+// of its own.
+func TestProbeHop_ListenerSetSkips(t *testing.T) {
+	for name, want := range map[string]int{"extra": 1, "": 0} {
+		if out := probeHop(context.Background(), &Hop{Resource: ResourceRef{Kind: "ListenerSet", Name: name}}, probe.VantageLocal, nil, "/"); len(out) != want {
+			t.Errorf("%q: want %d results, got %+v", name, want, out)
+		}
 	}
 }
 

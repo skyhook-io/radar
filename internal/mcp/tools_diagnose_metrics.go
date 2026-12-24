@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/skyhook-io/radar/internal/prometheus"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -309,6 +310,7 @@ func boundDiagnoseMetricsError(msg string) string {
 // truncateWithEllipsis bounds msg to limit bytes, ending in "…" when cut,
 // and never cuts inside a UTF-8 character.
 func truncateWithEllipsis(msg string, limit int) string {
+	msg = aicontext.BeforeCut(msg, limit)
 	if len(msg) <= limit {
 		return msg
 	}

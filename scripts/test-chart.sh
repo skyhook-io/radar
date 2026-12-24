@@ -119,9 +119,9 @@ else fail "pod template carries an RBAC checksum — got: $DEFAULT_CHECKSUM"; fi
 rbac_checksum "checksum/rbac — Secrets reads enabled" --set rbac.secrets=true
 SECRETS_CHECKSUM=$CHECKSUM
 assert_differs "$SECRETS_CHECKSUM" "$DEFAULT_CHECKSUM" "enabling Secrets and VictoriaMetrics reads rolls the pod"
-ADDED_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] == "operator.victoriametrics.com" or (.apiGroups[0] == "metallb.io" and .resources[0] == "bgppeers") or (.apiGroups[0] == "api.kagent.dev" and .resources[0] == "remotemcpservers") or (.apiGroups[0] == "generators.external-secrets.io" and .resources[0] == "fakes") or (.apiGroups[0] == "logging.banzaicloud.io" and .resources[0] == "outputs") or (.apiGroups[0] == "clickhouse.altinity.com" and .resources[0] == "clickhouseinstallations") or (.apiGroups[0] == "" and .resources[0] == "secrets" and .resourceNames == null)))' <<< "$OUT")
-assert_same "$ADDED_RULES" '[{"apiGroups":[""],"resources":["secrets"],"verbs":["get","list","watch"]},{"apiGroups":["operator.victoriametrics.com"],"resources":["vmagents","vmclusters","vmsingles"],"verbs":["get","list","watch"]},{"apiGroups":["metallb.io"],"resources":["bgppeers"],"verbs":["get","list","watch"]},{"apiGroups":["api.kagent.dev"],"resources":["remotemcpservers","modelconfigs","harnesses","sandboxtemplates"],"verbs":["get","list","watch"]},{"apiGroups":["generators.external-secrets.io"],"resources":["fakes","generatorstates","clustergenerators","webhooks"],"verbs":["get","list","watch"]},{"apiGroups":["logging.banzaicloud.io"],"resources":["outputs","clusteroutputs","syslogngoutputs","syslogngclusteroutputs"],"verbs":["get","list","watch"]},{"apiGroups":["clickhouse.altinity.com"],"resources":["clickhouseinstallations","clickhouseinstallationtemplates","clickhouseoperatorconfigurations"],"verbs":["get","list","watch"]}]' "enabling Secrets adds exactly the Secrets, VictoriaMetrics and credential-bearing CRD read rules"
-REMAINING_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] != "operator.victoriametrics.com" and (.apiGroups[0] != "metallb.io" or .resources[0] != "bgppeers") and (.apiGroups[0] != "api.kagent.dev" or .resources[0] != "remotemcpservers") and (.apiGroups[0] != "generators.external-secrets.io" or .resources[0] != "fakes") and (.apiGroups[0] != "logging.banzaicloud.io" or .resources[0] != "outputs") and (.apiGroups[0] != "clickhouse.altinity.com" or .resources[0] != "clickhouseinstallations") and (.apiGroups[0] != "" or .resources[0] != "secrets" or .resourceNames != null)))' <<< "$OUT")
+ADDED_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] == "operator.victoriametrics.com" or (.apiGroups[0] == "metallb.io" and .resources[0] == "bgppeers") or (.apiGroups[0] == "api.kagent.dev" and .resources[0] == "remotemcpservers") or (.apiGroups[0] == "agentgateway.dev" and .resources[0] == "agentgatewaybackends") or (.apiGroups[0] == "generators.external-secrets.io" and .resources[0] == "fakes") or (.apiGroups[0] == "logging.banzaicloud.io" and .resources[0] == "outputs") or (.apiGroups[0] == "clickhouse.altinity.com" and .resources[0] == "clickhouseinstallations") or (.apiGroups[0] == "" and .resources[0] == "secrets" and .resourceNames == null)))' <<< "$OUT")
+assert_same "$ADDED_RULES" '[{"apiGroups":[""],"resources":["secrets"],"verbs":["get","list","watch"]},{"apiGroups":["operator.victoriametrics.com"],"resources":["vmagents","vmclusters","vmsingles"],"verbs":["get","list","watch"]},{"apiGroups":["metallb.io"],"resources":["bgppeers"],"verbs":["get","list","watch"]},{"apiGroups":["api.kagent.dev"],"resources":["remotemcpservers","modelconfigs","harnesses","sandboxtemplates"],"verbs":["get","list","watch"]},{"apiGroups":["agentgateway.dev"],"resources":["agentgatewaybackends","agentgatewaypolicies","agentgatewayparameters"],"verbs":["get","list","watch"]},{"apiGroups":["generators.external-secrets.io"],"resources":["fakes","generatorstates","clustergenerators","webhooks"],"verbs":["get","list","watch"]},{"apiGroups":["logging.banzaicloud.io"],"resources":["outputs","clusteroutputs","syslogngoutputs","syslogngclusteroutputs"],"verbs":["get","list","watch"]},{"apiGroups":["clickhouse.altinity.com"],"resources":["clickhouseinstallations","clickhouseinstallationtemplates","clickhouseoperatorconfigurations"],"verbs":["get","list","watch"]}]' "enabling Secrets adds exactly the Secrets, VictoriaMetrics and credential-bearing CRD read rules"
+REMAINING_RULES=$(yq -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules | map(select(.apiGroups[0] != "operator.victoriametrics.com" and (.apiGroups[0] != "metallb.io" or .resources[0] != "bgppeers") and (.apiGroups[0] != "api.kagent.dev" or .resources[0] != "remotemcpservers") and (.apiGroups[0] != "agentgateway.dev" or .resources[0] != "agentgatewaybackends") and (.apiGroups[0] != "generators.external-secrets.io" or .resources[0] != "fakes") and (.apiGroups[0] != "logging.banzaicloud.io" or .resources[0] != "outputs") and (.apiGroups[0] != "clickhouse.altinity.com" or .resources[0] != "clickhouseinstallations") and (.apiGroups[0] != "" or .resources[0] != "secrets" or .resourceNames != null)))' <<< "$OUT")
 assert_same "$REMAINING_RULES" "$DEFAULT_RULES" "enabling Secrets leaves every other collector rule unchanged"
 rbac_checksum "checksum/rbac — Secrets reads turned back off" --set rbac.secrets=false
 assert_differs "$CHECKSUM" "$SECRETS_CHECKSUM"         "disabling Secrets and VictoriaMetrics reads rolls the pod"
@@ -483,6 +483,10 @@ render_refused "malformed cloud.defaultRbac.helm is refused" 'cloud\.defaultRbac
 echo
 
 render_refused "misspelled Helm toggle is refused" 'cloud\.defaultRbac\.helm\.owneradmin is not a setting' $CLOUD --set rbac.helm=true --set cloud.defaultRbac.helm.owneradmin=false --skip-schema-validation
+UT="$CLOUD --set cloud.defaultRbac.create=false --set auth.kubernetesCredentials=user-token"
+render_refused "a user-token server given as a string is refused, not dropped" 'auth\.userTokenServer must be a map with url, caBundle, caBundleExistingConfigMap, caBundleExistingSecret, caBundleExistingKey and tlsServerName, not the string you gave\.' $UT --set auth.userTokenServer=https://proxy.example --skip-schema-validation
+render_refused "a user-token server CA that isn't a string is refused, not dropped" 'auth\.userTokenServer\.caBundle must be a string, not false\.' $UT --set auth.userTokenServer.url=https://proxy.example --set auth.userTokenServer.caBundle=false --skip-schema-validation
+render_refused "a misspelled user-token server key is refused" 'auth\.userTokenServer has a key that isn.t a setting: use url, caBundle, caBundleExistingConfigMap, caBundleExistingSecret, caBundleExistingKey, tlsServerName\.' $UT --set auth.userTokenServer.url=https://proxy.example --set auth.userTokenServer.caBundel=x --skip-schema-validation
 render_refused "a settings block given a key names its type, not the key" 'cloud\.enrollment must be a block of settings, not a string\.$' --set cloud.enabled=true --set-string cloud.enrollment=rhe_SHOULD_NOT_APPEAR --skip-schema-validation
 render_refused "a null rbac block is refused" 'rbac is not set: it was set to null' --set rbac=null --skip-schema-validation
 render_refused "extraArgs given as a string is refused" 'extraArgs must be a list, not a string' --set-string extraArgs=foo --skip-schema-validation
@@ -1091,7 +1095,7 @@ edit_group_gaps() {
   shift
   out=$(helm template radar "$CHART_DIR" --set auth.mode=proxy --set auth.impersonation.mode=constrained "$@")
   role_groups=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar") | .rules[].apiGroups[]' <<< "$out" | sort -u)
-  edit_groups=$(yq 'select(.kind == "ClusterRole" and .metadata.name == "radar-ceiling-edit") | .rules[].apiGroups[]' <<< "$out" | sort -u)
+  edit_groups=$(yq --no-doc 'select(.kind == "ClusterRole" and (.metadata.name == "radar-ceiling-edit" or .metadata.name == "radar-ceiling-secrets")) | .rules[].apiGroups[]' <<< "$out" | sort -u)
   if [[ "$mode" == "missing" ]]; then from=$role_groups into=$edit_groups; else from=$edit_groups into=$role_groups; fi
   while IFS= read -r group; do
     [[ -z "$group" || "$group" == "*" ]] && continue
@@ -1131,14 +1135,20 @@ while IFS= read -r group; do
   EDIT_KINDS=$(kinds_of radar-ceiling-edit "$group")
   SECRETS_KINDS=$(kinds_of radar-ceiling-secrets "$group")
   HELM_KINDS=$(kinds_of radar-ceiling-helm "$group")
-  [[ -n "$EDIT_KINDS" && -n "$SECRETS_KINDS" ]] || SPLIT_FAIL+=" $group:not-rendered"
+  OTHER_LEN=$(yq ".credentialKinds[\"$group\"].other | length" "$CHART_DIR/files/impersonation-ceiling.yaml")
+  [[ -n "$SECRETS_KINDS" ]] || SPLIT_FAIL+=" $group:secrets-not-rendered"
+  if [[ "$OTHER_LEN" -gt 0 ]]; then
+    [[ -n "$EDIT_KINDS" ]] || SPLIT_FAIL+=" $group:edit-not-rendered"
+  else
+    [[ -z "$EDIT_KINDS" ]] || SPLIT_FAIL+=" $group:unexpected-edit-kinds"
+  fi
   grep -qxF -- '*' <<< "$EDIT_KINDS" && SPLIT_FAIL+=" $group:edit-has-wildcard"
   grep -qxF -- '*' <<< "$SECRETS_KINDS" && SPLIT_FAIL+=" $group:secrets-has-wildcard"
-  BOTH=$(comm -12 <(echo "$EDIT_KINDS") <(echo "$SECRETS_KINDS") | tr '\n' ',')
+  BOTH=$(comm -12 <(echo "$EDIT_KINDS") <(echo "$SECRETS_KINDS") | awk 'NF' | tr '\n' ',')
   [[ -z "$BOTH" ]] || SPLIT_FAIL+=" $group:in-edit-and-secrets($BOTH)"
   [[ "$SECRETS_KINDS" == "$HELM_KINDS" ]] || SPLIT_FAIL+=" $group:secrets-and-helm-differ"
   if ! grep -qxF -- '*' <<< "$ROLE_KINDS"; then
-    UNION=$(printf '%s\n%s\n' "$EDIT_KINDS" "$SECRETS_KINDS" | sort -u)
+    UNION=$(printf '%s\n%s\n' "$EDIT_KINDS" "$SECRETS_KINDS" | awk 'NF' | sort -u)
     DIFF=$(comm -3 <(echo "$ROLE_KINDS") <(echo "$UNION") | tr -d '\t' | tr '\n' ',')
     [[ -z "$DIFF" ]] || SPLIT_FAIL+=" $group:not-what-Radar-reads($DIFF)"
   fi

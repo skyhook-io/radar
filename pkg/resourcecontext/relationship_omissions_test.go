@@ -113,7 +113,7 @@ func TestUnansweredContextMarksOnlyItsKindsFields(t *testing.T) {
 		want        []string
 	}{
 		{"ConfigMap", "", []string{"referencedBy"}},
-		{"Service", "", []string{"exposes", "exposedBy", "backends", "monitors"}},
+		{"Service", "", []string{"exposes", "exposedBy", "backends", "monitors", "dependents"}},
 		{"Deployment", "apps", []string{"exposes", "exposedBy", "selectedBy", "scaledBy", "monitors", "stagedPolicies", "uses"}},
 		{"Node", "", []string{"referencedBy"}},
 	} {
