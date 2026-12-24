@@ -1,6 +1,6 @@
 import { describe, test, expect, afterEach } from 'vitest'
 import { englishPlural } from './pluralize'
-import { kindToPlural, kindToPluralWithGroup, pluralToKind, knownKindForPluralWithGroup, refToSelectedResource, initNavigationMap, resetNavigationMap, laneId, laneResourceKey, groupQualifiesLaneId, parseLaneId } from './navigation'
+import { kindToPlural, kindToPluralWithGroup, pluralToKind, knownKindForPluralWithGroup, refToSelectedResource, initNavigationMap, resetNavigationMap, laneId, laneResourceKey, groupQualifiesLaneId, parseLaneId, timelineOwnerRef } from './navigation'
 
 afterEach(() => {
   resetNavigationMap()
@@ -425,6 +425,17 @@ describe('pluralToKind on absent input', () => {
   test('returns the empty string instead of throwing', () => {
     expect(() => pluralToKind('')).not.toThrow()
     expect(pluralToKind('')).toBe('')
+  })
+})
+
+describe('timelineOwnerRef', () => {
+  test('keeps the recorded group while the owner scope is unknown', () => {
+    const owner = { kind: 'Profile', name: 'team-a', apiVersion: 'kubeflow.org/v1' }
+    expect(timelineOwnerRef(owner, '')).toEqual({ kind: 'Profile', group: 'kubeflow.org', namespace: '', name: 'team-a' })
+  })
+
+  test('does not take a core kind name for the core group when no apiVersion was recorded', () => {
+    expect(timelineOwnerRef({ kind: 'Service', name: 'api' }, 'shop').group).toBeUndefined()
   })
 })
 

@@ -574,6 +574,7 @@ export interface FieldChange {
 export interface OwnerInfo {
   kind: string
   name: string
+  apiVersion?: string
 }
 
 // Event source types for the new timeline API
