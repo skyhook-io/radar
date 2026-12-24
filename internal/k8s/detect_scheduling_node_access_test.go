@@ -183,8 +183,12 @@ func TestDetectSchedulingProblems_VolumePlacementRequiresListPersistentVolumes(t
 			{[]string{"nodes", "persistentvolumes"}, where + tt.summary, tt.nodeCause},
 		} {
 			got := told(p, caller.reads...)
-			if got == nil || got.Message != caller.message || got.Cause != caller.cause || got.Action != p.Action {
-				t.Errorf("%s with %v: got %+v, want message %q cause %q", tt.pod, caller.reads, got, caller.message, caller.cause)
+			wantAction := p.Action
+			if tt.pod == "tainted" && !slices.Contains(caller.reads, "nodes") {
+				wantAction = unknownTaintAction + " More than one constraint blocks scheduling — the message lists them all."
+			}
+			if got == nil || got.Message != caller.message || got.Cause != caller.cause || got.Action != wantAction {
+				t.Errorf("%s with %v: got %+v, want message %q cause %q action %q", tt.pod, caller.reads, got, caller.message, caller.cause, wantAction)
 			}
 		}
 	}
