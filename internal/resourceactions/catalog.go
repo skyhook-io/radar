@@ -24,6 +24,7 @@ const (
 	FamilyWorkloadRollback  Family = pkgactions.FamilyWorkloadRollback
 	FamilyWorkloadImages    Family = pkgactions.FamilyWorkloadImages
 	FamilyCronJob           Family = pkgactions.FamilyCronJob
+	FamilyJob               Family = pkgactions.FamilyJob
 	FamilyRolloutDelivery   Family = pkgactions.FamilyRolloutDelivery
 	FamilyArgoWorkflows     Family = pkgactions.FamilyArgoWorkflows
 	FamilyCertManager       Family = pkgactions.FamilyCertManager
@@ -200,6 +201,7 @@ func catalogEntry(family Family, target resourceid.GroupKind, verb string) Entry
 func registerExistingCatalog(r *Registry) error {
 	deployTarget := builtinTarget("Deployment")
 	cronJobTarget := builtinTarget("CronJob")
+	jobTarget := builtinTarget("Job")
 	nodeTarget := builtinTarget("Node")
 	podTarget := builtinTarget("Pod")
 	svcTarget := builtinTarget("Service")
@@ -239,6 +241,9 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyCronJob, cronJobTarget, "trigger"),
 		catalogEntry(FamilyCronJob, cronJobTarget, "suspend"),
 		catalogEntry(FamilyCronJob, cronJobTarget, "resume"),
+
+		catalogEntry(FamilyJob, jobTarget, "suspend"),
+		catalogEntry(FamilyJob, jobTarget, "resume"),
 
 		// Argo Workflows (2).
 		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop"),

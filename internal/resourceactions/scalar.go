@@ -7,7 +7,9 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -16,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
@@ -52,6 +55,8 @@ func registerScalarActions(e *Engine) error {
 		{id: pkgactions.ActionDeploymentResume, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: false},
 		{id: pkgactions.ActionCronJobSuspend, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: true},
 		{id: pkgactions.ActionCronJobResume, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false},
+		{id: pkgactions.ActionJobSuspend, resource: "jobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: true, checkTarget: checkJobSuspension},
+		{id: pkgactions.ActionJobResume, resource: "jobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false, checkTarget: checkJobSuspension},
 		{id: pkgactions.ActionNodeCordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: true, checkTarget: rejectRemovingNode},
 		{id: pkgactions.ActionNodeUncordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: false, checkTarget: rejectRemovingNode},
 		{id: pkgactions.ActionKueueWorkloadStop, resource: "workloads", fieldPath: kueueWorkloadActivePath, discoverCRD: true, boolTarget: false, omittedBool: true, checkTarget: rejectFinishedKueueWorkload},
@@ -96,6 +101,29 @@ func registerScalarActions(e *Engine) error {
 }
 
 var kueueWorkloadActivePath = []string{"spec", "active"}
+
+func checkJobSuspension(live *unstructured.Unstructured, targetDesc string, _ time.Time) error {
+	var job batchv1.Job
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, &job); err != nil {
+		return ErrActionNotApplicable(targetDesc+" could not be read as a Job", err)
+	}
+	if health.JobHasTerminalState(&job) {
+		return ErrActionNotApplicable(targetDesc+" is finishing or has finished", nil)
+	}
+	const prebuilt = "kueue.x-k8s.io/prebuilt-workload-name"
+	if job.Labels["kueue.x-k8s.io/queue-name"] != "" || job.Labels[prebuilt] != "" || job.Annotations[prebuilt] != "" {
+		return ErrActionNotApplicable(targetDesc+" is managed by Kueue. Use its Workload instead.", nil)
+	}
+	if job.Spec.ManagedBy != nil && *job.Spec.ManagedBy != batchv1.JobControllerName {
+		return ErrActionNotApplicable(targetDesc+" is managed by an external controller", nil)
+	}
+	for _, ref := range job.OwnerReferences {
+		if ref.Controller != nil && *ref.Controller && (ref.Kind != "CronJob" || resourceid.GroupFromAPIVersion(ref.APIVersion) != "batch") {
+			return ErrActionNotApplicable(targetDesc+" is controlled by a "+ref.Kind+". Manage it there instead.", nil)
+		}
+	}
+	return nil
+}
 
 func rejectFinishedKueueWorkload(live *unstructured.Unstructured, targetDesc string, _ time.Time) error {
 	conditions, _, _ := unstructured.NestedSlice(live.Object, "status", "conditions")
@@ -229,6 +257,21 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			}
 			before = val
 			summary = scalarBoolSummary(def.Key, call.Target.Namespace, call.Target.Name, val, sp.boolTarget)
+			if def.Family == FamilyJob {
+				if call.CheckJobQueue == nil {
+					return nil, ErrActionNotApplicable("Cannot check whether Kueue manages this Job", nil)
+				}
+				if err := call.CheckJobQueue(live); err != nil {
+					return nil, err
+				}
+				inputs = map[string]any{"generation": live.GetGeneration()}
+				if owner := metav1.GetControllerOf(live); owner != nil {
+					inputs["cronJobUID"] = string(owner.UID)
+					if sp.boolTarget && !val {
+						summary += " The CronJob schedule is unchanged. While this run is suspended, Forbid skips later runs and Replace can delete this Job."
+					}
+				}
+			}
 		}
 
 		target := pkgactions.ResolvedTarget{
@@ -373,6 +416,10 @@ func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool
 		return fmt.Sprintf("Pause rollouts for %s", targetDesc)
 	case ActionDeploymentResume:
 		return fmt.Sprintf("Resume rollouts for %s", targetDesc)
+	case pkgactions.ActionJobSuspend:
+		return fmt.Sprintf("Suspend %s. Kubernetes stops running Pods. They have their termination grace period to shut down. Any unfinished work they haven’t saved is lost.", targetDesc)
+	case pkgactions.ActionJobResume:
+		return fmt.Sprintf("Resume %s. Kubernetes can start new Pods for the remaining work. Any active deadline starts over.", targetDesc)
 	case ActionCronJobSuspend:
 		return fmt.Sprintf("Suspend %s", targetDesc)
 	case ActionCronJobResume:

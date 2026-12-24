@@ -79,6 +79,8 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		"apps/Deployment/resume":                              {observe: false, scope: pkgactions.ScopeNamespaced},
 		"batch/CronJob/suspend":                               {observe: false, scope: pkgactions.ScopeNamespaced},
 		"batch/CronJob/resume":                                {observe: false, scope: pkgactions.ScopeNamespaced},
+		"batch/Job/suspend":                                   {observe: false, scope: pkgactions.ScopeNamespaced},
+		"batch/Job/resume":                                    {observe: false, scope: pkgactions.ScopeNamespaced},
 		"apps/Deployment/restart":                             {observe: true, scope: pkgactions.ScopeNamespaced},
 		"apps/StatefulSet/restart":                            {observe: true, scope: pkgactions.ScopeNamespaced},
 		"apps/DaemonSet/restart":                              {observe: true, scope: pkgactions.ScopeNamespaced},

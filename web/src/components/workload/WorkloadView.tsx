@@ -135,13 +135,14 @@ import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, Work
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
 import { PodEvictAction, podEvictAccessKey, type PodEvictTarget } from '../resources/PodEvictAction'
 import { KueueWorkloadActiveAction, type KueueWorkloadTarget } from '../resources/KueueWorkloadActiveAction'
+import { JobSuspendAction, type JobSuspendTarget } from '../resources/JobSuspendAction'
 import { KedaPauseAction, kedaPauseAccessKey, type KedaScaler } from '../resources/KedaPauseAction'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
 import { isOpenCostWorkloadKind } from '../cost/kinds'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
-import { useResourceActionAdapter } from '../../api/resourceActions'
+import { resourceActionAccessKey, useResourceActionAdapter } from '../../api/resourceActions'
 import { getApiBase } from '../../api/config'
 import { hasOpenObserveLinks, useOpenObserveLinks } from './useOpenObserveLinks'
 import { WithStoredLogs } from '../logs/WithStoredLogs'
@@ -403,6 +404,7 @@ function useActionsBarProps(
   reviewedActionsEnabled = true,
   kueueWorkload?: KueueWorkloadTarget,
   kedaScaler?: KedaScaler,
+  job?: JobSuspendTarget,
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
   const { showCopied } = useToast()
@@ -535,7 +537,9 @@ function useActionsBarProps(
     podDebugAction: pod && <PodDebugAction key={pod.metadata.uid} pod={pod} defaultImage={debugImage} unverifiedReview={unverifiedReview} debugDenial={debugDenial} reviewStatus={reviewStatus} />,
     podEvictAction: pod && <PodEvictAction pod={pod} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
     kueueWorkloadAction: kueueWorkload && <KueueWorkloadActiveAction workload={kueueWorkload} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
-    integrationActions: kedaScaler && <KedaPauseAction scaler={kedaScaler} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
+    integrationActions: job
+      ? <JobSuspendAction job={job} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />
+      : kedaScaler && <KedaPauseAction scaler={kedaScaler} adapter={resourceActionAdapter} enabled={reviewedActionsEnabled} />,
     onOpenLogs: openLogs,
     onOpenWorkloadLogs: openWorkloadLogs,
     replicaSetLogs: isAppsReplicaSet && replicaSetLogSupport === 'supported',
@@ -860,6 +864,8 @@ export function WorkloadView({
         queryClient.invalidateQueries({queryKey: podDebugAccessKey(namespace, name, resource.metadata.uid)}),
         queryClient.invalidateQueries({queryKey: podEvictAccessKey(namespace, name, resource.metadata.uid)}),
       ] : []),
+      ...(isCoreBatchJob(apiKind, effectiveGroup) && resource?.metadata?.uid ? (['suspend', 'resume'] as const).map(verb =>
+        queryClient.invalidateQueries({ queryKey: resourceActionAccessKey(`batch/Job/${verb}`, namespace, name, resource.metadata.uid) })) : []),
       ...(isKedaScaler && resource?.metadata?.uid ? (['pause', 'resume'] as const).map(verb =>
         queryClient.invalidateQueries({ queryKey: kedaPauseAccessKey(verb, resource.kind, namespace, name, resource.metadata.uid) })) : []),
       ...(apiKind === 'rayjobs' && effectiveGroup === 'ray.io' ? [
@@ -1095,6 +1101,7 @@ export function WorkloadView({
     rest.active !== false && !resourceLoading && !isNotFoundError(resourceError),
     apiKind === 'workloads' && effectiveGroup === 'kueue.x-k8s.io' && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
     isKedaScaler && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
+    expanded && isCoreBatchJob(apiKind, effectiveGroup) && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
   )
   const desktopDownload = useDesktopDownload()
 

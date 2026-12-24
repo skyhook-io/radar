@@ -470,6 +470,32 @@
         "observe": true
       },
       {
+        "id": "batch/Job/resume",
+        "actionVersion": 1,
+        "family": "job",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "batch/Job/suspend",
+        "actionVersion": 1,
+        "family": "job",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "cert-manager.io/Certificate/renew",
         "actionVersion": 1,
         "family": "cert-manager",

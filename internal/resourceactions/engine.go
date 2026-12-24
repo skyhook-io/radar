@@ -43,13 +43,14 @@ type FactsCollector func(ctx context.Context, def ActionDefinition, target pkgac
 // ActionCall carries request-bound clients, target, caller identity, clock, and
 // optional preview fact collector into a single engine invocation.
 type ActionCall struct {
-	Client       dynamic.Interface
-	TypedClient  kubernetes.Interface
-	ResolveGVR   GVRResolver
-	Target       pkgactions.TargetRef
-	Caller       pkgactions.CallerIdentity
-	Now          time.Time
-	CollectFacts FactsCollector
+	Client        dynamic.Interface
+	TypedClient   kubernetes.Interface
+	ResolveGVR    GVRResolver
+	Target        pkgactions.TargetRef
+	Caller        pkgactions.CallerIdentity
+	Now           time.Time
+	CollectFacts  FactsCollector
+	CheckJobQueue func(job metav1.Object) error
 	// ExpectedUID is set during execute so Prepare can report target_replaced
 	// before applicability checks when the target was recreated.
 	ExpectedUID string

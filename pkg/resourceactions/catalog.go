@@ -11,6 +11,7 @@ const (
 	FamilyWorkloadRollback Family = "workload-rollback"
 	FamilyWorkloadImages   Family = "workload-images"
 	FamilyCronJob          Family = "cronjob"
+	FamilyJob              Family = "job"
 	FamilyRolloutDelivery  Family = "rollout-delivery"
 	FamilyArgoWorkflows    Family = "argo-workflows"
 	FamilyCertManager      Family = "cert-manager"
@@ -46,6 +47,8 @@ const (
 	ActionCronJobResume               ActionID = "batch/CronJob/resume"
 	ActionCronJobSuspend              ActionID = "batch/CronJob/suspend"
 	ActionCronJobTrigger              ActionID = "batch/CronJob/trigger"
+	ActionJobResume                   ActionID = "batch/Job/resume"
+	ActionJobSuspend                  ActionID = "batch/Job/suspend"
 	ActionCertificateRenew            ActionID = "cert-manager.io/Certificate/renew"
 	ActionNodeCordon                  ActionID = "core/Node/cordon"
 	ActionNodeDrain                   ActionID = "core/Node/drain"
@@ -142,6 +145,8 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionCronJobResume, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobSuspend, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobTrigger, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
+	{id: ActionJobResume, actionVersion: 1, family: FamilyJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionJobSuspend, actionVersion: 1, family: FamilyJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCertificateRenew, actionVersion: 1, family: FamilyCertManager, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionNodeCordon, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
 	{id: ActionNodeDrain, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaDrain, observe: false},

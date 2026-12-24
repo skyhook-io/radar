@@ -280,6 +280,17 @@ async function sendResourceActionRequest<TResponse>(
   return parsePreviewResponse(response.status, raw) as TResponse
 }
 
+export function resourceActionAccessKey(
+  actionId: string,
+  namespace: string,
+  name: string,
+  uid: string,
+  base = getApiBase(),
+  connection = connectionHeaderValue(base),
+) {
+  return ['resource-action-access', actionId, base, connection ?? '', namespace, name, uid] as const
+}
+
 /** Exact resource-action access check (`POST /api/resource-actions/{group}/{kind}/{verb}/access`). */
 export function checkResourceActionAccess(
   actionId: ResourceActionID,
@@ -421,6 +432,11 @@ export function actionQueryKeys(actionId: ResourceActionID, kind: string, target
           ['resources', kind],
           ['resource', kind, namespace, name],
           ...(parsed?.verb === 'rollback' ? [['workload-revisions', kind, namespace, name]] : []),
+          ...(parsed?.group === 'batch' && parsed.kind === 'Job' ? [
+            ['workload-runs', kind, namespace, name],
+            ['workload-pods', kind, namespace, name],
+            ['resources', 'pods'],
+          ] : []),
           ...(parsed?.group === 'core' && parsed.kind === 'Node' ? [['gpus']] : []),
           ['topology'],
         ]
@@ -441,6 +457,8 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
   'Certificate/renew': { applied: 'Renewal requested' },
   'CronJob/suspend': { applied: 'CronJob suspended', noop: 'CronJob already suspended' },
   'CronJob/resume': { applied: 'CronJob resumed', noop: 'CronJob already active' },
+  'Job/suspend': { applied: 'Job suspension requested', noop: 'Job already suspended' },
+  'Job/resume': { applied: 'Job resume requested', noop: 'Job already active' },
   'ScaledObject/pause': { applied: 'Pause requested', noop: 'Already paused' },
   'ScaledObject/resume': { applied: 'Resume requested', noop: 'Not paused' },
   'ScaledJob/pause': { applied: 'Pause requested', noop: 'Already paused' },

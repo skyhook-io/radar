@@ -12,6 +12,7 @@ import {
   type ResourceActionPreviewResponse,
 } from '@skyhook-io/k8s-ui'
 import { WorkloadRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/WorkloadRenderer'
+import { JobSuspendAction, type JobSuspendTarget } from '../components/resources/JobSuspendAction'
 import { useResourceActionAdapter } from './resourceActions'
 import { getApiBase } from './config'
 import { observeConnectionStatus, resetConnectionBindingForTest } from './connectionBinding'
@@ -738,6 +739,82 @@ describe('D4 resource actions UI regression journeys', () => {
     await act(async () => buttonByText('Pause rollout')!.click())
     await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
     expect(executeCount).toBe(2)
+  })
+
+  const job = { ...DEPLOYMENT_DATA, kind: 'Job', apiVersion: 'batch/v1', spec: {}, status: {} }
+
+  function JobBar({ data }: { data: JobSuspendTarget }) {
+    const adapter = useResourceActionAdapter()
+    return (
+      <ResourceActionsBar
+        resource={{ kind: 'jobs', group: 'batch', namespace: 'prod', name: 'web' }}
+        data={data}
+        resourceActionAdapter={adapter}
+        integrationActions={<JobSuspendAction job={data} adapter={adapter} enabled />}
+      />
+    )
+  }
+
+  it.each([['Suspend', undefined], ['Suspend', false], ['Resume', true]] as const)(
+    'requires review before Job %s (suspend=%s) even with zero Pods',
+    async (label, suspend) => {
+      seedD4()
+      const id = 'batch/Job/' + label.toLowerCase()
+      const summary = suspend ? 'New Pods can start. Any deadline starts over.' : 'Running Pods stop. Unfinished work is lost.'
+      const preview = makePreview(id, {
+        target: { ...job.metadata, apiVersion: job.apiVersion }, summary,
+        changes: [{ object: { ...job.metadata, kind: 'Job', apiVersion: job.apiVersion }, changeType: 'update', deltas: [{ path: '/spec/suspend', before: !!suspend, after: !suspend }] }],
+      })
+      stubFetch(({ url, body }) => {
+        if (url.includes('/kueue/admission/')) return Response.json({ uid: 'uid-1', workloads: [] })
+        if (url.endsWith('/access')) return Response.json({ access: 'allowed' })
+        if (url.endsWith('/preview')) return Response.json(preview)
+        return Response.json({ executionId: body?.executionId, outcome: 'applied' })
+      })
+      await render(<JobBar data={{ ...job, spec: { suspend } }} />)
+      await vi.waitFor(() => expect(buttonByText(label)).toBeDefined())
+      expect(buttonByText(suspend ? 'Suspend' : 'Resume')).toBeUndefined()
+      await act(async () => buttonByText(label)!.click())
+      await vi.waitFor(() => expect(document.body.textContent).toContain(summary))
+      expect(calls.some(c => c.url.endsWith('/execute'))).toBe(false)
+      await act(async () => buttonByText(label)!.click())
+      const actions = calls.filter(c => c.url.includes('/resource-actions/'))
+      expect(actions.map(c => c.url)).toEqual(['access', 'preview', 'execute'].map(stage => `/api/resource-actions/${id}/${stage}`))
+      expect(actions.every(c => c.connectionId === 'conn-1')).toBe(true)
+      expect(actions[2].body?.fromPreview).toEqual(preview.fromPreview)
+    },
+  )
+
+  it('skips Job actions and their requests on older Radar and ineligible Jobs', async () => {
+    seedD4(['batch/CronJob/suspend'])
+    stubFetch(() => Response.json({ access: 'allowed' }))
+    await render(<JobBar data={job} />)
+    expect(calls).toHaveLength(0)
+    await render(<></>)
+    seedD4()
+    for (const data of [
+      { ...job, apiVersion: 'batch.volcano.sh/v1alpha1' },
+      { ...job, spec: { managedBy: 'vendor.io/controller' } },
+      { ...job, status: { conditions: [{ type: 'Complete', status: 'True' }] } },
+      { ...job, metadata: { ...job.metadata, deletionTimestamp: '2026-01-01' } },
+      { ...job, metadata: { ...job.metadata, labels: { 'kueue.x-k8s.io/queue-name': 'ml' } } },
+      { ...job, metadata: { ...job.metadata, ownerReferences: [{ controller: true, kind: 'JobSet' }] } },
+    ]) {
+      await render(<JobBar data={data} />)
+      expect(buttonByText('Suspend')).toBeUndefined()
+    }
+    expect(calls).toHaveLength(0)
+  })
+
+  it.each(['denied', 'unknown', 'queued', 'unreadable'])('hides Job Resume when %s', async state => {
+    seedD4()
+    stubFetch(({ url }) => url.includes('/kueue/admission/')
+      ? Response.json({ uid: 'uid-1', workloads: state === 'queued' ? [{}] : [] }, { status: state === 'unreadable' ? 403 : 200 })
+      : Response.json({ access: state === 'denied' || state === 'unknown' ? state : 'allowed' }))
+    await render(<JobBar data={{ ...job, spec: { suspend: true } }} />)
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(calls.some(c => c.url.endsWith('/Job/resume/access'))).toBe(true)
+    expect(buttonByText('Resume')).toBeUndefined()
   })
 
   it('Deployment pause/resume and CronJob suspend/resume run D4 low-risk flow and controls wait cleanly while capabilities load', async () => {

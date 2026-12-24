@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/auth"
@@ -18,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
@@ -217,12 +219,37 @@ func (s *Server) buildResourceActionCall(r *http.Request, def resourceactions.Ac
 	}
 	conn := k8s.BoundOrCurrent(r.Context())
 	return resourceactions.ActionCall{
-		Client:      dynClient,
-		TypedClient: typedClient,
-		ResolveGVR:  discoveryGVRResolver(conn.Discovery()),
-		Caller:      caller,
-		Now:         time.Now(),
+		Client:        dynClient,
+		TypedClient:   typedClient,
+		ResolveGVR:    discoveryGVRResolver(conn.Discovery()),
+		CheckJobQueue: func(job metav1.Object) error { return s.checkJobQueue(r, job) },
+		Caller:        caller,
+		Now:           time.Now(),
 	}, nil
+}
+
+// Kueue can manage Jobs without a queue-name label.
+func (s *Server) checkJobQueue(r *http.Request, job metav1.Object) error {
+	conn := k8s.BoundOrCurrent(r.Context())
+	disc, cache := conn.Discovery(), conn.DynamicResourceCache()
+	if disc == nil || cache == nil || disc.LastRefreshFailed() || disc.GroupHadPartialDiscovery(kueueGroup) || cache.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
+		return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot check for Kueue while discovery is incomplete", nil)
+	}
+	gvr, installed := disc.GetGVRWithGroup("Workload", kueueGroup)
+	if !installed {
+		return nil
+	}
+	ns := job.GetNamespace()
+	if !s.canRead(r, kueueGroup, "workloads", ns, "list") {
+		return resourceactions.ErrForbidden("Cannot check whether Kueue manages this Job without permission to list Kueue Workloads", nil)
+	}
+	if !cache.IsNamespaceSynced(gvr, ns) {
+		return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot check whether Kueue manages this Job until Workloads have synced", nil)
+	}
+	if kueueManagedRoot(cache, gvr, ns, liveIdentity{Object: job, UID: string(job.GetUID())}, true) {
+		return resourceactions.ErrActionNotApplicable("This Job may be managed by Kueue. Check its Workload instead.", nil)
+	}
+	return nil
 }
 
 func (s *Server) missingClientError(r *http.Request) *resourceactions.Error {
