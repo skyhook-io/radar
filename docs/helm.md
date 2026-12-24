@@ -229,3 +229,34 @@ MCP can't register sources. An MCP install needs a source already configured for
 Radar (locally, `helm repo add NAME URL`). A version change needs a confirmed
 source on the release; a same-version values change can reuse a complete stored
 chart.
+
+## Workload health per release
+
+`GET /api/workloads/managed-health` answers "are the workloads this release installed healthy?" for every release at once, as far as the caller can read. It takes no parameters and is advertised by `features.managedWorkloadHealth`.
+
+```json
+{
+  "observedAt": "2026-12-24T09:30:00Z",
+  "rollups": [{
+    "owners": { "helm": { "releaseNamespace": "shop", "releaseName": "web" } },
+    "level": "degraded",
+    "graded": 3, "notGraded": 0, "impaired": 1, "progressing": 1, "podsNotRead": 0,
+    "worst": { "group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "reason": "ImagePullBackOff" }
+  }],
+  "coverage": { "status": "complete", "gaps": [] }
+}
+```
+
+- **Grouping:** Deployments, StatefulSets, DaemonSets, Jobs, CronJobs and Argo Rollouts are grouped by the `meta.helm.sh/release-*` annotations Helm puts on them. Workloads without them are left out, which includes Helm hook Jobs such as a pre-upgrade migration, and so are workloads controlled by another one in the answer. No Secret is read, so a row is what the annotations say, not a stored release: two releases with the same name and target namespace, stored in different namespaces (possible with Flux), share a row, and `releaseNamespace` is empty when the annotations give only a name.
+- **`level`** is the worst graded workload, on Radar's usual scale: `unhealthy`, `degraded`, `healthy`, `neutral` (scaled to zero, starting, a Job that is running or completed, or a CronJob with nothing wrong) and `unknown` when none could be graded. A release with one healthy workload and the rest neutral is `healthy`.
+- **Counts:** `graded` and `notGraded` together are every workload in the row; `notGraded` ones have too little status to give a level. `impaired` (degraded or unhealthy) and `progressing` are separate parts of `graded`. `podsNotRead` can include either kind.
+- **`progressing`** counts workloads that are rolling out, starting or running to completion with nothing wrong found. A CronJob is not counted while its Job runs.
+- **`worst`** is present when something is impaired. Its `reason` is text to show, not a fixed set of values: the Pod's own when there is one (`ImagePullBackOff`, `Unschedulable`), else the controller's (`FailedCreate`, `BackoffLimitExceeded`) or Radar's (`PartiallyReady`, `NoneReady`, or `RolloutStalled` for a rollout that passed its deadline, failed or was aborted).
+- **Merging rows:** a row is one combination of owners. If another owner type is ever reported beside `helm`, one release can span several rows. To merge them, add the counts and take the worst `level` of the rows where `graded` is above zero.
+- **Starting is not failing:** too few ready replicas is `neutral` and `progressing` for a workload's first five minutes, and later while a Pod newer than that is getting ready or a ready one is waiting out `minReadySeconds`. It is `degraded` or `unhealthy` as soon as a Pod can't start, Kubernetes rejects the new Pods or the rollout stalls, and when a workload older than five minutes has nothing available and isn't rolling out. Scaling such a workload up from zero can therefore read as `unhealthy` until its first replica is available: its status can't be told apart from an outage. The same goes for a DaemonSet that runs on one node while its new Pod starts. A Job is `unhealthy` only once Kubernetes gives up retrying it or one of its Pods can't run.
+- **Pods can lower a grade:** a Deployment that still reports itself available is `degraded` when one of its current Pods can't start. A CronJob is graded by its active Jobs, or its latest one; a suspended CronJob only by active ones. A failed run whose Job is already gone, for example with `failedJobsHistoryLimit: 0`, is not seen.
+- **Access:** each kind needs the caller's own list permission, cluster-wide or per namespace. When Pods, ReplicaSets or a CronJob's Jobs can't be read, a workload is graded from what could be and counted in `podsNotRead`: a `healthy` row may then hide a failing Pod, and a `degraded` or `unhealthy` one may only be starting.
+- **Coverage:** `coverage` names every kind that was denied, not checked or still loading, and such a gap can affect any row. `complete` means complete within the scope `narrowedBy` lists: the namespaces the caller can read (`user_access`), Radar's `--namespace-scope` (`namespace_pin`) or the namespaces Radar collects, which can differ by kind (`namespace_collection`). A caller who can read nothing gets `200` with no rows and the gaps, not `403`. The answer is capped at 1 MiB and says so with `response_truncated`; the rows it kept are whole.
+- **`observedAt`** is when Radar graded the workloads. The cached objects it read can be older.
+
+This is not the `resourceHealth` that `/api/helm/releases` and `/api/helm/inventory` return, and the two can disagree about a release. `resourceHealth` calls a rollout in progress `degraded` and any failing Pod `unhealthy`, and doesn't count Jobs, CronJobs or Argo Rollouts.

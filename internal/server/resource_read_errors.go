@@ -44,6 +44,7 @@ var readStatus = map[readreason.Code]int{
 	readreason.ObjectNotFound:             http.StatusNotFound,
 	readreason.LegacyGroupOnly:            http.StatusConflict,
 	readreason.ListTooLarge:               http.StatusBadRequest,
+	readreason.ResponseTruncated:          http.StatusBadRequest,
 	readreason.FilterEvalFailed:           http.StatusBadRequest,
 	readreason.FindingsScanIncomplete:     http.StatusBadRequest,
 	readreason.ClusterConnecting:          http.StatusServiceUnavailable,
