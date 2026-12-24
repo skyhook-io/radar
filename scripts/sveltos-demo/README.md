@@ -48,12 +48,12 @@ network). After editing a profile: `./scripts/sveltos-demo.sh publish`.
 | ClusterProfile `podinfo-rival` | Same release on spoke-a at tier 200 | Sveltos keeps the original release and marks the rival feature `FailedNonRetriable`, release `Conflict` naming `podinfo-sveltos-spoke-a` |
 | ClusterProfile `podinfo-monitoring` | `dependsOn: [podinfo]` | spoke-a Provisioned; spoke-b waits (its dependency failed there) |
 | ClusterProfile `baseline` | Raw YAML from ConfigMap `sveltos-fixtures/baseline-policies` | Provisioned; the objects on each spoke carry `projectsveltos.io/owner-kind/owner-name` annotations |
-| ClusterProfile `experimental-flags` | Paused (`profile.projectsveltos.io/paused: "true"`) | **No ClusterSummaries at all**; matchingClusters still lists both spokes |
+| ClusterProfile `experimental-flags` | Paused (`profile.projectsveltos.io/paused: "true"`) | **No ClusterSummaries at all** and no `matchingClusters`; status has `suspensionReason: ClusterProfile is paused` |
 | ClusterProfile `podinfo-upgrade-preview` | `syncMode: DryRun` | Sveltos reports the Helm feature as `Failed` with "mode is DryRun. Nothing is reconciled" and leaves the release unchanged |
 | Profile `fleet/team-a` | Namespaced Profile, raw YAML | Provisioned on both; ClusterSummaries named `p--team-a-sveltos-<spoke>` |
 
-`./scripts/sveltos-demo.sh spoke-down` stops spoke-b's node container so its SveltosCluster
-turns `connectionStatus: Down`; `spoke-up` starts it again.
+`./scripts/sveltos-demo.sh spoke-down` stops spoke-b's node container. Its SveltosCluster
+turns `connectionStatus: Down` after three failed checks, about three minutes. `spoke-up` starts it again.
 
 ## Setup notes
 
