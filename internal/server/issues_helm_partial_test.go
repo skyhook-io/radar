@@ -217,7 +217,6 @@ func TestHelmProtectedNamespaceCoverage(t *testing.T) {
 	perms := &auth.UserPermissions{}
 	perms.SetCanI("list", "", "secrets", "", true)
 	env.srv.seedUserPerms("reader", nil, perms)
-	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("reader", nil, perms)
 
 	get := func(path string, out any) {
 		t.Helper()

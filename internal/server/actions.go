@@ -140,11 +140,7 @@ func (s *Server) grantPermission(r *http.Request, g Grant) string {
 	}
 }
 
-// grantDecision asks for g as the caller. Subresource answers are memoized on
-// the same per-user cache as canRead, keyed resource/subresource. That cache
-// is keyed by the Kubernetes identity, which people with different Hub groups
-// can share, so it holds only Kubernetes' answers: a blocked namespace is
-// refused before it is consulted.
+// Check namespace protection first because the cache holds only Kubernetes permission decisions.
 func (s *Server) grantDecision(r *http.Request, g Grant) (bool, bool) {
 	// --disable-exec is a definite no for every feature that runs commands in
 	// Pods through this grant (database sessions and inspection, for example).

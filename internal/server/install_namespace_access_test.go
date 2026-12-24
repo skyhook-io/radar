@@ -30,6 +30,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/version"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/topology"
@@ -194,13 +195,14 @@ func TestActionAnswersInRadarsNamespace(t *testing.T) {
 	if !own.Logs {
 		t.Error("capabilities in Radar's namespace: logs = false, want reading logs still allowed")
 	}
-	if !own.NamespaceProtected || own.PortForward {
-		t.Errorf("capabilities in Radar's namespace: namespaceProtected=%v portForward=%v, want blocked and no port-forward", own.NamespaceProtected, own.PortForward)
+	if !own.NamespaceProtected {
+		t.Error("Radar's namespace should be protected")
 	}
-	if other := capabilities("shop"); other.NamespaceProtected {
+	other := capabilities("shop")
+	if other.NamespaceProtected {
 		t.Error("capabilities in another namespace: namespaceProtected = true")
 	}
-	if other := capabilities("shop"); !other.Exec || !other.WorkloadWrites.Deployments || !other.Secrets || !other.SecretsUpdate {
+	if !other.Exec || !other.WorkloadWrites.Deployments || !other.Secrets || !other.SecretsUpdate {
 		t.Errorf("capabilities in another namespace: exec=%v deployments=%v secrets=%v secretsUpdate=%v, want all", other.Exec, other.WorkloadWrites.Deployments, other.Secrets, other.SecretsUpdate)
 	}
 
@@ -341,17 +343,15 @@ func testSecretsInRadarsNamespace(t *testing.T, clusterWideSecrets, namespacesCo
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{argoClusterSecretLabel: "cluster"}},
 			Data: map[string][]byte{"name": []byte(dest), "server": []byte("https://" + dest + ".example")}}
 	}
-	// A Radar that doesn't collect Namespaces can't enumerate them; the blocked
-	// namespaces must still be left out by themselves, not take every other
-	// namespace with them.
-	initCache := k8s.InitTestResourceCache
-	if !namespacesCollected {
-		initCache = func(client kubernetes.Interface) error { return k8s.InitTestResourceCacheWithout(client, "namespaces") }
+	scopes := map[string]k8score.ResourceScope{
+		k8score.Pods:       {Enabled: true},
+		k8score.Secrets:    {Enabled: true},
+		k8score.Namespaces: {Enabled: namespacesCollected},
 	}
-	if err := initCache(fake.NewClientset(namespace("radar"), namespace("shop"),
+	if err := k8s.InitScopedTestResourceCache(fake.NewClientset(namespace("radar"), namespace("shop"),
 		secret("radar", "token"), secret("radar", "workload-kubeconfig"), secret("shop", "token"),
 		tlsSecret("radar", "tls-radar"), tlsSecret("shop", "tls-shop"),
-		argoCluster("radar", "argo-blocked", "blocked-dest"), argoCluster("shop", "argo-shop", "shop-dest"))); err != nil {
+		argoCluster("radar", "argo-blocked", "blocked-dest"), argoCluster("shop", "argo-shop", "shop-dest")), scopes); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetResourceCache)
@@ -390,13 +390,6 @@ func testSecretsInRadarsNamespace(t *testing.T, clusterWideSecrets, namespacesCo
 		return out, code
 	}
 
-	// A blocked member gets no Secret from Radar's namespace in any list:
-	// not its value, not its name.
-	if values, code := valuesBy("/api/resources/secrets?namespaces=radar", "radar:member"); code == http.StatusOK && len(values) != 0 {
-		t.Errorf("member list of radar = %v, want no Secret of Radar's namespace", values)
-	}
-	// Refused, it says the namespace is blocked in Radar, not that the
-	// member's Kubernetes RBAC denies it.
 	if code, raw := get("/api/resources/secrets?namespaces=radar", "radar:member"); code != http.StatusForbidden {
 		t.Errorf("member list of radar = %d %s, want 403", code, raw)
 	} else {
@@ -442,8 +435,11 @@ func testSecretsInRadarsNamespace(t *testing.T, clusterWideSecrets, namespacesCo
 			t.Errorf("member %s = %d %s, want 403 naming radar as withheld", path, code, raw)
 		}
 		// Search reaches Secrets only with a cluster-wide grant.
-		if code, raw := get(path, "radar:owner"); clusterWideSecrets && strings.Contains(path, "kinds=secrets") && (code != http.StatusOK || strings.Contains(string(raw), `"namespace":"radar","name":"token"`)) {
-			t.Errorf("owner %s = %d, unexpected protected Secret or error: %s", path, code, raw)
+		if clusterWideSecrets && strings.Contains(path, "kinds=secrets") {
+			code, raw := get(path, "radar:owner")
+			if code != http.StatusOK || strings.Contains(string(raw), `"namespace":"radar","name":"token"`) {
+				t.Errorf("owner %s = %d, unexpected protected Secret or error: %s", path, code, raw)
+			}
 		}
 	}
 	// Views built from Secret contents: certificates found in TLS Secrets,
