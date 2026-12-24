@@ -26,7 +26,7 @@ func (s *Server) helmObjectScope(r *http.Request) *helm.ObjectScope {
 		target := conn.NamespaceScopeTarget()
 		pin = &target
 	}
-	kindRBAC := s.computeSearchKindRBAC(r)
+	kindRBAC := s.computeSearchKindRBAC(r, requestAccessBudget(r.Context()))
 	access := search.ScanAccess{
 		Discovery:            conn.Discovery(),
 		Selection:            search.SelectNamespaces(provider, search.Query{}, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !checkFailed}, pin),

@@ -96,6 +96,7 @@ export const RADAR_FEATURES = {
   workloadRestartPreconditions: { label: 'Reviewed workload restarts', flag: 'workloadRestartPreconditions', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceActions: { label: 'Resource action preview and execute', flag: 'resourceActions', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceDeletePreconditions: { label: 'Delete only the object you reviewed', flag: 'resourceDeletePreconditions', flagShippedWithEndpoint: true },
+  sveltos: { label: 'Sveltos views', flag: 'sveltos', flagShippedWithEndpoint: true },
   gitopsWriteEvidence: { label: 'GitOps revert warnings', flag: 'gitopsWriteEvidence', flagShippedWithEndpoint: true },
   serviceEndpointSlices: { label: 'Service EndpointSlice inventories', flag: 'serviceEndpointSlices', flagShippedWithEndpoint: true },
   gatewayRoutes: { label: 'Gateway listener route statuses', flag: 'gatewayRoutes', flagShippedWithEndpoint: true },

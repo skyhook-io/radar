@@ -1,3 +1,4 @@
+import { summarizeSveltosFailure } from '../gitops/sveltos-display'
 // Shared Issues identity contract + data shapes for the live-issues queue.
 //
 // k8s-ui owns these because the Issues queue presentation (IssuesView) is
@@ -548,6 +549,20 @@ export function normalizeImagePullMessage(raw: string): string | null {
  */
 export function issueMessageParts(issue: Issue): { headline: string; detail: string } {
   const raw = issue.message ?? '';
+  if (issue.reason === 'SveltosResourceConflict') {
+    const conflict = raw.match(/^(.*?)A conflict was detected while deploying resource (\w+):\/?([\w.:/-]+?)\. The Sveltos profile currently deploying this resource is another profile\./);
+    if (conflict) {
+      const [, target, kind, name] = conflict;
+      const owners = issue.diagnostic_context?.facts?.filter(fact => fact.type === 'sveltos_conflict_owner').flatMap(fact => fact.refs ?? []);
+      const owner = owners?.length === 1 ? owners[0] : undefined;
+      const label = owner ? `${owner.kind} ${[owner.namespace, owner.name].filter(Boolean).join('/')}` : 'Another profile';
+      return { headline: `${target}${label} already manages ${kind} ${name}.`, detail: raw };
+    }
+  }
+  if (issue.reason?.startsWith('Sveltos')) {
+    const summary = summarizeSveltosFailure(raw);
+    if (summary !== raw) return { headline: summary, detail: raw };
+  }
   const isImagePull = issue.category === 'image_pull_failed' || /ImagePull|ErrImage|InvalidImageName|ImageInspect/i.test(issue.reason ?? '');
   const normalized = isImagePull ? normalizeImagePullMessage(raw) : null;
   if (normalized && normalized !== raw) return { headline: normalized, detail: raw };

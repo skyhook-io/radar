@@ -1408,8 +1408,8 @@ func TestFluxSourceObjectURLBucket(t *testing.T) {
 				"kind": "Bucket",
 				"spec": map[string]any{"endpoint": tc.endpoint, "bucketName": "platform-assets"},
 			}}
-			if got := fluxSourceObjectURL(obj); got != tc.want {
-				t.Fatalf("fluxSourceObjectURL = %q, want %q", got, tc.want)
+			if got := FluxSourceObjectURL(obj); got != tc.want {
+				t.Fatalf("FluxSourceObjectURL = %q, want %q", got, tc.want)
 			}
 		})
 	}

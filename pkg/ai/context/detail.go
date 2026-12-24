@@ -53,6 +53,7 @@ func minifyDetailUnstructured(obj map[string]any) map[string]any {
 // the only value-level pass that reaches arbitrary CRD specs (e.g. a Traefik
 // Middleware basicAuth user) before they go to an LLM.
 func redactUnstructuredSecrets(obj map[string]any) {
+	stripSveltosInlineConfig(obj)
 	redactCredentialFields(obj)
 	if spec, ok := obj["spec"]; ok {
 		RedactInlineSecrets(spec)

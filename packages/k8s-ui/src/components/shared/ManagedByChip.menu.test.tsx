@@ -34,6 +34,20 @@ it('a chip without a link is still reachable by keyboard', () => {
   expect(renderToStaticMarkup(<ManagedByChip manager={disagree} />)).toContain('tabindex="0"')
 })
 
+it('opens a found Sveltos owner using its resource identity', async () => {
+  const lead = { kind: 'Profile', group: 'config.projectsveltos.io', namespace: 'fleet', name: 'baseline' }
+  const manager: ManagerAnswer = {
+    state: 'claimed', lead, direct: { object, claims: [{ manager: lead, source: 'sveltos-profile', check: 'local' }] },
+  }
+  const onOpenSveltosDetail = vi.fn()
+  const element = document.createElement('div')
+  const root = createRoot(element)
+  await act(async () => root.render(<ManagedByChip manager={manager} onOpenSveltosDetail={onOpenSveltosDetail} />))
+  await act(async () => { element.querySelector('button')!.click() })
+  expect(onOpenSveltosDetail).toHaveBeenCalledExactlyOnceWith(lead)
+  await act(async () => root.unmount())
+})
+
 // A claim whose label names no namespace is still a candidate: named, unlinked.
 it('names an unresolved candidate without linking it', async () => {
   const element = document.createElement('div')

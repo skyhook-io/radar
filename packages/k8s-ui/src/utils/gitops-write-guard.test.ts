@@ -731,3 +731,15 @@ describe('unconfirmed manager boundaries', () => {
     expect(guard({ ...input, operatorOwner: { kind: 'Cluster', name: 'pg' } }).level).toBe('info')
   })
 })
+
+it.each(['local', 'off-cluster', 'unresolved'] as const)('Sveltos claim checked as %s warns without predicting a revert', check => {
+  const profile = { group: 'config.projectsveltos.io', kind: check === 'unresolved' ? 'Profile' : 'ClusterProfile', namespace: '', name: 'baseline' }
+  const manager: import('../types/core').ManagerAnswer = {
+    state: 'claimed', lead: profile, direct: { object: target, claims: [{ manager: profile, source: 'sveltos-profile', check }] },
+  }
+  const g = guard({ manager, writes: [hibernate, { scope: 'delete' }, { scope: 'status' }] })
+  expect(g.perWrite.map(w => w.level)).toEqual(['may-revert', 'may-revert', 'none'])
+  expect(g.requiresAck).toBe(true)
+  expect(g.summary).toContain('Sveltos may revert this change')
+  expect(g.summary).toContain(`${profile.kind} baseline`)
+})

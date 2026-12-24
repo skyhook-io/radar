@@ -109,6 +109,28 @@ describe('manager answer group projection', () => {
   })
 })
 
+describe('off-cluster Sveltos claim', () => {
+  const object = { kind: 'Deployment', group: 'apps', namespace: 'demo', name: 'web' }
+  const profile = { kind: 'ClusterProfile', group: 'config.projectsveltos.io', namespace: '', name: 'baseline' }
+  const manager: import('../../types/core').ManagerAnswer = { state: 'claimed', direct: { object, claims: [{ manager: profile, source: 'sveltos-profile', check: 'off-cluster' }] } }
+  const render = (confirmed: boolean) =>
+    renderToStaticMarkup(<WorkloadView kind="deployments" namespace="demo" name="web" onBack={() => {}} resource={workload} expanded={false}
+      relationships={{ ownership: { children: { complete: true }, manager } }}
+      headerManagerLinks={<a href="/hub">Managed by Sveltos ClusterProfile {confirmed ? 'baseline' : 'other-profile'} on mgmt</a>}
+      managerChipConfirmedByHost={confirmed} />)
+
+  it('shows the unverified claim beside host links that confirm something else', () => {
+    const html = render(false)
+    expect(html).toContain('Sveltos ClusterProfile baseline (not on this cluster)')
+    expect(html).toContain('<a href="/hub">Managed by Sveltos ClusterProfile other-profile on mgmt</a>')
+  })
+  it('drops the unverified claim when the host confirms the same profile', () => {
+    const html = render(true)
+    expect(html).not.toContain('(not on this cluster)')
+    expect(html).toContain('Managed by Sveltos ClusterProfile baseline on mgmt')
+  })
+})
+
 describe('workload external links', () => {
   const annotations = { 'link.argocd.argoproj.io/dashboard': 'Grafana|https://grafana.example.com/d/1' }
   it.each([

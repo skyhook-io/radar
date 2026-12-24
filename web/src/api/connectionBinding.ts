@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from 'react'
+import { stripTrailingSlashes } from '@skyhook-io/k8s-ui/utils/url-path'
 import { getApiBase } from './config'
 
 // Which cluster connection this tab is on, per API base.
@@ -23,14 +24,15 @@ function subscribe(listener: () => void) {
 
 /** Record the connection named by a status the tab received (poll, SSE frame, retry result). */
 export function observeConnectionStatus(status: { connectionId?: string }, base = getApiBase()): void {
-  if (!status.connectionId || ids.get(base) === status.connectionId) return
-  ids.set(base, status.connectionId)
+  const key = stripTrailingSlashes(base)
+  if (!status.connectionId || ids.get(key) === status.connectionId) return
+  ids.set(key, status.connectionId)
   listeners.forEach(listener => listener())
 }
 
 /** The connection ID to send, or undefined when the server publishes none. */
 export function connectionHeaderValue(base = getApiBase()): string | undefined {
-  return ids.get(base)
+  return ids.get(stripTrailingSlashes(base))
 }
 
 export function useCurrentConnectionId(base = getApiBase()): string | undefined {
@@ -61,4 +63,5 @@ export function useOpenedConnection(): string | undefined {
 /** Test hook: forget everything. */
 export function resetConnectionBindingForTest(): void {
   ids.clear()
+  listeners.forEach(listener => listener())
 }

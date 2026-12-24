@@ -177,9 +177,17 @@ function markOidcLoginRedirect(now: number): void {
 // and handles 401 responses globally. Merges caller-provided headers with
 // auth headers from the config module so library consumers (Radar Hub) can
 // inject Authorization bearer tokens without each call site knowing.
+export interface ApiFetchOptions {
+  /** Explicit API base used to look up X-Radar-Connection instead of the global base. */
+  apiBase?: string
+  /** Explicit connection ID; pass `undefined` to omit X-Radar-Connection even when the global base has one. */
+  connectionId?: string | undefined
+}
+
 export function apiFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
+  options?: ApiFetchOptions,
 ): Promise<Response> {
   const headers = new Headers(init?.headers);
   for (const [k, v] of Object.entries(getAuthHeaders())) {
@@ -187,7 +195,12 @@ export function apiFetch(
   }
   // Name the connection this tab is on, so the server can refuse a write
   // meant for a cluster it no longer serves (see connectionBinding.ts).
-  const connection = connectionHeaderValue();
+  const hasExplicitConnection = options !== undefined && 'connectionId' in options;
+  const connection = hasExplicitConnection
+    ? options.connectionId
+    : options?.apiBase
+      ? connectionHeaderValue(options.apiBase)
+      : connectionHeaderValue();
   if (connection && !headers.has(CONNECTION_HEADER)) headers.set(CONNECTION_HEADER, connection);
   return fetch(input, {
     credentials: getCredentialsMode(),
@@ -447,11 +460,10 @@ export function isMetricsUnavailableError(error: unknown): boolean {
 export async function fetchJSON<T>(
   path: string,
   init?: RequestInit | AbortSignal,
-  baseOverride?: string,
+  apiBase?: string,
 ): Promise<T> {
   const requestInit = init instanceof AbortSignal ? { signal: init } : init;
-  const base = baseOverride ?? getApiBase();
-  const response = await apiFetch(`${base}${path}`, requestInit);
+  const response = await apiFetch(apiUrl(path, apiBase), requestInit, apiBase ? { apiBase } : undefined);
   if (!response.ok) {
     const { body, unknownRoute } = await readErrorResponse(response);
     throw new ApiError(
@@ -2384,9 +2396,13 @@ export function useVersionCheck() {
  * answer /api/capabilities (see radarControlBlocked). Controls requiring
  * affirmative support instead get `blockedReason` while checking or unavailable.
  */
-export function useRadarFeature(feature: RadarFeature) {
-  const { data: capabilities, isError: capabilitiesFailed, refetch: refetchCapabilities } = useCapabilities()
-  const { data: versionInfo } = useQuery<VersionInfo>(versionCheckQueryOptions(getApiBase()))
+export function useRadarFeature(feature: RadarFeature, options?: { enabled?: boolean }) {
+  const enabled = options?.enabled ?? true
+  const { data: capabilities, isError: capabilitiesFailed, refetch: refetchCapabilities } = useCapabilities({ enabled })
+  const { data: versionInfo } = useQuery<VersionInfo>({
+    ...versionCheckQueryOptions(getApiBase()),
+    enabled,
+  })
   const { radarVersion } = useRadarUpgradeHost()
   const currentVersion = versionInfo?.currentVersion || radarVersion
   const latestVersion = versionInfo?.latestVersion
@@ -2587,15 +2603,17 @@ export function useRuntimeStats(enabled: boolean = true) {
 }
 
 // Capabilities (RBAC-based feature flags)
-export function useCapabilities() {
+export function useCapabilities(options?: { enabled?: boolean }) {
+  const enabled = options?.enabled ?? true;
   const connected = useClusterConnected();
   return useQuery<Capabilities>({
     queryKey: ["capabilities"],
     queryFn: () => fetchJSON("/capabilities"),
+    enabled,
     staleTime: 60000, // 1 minute - cached on backend too
     // Re-check periodically so transient failures self-correct, but not while
     // the cluster is down: reconnecting refreshes every query anyway.
-    refetchInterval: (query) => connected ? capabilitiesRefetchInterval(query, 60000) : false,
+    refetchInterval: (query) => enabled && connected ? capabilitiesRefetchInterval(query, 60000) : false,
   });
 }
 
@@ -3272,19 +3290,26 @@ export function useGitOpsInsights(
 // Field-level evidence behind the GitOps write guard: whether each path is in
 // the object's last client-side apply or owned by its GitOps controller, plus
 // the owner's sync policy. Read server-side because Radar's caches strip both.
-export function fetchGitOpsWriteEvidence(body: {
-  kind: string;
-  group: string;
-  namespace: string;
-  name: string;
-  paths: string[];
-  owner?: { kind: string; group: string; namespace: string; name: string };
-}): Promise<GitOpsWriteEvidence> {
-  return fetchJSON<GitOpsWriteEvidence>("/gitops/write-evidence", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+export async function fetchGitOpsWriteEvidence(
+  body: {
+    kind: string;
+    group: string;
+    namespace: string;
+    name: string;
+    paths: string[];
+    owner?: { kind: string; group: string; namespace: string; name: string };
+  },
+  options?: { apiBase?: string },
+): Promise<GitOpsWriteEvidence> {
+  return fetchJSON<GitOpsWriteEvidence>(
+    "/gitops/write-evidence",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    options?.apiBase,
+  );
 }
 
 // Full Git-rendered desired-vs-live diff for one Argo CD managed resource.
@@ -3421,6 +3446,7 @@ export function fetchResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
+  apiBase?: string,
 ): Promise<ResourceWithRelationships<T>> {
   const params = new URLSearchParams();
   if (group) params.set("group", group);
@@ -3428,6 +3454,8 @@ export function fetchResourceWithRelationships<T>(
 
   return fetchJSON(
     `/resources/${resourcePathSegments(kind, namespace, name)}${queryString ? `?${queryString}` : ""}`,
+    undefined,
+    apiBase,
   );
 }
 
@@ -3473,11 +3501,12 @@ export function resourceQueryOptions<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string },
+  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; apiBase?: string },
 ) {
+  const effectiveScope = options?.cacheScope ?? options?.apiBase;
   return {
-    queryKey: ["resource", kind, namespace, name, group, ...(options?.cacheScope ? [options.cacheScope] : [])],
-    queryFn: () => fetchResourceWithRelationships<T>(kind, namespace, name, group),
+    queryKey: ["resource", kind, namespace, name, group, ...(effectiveScope ? [effectiveScope] : [])],
+    queryFn: () => fetchResourceWithRelationships<T>(kind, namespace, name, group, options?.apiBase),
     enabled: (options?.enabled ?? true) && Boolean(kind && name), // namespace can be empty for cluster-scoped resources
     refetchInterval: (query: { state: { error: unknown } }) => goneRecheckInterval(query, options?.refetchInterval),
     // Kind still completing its initial sync: stay in loading and poll until
@@ -3499,7 +3528,7 @@ export function useResource<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string },
+  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; apiBase?: string },
 ) {
   const query = useQuery<ResourceWithRelationships<T>>(resourceQueryOptions<T>(kind, namespace, name, group, options));
 
@@ -3509,6 +3538,7 @@ export function useResource<T>(
     data: query.data?.resource,
     relationships: query.data?.relationships,
     certificateInfo: query.data?.certificateInfo,
+    certificateSigningRequest: query.data?.certificateSigningRequest,
     hpaDiagnosis: query.data?.hpaDiagnosis,
   };
 }
@@ -3557,13 +3587,14 @@ export function useResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { cacheScope?: string; pollPendingOwnership?: boolean; refetchInterval?: number | ((resource: T) => number | undefined) },
+  options?: { cacheScope?: string; pollPendingOwnership?: boolean; refetchInterval?: number | ((resource: T) => number | undefined); apiBase?: string },
 ) {
   const client = useQueryClient();
   const cacheScope = options?.cacheScope;
+  const explicitApiBase = options?.apiBase;
   const resourceOptions = useMemo(
-    () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope }),
-    [kind, namespace, name, group, cacheScope],
+    () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope, apiBase: explicitApiBase }),
+    [kind, namespace, name, group, cacheScope, explicitApiBase],
   );
   const query = useQuery<ResourceWithRelationships<T>>({
     ...resourceOptions,
@@ -3576,7 +3607,7 @@ export function useResourceWithRelationships<T>(
   });
   const { refetch } = query;
   const poll = options?.pollPendingOwnership;
-  const apiBase = getApiBase();
+  const apiBase = explicitApiBase ?? getApiBase();
 
   useEffect(() => {
     if (!poll || !resourceOptions.enabled) return;
@@ -3599,7 +3630,7 @@ export function useResourceWithRelationships<T>(
       if (state.fetchStatus !== "idle" || attempts >= 8) return;
       timer = setTimeout(() => {
         timer = undefined;
-        if (apiBase !== getApiBase()) return;
+        if (!explicitApiBase && apiBase !== getApiBase()) return;
         attempts++;
         void refetch({ cancelRefetch: false });
       }, Math.min(5000 * 2 ** attempts, 30_000));
@@ -3628,7 +3659,7 @@ export function useResourceWithRelationships<T>(
       unsubscribeOnline();
       clearTimeout(timer);
     };
-  }, [poll, apiBase, client, resourceOptions, refetch]);
+  }, [poll, apiBase, explicitApiBase, client, resourceOptions, refetch]);
 
   return query;
 }
@@ -3639,6 +3670,7 @@ export interface ResourceListOptions {
   table?: boolean
   summary?: boolean
   signal?: AbortSignal
+  apiBase?: string
 }
 
 export async function fetchResourceList<T>(kind: string, options: ResourceListOptions = {}): Promise<ResourceListResult<T>> {
@@ -3649,7 +3681,7 @@ export async function fetchResourceList<T>(kind: string, options: ResourceListOp
   if (options.summary) params.set('include', 'summary')
   // A Radar that predates the list budget ignores the parameter.
   params.set('maxItems', options.summary ? '50000' : '25000')
-  const body = await fetchJSON<ResourceListBody<T>>(`/resources/${encodeURIComponent(kind)}?${params}`, options.signal)
+  const body = await fetchJSON<ResourceListBody<T>>(`/resources/${encodeURIComponent(kind)}?${params}`, options.signal, options.apiBase)
   return normalizeResourceList<T>(body)
 }
 
@@ -3673,13 +3705,14 @@ export function useResources<T>(
   group?: string,
   // summary: the server's summary projection, which drops bulky status such as
   // GitOps managed-resource lists; it is cached apart from the full list.
-  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; refetchOnMount?: boolean | 'always'; staleTime?: number; summary?: boolean },
+  options?: { enabled?: boolean; refetchInterval?: number | false; cacheScope?: string; apiBase?: string; refetchOnMount?: boolean | 'always'; staleTime?: number; summary?: boolean },
 ) {
   const loadingInterval = useMemo(() => createListRefetchInterval(options?.refetchInterval), [options?.refetchInterval])
   const nsKey = Array.isArray(namespace) ? [...namespace].sort().join(',') : (namespace ?? '')
+  const effectiveScope = options?.cacheScope ?? options?.apiBase
   const query = useQuery<ResourceListResult<T>>({
-    queryKey: ["resources", kind, group, nsKey || undefined, ...(options?.cacheScope ? [options.cacheScope] : []), ...(options?.summary ? ['summary'] : [])],
-    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: nsKey ? nsKey.split(',') : [], group, signal, summary: options?.summary }),
+    queryKey: ["resources", kind, group, nsKey || undefined, ...(effectiveScope ? [effectiveScope] : []), ...(options?.summary ? ['summary'] : [])],
+    queryFn: ({ signal }) => fetchResourceList<T>(kind, { namespaces: nsKey ? nsKey.split(',') : [], group, signal, apiBase: options?.apiBase, summary: options?.summary }),
     enabled: (options?.enabled ?? true) && Boolean(kind),
     staleTime: options?.staleTime ?? 30000, // 30 seconds - matches refetchInterval in ResourcesView
     ...(options?.refetchOnMount !== undefined ? { refetchOnMount: options.refetchOnMount } : {}),
@@ -8193,16 +8226,18 @@ type CachedGitOpsActionCapabilities = GitOpsActionCapabilities & {
 
 export function useGitOpsActionCapabilities(kind: string, group: string | undefined, namespace: string, name: string, enabled = true) {
   const active = isGitOpsActionTarget(kind, group);
+  const isClusterScoped = kind === "clusterprofiles" && group === "config.projectsveltos.io";
+  const nsSegment = isClusterScoped ? "_" : namespace;
   const queryClient = useQueryClient();
   const { support, guard, gatedKey } = useRadarFeature("gitopsActionCapabilities");
   const apiBase = getApiBase();
   const connection = useCurrentConnectionId(apiBase);
-  const queryKey = ["gitops-action-capabilities", apiBase, connection, kind, group, namespace, name, ...gatedKey];
+  const queryKey = ["gitops-action-capabilities", apiBase, connection, kind, group, nsSegment, name, ...gatedKey];
   const [, setExpiryTime] = useState(0);
   const query = useQuery<CachedGitOpsActionCapabilities>({
     queryKey,
     queryFn: ({ signal }) => guard(async () => {
-      const next = await fetchJSON<GitOpsActionCapabilities>(`/gitops/capabilities/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`, signal);
+      const next = await fetchJSON<GitOpsActionCapabilities>(`/gitops/capabilities/${encodeURIComponent(kind)}/${encodeURIComponent(nsSegment)}/${encodeURIComponent(name)}`, signal);
       const previous = queryClient.getQueryData<CachedGitOpsActionCapabilities>(queryKey);
       const now = Date.now();
       const confirmedAt: Record<string, number> = {};
@@ -8216,7 +8251,7 @@ export function useGitOpsActionCapabilities(kind: string, group: string | undefi
       }
       return { ...next, confirmedAt };
     }),
-    enabled: enabled && active && Boolean(namespace && name) && support !== 'unsupported',
+    enabled: enabled && active && Boolean((isClusterScoped || namespace) && name) && support !== 'unsupported',
     staleTime: 15_000,
     refetchInterval: query => enabled && active && !isRadarFeatureUnsupported(query.state.error, 'gitopsActionCapabilities') ? 30_000 : false,
   });

@@ -100,6 +100,36 @@ describe('WorkloadView workloadSource query gating', () => {
     expect(lastEnabledArg()).toBe(true)
   })
 
+  it('keeps the running source and omits the ambiguity notice when the header names Sveltos', async () => {
+    const key = ['resource', 'deployments', 'shop', 'web', 'apps']
+    const workload = { kind: 'Deployment', group: 'apps', namespace: 'shop', name: 'web' }
+    hookSpy.mockImplementation(() => ({
+      data: {
+        workload,
+        observedAt: '2026-12-05T21:00:00Z',
+        images: [],
+        deploymentUnknown: { reason: 'manager_ambiguous' },
+      },
+    }))
+    await renderView({ expanded: true }, '/workload/deployments/shop/web')
+    expect(host.textContent).toContain("Radar couldn't identify a single GitOps manager.")
+    const manager = { kind: 'ClusterProfile', group: 'config.projectsveltos.io', name: 'podinfo' }
+    await act(async () => {
+      client.setQueryData(key, {
+        resource: DEPLOYMENT,
+        relationships: { ownership: { manager: {
+          state: 'claimed', lead: manager, direct: {
+            object: workload, claims: [{ manager, source: 'sveltos-profile', check: 'local' }],
+          },
+        } } },
+      })
+    })
+    await renderView({ expanded: true }, '/workload/deployments/shop/web?tab=overview')
+    expect(host.textContent).toContain('podinfo')
+    expect(host.textContent).toContain('No active pods to inspect for running code.')
+    expect(host.textContent).not.toContain("Radar couldn't identify a single GitOps manager.")
+  })
+
   it('does not enable workload source when the drawer opens directly to YAML', async () => {
     await renderView({ expanded: false, initialTab: 'yaml' })
     expect(hookSpy).toHaveBeenCalled()

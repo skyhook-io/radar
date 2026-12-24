@@ -543,6 +543,13 @@
                     "owner": { "type": "boolean" }
                   }
                 },
+                "sveltos": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                },
                 "velero": {
                   "type": "object",
                   "additionalProperties": false,
@@ -689,6 +696,19 @@
           "then": { "properties": { "prometheusUrl": { "pattern": "\\S" } }, "required": ["prometheusUrl"] }
         }
       ]
+    },
+    "sveltos": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "destinations": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        }
+      }
     },
     "argocd": {
       "type": "object",

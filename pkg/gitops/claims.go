@@ -15,6 +15,7 @@ const (
 	ClaimArgoTrackingID    ClaimSource = "argo-tracking-id"
 	ClaimArgoInstanceLabel ClaimSource = "argo-instance-label"
 	ClaimHelmRelease       ClaimSource = "helm-release"
+	ClaimSveltosProfile    ClaimSource = "sveltos-profile"
 )
 
 var (
@@ -40,6 +41,9 @@ const (
 	fluxHelmNSLabel          = "helm.toolkit.fluxcd.io/namespace"
 	helmReleaseNameAnno      = "meta.helm.sh/release-name"
 	helmReleaseNSAnno        = "meta.helm.sh/release-namespace"
+	sveltosOwnerKindAnno     = "projectsveltos.io/owner-kind"
+	sveltosOwnerNameAnno     = "projectsveltos.io/owner-name"
+	sveltosClusterAnno       = "projectsveltos.io/cluster"
 )
 
 // Claim is what an object's own metadata says manages it. It is a candidate,
@@ -53,6 +57,8 @@ type Claim struct {
 	// Application in Argo CD's own namespace.
 	Manager resourceid.Ref
 	Source  ClaimSource
+	// RegisteredCluster is the Sveltos registration named by the object.
+	RegisteredCluster string
 	// Copied: an Argo CD tracking ID naming another object, as when a Secret
 	// was copied with its source's annotations. Argo CD doesn't count such an
 	// object as its own.
@@ -60,7 +66,7 @@ type Claim struct {
 }
 
 // Claims returns every claim the metadata of object makes, in a fixed order
-// (Flux, Argo CD, Helm). A Flux label without its namespace pair or an Argo
+// (Flux, Argo CD, Helm, Sveltos). A Flux label without its namespace pair or an Argo
 // CD value that doesn't parse makes no claim; names are not otherwise
 // validated, and a Helm release annotation may name no namespace.
 func Claims(object resourceid.Ref, labels, annotations map[string]string) []Claim {
@@ -96,6 +102,14 @@ func Claims(object resourceid.Ref, labels, annotations map[string]string) []Clai
 	}
 	if name := annotations[helmReleaseNameAnno]; name != "" {
 		out = append(out, Claim{Manager: resourceid.Ref{Kind: nativeHelmReleaseKind.Kind, Namespace: annotations[helmReleaseNSAnno], Name: name}, Source: ClaimHelmRelease})
+	}
+	kind, name := annotations[sveltosOwnerKindAnno], annotations[sveltosOwnerNameAnno]
+	if (kind == "ClusterProfile" || kind == "Profile") && name != "" {
+		out = append(out, Claim{
+			Manager:           resourceid.Ref{Group: "config.projectsveltos.io", Kind: kind, Name: name},
+			Source:            ClaimSveltosProfile,
+			RegisteredCluster: annotations[sveltosClusterAnno],
+		})
 	}
 	return out
 }

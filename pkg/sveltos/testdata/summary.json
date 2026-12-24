@@ -1,0 +1,95 @@
+{
+  "apiVersion": "config.projectsveltos.io/v1beta1",
+  "kind": "ClusterSummary",
+  "metadata": {
+    "namespace": "fleet",
+    "ownerReferences": [
+      {
+        "apiVersion": "config.projectsveltos.io/v1beta1",
+        "kind": "ClusterProfile",
+        "name": "example",
+        "uid": "profile-uid"
+      }
+    ],
+    "name": "example-sveltos-spoke-a",
+    "uid": "summary-uid"
+  },
+  "spec": {
+    "clusterName": "spoke-a",
+    "clusterNamespace": "fleet",
+    "clusterProfileSpec": {
+      "clusterSelector": {
+        "matchLabels": {
+          "name": "spoke-a"
+        }
+      },
+      "continueOnConflict": false,
+      "continueOnError": false,
+      "helmCharts": [
+        {
+          "chartName": "podinfo-rv/podinfo",
+          "chartVersion": "6.7.1",
+          "helmChartAction": "Install",
+          "options": {
+            "atomic": false,
+            "dependencyUpdate": false,
+            "disableHooks": false,
+            "disableOpenAPIValidation": false,
+            "enableClientCache": false,
+            "installOptions": {
+              "createNamespace": true,
+              "disableHooks": false,
+              "existingCRDs": "Fail",
+              "recoverAfterConsecutiveFailures": 5,
+              "replace": true,
+              "takeOwnership": false
+            },
+            "runTests": false,
+            "skipCRDs": false,
+            "skipSchemaValidation": false,
+            "timeout": "10m0s",
+            "uninstallOptions": {
+              "disableHooks": false
+            },
+            "upgradeOptions": {
+              "cleanupOnFail": false,
+              "disableHooks": false,
+              "force": false,
+              "maxHistory": 2,
+              "recreate": false,
+              "resetThenReuseValues": false,
+              "resetValues": false,
+              "reuseValues": false,
+              "subNotes": false,
+              "takeOwnership": false,
+              "upgradeCRDs": false
+            },
+            "wait": true,
+            "waitForJobs": false
+          },
+          "releaseName": "example",
+          "releaseNamespace": "example",
+          "repositoryName": "example",
+          "repositoryURL": "https://stefanprodan.github.io/podinfo"
+        }
+      ],
+      "reloader": false,
+      "stopMatchingBehavior": "WithdrawPolicies",
+      "syncMode": "DryRun",
+      "tier": 100
+    },
+    "clusterType": "Sveltos"
+  },
+  "status": {
+    "dependencies": "no dependencies",
+    "featureSummaries": [
+      {
+        "failureMessage": "mode is DryRun. Nothing is reconciled",
+        "featureID": "Helm",
+        "lastAppliedTime": "2026-12-19T16:03:25Z",
+        "resourceSummaryDeployed": false,
+        "status": "Failed"
+      }
+    ]
+  }
+}

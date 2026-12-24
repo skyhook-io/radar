@@ -1517,7 +1517,7 @@ func claimContexts(e topology.ManagerEvidence, on bool) []ManagerClaimContext {
 		if c.Copied {
 			continue
 		}
-		cc := ManagerClaimContext{Manager: toContextRef(c.Manager), Check: c.Check}
+		cc := ManagerClaimContext{Manager: toContextRef(c.Manager), Check: c.Check, RegisteredCluster: c.RegisteredCluster}
 		if on {
 			object := toContextRef(e.Object)
 			cc.On = &object

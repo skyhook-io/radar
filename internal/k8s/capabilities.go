@@ -154,6 +154,13 @@ type Capabilities struct {
 	Karpenter              IntegrationCapability                 `json:"karpenter"`                 // Per-request Karpenter discovery + NodePool read state; populated by the HTTP layer after user SAR.
 	PolicyReports          *PolicyReportStatus                   `json:"policyReports,omitempty"`   // Why the Kyverno PolicyReport index is (or is not) populated, so an empty policy view can say which.
 	CloudConnect           *CloudConnectCapability               `json:"cloudConnect,omitempty"`
+	// SveltosInstalled says whether this cluster serves Sveltos' management
+	// APIs (SveltosCluster registrations or profiles), from Radar's own
+	// discovery; a cluster with only the Sveltos agent's APIs reads false.
+	// Absent when discovery is incomplete, so a caller can tell "no Sveltos
+	// here" from "could not tell". Radar Hub uses it to skip clusters that
+	// cannot be Sveltos management clusters.
+	SveltosInstalled *bool `json:"sveltosInstalled,omitempty"`
 	// Impersonation reports how Radar impersonates users; omitted when it
 	// doesn't impersonate (sign-in off, or user-token mode).
 	Impersonation *ImpersonationCapability `json:"impersonation,omitempty"`
@@ -284,6 +291,7 @@ type FeatureCapabilities struct {
 	VeleroWorkspace     bool `json:"veleroWorkspace"`
 	VeleroBackupNow     bool `json:"veleroBackupNow"`     // POST /api/velero/schedules/{namespace}/{name}/backup
 	VeleroSchedulePause bool `json:"veleroSchedulePause"` // POST /api/velero/schedules/{namespace}/{name}/{pause|resume}
+	Sveltos             bool `json:"sveltos"`             // Sveltos overview, join-inventory, profile/cluster detail, managers, and pause/resume
 	VeleroRunVolumes    bool `json:"veleroRunVolumes"`    // Run volume record and current operations
 	VeleroRunArtifacts  bool `json:"veleroRunArtifacts"`  // POST /api/velero/{backups|restores}/{namespace}/{name}/{contents|log}
 	VeleroLogDownload   bool `json:"veleroLogDownload"`   // POST /api/velero/{backups|restores}/{namespace}/{name}/log/download

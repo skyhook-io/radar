@@ -1090,15 +1090,9 @@ are redacted in its column and drawer; the YAML view shows the object as stored,
 
 ---
 
-## Sveltos
+### Sveltos
 
-The Helm chart enables read-only access to ClusterProfiles, Profiles, ClusterSummaries,
-SveltosClusters, Sets and ClusterSets by default (`rbac.crdGroups.sveltos`). Browse them
-in Resources. Profiles and summaries can include inline Helm values.
-
-With authentication enabled, ClusterReports, ClusterConfigurations, ConfigurationBundles,
-HealthCheckReports and EventReports require permission on the specific kind because
-they can contain Secret data or objects from other namespaces.
+See [Sveltos](sveltos.md) for supported resources, delivery and targeting evidence, access rules, and API routes.
 
 ---
 

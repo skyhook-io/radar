@@ -643,8 +643,8 @@ uncovered_grants() {
 # that maps the raw value to what Radar makes of it.
 # Following the advice must neither take a permission away from Radar nor,
 # unless WIDENS is set because the message names the access it adds, give it
-# one. DROPS is a regex of permissions Radar has no use for in the new
-# setting, which the advice may remove.
+# one. DROPS is a regex of permissions the new setting removes on purpose or
+# Radar has no use for in it.
 check_advice() {
   local label="$1" flag="$2" env="$3" base="$4" over="$5" fix="$6" read="${7:-}" widens="${8:-}" drops="${9:-}"
   local before after out added removed
@@ -718,7 +718,7 @@ rbac:
 EOF
 check_advice "sign-in turned on through the flag, Secrets kept off" auth-mode "" \
   "-f $ADVICE_DIR/proxy-rules.yaml" "--set extraArgs={--auth-mode=proxy}" \
-  "-f $ADVICE_DIR/proxy-certs.yaml --set auth.mode=proxy --set rbac.secretAccess=manual" =none widens
+  "-f $ADVICE_DIR/proxy-certs.yaml --set auth.mode=proxy --set rbac.secretAccess=manual" =none widens ' clusterreports '
 check_advice "sign-in turned on through the flag" auth-mode "" \
   "" "--set extraArgs={--auth-mode=proxy}" "--set auth.mode=proxy" =none widens
 check_advice "user-token undone through the flag" auth-k8s-credentials RADAR_AUTH_K8S_CREDENTIALS \
@@ -770,8 +770,8 @@ check_advice "constrained impersonation turned on through the variable" "" RADAR
 # The variable leaves Radar offering owners Argo CD writes only, so the roles
 # for the other integrations serve nothing.
 check_advice "owner access narrowed through the variable" "" RADAR_CLOUD_OWNER_ACCESS \
-  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd" "--set cloud.defaultRbac.integrationWrite.cnpg.owner=false --set cloud.defaultRbac.integrationWrite.velero.owner=false" \
-  "" "" '^ClusterRole/radar-owner-access-(cnpg|velero) '
+  "$TOKEN_MODE" "--set env[0].name=RADAR_CLOUD_OWNER_ACCESS --set env[0].value=argocd" "--set cloud.defaultRbac.integrationWrite.cnpg.owner=false --set cloud.defaultRbac.integrationWrite.sveltos.owner=false --set cloud.defaultRbac.integrationWrite.velero.owner=false" \
+  "" "" '^ClusterRole/radar-owner-access-(cnpg|sveltos|velero) '
 echo
 
 CHART_DIR="$CHECKED_CHART_DIR"
@@ -810,18 +810,23 @@ assert_not_contains 'name: radar-cluster-read$'                 "no cluster-read
 assert_not_contains 'name: radar-cloud-viewer-cluster-read$'    "no tier bindings outside cloud mode"
 echo
 
-render "the stock Cloud owner gets Argo CD actions by default" $CLOUD
-assert_contains 'name: radar-owner-access-argocd$'                     "write role rendered"
-assert_contains 'name: radar:owner-access:argocd$'         "owner-only write binding rendered"
+render "the stock Cloud owner gets Argo CD and Sveltos actions by default" $CLOUD
+assert_contains 'name: radar-owner-access-argocd$'                     "Argo CD write role rendered"
+assert_contains 'name: radar:owner-access:argocd$'         "Argo CD owner-only write binding rendered"
+assert_contains 'name: radar-owner-access-sveltos$'                    "Sveltos write role rendered"
+assert_contains 'name: radar:owner-access:sveltos$'        "Sveltos owner-only write binding rendered"
 echo
 
-render "explicit false disables the Cloud owner write grant on upgrade" $CLOUD --is-upgrade --set cloud.defaultRbac.integrationWrite.argocd.owner=false
-assert_not_contains 'name: radar-owner-access-argocd$'                 "no write role"
-assert_not_contains 'name: radar:owner-access:argocd$'     "no owner write binding"
+render "explicit false disables the Cloud owner write grants on upgrade" $CLOUD --is-upgrade --set cloud.defaultRbac.integrationWrite.argocd.owner=false --set cloud.defaultRbac.integrationWrite.sveltos.owner=false
+assert_not_contains 'name: radar-owner-access-argocd$'                 "no Argo CD write role"
+assert_not_contains 'name: radar:owner-access:argocd$'     "no Argo CD owner write binding"
+assert_not_contains 'name: radar-owner-access-sveltos$'                "no Sveltos write role"
+assert_not_contains 'name: radar:owner-access:sveltos$'    "no Sveltos owner write binding"
 echo
 
 render "legacy values (integrationWrite absent) follow the default: on" $CLOUD --is-upgrade --set cloud.defaultRbac.integrationWrite=null
-assert_contains 'name: radar-owner-access-argocd$'                     "absent map inherits the grant"
+assert_contains 'name: radar-owner-access-argocd$'                     "absent map inherits the Argo CD grant"
+assert_contains 'name: radar-owner-access-sveltos$'                    "absent map inherits the Sveltos grant"
 echo
 
 render_refused "malformed integrationWrite map is refused" 'cloud\.defaultRbac\.integrationWrite must be a map' $CLOUD --set-string cloud.defaultRbac.integrationWrite=false --skip-schema-validation
@@ -1148,13 +1153,10 @@ while IFS= read -r group; do
   [[ -z "$BOTH" ]] || SPLIT_FAIL+=" $group:in-edit-and-secrets($BOTH)"
   [[ "$SECRETS_KINDS" == "$HELM_KINDS" ]] || SPLIT_FAIL+=" $group:secrets-and-helm-differ"
   if ! grep -qxF -- '*' <<< "$ROLE_KINDS"; then
-    # Radar collects only the edit kinds in the two Sveltos groups.
-    if [[ "$group" == config.projectsveltos.io || "$group" == lib.projectsveltos.io ]]; then
-      EXPECTED=$EDIT_KINDS
-    else
-      EXPECTED=$(printf '%s\n%s\n' "$EDIT_KINDS" "$SECRETS_KINDS" | awk 'NF' | sort -u)
-    fi
-    DIFF=$(comm -3 <(echo "$ROLE_KINDS") <(echo "$EXPECTED") | tr -d '\t' | tr '\n' ',')
+    UNION=$(printf '%s\n%s\n' "$EDIT_KINDS" "$SECRETS_KINDS" | awk 'NF' | sort -u)
+    # A credential kind Radar's role doesn't read may still be listed: it keeps
+    # its protection when an operator grants the read separately.
+    DIFF=$({ comm -23 <(echo "$ROLE_KINDS") <(echo "$UNION"); comm -13 <(echo "$ROLE_KINDS") <(awk 'NF' <<< "$EDIT_KINDS"); } | tr '\n' ',')
     [[ -z "$DIFF" ]] || SPLIT_FAIL+=" $group:not-what-Radar-reads($DIFF)"
   fi
 done <<< "$CREDENTIAL_GROUPS"

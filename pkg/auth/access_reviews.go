@@ -36,6 +36,15 @@ type AccessReviewQuestion struct {
 
 type reviewVerdict struct{ allowed, authoritative bool }
 
+// Cached returns a cached verdict when perms matches connection and already
+// holds question.
+func (a *AccessReviews) Cached(perms *UserPermissions, connection string, question AccessReviewQuestion) (allowed, ok bool) {
+	if perms == nil || perms.connection != connection {
+		return false, false
+	}
+	return perms.CanI(question.Verb, question.Group, question.Resource, question.Namespace)
+}
+
 // Decide reports whether user (non-nil) may ask question, answering from the
 // verdict cached in perms or by running review. authoritative is false when no
 // verdict was reached: review couldn't consult the apiserver, or this caller's

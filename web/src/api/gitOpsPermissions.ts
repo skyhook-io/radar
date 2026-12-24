@@ -1,4 +1,4 @@
-import { accessReasonCopy, getGitOpsTool, isRadarAccessReason, type AccessReason, type ImpersonationCapability } from '@skyhook-io/k8s-ui'
+import { isSveltosProfileKind, accessReasonCopy, getGitOpsTool, isRadarAccessReason, type AccessReason, type ImpersonationCapability } from '@skyhook-io/k8s-ui'
 import { gitOpsDenialMessage, type GitOpsPermission } from '@skyhook-io/k8s-ui/utils/gitops-permissions'
 import type { RadarFeatureSupport } from './radarFeatures'
 
@@ -26,7 +26,7 @@ export interface GitOpsActionCapabilities {
 const GITOPS_ACTION_KINDS = ['applications', 'gitrepositories', 'ocirepositories', 'helmrepositories', 'buckets', 'helmcharts', 'kustomizations', 'helmreleases', 'alerts']
 
 export function isGitOpsActionTarget(kind: string, group: string | undefined): boolean {
-  return GITOPS_ACTION_KINDS.includes(kind) && getGitOpsTool(kind, group) !== null
+  return isSveltosProfileKind(kind, group) || (GITOPS_ACTION_KINDS.includes(kind) && getGitOpsTool(kind, group) !== null)
 }
 
 /** The per-action permissions to gate on; none for a Radar without the endpoint. */

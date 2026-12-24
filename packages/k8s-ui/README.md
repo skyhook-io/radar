@@ -104,3 +104,9 @@ Existing CNPG primitive exports remain available and delegate to these shared im
 `YamlReview.mode` distinguishes Apply, strict Create and Update (default: `apply`). Hosts using strict creation should pass `create` so an unpreviewable new document does not imply unknown live pause state. Crossplane operation context reports what the server preview actually keeps or clears; unsupported dry-run documents retain conditional uncertainty rather than treating submitted YAML as a live baseline.
 
 For a single editor target, `YamlReview.resourceData` may retain its raw condition evidence when the review YAML intentionally omits status. `EditableYamlView` binds that snapshot to its preview. It is not used to classify unrelated documents in a batch. Generic Apply with neither a known Crossplane shape nor raw acknowledged pause does not infer a resource’s controller from the annotation alone.
+
+## Sveltos detail and board data
+
+`formatSveltosTargetParam` and `parseSveltosTargetParam` use `<sveltos|capi>/<namespace>/<name>` in browser URLs and API requests. The parser returns the reference and its normalized `key`.
+
+`SveltosClusterProfileRow.targetDelivery` and `SveltosTargetExplanation.targetDelivery` describe delivery to one target. `delivery` carries a rollup, and a scoped profile row can also carry `profileRollout` with visible profile-wide blockers and waiting counts. Applied Helm charts identify the release with `releaseName` and `releaseNamespace` and use `repositoryURL` for the chart repository.

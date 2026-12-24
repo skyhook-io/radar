@@ -8,6 +8,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -18,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -109,10 +111,11 @@ func errConnectionChanged() error {
 // next, when present, is what the agent can do itself to complete the answer.
 // The summary stays a description a person can read too: Findings shows it.
 type listEnvelope struct {
-	Summary  string               `json:"summary"`
-	Next     string               `json:"next,omitempty"`
-	Coverage resourceapi.Coverage `json:"coverage"`
-	Items    []any                `json:"items"`
+	Summary         string                           `json:"summary"`
+	Next            string                           `json:"next,omitempty"`
+	Coverage        resourceapi.Coverage             `json:"coverage"`
+	RelatedCoverage map[string]*resourceapi.Coverage `json:"relatedCoverage,omitempty"`
+	Items           []any                            `json:"items"`
 }
 
 type listOptions struct {
@@ -173,10 +176,29 @@ func filterUnstructuredBySelector(items []*unstructured.Unstructured, selector l
 
 // listResult renders a list of resource (its plural, as the summary names it).
 func listResult(ctx context.Context, resource string, items []any, coverage resourceapi.Coverage, labelSelector string) (*mcp.CallToolResult, any, error) {
+	return listResultWithRelatedCoverage(ctx, resource, items, coverage, labelSelector, nil, "")
+}
+
+func listResultWithRelatedCoverage(
+	ctx context.Context,
+	resource string,
+	items []any,
+	coverage resourceapi.Coverage,
+	labelSelector string,
+	relatedCoverage map[string]*resourceapi.Coverage,
+	summarySuffix string,
+) (*mcp.CallToolResult, any, error) {
 	if items == nil {
 		items = []any{}
 	}
-	body, err := json.Marshal(listEnvelope{Summary: listSummaryWithSelector(ctx, resource, len(items), onlyRowKind(items), coverage, labelSelector), Next: listNext(coverage), Coverage: coverage, Items: items})
+	summary := listSummaryWithSelector(ctx, resource, len(items), onlyRowKind(items), coverage, labelSelector) + summarySuffix
+	body, err := json.Marshal(listEnvelope{
+		Summary:         summary,
+		Next:            listNext(coverage),
+		Coverage:        coverage,
+		RelatedCoverage: relatedCoverage,
+		Items:           items,
+	})
 	if err != nil {
 		log.Printf("[mcp] Failed to marshal result: %v", err)
 		return nil, nil, fmt.Errorf("failed to marshal result: %w", err)
@@ -1085,14 +1107,47 @@ func isObjectNotFound(err error) bool {
 // withheld namespaces are a gap within the target, not a narrowing of it. An
 // unrestricted caller is checked cluster-wide.
 func narrowByExactAccess(ctx context.Context, target []string, group, resource, verb string) ([]string, gapSet, error) {
+	allowed, gaps, _, _, err := narrowByExactAccessWithReport(ctx, target, group, resource, verb)
+	return allowed, gaps, err
+}
+
+func narrowByExactAccessWithReport(ctx context.Context, target []string, group, resource, verb string) ([]string, gapSet, *k8s.ReportNamespaceAccess, *atomic.Int32, error) {
 	var gaps gapSet
+	if group == sveltos.ConfigGroup && resource == "clusterreports" && (verb == "get" || verb == "list" || verb == "watch") {
+		if user, _ := resolveUserPerms(ctx); user == nil {
+			return target, gaps, nil, nil, nil
+		}
+		budget := readscope.NewAccessBudget(readscope.MaxAccessChecks)
+		access := k8s.EvaluateClusterReportAccessNamespaces(ctx, mcpReportAccessChecker(ctx, budget), target, verb)
+		if target == nil {
+			if access.Allowed == nil && (access.ClusterWideFull || len(access.Denied) == 0 && len(access.Unchecked) == 0) {
+				return nil, gaps, &access, budget, nil
+			}
+			checked := len(access.Unchecked) == 0
+			return nil, gaps, &access, budget, resourcePermissionErrorNext(ctx, checked, verb, group, resource, "",
+				fmt.Sprintf("If you can %s %s in some namespaces, call list_resources again with namespace set to one of them.", verb, resource))
+		}
+		if len(access.Denied) > 0 {
+			gaps.add(readreason.UserForbidden, resourcePermissionError(ctx, true, verb, group, resource, namespaceForError(access.Denied)), access.Denied...)
+		}
+		if len(access.Unchecked) > 0 {
+			gaps.add(readreason.UserPermissionCheckFailed, resourcePermissionError(ctx, false, verb, group, resource, namespaceForError(access.Unchecked)), access.Unchecked...)
+		}
+		if len(access.Allowed) == 0 {
+			if gaps.empty() {
+				return nil, gaps, &access, budget, resourcePermissionError(ctx, true, verb, group, resource, namespaceForError(target))
+			}
+			return nil, gaps, &access, budget, gaps.failure()
+		}
+		return access.Allowed, gaps, &access, budget, nil
+	}
 	if target == nil {
 		granted, checked := canReadInNamespaceDecision(ctx, group, resource, "", verb)
 		if !granted {
-			return nil, gaps, resourcePermissionErrorNext(ctx, checked, verb, group, resource, "",
+			return nil, gaps, nil, nil, resourcePermissionErrorNext(ctx, checked, verb, group, resource, "",
 				fmt.Sprintf("If you can %s %s in some namespaces, call list_resources again with namespace set to one of them.", verb, resource))
 		}
-		return nil, gaps, nil
+		return nil, gaps, nil, nil, nil
 	}
 	allowed, denied, unchecked := partitionNamespacesByCanRead(ctx, group, resource, verb, target)
 	if len(denied) > 0 {
@@ -1103,11 +1158,11 @@ func narrowByExactAccess(ctx context.Context, target []string, group, resource, 
 	}
 	if len(allowed) == 0 {
 		if gaps.empty() {
-			return nil, gaps, resourcePermissionError(ctx, true, verb, group, resource, namespaceForError(target))
+			return nil, gaps, nil, nil, resourcePermissionError(ctx, true, verb, group, resource, namespaceForError(target))
 		}
-		return nil, gaps, gaps.failure()
+		return nil, gaps, nil, nil, gaps.failure()
 	}
-	return allowed, gaps, nil
+	return allowed, gaps, nil, nil, nil
 }
 
 // currentReadCache is the typed cache a read would use now. A handler
@@ -1180,6 +1235,13 @@ func fetchMCPDynamicResource(ctx context.Context, cache *k8s.ResourceCache, kind
 	}
 	if isObjectNotFound(err) {
 		return obj, resourceGetErrorWithGroup(ctx, err, kind, group, namespace, name)
+	}
+	if err == nil && obj != nil {
+		projected := projectMCPSveltosReport(ctx, obj, "get")
+		if projected == nil {
+			return nil, resourcePermissionError(ctx, false, "get", sveltos.ConfigGroup, "clusterreports", namespace)
+		}
+		obj = projected
 	}
 	return obj, err
 }

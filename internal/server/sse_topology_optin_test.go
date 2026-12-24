@@ -126,7 +126,7 @@ func TestSSEConnectSendsTopologyOnlyWhenAsked(t *testing.T) {
 			rec := httptest.NewRecorder()
 			done := make(chan struct{})
 			go func() {
-				b.HandleSSE(rec, req, nil, func(string, string, string, string) bool { return true })
+				b.handleSSEWithAuthorizer(rec, req, nil, sseClientAuthorizer{Authorize: func(string, string, string, string) bool { return true }})
 				close(done)
 			}()
 			waitFor(t, 2*time.Second, func() bool { return b.ClientCount() > 0 })

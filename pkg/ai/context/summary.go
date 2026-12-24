@@ -22,6 +22,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/hpadiag"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/timeutil"
 )
 
@@ -66,6 +67,8 @@ type ResourceSummary struct {
 	// OpenTelemetryInstrumentation is absent without a readable non-empty
 	// recorded upgrade-block map; absence does not prove no blocks exist.
 	OpenTelemetryInstrumentation *OpenTelemetryInstrumentationSummary `json:"openTelemetryInstrumentation,omitempty"`
+	Sveltos                      *sveltos.ProfileSummary              `json:"sveltos,omitempty"`
+	SveltosCluster               *sveltos.RegistrationRow             `json:"sveltosCluster,omitempty"`
 	// CustomResourceDefinition carries the declared API identity of an
 	// apiextensions.k8s.io CustomResourceDefinition (group, kind, plural,
 	// scope, served versions, shortNames) so callers listing CRDs get the

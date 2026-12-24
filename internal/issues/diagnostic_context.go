@@ -260,7 +260,7 @@ func enrichDiagnosticContextAuthorized(shaped, flat, grouped []Issue, p Provider
 					b.add(issuesapi.DiagnosticRoleCandidate, fact)
 				case factKueueAffectedRuns, factNodeFaultAcceleratorPods:
 					b.add(issuesapi.DiagnosticRoleAffected, fact)
-				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning, factKarpenterPinnedPool, factCertificateIssuance:
+				case factKueueAdmission, factKueueAdmissionCheck, factKueueProvisioningRequest, factKarpenterPoolProvisioning, factKarpenterPinnedPool, factSveltosAffectedClusters, factSveltosConflictOwner, factCertificateIssuance:
 					b.add(issuesapi.DiagnosticRoleContext, fact)
 				}
 			}

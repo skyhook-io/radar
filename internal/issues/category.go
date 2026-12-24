@@ -20,6 +20,7 @@ type classifyInput struct {
 	Reason               string
 	Message              string
 	LastTerminatedReason string
+	Severity             Severity
 }
 
 // Classify maps a detection signal to a user-facing issue category. Pure and
@@ -242,6 +243,9 @@ func conditionTypeFromReason(reason string) string {
 // classifyProblem handles the broad source=problem channel (radar's per-kind
 // detection). Split out to keep Classify readable.
 func classifyProblem(in classifyInput) issuesapi.Category {
+	if cat, ok := classifySveltosReason(in.Reason, in.Severity); ok {
+		return cat
+	}
 	if in.Reason == "Terminating stuck" || in.Reason == "Namespace terminating stuck" {
 		return issuesapi.CategoryTerminationStuck
 	}
@@ -445,6 +449,25 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 	}
 
 	return issuesapi.CategoryUnknown
+}
+
+func classifySveltosReason(reason string, severity Severity) (issuesapi.Category, bool) {
+	switch reason {
+	case "SveltosFeatureFailed", "SveltosSummaryFailure", "SveltosReleaseFailed", "SveltosProfileFailedTarget":
+		return issuesapi.CategoryGitOpsOperationFailed, true
+	case "SveltosDriftDetected":
+		return issuesapi.CategoryGitOpsOutOfSync, true
+	case "SveltosResourceConflict", "SveltosHelmConflict":
+		// A dry run only predicts the conflict; nothing failed to deliver.
+		if severity == SeverityCritical {
+			return issuesapi.CategoryGitOpsOperationFailed, true
+		}
+		return issuesapi.CategoryGitOpsResourceWarning, true
+	case "SveltosConnectionDown", "SveltosClusterFailure", "SveltosClusterNotReady":
+		return issuesapi.CategoryOperatorConditionFail, true
+	default:
+		return "", false
+	}
 }
 
 func isForbiddenMessage(message string) bool {

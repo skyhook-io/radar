@@ -22,6 +22,7 @@ export {
 export { isGitOpsCountGroup } from './gitops-count-group'
 export type {
   GitOpsTableViewProps,
+  GitOpsMode,
   GitOpsRow,
   GitOpsRowAction,
   GitOpsViewMode,
@@ -31,6 +32,11 @@ export type {
   FleetDestinationStamp,
   FleetDestinationMatch,
 } from './GitOpsTableView'
+export {
+  WorkloadHealthCell,
+  type GitOpsWorkloadHealth,
+  type GitOpsWorkloadHealthReason,
+} from './workload-health'
 export { GitOpsGraphFilterRail, buildTreeFacets, toggleSet } from './GitOpsGraphFilterRail'
 export {
   formatGitOpsSourceUrl,
@@ -65,3 +71,70 @@ export { GitOpsHealthSourceNotice, healthSourceNoticeKind, hasRadarFinding, APP_
 export { hasHealthSettingsHint } from './GitOpsHealthSourceNotice'
 export { radarHealthNote, RADAR_HEALTH_NOTE } from './health-provenance'
 export { FluxReportCard } from './FluxReportCard'
+
+export {
+  SVELTOS_CONFIG_GROUP,
+  SVELTOS_CLUSTER_GROUP,
+  SVELTOS_CAPI_GROUP,
+  SVELTOS_PAUSE_ANNOTATION,
+  isSveltosProfileKind,
+  sveltosOverviewToGitOpsRow,
+  sveltosClusterKey,
+  mergeSveltosTargetPages,
+  sveltosClusterType,
+  sveltosClusterApiPath,
+  formatSveltosTargetParam,
+  parseSveltosTargetParam,
+  sveltosProfileApiPath,
+  formatSveltosCompactTargets,
+  sveltosPauseOutcomeMessage,
+  applySveltosPauseReadback,
+  SVELTOS_REDUCED_TARGET_LIMIT,
+  firstSveltosReasonLine,
+  summarizeSveltosFailure,
+  formatSveltosPendingItem,
+  formatSveltosPendingFeature,
+} from './sveltos-display'
+export type {
+  SveltosTargetState,
+  SveltosPage,
+  SveltosSelectedTarget,
+  SveltosManagerEvidence,
+  SveltosRef,
+  SveltosHelmTarget,
+  SveltosTargetSummary,
+  SveltosProfileSummary,
+  SveltosRegistrationRow,
+  SveltosClusterProfileRow,
+  SveltosAppliedResource,
+  SveltosAppliedChart,
+  SveltosClusterDetail,
+  SveltosOverview,
+  SveltosHelmReleaseDetail,
+  SveltosTargetDetail,
+  SveltosProfileDetail,
+  SveltosProfilePlan,
+  SveltosProfileTargeting,
+  SveltosProfileCandidates,
+  SveltosPauseOutcome,
+  SveltosDetailRouteTarget,
+} from '../../types/sveltos'
+export {
+  SveltosClusterTable,
+  type SveltosClusterFilterState,
+  SveltosClusterFilterFacets,
+  buildSveltosClusterSummaryTiles,
+} from './SveltosClusterTable'
+export {
+  SveltosProfileDetailView,
+} from './SveltosProfileDetailView'
+export {
+  SveltosClusterDetailView,
+} from './SveltosClusterDetailView'
+export {
+  SveltosHostLinkElement,
+  type SveltosDetailHost,
+  type SveltosProfileDetailHost,
+  type SveltosClusterDetailHost,
+  type SveltosHostLink,
+} from './sveltos-host-adapter'

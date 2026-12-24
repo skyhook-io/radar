@@ -145,6 +145,34 @@ it('keeps pod/template evidence in expanded neutral context with navigable witne
   expect(expanded).not.toContain('Caused by')
 })
 
+it.each(['SveltosFeatureFailed', 'SveltosReleaseFailed', 'SveltosSummaryFailure',
+  'SveltosProfileFailedTarget', 'SveltosClusterFailure', 'SveltosConnectionDown'])(
+  'puts %s in the expanded diagnosis once', reason => {
+    const cause = 'Sveltos failed to deliver a configured feature.'
+    const message = 'fleet/spoke-a: ConfigMap canary/flags failed its health check'
+    const failure: Issue = {
+      ...issue, id: 'sveltos-failure', kind: 'ClusterProfile', name: 'canary',
+      category: 'gitops_operation_failed', category_group: 'gitops', reason, cause, message,
+    }
+    const html = renderToString(<IssueRow issue={failure} open onToggle={() => {}} />)
+    expect(html).not.toContain(cause)
+    expect(html.split(message)).toHaveLength(2)
+  },
+)
+
+it('renders both targets in the grouped Sveltos affected-clusters fact', () => {
+  const target = { group: 'lib.projectsveltos.io', kind: 'SveltosCluster', namespace: 'fleet', name: 'spoke-b' }
+  const fact = { type: 'sveltos_affected_clusters', refs: [target, { ...target, name: 'spoke-a' }] }
+  const sveltos: Issue = {
+    ...issue,
+    kind: 'ClusterProfile',
+    diagnostic_context: { facts: [fact] },
+  }
+  const html = renderToString(<IssueRow issue={sveltos} open onToggle={() => {}} resourceHref={ref => `/resources/${ref.kind}/${ref.namespace}/${ref.name}`} />)
+  expect(html.match(/href="\/resources\/SveltosCluster\/fleet\/spoke-b"/g)).toHaveLength(1)
+  expect(html).toContain('href="/resources/SveltosCluster/fleet/spoke-a"')
+})
+
 it('wraps a compact Pod scheduling cause separately and retains the full message in details', () => {
   const raw = '0/2 nodes are available: 2 Too many pods. preemption: 0/2 nodes are available: 2 No preemption victims found for incoming pod.'
   const pod: Issue = { ...issue, kind: 'Pod', reason: 'Unschedulable', cause: raw, message: raw }

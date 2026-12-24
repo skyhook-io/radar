@@ -44,6 +44,9 @@ func ExactAccessCRDGVR(disc *ResourceDiscovery, kind, group string) (schema.Grou
 	if gvr, ok := KagentCredentialGVR(disc, kind, group); ok {
 		return gvr, true
 	}
+	if gvr, ok := SveltosExactGVR(disc, kind, group); ok {
+		return gvr, true
+	}
 	if gvr, ok := AgentgatewayCredentialGVR(disc, kind, group); ok {
 		return gvr, true
 	}
@@ -54,9 +57,6 @@ func ExactAccessCRDGVR(disc *ResourceDiscovery, kind, group string) (schema.Grou
 		return gvr, true
 	}
 	if gvr, ok := ClickHouseCredentialGVR(disc, kind, group); ok {
-		return gvr, true
-	}
-	if gvr, ok := sveltosExactGVR(disc, kind, group); ok {
 		return gvr, true
 	}
 	return MetalLBBGPPeerGVR(disc, kind, group)

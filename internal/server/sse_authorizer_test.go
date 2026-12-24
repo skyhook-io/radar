@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,7 +27,7 @@ func TestMemoizedAuthorizer(t *testing.T) {
 	}
 	clock := time.Now()
 	ctxName := "cluster-a"
-	authz := memoizedAuthorizer(base, 2*time.Minute, 10*time.Second, 0, func() string { return ctxName }, func() time.Time { return clock })
+	authz, _ := memoizedAuthorizerPair(base, nil, 2*time.Minute, 10*time.Second, 0, func() string { return ctxName }, func() time.Time { return clock })
 
 	if !authz("", "secrets", "team-a", "list") {
 		t.Fatal("secrets/list should be allowed")
@@ -66,7 +69,7 @@ func TestMemoizedAuthorizer_ContextSwitchIsolatesDecisions(t *testing.T) {
 		return ctxName == "cluster-a", true
 	}
 	clock := time.Now()
-	authz := memoizedAuthorizer(base, 2*time.Minute, 10*time.Second, 0, func() string { return ctxName }, func() time.Time { return clock })
+	authz, _ := memoizedAuthorizerPair(base, nil, 2*time.Minute, 10*time.Second, 0, func() string { return ctxName }, func() time.Time { return clock })
 
 	ctxName = "cluster-a"
 	if !authz("", "secrets", "team-a", "list") {
@@ -99,7 +102,7 @@ func TestMemoizedAuthorizer_FailsClosedAndNoCacheWhenContextChangesDuringSAR(t *
 		return true, true
 	}
 	clock := time.Now()
-	authz := memoizedAuthorizer(base, 2*time.Minute, 10*time.Second, 0, func() string { return ctxName }, func() time.Time { return clock })
+	authz, _ := memoizedAuthorizerPair(base, nil, 2*time.Minute, 10*time.Second, 0, func() string { return ctxName }, func() time.Time { return clock })
 
 	// Key computed under cluster-a, but context flips to cluster-b during base.
 	// The (possibly wrong-cluster) allow must not release the frame — fail closed.
@@ -135,7 +138,7 @@ func TestMemoizedAuthorizer_TransientFailureCachedBriefly(t *testing.T) {
 	clock := time.Now()
 	ctxName := "cluster-a"
 	negativeTTL := 10 * time.Second
-	authz := memoizedAuthorizer(base, 2*time.Minute, negativeTTL, 0, func() string { return ctxName }, func() time.Time { return clock })
+	authz, _ := memoizedAuthorizerPair(base, nil, 2*time.Minute, negativeTTL, 0, func() string { return ctxName }, func() time.Time { return clock })
 
 	if authz("", "secrets", "team-a", "list") {
 		t.Fatal("transient failure must fail closed (deny) for this frame")
@@ -189,7 +192,7 @@ func TestSweepExpiredAuthMemo(t *testing.T) {
 // SAR is ever issued.
 func TestNewSSEChangeAuthorizer_AuthOff(t *testing.T) {
 	s := &Server{}
-	authz := s.newSSEChangeAuthorizer(nil, nil)
+	authz := s.newSSEClientAuthorizer(nil, nil).Authorize
 	if !authz("", "secrets", "team-a", "list") {
 		t.Fatal("auth-off authorizer must allow everything")
 	}
@@ -207,7 +210,7 @@ func TestSSEChangeAuthorizerScopesDecisionsToServingAdmission(t *testing.T) {
 
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	user := &auth.User{Username: "viewer"}
-	authorize := s.newSSEChangeAuthorizer(context.Background(), user)
+	authorize := s.newSSEClientAuthorizer(context.Background(), user).Authorize
 	for range 2 {
 		if !authorize("", "secrets", "team-a", "list") {
 			t.Fatal("admission A should allow the change")
@@ -245,12 +248,90 @@ func TestMemoizedAuthorizerSkipsReviewWithoutAdmission(t *testing.T) {
 		calls++
 		return true, true
 	}
-	authorize := memoizedAuthorizer(base, time.Minute, time.Second, 0, func() string { return id }, time.Now)
+	authorize, _ := memoizedAuthorizerPair(base, nil, time.Minute, time.Second, 0, func() string { return id }, time.Now)
 	if authorize("", "secrets", "team-a", "list") || calls != 0 {
 		t.Fatalf("empty admission ID should deny without running a memoizable review, calls = %d", calls)
 	}
 	id = "first-admission"
 	if !authorize("", "secrets", "team-a", "list") || calls != 1 {
 		t.Fatalf("first admission should allow after a fresh review, calls = %d", calls)
+	}
+}
+
+func TestSSEChangeAuthorizerDoesNotRenewSharedPermission(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	reviews := 0
+	client := newInMemoryK8sClient(t, func(_ *http.Request) (*http.Response, error) {
+		reviews++
+		return jsonHTTPResponse(http.StatusCreated, `{"apiVersion":"authorization.k8s.io/v1","kind":"SubjectAccessReview","status":{"allowed":false}}`), nil
+	})
+	k8s.InstallTestConnection("sse-shared-permission", nil, client, nil)
+	admitTestConnection(t, "sse-shared-permission")
+	t.Cleanup(k8s.RetireServingConnection)
+
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	user := &auth.User{Username: "viewer"}
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet"}}
+	perms.SetCanI("list", "", "secrets", "fleet", true)
+	s.seedUserPerms(user.Username, nil, perms)
+
+	authz := s.newSSEClientAuthorizer(t.Context(), user)
+	if allowed, hit := authz.AuthorizeCached("", "secrets", "fleet", "list"); allowed || hit {
+		t.Fatalf("stream memo miss used a shared grant: allowed=%v hit=%v", allowed, hit)
+	}
+	for range 2 {
+		if authz.Authorize("", "secrets", "fleet", "list") {
+			t.Fatal("a shared grant must not override the fresh review")
+		}
+	}
+	if reviews != 1 {
+		t.Fatalf("reviews = %d, want one fresh review memoized by the stream", reviews)
+	}
+}
+
+func TestSSEChangeAuthorizerSveltosClusterReportUsesCachedPermitOnly(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	var mu sync.Mutex
+	var reviews []authv1.ResourceAttributes
+	client := newInMemoryK8sClient(t, func(req *http.Request) (*http.Response, error) {
+		var sar authv1.SubjectAccessReview
+		if err := json.NewDecoder(req.Body).Decode(&sar); err != nil {
+			t.Fatalf("decode SAR: %v", err)
+		}
+		mu.Lock()
+		reviews = append(reviews, *sar.Spec.ResourceAttributes)
+		mu.Unlock()
+		sar.Status.Allowed = true
+		body, _ := json.Marshal(&sar)
+		return jsonHTTPResponse(http.StatusCreated, string(body)), nil
+	})
+	k8s.InstallTestConnection("sveltos-sse", nil, client, nil)
+	_ = admitTestConnection(t, "sveltos-sse")
+	t.Cleanup(k8s.RetireServingConnection)
+
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"fleet", "other"}}
+	perms.SetCanI("list", "config.projectsveltos.io", "clustersummaries", "fleet", true)
+	perms.SetCanI("list", "config.projectsveltos.io", "clustersummaries", "other", false)
+	perms.SetCanI("list", "config.projectsveltos.io", "clusterreports", "other", false)
+	s.seedUserPerms("summary-only", nil, perms)
+
+	authz := s.newSSEClientAuthorizer(context.Background(), &auth.User{Username: "summary-only"})
+	if allowed, ok := authz.AuthorizeCached("config.projectsveltos.io", "clusterreports", "fleet", "list"); !ok || !allowed {
+		t.Fatalf("cached clustersummaries grant got (%v, %v), want (true, true)", allowed, ok)
+	}
+	if allowed, ok := authz.AuthorizeCached("config.projectsveltos.io", "clusterreports", "other", "list"); !ok || allowed {
+		t.Fatalf("cached denial got (%v, %v), want (false, true)", allowed, ok)
+	}
+	if allowed, ok := authz.AuthorizeCached("config.projectsveltos.io", "clusterreports", "cold-ns", "list"); ok || allowed {
+		t.Fatalf("cold namespace got (%v, %v), want (false, false)", allowed, ok)
+	}
+	if authz.Authorize("config.projectsveltos.io", "clusterreports", "cold-ns", "list") {
+		t.Fatal("cold ClusterReport SSE check must not allow or issue a fresh SAR")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reviews) != 0 {
+		t.Fatalf("SSE ClusterReport authorization issued %d fresh SARs, want 0: %+v", len(reviews), reviews)
 	}
 }

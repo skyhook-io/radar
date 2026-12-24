@@ -310,6 +310,7 @@ func classifyIssue(i *Issue) {
 		Reason:               i.Reason,
 		Message:              i.Message,
 		LastTerminatedReason: i.LastTerminatedReason,
+		Severity:             i.Severity,
 	})
 	i.CategoryGroup = issuesapi.GroupOf(i.Category)
 }

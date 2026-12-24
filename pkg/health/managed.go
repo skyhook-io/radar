@@ -25,16 +25,30 @@ type HelmOwner struct {
 	ReleaseName      string `json:"releaseName"`
 }
 
+// SveltosOwner is the Sveltos profile a workload's annotations name.
+type SveltosOwner struct {
+	OwnerKind string `json:"ownerKind"`
+	OwnerName string `json:"ownerName"`
+	// RegisteredCluster and DeploymentType are empty when the annotations don't
+	// carry them.
+	RegisteredCluster string `json:"registeredCluster"`
+	DeploymentType    string `json:"deploymentType"`
+}
+
 // ManagedOwners contains the supported owner stamps recorded on a workload.
 type ManagedOwners struct {
-	Helm HelmOwner `json:"helm,omitzero"`
+	Sveltos SveltosOwner `json:"sveltos,omitzero"`
+	Helm    HelmOwner    `json:"helm,omitzero"`
 }
 
 // WorkloadOwners reads the owner stamps from a workload's annotations.
 func WorkloadOwners(annotations map[string]string) ManagedOwners {
 	var owners ManagedOwners
 	for _, claim := range gitops.Claims(resourceid.Ref{}, nil, annotations) {
-		if claim.Source == gitops.ClaimHelmRelease {
+		switch claim.Source {
+		case gitops.ClaimSveltosProfile:
+			owners.Sveltos = SveltosOwner{claim.Manager.Kind, claim.Manager.Name, claim.RegisteredCluster, annotations["projectsveltos.io/deploymenttype"]}
+		case gitops.ClaimHelmRelease:
 			owners.Helm = HelmOwner{claim.Manager.Namespace, claim.Manager.Name}
 		}
 	}
@@ -129,7 +143,10 @@ func GroupManagedHealth(workloads []ManagedWorkload) []ManagedHealthRollup {
 		out = append(out, *r)
 	}
 	slices.SortFunc(out, func(a, b ManagedHealthRollup) int {
-		return cmp.Or(cmp.Compare(a.Owners.Helm.ReleaseNamespace, b.Owners.Helm.ReleaseNamespace),
+		s, t := a.Owners.Sveltos, b.Owners.Sveltos
+		return cmp.Or(cmp.Compare(s.OwnerKind, t.OwnerKind), cmp.Compare(s.OwnerName, t.OwnerName),
+			cmp.Compare(s.RegisteredCluster, t.RegisteredCluster), cmp.Compare(s.DeploymentType, t.DeploymentType),
+			cmp.Compare(a.Owners.Helm.ReleaseNamespace, b.Owners.Helm.ReleaseNamespace),
 			cmp.Compare(a.Owners.Helm.ReleaseName, b.Owners.Helm.ReleaseName))
 	})
 	return out

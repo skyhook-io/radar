@@ -291,10 +291,14 @@ func TestToolCatalogContextBudget(t *testing.T) {
 		// get_changes naming the running-code changes it returns adds 23.
 		// get_pod_logs and get_workload_logs naming Go RE2 regex (no lookahead/lookbehind) adds 92.
 		// list_resources label_selector and include_labels parameters add 215.
+		// Sveltos pause/resume documents reviewed identity, outcome, and reconciliation state.
+		// Sveltos targeting explains how to ask about a named cluster.
+		// Merging both catalogs brings the default to 77,466 bytes and the
+		// optional-tool catalog to 81,038 bytes.
 		// Every tool description and schema is sent to each MCP client and spends
 		// its context, so the cap makes any growth a deliberate choice.
 		// Opt-in Service curl and exec remain a separate allowance below.
-		maxCatalogBytes         = 77066
+		maxCatalogBytes         = 77600
 		maxToolDescriptionBytes = 3200
 	)
 
@@ -307,7 +311,7 @@ func TestToolCatalogContextBudget(t *testing.T) {
 			}
 			t.Cleanup(func() { SetExecToolsEnabled(previous) })
 			budget := maxCatalogBytes
-			// Optional exec_pod and curl_service use 3,595 description/schema bytes.
+			// Optional exec_pod and curl_service add 3,572 description/schema bytes.
 			if enabled {
 				budget += 3800
 			}
@@ -578,9 +582,13 @@ func TestDiagnoseContractMatchesServerMode(t *testing.T) {
 		}
 		var schema struct {
 			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
 		}
 		if err := json.Unmarshal(raw, &schema); err != nil {
 			t.Fatal(err)
+		}
+		if slices.Contains(schema.Required, "namespace") {
+			t.Fatal("diagnose must accept an omitted namespace for ClusterProfile")
 		}
 		return schema.Properties
 	}
@@ -603,6 +611,9 @@ func TestDiagnoseContractMatchesServerMode(t *testing.T) {
 		"full":      fullProperties,
 		"read-only": strictProperties,
 	} {
+		if kindSchema := string(props["kind"]); !strings.Contains(kindSchema, "Application/Kustomization/HelmRelease (Flux)") {
+			t.Errorf("%s MCP diagnose kind schema should advertise HelmRelease as the literal kind: %s", mode, kindSchema)
+		}
 		groupSchema, ok := props["group"]
 		if !ok {
 			t.Errorf("%s MCP diagnose schema does not expose the target API group", mode)
@@ -651,7 +662,7 @@ func TestReadOnlyDiagnoseRejectsHandCraftedInClusterArgument(t *testing.T) {
 	if !strings.Contains(text, "unexpected additional properties") || !strings.Contains(text, "in_cluster") {
 		t.Fatalf("read-only diagnose returned an unclear refusal: %s", text)
 	}
-	for _, want := range []string{"diagnose accepts:", "kind, namespace, name (required)", "tail_lines"} {
+	for _, want := range []string{"diagnose accepts:", "kind, name (required)", "tail_lines"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("read-only diagnose refusal is missing server-local parameter help %q: %s", want, text)
 		}

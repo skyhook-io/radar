@@ -309,7 +309,7 @@ rbac:
     sealedSecrets: true     # bitnami.com
     secretsStoreCsi: true   # secrets-store.csi.x-k8s.io (Secrets Store CSI Driver: SecretProviderClasses, SecretProviderClassPodStatuses)
     strimzi: true           # strimzi.io, kafka.strimzi.io, core.strimzi.io (StrimziPodSet only)
-    sveltos: true           # config.projectsveltos.io, lib.projectsveltos.io (profiles, delivery summaries and cluster registrations only)
+    sveltos: true           # config.projectsveltos.io, lib.projectsveltos.io
     tekton: true            # tekton.dev
     traefik: true           # traefik.io, traefik.containo.us
     trivy: true             # aquasecurity.github.io
@@ -824,6 +824,8 @@ cloud:
     integrationWrite:
       argocd:
         owner: true
+      sveltos:
+        owner: true
       velero:
         owner: true
       # CNPG defaults on for built-in admin and cluster-admin Owner roles.
@@ -948,6 +950,10 @@ traffic:
   #           name: prometheus-auth
   #           key: token
   prometheusHeadersFromEnv: {}
+
+sveltos:
+  destinations:
+    enabled: true
 
 # Argo CD integration (GitOps deep diff)
 # Provisions the Argo CD API connection declaratively so it survives pod

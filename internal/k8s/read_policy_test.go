@@ -1,12 +1,14 @@
 package k8s
 
 import (
+	"context"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -47,6 +49,16 @@ func TestRequiresExactNamespaceAccess(t *testing.T) {
 		{"api.kagent.dev", "v1alpha3", "sandboxtemplates", true},
 		{"extensions.agents.x-k8s.io", "v1alpha1", "sandboxtemplates", false},
 		{"kagent.dev", "v1alpha2", "modelconfigs", false},
+		{"config.projectsveltos.io", "v1beta1", "clusterreports", true},
+		{"config.projectsveltos.io", "v1beta1", "clusterconfigurations", true},
+		{"config.projectsveltos.io", "v1beta1", "clustersummaries", false},
+		{"config.projectsveltos.io", "v1beta1", "profiles", false},
+		{"lib.projectsveltos.io", "v1beta1", "configurationbundles", true},
+		{"lib.projectsveltos.io", "v1beta1", "healthcheckreports", true},
+		{"lib.projectsveltos.io", "v1beta1", "eventreports", true},
+		{"lib.projectsveltos.io", "v1beta1", "sveltosclusters", false},
+		{"lib.projectsveltos.io", "v1beta1", "classifierreports", false},
+		{"openreports.io", "v1alpha1", "clusterreports", false},
 		{"", "", "", false},
 	} {
 		gvr := schema.GroupVersionResource{Group: tc.group, Version: tc.version, Resource: tc.resource}
@@ -146,6 +158,18 @@ func TestExactNamespaceAccessResource(t *testing.T) {
 	}
 }
 
+func TestSveltosExactGVRBeforeDiscovery(t *testing.T) {
+	for _, tc := range []struct{ kind, group, want string }{
+		{"ClusterReport", "config.projectsveltos.io", "clusterreports"},
+		{"eventreports", "lib.projectsveltos.io", "eventreports"},
+		{"ClusterReport", "openreports.io", ""},
+	} {
+		if gvr, ok := SveltosExactGVR(nil, tc.kind, tc.group); gvr.Resource != tc.want || ok != (tc.want != "") {
+			t.Errorf("%s/%s = %v %v, want %q", tc.group, tc.kind, gvr, ok, tc.want)
+		}
+	}
+}
+
 // A node that records no resource is denied when its kind may need the
 // caller's own permission, rather than read as needing none.
 func TestExactNamespaceAccessNodeFailsClosedWithoutResource(t *testing.T) {
@@ -204,4 +228,78 @@ func TestExactNamespaceAccessNodeFailsClosedWithoutResource(t *testing.T) {
 			t.Errorf("%s %s %q = %q %q %t, want %q %q %t", tc.apiVersion, tc.kind, tc.resource, group, resource, resolved, tc.wantGroup, tc.wantResource, tc.wantResolved)
 		}
 	}
+}
+
+func TestEvaluateClusterReportAccess_FourTiers(t *testing.T) {
+	ctx := context.Background()
+
+	// Tier 1: exact clusterreports allowed even when clustersummaries is denied.
+	t.Run("tier1_exact_without_summaries", func(t *testing.T) {
+		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
+			Check: func(_ context.Context, _, res, _, _ string) (bool, bool) {
+				return res == "clusterreports", true
+			},
+		}, "fleet", "list")
+		if d.Tier != ReportAccessFullRedacted || !d.Allowed() || !d.Checked {
+			t.Fatalf("got %+v, want Tier 1 full redacted", d)
+		}
+	})
+
+	// Tier 2: clustersummaries allowed, exact clusterreports denied.
+	t.Run("tier2_summary_reader", func(t *testing.T) {
+		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
+			Check: func(_ context.Context, _, res, _, _ string) (bool, bool) {
+				return res == "clustersummaries", true
+			},
+		}, "fleet", "list")
+		if d.Tier != ReportAccessSummaryD1 || !d.Allowed() || !d.Checked {
+			t.Fatalf("got %+v, want Tier 2 summary D1", d)
+		}
+	})
+
+	// Exact clusterreports check unanswered while clustersummaries is cached allowed -> folds into D1.
+	t.Run("exact_budget_exhausted_after_summary_folds_into_d1", func(t *testing.T) {
+		budget := readscope.NewAccessBudget(0)
+		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
+			Budget: budget,
+			Cached: func(_, res, _, _ string) (bool, bool) {
+				if res == "clustersummaries" {
+					return true, true
+				}
+				return false, false
+			},
+			Check: func(_ context.Context, _, res, _, _ string) (bool, bool) {
+				return res == "clustersummaries", true
+			},
+		}, "fleet", "list")
+		if d.Tier != ReportAccessSummaryD1 || !d.Allowed() || d.Checked {
+			t.Fatalf("got %+v, want D1 summary access with Checked=false", d)
+		}
+	})
+
+	// Tier 4a: neither allowed (checked denial).
+	t.Run("tier4_denied", func(t *testing.T) {
+		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
+			Check: func(_ context.Context, _, _, _, _ string) (bool, bool) {
+				return false, true
+			},
+		}, "fleet", "list")
+		if d.Tier != ReportAccessDenied || d.Allowed() || !d.Checked {
+			t.Fatalf("got %+v, want Tier 4 checked denial", d)
+		}
+	})
+
+	// Tier 4b: budget exhausted before summary check (unchecked denial).
+	t.Run("tier4_budget_exhausted_before_summary", func(t *testing.T) {
+		budget := readscope.NewAccessBudget(0)
+		d := EvaluateClusterReportAccess(ctx, ReportAccessChecker{
+			Budget: budget,
+			Check: func(_ context.Context, _, _, _, _ string) (bool, bool) {
+				return true, true
+			},
+		}, "fleet", "list")
+		if d.Tier != ReportAccessDenied || d.Allowed() || d.Checked {
+			t.Fatalf("got %+v, want Tier 4 unchecked denial", d)
+		}
+	})
 }

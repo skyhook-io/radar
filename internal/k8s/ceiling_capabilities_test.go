@@ -192,6 +192,10 @@ func TestCeilingNeedFor(t *testing.T) {
 	}{
 		{"restart", authv1.ResourceAttributes{Verb: "patch", Group: "apps", Resource: "deployments", Namespace: "shop"}, "operate in shop", true},
 		{"argo sync", authv1.ResourceAttributes{Verb: "patch", Group: "argoproj.io", Resource: "applications", Namespace: "argocd"}, "operate in argocd", true},
+		{"Sveltos Profile pause", authv1.ResourceAttributes{Verb: "patch", Group: "config.projectsveltos.io", Resource: "profiles", Namespace: "fleet"}, "operate in fleet", true},
+		{"Sveltos ClusterProfile pause", authv1.ResourceAttributes{Verb: "patch", Group: "config.projectsveltos.io", Resource: "clusterprofiles"}, "", false},
+		{"Sveltos report read", authv1.ResourceAttributes{Verb: "get", Group: "config.projectsveltos.io", Resource: "clusterreports", Namespace: "fleet"}, "secrets in fleet", true},
+		{"Sveltos bundle write", authv1.ResourceAttributes{Verb: "patch", Group: "lib.projectsveltos.io", Resource: "configurationbundles", Namespace: "fleet"}, "edit and secrets in fleet", true},
 		{"rollout promote", authv1.ResourceAttributes{Verb: "patch", Group: "argoproj.io", Resource: "rollouts", Subresource: "status", Namespace: "shop"}, "operate in shop", true},
 		{"velero back up now", authv1.ResourceAttributes{Verb: "create", Group: "velero.io", Resource: "backups", Namespace: "velero"}, "operate in velero", true},
 		{"certificate renew", authv1.ResourceAttributes{Verb: "update", Group: "cert-manager.io", Resource: "certificates", Subresource: "status", Namespace: "shop"}, "operate in shop", true},
@@ -262,6 +266,8 @@ func TestCeilingReadListCoversLiveReads(t *testing.T) {
 		{"issue recovery Node", "", "nodes", "get"},
 		{"issue recovery Service", "", "services", "get"},
 		{"historical ReplicaSet detail", "apps", "replicasets", "get"},
+		{"Sveltos Profile refresh", "config.projectsveltos.io", "profiles", "get"},
+		{"Sveltos ClusterProfile refresh", "config.projectsveltos.io", "clusterprofiles", "get"},
 		{"drain plan Node", "", "nodes", "get"},
 		{"drain plan PodDisruptionBudgets", "policy", "poddisruptionbudgets", "list"},
 	} {

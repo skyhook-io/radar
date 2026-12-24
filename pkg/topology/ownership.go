@@ -361,7 +361,7 @@ func managerEvidence(e ownership.ManagerEvidence) ManagerEvidence {
 		out.Recorders = append(out.Recorders, refOf(r))
 	}
 	for _, c := range e.Claims {
-		out.Claims = append(out.Claims, ManagerClaim{Manager: refOf(c.Manager), Source: string(c.Source), Check: string(c.Check), Copied: c.Copied, Weak: c.Weak})
+		out.Claims = append(out.Claims, ManagerClaim{Manager: refOf(c.Manager), Source: string(c.Source), Check: string(c.Check), RegisteredCluster: c.RegisteredCluster, Copied: c.Copied, Weak: c.Weak})
 	}
 	return out
 }

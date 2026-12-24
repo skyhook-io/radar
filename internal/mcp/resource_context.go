@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/policyreports"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // mcpPolicyReportLookupAdapter wraps k8s.GetPolicyReportIndex into the
@@ -195,6 +196,8 @@ func issueRelatedResourceAccess(ctx context.Context) func(issues.Ref) bool {
 				return canReadInNamespace(ctx, ref.Group, "jobs", ref.Namespace, "get")
 			case ref.Group == "" && ref.Kind == "LimitRange":
 				return canReadInNamespace(ctx, ref.Group, "limitranges", ref.Namespace, "get")
+			case ref.Group == sveltos.ConfigGroup && strings.EqualFold(ref.Kind, "Profile"):
+				return canReadInNamespace(ctx, sveltos.ConfigGroup, "profiles", ref.Namespace, "get")
 			}
 			if strings.EqualFold(ref.Kind, "Secret") {
 				return canReadInNamespace(ctx, ref.Group, "secrets", ref.Namespace, "get")
@@ -230,6 +233,9 @@ func issueSubjectAccess(ctx context.Context) func(issues.Ref) bool {
 			return canReadInNamespace(ctx, "", "secrets", ref.Namespace, "get")
 		case ref.Group == "" && strings.EqualFold(ref.Kind, "LimitRange"):
 			return canReadInNamespace(ctx, "", "limitranges", ref.Namespace, "get")
+		}
+		if ref.Group == sveltos.ConfigGroup && strings.EqualFold(ref.Kind, "Profile") {
+			return canReadInNamespace(ctx, sveltos.ConfigGroup, "profiles", ref.Namespace, "get")
 		}
 		if gvr, ok := k8s.ExactAccessCRDResource(k8s.BoundOrCurrent(ctx).Discovery(), ref.Kind, ref.Group); ok {
 			return canReadInNamespace(ctx, gvr.Group, gvr.Resource, ref.Namespace, "get")

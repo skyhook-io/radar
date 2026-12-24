@@ -1,0 +1,55 @@
+{
+  "apiVersion": "config.projectsveltos.io/v1beta1",
+  "kind": "ClusterProfile",
+  "metadata": {
+    "name": "example",
+    "uid": "profile-uid"
+  },
+  "spec": {
+    "clusterSelector": {
+      "matchLabels": {
+        "name": "spoke-a"
+      }
+    },
+    "continueOnConflict": false,
+    "continueOnError": false,
+    "helmCharts": [
+      {
+        "chartName": "podinfo-rv/podinfo",
+        "chartVersion": "6.7.1",
+        "helmChartAction": "Install",
+        "options": {
+          "atomic": false,
+          "dependencyUpdate": false,
+          "disableHooks": false,
+          "disableOpenAPIValidation": false,
+          "enableClientCache": false,
+          "runTests": false,
+          "skipCRDs": false,
+          "skipSchemaValidation": false,
+          "timeout": "10m",
+          "wait": true,
+          "waitForJobs": false
+        },
+        "releaseName": "example",
+        "releaseNamespace": "example",
+        "repositoryName": "example",
+        "repositoryURL": "https://stefanprodan.github.io/podinfo"
+      }
+    ],
+    "reloader": false,
+    "stopMatchingBehavior": "WithdrawPolicies",
+    "syncMode": "DryRun",
+    "tier": 100
+  },
+  "status": {
+    "matchingClusters": [
+      {
+        "apiVersion": "lib.projectsveltos.io/v1beta1",
+        "kind": "SveltosCluster",
+        "name": "spoke-a",
+        "namespace": "fleet"
+      }
+    ]
+  }
+}

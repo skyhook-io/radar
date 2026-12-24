@@ -1,6 +1,6 @@
-# GitOps (Argo CD & Flux)
+# GitOps (Argo CD, Flux and Sveltos)
 
-Radar's GitOps view gives Argo CD and Flux first-class treatment. Instead of treating Applications and Kustomizations as generic CRDs, you get a typed fleet view, a per-app detail page that diagnoses *why* something is misbehaving, and the controls you'd otherwise reach for `argocd` / `flux` CLI to run.
+Radar's GitOps view gives Argo CD, Flux and Sveltos first-class treatment. Instead of treating Applications, Kustomizations and ClusterProfiles as generic CRDs, you get a typed fleet view, a per-app detail page that diagnoses *why* something is misbehaving, and the controls you'd otherwise reach for `argocd` / `flux` CLI to run.
 
 The hard part of GitOps tooling isn't sync — it's diagnosis. Radar surfaces drift, recent events, controller-failure attribution, and lifecycle state inline so you don't have to context-switch between `kubectl get`, `argocd app diff`, controller logs, and a YAML viewer to understand a stuck reconcile.
 
@@ -15,6 +15,7 @@ The hard part of GitOps tooling isn't sync — it's diagnosis. Radar surfaces dr
 |------|-------|
 | **FluxCD** | `GitRepository`, `OCIRepository`, `HelmRepository`, `Bucket`, `Kustomization`, `HelmRelease`, `Alert` |
 | **ArgoCD** | `Application`, `ApplicationSet`, `AppProject` |
+| **Sveltos** | `ClusterProfile`, `Profile`, `ClusterSummary`, `SveltosCluster` |
 | **Flux Operator** | `FluxInstance`, `FluxReport`, `ResourceSet`, `ResourceSetInputProvider` (resource views and the Flux card; not GitOps rows) |
 
 ## Fleet view
@@ -90,6 +91,10 @@ For Flux, the rows come from the object's own `status.history`, newest first. A 
 ApplicationSet fleet/detail health, resource badges and drawer banners use the controller's `status.health.status` when populated. GitOps health tooltips and non-healthy drawer banners preserve its message. When health is absent or empty (older controllers, or status not yet rewritten after an upgrade), conditions resolve in order: `ErrorOccurred=True`, `RolloutProgressing=True`, `ResourcesUpToDate=True`, then Unknown. Generation success does not imply a progressive rollout has finished. Health is controller-reported state, not proof the controller is currently running.
 
 In resource conditions, `InvalidRolloutConfig=True` is a problem independently of overall health. `RolloutProgressing` describes activity: neither True nor False is rendered as a failed condition.
+
+## Sveltos profiles
+
+See [Sveltos](sveltos.md) for the GitOps views, delivery and targeting evidence, Pause and Resume, and cross-cluster attribution.
 
 ## Diagnosis pipeline
 
@@ -479,7 +484,7 @@ Radar's caches strip `managedFields` and the last-applied annotation, so the bro
 - a wildcard path (`containers[*].image`) is judged per entry of the live object: the source must declare every container, or a rule cover every container, before the verdict is certain. When the source declares only some, the field is `partial` and the verdict is **may revert**; a wildcard that matches nothing (no init containers) is `empty` and adds no verdict. Set image uses the wildcard only until the dialog lists the containers; then it asks about each container by name (so the evidence can't predate the list) and judges the ones you change;
 - and the owner's sync policy (auto, self-heal, prune, suspended).
 
-The response also includes `manager`, the server's answer from the live target ([states](ownership.md#what-manages-an-object)); it replaces whatever the browser cached or sent as a hint, and its lead picks the policy read. `ownerTracksTarget` says whether that Application's status lists the target. The dialog asks every time it opens. If the server couldn't finish (`managerUnavailable`), or the request fails while the cached answer names a manager, the dialog asks for an acknowledgment instead of trusting the old answer, says why in words, and, when the cause is passing (still loading, a read that failed), to reopen it. A failed request while the cached answer names no manager stays quiet: an object adopted since the cache last saw it goes unwarned, accepted so a flaky request doesn't warn on every edit.
+The response also includes `manager`, the server's answer from the live target ([states](ownership.md#what-manages-an-object)); it replaces whatever the browser cached or sent as a hint, and its lead picks the policy read for Argo CD or Flux. A Sveltos claim carries the named profile and the registration from the annotation when present. The guard treats these as a **may revert** warning. `ownerTracksTarget` says whether that Application's status lists the target. The dialog asks every time it opens. If the server couldn't finish (`managerUnavailable`), or the request fails while the cached answer names a manager, the dialog asks for an acknowledgment instead of trusting the old answer, says why in words, and, when the cause is passing (still loading, a read that failed), to reopen it. A failed request while the cached answer names no manager stays quiet: an object adopted since the cache last saw it goes unwarned, accepted so a flaky request doesn't warn on every edit.
 
 | Answer | Field write | Delete |
 |---|---|---|

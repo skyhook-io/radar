@@ -47,8 +47,13 @@ export function gitOpsDenialMessage(denials: GitOpsPermission[]): string {
       : "Kubernetes denied permission to perform this action."
   }
   const object = target[0]
-  const tool = object.group === 'argoproj.io' ? 'Argo CD' : 'Flux'
-  let message = `Kubernetes denied permission to ${verbsText(target)} ${tool} ${object.kind || object.resource}${object.name ? ` ${object.name}` : ''} in ${object.namespace}`
+  const tool = object.group === 'argoproj.io'
+    ? 'Argo CD'
+    : object.group === 'config.projectsveltos.io'
+      ? 'Sveltos'
+      : 'Flux'
+  const scope = object.namespace ? ` in ${object.namespace}` : ''
+  let message = `Kubernetes denied permission to ${verbsText(target)} ${tool} ${object.kind || object.resource}${object.name ? ` ${object.name}` : ''}${scope}`
   if (sourceLabel) {
     message += verbsText(source) === verbsText(target)
       ? ` or its source ${sourceLabel}`

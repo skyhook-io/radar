@@ -8,13 +8,16 @@ const state = vi.hoisted(() => ({
   inventoryFailed: false,
   storageDenied: undefined as { count: number; names?: string[] } | undefined,
   helmPoll: undefined as boolean | undefined,
-  lists: {} as Record<string, { data?: unknown[]; coverage?: { status: string } }>,
+  profilesUnread: false,
+  profiles: undefined as { items: unknown[]; total: number } | undefined,
+  lists: {} as Record<string, { data?: unknown[]; coverage?: { status: string }; isError?: boolean }>,
 }))
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
   useHelmInventory: (_ns: string[], options?: { poll?: boolean }) => { state.helmPoll = options?.poll; return { data: state.inventory ? { releases: state.inventory, observed: [], storageDenied: state.storageDenied } : undefined, isError: state.inventoryFailed } },
   useResources: (kind: string) => state.lists[kind] ?? { data: undefined },
 }))
+vi.mock('../../api/sveltos', () => ({ useSveltosOverview: () => ({ data: state.profiles && { profiles: state.profiles }, isError: state.profilesUnread }) }))
 vi.mock('react-router-dom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router-dom')>()),
   useLocation: () => ({ search: '' }),
@@ -24,6 +27,8 @@ vi.mock('../workspace/useWorkspaceNavigate', () => ({ useWorkspaceNavigate: () =
 const { CertificatesCard, ChecksCard, GitOpsCard, HelmCard, RightsizingCard, RolloutsCard, VulnerabilitiesCard } = await import('./homeStatusCards')
 
 afterEach(() => {
+  state.profiles = undefined
+  state.profilesUnread = false
   state.inventory = []
   state.inventoryFailed = false
   state.storageDenied = undefined
@@ -286,4 +291,47 @@ describe('Rightsizing idle cores', () => {
     const html = renderToStaticMarkup(<RightsizingCard prometheus data={dashboard({ metrics } as never)} />)
     expect(html).not.toContain('requested but not in use')
   })
+})
+
+it('counts Sveltos profiles and names their failed delivery on Home', () => {
+  state.profiles = { total: 3, items: [{
+    kind: 'ClusterProfile', name: 'podinfo', namespace: '',
+    delivery: { bucket: 'failed', counts: { total: 2, failed: 1 }, reason: 'Chart version 9.0 was not found' },
+  }] }
+  const html = renderToStaticMarkup(<GitOpsCard namespaces={[]} apiResources={[{ name: 'clusterprofiles', group: 'config.projectsveltos.io' }] as never}
+    showWhenAbsent onNavigate={() => {}} data={dashboard({})} />)
+  expect(html).toContain('3 Sveltos profiles')
+  expect(html).toContain('podinfo')
+  expect(html).toContain('Chart version 9.0 was not found')
+})
+
+it('shows delivery, empty, and unavailable verdicts on Sveltos-only Home cards', () => {
+  const render = () => renderToStaticMarkup(<GitOpsCard namespaces={[]}
+    apiResources={[{ name: 'clusterprofiles', group: 'config.projectsveltos.io' }] as never}
+    onNavigate={() => {}} data={dashboard({})} />)
+  state.profiles = { total: 1, items: [{
+    kind: 'ClusterProfile', name: 'podinfo', namespace: '',
+    delivery: { bucket: 'delivered', certainty: 'exact', counts: { total: 1, delivered: 1 } },
+  }] }
+  expect(render()).toContain('All observed Sveltos profiles delivered.')
+  state.profiles = { total: 0, items: [] }
+  expect(render()).toContain('No Sveltos profiles in this scope.')
+  state.profiles = undefined
+  state.profilesUnread = true
+  expect(render()).toContain('Delivery status is unavailable.')
+})
+
+it('preserves Argo CD empty and partial states when Sveltos is also installed', () => {
+  const render = () => renderToStaticMarkup(<GitOpsCard namespaces={['fleet']}
+    apiResources={[
+      { name: 'applications', group: 'argoproj.io' },
+      { name: 'clusterprofiles', group: 'config.projectsveltos.io' },
+    ] as never} onNavigate={() => {}} data={dashboard({})} />)
+  state.profiles = { total: 0, items: [] }
+  state.lists.applications = { data: [] }
+  expect(render()).toContain('No Argo CD applications in the picked namespaces.')
+  state.profilesUnread = true
+  state.lists.applications = { data: [], isError: true }
+  expect(render()).toContain('Sveltos profiles couldn’t be read')
+  expect(render()).toContain('Argo CD didn’t refresh')
 })

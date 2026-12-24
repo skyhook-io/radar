@@ -14,13 +14,14 @@ import (
 // one check per namespace per report kind. All fresh checks share one request's
 // budget (readscope.MaxAccessChecks); complete is false when a namespace went
 // unchecked, so the caller reports the count as unavailable instead of a
-// partial number. Later loads reuse the remembered decisions.
+// partial number. Later loads reuse the remembered decisions. Sveltos
+// ClusterReports are gated the same way.
 type trivyCountAccess struct {
 	gate func([]string, string, string) ([]string, []string, []string)
 }
 
 func (s *Server) newTrivyCountAccess(r *http.Request) *trivyCountAccess {
-	return &trivyCountAccess{gate: s.computeSearchKindRBAC(r)}
+	return &trivyCountAccess{gate: s.computeSearchKindRBAC(r, requestAccessBudget(r.Context()))}
 }
 
 // scope returns namespaces unchanged, nil included, when every one is readable.

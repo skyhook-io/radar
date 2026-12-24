@@ -9,6 +9,14 @@ import (
 	"github.com/skyhook-io/radar/pkg/prune"
 )
 
+var sveltosProfileListStrip = prune.Profile{
+	Drop: [][]string{{"metadata", "managedFields"}, {"spec", "patches"}},
+	ElementDrops: []prune.ElementDrop{
+		{Path: []string{"spec", "helmCharts"}, Keys: []string{"values"}},
+		{Path: []string{"spec", "kustomizationRefs"}, Keys: []string{"values"}},
+	},
+}
+
 // Summary strip profiles for ?include=summary on the resource list endpoint.
 // GitOps CRs carry heavy subtrees (Argo status.resources / history /
 // operationState.syncResult, Flux status.inventory) that dominate wire size on
@@ -26,6 +34,20 @@ import (
 // pkg/prune. pkg/ai/context prunes the same way for a different policy
 // (token budget); see that package before inventing a third mechanism.
 var summaryStripProfiles = map[string]prune.Profile{
+	"config.projectsveltos.io/ClusterProfile": sveltosProfileListStrip,
+	"config.projectsveltos.io/Profile":        sveltosProfileListStrip,
+	"config.projectsveltos.io/ClusterSummary": {
+		Drop: [][]string{
+			{"metadata", "managedFields"},
+			{"spec", "clusterProfileSpec", "patches"},
+			{"status", "deployedGVKs"},
+		},
+		ElementDrops: []prune.ElementDrop{
+			{Path: []string{"spec", "clusterProfileSpec", "helmCharts"}, Keys: []string{"values"}},
+			{Path: []string{"spec", "clusterProfileSpec", "kustomizationRefs"}, Keys: []string{"values"}},
+			{Path: []string{"status", "featureSummaries"}, Keys: []string{"driftHistory", "deployedGroupVersionKind"}},
+		},
+	},
 	"argoproj.io/Application": {
 		Drop: [][]string{
 			{"metadata", "managedFields"},

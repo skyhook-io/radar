@@ -16,7 +16,7 @@ export {
   getAuthHeaders,
   getCredentialsMode,
 } from './api/config';
-export type { NavCustomization, FleetTakeoverTarget, DisabledFeature } from './context/NavCustomization';
+export type { NavCustomization, FleetTakeoverTarget, DisabledFeature, CrossClusterManagerRef, CrossClusterManager } from './context/NavCustomization';
 export type { RadarUpgradeRequest } from './context/RadarUpgradeHost';
 // Timeline data-source selection — lets an embedder back the timeline with a
 // retained-history endpoint instead of Radar's local event store. Additive;
@@ -111,3 +111,5 @@ export { fetchResourceList, type ResourceListOptions } from './api/client';
 export { normalizeResourceList, type ResourceListBody, type ResourceListResult } from './api/resourceLists';
 export type { ResourceCoverage, ResourceReadCoverage, ResourceListResponse } from '@skyhook-io/k8s-ui';
 export type { SearchCoverageEntry } from './components/ui/searchCoverageNote';
+export { SveltosProfilePause } from './components/gitops/SveltosProfilePause';
+export { fetchSveltosProfileLiveReadback, useSveltosWriteReadback } from './api/sveltos';

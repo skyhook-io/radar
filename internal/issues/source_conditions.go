@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/longhorn"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -82,7 +83,9 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		// "Pod"/"pod" and CRD-typed "MyResource"/"myresource" both
 		// compare equal.
 		kagentImpactInput := gvr.Group == kagent.Group && wantKind["agent"] && (kind == kagent.KindModelConfig || kind == kagent.KindRemoteMCPServer)
-		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput && !(wantCertificateAttempt && gvr.Group == configrefs.CertManagerGroup && kind == "Certificate") {
+		wantSveltos := wantKind["clusterprofile"] || wantKind["profile"] || wantKind["clustersummary"] || wantKind["sveltoscluster"]
+		sveltosInput := wantSveltos && ((gvr.Group == sveltos.ConfigGroup && kind == "ClusterSummary") || (gvr.Group == sveltos.ClusterGroup && kind == "SveltosCluster"))
+		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput && !sveltosInput && !(wantCertificateAttempt && gvr.Group == configrefs.CertManagerGroup && kind == "Certificate") {
 			continue
 		}
 		clusterScoped, _, _ := classifyDynamicScope(p, gvr, kind)
@@ -213,6 +216,15 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			}
 			if ownedSubjects[resourceKey(gvr.Group, kind, u.GetNamespace(), u.GetName())] {
 				continue
+			}
+			if sveltos.IsIssueKind(gvr.Group, kind) {
+				if sveltosIssues := detectSveltosIssues(gvr, kind, u, time.Now(), f.CanReadRelated, items); len(sveltosIssues) > 0 {
+					out = append(out, sveltosIssues...)
+					continue
+				}
+				if sveltosSuppressesGenericConditions(gvr.Group, kind) {
+					continue
+				}
 			}
 			if curated := detectCuratedConditionIssues(gvr, kind, u); len(curated) > 0 {
 				out = append(out, curated...)

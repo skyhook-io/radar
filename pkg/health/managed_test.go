@@ -11,6 +11,10 @@ func TestGroupManagedHealth(t *testing.T) {
 	web := ManagedOwners{Helm: HelmOwner{ReleaseNamespace: "shop", ReleaseName: "web"}}
 	worker := ManagedOwners{Helm: HelmOwner{ReleaseNamespace: "shop", ReleaseName: "worker"}}
 	ungraded := ManagedOwners{Helm: HelmOwner{ReleaseNamespace: "tools", ReleaseName: "web"}}
+	sveltos := ManagedOwners{Sveltos: SveltosOwner{OwnerKind: "ClusterProfile", OwnerName: "baseline", RegisteredCluster: "sveltos/fleet/spoke-b", DeploymentType: "Remote"}}
+	noCluster := sveltos
+	noCluster.Sveltos.RegisteredCluster = ""
+	both := ManagedOwners{Sveltos: sveltos.Sveltos, Helm: web.Helm}
 	ref := func(name string) resourceid.Ref {
 		return resourceid.NewRef("apps", "Deployment", "shop", name)
 	}
@@ -29,6 +33,15 @@ func TestGroupManagedHealth(t *testing.T) {
 			{Owners: web, Level: LevelHealthy, Graded: 1},
 			{Owners: worker, Level: LevelNeutral, Graded: 1},
 			{Owners: ungraded, Level: LevelUnknown, NotGraded: 1},
+		}},
+		{"one row per combination of owners", []ManagedWorkload{
+			workload(both, "web", LevelHealthy), workload(web, "worker", LevelNeutral),
+			workload(sveltos, "api", LevelUnknown), workload(noCluster, "other", LevelHealthy),
+		}, []ManagedHealthRollup{
+			{Owners: web, Level: LevelNeutral, Graded: 1},
+			{Owners: noCluster, Level: LevelHealthy, Graded: 1},
+			{Owners: sveltos, Level: LevelUnknown, NotGraded: 1},
+			{Owners: both, Level: LevelHealthy, Graded: 1},
 		}},
 		{"mixed grades and deterministic worst", []ManagedWorkload{
 			workload(web, "z", LevelUnhealthy), workload(web, "b", LevelDegraded), workload(web, "a", LevelUnhealthy),

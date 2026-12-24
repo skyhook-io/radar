@@ -34,6 +34,13 @@ always:
 read:
   # Bound cluster-wide.
   cluster:
+    # Sveltos ClusterProfile refresh (internal/server/sveltos_handlers.go)
+    # and the pause/resume pre-read (pkg/gitops/sveltos.go). Patch is
+    # cluster-scoped and requires an explicit auth.impersonation.clusterScoped entry.
+    - groups: ["config.projectsveltos.io"]
+      resources: ["clusterprofiles"]
+      verbs: [get]
+      collection: sveltos
     # Permission checks: pod debug access (internal/server/pod_debug_access.go:51),
     # resource-action access (internal/server/resource_action_access.go:166),
     # rightsizing inventory (pkg/k8score/capabilities.go:46), reachability test
@@ -198,6 +205,12 @@ read:
       resources: ["alerts"]
       verbs: [get]
       collection: flux
+    # Sveltos Profile refresh (internal/server/sveltos_handlers.go).
+    # Report evidence and destination Secrets use Radar's own client.
+    - groups: ["config.projectsveltos.io"]
+      resources: ["profiles"]
+      verbs: [get]
+      collection: sveltos
     # RayCluster pods tab (internal/server/raycluster_pods.go:45).
     - groups: ["ray.io"]
       resources: ["rayclusters"]
@@ -331,6 +344,12 @@ capabilities:
       resources: ["alerts"]
       verbs: [get, patch]
       collection: flux
+    # Sveltos Profile pause/resume (internal/server/sveltos_profile_pause.go,
+    # internal/mcp/tools_gitops.go, pkg/gitops/sveltos.go).
+    - groups: ["config.projectsveltos.io"]
+      resources: ["profiles"]
+      verbs: [get, patch]
+      collection: sveltos
     # cert-manager Renew now, which reads the Certificate and updates its status
     # (internal/resourceactions/certificate_renew.go).
     - groups: ["cert-manager.io"]

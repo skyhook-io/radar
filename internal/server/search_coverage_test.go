@@ -152,7 +152,7 @@ func TestSearchKindRBACClusterFirstAndFailureReason(t *testing.T) {
 	user := &auth.User{Username: "search-checks"}
 	s.seedUserPerms(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"a", "b"}})
 	r := requestWithUser("GET", "/api/search", user)
-	gate := s.computeSearchKindRBAC(r)
+	gate := s.computeSearchKindRBAC(r, nil)
 	allowed, denied, unchecked := gate([]string{"a", "b"}, "", "allowed")
 	if !slices.Equal(allowed, []string{"a", "b"}) || len(denied) != 0 || len(unchecked) != 0 || checks.Load() != 1 {
 		t.Fatalf("cluster-first: %v %v %v; checks %d", allowed, denied, unchecked, checks.Load())
@@ -194,7 +194,7 @@ func TestSearchKindRBACDeniedClusterCountsAndCachesNamespaceChecks(t *testing.T)
 	s.seedUserPerms(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: namespaces})
 	r := requestWithUser("GET", "/api/search", user)
 	for range 2 {
-		gate := s.computeSearchKindRBAC(r)
+		gate := s.computeSearchKindRBAC(r, nil)
 		for _, kind := range expectedExactSearchKinds {
 			allowed, denied, unchecked := gate(namespaces, kind.Group, kind.Resource)
 			if !slices.Equal(allowed, []string{"a", "b", "c"}) || !slices.Equal(denied, []string{"denied"}) || len(unchecked) != 0 {
@@ -445,7 +445,7 @@ func TestSearchKindRBACBudgetAndCancellation(t *testing.T) {
 		perms.SetCanI("list", kind.Group, kind.Resource, "cached", true)
 	}
 	r := requestWithUser("GET", "/api/search", user)
-	gate := s.computeSearchKindRBAC(r)
+	gate := s.computeSearchKindRBAC(r, nil)
 	totalAllowed, totalUnchecked := 0, 0
 	for _, kind := range expectedExactSearchKinds {
 		allowed, denied, unchecked := gate(namespaces, kind.Group, kind.Resource)
@@ -470,10 +470,34 @@ func TestSearchKindRBACBudgetAndCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	cancel()
-	allowed, denied, unchecked := s.computeSearchKindRBAC(r.WithContext(ctx))(namespaces, "", "uncached")
+	allowed, denied, unchecked := s.computeSearchKindRBAC(r.WithContext(ctx), nil)(namespaces, "", "uncached")
 	if len(allowed) != 0 || len(denied) != 0 || !slices.Equal(unchecked, namespaces) || checks.Load() != readscope.MaxAccessChecks {
 		t.Fatalf("cancelled: %v %v %v checks=%d", allowed, denied, unchecked, checks.Load())
 	}
+
+	t.Run("exhausted exact-kind budget still allows cluster-scoped reads", func(t *testing.T) {
+		objects := append(testNamespaces(namespaces...),
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespaces[0], Name: "credential"}},
+			&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "reader"}},
+		)
+		useTestResourceCache(t, fake.NewClientset(objects...))
+		user := &auth.User{Username: "search-budget-cluster"}
+		perms := &auth.UserPermissions{AllowedNamespaces: namespaces}
+		perms.SetCanI("list", "", "secrets", "", false)
+		s.seedUserPerms(user.Username, nil, perms)
+		rec := httptest.NewRecorder()
+		s.handleSearch(rec, requestWithUser("GET", "/api/search?context=none&q=kind:Secret+kind:ClusterRole", user))
+		var result search.Result
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); rec.Code != http.StatusOK || err != nil {
+			t.Fatalf("search = %d %s (%v)", rec.Code, rec.Body.String(), err)
+		}
+		if got := hitKeys(result); !slices.Equal(got, []string{"ClusterRole//reader", "Secret/" + namespaces[0] + "/credential"}) {
+			t.Fatalf("hits = %v, coverage = %+v", got, result.Coverage)
+		}
+		if !slices.ContainsFunc(unsearched(result), func(gap unsearchedEntry) bool { return gap.Reason == "user_permission_check_failed" }) {
+			t.Fatalf("expected exact-kind budget exhaustion: %+v", result.Coverage)
+		}
+	})
 }
 
 func TestSearchKindRBACMixedPartitionsReachCoverage(t *testing.T) {
@@ -509,7 +533,7 @@ func TestSearchKindRBACMixedPartitionsReachCoverage(t *testing.T) {
 	user := &auth.User{Username: "search-mixed"}
 	env.srv.seedUserPerms(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta", "gamma"}})
 	r := requestWithUser("GET", "/api/search", user)
-	allowed, denied, unchecked := env.srv.computeSearchKindRBAC(r)([]string{"alpha", "beta", "gamma"}, "", "secrets")
+	allowed, denied, unchecked := env.srv.computeSearchKindRBAC(r, nil)([]string{"alpha", "beta", "gamma"}, "", "secrets")
 	if !slices.Equal(allowed, []string{"alpha"}) || !slices.Equal(denied, []string{"beta"}) || !slices.Equal(unchecked, []string{"gamma"}) {
 		t.Fatalf("partitions: %v %v %v", allowed, denied, unchecked)
 	}

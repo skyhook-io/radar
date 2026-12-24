@@ -60,7 +60,7 @@ func (s *Server) handleManagedHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	// All kinds share one budget. A caller limited to many namespaces can get gaps on a cold
 	// permission cache; cached decisions are free, so later reads fill them.
-	access := s.computeSearchKindRBAC(r)
+	access := s.computeSearchKindRBAC(r, nil)
 	selection, code := s.requestNamespaceSelection(r, cache, nil)
 	coverage := resourceapi.SearchCoverage{Status: resourceapi.CoverageComplete, NarrowedBy: selection.NarrowedBy}
 	read := managedHealthRead{cache: cache, provider: provider, access: access, now: time.Now().UTC(), coverage: &coverage, childAccess: map[managedChildAccess]readreason.Code{}}

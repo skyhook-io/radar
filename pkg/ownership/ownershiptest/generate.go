@@ -34,7 +34,7 @@ func (k Kind) APIVersion() string {
 // Kinds are the kinds generated Worlds use: built-ins the typed cache holds,
 // custom kinds Radar watches on demand (one named like a built-in of another
 // scope), one kind that can't be watched, Events, and the GitOps managers
-// whose status lists their members.
+// whose status lists their members, and Sveltos profiles named by claims.
 var Kinds = []Kind{
 	{GroupKind: resourceid.GroupKind{Kind: "Pod"}, Version: "v1", Resource: "pods", Namespaced: true, Typed: true, HasGCVerbs: true},
 	{GroupKind: resourceid.GroupKind{Group: "apps", Kind: "ReplicaSet"}, Version: "v1", Resource: "replicasets", Namespaced: true, Typed: true, HasGCVerbs: true},
@@ -52,6 +52,8 @@ var Kinds = []Kind{
 	{GroupKind: ownership.ArgoApplication, Version: "v1alpha1", Resource: "applications", Namespaced: true, HasGCVerbs: true},
 	{GroupKind: ownership.FluxHelmRelease, Version: "v2", Resource: "helmreleases", Namespaced: true, HasGCVerbs: true},
 	{GroupKind: ownership.FluxKustomization, Version: "v1", Resource: "kustomizations", Namespaced: true, HasGCVerbs: true},
+	{GroupKind: resourceid.GroupKind{Group: "config.projectsveltos.io", Kind: "ClusterProfile"}, Version: "v1beta1", Resource: "clusterprofiles", HasGCVerbs: true},
+	{GroupKind: resourceid.GroupKind{Group: "config.projectsveltos.io", Kind: "Profile"}, Version: "v1beta1", Resource: "profiles", Namespaced: true, HasGCVerbs: true},
 	{GroupKind: ArgoRollout, Version: "v1alpha1", Resource: "rollouts", Namespaced: true, HasGCVerbs: true},
 }
 

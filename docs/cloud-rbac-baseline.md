@@ -36,11 +36,6 @@ writes, or wildcard groups/resources. Existing role grants are not changed.
 Trivy RBAC assessment reports remain readable as derived findings; this does not
 grant access to the underlying Role or ClusterRole objects.
 
-By default, the viewer, member and owner roles can read Sveltos ClusterProfiles and
-ClusterSets cluster-wide, and Profiles, ClusterSummaries, SveltosClusters and Sets in every namespace.
-This includes inline Helm values and the profile spec copied into ClusterSummaries.
-Set `rbac.crdGroups.sveltos=false` to exclude these grants when `rbac.crdGroups.all=false`.
-
 ## Intentional exceptions
 
 Withholding a kind leaves it out of the user's own Kubernetes grants. It does not
@@ -50,7 +45,7 @@ can see its namespace, apart from the few kinds Radar checks exactly, as
 
 | Resources withheld by this add-on | Why / effect |
 |---|---|
-| Sveltos ClusterReports, ClusterConfigurations, ConfigurationBundles, HealthCheckReports and EventReports | These can expose Secret data or other teams’ deployments. Radar checks permission on each kind. |
+| Sveltos ClusterReports, ConfigurationBundles, HealthCheckReports and EventReports | These can expose Secret data. |
 | Kubernetes PodTemplate | Pod templates can contain inline container credentials. Relationship collection adds no caller grants, and native visibility adds no default caller grant. |
 | Kubernetes VolumeAttachment | `status.attachmentMetadata` holds whatever the storage driver returns, and some drivers return a connection password. Radar in the cluster hides those values, but a grant would also let the caller read them with `kubectl`. Radar checks this kind exactly, so withholding it also hides it inside Radar. |
 | Knative JobSink | Newly collected relationship dependency; no default caller grant pending review of inline Job configuration. |
@@ -84,6 +79,16 @@ accept literal Redis passwords. These grants remain unchanged pending separate
 policy decisions. Flexible templates, patches, connection parameters and report
 messages can also contain sensitive values; omitting core Secrets does not redact
 those fields.
+
+Sveltos profiles, ClusterSummaries, SveltosCluster registrations, Sets, and ClusterSets follow the
+Argo CD and Flux policy for inline configuration. Namespaced reads use
+namespace visibility (with per-kind `list` checks for profile, Set, and destination reads) and ClusterProfile and ClusterSet use cluster-scoped kind grants.
+`rbac.crdGroups.sveltos` controls collection and the matching default caller
+grants. AI context omits inline Helm values and patches, including those copied
+into a ClusterSummary. ClusterConfigurations (what each profile applied to a
+cluster) are granted. A direct grant of `clusterreports` would expose unredacted diffs through kubectl,
+so the default role withholds that resource. Radar still projects reports through
+its [ClusterReport access policy](sveltos.md#clusterreport-access).
 
 The table cites the source for each exception. Arbitrary Crossplane MR/XR/Claim
 groups, collector-only integrations and custom `rbac.additionalCrdGroups` are not
