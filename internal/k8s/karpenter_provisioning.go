@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -480,7 +481,9 @@ func karpenterPinnedPoolRequiredReads(checkedLiveNodes bool) []issuesapi.Evidenc
 // permanent taint(s), using only live NodePool spec/status (0 timeline queries).
 // Under early-filter rejections (cordon/taint), it checks cached Node labels to
 // ensure no live node exists in the pinned pool and reports checkedLiveNodes so
-// callers gate that read on list nodes.
+// callers gate that read on list nodes. nodes must be the full current inventory.
+// It may differ from the count in the verdict: the scheduler isn't prompted to retry
+// a Pod when a node it can't use joins or when a node leaves.
 func matchKarpenterPinnedPoolBlocker(
 	pod *corev1.Pod,
 	total int,
@@ -519,17 +522,24 @@ func matchKarpenterPinnedPoolBlocker(
 		return nil, false
 	}
 	if hasEarlyFilter {
-		if len(nodes) == 0 || len(nodes) != total {
+		if len(nodes) == 0 || total == 0 {
 			return nil, false
 		}
 		for _, n := range nodes {
-			if n.Labels[karpenter.NodePoolLabelKey] == diag.PoolName {
+			pool, labelled := n.Labels[karpenter.NodePoolLabelKey]
+			if pool == diag.PoolName || (!labelled && registeringWithKarpenter(n)) {
 				return nil, false
 			}
 		}
 		checkedLiveNodes = true
 	}
 	return diag, checkedLiveNodes
+}
+
+// registeringWithKarpenter reports a node Karpenter launched but may not have
+// labelled with its NodePool yet.
+func registeringWithKarpenter(n NodeFacts) bool {
+	return slices.ContainsFunc(n.Taints, func(t corev1.Taint) bool { return t.Key == "karpenter.sh/unregistered" })
 }
 
 func formatKarpenterPinnedPoolDiagnosis(diag *KarpenterPinnedPoolDiagnosis, total int) (message, cause, action string) {

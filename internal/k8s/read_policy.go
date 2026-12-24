@@ -16,8 +16,9 @@ import (
 // MetalLB BGPPeers can hold session passwords, some kagent kinds can hold
 // literal request headers or runtime environment credentials, some External
 // Secrets generator, Logging operator output and ClickHouse kinds can hold
-// literal secret values, and Kueue Workloads match the queue views' exact
-// per-namespace RBAC gate.
+// literal secret values. Sveltos reports and bundles can include Secret data,
+// and ClusterConfigurations list other teams' deployments. Kueue Workloads
+// match the queue views' exact per-namespace RBAC gate.
 func RequiresExactNamespaceAccess(gvr schema.GroupVersionResource) bool {
 	return topology.ExactAccessCRD(gvr) ||
 		gvr.Group == "" && (gvr.Resource == "secrets" || gvr.Resource == "limitranges") ||
@@ -66,7 +67,7 @@ func ExactNamespaceAccessNode(n *topology.Node) (group, resource string, resolve
 	if resource == "" {
 		kind, _ := n.Data["resourceKind"].(string)
 		b, builtin := resourceid.BuiltinForKind(kind)
-		exact := group == aicontext.TrivyGroup || group == metalLBGroup && strings.EqualFold(kind, "BGPPeer") || isKueueWorkloadKind(group, kind) || isKagentCredentialKind(group, kind) || isAgentgatewayCredentialKind(group, kind) || isExternalSecretsGeneratorKind(group, kind) || isLoggingOutputKind(group, kind) || isClickHouseCredentialKind(group, kind) || builtin && b.Group == group && RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: b.Group, Resource: b.Resource})
+		exact := group == aicontext.TrivyGroup || group == metalLBGroup && strings.EqualFold(kind, "BGPPeer") || isKueueWorkloadKind(group, kind) || isKagentCredentialKind(group, kind) || isAgentgatewayCredentialKind(group, kind) || isExternalSecretsGeneratorKind(group, kind) || isLoggingOutputKind(group, kind) || isClickHouseCredentialKind(group, kind) || isSveltosExactKind(group, kind) || builtin && b.Group == group && RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: b.Group, Resource: b.Resource})
 		return "", "", !exact
 	}
 	if RequiresExactNamespaceAccess(schema.GroupVersionResource{Group: group, Resource: resource}) {

@@ -353,7 +353,9 @@ export interface FeatureCapabilities {
   gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
   gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory
   gpuAdvisoryFleet?: boolean // GET /api/gpus/advisories
+  gpuHistory?: boolean // ?range= on the GPU telemetry routes, for charts over time
   gpuFleetTelemetry?: boolean // GET /api/gpus/telemetry
+  gpuTelemetrySort?: boolean // ?sort=compute|memory on GET /api/gpus/{devices,workloads}
   servingMetrics?: boolean // GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}
 }
 
@@ -574,6 +576,7 @@ export interface FieldChange {
 export interface OwnerInfo {
   kind: string
   name: string
+  apiVersion?: string
 }
 
 // Event source types for the new timeline API

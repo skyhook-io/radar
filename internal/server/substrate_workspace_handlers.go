@@ -112,9 +112,9 @@ func (s *Server) substrateGate(r *http.Request) (*http.Request, *substrateapi.AP
 		return r, &substrateapi.APITier{State: substrateapi.TierFailed, Code: substrateapi.CodeMintDenied, Reason: "Radar could not act as you in Kubernetes, so it cannot create Substrate's token for you.",
 			Identity: &substrateapi.Identity{Mode: substrateapi.IdentitySharedAsCaller, Principal: substrateapi.SharedPrincipal}}
 	}
-	// The proof key is the identity Radar impersonates for this user, the
-	// key of every other per-user cache.
-	caller := substrateapi.Caller{Client: client, Identity: pkgauth.IdentityCacheKey(user.Username, user.Groups)}
+	// The proof key is this person's full identity, the key of every other
+	// per-user cache, so one person's mint or refusal is never another's.
+	caller := substrateapi.Caller{Client: client, Identity: pkgauth.UserIdentityCacheKey(user)}
 	return r.WithContext(substrateapi.WithCaller(r.Context(), caller)), nil
 }
 

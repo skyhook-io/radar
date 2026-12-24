@@ -5,14 +5,15 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KeyboardShortcutProvider } from '@skyhook-io/k8s-ui'
-import type { GPUWorkloadsResponse } from '../../api/gpus'
+import type { GPUFleetTelemetryResponse, GPUWorkloadsResponse } from '../../api/gpus'
 import { GPUWorkloads } from './GPUWorkloads'
 
+let telemetry: { supported: boolean; data?: Partial<GPUFleetTelemetryResponse> } = { supported: false }
 const calls: { namespaces: string[]; classId?: string; q?: string; offset: number }[] = []
 const fetcher = vi.fn<(args: { namespaces: string[]; classId?: string; q?: string; offset: number }) => Promise<GPUWorkloadsResponse>>()
 
 vi.mock('../../api/gpus', () => ({
-  useGPUFleetTelemetry: () => ({ supported: false, data: undefined, isPending: false, error: null }),
+  useGPUFleetTelemetry: () => ({ data: undefined, isPending: false, error: null, ...telemetry }),
   useGPUWorkloads: (args: { namespaces: string[]; classId?: string; q?: string; limit?: number; offset?: number }) => {
     const offset = args.offset ?? 0
     calls.push({ namespaces: args.namespaces, classId: args.classId, q: args.q, offset })
@@ -81,6 +82,7 @@ let client: QueryClient
 
 beforeEach(() => {
   calls.length = 0
+  telemetry = { supported: false }
   fetcher.mockReset()
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   container = document.createElement('div')
@@ -201,5 +203,40 @@ describe('GPUWorkloads list controls', () => {
       await vi.waitFor(() => expect(container.textContent).toContain('No GPU workloads in namespace payments'))
     })
     expect(button('dialog 1')).toBeDefined()
+  })
+})
+
+describe('GPUWorkloads telemetry sort', () => {
+  it('cycles compute and memory with shared and unmeasured workloads last, across a telemetry refresh', async () => {
+    const GiB = 1024 ** 3
+    const reading = (id: string, computeMeanPercent: number, usedGiB: number) => ({
+      id, scheduledPods: 1, readingPods: 1,
+      reading: { unit: 'physical_gpu', provenance: 'uid_verified', devices: 1, computeDevices: 1, computeMeanPercent, memoryDevices: 1, fbUsedBytes: usedGiB * GiB, fbTotalBytes: 80 * GiB },
+    })
+    const shared = { id: 'shared', scheduledPods: 1, readingPods: 0, sharedPods: 1, sharedDevices: { devices: 1, computeDevices: 1, computeMeanPercent: 99, memoryDevices: 1, fbUsedBytes: 79 * GiB, fbTotalBytes: 80 * GiB } }
+    telemetry = { supported: true, data: { status: 'available', nodes: [], workloads: [shared, reading('warm', 40, 20), reading('zero', 0, 70), reading('busy', 90, 5)] as never } }
+    const order = ['shared', 'silent', 'warm', 'zero', 'busy']
+    fetcher.mockResolvedValue(page({ items: order.map((id) => ({ ...row, id, ref: { ...row.ref, name: id } })), total: 5, visibleTotal: 5, hasMore: false }))
+    renderWorkloads([])
+    await act(async () => { await vi.waitFor(() => expect(container.querySelectorAll('tbody tr')).toHaveLength(5)) })
+
+    const names = () => [...container.querySelectorAll('tbody tr')].map((tr) => order.find((n) => tr.textContent?.startsWith(`Deployment${n}`)))
+    const header = (label: string) => [...container.querySelectorAll('th')].find((th) => th.textContent === label)!
+    const clickHeader = (label: string) => act(() => header(label).querySelector('button')!.click())
+
+    expect(names()).toEqual(order)
+    clickHeader('Compute')
+    expect(names()).toEqual(['busy', 'warm', 'zero', 'shared', 'silent'])
+    clickHeader('Compute')
+    expect(names()).toEqual(['zero', 'warm', 'busy', 'shared', 'silent'])
+    clickHeader('Compute')
+    expect(names()).toEqual(order)
+    clickHeader('GPU memory')
+    expect(names()).toEqual(['zero', 'warm', 'busy', 'shared', 'silent'])
+    expect(header('GPU memory').getAttribute('aria-sort')).toBe('descending')
+
+    telemetry = { supported: true, data: { status: 'available', nodes: [], workloads: [shared, reading('warm', 40, 75), reading('zero', 0, 70)] as never } }
+    renderWorkloads([])
+    expect(names()).toEqual(['warm', 'zero', 'shared', 'silent', 'busy'])
   })
 })

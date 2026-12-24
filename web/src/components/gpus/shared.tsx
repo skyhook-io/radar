@@ -11,6 +11,7 @@ import {
 import type {
   AcceleratorSharingMode,
   CountFact,
+  GPUDeviceRow,
   PhysicalGPUInventory,
 } from '../../api/gpus'
 import { INCOMPLETE_COVERAGE_STATES, type WorkspaceKindCoverage } from '../workspace/coverage'
@@ -204,6 +205,7 @@ export function PhysicalInventorySummary({ inventory }: { inventory: PhysicalGPU
 export function DeviceHealthDot({
   ready,
   unschedulable,
+  pending,
   hasIssues,
   nodeAccessible,
   isPool,
@@ -212,6 +214,7 @@ export function DeviceHealthDot({
 }: {
   ready?: boolean
   unschedulable?: boolean
+  pending?: GPUDeviceRow['nodePending']
   hasIssues: boolean
   nodeAccessible: boolean
   isPool?: boolean
@@ -255,6 +258,14 @@ export function DeviceHealthDot({
       <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-tertiary">
         <StatusDot tone="unknown" size="sm" />
         <span>Node unreadable</span>
+      </span>
+    )
+  }
+  if (pending) {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-primary">
+        <StatusDot tone={pending.level} size="sm" />
+        <span>{pending.label}</span>
       </span>
     )
   }

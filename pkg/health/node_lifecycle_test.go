@@ -74,3 +74,21 @@ func TestCountNodeFleetExclusive(t *testing.T) {
 		t.Fatalf("got %+v; want %+v", got, want)
 	}
 }
+
+func TestHyperPodPendingNodeCounts(t *testing.T) {
+	node := func(value string, ready corev1.ConditionStatus) *corev1.Node {
+		n := &corev1.Node{Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: ready}}}}
+		n.Labels = map[string]string{hyperPodHealthLabel: value}
+		return n
+	}
+	got := CountNodeFleet([]*corev1.Node{
+		node("UnschedulablePendingReplacement", corev1.ConditionTrue),
+		node("UnschedulablePendingReplacement", corev1.ConditionUnknown),
+		node("UnschedulablePendingReboot", corev1.ConditionTrue),
+		node("UnschedulablePendingReboot", corev1.ConditionFalse),
+	}, time.Now())
+	want := NodeFleetCounts{Total: 4, Ready: 1, NotReady: 2, Removing: 1}
+	if got != want {
+		t.Fatalf("got %+v; want %+v", got, want)
+	}
+}

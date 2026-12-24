@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -74,14 +75,14 @@ func TestHelmWriteCapabilityWithSecretCollectionDisabled(t *testing.T) {
 				t.Fatalf("Radar's own namespace capabilities: helmWrite=%v errored=%v logs=%v, want helmWrite=%v", nsCaps.HelmWrite, nsCaps.Errors.HelmWrite, nsCaps.Logs, tc.wantOwnWrite)
 			}
 
-			userCaps, err := CheckCapabilitiesForUser(t.Context(), "alice", nil)
+			userCaps, err := CheckCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !userCaps.HelmWrite {
 				t.Fatal("a signed-in person's Helm write capability changed with Secret collection")
 			}
-			userNSCaps, err := CheckNamespaceCapabilitiesForUser(t.Context(), "alice", nil, "team-a")
+			userNSCaps, err := CheckNamespaceCapabilitiesForUser(t.Context(), &pkgauth.User{Username: "alice"}, "team-a")
 			if err != nil {
 				t.Fatal(err)
 			}

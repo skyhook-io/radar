@@ -112,7 +112,7 @@ func rejectRemovingNode(live *unstructured.Unstructured, targetDesc string, now 
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, &node); err != nil {
 		return ErrActionNotApplicable(targetDesc+" could not be read as a Node", err)
 	}
-	if health.NodeLifecycle(&node, now).Removing {
+	if health.NodeLifecycle(&node, now).RemoverDrains() {
 		return ErrActionNotApplicable(targetDesc+" is being removed; its remover keeps Pods off it and drains it", nil)
 	}
 	return nil

@@ -2578,6 +2578,71 @@ describe('GPUView coverage-aware empty states', () => {
     })
   })
 
+  it('folds the affected Pods and further faults inside a faulted node row', async () => {
+    const inspected: Array<{ kind: string; namespace: string; name: string }> = []
+    const node = {
+      id: 'iss-node',
+      severity: 'critical' as const,
+      reason: 'GpuMemWatch',
+      title: 'NVSentinel reports GpuMemWatch=True',
+      kind: 'Node',
+      name: 'gpu-1',
+      category: 'device' as const,
+    }
+    const render = (workspace: GPUWorkspaceResponse) => (
+      <MemoryRouter initialEntries={['/gpus']}>
+        <GPUOverview
+          data={workspace}
+          dataUpdatedAt={Date.now()}
+          isRefetchError={false}
+          refetchError={null}
+          namespaces={[]}
+          onInspect={(r) => inspected.push(r)}
+          inspected={null}
+        />
+      </MemoryRouter>
+    )
+    await withMountedRoot(async (host, root) => {
+      const list = () => host.querySelector('#gpu-needs-attention-list')!
+      const toggle = () => list().querySelector<HTMLButtonElement>('button[aria-expanded]')
+
+      // An older Radar sends neither field.
+      await act(async () => root.render(render({ ...sampleWorkspace, attention: [node], attentionTotal: 1 })))
+      expect(toggle()).toBeNull()
+
+      const folded: GPUWorkspaceResponse = {
+        ...sampleWorkspace,
+        attention: [
+          {
+            ...node,
+            affectedCount: 2,
+            moreFaults: [{ id: 'iss-xid', severity: 'critical', reason: 'XIDErrors', title: 'AKS reports XIDErrors=True' }],
+            affectedPods: [
+              { namespace: 'ml', name: 'train-a', message: 'device GPU-1 is Unhealthy', workload: { kind: 'Job', group: 'batch', namespace: 'ml', name: 'train' } },
+              { namespace: 'other', name: 'infer' },
+            ],
+          },
+        ],
+        attentionTotal: 1,
+      }
+      await act(async () => root.render(render(folded)))
+      expect(toggle()!.textContent).toBe('2 affected Pods on this node · 1 more fault')
+      expect(toggle()!.getAttribute('aria-expanded')).toBe('false')
+      expect(list().textContent).not.toContain('2 pods')
+
+      await act(async () => toggle()!.click())
+      expect(toggle()!.getAttribute('aria-expanded')).toBe('true')
+      expect(list().textContent).toContain('AKS reports XIDErrors=True')
+      expect(list().textContent).toContain('ml · Job train')
+      const pod = [...list().querySelectorAll('button')].find((b) => b.textContent?.startsWith('train-a'))
+      await act(async () => pod!.click())
+      expect(inspected).toEqual([{ kind: 'Pod', group: '', namespace: 'ml', name: 'train-a' }])
+
+      await act(async () => root.render(render({ ...folded, coverage: { ...folded.coverage, pods: { state: 'partial' } } })))
+      expect(toggle()!.textContent).toContain('≥2 affected Pods on this node')
+    })
+  })
+
   it('renders GPU software rollout strip, holder hold durations, and proven waiting fragmentation notes', async () => {
     const sixDaysAgo = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString()
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()

@@ -584,6 +584,10 @@ type DegradedFinding struct {
 	// populates RawMessage when supporting evidence is present produces the
 	// exact same wire payload as the baseline finding when evidence is denied.
 	ClearRawMessage bool `json:"-"`
+	// RequiredReads and Degraded nest a further degraded form, for a degraded
+	// form that itself rests on reads the caller may not be able to make.
+	RequiredReads []EvidenceRead   `json:"-"`
+	Degraded      *DegradedFinding `json:"-"`
 }
 
 // ConditionalCleanup is a step that is right only when Condition holds. It is
