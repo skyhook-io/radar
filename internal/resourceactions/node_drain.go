@@ -85,7 +85,7 @@ func registerNodeDrainAction(e *Engine) error {
 		if now.IsZero() {
 			now = time.Now()
 		}
-		if health.NodeLifecycle(node, now).Removing {
+		if health.NodeLifecycle(node, now).RemoverDrains() {
 			return nil, ErrActionNotApplicable(targetDesc+" is being removed; its remover keeps Pods off it and drains it", nil)
 		}
 		if health.NVSentinelDrainOwned(node.Annotations, node.Labels) {
@@ -186,7 +186,7 @@ func registerNodeDrainAction(e *Engine) error {
 		if now.IsZero() {
 			now = time.Now()
 		}
-		if health.NodeLifecycle(cordoned, now).Removing {
+		if health.NodeLifecycle(cordoned, now).RemoverDrains() {
 			return nil, ErrDispatchUnknown("Node "+call.Target.Name+" is cordoned, but no pods were evicted because the node is being removed; inspect it before retrying", nil)
 		}
 		if health.NVSentinelDrainOwned(cordoned.Annotations, cordoned.Labels) {

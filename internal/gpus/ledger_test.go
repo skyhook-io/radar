@@ -1,6 +1,7 @@
 package gpus
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
@@ -2619,6 +2621,62 @@ func TestDeviceRowsCarryNodeUIDOnlyForReadNodes(t *testing.T) {
 	})
 	if len(denied.Devices) != 1 || denied.Devices[0].NodeUID != "" {
 		t.Errorf("rows built from pod placement must carry no node UID, got %+v", denied.Devices)
+	}
+}
+
+func TestDeviceRowsCarryPendingRepairOnlyForReadNodes(t *testing.T) {
+	gpu := map[string]string{"nvidia.com/gpu": "4"}
+	labeled := func(name, status string, alloc map[string]string, ready bool) *corev1.Node {
+		return makeNode(name, map[string]string{"sagemaker.amazonaws.com/node-health-status": status}, nil, alloc, ready)
+	}
+	leaving := labeled("leaving", "UnschedulablePendingReplacement", gpu, true)
+	leaving.Spec.Taints = []corev1.Taint{{Key: "karpenter.sh/disrupted", Effect: corev1.TaintEffectNoSchedule}}
+	gpuDevice := map[string]any{"name": "gpu-0", "basic": map[string]any{"attributes": map[string]any{"type": map[string]any{"string": "gpu"}, "productName": map[string]any{"string": "NVIDIA-B200"}}}}
+	nodes := []*corev1.Node{
+		labeled("replace", "UnschedulablePendingReplacement", gpu, true),
+		labeled("reboot", "UnschedulablePendingReboot", gpu, true),
+		labeled("replace-down", "UnschedulablePendingReplacement", gpu, false),
+		labeled("healthy", "Schedulable", gpu, true),
+		leaving,
+		labeled("dra", "UnschedulablePendingReboot", nil, true),
+	}
+	input := WorkspaceInput{
+		Nodes:      nodes,
+		NodesState: SourceFull,
+		Pods:       []*corev1.Pod{makePod("ml", "train-0", "replace", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "1"})},
+		PodsState:  SourceFull,
+		ResourceSlices: []*unstructured.Unstructured{
+			makeDRASlice("slice-dra", "gpu.nvidia.com", "dra", "dra", 1, 1, []any{gpuDevice}),
+			makeDRASlice("slice-pool", "gpu.nvidia.com", "", "fabric-pool", 1, 1, []any{gpuDevice}),
+		},
+		ResourceSlicesState: SourceFull,
+	}
+	want := map[string]*NodePending{
+		"replace/nvidia.com/gpu":      {Label: "Pending replacement (HyperPod)", Level: health.LevelDegraded},
+		"reboot/nvidia.com/gpu":       {Label: "Pending reboot (HyperPod)", Level: health.LevelDegraded},
+		"replace-down/nvidia.com/gpu": {Label: "Pending replacement (HyperPod) · NotReady", Level: health.LevelUnhealthy},
+		"healthy/nvidia.com/gpu":      nil,
+		"leaving/nvidia.com/gpu":      nil,
+		"dra/slice-dra":               {Label: "Pending reboot (HyperPod)", Level: health.LevelDegraded},
+		"dra/slice-pool":              nil,
+	}
+	got := map[string]*NodePending{}
+	for _, d := range BuildWorkspace(input).Devices {
+		got[d.ID] = d.NodePending
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("nodePending by row:\n got %+v\nwant %+v", got, want)
+	}
+
+	input.NodesState = SourceDenied
+	denied := BuildWorkspace(input).Devices
+	if len(denied) == 0 {
+		t.Fatal("expected rows from pod placement and slices")
+	}
+	for _, d := range denied {
+		if d.NodePending != nil {
+			t.Errorf("row %s discloses node state without list nodes: %+v", d.ID, d.NodePending)
+		}
 	}
 }
 

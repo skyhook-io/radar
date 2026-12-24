@@ -107,7 +107,7 @@ func nodeFaultProblem(node *corev1.Node, fault health.NodeFault) NodeProblem {
 // neither: its remover already keeps new Pods off it (cordon's preview
 // refuses a deleted node outright), and a drain would race the remover's own.
 func nodeFaultActions(node *corev1.Node, fault health.NodeFault) []issuesapi.ReviewedAction {
-	if fault.Level != health.LevelUnhealthy || health.NodeLifecycle(node, time.Now()).Removing {
+	if fault.Level != health.LevelUnhealthy || health.NodeLifecycle(node, time.Now()).RemoverDrains() {
 		return nil
 	}
 	target := resourceactions.TargetRef{Name: node.Name}

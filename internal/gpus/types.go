@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
@@ -201,11 +202,18 @@ func AttentionDedupKey(item AttentionItem) string {
 	return SubjectKey(item.Group, item.Kind, item.Namespace, item.Name) + "\x00" + item.Reason
 }
 
+// NodePending is the Nodes list's status for a node that waits for its repair
+// system to replace or reboot it.
+type NodePending struct {
+	Label string       `json:"label"`
+	Level health.Level `json:"level"`
+}
+
 // DeviceRow is one node/resource-key or DRA ResourceSlice accelerator entry
 // for /gpus/devices. For non-node-local DRA pool slices, NodeName is empty and
-// PoolName identifies the DRA pool. NodeReady and Unschedulable are omitted
-// when Node metadata is unavailable. NodeUID is set only when the Node itself
-// was read, so a client can bind an action to the Node it saw.
+// PoolName identifies the DRA pool. NodeReady, Unschedulable and NodePending
+// are omitted when Node metadata is unavailable. NodeUID is set only when the
+// Node itself was read, so a client can bind an action to the Node it saw.
 type DeviceRow struct {
 	ID             string                   `json:"id"`
 	NodeName       string                   `json:"nodeName"`
@@ -233,6 +241,7 @@ type DeviceRow struct {
 	Pods           accelerators.CountFact   `json:"pods"`
 	NodeReady      *bool                    `json:"nodeReady,omitempty"`
 	Unschedulable  *bool                    `json:"unschedulable,omitempty"`
+	NodePending    *NodePending             `json:"nodePending,omitempty"`
 	Issues         []AttentionItem          `json:"issues"`
 }
 

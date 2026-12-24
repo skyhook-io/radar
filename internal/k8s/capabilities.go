@@ -388,6 +388,9 @@ type FeatureCapabilities struct {
 	// GET /api/gpus/telemetry: live Compute and GPU memory for the /gpus
 	// Devices and Workloads tabs.
 	GPUFleetTelemetry bool `json:"gpuFleetTelemetry"`
+	// ?sort=compute|memory on GET /api/gpus/devices and /api/gpus/workloads
+	// orders every matching row; an older Radar ignores it.
+	GPUTelemetrySort bool `json:"gpuTelemetrySort"`
 	// GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}: curated
 	// vLLM & SGLang serving telemetry on the Workload Metrics tab.
 	ServingMetrics bool `json:"servingMetrics"`

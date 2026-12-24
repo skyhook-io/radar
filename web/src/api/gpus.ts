@@ -162,6 +162,7 @@ export interface GPUDeviceRow {
   pods: CountFact
   nodeReady?: boolean
   unschedulable?: boolean
+  nodePending?: { label: string; level: 'degraded' | 'unhealthy' }
   issues: GPUAttentionItem[]
 }
 
@@ -267,6 +268,14 @@ export interface GPUWorkspaceResponse {
   unresolvedDemand?: boolean
 }
 
+export interface GPUTelemetrySort {
+  key: 'compute' | 'memory'
+  dir: 'asc' | 'desc'
+}
+
+/** The sort Radar applied over every matching row; evaluatedAt is its fleet read's. */
+export type GPUAppliedSort = GPUTelemetrySort & { evaluatedAt: number }
+
 export interface GPUDevicesResponse {
   context: string
   generatedAt: string
@@ -283,6 +292,7 @@ export interface GPUDevicesResponse {
   nodeReadOnly?: boolean
   /** True when the caller can list DRA ResourceSlices but lacks get ResourceSlices. */
   sliceReadOnly?: boolean
+  sort?: GPUAppliedSort
 }
 
 export interface GPUWorkloadRequestEntry {
@@ -345,6 +355,7 @@ export interface GPUWorkloadsResponse {
   forcedNamespace?: string
   unresolvedDemand?: boolean
   coverage: Record<string, WorkspaceKindCoverage>
+  sort?: GPUAppliedSort
 }
 
 /**
@@ -395,8 +406,14 @@ export function useGPUWorkspace(
   })
 }
 
+// The sort is a list key's only object, and only a sorted list has one.
+function sameSort(queryKey: readonly unknown[], sort?: GPUTelemetrySort): boolean {
+  const prev = queryKey.find((part) => typeof part === 'object') as GPUTelemetrySort | undefined
+  return prev?.key === sort?.key && prev?.dir === sort?.dir
+}
+
 export function useGPUDevices(
-  params: { classId?: string; q?: string; limit?: number; offset?: number },
+  params: { classId?: string; q?: string; sort?: GPUTelemetrySort; limit?: number; offset?: number },
   options?: { enabled?: boolean },
 ) {
   const gpusEnabled = useGPUsFeatureEnabled()
@@ -407,12 +424,16 @@ export function useGPUDevices(
   const limit = params.limit ?? 50
   const offset = params.offset ?? 0
   return useQuery<GPUDevicesResponse>({
-    queryKey: ['gpus', 'devices', base, classId, q, limit, offset, ...gatedKey],
+    queryKey: ['gpus', 'devices', base, classId, q, limit, offset, ...gatedKey, ...(params.sort ? [params.sort] : [])],
     queryFn: ({ signal }) =>
       guard(() => {
         const qs = new URLSearchParams()
         if (classId) qs.set('class', classId)
         if (q) qs.set('q', q)
+        if (params.sort) {
+          qs.set('sort', params.sort.key)
+          qs.set('dir', params.sort.dir)
+        }
         qs.set('limit', String(limit))
         qs.set('offset', String(offset))
         return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal, base)
@@ -425,7 +446,7 @@ export function useGPUDevices(
       prevQuery?.queryKey[3] === classId &&
       prevQuery?.queryKey[4] === q &&
       prevQuery?.queryKey[5] === limit &&
-      prevQuery?.queryKey[6] === offset
+      (prevQuery?.queryKey[6] === offset || !sameSort(prevQuery?.queryKey, params.sort))
         ? prev
         : undefined,
     retry: shouldRetryRadarQuery,
@@ -433,7 +454,7 @@ export function useGPUDevices(
 }
 
 export function useGPUWorkloads(
-  params: { namespaces: string[]; classId?: string; q?: string; limit?: number; offset?: number },
+  params: { namespaces: string[]; classId?: string; q?: string; sort?: GPUTelemetrySort; limit?: number; offset?: number },
   options?: { enabled?: boolean },
 ) {
   const gpusEnabled = useGPUsFeatureEnabled()
@@ -445,13 +466,17 @@ export function useGPUWorkloads(
   const limit = params.limit ?? 50
   const offset = params.offset ?? 0
   return useQuery<GPUWorkloadsResponse>({
-    queryKey: ['gpus', 'workloads', base, nsKey, classId, q, limit, offset, ...gatedKey],
+    queryKey: ['gpus', 'workloads', base, nsKey, classId, q, limit, offset, ...gatedKey, ...(params.sort ? [params.sort] : [])],
     queryFn: ({ signal }) =>
       guard(() => {
         const qs = new URLSearchParams()
         if (nsKey) qs.set('namespaces', nsKey)
         if (classId) qs.set('class', classId)
         if (q) qs.set('q', q)
+        if (params.sort) {
+          qs.set('sort', params.sort.key)
+          qs.set('dir', params.sort.dir)
+        }
         qs.set('limit', String(limit))
         qs.set('offset', String(offset))
         return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal, base)
@@ -465,7 +490,7 @@ export function useGPUWorkloads(
       prevQuery?.queryKey[4] === classId &&
       prevQuery?.queryKey[5] === q &&
       prevQuery?.queryKey[6] === limit &&
-      prevQuery?.queryKey[7] === offset
+      (prevQuery?.queryKey[7] === offset || !sameSort(prevQuery?.queryKey, params.sort))
         ? prev
         : undefined,
     retry: shouldRetryRadarQuery,
@@ -540,6 +565,7 @@ export interface GPUFleetTelemetryResponse {
 export function useGPUFleetTelemetry(namespaces: string[] = [], options?: { enabled?: boolean; nodesOnly?: boolean }) {
   const gpusEnabled = useGPUsFeatureEnabled()
   const { support, guard, gatedKey } = useRadarFeature('gpuFleetTelemetry')
+  const { support: sortSupport } = useRadarFeature('gpuTelemetrySort')
   const base = getApiBase()
   const supported = gpusEnabled && support === 'supported'
   const nsKey = [...namespaces].sort().join(',')
@@ -561,7 +587,7 @@ export function useGPUFleetTelemetry(namespaces: string[] = [], options?: { enab
       prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === nsKey && prevQuery?.queryKey[4] === view ? prev : undefined,
     retry: shouldRetryRadarQuery,
   })
-  return { ...query, supported }
+  return { ...query, supported, sortsLists: supported && sortSupport === 'supported' }
 }
 
 // access_denied (403) and some query_failed (502/503) answers arrive as error

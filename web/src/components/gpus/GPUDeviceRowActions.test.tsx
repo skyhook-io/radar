@@ -79,6 +79,13 @@ describe('deviceRowActionEntries', () => {
     expect(entries.map((e) => e.disabledReason)).toEqual([REMOVING, REMOVING])
   })
 
+  it.each(['UnschedulablePendingReplacement', 'UnschedulablePendingReboot'])('keeps every entry on a node HyperPod labels %s, until a remover takes it', (value) => {
+    const labels = { 'sagemaker.amazonaws.com/node-health-status': value }
+    const reasons = (data: ReturnType<typeof node>) => summary(input({ node: { pending: false, error: false, data } })).map((e) => e.disabledReason)
+    expect(reasons(node({ labels }))).toEqual([undefined, undefined])
+    expect(reasons(node({ labels, taints: [{ key: 'karpenter.sh/disrupted', effect: 'NoSchedule' }] }))).toEqual([REMOVING, REMOVING])
+  })
+
   it('disables only Drain while NVSentinel owns draining, and re-enables Drain on drain-failed or drain-stopped', () => {
     const quarantine = '{"checkName":"GpuMemWatch"}'
     const withMeta = (annotations: Record<string, string>, labels?: Record<string, string>) =>

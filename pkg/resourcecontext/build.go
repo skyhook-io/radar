@@ -974,7 +974,7 @@ func buildNodeSummary(obj runtime.Object) *NodeSummary {
 	}
 	lifecycle := health.NodeLifecycle(node, time.Now())
 	out.Lifecycle = &lifecycle
-	if out.Unschedulable && !lifecycle.Removing {
+	if out.Unschedulable && !lifecycle.RemoverDrains() {
 		out.Warnings = append(out.Warnings, NodeWarningUnschedulable)
 	}
 	for _, cond := range node.Status.Conditions {
