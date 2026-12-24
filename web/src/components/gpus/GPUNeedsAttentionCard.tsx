@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight, ExternalLink } from 'lucide-react'
 import {
@@ -10,6 +10,7 @@ import {
   Tooltip,
   TruncatedText,
   formatAge,
+  pluralNoun,
 } from '@skyhook-io/k8s-ui'
 import type {
   AcceleratorClass,
@@ -82,6 +83,100 @@ function waitingFragmentationNote(
     ? `each Pod requests ${requestedPerPod.toLocaleString()}`
     : `Pod requests ${requestedPerPod.toLocaleString()}`
   return `${totalFree.toLocaleString()} free across nodes, max ${maxOnOneNode.toLocaleString()} on one schedulable node (${reqPhrase})`
+}
+
+/** What a faulted Node's row folds in: its other faults and the Pods on it with an unhealthy device. */
+function NodeFaultDetails({
+  row,
+  podsPartial,
+  isInspected,
+  onInspect,
+}: {
+  row: GPUAttentionItem
+  podsPartial: boolean
+  isInspected: (kind: string, group: string | undefined, ns: string | undefined, name: string) => boolean
+  onInspect: (resource: SelectedResource) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const panelId = useId()
+  const faults = row.moreFaults ?? []
+  const pods = row.affectedPods ?? []
+  if (faults.length === 0 && pods.length === 0) return null
+
+  const summary = [
+    pods.length > 0 &&
+      `${podsPartial ? '≥' : ''}${pods.length} affected ${pluralNoun(pods.length, 'Pod')} on this node`,
+    faults.length > 0 && `${faults.length} more ${pluralNoun(faults.length, 'fault')}`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  return (
+    <div className="px-4 pb-2.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex items-center gap-1 text-[11px] font-medium tabular-nums text-theme-text-secondary hover:text-accent"
+      >
+        <CollapseChevron open={open} className="h-3 w-3" />
+        <span>{summary}</span>
+      </button>
+      <Collapse open={open} id={panelId}>
+        <div className="mt-1.5 space-y-2 border-l border-theme-border pl-3">
+          {faults.length > 0 && (
+            <ul className="space-y-1">
+              {faults.map((fault) => (
+                <li key={fault.id} className="flex items-start gap-1.5 text-xs text-theme-text-secondary">
+                  <StatusDot
+                    tone={fault.severity === 'critical' ? 'unhealthy' : 'degraded'}
+                    className="mt-1 shrink-0"
+                  />
+                  <span className="sr-only">{fault.severity === 'critical' ? 'Critical' : 'Warning'}</span>
+                  <span className="min-w-0 break-words">{fault.title}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {pods.length > 0 && (
+            <div>
+              <p className="text-[11px] text-theme-text-tertiary">
+                The kubelet reports an unhealthy device on each of these Pods. It may not be the same device in every Pod.
+              </p>
+              <ul className="mt-1">
+                {pods.map((pod) => (
+                  <li key={`${pod.namespace}/${pod.name}`}>
+                    <button
+                      type="button"
+                      onClick={() => onInspect({ kind: 'Pod', group: '', namespace: pod.namespace, name: pod.name })}
+                      className={`group/pod -mx-1.5 block w-[calc(100%+0.75rem)] rounded px-1.5 py-1 text-left hover:bg-theme-hover ${
+                        isInspected('Pod', '', pod.namespace, pod.name) ? 'bg-accent/10' : ''
+                      }`}
+                    >
+                      <span className="flex flex-wrap items-center gap-x-1.5">
+                        <TruncatedText
+                          text={pod.name}
+                          className="min-w-0 text-xs font-medium text-theme-text-primary group-hover/pod:text-accent"
+                        />
+                        <span className="text-[11px] text-theme-text-tertiary [overflow-wrap:anywhere]">
+                          {pod.namespace}
+                          {pod.workload && ` · ${pod.workload.kind} ${pod.workload.name}`}
+                        </span>
+                      </span>
+                      {pod.message && (
+                        <span className="block text-[11px] text-theme-text-tertiary break-words">{pod.message}</span>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </Collapse>
+    </div>
+  )
 }
 
 export interface GPUNeedsAttentionCardProps {
@@ -206,7 +301,7 @@ export function GPUNeedsAttentionCard({
     const waitingLabel = row.waitingSince ? formatAge(row.waitingSince) : ''
     const fragmentationNote = waitingFragmentationNote(row, data.classes)
     const metaItems: { key: string; node: ReactNode }[] = []
-    if (row.affectedCount !== undefined && row.affectedCount > 1) {
+    if (row.affectedCount !== undefined && row.affectedCount > 1 && !row.affectedPods) {
       metaItems.push({
         key: 'pods',
         node: <span>{row.affectedCount} pods</span>,
@@ -245,118 +340,125 @@ export function GPUNeedsAttentionCard({
     const nodeReadOnlyRow =
       Boolean(data.nodeReadOnly) && row.kind === 'Node' && !row.group && !row.namespace
     return (
-      <div
-        key={`${row.id}/${row.group ?? ''}/${row.kind}/${row.namespace ?? ''}/${row.name}`}
-        className={`group flex items-start justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-theme-hover ${
-          selected ? 'bg-accent/10' : ''
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            if (nodeReadOnlyRow) {
-              openIssues(row)
-              return
-            }
-            onInspect({
-              kind: row.kind,
-              group: row.group ?? '',
-              namespace: row.namespace ?? '',
-              name: row.name,
-            })
-          }}
-          className="min-w-0 flex-1 text-left"
+      <div key={`${row.id}/${row.group ?? ''}/${row.kind}/${row.namespace ?? ''}/${row.name}`}>
+        <div
+          className={`group flex items-start justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-theme-hover ${
+            selected ? 'bg-accent/10' : ''
+          }`}
         >
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Tooltip content={severityLabel}>
-              <span className="inline-flex shrink-0 items-center">
-                <StatusDot
-                  tone={row.severity === 'critical' ? 'unhealthy' : 'degraded'}
-                  className="shrink-0"
-                />
-                <span className="sr-only">{severityLabel}</span>
+          <button
+            type="button"
+            onClick={() => {
+              if (nodeReadOnlyRow) {
+                openIssues(row)
+                return
+              }
+              onInspect({
+                kind: row.kind,
+                group: row.group ?? '',
+                namespace: row.namespace ?? '',
+                name: row.name,
+              })
+            }}
+            className="min-w-0 flex-1 text-left"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Tooltip content={severityLabel}>
+                <span className="inline-flex shrink-0 items-center">
+                  <StatusDot
+                    tone={row.severity === 'critical' ? 'unhealthy' : 'degraded'}
+                    className="shrink-0"
+                  />
+                  <span className="sr-only">{severityLabel}</span>
+                </span>
+              </Tooltip>
+              <span className="shrink-0 rounded bg-theme-elevated px-1.5 py-0.5 text-[10px] font-medium text-theme-text-tertiary">
+                {row.kind}
               </span>
-            </Tooltip>
-            <span className="shrink-0 rounded bg-theme-elevated px-1.5 py-0.5 text-[10px] font-medium text-theme-text-tertiary">
-              {row.kind}
-            </span>
-            <TruncatedText
-              text={row.name}
-              className="min-w-0 text-sm font-medium text-theme-text-primary group-hover:text-accent"
-            />
-            {row.namespace && (
-              <span className="min-w-0 max-w-full text-xs text-theme-text-tertiary [overflow-wrap:anywhere]">
-                {row.namespace}
-              </span>
-            )}
-          </div>
-
-          <Tooltip content={tooltipText}>
-            <div className="mt-1 space-y-0.5">
-              <p className="line-clamp-2 text-xs text-theme-text-secondary break-words">
-                {primaryText}
-              </p>
-              {secondaryMessage && (
-                <p className="line-clamp-1 text-[11px] text-theme-text-tertiary break-words">
-                  {secondaryMessage}
-                </p>
+              <TruncatedText
+                text={row.name}
+                className="min-w-0 text-sm font-medium text-theme-text-primary group-hover:text-accent"
+              />
+              {row.namespace && (
+                <span className="min-w-0 max-w-full text-xs text-theme-text-tertiary [overflow-wrap:anywhere]">
+                  {row.namespace}
+                </span>
               )}
             </div>
-          </Tooltip>
 
-          {fragmentationNote && (
-            <p className="mt-1 text-[11px] font-normal text-amber-700 dark:text-amber-400/90">
-              {fragmentationNote}
-            </p>
-          )}
+            <Tooltip content={tooltipText}>
+              <div className="mt-1 space-y-0.5">
+                <p className="line-clamp-2 text-xs text-theme-text-secondary break-words">
+                  {primaryText}
+                </p>
+                {secondaryMessage && (
+                  <p className="line-clamp-1 text-[11px] text-theme-text-tertiary break-words">
+                    {secondaryMessage}
+                  </p>
+                )}
+              </div>
+            </Tooltip>
 
-          {metaItems.length > 0 && (
-            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums text-theme-text-tertiary">
-              {metaItems.map((item, idx) => (
-                <span key={item.key} className="inline-flex min-w-0 max-w-full items-center gap-x-1.5">
-                  {idx > 0 && <span aria-hidden="true">·</span>}
-                  {item.node}
-                </span>
-              ))}
-            </div>
-          )}
-        </button>
+            {fragmentationNote && (
+              <p className="mt-1 text-[11px] font-normal text-amber-700 dark:text-amber-400/90">
+                {fragmentationNote}
+              </p>
+            )}
 
-        {nodeReadOnlyRow ? (
-          <Tooltip content="Open this Node issue in Issues (Node details require get Nodes permission).">
-            <button
-              type="button"
-              onClick={() => openIssues(row)}
-              className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
+            {metaItems.length > 0 && (
+              <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums text-theme-text-tertiary">
+                {metaItems.map((item, idx) => (
+                  <span key={item.key} className="inline-flex min-w-0 max-w-full items-center gap-x-1.5">
+                    {idx > 0 && <span aria-hidden="true">·</span>}
+                    {item.node}
+                  </span>
+                ))}
+              </div>
+            )}
+          </button>
+
+          {nodeReadOnlyRow ? (
+            <Tooltip content="Open this Node issue in Issues (Node details require get Nodes permission).">
+              <button
+                type="button"
+                onClick={() => openIssues(row)}
+                className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
+              >
+                <span>See in Issues</span>
+                <ExternalLink className="h-3 w-3" />
+              </button>
+            </Tooltip>
+          ) : (
+            <Tooltip
+              content={(() => {
+                const targetNs = row.issueTarget?.namespace ?? row.namespace ?? ''
+                const widensPicker =
+                  Boolean(targetNs) && namespaces.length > 0 && !namespaces.includes(targetNs)
+                const baseLabel = isRedacted
+                  ? 'See issues for representative Pod'
+                  : 'See in Issues'
+                return widensPicker
+                  ? `${baseLabel} (adds namespace ${targetNs} to your active filter).`
+                  : baseLabel
+              })()}
             >
-              <span>See in Issues</span>
-              <ExternalLink className="h-3 w-3" />
-            </button>
-          </Tooltip>
-        ) : (
-          <Tooltip
-            content={(() => {
-              const targetNs = row.issueTarget?.namespace ?? row.namespace ?? ''
-              const widensPicker =
-                Boolean(targetNs) && namespaces.length > 0 && !namespaces.includes(targetNs)
-              const baseLabel = isRedacted
-                ? 'See issues for representative Pod'
-                : 'See in Issues'
-              return widensPicker
-                ? `${baseLabel} (adds namespace ${targetNs} to your active filter).`
-                : baseLabel
-            })()}
-          >
-            <button
-              type="button"
-              onClick={() => openIssues(row)}
-              className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
-            >
-              <span>{isRedacted ? 'Pod issues' : 'Issues'}</span>
-              <ExternalLink className="h-3 w-3" />
-            </button>
-          </Tooltip>
-        )}
+              <button
+                type="button"
+                onClick={() => openIssues(row)}
+                className="mt-0.5 shrink-0 inline-flex items-center gap-1 text-xs font-medium text-theme-text-tertiary transition-colors hover:text-accent"
+              >
+                <span>{isRedacted ? 'Pod issues' : 'Issues'}</span>
+                <ExternalLink className="h-3 w-3" />
+              </button>
+            </Tooltip>
+          )}
+        </div>
+        <NodeFaultDetails
+          row={row}
+          podsPartial={data.coverage.pods?.state !== 'full'}
+          isInspected={isInspected}
+          onInspect={onInspect}
+        />
       </div>
     )
   }

@@ -556,6 +556,13 @@ entries:
     decision: grant
     reason: "Which clusters a ClusterSet selected, so Radar can explain why a ClusterProfile targets a cluster; selectors and cluster references only."
     source: "internal/server/sveltos_read.go"
+  - group: "lib.projectsveltos.io"
+    resources: ["configurationbundles","healthcheckreports","eventreports"]
+    scope: Namespaced
+    collection: "sveltos"
+    decision: withhold
+    reason: "Rendered manifests and collected objects can contain Secret data."
+    source: "internal/k8s/sveltos_exact_access.go"
   - group: "helm.toolkit.fluxcd.io"
     resources: ["helmreleases"]
     scope: Namespaced

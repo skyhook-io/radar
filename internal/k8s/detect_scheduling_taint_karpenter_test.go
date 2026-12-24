@@ -53,6 +53,8 @@ func TestDetectSchedulingProblems_BlockingTaintBesidePinnedNodePool(t *testing.T
 	const offPool = "0/1 nodes are available: 1 node(s) had untolerated taint(s). preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling."
 	const twoTainted = "0/2 nodes are available: 2 node(s) had untolerated taint(s). preemption: 0/2 nodes are available: 2 Preemption is not helpful for scheduling."
 	const namedOffPool = "0/2 nodes are available: 2 node(s) had untolerated taint {CriticalAddonsOnly: true}. preemption: 0/2 nodes are available: 2 Preemption is not helpful for scheduling."
+	const threeTainted = "0/3 nodes are available: 3 node(s) had untolerated taint(s). preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."
+	const tooSmall = "0/3 nodes are available: 1 Insufficient cpu, 2 node(s) had untolerated taint(s). preemption: 0/3 nodes are available: 1 No preemption victims found for incoming pod, 2 Preemption is not helpful for scheduling."
 	gpuToleration := []corev1.Toleration{{Key: "nvidia.com/gpu", Value: "true", Effect: corev1.TaintEffectNoSchedule}}
 	mkPod := func(name, msg string, spec corev1.PodSpec) *corev1.Pod {
 		return &corev1.Pod{
@@ -117,6 +119,38 @@ func TestDetectSchedulingProblems_BlockingTaintBesidePinnedNodePool(t *testing.T
 			wantAction:  `Inspect NodePool "gpu-broken" and its referenced EC2NodeClass "playground-al2023" to resolve why the pool is NotReady; keep the pod's placement unless you intend to move it to another pool.`,
 			wantPinned:  true,
 		},
+		{
+			// A node joined after the scheduler's last attempt.
+			name:        "verdict counts fewer nodes than the cluster has",
+			pod:         mkPod("pinned-joined", offPool, corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-tainted"}}),
+			wantMessage: `Pod targets Karpenter NodePool "gpu-tainted" but does not tolerate taint nvidia.com/gpu=true:NoSchedule (0/1 nodes available)`,
+			wantCause:   `Karpenter NodePool "gpu-tainted" is Ready and matches the pod's declared selector/affinity, but declares permanent taint nvidia.com/gpu=true:NoSchedule that the pod does not tolerate.`,
+			wantPinned:  true,
+		},
+		{
+			// A node left after the scheduler's last attempt.
+			name:        "verdict counts more nodes than the cluster has",
+			pod:         mkPod("pinned-left", threeTainted, corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-broken"}, Tolerations: gpuToleration}),
+			wantMessage: `Targeted Karpenter NodePool "gpu-broken" is NotReady (NodeClassNotReady) (0/3 nodes available)`,
+			wantCause:   `Pod targets Karpenter NodePool "gpu-broken", which exists but is NotReady (NodeClassNotReady: EC2NodeClass "missing-nc" not found), so Karpenter cannot provision nodes for it.`,
+			wantPinned:  true,
+		},
+		{
+			name:          "pool has a live node and the count differs",
+			pod:           mkPod("mixed-joined", offPool, corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-mixed"}}),
+			wantCause:     "Blocking taint nvidia.com/gpu=true:NoSchedule. This Pod has no toleration for it.",
+			wantNodesRead: true,
+		},
+		{
+			name:          "another filter also rejects nodes and the count differs",
+			pod:           mkPod("other-blocker", tooSmall, corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-tainted"}}),
+			wantNodesRead: true,
+		},
+		{
+			name:          "NodePool is healthy and tolerated and the count differs",
+			pod:           mkPod("healthy-pool", offPool, corev1.PodSpec{NodeSelector: map[string]string{karpenter.NodePoolLabelKey: "gpu-tainted"}, Tolerations: gpuToleration}),
+			wantNodesRead: true,
+		},
 	}
 
 	cs := fake.NewClientset(system, mixedLive)
@@ -148,12 +182,15 @@ func TestDetectSchedulingProblems_BlockingTaintBesidePinnedNodePool(t *testing.T
 			if tt.wantAction != "" && p.Action != tt.wantAction {
 				t.Errorf("Action\n got  %q\n want %q", p.Action, tt.wantAction)
 			}
-			if p.Degraded == nil || p.Degraded.Cause != tt.wantDegCause {
-				t.Errorf("Degraded = %+v, want cause %q", p.Degraded, tt.wantDegCause)
+			if denied := told(p); p.Degraded == nil || denied == nil || denied.Cause != tt.wantDegCause {
+				t.Errorf("denied form = %+v, want cause %q", denied, tt.wantDegCause)
 			}
 			nodesRead := false
 			for _, r := range p.RequiredReads {
 				nodesRead = nodesRead || (r.Group == "" && r.Resource == "nodes")
+			}
+			if tt.wantPinned && !nodesRead {
+				t.Errorf("RequiredReads = %+v, want list nodes: the diagnosis checked the pool has none", p.RequiredReads)
 			}
 			if !tt.wantPinned && nodesRead != tt.wantNodesRead {
 				t.Errorf("RequiredReads = %+v, want nodes read %v", p.RequiredReads, tt.wantNodesRead)

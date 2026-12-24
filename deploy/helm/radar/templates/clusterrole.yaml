@@ -474,16 +474,6 @@ rules:
       - vaultdynamicsecrets
     verbs: ["get", "list", "watch"]
   {{- end }}
-  {{- if .Values.rbac.crdGroups.sveltos }}
-  # ClusterReports hold dry-run diffs; Radar withholds the ones that can carry
-  # Secret data before any reader sees them.
-  - apiGroups: ["config.projectsveltos.io"]
-    resources: ["clusterprofiles", "profiles", "clustersummaries", "clusterconfigurations", "clusterreports"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["lib.projectsveltos.io"]
-    resources: ["sveltosclusters", "sets", "clustersets"]
-    verbs: ["get", "list", "watch"]
-  {{- end }}
 
   {{- if .Values.rbac.crdGroups.flux }}
   - apiGroups: ["source.toolkit.fluxcd.io", "source.extensions.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "notification.toolkit.fluxcd.io", "image.toolkit.fluxcd.io"]
@@ -777,6 +767,21 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["core.strimzi.io"]
     resources: ["strimzipodsets"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.sveltos }}
+  - apiGroups: ["config.projectsveltos.io"]
+    resources: ["clusterprofiles", "profiles", "clustersummaries", "clusterconfigurations"]
+    verbs: ["get", "list", "watch"]
+  {{- if not $secretsOff }}
+  # ClusterReports hold dry-run diffs; Radar withholds the ones that can carry
+  # Secret data before any reader sees them.
+  - apiGroups: ["config.projectsveltos.io"]
+    resources: ["clusterreports"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  - apiGroups: ["lib.projectsveltos.io"]
+    resources: ["sveltosclusters", "sets", "clustersets"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.tekton }}

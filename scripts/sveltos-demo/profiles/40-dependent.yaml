@@ -1,5 +1,5 @@
 # Depends on ClusterProfile podinfo: deployed where podinfo is Provisioned
-# (spoke-a), Blocked where it failed (spoke-b).
+# (spoke-a), waits where it failed (spoke-b).
 apiVersion: v1
 kind: ConfigMap
 metadata:

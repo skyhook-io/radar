@@ -1050,7 +1050,10 @@ Some custom resources can hold a password, token or key in their own spec, so ch
 | `externalSecrets` | `fakes`, `generatorstates`, `webhooks`, `clustergenerators` (`generators.external-secrets.io`) | The other generators Radar reads, such as `passwords` and `ecrauthorizationtokens` |
 | `loggingOperator` | `outputs`, `clusteroutputs`, `syslogngoutputs`, `syslogngclusteroutputs` (`logging.banzaicloud.io`) | `loggings`, the flow kinds, `fluentbitagents`, `fluentdconfigs`, `syslogngconfigs`, `axosyslogs`, `loggingroutes` |
 | `clickhouse` | `clickhouseinstallations`, `clickhouseinstallationtemplates`, `clickhouseoperatorconfigurations` (`clickhouse.altinity.com`) | `clickhousebackups`, `clickhousebackupschedules`, `clickhouserestores` |
+| `sveltos` | `clusterreports`, `clusterconfigurations` (`config.projectsveltos.io`), `configurationbundles`, `healthcheckreports`, `eventreports` (`lib.projectsveltos.io`) | `clusterprofiles`, `profiles`, `clustersummaries` (config), `sveltosclusters`, `sets`, `clustersets` (lib) |
 | `trivy` | `exposedsecretreports` (`aquasecurity.github.io`) | Every other Trivy report |
+
+Sveltos `clusterconfigurations` need the same protection because they list other teams’ deployments. Radar’s default role omits the three `lib.projectsveltos.io` kinds in the middle column.
 
 In these API groups `edit` covers only the kinds in the last column, not every kind in the group: Kubernetes RBAC can't allow a whole group and leave one kind out. A kind in neither column, such as a MetalLB `Community`, can't be changed through Radar in constrained mode unless you add it with `extraRules`, which apply in every namespace. Their subresources, such as `/status`, are left out too. `clustergenerators` is cluster-scoped, so a grant in a namespace doesn't reach it. The other API groups of these collections, such as `external-secrets.io`, are covered by `edit` as a whole.
 
@@ -1395,7 +1398,6 @@ retain their finite grants.
 | `envoyGateway` | `gateway.envoyproxy.io` |
 | `externalDns` | `externaldns.k8s.io` |
 | `externalSecrets` | `external-secrets.io`; `generators.external-secrets.io` (every generator except `fakes`, `generatorstates`, `clustergenerators` and `webhooks`, which are granted only when Secrets are granted, see below) |
-| `sveltos` | `config.projectsveltos.io` (ClusterProfile, Profile, ClusterSummary, ClusterConfiguration, ClusterReport), `lib.projectsveltos.io` (SveltosCluster, Set, ClusterSet). Read-only, on by default. Radar withholds ClusterReport diffs that can carry Secret data. |
 | `flagger` | `flagger.app` (`canaries`, `metrictemplates` only); **off by default**. Enable `rbac.crdGroups.flagger=true` for native browsing and failed-rollout Issues. |
 | `flux` | `*.toolkit.fluxcd.io`, `source.extensions.fluxcd.io` (ArtifactGenerator) |
 | `fluxOperator` | `fluxcd.controlplane.io` (FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider) |
@@ -1431,6 +1433,7 @@ retain their finite grants.
 | `sealedSecrets` | `bitnami.com` |
 | `secretsStoreCsi` | `secrets-store.csi.x-k8s.io` (`secretproviderclasses`, `secretproviderclasspodstatuses` only) |
 | `strimzi` | `strimzi.io`, `kafka.strimzi.io`, `core.strimzi.io` (`strimzipodsets` only) |
+| `sveltos` | `config.projectsveltos.io` (ClusterProfile, Profile, ClusterSummary, ClusterConfiguration, ClusterReport), `lib.projectsveltos.io` (SveltosCluster, Set, ClusterSet). Read-only, on by default. Radar withholds ClusterReport diffs that can carry Secret data, and its role leaves ClusterReports out when `rbac.secretAccess` is `manual` or `none`. |
 | `systemUpgrade` | `upgrade.cattle.io` (`plans` only); **off by default**, because Plan env can carry values. Enable `rbac.crdGroups.systemUpgrade=true` on Rancher/k3s/RKE2 for the Plan drawer and per-node upgrade progress. |
 | `tekton` | `tekton.dev` |
 | `traefik` | `traefik.io`, `traefik.containo.us` |
@@ -1476,6 +1479,12 @@ any of them. Logging outputs take a literal `value` for every credential
 field, and ClickHouse takes plaintext user passwords. With authentication on,
 a signed-in person reads these kinds only where their own RBAC allows that
 kind, as with Secrets.
+
+**Sveltos ClusterReports** (`config.projectsveltos.io`) can include Secret diffs.
+**ConfigurationBundles, HealthCheckReports and EventReports** (`lib.projectsveltos.io`)
+can include rendered manifests or collected objects with Secret data.
+`rbac.secretAccess=none` rejects both groups in `additionalCrdGroups` and rules
+granting access to these four kinds in `additionalRules`.
 
 **Disable groups:** `--set rbac.crdGroups.calico=false`
 

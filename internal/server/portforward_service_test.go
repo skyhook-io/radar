@@ -65,8 +65,8 @@ func TestFindPodForServiceSkipsAPodBeingDeleted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if pod != "c-ready" || port != tc.wantPort {
-				t.Fatalf("got %s:%d, want c-ready:%d", pod, port, tc.wantPort)
+			if pod.Name != "c-ready" || port != tc.wantPort {
+				t.Fatalf("got %s:%d, want c-ready:%d", pod.Name, port, tc.wantPort)
 			}
 		})
 	}

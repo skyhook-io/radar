@@ -1,7 +1,5 @@
 # The Flux side of the chain: an OCI artifact of scripts/sveltos-demo/profiles
-# in the local registry, applied by the Kustomization platform-addons. Radar
-# reads "Managed by Flux Kustomization platform-addons" on each profile from
-# this Kustomization's inventory.
+# in the local registry, applied by the Kustomization platform-addons.
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository
 metadata:

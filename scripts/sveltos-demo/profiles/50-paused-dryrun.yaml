@@ -1,4 +1,3 @@
-# A paused profile and a DryRun profile: neither may read as delivered.
 apiVersion: v1
 kind: ConfigMap
 metadata:

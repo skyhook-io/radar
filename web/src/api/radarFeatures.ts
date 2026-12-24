@@ -99,6 +99,7 @@ export const RADAR_FEATURES = {
   sveltos: { label: 'Sveltos views', flag: 'sveltos', flagShippedWithEndpoint: true },
   gitopsWriteEvidence: { label: 'GitOps revert warnings', flag: 'gitopsWriteEvidence', flagShippedWithEndpoint: true },
   serviceEndpointSlices: { label: 'Service EndpointSlice inventories', flag: 'serviceEndpointSlices', flagShippedWithEndpoint: true },
+  gatewayRoutes: { label: 'Gateway listener route statuses', flag: 'gatewayRoutes', flagShippedWithEndpoint: true },
   trafficRecords: { label: 'Flow records for a graph selection', flag: 'trafficRecords', flagShippedWithEndpoint: true },
   kueuePendingPosition: { label: 'Kueue queue positions', flag: 'kueuePendingPosition', flagShippedWithEndpoint: true },
   kueueQueueWorkloads: { label: 'Workload lists on Kueue queues', flag: 'kueueQueueWorkloads', flagShippedWithEndpoint: true },
@@ -152,7 +153,11 @@ export const RADAR_FEATURES = {
   gpuWorkspace: { label: 'GPUs workspace', flag: 'gpuWorkspace', flagShippedWithEndpoint: true },
   gpuAdvisory: { label: 'GPU efficiency advisories', flag: 'gpuAdvisory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gpuAdvisoryFleet: { label: 'GPU fleet efficiency advisories', flag: 'gpuAdvisoryFleet', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  // An older Radar serves ?range= without saying which samples come from another compute metric.
+  gpuHistory: { label: 'GPU charts over time', flag: 'gpuHistory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gpuFleetTelemetry: { label: 'Live GPU utilization columns', flag: 'gpuFleetTelemetry', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  // Never blocks a control: an older Radar ignores ?sort=, so the UI sorts only a list that fits one page.
+  gpuTelemetrySort: { label: 'Sorting long GPU lists by live readings', flag: 'gpuTelemetrySort', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   servingMetrics: { label: 'LLM serving metrics', flag: 'servingMetrics', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
 } as const satisfies Record<string, RadarFeatureSpec>
 

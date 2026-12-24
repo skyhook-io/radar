@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Bootstrap a Sveltos management cluster and two managed clusters on kind,
 # with Flux on the management cluster applying the Sveltos ClusterProfiles.
-# This is the chain Radar's Sveltos integration shows:
 #   Flux Kustomization -> ClusterProfile -> ClusterSummary per cluster
 #   -> Helm release / objects on each managed cluster.
 #
@@ -17,7 +16,7 @@
 #   help      Show this message.
 #
 # Prerequisites: kind, kubectl, docker, flux CLI (pushes the profiles as an
-# OCI artifact). Read scripts/sveltos-demo/README.md first.
+# OCI artifact), curl and shasum. Read scripts/sveltos-demo/README.md first.
 
 set -euo pipefail
 
@@ -46,7 +45,7 @@ spoke_cluster() { echo "${PREFIX}-$1"; }
 kmgmt() { kubectl --context "kind-${MGMT}" "$@"; }
 
 require() {
-  for bin in kind kubectl docker flux shasum; do
+  for bin in kind kubectl docker curl flux shasum; do
     command -v "$bin" >/dev/null || fail "$bin not found on PATH"
   done
 }
@@ -61,13 +60,17 @@ create_cluster() {
   # user's own context so the demo never redirects their other work.
   local prev; prev="$(kubectl config current-context 2>/dev/null || true)"
   kind create cluster --name "$name" --wait 120s >/dev/null
-  [ -n "$prev" ] && kubectl config use-context "$prev" >/dev/null
+  if [ -n "$prev" ]; then
+    kubectl config use-context "$prev" >/dev/null
+  else
+    kubectl config unset current-context >/dev/null
+  fi
   ok "created cluster $name"
 }
 
 start_registry() {
   if [ "$(docker inspect -f '{{.State.Running}}' "$REGISTRY" 2>/dev/null)" != "true" ]; then
-    docker rm -f "$REGISTRY" >/dev/null 2>&1 || true
+    docker rm -f -v "$REGISTRY" >/dev/null 2>&1 || true
     docker run -d --restart=always --name "$REGISTRY" -p "127.0.0.1:${REGISTRY_PORT}:5000" registry:2 >/dev/null
   fi
   docker network connect kind "$REGISTRY" >/dev/null 2>&1 || true
@@ -94,8 +97,7 @@ install_flux() {
 # Registers a managed cluster the way `sveltosctl register cluster` does: a
 # kubeconfig Secret named <name>-sveltos-kubeconfig plus a SveltosCluster.
 # The kubeconfig uses the node's address on the kind docker network, which is
-# what management-cluster Pods can reach, and what each spoke publishes in
-# kube-public/cluster-info (the address a connected Radar reports to Hub).
+# what management-cluster Pods can reach.
 register_spoke() {
   local spoke="$1" version="$2"
   local cluster; cluster="$(spoke_cluster "$spoke")"
@@ -127,9 +129,11 @@ publish_profiles() {
   ok "pushed $rev"
   sed "s#radar-sveltos-registry#${REGISTRY}#" "${FIXTURES_DIR}/bootstrap/flux-source.yaml" | kmgmt apply -f - >/dev/null
   flux reconcile source oci sveltos-fixtures --context "kind-${MGMT}" -n flux-system >/dev/null 2>&1 || true
-  flux reconcile kustomization platform-addons --context "kind-${MGMT}" -n flux-system >/dev/null 2>&1 \
-    || warn "Flux Kustomization platform-addons did not report Ready yet; run 'status'"
-  ok "Flux Kustomization flux-system/platform-addons applied the profiles"
+  if flux reconcile kustomization platform-addons --context "kind-${MGMT}" -n flux-system >/dev/null 2>&1; then
+    ok "Flux Kustomization flux-system/platform-addons applied the profiles"
+  else
+    warn "Flux Kustomization platform-addons did not report Ready yet; run 'status'"
+  fi
 }
 
 wait_for_summaries() {
@@ -177,7 +181,7 @@ cmd_status() {
 cmd_down() {
   kind delete cluster --name "$MGMT" >/dev/null 2>&1 || true
   for s in "${SPOKES[@]}"; do kind delete cluster --name "$(spoke_cluster "$s")" >/dev/null 2>&1 || true; done
-  docker rm -f "$REGISTRY" >/dev/null 2>&1 || true
+  docker rm -f -v "$REGISTRY" >/dev/null 2>&1 || true
   ok "deleted ${MGMT}, the spokes and ${REGISTRY}"
 }
 
@@ -188,5 +192,5 @@ case "${1:-help}" in
   spoke-up) docker start "$(spoke_cluster spoke-b)-control-plane" >/dev/null; ok "spoke-b started" ;;
   status) cmd_status ;;
   down) cmd_down ;;
-  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

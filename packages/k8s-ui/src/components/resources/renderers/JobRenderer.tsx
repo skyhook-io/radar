@@ -115,6 +115,8 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
   const isSuspended = spec.suspend === true
   const pods = [
     (status.active || (!terminalCondition && !isSuspended)) && `${status.active || 0} active`,
+    status.ready != null && (status.active || status.ready) && `${status.ready} ready`,
+    status.terminating && `${status.terminating} terminating`,
     status.failed && `${status.failed} failed`,
   ].filter(Boolean).join(' · ')
   const failureRules = describePodFailureRules(spec)
@@ -156,6 +158,11 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
 
       <Section title="Configuration">
         <PropertyList>
+          {spec.completionMode === 'Indexed' && <Property label="Completion Mode" value={spec.completionMode} />}
+          {spec.podReplacementPolicy === 'Failed' && !spec.podFailurePolicy && (
+            <Property label="Pod Replacement Policy" value={spec.podReplacementPolicy} />
+          )}
+          {spec.managedBy && spec.managedBy !== 'kubernetes.io/job-controller' && <Property label="Managed By" value={spec.managedBy} />}
           <Property label="Parallelism" value={spec.parallelism ?? 1} />
           <Property label="Backoff Limit" value={formatJobRetryLimits(spec)} />
           {spec.activeDeadlineSeconds && <Property label="Deadline" value={`${spec.activeDeadlineSeconds}s`} />}

@@ -276,11 +276,20 @@ export function getExternalSecretLastSync(resource: any): string {
   return formatAge(refreshTime)
 }
 
+function mappingStore(resource: any, source: any): ReturnType<typeof getExternalSecretStore> | undefined {
+  const ref = source.sourceRef?.storeRef
+  if (!ref?.name) return
+  const store = getExternalSecretStore(resource)
+  const kind = ref.kind || 'SecretStore'
+  if (store.name !== ref.name || store.kind !== kind) return { kind, name: ref.name }
+}
+
 export function getExternalSecretDataMappings(resource: any): Array<{
   secretKey: string
   remoteKey: string
   remoteProperty?: string
   remoteVersion?: string
+  store?: ReturnType<typeof getExternalSecretStore>
 }> {
   const data = resource.spec?.data || []
   return data.map((d: any) => ({
@@ -288,21 +297,23 @@ export function getExternalSecretDataMappings(resource: any): Array<{
     remoteKey: d.remoteRef?.key || '',
     remoteProperty: d.remoteRef?.property,
     remoteVersion: d.remoteRef?.version,
+    store: mappingStore(resource, d),
   }))
 }
 
 export function getExternalSecretDataFromSources(resource: any): Array<{
   type: string
   details: string
+  store?: ReturnType<typeof getExternalSecretStore>
 }> {
   const dataFrom = resource.spec?.dataFrom || []
   return dataFrom.map((df: any) => {
     if (df.extract) {
-      return { type: 'extract', details: df.extract.key || '' }
+      return { type: 'extract', details: df.extract.key || '', store: mappingStore(resource, df) }
     }
     if (df.find) {
       const by = [df.find.name && 'name', df.find.tags && 'tags'].filter(Boolean).join(' and ')
-      return { type: 'find', details: by && `by ${by}` }
+      return { type: 'find', details: by && `by ${by}`, store: mappingStore(resource, df) }
     }
     const generator = df.sourceRef?.generatorRef
     if (generator) {

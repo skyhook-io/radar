@@ -38,7 +38,7 @@ import {
   pageRangeText,
   useRetriableLoadError,
 } from './shared'
-import { ComputeCell, MemoryCell, workloadTelemetryCell } from './telemetryCells'
+import { ComputeCell, MemoryCell, workloadTelemetryCell, useTelemetrySort, type TelemetrySort } from './telemetryCells'
 
 const PAGE_SIZE = 50
 
@@ -100,14 +100,21 @@ function GPUWorkloadsList({
     offset = 0
   }
 
+  const telemetry = useGPUFleetTelemetry(effectiveNamespaces)
+  const showTelemetry = telemetry.supported
+  const [picked, pickSort] = useState<TelemetrySort | null>(null)
   const query = useGPUWorkloads({
     namespaces: effectiveNamespaces,
     classId: classFilter || undefined,
     q: debouncedSearch.trim() || undefined,
+    sort: telemetry.sortsLists ? picked ?? undefined : undefined,
     limit: PAGE_SIZE,
     offset,
   })
-  const telemetry = useGPUFleetTelemetry(effectiveNamespaces)
+  const telemetrySort = useTelemetrySort(picked, telemetry, query, (sort) => {
+    pickSort(sort)
+    setOffset(0)
+  })
 
   const clearClassFilter = () => {
     const next = new URLSearchParams(params)
@@ -242,7 +249,6 @@ function GPUWorkloadsList({
     )
   }
 
-  const showTelemetry = telemetry.supported
   const columns: TableColumn<GPUWorkloadRow>[] = [
     {
       header: 'Workload',
@@ -341,11 +347,13 @@ function GPUWorkloadsList({
       ? [
           {
             header: 'Compute',
+            sort: telemetrySort.column('compute'),
             width: '11%',
             cell: (row: GPUWorkloadRow) => <ComputeCell cell={workloadTelemetryCell(row, telemetry)} />,
           },
           {
             header: 'GPU memory',
+            sort: telemetrySort.column('memory'),
             width: '14%',
             cell: (row: GPUWorkloadRow) => <MemoryCell cell={workloadTelemetryCell(row, telemetry)} />,
           },
@@ -453,6 +461,7 @@ function GPUWorkloadsList({
         {data && data.total > 0 && data.items.length > 0 && (
           <span className="ml-auto text-xs text-theme-text-tertiary">
             {pageRangeText({ offset: data.offset, count: data.items.length, total: data.total })}
+            {telemetrySort.unavailable && ' · not sorted, live readings are unavailable'}
           </span>
         )}
       </div>
@@ -471,7 +480,7 @@ function GPUWorkloadsList({
       ) : (
         <SectionTable
           columns={columns}
-          rows={data?.items ?? []}
+          rows={telemetrySort.order(data?.items ?? [], (row) => workloadTelemetryCell(row, telemetry))}
           rowKey={(r) => r.id}
           rowResource={(r) => ({
             kind: r.ref.kind,

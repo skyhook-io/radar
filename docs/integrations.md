@@ -592,7 +592,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
   <br><em>Gateway API in Topology View — GatewayClass → Gateway → HTTPRoute → Service traffic path</em>
 </p>
 
-**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions. A listener the controller reports as failing is named with its reason at the top of the page and on its card, and counted in the list, unless the report is about an earlier version of the Gateway. "ListenerSets" says which ListenerSets the Gateway allows and how many are attached; the API's default is none.
+**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions. A listener the controller reports as failing is named with its reason at the top of the page and on its card, and counted in the list, unless the report is about an earlier version of the Gateway. Each listener also lists direct routes bound to it with their controller status (accepted, rejected, unresolved references, pending, unknown, or no status) and reason; Gateway-wide or port-scoped aggregate routes and routes naming a missing listener appear in their own sections. "ListenerSets" says which ListenerSets the Gateway allows and how many are attached; the API's default is none.
 
 **ListenerSet Detail View:** Whether its Gateway accepted it and why not, the linked Gateway, and the same listener cards as a Gateway. A controller can report the set as Programmed while one of its listeners is dead, so failing listeners are counted from each listener's own conditions, on the page and in the list. A set no controller has reported on reads "Waiting for a Controller". After an edit, a report on the earlier version isn't used: the set reads "Pending", and its listeners don't count as failing, until the controller reports again. The page still shows the last report, marked as old. Route counts, and the number of attached ListenerSets on a Gateway, are always the last reported ones, also after an edit.
 
@@ -605,6 +605,8 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 **HTTPRoute Detail View:** Rules with path/header matching, backend references, filters, and weights. **Serves** names the hostnames the route actually answers when it sets none of its own or a wildcard: each route hostname intersected with the hostname of every listener it attaches to (skipping listeners that rejected it, failed, or don't admit its namespace). A name that a more specific listener on the same port takes is left out, or listed under "except" when it sits inside a served wildcard and nothing else serves it to the route; names admitted only through a namespace selector read "maybe". Each parent in Parent Status shows its own conditions with reason and message; there is no route-level Conditions section, since the conditions belong to each parent. Backend readiness is in the network trace.
 
 **GRPCRoute Detail View:** Service/method matching, backend references, and filters.
+
+**Issues:** A Gateway or GatewayClass that is not Accepted or Programmed, and each failing listener of a Gateway that is (Conflicted, not Accepted, not Programmed, or with unresolved references such as a missing certificate Secret). Listeners failing for the same reason share one issue that names them. A route a parent Gateway rejected is an issue on the route.
 
 ### Supported CRDs
 
@@ -1091,6 +1093,8 @@ are redacted in its column and drawer; the YAML view shows the object as stored,
 ### Sveltos
 
 See [Sveltos](sveltos.md) for supported resources, delivery and targeting evidence, access rules, and API routes.
+
+---
 
 ## Argo Rollouts
 

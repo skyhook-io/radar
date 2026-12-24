@@ -209,7 +209,7 @@ func (s *Server) forwardToVeleroStore(ctx context.Context, conn *k8s.Connection,
 		}
 		return nil, failed(err)
 	}
-	forward, err := conn.PortForwards().StartPod(ctx, portforward.OwnerVelero, target.namespace, target.name, pod, port)
+	forward, err := conn.PortForwards().StartPod(ctx, portforward.OwnerVelero, target.namespace, target.name, pod.Name, port)
 	if err != nil {
 		return nil, failed(err)
 	}

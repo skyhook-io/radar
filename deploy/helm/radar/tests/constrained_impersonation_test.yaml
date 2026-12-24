@@ -556,11 +556,11 @@ tests:
       - documentIndex: 5
         notMatchRegex:
           path: rules[-1:].apiGroups[*]
-          pattern: "^(metallb\\.io|api\\.kagent\\.dev|aquasecurity\\.github\\.io|clickhouse\\.altinity\\.com|generators\\.external-secrets\\.io|logging\\.banzaicloud\\.io)$"
+          pattern: "^(metallb\\.io|api\\.kagent\\.dev|aquasecurity\\.github\\.io|clickhouse\\.altinity\\.com|generators\\.external-secrets\\.io|logging\\.banzaicloud\\.io|config\\.projectsveltos\\.io|lib\\.projectsveltos\\.io)$"
       - documentIndex: 5
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
 
   - it: no role but secrets and helm names a kind that can hold credentials
     template: templates/clusterrole-impersonation.yaml
@@ -570,31 +570,31 @@ tests:
       - documentIndex: 0
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 2
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 4
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 5
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 6
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 9
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
       - documentIndex: 10
         notMatchRegex:
           path: rules[*].resources[*]
-          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs)$"
+          pattern: "^(bgppeers|remotemcpservers|modelconfigs|harnesses|sandboxtemplates|exposedsecretreports|clusterexposedsecretreports|clickhouseinstallations|clickhouseinstallationtemplates|clickhouseoperatorconfigurations|fakes|generatorstates|clustergenerators|webhooks|outputs|clusteroutputs|syslogngoutputs|syslogngclusteroutputs|clusterreports|clusterconfigurations|configurationbundles|healthcheckreports|eventreports)$"
 
   - it: with edit alone, a namespace is bound to no role that reads BGPPeers or kagent ModelConfigs
     template: templates/clusterrole-impersonation.yaml

@@ -1,11 +1,16 @@
-import { Tooltip } from '@skyhook-io/k8s-ui'
+import { useEffect, useRef } from 'react'
+import type { UseQueryResult } from '@tanstack/react-query'
+import { Tooltip, naturalSort, type SortDir } from '@skyhook-io/k8s-ui'
 import { formatMemoryBytes } from '@skyhook-io/k8s-ui/utils/format'
 import type {
   GPUDeviceRow,
+  GPUDevicesResponse,
   GPUFleetTelemetryResponse,
   GPUMeasurementUnit,
   GPUReadingSummary,
   GPUWorkloadRow,
+  GPUWorkloadsResponse,
+  useGPUFleetTelemetry,
 } from '../../api/gpus'
 import { Sub } from '../workspace/layout'
 
@@ -138,6 +143,85 @@ export function workloadTelemetryCell(row: GPUWorkloadRow, input: FleetTelemetry
     return { state: 'shared', device: entry.sharedDevices, silentPods: silentPods(entry) }
   }
   return missing('No reading', "DCGM Exporter attributes no GPU reading to this workload's Pods.")
+}
+
+export type TelemetrySortKey = 'compute' | 'memory'
+export interface TelemetrySort {
+  key: TelemetrySortKey
+  dir: SortDir
+}
+
+/**
+ * The number a cell shows, or undefined where it shows none. Radar sorts whole
+ * lists by the same rule (gpus_sort.go); both run testdata/gpu_cell_values.json.
+ */
+export function telemetryValue(cell: TelemetryCell, key: TelemetrySortKey): number | undefined {
+  if (cell.state !== 'reading') return undefined
+  const { computeMeanPercent, fbUsedBytes, fbTotalBytes } = cell.summary
+  if (key === 'compute') return computeMeanPercent ?? undefined
+  return fbTotalBytes == null ? undefined : fbUsedBytes ?? undefined
+}
+
+/** Rows without a number go last in both directions; ties keep the order given. */
+export function sortByTelemetry<T>(rows: T[], sort: TelemetrySort | null, cellOf: (row: T) => TelemetryCell): T[] {
+  if (!sort) return rows
+  const valued = rows.map((row) => ({ row, value: telemetryValue(cellOf(row), sort.key) }))
+  const measured = valued.filter((v): v is { row: T; value: number } => v.value !== undefined)
+  const rest = valued.filter((v) => v.value === undefined)
+  return [...naturalSort(measured, (v) => v.value, sort.dir), ...rest].map((v) => v.row)
+}
+
+/**
+ * The Compute / GPU memory sort of one list. A Radar that sorts lists orders
+ * every matching row and says so in the answer; an older one leaves it to the
+ * browser, which only offers it while the whole list is on the page.
+ */
+export function useTelemetrySort(
+  picked: TelemetrySort | null,
+  telemetry: Pick<ReturnType<typeof useGPUFleetTelemetry>, 'supported' | 'sortsLists' | 'data' | 'isPending' | 'refetch'>,
+  list: Pick<UseQueryResult<GPUDevicesResponse | GPUWorkloadsResponse>, 'data' | 'isPlaceholderData' | 'refetch'>,
+  onPick: (sort: TelemetrySort | null) => void,
+) {
+  const { data } = list
+  const { sortsLists } = telemetry
+  const readAt = telemetry.data?.evaluatedAt
+  const sortedAt = data?.sort?.evaluatedAt
+
+  // The two answers refresh apart. When they come from different fleet reads,
+  // the older one is read again, once per read, so the order matches the cells.
+  const alignedTo = useRef(0)
+  const refetch = useRef({ telemetry: telemetry.refetch, list: list.refetch })
+  useEffect(() => {
+    refetch.current = { telemetry: telemetry.refetch, list: list.refetch }
+  })
+  useEffect(() => {
+    if (!readAt || !sortedAt || readAt === sortedAt) return
+    const newest = Math.max(readAt, sortedAt)
+    if (newest <= alignedTo.current) return
+    alignedTo.current = newest
+    void (readAt < sortedAt ? refetch.current.telemetry() : refetch.current.list())
+  }, [readAt, sortedAt])
+
+  const offered = telemetry.supported && (sortsLists || (data !== undefined && data.total <= data.items.length))
+  const applied: TelemetrySort | null = !offered
+    ? null
+    : sortsLists
+      ? data?.sort ?? null
+      : telemetry.data?.status === 'available' ? picked : null
+  const column = (key: TelemetrySortKey) =>
+    offered
+      ? {
+          direction: applied?.key === key ? applied.dir : null,
+          onSort: () => onPick(picked?.key !== key ? { key, dir: 'desc' } : picked.dir === 'desc' ? { key, dir: 'asc' } : null),
+        }
+      : undefined
+  return {
+    applied,
+    /** A sort was picked, but there are no readings to sort by. */
+    unavailable: offered && picked !== null && applied === null && !list.isPlaceholderData && !telemetry.isPending,
+    column,
+    order: <T,>(rows: T[], cellOf: (row: T) => TelemetryCell) => (sortsLists ? rows : sortByTelemetry(rows, applied, cellOf)),
+  }
 }
 
 // Resource keys ("nvidia.com/gpu") and DRA drivers ("dra:gpu.nvidia.com") name the vendor by domain.

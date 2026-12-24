@@ -15,6 +15,8 @@ import (
 	"github.com/skyhook-io/radar/internal/issues"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
@@ -137,6 +139,11 @@ func (s *Server) loadGPUAttentionIssues(
 		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" {
 			category = gpus.AttentionDevice
 		}
+		acceleratorNodeFault := false
+		if iss.Category == issuesapi.CategoryNodeFault {
+			known, ok := health.KnownNodeFaultCondition(corev1.NodeConditionType(iss.Reason))
+			acceleratorNodeFault = ok && known.Accelerator
+		}
 		itemID := iss.ID
 		var groupKey, ownerKind, ownerGroup, ownerNamespace, ownerName string
 		var issueTarget *gpus.AttentionTarget
@@ -213,6 +220,9 @@ func (s *Server) loadGPUAttentionIssues(
 			OwnerNamespace: ownerNamespace,
 			OwnerName:      ownerName,
 			IssueTarget:    issueTarget,
+
+			AcceleratorNodeFault: acceleratorNodeFault,
+			UnhealthyDevice:      iss.Category == issuesapi.CategoryDeviceUnhealthy,
 		})
 	}
 	return out, true

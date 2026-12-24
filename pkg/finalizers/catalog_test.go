@@ -15,6 +15,10 @@ func TestOwnerMatchesWorkload(t *testing.T) {
 	argo.SetAPIVersion("argoproj.io/v1alpha1")
 	kustomization := &unstructured.Unstructured{}
 	kustomization.SetAPIVersion("kustomize.toolkit.fluxcd.io/v1")
+	config := &unstructured.Unstructured{}
+	config.SetAPIVersion("config.projectsveltos.io/v1beta1")
+	lib := &unstructured.Unstructured{}
+	lib.SetAPIVersion("lib.projectsveltos.io/v1beta1")
 	renamed := map[string]string{"app.kubernetes.io/name": "vmop"}
 	containers := func(image string, args ...string) corev1.PodTemplateSpec {
 		return corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: renamed}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "operator", Image: image, Args: args}}}}
@@ -37,6 +41,10 @@ func TestOwnerMatchesWorkload(t *testing.T) {
 		{name: "renamed install of another image", finalizer: "apps.victoriametrics.com/finalizer", root: vm, workload: "vmop", labels: renamed, template: containers("victoriametrics/vmagent:v1.100.0")},
 		{name: "flux controller by ghcr image", finalizer: "finalizers.kustomize.toolkit.fluxcd.io", root: kustomization, workload: "kc", template: containers("ghcr.io/fluxcd/kustomize-controller:v1.4.0"), want: true},
 		{name: "flux controller image of a sibling", finalizer: "finalizers.kustomize.toolkit.fluxcd.io", root: kustomization, workload: "hc", template: containers("ghcr.io/fluxcd/helm-controller:v1.1.0")},
+		{name: "Sveltos addon label", finalizer: "profilefinalizer.projectsveltos.io", root: config, workload: "custom", labels: map[string]string{"control-plane": "addon-controller"}, want: true},
+		{name: "Sveltos addon image", finalizer: "profilefinalizer.projectsveltos.io", root: config, workload: "custom", template: containers("projectsveltos/addon-controller:v1.18.0"), want: true},
+		{name: "Sveltos cluster manager image", finalizer: "sveltoscluster.finalizer.projectsveltos.io", root: lib, workload: "custom", template: containers("projectsveltos/sveltoscluster-manager:v1.18.0"), want: true},
+		{name: "Sveltos sibling image", finalizer: "sveltoscluster.finalizer.projectsveltos.io", root: lib, workload: "custom", template: containers("projectsveltos/addon-controller:v1.18.0")},
 		{name: "argo cd application controller by image and binary", finalizer: "resources-finalizer.argocd.argoproj.io", root: argo, workload: "ctrl", template: containers("quay.io/argoproj/argocd:v2.13.0", "/usr/local/bin/argocd-application-controller", "--metrics-port=8082"), want: true},
 		{name: "argo cd server shares the image", finalizer: "resources-finalizer.argocd.argoproj.io", root: argo, workload: "web", template: containers("quay.io/argoproj/argocd:v2.13.0", "/usr/local/bin/argocd-server")},
 	} {
@@ -215,6 +223,12 @@ func TestResolveOwner(t *testing.T) {
 		{"flux specific kustomize", "finalizers.kustomize.toolkit.fluxcd.io", mkObj(""), "kustomize-controller"},
 		{"flux specific helm", "finalizers.helm.toolkit.fluxcd.io", mkObj(""), "helm-controller"},
 		{"flux specific source", "finalizers.source.toolkit.fluxcd.io", mkObj(""), "source-controller"},
+		{"Sveltos summary", "clustersummaryfinalizer.projectsveltos.io", mkObj("config.projectsveltos.io/v1beta1"), "addon-controller"},
+		{"Sveltos cluster profile", "clusterprofilefinalizer.projectsveltos.io", mkObj("config.projectsveltos.io/v1beta1"), "addon-controller"},
+		{"Sveltos profile", "profilefinalizer.projectsveltos.io", mkObj("config.projectsveltos.io/v1beta1"), "addon-controller"},
+		{"Sveltos cluster", "sveltoscluster.finalizer.projectsveltos.io", mkObj("lib.projectsveltos.io/v1beta1"), "sc-manager"},
+		{"Sveltos wrong group", "profilefinalizer.projectsveltos.io", mkObj("lib.projectsveltos.io/v1beta1"), ""},
+		{"Sveltos missing root", "sveltoscluster.finalizer.projectsveltos.io", nil, ""},
 		{"unknown finalizer returns nil", "example.com/cleanup", mkObj(""), ""},
 		{"unknown apiVersion for generic flux returns nil", "finalizers.fluxcd.io", mkObj("custom.example.com/v1"), ""},
 	}

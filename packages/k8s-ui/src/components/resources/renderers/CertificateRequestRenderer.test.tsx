@@ -107,3 +107,15 @@ describe('Certificate readiness', () => {
     expect(html).not.toContain('Certificate is being issued')
   })
 })
+
+it.each([
+  ['a Certificate, whose Issue carries the reason', [{ kind: 'Certificate', name: 'web' }], false],
+  ['no Certificate', undefined, true],
+])('shows a denial beside Issues of a request with %s', (_, ownerReferences, shown) => {
+  const denied = { type: 'Denied', status: 'True', reason: 'Policy', message: 'wildcards are not allowed' }
+  const page = <CertificateRequestRenderer data={{ ...request(), metadata: { name: 'web-1', ownerReferences }, status: { conditions: [denied] } }} />
+  expect(renderToString(page)).toContain('Certificate request was denied')
+  const withIssue = renderToString(<OperationalIssuesShownContext.Provider value={true}>{page}</OperationalIssuesShownContext.Provider>)
+  expect(withIssue.includes('Certificate request was denied')).toBe(shown)
+  expect(withIssue).toContain(denied.message)
+})

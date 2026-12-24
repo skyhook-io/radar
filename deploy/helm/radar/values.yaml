@@ -263,7 +263,6 @@ rbac:
     inferenceGateway: true  # inference.networking.k8s.io, inference.networking.x-k8s.io, llm-d.ai, kubeai.org, agentgateway.dev (AgentgatewayBackend/AgentgatewayPolicy/AgentgatewayParameters only when Secrets are granted)
     externalDns: true       # externaldns.k8s.io
     externalSecrets: true   # external-secrets.io, generators.external-secrets.io (generators; Fakes, GeneratorStates, ClusterGenerators and Webhooks only when Secrets are granted, as they can hold literal or generated secret values)
-    sveltos: true           # Sveltos profiles, delivery summaries and cluster registrations
     flux: true              # *.toolkit.fluxcd.io, source.extensions.fluxcd.io
     fluxOperator: true      # fluxcd.controlplane.io (FluxInstance, FluxReport, ResourceSet, ResourceSetInputProvider)
     gatekeeper: true        # *.gatekeeper.sh (OPA Gatekeeper ConstraintTemplates, constraints, mutators, expansion templates, providers, config and status)
@@ -310,6 +309,7 @@ rbac:
     sealedSecrets: true     # bitnami.com
     secretsStoreCsi: true   # secrets-store.csi.x-k8s.io (Secrets Store CSI Driver: SecretProviderClasses, SecretProviderClassPodStatuses)
     strimzi: true           # strimzi.io, kafka.strimzi.io, core.strimzi.io (StrimziPodSet only)
+    sveltos: true           # config.projectsveltos.io, lib.projectsveltos.io
     tekton: true            # tekton.dev
     traefik: true           # traefik.io, traefik.containo.us
     trivy: true             # aquasecurity.github.io

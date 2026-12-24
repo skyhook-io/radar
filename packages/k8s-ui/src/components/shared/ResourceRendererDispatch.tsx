@@ -582,6 +582,7 @@ export interface RendererOverrides {
   // when Prometheus is scraping kubelet endpoints.
   // HTTPRoute: host reads the parent Gateways so hostnames open with the
   // scheme their listeners serve.
+  GatewayRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void }>
   HTTPRouteRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void }>
   // VPA: host reads the target workload so recommendations sit beside its
   // declared requests.
@@ -1126,6 +1127,7 @@ export function ResourceRendererDispatch({
   const CRDComp = rendererOverrides?.CustomResourceDefinitionRenderer ?? CustomResourceDefinitionRenderer
   const HPAComp = rendererOverrides?.HPARenderer ?? HPARenderer
   const PVCComp = rendererOverrides?.PVCRenderer ?? PVCRenderer
+  const GatewayComp = rendererOverrides?.GatewayRenderer ?? GatewayRenderer
   const HTTPRouteComp = rendererOverrides?.HTTPRouteRenderer ?? HTTPRouteRenderer
   const VPAComp = rendererOverrides?.VPARenderer ?? VPARenderer
   const RolloutComp = rendererOverrides?.RolloutRenderer ?? RolloutRenderer
@@ -1297,7 +1299,7 @@ export function ResourceRendererDispatch({
         {kind === 'issuers' && <IssuerRenderer data={data} />}
         {kind === 'orders' && <OrderRenderer data={data} />}
         {kind === 'challenges' && <ChallengeRenderer data={data} />}
-        {kind === 'gateways' && groupGatedMatched && (isApiGroup(data.apiVersion, 'networking.istio.io') ? <IstioGatewayRenderer data={data} /> : <GatewayRenderer data={data} onNavigate={onNavigate} />)}
+        {kind === 'gateways' && groupGatedMatched && (isApiGroup(data.apiVersion, 'networking.istio.io') ? <IstioGatewayRenderer data={data} /> : <GatewayComp data={data} onNavigate={onNavigate} />)}
         {kind === 'gatewayclasses' && <GatewayClassRenderer data={data} />}
         {kind === 'httproutes' && groupGatedMatched && <HTTPRouteComp data={data} onNavigate={onNavigate} />}
         {kind === 'grpcroutes' && groupGatedMatched && <GRPCRouteRenderer data={data} onNavigate={onNavigate} />}
@@ -1338,7 +1340,7 @@ export function ResourceRendererDispatch({
         {kind === 'nodeclaims' && <KarpenterNodeClaimRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'ec2nodeclasses' && <KarpenterEC2NodeClassRenderer data={data} />}
         {kind === 'scaledobjects' && <KedaScaledObjectRenderer data={data} onNavigate={onNavigate} />}
-        {kind === 'scaledjobs' && <KedaScaledJobRenderer data={data} />}
+        {kind === 'scaledjobs' && <KedaScaledJobRenderer data={data} onNavigate={onNavigate} />}
         {(kind === 'triggerauthentications' || kind === 'clustertriggerauthentications') && <KedaTriggerAuthRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'vulnerabilityreports' && <VulnerabilityReportRenderer data={data} />}
         {kind === 'configauditreports' && <ConfigAuditReportRenderer data={data} />}

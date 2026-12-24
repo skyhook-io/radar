@@ -317,6 +317,7 @@ export interface FeatureCapabilities {
   gitopsWriteEvidence?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
+  gatewayRoutes?: boolean // GET /api/gateways/{namespace}/{name}/routes
   trafficRecords?: boolean
   argoRollbackSync?: boolean
   argoSyncInheritance?: boolean
@@ -354,7 +355,9 @@ export interface FeatureCapabilities {
   gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
   gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory
   gpuAdvisoryFleet?: boolean // GET /api/gpus/advisories
+  gpuHistory?: boolean // ?range= on the GPU telemetry routes, for charts over time
   gpuFleetTelemetry?: boolean // GET /api/gpus/telemetry
+  gpuTelemetrySort?: boolean // ?sort=compute|memory on GET /api/gpus/{devices,workloads}
   servingMetrics?: boolean // GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}
 }
 
@@ -576,6 +579,7 @@ export interface FieldChange {
 export interface OwnerInfo {
   kind: string
   name: string
+  apiVersion?: string
 }
 
 // Event source types for the new timeline API
@@ -1193,6 +1197,31 @@ export interface SecretValuesWithheld {
   error_code: string
   error: string
   ceiling?: CeilingNeed
+}
+
+export type GatewayRouteState = 'accepted' | 'rejected' | 'unresolved' | 'unknown' | 'pending' | 'unreported'
+
+export interface GatewayRouteVerdict {
+  route: ResourceRef
+  listener?: string
+  port?: number
+  state: GatewayRouteState
+  reason?: string
+  message?: string
+}
+
+export interface GatewayRoutesCoverage {
+  restricted?: boolean
+  permissionCheckFailed?: boolean
+  unsyncedKinds?: string[]
+  unavailableKinds?: string[]
+}
+
+export interface GatewayRoutesSummary {
+  routes: GatewayRouteVerdict[]
+  total: number
+  truncated?: boolean
+  coverage?: GatewayRoutesCoverage
 }
 
 // API Resource (from discovery endpoint)

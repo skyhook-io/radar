@@ -16,8 +16,9 @@ import (
 // MetalLB BGPPeers can hold session passwords, some kagent kinds can hold
 // literal request headers or runtime environment credentials, some External
 // Secrets generator, Logging operator output and ClickHouse kinds can hold
-// literal secret values, and Kueue Workloads match the queue views' exact
-// per-namespace RBAC gate.
+// literal secret values. Sveltos reports and bundles can include Secret data,
+// and ClusterConfigurations list other teams' deployments. Kueue Workloads
+// match the queue views' exact per-namespace RBAC gate.
 func RequiresExactNamespaceAccess(gvr schema.GroupVersionResource) bool {
 	return topology.ExactAccessCRD(gvr) ||
 		gvr.Group == "" && (gvr.Resource == "secrets" || gvr.Resource == "limitranges") ||

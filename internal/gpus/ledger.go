@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/health"
 )
 
 func isTerminalPod(pod *corev1.Pod) bool {
@@ -49,6 +50,14 @@ func isNodeReady(node *corev1.Node) *bool {
 		}
 	}
 	return nil
+}
+
+func nodePending(node *corev1.Node) *NodePending {
+	lifecycle := health.NodeLifecycle(node, time.Now())
+	if lifecycle.Pending == "" {
+		return nil
+	}
+	return &NodePending{Label: lifecycle.Label, Level: lifecycle.Level}
 }
 
 type workspaceClassAgg struct {
@@ -143,6 +152,7 @@ type workspaceBuilder struct {
 	podsByNodeKey                   map[nodeKeyPair]int64
 	gpuPodKeys                      map[string]bool
 	gpuPodClasses                   map[string]map[string]struct{}
+	gpuPodNode                      map[string]string
 	attentionGPUNodeNames           map[string]bool
 	gpuPodPending                   map[string]podPendingMeta
 	pendingGPUPodCount              int64
@@ -194,6 +204,7 @@ func newWorkspaceBuilder(in WorkspaceInput) *workspaceBuilder {
 		podsByNodeKey:         map[nodeKeyPair]int64{},
 		gpuPodKeys:            map[string]bool{},
 		gpuPodClasses:         map[string]map[string]struct{}{},
+		gpuPodNode:            map[string]string{},
 		attentionGPUNodeNames: map[string]bool{},
 		gpuPodPending:         map[string]podPendingMeta{},
 		pendingReqsByKey:      map[string]int64{},
@@ -630,6 +641,7 @@ func (b *workspaceBuilder) ingestPods() {
 			b.gpuPodKeys[podSubject] = true
 			if pod.Spec.NodeName != "" {
 				b.attentionGPUNodeNames[pod.Spec.NodeName] = true
+				b.gpuPodNode[podSubject] = pod.Spec.NodeName
 			}
 			for claimKey := range draClaimKeys {
 				for _, cid := range b.model.ClaimClassesByKey[claimKey] {
@@ -1051,11 +1063,13 @@ func (b *workspaceBuilder) buildDevices() {
 			var ready *bool
 			var unsched *bool
 			var nodeUID string
+			var pending *NodePending
 			if node != nil {
 				ready = isNodeReady(node)
 				u := node.Spec.Unschedulable
 				unsched = &u
 				nodeUID = string(node.UID)
+				pending = nodePending(node)
 			}
 			issues := b.nodeIssues[nodeName]
 			if issues == nil {
@@ -1111,6 +1125,7 @@ func (b *workspaceBuilder) buildDevices() {
 					Pods:           pCount,
 					NodeReady:      ready,
 					Unschedulable:  unsched,
+					NodePending:    pending,
 					Issues:         issues,
 				})
 			}
@@ -1161,12 +1176,14 @@ func (b *workspaceBuilder) buildDevices() {
 		var ready *bool
 		var unsched *bool
 		var nodeUID string
+		var pending *NodePending
 		if node != nil {
 			ready = isNodeReady(node)
 			u := node.Spec.Unschedulable
 			unsched = &u
 			if b.nodesReadable {
 				nodeUID = string(node.UID)
+				pending = nodePending(node)
 			}
 		}
 		issues := b.nodeIssues[nodeName]
@@ -1223,6 +1240,7 @@ func (b *workspaceBuilder) buildDevices() {
 			Pods:           accelerators.UnknownCount(),
 			NodeReady:      ready,
 			Unschedulable:  unsched,
+			NodePending:    pending,
 			Issues:         issues,
 		})
 	}

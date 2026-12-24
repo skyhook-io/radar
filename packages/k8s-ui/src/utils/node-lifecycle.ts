@@ -5,6 +5,8 @@ const REMOVAL_ACTORS: Record<string, string> = {
   'karpenter.sh/disrupted': 'Karpenter',
 }
 
+const HYPERPOD_HEALTH_LABEL = 'sagemaker.amazonaws.com/node-health-status'
+
 const NETWORK_UNAVAILABLE_GRACE_MS = 2 * 60_000
 
 export const NODE_REMOVAL_WARNING_MS = 10 * 60_000
@@ -15,6 +17,12 @@ export interface NodeLifecycleState {
   level: HealthLevel
   removing: boolean
   actor?: string
+  /**
+   * The node waits for its repair system to act. When that starts, and whether
+   * it drains the node first, is not known, so cordon and drain stay available
+   * even when `removing` is set.
+   */
+  pending?: 'replacement' | 'reboot'
   startedAt?: number
   readinessFailed: boolean
   delayed: boolean
@@ -46,12 +54,23 @@ export function getNodeLifecycle(node: any, now = Date.now()): NodeLifecycleStat
       if (markerTime !== undefined && (startedAt === undefined || markerTime < startedAt)) startedAt = markerTime
     }
   }
+  let pending: NodeLifecycleState['pending']
+  if (!removing) {
+    const health = node?.metadata?.labels?.[HYPERPOD_HEALTH_LABEL]
+    if (health === 'UnschedulablePendingReplacement') pending = 'replacement'
+    else if (health === 'UnschedulablePendingReboot') pending = 'reboot'
+    if (pending) actor = 'HyperPod'
+    removing = pending === 'replacement'
+  }
   const readyTime = Date.parse(ready?.lastTransitionTime)
   const readinessFailed = Boolean(ready && ready.status !== 'True' && !(removing && startedAt !== undefined && Number.isFinite(readyTime) && readyTime >= startedAt && readyTime <= now))
   const delayed = removing && startedAt !== undefined && now - startedAt >= NODE_REMOVAL_WARNING_MS
   let label = 'Unknown'
   let level: HealthLevel = 'unknown'
-  if (removing) {
+  if (pending) {
+    label = `Pending ${pending} (${actor})`
+    level = readinessFailed ? 'unhealthy' : 'degraded'
+  } else if (removing) {
     label = actor ? `Removing (${actor})` : 'Removing'
     level = readinessFailed || (delayed && now - startedAt! >= NODE_REMOVAL_CRITICAL_MS) ? 'unhealthy' : delayed ? 'degraded' : 'neutral'
   } else if (readinessFailed) {
@@ -62,7 +81,7 @@ export function getNodeLifecycle(node: any, now = Date.now()): NodeLifecycleStat
     level = node?.spec?.unschedulable ? 'degraded' : candidate ? 'neutral' : 'healthy'
   }
   const problems: string[] = []
-  if (removing && readinessFailed) label += ' · NotReady'
+  if ((removing || pending) && readinessFailed) label += ' · NotReady'
   const problemLabels: Record<string, string> = { MemoryPressure: 'Memory pressure', DiskPressure: 'Disk pressure', PIDPressure: 'PID pressure', NetworkUnavailable: 'Network unavailable' }
   for (const condition of node?.status?.conditions ?? []) {
     if (condition.status !== 'True' || !problemLabels[condition.type]) continue
@@ -73,5 +92,5 @@ export function getNodeLifecycle(node: any, now = Date.now()): NodeLifecycleStat
     if (condition.type !== 'NetworkUnavailable') level = 'unhealthy'
     else if (level !== 'unhealthy') level = 'degraded'
   }
-  return { label, level, removing, actor, startedAt, readinessFailed, delayed, problems }
+  return { label, level, removing, actor, pending, startedAt, readinessFailed, delayed, problems }
 }

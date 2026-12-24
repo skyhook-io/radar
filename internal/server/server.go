@@ -891,6 +891,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/pods/{namespace}/{name}/environment/reveal", resourceactions.ActionPodRevealEnvironment, s.handleRevealPodEnvironment)
 
 			r.Get("/services/{namespace}/{name}/endpointslices", s.handleServiceEndpointSlices)
+			r.Get("/gateways/{namespace}/{name}/routes", s.handleGatewayRoutes)
 
 			// Pod debug (ephemeral container)
 			r.Get("/pods/{namespace}/{name}/debug-access", s.bindWrite(s.handlePodDebugAccess))
@@ -1750,6 +1751,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		VeleroRunArtifacts:           true,
 		VeleroLogDownload:            true,
 		ServiceEndpointSlices:        true,
+		GatewayRoutes:                true,
 		TrafficRecords:               true,
 		GitOpsWriteEvidence:          true,
 		GitOpsActionCapabilities:     true,
@@ -1795,7 +1797,9 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
 		GPUAdvisoryFleet:             true,
+		GPUHistory:                   true,
 		GPUFleetTelemetry:            true,
+		GPUTelemetrySort:             true,
 		ServingMetrics:               true,
 	}
 }

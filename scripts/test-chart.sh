@@ -643,8 +643,8 @@ uncovered_grants() {
 # that maps the raw value to what Radar makes of it.
 # Following the advice must neither take a permission away from Radar nor,
 # unless WIDENS is set because the message names the access it adds, give it
-# one. DROPS is a regex of permissions Radar has no use for in the new
-# setting, which the advice may remove.
+# one. DROPS is a regex of permissions the new setting removes on purpose or
+# Radar has no use for in it.
 check_advice() {
   local label="$1" flag="$2" env="$3" base="$4" over="$5" fix="$6" read="${7:-}" widens="${8:-}" drops="${9:-}"
   local before after out added removed
@@ -718,7 +718,7 @@ rbac:
 EOF
 check_advice "sign-in turned on through the flag, Secrets kept off" auth-mode "" \
   "-f $ADVICE_DIR/proxy-rules.yaml" "--set extraArgs={--auth-mode=proxy}" \
-  "-f $ADVICE_DIR/proxy-certs.yaml --set auth.mode=proxy --set rbac.secretAccess=manual" =none widens
+  "-f $ADVICE_DIR/proxy-certs.yaml --set auth.mode=proxy --set rbac.secretAccess=manual" =none widens ' clusterreports '
 check_advice "sign-in turned on through the flag" auth-mode "" \
   "" "--set extraArgs={--auth-mode=proxy}" "--set auth.mode=proxy" =none widens
 check_advice "user-token undone through the flag" auth-k8s-credentials RADAR_AUTH_K8S_CREDENTIALS \

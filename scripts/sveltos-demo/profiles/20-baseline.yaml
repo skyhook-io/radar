@@ -1,5 +1,5 @@
 # Raw YAML delivered from a ConfigMap. The objects it creates on each spoke
-# carry projectsveltos.io/owner-kind|owner-name annotations (slice 3).
+# carry projectsveltos.io/owner-kind|owner-name annotations.
 apiVersion: v1
 kind: Namespace
 metadata:

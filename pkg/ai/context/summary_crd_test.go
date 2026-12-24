@@ -6,6 +6,32 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+func TestUnknownConditionSummaries(t *testing.T) {
+	for _, typ := range []string{"Ready", "Available", "Synced", "Valid", "Established"} {
+		obj := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"conditions": []any{
+			map[string]any{"type": typ, "status": "Unknown", "reason": "Checking"},
+		}}}}
+		want := typ + "=Unknown (Checking)"
+		switch typ {
+		case "Established":
+			if got := summarizeCustomResourceDefinition(obj); got.Status != want || got.Issue != "" {
+				t.Errorf("CRD: %+v", got)
+			}
+		case "Valid":
+			if got := summarizeContourHTTPProxy(obj); got.Status != want || got.Issue != "" {
+				t.Errorf("HTTPProxy: %+v", got)
+			}
+		default:
+			if got := extractReadyCondition(obj); got != want {
+				t.Errorf("%s: got %q", typ, got)
+			}
+			if typ != "Synced" && extractCAPICondition(obj) != want {
+				t.Errorf("CAPI %s: got %q", typ, extractCAPICondition(obj))
+			}
+		}
+	}
+}
+
 func TestSummary_GenericCRD_ConditionPriority(t *testing.T) {
 	tests := []struct {
 		name       string

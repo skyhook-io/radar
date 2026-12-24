@@ -604,3 +604,27 @@ func TestCertificateRenewalFailureNamesTheCause(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestDeniedCertificateRequestPageIssues(t *testing.T) {
+	c := newCertChain("False", time.Hour)
+	denied := certCondition{typ: "Denied", status: "True", reason: "Policy", message: "wildcards are not allowed"}
+	c.request("web-1", "1", nil, denied)
+	c.requests = append(c.requests,
+		certObject(requestGVR, "CertificateRequest", "manual", "manual-uid", nil, issuerSpec("Issuer"), nil, denied),
+		certObject(requestGVR, "CertificateRequest", "rejected", "rejected-uid", nil, issuerSpec("Issuer"), nil, denied,
+			certCondition{typ: "Ready", status: "False", reason: "Denied", message: "Request denied"}),
+	)
+	f := certFilters()
+	page := func(name string) []Issue {
+		return RelatedIssues(c.provider(), RelatedIssueOptions{Namespaces: f.Namespaces, CanReadEvidence: f.CanReadEvidence, CanReadRelated: func(Ref) bool { return true }}, "cert-manager.io", "CertificateRequest", "shop", name)
+	}
+	if got := page("web-1"); len(got) != 1 || got[0].Kind != "Certificate" || !strings.Contains(got[0].Message, denied.message) {
+		t.Fatalf("owned request: %+v", got)
+	}
+	if got := page("manual"); len(got) != 0 {
+		t.Fatalf("standalone Denied without Ready=False: %+v", got)
+	}
+	if got := page("rejected"); len(got) != 1 || got[0].Reason != "Ready: Denied" || got[0].Message != "Request denied" {
+		t.Fatalf("standalone Ready=False: %+v", got)
+	}
+}

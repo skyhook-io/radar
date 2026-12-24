@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
@@ -149,6 +150,29 @@ type AttentionItem struct {
 	RequestedByKey      []PendingResourceRequest `json:"requestedByKey,omitempty"`
 	WaitingSince        *time.Time               `json:"waitingSince,omitempty"`
 	IssueTarget         *AttentionTarget         `json:"issueTarget,omitempty"`
+	// MoreFaults and AffectedPods are set only on a Node's accelerator fault
+	// row: its other accelerator faults, and the caller-visible Pods on the
+	// Node whose kubelet reports an unhealthy device. Sharing the Node is all
+	// that links them; the device may differ from the faulted one.
+	MoreFaults   []AttentionFault       `json:"moreFaults,omitempty"`
+	AffectedPods []AttentionAffectedPod `json:"affectedPods,omitempty"`
+}
+
+// AttentionFault is a further fault folded into its Node's attention row.
+type AttentionFault struct {
+	ID       string             `json:"id"`
+	Severity issuesapi.Severity `json:"severity"`
+	Reason   string             `json:"reason"`
+	Title    string             `json:"title"`
+}
+
+// AttentionAffectedPod is a Pod whose device issue is folded into its Node's
+// attention row. Workload is its caller-authorized controller root, if any.
+type AttentionAffectedPod struct {
+	Namespace string           `json:"namespace"`
+	Name      string           `json:"name"`
+	Message   string           `json:"message,omitempty"`
+	Workload  *AttentionTarget `json:"workload,omitempty"`
 }
 
 // AttentionInput wraps an AttentionItem with optional permission-filtered
@@ -163,6 +187,10 @@ type AttentionInput struct {
 	OwnerNamespace string
 	OwnerName      string
 	IssueTarget    *AttentionTarget
+	// AcceleratorNodeFault marks a health monitor's accelerator fault on a Node;
+	// UnhealthyDevice marks a Pod's kubelet-reported unhealthy device.
+	AcceleratorNodeFault bool
+	UnhealthyDevice      bool
 }
 
 // AttentionDedupKey returns the canonical deduplication key for an
@@ -174,11 +202,18 @@ func AttentionDedupKey(item AttentionItem) string {
 	return SubjectKey(item.Group, item.Kind, item.Namespace, item.Name) + "\x00" + item.Reason
 }
 
+// NodePending is the Nodes list's status for a node that waits for its repair
+// system to replace or reboot it.
+type NodePending struct {
+	Label string       `json:"label"`
+	Level health.Level `json:"level"`
+}
+
 // DeviceRow is one node/resource-key or DRA ResourceSlice accelerator entry
 // for /gpus/devices. For non-node-local DRA pool slices, NodeName is empty and
-// PoolName identifies the DRA pool. NodeReady and Unschedulable are omitted
-// when Node metadata is unavailable. NodeUID is set only when the Node itself
-// was read, so a client can bind an action to the Node it saw.
+// PoolName identifies the DRA pool. NodeReady, Unschedulable and NodePending
+// are omitted when Node metadata is unavailable. NodeUID is set only when the
+// Node itself was read, so a client can bind an action to the Node it saw.
 type DeviceRow struct {
 	ID             string                   `json:"id"`
 	NodeName       string                   `json:"nodeName"`
@@ -206,6 +241,7 @@ type DeviceRow struct {
 	Pods           accelerators.CountFact   `json:"pods"`
 	NodeReady      *bool                    `json:"nodeReady,omitempty"`
 	Unschedulable  *bool                    `json:"unschedulable,omitempty"`
+	NodePending    *NodePending             `json:"nodePending,omitempty"`
 	Issues         []AttentionItem          `json:"issues"`
 }
 

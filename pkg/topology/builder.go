@@ -6220,8 +6220,8 @@ func genericCRDExcluded(gvr schema.GroupVersionResource, kind string) bool {
 // ClusterGenerator can hold literal or generated secret values, a Logging
 // operator output takes literal credential values, and a ClickHouse
 // installation, installation template or operator configuration can hold
-// plaintext passwords. A Sveltos ClusterReport or ClusterConfiguration shows
-// objects on managed clusters the namespace's readers can't otherwise see.
+// plaintext passwords. Sveltos reports, configurations and bundles can
+// expose managed cluster objects across namespace boundaries.
 // Topology frames are authorized per namespace, so these kinds are excluded.
 func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
 	return gvr.Group == "aquasecurity.github.io" || slices.Contains(exactAccessCRDResources[gvr.Group], gvr.Resource)

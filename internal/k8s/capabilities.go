@@ -309,6 +309,7 @@ type FeatureCapabilities struct {
 	RolloutPromoteGate       bool `json:"rolloutPromoteGate"`
 	ResourceActions          bool `json:"resourceActions"`          // GET /api/resource-actions and POST /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe}
 	ServiceEndpointSlices    bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
+	GatewayRoutes            bool `json:"gatewayRoutes"`            // GET /api/gateways/{namespace}/{name}/routes
 	TrafficRecords           bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
 	GitOpsWriteEvidence      bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
 	OwnerAccessGrantReview   bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
@@ -392,9 +393,15 @@ type FeatureCapabilities struct {
 	GPUAdvisory bool `json:"gpuAdvisory"`
 	// GET /api/gpus/advisories.
 	GPUAdvisoryFleet bool `json:"gpuAdvisoryFleet"`
+	// ?range= on the GPU telemetry routes labels samples of another compute
+	// metric, and the workload route accepts ?previousPods=true.
+	GPUHistory bool `json:"gpuHistory"`
 	// GET /api/gpus/telemetry: live Compute and GPU memory for the /gpus
 	// Devices and Workloads tabs.
 	GPUFleetTelemetry bool `json:"gpuFleetTelemetry"`
+	// ?sort=compute|memory on GET /api/gpus/devices and /api/gpus/workloads
+	// orders every matching row; an older Radar ignores it.
+	GPUTelemetrySort bool `json:"gpuTelemetrySort"`
 	// GET /api/prometheus/serving/workloads/{kind}/{namespace}/{name}: curated
 	// vLLM & SGLang serving telemetry on the Workload Metrics tab.
 	ServingMetrics bool `json:"servingMetrics"`

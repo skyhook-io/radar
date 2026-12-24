@@ -128,3 +128,22 @@ func TestNodeFaultReviewedActions(t *testing.T) {
 		}
 	}
 }
+
+func TestHyperPodPendingReplacementProblems(t *testing.T) {
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-1", Labels: map[string]string{"sagemaker.amazonaws.com/node-health-status": "UnschedulablePendingReplacement"}},
+		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+	}
+	if problems := DetectNodeProblems([]*corev1.Node{node}); len(problems) != 0 {
+		t.Fatalf("a label dates no removal and is not a problem by itself: %+v", problems)
+	}
+	node.Status.Conditions[0].Status = corev1.ConditionUnknown
+	node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{Type: "AcceleratedHardwareReady", Status: corev1.ConditionFalse})
+	problems := DetectNodeProblems([]*corev1.Node{node})
+	if len(problems) != 2 || problems[0].Problem != "NotReady" || problems[0].Severity != "critical" {
+		t.Fatalf("problems %+v, want a critical NotReady and the fault", problems)
+	}
+	if actions := problems[1].ReviewedActions; len(actions) != 2 || actions[1].ActionID != resourceactions.ActionNodeDrain {
+		t.Fatalf("actions %+v, want cordon and drain", actions)
+	}
+}
