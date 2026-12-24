@@ -82,6 +82,7 @@ func GradeWorkloadWithPods(obj any, pods []*corev1.Pod, now time.Time) WorkloadG
 		}
 		base, created = argoRolloutBaseVerdict(o, rollout), o.GetCreationTimestamp().Time
 		minReady = nestedInt32(o.Object, "spec", "minReadySeconds")
+		controllerFailure = argoReplicaFailureReason(o, rollout)
 	default:
 		return WorkloadGrade{Level: LevelUnknown}
 	}
@@ -124,6 +125,22 @@ func GradeWorkloadWithPods(obj any, pods []*corev1.Pod, now time.Time) WorkloadG
 	return grade
 }
 
+func argoReplicaFailureReason(r *unstructured.Unstructured, rollout WorkloadRolloutActivity) string {
+	// Argo can still inherit a failure from an older ReplicaSet after recovery.
+	if rollout.Phase == RolloutApplying || (rollout.Updated >= rollout.Desired && rollout.Available >= rollout.Desired) {
+		return ""
+	}
+	conditions, _, _ := unstructured.NestedSlice(r.Object, "status", "conditions")
+	for _, raw := range conditions {
+		condition, _ := raw.(map[string]any)
+		if condition["type"] == string(appsv1.DeploymentReplicaFailure) && condition["status"] == string(corev1.ConditionTrue) {
+			reason, _ := condition["reason"].(string)
+			return cmp.Or(reason, string(appsv1.DeploymentReplicaFailure))
+		}
+	}
+	return ""
+}
+
 func gradeJob(job *batchv1.Job, base Verdict, pods []*corev1.Pod, now time.Time) WorkloadGrade {
 	grade := verdictGrade(base)
 	if base.Level == LevelDegraded || base.Reason == "Completed" {
@@ -143,6 +160,19 @@ func gradeJob(job *batchv1.Job, base Verdict, pods []*corev1.Pod, now time.Time)
 		return WorkloadGrade{Level: LevelUnhealthy, Reason: failure}
 	}
 	switch {
+	case base.Reason == "Suspended":
+		return grade
+	case job.Spec.Parallelism != nil && *job.Spec.Parallelism == 0:
+		return WorkloadGrade{Level: LevelNeutral, Reason: "Paused"}
+	case !job.Status.StartTime.IsZero() && !JobHasTerminalState(job):
+		if reason := jobPodStartupReason(pods, now); reason != "" {
+			return WorkloadGrade{Level: LevelDegraded, Reason: reason}
+		}
+		if jobWaitingTooLongForPod(job, pods, now) {
+			return WorkloadGrade{Level: LevelDegraded, Reason: "NoActivePods"}
+		}
+	}
+	switch {
 	case base.Level != LevelUnhealthy && base.Level != LevelUnknown:
 	case job.Status.Failed > 0:
 		return WorkloadGrade{Level: LevelNeutral, Reason: "Retrying", Progressing: true}
@@ -153,6 +183,83 @@ func gradeJob(job *batchv1.Job, base Verdict, pods []*corev1.Pod, now time.Time)
 	}
 	grade.Progressing = base.Reason == "Running"
 	return grade
+}
+
+func jobPodStartupReason(pods []*corev1.Pod, now time.Time) string {
+	name, reason := "", ""
+	for _, pod := range pods {
+		if pod == nil || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodPending || pod.Spec.NodeName == "" ||
+			(reason != "" && pod.Name >= name) {
+			continue
+		}
+		if slices.ContainsFunc(pod.Status.InitContainerStatuses, func(c corev1.ContainerStatus) bool {
+			return c.State.Running != nil && (c.Started == nil || !*c.Started || !restartableInitContainer(pod, c.Name))
+		}) {
+			continue
+		}
+		waitStart := latestContainerFinish(pod.CreationTimestamp.Time, pod.Status.InitContainerStatuses)
+		// Volumes are mounted by then, so a waiting container is only pulling its image.
+		sandboxReady := false
+		for _, c := range pod.Status.Conditions {
+			switch {
+			case c.Status != corev1.ConditionTrue:
+			case c.Type == corev1.PodReadyToStartContainers:
+				sandboxReady = true
+			case (c.Type == corev1.PodScheduled || c.Type == corev1.PodInitialized) && c.LastTransitionTime.After(waitStart):
+				waitStart = c.LastTransitionTime.Time
+			}
+		}
+		if now.Sub(waitStart) <= PodStartupGrace {
+			continue
+		}
+		if verdict := Pod(pod, now); verdict.Level == LevelDegraded && !(sandboxReady && (verdict.Reason == "ContainerCreating" || verdict.Reason == "PodInitializing")) {
+			name, reason = pod.Name, verdict.Reason
+		}
+	}
+	return reason
+}
+
+// Leave room for reconciliation after the Kubernetes Job controller's 10-minute Pod retry cap.
+const jobPodCreationGrace = 15 * time.Minute
+
+func jobWaitingTooLongForPod(job *batchv1.Job, pods []*corev1.Pod, now time.Time) bool {
+	if job.Status.Active > 0 || job.Status.Terminating != nil && *job.Status.Terminating > 0 {
+		return false
+	}
+	lastActivity := job.Status.StartTime.Time
+	var finished int64
+	for _, pod := range pods {
+		if pod == nil {
+			continue
+		}
+		if pod.Status.Phase != corev1.PodFailed && pod.Status.Phase != corev1.PodSucceeded {
+			return false
+		}
+		finished++
+		if pod.CreationTimestamp.After(lastActivity) {
+			lastActivity = pod.CreationTimestamp.Time
+		}
+		for _, c := range pod.Status.Conditions {
+			if c.LastTransitionTime.After(lastActivity) {
+				lastActivity = c.LastTransitionTime.Time
+			}
+		}
+		lastActivity = latestContainerFinish(lastActivity, pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses, pod.Status.EphemeralContainerStatuses)
+	}
+	return finished >= int64(job.Status.Succeeded)+int64(job.Status.Failed) && now.Sub(lastActivity) > jobPodCreationGrace
+}
+
+func latestContainerFinish(latest time.Time, groups ...[]corev1.ContainerStatus) time.Time {
+	for _, statuses := range groups {
+		for _, c := range statuses {
+			for _, term := range []*corev1.ContainerStateTerminated{c.State.Terminated, c.LastTerminationState.Terminated} {
+				if term != nil && term.FinishedAt.After(latest) {
+					latest = term.FinishedAt.Time
+				}
+			}
+		}
+	}
+	return latest
 }
 
 // justReady is how long after a Pod counts as available its workload's status may
