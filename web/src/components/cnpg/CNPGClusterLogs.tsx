@@ -95,7 +95,7 @@ export function CNPGClusterLogs({ namespace, name }: { namespace: string; name: 
       )}
       <div className="min-h-0 flex-1">
         <WorkloadLogsViewer
-          key={`${pod ?? ''}|${container ?? ''}|${since ?? ''}|${until ?? ''}|${allContainersSupported}`}
+          key={`${namespace}|${name}|${pod ?? ''}|${container ?? ''}|${since ?? ''}|${until ?? ''}|${allContainersSupported}`}
           name={name}
           allowAllContainers={allContainersSupported}
           disableSourceControlsWithoutSource

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../ui/Toast'
 import { LIVE_EMPTY_FALLBACK_DELAY_MS, LogsViewer, type LogsFetchParams } from './LogsViewer'
@@ -1118,7 +1119,7 @@ it('notes when a time range hits the 5,000-line cap in snapshots and clears it o
 
   await act(async () => pickRange('since:3600'))
   expect(fetchLogs).toHaveBeenLastCalledWith({ container: 'app', tailLines: 5000, sinceSeconds: 3600, previous: false })
-  expect(element.textContent).toContain('Loaded the newest 5,000 lines of this range. Older lines may be missing.')
+  expect(element.textContent).toContain('Loaded up to 5,000 lines. Older lines may be missing.')
 
   count = 4999
   await act(async () => pickRange('since:300'))
@@ -1140,7 +1141,7 @@ it('notes a live time-range cap from replayed timestamps even on a slow connecti
         FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T10:00:04Z', content: `replayed ${i}`, container: 'app' })
       }
     })
-    expect(element.textContent).toContain('Loaded the newest 5,000 lines of this range. Older lines may be missing.')
+    expect(element.textContent).toContain('Loaded up to 5,000 lines. Older lines may be missing.')
 
     // Switching range clears the notice; lines without readable timestamps or stamped after openedAt + 5s do not count.
     vi.setSystemTime(new Date('2026-10-20T10:05:00Z'))
@@ -1255,4 +1256,45 @@ it('does not fall back to the previous run when a time range is empty on a resta
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('opens on Stream, not Stop, when the Pod does not stream by default', () => {
+  const html = renderToStaticMarkup(<ToastProvider><LogsViewer namespace="default" podName="web-0" containers={['app']} fetchLogs={async () => ({ app: '' })} createStream={() => new EventSource('/stream')} /></ToastProvider>)
+  expect(html).toContain('>Stream<')
+  expect(html).not.toContain('>Stop<')
+})
+
+it('ignores events from the stream a range change replaced, and keeps one stream open in Strict Mode', async () => {
+  const streams: FakeEventSource[] = []
+  const createStream = (params: LogsFetchParams) => {
+    const stream = new FakeEventSource(`/stream?tailLines=${params.tailLines}`)
+    streams.push(stream)
+    return stream as unknown as EventSource
+  }
+  const open = () => streams.filter(stream => !stream.closed)
+  const fetchLogs = async () => ({ app: '' })
+  const element = document.createElement('div'); const strictRoot = createRoot(element)
+  await act(async () => strictRoot.render(<StrictMode><ToastProvider><LogsViewer namespace="default" podName="web-0" containers={['app']} fetchLogs={fetchLogs} createStream={createStream} autoStream /></ToastProvider></StrictMode>))
+  expect(open()).toHaveLength(1)
+  const replaced = open()[0]
+  await act(async () => replaced.emit('connected', { container: 'app' }))
+  await act(async () => {
+    const select = element.querySelector<HTMLSelectElement>('select')!
+    select.value = '1000'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(open().map(stream => stream.url)).toEqual(['/stream?tailLines=1000'])
+  await act(async () => open()[0].emit('connected', { container: 'app' }))
+  await act(async () => open()[0].emit('log', { container: 'app', timestamp: '2026-10-20T10:00:00Z', content: 'current' }))
+  await act(async () => {
+    replaced.emit('log', { container: 'app', timestamp: '2026-10-20T10:00:00Z', content: 'late' })
+    replaced.emit('end', {})
+    replaced.dispatchEvent(new Event('error'))
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+  expect(element.textContent).toContain('OTHER 1')
+  expect([...element.querySelectorAll('button')].some(button => button.textContent?.trim() === 'Stop')).toBe(true)
+  expect(open()).toHaveLength(1)
+  await act(async () => strictRoot.unmount())
+  expect(open()).toHaveLength(0)
 })

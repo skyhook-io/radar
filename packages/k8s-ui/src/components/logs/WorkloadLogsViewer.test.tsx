@@ -251,13 +251,13 @@ it('counts time-range caps per Pod and container in snapshots and live replay, c
   // One Pod/container hits 1,000 -> notice appears only while that Pod is selected.
   logs = [...makeLogs('web-0', 'app', 1000), ...makeLogs('web-1', 'app', 10)]
   await act(async () => pickRange(host, 'since:1800'))
-  expect(host.textContent).toContain('Loaded the newest 1,000 lines per container of this range. Older lines may be missing.')
+  expect(host.textContent).toContain('Loaded up to 1,000 lines per container. Older lines may be missing.')
   await act(async () => findButton(host, '2/2 pods').click())
   await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
   expect(host.textContent).toContain('1/2 pods')
   expect(host.textContent).not.toContain('Older lines may be missing')
   await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
-  expect(host.textContent).toContain('Loaded the newest 1,000 lines per container of this range. Older lines may be missing.')
+  expect(host.textContent).toContain('Loaded up to 1,000 lines per container. Older lines may be missing.')
 
   // Switching to line count 1,000 clears the notice and never shows it for line counts.
   await act(async () => pickRange(host, '1000'))
@@ -287,13 +287,13 @@ it('counts time-range caps per Pod and container in snapshots and live replay, c
         FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:05Z', content: `more ${i}` })
       }
     })
-    expect(hostLive.textContent).toContain('Loaded the newest 1,000 lines per container of this range. Older lines may be missing.')
+    expect(hostLive.textContent).toContain('Loaded up to 1,000 lines per container. Older lines may be missing.')
     // Deselecting the capped Pod hides the notice; re-selecting restores it.
     await act(async () => findButton(hostLive, '2/2 pods').click())
     await act(async () => hostLive.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
     expect(hostLive.textContent).not.toContain('Older lines may be missing')
     await act(async () => hostLive.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
-    expect(hostLive.textContent).toContain('Loaded the newest 1,000 lines per container of this range. Older lines may be missing.')
+    expect(hostLive.textContent).toContain('Loaded up to 1,000 lines per container. Older lines may be missing.')
 
     // New load clears the notice; unreadable timestamps and post-open lines do not trigger it.
     vi.setSystemTime(new Date('2026-10-20T10:05:00Z'))
@@ -320,7 +320,7 @@ it('counts time-range caps per Pod and container in snapshots and live replay, c
   await act(async () => rootInterval.unmount())
   const hostIntervalOverflow = document.createElement('div'); const rootIntervalOverflow = createRoot(hostIntervalOverflow)
   await act(async () => rootIntervalOverflow.render(<WorkloadLogsViewer name="pg" fetchAll={async () => ({ pods, logs: makeLogs('web-0', 'app', 10001) })} disableRangeSelect />))
-  expect(hostIntervalOverflow.textContent).toContain('Radar keeps the newest 10,000 lines. Some of the requested lines may be missing.')
+  expect(hostIntervalOverflow.textContent).toContain('Radar keeps up to 10,000 lines. Some of the requested lines may be missing.')
   expect(hostIntervalOverflow.textContent).not.toContain('Older lines may be missing')
   await act(async () => rootIntervalOverflow.unmount())
 })
@@ -442,7 +442,7 @@ it('shows the buffer-size notice instead of the per-container notice when a time
   const pods = Array.from({ length: 11 }, (_, i) => ({ name: `web-${i}`, containers: ['app'], ready: true }))
   const makePodLogs = (pod: string, n: number, ts = '2026-10-20T10:00:00Z') =>
     Array.from({ length: n }, (_, i) => ({ pod, container: 'app', timestamp: ts, content: `line ${i}` }))
-  const bufferNote = 'Radar keeps the newest 10,000 lines. Some of the requested lines may be missing.'
+  const bufferNote = 'Radar keeps up to 10,000 lines. Some of the requested lines may be missing.'
 
   // Snapshot: 10,000 lines fits (no buffer notice); 10,010 exceeds it (buffer notice replaces per-container notice even after narrowing Pods).
   let logs = Array.from({ length: 10 }, (_, p) => makePodLogs(`web-${p}`, 1000)).flat()
@@ -450,7 +450,7 @@ it('shows the buffer-size notice instead of the per-container notice when a time
   await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods, logs })} />))
   await act(async () => pickRange(host, 'since:3600'))
   expect(host.textContent).not.toContain(bufferNote)
-  expect(host.textContent).toContain('Loaded the newest 1,000 lines per container')
+  expect(host.textContent).toContain('Loaded up to 1,000 lines per container')
 
   logs = pods.flatMap(p => makePodLogs(p.name, 1000))
   await act(async () => pickRange(host, 'since:1800'))
@@ -504,7 +504,7 @@ it('shows the overflow note for live line counts above 10,000 even when only the
   try {
     vi.setSystemTime(new Date('2026-10-20T10:00:00Z'))
     const pods = Array.from({ length: 11 }, (_, i) => ({ name: `web-${i}`, containers: ['app'], ready: true }))
-    const bufferNote = 'Radar keeps the newest 10,000 lines. Some of the requested lines may be missing.'
+    const bufferNote = 'Radar keeps up to 10,000 lines. Some of the requested lines may be missing.'
     const host = document.createElement('div'); const root = createRoot(host)
     await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods, logs: [] })} createStream={() => new EventSource('/stream')} autoStream />))
     await act(async () => FakeEventSource.last?.emit('connected', { pods }))
@@ -569,7 +569,7 @@ it('takes live replay cutoff per container: a late-arriving full replay gets the
         FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:10Z', content: `late replay ${i}` })
       }
     })
-    expect(host.textContent).toContain('Loaded the newest 1,000 lines per container of this range. Older lines may be missing.')
+    expect(host.textContent).toContain('Loaded up to 1,000 lines per container. Older lines may be missing.')
 
     // Fresh range: quiet container web-1/app starts logging much later, then emits 1,000 live lines past its own cutoff.
     await act(async () => pickRange(host, 'since:1800'))
@@ -617,6 +617,70 @@ it('drops the note of the earlier range when the newly picked range fails to loa
   expect(host.textContent).not.toContain('Older lines may be missing')
   await act(async () => root.unmount())
   vi.restoreAllMocks()
+})
+
+it('drops the note of the earlier container when the newly picked container fails to load', async () => {
+  const logs = Array.from({ length: 1000 }, (_, i) => ({ pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `line ${i}` }))
+  const fetchAll = async (params: WorkloadLogsFetchParams): Promise<WorkloadLogsResult> => {
+    if (params.container === 'proxy') throw new Error('logs unavailable')
+    return { pods: [{ name: 'web-0', containers: ['app', 'proxy'], ready: true }], logs }
+  }
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const host = document.createElement('div'); const root = createRoot(host)
+  await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={fetchAll} />))
+  await act(async () => pickRange(host, 'since:3600'))
+  expect(host.textContent).toContain('Older lines may be missing')
+  await act(async () => {
+    const select = host.querySelectorAll<HTMLSelectElement>('select')[0]
+    select.value = 'proxy'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(host.textContent).toContain('logs unavailable')
+  expect(host.textContent).not.toContain('Older lines may be missing')
+  await act(async () => root.unmount())
+  vi.restoreAllMocks()
+})
+
+it('shares a large live load between the containers that log, so no Pod loses all its lines', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  const mount = async (podCount: number) => {
+    const pods = Array.from({ length: podCount }, (_, i) => ({ name: `web-${i}`, containers: ['app', 'quiet-proxy'], ready: true }))
+    const requests: WorkloadLogsFetchParams[] = []
+    const createStream = (params: WorkloadLogsFetchParams) => { requests.push(params); return new EventSource('/stream') }
+    const host = document.createElement('div'); const root = createRoot(host)
+    const fetchAll = async () => ({ pods: [], logs: [] })
+    const replay = async (lines: number) => act(async () => {
+      FakeEventSource.last?.emit('connected', { pods })
+      for (let i = 0; i < lines; i++) {
+        for (const p of pods) FakeEventSource.last?.emit('log', { pod: p.name, container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `line ${i}` })
+      }
+    })
+    await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={fetchAll} createStream={createStream} autoStream />))
+    await replay(1)
+    return { host, root, requests, replay }
+  }
+
+  const large = await mount(16)
+  expect(large.requests.at(-1)).toMatchObject({ tailLines: 100 })
+  await act(async () => pickRange(large.host, '1000'))
+  expect(large.requests.at(-1)).toMatchObject({ tailLines: 560 })
+  await large.replay(559)
+  expect(large.host.textContent).not.toContain('may be missing')
+  await act(async () => pickRange(large.host, 'since:3600'))
+  expect(large.requests.at(-1)).toMatchObject({ tailLines: 560, sinceSeconds: 3600 })
+  await large.replay(560)
+  expect(large.host.textContent).toContain('Radar keeps up to 10,000 lines, so it loaded up to 560 per container. Older lines may be missing.')
+  await act(async () => pickRange(large.host, '500'))
+  expect(large.requests.at(-1)).toMatchObject({ tailLines: 500 })
+  await large.replay(500)
+  expect(large.host.textContent).not.toContain('may be missing')
+  await act(async () => large.root.unmount())
+
+  // Containers that never logged don't shrink the load.
+  const small = await mount(8)
+  await act(async () => pickRange(small.host, 'since:3600'))
+  expect(small.requests.at(-1)).toMatchObject({ tailLines: 1000, sinceSeconds: 3600 })
+  await act(async () => small.root.unmount())
 })
 
 it('opens on Stream, not Stop, when the host does not stream by default', () => {

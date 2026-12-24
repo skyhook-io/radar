@@ -141,7 +141,8 @@ function PodLogsViewer({
 
   const { tailLines, sinceSeconds } = parseLogRange(logRange, POD_MAX_TAIL_LINES)
   const { entries, isFollowing, pendingLineCount, retainedLineCount, missingLineCount, getRetainedEntries, setFollowing, append, set, clear } = useLogBuffer()
-  const { isStreaming, streamError, streamErrorCode, connecting, streamOpenRef, startStreaming, stopStreaming } = useLogStream()
+  const willAutoStream = autoStream && !!createStream
+  const { isStreaming, streamError, streamErrorCode, connecting, streamOpenRef, startStreaming, stopStreaming } = useLogStream(willAutoStream)
   const { notice: getRangeCapNotice, reset: resetRangeCap, startLive: startLiveRangeCap, recordLiveLine: recordRangeCapLine, checkSnapshot: checkSnapshotRangeCap } = useTimeRangeCap(POD_MAX_TAIL_LINES)
   const rangeCapNotice = getRangeCapNotice()
   const selectionKey = JSON.stringify([_namespace, podName, selectedContainer, logRange])
@@ -150,7 +151,6 @@ function PodLogsViewer({
   const logRangeRef = useRef(logRange)
   logRangeRef.current = logRange
 
-  const willAutoStream = autoStream && !!createStream
   // Tracks the container we've already auto-started for, so re-renders don't
   // re-open the stream, and a container switch arms a fresh auto-start.
   const autoStartedForRef = useRef<string | null>(null)
@@ -488,7 +488,7 @@ function PodLogsViewer({
     // they don't duplicate lines already in the buffer (the snapshot on the
     // manual path, or an earlier stream on restart).
     clear()
-    startLiveRangeCap(streamSinceSeconds !== undefined)
+    startLiveRangeCap(streamSinceSeconds !== undefined ? POD_MAX_TAIL_LINES : null)
     bufferSelectionRef.current = { key: streamSelectionKey, previous: false }
     startStreaming(
       () => createStream({ container: selectedContainer, tailLines: streamTailLines, sinceSeconds: streamSinceSeconds }),
