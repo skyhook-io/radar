@@ -319,7 +319,7 @@ it('counts time-range caps per Pod and container in snapshots and live replay, c
   await act(async () => rootInterval.unmount())
   const hostIntervalOverflow = document.createElement('div'); const rootIntervalOverflow = createRoot(hostIntervalOverflow)
   await act(async () => rootIntervalOverflow.render(<WorkloadLogsViewer name="pg" fetchAll={async () => ({ pods, logs: makeLogs('web-0', 'app', 10001) })} disableRangeSelect />))
-  expect(hostIntervalOverflow.textContent).toContain('Radar keeps the newest 10,000 lines on screen. Some of the requested lines may be missing.')
+  expect(hostIntervalOverflow.textContent).toContain('Radar keeps the newest 10,000 lines. Some of the requested lines may be missing.')
   expect(hostIntervalOverflow.textContent).not.toContain('Older lines may be missing')
   await act(async () => rootIntervalOverflow.unmount())
 })
@@ -441,7 +441,7 @@ it('shows the buffer-size notice instead of the per-container notice when a time
   const pods = Array.from({ length: 11 }, (_, i) => ({ name: `web-${i}`, containers: ['app'], ready: true }))
   const makePodLogs = (pod: string, n: number, ts = '2026-10-20T10:00:00Z') =>
     Array.from({ length: n }, (_, i) => ({ pod, container: 'app', timestamp: ts, content: `line ${i}` }))
-  const bufferNote = 'Radar keeps the newest 10,000 lines on screen. Some of the requested lines may be missing.'
+  const bufferNote = 'Radar keeps the newest 10,000 lines. Some of the requested lines may be missing.'
 
   // Snapshot: 10,000 lines fits (no buffer notice); 10,010 exceeds it (buffer notice replaces per-container notice even after narrowing Pods).
   let logs = Array.from({ length: 10 }, (_, p) => makePodLogs(`web-${p}`, 1000)).flat()
@@ -503,7 +503,7 @@ it('shows the overflow note for live line counts above 10,000 even when only the
   try {
     vi.setSystemTime(new Date('2026-10-20T10:00:00Z'))
     const pods = Array.from({ length: 11 }, (_, i) => ({ name: `web-${i}`, containers: ['app'], ready: true }))
-    const bufferNote = 'Radar keeps the newest 10,000 lines on screen. Some of the requested lines may be missing.'
+    const bufferNote = 'Radar keeps the newest 10,000 lines. Some of the requested lines may be missing.'
     const host = document.createElement('div'); const root = createRoot(host)
     await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods, logs: [] })} createStream={() => new EventSource('/stream')} autoStream />))
     await act(async () => FakeEventSource.last?.emit('connected', { pods }))
@@ -659,5 +659,11 @@ it('keeps picked Pods picked while the listed Pods change', async () => {
   await stop(picked.host)
   await connect(picked.host, ['c', 'd', 'e'])
   expect(picked.host.textContent).toContain('3/3 pods')
+  // A Pod that appears at the moment of a click keeps its place in the selection.
+  await act(async () => {
+    FakeEventSource.last?.emit('pod_added', { pods: [pod('f')] })
+    picked.host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click()
+  })
+  expect(picked.host.textContent).toContain('3/4 pods')
   await act(async () => picked.root.unmount())
 })

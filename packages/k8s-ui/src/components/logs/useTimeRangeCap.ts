@@ -52,7 +52,7 @@ export function useTimeRangeCap(maxLines: number, perContainer = false) {
   }, [maxLines])
 
   const notice = (showSourceCap = cap.pods.size > 0) => cap.overflow
-    ? `Radar keeps the newest ${MAX_BUFFER_SIZE.toLocaleString()} lines on screen. Some of the requested lines may be missing.`
+    ? `Radar keeps the newest ${MAX_BUFFER_SIZE.toLocaleString()} lines. Some of the requested lines may be missing.`
     : showSourceCap
     ? `Loaded the newest ${maxLines.toLocaleString()} lines${perContainer ? ' per container' : ''} of this range. Older lines may be missing.`
     : null

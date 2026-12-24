@@ -370,10 +370,13 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
   }, [pods])
 
   const togglePod = useCallback((podName: string) => {
-    const next = new Set(selectedPods)
-    if (!next.delete(podName)) next.add(podName)
-    followAllPodsRef.current = pods.every(p => next.has(p.name))
-    setSelectedPods(next)
+    followAllPodsRef.current = pods.every(p => selectedPods.has(p.name) !== (p.name === podName))
+    setSelectedPods(prev => {
+      const next = new Set(prev)
+      if (next.has(podName)) next.delete(podName)
+      else next.add(podName)
+      return next
+    })
   }, [selectedPods, pods])
 
   const toggleAllPods = useCallback(() => {
