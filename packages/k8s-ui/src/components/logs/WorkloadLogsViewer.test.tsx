@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorkloadLogsViewer, type WorkloadLogsFetchParams, type WorkloadLogsResult } from './WorkloadLogsViewer'
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
@@ -584,10 +585,44 @@ it('takes live replay cutoff per container: a late-arriving full replay gets the
       }
     })
     expect(host.textContent).not.toContain('Older lines may be missing')
+
+    // A replacement with the same name replays its own log from the start.
+    await act(async () => {
+      FakeEventSource.last?.emit('pod_removed', { pod: 'web-1', reason: 'replaced' })
+      FakeEventSource.last?.emit('pod_added', { pods: [pods[1]] })
+      for (let i = 0; i < 1000; i++) {
+        FakeEventSource.last?.emit('log', { pod: 'web-1', container: 'app', timestamp: '2026-10-20T10:05:19Z', content: `replacement ${i}` })
+      }
+    })
+    expect(host.textContent).toContain('Older lines may be missing')
     await act(async () => root.unmount())
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('drops the note of the earlier range when the newly picked range fails to load', async () => {
+  const logs = Array.from({ length: 1000 }, (_, i) => ({ pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `line ${i}` }))
+  const fetchAll = vi.fn(async (params: WorkloadLogsFetchParams): Promise<WorkloadLogsResult> => {
+    if (params.sinceSeconds === 60) throw new Error('logs unavailable')
+    return { pods: [{ name: 'web-0', containers: ['app'], ready: true }], logs }
+  })
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const host = document.createElement('div'); const root = createRoot(host)
+  await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={fetchAll} />))
+  await act(async () => pickRange(host, 'since:3600'))
+  expect(host.textContent).toContain('Older lines may be missing')
+  await act(async () => pickRange(host, 'since:60'))
+  expect(host.textContent).toContain('logs unavailable · Previously loaded logs remain below.')
+  expect(host.textContent).not.toContain('Older lines may be missing')
+  await act(async () => root.unmount())
+  vi.restoreAllMocks()
+})
+
+it('opens on Stream, not Stop, when the host does not stream by default', () => {
+  const html = renderToStaticMarkup(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods: [], logs: [] })} createStream={() => new EventSource('/stream')} />)
+  expect(html).toContain('>Stream<')
+  expect(html).not.toContain('>Stop<')
 })
 
 it('keeps preselected initialPods when later Pod lists grow, while selecting all without initialPods', async () => {

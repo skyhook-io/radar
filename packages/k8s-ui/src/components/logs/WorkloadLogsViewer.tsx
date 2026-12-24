@@ -115,11 +115,11 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
 
   const { tailLines, sinceSeconds } = parseLogRange(logRange, WORKLOAD_MAX_TAIL_LINES)
   const { entries, isFollowing, pendingLineCount, retainedLineCount, missingLineCount, getRetainedEntries, setFollowing, append, set, clear } = useLogBuffer()
-  const { isStreaming, streamError, connecting, streamOpenRef, startStreaming, stopStreaming } = useLogStream()
-  const { cappedPods, notice: getRangeCapNotice, reset: resetRangeCap, startLive: startLiveRangeCap, recordLiveLine: recordRangeCapLine, checkSnapshot: checkSnapshotRangeCap } = useTimeRangeCap(WORKLOAD_MAX_TAIL_LINES, true)
+  const willAutoStream = autoStream && !!createStream
+  const { isStreaming, streamError, connecting, streamOpenRef, startStreaming, stopStreaming } = useLogStream(willAutoStream)
+  const { cappedPods, notice: getRangeCapNotice, reset: resetRangeCap, startLive: startLiveRangeCap, recordLiveLine: recordRangeCapLine, forgetPod: forgetRangeCapPod, checkSnapshot: checkSnapshotRangeCap } = useTimeRangeCap(WORKLOAD_MAX_TAIL_LINES, true)
   const rangeCapNotice = getRangeCapNotice([...cappedPods].some(pod => selectedPods.has(pod)))
 
-  const willAutoStream = autoStream && !!createStream
   const sourceUnavailable = disableSourceControlsWithoutSource && pods.length === 0
   // null sentinel so the initial selectedContainer ('' = all) still arms once.
   const autoStartedForRef = useRef<string | null>(null)
@@ -304,6 +304,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
           if (data?.pod) {
             const removedName = data.pod as string
             podsRef.current = podsRef.current.filter(p => p.name !== removedName)
+            forgetRangeCapPod(removedName)
             setOutputKeys(prev => withoutPods(prev, new Set([removedName])))
             setPods(prev => prev.filter(p => p.name !== removedName))
             // Don't remove from selectedPods — keep old log entries visible
@@ -328,7 +329,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
       },
       'Workload log stream connection failed',
     )
-  }, [createStream, startStreaming, selectedContainer, append, clear, recordOutput, disableRangeSelect, startLiveRangeCap, recordRangeCapLine, syncPodSelection])
+  }, [createStream, startStreaming, selectedContainer, append, clear, recordOutput, disableRangeSelect, startLiveRangeCap, recordRangeCapLine, forgetRangeCapPod, syncPodSelection])
 
   const openStreamRef = useRef(openStream)
   openStreamRef.current = openStream
@@ -339,7 +340,8 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
     if (nextRange === logRange) return
     setLogRange(nextRange)
     if (streamOpenRef.current) openStream(nextRange)
-  }, [logRange, openStream])
+    else resetRangeCap()
+  }, [logRange, openStream, resetRangeCap])
 
   const handleStopStreaming = useCallback(() => {
     userStoppedRef.current = true

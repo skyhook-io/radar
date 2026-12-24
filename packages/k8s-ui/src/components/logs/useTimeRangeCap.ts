@@ -33,6 +33,13 @@ export function useTimeRangeCap(maxLines: number, perContainer = false) {
     if (next >= maxLines) { state.pods.add(pod); setCap({ pods: new Set(state.pods), overflow: false }) }
   }, [maxLines])
 
+  // A replacement Pod can reuse the name, and its log is replayed from the start.
+  const forgetPod = useCallback((pod: string) => {
+    for (const map of [stateRef.current.cutoffs, stateRef.current.counts]) {
+      for (const key of [...map.keys()]) if (key.startsWith(`${pod}\0`)) map.delete(key)
+    }
+  }, [])
+
   const checkSnapshot = useCallback((isTimeRange: boolean, lines: Iterable<{ pod?: string; container: string }>) => {
     stateRef.current.active = false
     const counts = new Map<string, number>()
@@ -57,5 +64,5 @@ export function useTimeRangeCap(maxLines: number, perContainer = false) {
     ? `Loaded the newest ${maxLines.toLocaleString()} lines${perContainer ? ' per container' : ''} of this range. Older lines may be missing.`
     : null
 
-  return { cappedPods: cap.pods, notice, reset, startLive, recordLiveLine, checkSnapshot }
+  return { cappedPods: cap.pods, notice, reset, startLive, recordLiveLine, forgetPod, checkSnapshot }
 }
