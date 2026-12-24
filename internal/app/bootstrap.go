@@ -213,6 +213,9 @@ func validateNamespaceFanout(namespaces []string, ctxNs string, maxCandidates in
 
 // InitializeK8s creates and configures the Kubernetes client.
 func InitializeK8s(cfg AppConfig) error {
+	if cfg.RemoteCluster && (!cfg.CloudTunnelConfigured || cfg.AuthConfig.Mode != "proxy") {
+		return fmt.Errorf("remote cluster access requires a configured Radar Cloud tunnel with Hub authentication")
+	}
 	preferredContext, err := startupContextPreference(cfg)
 	if err != nil {
 		log.Printf("[context] failed to read the remembered Desktop context: %v", err)

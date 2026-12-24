@@ -4,10 +4,23 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 func TestLocalTCPHandlerCloudModeExposesExactHealthOnly(t *testing.T) {
 	t.Setenv("RADAR_CLOUD_MODE", "true")
+	checkHealthOnlyListener(t)
+}
+
+func TestLocalTCPHandlerRemoteTargetExposesExactHealthOnly(t *testing.T) {
+	t.Setenv("RADAR_CLOUD_MODE", "false")
+	t.Cleanup(k8s.SetTestRemoteMode())
+	checkHealthOnlyListener(t)
+}
+
+func checkHealthOnlyListener(t *testing.T) {
+	t.Helper()
 	var reached []string
 	handler := localTCPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached = append(reached, r.URL.Path)

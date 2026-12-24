@@ -1706,6 +1706,14 @@ func IsInCluster() bool {
 	return isInClusterLocked()
 }
 
+// RemoteClusterConfigured reports the startup target even when testing
+// in-cluster UI behavior with --fake-in-cluster.
+func RemoteClusterConfigured() bool {
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	return remoteCluster
+}
+
 func isRemoteCluster() bool {
 	clientMu.RLock()
 	defer clientMu.RUnlock()

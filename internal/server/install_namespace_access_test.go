@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	appsv1 "k8s.io/api/apps/v1"
 	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,6 +28,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/version"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
@@ -618,6 +620,9 @@ func TestGitOpsDestinationInRadarsNamespace(t *testing.T) {
 }
 
 func TestSelfUpgradeInProtectedNamespace(t *testing.T) {
+	previous := version.Current
+	t.Cleanup(func() { version.SetCurrent(previous) })
+	version.SetCurrent("1.8.0")
 	t.Setenv("MY_POD_NAMESPACE", "radar")
 	t.Setenv("MY_DEPLOYMENT_NAME", "radar")
 	const deployment = `{"kind":"Deployment","apiVersion":"apps/v1","metadata":{"name":"radar","namespace":"radar"},"spec":{"template":{"spec":{"containers":[{"name":"radar","image":"ghcr.io/skyhook-io/radar:1.8.0"}]}}}}`
@@ -640,7 +645,14 @@ func TestSelfUpgradeInProtectedNamespace(t *testing.T) {
 		case "GET /version":
 			_, _ = io.WriteString(w, `{"major":"1","minor":"30","gitVersion":"v1.30.0"}`)
 		case "GET " + path:
-			_, _ = io.WriteString(w, deployment)
+			var live appsv1.Deployment
+			if err := json.Unmarshal([]byte(deployment), &live); err != nil {
+				t.Error(err)
+				return
+			}
+			live.Annotations = map[string]string{"meta.helm.sh/release-name": "radar", "meta.helm.sh/release-namespace": "radar"}
+			live.ResourceVersion = "52"
+			_ = json.NewEncoder(w).Encode(live)
 		case "GET /api/v1/namespaces/radar/secrets":
 			_ = json.NewEncoder(w).Encode(corev1.SecretList{Items: []corev1.Secret{*secret}})
 		case "PATCH " + path:

@@ -669,10 +669,6 @@ auth:
 # deployments.
 cloud:
   enabled: false
-  # For in-cluster Cloud installs, keep Radar's own namespace read-only
-  # through Radar and hide its Secrets, including from owners. Cloud
-  # self-upgrades still work. Set false to rely on Kubernetes RBAC alone.
-  protectNamespace: true
   # Cloud WebSocket URL. Must start with wss:// (ws:// only for localhost or a loopback address). Example:
   # wss://api.radarhq.io/agent
   url: ""
@@ -1032,7 +1028,7 @@ disableSelfUpgrade: false
 # cloud.enrollment.key: they belong in the install where the Radar pod runs.
 rbacOnly: false
 
-# Read a different cluster from the one Radar runs in, through a kubeconfig
+# Radar Cloud only. Read a different cluster through a kubeconfig
 # stored in a Secret in Radar's namespace. Radar then reaches that cluster only
 # through its API server. The Secret is mounted as a directory, so a rewritten
 # kubeconfig reaches Radar without a restart. See "Reading another cluster" in

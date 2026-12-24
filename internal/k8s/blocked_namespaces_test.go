@@ -61,25 +61,23 @@ func withServiceAccountNamespaceFile(t *testing.T, content *string) {
 func TestSetInstallIdentity(t *testing.T) {
 	cfg := &rest.Config{Host: "https://cluster"}
 	for _, tt := range []struct {
-		name                      string
-		inCluster, cloud, enabled bool
-		file, env, want           string
-		wantErr                   bool
+		name             string
+		inCluster, cloud bool
+		file, env, want  string
+		wantErr          bool
 	}{
-		{"in cluster", true, true, true, "radar\n", "other", "radar", false},
-		{"downward API fallback", true, true, true, "", "radar", "radar", false},
-		{"unknown namespace", true, true, true, "", "", "", true},
-		{"opt out", true, true, false, "radar", "radar", "", false},
-		{"standalone", true, false, true, "radar", "radar", "", false},
-		{"remote kubeconfig", false, true, true, "radar", "radar", "", false},
-		{"desktop", false, false, false, "", "", "", false},
+		{"in cluster", true, true, "radar\n", "other", "radar", false},
+		{"downward API fallback", true, true, "", "radar", "radar", false},
+		{"unknown namespace", true, true, "", "", "", true},
+		{"standalone", true, false, "radar", "radar", "", false},
+		{"remote kubeconfig", false, true, "radar", "radar", "", false},
+		{"desktop", false, false, "", "", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			withInstallNamespace(t, cfg.Host, "stale")
 			withServiceAccountNamespaceFile(t, &tt.file)
 			t.Setenv("MY_POD_NAMESPACE", tt.env)
 			t.Setenv("RADAR_CLOUD_MODE", strconv.FormatBool(tt.cloud))
-			t.Setenv("RADAR_CLOUD_PROTECT_NAMESPACE", strconv.FormatBool(tt.enabled))
 			if err := setInstallIdentity(cfg, tt.inCluster); (err != nil) != tt.wantErr {
 				t.Fatalf("err=%v, want error %v", err, tt.wantErr)
 			}

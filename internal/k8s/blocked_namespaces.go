@@ -26,8 +26,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
-// The chart enables protection for Cloud installs. A kubeconfig may point
-// elsewhere even when the process runs in a Pod.
+// A kubeconfig may point elsewhere even when the process runs in a Pod.
 type installIdentity struct {
 	host, namespace string
 }
@@ -37,7 +36,7 @@ var installedIn atomic.Pointer[installIdentity]
 var serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
 func setInstallIdentity(config *rest.Config, inCluster bool) error {
-	if !inCluster || !cloud.Mode() || os.Getenv("RADAR_CLOUD_PROTECT_NAMESPACE") != "true" {
+	if !inCluster || !cloud.Mode() {
 		installedIn.Store(nil)
 		return nil
 	}

@@ -170,9 +170,9 @@ touches its contents.
 
 ### Protecting Radar's namespace
 
-With `cloud.enabled: true`, Radar protects the namespace it runs in by default
-when it connects with its in-cluster ServiceAccount. Install Radar in a dedicated
-namespace. Other applications in that namespace get the same restrictions.
+Radar Cloud agents using their in-cluster ServiceAccount always protect the
+namespace they run in. Install Radar in a dedicated namespace. The same
+restrictions apply to every application there.
 
 - Members, viewers and owners can still inspect workloads, logs and events as
   their permissions allow. Radar refuses changes, shells, port-forwards, Pod
@@ -185,12 +185,11 @@ namespace. Other applications in that namespace get the same restrictions.
   clients and privileged workloads in other namespaces (including node debug)
   are unchanged. Enforce Pod Security at admission to restrict privileged Pods.
 
-The chart sets `RADAR_CLOUD_PROTECT_NAMESPACE=true` on the Deployment.
-Both the chart and image must support protection. Upgrading only the image on
-an older chart leaves the previous behavior in place. A chart upgrade with
-`--reuse-values` enables protection unless you set `cloud.protectNamespace: false`.
-Use that setting to opt out with Helm or GitOps. Standalone and remote-cluster
-installs are unaffected.
+The rule takes effect when the upgraded agent starts, including after an
+image-only upgrade. Before upgrading, check for other workloads in the same
+namespace and make sure you can manage them outside Radar. The agent logs
+`Protecting Radar's namespace` at startup. Standalone installs and agents
+reading a remote cluster leave namespaces unchanged.
 
 ### Joining a Radar Hub with an enrollment key
 
@@ -581,10 +580,15 @@ trend charts remain unavailable for Kubecost.
 
 ### Reading another cluster
 
-Radar can run in one cluster and read another through a kubeconfig. Put a
-kubeconfig for the cluster to read in a Secret in Radar's namespace and name it:
+A Radar Cloud agent can run in one cluster and read another. Add the following
+settings to the agent's [Cloud installation](#radar-reading-another-cluster).
+Store the target kubeconfig in a Secret in the agent's namespace.
 
 ```yaml
+cloud:
+  enabled: true
+  defaultRbac:
+    create: false
 remoteCluster:
   kubeconfigSecret:
     name: other-cluster-kubeconfig   # Secret in Radar's namespace
@@ -614,11 +618,9 @@ Radar then reaches that cluster only through its API server:
   integrations can't connect. Grant all of this with RBAC in the other
   cluster: `rbac.portForward` on this release grants it in this cluster, not
   the one Radar reads.
-- Network trace probes of Services and Pods go through the API server's proxy,
-  which needs `get` on `services/proxy` and `pods/proxy` in the other cluster
-  for whoever runs the trace: the signed-in person with authentication or Radar
-  Cloud, otherwise the kubeconfig's identity. The chart grants neither by
-  default; without them the trace reports those probes as denied.
+- Network trace probes of Services and Pods go through the API server's proxy.
+  The signed-in person needs `get` on `services/proxy` and `pods/proxy` in the
+  other cluster. The chart grants neither by default.
 - Port forwarding, the local terminal and context switching are off.
 - Don't set `traffic.prometheusUrl`, `argocd.url` or `cost.kubecost.url` to a
   `.svc` address: from this pod it names a Service in this cluster, not the
@@ -654,7 +656,7 @@ refuses to render.
 | `auth.userTokenServer.caBundleExistingSecret` | Secret in Radar's namespace holding those CA certificates, such as a cert-manager one. Radar picks up a changed CA without a restart | `""` |
 | `auth.userTokenServer.caBundleExistingKey` | Key holding the PEM in that ConfigMap or Secret | `""` (`ca.crt`) |
 | `auth.userTokenServer.tlsServerName` | Name to check the proxy's certificate against, when it differs from the host in `url` | `""` |
-| `remoteCluster.kubeconfigSecret.name` | Secret in Radar's namespace holding a kubeconfig for another cluster to read; see [Reading another cluster](#reading-another-cluster) | `""` |
+| `remoteCluster.kubeconfigSecret.name` | Radar Cloud only. Secret in Radar's namespace holding a kubeconfig for another cluster. See [Reading another cluster](#reading-another-cluster) | `""` |
 | `remoteCluster.kubeconfigSecret.key` | Key in that Secret holding the kubeconfig | `config` |
 | `debug.image` | Image for ephemeral debug containers and node debug pods. In built-in restricted PodSecurity namespaces, pod debug containers may retry as the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. | `""` (busybox:latest) |
 | `listPageSize` | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) on very large clusters; `0` = off, try `2000`. Only used when the apiserver lacks WatchList streaming. | `0` |

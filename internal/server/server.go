@@ -1506,7 +1506,7 @@ func shouldWarnUnauthenticatedListener(listenAddress string, authEnabled bool) b
 // could reach the ClusterIP Service could spoof the Hub's forwarded identity
 // headers and use Radar as a Kubernetes impersonation deputy.
 func localTCPHandler(next, cloudManaged http.Handler) http.Handler {
-	if !cloud.Mode() {
+	if !cloud.Mode() && !k8s.RemoteClusterConfigured() {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

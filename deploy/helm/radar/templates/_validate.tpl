@@ -242,7 +242,7 @@ error. Radar checks its own addresses fully at startup.
       (list "probes.liveness." (dig "liveness" dict (ternary $v.probes dict (kindIs "map" $v.probes))) (list "enabled"))
       (list "probes.readiness." (dig "readiness" dict (ternary $v.probes dict (kindIs "map" $v.probes))) (list "enabled"))
       (list "rbac." $v.rbac (ternary (concat (list "create" "helm" "secrets" "traffic" "podExec" "podLogs" "portForward" "metrics" "selfUpgrade" "viewNodeRuntime") (ternary list (list "viewRBAC" "viewWebhooks" "viewAdmissionPolicies") $readsGranted)) (list "create") $rbacRenders))
-      (list "cloud." $v.cloud (ternary (concat (list "enabled") (ternary list (list "insecureSkipVerify" "protectNamespace") (and (kindIs "bool" $v.rbacOnly) $v.rbacOnly)) (ternary (list "systemRbac" "aiRbac") list $rbacRenders)) (list "enabled") (eq (toString (dig "enabled" false (ternary $v.cloud dict (kindIs "map" $v.cloud)))) "true")))
+      (list "cloud." $v.cloud (ternary (concat (list "enabled") (ternary list (list "insecureSkipVerify") (and (kindIs "bool" $v.rbacOnly) $v.rbacOnly)) (ternary (list "systemRbac" "aiRbac") list $rbacRenders)) (list "enabled") (eq (toString (dig "enabled" false (ternary $v.cloud dict (kindIs "map" $v.cloud)))) "true")))
       (list "cloud.defaultRbac." (dig "defaultRbac" dict (ternary $v.cloud dict (kindIs "map" $v.cloud))) (list "create" "owner" "member" "viewer" "nodeOps"))
       (list "mcp." $v.mcp (list "enabled" "execTools" "httpTools"))
       (list "mcp.oauth." (dig "oauth" dict (ternary $v.mcp dict (kindIs "map" $v.mcp))) (list "enabled"))
@@ -267,7 +267,7 @@ error. Radar checks its own addresses fully at startup.
 {{- end -}}
 {{- /* The keys of values.schema.json and values.yaml, by block;
        test-chart.sh checks them. */ -}}
-{{- $settingKeys := dict "" (list "showSecretsInLogs" "affinity" "allowedHosts" "argocd" "audit" "auth" "basePath" "cloud" "cost" "debug" "disableExec" "disableHelmWrite" "disableSelfUpgrade" "env" "extraArgs" "extraVolumeMounts" "extraVolumes" "fullnameOverride" "helm" "hideCloudHints" "httpRoute" "image" "imagePullSecrets" "ingress" "initContainers" "listPageSize" "mcp" "nameOverride" "networkPolicy" "nodeSelector" "persistence" "podAnnotations" "podLabels" "podSecurityContext" "probes" "rbac" "rbacOnly" "remoteCluster" "replicaCount" "resources" "securityContext" "service" "serviceAccount" "substrate" "timeline" "tolerations" "traffic" "trustedOrigins" "usageReporting") "rbac" (list "additionalCrdGroups" "additionalRules" "crdGroups" "create" "helm" "metrics" "namespaces" "podExec" "podLogs" "portForward" "secretAccess" "secrets" "selfUpgrade" "traffic" "viewAdmissionPolicies" "viewNodeRuntime" "viewRBAC" "viewWebhooks") "cloud" (list "protectNamespace" "aiRbac" "caBundle" "clusterName" "clusterNamePrefix" "clusterNameSuffix" "defaultRbac" "enabled" "enrollment" "existingSecret" "existingSecretKey" "hubURL" "insecureSkipVerify" "systemRbac" "token" "url") "rbac.crdGroups" (list "agentSandbox" "agentSubstrate" "all" "amdGpu" "antrea" "apiRegistration" "argo" "awsNetworkPolicy" "awx" "calico" "certManager" "chaosMesh" "cilium" "clickhouse" "cloudnativePg" "clusterApi" "contour" "cosi" "crossplane" "descheduler" "dra" "envoyAiGateway" "envoyGateway" "externalDns" "externalSecrets" "flagger" "flux" "fluxOperator" "gatekeeper" "gatewayApi" "gcpMonitoring" "grafana" "inferenceGateway" "istio" "jobset" "k3sHelm" "kagent" "kaiScheduler" "kaito" "karpenter" "keda" "knative" "kserve" "kubeflow" "kuberay" "kubeshark" "kubevirt" "kueue" "kured" "kyverno" "loggingOperator" "longhorn" "lws" "mariadb" "metallb" "multus" "networkPolicyApi" "nginx" "nimOperator" "nodeFeatureDiscovery" "nvidia" "objectBucket" "openshift" "opentelemetry" "prometheus" "reflector" "reloader" "rook" "sealedSecrets" "secretsStoreCsi" "strimzi" "sveltos" "systemUpgrade" "tekton" "traefik" "trivy" "velero" "verticalPodAutoscaler" "volcano" "volumeSnapshots") -}}
+{{- $settingKeys := dict "" (list "showSecretsInLogs" "affinity" "allowedHosts" "argocd" "audit" "auth" "basePath" "cloud" "cost" "debug" "disableExec" "disableHelmWrite" "disableSelfUpgrade" "env" "extraArgs" "extraVolumeMounts" "extraVolumes" "fullnameOverride" "helm" "hideCloudHints" "httpRoute" "image" "imagePullSecrets" "ingress" "initContainers" "listPageSize" "mcp" "nameOverride" "networkPolicy" "nodeSelector" "persistence" "podAnnotations" "podLabels" "podSecurityContext" "probes" "rbac" "rbacOnly" "remoteCluster" "replicaCount" "resources" "securityContext" "service" "serviceAccount" "substrate" "timeline" "tolerations" "traffic" "trustedOrigins" "usageReporting") "rbac" (list "additionalCrdGroups" "additionalRules" "crdGroups" "create" "helm" "metrics" "namespaces" "podExec" "podLogs" "portForward" "secretAccess" "secrets" "selfUpgrade" "traffic" "viewAdmissionPolicies" "viewNodeRuntime" "viewRBAC" "viewWebhooks") "cloud" (list "aiRbac" "caBundle" "clusterName" "clusterNamePrefix" "clusterNameSuffix" "defaultRbac" "enabled" "enrollment" "existingSecret" "existingSecretKey" "hubURL" "insecureSkipVerify" "systemRbac" "token" "url") "rbac.crdGroups" (list "agentSandbox" "agentSubstrate" "all" "amdGpu" "antrea" "apiRegistration" "argo" "awsNetworkPolicy" "awx" "calico" "certManager" "chaosMesh" "cilium" "clickhouse" "cloudnativePg" "clusterApi" "contour" "cosi" "crossplane" "descheduler" "dra" "envoyAiGateway" "envoyGateway" "externalDns" "externalSecrets" "flagger" "flux" "fluxOperator" "gatekeeper" "gatewayApi" "gcpMonitoring" "grafana" "inferenceGateway" "istio" "jobset" "k3sHelm" "kagent" "kaiScheduler" "kaito" "karpenter" "keda" "knative" "kserve" "kubeflow" "kuberay" "kubeshark" "kubevirt" "kueue" "kured" "kyverno" "loggingOperator" "longhorn" "lws" "mariadb" "metallb" "multus" "networkPolicyApi" "nginx" "nimOperator" "nodeFeatureDiscovery" "nvidia" "objectBucket" "openshift" "opentelemetry" "prometheus" "reflector" "reloader" "rook" "sealedSecrets" "secretsStoreCsi" "strimzi" "sveltos" "systemUpgrade" "tekton" "traefik" "trivy" "velero" "verticalPodAutoscaler" "volcano" "volumeSnapshots") -}}
 {{- /* Maps whose every entry is a switch. A misspelled key would leave the
        switch it meant at its default, so keys are checked too; rbac.crdGroups
        also accepts groups this chart doesn't list. */ -}}
@@ -653,6 +653,9 @@ error. Radar checks its own addresses fully at startup.
 {{- $guarded := dict -}}
 {{- $remoteKubeconfig := dig "kubeconfigSecret" dict (ternary $v.remoteCluster dict (kindIs "map" $v.remoteCluster)) | default dict -}}
 {{- if dig "name" "" $remoteKubeconfig -}}
+{{- if not $v.cloud.enabled -}}
+{{- $errs = append $errs "remoteCluster.kubeconfigSecret requires cloud.enabled=true" -}}
+{{- end -}}
 {{- $_ := set $guarded "kubeconfig" (list "remoteCluster.kubeconfigSecret" "--kubeconfig") -}}
 {{- $_ := set $guarded "kubeconfig-dir" (list "remoteCluster.kubeconfigSecret" "the only kubeconfig") -}}
 {{- $_ := set $guarded "remote-cluster" (list "remoteCluster.kubeconfigSecret" "--remote-cluster") -}}
@@ -777,6 +780,8 @@ error. Radar checks its own addresses fully at startup.
 {{- end -}}
 {{- $errs = append $errs (printf "extraArgs %s conflicts with auth.mode, which sets how people sign in%s. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in.%s" $flag (ternary ", and the chart's RBAC follows it" "" $rbacRenders) $note) -}}
 {{- end -}}
+{{- else if and (eq $name "remote-cluster") (not $v.cloud.enabled) (not (regexMatch "=(0|f|F|false|False|FALSE)$" $arg)) -}}
+{{- $errs = append $errs (printf "extraArgs %s requires cloud.enabled=true" $flag) -}}
 {{- else if and $name (hasKey $guarded $name) -}}
 {{- $entry := get $guarded $name -}}
 {{- /* Name the flag as written, without its value: that can be a
@@ -861,8 +866,6 @@ error. Radar checks its own addresses fully at startup.
 {{- $fix = printf "%s%s" $fix (index $entry 3) -}}
 {{- end -}}
 {{- $errs = append $errs (printf "env %s conflicts with %s, which sets %s. %s%s" $name (index $entry 0) (index $entry 1) $fix (ternary " That setting needs cloud.enabled=true, which also turns on Radar Cloud's sign-in and RBAC." "" (and (not $v.cloud.enabled) (hasPrefix "cloud." (index $entry 0))))) -}}
-{{- else if eq $name "RADAR_CLOUD_PROTECT_NAMESPACE" -}}
-{{- $errs = append $errs "Remove RADAR_CLOUD_PROTECT_NAMESPACE from env and set cloud.protectNamespace instead." -}}
 {{- else if eq $name "RADAR_CLOUD_MODE" -}}
 {{- $errs = append $errs (printf "env sets RADAR_CLOUD_MODE, which the chart sets from cloud.enabled along with the RBAC Radar Cloud needs. Remove it, and set cloud.enabled to the value it gives, in the same upgrade.%s" (ternary " With cloud.enabled=true it can turn Radar Cloud mode off while Radar still gets the chart's Radar Cloud settings, which no chart setting reproduces: choose whether this release uses Radar Cloud." "" (eq (toString $v.cloud.enabled) "true"))) -}}
 {{- else if eq $name "RADAR_IMPERSONATION_MODE" -}}

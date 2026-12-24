@@ -237,7 +237,7 @@
           "type": ["object", "null"],
           "additionalProperties": false,
           "properties": {
-            "name": { "type": "string", "description": "Secret in Radar's namespace holding the kubeconfig of the cluster to read. Empty reads the cluster Radar runs in." },
+            "name": { "type": "string", "description": "Radar Cloud only. Secret in Radar's namespace holding the kubeconfig of the cluster to read. Empty reads the cluster Radar runs in." },
             "key": { "type": "string", "minLength": 1, "description": "Key in the Secret that holds the kubeconfig." }
           }
         }
@@ -568,7 +568,6 @@
             }
           }
         },
-        "protectNamespace": { "type": "boolean" },
         "systemRbac": { "type": "boolean" },
         "aiRbac": { "type": "boolean" },
         "insecureSkipVerify": { "type": "boolean" },
