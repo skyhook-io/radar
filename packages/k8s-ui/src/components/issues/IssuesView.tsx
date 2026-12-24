@@ -134,7 +134,18 @@ export function IssuesView({ issues, blockerRows, appForIssue: resolveAppForIssu
     if (resolvedKey) setOpenId(resolvedKey);
   }
   const linkedKey = selection.id === linkedIssueId ? selection.key : undefined;
-  const appForIssue = useMemo(() => application ? () => application : resolveAppForIssue, [application, resolveAppForIssue]);
+  const appForIssue = useMemo(() => (issue: Issue) => {
+    if (application) return application;
+    if (issue.category === 'secret_refresh_overdue') {
+      const cluster = clusterLabel?.(issue) || issue.cluster_name || issue.cluster_id;
+      return {
+        key: 'secret_refresh_overdue:' + (issue.cluster_id ?? ''),
+        name: 'ExternalSecret refreshes overdue' + (cluster ? ' · ' + cluster : ''),
+        summaryOnly: true,
+      };
+    }
+    return resolveAppForIssue?.(issue);
+  }, [application, resolveAppForIssue, clusterLabel]);
   const layout = useAppIssueGroups({ issues: sorted, issueKey: issueRowKey, appForIssue, linkedIssueKey: linkedKey, openDetailKey: openId });
   const displayed = layout.groups.flatMap(group => group.visible);
   useOpenIssueNotice(displayed, openId, issueRowKey, onOpenIssueChange);

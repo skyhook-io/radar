@@ -170,3 +170,16 @@ describe('Home Active Issues while Radar is still loading', () => {
     expect(html).not.toContain('No active issues')
   })
 })
+
+it('keeps unrelated problems visible alongside one link for overdue ExternalSecrets', () => {
+  const late = Array.from({ length: 30 }, (_, n) => ({
+    ...issue, id: 'es-' + n, name: 'es-' + n, kind: 'ExternalSecret', group: 'external-secrets.io',
+    severity: 'warning' as const, category: 'secret_refresh_overdue',
+  }))
+  const html = render({ issues: [issue, ...late] })
+  expect(html).toContain('30 ExternalSecret refreshes overdue')
+  expect(html).toContain('pod-failed')
+  expect(html).not.toContain('data-issue-id="es-')
+  expect(render({ issues: late })).not.toContain('No active issues')
+  expect(render({ issues: [late[0]] })).toContain('data-issue-id="es-0"')
+})

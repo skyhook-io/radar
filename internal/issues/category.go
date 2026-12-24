@@ -192,6 +192,9 @@ func Classify(in classifyInput) issuesapi.Category {
 			// the database says no.
 			return issuesapi.CategoryOperatorConditionFail
 		case g == "external-secrets.io":
+			if in.Kind == "ExternalSecret" && in.Reason == reasonExternalSecretRefreshOverdue {
+				return issuesapi.CategorySecretRefreshOverdue
+			}
 			return issuesapi.CategorySecretSyncFailed
 		case g == "bitnami.com":
 			// Only a SealedSecret whose Synced condition is False failed to

@@ -55,7 +55,7 @@ export function ExternalSecretRenderer({ data, onNavigate }: ExternalSecretRende
       {/* Status section */}
       <Section title="Sync Status" icon={RefreshCw} defaultExpanded>
         <PropertyList>
-          <Property label="Status" value={esStatus.text} />
+          <Property label="Reported Status" value={esStatus.text} />
           <Property label="Last Sync" value={<TimeValue timestamp={data.status?.refreshTime} />} />
           <SyncRequestedProperty resource={data} noEffectReason={getExternalSecretSyncNoEffectReason(data)} />
           {refreshPolicy && refreshPolicy !== 'Periodic'

@@ -60,7 +60,7 @@ var catalogOrder = []Category{
 	CategoryWorkloadDegraded, CategoryHighRestart, CategoryPodEvicted, CategoryDeviceUnhealthy, CategoryJobFailed, CategoryCronJobFailed,
 	CategoryBatchRunStopped,
 	// Configuration
-	CategoryMissingConfigRef, CategoryInvalidConfiguration, CategoryPDBBlocksEvictions, CategorySecretSyncFailed,
+	CategoryMissingConfigRef, CategoryInvalidConfiguration, CategoryPDBBlocksEvictions, CategorySecretSyncFailed, CategorySecretRefreshOverdue,
 	CategoryAgentConfiguration,
 	// Networking
 	CategoryServiceNoEndpoints, CategoryServiceMixedBackends, CategoryIngressBackendMissing, CategoryIngressClassMissing, CategoryLoadBalancerPending,
@@ -118,6 +118,7 @@ var categoryDescription = map[Category]string{
 	CategoryMissingConfigRef:     "A pod references a ConfigMap, Secret, or volume that doesn't exist, so it can't start.",
 	CategoryInvalidConfiguration: "A workload contains contradictory or redundant configuration that can make the application behave differently from its manifest's apparent intent.",
 	CategoryPDBBlocksEvictions:   "A PodDisruptionBudget is blocking evictions — node drains and upgrades can't make progress.",
+	CategorySecretRefreshOverdue: "A periodic ExternalSecret still reports Ready but has missed its refresh schedule.",
 	CategorySecretSyncFailed:     "A secret-producing controller (e.g. External Secrets Operator, or a SealedSecret) failed to materialize a Secret.",
 	CategoryAgentConfiguration:   "An AI agent's configuration, or a model, MCP server or egress policy it uses, has a problem its controller reports: a missing reference, a revision it can't prepare, or tools it can't discover.",
 	// Networking

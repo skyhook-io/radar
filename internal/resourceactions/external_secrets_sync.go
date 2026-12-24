@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -15,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/skyhook-io/radar/pkg/externalsecrets"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
@@ -189,19 +189,15 @@ func externalSecretSyncNoEffect(spec map[string]any, readyReason string) string 
 	if readyReason != "SecretSynced" && readyReason != "ResourceSynced" {
 		return ""
 	}
-	immutable, _, _ := unstructured.NestedBool(spec, "target", "immutable")
-	if immutable && readyReason == "SecretSynced" {
+	refresh := externalsecrets.ReadRefresh(spec)
+	if refresh.Immutable && readyReason == "SecretSynced" {
 		return "spec.target.immutable is on, so the operator never changes this Secret after creating it."
 	}
-	policy, _, _ := unstructured.NestedString(spec, "refreshPolicy")
-	switch policy {
-	case "CreatedOnce":
+	switch {
+	case refresh.Policy == "CreatedOnce":
 		return "refreshPolicy is CreatedOnce, so the operator syncs once and ignores sync requests. Change refreshPolicy to sync again."
-	case "", "Periodic":
-		raw, _, _ := unstructured.NestedString(spec, "refreshInterval")
-		if interval, err := time.ParseDuration(raw); err == nil && interval <= 0 {
-			return "refreshInterval is 0, so the operator syncs once and ignores sync requests. Set an interval, or refreshPolicy OnChange, to sync again."
-		}
+	case refresh.Periodic() && refresh.Valid && refresh.Interval <= 0:
+		return "refreshInterval is 0, so the operator syncs once and ignores sync requests. Set an interval, or refreshPolicy OnChange, to sync again."
 	}
 	return ""
 }
@@ -241,19 +237,19 @@ func describeExternalSecretSync(live *unstructured.Unstructured, spec map[string
 	if targetName, _, _ := unstructured.NestedString(spec, "target", "name"); targetName != "" {
 		target = strings.TrimSuffix(target, name) + targetName
 	}
-	refreshPolicy, _, _ := unstructured.NestedString(spec, "refreshPolicy")
+	refresh := externalsecrets.ReadRefresh(spec)
 	deletionPolicy, _, _ := unstructured.NestedString(spec, "target", "deletionPolicy")
 	// Retain on a schedule needs no warning: the next refresh does the same.
 	switch {
 	case deletionPolicy == "Delete":
 		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Delete: keys the provider no longer has can be removed from %s, which can be deleted if none are left.", target)))
-	case refreshPolicy == "OnChange":
+	case refresh.Policy == "OnChange":
 		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("refreshPolicy is OnChange, so %s keeps its current content until the spec changes or a request like this one. This sync replaces it with what the provider has now.", target)))
 	case deletionPolicy == "Merge":
 		warnings = append(warnings, mayDeleteWarning(fmt.Sprintf("deletionPolicy is Merge: keys the provider no longer has can be removed from %s.", target)))
 	}
 	windows, _, _ := unstructured.NestedSlice(spec, "syncWindows", "windows")
-	if (refreshPolicy == "" || refreshPolicy == "Periodic") && len(windows) > 0 {
+	if refresh.Periodic() && len(windows) > 0 {
 		warnings = append(warnings, pkgactions.Warning{
 			Code:     "bypasses_sync_windows",
 			Severity: pkgactions.WarningSeverityWarn,
