@@ -122,6 +122,11 @@ workspace or actions. Document the surfaces actually supported in
   `ResourcesView.tsx`. `hasCuratedColumns` selects curated **or** printer columns,
   never both; don't inadvertently remove useful vendor fields. Reuse printer-column
   evaluation rather than writing another JSONPath parser.
+- [ ] For a kind people create by hand, add a Create starter in
+  `packages/k8s-ui/src/utils/skeleton-templates.ts`: small, valid, and with a
+  `<placeholder>` (lowercase letters and hyphens) for whatever only the user can
+  choose. Without a starter, Create opens a bare manifest with `spec: <spec>`. Check it with
+  `make check-starters CONTEXT=<cluster that serves the kind>`, a server dry run.
 
 ### Workspace and resource hosts
 
@@ -147,8 +152,14 @@ sidebar kind navigation stays available. The caller owns fetching and capability
 
 - [ ] Inspect generic detection in `internal/issues/source_conditions.go`, nearby
   integration-specific `source_*.go` and `pkg/conditions/` before adding a detector.
-  Generic Issues primarily inspect false Ready-family conditions; nested,
-  negative-polarity or phase-only status may need custom handling.
+  Generic Issues inspect false Ready-family conditions plus `NotReady=True` and
+  `Degraded=True`; nested, other negative-polarity or phase-only status may need
+  custom handling.
+- [ ] The generic table and drawer badge (`generic-status.ts`), generic Issues and
+  the MCP summary run the same cases in
+  `pkg/conditions/testdata/generic_status.json`. Change the file when a rule
+  changes: an object Issues reports must never read as healthy in the UI. Topology
+  colors its nodes separately (`extractGenericStatus`) and is not covered.
 - [ ] Check detector ownership and fallback suppression: avoid duplicate failures
   or the generic pass reintroducing warnings for intentional states. Don't suppress
   a whole API group when only some kinds are covered.

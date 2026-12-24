@@ -30,7 +30,9 @@ Radar reads a closed list of node conditions written by GPU and node health moni
 
 NVSentinel writes conditions only for fatal health events; EKS sets its condition only for faults that warrant a reboot or replacement; AKS describes NVLink inactivity as reduced multi-GPU performance. A fault is a `node_fault` Issue on the Node, one per condition, carrying the monitor's reason and message, timed from the condition's transition, and gone once the monitor reports recovery. GPU rows link the non-terminal Pods on the node that request accelerators, limited to Pods the caller can read. Cordon, quarantine taints and removal stay separate facts: a quarantined node keeps its fault Issue, and a plain cordon still raises none. A node offering fewer GPUs than it has (capacity above allocatable) is never an Issue.
 
-Critical faults point at the reviewed `core/Node/cordon` action (omitted once the node is unschedulable) and, for NVSentinel and EKS faults, `core/Node/drain` (omitted while NVSentinel holds an active quarantine on the node, by cordon, taint or both, since its node-drainer owns the evacuation; a dry-run quarantine evacuates nothing, so the pointer stays); see [Issue pointers](resource-actions.md#issue-pointers).
+Critical faults point at the reviewed `core/Node/cordon` action (omitted once the node is unschedulable) and, for NVSentinel and EKS faults, `core/Node/drain` (omitted while NVSentinel's node-drainer owns evacuation: an active quarantine whose `dgxc.nvidia.com/nvsentinel-state` label is not `drain-failed` or `drain-stopped`; a dry-run quarantine or terminal `drain-failed`/`drain-stopped` state keeps the pointer); see [Issue pointers](resource-actions.md#issue-pointers).
+
+The GPUs Devices list offers the same reviewed Cordon, Uncordon and Drain on every GPU node row, with the safety rules above enforced both in the UI and server-side by the reviewed actions: Drain is disabled and refused while NVSentinel owns evacuation (`drain-failed` and `drain-stopped` allow manual drain), and every entry is disabled and refused on a node being removed, but Drain is not limited to NVSentinel and EKS faults or to faulted nodes. See [GPUs](gpus.md).
 
 Wherever Radar colors conditions (the Node page, Diagnose evidence), a listed condition in its fault status reads as a fault (critical in red and counted as failing, warning in amber) and in its other boolean status as healthy (`Unknown` reads as unknown, not recovered); `packages/k8s-ui/src/utils/node-faults.ts` mirrors the table and is checked against the same file. Faults do not change the node's status chip. Capacity above allocatable is shown on the Node page as a neutral fact ("2 of 8 not allocatable").
 
@@ -84,9 +86,12 @@ It is not an eviction history or progress measure. DaemonSet/static/completed po
 
 ## Drain completion
 
-Drain waits by default until the Pods whose evictions were accepted are deleted.
-An accepted eviction alone is not completion. DaemonSet, static and completed
-Pods excluded by the operation do not prevent completion.
+Drain waits by default until the Pods whose evictions were accepted—and any
+eligible Pods already terminating when the drain ran—are deleted. Already-
+terminating Pods are waited on without sending redundant eviction calls (unless
+a legacy caller explicitly supplies a shorter `gracePeriodSeconds`). An accepted
+eviction alone is not completion. DaemonSet, static and completed Pods excluded
+by the operation do not prevent completion.
 
 A deadline can leave Pods pending deletion. If Radar cannot verify deletion,
 it reports unconfirmed Pods and a verification error instead of claiming the
@@ -133,9 +138,10 @@ advertises `nodeAllocatedResources`:
 - **CPU and Memory cards** show a `Requested` row alongside live metrics-server
   `In Use` usage (and still display `Requested` when metrics-server is
   unavailable). `exact` shows the formatted quantity and `%` of
-  `status.allocatable` (preserving `<1%`, `<100%`, and `>100%` boundaries);
+  `status.allocatable` (preserving the `<1%` and `>100%` boundaries, with one
+  decimal just below 100%);
   `lower_bound` renders a `≥` certainty glyph with floor-rounded quantities
-  (never rounding upward) and omits `%`, or `None in scope` when zero visible
+  (never rounding upward) and omits `%`, or `None visible` when zero visible
   requests were observed so a partial read never looks like an idle Node;
   `unknown`, fetch errors, or failed capability checks render `?` `Unavailable`
   with a coverage/error tooltip; in-flight capability/request loads show a `–`
@@ -145,3 +151,47 @@ advertises `nodeAllocatedResources`:
 - **Accelerators sub-group** renders accelerator rows labeled `Requested` on
   Nodes advertising accelerator capacity, and degrades to `Needs newer Radar`
   on older Radar agents under Hub.
+
+### In the Nodes list
+
+`GET /api/metrics/top/nodes?coverage=1` returns the same sums for every Node at
+once (CPU, memory and the count of non-terminal Pods, in one pass over the
+readable Pods) beside live usage: `{nodes, certainty, podCoverage}`, where
+`certainty` and `podCoverage` apply to every row and mean what they mean above.
+It is gated on `list nodes` (403; the bare array below answers `[]`), sums the
+Pods `/api/resources/pods` would show the caller, and ignores the namespace
+picker. `cpuRequest` (nanocores), `memoryRequest` (bytes) and `podCount` are
+`0` when the readable Pods add up to nothing, and absent when `certainty` is
+`unknown`. One answer adds up at most 50,000 Pods: above that it returns usage
+only, with a `list_too_large` gap. Without `coverage=1` the answer is a bare
+array carrying the caller's visible Pod count and no requests, because it cannot
+say that a sum is partial. A Radar with the envelope advertises
+`topNodesCoverage`. An older one ignores the parameter and answers with the
+array.
+
+- The **CPU** and **Memory** bars mark exact requests with a line, capped at the
+  end of the bar; the tooltip lists used, requested and allocatable. A Node with
+  no metrics-server sample keeps the bar and its marker, with usage as `–`. A
+  lower bound draws no line and says "at least" in the tooltip. Both sort by the
+  share of allocatable in use; a Node with no sample sorts below zero.
+- **CPU requested** shows by default while the Radar reports requests and any Pod
+  is readable, and stays hidden once a user hides it. **Memory requested** is off
+  by default. Exact values show and sort by the share of allocatable; lower bounds
+  show `≥`, or "None visible" when no readable Pod requests any, and sort by
+  amount; unknown shows `?` with the reason and sorts below zero.
+- When the table is short of room, **Conditions** hides before **Pods**, because
+  **Status** marks the same problems.
+- **Pods** shows `≥` for a lower bound, "None visible" when no Pod is readable,
+  and `?` when Pods were not added up.
+- After a failed refresh the last figures stay and the CPU, Memory and requested
+  tooltips say when they last loaded. After a 403 they go.
+- `≥` or `?` beside a heading gives the reason when its figures are partial or
+  unknown for the whole list: **CPU requested**, **Memory requested** and
+  **Pods**. When requests are unknown and a requested column does not show, `?`
+  is on **CPU** or **Memory**, whose bars then have no line. After a failed
+  refresh all of these show `?`, because usage is old too.
+- While the sums are partial, a line above the table says what they cover.
+- Selecting a namespace does not change any of these. An older Radar has no limit
+  of its own, so the list asks it only when no namespace is selected and the
+  cluster has at most 50,000 Pods. Otherwise the cells show `-`, also when figures
+  were loaded before a namespace was selected.

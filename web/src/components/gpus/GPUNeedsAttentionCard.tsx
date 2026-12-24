@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight, ExternalLink } from 'lucide-react'
 import {
@@ -8,10 +8,12 @@ import {
   CollapseChevron,
   StatusDot,
   Tooltip,
+  TruncatedText,
   formatAge,
 } from '@skyhook-io/k8s-ui'
 import type {
   AcceleratorClass,
+  GPUAdvisoriesResponse,
   GPUAttentionItem,
   GPUWorkspaceResponse,
 } from '../../api/gpus'
@@ -22,6 +24,7 @@ import { coverageLabel } from '../workspace/coverage'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { gpusDevicesPath, gpusWorkloadsPath } from './routes'
+import { GPUEfficiencyGroup } from './GPUEfficiencyGroup'
 
 function waitingFragmentationNote(
   row: GPUAttentionItem,
@@ -86,6 +89,8 @@ export interface GPUNeedsAttentionCardProps {
   namespaces: string[]
   inspected: SelectedResource | null
   onInspect: (resource: SelectedResource) => void
+  /** The fleet efficiency advisory; absent while it is off or this Radar predates it. */
+  advisory?: GPUAdvisoriesResponse
 }
 
 export function GPUNeedsAttentionCard({
@@ -93,6 +98,7 @@ export function GPUNeedsAttentionCard({
   namespaces,
   inspected,
   onInspect,
+  advisory,
 }: GPUNeedsAttentionCardProps) {
   const [attentionExpanded, setAttentionExpanded] = useState(false)
   const location = useLocation()
@@ -210,7 +216,7 @@ export function GPUNeedsAttentionCard({
       metaItems.push({
         key: 'req-by-key',
         node: (
-          <span className="font-medium text-theme-text-secondary">
+          <span className="min-w-0 max-w-full font-medium text-theme-text-secondary [overflow-wrap:anywhere]">
             {row.requestedByKey
               .slice(0, 2)
               .map((req) => `${req.quantity.toLocaleString()} ${req.resourceKey}`)
@@ -274,11 +280,14 @@ export function GPUNeedsAttentionCard({
             <span className="shrink-0 rounded bg-theme-elevated px-1.5 py-0.5 text-[10px] font-medium text-theme-text-tertiary">
               {row.kind}
             </span>
-            <span className="truncate text-sm font-medium text-theme-text-primary group-hover:text-accent">
-              {row.name}
-            </span>
+            <TruncatedText
+              text={row.name}
+              className="min-w-0 text-sm font-medium text-theme-text-primary group-hover:text-accent"
+            />
             {row.namespace && (
-              <span className="text-xs text-theme-text-tertiary">{row.namespace}</span>
+              <span className="min-w-0 max-w-full text-xs text-theme-text-tertiary [overflow-wrap:anywhere]">
+                {row.namespace}
+              </span>
             )}
           </div>
 
@@ -304,10 +313,10 @@ export function GPUNeedsAttentionCard({
           {metaItems.length > 0 && (
             <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums text-theme-text-tertiary">
               {metaItems.map((item, idx) => (
-                <Fragment key={item.key}>
+                <span key={item.key} className="inline-flex min-w-0 max-w-full items-center gap-x-1.5">
                   {idx > 0 && <span aria-hidden="true">·</span>}
                   {item.node}
-                </Fragment>
+                </span>
               ))}
             </div>
           )}
@@ -555,6 +564,8 @@ export function GPUNeedsAttentionCard({
           </div>
         </div>
       )}
+
+      <GPUEfficiencyGroup advisory={advisory} />
     </section>
   )
 }

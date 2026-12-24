@@ -990,22 +990,136 @@ func (c *Client) getNotesDiff(ctx context.Context, namespace, name string, revis
 	return &NotesDiff{Revision1: revision1, Revision2: revision2, Diff: computeDiff(notes[0], notes[1], revision1, revision2)}, nil
 }
 
-// computeRedactedManifestDiff diffs two manifests with every Secret's data and
-// stringData values replaced by [REDACTED], so key additions and removals
-// still show. RedactSecrets then runs over the diff as a second layer, for
-// credentials that sit outside a Secret.
+// computeRedactedManifestDiff diffs two manifests whose secrets are hidden
+// first: in a diff, the name above a value that changed stands before the old
+// value only. It says so when what differs is not shown.
 func computeRedactedManifestDiff(manifest1, manifest2 string, rev1, rev2 int) string {
-	diff := computeDiff(redactSecretManifests(manifest1), redactSecretManifests(manifest2), rev1, rev2)
-	return aicontext.RedactSecrets(diff)
+	clean1, clean2 := markedManifests(manifest1), markedManifests(manifest2)
+	diff := hiddenValueMark.ReplaceAllString(computeDiff(clean1, clean2, rev1, rev2), "")
+	if clean1 == clean2 && manifest1 != manifest2 {
+		diff += "# The manifests differ only in what Radar leaves out, or in their layout.\n"
+	}
+	return diff
+}
+
+// hiddenValueMark follows a hidden value while two texts are compared. It has
+// the hash of what it was, so that a changed value is a change.
+var hiddenValueMark = regexp.MustCompile("~was-[0-9a-f]{64}~")
+
+// addMark marks shown, which stands for hidden: "[REDACTED]", perhaps in other
+// text, or a note such as "[3 lines omitted]".
+func addMark(shown string, hidden any) string {
+	raw, _ := json.Marshal(hidden)
+	mark := fmt.Sprintf("~was-%x~", sha256.Sum256(raw))
+	if before, after, ok := strings.Cut(shown, aicontext.HiddenValue); ok {
+		return before + aicontext.HiddenValue + mark + after
+	}
+	return shown + mark
+}
+
+// markHiddenValues marks the values in clean, the redacted copy of raw.
+func markHiddenValues(raw, clean any) any {
+	switch clean := clean.(type) {
+	case map[string]any:
+		raw, _ := raw.(map[string]any)
+		for name, value := range clean {
+			clean[name] = markHiddenValues(raw[name], value)
+		}
+	case []any:
+		raw, _ := raw.([]any)
+		for i, value := range clean {
+			if i < len(raw) {
+				clean[i] = markHiddenValues(raw[i], value)
+			}
+		}
+	case string:
+		if text, ok := raw.(string); ok {
+			if marked, ok := markHiddenJSON(text, clean); ok {
+				return marked
+			}
+			return markHiddenLines(text, clean)
+		}
+		return addMark(clean, raw)
+	}
+	return clean
+}
+
+// markHiddenJSON is markHiddenValues for JSON in a string, whose fields are in
+// another order when a secret in it was hidden.
+func markHiddenJSON(raw, clean string) (string, bool) {
+	body := strings.TrimSpace(clean)
+	if raw == clean || !strings.HasPrefix(body, "{") && !strings.HasPrefix(body, "[") {
+		return "", false
+	}
+	var before, after any
+	for text, value := range map[string]*any{raw: &before, clean: &after} {
+		dec := json.NewDecoder(strings.NewReader(text))
+		dec.UseNumber()
+		if err := dec.Decode(value); err != nil {
+			return "", false
+		}
+	}
+	var out strings.Builder
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if strings.Contains(body, "\n") {
+		enc.SetIndent("", "  ")
+	}
+	if err := enc.Encode(markHiddenValues(before, after)); err != nil {
+		return "", false
+	}
+	start, end, _ := strings.Cut(clean, body)
+	marked := start + strings.TrimSpace(out.String()) + end
+	return marked, hiddenValueMark.ReplaceAllString(marked, "") == clean
+}
+
+// markHiddenLines is markHiddenValues for a text. A hidden value with several
+// lines can be one line in clean. If the lines can't be matched, the first hidden
+// value gets a mark for the whole text.
+func markHiddenLines(raw, clean string) string {
+	if raw == clean {
+		return clean
+	}
+	lines, shown := strings.Split(raw, "\n"), strings.Split(clean, "\n")
+	next := 0 // the line of raw that shown[i] starts with
+	for i, line := range shown {
+		start := next
+		next = len(lines)
+		if i+1 < len(shown) {
+			prefix, _, hidden := strings.Cut(shown[i+1], aicontext.HiddenValue)
+			next = start + 1
+			for k := next; len(lines)-k >= len(shown)-i-1; k++ {
+				if lines[k] == shown[i+1] || hidden && strings.TrimSpace(prefix) != "" && strings.HasPrefix(lines[k], prefix) {
+					next = k
+					break
+				}
+			}
+		}
+		start, next = min(start, len(lines)), min(next, len(lines))
+		if was := strings.Join(lines[start:next], "\n"); line != was {
+			if len(shown) > 1 && !strings.Contains(line, aicontext.HiddenValue) {
+				return addMark(clean, raw) // not the same lines
+			}
+			shown[i] = addMark(line, was)
+		}
+	}
+	return strings.Join(shown, "\n")
 }
 
 // manifestSeparator matches the document separators releaseutil.SplitManifests
 // splits on.
 var manifestSeparator = regexp.MustCompile(`(?:^|\s*\n)---\s*`)
 
-// redactSecretManifests rewrites the documents of a rendered manifest that can
-// carry Secret values and leaves every other document byte-for-byte untouched.
+// redactSecretManifests hides the secrets in the documents of a rendered
+// manifest, and long runs of base64 characters, which can be a bare hash. It
+// leaves every document without any byte-for-byte untouched.
 func redactSecretManifests(manifest string) string {
+	return hiddenValueMark.ReplaceAllString(markedManifests(manifest), "")
+}
+
+// markedManifests is redactSecretManifests with a hiddenValueMark at each
+// hidden value.
+func markedManifests(manifest string) string {
 	seps := manifestSeparator.FindAllStringIndex(manifest, -1)
 	var out strings.Builder
 	start := 0
@@ -1017,6 +1131,23 @@ func redactSecretManifests(manifest string) string {
 	return out.String()
 }
 
+// redactStrings is RedactSecrets for every string in a document.
+func redactStrings(node any) any {
+	switch node := node.(type) {
+	case map[string]any:
+		for name, value := range node {
+			node[name] = redactStrings(value)
+		}
+	case []any:
+		for i, value := range node {
+			node[i] = redactStrings(value)
+		}
+	case string:
+		return aicontext.RedactSecrets(node)
+	}
+	return node
+}
+
 const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 
 // redactSecretDocument masks Secret values in one manifest document. A document
@@ -1024,16 +1155,30 @@ const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 // regex can't tell a malformed Secret from anything else.
 func redactSecretDocument(doc string) string {
 	if strings.TrimSpace(stripYAMLComments(doc)) == "" {
-		return doc
+		return markHiddenLines(doc, aicontext.RedactSecrets(doc))
 	}
-	var obj map[string]any
+	var obj, raw map[string]any
 	if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
 		return "# [REDACTED: unparseable manifest document]"
 	}
 	if !redactSecretObject(obj, "") {
-		return doc
+		// Redacted as text, a document keeps its layout. The object tells
+		// whether that found everything.
+		text := aicontext.RedactSecrets(doc)
+		var check map[string]any
+		if err := yaml.Unmarshal([]byte(text), &check); err == nil {
+			before, _ := yaml.Marshal(check)
+			aicontext.RedactObject(check)
+			if after, err := yaml.Marshal(check); err == nil && bytes.Equal(before, after) {
+				return markHiddenLines(doc, text)
+			}
+		}
 	}
-	b, err := yaml.Marshal(obj)
+	aicontext.RedactObject(obj)
+	if err := yaml.Unmarshal([]byte(doc), &raw); err != nil {
+		return "# [REDACTED: unparseable manifest document]"
+	}
+	b, err := yaml.Marshal(markHiddenValues(raw, redactStrings(obj)))
 	if err != nil {
 		return "# [REDACTED: unparseable manifest document]"
 	}
@@ -1224,14 +1369,20 @@ func (c *Client) getReleaseRevisionAsUser(ctx context.Context, namespace, name s
 }
 
 func computeRedactedValuesDiff(values1, values2 *HelmValues, rev1, rev2 int, allValues bool) (string, error) {
-	if allValues {
-		aicontext.RedactHelmValues(values1.Computed)
-		aicontext.RedactHelmValues(values2.Computed)
-	} else {
-		aicontext.RedactHelmValues(values1.UserSupplied)
-		aicontext.RedactHelmValues(values2.UserSupplied)
+	marked := func(values map[string]any) map[string]any {
+		clean := cloneInstallValues(values)
+		aicontext.RedactHelmValues(clean)
+		markHiddenValues(values, clean)
+		return clean
 	}
-	return computeValuesDiff(values1, values2, rev1, rev2, allValues)
+	var clean1, clean2 HelmValues
+	if allValues {
+		clean1.Computed, clean2.Computed = marked(values1.Computed), marked(values2.Computed)
+	} else {
+		clean1.UserSupplied, clean2.UserSupplied = marked(values1.UserSupplied), marked(values2.UserSupplied)
+	}
+	diff, err := computeValuesDiff(&clean1, &clean2, rev1, rev2, allValues)
+	return hiddenValueMark.ReplaceAllString(diff, ""), err
 }
 
 func computeValuesDiff(values1, values2 *HelmValues, rev1, rev2 int, allValues bool) (string, error) {
@@ -2280,45 +2431,81 @@ func computeUnifiedDiff(lines1, lines2 []string) string {
 	return result.String()
 }
 
-// computeLCS computes the Longest Common Subsequence of two string slices
+// maxDiffEdits is after how many lines that differ myersLCS settles on the
+// best it has so far and goes on from there, which bounds its memory at 16 MiB
+// and its time. A diff with more can be longer than it must be.
+const maxDiffEdits = 2000
+
+// computeLCS computes a common subsequence of two string slices, which is the
+// longest unless they differ in more than maxDiffEdits lines.
 func computeLCS(a, b []string) []string {
-	m, n := len(a), len(b)
-	if m == 0 || n == 0 {
-		return nil
-	}
+	return boundedLCS(a, b, maxDiffEdits)
+}
 
-	// Build LCS table
-	dp := make([][]int, m+1)
-	for i := range dp {
-		dp[i] = make([]int, n+1)
+func boundedLCS(a, b []string, maxEdits int) []string {
+	var lcs []string
+	for len(a) > 0 && len(b) > 0 {
+		lines, x, y := myersLCS(a, b, min(len(a)+len(b), maxEdits))
+		lcs = append(lcs, lines...)
+		a, b = a[x:], b[y:]
 	}
+	return lcs
+}
 
-	for i := 1; i <= m; i++ {
-		for j := 1; j <= n; j++ {
-			if a[i-1] == b[j-1] {
-				dp[i][j] = dp[i-1][j-1] + 1
+// myersLCS compares the start of a and b, up to a[x] and b[y], with at most
+// limit edits: Myers, "An O(ND) Difference Algorithm and Its Variations".
+func myersLCS(a, b []string, limit int) (lines []string, x, y int) {
+	// furthest[limit+1+k] is how far into a the paths on diagonal k get, and
+	// trace[d][d+k] is that after d edits.
+	furthest := make([]int32, 2*limit+3)
+	var trace [][]int32
+	edits := 0 // to x and y
+	for d := 0; d <= limit; d++ {
+		for k := -d; k <= d; k += 2 {
+			at := limit + 1 + k
+			i := 0
+			if k == -d || k != d && furthest[at-1] < furthest[at+1] {
+				i = int(furthest[at+1])
 			} else {
-				dp[i][j] = max(dp[i-1][j], dp[i][j-1])
+				i = int(furthest[at-1]) + 1
+			}
+			for i < len(a) && i-k < len(b) && a[i] == b[i-k] {
+				i++
+			}
+			furthest[at] = int32(i)
+			if i <= len(a) && i-k <= len(b) && 2*i-k > x+y {
+				x, y, edits = i, i-k, d
 			}
 		}
-	}
-
-	// Backtrack to find LCS
-	lcs := make([]string, 0, dp[m][n])
-	i, j := m, n
-	for i > 0 && j > 0 {
-		if a[i-1] == b[j-1] {
-			lcs = append([]string{a[i-1]}, lcs...)
-			i--
-			j--
-		} else if dp[i-1][j] > dp[i][j-1] {
-			i--
-		} else {
-			j--
+		if x == len(a) && y == len(b) {
+			break
 		}
+		trace = append(trace, slices.Clone(furthest[limit+1-d:limit+2+d]))
 	}
+	return commonLines(a, x, y, trace[:edits]), x, y
+}
 
-	return lcs
+// commonLines walks the trace of myersLCS back from a[x] and b[y].
+func commonLines(a []string, x, y int, trace [][]int32) []string {
+	var lines []string
+	for d := len(trace); d > 0; d-- {
+		before, k := trace[d-1], x-y
+		from := k - 1
+		if k == -d || k != d && before[d-1+k-1] < before[d-1+k+1] {
+			from = k + 1
+		}
+		fromX := int(before[d-1+from])
+		for x > fromX && y > fromX-from {
+			x, y = x-1, y-1
+			lines = append(lines, a[x])
+		}
+		x, y = fromX, fromX-from
+	}
+	for ; x > 0; x-- {
+		lines = append(lines, a[x-1])
+	}
+	slices.Reverse(lines)
+	return lines
 }
 
 // extractHooks extracts hook information from a release

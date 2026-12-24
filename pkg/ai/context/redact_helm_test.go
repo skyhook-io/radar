@@ -75,15 +75,18 @@ func TestRedactHelmValuesCredentialSuffixes(t *testing.T) {
 	}
 }
 
-func TestRedactInlineSecretsKeepsHelmOnlyCredentialKeys(t *testing.T) {
-	for _, key := range []string{"dbPassword", "auth.postgresPassword", "credentials"} {
-		t.Run(key, func(t *testing.T) {
-			spec := map[string]any{key: "SENTINEL"}
-			RedactInlineSecrets(spec)
-			if spec[key] != "SENTINEL" {
-				t.Fatalf("CRD exact-key redaction changed for %q: %#v", key, spec[key])
-			}
-		})
+func TestRedactInlineSecretsByFieldName(t *testing.T) {
+	spec := map[string]any{
+		"dbPassword": "hunter2", "auth.postgresPassword": "hunter2", "password": 12345678, "env": "DB_PASS=hunter2",
+		"passwordSecretRef": "db-secret", "existingSecretPassword": "db-secret", "allowEmptyPassword": true,
+	}
+	RedactInlineSecrets(spec)
+	want := map[string]any{
+		"dbPassword": "[REDACTED]", "auth.postgresPassword": "[REDACTED]", "password": "[REDACTED]", "env": "DB_PASS=[REDACTED]",
+		"passwordSecretRef": "db-secret", "existingSecretPassword": "db-secret", "allowEmptyPassword": true,
+	}
+	if !reflect.DeepEqual(spec, want) {
+		t.Fatalf("got %#v, want %#v", spec, want)
 	}
 }
 
@@ -101,11 +104,6 @@ func TestRedactHelmValuesNonStringCredentials(t *testing.T) {
 			}
 			if !reflect.DeepEqual(values, want) {
 				t.Fatalf("got %#v, want %#v", values, want)
-			}
-			spec := map[string]any{"password": value}
-			RedactInlineSecrets(spec)
-			if !reflect.DeepEqual(spec["password"], value) {
-				t.Fatalf("CRD non-string redaction changed: %#v", spec)
 			}
 		})
 	}
@@ -168,5 +166,18 @@ func TestRedactHelmValuesExactSensitiveReferenceKey(t *testing.T) {
 	want := map[string]any{"credentials": map[string]any{key: "[REDACTED]"}}
 	if !reflect.DeepEqual(values, want) {
 		t.Fatalf("got %#v, want %#v", values, want)
+	}
+}
+
+func TestRedactInlineSecretsKeepsSchemas(t *testing.T) {
+	spec := map[string]any{"properties": map[string]any{
+		"password":   map[string]any{"type": "string", "description": "The password to use"},
+		"privateKey": map[string]any{"type": "object", "properties": map[string]any{"algorithm": map[string]any{"type": "string", "enum": []any{"RSA", "ECDSA"}}}},
+	}, "token": map[string]any{"type": "string", "value": "hunter2"}}
+	RedactInlineSecrets(spec)
+	got, _ := json.Marshal(spec)
+	want := `{"properties":{"password":{"description":"The password to use","type":"string"},"privateKey":{"properties":{"algorithm":{"enum":["RSA","ECDSA"],"type":"string"}},"type":"object"}},"token":{"type":"[REDACTED]","value":"[REDACTED]"}}`
+	if string(got) != want {
+		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }

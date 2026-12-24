@@ -127,6 +127,8 @@ Two things follow from that. A resource Argo has no health check for (so Argo ig
 
 To see Argo's per-resource verdicts instead of Radar's read, connect Radar to your Argo CD server in Settings (the notice links there), or set `controller.resource.health.persist: "true"` in `argocd-cmd-params-cm` and restart the application controller. Radar switches to Argo's values automatically either way.
 
+Flux records no health per object in its inventory. A managed object that is itself a Flux reconciler reports its own verdict from its conditions, as on its own page: a Kustomization, HelmRelease, source, ArtifactGenerator, or a Flux Operator ResourceSet, ResourceSetInputProvider or FluxInstance. A Flux Operator object with `fluxcd.controlplane.io/reconcile: disabled` reads as Suspended. Alerts and Providers have had no status since notification v1beta3, so they show a health only when `spec.suspend` is set (Suspended); otherwise they have none.
+
 ## Lifecycle awareness
 
 When a GitOps resource is being deleted (`metadata.deletionTimestamp` set), its Sync and Health values are leftovers from the last reconcile *before* deletion was triggered. Showing them as if they're current produces contradictory state ("Syncing · Progressing · Terminating") that misleads operators into trying to fix routine sync problems on a resource the cluster is actively tearing down.
@@ -459,6 +461,7 @@ The GitOps tab isn't the only place Argo/Flux ownership matters. Surfaces across
   - Managed By is hidden only when the chip already says the same: a direct `agree`/`listed` answer whose single manager equals the group's single entry, with no manager coverage note.
   - When Radar couldn't check everything a group needs (a kind it doesn't collect, a namespace outside its scope, a manager kind loading or refused, a list for a cluster it can't confirm is this one), the group says so rather than showing a short list as complete. An unreadable list and a manager kind discovery missed appear only in the hint, since either could name any object; a manager whose list can't be read still appears where the graph links it.
   - Flux records no destination with its inventory, so after a `spec.kubeConfig` change the list names the previous destination's objects until the next reconcile.
+- **Argo CD external links** — `link.argocd.argoproj.io/<name>` annotations (`url` or `title|url`) on any object show under **External Info** in its drawer and on the Pod, workload, Job and standard full pages (not the CloudNativePG Cluster, kagent Agent, Substrate WorkerPool, Capacity NodePool or GitOps detail pages), with Argo CD's titles and order. Only `http` and `https` addresses become links; other values show as text.
 - **Topology** — clicking an Argo / Flux CR node opens its GitOps detail page directly, not the generic drawer
 - **Timeline** — lane labels for Argo / Flux CRs route to detail
 - **Helm view** — releases installed by Flux's helm-controller (detected via a HelmRelease CR lookup keyed by `<storageNamespace>/<releaseName>`, since Flux's labels live on the *managed* resources, not the release Secret) carry a `Flux` badge in the list and an amber `Managed by Flux · ns/name` link in the drawer, warning that `helm upgrade` would be reverted at the next reconcile

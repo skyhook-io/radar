@@ -37,10 +37,11 @@ rules:
       - poddisruptionbudgets
     verbs: ["get", "list", "watch"]
 
-  # Storage classes (cluster-scoped, separate API group)
+  # Storage classes and volume attachments (cluster-scoped, separate API group)
   - apiGroups: ["storage.k8s.io"]
     resources:
       - storageclasses
+      - volumeattachments
     verbs: ["get", "list", "watch"]
 
   # Upgrade impact evidence. These kinds are not cached or browsable.
@@ -98,6 +99,13 @@ rules:
   # environment values.
   - apiGroups: ["api.kagent.dev"]
     resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.inferenceGateway }}
+  # Agentgateway backends, policies, and parameters can hold inline API keys,
+  # auth headers, env vars, or opaque rawConfig credentials.
+  - apiGroups: ["agentgateway.dev"]
+    resources: ["agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.externalSecrets }}
@@ -348,6 +356,22 @@ rules:
   # surfaced when diagnosing a stuck Certificate.
   - apiGroups: ["cert-manager.io", "acme.cert-manager.io"]
     resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.chaosMesh }}
+  # Chaos Mesh fault-injection CRDs surfaced as diagnostic context on affected
+  # workloads. Scoped to the experiment kinds Radar inspects (excludes workflows,
+  # cloud-provider chaos, and remoteclusters).
+  - apiGroups: ["chaos-mesh.org"]
+    resources:
+      - podchaos
+      - networkchaos
+      - stresschaos
+      - dnschaos
+      - httpchaos
+      - iochaos
+      - timechaos
+      - schedules
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.cilium }}
@@ -636,7 +660,9 @@ rules:
   {{- if .Values.rbac.crdGroups.inferenceGateway }}
   # InferencePool graduated to inference.networking.k8s.io; llm-d now owns
   # InferenceObjective while deployed alpha versions retain the old group.
-  - apiGroups: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai"]
+  # KubeAI Model is granted here; credential-bearing agentgateway.dev kinds
+  # require Secrets above.
+  - apiGroups: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai", "kubeai.org"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}

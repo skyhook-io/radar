@@ -34,6 +34,7 @@ import { apiUrl } from '../../api/config'
 import { apiFetch, useCapabilities } from '../../api/client'
 import { pluralize } from '@skyhook-io/k8s-ui'
 import { Collapse } from '@skyhook-io/k8s-ui/components/ui/Collapse'
+import { LocalPortEditor } from './LocalPortEditor'
 
 // --- Types -------------------------------------------------------------------
 
@@ -46,7 +47,8 @@ interface PortForwardSession {
   listenAddress: string
   serviceName?: string
   servicePort?: number
-  scheme?: 'http' | 'https'
+  /** 'tcp' means known not to be HTTP; absent means the server can't tell. */
+  scheme?: 'http' | 'https' | 'tcp'
   startedAt: string
   status: 'running' | 'stopped' | 'error'
   error?: string
@@ -54,6 +56,18 @@ interface PortForwardSession {
 
 function sessionUrl(session: PortForwardSession): string {
   return `${session.scheme || 'http'}://localhost:${session.localPort}`
+}
+
+// Many web apps run on ports the server can't classify, so only a port known not
+// to be HTTP loses its URL.
+function canOpenInBrowser(session: PortForwardSession): boolean {
+  return session.scheme !== 'tcp'
+}
+
+function copyTarget(session: PortForwardSession): { text: string; noun: 'URL' | 'address' } {
+  return canOpenInBrowser(session)
+    ? { text: sessionUrl(session), noun: 'URL' }
+    : { text: `localhost:${session.localPort}`, noun: 'address' }
 }
 
 function formatPortLabel(session: PortForwardSession): string {
@@ -362,12 +376,10 @@ export function PortForwardIndicator() {
             : 'text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated'
         )}
       >
-        {/* The icon itself pulses when running (replaces the separate dot overlay).
-            Slightly larger than standard pill icons for visual weight as a status indicator. */}
+        {/* Slightly larger than standard pill icons for visual weight as a status indicator. */}
         <Plug className={clsx(
           'w-5 h-5',
-          hasErrors ? 'text-red-400' : 'text-green-400',
-          !isPanelOpen && !hasErrors && 'animate-pulse'
+          hasErrors ? 'text-red-400' : 'text-green-400'
         )} />
         <span className="font-mono tabular-nums">{count}</span>
         {!isPanelOpen && hasErrors && (
@@ -399,7 +411,6 @@ export function PortForwardPanel() {
 
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [editingPortId, setEditingPortId] = useState<string | null>(null)
-  const [editPortValue, setEditPortValue] = useState('')
   const [changingPortId, setChangingPortId] = useState<string | null>(null)
   const [togglingId, setTogglingId] = useState<string | null>(null)
   // Per-session stop tracking — allows stopping multiple forwards simultaneously
@@ -597,18 +608,19 @@ export function PortForwardPanel() {
     }
   }
 
-  const handleCopyUrl = useCallback(
+  const handleCopy = useCallback(
     async (session: PortForwardSession) => {
       commitInteraction()
+      const { text, noun } = copyTarget(session)
       try {
-        await navigator.clipboard.writeText(sessionUrl(session))
+        await navigator.clipboard.writeText(text)
       } catch (err) {
         // Clipboard API can reject in non-secure contexts, denied permissions, or
         // when the document isn't focused. Surface the failure — the checkmark
         // would otherwise lie to the user.
         const msg = err instanceof Error ? err.message : 'Clipboard access denied'
-        showError('Failed to copy URL', msg)
-        console.error('Failed to copy URL:', err)
+        showError(`Failed to copy ${noun}`, msg)
+        console.error('Failed to copy forward address:', err)
         return
       }
       setCopiedId(session.id)
@@ -722,6 +734,7 @@ export function PortForwardPanel() {
           <div className="divide-y divide-theme-border">
             {activeSessions.map((session) => {
               const resourceName = session.serviceName || session.podName
+              const copyLabel = `Copy ${copyTarget(session).noun}`
               return (
                 <div
                   key={session.id}
@@ -821,47 +834,21 @@ export function PortForwardPanel() {
                   <div className="pt-0.5 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {editingPortId === session.id ? (
-                          <div className="flex items-center text-xs bg-theme-base rounded text-accent-text font-mono">
-                            <span className="pl-2 py-1 text-theme-text-disabled select-none">
-                              {session.listenAddress === '0.0.0.0' ? '0.0.0.0' : 'localhost'}:
-                            </span>
-                            <input
-                              type="number"
-                              autoFocus
-                              min={1}
-                              max={65535}
-                              value={editPortValue}
-                              onChange={(e) => {
-                                // Any keystroke is a deliberate user action — keep the panel open.
-                                commitInteraction()
-                                setEditPortValue(e.target.value)
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  const val = Number(editPortValue)
-                                  if (
-                                    isNaN(val) ||
-                                    val < 1 ||
-                                    val > 65535 ||
-                                    !Number.isInteger(val)
-                                  ) {
-                                    commitInteraction()
-                                    showError(
-                                      'Invalid port',
-                                      'Port must be a number between 1 and 65535'
-                                    )
-                                    return
-                                  }
-                                  changeLocalPort(session, val)
-                                } else if (e.key === 'Escape') {
-                                  commitInteraction()
-                                  setEditingPortId(null)
-                                }
-                              }}
-                              onBlur={() => setEditingPortId(null)}
-                              className="w-16 bg-transparent border-none pr-2 py-1 text-accent-text font-mono text-xs outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                            />
-                          </div>
+                          <LocalPortEditor
+                            key={session.id}
+                            listenAddress={session.listenAddress}
+                            initialPort={session.localPort}
+                            onInteraction={commitInteraction}
+                            onInvalid={() => {
+                              commitInteraction()
+                              showError(
+                                'Invalid port',
+                                'Port must be a number between 1 and 65535'
+                              )
+                            }}
+                            onApply={(port) => changeLocalPort(session, port)}
+                            onCancel={() => setEditingPortId(null)}
+                          />
                         ) : (
                           <>
                           <Tooltip content="Click to change local port" delay={300} position="bottom" disabled={!isPanelOpen}>
@@ -876,7 +863,6 @@ export function PortForwardPanel() {
                               if (changingPortId || togglingId) return
                               commitInteraction()
                               setEditingPortId(session.id)
-                              setEditPortValue(String(session.localPort))
                             }}
                           >
                             {changingPortId === session.id && (
@@ -891,9 +877,10 @@ export function PortForwardPanel() {
                       )}
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0">
-                      <Tooltip content={copiedId === session.id ? 'Copied!' : 'Copy URL'} delay={300} position="bottom" disabled={!isPanelOpen}>
+                      <Tooltip content={copiedId === session.id ? 'Copied!' : copyLabel} delay={300} position="bottom" disabled={!isPanelOpen}>
                       <button
-                        onClick={() => handleCopyUrl(session)}
+                        onClick={() => handleCopy(session)}
+                        aria-label={copyLabel}
                         className="p-1 text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-hover rounded"
                       >
                         {copiedId === session.id ? (
@@ -903,14 +890,17 @@ export function PortForwardPanel() {
                         )}
                       </button>
                       </Tooltip>
+                      {canOpenInBrowser(session) && (
                       <Tooltip content="Open in browser" delay={300} position="bottom" disabled={!isPanelOpen}>
                       <button
                         onClick={() => handleOpenUrl(session)}
+                        aria-label="Open in browser"
                         className="p-1 text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-hover rounded"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                       </button>
                       </Tooltip>
+                      )}
                     </div>
                   </div>
                 )}

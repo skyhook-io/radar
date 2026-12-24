@@ -153,6 +153,7 @@ func TestClassify(t *testing.T) {
 		{"gateway route unresolved refs", classifyInput{Source: SourceCondition, Kind: "HTTPRoute", APIGroup: "gateway.networking.k8s.io", Reason: "ResolvedRefs: BackendNotFound"}, issuesapi.CategoryGatewayRouteInvalid},
 		{"aggregated api unavailable", classifyInput{Source: SourceCondition, Kind: "APIService", APIGroup: "apiregistration.k8s.io", Reason: "Available: MissingEndpoints"}, issuesapi.CategoryAPIServiceUnavailable},
 		{"external secret sync failed", classifyInput{Source: SourceCondition, Kind: "ExternalSecret", APIGroup: "external-secrets.io", Reason: "Ready: SecretSyncedError"}, issuesapi.CategorySecretSyncFailed},
+		{"push secret sync failed", classifyInput{Source: SourceCondition, Kind: "PushSecret", APIGroup: "external-secrets.io", Reason: "Ready: Errored"}, issuesapi.CategorySecretSyncFailed},
 		{"sealed secret synced false is sync failed", classifyInput{Source: SourceCondition, Kind: "SealedSecret", APIGroup: "bitnami.com", Reason: "Synced: UnsealError"}, issuesapi.CategorySecretSyncFailed},
 		{"sealed secret non-synced condition is NOT sync failed", classifyInput{Source: SourceCondition, Kind: "SealedSecret", APIGroup: "bitnami.com", Reason: "Ready=False"}, issuesapi.CategoryOperatorConditionFail},
 		{"other bitnami kind is generic", classifyInput{Source: SourceCondition, Kind: "SealedSecretOther", APIGroup: "bitnami.com", Reason: "Synced=False"}, issuesapi.CategoryOperatorConditionFail},

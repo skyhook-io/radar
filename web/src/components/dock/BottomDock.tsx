@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, type ReactNode } from 'react'
 import { BottomDock as K8sBottomDock, DockTab, useDock, Input } from '@skyhook-io/k8s-ui'
 import { useIsFeatureDisabled } from '../../context/NavCustomization'
 import { TerminalTab } from './TerminalTab'
@@ -7,8 +7,15 @@ import { WorkloadLogsTab } from './WorkloadLogsTab'
 import { NodeTerminalTab } from './NodeTerminalTab'
 import { LocalTerminalTab } from './LocalTerminalTab'
 import { TrafficFlowListTab } from './TrafficFlowListTab'
+import { WithStoredLogs } from '../logs/WithStoredLogs'
+import { useOpenObserveLinks } from '../workload/useOpenObserveLinks'
 import { useFlowSearch } from '../traffic/TrafficFlowListContext'
 import { Search } from 'lucide-react'
+
+function DockLogs({ kind, namespace, name, children }: { kind: string; namespace: string; name: string; children: ReactNode }) {
+  const { links } = useOpenObserveLinks({ kind, namespace, name })
+  return <WithStoredLogs href={links?.logs}>{children}</WithStoredLogs>
+}
 
 function renderTabContent(tab: DockTab, isActive: boolean, viewNamespaces: string[], removeTab: (id: string) => void, setTerminalContainer: (id: string, name: string) => void, trafficDisabled: boolean) {
   if (tab.type === 'terminal') {
@@ -31,24 +38,28 @@ function renderTabContent(tab: DockTab, isActive: boolean, viewNamespaces: strin
 
   if (tab.type === 'logs') {
     return (
-      <LogsTab
-        namespace={tab.namespace!}
-        podName={tab.podName!}
-        containers={tab.containers!}
-        initialContainer={tab.containerName}
-        initContainers={tab.initContainers}
-      />
+      <DockLogs kind="pods" namespace={tab.namespace!} name={tab.podName!}>
+        <LogsTab
+          namespace={tab.namespace!}
+          podName={tab.podName!}
+          containers={tab.containers!}
+          initialContainer={tab.containerName}
+          initContainers={tab.initContainers}
+        />
+      </DockLogs>
     )
   }
 
   if (tab.type === 'workload-logs') {
     return (
-      <WorkloadLogsTab
-        namespace={tab.namespace!}
-        workloadKind={tab.workloadKind!}
-        workloadName={tab.workloadName!}
-        viewNamespaces={viewNamespaces}
-      />
+      <DockLogs kind={tab.workloadKind!} namespace={tab.namespace!} name={tab.workloadName!}>
+        <WorkloadLogsTab
+          namespace={tab.namespace!}
+          workloadKind={tab.workloadKind!}
+          workloadName={tab.workloadName!}
+          viewNamespaces={viewNamespaces}
+        />
+      </DockLogs>
     )
   }
 

@@ -2,7 +2,7 @@ import type { ComponentType, ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { clsx } from 'clsx'
 import { AlertTriangle, X } from 'lucide-react'
-import { Tooltip, formatUpdatedAgo, grantParts, toneTextClass, type Grant } from '@skyhook-io/k8s-ui'
+import { Tooltip, formatUpdatedAgo, grantParts, pluralNoun, toneTextClass, type Grant } from '@skyhook-io/k8s-ui'
 import type { SelectedResource } from '../../types'
 import { sameSelectedResource } from '../../utils/drawer-trail'
 import { ROW_HOVER, TABLE_HEAD, TABLE_WRAP, TBODY, TD, TH, TH_BASE } from './table'
@@ -68,7 +68,9 @@ export function FilterChips({ chips }: { chips: { label: string; onClear: () => 
 }
 
 export function namespaceChip(namespaces: string[], onClear: () => void) {
-  return namespaces.length > 0 ? [{ label: `Namespace: ${namespaces.join(', ')}`, onClear }] : []
+  return namespaces.length > 0
+    ? [{ label: `${pluralNoun(namespaces.length, 'Namespace')}: ${namespaces.join(', ')}`, onClear }]
+    : []
 }
 
 export function Segments<T extends string>({

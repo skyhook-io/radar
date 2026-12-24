@@ -35,7 +35,7 @@ export interface OpenObserveSetupRequest {
   caCertFile?: string
   clusterLabel?: string
   confirm?: OpenObserveLabelValue
-  /** The cluster the page shows; the server refuses the save when Radar has moved to another. */
+  /** The cluster the page shows; the server refuses the save without it, or when Radar has moved to another. */
   clusterUid?: string
 }
 
@@ -72,7 +72,7 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'DELETE', body?
 export const getOpenObserveState = (signal?: AbortSignal) =>
   request<OpenObserveState>('/integrations/openobserve', 'GET', undefined, signal)
 
-export const setupOpenObserve = (body: OpenObserveSetupRequest) =>
+export const setupOpenObserve = (body: OpenObserveSetupRequest & { clusterUid: string }) =>
   request<OpenObserveSetupResult>('/integrations/openobserve/setup', 'POST', body)
 
 export const removeOpenObserveCluster = (clusterUid?: string) =>
@@ -83,3 +83,12 @@ export const removeOpenObserveCluster = (clusterUid?: string) =>
 
 export const removeOpenObserveConnection = () =>
   request<OpenObserveState>('/integrations/openobserve', 'DELETE')
+
+/** Addresses in OpenObserve's web app; one is absent when OpenObserve has nothing to filter by. */
+export interface OpenObserveWorkloadLinks {
+  logs?: string
+  traces?: string
+}
+
+export const getOpenObserveLinks = (workload: { kind: string; namespace: string; name: string }, signal?: AbortSignal) =>
+  request<OpenObserveWorkloadLinks>(`/integrations/openobserve/links?${new URLSearchParams(workload)}`, 'GET', undefined, signal)

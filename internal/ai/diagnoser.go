@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/investigationrefs"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/investigation"
 	"github.com/skyhook-io/radar/pkg/investigation/scaleverify"
 )
@@ -980,9 +981,8 @@ func parseStream(r io.Reader, onEvent func(StreamEvent)) Diagnosis {
 					flushNarration() // interim narration precedes its tool call
 					tool := strings.TrimPrefix(b.Name, "mcp__radar__")
 					starts[b.ID] = time.Now()
-					args, _ := capPayload(strings.TrimSpace(string(b.Input)))
 					onEvent(StreamEvent{Type: "step", Step: &StepInfo{
-						ID: b.ID, Tool: tool, Status: "running", Summary: args,
+						ID: b.ID, Tool: tool, Status: "running", Summary: toolArgsText(b.Input),
 					}})
 				}
 			}
@@ -1087,7 +1087,7 @@ func toolArgsText(raw json.RawMessage) string {
 	if s == "" || s == "null" || s == "{}" {
 		return ""
 	}
-	args, _ := capPayload(s)
+	args, _ := capPayload(string(aicontext.RedactToolArgs([]byte(s))))
 	return args
 }
 

@@ -48,6 +48,8 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
       { arg: 'kind', required: true, desc: 'resource kind, e.g. pods, deployments, services' },
       { arg: 'group', desc: 'API group when the kind is ambiguous (e.g. serving.knative.dev)' },
       { arg: 'namespace', desc: 'filter to a specific namespace' },
+      { arg: 'label_selector', desc: 'Kubernetes label selector filter (e.g. app=api, tier in (web,api))' },
+      { arg: 'include_labels', desc: 'include metadata.labels on each row (default false)' },
       { arg: 'context', desc: 'per-row context: default (summaryContext) or none' },
     ],
   },
@@ -66,11 +68,11 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   },
   {
     name: 'get_topology',
-    desc: 'Topology graph of relationships between resources — Services, workloads, Pods, Ingresses, owners. Use traffic view for network flow or resources view for ownership hierarchy.',
+    desc: 'Topology graph of relationships between resources — Services, workloads, Pods, Ingresses, owners, or a grouped business Architecture view with inferred links and live traffic.',
     params: [
       { arg: 'namespace', desc: 'filter to a specific namespace' },
-      { arg: 'view', desc: 'resources (default) or traffic' },
-      { arg: 'format', desc: 'graph (default) or summary (text)' },
+      { arg: 'view', desc: 'resources (default) or architecture (grouped business view)' },
+      { arg: 'format', desc: 'graph (default) or summary' },
     ],
   },
   {

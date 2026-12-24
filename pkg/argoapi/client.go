@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/skyhook-io/redact"
 )
 
 var (
@@ -354,6 +356,9 @@ func errorMessage(body []byte, token string) string {
 
 func capMessage(s string) string {
 	const maxErrMessage = 200
+	if len(s) > maxErrMessage {
+		s = redact.Text(s) // half a secret is not known for one
+	}
 	if len(s) > maxErrMessage {
 		return s[:maxErrMessage] + "…"
 	}

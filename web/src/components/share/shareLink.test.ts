@@ -18,7 +18,7 @@ describe('drawerSharePath', () => {
   })
 
   it('opens the resource itself when the drawer sits over another page', () => {
-    const location = { pathname: '/topology', search: '?namespaces=shop&mode=traffic' }
+    const location = { pathname: '/topology', search: '?namespaces=shop&mode=architecture' }
     expect(drawerSharePath(pod, location)).toBe('/resources/pods?resource=shop%2Fcheckout-0')
   })
 

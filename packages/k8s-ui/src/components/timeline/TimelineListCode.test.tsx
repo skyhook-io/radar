@@ -6,7 +6,9 @@ import { VirtuosoMockContext } from 'react-virtuoso'
 import type { TimelineEvent } from '../../types'
 import { TimelineList } from './TimelineList'
 
-const NOW = Date.now()
+// Mid-afternoon: the list groups rows by day, so events a few hours old must not
+// fall on the previous one.
+const NOW = new Date(2026, 5, 15, 15).getTime()
 const REPO = 'https://github.com/acme/api'
 const OLD = '8d2a797' + '0'.repeat(33)
 const NEW = '3bddd44' + '0'.repeat(33)

@@ -293,6 +293,9 @@ var errIstioTCPUnchecked = errors.New("could not check which cluster the TCP ser
 
 // GetFlows retrieves flows from Istio metrics via the shared Prometheus client
 func (s *IstioSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsResponse, error) {
+	if opts.NoReconnect {
+		ctx = promclient.WithoutReconnect(ctx)
+	}
 	if err := s.metrics.settingsError(); err != nil {
 		return nil, err
 	}
@@ -863,6 +866,14 @@ func (s *IstioSource) ConnectionInfo() *portforward.ConnectionInfo {
 		return &portforward.ConnectionInfo{Connected: false}
 	}
 	return connectionInfoFromPromStatus(client.GetStatus())
+}
+
+func (s *IstioSource) connectionInfoPassive() *portforward.ConnectionInfo {
+	client, err := s.getPrometheusClient()
+	if err != nil {
+		return &portforward.ConnectionInfo{Connected: false}
+	}
+	return connectionInfoFromPromStatus(client.GetStatusPassive())
 }
 
 // connectionInfoFromPromStatus maps the shared Prometheus client's status into

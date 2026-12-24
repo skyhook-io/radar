@@ -166,13 +166,62 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 			GeneratedAt: now,
 		}
 	}
-	unknownGap := func(scope resourceapi.Scope, narrowedBy []resourceapi.Narrowing, code readreason.Code) NodeAllocatedResponse {
-		return unknownResponse(resourceapi.Coverage{
-			Status:     resourceapi.CoveragePartial,
-			Scope:      scope,
-			NarrowedBy: narrowedBy,
-			Gaps:       []resourceapi.Gap{{Code: code, Namespaces: resourceapi.AllNames()}},
-		})
+
+	read := s.planNodePodRead(r, cache)
+	if read.certainty == capacityapi.CertaintyUnknown {
+		return unknownResponse(read.coverage)
+	}
+	pods, ok := cache.ReadablePodsByNode(nodeName, read.namespaces)
+	if !ok {
+		return unknownResponse(read.unread(readreason.KindSyncPending).coverage)
+	}
+
+	scheduled, requestingPods := capacity.AccountNodeScheduledRequests(nodeName, pods)
+	vector := capacity.ResourceVector(scheduled)
+
+	return NodeAllocatedResponse{
+		Node:           nodeName,
+		NodeUID:        nodeUID,
+		Certainty:      read.certainty,
+		Requests:       &vector,
+		RequestingPods: requestingPods,
+		PodCoverage:    read.coverage,
+		GeneratedAt:    now,
+	}
+}
+
+// nodePodRead is what a per-node Pod sum may read for the caller, and how
+// certain the sum is. Under CertaintyUnknown nothing may be read.
+type nodePodRead struct {
+	// namespaces to read; nil reads every collected namespace.
+	namespaces []string
+	certainty  capacityapi.Certainty
+	coverage   resourceapi.Coverage
+}
+
+// unread is read's answer when its Pods were not added up after all, with code
+// as the reason.
+func (read nodePodRead) unread(code readreason.Code) nodePodRead {
+	return nodePodRead{
+		certainty: capacityapi.CertaintyUnknown,
+		coverage:  unreadPodCoverage(read.coverage.Scope, read.coverage.NarrowedBy, code),
+	}
+}
+
+func unreadPodCoverage(scope resourceapi.Scope, narrowedBy []resourceapi.Narrowing, code readreason.Code) resourceapi.Coverage {
+	return resourceapi.Coverage{
+		Status:     resourceapi.CoveragePartial,
+		Scope:      scope,
+		NarrowedBy: narrowedBy,
+		Gaps:       []resourceapi.Gap{{Code: code, Namespaces: resourceapi.AllNames()}},
+	}
+}
+
+// planNodePodRead authorizes and plans the Pod read behind per-node sums. It
+// ignores the namespace picker: a Node runs Pods from any namespace.
+func (s *Server) planNodePodRead(r *http.Request, cache *k8s.ResourceCache) nodePodRead {
+	unknownGap := func(scope resourceapi.Scope, narrowedBy []resourceapi.Narrowing, code readreason.Code) nodePodRead {
+		return nodePodRead{certainty: capacityapi.CertaintyUnknown, coverage: unreadPodCoverage(scope, narrowedBy, code)}
 	}
 	allNsScope := resourceapi.Scope{Type: resourceapi.ScopeAllNamespaces}
 
@@ -204,7 +253,7 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 		}
 		body, _ := readErrorBody(k8score.Pods, resolved, &target)
 		if body.Coverage != nil {
-			return unknownResponse(*body.Coverage)
+			return nodePodRead{certainty: capacityapi.CertaintyUnknown, coverage: *body.Coverage}
 		}
 		return unknownGap(target.scope(), target.narrowedBy, body.ErrorCode)
 	}
@@ -216,35 +265,14 @@ func (s *Server) computeNodeAllocated(r *http.Request, cache *k8s.ResourceCache,
 	if err != nil {
 		body, _ := readErrorBody(k8score.Pods, err, &target)
 		if body.Coverage != nil {
-			return unknownResponse(*body.Coverage)
+			return nodePodRead{certainty: capacityapi.CertaintyUnknown, coverage: *body.Coverage}
 		}
 		return unknownGap(target.scope(), target.narrowedBy, body.ErrorCode)
 	}
 
 	podCoverage := target.coverage(plan.read, plan.gaps)
 
-	certainty := nodeAllocatedCertainty(podCoverage)
-	if certainty == capacityapi.CertaintyUnknown {
-		return unknownResponse(podCoverage)
-	}
-
-	pods, ok := cache.ReadablePodsByNode(nodeName, plan.read)
-	if !ok {
-		return unknownGap(target.scope(), target.narrowedBy, readreason.KindSyncPending)
-	}
-
-	scheduled, requestingPods := capacity.AccountNodeScheduledRequests(nodeName, pods)
-	vector := capacity.ResourceVector(scheduled)
-
-	return NodeAllocatedResponse{
-		Node:           nodeName,
-		NodeUID:        nodeUID,
-		Certainty:      certainty,
-		Requests:       &vector,
-		RequestingPods: requestingPods,
-		PodCoverage:    podCoverage,
-		GeneratedAt:    now,
-	}
+	return nodePodRead{namespaces: plan.read, certainty: nodeAllocatedCertainty(podCoverage), coverage: podCoverage}
 }
 
 func nodeAllocatedCertainty(cov resourceapi.Coverage) capacityapi.Certainty {

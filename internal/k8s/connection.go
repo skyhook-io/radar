@@ -48,6 +48,10 @@ type Connection struct {
 	integrations      atomic.Pointer[integrationSlot]
 	serverVersionMemo serverVersionMemo
 	nkpAPIMemo        nkpAPIMemo
+	// clusterUID is the kube-system namespace UID, read once per connection.
+	// A failed read is retried after clusterUIDNegativeTTL.
+	clusterUID        atomic.Pointer[string]
+	clusterUIDRetryAt atomic.Int64
 	// id is the ID of the connection's latest admission, written under
 	// connectionStatusMu. Each admission gets a new one, so an ID from before
 	// a retirement is refused even if the same build is admitted again.

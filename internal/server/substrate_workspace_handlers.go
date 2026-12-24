@@ -25,9 +25,11 @@ import (
 	"github.com/skyhook-io/radar/internal/connectionruntime"
 	integration "github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/podlogs"
 	"github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/readscope"
 	substrateapi "github.com/skyhook-io/radar/internal/substrate"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -2087,6 +2089,7 @@ func filterSubstrateLog(r io.Reader, filter model.LogFilter, tail int) (ring, ev
 	ring = make([]model.LogLine, 0, tail)
 	skipping := false
 	next := 0
+	redactors := map[[2]string]*podlogs.Redactor{} // of a kind of record and container
 	for {
 		chunk, err := reader.ReadSlice('\n')
 		if errors.Is(err, bufio.ErrBufferFull) {
@@ -2096,7 +2099,25 @@ func filterSubstrateLog(r io.Reader, filter model.LogFilter, tail int) (ring, ev
 		if len(chunk) > 0 && !skipping {
 			scanned++
 			stamp, line, _ := model.SplitKubeletTimestamp(strings.TrimRight(string(chunk), "\r\n"))
+			// The lines of several actors are mixed here, and a secret can have
+			// several lines. The filter reads only whose line it is.
 			got, selected, isEvidence := model.FilterLineWithEvidence(line, filter, stamp)
+			if selected || isEvidence {
+				source := [2]string{got.Kind, got.Container}
+				redactor := redactors[source]
+				if redactor == nil {
+					redactor = &podlogs.Redactor{}
+					redactors[source] = redactor
+				}
+				if clean := redactor.Line(line); clean != line {
+					shown, stillSelected, stillEvidence := model.FilterLineWithEvidence(clean, filter, stamp)
+					if !stillSelected && !stillEvidence {
+						shown = got
+						shown.Message, shown.Text = aicontext.HiddenValue, aicontext.HiddenValue
+					}
+					got = shown
+				}
+			}
 			if selected {
 				matched++
 				if len(ring) == tail {

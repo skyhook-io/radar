@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/skyhook-io/redact"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1496,7 +1497,7 @@ func (rc *ResourceCache) recordWatchError(idx int, key, kind string, err error) 
 	if err == nil {
 		return
 	}
-	msg := err.Error()
+	msg := redact.Text(err.Error()) // shown in diagnostics that people share
 	const maxLen = 256
 	if len(msg) > maxLen {
 		msg = msg[:maxLen] + "…"

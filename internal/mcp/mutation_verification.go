@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 type mutationVerificationOptions struct {
@@ -131,10 +132,34 @@ func beforeAfterPreviewDiff(before, after *unstructured.Unstructured) map[string
 	if len(differences) == 0 {
 		return nil
 	}
+	// A value alone does not tell that it is the one of DB_PASSWORD.
+	cleanBefore, cleanAfter := redactedCopy(before), redactedCopy(after)
+	for _, entry := range differences {
+		path := entry["path"].(string)
+		for side, obj := range map[string]*unstructured.Unstructured{"before": cleanBefore, "after": cleanAfter} {
+			if _, ok := entry[side]; !ok {
+				continue
+			}
+			if clean, ok := getJSONPointerValue(obj, path); ok {
+				entry[side] = previewValue(path, clean)
+			} else {
+				entry[side] = aicontext.HiddenValue
+			}
+		}
+	}
 	return map[string]any{
 		"mode":        "before_after",
 		"differences": differences,
 	}
+}
+
+func redactedCopy(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	if obj == nil {
+		return nil
+	}
+	clean := obj.DeepCopy()
+	aicontext.RedactObject(clean.Object)
+	return clean
 }
 
 func mutationPreviewObject(obj *unstructured.Unstructured) any {
@@ -245,7 +270,7 @@ func previewValue(path string, val any) any {
 	case string:
 		redacted := aicontext.RedactSecrets(v)
 		if isSensitivePreviewPath(path) && redacted == v {
-			return "[redacted]"
+			return aicontext.HiddenValue
 		}
 		if len(redacted) > 160 {
 			return redacted[:160] + "..."
@@ -571,6 +596,26 @@ func resolveMutationGVR(ctx context.Context, kind, group string) (schema.GroupVe
 		return schema.GroupVersionResource{}, false, fmt.Errorf("unknown resource kind %q in group %q", kind, group)
 	}
 	return schema.GroupVersionResource{}, false, fmt.Errorf("unknown resource kind %q; pass group for built-in non-core kinds if discovery is unavailable", kind)
+}
+
+func resolveMutationGVRWithVersion(ctx context.Context, kind, group, version string) (schema.GroupVersionResource, bool, error) {
+	if version == "" {
+		return resolveMutationGVR(ctx, kind, group)
+	}
+	apiVersion := resourceid.APIVersion(group, version)
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
+	if disc != nil && disc.ResourceDiscovery != nil {
+		ar, err := disc.ResolveResourceForAPIVersion(kind, apiVersion)
+		if err != nil {
+			return schema.GroupVersionResource{}, false, err
+		}
+		return schema.GroupVersionResource{Group: ar.Group, Version: ar.Version, Resource: ar.Name}, ar.Namespaced, nil
+	}
+	if gvr, ok := k8s.BuiltinGVR(kind, group); ok && gvr.Group == group && gvr.Version == version {
+		clusterScoped, _, _ := disc.ClassifyKindScope(kind, group)
+		return gvr, !clusterScoped, nil
+	}
+	return schema.GroupVersionResource{}, false, fmt.Errorf("%w: %s (apiVersion: %s)", k8score.ErrUnknownResourceKind, kind, apiVersion)
 }
 
 func summarizeWorkloadRollout(obj *unstructured.Unstructured) map[string]any {

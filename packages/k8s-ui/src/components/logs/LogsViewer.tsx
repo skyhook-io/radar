@@ -26,6 +26,8 @@ export interface LogsViewerProps {
   initialContainer?: string
   /** Which of `containers` are init containers, labelled in the selector. */
   initContainers?: string[]
+  /** Containers known from Pod status to have an earlier run (restartCount > 0 or lastState.terminated). */
+  restartedContainers?: string[]
   /** Called to fetch logs. Return value is { [containerName]: rawLogText } */
   fetchLogs: (params: LogsFetchParams) => Promise<{ [container: string]: string }>
   /** If provided, the stream button is enabled. Called to open an SSE connection. */
@@ -44,6 +46,11 @@ export interface LogsViewerProps {
   autoStream?: boolean
 }
 
+// How long a live stream on a restarted container may stay connected with zero
+// lines before probing the previous run (covers silent-after-restart and
+// CrashLoopBackOff backoff waits while avoiding flashes when lines arrive).
+export const LIVE_EMPTY_FALLBACK_DELAY_MS = 1500
+
 // Kubernetes' answers that there are no logs to show, such as "no earlier run".
 // They describe the pod, not a failure in Radar, so they are shown like an
 // empty pane rather than as an error.
@@ -53,11 +60,24 @@ function isClusterAnswerCode(code: unknown): boolean {
   return typeof code === 'string' && CLUSTER_ANSWER_CODES.has(code)
 }
 
-function clusterAnswerOf(err: unknown): string | null {
+function errorCodeOf(err: unknown): string | null {
   if (!(err instanceof Error) || !('data' in err)) return null
   const { data } = err
   if (typeof data !== 'object' || data === null || !('error_code' in data)) return null
-  return isClusterAnswerCode(data.error_code) ? err.message : null
+  return typeof data.error_code === 'string' ? data.error_code : null
+}
+
+function clusterAnswerOf(err: unknown): string | null {
+  const code = errorCodeOf(err)
+  return code && isClusterAnswerCode(code) && err instanceof Error ? err.message : null
+}
+
+function parseContainerLogs(data: { [container: string]: string }, container: string) {
+  const logText = data[container] ?? Object.values(data)[0] ?? ''
+  return logText.split('\n').filter(Boolean).map(line => {
+    const { timestamp, content } = parseLogLine(line)
+    return { timestamp, content, container }
+  })
 }
 
 // Keyed by pod: everything the viewer remembers (the container, Previous, the
@@ -73,6 +93,7 @@ function PodLogsViewer({
   containers,
   initialContainer,
   initContainers,
+  restartedContainers,
   fetchLogs,
   createStream,
   overrideDownload,
@@ -88,11 +109,30 @@ function PodLogsViewer({
     setSelectedContainer(initialContainer && containers.includes(initialContainer) ? initialContainer : containers[0])
   }, [containers, initialContainer, selectedContainer])
   const initContainerSet = useMemo(() => new Set(initContainers), [initContainers])
+  const restartedKey = useMemo(
+    () => (restartedContainers ? [...restartedContainers].sort().join('\0') : ''),
+    [restartedContainers],
+  )
+  const restartedContainerSet = useMemo(
+    () => new Set(restartedKey ? restartedKey.split('\0') : []),
+    [restartedKey],
+  )
   const [isLoading, setIsLoading] = useState(false)
   const [fetchError, setFetchError] = useState<string | null>(null)
   const [emptyMessage, setEmptyMessage] = useState<string | null>(null)
   const [logRange, setLogRange] = useState('500')
   const [showPrevious, setShowPrevious] = useState(false)
+  // True only when Previous was turned on automatically because a restarted
+  // container's current run had no output.
+  const [autoPrevious, setAutoPrevious] = useState(false)
+  // True when autoPrevious paused an active live stream (vs an ended stream or snapshot).
+  const [autoPreviousPausedStream, setAutoPreviousPausedStream] = useState(false)
+  // True when the current stream's `connected` event reported an earlier run
+  // (re-arms the live-empty grace timer for callers like Dock that omit restartedContainers).
+  const [serverHasPrevRun, setServerHasPrevRun] = useState(false)
+  // Containers the server reported as having an earlier run on this pod,
+  // retained across Refresh and range changes for callers like Dock.
+  const serverHasPrevContainersRef = useRef<Set<string>>(new Set())
   // What an open stream says it is waiting for, e.g. a container to start.
   const [streamNotice, setStreamNotice] = useState<string | null>(null)
   const { showError, showSuccess } = useToast()
@@ -110,8 +150,8 @@ function PodLogsViewer({
   const autoStartedForRef = useRef<string | null>(null)
   // Once the user explicitly Stops, don't auto-resume for this viewer's lifetime.
   const userStoppedRef = useRef(false)
-  // Set when starting a stream unticks Previous, so that change does not also
-  // load a snapshot over the stream.
+  // Set when starting a stream unticks Previous (or auto-fallback ticks it), so
+  // that state flip does not also trigger a redundant snapshot load.
   const skipSnapshotRef = useRef(false)
   // Numbers each snapshot load; a load superseded by a newer one or by a
   // stream start must not write over what replaced it.
@@ -120,9 +160,138 @@ function PodLogsViewer({
   // trigger anything.
   const streamOpenRef = useRef(false)
   useEffect(() => { streamOpenRef.current = isStreaming || connecting }, [isStreaming, connecting])
+  // Containers where the user explicitly dismissed auto-previous (clicked
+  // "Show current run" or toggled Previous manually). Reset on pod change via key.
+  const userDismissedRef = useRef<Set<string>>(new Set())
+  // Selection keys ([namespace, podName, container, logRange]) where a previous-run
+  // probe already completed with empty output or a cluster answer.
+  const probeAttemptedKeyRef = useRef<Set<string>>(new Set())
+  // Tracks whether the current live stream emitted at least one log line before
+  // ending — checked synchronously on `end` because useLogBuffer batches appends.
+  const streamReceivedLinesRef = useRef(false)
+  // True when a live stream ended cleanly (not connection_closed) with 0 lines
+  // before restartedContainers arrived, so late-arriving pod status can trigger fallback.
+  const streamEndedEmptyRef = useRef(false)
+  // Grace timer armed while a live stream on a restarted container stays empty.
+  const liveEmptyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Tracks an in-flight live-empty probe by loadSeqRef value so a concurrent
+  // EOF/error on the SAME stream reuses it, while a restarted stream never
+  // attaches to a superseded probe.
+  const liveProbeSeqRef = useRef<number | null>(null)
+  const liveProbePromotedRef = useRef(false)
+  const clearLiveEmptyTimer = useCallback(() => {
+    if (liveEmptyTimerRef.current !== null) {
+      clearTimeout(liveEmptyTimerRef.current)
+      liveEmptyTimerRef.current = null
+    }
+  }, [])
+  useEffect(() => () => clearLiveEmptyTimer(), [clearLiveEmptyTimer])
+
+  // Snapshot of inputs needed by async stream/timer callbacks without changing
+  // handleStartStreaming's identity (which would re-arm the auto-stream effect).
+  const fallbackCtxRef = useRef({
+    fetchLogs,
+    tailLines,
+    sinceSeconds,
+    restartedContainerSet,
+    selectionKey,
+    set,
+    stopStreaming,
+  })
+  useEffect(() => {
+    fallbackCtxRef.current = {
+      fetchLogs,
+      tailLines,
+      sinceSeconds,
+      restartedContainerSet,
+      selectionKey,
+      set,
+      stopStreaming,
+    }
+  }, [fetchLogs, tailLines, sinceSeconds, restartedContainerSet, selectionKey, set, stopStreaming])
+
+  type ProbeMode = 'snapshot' | 'stream-end' | 'live'
+  type ProbeOutcome = 'shown' | 'empty' | 'stale' | 'error'
+
+  const probePreviousRun = useCallback(async ({
+    mode,
+    container,
+    seq: existingSeq,
+  }: {
+    mode: ProbeMode
+    container: string
+    seq?: number
+  }): Promise<ProbeOutcome> => {
+    const ctx = fallbackCtxRef.current
+    const key = ctx.selectionKey
+    const seq = existingSeq ?? ++loadSeqRef.current
+    if (mode === 'stream-end') {
+      setIsLoading(true)
+      setFetchError(null)
+    }
+    if (mode === 'live') {
+      liveProbeSeqRef.current = seq
+      liveProbePromotedRef.current = false
+    }
+    try {
+      const prevData = await ctx.fetchLogs({
+        container,
+        tailLines: ctx.tailLines,
+        sinceSeconds: ctx.sinceSeconds,
+        previous: true,
+      })
+      if (seq !== loadSeqRef.current) return 'stale'
+      if (mode === 'live' && (streamReceivedLinesRef.current || (!streamOpenRef.current && !liveProbePromotedRef.current))) {
+        return 'stale'
+      }
+      const prevParsed = parseContainerLogs(prevData, container)
+      if (prevParsed.length > 0) {
+        const pausedActiveStream = mode === 'live' && !liveProbePromotedRef.current
+        ctx.stopStreaming()
+        skipSnapshotRef.current = true
+        bufferSelectionRef.current = { key, previous: true }
+        ctx.set(prevParsed)
+        setEmptyMessage(null)
+        setFetchError(null)
+        setStreamNotice(null)
+        setShowPrevious(true)
+        setAutoPrevious(true)
+        setAutoPreviousPausedStream(pausedActiveStream)
+        return 'shown'
+      }
+      probeAttemptedKeyRef.current.add(key)
+      return 'empty'
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return 'stale'
+      if (mode === 'live' && (streamReceivedLinesRef.current || (!streamOpenRef.current && !liveProbePromotedRef.current))) {
+        return 'stale'
+      }
+      if (clusterAnswerOf(err)) {
+        probeAttemptedKeyRef.current.add(key)
+        return 'empty'
+      }
+      console.error('Failed to fetch previous logs:', err)
+      if (mode !== 'live' || liveProbePromotedRef.current) {
+        setFetchError(err instanceof Error ? err.message : 'Failed to fetch logs')
+      }
+      return 'error'
+    } finally {
+      const wasPromoted = mode === 'live' && liveProbeSeqRef.current === seq && liveProbePromotedRef.current
+      if (mode === 'live' && liveProbeSeqRef.current === seq) {
+        liveProbeSeqRef.current = null
+        liveProbePromotedRef.current = false
+      }
+      if ((mode === 'stream-end' || wasPromoted) && seq === loadSeqRef.current) setIsLoading(false)
+    }
+  }, [])
+
+  const probePreviousRunRef = useRef(probePreviousRun)
+  useEffect(() => { probePreviousRunRef.current = probePreviousRun }, [probePreviousRun])
 
   const loadLogs = useCallback(async () => {
     if (!selectedContainer) return
+    clearLiveEmptyTimer()
+    streamEndedEmptyRef.current = false
     const seq = ++loadSeqRef.current
     // The snapshot now owns the pane, so an ended stream's answer or failure
     // must not outlive it. A stream still open or opening is left alone.
@@ -134,16 +303,51 @@ function PodLogsViewer({
     try {
       const data = await fetchLogs({ container: selectedContainer, tailLines, sinceSeconds, previous: showPrevious })
       if (seq !== loadSeqRef.current) return
+      const parsed = parseContainerLogs(data, selectedContainer)
+      const containerHasEarlierRun =
+        fallbackCtxRef.current.restartedContainerSet.has(selectedContainer) ||
+        serverHasPrevContainersRef.current.has(selectedContainer)
+      if (
+        parsed.length === 0 &&
+        !showPrevious &&
+        containerHasEarlierRun &&
+        !userDismissedRef.current.has(selectedContainer) &&
+        !probeAttemptedKeyRef.current.has(selectionKey)
+      ) {
+        const outcome = await probePreviousRun({ mode: 'snapshot', container: selectedContainer, seq })
+        if (outcome === 'shown' || outcome === 'stale') return
+        if (outcome === 'error') {
+          // Current-run fetch succeeded empty; replace any prior container's
+          // buffered lines so a failed probe never leaves stale logs on screen.
+          bufferSelectionRef.current = { key: selectionKey, previous: showPrevious }
+          set(parsed)
+          return
+        }
+      }
       bufferSelectionRef.current = { key: selectionKey, previous: showPrevious }
-      const logText = data[selectedContainer] ?? Object.values(data)[0] ?? ''
-      set(logText.split('\n').filter(Boolean).map(line => {
-        const { timestamp, content } = parseLogLine(line)
-        return { timestamp, content, container: selectedContainer }
-      }))
+      set(parsed)
     } catch (err) {
       if (seq !== loadSeqRef.current) return
       const answer = clusterAnswerOf(err)
       if (answer) {
+        const code = errorCodeOf(err)
+        const containerHasEarlierRun =
+          fallbackCtxRef.current.restartedContainerSet.has(selectedContainer) ||
+          serverHasPrevContainersRef.current.has(selectedContainer)
+        if (
+          (code === 'logs_unavailable' || code === 'container_not_started') &&
+          !showPrevious &&
+          containerHasEarlierRun &&
+          !userDismissedRef.current.has(selectedContainer) &&
+          !probeAttemptedKeyRef.current.has(selectionKey)
+        ) {
+          const outcome = await probePreviousRun({ mode: 'snapshot', container: selectedContainer, seq })
+          if (outcome === 'shown' || outcome === 'stale') return
+          if (outcome === 'error') {
+            if (bufferSelectionRef.current?.key !== selectionKey || bufferSelectionRef.current.previous !== showPrevious) set([])
+            return
+          }
+        }
         set([])
         setEmptyMessage(answer)
         return
@@ -154,7 +358,67 @@ function PodLogsViewer({
     } finally {
       if (seq === loadSeqRef.current) setIsLoading(false)
     }
-  }, [selectedContainer, tailLines, sinceSeconds, showPrevious, fetchLogs, set, stopStreaming, selectionKey])
+  }, [selectedContainer, tailLines, sinceSeconds, showPrevious, fetchLogs, set, stopStreaming, selectionKey, clearLiveEmptyTimer, probePreviousRun])
+
+  const handleRefresh = useCallback(async () => {
+    if (!selectedContainer) return
+    // Any explicit Refresh clears a prior empty-probe marker so a subsequent
+    // restart with new previous logs can be discovered on refresh.
+    probeAttemptedKeyRef.current.delete(selectionKey)
+    if (!autoPrevious || !showPrevious) {
+      await loadLogs()
+      return
+    }
+    // While in auto-previous mode, Refresh re-checks the current run first so
+    // the user returns to current snapshot output once it appears.
+    clearLiveEmptyTimer()
+    streamEndedEmptyRef.current = false
+    const seq = ++loadSeqRef.current
+    if (!streamOpenRef.current) stopStreaming()
+    setIsLoading(true)
+    setFetchError(null)
+    setEmptyMessage(null)
+    setStreamNotice(null)
+    try {
+      let currentParsed: ReturnType<typeof parseContainerLogs> = []
+      try {
+        const currentData = await fetchLogs({ container: selectedContainer, tailLines, sinceSeconds, previous: false })
+        if (seq !== loadSeqRef.current) return
+        currentParsed = parseContainerLogs(currentData, selectedContainer)
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return
+        const code = errorCodeOf(err)
+        if (code !== 'logs_unavailable' && code !== 'container_not_started') {
+          throw err
+        }
+      }
+      if (currentParsed.length > 0) {
+        skipSnapshotRef.current = true
+        bufferSelectionRef.current = { key: selectionKey, previous: false }
+        set(currentParsed)
+        setShowPrevious(false)
+        setAutoPrevious(false)
+        return
+      }
+      const prevData = await fetchLogs({ container: selectedContainer, tailLines, sinceSeconds, previous: true })
+      if (seq !== loadSeqRef.current) return
+      const prevParsed = parseContainerLogs(prevData, selectedContainer)
+      bufferSelectionRef.current = { key: selectionKey, previous: true }
+      set(prevParsed)
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return
+      const answer = clusterAnswerOf(err)
+      if (answer) {
+        set([])
+        setEmptyMessage(answer)
+        return
+      }
+      console.error('Failed to fetch logs:', err)
+      setFetchError(err instanceof Error ? err.message : 'Failed to fetch logs')
+    } finally {
+      if (seq === loadSeqRef.current) setIsLoading(false)
+    }
+  }, [selectedContainer, autoPrevious, showPrevious, loadLogs, clearLiveEmptyTimer, selectionKey, stopStreaming, fetchLogs, tailLines, sinceSeconds, set])
 
   // When auto-streaming the stream supplies the initial tail, so the static
   // snapshot fetch is skipped to avoid a redundant request and a flash of
@@ -189,7 +453,13 @@ function PodLogsViewer({
       if (previous) skipSnapshotRef.current = true
       return false
     })
+    setAutoPrevious(false)
+    setAutoPreviousPausedStream(false)
+    setServerHasPrevRun(false)
+    clearLiveEmptyTimer()
     loadSeqRef.current++
+    streamReceivedLinesRef.current = false
+    streamEndedEmptyRef.current = false
     setIsLoading(false)
     setFetchError(null)
     setEmptyMessage(null)
@@ -202,25 +472,173 @@ function PodLogsViewer({
     startStreaming(
       () => createStream({ container: selectedContainer, tailLines: 100, sinceSeconds }),
       {
-        onLog: (data: any) => append({
-          timestamp: data.timestamp || '',
-          content: data.content || '',
-          container: data.container || selectedContainer,
-        }),
+        onConnected: (data: unknown) => {
+          const hasPrev = typeof data === 'object' && data !== null && 'hasPreviousRun' in data && data.hasPreviousRun === true
+          if (hasPrev) serverHasPrevContainersRef.current.add(selectedContainer)
+          setServerHasPrevRun(hasPrev)
+        },
+        onLog: (data: any) => {
+          clearLiveEmptyTimer()
+          streamReceivedLinesRef.current = true
+          streamEndedEmptyRef.current = false
+          append({
+            timestamp: data.timestamp || '',
+            content: data.content || '',
+            container: data.container || selectedContainer,
+          })
+        },
         onNotice: (data: unknown) => {
           const notice = typeof data === 'object' && data !== null && 'notice' in data && typeof data.notice === 'string' ? data.notice : ''
           setStreamNotice(notice || null)
         },
+        onError: (code: string | null, data: Record<string, unknown> | null) => {
+          clearLiveEmptyTimer()
+          if (data?.podReplaced === true) {
+            serverHasPrevContainersRef.current.clear()
+            setServerHasPrevRun(false)
+            loadSeqRef.current++
+            return
+          }
+          if (data?.hasPreviousRun === true) {
+            serverHasPrevContainersRef.current.add(selectedContainer)
+          }
+          if (code !== 'logs_unavailable' || streamReceivedLinesRef.current) return
+          const ctx = fallbackCtxRef.current
+          if (userDismissedRef.current.has(selectedContainer) || probeAttemptedKeyRef.current.has(ctx.selectionKey)) {
+            return
+          }
+          const knownPrev =
+            data?.hasPreviousRun === true ||
+            serverHasPrevContainersRef.current.has(selectedContainer) ||
+            ctx.restartedContainerSet.has(selectedContainer)
+          if (!knownPrev) {
+            streamEndedEmptyRef.current = true
+            return
+          }
+          streamEndedEmptyRef.current = false
+          if (liveProbeSeqRef.current !== null && liveProbeSeqRef.current === loadSeqRef.current) {
+            liveProbePromotedRef.current = true
+            setIsLoading(true)
+            return
+          }
+          void probePreviousRunRef.current({ mode: 'stream-end', container: selectedContainer })
+        },
+        onEnd: (data: unknown) => {
+          clearLiveEmptyTimer()
+          const reason = typeof data === 'object' && data !== null && 'reason' in data && typeof data.reason === 'string' ? data.reason : ''
+          const podReplaced = typeof data === 'object' && data !== null && 'podReplaced' in data && data.podReplaced === true
+          if (podReplaced) {
+            serverHasPrevContainersRef.current.clear()
+            setServerHasPrevRun(false)
+            loadSeqRef.current++
+            return
+          }
+          const serverHasPrev = typeof data === 'object' && data !== null && 'hasPreviousRun' in data && data.hasPreviousRun === true
+          if (serverHasPrev) {
+            serverHasPrevContainersRef.current.add(selectedContainer)
+          }
+          if (streamReceivedLinesRef.current) return
+          if (reason === 'connection_closed') {
+            loadSeqRef.current++
+            return
+          }
+          const ctx = fallbackCtxRef.current
+          if (userDismissedRef.current.has(selectedContainer) || probeAttemptedKeyRef.current.has(ctx.selectionKey)) {
+            return
+          }
+          if (!serverHasPrev && !serverHasPrevContainersRef.current.has(selectedContainer) && !ctx.restartedContainerSet.has(selectedContainer)) {
+            streamEndedEmptyRef.current = true
+            return
+          }
+          streamEndedEmptyRef.current = false
+          if (liveProbeSeqRef.current !== null && liveProbeSeqRef.current === loadSeqRef.current) {
+            liveProbePromotedRef.current = true
+            setIsLoading(true)
+            return
+          }
+          void probePreviousRunRef.current({ mode: 'stream-end', container: selectedContainer })
+        },
       },
       'Log stream connection failed',
     )
-  }, [createStream, startStreaming, selectedContainer, sinceSeconds, append, clear, selectionKey])
+  }, [createStream, startStreaming, selectedContainer, sinceSeconds, append, clear, selectionKey, clearLiveEmptyTimer])
+
+  const handleManualStartStreaming = useCallback(() => {
+    if (autoPrevious) {
+      userDismissedRef.current.add(selectedContainer)
+    }
+    handleStartStreaming()
+  }, [autoPrevious, selectedContainer, handleStartStreaming])
+
+  // Arm a short grace timer when a live stream stays open with zero lines on a
+  // restarted container (e.g. silent after restart or waiting in CrashLoopBackOff),
+  // and handle late-arriving restartedContainers after an empty stream end.
+  const hasKnownPreviousRun = restartedContainerSet.has(selectedContainer) || serverHasPrevRun
+  useEffect(() => {
+    clearLiveEmptyTimer()
+    if (
+      !selectedContainer ||
+      showPrevious ||
+      streamReceivedLinesRef.current ||
+      !hasKnownPreviousRun ||
+      userDismissedRef.current.has(selectedContainer) ||
+      probeAttemptedKeyRef.current.has(selectionKey)
+    ) {
+      return
+    }
+    if (isStreaming && !connecting) {
+      liveEmptyTimerRef.current = setTimeout(() => {
+        liveEmptyTimerRef.current = null
+        if (streamReceivedLinesRef.current || !streamOpenRef.current) return
+        void probePreviousRunRef.current({ mode: 'live', container: selectedContainer })
+      }, LIVE_EMPTY_FALLBACK_DELAY_MS)
+      return () => clearLiveEmptyTimer()
+    }
+    if (streamEndedEmptyRef.current && !isStreaming && !connecting && !isLoading && entries.length === 0) {
+      streamEndedEmptyRef.current = false
+      void probePreviousRunRef.current({ mode: 'stream-end', container: selectedContainer })
+    }
+  }, [
+    selectedContainer,
+    showPrevious,
+    hasKnownPreviousRun,
+    selectionKey,
+    isStreaming,
+    connecting,
+    isLoading,
+    entries.length,
+    clearLiveEmptyTimer,
+  ])
 
   const handleStopStreaming = useCallback(() => {
     userStoppedRef.current = true
+    clearLiveEmptyTimer()
     setStreamNotice(null)
     stopStreaming()
-  }, [stopStreaming])
+  }, [stopStreaming, clearLiveEmptyTimer])
+
+  const handleContainerChange = useCallback((next: string) => {
+    clearLiveEmptyTimer()
+    streamEndedEmptyRef.current = false
+    setServerHasPrevRun(false)
+    setSelectedContainer(next)
+    if (autoPrevious) {
+      setAutoPrevious(false)
+      setAutoPreviousPausedStream(false)
+      setShowPrevious(false)
+    }
+  }, [autoPrevious, clearLiveEmptyTimer])
+
+  const handleShowCurrentRun = useCallback(() => {
+    userDismissedRef.current.add(selectedContainer)
+    setAutoPrevious(false)
+    setAutoPreviousPausedStream(false)
+    if (willAutoStream && !userStoppedRef.current) {
+      handleStartStreaming()
+    } else {
+      setShowPrevious(false)
+    }
+  }, [selectedContainer, willAutoStream, handleStartStreaming])
 
   useEffect(() => {
     if (!willAutoStream || !selectedContainer) return
@@ -254,14 +672,18 @@ function PodLogsViewer({
 
   const renderToolbarExtra = ({ isDark, palette }: { isDark: boolean; palette: LogPalette }) => (
     <>
-      <ContainerSelect containers={containers} value={selectedContainer} onChange={setSelectedContainer} isDark={isDark} initContainers={initContainerSet} />
+      <ContainerSelect containers={containers} value={selectedContainer} onChange={handleContainerChange} isDark={isDark} initContainers={initContainerSet} />
 
       <Tooltip content={streamBusy ? 'Stop streaming to view the previous instance' : "Show logs from the pod's previous instance (if it was restarted). Useful for troubleshooting crashed containers."} position="bottom">
         <label className={`flex items-center gap-1.5 text-xs ${palette.textSecondary} ${streamBusy ? 'opacity-50 cursor-not-allowed' : ''}`}>
           <input
             type="checkbox"
             checked={showPrevious}
-            onChange={(e) => setShowPrevious(e.target.checked)}
+            onChange={(e) => {
+              userDismissedRef.current.add(selectedContainer)
+              setAutoPrevious(false)
+              setShowPrevious(e.target.checked)
+            }}
             disabled={streamBusy}
             className={`w-3 h-3 rounded ${palette.borderLight} ${palette.elevatedBg} text-blue-500 focus:ring-blue-500 focus:ring-offset-0`}
           />
@@ -281,6 +703,22 @@ function PodLogsViewer({
   return (
     <div className="flex h-full min-h-0 flex-col">
     {(fetchError || streamError) && entries.length > 0 && <div role="alert" className="shrink-0 border-b border-theme-border bg-theme-surface px-3 py-2 text-xs text-theme-text-secondary">{fetchError || streamError} · Previously loaded logs remain below.</div>}
+    {autoPrevious && showPrevious && (
+      <div role="status" className="flex shrink-0 items-center justify-between gap-2 border-b border-theme-border bg-theme-elevated px-3 py-1.5 text-xs text-theme-text-secondary">
+        <span>
+          {autoPreviousPausedStream
+            ? 'Showing the previous run — the current run had no output yet (live stream paused).'
+            : 'Showing the previous run because the current run has no output.'}
+        </span>
+        <button
+          type="button"
+          onClick={handleShowCurrentRun}
+          className="shrink-0 font-medium text-accent-text hover:underline"
+        >
+          Show current run
+        </button>
+      </div>
+    )}
     {/* With lines on screen the empty state can't carry the notice, e.g. why
         the stream ended. */}
     {streamNotice && entries.length > 0 && (
@@ -301,9 +739,9 @@ function PodLogsViewer({
       isLoading={isLoading || isConnecting}
       errorMessage={entries.length === 0 ? fetchError || (!emptyMessage && !streamAnswer ? streamError : null) : null}
       isStreaming={streamBusy}
-      onStartStream={createStream ? handleStartStreaming : undefined}
+      onStartStream={createStream ? handleManualStartStreaming : undefined}
       onStopStream={handleStopStreaming}
-      onRefresh={loadLogs}
+      onRefresh={handleRefresh}
       onDownload={downloadLogs}
       onClear={clear}
       emptyMessage={emptyMessage ?? streamAnswer ?? streamNotice ?? undefined}

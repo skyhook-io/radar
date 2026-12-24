@@ -1,11 +1,12 @@
 package helm
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"helm.sh/helm/v3/pkg/action"
@@ -30,36 +31,34 @@ func validateOverrideReplacement(stored, overrides map[string]any) error {
 	if err != nil {
 		return err
 	}
-	var redacted map[string]any
+	var whole, redacted map[string]any
+	if err := json.Unmarshal(encoded, &whole); err != nil {
+		return err
+	}
 	if err := json.Unmarshal(encoded, &redacted); err != nil {
 		return err
 	}
 	aicontext.RedactHelmValues(redacted)
-	var check func(any, any) error
-	check = func(old, next any) error {
+	var check func(old, shown, next any) error
+	check = func(old, shown, next any) error {
 		oldMap, oldIsMap := old.(map[string]any)
+		shownMap, _ := shown.(map[string]any)
 		nextMap, nextIsMap := next.(map[string]any)
 		if oldIsMap && nextIsMap {
 			for key, value := range nextMap {
-				if err := check(oldMap[key], value); err != nil {
+				if err := check(oldMap[key], shownMap[key], value); err != nil {
 					return err
 				}
 			}
 			return nil
 		}
 		_, oldIsList := old.([]any)
-		if oldIsMap || oldIsList {
-			serialized, err := json.Marshal(old)
-			if err != nil {
-				return err
-			}
-			if bytes.Contains(serialized, []byte("[REDACTED]")) {
-				return fmt.Errorf("override would replace a list or object containing hidden credentials; omit that container, or ask the user for the complete configuration of all overrides, hidden values included, and pass it with replace_values=true, which drops every override it omits")
-			}
+		if (oldIsMap || oldIsList) && !reflect.DeepEqual(old, shown) {
+			return fmt.Errorf("override would replace a list or object containing hidden credentials; omit that container, or ask the user for the complete configuration of all overrides, hidden values included, and pass it with replace_values=true, which drops every override it omits")
 		}
 		return nil
 	}
-	return check(redacted, overrides)
+	return check(whole, redacted, overrides)
 }
 
 // configuredInstallSource resolves an install's repository to a source Radar's

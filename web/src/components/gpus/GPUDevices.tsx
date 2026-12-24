@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Badge, RadarUpgradeNote, SearchBox, Tooltip, formatUpdatedAgo } from '@skyhook-io/k8s-ui'
 import { getApiBase } from '../../api/config'
-import { useGPUDevices, type GPUDeviceRow } from '../../api/gpus'
+import { useGPUDevices, useGPUFleetTelemetry, type GPUDeviceRow } from '../../api/gpus'
 import { RadarFeatureUnsupportedError } from '../../api/radarFeatures'
 import type { SelectedResource } from '../../types'
 import { INCOMPLETE_COVERAGE_STATES, coverageLabel } from '../workspace/coverage'
@@ -27,6 +27,8 @@ import {
   pageRangeText,
   useRetriableLoadError,
 } from './shared'
+import { GPUDeviceRowActions, useGPUDeviceActionDialog, type StartDeviceAction } from './GPUDeviceRowActions'
+import { ComputeCell, MemoryCell, deviceTelemetryCell } from './telemetryCells'
 
 const PAGE_SIZE = 50
 
@@ -35,7 +37,19 @@ export interface GPUDevicesProps {
   inspected: SelectedResource | null
 }
 
-export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
+// The review dialog lives outside the list, so it stays mounted, with its
+// state, when the list swaps to its empty or undiscovered screen.
+export function GPUDevices(props: GPUDevicesProps) {
+  const rowActions = useGPUDeviceActionDialog()
+  return (
+    <>
+      <GPUDevicesList {...props} onStartAction={rowActions.start} />
+      {rowActions.dialog}
+    </>
+  )
+}
+
+function GPUDevicesList({ onInspect, inspected, onStartAction }: GPUDevicesProps & { onStartAction: StartDeviceAction }) {
   const [params, setParams] = useSearchParams()
   const classFilter = params.get('class') ?? ''
   const search = params.get('q') ?? ''
@@ -65,6 +79,8 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     limit: PAGE_SIZE,
     offset,
   })
+  const telemetry = useGPUFleetTelemetry([], { nodesOnly: true })
+  const showTelemetry = telemetry.supported
 
   const clearClassFilter = () => {
     const next = new URLSearchParams(params)
@@ -153,7 +169,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
   const columns: TableColumn<GPUDeviceRow>[] = [
     {
       header: 'Node / Pool',
-      width: '30%',
+      width: showTelemetry ? '21%' : '28%',
       cell: (row) => {
         const canInspectNode = !data?.nodeReadOnly && row.nodeAccessible && Boolean(row.nodeName)
         const canInspectSlice = !data?.sliceReadOnly && Boolean(row.sliceName)
@@ -165,12 +181,12 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               className="font-medium text-theme-text-primary"
             />
             <Sub>
-              <span className="font-mono text-[11px]">{row.resourceKey}</span>
+              <span className="font-mono text-[11px] [overflow-wrap:anywhere]">{row.resourceKey}</span>
               {row.sliceName && (
                 <>
                   <span className="mx-1 text-theme-text-tertiary">·</span>
                   {canInspectNode && canInspectSlice ? (
-                    <Tooltip content={`Open ResourceSlice ${row.sliceName}`}>
+                    <Tooltip content={`Open ResourceSlice ${row.sliceName}`} wrapperClassName="max-w-full">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -182,13 +198,13 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
                             name: row.sliceName!,
                           })
                         }}
-                        className="font-mono text-[11px] text-accent hover:underline"
+                        className="min-w-0 max-w-full text-left font-mono text-[11px] text-accent hover:underline [overflow-wrap:anywhere]"
                       >
                         {row.sliceName}
                       </button>
                     </Tooltip>
                   ) : (
-                    <span className="font-mono text-[11px]">{row.sliceName}</span>
+                    <span className="font-mono text-[11px] [overflow-wrap:anywhere]">{row.sliceName}</span>
                   )}
                 </>
               )}
@@ -198,8 +214,12 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
       },
     },
     {
-      header: 'Allocatable / Advertised',
-      width: '18%',
+      header: (
+        <Tooltip content="Allocatable for Node resources; advertised in the published ResourceSlice for DRA devices.">
+          <span>Allocatable</span>
+        </Tooltip>
+      ),
+      width: showTelemetry ? '13%' : '17%',
       cell: (row) => (
         <UnitQuantityCell
           fact={row.allocatable}
@@ -222,24 +242,38 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
     },
     {
       header: 'Requested',
-      width: '18%',
+      width: showTelemetry ? '12%' : '17%',
       cell: (row) => <UnitQuantityCell fact={row.requested} unitLabel={row.unitLabel} />,
     },
     {
       header: 'Pods',
-      width: '12%',
+      width: showTelemetry ? '7%' : '11%',
       cell: (row) => <UnitQuantityCell fact={row.pods} />,
     },
+    ...(showTelemetry
+      ? [
+          {
+            header: 'Compute',
+            width: '11%',
+            cell: (row: GPUDeviceRow) => <ComputeCell cell={deviceTelemetryCell(row, telemetry)} />,
+          },
+          {
+            header: 'GPU memory',
+            width: '15%',
+            cell: (row: GPUDeviceRow) => <MemoryCell cell={deviceTelemetryCell(row, telemetry)} />,
+          },
+        ]
+      : []),
     {
       header: 'Status',
-      width: '22%',
+      width: showTelemetry ? '17%' : '23%',
       cell: (row) => {
         const draTainted = (row.taintedCount ?? 0) > 0
         const reducedCapacity = (row.notAllocatable ?? 0) > 0
         const isPoolRow = !row.nodeName && Boolean(row.poolName)
         const dotShowsPoolState = isPoolRow && !(row.issues.length > 0 || draTainted)
         return (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 leading-5">
             <DeviceHealthDot
               ready={row.nodeReady}
               unschedulable={row.unschedulable}
@@ -292,6 +326,12 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
         )
       },
     },
+    {
+      header: <span className="sr-only">Actions</span>,
+      width: '48px',
+      className: 'px-2 text-right',
+      cell: (row) => <GPUDeviceRowActions row={row} nodeReadOnly={Boolean(data?.nodeReadOnly)} onStart={onStartAction} />,
+    },
   ]
 
   const chips = classFilter
@@ -314,7 +354,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
         )}
       </div>
 
-      <RefreshFailedNotice queries={[query]} />
+      <RefreshFailedNotice queries={[query, telemetry]} />
 
       {nodesDenied ? (
         <Notice>
@@ -426,7 +466,7 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
               onInspect={onInspect}
               inspected={inspected}
               empty="No devices in this class."
-              minWidth={740}
+              minWidth={showTelemetry ? 1000 : 720}
             />
           ))}
         </div>
@@ -449,20 +489,20 @@ export function GPUDevices({ onInspect, inspected }: GPUDevicesProps) {
 
 function formatDeviceGroupCount(rows: GPUDeviceRow[]): string {
   const realNodes = new Set<string>()
-  let pools = 0
+  const pools = new Set<string>()
   for (const row of rows) {
     if (row.nodeName) {
       realNodes.add(row.nodeName)
     } else if (row.poolName) {
-      pools++
+      pools.add(row.poolName)
     }
   }
   const parts: string[] = []
   if (realNodes.size > 0) {
     parts.push(`${realNodes.size} ${realNodes.size === 1 ? 'node' : 'nodes'}`)
   }
-  if (pools > 0) {
-    parts.push(`${pools} ${pools === 1 ? 'pool' : 'pools'}`)
+  if (pools.size > 0) {
+    parts.push(`${pools.size} ${pools.size === 1 ? 'pool' : 'pools'}`)
   }
   if (parts.length === 0) {
     return `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`

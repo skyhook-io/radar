@@ -1,19 +1,19 @@
-import { useMemo } from 'react'
 import { useLocation } from 'react-router-dom'
-import { PaneLoader, type WorkloadExtraTab } from '@skyhook-io/k8s-ui'
-import { useRadarFeature } from '../api/client'
+import { type WorkloadExtraTab } from '@skyhook-io/k8s-ui'
 import type { RenderDiagnoseAction } from '../context/DiagnoseCustomization'
 import { apiVersionToGroup } from '../utils/navigation'
 import type { SelectedResource } from '../types'
+import { certManagerResourceHost } from '../components/cert-manager/host'
 import { cnpgResourceHost } from '../components/cnpg/host'
 import { veleroResourceHost } from '../components/velero/host'
 import { substrateResourceHost } from '../components/substrate/host'
 import { agentSandboxResourceHost } from '../components/agentsandbox/host'
 import { kagentResourceHost } from '../components/kagent/host'
 import { crdResourceHost } from '../components/resources/crd/host'
+import { externalSecretsResourceHost } from '../components/external-secrets/host'
 import {
-  composeDetailSlots, composeResourceHosts, hostsForResource, hostSupport, resourceHostForSlot,
-  type DetailSlots, type HostResource, type HostFeatures, type HostKind, type KindListProps,
+  composeDetailSlots, composeResourceHosts, hostsForResource, resourceHostForSlot,
+  type DetailSlots, type HostResource, type HostFeatures,
   type ResourceHost,
 } from './resourceHost'
 import { RayJobRenderer } from '../components/resources/renderers/RayJobRenderer'
@@ -35,6 +35,7 @@ import { RoleBindingRenderer } from '../components/resources/renderers/RoleBindi
 import { NamespaceRenderer } from '../components/resources/renderers/NamespaceRenderer'
 import { CAPIClusterRenderer } from '../components/resources/renderers/CAPIClusterRenderer'
 import { HPARenderer } from '../components/resources/renderers/HPARenderer'
+import { VPARenderer } from '../components/resources/renderers/VPARenderer'
 import { PVCRenderer } from '../components/resources/renderers/PVCRenderer'
 import { HTTPRouteRenderer } from '../components/resources/renderers/HTTPRouteRenderer'
 import { RolloutRenderer } from '../components/resources/renderers/RolloutRenderer'
@@ -56,7 +57,7 @@ import {
 } from '../components/resources/renderers/AdmissionPolicyRenderers'
 
 export const resourceHosts: readonly ResourceHost[] = [
-  { id: 'kubernetes', renderers: { PodRenderer, NodeRenderer, ServiceRenderer, WorkloadRenderer, HPARenderer, PVCRenderer } },
+  { id: 'kubernetes', renderers: { PodRenderer, NodeRenderer, ServiceRenderer, WorkloadRenderer, HPARenderer, VPARenderer, PVCRenderer } },
   { id: 'gateway-api', renderers: { HTTPRouteRenderer } },
   { id: 'rbac', renderers: { ServiceAccountRenderer, RoleRenderer, RoleBindingRenderer, NamespaceRenderer } },
   { id: 'sealed-secrets', renderers: { SealedSecretRenderer } },
@@ -71,6 +72,7 @@ export const resourceHosts: readonly ResourceHost[] = [
     resources: [{ name: 'localqueues', group: 'kueue.x-k8s.io' }],
     detailSlots: () => ({ renderStatusBadge: (resource: any) => <LocalQueueStatusBadge data={resource} /> }),
   },
+  certManagerResourceHost,
   { id: 'opentelemetry', renderers: { OpenTelemetryCollectorRenderer } },
   { id: 'ray', renderers: { RayJobRenderer, RayServiceRenderer, RayClusterRenderer } },
   { id: 'capacity', renderers: { KarpenterNodePoolRenderer } },
@@ -84,6 +86,7 @@ export const resourceHosts: readonly ResourceHost[] = [
   agentSandboxResourceHost,
   kagentResourceHost,
   { id: 'flux', renderers: { FluxHelmReleaseRenderer } },
+  externalSecretsResourceHost,
   { id: 'secrets-store-csi', renderers: { SecretProviderClassRenderer } },
   { id: 'admission-policy', renderers: { ValidatingAdmissionPolicyRenderer, ValidatingAdmissionPolicyBindingRenderer, MutatingAdmissionPolicyRenderer, MutatingAdmissionPolicyBindingRenderer } },
   cnpgResourceHost,
@@ -130,48 +133,6 @@ export function ResourceDrawerNavigation({ resource }: { resource: SelectedResou
   })}</>
 }
 
-export function useResourceHostFeatures(): HostFeatures {
-  // Hook order is fixed here; selected adapters mount components that own their data hooks.
-  const { support: cnpgWorkspace } = useRadarFeature('cnpgWorkspace')
-  const { support: veleroWorkspace } = useRadarFeature('veleroWorkspace')
-  const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
-  const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
-  return useMemo(() => ({ cnpgWorkspace, veleroWorkspace, substrateWorkspace, kagentWorkspace }), [cnpgWorkspace, veleroWorkspace, substrateWorkspace, kagentWorkspace])
-}
-
-
 export function decorateResourceDiagnose(render: RenderDiagnoseAction | undefined): RenderDiagnoseAction | undefined {
   return resourceHosts.reduce((current, host) => host.diagnoseAction?.(current) ?? current, render)
-}
-
-
-function kindListHost(kind: Pick<HostKind, 'name' | 'group'> | null) {
-  return kind ? resourceHosts.flatMap(host => (host.kindLists ?? []).map(list => ({ host, list })))
-    .find(({ list }) => list.kind.name === kind.name && list.kind.group === kind.group) : undefined
-}
-
-export function resourceKindListMode(kind: Pick<HostKind, 'name' | 'group'> | null, features: HostFeatures, pending: boolean) {
-  const contribution = kindListHost(kind)
-  return contribution?.list.mode(hostSupport(contribution.host, features), pending) ?? 'table'
-}
-
-/** The disabled picker's tooltip while a kind's own list, which ignores the namespace filter, is on screen. */
-export function resourceKindListNamespaceFilterTooltip(kind: Pick<HostKind, 'name' | 'group'> | null, features: HostFeatures, pending: boolean): string | undefined {
-  const contribution = kindListHost(kind)
-  if (!contribution?.list.namespaceFilterTooltip) return undefined
-  return contribution.list.mode(hostSupport(contribution.host, features), pending) === 'view' ? contribution.list.namespaceFilterTooltip : undefined
-}
-
-export function resourceKindListTitle(kind: Pick<HostKind, 'name' | 'group'>): string | null {
-  return kindListHost(kind)?.list.title ?? null
-}
-
-export function renderResourceKindList(kind: Pick<HostKind, 'name' | 'group'> | null, features: HostFeatures, pending: boolean, props: KindListProps) {
-  const contribution = kindListHost(kind)
-  if (!contribution) return null
-  const mode = contribution.list.mode(hostSupport(contribution.host, features), pending)
-  if (mode === 'wait') return <PaneLoader label="Loading…" className="flex-1" />
-  if (mode === 'table') return null
-  const Component = contribution.list.Component
-  return <Component {...props} />
 }

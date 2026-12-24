@@ -47,8 +47,8 @@ export function printerTableKey(table: PrinterTable | null | undefined): string 
 
 /**
  * Column key. Prefixed so it can never collide with a built-in column key or
- * with a user-defined `label:`/`annotation:` custom column. Build-only — never
- * parsed back into a name.
+ * with a user-defined `label:`/`annotation:` custom column. Filter chips strip
+ * the prefix to name a column this list doesn't have.
  */
 export const PRINTER_COLUMN_PREFIX = 'printer:'
 

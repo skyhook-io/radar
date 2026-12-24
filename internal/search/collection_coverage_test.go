@@ -27,7 +27,7 @@ func TestCELUsesCachedFieldsWithoutDetailPruning(t *testing.T) {
 	pod.Finalizers = []string{"example.io/hold"}
 	pod.Spec.NodeName = "node-1"
 	pod.Status.PodIP = "10.1.2.3"
-	pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "TOKEN", Value: "secret-token-value"}}
+	pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "LOG_LEVEL", Value: "debug-all"}}
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "worker", Generation: 5}, Status: appsv1.DeploymentStatus{ObservedGeneration: 4}}
 	for _, tc := range []struct {
 		obj              runtime.Object
@@ -37,7 +37,7 @@ func TestCELUsesCachedFieldsWithoutDetailPruning(t *testing.T) {
 		{pod, "Pod", `status.podIP == "10.1.2.3"`},
 		{pod, "Pod", `metadata.uid == "pod-uid"`},
 		{pod, "Pod", `has(metadata.finalizers)`},
-		{pod, "Pod", `spec.containers[0].env[0].value == "secret-token-value"`},
+		{pod, "Pod", `spec.containers[0].env[0].value == "debug-all"`},
 		{newPod("team-a", "pending", "image", nil), "Pod", `!has(spec.nodeName)`},
 		{deployment, "Deployment", `status.observedGeneration < metadata.generation`},
 	} {

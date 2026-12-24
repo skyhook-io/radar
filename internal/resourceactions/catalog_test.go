@@ -23,7 +23,7 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 	reg := NewDefaultRegistry()
 	entries := reg.Entries()
 
-	const wantTotal = 128
+	const wantTotal = 137
 	if len(entries) != wantTotal {
 		t.Fatalf("catalog entry count = %d, want %d", len(entries), wantTotal)
 	}
@@ -53,13 +53,16 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 		FamilyCronJob:           3,
 		FamilyRolloutDelivery:   5,
 		FamilyArgoWorkflows:     2,
+		FamilyCertManager:       1,
 		FamilyArgoCD:            7,
 		FamilyFluxCD:            26,
+		FamilyKEDA:              4,
 		FamilyKueue:             2,
+		FamilyExternalSecrets:   2,
 		FamilyCNPG:              23,
 		FamilyVelero:            12,
 		FamilyNode:              5,
-		FamilyPodSession:        7,
+		FamilyPodSession:        9,
 		FamilyPodEvict:          1,
 		FamilySecret:            1,
 		FamilyGenericResource:   4,
@@ -120,7 +123,6 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 	for _, excluded := range []ActionID{
 		"batch/Job/suspend",
 		"batch/Job/resume",
-		"external-secrets.io/ExternalSecret/refresh",
 		"source.toolkit.fluxcd.io/GitRepository/sync-with-source",
 		"notification.toolkit.fluxcd.io/Alert/sync-with-source",
 	} {

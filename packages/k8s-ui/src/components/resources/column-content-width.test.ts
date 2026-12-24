@@ -140,6 +140,16 @@ describe('measureColumnContent', () => {
     expect(m.status).toEqual({ content: 'UnhealthyDependents'.length * 7 + 18 + CELL_PADDING_PX })
   })
 
+  it('makes room for the failing badge in front of a Gateway\'s listeners', () => {
+    const gateway = (failing: boolean) => ({
+      metadata: { name: 'g' }, spec: { listeners: [{ name: 'https', protocol: 'HTTPS', port: 443 }] },
+      status: { listeners: [{ name: 'https', conditions: [{ type: 'Accepted', status: failing ? 'False' : 'True' }] }] },
+    })
+    const width = (failing: boolean) => measureColumnContent([gateway(failing)], [{ key: 'listeners', sizing: 'fit' }], { plural: 'gateways', cellFilterKind: 'gateways' }, measure).listeners!.content
+    expect(width(false)).toBe('HTTPS:443'.length * 10 + CELL_PADDING_PX)
+    expect(width(true) - width(false)).toBeGreaterThan('1 failing'.length * 10)
+  })
+
   it('lets a short-value column hold its longest value, and give way no further than its curated width or what it needs', () => {
     // Curated 96px. A badge wider than that gets its width while there is room,
     // and gives way to the curated width when the table is short...

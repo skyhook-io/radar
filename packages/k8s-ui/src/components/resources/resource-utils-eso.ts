@@ -276,11 +276,20 @@ export function getExternalSecretLastSync(resource: any): string {
   return formatAge(refreshTime)
 }
 
+function mappingStore(resource: any, source: any): ReturnType<typeof getExternalSecretStore> | undefined {
+  const ref = source.sourceRef?.storeRef
+  if (!ref?.name) return
+  const store = getExternalSecretStore(resource)
+  const kind = ref.kind || 'SecretStore'
+  if (store.name !== ref.name || store.kind !== kind) return { kind, name: ref.name }
+}
+
 export function getExternalSecretDataMappings(resource: any): Array<{
   secretKey: string
   remoteKey: string
   remoteProperty?: string
   remoteVersion?: string
+  store?: ReturnType<typeof getExternalSecretStore>
 }> {
   const data = resource.spec?.data || []
   return data.map((d: any) => ({
@@ -288,23 +297,27 @@ export function getExternalSecretDataMappings(resource: any): Array<{
     remoteKey: d.remoteRef?.key || '',
     remoteProperty: d.remoteRef?.property,
     remoteVersion: d.remoteRef?.version,
+    store: mappingStore(resource, d),
   }))
 }
 
 export function getExternalSecretDataFromSources(resource: any): Array<{
   type: string
   details: string
+  store?: ReturnType<typeof getExternalSecretStore>
 }> {
   const dataFrom = resource.spec?.dataFrom || []
   return dataFrom.map((df: any) => {
     if (df.extract) {
-      return { type: 'extract', details: df.extract.key || '' }
+      return { type: 'extract', details: df.extract.key || '', store: mappingStore(resource, df) }
     }
     if (df.find) {
-      return { type: 'find', details: df.find.name?.regexp || df.find.tags ? 'by tags' : 'by name' }
+      const by = [df.find.name && 'name', df.find.tags && 'tags'].filter(Boolean).join(' and ')
+      return { type: 'find', details: by && `by ${by}`, store: mappingStore(resource, df) }
     }
-    if (df.sourceRef) {
-      return { type: 'sourceRef', details: `${df.sourceRef.kind || ''}/${df.sourceRef.name || ''}` }
+    const generator = df.sourceRef?.generatorRef
+    if (generator) {
+      return { type: 'generator', details: `${generator.kind || ''}/${generator.name || ''}` }
     }
     return { type: 'unknown', details: '' }
   })
@@ -320,6 +333,179 @@ export function getExternalSecretProvider(resource: any): string {
   // The provider is on the SecretStore. Return the store name as a hint.
   const store = getExternalSecretStore(resource)
   return store.name !== '-' ? store.name : '-'
+}
+
+// ============================================================================
+// SYNC REQUESTS
+// ============================================================================
+
+// Any annotation change asks the operator for a sync. Radar writes the first
+// key; the operator's own docs show the second.
+const FORCE_SYNC_ANNOTATIONS = ['external-secrets.io/force-sync', 'force-sync']
+const MAX_REQUEST_AHEAD_MS = 5 * 60_000
+const SYNC_CLOCK_TOLERANCE_MS = 10_000
+
+function parseRequestTime(value: unknown): number | null {
+  if (typeof value !== 'string') return null
+  const time = /^\d{9,10}$/.test(value)
+    ? Number(value) * 1000
+    : /^\d{4}-\d{2}-\d{2}T/.test(value) ? Date.parse(value) : NaN
+  return Number.isFinite(time) && time <= Date.now() + MAX_REQUEST_AHEAD_MS ? time : null
+}
+
+/** When a sync of an ExternalSecret or PushSecret was last requested, by Radar
+ *  or with kubectl, in epoch milliseconds. Null when neither annotation holds a
+ *  time, or it is more than five minutes in the future. */
+export function getSyncRequestedAt(resource: any): number | null {
+  const annotations = resource?.metadata?.annotations ?? {}
+  const times = FORCE_SYNC_ANNOTATIONS
+    .map(key => parseRequestTime(annotations[key]))
+    .filter(time => time !== null)
+  return times.length > 0 ? Math.max(...times) : null
+}
+
+/** The latest sync request, when no sync has completed since. A sync up to ten
+ *  seconds older than the request counts as its answer, because the two times
+ *  come from different clocks. Null too when the operator reports success
+ *  without a sync time, because nothing can be compared. */
+export function getPendingSyncRequest(resource: any): { requestedAt: number } | null {
+  const requestedAt = getSyncRequestedAt(resource)
+  if (requestedAt === null) return null
+  const syncedAt = Date.parse(resource.status?.refreshTime ?? '')
+  if (Number.isFinite(syncedAt)) return syncedAt >= requestedAt - SYNC_CLOCK_TOLERANCE_MS ? null : { requestedAt }
+  return trueReadyReason(resource) === undefined ? { requestedAt } : null
+}
+
+function trueReadyReason(resource: any): string | undefined {
+  const ready = (resource?.status?.conditions ?? []).find((c: any) => c.type === 'Ready' && c.status === 'True')
+  return ready && (ready.reason ?? '')
+}
+
+// Go's duration syntax, which is what the server and the operator parse.
+const GO_DURATION = /^[+-]?(?:0|(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+)$/
+
+function isZeroDuration(value: unknown): boolean {
+  return typeof value === 'string' && GO_DURATION.test(value) && !/[1-9]/.test(value)
+}
+
+function isZeroOrNegativeDuration(value: unknown): boolean {
+  return isZeroDuration(value) || (typeof value === 'string' && value.startsWith('-') && GO_DURATION.test(value))
+}
+
+/** Why a sync request would change nothing on this ExternalSecret, or null when
+ *  it could. The server refuses by the same rule and with the same sentences
+ *  (external_secrets_sync.go), and both are tested on the same examples. */
+export function getExternalSecretSyncNoEffectReason(resource: any): string | null {
+  const reason = trueReadyReason(resource)
+  if (reason !== 'SecretSynced' && reason !== 'ResourceSynced') return null
+  const spec = resource.spec ?? {}
+  if (spec.target?.immutable === true && reason === 'SecretSynced') {
+    return 'spec.target.immutable is on, so the operator never changes this Secret after creating it.'
+  }
+  if (spec.refreshPolicy === 'CreatedOnce') {
+    return 'refreshPolicy is CreatedOnce, so the operator syncs once and ignores sync requests. Change refreshPolicy to sync again.'
+  }
+  if ((!spec.refreshPolicy || spec.refreshPolicy === 'Periodic') && isZeroOrNegativeDuration(spec.refreshInterval)) {
+    return 'refreshInterval is 0, so the operator syncs once and ignores sync requests. Set an interval, or refreshPolicy OnChange, to sync again.'
+  }
+  return null
+}
+
+// ============================================================================
+// PUSHSECRET UTILITIES
+// `metadata` and template text are free-form and can hold values, so none of
+// these return them.
+// ============================================================================
+
+export interface PushSecretStoreRef {
+  kind: string
+  /** Unset when the stores are chosen by label. */
+  name?: string
+  selector?: any
+}
+
+export type PushSecretSource =
+  | { type: 'secret'; name: string }
+  | { type: 'selector'; selector: any }
+  | { type: 'generator'; kind: string; name: string }
+
+export function getPushSecretStatus(resource: any): StatusBadge {
+  const ready = (resource.status?.conditions ?? []).find((c: any) => c.type === 'Ready')
+  if (ready?.status === 'False' && ready.reason === 'SourceDeleted') {
+    return { text: 'Source deleted', color: healthColors.degraded, level: 'degraded' }
+  }
+  return getExternalSecretStatus(resource)
+}
+
+export function getPushSecretSource(resource: any): PushSecretSource | null {
+  const { secret, generatorRef } = resource.spec?.selector ?? {}
+  if (generatorRef) return { type: 'generator', kind: generatorRef.kind || '', name: generatorRef.name || '' }
+  if (secret?.name) return { type: 'secret', name: secret.name }
+  if (secret?.selector) return { type: 'selector', selector: secret.selector }
+  return null
+}
+
+/** With both a selector and a name set, the operator uses the selector here and
+ *  the name in `dataTo`. */
+export function getPushSecretStores(resource: any): PushSecretStoreRef[] {
+  return (resource.spec?.secretStoreRefs ?? []).map((ref: any) => {
+    const kind = ref.kind || 'SecretStore'
+    return ref.labelSelector ? { kind, selector: ref.labelSelector } : { kind, name: ref.name }
+  })
+}
+
+function bulkRuleStore(ref: any): PushSecretStoreRef {
+  const kind = ref.kind || 'SecretStore'
+  return ref.name ? { kind, name: ref.name } : { kind, selector: ref.labelSelector }
+}
+
+export function getPushSecretStoreSummary(resource: any): string {
+  const [first, ...rest] = getPushSecretStores(resource)
+  if (!first) return '-'
+  return `${first.name ?? 'By labels'}${rest.length > 0 ? ` +${rest.length}` : ''}`
+}
+
+/** An empty `secretKey` means the whole Secret is pushed as one entry. */
+export function getPushSecretMappings(resource: any): Array<{ secretKey: string; remoteKey: string; property: string }> {
+  return (resource.spec?.data ?? []).map((d: any) => ({
+    secretKey: d.match?.secretKey || '',
+    remoteKey: d.match?.remoteRef?.remoteKey || '',
+    property: d.match?.remoteRef?.property || '',
+  }))
+}
+
+/** `spec.dataTo`: rules that push many keys at once. With a `remoteKey` the
+ *  keys go into one JSON value; without it each becomes its own entry. */
+export function getPushSecretBulkRules(resource: any): Array<{ store: PushSecretStoreRef | null; keyPattern: string; remoteKey: string; rewrites: number }> {
+  return (resource.spec?.dataTo ?? []).map((rule: any) => ({
+    store: rule.storeRef ? bulkRuleStore(rule.storeRef) : null,
+    keyPattern: rule.match?.regexp || '',
+    remoteKey: rule.remoteKey || '',
+    rewrites: (rule.rewrite ?? []).length,
+  }))
+}
+
+/** What the operator recorded per store ("SecretStore/aws"), as "remoteKey" or
+ *  "remoteKey/property". */
+export function getPushSecretRecordedKeys(resource: any): Array<{ store: string; keys: string[] }> {
+  return Object.entries<any>(resource.status?.syncedPushSecrets ?? {})
+    .map(([store, entries]) => ({ store, keys: Object.keys(entries ?? {}).sort() }))
+    .filter(({ keys }) => keys.length > 0)
+    .sort((a, b) => a.store.localeCompare(b.store))
+}
+
+export function getPushSecretTemplate(resource: any): { keys: string[]; from: string[] } | null {
+  const template = resource.spec?.template
+  const keys = Object.keys(template?.data ?? {}).sort()
+  const from = (template?.templateFrom ?? []).map((source: any) =>
+    source.configMap ? `ConfigMap ${source.configMap.name}` : source.secret ? `Secret ${source.secret.name}` : 'inline text')
+  return keys.length || from.length ? { keys, from } : null
+}
+
+/** Interval 0. The operator doesn't watch the source, so later changes to it
+ *  aren't pushed on their own. */
+export function isPushedOnce(resource: any): boolean {
+  return isZeroDuration(resource.spec?.refreshInterval)
 }
 
 // ============================================================================
@@ -367,8 +553,12 @@ export function getClusterExternalSecretNamespaces(resource: any): string[] {
   return resource.spec?.namespaces || []
 }
 
-export function getClusterExternalSecretNamespaceSelector(resource: any): Record<string, string> | null {
-  return resource.spec?.namespaceSelector?.matchLabels || null
+/** Every namespace label selector, the deprecated single one included. The
+ *  operator selects the union of these and the listed names: an empty selector
+ *  matches every namespace, and no selector matches none. */
+export function getClusterExternalSecretNamespaceSelectors(resource: any): any[] {
+  const spec = resource.spec
+  return [spec?.namespaceSelector, ...(spec?.namespaceSelectors ?? [])].filter(Boolean)
 }
 
 export function getClusterExternalSecretProvisionedNamespaces(resource: any): string[] {

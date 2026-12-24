@@ -7,6 +7,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 func TestNormalizeTopMetricsOptions(t *testing.T) {
@@ -156,5 +158,53 @@ func TestTopOwnerForPodResolvedKeepsStandaloneJob(t *testing.T) {
 	owner := topOwnerForPodResolved(GetResourceCache(), pod)
 	if owner == nil || owner.Group != "batch" || owner.Kind != "Job" || owner.Name != "manual" {
 		t.Fatalf("owner = %+v, want batch/Job/manual", owner)
+	}
+}
+
+func TestBuildTopMetricsNodePodCountNeedsEveryPod(t *testing.T) {
+	defer ResetTestState()
+	if err := InitTestResourceCache(fake.NewClientset(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "hidden", Name: "p"}, Spec: corev1.PodSpec{NodeName: "n1"}},
+	)); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	stop, err := InitTestNodeMetrics("n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	conn := Current()
+
+	resp := BuildTopMetrics(conn, TopMetricsOptions{Kind: "nodes", AllPodsVisible: true})
+	if len(resp.Items) != 1 || resp.Items[0].CPUMilli != 100 || resp.Items[0].PodCount == nil || *resp.Items[0].PodCount != 1 {
+		t.Fatalf("all Pods visible: items = %+v, want podCount 1", resp.Items)
+	}
+	resp = BuildTopMetrics(conn, TopMetricsOptions{Kind: "nodes"})
+	if len(resp.Items) != 1 || resp.Items[0].CPUMilli != 100 || resp.Items[0].PodCount != nil {
+		t.Fatalf("not all Pods visible: items = %+v, want usage without podCount", resp.Items)
+	}
+}
+
+func TestBuildTopMetricsNodePodCountNeedsEveryNamespaceCollected(t *testing.T) {
+	defer ResetTestState()
+	if err := InitScopedTestResourceCache(fake.NewClientset(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "mine", Name: "p"}, Spec: corev1.PodSpec{NodeName: "n1"}},
+	), map[string]k8score.ResourceScope{
+		k8score.Nodes: {Enabled: true},
+		k8score.Pods:  {Enabled: true, Namespace: "mine"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stop, err := InitTestNodeMetrics("n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	resp := BuildTopMetrics(Current(), TopMetricsOptions{Kind: "nodes", AllPodsVisible: true})
+	if len(resp.Items) != 1 || resp.Items[0].PodCount != nil {
+		t.Fatalf("Pods collected in one namespace: items = %+v, want no podCount", resp.Items)
 	}
 }

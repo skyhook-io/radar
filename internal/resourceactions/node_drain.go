@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"k8s.io/client-go/kubernetes"
@@ -34,12 +35,17 @@ func nodeDrainOptions(p pkgactions.DrainParams) k8score.DrainOptions {
 	return k8score.DrainOptions{IgnoreDaemonSets: true, Force: p.Force, DeleteEmptyDirData: p.DeleteEmptyDirData}
 }
 
-// NodeDrainEvictionNamespaces returns the sorted namespaces of the pods a drain
-// could evict under any option set (force and emptyDir deletion on).
+// NodeDrainEvictionNamespaces returns the sorted namespaces of the pods a
+// reviewed drain could evict under any option set (force and emptyDir deletion on).
+// Already-terminating pods are excluded because the reviewed drain waits on them
+// without sending eviction calls.
 func NodeDrainEvictionNamespaces(pods []corev1.Pod) []string {
 	opts := nodeDrainOptions(pkgactions.DrainParams{Force: true, DeleteEmptyDirData: true})
 	var out []string
 	for _, pod := range pods {
+		if pod.DeletionTimestamp != nil {
+			continue
+		}
 		if k8score.ClassifyPodForDrain(pod, opts, nil).Outcome != k8score.DrainOutcomeSkip && !slices.Contains(out, pod.Namespace) {
 			out = append(out, pod.Namespace)
 		}
@@ -75,6 +81,16 @@ func registerNodeDrainAction(e *Engine) error {
 		if uid == "" {
 			return nil, ErrActionNotApplicable(targetDesc+" has no metadata.uid", nil)
 		}
+		now := call.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		if health.NodeLifecycle(node, now).Removing {
+			return nil, ErrActionNotApplicable(targetDesc+" is being removed; its remover keeps Pods off it and drains it", nil)
+		}
+		if health.NVSentinelDrainOwned(node.Annotations, node.Labels) {
+			return nil, ErrActionNotApplicable(targetDesc+" is quarantined by NVSentinel; its node-drainer evacuates it", nil)
+		}
 		plan, err := k8score.PlanNodeDrain(ctx, call.TypedClient, node.Name, nodeDrainOptions(p))
 		if err != nil {
 			return nil, ClassifyReadError(err, "pods on "+targetDesc)
@@ -94,7 +110,7 @@ func registerNodeDrainAction(e *Engine) error {
 		// terminal Pods may come and go between preview and execute.
 		blocking := []string{}
 		approved := []types.UID{}
-		var mayBlock int
+		var mayBlock, terminating int
 		for _, pod := range plan.Pods {
 			if pod.Outcome == k8score.DrainOutcomeSkip {
 				if pod.BlocksDrain() {
@@ -106,8 +122,9 @@ func registerNodeDrainAction(e *Engine) error {
 				mayBlock++
 			}
 			// A terminating Pod is leaving anyway and may be gone by execute, so it is
-			// not bound; the drain still waits for it.
+			// not bound; the drain still waits for it without sending a redundant eviction.
 			if pod.Terminating {
+				terminating++
 				continue
 			}
 			approved = append(approved, pod.UID)
@@ -117,8 +134,8 @@ func registerNodeDrainAction(e *Engine) error {
 				Deltas:     []pkgactions.Delta{},
 			})
 		}
-		evictions := plan.Summary.Evict + plan.Summary.MayBlock
-		noop := node.Spec.Unschedulable && evictions == 0 && len(blocking) == 0
+		evictions := len(approved)
+		noop := node.Spec.Unschedulable && evictions == 0 && terminating == 0 && len(blocking) == 0
 		inputs := map[string]any{
 			"unschedulable": node.Spec.Unschedulable,
 			"blockingPods":  blocking,
@@ -127,9 +144,14 @@ func registerNodeDrainAction(e *Engine) error {
 		opts := nodeDrainOptions(p)
 		opts.ApprovedPodUIDs = approved
 
+		summary := fmt.Sprintf("Drain Node %s: cordon it, evict %s and leave %d in place", node.Name, podCount(evictions), plan.Summary.Skip)
+		if terminating > 0 {
+			summary = fmt.Sprintf("Drain Node %s: cordon it, evict %s, wait for %s already terminating and leave %d in place", node.Name, podCount(evictions), podCount(terminating), plan.Summary.Skip)
+		}
+
 		return &PreparedAction{
 			Target:        target,
-			Summary:       fmt.Sprintf("Drain Node %s: cordon it, evict %s and leave %d in place", node.Name, podCount(evictions), plan.Summary.Skip),
+			Summary:       summary,
 			Changes:       changes,
 			Warnings:      nodeDrainWarnings(plan, mayBlock, len(blocking)),
 			Detail:        plan,
@@ -145,6 +167,7 @@ func registerNodeDrainAction(e *Engine) error {
 		opts := prepared.State.(k8score.DrainOptions)
 		opts.WaitForDeletion = true
 		opts.Timeout = nodeDrainTimeout
+		opts.SkipCordon = true
 		// Cordoning here first, guarded by the approved Node UID, lets a refused
 		// cordon report not_dispatched, while any failure after it is known to
 		// leave the node cordoned.
@@ -155,6 +178,19 @@ func registerNodeDrainAction(e *Engine) error {
 		}
 		if string(cordoned.UID) != pres[0].UID || !cordoned.Spec.Unschedulable {
 			return nil, ErrDispatchUnknown("the cordon of Node "+call.Target.Name+" was not stored as sent, so no pods were evicted; inspect the node before retrying", nil)
+		}
+		// Re-check removal and NVSentinel ownership against the live Node returned by
+		// the cordon patch so evictions do not race a remover or node-drainer that took
+		// ownership between Prepare and Dispatch.
+		now := call.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		if health.NodeLifecycle(cordoned, now).Removing {
+			return nil, ErrDispatchUnknown("Node "+call.Target.Name+" is cordoned, but no pods were evicted because the node is being removed; inspect it before retrying", nil)
+		}
+		if health.NVSentinelDrainOwned(cordoned.Annotations, cordoned.Labels) {
+			return nil, ErrDispatchUnknown("Node "+call.Target.Name+" is cordoned, but no pods were evicted because NVSentinel now owns draining it; inspect it before retrying", nil)
 		}
 		result, err := k8score.DrainNode(ctx, call.TypedClient, call.Target.Name, opts)
 		if err != nil {

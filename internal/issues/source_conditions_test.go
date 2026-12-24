@@ -1473,7 +1473,7 @@ func TestKServeIntentionalStopConditions(t *testing.T) {
 		{name: "unacknowledged stop", annotation: "true", stopped: "False", want: "Ready: Stopped"},
 		{name: "unknown stop", annotation: "true", stopped: "Unknown", want: "Ready: Stopped"},
 		{name: "wrong group", annotation: "true", stopped: "True", group: "serving.kserve.io.example.com", want: "Ready: Stopped"},
-		{name: "wrong kind", annotation: "true", stopped: "True", kind: "LLMInferenceService", want: "Ready: Stopped"},
+		{name: "wrong kind", annotation: "true", stopped: "True", kind: "InferenceGraph", want: "Ready: Stopped"},
 		{name: "transformer failure after stop", annotation: "true", stopped: "True", failureType: "TransformerReady", failureReason: "RevisionFailed", want: "TransformerReady: RevisionFailed"},
 		{name: "transformer failure before stop", annotation: "true", stopped: "True", failureType: "TransformerReady", failureReason: "RevisionFailed", failureFirst: true, want: "TransformerReady: RevisionFailed"},
 		{name: "runtime failure", annotation: "true", stopped: "True", failureType: "PredictorReady", failureReason: "RuntimeUnhealthy", want: "PredictorReady: RuntimeUnhealthy"},
@@ -1535,5 +1535,130 @@ func TestKServeIntentionalStopConditions(t *testing.T) {
 				t.Fatal("condition detection mutated the resource")
 			}
 		})
+	}
+}
+
+func TestKServeLLMInferenceServiceIssues(t *testing.T) {
+	makeLLM := func(ann map[string]string, conds []map[string]any) *unstructured.Unstructured {
+		u := rolloutWithConditions(conds)
+		u.SetAPIVersion("serving.kserve.io/v1alpha2")
+		u.SetKind("LLMInferenceService")
+		u.SetName("qwen-72b")
+		u.SetNamespace("ml")
+		if ann != nil {
+			u.SetAnnotations(ann)
+		}
+		return u
+	}
+	gvr := schema.GroupVersionResource{Group: "serving.kserve.io", Version: "v1alpha2", Resource: "llminferenceservices"}
+	run := func(u *unstructured.Unstructured) []Issue {
+		p := &fakeProvider{
+			dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {u}},
+			kinds:      map[schema.GroupVersionResource]string{gvr: "LLMInferenceService"},
+			namespaced: map[schema.GroupVersionResource]bool{gvr: true},
+		}
+		return Compose(p, Filters{Namespaces: []string{"ml"}})
+	}
+
+	// 1. Quiet stop with annotation + Reason=Stopped (no Stopped condition exists on LLMInferenceService).
+	stopped := makeLLM(map[string]string{"serving.kserve.io/stop": "true"}, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "Stopped"},
+		{"type": "WorkloadsReady", "status": "False", "reason": "Stopped"},
+		{"type": "MainWorkloadReady", "status": "False", "reason": "Stopped"},
+	})
+	if got := run(stopped); len(got) != 0 {
+		t.Fatalf("expected quiet stop for LLMInferenceService, got %+v", got)
+	}
+
+	// 2. Without stop annotation, Ready=False/Stopped still fires an issue.
+	unannotatedStop := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "Stopped"},
+	})
+	if got := run(unannotatedStop); len(got) != 1 || got[0].Reason != "Ready: Stopped" {
+		t.Fatalf("expected Ready: Stopped without annotation, got %+v", got)
+	}
+
+	// 3. Specific leaf sub-condition (PrefillWorkloadReady) deduplicates generic parent Ready=False.
+	cascading := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "WorkloadsNotReady"},
+		{"type": "WorkloadsReady", "status": "False", "reason": "PrefillNotReady"},
+		{"type": "PrefillWorkloadReady", "status": "False", "reason": "ImagePullBackOff", "message": "pull failed"},
+	})
+	if got := run(cascading); len(got) != 1 || got[0].Reason != "PrefillWorkloadReady: ImagePullBackOff" {
+		t.Fatalf("expected specific PrefillWorkloadReady issue instead of generic Ready, got %+v", got)
+	}
+
+	// 4. Informational conditions (PerModelPathsDropped, DisaggregatedSetUsed, ModelExpressReady) never emit issues.
+	informational := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "True"},
+		{"type": "PerModelPathsDropped", "status": "False", "reason": "SingleModel"},
+		{"type": "DisaggregatedSetUsed", "status": "False", "reason": "UnifiedMode"},
+		{"type": "ModelExpressReady", "status": "False", "reason": "NotConfigured"},
+	})
+	if got := run(informational); len(got) != 0 {
+		t.Fatalf("informational LLMInferenceService conditions must not emit issues, got %+v", got)
+	}
+
+	// 5. Stop with BOTH WorkloadsReady and RouterReady Stopped leaves tier empty and must NOT revive Ready.
+	stoppedBoth := makeLLM(map[string]string{"serving.kserve.io/stop": "true"}, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "Stopped"},
+		{"type": "WorkloadsReady", "status": "False", "reason": "Stopped"},
+		{"type": "RouterReady", "status": "False", "reason": "Stopped"},
+	})
+	if got := run(stoppedBoth); len(got) != 0 {
+		t.Fatalf("expected quiet stop when both WorkloadsReady and RouterReady are Stopped, got %+v", got)
+	}
+
+	// 6. PresetsCombined=False takes precedence over downstream router/workload failures.
+	presetFailed := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "PresetsNotCombined"},
+		{"type": "GatewaysReady", "status": "False", "reason": "StaleGateway"},
+		{"type": "PresetsCombined", "status": "False", "reason": "PresetNotFound", "message": "preset vllm-h100 missing"},
+	})
+	if got := run(presetFailed); len(got) != 1 || got[0].Reason != "PresetsCombined: PresetNotFound" {
+		t.Fatalf("expected PresetsCombined to take precedence, got %+v", got)
+	}
+
+	// 7. PrefillWorkerWorkloadReady leaf is surfaced specifically.
+	prefillWorker := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "WorkloadsNotReady"},
+		{"type": "WorkloadsReady", "status": "False", "reason": "PrefillWorkerFailed"},
+		{"type": "PrefillWorkerWorkloadReady", "status": "False", "reason": "OOMKilled"},
+	})
+	if got := run(prefillWorker); len(got) != 1 || got[0].Reason != "PrefillWorkerWorkloadReady: OOMKilled" {
+		t.Fatalf("expected PrefillWorkerWorkloadReady issue, got %+v", got)
+	}
+
+	// 8. ScalingReady=False with WVAUnsupported is ignored when WVA is not installed.
+	wvaUnsupported := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "True"},
+		{"type": "ScalingReady", "status": "False", "reason": "WVAUnsupported"},
+		{"type": "PrefillScalingReady", "status": "False", "reason": "WVAUnsupported"},
+	})
+	if got := run(wvaUnsupported); len(got) != 0 {
+		t.Fatalf("expected WVAUnsupported scaling conditions to be ignored, got %+v", got)
+	}
+}
+
+func TestKServeInferenceServiceObservedGenerationNotTransient(t *testing.T) {
+	u := rolloutWithConditions([]map[string]any{
+		{"type": "Ready", "status": "False", "reason": "RevisionFailed", "message": "container exited"},
+	})
+	u.SetAPIVersion("serving.kserve.io/v1beta1")
+	u.SetKind("InferenceService")
+	u.SetName("llama-3")
+	u.SetNamespace("ml")
+	u.SetGeneration(5)
+	_ = unstructured.SetNestedField(u.Object, int64(2), "status", "observedGeneration")
+
+	gvr := schema.GroupVersionResource{Group: "serving.kserve.io", Version: "v1beta1", Resource: "inferenceservices"}
+	p := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {u}},
+		kinds:      map[schema.GroupVersionResource]string{gvr: "InferenceService"},
+		namespaced: map[schema.GroupVersionResource]bool{gvr: true},
+	}
+	got := Compose(p, Filters{Namespaces: []string{"ml"}})
+	if len(got) != 1 || got[0].Reason != "Ready: RevisionFailed" {
+		t.Fatalf("InferenceService with observedGeneration < generation must still emit Issue, got %+v", got)
 	}
 }

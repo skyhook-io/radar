@@ -510,6 +510,8 @@ For a selected Pod, Radar checks named exec and ephemeral-container update permi
 
 To open a fresh shell in an existing container, open the Pod and choose **Open terminal** under **Running debug containers**. This requires Pod read and exec access. Closing the tab and opening it again uses the same container.
 
+The container keeps running until you choose **Stop** there, its main program exits, or the Pod is deleted. Kubernetes has no call to stop one, so Radar runs a short command inside it, with the same access as a terminal, and signals only processes it can prove belong to that container. It sends no signal to the app. A debugger that ends without detaching can crash the app, so quit it before you stop its container. Radar refuses to stop a container when it sees a debugger or tracer in it attached to the app, but it can miss one, for example in a privileged container that manages its own cgroups. When Radar can't stop a container, it says why. Usually the image has no shell, or the container was added without a target and its main program ignores the signals, as busybox `sh` does. Radar also refuses when a `privileged` or `SYS_ADMIN` container could have joined the app's namespaces and cgroup, and Radar can't tell the two apart.
+
 The **Debug** action launches a throwaway container (ephemeral container on a pod, or a privileged pod on a node) using `busybox:latest` by default. If the built-in restricted Pod Security Standard rejects the default pod debug container, Radar retries with a restricted-compatible Linux security context using the target/pod non-root UID, or UID `65532` by default, so custom images used in restricted namespaces must work as a non-root user. In air-gapped or private-registry clusters where the default image can't be pulled, point it at a reachable mirror:
 
 ```yaml
@@ -519,6 +521,16 @@ debug:
 ```
 
 Radar doesn't attach image-pull secrets to debug containers or pods — ephemeral containers inherit the target pod's, and node debug pods rely on the `default` namespace's ServiceAccount / node registry config — so the image must be pullable without Radar supplying credentials.
+
+When you debug a Pod, **Permission profile** sets what the debug container may do:
+
+| Profile | What it sets | Use it to |
+|---|---|---|
+| Automatic (default) | Nothing extra. If the restricted Pod Security Standard rejects that, the Restricted settings | Open a shell next to the container and check its network |
+| General | The root user and the `SYS_PTRACE` capability | Trace processes and read files of a container that doesn't run as root. Its files are under `/proc/<pid>/root`, where `<pid>` is one of its processes: `1`, unless the Pod sets `shareProcessNamespace` or `hostPID` |
+| Restricted | The target's non-root user if the Pod sets one, otherwise user `65532`. No capabilities and no privilege escalation. The Pod's seccomp profile, or the runtime's default if the Pod sets none or `Unconfined` | Debug where a policy refuses the others, or in a Pod that sets `runAsNonRoot`. When its user and group match the target's, as they usually do if the Pod sets both, it can read the target's files, and trace it if the node allows `ptrace` |
+
+Namespaces that enforce the baseline or restricted Pod Security Standard refuse General. Radar then shows the refusal and adds nothing to the Pod: it never falls back from a profile you chose. Unlike `kubectl debug --profile=general`, General always runs as root, because an added capability has no effect for a non-root user. In a Pod with `hostPID` it reaches every process on the node and, through them, the node's files. A debug container keeps running after you close its terminal, until you stop it, and anyone who may exec into the Pod can use it. To see the target's processes, the container runtime must support targeting a container. A Radar that others can reach without sign-in refuses General, and node debug too. A profile doesn't add tools such as `strace`: choose an image that has them. Radar's log has a line for each request it acts on, with the debug container's name, profile and outcome.
 
 ### CRD Permissions
 

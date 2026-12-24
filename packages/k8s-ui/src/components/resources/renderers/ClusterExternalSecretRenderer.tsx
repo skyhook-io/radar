@@ -1,11 +1,11 @@
 import { Globe, AlertTriangle } from 'lucide-react'
-import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, AlertBanner, LabelSelectorDisplay, ResourceLink } from '../../ui/drawer-components'
 import {
   getClusterExternalSecretStatus,
   getClusterExternalSecretProvisionedNamespaces,
   getClusterExternalSecretFailedNamespaces,
   getClusterExternalSecretNamespaces,
-  getClusterExternalSecretNamespaceSelector,
+  getClusterExternalSecretNamespaceSelectors,
 } from '../resource-utils-eso'
 import { pluralize } from '../../../utils/pluralize'
 
@@ -22,7 +22,7 @@ export function ClusterExternalSecretRenderer({ data, onNavigate }: ClusterExter
   const provisionedNamespaces = getClusterExternalSecretProvisionedNamespaces(data)
   const failedNamespaces = getClusterExternalSecretFailedNamespaces(data)
   const explicitNamespaces = getClusterExternalSecretNamespaces(data)
-  const namespaceSelector = getClusterExternalSecretNamespaceSelector(data)
+  const selectors = getClusterExternalSecretNamespaceSelectors(data)
 
   // ExternalSecret spec embedded in the ClusterExternalSecret
   const esSpec = data.spec?.externalSecretSpec
@@ -58,31 +58,32 @@ export function ClusterExternalSecretRenderer({ data, onNavigate }: ClusterExter
 
       {/* Namespace Targeting */}
       <Section title="Namespace Selection" defaultExpanded>
-        {explicitNamespaces.length > 0 ? (
-          <div>
-            <div className="text-xs text-theme-text-secondary mb-1.5">Explicit Namespaces</div>
-            <div className="flex flex-wrap gap-1">
-              {explicitNamespaces.map((ns: string) => (
-                <span key={ns} className="badge bg-theme-elevated text-theme-text-primary">
-                  {ns}
-                </span>
-              ))}
+        <div className="space-y-3">
+          {selectors.length + (explicitNamespaces.length > 0 ? 1 : 0) > 1 && (
+            <div className="text-xs text-theme-text-secondary">A namespace is selected if it matches any of these.</div>
+          )}
+          {explicitNamespaces.length > 0 && (
+            <div>
+              <div className="text-xs text-theme-text-secondary mb-1.5">Explicit Namespaces</div>
+              <div className="flex flex-wrap gap-1">
+                {explicitNamespaces.map((ns: string) => (
+                  <span key={ns} className="badge bg-theme-elevated text-theme-text-primary">
+                    {ns}
+                  </span>
+                ))}
+              </div>
             </div>
-          </div>
-        ) : namespaceSelector ? (
-          <div>
-            <div className="text-xs text-theme-text-secondary mb-1.5">Label Selector</div>
-            <div className="flex flex-wrap gap-1">
-              {Object.entries(namespaceSelector).map(([k, v]) => (
-                <span key={k} className="badge bg-theme-elevated text-theme-text-secondary">
-                  {k}={v}
-                </span>
-              ))}
+          )}
+          {selectors.map((selector, i) => (
+            <div key={i}>
+              <div className="text-xs text-theme-text-secondary mb-1.5">Label Selector</div>
+              <LabelSelectorDisplay selector={selector} emptyText="All namespaces" />
             </div>
-          </div>
-        ) : (
-          <div className="text-xs text-theme-text-tertiary">All namespaces (no selector)</div>
-        )}
+          ))}
+          {explicitNamespaces.length === 0 && selectors.length === 0 && (
+            <div className="text-xs text-theme-text-tertiary">No namespace is selected</div>
+          )}
+        </div>
       </Section>
 
       {/* Provisioned Namespaces */}

@@ -14,6 +14,7 @@ import (
 
 	auth "github.com/skyhook-io/radar/internal/auth"
 	integration "github.com/skyhook-io/radar/internal/integration"
+	"github.com/skyhook-io/radar/internal/podlogs"
 
 	batchv1 "k8s.io/api/batch/v1"
 
@@ -238,17 +239,17 @@ func TestParseCNPGRestoreValidation(t *testing.T) {
 
 func TestCNPGReportLogLineRedactsQueryText(t *testing.T) {
 	line := `2026-09-30T00:00:00.000000000Z {"level":"info","logger":"postgres","msg":"record","record":{"message":"duration: 1.2 ms  statement: SELECT * FROM users WHERE email='a@b.c'","query":"SELECT 1","detail":"parameters: $1 = 'x'","error_severity":"LOG"}}`
-	out := cnpgReportLogLine(line, false)
+	out := cnpgReportLogLine(&podlogs.Redactor{Always: true}, line, false)
 	if strings.Contains(out, "users") || strings.Contains(out, "SELECT 1") || strings.Contains(out, "$1") {
 		t.Fatalf("query text leaked: %s", out)
 	}
 	if !strings.HasPrefix(out, "2026-09-30T00:00:00.000000000Z ") || !strings.Contains(out, "duration: 1.2 ms  statement: ") {
 		t.Fatalf("timestamp and the non-query part must survive: %s", out)
 	}
-	if kept := cnpgReportLogLine(line, true); !strings.Contains(kept, "SELECT * FROM users") {
+	if kept := cnpgReportLogLine(&podlogs.Redactor{Always: true}, line, true); !strings.Contains(kept, "SELECT * FROM users") {
 		t.Fatalf("opt-in keeps query text: %s", kept)
 	}
-	if plain := cnpgReportLogLine("connecting to postgresql://app:s3cretpw@db:5432/app", false); strings.Contains(plain, "s3cretpw") {
+	if plain := cnpgReportLogLine(&podlogs.Redactor{Always: true}, "connecting to postgresql://app:s3cretpw@db:5432/app", false); strings.Contains(plain, "s3cretpw") {
 		t.Fatalf("secret patterns are redacted on every line: %s", plain)
 	}
 }
@@ -303,23 +304,23 @@ func TestCNPGReportLogLineRedactsEverySQLFormat(t *testing.T) {
 			return "2026-09-30T00:00:00.000000000Z " + string(b)
 		}(),
 	} {
-		if out := cnpgReportLogLine(line, false); strings.Contains(out, secret) {
+		if out := cnpgReportLogLine(&podlogs.Redactor{Always: true}, line, false); strings.Contains(out, secret) {
 			t.Errorf("%s: SQL kept with queryText off: %s", name, out)
 		}
-		if out := cnpgReportLogLine(line, true); !strings.Contains(out, secret) {
+		if out := cnpgReportLogLine(&podlogs.Redactor{Always: true}, line, true); !strings.Contains(out, secret) {
 			t.Errorf("%s: opt-in lost the query text: %s", name, out)
 		}
 	}
 	keep := record("checkpoint complete: wrote 3 buffers", "")
-	if out := cnpgReportLogLine(keep, false); !strings.Contains(out, "checkpoint complete: wrote 3 buffers") {
+	if out := cnpgReportLogLine(&podlogs.Redactor{Always: true}, keep, false); !strings.Contains(out, "checkpoint complete: wrote 3 buffers") {
 		t.Errorf("a message without SQL was redacted: %s", out)
 	}
 	deadlock := record("deadlock detected", "Process 101 waits for ShareLock on transaction 7; blocked by process 102.\nProcess 101: UPDATE t")
-	if out := cnpgReportLogLine(deadlock, false); !strings.Contains(out, "blocked by process 102") || strings.Contains(out, "UPDATE t") {
+	if out := cnpgReportLogLine(&podlogs.Redactor{Always: true}, deadlock, false); !strings.Contains(out, "blocked by process 102") || strings.Contains(out, "UPDATE t") {
 		t.Errorf("a deadlock keeps its wait graph and loses the statements: %s", out)
 	}
 	audit, _ := json.Marshal(map[string]any{"record": map[string]any{"audit": map[string]any{"class": "WRITE", "command": "INSERT", "statement": "INSERT INTO t VALUES (1)"}}})
-	if out := cnpgReportLogLine(string(audit), false); !strings.Contains(out, `"command":"INSERT"`) || strings.Contains(out, "VALUES") {
+	if out := cnpgReportLogLine(&podlogs.Redactor{Always: true}, string(audit), false); !strings.Contains(out, `"command":"INSERT"`) || strings.Contains(out, "VALUES") {
 		t.Errorf("a pgaudit record keeps its class and command and loses the statement: %s", out)
 	}
 }
@@ -667,5 +668,14 @@ func TestCNPGReportEnvRedactsKeywordAndQueryPasswords(t *testing.T) {
 				t.Fatalf("Pod env leaked: %v", containers[0].Env[0])
 			}
 		})
+	}
+}
+
+func TestCNPGReportLogHidesAWholeKey(t *testing.T) {
+	redactor := podlogs.Redactor{Always: true}
+	for _, line := range []string{"-----BEGIN RSA PRIVATE " + "KEY-----", strings.Repeat("MIIEpAIBAAKCAQEA", 4), "k3J9x8M2vQ==", "-----END RSA PRIVATE " + "KEY-----"} {
+		if got := cnpgReportLogLine(&redactor, "2026-01-01T00:00:00Z "+line, false); got != "2026-01-01T00:00:00Z [REDACTED]" {
+			t.Errorf("%q", got)
+		}
 	}
 }

@@ -130,7 +130,7 @@ export function FreshnessControl({
     <span className="flex items-center gap-1 text-xs text-theme-text-tertiary">
       {(live || (mode === 'auto' && paused)) && !degraded && (
         <span
-          className={clsx('w-1.5 h-1.5 rounded-full', paused ? 'bg-amber-400' : 'bg-green-500 animate-pulse')}
+          className={clsx('w-1.5 h-1.5 rounded-full', paused ? 'bg-amber-400' : 'bg-green-500')}
           aria-hidden
         />
       )}

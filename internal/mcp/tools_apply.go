@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 type applyResourceInput struct {
@@ -29,6 +30,7 @@ type applyResourceInput struct {
 type applyMutationTarget struct {
 	Kind      string
 	Group     string
+	Version   string
 	Namespace string
 	Name      string
 }
@@ -37,6 +39,9 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 	yamlContent := strings.TrimSpace(input.YAML)
 	if yamlContent == "" {
 		return nil, nil, fmt.Errorf("yaml is required")
+	}
+	if err := refuseHiddenValues("yaml", yamlContent); err != nil {
+		return nil, nil, err
 	}
 
 	mode := input.Mode
@@ -249,7 +254,7 @@ func applyDocDesiredObject(doc string) *unstructured.Unstructured {
 }
 
 func preReadApplyMutationTarget(ctx context.Context, dynClient dynamic.Interface, target applyMutationTarget) (schema.GroupVersionResource, *unstructured.Unstructured, string) {
-	gvr, namespaced, err := resolveMutationGVR(ctx, target.Kind, target.Group)
+	gvr, namespaced, err := resolveMutationGVRWithVersion(ctx, target.Kind, target.Group, target.Version)
 	if err != nil {
 		return schema.GroupVersionResource{}, nil, err.Error()
 	}
@@ -292,10 +297,18 @@ func applyDocMutationTarget(doc, namespaceOverride string) (applyMutationTarget,
 	if namespaceOverride != "" {
 		namespace = namespaceOverride
 	}
-	gvk := schema.FromAPIVersionAndKind(obj.GetAPIVersion(), kind)
+	var group, version string
+	if apiVersion := obj.GetAPIVersion(); apiVersion != "" {
+		var err error
+		group, version, err = resourceid.ParseAPIVersion(apiVersion)
+		if err != nil {
+			return applyMutationTarget{}, err
+		}
+	}
 	return applyMutationTarget{
 		Kind:      kind,
-		Group:     gvk.Group,
+		Group:     group,
+		Version:   version,
 		Namespace: namespace,
 		Name:      name,
 	}, nil

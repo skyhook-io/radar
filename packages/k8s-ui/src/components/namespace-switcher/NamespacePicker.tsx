@@ -7,6 +7,7 @@ import { useKeepInViewport } from '../../hooks/useKeepInViewport'
 import { usePhoneLayout } from '../../hooks/usePhoneLayout'
 import { MultiSelectPicker } from '../ui/MultiSelectPicker'
 import { collectionAffectsPick, type NamespaceCollection } from '../../utils/namespace-collection'
+import { naturalSort } from '../../utils/natural-sort'
 import { NamespaceCollectionChip } from './NamespaceCollectionChip'
 import { NamespaceCollectionDetails, COLLECTION_NOTE } from './NamespaceCollectionDetails'
 
@@ -137,7 +138,7 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
     // A pick the backend kept through a failed namespace load can be missing
     // from accessibleNamespaces; list it anyway so it can still be unchecked.
     const all = new Set([...(scope.accessibleNamespaces ?? []), ...scopeActives])
-    return [...all].sort((a, b) => a.localeCompare(b))
+    return naturalSort([...all], (ns) => ns)
   }, [scope, scopeActives])
   const deniedNamespaces = useMemo(() => new Set(scope?.deniedNamespaces ?? []), [scope?.deniedNamespaces])
 
