@@ -72,14 +72,14 @@ describe('Gateway rule settings', () => {
       timeouts: { request: '0s', backendRequest: '750ms' },
       retry: { codes: [502, 503], attempts: 2, backoff: '50ms' },
     })
-    expect(html).toContain('Request timeout: 0s (disabled or maximum)')
+    expect(html).toContain('Request timeout: 0s (no timeout)')
     expect(html).toContain('Backend request timeout: 750ms')
     expect(html).toContain('Retries: up to 2 · HTTP 502, 503 · backoff 50ms')
     const disabled = text(HTTPRouteRenderer, { retry: { attempts: 0, codes: [502], backoff: '50ms' } })
     expect(disabled).toContain('Retries: disabled')
     expect(disabled).not.toMatch(/502|50ms/)
     expect(text(HTTPRouteRenderer, { retry: {} })).toContain('Retries: gateway defaults')
-    expect(text(HTTPRouteRenderer, { timeouts: { backendRequest: '0ms' } })).toContain('Backend request timeout: 0ms (disabled or maximum)')
+    expect(text(HTTPRouteRenderer, { timeouts: { backendRequest: '0ms' } })).toContain('Backend request timeout: 0ms (no timeout)')
   })
 
   it.each([HTTPRouteRenderer, GRPCRouteRenderer])('keeps session details on the rule in %s', Renderer => {

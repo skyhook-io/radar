@@ -221,7 +221,7 @@ export function HTTPRouteRenderer({ data, onNavigate, parentGateways }: HTTPRout
                   ['Backend request timeout', timeouts?.backendRequest],
                 ].map(([label, value]) => value && (
                   <div key={label} className="mt-1 text-xs text-theme-text-secondary">
-                    {label}: {value}{parseSpecDuration(value) === 0 && ' (disabled or maximum)'}
+                    {label}: {value}{parseSpecDuration(value) === 0 && ' (no timeout)'}
                   </div>
                 ))}
                 {retry && (
