@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorkloadLogsViewer, type WorkloadLogsFetchParams, type WorkloadLogsResult } from './WorkloadLogsViewer'
@@ -665,5 +665,47 @@ it('keeps picked Pods picked while the listed Pods change', async () => {
     picked.host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click()
   })
   expect(picked.host.textContent).toContain('3/4 pods')
+  await act(async () => {
+    FakeEventSource.last?.emit('pod_added', { pods: [pod('g')] })
+    findButton(picked.host, 'Select all').click()
+  })
+  expect(picked.host.textContent).toContain('5/5 pods')
   await act(async () => picked.root.unmount())
+})
+
+it('ignores events from the stream a range change replaced, and keeps one stream open in Strict Mode', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  const streams: FakeEventSource[] = []
+  const createStream = (params: WorkloadLogsFetchParams) => {
+    const stream = new FakeEventSource(`/stream?tailLines=${params.tailLines}`)
+    streams.push(stream)
+    return stream as unknown as EventSource
+  }
+  const open = () => streams.filter(s => !s.closed)
+  const pods = [{ name: 'web-0', containers: ['app'], ready: true }]
+  const line = (content: string) => ({ pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:00Z', content })
+  const host = document.createElement('div'); const root = createRoot(host)
+  const fetchAll = async () => ({ pods: [], logs: [] })
+  await act(async () => root.render(<StrictMode><WorkloadLogsViewer name="web" fetchAll={fetchAll} createStream={createStream} autoStream /></StrictMode>))
+  expect(open()).toHaveLength(1)
+  const replaced = open()[0]
+  await act(async () => replaced.emit('connected', { pods }))
+
+  await act(async () => pickRange(host, '500'))
+  expect(open().map(s => s.url)).toEqual(['/stream?tailLines=500'])
+  await act(async () => open()[0].emit('connected', { pods }))
+  await act(async () => open()[0].emit('log', line('current')))
+  await act(async () => {
+    replaced.emit('log', line('late'))
+    replaced.emit('pod_added', { pods: [{ name: 'late-0', containers: ['app'], ready: true }] })
+    replaced.emit('end', {})
+    replaced.dispatchEvent(new Event('error'))
+  })
+  await nextFrame()
+  expect(host.textContent).toContain('1/1 pods')
+  expect(host.textContent).toContain('OTHER 1')
+  expect(findButton(host, 'Stop')).toBeTruthy()
+  expect(open()).toHaveLength(1)
+  await act(async () => root.unmount())
+  expect(open()).toHaveLength(0)
 })

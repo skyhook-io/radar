@@ -382,7 +382,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
   const toggleAllPods = useCallback(() => {
     const allSelected = pods.every(p => selectedPods.has(p.name))
     followAllPodsRef.current = !allSelected
-    setSelectedPods(allSelected ? new Set() : new Set(pods.map(p => p.name)))
+    setSelectedPods(allSelected ? new Set() : new Set(podsRef.current.map(p => p.name)))
   }, [selectedPods, pods])
 
   const shownPods = useMemo(() => pods.filter(pod => selectedPods.has(pod.name)), [pods, selectedPods])

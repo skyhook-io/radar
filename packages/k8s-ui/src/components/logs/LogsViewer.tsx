@@ -244,7 +244,7 @@ function PodLogsViewer({
         previous: true,
       })
       if (seq !== loadSeqRef.current) return 'stale'
-      if (mode === 'live' && (streamReceivedLinesRef.current || ctx.sinceSeconds !== undefined || (!streamOpenRef.current && !liveProbePromotedRef.current))) {
+      if (mode === 'live' && (streamReceivedLinesRef.current || (!streamOpenRef.current && !liveProbePromotedRef.current))) {
         return 'stale'
       }
       const prevParsed = parseContainerLogs(prevData, container)
