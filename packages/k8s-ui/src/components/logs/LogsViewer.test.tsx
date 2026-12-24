@@ -1118,7 +1118,7 @@ it('notes when a time range hits the 5,000-line cap in snapshots and clears it o
 
   await act(async () => pickRange('since:3600'))
   expect(fetchLogs).toHaveBeenLastCalledWith({ container: 'app', tailLines: 5000, sinceSeconds: 3600, previous: false })
-  expect(element.textContent).toContain('Showing the newest 5,000 lines of this range. Older lines may be missing.')
+  expect(element.textContent).toContain('Loaded the newest 5,000 lines of this range. Older lines may be missing.')
 
   count = 4999
   await act(async () => pickRange('since:300'))
@@ -1140,7 +1140,7 @@ it('notes a live time-range cap from replayed timestamps even on a slow connecti
         FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T10:00:04Z', content: `replayed ${i}`, container: 'app' })
       }
     })
-    expect(element.textContent).toContain('Showing the newest 5,000 lines of this range. Older lines may be missing.')
+    expect(element.textContent).toContain('Loaded the newest 5,000 lines of this range. Older lines may be missing.')
 
     // Switching range clears the notice; lines without readable timestamps or stamped after openedAt + 5s do not count.
     vi.setSystemTime(new Date('2026-10-20T10:05:00Z'))

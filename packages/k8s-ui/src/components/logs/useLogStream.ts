@@ -54,8 +54,10 @@ export function useLogStream() {
   // EventSource fires a generic 'error' on the normal close that follows the
   // server's 'end'; this distinguishes a clean end from a real failure.
   const endedRef = useRef(false)
+  const streamOpenRef = useRef(false)
 
   const stopStreaming = useCallback(() => {
+    streamOpenRef.current = false
     eventSourceRef.current?.close()
     eventSourceRef.current = null
     setIsStreaming(false)
@@ -69,6 +71,7 @@ export function useLogStream() {
     handlers: LogStreamHandlers,
     errorContext = 'Log stream error',
   ) => {
+    streamOpenRef.current = true
     eventSourceRef.current?.close()
     endedRef.current = false
     setStreamError(null)
@@ -138,6 +141,7 @@ export function useLogStream() {
     es.addEventListener('end', (event) => {
       if (!isCurrent()) return
       endedRef.current = true
+      streamOpenRef.current = false
       setIsStreaming(false)
       setConnecting(false)
       if (handlers.onEnd) {
@@ -149,6 +153,7 @@ export function useLogStream() {
 
     es.addEventListener('error', (event) => {
       if (!isCurrent()) { es.close(); return }
+      streamOpenRef.current = false
       setIsStreaming(false)
       setConnecting(false)
       es.close()
@@ -166,7 +171,7 @@ export function useLogStream() {
   }, [])
 
   // Cleanup on unmount
-  useEffect(() => () => { eventSourceRef.current?.close() }, [])
+  useEffect(() => () => { streamOpenRef.current = false; eventSourceRef.current?.close() }, [])
 
-  return { isStreaming, streamError, streamErrorCode, connecting, startStreaming, stopStreaming }
+  return { isStreaming, streamError, streamErrorCode, connecting, streamOpenRef, startStreaming, stopStreaming }
 }

@@ -115,7 +115,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
 
   const { tailLines, sinceSeconds } = parseLogRange(logRange, WORKLOAD_MAX_TAIL_LINES)
   const { entries, isFollowing, pendingLineCount, retainedLineCount, missingLineCount, getRetainedEntries, setFollowing, append, set, clear } = useLogBuffer()
-  const { isStreaming, streamError, connecting, startStreaming, stopStreaming } = useLogStream()
+  const { isStreaming, streamError, connecting, streamOpenRef, startStreaming, stopStreaming } = useLogStream()
   const { cappedPods, notice: getRangeCapNotice, reset: resetRangeCap, startLive: startLiveRangeCap, recordLiveLine: recordRangeCapLine, checkSnapshot: checkSnapshotRangeCap } = useTimeRangeCap(WORKLOAD_MAX_TAIL_LINES, true)
   const rangeCapNotice = getRangeCapNotice([...cappedPods].some(pod => selectedPods.has(pod)))
 
@@ -126,11 +126,6 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
   const userStoppedRef = useRef(false)
   const logRangeRef = useRef(logRange)
   logRangeRef.current = logRange
-  const streamOpenRef = useRef(false)
-  const stopStream = useCallback(() => {
-    streamOpenRef.current = false
-    stopStreaming()
-  }, [stopStreaming])
 
   // Map pod.name → index. Color classes are resolved at render time from the
   // current palette (see LogCore / pod-filter dropdown below) so toggling
@@ -155,7 +150,8 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
         const wanted = nextPods.filter(n => initialPodsRef.current?.includes(n))
         return new Set(wanted.length > 0 ? wanted : nextPods)
       }
-      return new Set(previousPods.every(pod => selected.has(pod)) ? nextPods : nextPods.filter(pod => selected.has(pod)))
+      const isInitialOnly = selected.size > 0 && [...selected].every(pod => initialPodsRef.current?.includes(pod))
+      return new Set(!isInitialOnly && previousPods.every(pod => selected.has(pod)) ? nextPods : nextPods.filter(pod => selected.has(pod)))
     })
   }, [])
 
@@ -163,7 +159,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
     fetchController.current?.abort()
     const controller = new AbortController()
     fetchController.current = controller
-    if (!streamOpenRef.current) stopStream()
+    if (!streamOpenRef.current) stopStreaming()
     setIsLoading(true)
     setFetchError(null)
     try {
@@ -203,18 +199,18 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
     } finally {
       if (!controller.signal.aborted) setIsLoading(false)
     }
-  }, [fetchAll, selectedContainer, tailLines, sinceSeconds, set, stopStream, disableRangeSelect, checkSnapshotRangeCap, syncPodSelection])
+  }, [fetchAll, selectedContainer, tailLines, sinceSeconds, set, stopStreaming, disableRangeSelect, checkSnapshotRangeCap, syncPodSelection])
 
-  useEffect(() => { stopStream() }, [selectedContainer, createStream, stopStream])
+  useEffect(() => { stopStreaming() }, [selectedContainer, createStream, stopStreaming])
   useEffect(() => () => { fetchController.current?.abort() }, [])
 
   // If auto-stream turns off while a stream is open, stop following so live
   // appends don't race the snapshot.
   const prevWillAutoStreamRef = useRef(willAutoStream)
   useEffect(() => {
-    if (prevWillAutoStreamRef.current && !willAutoStream && streamOpenRef.current) stopStream()
+    if (prevWillAutoStreamRef.current && !willAutoStream && streamOpenRef.current) stopStreaming()
     prevWillAutoStreamRef.current = willAutoStream
-  }, [willAutoStream, stopStream])
+  }, [willAutoStream, stopStreaming])
 
   // When auto-streaming the stream supplies the initial tail, so the static
   // snapshot fetch is skipped to avoid a redundant request and a flash of
@@ -232,7 +228,6 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
     // first so they don't duplicate lines already in the buffer (the snapshot on
     // the manual path, or an earlier stream on restart).
     fetchController.current?.abort()
-    streamOpenRef.current = true
     setIsLoading(false)
     setNotice('')
     setCapturedAt('')
@@ -323,11 +318,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
           const notice = typeof data === 'object' && data !== null && 'notice' in data ? data.notice : ''
           setNotice(typeof notice === 'string' ? notice : '')
         },
-        onError: () => {
-          streamOpenRef.current = false
-        },
         onEnd: (data: any) => {
-          streamOpenRef.current = false
           // The connection closed: keep the lines, the Pods and the notice that
           // says why the stream stopped.
           if (data?.reason === 'connection_closed') return
@@ -356,8 +347,8 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
 
   const handleStopStreaming = useCallback(() => {
     userStoppedRef.current = true
-    stopStream()
-  }, [stopStream])
+    stopStreaming()
+  }, [stopStreaming])
 
   const handleClear = useCallback(() => {
     clear()

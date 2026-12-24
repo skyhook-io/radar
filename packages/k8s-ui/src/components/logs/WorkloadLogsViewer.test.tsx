@@ -250,13 +250,13 @@ it('counts time-range caps per Pod and container in snapshots and live replay, c
   // One Pod/container hits 1,000 -> notice appears only while that Pod is selected.
   logs = [...makeLogs('web-0', 'app', 1000), ...makeLogs('web-1', 'app', 10)]
   await act(async () => pickRange(host, 'since:1800'))
-  expect(host.textContent).toContain('Showing the newest 1,000 lines per container of this range. Older lines may be missing.')
+  expect(host.textContent).toContain('Loaded the newest 1,000 lines per container of this range. Older lines may be missing.')
   await act(async () => findButton(host, '2/2 pods').click())
   await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
   expect(host.textContent).toContain('1/2 pods')
   expect(host.textContent).not.toContain('Older lines may be missing')
   await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
-  expect(host.textContent).toContain('Showing the newest 1,000 lines per container of this range. Older lines may be missing.')
+  expect(host.textContent).toContain('Loaded the newest 1,000 lines per container of this range. Older lines may be missing.')
 
   // Switching to line count 1,000 clears the notice and never shows it for line counts.
   await act(async () => pickRange(host, '1000'))
@@ -286,13 +286,13 @@ it('counts time-range caps per Pod and container in snapshots and live replay, c
         FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:05Z', content: `more ${i}` })
       }
     })
-    expect(hostLive.textContent).toContain('Showing the newest 1,000 lines per container of this range. Older lines may be missing.')
+    expect(hostLive.textContent).toContain('Loaded the newest 1,000 lines per container of this range. Older lines may be missing.')
     // Deselecting the capped Pod hides the notice; re-selecting restores it.
     await act(async () => findButton(hostLive, '2/2 pods').click())
     await act(async () => hostLive.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
     expect(hostLive.textContent).not.toContain('Older lines may be missing')
     await act(async () => hostLive.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
-    expect(hostLive.textContent).toContain('Showing the newest 1,000 lines per container of this range. Older lines may be missing.')
+    expect(hostLive.textContent).toContain('Loaded the newest 1,000 lines per container of this range. Older lines may be missing.')
 
     // New load clears the notice; unreadable timestamps and post-open lines do not trigger it.
     vi.setSystemTime(new Date('2026-10-20T10:05:00Z'))
@@ -311,12 +311,17 @@ it('counts time-range caps per Pod and container in snapshots and live replay, c
     vi.useRealTimers()
   }
 
-  // Disabled range picker (CNPG interval view): picker is disabled and never shows the cap notice.
+  // Disabled range picker (CNPG interval view): picker is disabled; overflow note may show, per-container cap may not.
   const hostInterval = document.createElement('div'); const rootInterval = createRoot(hostInterval)
   await act(async () => rootInterval.render(<WorkloadLogsViewer name="pg" fetchAll={async () => ({ pods, logs: makeLogs('web-0', 'app', 1000) })} disableRangeSelect />))
   expect(rangeSelect(hostInterval).disabled).toBe(true)
   expect(hostInterval.textContent).not.toContain('Older lines may be missing')
   await act(async () => rootInterval.unmount())
+  const hostIntervalOverflow = document.createElement('div'); const rootIntervalOverflow = createRoot(hostIntervalOverflow)
+  await act(async () => rootIntervalOverflow.render(<WorkloadLogsViewer name="pg" fetchAll={async () => ({ pods, logs: makeLogs('web-0', 'app', 10001) })} disableRangeSelect />))
+  expect(hostIntervalOverflow.textContent).toContain('Showing 10,000 lines, the most Radar keeps on screen. Some of the requested lines are missing.')
+  expect(hostIntervalOverflow.textContent).not.toContain('Older lines may be missing')
+  await act(async () => rootIntervalOverflow.unmount())
 })
 
 it('reopens for another workload, and stops a manual stream so the new workload snapshot loads', async () => {
@@ -436,7 +441,7 @@ it('shows the buffer-size notice instead of the per-container notice when a time
   const pods = Array.from({ length: 11 }, (_, i) => ({ name: `web-${i}`, containers: ['app'], ready: true }))
   const makePodLogs = (pod: string, n: number, ts = '2026-10-20T10:00:00Z') =>
     Array.from({ length: n }, (_, i) => ({ pod, container: 'app', timestamp: ts, content: `line ${i}` }))
-  const bufferNote = 'Showing 10,000 lines, the most Radar keeps on screen. Some lines of this range are missing.'
+  const bufferNote = 'Showing 10,000 lines, the most Radar keeps on screen. Some of the requested lines are missing.'
 
   // Snapshot: 10,000 lines fits (no buffer notice); 10,010 exceeds it (buffer notice replaces per-container notice even after narrowing Pods).
   let logs = Array.from({ length: 10 }, (_, p) => makePodLogs(`web-${p}`, 1000)).flat()
@@ -444,7 +449,7 @@ it('shows the buffer-size notice instead of the per-container notice when a time
   await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods, logs })} />))
   await act(async () => pickRange(host, 'since:3600'))
   expect(host.textContent).not.toContain(bufferNote)
-  expect(host.textContent).toContain('Showing the newest 1,000 lines per container')
+  expect(host.textContent).toContain('Loaded the newest 1,000 lines per container')
 
   logs = pods.flatMap(p => makePodLogs(p.name, 1000))
   await act(async () => pickRange(host, 'since:1800'))
@@ -490,4 +495,124 @@ it('shows the buffer-size notice instead of the per-container notice when a time
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('shows the overflow note for live line counts above 10,000 even when only the evicted Pod is selected, and none below', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-10-20T10:00:00Z'))
+    const pods = Array.from({ length: 11 }, (_, i) => ({ name: `web-${i}`, containers: ['app'], ready: true }))
+    const bufferNote = 'Showing 10,000 lines, the most Radar keeps on screen. Some of the requested lines are missing.'
+    const host = document.createElement('div'); const root = createRoot(host)
+    await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods, logs: [] })} createStream={() => new EventSource('/stream')} autoStream />))
+    await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+
+    // Line count below the 10,000-line limit (500 x 11 = 5,500) shows no note.
+    await act(async () => pickRange(host, '500'))
+    await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+    await act(async () => {
+      for (const p of pods) {
+        for (let i = 0; i < 500; i++) {
+          FakeEventSource.last?.emit('log', { pod: p.name, container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `m ${i}` })
+        }
+      }
+    })
+    expect(host.textContent).not.toContain(bufferNote)
+    expect(host.textContent).not.toContain('Older lines may be missing')
+
+    // Line count above the limit (1,000 x 11 = 11,000): web-0 is evicted from the 10,000-line buffer.
+    await act(async () => pickRange(host, '1000'))
+    await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+    await act(async () => {
+      for (const p of pods) {
+        for (let i = 0; i < 1000; i++) {
+          FakeEventSource.last?.emit('log', { pod: p.name, container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `r ${i}` })
+        }
+      }
+    })
+    expect(host.textContent).toContain(bufferNote)
+    expect(host.textContent).not.toContain('Older lines may be missing')
+
+    // Selecting only the evicted Pod (web-0) still keeps the overflow note visible.
+    await act(async () => findButton(host, '11/11 pods').click())
+    await act(async () => findButton(host, 'Deselect all').click())
+    await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
+    expect(host.textContent).toContain('1/11 pods')
+    expect(host.textContent).toContain(bufferNote)
+    await act(async () => root.unmount())
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('takes live replay cutoff per container: a late-arriving full replay gets the note, a quiet container logging much later does not', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-10-20T10:00:00Z'))
+    const pods = [
+      { name: 'web-0', containers: ['app'], ready: true },
+      { name: 'web-1', containers: ['app'], ready: true },
+    ]
+    const host = document.createElement('div'); const root = createRoot(host)
+    await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods, logs: [] })} createStream={() => new EventSource('/stream')} autoStream />))
+    await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+    await act(async () => pickRange(host, 'since:3600'))
+    await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+
+    // Container web-0/app delivers its first line 10s after open with a full 1,000-line replay up to that moment.
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    await act(async () => {
+      for (let i = 0; i < 1000; i++) {
+        FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:10Z', content: `late replay ${i}` })
+      }
+    })
+    expect(host.textContent).toContain('Loaded the newest 1,000 lines per container of this range. Older lines may be missing.')
+
+    // Fresh range: quiet container web-1/app starts logging much later, then emits 1,000 live lines past its own cutoff.
+    await act(async () => pickRange(host, 'since:1800'))
+    await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000) })
+    await act(async () => {
+      FakeEventSource.last?.emit('log', { pod: 'web-1', container: 'app', timestamp: '2026-10-20T10:05:10Z', content: 'first quiet line' })
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    await act(async () => {
+      for (let i = 0; i < 1000; i++) {
+        FakeEventSource.last?.emit('log', { pod: 'web-1', container: 'app', timestamp: '2026-10-20T10:05:20Z', content: `later live ${i}` })
+      }
+    })
+    expect(host.textContent).not.toContain('Older lines may be missing')
+    await act(async () => root.unmount())
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps preselected initialPods when later Pod lists grow, while selecting all without initialPods', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  const pg1 = { name: 'pg-1', containers: ['postgres'], ready: true }
+  const pg2 = { name: 'pg-2', containers: ['postgres'], ready: true }
+
+  // With initialPods=['pg-1']: first answer [pg-1], then connected with [pg-1, pg-2] keeps only pg-1.
+  const host1 = document.createElement('div'); const root1 = createRoot(host1)
+  await act(async () => root1.render(<WorkloadLogsViewer name="pg" initialPods={['pg-1']} fetchAll={async () => ({ pods: [pg1], logs: [] })} createStream={() => new EventSource('/stream')} />))
+  expect(host1.textContent).toContain('1/1 pods')
+  await act(async () => findButton(host1, 'Stream').click())
+  await act(async () => FakeEventSource.last?.emit('connected', { pods: [pg1, pg2] }))
+  expect(host1.textContent).toContain('1/2 pods')
+  await act(async () => findButton(host1, '1/2 pods').click())
+  const boxes = host1.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+  expect([boxes[0].checked, boxes[1].checked]).toEqual([true, false])
+  await act(async () => root1.unmount())
+
+  // Without initialPods: first answer [pg-1], then connected with [pg-1, pg-2] selects both.
+  const host2 = document.createElement('div'); const root2 = createRoot(host2)
+  await act(async () => root2.render(<WorkloadLogsViewer name="pg" fetchAll={async () => ({ pods: [pg1], logs: [] })} createStream={() => new EventSource('/stream')} />))
+  expect(host2.textContent).toContain('1/1 pods')
+  await act(async () => findButton(host2, 'Stream').click())
+  await act(async () => FakeEventSource.last?.emit('connected', { pods: [pg1, pg2] }))
+  expect(host2.textContent).toContain('2/2 pods')
+  await act(async () => root2.unmount())
 })
