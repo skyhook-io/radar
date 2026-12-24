@@ -94,8 +94,8 @@ type Config struct {
 	// a process restart.
 	ClusterCAFingerprints func() []string
 
-	// SelfUpgradeAvailable reports whether this installation has the RBAC
-	// Radar's in-cluster self-upgrade endpoint needs. It is advertised
+	// SelfUpgradeAvailable checks the install method, Helm release storage
+	// and RBAC needed to upgrade this Deployment. It is advertised
 	// explicitly on every Cloud tunnel handshake so the Hub never has to infer
 	// capability from the Radar version.
 	//

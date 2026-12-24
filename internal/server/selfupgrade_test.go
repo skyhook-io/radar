@@ -334,6 +334,7 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 	secret := helmReleaseSecretFixture(base64.StdEncoding.EncodeToString(payload))
 	var desired, patched atomic.Value
 	var gets, releaseStatus atomic.Int32
+	var flux atomic.Bool
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
@@ -345,6 +346,10 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 			if err := json.Unmarshal([]byte(manifest), &live); err != nil {
 				t.Error(err)
 				return
+			}
+			live.Annotations = map[string]string{"meta.helm.sh/release-name": "web", "meta.helm.sh/release-namespace": "default"}
+			if flux.Load() {
+				live.Labels = map[string]string{"helm.toolkit.fluxcd.io/name": "web", "helm.toolkit.fluxcd.io/namespace": "flux-system"}
 			}
 			live.ResourceVersion = "52"
 			live.Generation = 2
@@ -359,6 +364,9 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 			live.Spec.Template.Spec.Containers[0].Image = "mirror:5000/radar" + ref
 			_ = json.NewEncoder(w).Encode(live)
 		case "GET /api/v1/namespaces/default/secrets":
+			if flux.Load() {
+				t.Error("read release storage for a Flux-managed Deployment")
+			}
 			switch status := releaseStatus.Load(); status {
 			case http.StatusOK:
 				_ = json.NewEncoder(w).Encode(corev1.SecretList{Items: []corev1.Secret{}})
@@ -454,6 +462,18 @@ func TestSelfUpgradeEndpointAppliesVersionRules(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("Flux took over since the last capability check", func(t *testing.T) {
+		flux.Store(true)
+		t.Cleanup(func() { flux.Store(false) })
+		version.SetCurrent("1.24.0")
+		desired.Store("1.24.0")
+		patched.Store("")
+		rec := post("1.25.0")
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "Update the version in Git") || patched.Load() != "" {
+			t.Fatalf("got %d %s, patch %v", rec.Code, rec.Body, patched.Load())
+		}
+	})
 
 	for _, tc := range []struct {
 		name   string

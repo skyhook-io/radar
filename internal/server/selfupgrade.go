@@ -11,8 +11,10 @@ import (
 	"regexp"
 	"strings"
 
+	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/releaseutil"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,7 +27,9 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/logsafe"
 	"github.com/skyhook-io/radar/internal/version"
+	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 // selfUpgradeDisabledCode is the error_code of the refusal under
@@ -49,6 +53,27 @@ var radarImageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}
 func selfUpgradePatchOptions() metav1.PatchOptions {
 	force := true
 	return metav1.PatchOptions{FieldManager: "helm", Force: &force}
+}
+
+// SelfUpgradeRelease checks the live Deployment both when advertising an
+// upgrade and when executing it. Flux can own a real Helm release, and a
+// same-named release left over from a previous install proves nothing.
+func SelfUpgradeRelease(deploy *appsv1.Deployment) (string, error) {
+	ref := resourceid.NewRef("apps", "Deployment", deploy.Namespace, deploy.Name)
+	var release resourceid.Ref
+	for _, claim := range gitops.Claims(ref, deploy.Labels, deploy.Annotations) {
+		if claim.Copied {
+			continue
+		}
+		if claim.Source != gitops.ClaimHelmRelease {
+			return "", errors.New("Radar's Deployment has Argo CD or Flux tracking metadata. Update the version in Git and sync or reconcile the installation.")
+		}
+		release = claim.Manager
+	}
+	if release.Namespace != deploy.Namespace || chartutil.ValidateReleaseName(release.Name) != nil {
+		return "", errors.New("Radar couldn't identify a Helm release for this Deployment in its namespace. Update the version where you manage Radar.")
+	}
+	return release.Name, nil
 }
 
 // handleSelfUpgrade patches this Radar Deployment's container image so the
@@ -155,10 +180,6 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	releaseName := deploy.Annotations["meta.helm.sh/release-name"]
-	if releaseName == "" {
-		releaseName = deployment
-	}
 	targetImage, desiredImage, err := selfUpgradeImage(deploy.Spec.Template.Spec.Containers, tag)
 	if err != nil {
 		log.Printf("[self-upgrade] resolve current Radar image failed: ns=%s deploy=%s tag=%s err=%v", ns, deployment, logsafe.Sanitize(tag), err)
@@ -197,6 +218,11 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	releaseName, err := SelfUpgradeRelease(deploy)
+	if err != nil {
+		s.writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	patch, err := selfUpgradeApplyPatch(r.Context(), ns, releaseName, deployment, targetImage, deploy.ResourceVersion)
 	if err != nil {
 		log.Printf("[self-upgrade] failed to build apply patch: ns=%s deploy=%s tag=%s err=%v", ns, deployment, logsafe.Sanitize(tag), err)
