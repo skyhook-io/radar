@@ -31,16 +31,17 @@ export const MAX_BUFFER_SIZE = 10_000
 type BufferedEntry = LogEntry & { source: string }
 
 /**
- * Trims to the buffer limit. Lines of Pods that are gone go first. After that
+ * Trims to the buffer limit. Lines of Pods that are gone go first: goneBefore
+ * holds the first line id each of them can no longer have written. After that
  * the sources holding the most lose their oldest lines, so a busy container
  * can't push out all of a quiet one's.
  */
-function trimToLimit(entries: BufferedEntry[], gonePods?: ReadonlySet<string>): BufferedEntry[] {
+function trimToLimit(entries: BufferedEntry[], goneBefore?: ReadonlyMap<string, number>): BufferedEntry[] {
   let excess = entries.length - MAX_BUFFER_SIZE
   if (excess <= 0) return entries
-  if (gonePods?.size) {
-    entries = entries.filter(({ pod }) => {
-      if (excess === 0 || !pod || !gonePods.has(pod)) return true
+  if (goneBefore?.size) {
+    entries = entries.filter(({ id, pod }) => {
+      if (excess === 0 || !pod || id >= (goneBefore.get(pod) ?? 0)) return true
       excess--
       return false
     })
@@ -80,8 +81,8 @@ interface UseLogBufferReturn {
   getRetainedEntries: () => LogEntry[]
   pendingLineCount: number
   setFollowing: (following: boolean) => void
-  /** Marks whether a Pod is gone, which makes its lines the first to be dropped. */
-  setPodGone: (pod: string, gone: boolean) => void
+  /** Makes the lines a Pod wrote so far the first to be dropped. A replacement can reuse its name. */
+  markPodGone: (pod: string) => void
   append: (entry: RawLogEntry) => void
   appendBatch: (entries: RawLogEntry[]) => void
   set: (entries: RawLogEntry[]) => void
@@ -93,7 +94,7 @@ export function useLogBuffer(): UseLogBufferReturn {
   const idCounter = useRef(0)
   const pendingRef = useRef<RawLogEntry[]>([])
   const rafRef = useRef<number | null>(null)
-  const gonePodsRef = useRef<ReadonlySet<string>>(new Set())
+  const goneBeforeRef = useRef<ReadonlyMap<string, number>>(new Map())
 
   const enrichEntry = useCallback((raw: RawLogEntry): BufferedEntry => {
     const isJ = isJsonContent(raw.content)
@@ -115,11 +116,11 @@ export function useLogBuffer(): UseLogBufferReturn {
     if (batch.length === 0) return
     pendingRef.current = []
     const enriched = batch.map(enrichEntry)
-    const gonePods = gonePodsRef.current
+    const goneBefore = goneBeforeRef.current
 
     setBuffer(prev => {
       const combined = [...prev.latest, ...enriched]
-      const latest = trimToLimit(combined, gonePods)
+      const latest = trimToLimit(combined, goneBefore)
       // Keep appending while the reader's window fits. Once eviction begins,
       // retain that window rather than replacing the lines being read.
       const reading = prev.reading === null ? null
@@ -152,7 +153,7 @@ export function useLogBuffer(): UseLogBufferReturn {
       rafRef.current = null
     }
     pendingRef.current = []
-    gonePodsRef.current = new Set()
+    goneBeforeRef.current = new Map()
     setBuffer({ latest: trimToLimit(rawEntries.map(enrichEntry)), reading: null })
   }, [enrichEntry])
 
@@ -162,15 +163,12 @@ export function useLogBuffer(): UseLogBufferReturn {
       rafRef.current = null
     }
     pendingRef.current = []
-    gonePodsRef.current = new Set()
+    goneBeforeRef.current = new Map()
     setBuffer({ latest: [], reading: null })
   }, [])
 
-  const setPodGone = useCallback((pod: string, gone: boolean) => {
-    const next = new Set(gonePodsRef.current)
-    if (gone) next.add(pod)
-    else next.delete(pod)
-    gonePodsRef.current = next
+  const markPodGone = useCallback((pod: string) => {
+    goneBeforeRef.current = new Map(goneBeforeRef.current).set(pod, idCounter.current + pendingRef.current.length)
   }, [])
 
   const setFollowing = useCallback((following: boolean) => {
@@ -182,7 +180,7 @@ export function useLogBuffer(): UseLogBufferReturn {
 
   const entries = buffer.reading ?? buffer.latest
   const readingLastId = entries.at(-1)?.id ?? -1
-  const pendingLineCount = Math.max(0, (buffer.latest.at(-1)?.id ?? -1) - readingLastId)
+  const pendingLineCount = (buffer.latest.at(-1)?.id ?? -1) - readingLastId
   const newerEntries = useMemo(
     () => entries === buffer.latest ? [] : buffer.latest.filter(entry => entry.id > readingLastId),
     [entries, buffer.latest, readingLastId],
@@ -190,5 +188,5 @@ export function useLogBuffer(): UseLogBufferReturn {
   const retainedLineCount = entries.length + newerEntries.length
   const missingLineCount = pendingLineCount - newerEntries.length
   const getRetainedEntries = useCallback(() => newerEntries.length === 0 ? entries : [...entries, ...newerEntries], [entries, newerEntries])
-  return { entries, retainedLineCount, missingLineCount, getRetainedEntries, isFollowing: buffer.reading === null, pendingLineCount, setFollowing, setPodGone, append, appendBatch, set, clear }
+  return { entries, retainedLineCount, missingLineCount, getRetainedEntries, isFollowing: buffer.reading === null, pendingLineCount, setFollowing, markPodGone, append, appendBatch, set, clear }
 }

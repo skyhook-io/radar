@@ -641,34 +641,38 @@ it('drops the note of the earlier container when the newly picked container fail
   vi.restoreAllMocks()
 })
 
-it('gives the room of a removed Pod to the Pods that still run, and keeps its lines until then', async () => {
+it('gives the room of a removed Pod to the Pods that still run, even when its replacement has the same name', async () => {
   vi.stubGlobal('EventSource', FakeEventSource)
-  const pod = (name: string) => ({ name, containers: ['app'], ready: true })
+  const pods = ['db-0', 'db-1'].map(name => ({ name, containers: ['app'], ready: true }))
   const host = document.createElement('div'); const root = createRoot(host)
-  await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods: [], logs: [] })} createStream={() => new EventSource('/stream')} autoStream />))
-  const log = async (name: string, count: number, level: string) => {
-    await act(async () => {
-      for (let i = 0; i < count; i++) FakeEventSource.last?.emit('log', { pod: name, container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `level=${level} n=${i}` })
-    })
-    await nextFrame()
+  await act(async () => root.render(<WorkloadLogsViewer name="db" fetchAll={async () => ({ pods: [], logs: [] })} createStream={() => new EventSource('/stream')} autoStream />))
+  const emit = (pod: string, count: number, level: string) => {
+    for (let i = 0; i < count; i++) FakeEventSource.last?.emit('log', { pod, container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `level=${level} n=${i}` })
   }
-  await act(async () => FakeEventSource.last?.emit('connected', { pods: [pod('web-0'), pod('web-1')] }))
-  await log('web-0', 5000, 'warn')
-  await log('web-1', 5000, 'info')
-  await act(async () => FakeEventSource.last?.emit('pod_removed', { pod: 'web-0' }))
-  expect(host.textContent).toContain('WARN 5000')
-  await log('web-1', 2000, 'info')
-  expect(host.textContent).toContain('WARN 3000')
-  expect(host.textContent).toContain('INFO 7000')
-  await log('web-1', 8000, 'info')
-  expect(host.textContent).not.toContain('WARN 3000')
-  expect(host.textContent).toContain('INFO 10000')
-
-  // A replacement with the same name is a running Pod again.
-  await act(async () => FakeEventSource.last?.emit('pod_added', { pods: [pod('web-0')] }))
-  await log('web-0', 6000, 'warn')
-  expect(host.textContent).toContain('WARN 5000')
+  const log = async (...args: Parameters<typeof emit>) => { await act(async () => emit(...args)); await nextFrame() }
+  await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+  await log('db-0', 4990, 'warn')
+  await log('db-1', 5000, 'info')
+  await act(async () => {
+    emit('db-0', 10, 'warn')
+    FakeEventSource.last?.emit('pod_removed', { pod: 'db-0', reason: 'replaced' })
+    FakeEventSource.last?.emit('pod_added', { pods: [pods[0]] })
+    emit('db-0', 10, 'error')
+  })
+  await nextFrame()
+  expect(host.textContent).toContain('ERR 10')
+  expect(host.textContent).toContain('WARN 4990')
   expect(host.textContent).toContain('INFO 5000')
+  await log('db-1', 15_000, 'info')
+  expect(host.textContent).toContain('ERR 10')
+  expect(host.textContent).not.toMatch(/WARN \d/)
+  expect(host.textContent).toContain('INFO 9990')
+
+  await act(async () => FakeEventSource.last?.emit('pod_removed', { pod: 'db-0' }))
+  expect(host.textContent).toContain('ERR 10')
+  await log('db-1', 10, 'info')
+  expect(host.textContent).not.toMatch(/ERR \d/)
+  expect(host.textContent).toContain('INFO 10000')
   await act(async () => root.unmount())
 })
 
