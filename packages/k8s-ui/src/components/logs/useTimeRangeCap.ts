@@ -1,47 +1,56 @@
 import { useState, useRef, useCallback } from 'react'
+import { MAX_BUFFER_SIZE } from './useLogBuffer'
 
-export const LIVE_REPLAY_WINDOW_MS = 5_000
+const CLOCK_SKEW_MS = 5_000
+const NO_CAP = { pods: new Set<string>() as ReadonlySet<string>, overflow: false }
 
 export function useTimeRangeCap(maxLines: number, perContainer = false) {
-  const [capped, setCapped] = useState(false)
-  const stateRef = useRef({ limit: 0, replayUntil: 0, counts: new Map<string, number>() })
+  const [cap, setCap] = useState(NO_CAP)
+  const stateRef = useRef({ active: false, cutoff: 0, total: 0, counts: new Map<string, number>(), pods: new Set<string>() })
 
   const startLive = useCallback((isTimeRange: boolean) => {
-    stateRef.current = { limit: isTimeRange ? maxLines : 0, replayUntil: isTimeRange ? Infinity : 0, counts: new Map() }
-    setCapped(false)
-  }, [maxLines])
+    stateRef.current = { active: isTimeRange, cutoff: isTimeRange ? Date.now() + CLOCK_SKEW_MS : 0, total: 0, counts: new Map(), pods: new Set() }
+    setCap(NO_CAP)
+  }, [])
 
   const reset = useCallback(() => startLive(false), [startLive])
 
-  const markConnected = useCallback(() => {
-    if (stateRef.current.limit > 0) stateRef.current.replayUntil = Date.now() + LIVE_REPLAY_WINDOW_MS
-  }, [])
-
-  const recordLiveLine = useCallback((pod: string, container: string) => {
+  const recordLiveLine = useCallback((pod: string, container: string, timestamp: string) => {
     const state = stateRef.current
-    if (state.limit === 0 || Date.now() > state.replayUntil) return
+    if (!state.active) return
+    const ts = Date.parse(timestamp)
+    if (Number.isNaN(ts) || ts > state.cutoff) return
+    if (++state.total > MAX_BUFFER_SIZE) { state.active = false; setCap({ pods: NO_CAP.pods, overflow: true }); return }
+    if (state.pods.has(pod)) return
     const key = `${pod}\0${container}`
     const next = (state.counts.get(key) ?? 0) + 1
     state.counts.set(key, next)
-    if (next >= state.limit) { state.limit = 0; setCapped(true) }
-  }, [])
-
-  const checkSnapshot = useCallback((isTimeRange: boolean, lines: Iterable<{ pod?: string; container: string }>) => {
-    stateRef.current = { limit: 0, replayUntil: 0, counts: new Map() }
-    if (!isTimeRange) { setCapped(false); return }
-    const counts = new Map<string, number>()
-    for (const line of lines) {
-      const key = `${line.pod ?? ''}\0${line.container}`
-      const next = (counts.get(key) ?? 0) + 1
-      if (next >= maxLines) { setCapped(true); return }
-      counts.set(key, next)
-    }
-    setCapped(false)
+    if (next >= maxLines) { state.pods.add(pod); setCap({ pods: new Set(state.pods), overflow: false }) }
   }, [maxLines])
 
-  const notice = capped
+  const checkSnapshot = useCallback((isTimeRange: boolean, lines: Iterable<{ pod?: string; container: string }>) => {
+    stateRef.current.active = false
+    if (!isTimeRange) { setCap(NO_CAP); return }
+    const counts = new Map<string, number>()
+    const pods = new Set<string>()
+    let total = 0
+    for (const line of lines) {
+      if (++total > MAX_BUFFER_SIZE) { setCap({ pods: NO_CAP.pods, overflow: true }); return }
+      const pod = line.pod ?? ''
+      if (pods.has(pod)) continue
+      const key = `${pod}\0${line.container}`
+      const next = (counts.get(key) ?? 0) + 1
+      if (next >= maxLines) pods.add(pod)
+      else counts.set(key, next)
+    }
+    setCap(pods.size > 0 ? { pods, overflow: false } : NO_CAP)
+  }, [maxLines])
+
+  const notice = (showSourceCap = cap.pods.size > 0) => cap.overflow
+    ? `Showing ${MAX_BUFFER_SIZE.toLocaleString()} lines, the most Radar keeps on screen. Some lines of this range are missing.`
+    : showSourceCap
     ? `Showing the newest ${maxLines.toLocaleString()} lines${perContainer ? ' per container' : ''} of this range. Older lines may be missing.`
     : null
 
-  return { notice, reset, startLive, markConnected, recordLiveLine, checkSnapshot }
+  return { cappedPods: cap.pods, notice, reset, startLive, recordLiveLine, checkSnapshot }
 }

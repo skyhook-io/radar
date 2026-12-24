@@ -4,7 +4,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../ui/Toast'
 import { LIVE_EMPTY_FALLBACK_DELAY_MS, LogsViewer, type LogsFetchParams } from './LogsViewer'
-import { LIVE_REPLAY_WINDOW_MS } from './useTimeRangeCap'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -504,6 +503,8 @@ it('keeps a selection that is still listed when the preferred container changes'
   expect(fetchLogs).not.toHaveBeenCalledWith(expect.objectContaining({ container: 'app' }))
 })
 
+const createCrashStream = () => new EventSource('/pods/default/crash-0/logs/stream')
+
 async function renderRestartedViewer(
   fetchLogs: (params: LogsFetchParams) => Promise<{ [container: string]: string }>,
   { autoStream = false, containers = ['app'], restartedContainers = ['app'] }: { autoStream?: boolean; containers?: string[]; restartedContainers?: string[] } = {},
@@ -517,7 +518,7 @@ async function renderRestartedViewer(
           containers={containers}
           restartedContainers={restartedContainers}
           fetchLogs={fetchLogs}
-          createStream={() => new EventSource('/pods/default/crash-0/logs/stream')}
+          createStream={createCrashStream}
           autoStream={autoStream}
         />
       </ToastProvider>,
@@ -941,6 +942,7 @@ it('handles podReplaced and late restartedContainers on live logs_unavailable er
   // Late restartedContainers arriving after logs_unavailable triggers fallback.
   const fetchLogs2 = vi.fn(async (params: LogsFetchParams) =>
     ({ app: params.previous ? '2026-10-13T10:00:00Z late metadata after unavailable' : '' }))
+  const createLateStream = () => new EventSource('/pods/default/late-unavail-0/logs/stream')
   await act(async () =>
     root.render(
       <ToastProvider>
@@ -950,7 +952,7 @@ it('handles podReplaced and late restartedContainers on live logs_unavailable er
           containers={['app']}
           restartedContainers={[]}
           fetchLogs={fetchLogs2}
-          createStream={() => new EventSource('/pods/default/late-unavail-0/logs/stream')}
+          createStream={createLateStream}
           autoStream
         />
       </ToastProvider>,
@@ -969,7 +971,7 @@ it('handles podReplaced and late restartedContainers on live logs_unavailable er
           containers={['app']}
           restartedContainers={['app']}
           fetchLogs={fetchLogs2}
-          createStream={() => new EventSource('/pods/default/late-unavail-0/logs/stream')}
+          createStream={createLateStream}
           autoStream
         />
       </ToastProvider>,
@@ -1053,13 +1055,24 @@ it('changing the range while live reopens the stream once with that range, keeps
   expect(button('Stop')).toBeTruthy()
 
   await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T10:00:00Z', content: 'pause target', container: 'sidecar' }))
+  await nextFrame()
+  // Pause following by scrolling up, then prove changing the range resumes following.
+  const scrollerHost = element.querySelector<HTMLElement>('[tabindex="0"]')
+  if (!scrollerHost) throw new Error('log viewport not rendered')
+  await act(async () => scrollerHost.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true })))
+  expect(element.querySelector('button[aria-label="Scroll to bottom"]')).not.toBeNull()
+
   await act(async () => pickRange('since:300'))
   expect(createStream).toHaveBeenCalledTimes(3)
   expect(createStream).toHaveBeenLastCalledWith({ container: 'sidecar', tailLines: 5000, sinceSeconds: 300 })
   expect(fetchLogs).not.toHaveBeenCalled()
-  expect(element.querySelector('button[aria-label="Scroll to bottom"]')).toBeNull()
-
   await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T10:00:01Z', content: 'resumed line', container: 'sidecar' }))
+  await nextFrame()
+  expect(element.querySelector('button[aria-label="Scroll to bottom"]')).toBeNull()
+  expect(element.textContent).toContain('OTHER 1')
+
   await act(async () => button('Stop').click())
   await act(async () => pickRange('1000'))
   expect(createStream).toHaveBeenCalledTimes(3)
@@ -1112,40 +1125,83 @@ it('notes when a time range hits the 5,000-line cap in snapshots and clears it o
   expect(element.textContent).not.toContain('Older lines may be missing')
 })
 
-it('notes a live time-range cap only from the initial replay, not from lines arriving over an hour', async () => {
+it('notes a live time-range cap from replayed timestamps even on a slow connection, ignoring unreadable and post-open lines', async () => {
   vi.useFakeTimers()
   try {
+    vi.setSystemTime(new Date('2026-10-20T10:00:00Z'))
     await renderViewer(async () => ({ app: '' }), true)
     await act(async () => FakeEventSource.last?.emit('connected', {}))
     await act(async () => pickRange('since:3600'))
     await act(async () => FakeEventSource.last?.emit('connected', {}))
+    // Slow connection: replay takes a full minute to arrive, but line timestamps are <= openedAt + 5s.
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
     await act(async () => {
       for (let i = 0; i < 5000; i++) {
-        FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T10:00:00Z', content: `replayed ${i}`, container: 'app' })
+        FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T10:00:04Z', content: `replayed ${i}`, container: 'app' })
       }
     })
     expect(element.textContent).toContain('Showing the newest 5,000 lines of this range. Older lines may be missing.')
 
-    // Switching range replaces the load and clears the notice.
+    // Switching range clears the notice; lines without readable timestamps or stamped after openedAt + 5s do not count.
+    vi.setSystemTime(new Date('2026-10-20T10:05:00Z'))
     await act(async () => pickRange('since:1800'))
     expect(element.textContent).not.toContain('Older lines may be missing')
     await act(async () => FakeEventSource.last?.emit('connected', {}))
     await act(async () => {
-      for (let i = 0; i < 10; i++) {
-        FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T10:00:00Z', content: `initial ${i}`, container: 'app' })
-      }
-    })
-    // Advance well past the replay window (1 hour) and stream 5,000 live lines.
-    await act(async () => { await vi.advanceTimersByTimeAsync(Math.max(LIVE_REPLAY_WINDOW_MS + 1000, 3_600_000)) })
-    await act(async () => {
       for (let i = 0; i < 5000; i++) {
-        FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T11:00:00Z', content: `live ${i}`, container: 'app' })
+        FakeEventSource.last?.emit('log', { timestamp: i % 2 === 0 ? '' : 'not-a-timestamp', content: `bad ts ${i}`, container: 'app' })
+        FakeEventSource.last?.emit('log', { timestamp: '2026-10-20T10:05:06Z', content: `live ${i}`, container: 'app' })
       }
     })
     expect(element.textContent).not.toContain('Older lines may be missing')
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('reopens or falls back to a snapshot when createStream changes on the same pod', async () => {
+  const fetchA = vi.fn(async () => ({ app: '2026-10-20T10:00:00Z snap a' }))
+  const fetchB = vi.fn(async () => ({ app: '2026-10-20T10:00:00Z snap b' }))
+  const streamA = vi.fn(() => new EventSource('/a'))
+  const streamB = vi.fn(() => new EventSource('/b'))
+  await act(async () => root.render(<ToastProvider><LogsViewer namespace="default" podName="web-0" containers={['app']} fetchLogs={fetchA} createStream={streamA} autoStream /></ToastProvider>))
+  const first = FakeEventSource.last
+  await act(async () => root.render(<ToastProvider><LogsViewer namespace="default" podName="web-0" containers={['app']} fetchLogs={fetchB} createStream={streamB} autoStream /></ToastProvider>))
+  expect(first?.closed).toBe(true)
+  expect([streamA.mock.calls.length, streamB.mock.calls.length]).toEqual([1, 1])
+  expect(fetchB).not.toHaveBeenCalled()
+
+  // With autoStream off, a manually started stream stops on target change and B's snapshot loads.
+  const streamC = vi.fn(() => new EventSource('/c'))
+  const streamD = vi.fn(() => new EventSource('/d'))
+  const fetchC = vi.fn(async () => ({ app: '' }))
+  const fetchD = vi.fn(async () => ({ app: '2026-10-20T10:00:00Z snap d' }))
+  await act(async () => root.render(<ToastProvider><LogsViewer namespace="default" podName="web-1" containers={['app']} fetchLogs={fetchC} createStream={streamC} /></ToastProvider>))
+  await act(async () => button('Stream').click())
+  const manual = FakeEventSource.last
+  await act(async () => root.render(<ToastProvider><LogsViewer namespace="default" podName="web-1" containers={['app']} fetchLogs={fetchD} createStream={streamD} /></ToastProvider>))
+  expect(manual?.closed).toBe(true)
+  expect(streamD).not.toHaveBeenCalled()
+  expect(fetchD).toHaveBeenCalledTimes(1)
+  expect(element.textContent).toContain('OTHER 1')
+})
+
+it('re-arms auto-stream after a resource leaves auto-stream and comes back following an ended stream', async () => {
+  const fetchLogs = vi.fn(async () => ({ app: '' }))
+  const createStream = vi.fn(() => new EventSource('/pods/default/job-0/logs/stream'))
+  const render = (autoStream: boolean) => act(async () => root.render(
+    <ToastProvider>
+      <LogsViewer namespace="default" podName="job-0" containers={['app']} fetchLogs={fetchLogs} createStream={createStream} autoStream={autoStream} />
+    </ToastProvider>,
+  ))
+  await render(true)
+  await act(async () => FakeEventSource.last?.emit('connected', {}))
+  await act(async () => FakeEventSource.last?.emit('end', {}))
+  expect(createStream).toHaveBeenCalledTimes(1)
+
+  await render(false)
+  await render(true)
+  expect(createStream).toHaveBeenCalledTimes(2)
 })
 
 it('does not fall back to the previous run when a time range is empty on a restarted container, while line counts still do', async () => {

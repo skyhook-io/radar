@@ -63,12 +63,12 @@ export function CNPGClusterLogs({ namespace, name }: { namespace: string; name: 
     (params: WorkloadLogsFetchParams) =>
       since && until
         ? guard(() => fetchJSON<WorkloadLogsResult>(`${logsPath(namespace, name)}${intervalQuery(params, since, until)}`, { signal: params.signal }))
-        : fetchJSON<WorkloadLogsResult>(`${logsPath(namespace, name)}${query(params, undefined, allContainersSupported)}`, { signal: params.signal }),
+        : fetchJSON<WorkloadLogsResult>(`${logsPath(namespace, name)}${query(params.sinceSeconds ? { ...params, tailLines: undefined } : params, undefined, allContainersSupported)}`, { signal: params.signal }),
     [guard, namespace, name, since, until, allContainersSupported],
   )
   const stream = useCallback(
     (params: WorkloadLogsFetchParams) =>
-      new EventSource(`${getApiBase()}${logsPath(namespace, name)}/stream${query(params, 100, allContainersSupported)}`, {
+      new EventSource(`${getApiBase()}${logsPath(namespace, name)}/stream${query(params, 50, allContainersSupported)}`, {
         withCredentials: getCredentialsMode() === 'include',
       }),
     [namespace, name, allContainersSupported],

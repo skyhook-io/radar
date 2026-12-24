@@ -86,10 +86,8 @@ const WORKLOAD_LINE_OPTIONS = [50, 100, 500, 1000]
 const WORKLOAD_MAX_TAIL_LINES = Math.max(...WORKLOAD_LINE_OPTIONS)
 
 export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownload, forceDark, defaultDark, autoStream = false, initialPods, initialContainer, allowAllContainers = true, emptySourceState, emptySourceAction, disableSourceControlsWithoutSource = false, disableRangeSelect = false }: WorkloadLogsViewerProps) {
-  const initialSelection = (names: string[]) => {
-    const wanted = names.filter((n) => initialPods?.includes(n))
-    return new Set(wanted.length > 0 ? wanted : names)
-  }
+  const initialPodsRef = useRef(initialPods)
+  initialPodsRef.current = initialPods
   const [selectedContainer, setSelectedContainer] = useState<string>(initialContainer ?? '')
   const [pods, setPods] = useState<WorkloadPodInfo[]>([])
   const [selectedPods, setSelectedPods] = useState<Set<string>>(new Set())
@@ -118,14 +116,8 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
   const { tailLines, sinceSeconds } = parseLogRange(logRange, WORKLOAD_MAX_TAIL_LINES)
   const { entries, isFollowing, pendingLineCount, retainedLineCount, missingLineCount, getRetainedEntries, setFollowing, append, set, clear } = useLogBuffer()
   const { isStreaming, streamError, connecting, startStreaming, stopStreaming } = useLogStream()
-  const {
-    notice: rangeCapNotice,
-    reset: resetRangeCap,
-    startLive: startLiveRangeCap,
-    markConnected: markRangeCapConnected,
-    recordLiveLine: recordRangeCapLine,
-    checkSnapshot: checkSnapshotRangeCap,
-  } = useTimeRangeCap(WORKLOAD_MAX_TAIL_LINES, true)
+  const { cappedPods, notice: getRangeCapNotice, reset: resetRangeCap, startLive: startLiveRangeCap, recordLiveLine: recordRangeCapLine, checkSnapshot: checkSnapshotRangeCap } = useTimeRangeCap(WORKLOAD_MAX_TAIL_LINES, true)
+  const rangeCapNotice = getRangeCapNotice([...cappedPods].some(pod => selectedPods.has(pod)))
 
   const willAutoStream = autoStream && !!createStream
   const sourceUnavailable = disableSourceControlsWithoutSource && pods.length === 0
@@ -155,11 +147,23 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
   }, [podColorIndex])
 
   const previousSnapshotPods = useRef<string[] | null>(null)
+  const syncPodSelection = useCallback((nextPods: string[]) => {
+    const previousPods = previousSnapshotPods.current
+    previousSnapshotPods.current = nextPods
+    setSelectedPods(selected => {
+      if (previousPods === null) {
+        const wanted = nextPods.filter(n => initialPodsRef.current?.includes(n))
+        return new Set(wanted.length > 0 ? wanted : nextPods)
+      }
+      return new Set(previousPods.every(pod => selected.has(pod)) ? nextPods : nextPods.filter(pod => selected.has(pod)))
+    })
+  }, [])
 
   const loadLogs = useCallback(async () => {
     fetchController.current?.abort()
     const controller = new AbortController()
     fetchController.current = controller
+    if (!streamOpenRef.current) stopStream()
     setIsLoading(true)
     setFetchError(null)
     try {
@@ -176,15 +180,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
       podColorIndexRef.current = new Map(resultPods.map((pod, i) => [pod.name, i]))
       podsRef.current = resultPods
       setPods(resultPods)
-
-      const previousPods = previousSnapshotPods.current
-      const nextPods = resultPods.map(p => p.name)
-      previousSnapshotPods.current = nextPods
-      setSelectedPods(selected => previousPods === null
-        ? initialSelection(nextPods)
-        : previousPods.every(pod => selected.has(pod))
-        ? new Set(nextPods)
-        : new Set(nextPods.filter(pod => selected.has(pod))))
+      syncPodSelection(resultPods.map(p => p.name))
 
       const indexByPod = new Map<string, number>()
       resultPods.forEach((pod, i) => indexByPod.set(pod.name, i))
@@ -207,9 +203,9 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
     } finally {
       if (!controller.signal.aborted) setIsLoading(false)
     }
-  }, [fetchAll, selectedContainer, tailLines, sinceSeconds, set, disableRangeSelect, checkSnapshotRangeCap])
+  }, [fetchAll, selectedContainer, tailLines, sinceSeconds, set, stopStream, disableRangeSelect, checkSnapshotRangeCap, syncPodSelection])
 
-  useEffect(() => { stopStream() }, [selectedContainer, stopStream])
+  useEffect(() => { stopStream() }, [selectedContainer, createStream, stopStream])
   useEffect(() => () => { fetchController.current?.abort() }, [])
 
   // If auto-stream turns off while a stream is open, stop following so live
@@ -247,26 +243,22 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
       () => createStream({ container: selectedContainer || undefined, tailLines: streamTailLines, sinceSeconds: streamSinceSeconds }),
       {
         onConnected: (data: any) => {
-          markRangeCapConnected()
           if (data?.pods) {
             const nextPods = data.pods as WorkloadPodInfo[]
             podColorIndexRef.current = new Map(nextPods.map((pod, i) => [pod.name, i]))
             podsRef.current = nextPods
-            previousSnapshotPods.current = nextPods.map(p => p.name)
             setPods(nextPods)
             setOutputKeys(new Set())
             setEmptyMessage(data.emptyMessage || null)
             setEmptyCommand(data.command || null)
-            setSelectedPods(prev => (
-              prev.size === 0 ? initialSelection(nextPods.map((p: WorkloadPodInfo) => p.name)) : prev
-            ))
+            syncPodSelection(nextPods.map(p => p.name))
           }
         },
         onLog: (data: any) => {
           if (data?.pod && data.content !== undefined) {
             const container = data.container || ''
             recordOutput(data.pod, container)
-            recordRangeCapLine(data.pod, container)
+            recordRangeCapLine(data.pod, container, data.timestamp || '')
             append({
               containerRole: containerRole(podsRef.current, data.pod, container),
               timestamp: data.timestamp || '',
@@ -349,21 +341,17 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
       },
       'Workload log stream connection failed',
     )
-  }, [createStream, startStreaming, selectedContainer, append, clear, recordOutput, disableRangeSelect, startLiveRangeCap, markRangeCapConnected, recordRangeCapLine])
+  }, [createStream, startStreaming, selectedContainer, append, clear, recordOutput, disableRangeSelect, startLiveRangeCap, recordRangeCapLine, syncPodSelection])
 
   const openStreamRef = useRef(openStream)
   openStreamRef.current = openStream
 
-  const handleStartStreaming = useCallback(() => {
-    openStream(logRangeRef.current)
-  }, [openStream])
+  const handleStartStreaming = useCallback(() => openStream(logRangeRef.current), [openStream])
 
   const handleRangeChange = useCallback((nextRange: string) => {
     if (nextRange === logRange) return
     setLogRange(nextRange)
-    if (streamOpenRef.current) {
-      openStream(nextRange)
-    }
+    if (streamOpenRef.current) openStream(nextRange)
   }, [logRange, openStream])
 
   const handleStopStreaming = useCallback(() => {
@@ -384,10 +372,9 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
     openStreamRef.current(logRangeRef.current)
     // Reset the arm latch on teardown so a re-run re-streams — without this,
     // React Strict Mode's mount→unmount→mount closes the stream but the latch
-    // stays set, leaving the viewer static. Only while a stream is open: one
-    // that ended by itself stays ended, and a range change loads a snapshot.
-    return () => { if (streamOpenRef.current) autoStartedForRef.current = null }
-  }, [willAutoStream, selectedContainer])
+    // stays set, leaving the viewer static.
+    return () => { autoStartedForRef.current = null }
+  }, [willAutoStream, selectedContainer, createStream])
 
   const allContainers = useMemo(() => {
     const s = new Set<string>()

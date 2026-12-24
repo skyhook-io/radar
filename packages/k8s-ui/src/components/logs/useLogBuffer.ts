@@ -26,7 +26,7 @@ export interface LogEntry {
   isLogfmt: boolean
 }
 
-const MAX_BUFFER_SIZE = 10_000
+export const MAX_BUFFER_SIZE = 10_000
 
 function isJsonContent(content: string): boolean {
   const trimmed = content.trimStart()

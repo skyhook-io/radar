@@ -142,14 +142,8 @@ function PodLogsViewer({
   const { tailLines, sinceSeconds } = parseLogRange(logRange, POD_MAX_TAIL_LINES)
   const { entries, isFollowing, pendingLineCount, retainedLineCount, missingLineCount, getRetainedEntries, setFollowing, append, set, clear } = useLogBuffer()
   const { isStreaming, streamError, streamErrorCode, connecting, startStreaming, stopStreaming } = useLogStream()
-  const {
-    notice: rangeCapNotice,
-    reset: resetRangeCap,
-    startLive: startLiveRangeCap,
-    markConnected: markRangeCapConnected,
-    recordLiveLine: recordRangeCapLine,
-    checkSnapshot: checkSnapshotRangeCap,
-  } = useTimeRangeCap(POD_MAX_TAIL_LINES)
+  const { notice: getRangeCapNotice, reset: resetRangeCap, startLive: startLiveRangeCap, recordLiveLine: recordRangeCapLine, checkSnapshot: checkSnapshotRangeCap } = useTimeRangeCap(POD_MAX_TAIL_LINES)
+  const rangeCapNotice = getRangeCapNotice()
   const selectionKey = JSON.stringify([_namespace, podName, selectedContainer, logRange])
   // Identify the selection that supplied the buffered snapshot or stream.
   const bufferSelectionRef = useRef<{ key: string; previous: boolean } | null>(null)
@@ -450,7 +444,7 @@ function PodLogsViewer({
     }
   }, [selectedContainer, autoPrevious, showPrevious, loadLogs, clearLiveEmptyTimer, selectionKey, stopStream, fetchLogs, tailLines, sinceSeconds, set, checkSnapshotRangeCap, resetRangeCap])
 
-  useEffect(() => { stopStream() }, [selectedContainer, stopStream])
+  useEffect(() => { stopStream() }, [selectedContainer, createStream, stopStream])
 
   // If auto-stream turns off while a stream is open (e.g. the pod went
   // terminal), stop following so live appends don't race the snapshot.
@@ -507,7 +501,6 @@ function PodLogsViewer({
       () => createStream({ container: selectedContainer, tailLines: streamTailLines, sinceSeconds: streamSinceSeconds }),
       {
         onConnected: (data: unknown) => {
-          markRangeCapConnected()
           const hasPrev = typeof data === 'object' && data !== null && 'hasPreviousRun' in data && data.hasPreviousRun === true
           if (hasPrev) serverHasPrevContainersRef.current.add(selectedContainer)
           setServerHasPrevRun(hasPrev)
@@ -517,7 +510,7 @@ function PodLogsViewer({
           streamReceivedLinesRef.current = true
           streamEndedEmptyRef.current = false
           const container = data.container || selectedContainer
-          recordRangeCapLine(podName, container)
+          recordRangeCapLine(podName, container, data.timestamp || '')
           append({
             timestamp: data.timestamp || '',
             content: data.content || '',
@@ -600,14 +593,12 @@ function PodLogsViewer({
       },
       'Log stream connection failed',
     )
-  }, [createStream, startStreaming, _namespace, podName, selectedContainer, append, clear, clearLiveEmptyTimer, startLiveRangeCap, markRangeCapConnected, recordRangeCapLine])
+  }, [createStream, startStreaming, _namespace, podName, selectedContainer, append, clear, clearLiveEmptyTimer, startLiveRangeCap, recordRangeCapLine])
 
   const openStreamRef = useRef(openStream)
   openStreamRef.current = openStream
 
-  const handleStartStreaming = useCallback(() => {
-    openStream(logRangeRef.current)
-  }, [openStream])
+  const handleStartStreaming = useCallback(() => openStream(logRangeRef.current), [openStream])
 
   const handleManualStartStreaming = useCallback(() => {
     if (autoPrevious) {
@@ -619,9 +610,7 @@ function PodLogsViewer({
   const handleRangeChange = useCallback((nextRange: string) => {
     if (nextRange === logRange) return
     setLogRange(nextRange)
-    if (streamOpenRef.current) {
-      openStream(nextRange)
-    }
+    if (streamOpenRef.current) openStream(nextRange)
   }, [logRange, openStream])
 
   // Arm a short grace timer when a live stream stays open with zero lines on a
@@ -711,10 +700,9 @@ function PodLogsViewer({
     }
     // Reset the arm latch on teardown so a re-run re-streams — without this,
     // React Strict Mode's mount→unmount→mount closes the stream but the latch
-    // stays set, leaving the viewer static. Only while a stream is open: one
-    // that ended by itself stays ended, and a range change loads a snapshot.
-    return () => { if (streamOpenRef.current) autoStartedForRef.current = null }
-  }, [willAutoStream, selectedContainer])
+    // stays set, leaving the viewer static.
+    return () => { autoStartedForRef.current = null }
+  }, [willAutoStream, selectedContainer, createStream])
 
   const downloadLogs = useCallback(({ content, mime, extension }: LogExportPayload) => {
     const filename = `${podName}-${selectedContainer}-logs.${extension}`

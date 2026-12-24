@@ -3,7 +3,6 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorkloadLogsViewer, type WorkloadLogsFetchParams, type WorkloadLogsResult } from './WorkloadLogsViewer'
-import { LIVE_REPLAY_WINDOW_MS } from './useTimeRangeCap'
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -40,6 +39,8 @@ function findButton(host: HTMLElement, label: string): HTMLButtonElement {
   if (!btn) throw new Error(`${label} button not rendered`)
   return btn
 }
+
+const nextFrame = () => act(async () => { await new Promise(resolve => requestAnimationFrame(() => resolve(null))) })
 it('uses a host empty state and disables source controls until a source is read', async () => {
   const host = document.createElement('div'); const root = createRoot(host)
   let result: WorkloadLogsResult = { pods: [], logs: [], emptyMessage: 'No instance Pods yet' }
@@ -138,8 +139,14 @@ it('uses the picker range when streaming and reopens once on range changes while
   expect(createStream).toHaveBeenCalledTimes(3)
   expect(createStream).toHaveBeenLastCalledWith({ container: 'sidecar', tailLines: 500, sinceSeconds: undefined })
   await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+  await act(async () => FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'sidecar', timestamp: '2026-10-20T10:00:00Z', content: 'pause target' }))
+  await nextFrame()
+  const scrollerHost = host.querySelector<HTMLElement>('[tabindex="0"]')
+  if (!scrollerHost) throw new Error('log viewport not rendered')
+  await act(async () => scrollerHost.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true })))
+  expect(host.querySelector('button[aria-label="Scroll to bottom"]')).not.toBeNull()
 
-  // Change to a time range while live: reopens once with max per-pod lines and preserves Pod and container selection.
+  // Change to a time range while live: reopens once with max per-pod lines, preserves Pod and container selection, and resumes following.
   const live = FakeEventSource.last
   await act(async () => pickRange(host, 'since:300'))
   expect(live?.closed).toBe(true)
@@ -147,9 +154,12 @@ it('uses the picker range when streaming and reopens once on range changes while
   expect(createStream).toHaveBeenLastCalledWith({ container: 'sidecar', tailLines: 1000, sinceSeconds: 300 })
   expect(fetchAll).not.toHaveBeenCalled()
   await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+  await act(async () => FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'sidecar', timestamp: '2026-10-20T10:00:01Z', content: 'resumed line' }))
+  await nextFrame()
   expect(host.textContent).toContain('1/2 pods')
   expect(host.querySelectorAll<HTMLSelectElement>('select')[0].value).toBe('sidecar')
   expect(host.querySelector('button[aria-label="Scroll to bottom"]')).toBeNull()
+  expect(host.textContent).toContain('OTHER 1')
 
   await act(async () => root.unmount())
 })
@@ -237,9 +247,15 @@ it('counts time-range caps per Pod and container in snapshots and live replay, c
   expect(fetchAll).toHaveBeenLastCalledWith(expect.objectContaining({ tailLines: 1000, sinceSeconds: 3600 }))
   expect(host.textContent).not.toContain('Older lines may be missing')
 
-  // One Pod/container hits 1,000 -> notice appears.
+  // One Pod/container hits 1,000 -> notice appears only while that Pod is selected.
   logs = [...makeLogs('web-0', 'app', 1000), ...makeLogs('web-1', 'app', 10)]
   await act(async () => pickRange(host, 'since:1800'))
+  expect(host.textContent).toContain('Showing the newest 1,000 lines per container of this range. Older lines may be missing.')
+  await act(async () => findButton(host, '2/2 pods').click())
+  await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
+  expect(host.textContent).toContain('1/2 pods')
+  expect(host.textContent).not.toContain('Older lines may be missing')
+  await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
   expect(host.textContent).toContain('Showing the newest 1,000 lines per container of this range. Older lines may be missing.')
 
   // Switching to line count 1,000 clears the notice and never shows it for line counts.
@@ -247,36 +263,46 @@ it('counts time-range caps per Pod and container in snapshots and live replay, c
   expect(host.textContent).not.toContain('Older lines may be missing')
   await act(async () => root.unmount())
 
-  // Live: counts initial replay per Pod/container, ignores new lines arriving after an hour.
+  // Live: counts initial replay by timestamp even on a slow connection, filters by selected Pods, and ignores invalid or post-open timestamps.
   vi.useFakeTimers()
   try {
+    vi.setSystemTime(new Date('2026-10-20T10:00:00Z'))
     const hostLive = document.createElement('div'); const rootLive = createRoot(hostLive)
     await act(async () => rootLive.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods, logs: [] })} createStream={() => new EventSource('/stream')} autoStream />))
     await act(async () => FakeEventSource.last?.emit('connected', { pods }))
     await act(async () => pickRange(hostLive, 'since:3600'))
     await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+    // Slow connection: replay arrives 60s after opening, stamped <= openedAt + 5s.
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
     await act(async () => {
       for (let i = 0; i < 600; i++) {
-        FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `a ${i}` })
-        FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'sidecar', timestamp: '2026-10-20T10:00:00Z', content: `s ${i}` })
+        FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:04Z', content: `a ${i}` })
+        FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'sidecar', timestamp: '2026-10-20T10:00:04Z', content: `s ${i}` })
       }
     })
     expect(hostLive.textContent).not.toContain('Older lines may be missing')
     await act(async () => {
       for (let i = 0; i < 400; i++) {
-        FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `more ${i}` })
+        FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:05Z', content: `more ${i}` })
       }
     })
     expect(hostLive.textContent).toContain('Showing the newest 1,000 lines per container of this range. Older lines may be missing.')
+    // Deselecting the capped Pod hides the notice; re-selecting restores it.
+    await act(async () => findButton(hostLive, '2/2 pods').click())
+    await act(async () => hostLive.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
+    expect(hostLive.textContent).not.toContain('Older lines may be missing')
+    await act(async () => hostLive.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
+    expect(hostLive.textContent).toContain('Showing the newest 1,000 lines per container of this range. Older lines may be missing.')
 
-    // New load clears the notice; lines arriving an hour later do not trigger it.
+    // New load clears the notice; unreadable timestamps and post-open lines do not trigger it.
+    vi.setSystemTime(new Date('2026-10-20T10:05:00Z'))
     await act(async () => pickRange(hostLive, 'since:1800'))
     expect(hostLive.textContent).not.toContain('Older lines may be missing')
     await act(async () => FakeEventSource.last?.emit('connected', { pods }))
-    await act(async () => { await vi.advanceTimersByTimeAsync(Math.max(LIVE_REPLAY_WINDOW_MS + 1000, 3_600_000)) })
     await act(async () => {
       for (let i = 0; i < 1000; i++) {
-        FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: '2026-10-20T11:00:00Z', content: `live ${i}` })
+        FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: i % 2 === 0 ? '' : 'bad-ts', content: `bad ${i}` })
+        FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:05:06Z', content: `live ${i}` })
       }
     })
     expect(hostLive.textContent).not.toContain('Older lines may be missing')
@@ -291,4 +317,177 @@ it('counts time-range caps per Pod and container in snapshots and live replay, c
   expect(rangeSelect(hostInterval).disabled).toBe(true)
   expect(hostInterval.textContent).not.toContain('Older lines may be missing')
   await act(async () => rootInterval.unmount())
+})
+
+it('reopens for another workload, and stops a manual stream so the new workload snapshot loads', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  const host = document.createElement('div'); const root = createRoot(host)
+  const a = vi.fn(() => new EventSource('/a')), b = vi.fn(() => new EventSource('/b'))
+  const fetchAll = async () => ({ pods: [], logs: [] })
+  await act(async () => root.render(<WorkloadLogsViewer name="a" fetchAll={fetchAll} createStream={a} autoStream />))
+  const first = FakeEventSource.last
+  await act(async () => root.render(<WorkloadLogsViewer name="b" fetchAll={fetchAll} createStream={b} autoStream />))
+  expect(first?.closed).toBe(true)
+  expect([a.mock.calls.length, b.mock.calls.length]).toEqual([1, 1])
+  await act(async () => root.unmount())
+
+  // With autoStream off, a user-started stream stops and B's snapshot loads.
+  const host2 = document.createElement('div'); const root2 = createRoot(host2)
+  const streamA = vi.fn(() => new EventSource('/a')), streamB = vi.fn(() => new EventSource('/b'))
+  const fetchA = vi.fn(async () => ({ pods: [{ name: 'a-0', containers: ['app'], ready: true }], logs: [] }))
+  const fetchB = vi.fn(async () => ({
+    pods: [{ name: 'b-0', containers: ['app'], ready: true }],
+    logs: [{ pod: 'b-0', container: 'app', timestamp: '2026-10-20T10:00:00Z', content: 'from b' }],
+  }))
+  await act(async () => root2.render(<WorkloadLogsViewer name="a" fetchAll={fetchA} createStream={streamA} />))
+  await act(async () => findButton(host2, 'Stream').click())
+  const manual = FakeEventSource.last
+  await act(async () => root2.render(<WorkloadLogsViewer name="b" fetchAll={fetchB} createStream={streamB} />))
+  expect(manual?.closed).toBe(true)
+  expect(streamB).not.toHaveBeenCalled()
+  expect(fetchB).toHaveBeenCalledTimes(1)
+  expect(host2.textContent).toContain('OTHER 1')
+  await act(async () => root2.unmount())
+})
+
+it('re-arms auto-stream when a workload leaves auto-stream and returns after an ended stream', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  const host = document.createElement('div'); const root = createRoot(host)
+  const fetchAll = vi.fn(async () => ({ pods: [], logs: [] }))
+  const createStream = vi.fn(() => new EventSource('/job'))
+  const render = (autoStream: boolean) => act(async () => root.render(
+    <WorkloadLogsViewer name="batch" fetchAll={fetchAll} createStream={createStream} autoStream={autoStream} />,
+  ))
+  await render(true)
+  await act(async () => FakeEventSource.last?.emit('connected', { pods: [] }))
+  await act(async () => FakeEventSource.last?.emit('end', {}))
+  expect(createStream).toHaveBeenCalledTimes(1)
+
+  await render(false)
+  await render(true)
+  expect(createStream).toHaveBeenCalledTimes(2)
+  await act(async () => root.unmount())
+})
+
+it('reconciles Pod selection on stream reconnect: all stays all on rollout, subset stays subset, empty stays empty', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  const host = document.createElement('div'); const root = createRoot(host)
+  const initialPods = [
+    { name: 'web-0', containers: ['app'], ready: true },
+    { name: 'web-1', containers: ['app'], ready: true },
+  ]
+  const rolloutPods = [{ name: 'web-2', containers: ['app'], ready: true }]
+  await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods: [], logs: [] })} createStream={() => new EventSource('/stream')} autoStream />))
+  await act(async () => FakeEventSource.last?.emit('connected', { pods: initialPods }))
+  expect(host.textContent).toContain('2/2 pods')
+
+  // All selected -> rollout replaces Pods -> new Pod is selected and its lines show.
+  await act(async () => pickRange(host, '500'))
+  await act(async () => FakeEventSource.last?.emit('connected', { pods: rolloutPods }))
+  await act(async () => FakeEventSource.last?.emit('log', { pod: 'web-2', container: 'app', timestamp: '2026-10-20T10:00:00Z', content: 'from rollout' }))
+  await nextFrame()
+  expect(host.textContent).toContain('1/1 pods')
+  expect(host.textContent).toContain('OTHER 1')
+
+  // Empty selection stays empty when the stream reopens with new Pods.
+  await act(async () => findButton(host, '1/1 pods').click())
+  await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
+  expect(host.textContent).toContain('0/1 pods')
+  await act(async () => pickRange(host, '100'))
+  await act(async () => FakeEventSource.last?.emit('connected', { pods: [...rolloutPods, ...initialPods] }))
+  expect(host.textContent).toContain('0/3 pods')
+  await act(async () => root.unmount())
+})
+
+it('clears an old stream error when a snapshot succeeds with lines or with an empty answer', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  const pods = [{ name: 'web-0', containers: ['app'], ready: true }]
+  let result: WorkloadLogsResult = {
+    pods,
+    logs: [{ pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:00Z', content: 'from snapshot' }],
+  }
+  const host = document.createElement('div'); const root = createRoot(host)
+  await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => result} createStream={() => new EventSource('/stream')} autoStream />))
+  await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+  await act(async () => FakeEventSource.last?.emit('log', { pod: 'web-0', container: 'app', timestamp: '2026-10-20T10:00:00Z', content: 'before drop' }))
+  await nextFrame()
+  await act(async () => FakeEventSource.last?.emit('error', { error: 'stream dropped' }))
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('stream dropped')
+
+  // Snapshot with lines clears the error banner.
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Refresh logs"]')!.click())
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+  expect(host.textContent).not.toContain('stream dropped')
+  expect(host.textContent).toContain('OTHER 1')
+
+  // Snapshot with an empty answer clears a stream error instead of hiding the empty state behind it.
+  await act(async () => findButton(host, 'Stream').click())
+  await act(async () => FakeEventSource.last?.emit('error', { error: 'stream dropped again' }))
+  expect(host.textContent).toContain('stream dropped again')
+  result = { pods, logs: [] }
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Refresh logs"]')!.click())
+  expect(host.textContent).not.toContain('stream dropped again')
+  expect(host.textContent).toContain('No logs available')
+  await act(async () => root.unmount())
+})
+
+it('shows the buffer-size notice instead of the per-container notice when a time range exceeds 10,000 lines, regardless of selected Pods', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  const pods = Array.from({ length: 11 }, (_, i) => ({ name: `web-${i}`, containers: ['app'], ready: true }))
+  const makePodLogs = (pod: string, n: number, ts = '2026-10-20T10:00:00Z') =>
+    Array.from({ length: n }, (_, i) => ({ pod, container: 'app', timestamp: ts, content: `line ${i}` }))
+  const bufferNote = 'Showing 10,000 lines, the most Radar keeps on screen. Some lines of this range are missing.'
+
+  // Snapshot: 10,000 lines fits (no buffer notice); 10,010 exceeds it (buffer notice replaces per-container notice even after narrowing Pods).
+  let logs = Array.from({ length: 10 }, (_, p) => makePodLogs(`web-${p}`, 1000)).flat()
+  const host = document.createElement('div'); const root = createRoot(host)
+  await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods, logs })} />))
+  await act(async () => pickRange(host, 'since:3600'))
+  expect(host.textContent).not.toContain(bufferNote)
+  expect(host.textContent).toContain('Showing the newest 1,000 lines per container')
+
+  logs = pods.flatMap(p => makePodLogs(p.name, 1000))
+  await act(async () => pickRange(host, 'since:1800'))
+  expect(host.textContent).toContain(bufferNote)
+  expect(host.textContent).not.toContain('Older lines may be missing')
+  // Narrowing to 0 pods still keeps the buffer-size notice.
+  await act(async () => findButton(host, '11/11 pods').click())
+  await act(async () => findButton(host, 'Deselect all').click())
+  expect(host.textContent).toContain(bufferNote)
+  await act(async () => root.unmount())
+
+  // Live: counts replayed lines only; >10,000 replayed lines shows the buffer notice, while >10,000 post-open live lines do not.
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-10-20T10:00:00Z'))
+    const hostLive = document.createElement('div'); const rootLive = createRoot(hostLive)
+    await act(async () => rootLive.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods, logs: [] })} createStream={() => new EventSource('/stream')} autoStream />))
+    await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+    await act(async () => pickRange(hostLive, 'since:3600'))
+    await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+    await act(async () => {
+      for (const p of pods) {
+        for (let i = 0; i < 910; i++) {
+          FakeEventSource.last?.emit('log', { pod: p.name, container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `r ${i}` })
+        }
+      }
+    })
+    expect(hostLive.textContent).toContain(bufferNote)
+    expect(hostLive.textContent).not.toContain('Older lines may be missing')
+
+    vi.setSystemTime(new Date('2026-10-20T10:05:00Z'))
+    await act(async () => pickRange(hostLive, 'since:1800'))
+    await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+    await act(async () => {
+      for (const p of pods) {
+        for (let i = 0; i < 910; i++) {
+          FakeEventSource.last?.emit('log', { pod: p.name, container: 'app', timestamp: '2026-10-20T10:05:06Z', content: `live ${i}` })
+        }
+      }
+    })
+    expect(hostLive.textContent).not.toContain(bufferNote)
+    await act(async () => rootLive.unmount())
+  } finally {
+    vi.useRealTimers()
+  }
 })
