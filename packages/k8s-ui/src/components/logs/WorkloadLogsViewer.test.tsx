@@ -668,10 +668,21 @@ it('gives the room of a removed Pod to the Pods that still run, even when its re
   expect(host.textContent).not.toMatch(/WARN \d/)
   expect(host.textContent).toContain('INFO 9990')
 
+  // The server can still deliver queued lines of a Pod after its removal.
   await act(async () => FakeEventSource.last?.emit('pod_removed', { pod: 'db-0' }))
   expect(host.textContent).toContain('ERR 10')
-  await log('db-1', 10, 'info')
+  await log('db-0', 500, 'error')
+  await act(async () => FakeEventSource.last?.emit('pod_added', { pods: [pods[0]] }))
+  await log('db-0', 10, 'debug')
+  await log('db-1', 15_000, 'info')
   expect(host.textContent).not.toMatch(/ERR \d/)
+  expect(host.textContent).toContain('DBG 10')
+  expect(host.textContent).toContain('INFO 9990')
+
+  await act(async () => FakeEventSource.last?.emit('pod_removed', { pod: 'db-0' }))
+  await log('db-0', 500, 'debug')
+  await log('db-1', 15_000, 'info')
+  expect(host.textContent).not.toMatch(/DBG \d/)
   expect(host.textContent).toContain('INFO 10000')
   await act(async () => root.unmount())
 })

@@ -31,10 +31,10 @@ export const MAX_BUFFER_SIZE = 10_000
 type BufferedEntry = LogEntry & { source: string }
 
 /**
- * Trims to the buffer limit. Lines of Pods that are gone go first: goneBefore
- * holds the first line id each of them can no longer have written. After that
- * the sources holding the most lose their oldest lines, so a busy container
- * can't push out all of a quiet one's.
+ * Trims to the buffer limit. Lines of Pods that are gone go first: those with an
+ * id below the Pod name's entry in goneBefore. After that the sources holding
+ * the most lose their oldest lines, so a busy container can't push out all of
+ * a quiet one's.
  */
 function trimToLimit(entries: BufferedEntry[], goneBefore?: ReadonlyMap<string, number>): BufferedEntry[] {
   let excess = entries.length - MAX_BUFFER_SIZE
@@ -81,8 +81,10 @@ interface UseLogBufferReturn {
   getRetainedEntries: () => LogEntry[]
   pendingLineCount: number
   setFollowing: (following: boolean) => void
-  /** Makes the lines a Pod wrote so far the first to be dropped. A replacement can reuse its name. */
+  /** Makes a Pod's lines the first to be dropped, including lines that still arrive after its removal. */
   markPodGone: (pod: string) => void
+  /** Ends that for new lines when a Pod with the same name appears. */
+  markPodAdded: (pod: string) => void
   append: (entry: RawLogEntry) => void
   appendBatch: (entries: RawLogEntry[]) => void
   set: (entries: RawLogEntry[]) => void
@@ -168,6 +170,11 @@ export function useLogBuffer(): UseLogBufferReturn {
   }, [])
 
   const markPodGone = useCallback((pod: string) => {
+    goneBeforeRef.current = new Map(goneBeforeRef.current).set(pod, Infinity)
+  }, [])
+
+  const markPodAdded = useCallback((pod: string) => {
+    if (goneBeforeRef.current.get(pod) !== Infinity) return
     goneBeforeRef.current = new Map(goneBeforeRef.current).set(pod, idCounter.current + pendingRef.current.length)
   }, [])
 
@@ -188,5 +195,5 @@ export function useLogBuffer(): UseLogBufferReturn {
   const retainedLineCount = entries.length + newerEntries.length
   const missingLineCount = pendingLineCount - newerEntries.length
   const getRetainedEntries = useCallback(() => newerEntries.length === 0 ? entries : [...entries, ...newerEntries], [entries, newerEntries])
-  return { entries, retainedLineCount, missingLineCount, getRetainedEntries, isFollowing: buffer.reading === null, pendingLineCount, setFollowing, markPodGone, append, appendBatch, set, clear }
+  return { entries, retainedLineCount, missingLineCount, getRetainedEntries, isFollowing: buffer.reading === null, pendingLineCount, setFollowing, markPodGone, markPodAdded, append, appendBatch, set, clear }
 }

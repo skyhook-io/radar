@@ -114,7 +114,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
   const { showError, showSuccess } = useToast()
 
   const { tailLines, sinceSeconds } = parseLogRange(logRange, WORKLOAD_MAX_TAIL_LINES)
-  const { entries, isFollowing, pendingLineCount, retainedLineCount, missingLineCount, getRetainedEntries, setFollowing, markPodGone, append, set, clear } = useLogBuffer()
+  const { entries, isFollowing, pendingLineCount, retainedLineCount, missingLineCount, getRetainedEntries, setFollowing, markPodGone, markPodAdded, append, set, clear } = useLogBuffer()
   const willAutoStream = autoStream && !!createStream
   const { isStreaming, streamError, connecting, streamOpenRef, startStreaming, stopStreaming } = useLogStream(willAutoStream)
   const { cappedPods, notice: getRangeCapNotice, reset: resetRangeCap, startLive: startLiveRangeCap, recordLiveLine: recordRangeCapLine, forgetPod: forgetRangeCapPod, checkSnapshot: checkSnapshotRangeCap } = useTimeRangeCap(WORKLOAD_MAX_TAIL_LINES, true)
@@ -267,6 +267,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
           if (data?.pods) {
             const newPods = data.pods as WorkloadPodInfo[]
             const added = new Set(newPods.map(p => p.name))
+            added.forEach(markPodAdded)
             setOutputKeys(prev => withoutPods(prev, added))
             const known = new Set(podsRef.current.map(p => p.name))
             podsRef.current = [...podsRef.current, ...newPods.filter(p => !known.has(p.name))]
@@ -330,7 +331,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
       },
       'Workload log stream connection failed',
     )
-  }, [createStream, startStreaming, selectedContainer, append, clear, markPodGone, recordOutput, disableRangeSelect, startLiveRangeCap, recordRangeCapLine, forgetRangeCapPod, syncPodSelection])
+  }, [createStream, startStreaming, selectedContainer, append, clear, markPodGone, markPodAdded, recordOutput, disableRangeSelect, startLiveRangeCap, recordRangeCapLine, forgetRangeCapPod, syncPodSelection])
 
   const openStreamRef = useRef(openStream)
   openStreamRef.current = openStream
