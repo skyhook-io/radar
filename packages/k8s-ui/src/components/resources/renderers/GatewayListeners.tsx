@@ -1,15 +1,136 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Radio, Lock } from 'lucide-react'
 import { clsx } from 'clsx'
-import type { ResourceRef } from '../../../types'
+import type { GatewayRouteState, GatewayRoutesSummary, GatewayRouteVerdict, ResourceRef } from '../../../types'
 import { BADGE_INACTIVE } from '../../../utils/badge-colors'
 import { gatewayCertificateResourceRef } from '../../../utils/gateway-references'
 import { Badge } from '../../ui/Badge'
 import { toneTextClass } from '../../ui/status-tone'
-import { AlertBanner, LabelSelectorDisplay, ResourceRefBadge, Section } from '../../ui/drawer-components'
+import { AlertBanner, LabelSelectorDisplay, ResourceLink, ResourceRefBadge, Section } from '../../ui/drawer-components'
 import { allowedNamespacesText, currentConditions, failingListeners, isListenerFailing, listenerProblems, oldReportNote, problemLine } from '../resource-utils-gateway'
 
 type Navigate = (ref: ResourceRef) => void
+
+const ROUTE_STATE: Record<GatewayRouteState, { severity: 'success' | 'error' | 'warning' | 'neutral'; label: string }> = {
+  accepted: { severity: 'success', label: 'Accepted' },
+  rejected: { severity: 'error', label: 'Rejected' },
+  unresolved: { severity: 'warning', label: 'Unresolved refs' },
+  unknown: { severity: 'warning', label: 'Unknown' },
+  pending: { severity: 'warning', label: 'Pending' },
+  unreported: { severity: 'neutral', label: 'No status' },
+}
+
+const ROUTE_STATE_ORDER: Record<GatewayRouteState, number> = {
+  rejected: 0,
+  unresolved: 1,
+  unknown: 2,
+  pending: 3,
+  unreported: 4,
+  accepted: 5,
+}
+
+const MAX_INLINE_ROUTES = 8
+
+/** Whether a route verdict targets this declared listener (requiring both
+ * sectionName and port to match when supplied). Aggregate port-only verdicts
+ * (without a listener name) stay out of individual listener cards. */
+export function routeMatchesListener(route: GatewayRouteVerdict, listener: any): boolean {
+  if (!route.listener || route.listener !== listener?.name) return false
+  if (route.port !== undefined && route.port !== Number(listener?.port)) return false
+  return true
+}
+
+/** Whether a route verdict asks for a listener name or port that no declared
+ * listener on the Gateway satisfies. */
+export function routeTargetsMissingListener(route: GatewayRouteVerdict, listeners: any[]): boolean {
+  if (route.listener !== undefined) {
+    return !listeners.some((l: any) => l?.name === route.listener && (route.port === undefined || Number(l?.port) === route.port))
+  }
+  if (route.port !== undefined) {
+    return !listeners.some((l: any) => Number(l?.port) === route.port)
+  }
+  return false
+}
+
+function formatRouteTarget(route: GatewayRouteVerdict): string | undefined {
+  const parts: string[] = []
+  if (route.listener !== undefined) parts.push(`listener ${route.listener}`)
+  if (route.port !== undefined) parts.push(`port ${route.port}`)
+  return parts.length > 0 ? parts.join(' · ') : undefined
+}
+
+export function RouteStatusList({
+  statuses,
+  onNavigate,
+  showTarget,
+}: {
+  statuses: GatewayRouteVerdict[]
+  onNavigate?: Navigate
+  showTarget?: boolean
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const ordered = [...statuses].sort((a, b) => (ROUTE_STATE_ORDER[a.state] ?? 9) - (ROUTE_STATE_ORDER[b.state] ?? 9))
+  const hiddenCount = !expanded && ordered.length > MAX_INLINE_ROUTES
+    ? ordered.length - MAX_INLINE_ROUTES
+    : 0
+  const visible = hiddenCount > 0 ? ordered.slice(0, MAX_INLINE_ROUTES) : ordered
+
+  return (
+    <div className="mt-2 space-y-1">
+      {visible.map((s, i) => {
+        const target = showTarget ? formatRouteTarget(s) : undefined
+        const detail = [s.reason, s.message].filter(Boolean).join(': ')
+        return (
+          <div key={`${s.route.kind}/${s.route.namespace}/${s.route.name}/${s.listener ?? ''}/${s.port ?? ''}/${i}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+            <Badge severity={ROUTE_STATE[s.state].severity} size="sm">{ROUTE_STATE[s.state].label}</Badge>
+            <ResourceLink {...s.route} label={`${s.route.kind} ${s.route.namespace}/${s.route.name}`} onNavigate={onNavigate} />
+            {target && <span className="text-theme-text-tertiary">{target}</span>}
+            {detail && <span className="text-theme-text-tertiary break-words">{detail}</span>}
+          </div>
+        )
+      })}
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="text-xs text-skyhook-500 hover:text-skyhook-400 font-medium"
+        >
+          Show {hiddenCount} more {hiddenCount === 1 ? 'route' : 'routes'}
+        </button>
+      )}
+      {expanded && ordered.length > MAX_INLINE_ROUTES && (
+        <button
+          type="button"
+          onClick={() => setExpanded(false)}
+          className="text-xs text-theme-text-tertiary hover:text-theme-text-secondary"
+        >
+          Show fewer
+        </button>
+      )}
+    </div>
+  )
+}
+
+function routesCoverageNotes(summary: GatewayRoutesSummary): string[] {
+  const notes: string[] = []
+  if (summary.truncated) {
+    notes.push(`Showing the top ${summary.routes.length} of ${summary.total} direct route attachment verdicts (failures first).`)
+  }
+  const cov = summary.coverage
+  if (cov?.restricted) {
+    notes.push('Limited to namespaces and route kinds visible in your scope.')
+  }
+  if (cov?.permissionCheckFailed) {
+    notes.push('Some route permission checks could not be completed.')
+  }
+  if (cov?.unsyncedKinds && cov.unsyncedKinds.length > 0) {
+    notes.push(`Still syncing: ${cov.unsyncedKinds.join(', ')}.`)
+  }
+  if (cov?.unavailableKinds && cov.unavailableKinds.length > 0) {
+    notes.push(`Could not read: ${cov.unavailableKinds.join(', ')}.`)
+  }
+  return notes
+}
 
 /** A linked object, with its namespace beside it when that isn't the page's own. */
 export function NamespacedRefBadge({ resourceRef, namespace, onNavigate }: { resourceRef: ResourceRef; namespace: string; onNavigate?: Navigate }) {
@@ -67,13 +188,51 @@ export function StaleReportBanner({ note, children }: { note: string; children?:
 }
 
 /** The listener cards of a Gateway or a ListenerSet. */
-export function GatewayListeners({ data, onNavigate }: { data: any; onNavigate?: Navigate }) {
+export function GatewayListeners({
+  data,
+  onNavigate,
+  routesSummary,
+  routesError,
+  routesStale,
+}: {
+  data: any
+  onNavigate?: Navigate
+  routesSummary?: GatewayRoutesSummary
+  routesError?: boolean
+  routesStale?: boolean
+}) {
   const listeners = data.spec?.listeners || []
   const statusListeners = data.status?.listeners || []
   const namespace = data.metadata?.namespace || ''
   const failing = failingListeners(data).length
+  const coverageNotes = routesSummary ? routesCoverageNotes(routesSummary) : []
+
   return (
     <Section title={`Listeners (${listeners.length})${failing > 0 ? ` · ${failing} failing` : ''}`} icon={Radio} defaultExpanded>
+      {routesError && !routesStale && (
+        <AlertBanner
+          variant="warning"
+          className="mb-2"
+          title="Could not load route statuses"
+          message="Listener counts below come from the Gateway; individual route statuses could not be read."
+        />
+      )}
+      {routesStale && (
+        <AlertBanner
+          variant="warning"
+          className="mb-2"
+          title="Route statuses may be stale"
+          message="The latest refresh failed; showing the last loaded route statuses."
+        />
+      )}
+      {!routesError && coverageNotes.length > 0 && (
+        <AlertBanner
+          variant="warning"
+          className="mb-2"
+          title="Route status list is partial"
+          message={coverageNotes.join(' ')}
+        />
+      )}
       <div className="space-y-3">
         {listeners.map((listener: any) => (
           <ListenerCard
@@ -82,6 +241,8 @@ export function GatewayListeners({ data, onNavigate }: { data: any; onNavigate?:
             status={statusListeners.find((sl: any) => sl.name === listener.name)}
             namespace={namespace}
             generation={data.metadata?.generation}
+            routes={routesSummary?.routes.filter(r => routeMatchesListener(r, listener))}
+            hasRoutesSummary={routesSummary !== undefined}
             onNavigate={onNavigate}
           />
         ))}
@@ -90,7 +251,23 @@ export function GatewayListeners({ data, onNavigate }: { data: any; onNavigate?:
   )
 }
 
-function ListenerCard({ listener, status, namespace, generation, onNavigate }: { listener: any; status: any; namespace: string; generation?: number; onNavigate?: Navigate }) {
+function ListenerCard({
+  listener,
+  status,
+  namespace,
+  generation,
+  routes,
+  hasRoutesSummary,
+  onNavigate,
+}: {
+  listener: any
+  status: any
+  namespace: string
+  generation?: number
+  routes?: GatewayRouteVerdict[]
+  hasRoutesSummary: boolean
+  onNavigate?: Navigate
+}) {
   const conditions = currentConditions(status?.conditions, generation)
   const condition = (type: string) => conditions.find((c: any) => c.type === type)
   const accepted = condition('Accepted')
@@ -176,11 +353,13 @@ function ListenerCard({ listener, status, namespace, generation, onNavigate }: {
 
         {status && (
           <div>
-            <span className="text-theme-text-tertiary">Attached Routes: </span>
+            <span className="text-theme-text-tertiary">{hasRoutesSummary ? 'Attached Routes (controller): ' : 'Attached Routes: '}</span>
             <span className="text-theme-text-primary font-medium">{status.attachedRoutes ?? 0}</span>
           </div>
         )}
       </div>
+
+      {routes && routes.length > 0 && <RouteStatusList statuses={routes} onNavigate={onNavigate} />}
     </div>
   )
 }

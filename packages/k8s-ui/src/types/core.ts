@@ -315,6 +315,7 @@ export interface FeatureCapabilities {
   gitopsWriteEvidence?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
+  gatewayRoutes?: boolean // GET /api/gateways/{namespace}/{name}/routes
   trafficRecords?: boolean
   argoRollbackSync?: boolean
   argoSyncInheritance?: boolean
@@ -1186,6 +1187,31 @@ export interface SecretValuesWithheld {
   error_code: string
   error: string
   ceiling?: CeilingNeed
+}
+
+export type GatewayRouteState = 'accepted' | 'rejected' | 'unresolved' | 'unknown' | 'pending' | 'unreported'
+
+export interface GatewayRouteVerdict {
+  route: ResourceRef
+  listener?: string
+  port?: number
+  state: GatewayRouteState
+  reason?: string
+  message?: string
+}
+
+export interface GatewayRoutesCoverage {
+  restricted?: boolean
+  permissionCheckFailed?: boolean
+  unsyncedKinds?: string[]
+  unavailableKinds?: string[]
+}
+
+export interface GatewayRoutesSummary {
+  routes: GatewayRouteVerdict[]
+  total: number
+  truncated?: boolean
+  coverage?: GatewayRoutesCoverage
 }
 
 // API Resource (from discovery endpoint)

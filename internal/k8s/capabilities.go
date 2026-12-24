@@ -301,6 +301,7 @@ type FeatureCapabilities struct {
 	RolloutPromoteGate       bool `json:"rolloutPromoteGate"`
 	ResourceActions          bool `json:"resourceActions"`          // GET /api/resource-actions and POST /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe}
 	ServiceEndpointSlices    bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
+	GatewayRoutes            bool `json:"gatewayRoutes"`            // GET /api/gateways/{namespace}/{name}/routes
 	TrafficRecords           bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
 	GitOpsWriteEvidence      bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
 	OwnerAccessGrantReview   bool `json:"ownerAccessGrantReview"`   // GET /api/cloud/owner-access/review
