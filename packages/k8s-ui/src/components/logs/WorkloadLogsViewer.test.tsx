@@ -641,6 +641,37 @@ it('drops the note of the earlier container when the newly picked container fail
   vi.restoreAllMocks()
 })
 
+it('gives the room of a removed Pod to the Pods that still run, and keeps its lines until then', async () => {
+  vi.stubGlobal('EventSource', FakeEventSource)
+  const pod = (name: string) => ({ name, containers: ['app'], ready: true })
+  const host = document.createElement('div'); const root = createRoot(host)
+  await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods: [], logs: [] })} createStream={() => new EventSource('/stream')} autoStream />))
+  const log = async (name: string, count: number, level: string) => {
+    await act(async () => {
+      for (let i = 0; i < count; i++) FakeEventSource.last?.emit('log', { pod: name, container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `level=${level} n=${i}` })
+    })
+    await nextFrame()
+  }
+  await act(async () => FakeEventSource.last?.emit('connected', { pods: [pod('web-0'), pod('web-1')] }))
+  await log('web-0', 5000, 'warn')
+  await log('web-1', 5000, 'info')
+  await act(async () => FakeEventSource.last?.emit('pod_removed', { pod: 'web-0' }))
+  expect(host.textContent).toContain('WARN 5000')
+  await log('web-1', 2000, 'info')
+  expect(host.textContent).toContain('WARN 3000')
+  expect(host.textContent).toContain('INFO 7000')
+  await log('web-1', 8000, 'info')
+  expect(host.textContent).not.toContain('WARN 3000')
+  expect(host.textContent).toContain('INFO 10000')
+
+  // A replacement with the same name is a running Pod again.
+  await act(async () => FakeEventSource.last?.emit('pod_added', { pods: [pod('web-0')] }))
+  await log('web-0', 6000, 'warn')
+  expect(host.textContent).toContain('WARN 5000')
+  expect(host.textContent).toContain('INFO 5000')
+  await act(async () => root.unmount())
+})
+
 it('keeps a share of every Pod when the lines of many Pods exceed the buffer, live and stopped', async () => {
   vi.stubGlobal('EventSource', FakeEventSource)
   const pods = Array.from({ length: 16 }, (_, i) => ({ name: `web-${i}`, containers: ['app'], ready: true }))
@@ -656,6 +687,7 @@ it('keeps a share of every Pod when the lines of many Pods exceed the buffer, li
   await act(async () => {
     for (const p of pods) for (let i = 0; i < 1000; i++) FakeEventSource.last?.emit('log', { pod: p.name, container: 'app', timestamp: at(i), content: `line ${i}` })
   })
+  await nextFrame()
   expect(host.textContent).toContain('Radar keeps up to 10,000 lines. Some of the requested lines may be missing.')
   expect(host.textContent).toContain('OTHER 10000')
   await act(async () => findButton(host, '16/16 pods').click())
