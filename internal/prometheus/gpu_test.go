@@ -24,7 +24,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 type fakeGPUQuerier struct {
@@ -113,7 +115,19 @@ func initGPUCache(t *testing.T, objs ...runtime.Object) *k8s.ResourceCache {
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
 	t.Cleanup(k8s.ResetTestState)
+	withCoreDiscovery(t)
 	return k8s.GetResourceCache()
+}
+
+// withCoreDiscovery serves no CRDs, so InferencePools read as not installed
+// rather than unknown.
+func withCoreDiscovery(t *testing.T) {
+	t.Helper()
+	restore, err := k8s.SetTestResourceDiscovery(&fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
 }
 
 func gpuNode(name string, gpuCount string, lbls, anns map[string]string, capList corev1.ResourceList) *corev1.Node {
