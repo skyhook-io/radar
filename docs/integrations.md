@@ -606,6 +606,8 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 **GRPCRoute Detail View:** Service/method matching, backend references, and filters.
 
+**Issues:** A Gateway or GatewayClass that is not Accepted or Programmed, and each failing listener of a Gateway that is (Conflicted, not Accepted, not Programmed, or with unresolved references such as a missing certificate Secret). Listeners failing for the same reason share one issue that names them. A route a parent Gateway rejected is an issue on the route.
+
 ### Supported CRDs
 
 | CRD | Group | Topology | Detail View | AI Summary |
