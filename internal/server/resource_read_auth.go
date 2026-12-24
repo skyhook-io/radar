@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -91,6 +92,9 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 		if allowed, checked := s.canReadDecision(r, resourceGroup, resource, "", "list"); !allowed {
 			return listAuthorization{}, permissionFailure(checked, fmt.Sprintf("insufficient permissions to list %s", resource))
 		}
+		if rest, blocked, ok := k8s.WithoutBlockedSecretNamespaces(conn, auth.UserFromContext(r.Context()), resourceGroup, resource, nil); ok {
+			return listAuthorization{namespaces: rest, gaps: []resourceapi.Gap{gapOf(readreason.UserForbidden, blocked)}}, nil
+		}
 		return listAuthorization{}, nil
 	}
 	allowed, denied, unchecked := s.partitionNamespacesByCanRead(r, resourceGroup, resource, "list", namespaces)
@@ -102,6 +106,13 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 		authz.gaps = append(authz.gaps, gapOf(readreason.UserPermissionCheckFailed, unchecked))
 	}
 	if len(allowed) == 0 {
+		// A namespace blocked in Radar says so, rather than blaming the
+		// person's Kubernetes RBAC, which may well allow the read.
+		if len(denied) == 1 && len(unchecked) == 0 {
+			if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), denied[0], "list", resourceGroup, resource, "", ""); refused {
+				return authz, readFailuref(readreason.UserForbidden, "%s", msg)
+			}
+		}
 		// authz.gaps say which namespaces; the caller's target carries them.
 		return authz, permissionFailure(len(unchecked) == 0, fmt.Sprintf("insufficient permissions to list %s", resource))
 	}
@@ -167,6 +178,9 @@ func (s *Server) preflightResourceGetFrom(r *http.Request, cache *k8s.ResourceCa
 			}
 		}
 		if gvr, ok := k8s.BuiltinGVRAnyGroup(kind); ok && k8s.RequiresExactNamespaceAccess(gvr) && (group == "" || group == gvr.Group || gvr.Resource == "secrets") {
+			if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), namespace, "get", gvr.Group, gvr.Resource, "", name); refused {
+				return readFailuref(readreason.UserForbidden, "%s", msg)
+			}
 			if allowed, checked := s.canReadDecision(r, gvr.Group, gvr.Resource, namespace, "get"); !allowed {
 				return permissionFailure(checked, fmt.Sprintf("no access to %s in namespace %q", gvr.Resource, namespace))
 			}

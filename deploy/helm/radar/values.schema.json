@@ -227,6 +227,16 @@
     "disableExec": { "type": "boolean", "description": "Turn off pod exec through Radar for everyone on this cluster. Wins over rbac.podExec and mcp.execTools." },
     "disableHelmWrite": { "type": "boolean", "description": "Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster. Can't be combined with rbac.helm." },
     "disableSelfUpgrade": { "type": "boolean", "description": "Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows. Can't be combined with rbac.selfUpgrade." },
+    "namespaceProtection": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Block signed-in people from changes, shells, port-forwards and Secret reads through Radar in Radar's namespace and additionalNamespaces.",
+      "properties": {
+        "enabled": { "type": "boolean", "description": "Turn namespace protection on. The namespace Radar runs in is always protected." },
+        "additionalNamespaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" }, "description": "More namespaces to block. Required with remoteCluster.kubeconfigSecret." },
+        "exemptGroups": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Groups namespace protection does not apply to. Empty by default, so everyone signed in is blocked, Radar Cloud owners included. Set [radar:owner] to exempt owners." }
+      }
+    },
     "rbacOnly": { "type": "boolean", "description": "Install only Radar's RBAC (ServiceAccount, ClusterRoles, bindings and the Radar Cloud bindings), for a cluster that a Radar running elsewhere reads through a kubeconfig. Requires rbac.create=true." },
     "remoteCluster": {
       "type": ["object", "null"],

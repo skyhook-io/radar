@@ -488,6 +488,31 @@ func TestDashboardSecretCountNeedsTheCallersSecretAccess(t *testing.T) {
 	}
 }
 
+// A cluster-wide Secret grant with a namespace blocked in Radar still counts
+// the Secrets everywhere else.
+func TestDashboardSecretCountSkipsOnlyBlockedNamespaces(t *testing.T) {
+	client := fake.NewClientset(
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "team-a"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "team-b"}},
+	)
+	installDashboardCache(t, func() error { return k8s.InitTestResourceCache(client) })
+	k8s.ConfigureBlockedNamespaces(k8s.BlockedNamespacesConfig{Enabled: true, Namespaces: []string{"team-b"}})
+	t.Cleanup(func() { k8s.ConfigureBlockedNamespaces(k8s.BlockedNamespacesConfig{}) })
+	env := newAuthTestServer(t)
+
+	perms := &auth.UserPermissions{}
+	perms.SetCanI("list", "", "secrets", "", true)
+	env.srv.seedUserPerms("cluster-reader", nil, perms)
+
+	counts := decodeDashboard(t, env.authGet(t, "/api/dashboard", "cluster-reader", "")).ResourceCounts
+	if counts.Secrets != 1 {
+		t.Errorf("secrets = %d, want 1 (team-a only)", counts.Secrets)
+	}
+	if slices.Contains(counts.Restricted, "secrets") {
+		t.Errorf("restricted = %v, want secrets readable", counts.Restricted)
+	}
+}
+
 // The request named a namespace the caller can't see; the certificates cover
 // less than was asked for.
 func TestDashboardCertificatesPartialAgainstTheRequestedScope(t *testing.T) {

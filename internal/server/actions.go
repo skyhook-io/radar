@@ -141,22 +141,29 @@ func (s *Server) grantPermission(r *http.Request, g Grant) string {
 }
 
 // grantDecision asks for g as the caller. Subresource answers are memoized on
-// the same per-user cache as canRead, keyed resource/subresource.
+// the same per-user cache as canRead, keyed resource/subresource. That cache
+// is keyed by the Kubernetes identity, which people with different Hub groups
+// can share, so it holds only Kubernetes' answers: a blocked namespace is
+// refused before it is consulted.
 func (s *Server) grantDecision(r *http.Request, g Grant) (bool, bool) {
 	// --disable-exec is a definite no for every feature that runs commands in
 	// Pods through this grant (database sessions and inspection, for example).
 	if k8s.ForceDisableExec && g.Group == "" && g.Resource == "pods" && g.Subresource == "exec" {
 		return false, true
 	}
-	if auth.UserFromContext(r.Context()) == nil {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
 		return localCanI(r.Context(), g)
 	}
 	if g.Subresource == "" {
 		return s.canReadDecision(r, g.Group, g.Resource, g.Namespace, g.Verb)
 	}
+	if _, refused := k8s.BlockedRefusal(user, g.Namespace, g.Verb, g.Group, g.Resource, g.Subresource, ""); refused {
+		return false, true
+	}
 	key := g.Resource + "/" + g.Subresource
 	var perms *auth.UserPermissions
-	if user := auth.UserFromContext(r.Context()); user != nil && s.permCache != nil {
+	if s.permCache != nil {
 		perms = k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
 	}
 	if perms != nil {

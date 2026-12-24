@@ -1,0 +1,205 @@
+suite: Namespace protection
+templates:
+  - deployment.yaml
+  - validate.yaml
+release:
+  name: radar
+  namespace: radar
+capabilities:
+  majorVersion: 1
+  minorVersion: 31
+# Namespace protection needs sign-in; the chart refuses it with auth.mode=none.
+set:
+  auth.mode: proxy
+tests:
+  - it: is off by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection
+        template: deployment.yaml
+
+  - it: passes the flags with nobody exempt by default, owners included
+    set:
+      namespaceProtection.enabled: true
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection-exempt-groups=
+
+  - it: passes more namespaces and an empty allowed list as given
+    set:
+      namespaceProtection.enabled: true
+      namespaceProtection.additionalNamespaces: [kube-system, argocd]
+      namespaceProtection.exemptGroups: []
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection-additional-namespaces=kube-system,argocd
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection-exempt-groups=
+
+  - it: survives a values file carried over from an older chart
+    set:
+      namespaceProtection: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection
+        template: deployment.yaml
+
+  - it: defaults the other fields when only enabled is set
+    set:
+      namespaceProtection:
+        enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection-exempt-groups=
+        template: deployment.yaml
+
+  - it: exempts owners when exemptGroups lists radar:owner
+    set:
+      namespaceProtection.enabled: true
+      namespaceProtection.exemptGroups: [radar:owner]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection-exempt-groups=radar:owner
+        template: deployment.yaml
+
+  - it: refuses an image that predates --namespace-protection
+    set:
+      namespaceProtection.enabled: true
+      image.tag: "1.23.1"
+    template: validate.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "^namespaceProtection.enabled=true requires Radar 1.25.0 or later, but image.tag pins Radar 1.23.1, "
+
+  - it: accepts an image that knows --namespace-protection
+    set:
+      namespaceProtection.enabled: true
+      image.tag: "1.25.0"
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection
+
+  - it: accepts a digest-pinned image that knows --namespace-protection
+    set:
+      namespaceProtection.enabled: true
+      image.tag: "1.25.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace-protection
+
+  - it: refuses a digest-pinned image that predates --namespace-protection
+    set:
+      namespaceProtection.enabled: true
+      image.tag: "1.23.1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    template: validate.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "^namespaceProtection.enabled=true requires Radar 1.25.0 or later, but image.tag pins Radar 1.23.1, "
+
+  - it: refuses a namespace protection flag in extraArgs
+    set:
+      namespaceProtection.enabled: true
+      extraArgs: [--namespace-protection-exempt-groups=devs]
+    template: validate.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "extraArgs --namespace-protection-exempt-groups conflicts with namespaceProtection.exemptGroups, which sets the groups namespace protection does not apply to. Remove it. If Radar reads a different value from it now, change that setting to match, in the same upgrade."
+
+  - it: refuses more namespaces while namespace protection is off
+    set:
+      namespaceProtection.additionalNamespaces: [kube-system]
+    template: validate.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "^namespaceProtection.additionalNamespaces is set, but namespaceProtection.enabled is false"
+
+  - it: refuses namespace protection in remote mode without the namespace to protect
+    set:
+      namespaceProtection.enabled: true
+      remoteCluster.kubeconfigSecret.name: workload
+    template: validate.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "^namespaceProtection is on, but Radar reads another cluster"
+
+  - it: refuses an allowed group with a comma
+    set:
+      namespaceProtection.enabled: true
+      namespaceProtection.exemptGroups: ["a,b"]
+    template: validate.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "namespaceProtection.exemptGroups entry 1 must be one group name: not empty, and without commas."
+
+  - it: rejects a namespace that is not a namespace name
+    set:
+      namespaceProtection.enabled: true
+      namespaceProtection.additionalNamespaces: [Kube_System]
+    template: validate.yaml
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses Radar 1.24.1, which predates --namespace-protection
+    set:
+      namespaceProtection.enabled: true
+      image.tag: "1.24.1"
+    template: validate.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "^namespaceProtection.enabled=true requires Radar 1.25.0 or later, but image.tag pins Radar 1.24.1, "
+
+  - it: refuses a namespace protection flag in extraArgs while namespace protection is off
+    set:
+      extraArgs: [--namespace-protection]
+    template: validate.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "^extraArgs --namespace-protection conflicts with namespaceProtection.enabled, which sets whether Radar blocks people in its own namespace"
+
+  - it: lists every namespaceProtection problem at once
+    set:
+      namespaceProtection.additionalNamespaces: [kube-system]
+      namespaceProtection.exemptGroups: ["a,b"]
+    template: validate.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: '1\. namespaceProtection.additionalNamespaces is set, but namespaceProtection.enabled is false'
+      - failedTemplate:
+          errorPattern: '2\. namespaceProtection.exemptGroups entry 1 must be one group name'
+
+  - it: refuses namespace protection without sign-in
+    set:
+      auth.mode: none
+      namespaceProtection.enabled: true
+    template: validate.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "^namespaceProtection.enabled=true needs auth.mode=proxy or oidc, or cloud.enabled=true: without sign-in everyone using Radar acts as Radar's ServiceAccount"
+
+  - it: accepts namespace protection with Radar Cloud as the sign-in
+    set:
+      auth.mode: none
+      cloud.enabled: true
+      cloud.token: t
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: prod
+      namespaceProtection.enabled: true
+    template: validate.yaml
+    asserts:
+      - notFailedTemplate: {}

@@ -672,6 +672,9 @@ refuses to render.
 | `disableExec` | Turn off pod exec through Radar for everyone on this cluster. See [Turning exec off](#turning-exec-off) | `false` |
 | `disableHelmWrite` | Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster (`--disable-helm-write`). Refuses to render with `rbac.helm: true` | `false` |
 | `disableSelfUpgrade` | Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows (`--disable-self-upgrade`). Radar Cloud offers no one-click upgrade; upgrade with Helm. Refuses to render with `rbac.selfUpgrade: true` | `false` |
+| `namespaceProtection.enabled` | Block signed-in people from changing anything, opening shells or port-forwards, reaching Services or Pods through Radar's proxy, and reading Secrets through Radar in the namespace Radar runs in and in `namespaceProtection.additionalNamespaces`, whatever their Kubernetes RBAC allows. Helm, kubectl, Argo CD, Flux and CI are not affected. Needs Radar 1.25.0 or later | `false` |
+| `namespaceProtection.additionalNamespaces` | More namespaces to block, for example `kube-system`. Required when Radar reads another cluster (`remoteCluster.kubeconfigSecret`): list the namespace Radar's RBAC is installed in there. Refuses to render while `namespaceProtection.enabled` is `false` | `[]` |
+| `namespaceProtection.exemptGroups` | Groups namespace protection does not apply to. Empty, so Radar Cloud owners are blocked too. `[radar:owner]` exempts them; with sign-in, use your provider's group names | `[]` |
 | `rbac.secretAccess` | `none` and `manual` remove every Secret read this chart gives Radar's ServiceAccount and `radar:system`, and the reads that share it on objects that can hold credentials inline (VictoriaMetrics, MetalLB BGPPeers, kagent, External Secrets generators, Logging operator outputs and ClickHouse), and the `rbac.traffic` rule. With `none` Radar never reads Secrets, and signed-in people's Secrets list and Secret pages are read from Kubernetes as them on each request; with `manual` it reads them wherever you grant its ServiceAccount access yourself, for example only in its own and cert-manager's namespaces. See [Hardening Radar's permissions](../../../docs/security-hardening.md#choosing-who-grants-radars-secret-access) | `auto` |
 | `rbacOnly` | Install only Radar's RBAC: its ServiceAccount, ClusterRoles and bindings, and the Radar Cloud bindings for people, alerts and AI. No Radar pod, Service or Secret. See [Radar reading another cluster](#radar-reading-another-cluster). Requires `rbac.create: true` | `false` |
 | `rbac.create` | `false` renders no Role, ClusterRole or binding, for Radar or for people; you supply them (see Hardening Radar's permissions in the docs). Requires `cloud.defaultRbac.create: false` and `rbac.selfUpgrade: false` | `true` |
@@ -775,6 +778,7 @@ that don't do what they would without it, under "Access settings to review".
 | `rbac.viewRBAC`, `rbac.viewWebhooks`, `rbac.viewAdmissionPolicies` | Let Radar read RBAC objects, webhook configurations, or admission policies, for everyone who reaches Radar | Do nothing: these reads are granted anyway, and each person sees what their own RBAC allows |
 | `rbac.viewNodeRuntime` | Radar's ServiceAccount gets `nodes/proxy`, and upgrade-impact checks read kubelet metrics and configuration through it | Grants the ServiceAccount `nodes/proxy`, which Radar doesn't read through: each person needs it on their own identity |
 | `rbac.selfUpgrade` | Grants a Role that only upgrades from Radar Cloud use | With Radar Cloud, lets Radar Cloud owners upgrade Radar from Radar Cloud. With auth alone, grants a Role nothing uses. In an `rbacOnly` install it does nothing: no Radar runs there to upgrade |
+| `namespaceProtection.enabled` | Refused: everyone who reaches Radar acts as Radar's ServiceAccount, so there is nobody to block | Grants nothing. Refuses changes, shells, port-forwards and Secret reads through Radar in Radar's namespace and `namespaceProtection.additionalNamespaces`, for everyone outside `namespaceProtection.exemptGroups`, whatever their own RBAC allows |
 
 With `rbac.create: false` the chart creates no roles or bindings: Radar has
 only the access you grant its ServiceAccount, and Radar Cloud people only what
@@ -814,10 +818,10 @@ the first problem. The chart checks values even when schema validation is skippe
   the values file your GitOps tool applies.
 - A misspelled key in a block of switches, such as
   `cloud.defaultRbac.helm.owneradmin`: the switch it meant would keep its
-  default. So is a key at the top level or under `rbac` or `cloud` that
-  differs from a setting only by case or a trailing "s", such as
-  `rbac.secret` or `rbac.namespace`, or that belongs in the other of `rbac`
-  and `cloud`; the error names the setting it probably meant. A release whose
+  default. So is a key at the top level or under `rbac`, `cloud` or
+  `namespaceProtection` that differs from a setting only by case or a trailing
+  "s", such as `rbac.secret` or `rbac.namespace`, or that belongs in the
+  other of `rbac` and `cloud`; the error names the setting it probably meant. A release whose
   stored values hold such a typo fails its next upgrade until the key is
   fixed. Other unknown keys still pass, since stored values can hold keys of
   older charts.
@@ -827,7 +831,8 @@ the first problem. The chart checks values even when schema validation is skippe
   listed twice.
 - Settings that contradict each other, such as `rbac.secrets: true` with
   `rbac.secretAccess: none`, or `auth.mode: oidc` with Radar Cloud, which Radar
-  refuses at startup.
+  refuses at startup, or `namespaceProtection.enabled: true` without sign-in
+  (`auth.mode: proxy` or `oidc`, or Radar Cloud), where it would block nobody.
 - A flag in `extraArgs` that decides what one of the chart's settings decides
   about access, sign-in or Radar Cloud, whatever value it gives, even the one
   the chart already uses: the setting is the one place to change it. The error
@@ -870,6 +875,9 @@ the first problem. The chart checks values even when schema validation is skippe
   - `--namespace-scope` and `--rbac-namespaces` where `rbac.namespaces` is
     set, and `--kubeconfig`, `--kubeconfig-dir` and `--remote-cluster` where
     `remoteCluster.kubeconfigSecret` is.
+  - `--namespace-protection`, `--namespace-protection-additional-namespaces` and
+    `--namespace-protection-exempt-groups`, always: set `namespaceProtection`
+    instead.
 - The same through `env`, where Radar reads a variable as its flag's default:
   `RADAR_AUTH_K8S_CREDENTIALS`, `RADAR_AUTH_K8S_USER_TOKEN_SERVER`,
   `RADAR_AUTH_K8S_USER_TOKEN_CA_FILE`, `RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME`,

@@ -38,6 +38,7 @@ import (
 	"github.com/skyhook-io/radar/internal/summarycontext"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/architecture"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/executioninsight"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -1459,7 +1460,7 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 
 	opts := resourcecontext.Options{
 		RelatedFindings: issues.CachedStrimziEvidence(conn, obj, issueRelatedResourceAccess(ctx), func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) }),
-		Reflections:     k8s.ReflectionLookup{Cache: cache},
+		Reflections:     k8s.ReflectionLookup{Cache: cache, User: pkgauth.UserFromContext(ctx)},
 		Tier:            tier,
 		AccessChecker:   newMCPRequestScopedChecker(ctx),
 		IssueSummary:    issueSummary,
@@ -2223,8 +2224,12 @@ func authorizedNamespacedTopoTuples(ctx context.Context, tuples []topology.SARTu
 		return allowed
 	}
 	if canReadInNamespace(ctx, group, resource, "", "list") {
+		// A cluster-wide grant doesn't reach protected namespaces.
+		protected := k8s.BlockedSecretNamespaces(pkgauth.UserFromContext(ctx), group, resource)
 		for _, tuple := range tuples {
-			allowed[tuple] = true
+			if !slices.Contains(protected, tuple.Namespace) {
+				allowed[tuple] = true
+			}
 		}
 		return allowed
 	}
@@ -3092,6 +3097,11 @@ func mcpSearchKindRBAC(ctx context.Context) func([]string, string, string) ([]st
 		user, perms := resolveUserPerms(ctx)
 		if user == nil {
 			return namespaces, nil, nil
+		}
+		rest, blocked, narrowed := k8s.WithoutBlockedSecretNamespaces(k8s.BoundOrCurrent(ctx), user, group, resource, namespaces)
+		if narrowed {
+			defer func() { denied = append(denied, blocked...) }()
+			namespaces = rest
 		}
 		return readscope.ClusterFirstNamespaceAccess(ctx, namespaces, budget,
 			func(ns string) (bool, bool) {

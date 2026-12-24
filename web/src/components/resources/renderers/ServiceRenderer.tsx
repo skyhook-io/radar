@@ -1,6 +1,7 @@
 import { useMemo, useState, useCallback } from 'react'
 import { ServiceRenderer as BaseServiceRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/ServiceRenderer'
 import { PortForwardInlineButton } from '../../portforward/PortForwardButton'
+import { showsPortForward } from '../../portforward/portForwardVisibility'
 import { CurlButton, CurlPanel, isHttpishPort, defaultScheme, defaultPathForPort } from '../../curl/ServiceCurlButton'
 import { useResources, useServiceEndpointSlices } from '../../../api/client'
 import { isRadarFeatureUnsupported } from '../../../api/radarFeatures'
@@ -18,14 +19,12 @@ interface ServiceRendererProps {
 export function ServiceRenderer({ data, onCopy, copied, onNavigate }: ServiceRendererProps) {
   const namespace = data.metadata?.namespace
   const serviceName = data.metadata?.name
-  const { canPortForward } = useNamespacedCapabilities(namespace)
+  const { canPortForward, namespaceProtected } = useNamespacedCapabilities(namespace)
   const isLocal = useIsLocalDeployment()
-  // Offer the port-forward affordance when a live forward is possible (local +
-  // RBAC) OR when we're not local — in-cluster/Cloud can't bind a local listener,
-  // but we still surface a copy-paste `kubectl port-forward` command.
-  const showPortForward = canPortForward || !isLocal
+  const showPortForward = showsPortForward(canPortForward, namespaceProtected, isLocal)
   // Curl dials the Service directly from in-cluster, so it's only available when
-  // Radar runs in-cluster/Cloud — locally you'd port-forward instead.
+  // Radar runs in-cluster/Cloud — locally you'd port-forward instead. Radar
+  // refuses it in a namespace it protects.
   // Which port's inline curl panel is open (one at a time). `closing` keeps the
   // panel mounted through its collapse animation before we drop it.
   const [curl, setCurl] = useState<{ port: number; closing: boolean } | null>(null)
@@ -37,7 +36,7 @@ export function ServiceRenderer({ data, onCopy, copied, onNavigate }: ServiceRen
   }, [])
   const spec = data.spec || {}
   const hasNoSelector = !spec.selector || Object.keys(spec.selector).length === 0
-  const showCurl = !isLocal
+  const showCurl = !isLocal && !namespaceProtected
   const canListEndpointSlices = Boolean(namespace && serviceName && spec.type !== 'ExternalName')
   const serviceSlices = useServiceEndpointSlices(namespace, serviceName, canListEndpointSlices)
   // A Radar without the per-Service endpoint keeps its earlier behavior: only

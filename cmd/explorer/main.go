@@ -118,6 +118,9 @@ func main() {
 	disableExec := flag.Bool("disable-exec", false, "Disable pod exec: terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP exec_pod")
 	disableSelfUpgrade := flag.Bool("disable-self-upgrade", false, "Disable upgrading Radar from Radar Cloud, even when Radar's ServiceAccount may patch its own Deployment. Upgrade with Helm instead")
 	disableLocalTerminal := flag.Bool("disable-local-terminal", false, "Disable the host local terminal")
+	namespaceProtection := flag.Bool("namespace-protection", false, "Block signed-in people from changing anything, opening shells or port-forwards, and reading Secrets through Radar in the namespace Radar runs in and in --namespace-protection-additional-namespaces. Set by the Helm chart's namespaceProtection.enabled")
+	namespaceProtectionNamespaces := flag.String("namespace-protection-additional-namespaces", "", "More namespaces to block with --namespace-protection, as a comma-separated list. Required when Radar does not run in the cluster it reads")
+	namespaceProtectionExemptGroups := flag.String("namespace-protection-exempt-groups", "", "Groups --namespace-protection does not apply to, as a comma-separated list, for example radar:owner")
 	secretAccess := flag.String("secret-access", string(k8s.SecretAccessAuto), "Whether Radar's own identities read Secrets: auto (whenever its RBAC allows), manual (whenever its RBAC allows; set by the chart, which then grants no Secret access, so Radar reads Secrets only in the namespaces a cluster admin granted) or none (no Secret collection: Secrets, TLS Secret certificates, image pull Secrets, background Helm checks and traffic TLS client certificates are not read; requests made as a signed-in person still use their own access)")
 	disableAutoPortForward := flag.Bool("disable-auto-port-forward", fileCfg.DisableAutoPortForward, "Never open port-forwards on Radar's own initiative (metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads); port-forwards you start still work")
 	podShellDefault := flag.String("pod-shell-default", "", "Override the default pod exec shell command (runs as 'sh -c <value>'; empty = built-in bash -il → ash → sh cascade)")
@@ -357,6 +360,9 @@ func main() {
 	default:
 		log.Fatalf("Invalid --auth-mode %q: must be none, proxy, or oidc", *authMode)
 	}
+	if *namespaceProtection && *authMode == "none" {
+		log.Printf("WARNING: --namespace-protection blocks nobody without sign-in: everyone using Radar acts as Radar's ServiceAccount. Set --auth-mode=proxy or oidc, or connect Radar Cloud.")
+	}
 	parsedSecretAccess, err := k8s.ParseSecretAccess(*secretAccess)
 	if err != nil {
 		log.Fatal(err)
@@ -475,32 +481,37 @@ func main() {
 	}
 
 	cfg := app.AppConfig{
-		Kubeconfig:                  resolvedKubeconfig,
-		KubeconfigDirs:              resolvedKubeconfigDirs,
-		Namespace:                   resolvedNamespace,
-		Namespaces:                  resolvedNamespaces,
-		RBACNamespaces:              resolvedRBACNamespaces,
-		Port:                        *port,
-		ListenAddress:               normalizedListenAddress,
-		ShowRemoteAccessHint:        true,
-		BasePath:                    normalizedBasePath,
-		TrustedOrigins:              parsedTrustedOrigins,
-		AllowedHosts:                parsedAllowedHosts,
-		NoBrowser:                   *noBrowser,
-		Browser:                     *browser,
-		DevMode:                     *devMode,
-		EnablePprof:                 enablePprof,
-		HistoryLimit:                *historyLimit,
-		DebugEvents:                 *debugEvents,
-		FakeInCluster:               *fakeInCluster,
-		RemoteCluster:               *remoteCluster,
-		DisableHelmWrite:            *disableHelmWrite,
-		ShowSecretsInLogs:           *showSecretsInLogs,
-		DisableExec:                 *disableExec,
-		DisableSelfUpgrade:          *disableSelfUpgrade,
-		SecretAccess:                parsedSecretAccess,
-		DisableAutoPortForward:      *disableAutoPortForward,
-		DisableLocalTerminal:        *disableLocalTerminal,
+		Kubeconfig:             resolvedKubeconfig,
+		KubeconfigDirs:         resolvedKubeconfigDirs,
+		Namespace:              resolvedNamespace,
+		Namespaces:             resolvedNamespaces,
+		RBACNamespaces:         resolvedRBACNamespaces,
+		Port:                   *port,
+		ListenAddress:          normalizedListenAddress,
+		ShowRemoteAccessHint:   true,
+		BasePath:               normalizedBasePath,
+		TrustedOrigins:         parsedTrustedOrigins,
+		AllowedHosts:           parsedAllowedHosts,
+		NoBrowser:              *noBrowser,
+		Browser:                *browser,
+		DevMode:                *devMode,
+		EnablePprof:            enablePprof,
+		HistoryLimit:           *historyLimit,
+		DebugEvents:            *debugEvents,
+		FakeInCluster:          *fakeInCluster,
+		RemoteCluster:          *remoteCluster,
+		DisableHelmWrite:       *disableHelmWrite,
+		ShowSecretsInLogs:      *showSecretsInLogs,
+		DisableExec:            *disableExec,
+		DisableSelfUpgrade:     *disableSelfUpgrade,
+		SecretAccess:           parsedSecretAccess,
+		DisableAutoPortForward: *disableAutoPortForward,
+		DisableLocalTerminal:   *disableLocalTerminal,
+		BlockedNamespaces: k8s.BlockedNamespacesConfig{
+			Enabled:      *namespaceProtection,
+			Namespaces:   strings.Split(*namespaceProtectionNamespaces, ","),
+			ExemptGroups: strings.Split(*namespaceProtectionExemptGroups, ","),
+		},
 		PodShellDefault:             *podShellDefault,
 		DebugImage:                  *debugImage,
 		ReachabilityImage:           *reachabilityImage,

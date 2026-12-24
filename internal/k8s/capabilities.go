@@ -121,23 +121,27 @@ type OwnerAccessSetup struct {
 
 // Capabilities represents the features available based on RBAC permissions
 type Capabilities struct {
-	OwnerAccess            *[]string                             `json:"ownerAccess,omitempty"`
-	OwnerAccessSetup       *OwnerAccessSetup                     `json:"ownerAccessSetup,omitempty"`
-	ConfigManagement       string                                `json:"configManagement"`
-	Exec                   bool                                  `json:"exec"` // Can create pods/exec (terminal feature)
-	PodExecUID             bool                                  `json:"podExecUID,omitempty"`
-	PodDebugImage          string                                `json:"podDebugImage,omitempty"`
-	PodDebug               bool                                  `json:"podDebug,omitempty"` // Scoped to the requested namespace.
-	LocalTerminal          bool                                  `json:"localTerminal"`      // Local terminal available (not in-cluster, not disabled)
-	LocalShell             string                                `json:"localShell"`         // Shell family where a hand-off command runs: "powershell" on Windows, else "posix"
-	Logs                   bool                                  `json:"logs"`               // Can get pods/log (log viewer)
-	PortForward            bool                                  `json:"portForward"`        // Can create pods/portforward
-	Secrets                bool                                  `json:"secrets"`            // Can list secrets
-	SecretsUpdate          bool                                  `json:"secretsUpdate"`      // Can update secrets (inline editing)
-	SecretCollection       SecretCollection                      `json:"secretCollection"`   // Whether Radar collects Secrets (--secret-access)
-	HelmWrite              bool                                  `json:"helmWrite"`          // Helm write ops (detected via secrets/create as sentinel RBAC check)
-	NodeWrite              bool                                  `json:"nodeWrite"`          // Can patch nodes (cordon/uncordon/drain)
-	WorkloadWrites         WorkloadWritePermissions              `json:"workloadWrites"`     // Permissions for workload actions
+	OwnerAccess      *[]string         `json:"ownerAccess,omitempty"`
+	OwnerAccessSetup *OwnerAccessSetup `json:"ownerAccessSetup,omitempty"`
+	ConfigManagement string            `json:"configManagement"`
+	Exec             bool              `json:"exec"` // Can create pods/exec (terminal feature)
+	PodExecUID       bool              `json:"podExecUID,omitempty"`
+	PodDebugImage    string            `json:"podDebugImage,omitempty"`
+	PodDebug         bool              `json:"podDebug,omitempty"` // Scoped to the requested namespace.
+	LocalTerminal    bool              `json:"localTerminal"`      // Local terminal available (not in-cluster, not disabled)
+	LocalShell       string            `json:"localShell"`         // Shell family where a hand-off command runs: "powershell" on Windows, else "posix"
+	Logs             bool              `json:"logs"`               // Can get pods/log (log viewer)
+	PortForward      bool              `json:"portForward"`        // Can create pods/portforward
+	// NamespaceProtected: the requested namespace is blocked in Radar for this
+	// person, so the UI offers no write, shell or port-forward there at all,
+	// not even a kubectl command to copy.
+	NamespaceProtected     bool                                  `json:"namespaceProtected,omitempty"`
+	Secrets                bool                                  `json:"secrets"`          // Can list secrets
+	SecretsUpdate          bool                                  `json:"secretsUpdate"`    // Can update secrets (inline editing)
+	SecretCollection       SecretCollection                      `json:"secretCollection"` // Whether Radar collects Secrets (--secret-access)
+	HelmWrite              bool                                  `json:"helmWrite"`        // Helm write ops (detected via secrets/create as sentinel RBAC check)
+	NodeWrite              bool                                  `json:"nodeWrite"`        // Can patch nodes (cordon/uncordon/drain)
+	WorkloadWrites         WorkloadWritePermissions              `json:"workloadWrites"`   // Permissions for workload actions
 	MCPReadOnly            bool                                  `json:"mcpReadOnly"`
 	MCPExecTools           bool                                  `json:"mcpExecTools"`
 	MCPHelmTools           bool                                  `json:"mcpHelmTools"` // Native Helm MCP tool registered; target Kubernetes permissions still required
@@ -1026,14 +1030,14 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 	for i, check := range checks {
 		go func(i int, c capCheck) {
 			defer wg.Done()
-			allowed, apiErr, reason := decideAs(checkCtx, conn, k8sClient, username, groups, c.namespace, c.group, c.resource, c.verb)
+			allowed, apiErr, reason := decideForUser(checkCtx, conn, k8sClient, user, groups, c.namespace, c.group, c.resource, c.verb)
 			if allowed {
 				*c.result = true
 				return
 			}
 			// Try namespace-scoped fallback
 			if fallbackNs != "" && c.namespaceFallback {
-				allowed, nsAPIErr, nsReason := decideAs(checkCtx, conn, k8sClient, username, groups, fallbackNs, c.group, c.resource, c.verb)
+				allowed, nsAPIErr, nsReason := decideForUser(checkCtx, conn, k8sClient, user, groups, fallbackNs, c.group, c.resource, c.verb)
 				if allowed {
 					*c.result = true
 					return
@@ -1076,11 +1080,11 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 	if disableExec {
 		caps.Exec = false
 	}
-	applyPersonSecretCollection(caps, username)
+	applyPersonSecretCollection(caps, user.Username)
 
 	if caps.ChecksIncomplete {
 		ttl = capabilitiesErrorTTL
-		log.Printf("Warning: capability checks for user %s had API errors, using short cache TTL (%v)", SanitizeForLog(username), ttl)
+		log.Printf("Warning: capability checks for user %s had API errors, using short cache TTL (%v)", SanitizeForLog(user.Username), ttl)
 	}
 	if impersonationUnchecked(conn) {
 		ttl = capabilitiesErrorTTL
@@ -1182,7 +1186,7 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, user *pkgauth.User, 
 	for i, check := range checks {
 		go func(i int, c capCheck) {
 			defer wg.Done()
-			allowed, apiErr, reason := decideAs(checkCtx, conn, k8sClient, username, groups, namespace, c.group, c.resource, c.verb)
+			allowed, apiErr, reason := decideForUser(checkCtx, conn, k8sClient, user, groups, namespace, c.group, c.resource, c.verb)
 			if allowed {
 				*c.result = true
 			}
@@ -1210,7 +1214,7 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, user *pkgauth.User, 
 	ttl := userCapabilitiesTTL
 	if hadErrors.Load() {
 		ttl = capabilitiesErrorTTL
-		log.Printf("Warning: namespace %s capability checks for user %s had API errors, using short cache TTL (%v)", SanitizeForLog(namespace), SanitizeForLog(username), ttl)
+		log.Printf("Warning: namespace %s capability checks for user %s had API errors, using short cache TTL (%v)", SanitizeForLog(namespace), SanitizeForLog(user.Username), ttl)
 	}
 	if impersonationUnchecked(conn) {
 		ttl = capabilitiesErrorTTL
@@ -1221,6 +1225,16 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, user *pkgauth.User, 
 	})
 
 	return result, nil
+}
+
+// decideForUser is decideAs behind the blocked-namespace check, which sees the
+// full user (Hub groups included); the review carries only groups.
+func decideForUser(ctx context.Context, conn *Connection, client *kubernetes.Clientset, user *pkgauth.User, groups []string, namespace, group, resource, verb string) (allowed, apiErr bool, reason AccessReason) {
+	baseResource, subresource, _ := strings.Cut(resource, "/")
+	if _, refused := BlockedRefusal(user, namespace, verb, group, baseResource, subresource, ""); refused {
+		return false, false, ""
+	}
+	return decideAs(ctx, conn, client, user.Username, groups, namespace, group, resource, verb)
 }
 
 // decideAs is canIAs plus, in constrained mode, the operator's ceiling: the

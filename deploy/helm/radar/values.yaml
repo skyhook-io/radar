@@ -1017,6 +1017,29 @@ disableHelmWrite: false
 # if rbac.selfUpgrade is true.
 disableSelfUpgrade: false
 
+# Protect namespaces from people signed in to Radar: no changes, shells,
+# port-forwards, Service or Pod proxy access, or Secret reads there through
+# Radar, whatever their Kubernetes RBAC allows. Workloads, logs and events stay
+# readable. Helm, kubectl, Argo CD, Flux and CI keep working as before.
+# Anyone who can run something in Radar's namespace can act as Radar's
+# ServiceAccount, so protecting it keeps people from using Radar's access as
+# their own.
+namespaceProtection:
+  # Turn namespace protection on. The namespace Radar runs in is always
+  # protected.
+  enabled: false
+  # More namespaces to protect, for example kube-system. Required when Radar
+  # reads another cluster (remoteCluster.kubeconfigSecret): list the namespace
+  # Radar's RBAC is installed in there.
+  additionalNamespaces: []
+  # Groups namespace protection doesn't apply to. Empty by default, so Radar
+  # Cloud owners are blocked too: Radar Cloud tells Radar who is an owner, so a
+  # stolen owner session would otherwise get past it. Owners can still upgrade
+  # Radar from Radar Cloud (rbac.selfUpgrade), and change these namespaces
+  # with their own kubectl, Helm or GitOps. To exempt owners, set
+  # [radar:owner]. With OIDC or an auth proxy, use your provider's group names.
+  exemptGroups: []
+
 # Install only Radar's RBAC: its ServiceAccount, ClusterRoles and bindings, and
 # the Radar Cloud bindings for people, alerts and AI. No Deployment, Service or
 # other objects. Use it in a cluster that a Radar running elsewhere reads

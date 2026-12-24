@@ -8,6 +8,7 @@ vi.mock('../api/client', () => ({
 
 import { useCapabilities, useNamespaceCapabilities } from '../api/client'
 import { CapabilitiesProvider, useCapabilitiesContext, useNamespacedCapabilities, useSharedServiceAccount } from './CapabilitiesContext'
+import { showsPortForward } from '../components/portforward/portForwardVisibility'
 
 function LocalTerminalCapability() {
   return <span>{String(useCapabilitiesContext().localTerminal)}</span>
@@ -65,5 +66,28 @@ describe('useSharedServiceAccount', () => {
   ])('%s', (_name, data, want) => {
     vi.mocked(useCapabilities).mockReturnValue({ data, error: null } as never)
     expect(renderToStaticMarkup(<CapabilitiesProvider><SharedServiceAccount /></CapabilitiesProvider>)).toBe(`<span>${want}</span>`)
+  })
+})
+
+function NamespaceProtected() {
+  return <span>{String(useNamespacedCapabilities('radar').namespaceProtected)}</span>
+}
+
+describe('a namespace blocked in Radar', () => {
+  it('reaches the page from the namespace answer, and only from it', () => {
+    const answer = vi.mocked(useNamespaceCapabilities)
+    answer.mockReturnValue({ data: { namespaceProtected: true }, error: null, isPending: false } as unknown as ReturnType<typeof useNamespaceCapabilities>)
+    expect(renderToStaticMarkup(<CapabilitiesProvider><NamespaceProtected /></CapabilitiesProvider>)).toBe('<span>true</span>')
+    answer.mockReturnValue({ data: undefined, error: null, isPending: true } as unknown as ReturnType<typeof useNamespaceCapabilities>)
+    expect(renderToStaticMarkup(<CapabilitiesProvider><NamespaceProtected /></CapabilitiesProvider>)).toBe('<span>false</span>')
+  })
+
+  it('hides Forward, both the live forward and the kubectl command', () => {
+    expect(showsPortForward(true, true, true)).toBe(false)
+    expect(showsPortForward(false, true, false)).toBe(false)
+    // Otherwise as before: live forward locally with RBAC, the command elsewhere.
+    expect(showsPortForward(true, false, true)).toBe(true)
+    expect(showsPortForward(false, false, true)).toBe(false)
+    expect(showsPortForward(false, false, false)).toBe(true)
   })
 })

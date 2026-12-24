@@ -309,3 +309,15 @@ The roles and the agent admission list must come from the same chart gates.
 {{- define "radar.ownerAccessGrants" -}}
 {{- toJson ((include "radar.ownerAccessPolicy" . | fromJson).grants) -}}
 {{- end -}}
+
+{{/*
+namespaceProtection with every field defaulted, as JSON. An --reuse-values upgrade
+from an older chart reuses that chart's values, which have no namespaceProtection
+block, so each field falls back to its default here. Anything but a map reads
+as off; radar.validate refuses it.
+*/}}
+{{- define "radar.namespaceProtection" -}}
+{{- $b := ternary .Values.namespaceProtection dict (kindIs "map" .Values.namespaceProtection) -}}
+{{- $groups := (dig "exemptGroups" list $b) | default list -}}
+{{- toJson (dict "enabled" (eq (toString (dig "enabled" false $b)) "true") "additionalNamespaces" ((dig "additionalNamespaces" list $b) | default list) "exemptGroups" $groups) -}}
+{{- end -}}

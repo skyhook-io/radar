@@ -32,11 +32,6 @@ func TestUserNamespaceCapabilitiesCacheKeyIncludesGroups(t *testing.T) {
 	}
 	reordered := userNamespaceCapabilitiesCacheKey(&pkgauth.User{Username: "alice", Groups: []string{"b", "a"}}, "payments")
 	sorted := userNamespaceCapabilitiesCacheKey(&pkgauth.User{Username: "alice", Groups: []string{"a", "b"}}, "payments")
-	member := userNamespaceCapabilitiesCacheKey(&pkgauth.User{Username: "alice", HubGroups: []string{"radar:member"}}, "payments")
-	owner := userNamespaceCapabilitiesCacheKey(&pkgauth.User{Username: "alice", HubGroups: []string{"radar:owner"}}, "payments")
-	if member == owner {
-		t.Error("a member and an owner on one Kubernetes identity share a verdict")
-	}
 	if reordered != sorted {
 		t.Error("group order must not split the cache")
 	}

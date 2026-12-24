@@ -112,3 +112,33 @@ func TestHelmWriteAvailable(t *testing.T) {
 		}
 	}
 }
+
+// In user-token mode the radar:* groups live in HubGroups, apart from the
+// Kubernetes groups the access review sends. An exempt owner keeps Helm
+// writes in a blocked namespace, a member on the same Kubernetes identity
+// doesn't, and neither verdict is served from the other's cache entry.
+func TestUserTokenHubGroupsDecideBlockedHelmWrite(t *testing.T) {
+	installAllowAllClient(t)
+	t.Cleanup(SetTestBlockedNamespaces("", "", BlockedNamespacesConfig{Enabled: true, Namespaces: []string{"radar"}, ExemptGroups: []string{"radar:owner"}}))
+	k8sGroups := []string{"system:authenticated"}
+	owner := &pkgauth.User{Username: "alice", Groups: k8sGroups, Token: "t", HubGroups: []string{"radar:owner"}}
+	member := &pkgauth.User{Username: "alice", Groups: k8sGroups, Token: "t", HubGroups: []string{"radar:member"}}
+
+	for _, tc := range []struct {
+		name string
+		user *pkgauth.User
+		want bool
+	}{
+		{"owner", owner, true},
+		{"member", member, false},
+		{"owner again", owner, true},
+	} {
+		caps, err := CheckNamespaceCapabilitiesForUser(t.Context(), tc.user, "radar")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if caps.HelmWrite != tc.want {
+			t.Fatalf("%s: helmWrite=%v, want %v", tc.name, caps.HelmWrite, tc.want)
+		}
+	}
+}

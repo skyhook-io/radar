@@ -323,6 +323,12 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 	// Audit before the client check so attempted-but-denied requests still
 	// leave a trail for security review.
 	auth.AuditLog(r, req.Namespace, req.PodName)
+	// The person's own client would refuse it too; this says why up front.
+	// A Service is refused by its namespace, the same as the Pod behind it.
+	if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), req.Namespace, "create", "", "pods", "portforward", req.PodName); refused {
+		s.writeError(w, http.StatusForbidden, msg)
+		return
+	}
 	client := s.getClientForRequest(r)
 	config := s.getConfigForRequest(r)
 	if client == nil || config == nil {

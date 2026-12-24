@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -187,6 +188,18 @@ func (c *ResourceCache) SetTestAPIDiscoveryPending(pending bool) {
 // This is intended for integration tests only.
 func InitTestResourceCache(client kubernetes.Interface) error {
 	return initTestResourceCache(client, nil, nil)
+}
+
+// InitTestResourceCacheWithout is InitTestResourceCache with the given kinds
+// not collected, as when Radar's identity can't list them.
+func InitTestResourceCacheWithout(client kubernetes.Interface, kinds ...string) error {
+	scopes := map[string]k8score.ResourceScope{}
+	for kind := range allTestResourceTypes() {
+		if !slices.Contains(kinds, kind) {
+			scopes[kind] = k8score.ResourceScope{Enabled: true}
+		}
+	}
+	return initTestResourceCache(client, scopes, nil)
 }
 
 // InitScopedTestResourceCache is InitTestResourceCache with per-kind scopes,
@@ -1156,4 +1169,21 @@ func InitTestNodeMetrics(nodes ...string) (func(), error) {
 		conn.metricsHistory.Store(prev)
 		store.Stop()
 	}, nil
+}
+
+// SetTestBlockedNamespaces turns blocked namespaces on with cfg, and makes
+// ownNamespace Radar's own namespace on the cluster at host, as an in-cluster
+// start does ("" for none). The returned func restores what was set.
+func SetTestBlockedNamespaces(host, ownNamespace string, cfg BlockedNamespacesConfig) func() {
+	prevID, prevCfg := installedIn.Load(), blockedConfig.Load()
+	if ownNamespace == "" {
+		installedIn.Store(nil)
+	} else {
+		installedIn.Store(&installIdentity{host: host, namespace: ownNamespace})
+	}
+	ConfigureBlockedNamespaces(cfg)
+	return func() {
+		installedIn.Store(prevID)
+		blockedConfig.Store(prevCfg)
+	}
 }

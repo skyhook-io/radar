@@ -13,6 +13,20 @@ Kubernetes RBAC only adds permissions. Turning off a grant here removes the char
 | `radar:system` (Radar Cloud) | Background alerts and timeline collection |
 | `radar:ai:reader` (Radar Cloud) | Automatic Diagnose runs. Manual runs act as the person who started them |
 
+## What the default Radar Cloud tiers can do
+
+Radar Cloud binds each tier cluster-wide: owners to `admin`, members to `edit`, viewers to `view`. `edit` lets a member create Pods in any namespace, including Radar's own and `kube-system`. A Pod in Radar's namespace can run as Radar's ServiceAccount, which can act as any user. Treat a member with the default binding as close to a cluster administrator.
+
+Each of these settings narrows something different:
+
+| Setting | What it limits | Applies to | What it doesn't do |
+|---|---|---|---|
+| [`namespaceProtection`](#namespace-protection) | Changes, shells, port-forwards and Secrets in Radar's namespace and the ones you list, for people outside `exemptGroups` | What people do through Radar | Argo CD, Flux, Helm or kubectl that people run themselves |
+| `rbac.namespaces` | Radar and every tier work only in the listed namespaces | Radar's ServiceAccount and the tier bindings | Cluster-scoped views (Nodes, PersistentVolumes, CRDs) show no access. A namespace created later isn't included until you add it |
+| `cloud.defaultRbac.<tier>ClusterRole`, `cloud.defaultRbac.helm.*` | Which role each tier gets, and whether tiers get the Helm add-on roles | The tier bindings | Bindings you or other tools create |
+| [`rbac.secretAccess`](#choosing-who-grants-radars-secret-access) | Which Secrets Radar itself reads | Radar's ServiceAccount and `radar:system` | What people read as themselves |
+| `rbac.selfUpgrade`, `disableSelfUpgrade` | Whether Radar can upgrade itself from Radar Cloud | Radar itself | |
+
 ## Grants and the value that removes them
 
 | Grant | Identity | Why | Remove with | What stops working |
@@ -94,6 +108,71 @@ subjects:
 
 With `manual`, the chart drops the `rbac.traffic` rule (grant those two Secrets yourself if you want Hubble and Calico traffic) and refuses to render with `rbac.secrets` or `rbac.crdGroups.all`, which would grant Secrets back cluster-wide, and with `rbac.helm` without auth or Radar Cloud, whose write grant covers Secrets in every namespace. `rbac.additionalRules`, `rbac.additionalCrdGroups` and `rbac.selfUpgrade` stay allowed: they are ways to grant Radar what you choose. Upgrades from Radar Cloud also need `list` on Secrets in Radar's namespace, which the example above grants.
 
+## Namespace protection
+
+Anyone who can run something in Radar's namespace can act as Radar's ServiceAccount. Namespace protection makes Radar refuse to change anything there for the people using it, whatever their Kubernetes role allows.
+
+```yaml
+namespaceProtection:
+  enabled: true
+  additionalNamespaces: [kube-system]
+```
+
+People signed in to Radar then can't do these through Radar, in the namespace Radar runs in or in `additionalNamespaces`:
+
+- create, change or delete anything, including evicting a Pod or installing a Helm release there
+- open a terminal, debug shell or file browser, forward a port, or reach a Service or Pod through Radar's proxy, including the AI assistant's requests to a Service
+- see Secrets: the Secrets list, Secret pages, search, certificates, Argo CD destinations and the AI assistant leave them out, names included
+
+They still see workloads, logs and events in those namespaces, and everything outside them works as before. The Terminal and Forward buttons don't appear. A request made anyway, for example over MCP, is refused with a message that starts "Blocked in Radar" and names the namespace.
+
+It works with any sign-in: Radar Cloud, OIDC or an auth proxy. Without sign-in the chart refuses it, because everyone using Radar then acts as Radar itself and there is nobody to block. It needs Radar 1.25.0 or later.
+
+### Before you turn it on
+
+- Check what else runs in Radar's namespace. People won't be able to change it through Radar any more. If they need to, move Radar to a namespace of its own first.
+- Make sure you can manage Radar with kubectl, `helm upgrade` or your GitOps tool. That is also how you turn protection off again.
+- Try it in a non-production cluster first, and [check that it's on](#check-that-its-on) there.
+
+### Who is allowed
+
+Namespace protection applies to everyone signed in to Radar, Radar Cloud owners included. Radar Cloud is what tells Radar who is an owner, so exempting owners would also let in a stolen owner session. Owners can still change these namespaces with their own kubectl, Helm or GitOps.
+
+To exempt a group, list it in `exemptGroups`. `[radar:owner]` exempts Radar Cloud owners; with OIDC or an auth proxy, use your provider's group names, for example `platform-admins`.
+
+### Upgrading Radar
+
+Namespace protection doesn't change upgrades from Radar Cloud: owners can still upgrade Radar there if `rbac.selfUpgrade` is `true`. To turn those upgrades off, set `rbac.selfUpgrade: false` and `disableSelfUpgrade: true`, and upgrade with Helm.
+
+### Radar reading another cluster
+
+When Radar reads another cluster through `remoteCluster.kubeconfigSecret`, set `namespaceProtection` on the install Radar runs in, and list the namespace the `rbacOnly` install uses in the other cluster:
+
+```yaml
+namespaceProtection:
+  enabled: true
+  additionalNamespaces: [radar]
+```
+
+### What it doesn't cover
+
+- People's own kubectl or other credentials. Radar refuses these requests itself; Kubernetes permissions stay as they are.
+- Changes made by Argo CD, Flux or other controllers on someone's behalf. A member who can create an Argo CD Application can still deploy into a blocked namespace through Argo CD.
+- Groups you list in `exemptGroups`.
+- Privileged pods elsewhere in the cluster, including Radar's own node debug shell. Someone who can run a privileged pod on the node Radar runs on can read Radar's token from that node. To close this, enforce [Pod Security](https://kubernetes.io/docs/concepts/security/pod-security-admission/) `baseline` or `restricted` on the namespaces people can deploy to.
+- Owners with the Helm admin role. They can create their own credentials through Radar and use them outside it. Set `cloud.defaultRbac.helm.ownerAdmin: false` to take that role away.
+
+### Check that it's on
+
+Once the rollout has finished, Radar's args include `--namespace-protection`:
+
+```bash
+kubectl -n radar rollout status deploy/radar
+kubectl -n radar get deploy radar -o jsonpath='{.spec.template.spec.containers[?(@.name=="radar")].args}'
+```
+
+Then sign in to Radar as someone outside `exemptGroups` and try to change something in Radar's namespace, for example scale a Deployment there. Radar refuses with a message that starts "Blocked in Radar". `kubectl auth can-i` doesn't show this, because it only knows Kubernetes permissions. Use your release name and namespace.
+
 ## Recipes
 
 ### Radar with no Secret access
@@ -107,6 +186,18 @@ rbac:
 On a cluster connected to Radar Cloud, also set `selfUpgrade: false`, and `secrets: false` if the cluster was connected by an install command that set it. The chart names any value it refuses.
 
 Signed-in people still browse Secrets. Their Secrets list and Secret pages (and `list_resources` / `get_resource` over MCP) go to Kubernetes as them on each request: impersonating them, or with their own token under `auth.kubernetesCredentials: user-token`. Radar keeps nothing it reads this way. A list reads at most 25,000 Secrets, or fewer with `maxItems`, and a namespace Kubernetes refuses is reported as a gap rather than dropped. The page doesn't refresh itself; use Refresh. The list's Expires column is read the same way. Search, counts, the change timeline and the Certificates page still come from what Radar collects, so they have no Secrets. Under `manual` nothing is read live: people see what Radar collected, filtered by their own access.
+
+### Protect Radar's namespace and kube-system
+
+On a cluster already connected to Radar Cloud, add this to the values the cluster runs with:
+
+```bash
+helm upgrade radar skyhook/radar -n radar --reset-then-reuse-values \
+  --set namespaceProtection.enabled=true \
+  --set 'namespaceProtection.additionalNamespaces={kube-system}'
+```
+
+Use your release name and namespace. Nobody signed in, owners included, can then change anything, open shells or see Secrets in those two namespaces through Radar. To exempt owners, add `--set 'namespaceProtection.exemptGroups={radar:owner}'`.
 
 ### Read-only for everyone in Radar Cloud
 
@@ -189,7 +280,7 @@ Do it in this order, so nobody loses access in between:
 
 Kubernetes permissions only add up. While the tier bindings exist, everyone in the organization keeps their tier's access, and a group binding adds to it rather than limiting it.
 
-This controls what those people can read and do in this cluster. Radar Cloud still lists the cluster for everyone in the organization. Clusters connected later keep the tier bindings unless the organization's cluster access for new clusters is set to IdP groups (`auth.oidc.clusterAccess: idp` on a self-hosted Radar Hub). For the whole path, see [Read-only clusters](https://radarhq.io/docs/cloud/read-only-clusters) and [Switching an existing cluster to IdP groups](https://radarhq.io/docs/cloud/idp-groups#switching-an-existing-cluster-to-idp-groups).
+This controls what those people can read and do in this cluster. Radar Cloud still lists the cluster for everyone in the organization. Clusters connected later keep the tier bindings unless the organization's cluster access for new clusters is set to IdP groups (`auth.oidc.clusterAccess: idp` on a self-hosted Radar Hub). For the whole path, see [Read-only clusters](https://radarhq.io/docs/cloud/read-only-clusters) and [Switching an existing cluster to IdP groups](https://radarhq.io/docs/cloud/rbac#switching-an-existing-cluster-to-idp-groups).
 
 Bind only specific groups your own organization owns. An identity provider can send every group a person is in, including all-staff groups and groups another organization owns. Those grant nothing until you bind them.
 
@@ -229,6 +320,6 @@ Each command proves one thing. Run them against the live cluster, not the render
 | `kubectl auth can-i --list --as=system:serviceaccount:<namespace>:<serviceaccount>` | Every permission Radar's ServiceAccount holds directly, from any binding | What it can reach by impersonating someone |
 | `kubectl auth can-i get secret hubble-relay-client-certs -n kube-system --as=system:serviceaccount:<namespace>:<serviceaccount>` | Whether a named Secret get remains. `can-i list secrets -A` doesn't cover it | |
 | `kubectl auth can-i --list --as=radar:system --as-group=radar:system` | What background collection can read | |
-| `kubectl auth can-i patch deployments.apps -n <namespace> --as=<user id> --as-group=radar:viewer --as-group=radar:email:<email> --as-group=system:authenticated` (add every group the person has) | What one person can do through Radar | What other bindings give the same groups later |
+| `kubectl auth can-i patch deployments.apps -n <namespace> --as=<user id> --as-group=radar:viewer --as-group=radar:email:<email> --as-group=system:authenticated` (add every group the person has) | What one person's Kubernetes RBAC allows through Radar | Radar's own refusals, such as [namespace protection](#namespace-protection). What other bindings give the same groups later |
 
 After removing a grant, restart Radar. It keeps serving what it already cached until the cache is rebuilt.
