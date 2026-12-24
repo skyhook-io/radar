@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -246,6 +247,10 @@ func TestHandleDiagnose_KarpenterPoolLaunchFailuresAndCounterfactual(t *testing.
 		}
 	})
 
+	t.Run("rbac: node labels need list nodes", func(t *testing.T) {
+		assertNodeLabelsNeedListNodes(t, "core-on-demand", gpuPod, badSelectorPod)
+	})
+
 	t.Run("rbac: denied nodeclaims filters NodeClaim launch failures before folding while keeping authorized NodePool events", func(t *testing.T) {
 		t.Cleanup(invalidateTestPermCache)
 		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"ml"}}
@@ -307,6 +312,42 @@ func TestHandleDiagnose_KarpenterPoolLaunchFailuresAndCounterfactual(t *testing.
 			t.Fatalf("CapacityProvisioning = %+v, want populated pool summary", capProv)
 		}
 	})
+}
+
+// assertNodeLabelsNeedListNodes checks a selector mismatch as told to callers
+// who can't list NodePools, with and without Nodes.
+func assertNodeLabelsNeedListNodes(t *testing.T, nodeLabel string, pods ...*corev1.Pod) {
+	t.Helper()
+	t.Cleanup(invalidateTestPermCache)
+	for _, canListNodes := range []bool{false, true} {
+		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+		for _, resource := range []string{"nodepools", "nodeclaims"} {
+			perms.SetCanI("list", karpenter.Group, resource, "", false)
+			perms.SetCanI("get", karpenter.Group, resource, "", false)
+		}
+		perms.SetCanI("list", "", "nodes", "", canListNodes)
+		username := fmt.Sprintf("nodes-%v", canListNodes)
+		seedTestPermCache(username, nil, perms)
+		ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: username})
+		for _, pod := range pods {
+			res, _, err := handleDiagnose(ctx, &mcp.CallToolRequest{}, testDiagnoseInput("pod", "ml", pod.Name))
+			if err != nil {
+				t.Fatalf("handleDiagnose(%s): %v", pod.Name, err)
+			}
+			var out diagnoseResponse
+			if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+				t.Fatal(err)
+			}
+			if len(out.StartupBlockers) != 1 || len(out.RelatedIssues) != 1 {
+				t.Fatalf("%s: blockers=%+v related=%+v, want one of each", pod.Name, out.StartupBlockers, out.RelatedIssues)
+			}
+			for surface, message := range map[string]string{"startupBlockers": out.StartupBlockers[0].Message, "relatedIssues": out.RelatedIssues[0].Message} {
+				if !strings.Contains(message, "0/1 nodes available") || strings.Contains(message, nodeLabel) != canListNodes {
+					t.Errorf("%s %s, list nodes = %v: %q", pod.Name, surface, canListNodes, message)
+				}
+			}
+		}
+	}
 }
 
 func TestHandleDiagnose_KarpenterPinnedNotReadyAndUntoleratedTaint(t *testing.T) {
@@ -432,6 +473,10 @@ func TestHandleDiagnose_KarpenterPinnedNotReadyAndUntoleratedTaint(t *testing.T)
 		if len(got.RelatedIssues) == 0 || !strings.Contains(got.RelatedIssues[0].Message, "nvidia.com/gpu=true:NoSchedule") {
 			t.Errorf("RelatedIssues = %+v, want untolerated taint issue", got.RelatedIssues)
 		}
+	})
+
+	t.Run("rbac: node labels need list nodes", func(t *testing.T) {
+		assertNodeLabelsNeedListNodes(t, "core-on-demand", notReadyPod, taintPod)
 	})
 
 	t.Run("rbac: denied nodepools degrades startupBlockers and omits CapacityProvisioning without leaking pool state or taints", func(t *testing.T) {

@@ -410,6 +410,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 			total, reasons := parseSchedulerMessage(cond.Message)
 			vol := volumePlacementFor(cache, pod, pods, ownerKind, ownerName, reasons)
 			schedMessage, schedAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nodes, vol)
+			podMessage, podAction := diagnoseParsedUnschedulable(pod, cond.Message, total, reasons, nil, vol)
 			pools := karpenterPools()
 			var karpenterProv *KarpenterPoolProvisioning
 			var karpenterPinned *KarpenterPinnedPoolDiagnosis
@@ -440,18 +441,31 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				CapacityRelevant:           podRequiresKarpenterNodePool(pod),
 				CapacityRelevantCorrelated: podEvaluatedAgainstKarpenterPools(pod, pools),
 			}
-			// Node taints are cluster-scoped: a caller who can't list Nodes
-			// gets only what the Pod's own scheduler verdict names. Degraded
+			// Node labels and taints are cluster-scoped: a caller who can't list
+			// Nodes gets only what the Pod's own scheduler verdict names. Degraded
 			// is set even without the read, so a workload row folding pods
-			// with and without node-derived causes can still be degraded.
+			// with and without node-derived text can still be degraded.
 			detection.Degraded = &issuesapi.DegradedFinding{
-				Message:          schedMessage,
+				Message:          podMessage,
 				Cause:            podTaintCause,
-				Action:           schedAction,
+				Action:           podAction,
 				KeepSubjectOnset: true,
 			}
-			if taintCause != podTaintCause {
-				detection.RequiredReads = []issuesapi.EvidenceRead{{Resource: "nodes", Verb: "list"}}
+			nodeDerivedText := schedMessage != podMessage || schedAction != podAction
+			if nodeDerivedText || taintCause != podTaintCause {
+				detection.RequiredReads = listNodesRead
+			}
+			// withoutKarpenter is the scheduler diagnosis for a caller who can't
+			// make a Karpenter diagnosis's reads. It has Node reads of its own.
+			withoutKarpenter := func(cause string) *issuesapi.DegradedFinding {
+				d := &issuesapi.DegradedFinding{Message: podMessage, Cause: cause, Action: podAction, KeepSubjectOnset: true, ClearRawMessage: true}
+				if !nodeDerivedText {
+					return d
+				}
+				return &issuesapi.DegradedFinding{
+					Message: schedMessage, Cause: cause, Action: schedAction, KeepSubjectOnset: true, ClearRawMessage: true,
+					RequiredReads: listNodesRead, Degraded: d,
+				}
 			}
 			if freshNodes != nil && vol == nil && selectorBlockerCandidate(pod, total, reasons) {
 				detection.SchedulingBlocker = missingNodeSelectorBlocker(pod.Spec.NodeSelector, total, freshNodes())
@@ -468,13 +482,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				detection.KarpenterPoolProvisioning = karpenterProv
 				detection.SuppressSchedulingBlockerWhenVerified = true
 				detection.RequiredReads = karpenterProvisioningRequiredReads(karpenterProv)
-				detection.Degraded = &issuesapi.DegradedFinding{
-					Message:          schedMessage,
-					Cause:            podTaintCause,
-					Action:           schedAction,
-					KeepSubjectOnset: true,
-					ClearRawMessage:  true,
-				}
+				detection.Degraded = withoutKarpenter(podTaintCause)
 			} else if karpenterPinned != nil {
 				kMsg, kCause, kAction := formatKarpenterPinnedPoolDiagnosis(karpenterPinned, total)
 				detection.Message = kMsg
@@ -484,12 +492,7 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 				detection.KarpenterPinnedPool = karpenterPinned
 				detection.SuppressSchedulingBlockerWhenVerified = true
 				detection.RequiredReads = karpenterPinnedPoolRequiredReads(karpenterPinnedCheckedNodes)
-				detection.Degraded = &issuesapi.DegradedFinding{
-					Message:          schedMessage,
-					Action:           schedAction,
-					KeepSubjectOnset: true,
-					ClearRawMessage:  true,
-				}
+				detection.Degraded = withoutKarpenter("")
 			}
 			setDetectionOnset(&detection, now, cond.LastTransitionTime.Time)
 			problems = append(problems, detection)
@@ -497,6 +500,8 @@ func detectSchedulingProblemsInScope(ctx context.Context, cache *ResourceCache, 
 	}
 	return problems
 }
+
+var listNodesRead = []issuesapi.EvidenceRead{{Resource: "nodes", Verb: "list"}}
 
 func selectorBlockerCandidate(pod *corev1.Pod, total int, reasons []SchedulingReason) bool {
 	if total <= 0 || len(pod.Spec.NodeSelector) == 0 || !usesDefaultScheduler(pod) || hasLaterFilterReason(reasons) {
@@ -2011,6 +2016,7 @@ func detectPostBindProblems(cache *ResourceCache, namespace string, now time.Tim
 		ownerGroup, ownerKind, ownerName := podOwnerKindName(cache, pod)
 		eventMessage, onset := c.ev.Message, eventFirstTime(c.ev)
 		var cause, action string
+		var fromNode bool
 		if c.reason == "VolumeAttach" {
 			if inf := informativeAttach[key+"\x00"+attachEventVolume(eventMessage)]; inf != nil && gkedisk.IsAttachBackoffEcho(eventMessage) {
 				eventMessage = inf.Message
@@ -2018,7 +2024,7 @@ func detectPostBindProblems(cache *ResourceCache, namespace string, now time.Tim
 					onset = t
 				}
 			}
-			cause, action = attachFailureDiagnosis(cache, pod, eventMessage)
+			cause, action, fromNode = attachFailureDiagnosis(cache, pod, eventMessage)
 		} else if ma := multiAttach[key]; ma != nil && (c.reason == "VolumeMultiAttach" || c.reason == "VolumeMount") && ownerKind == "Deployment" {
 			// The diagnosis rechecks the holder in the cache, so an old event
 			// only explains the mount timeout while that replica still exists.
@@ -2039,6 +2045,13 @@ func detectPostBindProblems(cache *ResourceCache, namespace string, now time.Tim
 			OwnerGroup:        ownerGroup,
 			OwnerKind:         ownerKind,
 			OwnerName:         ownerName,
+		}
+		// Every row carries its form without Nodes: a workload's rows fold into
+		// one that takes any member's reads but only its representative's form.
+		detection.Degraded = &issuesapi.DegradedFinding{Message: detection.Message, Cause: cause, Action: action, KeepSubjectOnset: true}
+		if fromNode {
+			detection.RequiredReads = listNodesRead
+			detection.Degraded.Cause, detection.Degraded.Action = "", ""
 		}
 		setDetectionOnset(&detection, now, onset)
 		problems = append(problems, detection)
@@ -2320,23 +2333,23 @@ func rollingUpdateMultiAttachCause(cache *ResourceCache, d *appsv1.Deployment, c
 // because the node's machine type can't use the volume's disk type. The
 // Compute Engine error says so directly; when only backoff echoes remain,
 // the same answer is derived from the node's machine type and the disk types
-// of the pod's GCE volumes.
-func attachFailureDiagnosis(cache *ResourceCache, pod *corev1.Pod, eventMessage string) (cause, action string) {
+// of the pod's GCE volumes, and fromNode is true.
+func attachFailureDiagnosis(cache *ResourceCache, pod *corev1.Pod, eventMessage string) (cause, action string, fromNode bool) {
 	if diskType, machineType, ok := gkedisk.ParseIncompatibleAttach(eventMessage); ok {
-		return gkedisk.IncompatibilityCause(diskType, machineType), gkedisk.IncompatibilityAction(diskType)
+		return gkedisk.IncompatibilityCause(diskType, machineType), gkedisk.IncompatibilityAction(diskType), false
 	}
 	if !gkedisk.IsAttachBackoffEcho(eventMessage) {
-		return "", ""
+		return "", "", false
 	}
 	machineType := nodeInstanceType(cache, pod.Spec.NodeName)
 	if !gkedisk.HyperdiskOnly(machineType) {
-		return "", ""
+		return "", "", false
 	}
 	// Only the volume the echo names; another of the pod's disks may be fine.
 	if diskType := podGCEDiskType(cache, pod, attachEventVolume(eventMessage)); gkedisk.IsPersistentDisk(diskType) {
-		return gkedisk.IncompatibilityCause(diskType, machineType), gkedisk.IncompatibilityAction(diskType)
+		return gkedisk.IncompatibilityCause(diskType, machineType), gkedisk.IncompatibilityAction(diskType), true
 	}
-	return "", ""
+	return "", "", false
 }
 
 func nodeInstanceType(cache *ResourceCache, nodeName string) string {
