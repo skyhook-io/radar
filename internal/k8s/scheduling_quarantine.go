@@ -165,7 +165,7 @@ func quarantineAction(pod *corev1.Pod, reasons []SchedulingReason, nodes []NodeF
 		})
 		if held > 0 {
 			named = quarantine
-		} else if len(ordinary) > 0 && len(rest) > 0 {
+		} else if (len(ordinary) > 0 && len(rest) > 0) || (nodesLoaded && sc.defaultOrder && hasLaterFilterReason(rest)) {
 			return unschedulableAction(rest, sc)
 		}
 	}
