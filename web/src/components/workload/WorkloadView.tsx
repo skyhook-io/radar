@@ -174,6 +174,7 @@ import {
 } from '../../contexts/CapabilitiesContext'
 import { useOpenTerminal, useOpenLogs, useOpenWorkloadLogs, useOpenNodeTerminal } from '../dock'
 import { PortForwardButton, PortForwardInlineButton } from '../portforward/PortForwardButton'
+import { showsPortForward } from '../portforward/portForwardVisibility'
 import {
   CurlButton,
   CurlPanel,
@@ -412,16 +413,14 @@ function useActionsBarProps(
   const openWorkloadLogs = useOpenWorkloadLogs()
   const openNodeTerminal = useOpenNodeTerminal()
   const nsCaps = useNamespacedCapabilities(namespace)
-  const { canViewLogs, canPortForward, workloadWritesPending } = nsCaps
+  const { canViewLogs, canPortForward, namespaceProtected, workloadWritesPending } = nsCaps
   // A write the Radar ceiling refuses stays offered; the actions bar shows it
   // disabled with the reason instead of hiding it like the user's own denial.
   const workloadWrites = offeredWorkloadWrites(nsCaps.workloadWrites, nsCaps)
   const { canExec, debugImage, unverifiedReview, debugDenial, reviewStatus } = usePodDetailAccess(pod, nsCaps)
   const queryClient = useQueryClient()
-  // Live forward when local+RBAC; otherwise (in-cluster/Cloud) still surface the
-  // copy-paste kubectl command. The button picks live vs. copy by deployment mode.
   const isLocal = useIsLocalDeployment()
-  const showPortForward = canPortForward || !isLocal
+  const showPortForward = showsPortForward(canPortForward, namespaceProtected, isLocal)
 
   const deleteMutation = useDeleteResource()
   const resourceActionAdapter = useResourceActionAdapter()
@@ -1007,12 +1006,12 @@ export function WorkloadView({
   const { features, karpenter, resources: resourcePermissions } = useCapabilitiesContext()
   const canListNodes = resourcePermissions?.nodes !== false
   const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
-  const { canPortForward, workloadWrites, workloadWritesPending } = useNamespacedCapabilities(namespace)
+  const { canPortForward, namespaceProtected, workloadWrites, workloadWritesPending } = useNamespacedCapabilities(namespace)
   // The Overview's scale control checks the same permission.
   const canScaleWorkload = !workloadWritesPending && canPatchWorkloadKind({ name: apiKind, group: effectiveGroup }, workloadWrites)
   const isLocalDeployment = useIsLocalDeployment()
-  const showServingPortForward = canPortForward || !isLocalDeployment
-  const showServingCurl = !isLocalDeployment
+  const showServingPortForward = showsPortForward(canPortForward, namespaceProtected, isLocalDeployment)
+  const showServingCurl = !isLocalDeployment && !namespaceProtected
   const [servingCurl, setServingCurl] = useState<{
     namespace: string
     serviceName: string
