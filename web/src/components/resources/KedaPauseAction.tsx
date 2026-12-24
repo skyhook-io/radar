@@ -200,18 +200,19 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
     targetRef?.group || undefined,
     { enabled: !!targetRef },
   )
-  const current = typeof workload.data?.spec?.replicas === 'number' ? workload.data.spec.replicas : undefined
   const held = getKedaPause(scaler).replicas
 
   const [chosen, setChosen] = useState<number | null>(null)
   const [holding, setHolding] = useState(slot === 'replicas')
-  const baseline = held ?? current
-  const replicas = chosen ?? baseline ?? Math.max(scaler.spec?.minReplicaCount ?? 0, 1)
   // Without a held count, start from the count running now, not a cached one.
   // It is stored, so the number shown stays the one previewed when the workload
   // changes later.
-  const counted = !workload.isFetching && !workload.isError
-  const preselected = slot === 'replicas' && held === undefined && chosen === null && counted ? current : undefined
+  const needsCount = slot === 'replicas' && held === undefined && chosen === null
+  const waitingForCount = needsCount && workload.isFetching && workload.failureCount === 0
+  const stale = waitingForCount || (slot === 'replicas' && workload.failureCount > 0)
+  const current = !stale && typeof workload.data?.spec?.replicas === 'number' ? workload.data.spec.replicas : undefined
+  const replicas = chosen ?? held ?? current ?? Math.max(scaler.spec?.minReplicaCount ?? 0, 1)
+  const preselected = needsCount ? current : undefined
   const { repreview } = session
   useEffect(() => {
     if (preselected === undefined) return
@@ -219,6 +220,7 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
     repreview({ replicas: preselected })
   }, [preselected, repreview])
   const unchanged = slot === 'replicas' && (chosen === null || chosen === held)
+  const countPrompt = held === undefined ? 'Choose a replica count' : 'Choose a different replica count'
 
   const choose = (next: number) => {
     const count = Math.min(MAX_REPLICAS, Math.max(0, next))
@@ -243,7 +245,9 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
   const acknowledged = guardKey !== '' && acknowledgedKey === guardKey
   const ownerRoute = guard?.owner ? gitOpsRouteForOwner(guard.owner) : null
 
-  const stepper = (
+  const stepper = waitingForCount ? (
+    <p className="text-theme-text-secondary">Reading the current replica count…</p>
+  ) : (
     <div className="space-y-2">
       <ReplicaStepper value={replicas} current={slot === 'replicas' ? current : undefined} disabled={session.isExecuting} onChange={choose} />
     </div>
@@ -253,7 +257,7 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
       session={session}
       adapter={adapter}
       disruptive={holding && replicas === 0}
-      incompleteReason={unchanged ? (held === undefined ? 'Choose a replica count' : 'Choose a different replica count') : undefined}
+      incompleteReason={waitingForCount ? 'Preview pending' : unchanged ? countPrompt : undefined}
       warnings={slot === 'pause' && choosesReplicas && !holding && current === 0
         ? [`${targetRef!.kind} ${targetRef!.name} has 0 replicas now. If it still has 0 when KEDA pauses it, triggers can’t start Pods until autoscaling is resumed.`]
         : undefined}
