@@ -246,6 +246,7 @@ describe('KedaPauseAction', () => {
     await open(data, 'Set replicas…')
     expect(document.querySelector('input[type="number"], [aria-label="Increase replicas"]')).toBeNull()
     expect(text()).toContain('Reading the current replica count…')
+    expect(text()).not.toContain('Choose a replica count')
     await act(async () => answer(2))
     await vi.waitFor(() => expect(buttons('Set replicas')[0].disabled).toBe(false))
     const input = document.querySelector<HTMLInputElement>('input[type="number"]')
@@ -277,11 +278,13 @@ describe('KedaPauseAction', () => {
     expect(previews()).toEqual([{}, { replicas: 6 }])
   })
 
-  it('asks for a count when the running one is unreadable', async () => {
+  it.each([undefined, 0])('asks for a count when the running one is unreadable (cached: %s)', async (cached) => {
+    if (cached !== undefined) client.setQueryData(['resource', 'deployments', 'shop', 'web', 'apps'], { resource: { spec: { replicas: cached } } })
     replicas = undefined
     await open(scaler({ [PAUSED]: 'true' }), 'Set replicas…')
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Increase replicas"]')).not.toBeNull())
     expect(client.isFetching({ queryKey: ['resource'] })).toBe(1)
+    expect(text()).not.toContain('Current:')
     expect(text()).toContain('Choose a replica count')
     expect(buttons('Set replicas')[0].disabled).toBe(true)
     expect(previews()).toEqual([])
