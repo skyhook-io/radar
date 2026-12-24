@@ -180,8 +180,8 @@ func TestDetectSchedulingProblems_BlockingTaintBesidePinnedNodePool(t *testing.T
 			if tt.wantAction != "" && p.Action != tt.wantAction {
 				t.Errorf("Action\n got  %q\n want %q", p.Action, tt.wantAction)
 			}
-			if p.Degraded == nil || p.Degraded.Cause != tt.wantDegCause {
-				t.Errorf("Degraded = %+v, want cause %q", p.Degraded, tt.wantDegCause)
+			if denied := told(p); p.Degraded == nil || denied == nil || denied.Cause != tt.wantDegCause {
+				t.Errorf("denied form = %+v, want cause %q", denied, tt.wantDegCause)
 			}
 			nodesRead := false
 			for _, r := range p.RequiredReads {

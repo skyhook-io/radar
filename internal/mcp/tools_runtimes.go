@@ -59,6 +59,7 @@ func handleGetRuntimeVersions(ctx context.Context, _ *mcp.CallToolRequest, input
 	}
 	pods, denied := runtimePods(ctx, cache, input.Namespace)
 	user, _ := resolveUserPerms(ctx)
+	canListNodes := canReadInNamespace(ctx, "", "nodes", "", "list")
 
 	inv := images.DefaultRuntimeInventory(k8s.RunsAsServer()).Inventory(ctx, images.PodSource{
 		Pods: pods,
@@ -69,7 +70,7 @@ func handleGetRuntimeVersions(ctx context.Context, _ *mcp.CallToolRequest, input
 			return "Pod", pod.Name
 		},
 		Platform: func(node string) (v1.Platform, bool) {
-			if cache.Nodes() == nil {
+			if !canListNodes || cache.Nodes() == nil {
 				return v1.Platform{}, false
 			}
 			n, err := cache.Nodes().Get(node)
