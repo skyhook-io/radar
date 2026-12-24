@@ -123,6 +123,23 @@ describe('Job suspension banner', () => {
 describe('Job retries and indexes', () => {
   const text = (data: object) => renderToStaticMarkup(<JobRenderer data={data} />).replace(/(<[^>]+>)+/g, ' | ')
 
+  it('keeps Pod counts together and shows only non-default configuration', () => {
+    const html = text({ ...job, spec: { completionMode: 'Indexed', managedBy: 'example.com/jobs', podReplacementPolicy: 'Failed' },
+      status: { active: 2, ready: 0, terminating: 1, failed: 3 } })
+    expect(html).toContain('| Pods | 2 active · 0 ready · 1 terminating · 3 failed |')
+    expect(html).toContain('| Completion Mode | Indexed |')
+    expect(html).toContain('| Pod Replacement Policy | Failed |')
+    expect(html).toContain('| Managed By | example.com/jobs |')
+  })
+
+  it.each([{}, { podReplacementPolicy: 'TerminatingOrFailed', completionMode: 'NonIndexed', managedBy: 'kubernetes.io/job-controller' },
+    { podFailurePolicy: { rules: [] }, podReplacementPolicy: 'Failed' }])('omits defaults for %j', spec => {
+    const html = text({ ...job, spec, status: { active: 2, ready: 1, terminating: 0 } })
+    expect(html).toContain('| Pods | 2 active · 1 ready |')
+    expect(html).not.toMatch(/Completion Mode|Pod Replacement Policy|Managed By/)
+    expect(text({ ...job, status: { ready: 0, terminating: 0 } })).not.toContain('| Pods |')
+  })
+
   it('reports a per-index Job without the stored overall-limit placeholder or a computed remainder', () => {
     const html = text({
       ...job,

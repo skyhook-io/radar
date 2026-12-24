@@ -1279,7 +1279,7 @@ export function ResourceRendererDispatch({
         {kind === 'nodeclaims' && <KarpenterNodeClaimRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'ec2nodeclasses' && <KarpenterEC2NodeClassRenderer data={data} />}
         {kind === 'scaledobjects' && <KedaScaledObjectRenderer data={data} onNavigate={onNavigate} />}
-        {kind === 'scaledjobs' && <KedaScaledJobRenderer data={data} />}
+        {kind === 'scaledjobs' && <KedaScaledJobRenderer data={data} onNavigate={onNavigate} />}
         {(kind === 'triggerauthentications' || kind === 'clustertriggerauthentications') && <KedaTriggerAuthRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'vulnerabilityreports' && <VulnerabilityReportRenderer data={data} />}
         {kind === 'configauditreports' && <ConfigAuditReportRenderer data={data} />}

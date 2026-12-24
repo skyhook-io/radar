@@ -1,5 +1,6 @@
 import { Globe, ArrowRight, Network, Filter } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceRefBadge, useOperationalIssuesShown } from '../../ui/drawer-components'
+import { sessionPersistenceText } from '../resource-utils-gateway'
 import { Badge } from '../../ui/Badge'
 import type { ResourceRef } from '../../../types'
 import { gatewayBackendResourceRef, gatewayParentResourceRef } from '../../../utils/gateway-references'
@@ -192,6 +193,12 @@ export function GRPCRouteRenderer({ data, onNavigate }: GRPCRouteRendererProps) 
                     })
                   )}
                 </div>
+
+                {rule.sessionPersistence && (
+                  <div className="mt-1 text-xs text-theme-text-secondary break-words">
+                    Session persistence: {sessionPersistenceText(rule.sessionPersistence)}
+                  </div>
+                )}
 
                 {/* Filters */}
                 {filters.length > 0 && (

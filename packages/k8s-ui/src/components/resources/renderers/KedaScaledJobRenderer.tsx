@@ -1,5 +1,6 @@
+import type { ResourceRef } from '../../../types'
 import { Cpu } from 'lucide-react'
-import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOperationalIssuesShown } from '../../ui/drawer-components'
+import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
 import {
   getScaledJobStatus,
   getScaledJobTarget,
@@ -11,9 +12,10 @@ import { KedaPauseNotice } from './KedaPauseNotice'
 
 interface KedaScaledJobRendererProps {
   data: any
+  onNavigate?: (ref: ResourceRef) => void
 }
 
-export function KedaScaledJobRenderer({ data }: KedaScaledJobRendererProps) {
+export function KedaScaledJobRenderer({ data, onNavigate }: KedaScaledJobRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
   const conditions = status.conditions || []
@@ -66,15 +68,22 @@ export function KedaScaledJobRenderer({ data }: KedaScaledJobRendererProps) {
           <div className="space-y-2">
             {triggers.map((trigger, i) => (
               <div key={i} className="card-inner">
-                <div className="flex items-center gap-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="text-theme-text-primary font-medium">{trigger.type}</span>
                   {trigger.name && (
                     <span className="text-theme-text-tertiary">({trigger.name})</span>
                   )}
-                  {trigger.authenticationRef && (
-                    <span className="badge-sm bg-theme-hover text-theme-text-secondary">
-                      auth: {trigger.authenticationRef.name}
-                    </span>
+                  {trigger.metricType && <span className="text-theme-text-secondary">{trigger.metricType}</span>}
+                  {trigger.authenticationRef?.name && (
+                    <ResourceLink
+                      name={trigger.authenticationRef.name}
+                      kind={trigger.authenticationRef.kind || 'TriggerAuthentication'}
+                      group="keda.sh"
+                      namespace={trigger.authenticationRef.kind === 'ClusterTriggerAuthentication' ? '' : data.metadata?.namespace}
+                      label={`auth: ${trigger.authenticationRef.name}`}
+                      className="badge-sm bg-theme-hover break-all"
+                      onNavigate={onNavigate}
+                    />
                   )}
                 </div>
                 {trigger.metadata && Object.keys(trigger.metadata).length > 0 && (

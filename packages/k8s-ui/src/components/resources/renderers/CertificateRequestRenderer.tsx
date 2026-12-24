@@ -40,7 +40,9 @@ export function CertificateRequestRenderer({ data }: CertificateRequestRendererP
         />
       )}
 
-      {isDenied && (
+      {/* The Certificate's Issue carries the denial's reason. A request without a
+          Certificate gets an Issue only for Ready, whose message can leave it out. */}
+      {isDenied && !(operationalIssuesShown && ownerCertificate) && (
         <AlertBanner
           variant="error"
           title="Certificate request was denied"
