@@ -488,7 +488,7 @@ function PodLogsViewer({
     // they don't duplicate lines already in the buffer (the snapshot on the
     // manual path, or an earlier stream on restart).
     clear()
-    startLiveRangeCap(streamSinceSeconds !== undefined ? POD_MAX_TAIL_LINES : null)
+    startLiveRangeCap(streamSinceSeconds !== undefined)
     bufferSelectionRef.current = { key: streamSelectionKey, previous: false }
     startStreaming(
       () => createStream({ container: selectedContainer, tailLines: streamTailLines, sinceSeconds: streamSinceSeconds }),

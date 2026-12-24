@@ -498,7 +498,7 @@ it('shows the buffer-size notice instead of the per-container notice when a time
   }
 })
 
-it('shows the overflow note for live line counts above 10,000 even when only the evicted Pod is selected, and none below', async () => {
+it('shows the overflow note for live line counts above 10,000 even when only one Pod is selected, and none below', async () => {
   vi.stubGlobal('EventSource', FakeEventSource)
   vi.useFakeTimers()
   try {
@@ -522,7 +522,7 @@ it('shows the overflow note for live line counts above 10,000 even when only the
     expect(host.textContent).not.toContain(bufferNote)
     expect(host.textContent).not.toContain('Older lines may be missing')
 
-    // Line count above the limit (1,000 x 11 = 11,000): web-0 is evicted from the 10,000-line buffer.
+    // Line count above the limit (1,000 x 11 = 11,000): every Pod loses its oldest lines.
     await act(async () => pickRange(host, '1000'))
     await act(async () => FakeEventSource.last?.emit('connected', { pods }))
     await act(async () => {
@@ -535,7 +535,7 @@ it('shows the overflow note for live line counts above 10,000 even when only the
     expect(host.textContent).toContain(bufferNote)
     expect(host.textContent).not.toContain('Older lines may be missing')
 
-    // Selecting only the evicted Pod (web-0) still keeps the overflow note visible.
+    // Selecting only one Pod still keeps the overflow note visible.
     await act(async () => findButton(host, '11/11 pods').click())
     await act(async () => findButton(host, 'Deselect all').click())
     await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
@@ -641,46 +641,34 @@ it('drops the note of the earlier container when the newly picked container fail
   vi.restoreAllMocks()
 })
 
-it('shares a large live load between the containers that log, so no Pod loses all its lines', async () => {
+it('keeps a share of every Pod when the lines of many Pods exceed the buffer, live and stopped', async () => {
   vi.stubGlobal('EventSource', FakeEventSource)
-  const mount = async (podCount: number) => {
-    const pods = Array.from({ length: podCount }, (_, i) => ({ name: `web-${i}`, containers: ['app', 'quiet-proxy'], ready: true }))
-    const requests: WorkloadLogsFetchParams[] = []
-    const createStream = (params: WorkloadLogsFetchParams) => { requests.push(params); return new EventSource('/stream') }
-    const host = document.createElement('div'); const root = createRoot(host)
-    const fetchAll = async () => ({ pods: [], logs: [] })
-    const replay = async (lines: number) => act(async () => {
-      FakeEventSource.last?.emit('connected', { pods })
-      for (let i = 0; i < lines; i++) {
-        for (const p of pods) FakeEventSource.last?.emit('log', { pod: p.name, container: 'app', timestamp: '2026-10-20T10:00:00Z', content: `line ${i}` })
-      }
-    })
-    await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={fetchAll} createStream={createStream} autoStream />))
-    await replay(1)
-    return { host, root, requests, replay }
-  }
+  const pods = Array.from({ length: 16 }, (_, i) => ({ name: `web-${i}`, containers: ['app'], ready: true }))
+  const at = (seconds: number) => new Date(Date.UTC(2026, 9, 20, 10, 0, seconds)).toISOString()
+  const quiet = Array.from({ length: 10 }, (_, i) => ({ pod: 'web-0', container: 'app', timestamp: at(i), content: `quiet ${i}` }))
+  const busy = pods.slice(1).flatMap(p => Array.from({ length: 1000 }, (_, i) => ({ pod: p.name, container: 'app', timestamp: at(60 + i), content: `busy ${i}` })))
+  const host = document.createElement('div'); const root = createRoot(host)
+  await act(async () => root.render(<WorkloadLogsViewer name="web" fetchAll={async () => ({ pods, logs: [...quiet, ...busy] })} createStream={() => new EventSource('/stream')} autoStream />))
 
-  const large = await mount(16)
-  expect(large.requests.at(-1)).toMatchObject({ tailLines: 100 })
-  await act(async () => pickRange(large.host, '1000'))
-  expect(large.requests.at(-1)).toMatchObject({ tailLines: 560 })
-  await large.replay(559)
-  expect(large.host.textContent).not.toContain('may be missing')
-  await act(async () => pickRange(large.host, 'since:3600'))
-  expect(large.requests.at(-1)).toMatchObject({ tailLines: 560, sinceSeconds: 3600 })
-  await large.replay(560)
-  expect(large.host.textContent).toContain('Radar keeps up to 10,000 lines, so it loaded up to 560 per container. Older lines may be missing.')
-  await act(async () => pickRange(large.host, '500'))
-  expect(large.requests.at(-1)).toMatchObject({ tailLines: 500 })
-  await large.replay(500)
-  expect(large.host.textContent).not.toContain('may be missing')
-  await act(async () => large.root.unmount())
+  // The first Pod answers the new range in full before any other Pod does.
+  await act(async () => pickRange(host, 'since:3600'))
+  await act(async () => FakeEventSource.last?.emit('connected', { pods }))
+  await act(async () => {
+    for (const p of pods) for (let i = 0; i < 1000; i++) FakeEventSource.last?.emit('log', { pod: p.name, container: 'app', timestamp: at(i), content: `line ${i}` })
+  })
+  expect(host.textContent).toContain('Radar keeps up to 10,000 lines. Some of the requested lines may be missing.')
+  expect(host.textContent).toContain('OTHER 10000')
+  await act(async () => findButton(host, '16/16 pods').click())
+  await act(async () => findButton(host, 'Deselect all').click())
+  await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click())
+  expect(host.textContent).toContain('1/16 pods')
+  expect(host.textContent).toContain('OTHER 625')
 
-  // Containers that never logged don't shrink the load.
-  const small = await mount(8)
-  await act(async () => pickRange(small.host, 'since:3600'))
-  expect(small.requests.at(-1)).toMatchObject({ tailLines: 1000, sinceSeconds: 3600 })
-  await act(async () => small.root.unmount())
+  await act(async () => findButton(host, 'Stop').click())
+  await act(async () => pickRange(host, 'since:1800'))
+  expect(host.textContent).toContain('OTHER 10')
+  expect(host.textContent).not.toContain('OTHER 100')
+  await act(async () => root.unmount())
 })
 
 it('opens on Stream, not Stop, when the host does not stream by default', () => {

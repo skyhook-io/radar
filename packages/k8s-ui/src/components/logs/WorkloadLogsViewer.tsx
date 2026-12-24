@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } fro
 import { Filter, ChevronDown, AlertTriangle } from 'lucide-react'
 import { parseLogRange } from '../../utils/log-format'
 import { triggerDownload } from '../../utils/download'
-import { MAX_BUFFER_SIZE, useLogBuffer } from './useLogBuffer'
+import { useLogBuffer } from './useLogBuffer'
 import { useLogStream } from './useLogStream'
 import { ContainerSelect, LogRangeSelect } from './LogToolbarSelects'
 import { useTimeRangeCap } from './useTimeRangeCap'
@@ -84,8 +84,6 @@ export interface WorkloadLogsViewerProps {
 
 const WORKLOAD_LINE_OPTIONS = [50, 100, 500, 1000]
 const WORKLOAD_MAX_TAIL_LINES = Math.max(...WORKLOAD_LINE_OPTIONS)
-// Leaves room in the buffer for the lines written while a live view loads.
-const LIVE_LOAD_LINES = MAX_BUFFER_SIZE * 0.9
 
 export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownload, forceDark, defaultDark, autoStream = false, initialPods, initialContainer, allowAllContainers = true, emptySourceState, emptySourceAction, disableSourceControlsWithoutSource = false, disableRangeSelect = false }: WorkloadLogsViewerProps) {
   const initialPodsRef = useRef(initialPods)
@@ -103,11 +101,8 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
   const [outputKeys, setOutputKeys] = useState<ReadonlySet<string>>(() => new Set())
   // Follows each Pod event as it arrives, ahead of the batched pods state.
   const podsRef = useRef<WorkloadPodInfo[]>([])
-  // Every container that logged so far, whatever the range, to share a large live load between them.
-  const loggedContainersRef = useRef(new Set<string>())
   const recordOutput = useCallback((pod: string, container: string) => {
     const key = podContainerKey(pod, container)
-    loggedContainersRef.current.add(key)
     setOutputKeys(prev => (prev.has(key) ? prev : new Set(prev).add(key)))
   }, [])
   const fetchController = useRef<AbortController | null>(null)
@@ -184,9 +179,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
       const indexByPod = new Map<string, number>()
       resultPods.forEach((pod, i) => indexByPod.set(pod.name, i))
 
-      const withOutput = new Set(resultLogs.map(log => podContainerKey(log.pod, log.container)))
-      withOutput.forEach(key => loggedContainersRef.current.add(key))
-      setOutputKeys(withOutput)
+      setOutputKeys(new Set(resultLogs.map(log => podContainerKey(log.pod, log.container))))
       checkSnapshotRangeCap(!disableRangeSelect && sinceSeconds !== undefined, resultLogs)
       set(resultLogs.map(log => ({
         containerRole: containerRole(resultPods, log.pod, log.container),
@@ -228,14 +221,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
 
   const openStream = useCallback((range: string) => {
     if (!createStream) return
-    const { tailLines: requestedLines = WORKLOAD_MAX_TAIL_LINES, sinceSeconds: streamSinceSeconds } = parseLogRange(range, WORKLOAD_MAX_TAIL_LINES)
-    // Containers replay side by side, so asking for more than the buffer holds
-    // would evict all the lines of whichever container answers first.
-    const containers = podsRef.current.flatMap(pod => pod.containers
-      .filter(name => !selectedContainer || name === selectedContainer)
-      .map(name => podContainerKey(pod.name, name)))
-    const sources = containers.filter(key => loggedContainersRef.current.has(key)).length || containers.length || 1
-    const streamTailLines = Math.min(requestedLines, Math.max(10, Math.floor(LIVE_LOAD_LINES / sources / 10) * 10))
+    const { tailLines: streamTailLines, sinceSeconds: streamSinceSeconds } = parseLogRange(range, WORKLOAD_MAX_TAIL_LINES)
     // The stream replays the last N lines per pod (TailLines + Follow); clear
     // first so they don't duplicate lines already in the buffer (the snapshot on
     // the manual path, or an earlier stream on restart).
@@ -245,7 +231,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
     setCapturedAt('')
     setFetchError(null)
     clear()
-    startLiveRangeCap(streamSinceSeconds !== undefined || streamTailLines < requestedLines ? streamTailLines : null)
+    startLiveRangeCap(!disableRangeSelect && streamSinceSeconds !== undefined)
     startStreaming(
       () => createStream({ container: selectedContainer || undefined, tailLines: streamTailLines, sinceSeconds: streamSinceSeconds }),
       {
@@ -343,7 +329,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
       },
       'Workload log stream connection failed',
     )
-  }, [createStream, startStreaming, selectedContainer, append, clear, recordOutput, startLiveRangeCap, recordRangeCapLine, forgetRangeCapPod, syncPodSelection])
+  }, [createStream, startStreaming, selectedContainer, append, clear, recordOutput, disableRangeSelect, startLiveRangeCap, recordRangeCapLine, forgetRangeCapPod, syncPodSelection])
 
   const openStreamRef = useRef(openStream)
   openStreamRef.current = openStream
@@ -511,7 +497,7 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
         value={logRange}
         onChange={handleRangeChange}
         lineOptions={WORKLOAD_LINE_OPTIONS}
-        tooltip="How many logs to load per pod — by line count or time range"
+        tooltip="How many logs to load per container — by line count or time range"
         isDark={isDark}
         disabled={sourceUnavailable || disableRangeSelect}
         disabledReason={sourceUnavailable ? 'No log source is available yet' : disableRangeSelect ? 'The log range selector does not apply to this view' : undefined}

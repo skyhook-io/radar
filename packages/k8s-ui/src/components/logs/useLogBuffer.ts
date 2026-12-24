@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useCallback, useMemo } from 'react'
 import { isLogfmt } from '../../utils/log-format'
 import { detectLevel, type LevelSource, type LogLevel } from '../../utils/log-level'
 
@@ -28,6 +28,33 @@ export interface LogEntry {
 
 export const MAX_BUFFER_SIZE = 10_000
 
+type BufferedEntry = LogEntry & { source: string }
+
+/**
+ * Trims to the buffer limit by dropping the oldest lines of the sources that
+ * hold the most, so a busy container can't push out all of a quiet one's lines.
+ */
+function trimToLimit(entries: BufferedEntry[]): BufferedEntry[] {
+  if (entries.length <= MAX_BUFFER_SIZE) return entries
+  const counts = new Map<string, number>()
+  for (const { source } of entries) counts.set(source, (counts.get(source) ?? 0) + 1)
+  let room = MAX_BUFFER_SIZE
+  let sourcesLeft = counts.size
+  let share = 0
+  for (const count of [...counts.values()].sort((a, b) => a - b)) {
+    share = Math.floor(room / sourcesLeft)
+    if (count > share) break
+    room -= count
+    sourcesLeft--
+  }
+  return entries.filter(({ source }) => {
+    const count = counts.get(source)!
+    if (count <= share) return true
+    counts.set(source, count - 1)
+    return false
+  })
+}
+
 function isJsonContent(content: string): boolean {
   const trimmed = content.trimStart()
   return trimmed[0] === '{' && trimmed[trimmed.length - 1] === '}'
@@ -50,17 +77,18 @@ interface UseLogBufferReturn {
 }
 
 export function useLogBuffer(): UseLogBufferReturn {
-  const [buffer, setBuffer] = useState<{ latest: LogEntry[]; reading: LogEntry[] | null }>({ latest: [], reading: null })
+  const [buffer, setBuffer] = useState<{ latest: BufferedEntry[]; reading: BufferedEntry[] | null }>({ latest: [], reading: null })
   const idCounter = useRef(0)
   const pendingRef = useRef<RawLogEntry[]>([])
   const rafRef = useRef<number | null>(null)
 
-  const enrichEntry = useCallback((raw: RawLogEntry): LogEntry => {
+  const enrichEntry = useCallback((raw: RawLogEntry): BufferedEntry => {
     const isJ = isJsonContent(raw.content)
     const detected = detectLevel(raw.content)
     return {
       ...raw,
       id: idCounter.current++,
+      source: `${raw.pod ?? ''}/${raw.container}`,
       level: detected.level,
       levelSource: detected.source,
       isJson: isJ,
@@ -77,7 +105,7 @@ export function useLogBuffer(): UseLogBufferReturn {
 
     setBuffer(prev => {
       const combined = [...prev.latest, ...enriched]
-      const latest = combined.length > MAX_BUFFER_SIZE ? combined.slice(-MAX_BUFFER_SIZE) : combined
+      const latest = trimToLimit(combined)
       // Keep appending while the reader's window fits. Once eviction begins,
       // retain that window rather than replacing the lines being read.
       const reading = prev.reading === null ? null
@@ -111,12 +139,7 @@ export function useLogBuffer(): UseLogBufferReturn {
     }
     pendingRef.current = []
 
-    const enriched = rawEntries.map(enrichEntry)
-    if (enriched.length > MAX_BUFFER_SIZE) {
-      setBuffer({ latest: enriched.slice(enriched.length - MAX_BUFFER_SIZE), reading: null })
-    } else {
-      setBuffer({ latest: enriched, reading: null })
-    }
+    setBuffer({ latest: trimToLimit(rawEntries.map(enrichEntry)), reading: null })
   }, [enrichEntry])
 
   const clear = useCallback(() => {
@@ -136,16 +159,14 @@ export function useLogBuffer(): UseLogBufferReturn {
   }, [])
 
   const entries = buffer.reading ?? buffer.latest
-  const pendingLineCount = (buffer.latest.at(-1)?.id ?? -1) - (entries.at(-1)?.id ?? -1)
   const readingLastId = entries.at(-1)?.id ?? -1
-  const latestFirstId = buffer.latest[0]?.id ?? 0
-  const overlap = Math.max(0, readingLastId - latestFirstId + 1)
-  const retainedLineCount = buffer.reading === null ? buffer.latest.length : entries.length + buffer.latest.length - overlap
-  const missingLineCount = buffer.reading === null ? 0 : Math.max(0, latestFirstId - readingLastId - 1)
-  const getRetainedEntries = useCallback(() => {
-    if (buffer.reading === null || buffer.reading === buffer.latest) return buffer.latest
-    const lastId = buffer.reading.at(-1)?.id ?? -1
-    return [...buffer.reading, ...buffer.latest.filter(entry => entry.id > lastId)]
-  }, [buffer])
+  const pendingLineCount = (buffer.latest.at(-1)?.id ?? -1) - readingLastId
+  const newerEntries = useMemo(
+    () => entries === buffer.latest ? [] : buffer.latest.filter(entry => entry.id > readingLastId),
+    [entries, buffer.latest, readingLastId],
+  )
+  const retainedLineCount = entries.length + newerEntries.length
+  const missingLineCount = pendingLineCount - newerEntries.length
+  const getRetainedEntries = useCallback(() => newerEntries.length === 0 ? entries : [...entries, ...newerEntries], [entries, newerEntries])
   return { entries, retainedLineCount, missingLineCount, getRetainedEntries, isFollowing: buffer.reading === null, pendingLineCount, setFollowing, append, appendBatch, set, clear }
 }
