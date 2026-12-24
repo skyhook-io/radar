@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"helm.sh/helm/v3/pkg/releaseutil"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -160,7 +161,7 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 	patch, err := selfUpgradeApplyPatch(r.Context(), ns, releaseName, deployment, targetImage)
 	if err != nil {
 		log.Printf("[self-upgrade] failed to build apply patch: ns=%s deploy=%s tag=%s err=%v", ns, deployment, logsafe.Sanitize(tag), err)
-		s.writeError(w, http.StatusServiceUnavailable, "helm release manifest not available")
+		s.writeError(w, http.StatusServiceUnavailable, selfUpgradeReleaseReadMessage(err))
 		return
 	}
 
@@ -216,6 +217,23 @@ func selfUpgradeImage(containers []corev1.Container, tag string) (string, error)
 		return repository + ":" + tag, nil
 	}
 	return "", errors.New("Radar container not found")
+}
+
+// selfUpgradeReleaseReadMessage explains a failure to build the apply body
+// from Radar's Helm release. Radar Cloud shows this text to the owner who
+// clicked Upgrade and cuts it at 200 characters, so each stays shorter.
+func selfUpgradeReleaseReadMessage(err error) string {
+	switch {
+	case errors.Is(err, driver.ErrReleaseNotFound):
+		// Argo CD and helm template install the chart without a Helm release.
+		return "Radar can't upgrade itself because it can't find its Helm release, which happens when it was installed with Argo CD or helm template. " +
+			"Change the chart version where you manage Radar instead."
+	case apierrors.IsForbidden(err):
+		return "Radar can't upgrade itself because it isn't allowed to read its Helm release, a Secret in its own namespace. " +
+			"Use helm upgrade, or let Radar's ServiceAccount get and list Secrets there."
+	default:
+		return "Radar can't upgrade itself, because it couldn't use the Helm release it was installed from. Upgrade Radar with helm upgrade."
+	}
 }
 
 func selfUpgradeApplyPatch(ctx context.Context, namespace, releaseName, deployment, image string) ([]byte, error) {

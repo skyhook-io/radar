@@ -2,12 +2,25 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"helm.sh/helm/v3/pkg/action"
+	kubefake "helm.sh/helm/v3/pkg/kube/fake"
+	"helm.sh/helm/v3/pkg/storage"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -306,5 +319,57 @@ func TestSelfUpgradeRefusedWhenDisabled(t *testing.T) {
 	want := "Self-upgrade is turned off on this cluster (disableSelfUpgrade). Upgrade Radar with Helm."
 	if body["error_code"] != selfUpgradeDisabledCode || body["error"] != want {
 		t.Fatalf("body = %v, want %s with %q", body, selfUpgradeDisabledCode, want)
+	}
+}
+
+// readRadarReleaseVia reads a Helm release through Helm's own Secrets
+// storage, wrapped the way helm.GetManifest and selfUpgradeApplyPatch wrap it,
+// so the tests exercise the real error chain rather than a hand-built error.
+func readRadarReleaseVia(t *testing.T, clientset *k8sfake.Clientset) error {
+	t.Helper()
+	cfg := &action.Configuration{
+		Releases:   storage.Init(driver.NewSecrets(clientset.CoreV1().Secrets("radar"))),
+		KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard},
+		Log:        func(string, ...interface{}) {},
+	}
+	_, err := action.NewGet(cfg).Run("radar")
+	if err == nil {
+		t.Fatal("reading the release succeeded, want an error")
+	}
+	return fmt.Errorf("get release manifest: %w", fmt.Errorf("failed to get helm release manifest: %w", err))
+}
+
+// An Argo CD or helm template install has no Helm release Secret.
+func TestSelfUpgradeReleaseReadMessageNoRelease(t *testing.T) {
+	err := readRadarReleaseVia(t, k8sfake.NewSimpleClientset())
+
+	msg := selfUpgradeReleaseReadMessage(err)
+	if n := utf8.RuneCountInString(msg); n > 200 {
+		t.Errorf("message is %d characters; Radar Cloud cuts it at 200", n)
+	}
+	for _, want := range []string{"can't find its Helm release", "Argo CD or helm template", "Change the chart version"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message = %q, want it to contain %q", msg, want)
+		}
+	}
+}
+
+// Radar's ServiceAccount may not read its own release Secret, for example
+// under rbac.secretAccess=manual without a grant.
+func TestSelfUpgradeReleaseReadMessageForbidden(t *testing.T) {
+	clientset := k8sfake.NewSimpleClientset()
+	clientset.PrependReactor("list", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New("RBAC: access denied"))
+	})
+	err := readRadarReleaseVia(t, clientset)
+
+	msg := selfUpgradeReleaseReadMessage(err)
+	if n := utf8.RuneCountInString(msg); n > 200 {
+		t.Errorf("message is %d characters; Radar Cloud cuts it at 200", n)
+	}
+	for _, want := range []string{"isn't allowed to read its Helm release", "helm upgrade", "get and list Secrets"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message = %q, want it to contain %q", msg, want)
+		}
 	}
 }
