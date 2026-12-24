@@ -1096,6 +1096,26 @@ The Helm chart enables read-only access to ClusterProfiles, Profiles, ClusterSum
 SveltosClusters, Sets and ClusterSets by default (`rbac.crdGroups.sveltos`). Browse them
 in Resources. Profiles and summaries can include inline Helm values.
 
+- **ClusterProfile and Profile** show the sources, sync mode, reconciliation state
+  and last recorded matches. A missing match list is not a count. A profile
+  paused before its first evaluation has no recorded targets.
+- **ClusterSummary** shows what one cluster received. Follow the profile and
+  cluster references, inspect failures by feature, see who manages a conflicting
+  Helm release and read dependency messages. Pending changes appear only while
+  reconciliation is paused. A dry run
+  previews changes. Real errors during a preview still appear as failures.
+  A pause appears alongside recorded failures. The list and details mark each
+  configured feature missing from status as **Not reported**.
+- **SveltosCluster** shows readiness, connection failures, Kubernetes version,
+  push or pull mode, pause state and the kubeconfig Secret reference.
+- **Set and ClusterSet** show the selector and the members Sveltos selected.
+
+The profile and summary tables use the last values on each row. For profiles,
+summaries and cluster registrations, the individual resource response adds
+optional `sveltos` facts computed from that object alone. References and release
+holders reflect what Sveltos recorded. Opening a link reads the target with
+the viewer's own permissions. Sets use their own spec and status directly.
+
 With authentication enabled, ClusterReports, ClusterConfigurations, ConfigurationBundles,
 HealthCheckReports and EventReports require permission on the specific kind because
 they can contain Secret data or objects from other namespaces.

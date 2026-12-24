@@ -66,6 +66,7 @@ import { getVolcanoJobStatus as _getVolcanoJobStatus, getVolcanoQueueStatus as _
 import { getKaiQueueStatus as _getKaiQueueStatus, getKaiPodGroupStatus as _getKaiPodGroupStatus } from './resource-utils-kai'
 import { getKaitoWorkspaceStatus as _getKaitoWorkspaceStatus, getRAGEngineStatus as _getRAGEngineStatus } from './resource-utils-kaito'
 import { getKagentColumnValue } from './resource-utils-kagent'
+import { getSveltosColumnValue } from './resource-utils-sveltos'
 import { getAgentRuntimeColumnValue, getSandboxClaimStatus as _getSandboxClaimStatus, getSandboxStatus as _getSandboxStatus, getSandboxWarmPoolStatus as _getSandboxWarmPoolStatus, getWorkerPoolStatus as _getWorkerPoolStatus } from './resource-utils-agent-runtimes'
 import { getNIMServiceStatus as _getNIMServiceStatus, getNIMCacheStatus as _getNIMCacheStatus, getNIMPipelineStatus as _getNIMPipelineStatus } from './resource-utils-nim'
 import { getAMDDeviceConfigStatus as _getAMDDeviceConfigStatus } from './resource-utils-amd-gpu'
@@ -2497,6 +2498,8 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
   if (k3sValue !== undefined) return k3sValue
   const agentRuntimeValue = getAgentRuntimeColumnValue(resource, column)
   if (agentRuntimeValue !== undefined) return agentRuntimeValue
+  const sveltosValue = getSveltosColumnValue(resource, column)
+  if (sveltosValue !== undefined) return sveltosValue === '-' ? '' : sveltosValue
   const kagentValue = getKagentColumnValue(resource, column)
   if (kagentValue !== undefined) return String(kagentValue)
   const planValue = getUpgradePlanColumnValue(resource, column)
