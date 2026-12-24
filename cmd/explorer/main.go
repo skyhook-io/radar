@@ -980,9 +980,10 @@ func (h *headerFromEnvFlag) Set(raw string) error {
 // image-only self-upgrade, and identity env vars ship unconditionally.
 // With --disable-self-upgrade it is off whatever RBAC allows, and with
 // --secret-access=none the upgrade can't read the Helm release manifest out of
-// its storage Secrets; either way it is unavailable without probing.
+// its storage Secrets. Skip the probes too when no upgrade can be offered
+// from this build.
 func canSelfUpgrade(ctx context.Context, client kubernetes.Interface, namespace, deploymentName string) bool {
-	if k8s.ForceDisableSelfUpgrade || k8s.ForceDisableSecretCollection {
+	if k8s.ForceDisableSelfUpgrade || k8s.ForceDisableSecretCollection || !versionpkg.CanSelfUpgradeFrom(versionpkg.Current) {
 		return false
 	}
 	if namespace == "" || deploymentName == "" {
