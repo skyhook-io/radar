@@ -289,6 +289,15 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'priorityclasses:description': text(r => r.description),
 
   // fit
+  'sveltosclusterprofiles:sveltosSyncMode': text(r => getCellFilterValue(r, 'sveltosSyncMode', 'sveltosclusterprofiles')),
+  'sveltosclusterprofiles:sveltosClusters': text(r => getCellFilterValue(r, 'sveltosClusters', 'sveltosclusterprofiles')),
+  'sveltosclusterprofiles:sveltosReconciliation': text(r => getCellFilterValue(r, 'sveltosReconciliation', 'sveltosclusterprofiles')),
+  'sveltosprofiles:sveltosSyncMode': text(r => getCellFilterValue(r, 'sveltosSyncMode', 'sveltosprofiles')),
+  'sveltosprofiles:sveltosClusters': text(r => getCellFilterValue(r, 'sveltosClusters', 'sveltosprofiles')),
+  'sveltosprofiles:sveltosReconciliation': text(r => getCellFilterValue(r, 'sveltosReconciliation', 'sveltosprofiles')),
+  'sveltosclustersummaries:sveltosProfile': text(r => getCellFilterValue(r, 'sveltosProfile', 'sveltosclustersummaries')),
+  'sveltosclustersummaries:sveltosCluster': text(r => getCellFilterValue(r, 'sveltosCluster', 'sveltosclustersummaries')),
+  'sveltosclustersummaries:sveltosFeatures': badge(r => getCellFilterValue(r, 'sveltosFeatures', 'sveltosclustersummaries')),
   'services:type': badge(r => getServiceStatus(r).text),
   // An audit finding replaces the badge with "No endpoints", as the cell does.
   'services:endpoints': (r, measure, limit, ctx) => {
