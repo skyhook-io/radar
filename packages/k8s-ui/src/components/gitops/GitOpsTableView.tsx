@@ -671,7 +671,7 @@ export function GitOpsTableView({
       active: outOfSyncActive,
       onClick: () => filters.setSet('sync', outOfSyncActive ? [] : ['OutOfSync']),
     },
-    ...(hasHealthRows || (applicationsLoading && hasClustersMode)
+    ...(hasHealthRows || applicationsLoading
       ? [
           {
             key: 'degraded',

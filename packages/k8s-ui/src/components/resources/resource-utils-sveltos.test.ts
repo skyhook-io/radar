@@ -7,9 +7,10 @@ const pause = { annotations: { 'profile.projectsveltos.io/paused': 'true' } }
 
 describe('Sveltos list columns', () => {
   it('claims only the Sveltos group', () => {
-    for (const plural of ['clusterprofiles', 'profiles', 'clustersummaries']) {
+    for (const plural of ['clusterprofiles', 'profiles', 'clustersummaries', 'ClusterProfile', 'Profile', 'ClusterSummary']) {
       expect(hasCuratedColumns(plural, 'config.projectsveltos.io')).toBe(true)
       expect(hasCuratedColumns(plural, 'kubeflow.org')).toBe(false)
+      expect(hasCuratedColumns(plural)).toBe(false)
     }
     expect(getSveltosColumnValue({ apiVersion: 'kubeflow.org/v1' }, 'sveltosSyncMode')).toBeUndefined()
   })

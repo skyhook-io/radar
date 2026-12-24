@@ -353,6 +353,26 @@ describe('GitOpsTableView Failed and Degraded summary tiles', () => {
     }
   })
 
+  it('shows the same tiles while an Argo CD and Flux list loads as once it has loaded', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(host)
+    const renderTable = (rows: GitOpsRow[], loading: boolean) => act(async () => {
+      root.render(<GitOpsTableView rows={rows} loading={loading} counts={{}} onRowClick={() => {}} />)
+    })
+    try {
+      await renderTable([], true)
+      const loadingLabels = getHeaderTiles(host).map((t) => t.label)
+      expect(loadingLabels).toContain('Degraded')
+      await renderTable([argoHealthySynced, fluxFailed], false)
+      expect(getHeaderTiles(host).map((t) => t.label)).toEqual(loadingLabels)
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
+
   it('uses typed workloadHealth on Sveltos rows for badges, facets, distribution, sort, and plain-text tiles without changing standalone Sveltos rows', async () => {
     const sveltosUnhealthy: GitOpsRow = {
       ...sveltosDelivered,

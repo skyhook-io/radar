@@ -1478,14 +1478,14 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'expires', label: 'Expires', width: 'w-28', tooltip: 'lifecycle.shutdownTime: when the claim and its sandbox expire' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
-  clusterprofiles: [
+  sveltosclusterprofiles: [
     { key: 'name', label: 'Name' },
     { key: 'sveltosSyncMode', label: 'Sync mode', width: 'w-52' },
     { key: 'sveltosClusters', label: 'Clusters', width: 'w-28', tooltip: 'Matching clusters Sveltos last recorded. A dash means it recorded none, or has not evaluated the profile yet.' },
     { key: 'sveltosReconciliation', label: 'Reconciliation', width: 'w-40', tooltip: 'Whether Sveltos acts on this profile, or is paused' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
-  profiles: [
+  sveltosprofiles: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
     { key: 'sveltosSyncMode', label: 'Sync mode', width: 'w-52' },
@@ -1493,7 +1493,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'sveltosReconciliation', label: 'Reconciliation', width: 'w-40', tooltip: 'Whether Sveltos acts on this profile, or is paused' },
     { key: 'age', label: 'Age', width: 'w-24' },
   ],
-  clustersummaries: [
+  sveltosclustersummaries: [
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
     { key: 'sveltosProfile', label: 'Profile', width: 'w-48' },
@@ -3160,6 +3160,12 @@ const GROUP_QUALIFIED_COLUMN_KEYS: Record<string, Record<string, string>> = {
   sandboxclaims: { 'extensions.agents.x-k8s.io': 'agentsandboxclaims' },
   sandboxwarmpool: { 'extensions.agents.x-k8s.io': 'agentsandboxwarmpools' },
   sandboxwarmpools: { 'extensions.agents.x-k8s.io': 'agentsandboxwarmpools' },
+  clusterprofile: { 'config.projectsveltos.io': 'sveltosclusterprofiles' },
+  clusterprofiles: { 'config.projectsveltos.io': 'sveltosclusterprofiles' },
+  profile: { 'config.projectsveltos.io': 'sveltosprofiles' },
+  profiles: { 'config.projectsveltos.io': 'sveltosprofiles' },
+  clustersummary: { 'config.projectsveltos.io': 'sveltosclustersummaries' },
+  clustersummaries: { 'config.projectsveltos.io': 'sveltosclustersummaries' },
   agent: { 'api.kagent.dev': 'kagentagents' },
   agents: { 'api.kagent.dev': 'kagentagents' },
   modelconfig: { 'api.kagent.dev': 'kagentmodelconfigs' },
@@ -3552,9 +3558,9 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   agentsandboxes: ['agents.x-k8s.io'],
   agentsandboxclaims: ['extensions.agents.x-k8s.io'],
   agentsandboxwarmpools: ['extensions.agents.x-k8s.io'],
-  clusterprofiles: ['config.projectsveltos.io'],
-  profiles: ['config.projectsveltos.io'],
-  clustersummaries: ['config.projectsveltos.io'],
+  sveltosclusterprofiles: ['config.projectsveltos.io'],
+  sveltosprofiles: ['config.projectsveltos.io'],
+  sveltosclustersummaries: ['config.projectsveltos.io'],
   kagentagents: ['api.kagent.dev'],
   kagentmodelconfigs: ['api.kagent.dev'],
   kagentmodelproviderconfigs: ['api.kagent.dev'],
@@ -9103,9 +9109,9 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
       return <SandboxClaimCell resource={resource} column={column} />
     case 'agentsandboxwarmpools':
       return <SandboxWarmPoolCell resource={resource} column={column} />
-    case 'clusterprofiles':
-    case 'profiles':
-    case 'clustersummaries':
+    case 'sveltosclusterprofiles':
+    case 'sveltosprofiles':
+    case 'sveltosclustersummaries':
       return <SveltosCell resource={resource} column={column} />
     case 'kagentagents':
     case 'kagentmodelconfigs':
