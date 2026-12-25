@@ -36,3 +36,18 @@ func TestGroupPodsKeepsJobRunsSeparate(t *testing.T) {
 		t.Fatalf("expected Job run groups, got %#v", groups)
 	}
 }
+
+func TestPodGroupNodeHasStableMemberOrder(t *testing.T) {
+	group := &PodGroup{Pods: []*corev1.Pod{
+		{ObjectMeta: metav1.ObjectMeta{Namespace: "dev", Name: "web-b"}},
+		{ObjectMeta: metav1.ObjectMeta{Namespace: "dev", Name: "web-a"}},
+	}}
+	node := CreatePodGroupNode(group, nil)
+	pods := node.Data["pods"].([]map[string]any)
+	if pods[0]["name"] != "web-a" || pods[1]["name"] != "web-b" {
+		t.Fatalf("unstable pod order: %v", pods)
+	}
+	if group.Pods[0].Name != "web-b" {
+		t.Fatal("changed the input slice")
+	}
+}
