@@ -267,6 +267,7 @@ import { GCPManagedControlPlaneCell, GCPManagedMachinePoolCell, GCPMachineCell, 
 import { AzureManagedControlPlaneCell, AzureManagedMachinePoolCell, AzureMachineCell, AzureMachineTemplateCell, AzureManagedClusterCell } from './renderers/azure-capi-cells'
 import { CalicoInfraCell, CalicoPolicyCell } from './renderers/calico-cells'
 import { isCalicoPolicyResource, isCoreNetworkPolicyKind } from './resource-utils-calico'
+import { getSecretSource, getSecretSourceDisplayText } from './resource-utils-secret-source'
 import { useRegisterShortcut, useRegisterShortcuts, type KeyboardShortcut } from '../../hooks/useKeyboardShortcuts'
 import { ResourcesSidebar } from './ResourcesSidebar'
 import type { SelectedKindInfo, SidebarCategoryWorkspace, SidebarDisplayState } from './ResourcesSidebar'
@@ -292,7 +293,7 @@ export const SKIP_FILTER_COLUMNS = new Set([
   'issuer', 'domain', 'presented', 'listeners', 'routes', 'addresses', 'hostnames',
   'parents', 'backends', 'controller', 'description', 'externalIP', 'address',
   'conditions', 'taints', 'desired', 'upToDate', 'available', 'owner',
-  'tls', 'endpoints', 'object', 'count', 'lastSeen', 'source', 'inventory',
+  'tls', 'endpoints', 'object', 'count', 'lastSeen', 'source', 'secretSource', 'inventory',
   'lastUpdated', 'chart', 'events', 'repo',
   'generators', 'applications', 'destinations', 'sources', 'budget', 'healthy', 'allowed',
   'secrets', 'subjects', 'role', 'entrypoint', 'templates',
@@ -909,6 +910,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
     { key: 'type', label: 'Type', width: 'w-28' },
+    { key: 'secretSource', label: 'Source', width: 'w-48', sizing: 'grow', defaultVisible: false, sortable: true, dropOrder: 1, tooltip: "Controller or source named in this Secret's metadata." },
     { key: 'keys', label: 'Keys', width: 'w-20' },
     { key: 'expires', label: 'Expires', width: 'w-24', tooltip: "Days until the certificate in a TLS Secret expires. Blank for Secrets carrying no readable TLS certificate; ! means the expiry lookup itself failed." },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -3824,7 +3826,7 @@ function filterHostExtras(
 }
 
 // Columns the data can show on its own (see columnsInData).
-const DATA_SHOWN_COLUMNS = new Set(['gpu', 'cpuRequested'])
+const DATA_SHOWN_COLUMNS = new Set(['gpu', 'cpuRequested', 'secretSource'])
 
 // localStorage helpers for column settings
 const COLUMN_SETTINGS_PREFIX = 'radar-columns-'
@@ -3923,6 +3925,7 @@ const MetricsContext = React.createContext<MetricsLookup>({ pods: new Map(), nod
 // Context for deeply nested sub-components (PodCell, SecretCell) to access injected platform data
 interface ResourcesViewData {
   onNavigate?: (path: string, options?: { replace?: boolean }) => void
+  onResourceClick?: (resource: SelectedResource | null) => void
   certExpiry?: Record<string, { expired?: boolean; daysLeft: number }>
   certExpiryError?: boolean
   // Provider type per SecretStore, keyed 'ns/name' and 'name' for the
@@ -5878,11 +5881,17 @@ export function ResourcesView({
   // CPU requested does the same while requests are known: an older Radar, or a
   // user who can read no Pods, would get a column of question marks.
   const viewingNodes = selectedKind.name.toLowerCase() === 'nodes'
+  const viewingCoreSecrets = selectedKind.name.toLowerCase() === 'secrets' && !selectedKind.group
   const requestsInData = viewingNodes && !!nodePodSumCoverage && nodePodSumCoverage.certainty !== 'unknown'
+  const secretSourceInData = useMemo(() => {
+    if (!viewingCoreSecrets) return false
+    const rows = (resources as any[] | undefined) ?? []
+    return rows.some(r => getSecretSource(r) !== null)
+  }, [resources, viewingCoreSecrets])
   // Built from booleans, not rows: a new set on every refetch would re-render every row.
   const columnsInData = useMemo(
-    () => new Set([...(gpuInData ? ['gpu'] : []), ...(requestsInData ? ['cpuRequested'] : [])]),
-    [gpuInData, requestsInData],
+    () => new Set([...(gpuInData ? ['gpu'] : []), ...(requestsInData ? ['cpuRequested'] : []), ...(secretSourceInData ? ['secretSource'] : [])]),
+    [gpuInData, requestsInData, secretSourceInData],
   )
   const requestsMark = viewingNodes ? nodeRequestsMark(metricsLookup.nodeState, metricsLookup.nodes.size > 0) : undefined
   const narrowedNotice = resourceNarrowedNotice(selectedQuery?.coverage)
@@ -6294,6 +6303,8 @@ export function ResourcesView({
       }
       case 'artifacts':
         return kindLower === 'artifactgenerators' ? (getArtifactGeneratorCount(resource) ?? -1) : ''
+      case 'secretSource':
+        return kindLower === 'secrets' && !selectedKind.group ? getSecretSourceDisplayText(resource) : ''
       default:
         return ''
     }
@@ -7244,6 +7255,7 @@ export function ResourcesView({
 
   const resourcesViewDataContextValue = useMemo<ResourcesViewData>(() => ({
     onNavigate,
+    onResourceClick: compareMode || resolveRowCluster ? undefined : onResourceClick,
     certExpiry,
     certExpiryError,
     auditBadges,
@@ -7251,7 +7263,7 @@ export function ResourcesView({
     operationalIssuesIncomplete,
     onOpenLogs,
     onOpenWorkloadLogs,
-  }), [onNavigate, certExpiry, certExpiryError, auditBadges, operationalIssues, operationalIssuesIncomplete, onOpenLogs, onOpenWorkloadLogs])
+  }), [onNavigate, compareMode, resolveRowCluster, onResourceClick, certExpiry, certExpiryError, auditBadges, operationalIssues, operationalIssuesIncomplete, onOpenLogs, onOpenWorkloadLogs])
 
   const renderSidebar = (className?: string, inDrawer = false) => (
     <ResourcesSidebar
@@ -10085,7 +10097,7 @@ function ConfigMapCell({ resource, column }: { resource: any; column: string }) 
 }
 
 function SecretCell({ resource, column }: { resource: any; column: string }) {
-  const { certExpiry, certExpiryError } = useContext(ResourcesViewDataContext)
+  const { certExpiry, certExpiryError, onResourceClick } = useContext(ResourcesViewDataContext)
   switch (column) {
     case 'type': {
       const { type, color } = getSecretType(resource)
@@ -10093,6 +10105,35 @@ function SecretCell({ resource, column }: { resource: any; column: string }) {
         <span className={clsx('badge', color)}>
           {type}
         </span>
+      )
+    }
+    case 'secretSource': {
+      const source = getSecretSource(resource)
+      if (!source) {
+        return <span className="text-sm text-theme-text-tertiary">-</span>
+      }
+      const target = source.target
+      if (target && onResourceClick) {
+        return (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onResourceClick(target)
+            }}
+            onKeyDown={(e) => { if (e.key === 'Enter') e.stopPropagation() }}
+            aria-label={`Open ${source.kind} ${source.label}`}
+            className="inline-flex min-w-0 max-w-full text-left group/src-link focus-visible:outline-none focus-visible:underline"
+          >
+            <TruncatedText text={source.displayText} className="text-sm text-accent-text">
+              <span className="text-theme-text-tertiary group-hover/src-link:text-accent-text">{source.kind}/</span>
+              <span className="text-accent-text group-hover/src-link:underline">{source.label}</span>
+            </TruncatedText>
+          </button>
+        )
+      }
+      return (
+        <TruncatedText text={source.displayText} className="text-sm text-theme-text-secondary" />
       )
     }
     case 'keys': {

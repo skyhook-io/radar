@@ -45,6 +45,7 @@ import {
 import { getClusterQueueCohort, getKueueWorkloadAdmittedBy, getLocalQueueClusterQueue } from './resource-utils-kueue'
 import { getBackupExpiry } from './resource-utils-velero'
 import { getVolumeAttachmentColumnValue } from './resource-utils-volumeattachment'
+import { getSecretSourceDisplayText } from './resource-utils-secret-source'
 import { getCrossplanePauseState, isComposite, isManagedResource } from './resource-utils-crossplane'
 import { getPodGpuCount, getPodSharedGpuLabel, getNodeGpuCount, getNodeSharedGpuLabel } from '../../utils/extended-resources'
 import { getCRDColumnValue } from './resource-utils-crd'
@@ -271,6 +272,7 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'mutatingadmissionpolicybindings:policyName': text(r => r.spec?.policyName),
   'persistentvolumeclaims:volume': text(r => r.spec?.volumeName),
   'volumeattachments:volume': text(r => getVolumeAttachmentColumnValue(r, 'volume')),
+  'secrets:secretSource': text(getSecretSourceDisplayText),
   'ingresses:hosts': text(getIngressHosts),
   'ingresses:rules': text(getIngressRules),
   'hpas:target': text(getHPATarget),
