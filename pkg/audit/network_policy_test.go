@@ -69,7 +69,7 @@ func TestCheckNetworkPolicyMissing(t *testing.T) {
 	}
 	tracker := newEvalTracker()
 
-	findings := checkNetworkPolicyMissing(tracker, deployments, statefulSets, daemonSets, policies)
+	findings := checkNetworkPolicyMissing(tracker, deployments, statefulSets, daemonSets, policies, true, nil)
 	if len(findings) != 2 {
 		t.Fatalf("got %d findings: %+v, want 2", len(findings), findings)
 	}
@@ -107,6 +107,28 @@ func TestCheckNetworkPolicyMissing(t *testing.T) {
 	}
 }
 
+func TestCheckNetworkPolicyMissingSkipsUnknownNamespaces(t *testing.T) {
+	deployments := []*appsv1.Deployment{
+		npTestDeployment("known", "web", map[string]string{"app": "web"}, false),
+		npTestDeployment("unknown", "api", map[string]string{"app": "api"}, false),
+		npTestDeployment("unknown", "host", map[string]string{"app": "host"}, true),
+	}
+	tracker := newEvalTracker()
+	findings := checkNetworkPolicyMissing(tracker, deployments, nil, nil, nil, false, map[string]bool{"known": true})
+	if len(findings) != 1 || findings[0].Namespace != "known" || findings[0].Name != "web" {
+		t.Fatalf("findings = %+v, want only the workload in the authoritative namespace", findings)
+	}
+	if tracker.counts["networkPolicyMissing"]["known"] != 1 {
+		t.Fatalf("known evaluated = %d, want 1", tracker.counts["networkPolicyMissing"]["known"])
+	}
+	if tracker.counts["networkPolicyMissing"]["unknown"] != 0 {
+		t.Fatalf("unknown namespace was evaluated: %v", tracker.counts["networkPolicyMissing"])
+	}
+	if !strings.Contains(strings.Join(tracker.missingInputs, ","), "networkpolicies") {
+		t.Fatalf("missingInputs = %v, want networkpolicies", tracker.missingInputs)
+	}
+}
+
 func TestRunChecksReportsMissingNetworkPolicyInput(t *testing.T) {
 	results := RunChecks(&CheckInput{})
 	for _, input := range results.MissingInputs {
@@ -115,6 +137,32 @@ func TestRunChecksReportsMissingNetworkPolicyInput(t *testing.T) {
 		}
 	}
 	t.Fatalf("missingInputs = %v, want networkpolicies", results.MissingInputs)
+}
+
+func TestRunChecksSkipsUnauthorizedNetworkPolicyInventory(t *testing.T) {
+	input := &CheckInput{
+		Deployments:                          []*appsv1.Deployment{npTestDeployment("shop", "api", map[string]string{"app": "api"}, false)},
+		NetworkPolicies:                      []*networkingv1.NetworkPolicy{},
+		NetworkPolicyAuthoritativeNamespaces: map[string]bool{},
+	}
+	results := RunChecks(input)
+	if _, ok := results.CheckCounts["networkPolicyMissing"]; ok {
+		t.Fatal("unreadable policy inventory produced a passing or failing count")
+	}
+	for _, finding := range results.Findings {
+		if finding.CheckID == "networkPolicyMissing" {
+			t.Fatalf("unreadable policy inventory produced a finding: %+v", finding)
+		}
+	}
+	foundMissing := false
+	for _, missing := range results.MissingInputs {
+		if missing == "networkpolicies" {
+			foundMissing = true
+		}
+	}
+	if !foundMissing {
+		t.Fatalf("missingInputs = %v, want networkpolicies", results.MissingInputs)
+	}
 }
 
 func TestNetworkPolicyMissingIsRegisteredAsSecurity(t *testing.T) {

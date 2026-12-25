@@ -40,7 +40,7 @@ describe('Best practices verdict', () => {
     expect(html).not.toContain('All passing')
   })
 
-  it('links the network policy line to the missing-policy check', () => {
+  it('links to the Kubernetes NetworkPolicy audit separately from the broader coverage figure', () => {
     const html = renderToStaticMarkup(
       <ChecksCard
         onNavigate={() => {}}
@@ -58,7 +58,9 @@ describe('Best practices verdict', () => {
         })}
       />,
     )
-    expect(html).toContain('aria-label="Show workloads not selected by a NetworkPolicy"')
+    expect(html).toContain('aria-label="Show workloads not selected by a Kubernetes NetworkPolicy"')
+    expect(html).toContain('Kubernetes NetworkPolicy gaps')
+    expect(html).toContain('title="Checks only Kubernetes NetworkPolicies, not Cilium or Calico policies"')
     expect(html).toContain('2 of 5 covered')
   })
 

@@ -24,6 +24,10 @@ func auditOptions(ctx context.Context) *audit.RunOptions {
 			secrets = rest
 		}
 	}
-	scope := audit.ResolveReadScope(conn.DynamicResourceCache(), namespaces, secrets, func(group, resource, ns string) bool { return canReadInNamespace(ctx, group, resource, ns, "list") })
+	var policyCandidates []string
+	if namespaces == nil {
+		policyCandidates = mcpAllNamespaceNames(ctx)
+	}
+	scope := audit.ResolveReadScope(conn.DynamicResourceCache(), namespaces, secrets, func(group, resource, ns string) bool { return canReadInNamespace(ctx, group, resource, ns, "list") }, policyCandidates)
 	return &audit.RunOptions{Connection: conn, Scope: scope}
 }

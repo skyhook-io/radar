@@ -906,33 +906,30 @@ export function ChecksCard({ data, onNavigate, onOpenCheck }: { data: DashboardR
             </Tooltip>
           </div>
         ))}
-        {/* One line, not a card: coverage moves when someone writes policies, and only Kubernetes NetworkPolicy objects count. */}
-        {np && (np.totalWorkloads > 0 || !!np.ignoredNamespaceWorkloads || !!np.hostNetworkWorkloads) && (() => {
-          const row = (
-            <>
-              <span className="whitespace-nowrap text-theme-text-secondary">Network policy</span>
-              <Tooltip content={`${formatCount(np.coveredWorkloads)} of ${formatCount(np.totalWorkloads)} workloads are matched by an enforced network policy${np.coveredWorkloadsIfStaged !== undefined && np.coveredWorkloadsIfStaged !== np.coveredWorkloads ? `; ${formatCount(np.coveredWorkloadsIfStaged)} would be once the staged policy changes apply` : ''}.${npNotCounted(np)}`} wrapperClassName="min-w-0">
-                <span className="truncate tabular-nums text-theme-text-tertiary">
-                  {np.totalWorkloads === 0 ? 'no workloads assessed' : `${formatCompactCount(np.coveredWorkloads, 1000)} of ${formatCompactCount(np.totalWorkloads, 1000)} covered`}
-                  {/* Staged changes can take protection away; the projected figure stays visible when it differs. */}
-                  {np.coveredWorkloadsIfStaged !== undefined && np.coveredWorkloadsIfStaged !== np.coveredWorkloads && ` · ${formatCompactCount(np.coveredWorkloadsIfStaged, 1000)} after staged`}
-                </span>
-              </Tooltip>
-            </>
-          )
-          return onOpenCheck ? (
-            <button
-              type="button"
-              aria-label="Show workloads not selected by a NetworkPolicy"
-              onClick={() => onOpenCheck('networkPolicyMissing')}
-              className="-mx-1 flex w-[calc(100%+0.5rem)] justify-between gap-3 rounded-md px-1 py-0.5 text-left text-xs transition-colors hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {row}
-            </button>
-          ) : (
-            <div className="flex justify-between gap-3 text-xs">{row}</div>
-          )
-        })()}
+        {/* One line, not a card: coverage moves when someone writes policies. It includes Cilium and Calico, so the audit link below is a separate, narrower action. */}
+        {np && (np.totalWorkloads > 0 || !!np.ignoredNamespaceWorkloads || !!np.hostNetworkWorkloads) && (
+          <div className="flex justify-between gap-3 text-xs">
+            <span className="whitespace-nowrap text-theme-text-secondary">Network policy</span>
+            <Tooltip content={`${formatCount(np.coveredWorkloads)} of ${formatCount(np.totalWorkloads)} workloads are matched by an enforced network policy${np.coveredWorkloadsIfStaged !== undefined && np.coveredWorkloadsIfStaged !== np.coveredWorkloads ? `; ${formatCount(np.coveredWorkloadsIfStaged)} would be once the staged policy changes apply` : ''}.${npNotCounted(np)}`} wrapperClassName="min-w-0">
+              <span className="truncate tabular-nums text-theme-text-tertiary">
+                {np.totalWorkloads === 0 ? 'no workloads assessed' : `${formatCompactCount(np.coveredWorkloads, 1000)} of ${formatCompactCount(np.totalWorkloads, 1000)} covered`}
+                {/* Staged changes can take protection away; the projected figure stays visible when it differs. */}
+                {np.coveredWorkloadsIfStaged !== undefined && np.coveredWorkloadsIfStaged !== np.coveredWorkloads && ` · ${formatCompactCount(np.coveredWorkloadsIfStaged, 1000)} after staged`}
+              </span>
+            </Tooltip>
+          </div>
+        )}
+        {onOpenCheck && np && (
+          <button
+            type="button"
+            title="Checks only Kubernetes NetworkPolicies, not Cilium or Calico policies"
+            aria-label="Show workloads not selected by a Kubernetes NetworkPolicy"
+            onClick={() => onOpenCheck('networkPolicyMissing')}
+            className="mt-1 self-start rounded text-left text-xs font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            Kubernetes NetworkPolicy gaps
+          </button>
+        )}
       </div>
     </HomeCard>
   )
