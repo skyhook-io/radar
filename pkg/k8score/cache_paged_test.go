@@ -81,7 +81,7 @@ func TestNewPagedInformer_AssemblesAllPages(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls int32
 			fw := watch.NewFake()
-			inf := newPagedInformer(&corev1.Pod{}, pageSize,
+			inf := newPagedInformer(nil, &corev1.Pod{}, "", pageSize, true,
 				fakePagedPods(tc.total, &calls),
 				func(_ context.Context, _ metav1.ListOptions) (watch.Interface, error) { return fw, nil },
 			)

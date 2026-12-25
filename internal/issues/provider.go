@@ -803,11 +803,14 @@ func (p *CacheProvider) WatchedDynamic() []schema.GroupVersionResource {
 	return p.dynamic.GetWatchedResources()
 }
 
-func (p *CacheProvider) ListDynamic(gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, error) {
+// ListDynamicReadOnly returns the cached objects themselves: every issues
+// request scans every watched custom resource, and copying them all costs as
+// much memory as the cache. Callers must not modify them.
+func (p *CacheProvider) ListDynamicReadOnly(gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, error) {
 	if p.dynamic == nil {
 		return nil, nil
 	}
-	return p.dynamic.List(gvr, namespace)
+	return p.dynamic.ListReadOnly(gvr, namespace)
 }
 
 func (p *CacheProvider) getWatchedResource(gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, error) {
@@ -834,16 +837,17 @@ func (p *CacheProvider) DynamicNamespaceSynced(gvr schema.GroupVersionResource, 
 	return p.dynamic != nil && p.dynamic.IsNamespaceSynced(gvr, namespace)
 }
 
-// ListDynamicAllNamespaces unions the GVR's cached objects across every watched
+// ListDynamicAllNamespacesReadOnly unions the GVR's cached objects across every watched
 // scope. Safe only on the cluster-wide-intent path (the caller has already
 // confirmed no namespace filter, which the handler only leaves empty for
 // cluster-wide-authorized callers) — ListWatched does not itself apply per-user
-// RBAC, so it must not back a namespace-scoped request.
-func (p *CacheProvider) ListDynamicAllNamespaces(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
+// RBAC, so it must not back a namespace-scoped request. Like ListDynamicReadOnly, it
+// returns the cached objects themselves.
+func (p *CacheProvider) ListDynamicAllNamespacesReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
 	if p.dynamic == nil {
 		return nil, nil
 	}
-	return p.dynamic.ListWatched(gvr)
+	return p.dynamic.ListWatchedReadOnly(gvr)
 }
 
 func (p *CacheProvider) KindForGVR(gvr schema.GroupVersionResource) string {

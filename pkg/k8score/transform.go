@@ -286,6 +286,10 @@ func isHelmReleaseValueDigest(value []byte) bool {
 // ClusterReports (openreports.io), strips results[].properties, timestamp,
 // and scored, which are unused by the policy index, handlers, and UI cells.
 //
+// For Argo Workflows, keeps only the parts of status that lists read: see
+// trimWorkflowStatus. The steps it keeps are records that every transformed
+// Workflow points at, so the result must not be modified.
+//
 // Every kind this strips beyond managedFields and last-applied must be listed
 // by TransformOmitsFields, so a single-object read returns the whole object.
 //
@@ -385,6 +389,14 @@ func dropUnstructuredManagedFields(obj any, interners *unstructuredInterners, sk
 		}
 	}
 
+	var workflowStatus, workflowPods map[string]any
+	if u.GetKind() == "Workflow" && strings.HasPrefix(u.GetAPIVersion(), "argoproj.io/") {
+		if status, ok := u.Object["status"].(map[string]any); ok {
+			workflowStatus, workflowPods = trimWorkflowStatus(status)
+			u.Object["status"] = workflowStatus
+		}
+	}
+
 	if u.GetKind() == "CustomResourceDefinition" {
 		// Strip .schema from each version entry. Preserve everything
 		// else (name, served, storage, deprecated, additionalPrinterColumns).
@@ -409,7 +421,86 @@ func dropUnstructuredManagedFields(obj any, interners *unstructuredInterners, sk
 
 	interners.internObject(u.Object, !skipValues && !isSecretBearingUnstructuredKind(u.GetKind()))
 
+	// Interning writes to the maps it visits, and these are shared.
+	if workflowPods != nil {
+		workflowStatus["nodes"] = workflowPods
+	}
+
 	return u, nil
+}
+
+// workflowStatusKept are the Workflow status fields the cache keeps as they
+// are. Everything else in status is dropped: Argo adds fields between versions,
+// some with an entry per step.
+var workflowStatusKept = []string{"phase", "startedAt", "finishedAt", "progress", "message", "conditions"}
+
+// workflowSteps are the cached records of steps that have nothing to say beyond
+// their phase, one per phase. A finished Workflow can have hundreds of steps,
+// and a map of its own for each would cost more than the rest of the Workflow.
+// Every cached Workflow points at these, so they must never be written to.
+var workflowSteps = func() map[string]map[string]any {
+	steps := make(map[string]map[string]any)
+	for _, phase := range []string{"Pending", "Running", "Succeeded", "Skipped", "Failed", "Error", "Omitted"} {
+		steps[phase] = map[string]any{"type": "Pod", "phase": phase}
+	}
+	return steps
+}()
+
+// trimWorkflowStatus returns what the cache keeps of an Argo Workflow's status,
+// where Argo records every step and a copy of the templates it ran. Those are
+// most of a finished Workflow's size, and a single-object read still returns
+// them. kept has the fields lists read. pods is what is kept of nodes: each
+// Pod's type and phase, for progress and Pod counts, and for a Pod with a
+// message, what search needs to find it. The caller sets pods as kept's nodes
+// after interning.
+func trimWorkflowStatus(status map[string]any) (kept, pods map[string]any) {
+	kept = keepKeys(status, workflowStatusKept...)
+
+	if nodes, ok := status["nodes"].(map[string]any); ok {
+		pods = make(map[string]any)
+		for id, raw := range nodes {
+			node, _ := raw.(map[string]any)
+			if node["type"] != "Pod" {
+				continue
+			}
+			phase, _ := node["phase"].(string)
+			message, _ := node["message"].(string)
+			if step, ok := workflowSteps[phase]; ok && message == "" {
+				pods[id] = step
+			} else {
+				pods[id] = keepKeys(node, "type", "phase", "message", "displayName", "templateName", "hostNodeName")
+			}
+		}
+	}
+
+	// The Applications view shows the image of a Workflow run from a template.
+	if stored, ok := status["storedWorkflowTemplateSpec"].(map[string]any); ok {
+		templates, _ := stored["templates"].([]any)
+		var images []any
+		for _, raw := range templates {
+			template, _ := raw.(map[string]any)
+			container, _ := template["container"].(map[string]any)
+			if image, _ := container["image"].(string); image != "" {
+				images = append(images, map[string]any{"container": map[string]any{"image": image}})
+			}
+		}
+		if images != nil {
+			kept["storedWorkflowTemplateSpec"] = map[string]any{"templates": images}
+		}
+	}
+	return kept, pods
+}
+
+// keepKeys returns a new map with only keys of m. Deleting from m instead
+// would leave its full-size table allocated.
+func keepKeys(m map[string]any, keys ...string) map[string]any {
+	out := make(map[string]any, len(keys))
+	for _, key := range keys {
+		if v, ok := m[key]; ok {
+			out[key] = v
+		}
+	}
+	return out
 }
 
 func isTrivySBOMReport(u *unstructured.Unstructured) bool {
@@ -475,8 +566,14 @@ func TransformOmitsFields(gvr schema.GroupVersionResource) bool {
 		return true
 	case gvr.Group == "longhorn.io" && gvr.Resource == "engines":
 		return true
+	case isArgoWorkflows(gvr):
+		return true
 	}
 	return false
+}
+
+func isArgoWorkflows(gvr schema.GroupVersionResource) bool {
+	return gvr.Group == "argoproj.io" && gvr.Resource == "workflows"
 }
 
 // HideAttachmentMetadata replaces the values of a VolumeAttachment's

@@ -69,7 +69,7 @@ func detectVeleroReadingIssues(p Provider, bslGVR schema.GroupVersionResource, l
 		if sp, ok := p.(dynamicSyncProvider); ok {
 			synced = sp.DynamicNamespaceSynced(g, ns)
 		}
-		items, err := p.ListDynamic(g, ns)
+		items, err := p.ListDynamicReadOnly(g, ns)
 		return items, err == nil && synced
 	}
 

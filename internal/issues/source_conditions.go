@@ -98,7 +98,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		//    auth-filtered upstream by the handler).
 		//  - namespaced CRD with NO namespace set → the caller is cluster-wide
 		//    authorized (restricted users always have their set injected), so union
-		//    across every watched scope. A plain ListDynamic(gvr,"") would read only
+		//    across every watched scope. A plain ListDynamicReadOnly(gvr,"") would read only
 		//    a cluster-wide informer and silently miss namespace-scoped ones.
 		var items []*unstructured.Unstructured
 		uncheckedKind := issuesapi.UncheckedKind{Group: gvr.Group, Kind: kind}
@@ -106,7 +106,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		switch {
 		case clusterScoped:
 			readScope = []string{""}
-			its, err := p.ListDynamic(gvr, "")
+			its, err := p.ListDynamicReadOnly(gvr, "")
 			if err != nil {
 				log.Printf("[issues] Failed to list %s (%s): %s", logsafe.Sanitize(gvr.Resource), logsafe.Sanitize(gvr.Group), logsafe.Sanitize(err.Error()))
 				unchecked.add(issuesapi.UncheckedSourceCustomResources, issuesapi.UncheckedReasonReadFailed, uncheckedKind)
@@ -116,7 +116,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		case len(f.Namespaces) > 0:
 			readScope = f.Namespaces
 			for _, ns := range f.Namespaces {
-				its, err := p.ListDynamic(gvr, ns)
+				its, err := p.ListDynamicReadOnly(gvr, ns)
 				if err != nil {
 					log.Printf("[issues] Failed to list %s (%s) in %s: %s", logsafe.Sanitize(gvr.Resource), logsafe.Sanitize(gvr.Group), logsafe.Sanitize(ns), logsafe.Sanitize(err.Error()))
 					unchecked.add(issuesapi.UncheckedSourceCustomResources, issuesapi.UncheckedReasonReadFailed, uncheckedKind)
@@ -125,7 +125,7 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				items = append(items, its...)
 			}
 		default:
-			its, err := p.ListDynamicAllNamespaces(gvr)
+			its, err := p.ListDynamicAllNamespacesReadOnly(gvr)
 			if err != nil {
 				log.Printf("[issues] Failed to list %s (%s) across namespaces: %s", logsafe.Sanitize(gvr.Resource), logsafe.Sanitize(gvr.Group), logsafe.Sanitize(err.Error()))
 				unchecked.add(issuesapi.UncheckedSourceCustomResources, issuesapi.UncheckedReasonReadFailed, uncheckedKind)

@@ -182,13 +182,13 @@ func kagentImpactInventory(p Provider, namespaces []string, canRead func(Evidenc
 		read := map[string]bool{}
 		all := false
 		if namespaces == nil {
-			list, err := p.ListDynamicAllNamespaces(gvr)
+			list, err := p.ListDynamicAllNamespacesReadOnly(gvr)
 			if err == nil {
 				items, all = list, true
 			}
 		} else {
 			for _, ns := range namespaces {
-				list, err := p.ListDynamic(gvr, ns)
+				list, err := p.ListDynamicReadOnly(gvr, ns)
 				if err != nil {
 					continue
 				}

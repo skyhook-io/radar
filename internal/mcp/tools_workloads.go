@@ -553,7 +553,7 @@ func describeMCPWorkflowLogEmpty(ctx context.Context, cache *k8s.ResourceCache, 
 	if cache == nil {
 		return metadata
 	}
-	workflow, err := cache.GetDynamicWithGroup(ctx, "Workflow", namespace, name, "argoproj.io")
+	workflow, err := cache.GetDynamicWithGroupCached(ctx, "Workflow", namespace, name, "argoproj.io")
 	if err != nil {
 		return metadata
 	}

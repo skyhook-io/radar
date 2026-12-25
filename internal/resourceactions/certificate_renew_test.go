@@ -550,14 +550,14 @@ func (oneCertificateProvider) DetectDynamicTerminatingProblems([]string, func(st
 func (oneCertificateProvider) WatchedDynamic() []schema.GroupVersionResource {
 	return []schema.GroupVersionResource{certificateGVRForRenewTest}
 }
-func (p oneCertificateProvider) ListDynamic(gvr schema.GroupVersionResource, _ string) ([]*unstructured.Unstructured, error) {
+func (p oneCertificateProvider) ListDynamicReadOnly(gvr schema.GroupVersionResource, _ string) ([]*unstructured.Unstructured, error) {
 	if gvr != certificateGVRForRenewTest {
 		return nil, nil
 	}
 	return []*unstructured.Unstructured{p.cert}, nil
 }
-func (p oneCertificateProvider) ListDynamicAllNamespaces(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
-	return p.ListDynamic(gvr, "")
+func (p oneCertificateProvider) ListDynamicAllNamespacesReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
+	return p.ListDynamicReadOnly(gvr, "")
 }
 func (oneCertificateProvider) KindForGVR(gvr schema.GroupVersionResource) string {
 	if gvr != certificateGVRForRenewTest {

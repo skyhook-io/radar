@@ -43,7 +43,7 @@ func detectCNPGScheduleDestinationIssues(p Provider, gvr schema.GroupVersionReso
 		clusters, loaded := clustersByNamespace[ns]
 		if !loaded {
 			clusters = map[string]*unstructured.Unstructured{}
-			list, _ := p.ListDynamic(clusterGVR, ns)
+			list, _ := p.ListDynamicReadOnly(clusterGVR, ns)
 			for _, cluster := range list {
 				clusters[cluster.GetName()] = cluster
 			}

@@ -1,7 +1,11 @@
 package k8score
 
 import (
+	"encoding/json"
+	"maps"
+	"slices"
 	"testing"
+	"unsafe"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -601,6 +605,10 @@ func TestTransformOmitsFieldsCoversEveryTrimmedKind(t *testing.T) {
 			},
 		}}},
 	}
+	cases = append(cases, struct {
+		gvr schema.GroupVersionResource
+		obj *unstructured.Unstructured
+	}{schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "workflows"}, finishedWorkflow()})
 	for _, tc := range cases {
 		before := tc.obj.DeepCopy()
 		if _, err := DropUnstructuredManagedFields(tc.obj); err != nil {
@@ -782,5 +790,125 @@ func TestDropManagedFields_NodeImagesTLSKeyAndHistoricalReplicaSet(t *testing.T)
 	out, _ = DropManagedFields(rolloutRS)
 	if len(out.(*appsv1.ReplicaSet).Spec.Template.Spec.Containers[0].Args) != 1 {
 		t.Fatal("Rollout-owned ReplicaSet should not be trimmed")
+	}
+}
+
+func finishedWorkflow() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Workflow",
+		"metadata": map[string]any{"name": "build-1", "namespace": "ci"},
+		"spec":     map[string]any{"workflowTemplateRef": map[string]any{"name": "build"}},
+		"status": map[string]any{
+			"phase": "Failed", "progress": "1/2", "startedAt": "2026-01-01T00:00:00Z", "message": "child failed",
+			"nodes": map[string]any{
+				"build-1":   map[string]any{"type": "DAG", "phase": "Failed", "children": []any{"build-1-a", "build-1-b"}},
+				"build-1-a": map[string]any{"type": "Pod", "phase": "Succeeded", "displayName": "checkout", "templateName": "step", "outputs": map[string]any{"exitCode": "0"}},
+				"build-1-b": map[string]any{"type": "Pod", "phase": "Failed", "message": "exit code 1", "hostNodeName": "n1"},
+			},
+			"conditions":                  []any{map[string]any{"type": "Completed", "status": "True"}},
+			"storedTemplates":             map[string]any{"namespaced/build/step": map[string]any{"name": "step"}},
+			"taskResultsCompletionStatus": map[string]any{"build-1-a": true, "build-1-b": true},
+			"resourcesDuration":           map[string]any{"cpu": int64(3)},
+			"storedWorkflowTemplateSpec": map[string]any{
+				"entrypoint": "main",
+				"templates": []any{
+					map[string]any{"name": "main", "dag": map[string]any{"tasks": []any{}}},
+					map[string]any{"name": "step", "container": map[string]any{"image": "busybox:1.36", "args": []any{"echo hi"}}},
+				},
+			},
+		},
+	}}
+}
+
+func TestDropUnstructuredManagedFields_WorkflowKeepsWhatCacheReadersUse(t *testing.T) {
+	u := finishedWorkflow()
+	spec := u.DeepCopy().Object["spec"]
+	want := map[string]any{
+		"phase": "Failed", "progress": "1/2", "startedAt": "2026-01-01T00:00:00Z", "message": "child failed",
+		"conditions": []any{map[string]any{"type": "Completed", "status": "True"}},
+		"nodes": map[string]any{
+			"build-1-a": map[string]any{"type": "Pod", "phase": "Succeeded"},
+			"build-1-b": map[string]any{"type": "Pod", "phase": "Failed", "message": "exit code 1", "hostNodeName": "n1"},
+		},
+		"storedWorkflowTemplateSpec": map[string]any{"templates": []any{
+			map[string]any{"container": map[string]any{"image": "busybox:1.36"}},
+		}},
+	}
+	// Informers can transform an object twice.
+	for range 2 {
+		if _, err := DropUnstructuredManagedFields(u); err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Object["status"]; !equality.Semantic.DeepEqual(got, want) {
+			t.Fatalf("status = %v, want %v", got, want)
+		}
+		if !equality.Semantic.DeepEqual(u.Object["spec"], spec) {
+			t.Fatalf("spec changed: %v", u.Object["spec"])
+		}
+	}
+
+	pending := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Workflow", "metadata": map[string]any{"name": "new"},
+	}}
+	if _, err := DropUnstructuredManagedFields(pending); err != nil {
+		t.Fatal(err)
+	}
+
+	// The UI takes a stored spec, when there is one, for the spec that ran.
+	noImage := finishedWorkflow()
+	noImage.Object["status"].(map[string]any)["storedWorkflowTemplateSpec"] = map[string]any{"entrypoint": "main"}
+	if _, err := DropUnstructuredManagedFields(noImage); err != nil {
+		t.Fatal(err)
+	}
+	if stored, found := noImage.Object["status"].(map[string]any)["storedWorkflowTemplateSpec"]; found {
+		t.Fatalf("kept a stored spec with no image in it: %v", stored)
+	}
+
+	other := finishedWorkflow()
+	other.SetAPIVersion("chaos-mesh.org/v1alpha1")
+	before := other.DeepCopy()
+	if _, err := DropUnstructuredManagedFields(other); err != nil {
+		t.Fatal(err)
+	}
+	if !equality.Semantic.DeepEqual(before.Object, other.Object) {
+		t.Fatal("another group's Workflow was trimmed")
+	}
+}
+
+// Cached Workflows point at the same step records, so nothing may write to
+// them. Interning replaces a string with its table's copy, the same text at
+// another address, so only the addresses show that it wrote.
+func TestWorkflowStepRecordsAreNeverWrittenTo(t *testing.T) {
+	addresses := func() []*byte {
+		var out []*byte
+		for _, phase := range slices.Sorted(maps.Keys(workflowSteps)) {
+			for _, key := range []string{"type", "phase"} {
+				out = append(out, unsafe.StringData(workflowSteps[phase][key].(string)))
+			}
+		}
+		return out
+	}
+	before := addresses()
+	// Decoded, as from the API server: a string built in code can sit at the
+	// same address as the record's.
+	raw, err := json.Marshal(finishedWorkflow().Object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		// A table writes to a map only when it first replaces a string.
+		interners := newUnstructuredInterners()
+		for range 3 {
+			u := &unstructured.Unstructured{}
+			if err := u.UnmarshalJSON(raw); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dropUnstructuredManagedFields(u, interners, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !slices.Equal(before, addresses()) {
+		t.Error("interning wrote to the shared step records")
 	}
 }

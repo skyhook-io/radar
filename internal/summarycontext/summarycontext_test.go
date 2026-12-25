@@ -77,10 +77,10 @@ func (f *fakeIssuesProvider) WatchedDynamic() []schema.GroupVersionResource {
 	}
 	return out
 }
-func (f *fakeIssuesProvider) ListDynamic(gvr schema.GroupVersionResource, _ string) ([]*unstructured.Unstructured, error) {
+func (f *fakeIssuesProvider) ListDynamicReadOnly(gvr schema.GroupVersionResource, _ string) ([]*unstructured.Unstructured, error) {
 	return f.dynamic[gvr], nil
 }
-func (f *fakeIssuesProvider) ListDynamicAllNamespaces(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
+func (f *fakeIssuesProvider) ListDynamicAllNamespacesReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
 	return f.dynamic[gvr], nil
 }
 func (f *fakeIssuesProvider) KindForGVR(gvr schema.GroupVersionResource) string { return f.kinds[gvr] }
