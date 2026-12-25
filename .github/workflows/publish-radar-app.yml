@@ -7,7 +7,9 @@ name: Publish @skyhook-io/radar-app
 # The floor is the k8s-ui peer range in web/package.json. Any PR that imports a
 # newly added k8s-ui export must raise it in the same change — otherwise this
 # package advertises compatibility with a k8s-ui that cannot compile it, and
-# consumers fail at build time with "has no exported member".
+# consumers fail at build time with "has no exported member". Raise it to the next
+# patch after the latest k8s-ui tag: a floor above the version that ships makes
+# radar-app impossible to install.
 
 on:
   push:
