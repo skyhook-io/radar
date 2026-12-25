@@ -1368,6 +1368,7 @@ export interface HelmReleaseDetail {
   lastOperation?: HelmOperation
   operations?: HelmOperation[]
   operationInsight?: HelmOperationInsight
+  suggestedRollbackRevision?: number
   // Ownership is retained even when the controller reference is withheld.
   managedByFlux?: boolean
   managedByFluxHelmRelease?: string

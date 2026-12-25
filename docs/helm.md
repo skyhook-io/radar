@@ -86,6 +86,10 @@ Radar derives a Helm operation signal from release history and the current relea
 
 For active failed or stuck releases, Radar ranks the rendered live resources and surfaces the best resource to inspect when one is unhealthy or not ready. Workloads rank above leaf resources, but a Service or Ingress with a concrete issue can still be selected when it is the strongest signal.
 
+When an upgrade fails or stays pending for at least ten minutes, the banner offers **Roll back to revision N** to callers who can roll back from History. It opens the same confirmation. Check that a pending upgrade has stopped before rolling back. Elapsed time alone cannot tell whether Helm is still running.
+
+The release detail's optional `suggestedRollbackRevision` identifies the latest earlier revision Helm recorded as deployed or superseded for this installation, even across consecutive failures. It does not guarantee workload health. If history no longer contains a completed revision, the release has already recovered, or Radar omits the field, the shortcut stays hidden.
+
 For recovered operations, Radar suggests the revision comparison most likely to explain the recovery:
 
 - Previous completed revision to failed upgrade revision.
