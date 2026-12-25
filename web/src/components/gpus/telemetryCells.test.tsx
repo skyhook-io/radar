@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import fixture from '../../../../internal/server/testdata/gpu_cell_values.json'
 import type { GPUDeviceRow, GPUFleetTelemetryResponse, GPUWorkloadRow } from '../../api/gpus'
 import {
   ComputeCell,
@@ -94,11 +95,13 @@ const ready = (data: GPUFleetTelemetryResponse) => ({ data, isPending: false, er
 
 describe('the number a cell shows', () => {
   // Radar sorts whole lists by these numbers; TestGPUCellValuesMatchSharedVectors runs the same file.
-  type Vector = { name: string; row: object; telemetry?: object; compute: number | null; memory: number | null }
-  const readings = (v: Vector) => ready({ ...fixture.telemetry, ...v.telemetry } as unknown as GPUFleetTelemetryResponse)
+  type Vector = { name: string; row: object; telemetry?: Partial<GPUFleetTelemetryResponse>; compute: number | null; memory: number | null }
+  const path = resolve(__dirname, '../../../../internal/server/testdata/gpu_cell_values.json')
+  const fixture: { telemetry: GPUFleetTelemetryResponse; devices: Vector[]; workloads: Vector[] } = JSON.parse(readFileSync(path, 'utf8'))
+  const readings = (v: Vector) => ready({ ...fixture.telemetry, ...v.telemetry })
   it.each([
-    ...(fixture.devices as Vector[]).map((v) => ({ ...v, list: 'devices', cell: deviceTelemetryCell(v.row as GPUDeviceRow, readings(v)) })),
-    ...(fixture.workloads as Vector[]).map((v) => ({ ...v, list: 'workloads', cell: workloadTelemetryCell(v.row as GPUWorkloadRow, readings(v)) })),
+    ...fixture.devices.map((v) => ({ ...v, list: 'devices', cell: deviceTelemetryCell(v.row as GPUDeviceRow, readings(v)) })),
+    ...fixture.workloads.map((v) => ({ ...v, list: 'workloads', cell: workloadTelemetryCell(v.row as GPUWorkloadRow, readings(v)) })),
   ])('$list: $name', ({ cell, compute, memory }) => {
     expect(telemetryValue(cell, 'compute') ?? null).toBe(compute)
     expect(telemetryValue(cell, 'memory') ?? null).toBe(memory)
