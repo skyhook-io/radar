@@ -188,19 +188,22 @@ describe('getHotMemoryContainers', () => {
 })
 
 describe('buildContainerResourceTooltip with hot containers', () => {
-  it('lists a hot container ahead of request-only containers above 100%, so the cap cannot hide it', () => {
-    const containers = [
-      mem('req-1', 300, 100, 0),
-      mem('req-2', 200, 100, 0),
-      mem('req-3', 150, 100, 0),
-      mem('hot', 95, 0, 100),
-    ]
-    const fmt = (n: number) => `${n}Mi`
+  // Each listed container as "name", or "name!" when its reading is red.
+  const listed = (containers: ContainerResourceMetrics[], hot: string[]) => {
     const html = renderToStaticMarkup(
-      buildContainerResourceTooltip('Memory', containers, 'memory', fmt, undefined, undefined, new Set(['hot'])),
+      buildContainerResourceTooltip('Memory', containers, 'memory', n => `${n}Mi`, undefined, undefined, new Set(hot)),
     )
-    expect(html.indexOf('>hot<')).toBeGreaterThan(-1)
-    expect(html.indexOf('>hot<')).toBeLessThan(html.indexOf('>req-1<'))
-    expect(html).toContain('+1 more → open pod')
+    const names = [...html.matchAll(/<span[^>]*>([\w-]+)<\/span><span class="([^"]*)"/g)].map(([, name, cls]) => cls.includes('text-red-') ? `${name}!` : name)
+    return [...names, ...(html.match(/\+\d+ more/) ?? [])]
+  }
+
+  it('lists a hot container ahead of request-only containers above 100%, so the cap cannot hide it', () => {
+    const containers = [mem('req-1', 300, 100, 0), mem('req-2', 200, 100, 0), mem('req-3', 150, 100, 0), mem('hot', 95, 0, 100)]
+    expect(listed(containers, ['hot'])).toEqual(['hot!', 'req-1', 'req-2', '+1 more'])
+  })
+
+  it('lists every hot container, even past the cap', () => {
+    const containers = [mem('a', 96, 0, 100), mem('b', 94, 0, 100), mem('c', 91, 0, 100), mem('d', 88, 0, 100), mem('idle', 5, 0, 900)]
+    expect(listed(containers, ['a', 'b', 'c', 'd'])).toEqual(['a!', 'b!', 'c!', 'd!', '+1 more'])
   })
 })

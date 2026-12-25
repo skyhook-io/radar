@@ -9665,10 +9665,9 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
       const format = isCPU ? formatCPU : formatMemoryShort
       const { list, podRequest, podLimit, mode, totalUsage, denom, markerPct, unlimitedCount, aggPct } = podUsage(resource, m, kind)
       if (totalUsage === 0) return <span className="text-sm text-theme-text-tertiary">-</span>
-      const barAlreadyRed = mode === 'limit' && aggPct > UTILIZATION_DANGER_PERCENT
       // Metrics history keeps a stopped container's last sample until the pod expires,
       // so only containers running now count.
-      const hotMemory = !isCPU && m.containers?.length && !barAlreadyRed
+      const hotMemory = !isCPU && m.containers?.length
         ? getHotMemoryContainers(m.containers, new Set(getExecContainerNames(resource, { runningOnly: true })))
         : []
 
@@ -9697,7 +9696,8 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
       const tip = buildContainerResourceTooltip(label, list, kind, format, nodeCtx, podBudget, new Set(hotMemory.map(c => c.name)))
       // The kernel kills one container at its own limit, so when the pod's sum
       // hides one that is close to it, the bar shows that container.
-      const topHot = hotMemory[0]
+      const barAlreadyRed = mode === 'limit' && aggPct > UTILIZATION_DANGER_PERCENT
+      const topHot = barAlreadyRed ? undefined : hotMemory[0]
       if (topHot) {
         return (
           <ResourceBar
@@ -10474,7 +10474,7 @@ export function buildContainerResourceTooltip(
     const diff = readContainer(b, kind).pct - readContainer(a, kind).pct
     return diff !== 0 ? diff : a.name.localeCompare(b.name)
   })
-  const shown = rows.slice(0, CONTAINER_TOOLTIP_CAP)
+  const shown = rows.slice(0, Math.max(CONTAINER_TOOLTIP_CAP, hotContainerNames?.size ?? 0))
   const remaining = rows.length - shown.length
 
   return (
@@ -10494,7 +10494,7 @@ export function buildContainerResourceTooltip(
               : `${formatFn(r.usage)} · ${podBudget ? 'pod limit' : 'no limit'}`
           return (
             <div key={c.name} className="flex flex-col leading-snug">
-              <span className="text-[11px] text-theme-text-tertiary truncate">{c.name}</span>
+              <span className="text-[11px] text-theme-text-tertiary break-words">{c.name}</span>
               <span className={clsx('text-xs font-mono', isHot(c) ? SEVERITY_TEXT.error : 'text-theme-text-primary')}>{detail}</span>
             </div>
           )
