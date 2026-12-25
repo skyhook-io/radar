@@ -29,6 +29,8 @@ describe('deriveResourceActionId', () => {
     [{ kind: 'deployments', group: 'apps', verb: 'resume' as const }, 'apps/Deployment/resume'],
     [{ kind: 'cronjobs', group: 'batch', verb: 'suspend' as const }, 'batch/CronJob/suspend'],
     [{ kind: 'cronjobs', group: 'batch', verb: 'resume' as const }, 'batch/CronJob/resume'],
+    [{ kind: 'jobs', group: 'batch', verb: 'suspend' as const }, 'batch/Job/suspend'],
+    [{ kind: 'Job', apiVersion: 'batch/v1', verb: 'resume' as const }, 'batch/Job/resume'],
     [{ kind: 'deployments', group: 'apps', verb: 'restart' as const }, 'apps/Deployment/restart'],
     [{ kind: 'statefulsets', group: 'apps', verb: 'restart' as const }, 'apps/StatefulSet/restart'],
     [{ kind: 'daemonsets', group: 'apps', verb: 'restart' as const }, 'apps/DaemonSet/restart'],
@@ -58,7 +60,7 @@ describe('deriveResourceActionId', () => {
     { kind: 'rollouts', group: 'argoproj.io', verb: 'rollback' as const },
     { kind: 'Rollout', apiVersion: 'argoproj.io/v1alpha1', verb: 'rollback' as const },
     { kind: 'daemonsets', group: 'apps', verb: 'scale' as const },
-    { kind: 'jobs', group: 'batch', verb: 'suspend' as const },
+    { kind: 'jobs', group: 'batch.volcano.sh', verb: 'suspend' as const },
     { kind: 'pods', group: 'vendor.io', verb: 'evict' as const },
     { kind: 'nodes', group: 'vendor.io', verb: 'drain' as const },
     { kind: 'nodes', group: '', verb: 'evict' as const },
@@ -66,8 +68,8 @@ describe('deriveResourceActionId', () => {
     expect(deriveResourceActionId(input)).toBeNull()
   })
 
-  it('covers all 28 known resource action IDs', () => {
-    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(28)
+  it('covers all 30 known resource action IDs', () => {
+    expect(Object.values(RESOURCE_ACTION_IDS)).toHaveLength(30)
     expect(RESOURCE_ACTION_IDS.nodeCordon).toBe('core/Node/cordon')
     expect(RESOURCE_ACTION_IDS.nodeUncordon).toBe('core/Node/uncordon')
     expect(RESOURCE_ACTION_IDS.nodeDrain).toBe('core/Node/drain')

@@ -50,6 +50,8 @@ type ActionCall struct {
 	Caller       pkgactions.CallerIdentity
 	Now          time.Time
 	CollectFacts FactsCollector
+
+	CheckJobQueue func(job *unstructured.Unstructured) error
 	// ExpectedUID is set during execute so Prepare can report target_replaced
 	// before applicability checks when the target was recreated.
 	ExpectedUID string

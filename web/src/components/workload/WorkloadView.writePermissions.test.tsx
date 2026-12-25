@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createMemoryRouter, RouterProvider } from 'react-router-dom'
+import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom'
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { DockProvider, ToastProvider } from '@skyhook-io/k8s-ui'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CapabilitiesProvider } from '../../contexts/CapabilitiesContext'
-import { WorkloadViewRoute } from './WorkloadView'
+import { resourceActionAccessKey } from '../../api/resourceActions'
+import { WorkloadView, WorkloadViewRoute } from './WorkloadView'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -79,6 +80,38 @@ async function renderDeployment(canPatch: boolean, reason?: 'radar_ceiling' | 'u
 const buttonLabels = () => [...host.querySelectorAll('button')].map(button => button.textContent?.trim())
 
 describe('WorkloadView workload write actions', () => {
+  it.each([false, true])('only checks Job access on the full page and refreshes it there (suspended=%s)', async suspended => {
+    const label = suspended ? 'Resume' : 'Suspend'
+    const action = 'batch/Job/' + label.toLowerCase()
+    const key = resourceActionAccessKey(action, 'shop', 'worker', 'job-1')
+    client.setQueryData(['capabilities'], {
+      features: { resourceActions: true },
+      reviewedActions: { contractVersion: 1, actions: [action] },
+    })
+    client.setQueryData(['resource', 'jobs', 'shop', 'worker', 'batch'], { resource: {
+      kind: 'Job', apiVersion: 'batch/v1', metadata: { namespace: 'shop', name: 'worker', uid: 'job-1' },
+      spec: { suspend: suspended, template: { spec: { containers: [{ name: 'worker', image: 'busybox' }] } } },
+    } })
+    client.setQueryData(['kueue-admission', 'batch', 'jobs', 'shop', 'worker', 'job-1'], { uid: 'job-1', workloads: [] })
+    const mount = (expanded: boolean) => act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <CapabilitiesProvider><ToastProvider><DockProvider>
+          <MemoryRouter initialEntries={['/workload/jobs/shop/worker?apiGroup=batch']}>
+            <WorkloadView kind="jobs" group="batch" namespace="shop" name="worker" expanded={expanded} onBack={() => {}} />
+          </MemoryRouter>
+        </DockProvider></ToastProvider></CapabilitiesProvider>
+      </QueryClientProvider>,
+    ))
+    await mount(false)
+    expect(client.getQueryState(key)).toBeUndefined()
+    expect(buttonLabels()).not.toContain(label)
+    client.setQueryData(key, { access: 'allowed' })
+    await mount(true)
+    expect(buttonLabels()).toContain(label)
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Refresh"]')!.click())
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true)
+  })
+
   it('hides Restart, Rollback and Set image from a person who cannot patch the Deployment', async () => {
     const router = await renderDeployment(false)
     try {

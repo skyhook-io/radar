@@ -11,6 +11,8 @@ export type KnownResourceActionID =
   | 'apps/Deployment/resume'
   | 'batch/CronJob/suspend'
   | 'batch/CronJob/resume'
+  | 'batch/Job/suspend'
+  | 'batch/Job/resume'
   | 'apps/Deployment/restart'
   | 'apps/StatefulSet/restart'
   | 'apps/DaemonSet/restart'

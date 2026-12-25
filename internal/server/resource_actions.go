@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/auth"
@@ -18,6 +20,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
@@ -222,7 +225,69 @@ func (s *Server) buildResourceActionCall(r *http.Request, def resourceactions.Ac
 		ResolveGVR:  discoveryGVRResolver(conn.Discovery()),
 		Caller:      caller,
 		Now:         time.Now(),
+
+		CheckJobQueue: func(job *unstructured.Unstructured) error { return s.checkJobQueue(r, job) },
 	}, nil
+}
+
+// Kueue can manage Jobs without a queue-name label.
+func (s *Server) jobQueueAccess(r *http.Request, ns string) (schema.GroupVersionResource, pkgactions.AccessVerdict) {
+	conn := k8s.BoundOrCurrent(r.Context())
+	disc, cache := conn.Discovery(), conn.DynamicResourceCache()
+	if disc == nil || cache == nil || disc.LastRefreshFailed() || disc.GroupHadPartialDiscovery(kueueGroup) || cache.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
+		return schema.GroupVersionResource{}, pkgactions.AccessUnknown
+	}
+	gvr, installed := disc.GetGVRWithGroup("Workload", kueueGroup)
+	if !installed {
+		return gvr, pkgactions.AccessAllowed
+	}
+	if s.permCache == nil && s.requiresAuthenticatedIdentity(r) {
+		return gvr, pkgactions.AccessUnknown
+	}
+	allowed, authoritative := s.canReadDecision(r, kueueGroup, "workloads", ns, "list")
+	if !authoritative {
+		return gvr, pkgactions.AccessUnknown
+	}
+	if !allowed {
+		return gvr, pkgactions.AccessDenied
+	}
+	if !cache.IsNamespaceSynced(gvr, ns) {
+		ctx, cancel := context.WithTimeout(r.Context(), dynamicSyncWait)
+		defer cancel()
+		err := cache.EnsureWatchingContext(ctx, gvr, ns)
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+			return gvr, pkgactions.AccessDenied
+		}
+		if err != nil || !cache.WaitForSyncContext(ctx, gvr, ns) {
+			return gvr, pkgactions.AccessUnknown
+		}
+	}
+	return gvr, pkgactions.AccessAllowed
+}
+
+func (s *Server) checkJobQueue(r *http.Request, job *unstructured.Unstructured) error {
+	ns := job.GetNamespace()
+	gvr, access := s.jobQueueAccess(r, ns)
+	if access == pkgactions.AccessDenied {
+		return resourceactions.ErrForbidden("Cannot check whether Kueue manages this Job without permission to list Kueue Workloads", nil)
+	}
+	if access != pkgactions.AccessAllowed {
+		return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot check for Kueue Workloads right now", nil)
+	}
+	if gvr.Empty() {
+		return nil
+	}
+	cache := k8s.BoundOrCurrent(r.Context()).DynamicResourceCache()
+	owned, ready := cache.ReadableIndexed(gvr, ns, k8score.OwnerUIDIndex, string(job.GetUID()))
+	if !ready {
+		return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot check whether Kueue manages this Job until Workloads have synced", nil)
+	}
+	for _, workload := range owned {
+		if admissionRootControls(job, workload) {
+			return resourceactions.ErrActionNotApplicable("This Job is managed by Kueue. Check its Workload instead.", nil)
+		}
+	}
+	return nil
 }
 
 func (s *Server) missingClientError(r *http.Request) *resourceactions.Error {
@@ -283,6 +348,9 @@ func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Reque
 		req.Target.Namespace,
 		req.Target.Name,
 	)
+	if verdict == pkgactions.AccessAllowed && def.Family == resourceactions.FamilyJob {
+		_, verdict = s.jobQueueAccess(r.WithContext(ctx), req.Target.Namespace)
+	}
 	s.writeResourceActionJSON(w, http.StatusOK, pkgactions.AccessResponse{Access: verdict, ReasonCode: string(reason)})
 }
 

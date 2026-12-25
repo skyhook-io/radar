@@ -44,6 +44,8 @@ func previewFactsScope(def resourceactions.ActionDefinition) facts.Scope {
 		pkgactions.ActionDaemonSetSetImages,
 		pkgactions.ActionCronJobSuspend,
 		pkgactions.ActionCronJobResume,
+		pkgactions.ActionJobSuspend,
+		pkgactions.ActionJobResume,
 		pkgactions.ActionScaledObjectPause,
 		pkgactions.ActionScaledObjectResume,
 		pkgactions.ActionScaledJobPause,
