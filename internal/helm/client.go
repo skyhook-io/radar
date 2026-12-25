@@ -769,6 +769,7 @@ func (m *UninstallMemo) getReleaseWith(ctx context.Context, conn *k8s.Connection
 		Controller:               controller,
 	}
 	detail.OperationInsight = buildOperationInsight(detail)
+	detail.SuggestedRollbackRevision = suggestedRollbackRevision(detail, rel, history)
 	if detail.StorageNamespace == detail.Namespace {
 		detail.StorageNamespace = ""
 	}

@@ -1,7 +1,7 @@
 import { AlertBanner } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
-import { FetchResult, compareVersions, usePhoneLayout } from '@skyhook-io/k8s-ui'
+import { FetchResult, compareVersions, objectActionClass, usePhoneLayout } from '@skyhook-io/k8s-ui'
 import { startViewTransitionSafe } from '@skyhook-io/k8s-ui/utils/view-transition'
 import { useRefreshAnimation } from '../../hooks/useRefreshAnimation'
 import { X, Copy, Check, RefreshCw, Package, Code, History, Settings, Link2, Anchor, GitFork, BookOpen, ArrowUpCircle, Trash2, GitBranch, AlertTriangle, RotateCcw, Clock, GitCompare, ExternalLink, SlidersHorizontal, Eye, Loader2, Server } from 'lucide-react'
@@ -327,9 +327,8 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
     switchTab('manifest')
   }
 
-  const handleRollbackRequest = (revision: number) => {
-    setRollbackRevision(revision)
-  }
+  const handleRollbackRequest = canHelmWrite ? setRollbackRevision : undefined
+  const suggestedRevision = releaseDetail?.suggestedRollbackRevision
 
   const handleRollbackConfirm = async () => {
     if (rollbackRevision === null) return
@@ -784,6 +783,9 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
             <HelmOperationBanner
               operation={releaseDetail.lastOperation}
               operationInsight={releaseDetail.operationInsight}
+              rollback={suggestedRevision && handleRollbackRequest && !releaseError
+                ? { revision: suggestedRevision, onRequest: handleRollbackRequest }
+                : undefined}
               releaseNamespace={releaseDetail.namespace}
               managedByFlux={releaseDetail.managedByFlux}
               managedByFluxHelmRelease={releaseDetail.managedByFluxHelmRelease}
@@ -802,7 +804,7 @@ function FullHelmRelease({ release, onClose, onNavigateToResource }: Pick<HelmRe
                 operations={mergeHelmOperations(releaseDetail.operations, releaseDetail.lastOperation)}
                 onViewRevision={handleViewRevision}
                 onCompare={handleCompareRevisions}
-                onRollback={canHelmWrite ? handleRollbackRequest : undefined}
+                onRollback={handleRollbackRequest}
               />
             )}
             {activeTab === 'manifest' && (
@@ -1155,9 +1157,15 @@ function helmOperationKey(operation: HelmOperation): string {
   ].join(':')
 }
 
+interface RollbackSuggestion {
+  revision: number
+  onRequest: (revision: number) => void
+}
+
 function HelmOperationBanner({
   operation,
   operationInsight,
+  rollback,
   releaseNamespace,
   managedByFlux,
   managedByFluxHelmRelease,
@@ -1168,6 +1176,7 @@ function HelmOperationBanner({
 }: {
   operation?: HelmOperation
   operationInsight?: HelmOperationInsight
+  rollback?: RollbackSuggestion
   releaseNamespace: string
   managedByFlux?: boolean
   managedByFluxHelmRelease?: string
@@ -1240,8 +1249,12 @@ function HelmOperationBanner({
               Helm history does not record whether <code className="inline-code text-[11px]">--atomic</code> was set; the rollback is inferred from adjacent release revisions.
             </p>
           )}
+          {isPending && rollback && (
+            <p className="mt-1 text-sm text-warning-text">Check that the upgrade has stopped before rolling back.</p>
+          )}
           <OperationInsightSignals
             insight={operationInsight}
+            rollback={rollback}
             releaseNamespace={releaseNamespace}
             onCompare={onCompare}
             onNavigateToResource={onNavigateToResource}
@@ -1261,11 +1274,13 @@ function HelmOperationBanner({
 
 function OperationInsightSignals({
   insight,
+  rollback,
   releaseNamespace,
   onCompare,
   onNavigateToResource,
 }: {
   insight?: HelmOperationInsight
+  rollback?: RollbackSuggestion
   releaseNamespace: string
   onCompare?: (rev1: number, rev2: number) => void
   onNavigateToResource?: NavigateToResource
@@ -1275,8 +1290,8 @@ function OperationInsightSignals({
   const relatedCount = primaryResource
     ? Math.max(0, (insight?.signalCount ?? 0) - 1)
     : insight?.relatedResources?.length ?? 0
-  const showCompare = Boolean(compare && onCompare)
-  if (!primaryResource && !showCompare) {
+  const showCompare = compare && onCompare
+  if (!primaryResource && !showCompare && !rollback) {
     return null
   }
 
@@ -1290,17 +1305,27 @@ function OperationInsightSignals({
           onNavigateToResource={onNavigateToResource}
         />
       )}
-      {showCompare && compare && (
-        <Tooltip content={compare.reason || 'Compare the two Helm revisions'}>
-          <button
-            type="button"
-            onClick={() => onCompare?.(compare.revision1, compare.revision2)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-theme-border-light bg-theme-elevated px-2.5 py-1.5 text-xs font-medium text-theme-text-primary shadow-theme-sm transition-colors hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            <GitCompare className="h-3.5 w-3.5" />
-            Compare rev {compare.revision1} to {compare.revision2}
-          </button>
-        </Tooltip>
+      {(showCompare || rollback) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {showCompare && (
+            <Tooltip content={compare.reason || 'Compare the two Helm revisions'}>
+              <button
+                type="button"
+                onClick={() => onCompare(compare.revision1, compare.revision2)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-theme-border-light bg-theme-elevated px-2.5 py-1.5 text-xs font-medium text-theme-text-primary shadow-theme-sm transition-colors hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <GitCompare className="h-3.5 w-3.5" />
+                Compare rev {compare.revision1} to {compare.revision2}
+              </button>
+            </Tooltip>
+          )}
+          {rollback && (
+            <button type="button" onClick={() => rollback.onRequest(rollback.revision)} className={objectActionClass('write')}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              Roll back to revision {rollback.revision}
+            </button>
+          )}
+        </div>
       )}
     </div>
   )
