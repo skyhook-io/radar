@@ -1004,11 +1004,11 @@ export interface ManagerEvidence {
 export interface ManagerClaim {
   /** Its namespace is "" when the metadata doesn't say. */
   manager: ResourceRef
-  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release'
+  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release' | 'sveltos-profile'
   check: 'recorded' | 'omitted' | 'unreadable' | 'remote' | 'missing' | 'not-recording' | 'unresolved' | 'withheld' | 'unchecked'
   /** An Argo CD tracking ID naming another object. */
   copied?: boolean
-  /** Copied, or an instance label or Helm release annotation on an object a controller owns: it doesn't stop the walk. One that isn't copied can still answer when nothing on the chain settles it. */
+  /** Copied, or an instance label or Helm or Sveltos annotations on an object a controller owns: it doesn't stop the walk. One that isn't copied can still answer when nothing on the chain settles it. */
   weak?: boolean
 }
 

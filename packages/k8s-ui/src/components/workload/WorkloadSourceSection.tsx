@@ -220,6 +220,7 @@ function deploymentUnknownText(unknown: WorkloadDeploymentUnknown): string | nul
     case 'manager_unreadable':
       return "GitOps manager couldn't be read with your current permissions."
     case 'manager_unsupported':
+      if (unknown.tool === 'sveltos') return 'Tracked by Sveltos. Radar has no synced revision for this profile.'
       if (unknown.tool === 'helm') {
         return "Installed with Helm. Radar doesn't show Helm release revisions here yet."
       }

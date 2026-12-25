@@ -20,6 +20,14 @@ func TestClaims(t *testing.T) {
 		want        []Claim
 	}{
 		{name: "no metadata"},
+		{name: "owner name alone", annotations: map[string]string{"projectsveltos.io/owner-name": "base"}},
+		{name: "owner kind alone", annotations: map[string]string{"projectsveltos.io/owner-kind": "Profile"}},
+		{name: "another owner", annotations: map[string]string{"projectsveltos.io/owner-kind": "Set", "projectsveltos.io/owner-name": "base"}},
+		{name: "ClusterProfile and Helm", annotations: map[string]string{"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "base", "projectsveltos.io/cluster": "sveltos/team/one", helmReleaseNameAnno: "web"},
+			want: []Claim{
+				{Manager: resourceid.Ref{Kind: "HelmRelease", Name: "web"}, Source: ClaimHelmRelease},
+				{Manager: resourceid.Ref{Group: "config.projectsveltos.io", Kind: "ClusterProfile", Name: "base"}, Source: ClaimSveltosProfile},
+			}},
 		{
 			name:        "tracking ID on its own object",
 			annotations: map[string]string{argoTrackingIDAnnotation: "shop:/ConfigMap:shop/settings"},

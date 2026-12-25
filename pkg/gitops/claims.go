@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // ClaimSource names the metadata a claim was read from.
@@ -14,6 +15,7 @@ const (
 	ClaimFluxKustomization ClaimSource = "flux-kustomize-labels"
 	ClaimArgoTrackingID    ClaimSource = "argo-tracking-id"
 	ClaimArgoInstanceLabel ClaimSource = "argo-instance-label"
+	ClaimSveltosProfile    ClaimSource = "sveltos-profile"
 	ClaimHelmRelease       ClaimSource = "helm-release"
 )
 
@@ -60,7 +62,7 @@ type Claim struct {
 }
 
 // Claims returns every claim the metadata of object makes, in a fixed order
-// (Flux, Argo CD, Helm). A Flux label without its namespace pair or an Argo
+// (Flux, Argo CD, Helm, Sveltos). A Flux label without its namespace pair or an Argo
 // CD value that doesn't parse makes no claim; names are not otherwise
 // validated, and a Helm release annotation may name no namespace.
 func Claims(object resourceid.Ref, labels, annotations map[string]string) []Claim {
@@ -96,6 +98,18 @@ func Claims(object resourceid.Ref, labels, annotations map[string]string) []Clai
 	}
 	if name := annotations[helmReleaseNameAnno]; name != "" {
 		out = append(out, Claim{Manager: resourceid.Ref{Kind: nativeHelmReleaseKind.Kind, Namespace: annotations[helmReleaseNSAnno], Name: name}, Source: ClaimHelmRelease})
+	}
+	kind, name := annotations["projectsveltos.io/owner-kind"], annotations["projectsveltos.io/owner-name"]
+	if (kind == "ClusterProfile" || kind == "Profile") && name != "" {
+		profile := resourceid.Ref{Group: sveltos.ConfigGroup, Kind: kind, Name: name}
+		if kind == "Profile" {
+			// A Profile selects clusters only in its own namespace.
+			parts := strings.Split(annotations["projectsveltos.io/cluster"], "/")
+			if len(parts) == 3 && parts[0] != "" && parts[2] != "" {
+				profile.Namespace = parts[1]
+			}
+		}
+		out = append(out, Claim{Manager: profile, Source: ClaimSveltosProfile})
 	}
 	return out
 }

@@ -12,6 +12,50 @@ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 const a = { kind: 'Application', group: 'argoproj.io', namespace: 'argocd', name: 'a' }
 const b = { ...a, name: 'b' }
 const object = { kind: 'Deployment', group: 'apps', namespace: 'shop', name: 'web' }
+it('links a local ClusterProfile and explains a management-cluster claim without a dead link', async () => {
+  const lead = { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'base' }
+  const onNavigate = vi.fn()
+  const element = document.createElement('div')
+  const root = createRoot(element)
+  for (const check of ['missing', 'withheld', 'unchecked', 'not-recording'] as const) {
+    const manager: ManagerAnswer = { state: 'claimed', lead, direct: { object, claims: [{ manager: lead, source: 'sveltos-profile', check }] } }
+    const chip = managerChipPresentation(manager)!
+    const pod = { kind: 'Pod', namespace: 'shop', name: 'web-1' }
+    expect(managerChipPresentation({ ...manager, direct: { object: pod }, via: manager.direct })?.tooltip.match(/Deployment shop\/web/g)).toHaveLength(1)
+    expect(chip.prefix).toBe('Tracked by')
+    expect(chip.label).toBe('Sveltos ClusterProfile base')
+    expect(chip.tooltip).toContain('Sveltos delivered this resource from ClusterProfile base, according to its annotations.')
+    expect(chip.tooltip).toContain(check === 'not-recording' ? 'If this is the management cluster' : 'Sveltos management cluster')
+    expect(chip.tooltip).toContain('update the manifest or configuration it uses')
+    expect(chip.tooltip).not.toMatch(/Helm|no such/)
+    await act(async () => root.render(<ManagedByChip manager={manager} onNavigate={onNavigate} />))
+    const button = element.querySelector('button')
+    expect(Boolean(button)).toBe(check === 'not-recording')
+    button?.click()
+  }
+  expect(onNavigate).toHaveBeenCalledWith({ group: lead.group, kind: 'clusterprofiles', namespace: '', name: 'base' })
+  await act(async () => root.unmount())
+})
+
+it('names competing evidence without recommending a single source to edit', () => {
+  const profile = { group: 'config.projectsveltos.io', kind: 'ClusterProfile', namespace: '', name: 'base' }
+  const claim = { manager: profile, source: 'sveltos-profile' as const, check: 'missing' as const }
+  const inherited: ManagerAnswer = { state: 'claimed', lead: profile, direct: { object, claims: [{ ...claim, weak: true }] } }
+  expect(managerChipPresentation(inherited)?.tooltip).toBe("This resource's annotations name Sveltos ClusterProfile base.")
+  const argo = { manager: a, source: 'argo-tracking-id' as const, check: 'omitted' as const }
+  const answers: ManagerAnswer[] = [
+    { state: 'disagree', direct: { object, claims: [claim], recorders: [a] } },
+    { state: 'shared', direct: { object, claims: [claim], recorders: [a, b] } },
+    { state: 'claimed', direct: { object, claims: [claim, argo] } },
+  ]
+  for (const answer of answers) {
+    const { tooltip } = managerChipPresentation(answer)!
+    expect(tooltip).toContain('annotations name Sveltos ClusterProfile base')
+    expect(tooltip).toContain('Application argocd/a')
+    expect(tooltip).not.toMatch(/open the profile|no such ClusterProfile|Helm/)
+  }
+})
+
 const disagree: ManagerAnswer = { state: 'disagree', direct: { object, recorders: [b], claims: [{ manager: a, source: 'argo-tracking-id', check: 'omitted' }] } }
 
 // A disagreement has no lead; its chip must still reach both managers.

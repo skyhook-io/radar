@@ -235,8 +235,20 @@ worlds whose objects declare references (`ownershiptest.Object.Declares`), and t
 
 `View.Manager(ref)` (`pkg/ownership/manager.go`) weighs two kinds of evidence and names no winner they don't support:
 **recorders** (local managers whose status lists name the object) and **claims** (what the object's metadata names,
-each checked against its manager: recorded, omitted, unreadable, remote, missing, not-recording for native Helm,
+each checked against its manager: recorded, omitted, unreadable, remote, missing, not-recording for native Helm or a local Sveltos profile,
 unresolved without a namespace, withheld, or unchecked).
+
+Sveltos marks raw and Kustomize deliveries with `projectsveltos.io/owner-kind` (ClusterProfile or Profile)
+and `projectsveltos.io/owner-name`. Both must be present. For Profile, the middle component of
+`projectsveltos.io/cluster` gives the profile namespace because a Profile selects clusters in its own namespace.
+Radar never substitutes the workload namespace. A controller can copy these marks, so they are weak on
+controller-owned objects. A Pod and its ReplicaSet normally point through their Deployment.
+
+The `sveltos-profile` claim checks the exact name on this connection only. A readable match means
+`not-recording` (no member list), an absent object or unserved kind means `missing` (normal on a managed
+cluster), and an unknown Profile namespace means `unresolved`. Denied access gives `withheld`, and an
+indeterminate read gives `unchecked`. A local name match alone cannot prove which cluster sent the resource.
+Only a readable local match opens from the chip. Helm charts installed by Sveltos carry Helm's marks alone.
 
 The state, first match wins:
 
@@ -288,6 +300,8 @@ List/search summaries choose one inspection lead, in order:
    Owner references, display shortcuts, GitOps/Helm managers and GatewayClass are excluded from this step.
 3. An eligible `View.Manager` lead: `agree`, `listed` or `shared`; or a matching non-copied, non-weak `claimed` lead
    checked `recorded`, `omitted` or `unreadable`. Native Helm also accepts `not-recording` with release namespace/name.
+   A matching, non-weak Sveltos claim with complete coordinates names the profile to inspect on the management cluster,
+   even when the local cluster does not serve that kind. A ClusterProfile is cluster-scoped.
 
 Detail `managedBy` retains the highest controller, up to the first GitOps manager above the object (an Argo CD
 Application, not the ApplicationSet that controls it), and observed spec generators; `manager` carries GitOps/Helm

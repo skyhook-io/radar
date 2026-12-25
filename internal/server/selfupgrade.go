@@ -65,6 +65,9 @@ func SelfUpgradeRelease(deploy *appsv1.Deployment) (string, error) {
 		if claim.Copied {
 			continue
 		}
+		if claim.Source == gitops.ClaimSveltosProfile {
+			return "", errors.New("Radar's Deployment names a Sveltos profile. Update Radar through that profile on the management cluster.")
+		}
 		if claim.Source != gitops.ClaimHelmRelease {
 			return "", errors.New("Radar's Deployment has Argo CD or Flux tracking metadata. Update the version in Git and sync or reconcile the installation.")
 		}

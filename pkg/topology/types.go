@@ -836,7 +836,7 @@ type ManagerClaim struct {
 	// doesn't say.
 	Manager ResourceRef `json:"manager"`
 	// Source is the metadata: "flux-helm-labels", "flux-kustomize-labels",
-	// "argo-tracking-id", "argo-instance-label" or "helm-release". Source,
+	// "argo-tracking-id", "argo-instance-label", "helm-release" or "sveltos-profile". Source,
 	// Check and the answer's State and ChainEnd may gain values: a reader
 	// shows an unfamiliar one generically and never treats it as confirming.
 	Source string `json:"source"`
@@ -844,7 +844,7 @@ type ManagerClaim struct {
 	// the object), "omitted" (its list, read, doesn't), "unreadable" (its list
 	// can't be read), "remote" (it applies to a cluster Radar can't confirm
 	// is this one), "missing" (no such manager here), "not-recording" (a
-	// native Helm release, which keeps no list), "unresolved" (no namespace,
+	// native Helm release or Sveltos profile), "unresolved" (no namespace,
 	// and no listing manager has its name), "withheld" (the caller may not
 	// read it) or "unchecked" (Radar couldn't establish what its list says).
 	Check string `json:"check"`

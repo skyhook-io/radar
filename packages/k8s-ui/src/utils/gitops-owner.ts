@@ -2,6 +2,7 @@
 // without the answer retain their managedBy projection.
 
 import type { ManagerAnswer, ManagerClaim, ManagerEvidence, Relationships, ResourceRef } from '../types/core'
+import { SVELTOS_CONFIG_GROUP } from '../components/resources/resource-utils-sveltos'
 import { dedupeResourceRefs, resourceRefKey } from './resource-refs'
 
 // GitOpsOwnerRef is a discriminated union — the tool determines which kind is
@@ -116,8 +117,19 @@ export function managerCandidates(answer: ManagerAnswer): ResourceRef[] {
   return dedupeResourceRefs([...(answer.lead ? [answer.lead] : []), ...claims, ...recorders])
 }
 
+export function isSveltosProfile(ref: ResourceRef): boolean {
+  return ref.group === SVELTOS_CONFIG_GROUP && (ref.kind === 'Profile' || ref.kind === 'ClusterProfile')
+}
+
+export function sveltosEditHint(claim: ManagerClaim): string {
+  const source = 'update the manifest or configuration it uses.'
+  return claim.check === 'not-recording'
+    ? `Radar found a matching profile here. If this is the management cluster, open the profile and ${source}`
+    : `For a lasting change, open the profile on the Sveltos management cluster and ${source}`
+}
+
 export function managerRefLabel(ref: ResourceRef): string {
-  return `${ref.kind} ${ref.namespace ? `${ref.namespace}/` : ''}${ref.name}`
+  return `${isSveltosProfile(ref) ? 'Sveltos ' : ''}${ref.kind} ${ref.namespace ? `${ref.namespace}/` : ''}${ref.name}`
 }
 
 export function managerChipPresentation(answer: ManagerAnswer): { prefix: string; label: string; via?: string; tooltip: string; warning: boolean } | null {
@@ -136,7 +148,10 @@ export function managerChipPresentation(answer: ManagerAnswer): { prefix: string
   const listed = answer.lead && recorders.some(r => resourceRefKey(r) === resourceRefKey(answer.lead!))
     ? dedupeResourceRefs([answer.lead, ...recorders]) : recorders
   const displayed = answer.state === 'disagree' ? claimed : answer.state === 'shared' ? listed : candidates
-  const label = displayed.map(r => r.namespace ? `${r.namespace}/${r.name}` : r.name).join(' and ')
+  const label = displayed.map(r => {
+    if (isSveltosProfile(r)) return managerRefLabel(r)
+    return r.namespace ? `${r.namespace}/${r.name}` : r.name
+  }).join(' and ')
   const reasons: Record<ManagerClaim['check'], string> = {
     recorded: 'its status lists this resource',
     omitted: "its status doesn't list this resource",
@@ -169,26 +184,40 @@ export function managerChipPresentation(answer: ManagerAnswer): { prefix: string
   // Tracked by names what metadata says, which Radar hasn't confirmed: one
   // claim says why in the same sentence.
   const single = answer.state === 'claimed' && claims.length === 1 && claims[0].check !== 'recorded' ? claims[0] : null
-  if (single) {
+  const profile = claims.find(c => c.source === 'sveltos-profile')
+  const delivery = single && profile && !profile.weak
+  if (delivery) {
+    const { kind, namespace, name } = profile.manager
+    details.push(`Sveltos delivered ${subject} from ${kind} ${namespace ? namespace + '/' : ''}${name}, according to its annotations.`)
+  } else if (single && !profile) {
     details.push(`${whose} ${single.source.includes('label') ? 'label' : 'annotation'} names ${managerRefLabel(single.manager)}, but ${why(single, answer.via ? subject : 'it')}.`)
+  } else if (profile) {
+    details.push(`${whose} annotations name ${managerRefLabel(profile.manager)}.`)
   } else if (answer.state === 'claimed') {
     details.push(`${whose} labels or annotations name ${names(claimed)}; Radar hasn't confirmed ${claimed.length === 1 ? 'it manages' : 'they manage'} it.`)
   }
   for (const c of claims) {
-    if (c.check === 'recorded' || c === single) continue
+    if (c.check === 'recorded' || c === single || c === profile) continue
     details.push(`${managerRefLabel(c.manager)}: ${why(c, subject)}.`)
+  }
+  if (profile) {
+    if (profile.check === 'unresolved') details.push('The annotations omit the profile namespace.')
+    if (profile.check === 'withheld') details.push("You can't view this profile here.")
+    if (profile.check === 'unchecked') details.push("Radar couldn't check this profile here.")
+    if (delivery) details.push(sveltosEditHint(profile))
+    else if (profile.check === 'not-recording') details.push('Radar found a matching profile here.')
   }
   if (recorders.length) {
     // A claim its list confirms adds nothing but the agreement.
     const confirmed = claims.some(c => c.check === 'recorded')
     details.push(`${names(recorders)} ${recorders.length === 1 ? 'lists' : 'list'} ${subject} in ${recorders.length === 1 ? 'its status' : 'their statuses'}${confirmed ? `, and ${answer.via ? 'its' : 'this resource\'s'} tracking metadata names ${recorders.length === 1 ? 'it' : 'one of them'}` : ''}.`)
   }
-  if (answer.via) details.push(`Through ${managerRefLabel(answer.via.object)}.`)
+  if (answer.via && !delivery) details.push(`Through ${managerRefLabel(answer.via.object)}.`)
   // Claims the answer passed on the way stay visible, with or without Via.
   {
     for (const e of [...(answer.via ? [answer.direct] : []), ...(answer.between ?? [])]) {
       for (const c of e.claims ?? []) {
-        if (c.copied) continue
+        if (c.copied || (profile && c.weak && resourceRefKey(c.manager) === resourceRefKey(profile.manager))) continue
         details.push(`${managerRefLabel(e.object)}: its own ${c.source.includes('label') ? 'label' : 'annotation'} names ${managerRefLabel(c.manager)}.`)
       }
     }
@@ -218,7 +247,7 @@ export function managerChoices(answer: ManagerAnswer): ManagerChoice[] {
     const ref = c.manager
     const key = resourceRefKey(ref.namespace ? ref : candidates.find(r => r.kind === ref.kind && r.group === ref.group && r.name === ref.name) ?? ref)
     claimed.add(key)
-    if (read.includes(c.check)) found.add(key)
+    if (read.includes(c.check) || (c.source === 'sveltos-profile' && c.check === 'not-recording')) found.add(key)
   }
   return candidates.map(ref => {
     const key = resourceRefKey(ref)

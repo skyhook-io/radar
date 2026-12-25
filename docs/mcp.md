@@ -1942,7 +1942,7 @@ check is a retryable error, not an empty result.
 
 ### `resourceContext.manager` — which GitOps manager to look at
 
-`get_resource` and `diagnose` add `resourceContext.manager`: which Argo CD, Flux or native Helm manager to look at, without picking
+`get_resource` and `diagnose` add `resourceContext.manager`: which Argo CD, Flux, Sveltos or native Helm manager to look at, without picking
 a winner the evidence doesn't support ([full rules](ownership.md#what-manages-an-object)).
 
 - `listedBy`: managers whose status lists name the resource. `claims`: managers its labels and annotations name, each
@@ -1954,6 +1954,10 @@ a winner the evidence doesn't support ([full rules](ownership.md#what-manages-an
   `alsoClaimed` lists other claims on the way, each `on` its object.
 - `lead` is where to look first, not a verdict. `narrowed: true` means you may read only part of the evidence.
 
+A Sveltos ClusterProfile or Profile in `claims` names the profile to inspect on the management cluster.
+Here `missing` means absent locally, which is normal on a managed cluster. A local match reads
+`not-recording`. Helm charts installed by Sveltos identify only their Helm release.
+
 Helm annotations beside an Argo CD or Kustomization manager mean an adopted Helm install: its next upgrade can still
 overwrite a change. With this answer present, the metadata-only manager warning is left out for the claims it weighs.
 Controller and spec-generator references appear separately in `managedBy` below.
@@ -1962,7 +1966,7 @@ Controller and spec-generator references appear separately in `managedBy` below.
 
 List/search `summaryContext.managedBy` is one inspection lead: highest readable controller, up to the first GitOps
 manager above the object (an Application, not its ApplicationSet), then an observed spec generator, then eligible
-GitOps/Helm evidence. For example, a TiDB Pod can lead through its StatefulSet to a summary
+GitOps/Helm evidence. A lead with `source: sveltos` comes from delivery annotations and can refer to a profile on the management cluster. For example, a TiDB Pod can lead through its StatefulSet to a summary
 reference with `kind: TidbCluster`, `group: pingcap.com`, and `source: native`.
 
 Follow the lead with `get_resource` or `diagnose`. Detail `resourceContext.managedBy` lists controller/spec references,

@@ -37,6 +37,13 @@ func TestSelfUpgradePatchOptions(t *testing.T) {
 	}
 }
 
+func TestSelfUpgradeSveltos(t *testing.T) {
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"projectsveltos.io/owner-kind": "ClusterProfile", "projectsveltos.io/owner-name": "base"}}}
+	if _, err := SelfUpgradeRelease(d); err == nil || !strings.Contains(err.Error(), "Sveltos") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestSelfUpgradeRequiresCloudOwner(t *testing.T) {
 	t.Setenv("MY_POD_NAMESPACE", "")
 	t.Setenv("MY_DEPLOYMENT_NAME", "")
