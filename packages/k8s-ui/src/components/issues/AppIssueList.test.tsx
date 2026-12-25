@@ -28,8 +28,8 @@ async function mount() {
   cleanup.push(() => { act(() => root.unmount()); host.remove(); });
   const seen = vi.fn();
   const detail = vi.fn();
-  const render = async (linkedIssueId?: string, inventory = true, rows = issues) =>
-    act(async () => root.render(<IssuesView anyData issues={rows} linkedIssueId={linkedIssueId}
+  const render = async (linkedIssueId?: string, inventory = true, rows = issues, clusterLabel?: (issue: Issue) => string | undefined) =>
+    act(async () => root.render(<IssuesView anyData issues={rows} linkedIssueId={linkedIssueId} clusterLabel={clusterLabel}
       appForIssue={inventory ? owner : undefined} onVisibleIssuesChange={seen} onOpenIssueChange={detail} />));
   const displayed = () => [...host.querySelectorAll<HTMLElement>('[data-app-issue-row]')].map(el => el.dataset.appIssueRow);
   return { render, displayed, toggle: () => [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(' for checkout')), seen, detail, host };
@@ -161,7 +161,9 @@ it('folds overdue ExternalSecrets per cluster without app inventory and reveals 
   const unrelated = issue('unrelated', 'warning', '2026-01-01');
   const rows = [...late, unrelated];
   const toggle = () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('30 ExternalSecret refreshes overdue · east'))!;
-  await render(undefined, false, rows);
+  await render(undefined, false, late.slice(0, 2));
+  expect(host.textContent).not.toContain('east');
+  await render(undefined, false, rows, i => i.cluster_id);
   expect(displayed()).toEqual([':unrelated']);
   expect(host.textContent).toContain('2 ExternalSecret refreshes overdue · west');
   expect(toggle().getAttribute('aria-expanded')).toBe('false');

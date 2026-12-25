@@ -137,7 +137,7 @@ export function IssuesView({ issues, blockerRows, appForIssue: resolveAppForIssu
   const appForIssue = useMemo(() => (issue: Issue) => {
     if (application) return application;
     if (issue.category === 'secret_refresh_overdue') {
-      const cluster = clusterLabel?.(issue) || issue.cluster_name || issue.cluster_id;
+      const cluster = clusterLabel?.(issue);
       return {
         key: 'secret_refresh_overdue:' + (issue.cluster_id ?? ''),
         name: 'ExternalSecret refreshes overdue' + (cluster ? ' · ' + cluster : ''),
