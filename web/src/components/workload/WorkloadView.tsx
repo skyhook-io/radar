@@ -140,6 +140,7 @@ import { KueueWorkloadActiveAction, type KueueWorkloadTarget } from '../resource
 import { JobSuspendAction, type JobSuspendTarget } from '../resources/JobSuspendAction'
 import { KedaPauseAction, kedaPauseAccessKey, type KedaScaler } from '../resources/KedaPauseAction'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
+import { useOptionalConnection } from '../../context/ConnectionContext'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
 import { isOpenCostWorkloadKind } from '../cost/kinds'
@@ -1537,6 +1538,10 @@ export function WorkloadView({
     [servingRefs, servingQueries],
   )
 
+  const connectionContext = useOptionalConnection()?.connection.context
+  const yamlDraftScope = connectionContext
+    ? JSON.stringify([getApiBase(), connectionContext])
+    : undefined
   const { links: openObserveLinks, isLoading: openObserveLinksLoading } = useOpenObserveLinks({ kind: apiKind, namespace, name, enabled: hasOpenObserveLinks(apiKind, resource?.apiVersion) })
   const detailSlots = resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace, kagentWorkspace })
   return (
@@ -1614,6 +1619,7 @@ export function WorkloadView({
         isPreviewingResource={previewResources.isPending}
         previewResourceError={previewResources.error?.message ?? null}
         yamlSchemaLoader={features?.yamlSchemas ? fetchYamlSchemas : undefined}
+        yamlDraftScope={yamlDraftScope}
         // Tab state (URL-synced)
         activeTab={migratedTab}
         extraTabsComplete={migratedTab === 'deploys' ? true : undefined}
