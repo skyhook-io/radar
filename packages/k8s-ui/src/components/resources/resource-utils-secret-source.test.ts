@@ -140,41 +140,61 @@ describe('getSecretSource', () => {
     }))).toBeNull()
   })
 
-  it('reads cert-manager Certificate annotation (falling back to label) and rejects invalid names', () => {
+  it('reads cert-manager Certificate annotation only, resolves Replicator mirrors ahead of it, and suppresses copied Secrets', () => {
     const fromAnno = getSecretSource(secret({
       type: 'kubernetes.io/tls',
       annotations: { 'cert-manager.io/certificate-name': 'api-tls' },
-      labels: { 'cert-manager.io/certificate-name': 'other-tls' },
     }))
     expect(fromAnno?.displayText).toBe('Certificate/api-tls')
     expect(fromAnno?.group).toBe('cert-manager.io')
 
-    const fromLabel = getSecretSource(secret({
+    // cert-manager writes certificate-name as an annotation, not a label.
+    expect(getSecretSource(secret({
       type: 'kubernetes.io/tls',
       labels: { 'cert-manager.io/certificate-name': 'label-tls' },
-    }))
-    expect(fromLabel?.displayText).toBe('Certificate/label-tls')
+    }))).toBeNull()
 
     expect(getSecretSource(secret({
       annotations: { 'cert-manager.io/certificate-name': 'not a valid/name' },
     }))).toBeNull()
 
-    // Copied TLS Secrets carrying Kubed/Replicator/malformed Reflector origin metadata
-    // must not fall back to a local Certificate of the inherited annotation name.
+    // Documented kubernetes-replicator pull annotation resolves to the source Secret
+    // both with and without an inherited cert-manager annotation.
+    const replicated = getSecretSource(secret({
+      namespace: 'prod-1',
+      type: 'kubernetes.io/tls',
+      annotations: {
+        'replicator.v1.mittwald.de/replicate-from': 'cert-manager/source-tls',
+      },
+    }))
+    expect(replicated).toEqual({
+      kind: 'Secret',
+      name: 'source-tls',
+      group: '',
+      namespace: 'cert-manager',
+      label: 'cert-manager/source-tls',
+      displayText: 'Secret/cert-manager/source-tls',
+      navigable: true,
+    })
+    const replicatedTls = getSecretSource(secret({
+      namespace: 'prod-1',
+      type: 'kubernetes.io/tls',
+      annotations: {
+        'cert-manager.io/certificate-name': 'source-tls',
+        'replicator.v1.mittwald.de/replicate-from': 'cert-manager/source-tls',
+      },
+    }))
+    expect(replicatedTls?.displayText).toBe('Secret/cert-manager/source-tls')
+    expect(replicatedTls?.namespace).toBe('cert-manager')
+
+    // Copied TLS Secrets carrying Kubed or malformed mirror metadata must not
+    // fall back to a local Certificate of the inherited annotation name.
     expect(getSecretSource(secret({
       namespace: 'kube-prometheus-stack',
       type: 'kubernetes.io/tls',
       annotations: {
         'cert-manager.io/certificate-name': 'ingress-cert-staging',
         'kubed.appscode.com/origin.namespace': 'cert-manager',
-      },
-    }))).toBeNull()
-    expect(getSecretSource(secret({
-      namespace: 'app',
-      type: 'kubernetes.io/tls',
-      annotations: {
-        'cert-manager.io/certificate-name': 'ingress-cert-staging',
-        'replicator.v1.mittwald.de/replicated-from': 'cert-manager/ingress-cert-staging',
       },
     }))).toBeNull()
     expect(getSecretSource(secret({

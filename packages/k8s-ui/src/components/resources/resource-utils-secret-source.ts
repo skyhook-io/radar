@@ -4,12 +4,14 @@ import { apiVersionToGroup } from '../../utils/navigation'
 import { validateRFC1123Label, validateRFC1123Subdomain } from '../../utils/validators'
 
 const REFLECTOR_REFLECTS_ANNO = 'reflector.v1.k8s.emberstack.com/reflects'
+const REPLICATOR_FROM_ANNO = 'replicator.v1.mittwald.de/replicate-from'
 const CERT_MANAGER_CERT_KEY = 'cert-manager.io/certificate-name'
 const COPY_ORIGIN_KEYS = [
   REFLECTOR_REFLECTS_ANNO,
+  REPLICATOR_FROM_ANNO,
+  'replicator.v1.mittwald.de/replicated-from-version',
   'kubed.appscode.com/origin',
   'kubed.appscode.com/origin.namespace',
-  'replicator.v1.mittwald.de/replicated-from',
 ]
 
 export interface SecretSource {
@@ -76,21 +78,21 @@ export function getSecretSource(secret: any): SecretSource | null {
   const annotations = meta.annotations && typeof meta.annotations === 'object' ? meta.annotations : {}
   const labels = meta.labels && typeof meta.labels === 'object' ? meta.labels : {}
 
-  // Reflector copies source annotations (including cert-manager.io/certificate-name),
-  // so an explicit mirror declaration must win over inherited certificate metadata.
-  const reflected = parseReflectorMirror(annotations[REFLECTOR_REFLECTS_ANNO], secretNamespace, secretName)
-  if (reflected) {
-    const label = reflected.namespace !== secretNamespace ? `${reflected.namespace}/${reflected.name}` : reflected.name
-    return { kind: 'Secret', name: reflected.name, group: '', namespace: reflected.namespace, label, displayText: `Secret/${label}`, navigable: true }
+  // Reflector and kubernetes-replicator copy source annotations (including
+  // cert-manager.io/certificate-name), so an explicit mirror declaration must
+  // win over inherited certificate metadata.
+  const mirrored = parseReflectorMirror(annotations[REFLECTOR_REFLECTS_ANNO], secretNamespace, secretName)
+    ?? parseReflectorMirror(annotations[REPLICATOR_FROM_ANNO], secretNamespace, secretName)
+  if (mirrored) {
+    const label = mirrored.namespace !== secretNamespace ? `${mirrored.namespace}/${mirrored.name}` : mirrored.name
+    return { kind: 'Secret', name: mirrored.name, group: '', namespace: mirrored.namespace, label, displayText: `Secret/${label}`, navigable: true }
   }
 
   // Suppress local Certificate fallback when copy/mirror metadata indicates this Secret
   // was synced from elsewhere and may carry an inherited cert-manager annotation.
   if (COPY_ORIGIN_KEYS.some(k => Boolean(annotations[k] || labels[k]))) return null
 
-  const rawCert = typeof annotations[CERT_MANAGER_CERT_KEY] === 'string' && annotations[CERT_MANAGER_CERT_KEY]
-    ? annotations[CERT_MANAGER_CERT_KEY]
-    : typeof labels[CERT_MANAGER_CERT_KEY] === 'string' ? labels[CERT_MANAGER_CERT_KEY] : ''
+  const rawCert = typeof annotations[CERT_MANAGER_CERT_KEY] === 'string' ? annotations[CERT_MANAGER_CERT_KEY] : ''
   if (rawCert && validateRFC1123Subdomain(rawCert).valid) {
     return { kind: 'Certificate', name: rawCert, group: 'cert-manager.io', label: rawCert, displayText: `Certificate/${rawCert}`, navigable: true }
   }
