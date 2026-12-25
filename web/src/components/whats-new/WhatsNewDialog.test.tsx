@@ -11,6 +11,9 @@ import { MAX_CARDS, RELEASE_NOTES, releaseLine, type ReleaseNotes } from './rele
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
+const themeContext = vi.hoisted(() => ({ theme: 'light' }))
+vi.mock('../../context/ThemeContext', () => ({ useTheme: () => themeContext }))
+
 let root: Root
 let client: QueryClient
 let serverState: WhatsNewState
@@ -60,6 +63,7 @@ function setCatalog(...entries: ReleaseNotes[]) {
 }
 
 beforeEach(() => {
+  themeContext.theme = 'light'
   setCatalog(HEADLINE)
   seenPosts.length = 0
   failSeenPosts = 0
@@ -103,12 +107,12 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function render(path: string) {
+async function render(path: string, onNavigate = vi.fn()) {
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[path]}>
-          <WhatsNew onNavigate={() => {}} />
+          <WhatsNew onNavigate={onNavigate} />
           <StatusProbe />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -129,6 +133,38 @@ async function clickGotIt() {
 }
 
 describe('WhatsNew', () => {
+  it.each(['light', 'dark'])('features the %s Architecture map on upgrade and opens the view', async theme => {
+    themeContext.theme = theme
+    setCatalog(...SHIPPED)
+    serverState = { currentVersion: 'v1.25.0', storage: 'server', seenVersion: 'v1.24.2', priorInstall: true }
+    const navigate = vi.fn()
+    await render('/', navigate)
+    const modal = dialog()!
+    const map = modal.querySelector('[role="img"]')!
+    expect(map.getAttribute('aria-label')).toContain('service map')
+    const src = map.querySelector('image')?.getAttribute('href')
+    expect(src).toContain(`architecture-${theme}`)
+    expect(map.closest('a')?.getAttribute('href')).toBe(src)
+    expect(modal.textContent).toContain('Also in this release')
+    const buttons = Array.from(modal.querySelectorAll('button'))
+    const gpu = buttons.find(button => button.textContent === 'Track GPU use over time')!
+    expect(gpu.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => { gpu.click() })
+    expect(gpu.getAttribute('aria-expanded')).toBe('true')
+    expect(document.getElementById(gpu.getAttribute('aria-controls')!)?.textContent).toContain('DCGM Exporter')
+    await act(async () => { buttons.find(button => button.textContent === 'Open Architecture')!.click() })
+    expect(navigate).toHaveBeenCalledWith('/topology?mode=architecture')
+    expect(seenPosts).toEqual(['v1.25.0'])
+  })
+
+  it('keeps the card layout when an illustrated release no longer leads', async () => {
+    setCatalog({ version: 'v1.26.0', highlights: [card('newer', 'New headline', 10)], improvements: [] }, ...SHIPPED)
+    serverState = { currentVersion: 'v1.26.0', storage: 'server', seenVersion: 'v1.24.2', priorInstall: true }
+    await render('/')
+    expect(dialog()?.textContent).toContain('Map your services in Architecture')
+    expect(dialog()?.querySelector('[role="img"]')).toBeNull()
+  })
+
   it.each(['v1.18.0', 'v1.18.1'])('opens the shipped notes on Home after upgrading to %s', async version => {
     setCatalog(...SHIPPED)
     serverState = { currentVersion: version, storage: 'server', seenVersion: 'v1.17.0', priorInstall: true }

@@ -2,8 +2,10 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, 
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { clsx } from 'clsx'
-import { ArrowRight, Check, ExternalLink, Megaphone, X } from 'lucide-react'
-import { DialogPortal } from '@skyhook-io/k8s-ui'
+import { ArrowRight, Check, ExternalLink, Megaphone, X, ZoomIn } from 'lucide-react'
+import { assetUrl, DialogPortal } from '@skyhook-io/k8s-ui'
+import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
+import { useTheme } from '../../context/ThemeContext'
 import { getApiBase } from '../../api/config'
 import { markWhatsNewSeen, useCapabilities, useWhatsNewState, type WhatsNewState } from '../../api/client'
 import { compareVersions } from '../../utils/version'
@@ -279,11 +281,13 @@ export function WhatsNew({ onNavigate, usageData }: WhatsNewProps) {
 
   if (isCloud) return null
 
-  // A full grid wraps most descriptions a line longer at the default width.
-  const width = view?.notes.highlights.length === MAX_CARDS ? 'w-[840px]' : 'w-[760px]'
+  // Scale the screenshot with viewport height so the next section stays in view on laptops.
+  const size = view?.notes.highlights[0]?.leadImage
+    ? 'w-[clamp(840px,114vh,1000px)] max-h-[min(980px,calc(100vh-2rem))]'
+    : clsx('max-h-[min(980px,calc(100vh-4rem))]', view?.notes.highlights.length === MAX_CARDS ? 'w-[840px]' : 'w-[760px]')
 
   return (
-    <DialogPortal open={open} onClose={close} ariaLabelledBy={titleId} className={clsx(width, 'max-w-[calc(100vw-2rem)] max-h-[min(980px,calc(100vh-4rem))] flex flex-col overflow-hidden rounded-xl')}>
+    <DialogPortal open={open} onClose={close} ariaLabelledBy={titleId} className={clsx(size, 'max-w-[calc(100vw-2rem)] flex flex-col overflow-hidden rounded-xl')}>
       {view && (
         <WhatsNewContent
           titleId={titleId}
@@ -319,6 +323,7 @@ function isVersion(version: string | null | undefined): version is string {
 
 export function WhatsNewContent({ titleId, notes, since, to: toVersion, onClose, onNavigate, ask }: WhatsNewContentProps) {
   const [lead, ...rest] = notes.highlights
+  const image = lead?.leadImage
   const newest = notes.versions[0]
   const mixed = notes.versions.length > 1
   const to = isVersion(toVersion) ? normalize(toVersion) : newest
@@ -331,26 +336,31 @@ export function WhatsNewContent({ titleId, notes, since, to: toVersion, onClose,
       : <>Recent highlights in Radar</>
   // Only releases older than the newest are tagged: the heading already names it.
   const olderTag = (version: string) => mixed && version !== newest ? releaseLine(version) : null
+  const alsoHeading = (
+    <h3 className="text-xs font-medium uppercase tracking-wide text-theme-text-tertiary mb-2">
+      {mixed ? 'Also new' : 'Also in this release'}
+    </h3>
+  )
 
   return (
     <>
       <div className="relative px-6 pt-5 pb-4 bg-gradient-to-b from-accent-muted to-transparent">
-        <div className="flex items-center gap-4 pr-8">
-          <div className="flex items-center justify-center w-11 h-11 rounded-xl bg-accent text-on-brand shadow-glow-brand-sm shrink-0">
-            <Megaphone className="w-5 h-5" aria-hidden />
+        <div className={clsx('flex items-center pr-8', image ? 'gap-3' : 'gap-4')}>
+          <div className={clsx('flex items-center justify-center bg-accent text-on-brand shadow-glow-brand-sm shrink-0', image ? 'w-8 h-8 rounded-lg' : 'w-11 h-11 rounded-xl')}>
+            <Megaphone className={image ? 'w-4 h-4' : 'w-5 h-5'} aria-hidden />
           </div>
-          <div className="min-w-0">
-            <h2 id={titleId} className="text-lg font-semibold text-theme-text-primary leading-tight">
+          <div className={clsx('min-w-0', image && 'flex flex-wrap items-center gap-x-3 gap-y-1')}>
+            <h2 id={titleId} className={clsx('font-semibold text-theme-text-primary leading-tight', image ? 'text-base' : 'text-lg')}>
               {title}
             </h2>
             {from ? (
-              <p className="flex flex-wrap items-center gap-1.5 mt-1.5 text-xs text-theme-text-tertiary">
+              <p className={clsx('flex flex-wrap items-center gap-1.5 text-xs text-theme-text-tertiary', !image && 'mt-1.5')}>
                 <span className="font-mono px-1.5 py-0.5 rounded bg-theme-elevated text-theme-text-secondary">{from}</span>
                 <ArrowRight className="w-3 h-3" aria-label="to" />
                 <span className="font-mono px-1.5 py-0.5 rounded bg-accent-muted text-accent-text">{to}</span>
               </p>
             ) : (
-              <p className="mt-1 text-xs text-theme-text-tertiary">{mixed ? 'Highlights from recent releases' : 'Highlights from this release'}</p>
+              !image && <p className="mt-1 text-xs text-theme-text-tertiary">{mixed ? 'Highlights from recent releases' : 'Highlights from this release'}</p>
             )}
           </div>
         </div>
@@ -366,8 +376,29 @@ export function WhatsNewContent({ titleId, notes, since, to: toVersion, onClose,
 
       {/* The fade sits over the bottom padding, so it only covers content while more is below. */}
       <div className="flex-1 min-h-0 overflow-y-auto px-6 pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]">
-        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {lead && (
+        {image && (
+          <section className="mb-5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-6 mb-4">
+              <div>
+                <h3 className="text-2xl font-semibold leading-tight text-theme-text-primary">
+                  {lead.title}
+                  {olderTag(lead.version) && <span className="ml-2 text-xs font-mono text-theme-text-tertiary">{olderTag(lead.version)}</span>}
+                </h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-theme-text-secondary">{lead.leadDescription ?? lead.description}</p>
+              </div>
+              {lead.path && lead.cta && (
+                <button type="button" onClick={() => onNavigate(lead.path!)} className="btn-brand inline-flex items-center justify-center gap-2 shrink-0 rounded-lg px-4 py-2 text-sm font-medium">
+                  {lead.cta}
+                  <ArrowRight className="w-4 h-4" aria-hidden />
+                </button>
+              )}
+            </div>
+            <LeadImage image={image} />
+          </section>
+        )}
+        {image && (rest.length > 0 || notes.lines.length > 0) && alsoHeading}
+        <ul className={clsx('grid grid-cols-1 sm:grid-cols-2', image ? 'gap-x-6' : 'gap-2')}>
+          {lead && !image && (
             <li className="sm:col-span-2">
               <HighlightCard item={lead} lead tag={olderTag(lead.version)} onNavigate={onNavigate} />
             </li>
@@ -375,16 +406,18 @@ export function WhatsNewContent({ titleId, notes, since, to: toVersion, onClose,
           {rest.map((item, i) => (
             // An odd card out spans the row instead of leaving a hole beside it.
             <li key={`${item.version}/${item.id}`} className={clsx(rest.length % 2 === 1 && i === rest.length - 1 && 'sm:col-span-2')}>
-              <HighlightCard item={item} tone={TONE_TILES[i % TONE_TILES.length]} tag={olderTag(item.version)} onNavigate={onNavigate} />
+              {image ? (
+                <CompactHighlight item={item} tag={olderTag(item.version)} onNavigate={onNavigate} />
+              ) : (
+                <HighlightCard item={item} tone={TONE_TILES[i % TONE_TILES.length]} tag={olderTag(item.version)} onNavigate={onNavigate} />
+              )}
             </li>
           ))}
         </ul>
 
         {notes.lines.length > 0 && (
-          <div className="mt-4">
-            <h3 className="text-xs font-medium uppercase tracking-wide text-theme-text-tertiary mb-2">
-              {mixed ? 'Also new' : 'Also in this release'}
-            </h3>
+          <div className={clsx('mt-4', image && rest.length > 0 && 'border-t border-theme-border pt-3')}>
+            {!image && alsoHeading}
             <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
               {notes.lines.map(line => {
                 const tag = olderTag(line.version)
@@ -423,6 +456,60 @@ export function WhatsNewContent({ titleId, notes, since, to: toVersion, onClose,
   )
 }
 
+function LeadImage({ image }: { image: NonNullable<ComposedHighlight['leadImage']> }) {
+  const { theme } = useTheme()
+  const src = assetUrl(image[theme])
+  return (
+    <a href={src} target="_blank" rel="noopener noreferrer" className="group relative block cursor-zoom-in overflow-hidden rounded-xl border border-theme-border hover:border-accent">
+      <svg role="img" aria-label={image.alt} viewBox={image.viewBox} className="block w-full">
+        <image href={src} />
+      </svg>
+      <span className="absolute top-2 right-2 rounded-lg border border-theme-border bg-theme-surface p-1.5 text-theme-text-secondary group-hover:text-accent-text">
+        <ZoomIn className="w-4 h-4" aria-hidden />
+        <span className="sr-only">Open full screenshot in a new tab</span>
+      </span>
+    </a>
+  )
+}
+
+interface HighlightProps {
+  item: ComposedHighlight
+  tag?: string | null
+  onNavigate: (path: string) => void
+}
+
+function CompactHighlight({ item, tag, onNavigate }: HighlightProps) {
+  const [open, setOpen] = useState(false)
+  const { panelId, buttonProps } = useDisclosure(open)
+  const Icon = item.icon
+  return (
+    <>
+      <button
+        type="button"
+        {...buttonProps}
+        onClick={() => setOpen(value => !value)}
+        className="flex w-full items-center gap-2.5 rounded-lg py-2 px-2 text-left text-sm font-medium text-theme-text-primary hover:bg-theme-hover"
+      >
+        <Icon className="w-4 h-4 shrink-0 text-accent-text" aria-hidden />
+        {item.title}
+        {tag && <span className="font-mono font-normal text-[11px] text-theme-text-tertiary">{tag}</span>}
+        <CollapseChevron open={open} className="ml-auto w-4 h-4" />
+      </button>
+      <Collapse open={open} id={panelId}>
+        <div className="pl-9 pr-3 pb-3 text-sm text-theme-text-secondary leading-relaxed">
+          {item.description}
+          {item.path && item.cta && (
+            <button type="button" onClick={() => onNavigate(item.path!)} className="flex items-center gap-1 mt-1 text-xs font-medium text-accent-text hover:underline">
+              {item.cta}
+              <ArrowRight className="w-3 h-3" aria-hidden />
+            </button>
+          )}
+        </div>
+      </Collapse>
+    </>
+  )
+}
+
 // By position, not by release, so cards mixed from several releases never
 // repeat a color. Literal class strings so Tailwind keeps them.
 const TONE_TILES = [
@@ -432,13 +519,9 @@ const TONE_TILES = [
   'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400',
 ]
 
-function HighlightCard({ item, lead = false, tone, tag, onNavigate }: {
-  item: ComposedHighlight
+function HighlightCard({ item, lead = false, tone, tag, onNavigate }: HighlightProps & {
   lead?: boolean
   tone?: string
-  /** The release an older highlight came from, when the dialog mixes releases. */
-  tag?: string | null
-  onNavigate: (path: string) => void
 }) {
   const Icon = item.icon
   const descriptionId = useId()

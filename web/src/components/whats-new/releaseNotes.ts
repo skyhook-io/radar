@@ -1,6 +1,9 @@
 import type { LucideIcon } from 'lucide-react'
+import type { AssetImport } from '@skyhook-io/k8s-ui/utils/asset-url'
 import { Activity, BellOff, Bot, Boxes, Braces, Bug, ChartLine, CircleArrowUp, Cpu, Database, Download, GitBranch, GitCommitHorizontal, GitCompareArrows, HardDrive, History, Hourglass, Layers, LayoutDashboard, Link2, MessageCircleQuestionMark, Network, RefreshCcw, Scale, ScanSearch, ScrollText, Search, ShieldAlert, SlidersHorizontal, Undo2, Zap } from 'lucide-react'
 import { compareVersions } from '../../utils/version'
+import architectureLight from '../../assets/whats-new/architecture-light.webp'
+import architectureDark from '../../assets/whats-new/architecture-dark.webp'
 
 export interface ReleaseHighlight {
   id: string
@@ -17,6 +20,8 @@ export interface ReleaseHighlight {
    * only that one may set it.
    */
   leadDescription?: string
+  /** Only the leading highlight gets an image. The viewBox frames the relevant part of the screenshot in source pixels. */
+  leadImage?: { light: AssetImport; dark: AssetImport; alt: string; viewBox: string }
   /**
    * 1-10, comparable across releases: it decides which highlights a user who
    * skipped releases sees, and whether the dialog opens by itself.
@@ -56,7 +61,13 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
         icon: Network,
         title: 'Map your services in Architecture (beta)',
         description: 'Topology groups related workloads, maps routes and inferred connections, and overlays live traffic when available.',
-        leadDescription: 'Architecture replaces Network Flow in Topology. See how services connect through Ingress and Gateway routes, which links Radar infers from configuration, and where it observes live traffic when a traffic source is connected. Pick a service to explore the Kubernetes objects behind it.',
+        leadDescription: 'Architecture replaces Network Flow in Topology. Trace routes and inferred connections, overlay live traffic when available, and select a service to see its Kubernetes resources.',
+        leadImage: {
+          light: architectureLight,
+          dark: architectureDark,
+          alt: 'Example service map showing traffic from the storefront through checkout to payment and shipping.',
+          viewBox: '412 426 2520 1092',
+        },
         importance: 9,
         path: '/topology?mode=architecture',
         cta: 'Open Architecture',
@@ -85,8 +96,8 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
       {
         id: 'log-viewer-improvements',
         icon: ScrollText,
-        title: 'Log viewer improvements',
-        description: 'Live logs use the selected range. Radar hides recognized secrets by default and can show the previous run when a container restarts without output.',
+        title: 'Logs hide recognized secrets by default',
+        description: 'Live logs use the selected range. When a container restarts without output, Radar can show logs from the previous run.',
         importance: 6,
       },
       {
