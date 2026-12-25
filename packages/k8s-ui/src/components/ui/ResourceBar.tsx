@@ -7,11 +7,15 @@ type ColorScheme = 'utilization' | 'count' | 'quiet'
 interface ResourceBarProps {
   /** Formatted usage string (e.g., "847m", "2.1Gi", "17") */
   used: string
-  /** Formatted total/allocatable string (e.g., "1930m", "7.6Gi", "110") */
-  total: string
+  /** Formatted total/allocatable string (e.g., "1930m", "7.6Gi", "110"). Omit
+   *  when the bar measures something other than `used` (see percentLabel). */
+  total?: string
   /** Usage percentage (0–100). Omit when usage is unknown: the track stays
    *  empty and no percentage is shown. */
   percent?: number
+  /** What the bar and percentage measure when that isn't `used`, e.g. one
+   *  container of a pod. Shown before the percentage. Stacked layout only. */
+  percentLabel?: string
   /** Color scheme:
    *  - "utilization": green/yellow/red — node/workload detail surfaces
    *  - "count": blue/yellow
@@ -33,9 +37,6 @@ interface ResourceBarProps {
   layout?: 'stacked' | 'inline'
   /** Short leading label for the inline layout (e.g. "CPU", "MEM"). */
   label?: string
-  /** Optional compact indicator beside the track in stacked layout. Keeps the
-   *  bar's 24px height budget. */
-  trackEnd?: ReactNode
 }
 
 export const UTILIZATION_DANGER_PERCENT = 85
@@ -61,19 +62,19 @@ export function ResourceBar({
   used,
   total,
   percent,
+  percentLabel,
   colorScheme = 'utilization',
   markerPercent,
   tooltip,
   tooltipLabel,
   layout = 'stacked',
   label,
-  trackEnd,
 }: ResourceBarProps) {
   const clampedPercent = percent !== undefined && Number.isFinite(percent) ? Math.max(0, Math.min(percent, 100)) : 0
   const hasMarker = markerPercent != null && Number.isFinite(markerPercent) && markerPercent > 0 && markerPercent <= 100
 
   const track = (
-    <div className={clsx('relative', layout === 'inline' ? 'min-w-16 flex-1' : trackEnd && 'flex-1 min-w-[16px]')}>
+    <div className={clsx('relative', layout === 'inline' && 'min-w-16 flex-1')}>
       <div className={clsx('rounded-full border border-theme-border bg-theme-elevated overflow-hidden', layout === 'inline' ? 'h-1' : 'h-1.5')}>
         <div
           className={clsx('h-full rounded-full transition-[width] duration-300 ease-out', getBarColor(clampedPercent, colorScheme))}
@@ -106,30 +107,23 @@ export function ResourceBar({
       </div>
     ) : (
       <div
-        className={clsx(
-          'flex flex-col min-w-0',
-          trackEnd ? '@container gap-[1px]' : 'gap-0.5',
-          tooltip && 'w-full',
-          tooltipLabel && 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500',
-        )}
+        className={clsx('flex flex-col gap-0.5 min-w-0', tooltip && 'w-full', tooltipLabel && 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500')}
         {...(tooltipLabel ? { tabIndex: 0, role: 'note', 'aria-label': tooltipLabel, onFocus: openTooltipOnKeyboardFocusOnly } : undefined)}
       >
         <div className="flex items-baseline justify-between gap-1">
-          <span className={clsx('text-xs font-mono text-theme-text-secondary truncate', trackEnd && 'leading-[14px]')}>
-            {used} / {total}
+          <span className={clsx('text-xs font-mono text-theme-text-secondary truncate', percentLabel && 'shrink-0 max-w-[calc(100%-2rem)]')}>
+            {total === undefined ? used : `${used} / ${total}`}
           </span>
+          {percentLabel && (
+            <span className="ml-auto min-w-0 truncate text-[10px] text-theme-text-secondary">{percentLabel}</span>
+          )}
           {percent !== undefined && (
-            <span className={clsx('text-[10px] font-mono text-theme-text-tertiary shrink-0', trackEnd && 'leading-[14px]')}>
+            <span className="text-[10px] font-mono text-theme-text-tertiary shrink-0">
               {Math.round(percent)}%
             </span>
           )}
         </div>
-        {trackEnd ? (
-          <div className="flex items-center gap-1.5 min-w-0 h-[10px]">
-            {track}
-            {trackEnd}
-          </div>
-        ) : track}
+        {track}
       </div>
     )
 

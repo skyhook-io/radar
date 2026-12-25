@@ -225,7 +225,7 @@ it('names a node problem on the Status icon for screen readers', () => {
   expect(icon.getAttribute('aria-label')).toMatch(/disk ?pressure/i)
 })
 
-it('flags a running container near its memory limit in the Pods list without double-warning or touching CPU', () => {
+it('shows a running container near its memory limit in the Pods list, and leaves other rows and CPU alone', () => {
   const Mi = 1024 * 1024
   const multiPod = (name: string, containerStates: Array<{ name: string; running?: boolean; ready?: boolean; waiting?: boolean; terminated?: boolean; isSidecar?: boolean }>) => ({
     apiVersion: 'v1', kind: 'Pod',
@@ -404,49 +404,36 @@ it('flags a running container near its memory limit in the Pods list without dou
   ]
 
   render(['app'], items, pods, { topPodMetrics })
-  const rows = [...host!.querySelectorAll<HTMLTableRowElement>('tbody tr')]
-  const rowOf = (podName: string) => rows.find(r => r.textContent?.includes(podName))!
-  const cpuIdx = headerKeys().indexOf('cpu')
-  const memIdx = headerKeys().indexOf('memory')
-
-  // hot-limit: Memory flags worker 95%, CPU does not flag worker at 95% CPU.
-  expect(rowOf('hot-limit').querySelectorAll('td')[cpuIdx].querySelector('[data-testid="hot-memory-container"]')).toBeNull()
-  const hotLimitWarn = rowOf('hot-limit').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')
-  expect(hotLimitWarn?.textContent).toContain('worker')
-  expect(hotLimitWarn?.textContent).toContain('95%')
-
-  // hot-partial: Memory keeps "1 unbounded" and flags app 95%.
-  const hotPartialCell = rowOf('hot-partial').querySelectorAll('td')[memIdx]
-  expect(hotPartialCell.textContent).toContain('1 unbounded')
-  expect(hotPartialCell.querySelector('[data-testid="hot-memory-container"]')?.textContent).toContain('app')
-  expect(hotPartialCell.querySelector('[data-testid="hot-memory-container"]')?.textContent).toContain('95%')
-
-  // hot-multi: flags hottest container plus "+1" extra hot container.
-  const hotMultiWarn = rowOf('hot-multi').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')
-  expect(hotMultiWarn?.textContent).toContain('worker')
-  expect(hotMultiWarn?.textContent).toContain('95%')
-  expect(hotMultiWarn?.textContent).toContain('+1')
-
-  // hot-pod-budget: pod-level limit makes aggregate bar green, still flags app 95%.
-  const hotPodBudgetWarn = rowOf('hot-pod-budget').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')
-  expect(hotPodBudgetWarn?.textContent).toContain('app')
-  expect(hotPodBudgetWarn?.textContent).toContain('95%')
-
-  // boundary-hot: 85.2% displays >85% rather than rounding down to 85%.
-  const boundaryWarn = rowOf('boundary-hot').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')
-  expect(boundaryWarn?.textContent).toContain('edge')
-  expect(boundaryWarn?.textContent).toContain('>85%')
-
-  // request-only, already-red, single-hot, stopped-hot, terminated-hot, pod-budget-only, older-radar: no extra warning.
-  for (const quietPod of ['request-only', 'already-red', 'single-hot', 'stopped-hot', 'terminated-hot', 'pod-budget-only', 'older-radar']) {
-    expect(rowOf(quietPod).querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')).toBeNull()
+  const cellText = (podName: string, column: string) => {
+    const row = [...host!.querySelectorAll<HTMLTableRowElement>('tbody tr')].find(r => r.textContent?.includes(podName))!
+    const cell = row.querySelectorAll('td')[headerKeys().indexOf(column)]
+    const text = [...cell.querySelectorAll('span')].filter(s => !s.querySelector('span')).map(s => s.textContent).join(' ')
+    const fill = cell.querySelector<HTMLElement>('[class*="bg-red-500"]')
+    return fill ? `${text} (red ${Math.round(parseFloat(fill.style.width))}%)` : text
   }
 
-  // running-but-unready and native sidecar: flagged.
-  expect(rowOf('unready-hot').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')?.textContent).toContain('warming')
-  expect(rowOf('sidecar-hot').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')?.textContent).toContain('istio-proxy')
+  // The total stays; the bar and percentage are the named container's.
+  expect(cellText('hot-limit', 'memory')).toBe('115Mi worker 95% (red 95%)')
+  expect(cellText('hot-partial', 'memory')).toBe('60Mi app 95% (red 95%)')
+  expect(cellText('hot-multi', 'memory')).toBe('204Mi worker 95% (red 95%)')
+  expect(cellText('hot-pod-budget', 'memory')).toBe('115Mi app 95% (red 95%)')
+  expect(cellText('boundary-hot', 'memory')).toBe('872Mi edge 85% (red 85%)')
+  expect(cellText('unready-hot', 'memory')).toBe('115Mi warming 95% (red 95%)')
+  expect(cellText('sidecar-hot', 'memory')).toBe('115Mi istio-proxy 95% (red 95%)')
 
-  // Same-row refresh transitions: 95% running -> 70% running -> 95% waiting.
+  // CPU near its limit kills nothing, so its cell keeps the pod's sum.
+  expect(cellText('hot-limit', 'cpu')).toBe('950m / 2000m 48%')
+
+  // The pod's own bar already says it, or no running container has a limit it is close to.
+  expect(cellText('already-red', 'memory')).toBe('895Mi / 1000Mi 90% (red 90%)')
+  expect(cellText('single-hot', 'memory')).toBe('95Mi / 100Mi 95% (red 95%)')
+  expect(cellText('request-only', 'memory')).toBe('310Mi / 200Mi 155%')
+  expect(cellText('pod-budget-only', 'memory')).toBe('500Mi / 1.0Gi 49%')
+  for (const quiet of ['stopped-hot', 'terminated-hot', 'older-radar']) {
+    expect(cellText(quiet, 'memory')).toBe('115Mi / 1000Mi 12%')
+  }
+
+  // The same row follows its container between refreshes.
   const metricFor = (workerMi: number) => [{
     namespace: 'app', name: 'hot-limit',
     cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
@@ -456,11 +443,12 @@ it('flags a running container near its memory limit in the Pods list without dou
       { name: 'idle', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 20 * Mi, memoryRequest: 0, memoryLimit: 900 * Mi },
     ],
   }]
-  const warnInOnlyRow = () => host!.querySelector('tbody tr')!.querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')
-  render(['app'], [multiPod('hot-limit', [{ name: 'worker', running: true }, { name: 'idle', running: true }])], pods, { topPodMetrics: metricFor(95) })
-  expect(warnInOnlyRow()?.textContent).toContain('95%')
-  render(['app'], [multiPod('hot-limit', [{ name: 'worker', running: true }, { name: 'idle', running: true }])], pods, { topPodMetrics: metricFor(70) })
-  expect(warnInOnlyRow()).toBeNull()
-  render(['app'], [multiPod('hot-limit', [{ name: 'worker', waiting: true }, { name: 'idle', running: true }])], pods, { topPodMetrics: metricFor(95) })
-  expect(warnInOnlyRow()).toBeNull()
+  const running = [multiPod('hot-limit', [{ name: 'worker', running: true }, { name: 'idle', running: true }])]
+  const crashed = [multiPod('hot-limit', [{ name: 'worker', waiting: true }, { name: 'idle', running: true }])]
+  render(['app'], running, pods, { topPodMetrics: metricFor(95) })
+  expect(cellText('hot-limit', 'memory')).toBe('115Mi worker 95% (red 95%)')
+  render(['app'], running, pods, { topPodMetrics: metricFor(70) })
+  expect(cellText('hot-limit', 'memory')).toBe('90Mi / 1000Mi 9%')
+  render(['app'], crashed, pods, { topPodMetrics: metricFor(95) })
+  expect(cellText('hot-limit', 'memory')).toBe('115Mi / 1000Mi 12%')
 })

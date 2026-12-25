@@ -59,15 +59,14 @@ describe('ResourceBar', () => {
     expect(html).toContain('110%')
   })
 
-  it('turns utilization bars red strictly above UTILIZATION_DANGER_PERCENT and supports trackEnd', () => {
+  it('turns utilization bars red strictly above UTILIZATION_DANGER_PERCENT', () => {
     expect(renderToStaticMarkup(<ResourceBar used="85Mi" total="100Mi" percent={UTILIZATION_DANGER_PERCENT} />)).toContain('bg-yellow-500')
     expect(renderToStaticMarkup(<ResourceBar used="86Mi" total="100Mi" percent={UTILIZATION_DANGER_PERCENT + 0.1} />)).toContain('bg-red-500')
+  })
 
-    const withEnd = renderToStaticMarkup(
-      <ResourceBar used="60Mi" total="560Mi" percent={11} trackEnd={<span>hot 95%</span>} />,
-    )
-    expect(withEnd).toContain('hot 95%')
-    expect(withEnd).toContain('@container')
-    expect(withEnd).toContain('h-[10px]')
+  it('names what the bar measures when that is not the used amount', () => {
+    const html = renderToStaticMarkup(<ResourceBar used="112Mi" percent={93} percentLabel="worker" />)
+    expect(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).toBe('112Mi worker 93%')
+    expect(html).toContain('width:93%')
   })
 })

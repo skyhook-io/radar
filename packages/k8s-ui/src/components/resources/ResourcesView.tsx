@@ -206,7 +206,7 @@ import { formatRelativeAgeTime, parseQuantityToNumber } from '../../utils/format
 import { type CustomColumnDef, type CustomColumnSource, customColumnKey, parseCustomColumnKey, readCustomColumnValue, sanitizeCustomColumnDefs } from '../../utils/custom-columns'
 import { isRolloutActivityVisible } from '../../utils/workload-rollout'
 import { FreshnessControl, type FreshnessConnection } from '../ui/FreshnessControl'
-import { openTooltipOnKeyboardFocusOnly, Tooltip } from '../ui/Tooltip'
+import { Tooltip } from '../ui/Tooltip'
 import { TruncatedText } from '../ui/TruncatedText'
 import { type ColumnLayoutInput, type ColumnSizingMode, computeColumnLayout, layoutColumns, rememberWidths } from './column-sizing'
 import { TABLE_DENSITY } from '../ui/table-density'
@@ -808,7 +808,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'containers', label: 'Containers', width: 'w-32', tooltip: 'Container readiness; hover each square for name and state' },
     { key: 'status', label: 'Status', width: 'w-40' },
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'CPU usage / limit (marker = request)' },
-    { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Memory usage / limit (marker = request). Flags a running container above 85% of its own limit when the Pod bar does not already show it.' },
+    { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Memory usage / limit (marker = request). When the total hides a container above 85% of its own limit, the bar shows that container.' },
     { key: 'restarts', label: 'Restarts', width: 'w-28' },
     { key: 'gpu', label: 'GPU', width: 'w-28', tooltip: 'Effective GPU request (requests, falling back to limits) summed across containers', defaultVisible: false },
     { key: 'podIP', label: 'Pod IP', width: 'w-32', defaultVisible: false },
@@ -9667,7 +9667,7 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
       if (totalUsage === 0) return <span className="text-sm text-theme-text-tertiary">-</span>
       const barAlreadyRed = mode === 'limit' && aggPct > UTILIZATION_DANGER_PERCENT
       // Metrics history keeps a stopped container's last sample until the pod expires,
-      // so restrict the warning to currently running containers.
+      // so only containers running now count.
       const hotMemory = !isCPU && m.containers?.length && !barAlreadyRed
         ? getHotMemoryContainers(m.containers, new Set(getExecContainerNames(resource, { runningOnly: true })))
         : []
@@ -9694,18 +9694,26 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
       const podBudget = podLimit && m.containers?.length
         ? { usage: totalUsage, limit: podLimit, request: podRequest }
         : undefined
-      const hotNames = hotMemory.length > 0 ? new Set(hotMemory.map(c => c.name)) : undefined
-      const tip = buildContainerResourceTooltip(label, list, kind, format, nodeCtx, podBudget, hotNames)
+      const tip = buildContainerResourceTooltip(label, list, kind, format, nodeCtx, podBudget, new Set(hotMemory.map(c => c.name)))
+      // The kernel kills one container at its own limit, so when the pod's sum
+      // hides one that is close to it, the bar shows that container.
       const topHot = hotMemory[0]
-      const extraHot = hotMemory.length - 1
-      const hotSummary = formatHotMemoryLabel(hotMemory)
+      if (topHot) {
+        return (
+          <ResourceBar
+            used={format(totalUsage)}
+            percent={topHot.pct}
+            percentLabel={topHot.name}
+            markerPercent={topHot.markerPct}
+            tooltipLabel={`Memory ${format(totalUsage)}. ${formatHotMemoryLabel(hotMemory)}.`}
+            tooltip={tip}
+          />
+        )
+      }
 
       // Every container is limited → aggregate bar against the summed limit; a
       // real pod-level ceiling, so it may go red.
       if (mode === 'limit') {
-        const trackEnd = topHot ? (
-          <HotMemoryWarning top={topHot} extra={extraHot} nameClass="hidden @[88px]:inline" className="gap-0.5 max-w-[calc(100%-22px)] leading-none" />
-        ) : undefined
         return (
           <ResourceBar
             used={format(totalUsage)}
@@ -9713,8 +9721,6 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
             percent={aggPct}
             colorScheme={getBulletBarScheme(aggPct, markerPct)}
             markerPercent={markerPct}
-            trackEnd={trackEnd}
-            tooltipLabel={hotSummary ? `Memory ${format(totalUsage)} / ${format(denom)} (${Math.round(aggPct)}%). ${hotSummary}.` : undefined}
             tooltip={tip}
           />
         )
@@ -9737,27 +9743,6 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
       // partial (some limited, some not — the sum is not a real ceiling) or none
       // (nothing set) → plain usage number plus a faint tag.
       const tag = mode === 'partial' ? `${unlimitedCount} unbounded` : 'no limit'
-      if (topHot) {
-        return (
-          <div className="min-w-0">
-            <Tooltip content={tip} delay={200} position="top" wrapperClassName="w-full min-w-0 align-top">
-              <div
-                tabIndex={0}
-                role="note"
-                aria-label={`Memory ${format(totalUsage)}, ${tag}. ${hotSummary}.`}
-                onFocus={openTooltipOnKeyboardFocusOnly}
-                className="@container flex flex-col gap-[1px] min-w-0 w-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500"
-              >
-                <div className="flex items-baseline gap-1.5 min-w-0">
-                  <span className="text-xs leading-[14px] text-theme-text-secondary font-mono shrink-0">{format(totalUsage)}</span>
-                  <span className="text-[10px] leading-[14px] text-theme-text-tertiary truncate">{tag}</span>
-                </div>
-                <HotMemoryWarning top={topHot} extra={extraHot} nameClass="hidden @[64px]:inline" className="gap-1 leading-[11px]" />
-              </div>
-            </Tooltip>
-          </div>
-        )
-      }
       return (
         <Tooltip content={tip} delay={200} position="top" wrapperClassName="w-full min-w-0">
           <span className="inline-flex items-center gap-1.5 min-w-0">
@@ -10316,49 +10301,30 @@ export function readContainer(c: ContainerResourceMetrics, kind: 'cpu' | 'memory
 export interface HotMemoryContainer {
   name: string
   pct: number
+  /** The container's own request, as a percentage of its limit. */
+  markerPct?: number
 }
 
 export function getHotMemoryContainers(
-  containers: ContainerResourceMetrics[] | undefined,
-  runningNames?: ReadonlySet<string>,
+  containers: ContainerResourceMetrics[],
+  runningNames: ReadonlySet<string>,
 ): HotMemoryContainer[] {
-  if (!containers || containers.length === 0) return []
   const hot: HotMemoryContainer[] = []
   for (const c of containers) {
-    if (runningNames && !runningNames.has(c.name)) continue
+    if (!runningNames.has(c.name)) continue
     const r = readContainer(c, 'memory')
     if (r.yardstick === 'limit' && r.usage > 0 && r.pct > UTILIZATION_DANGER_PERCENT) {
-      hot.push({ name: c.name, pct: r.pct })
+      hot.push({ name: c.name, pct: r.pct, markerPct: r.request > 0 ? (r.request / r.limit) * 100 : undefined })
     }
   }
   return hot.sort((a, b) => (b.pct - a.pct) || a.name.localeCompare(b.name))
 }
 
-function formatHotPercent(pct: number): string {
-  const rounded = Math.round(pct)
-  return rounded <= UTILIZATION_DANGER_PERCENT ? `>${UTILIZATION_DANGER_PERCENT}%` : `${rounded}%`
-}
-
-function HotMemoryWarning({ top, extra, nameClass, className }: { top: HotMemoryContainer; extra: number; nameClass: string; className: string }) {
-  return (
-    <span
-      data-testid="hot-memory-container"
-      className={clsx('inline-flex items-center min-w-0 text-[10px] font-medium', SEVERITY_TEXT.error, className)}
-    >
-      <AlertTriangle className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-      {top.name && <span className={clsx(nameClass, 'truncate min-w-0')}>{top.name}</span>}
-      <span className="font-mono tabular-nums shrink-0">{formatHotPercent(top.pct)}</span>
-      {extra > 0 && <span className="font-mono tabular-nums shrink-0">+{extra}</span>}
-    </span>
-  )
-}
-
-function formatHotMemoryLabel(hotMemory: HotMemoryContainer[]): string | undefined {
-  if (hotMemory.length === 0) return undefined
+function formatHotMemoryLabel(hotMemory: HotMemoryContainer[]): string {
   const top = hotMemory[0]
   return hotMemory.length === 1
-    ? `Container ${top.name} at ${formatHotPercent(top.pct)} of memory limit`
-    : `${hotMemory.length} containers near memory limit; highest ${top.name} at ${formatHotPercent(top.pct)}`
+    ? `Container ${top.name} at ${Math.round(top.pct)}% of memory limit`
+    : `${hotMemory.length} containers near memory limit; highest ${top.name} at ${Math.round(top.pct)}%`
 }
 
 // A pod's usage of one resource as its cell shows it (see podAggregate).
@@ -10509,9 +10475,7 @@ export function buildContainerResourceTooltip(
     return diff !== 0 ? diff : a.name.localeCompare(b.name)
   })
   const shown = rows.slice(0, CONTAINER_TOOLTIP_CAP)
-  const hidden = rows.slice(CONTAINER_TOOLTIP_CAP)
-  const remaining = hidden.length
-  const remainingHot = hidden.reduce((count, c) => count + (isHot(c) ? 1 : 0), 0)
+  const remaining = rows.length - shown.length
 
   return (
     <div className="whitespace-normal w-72 flex flex-col gap-2 py-0.5">
@@ -10519,47 +10483,26 @@ export function buildContainerResourceTooltip(
       <div className="flex flex-col gap-2">
         {shown.map((c) => {
           const r = readContainer(c, kind)
-          const hot = isHot(c)
           // Container name on its own line, the numbers below it. Limited
           // containers also show the request (the tooltip is the detail
           // surface and shouldn't drop it); request-only/unset show their
           // single yardstick or "no limit".
-          const pctLabel = hot ? formatHotPercent(r.pct) : `${Math.round(r.pct)}%`
           const detail = r.yardstick === 'limit'
-            ? `${formatFn(r.usage)} · ${pctLabel} · ${formatFn(r.denom)} limit${r.request > 0 ? ` · req ${formatFn(r.request)}` : ''}`
+            ? `${formatFn(r.usage)} · ${Math.round(r.pct)}% · ${formatFn(r.denom)} limit${r.request > 0 ? ` · req ${formatFn(r.request)}` : ''}`
             : r.yardstick === 'request'
-              ? `${formatFn(r.usage)} · ${pctLabel} · ${formatFn(r.denom)} request`
+              ? `${formatFn(r.usage)} · ${Math.round(r.pct)}% · ${formatFn(r.denom)} request`
               : `${formatFn(r.usage)} · ${podBudget ? 'pod limit' : 'no limit'}`
           return (
             <div key={c.name} className="flex flex-col leading-snug">
-              <div className={clsx('flex gap-1 min-w-0', hot ? 'items-start' : 'items-center')}>
-                {hot && <AlertTriangle className={clsx('w-3 h-3 mt-0.5 shrink-0', SEVERITY_TEXT.error)} aria-hidden="true" />}
-                <span className={clsx('text-[11px]', hot ? clsx(SEVERITY_TEXT.error, 'font-medium break-all') : 'text-theme-text-tertiary truncate')}>
-                  {c.name}
-                </span>
-                {hot && (
-                  <span className={clsx('ml-auto text-[10px] font-medium uppercase tracking-wide shrink-0', SEVERITY_TEXT.error)}>
-                    near limit
-                  </span>
-                )}
-              </div>
-              <span className={clsx('text-xs font-mono', hot ? clsx(SEVERITY_TEXT.error, 'font-medium') : 'text-theme-text-primary')}>
-                {detail}
-              </span>
+              <span className="text-[11px] text-theme-text-tertiary truncate">{c.name}</span>
+              <span className={clsx('text-xs font-mono', isHot(c) ? SEVERITY_TEXT.error : 'text-theme-text-primary')}>{detail}</span>
             </div>
           )
         })}
       </div>
       {remaining > 0 && (
-        <div
-          className={clsx(
-            'text-[11px] border-t border-theme-border/50 pt-1',
-            remainingHot > 0 ? clsx(SEVERITY_TEXT.error, 'font-medium') : 'text-theme-text-tertiary',
-          )}
-        >
-          {remainingHot > 0
-            ? `+${remaining} more (${remainingHot} near limit) → open pod`
-            : `+${remaining} more → open pod`}
+        <div className="text-[11px] text-theme-text-tertiary border-t border-theme-border/50 pt-1">
+          +{remaining} more → open pod
         </div>
       )}
       {podBudget && (
