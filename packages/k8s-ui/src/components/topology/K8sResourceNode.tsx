@@ -19,6 +19,7 @@ import { displayKind } from '../../types'
 import { healthToSeverity, SEVERITY_DOT, SEVERITY_TEXT } from '../../utils/badge-colors'
 import { workloadHue } from '../../utils/workload-colors'
 import { ownershipOf } from '../../utils/topology-neighborhood'
+import { RUN_GROUP_KIND, runGroupActionLabel, runGroupSummary, runGroupTitle } from '../../utils/topology-run-folding'
 import { formatCompactAge, midTruncate } from '../../utils/format'
 import { activityTicks, nodeActivity, type NodeActivity } from '../../utils/node-activity'
 import { useNow } from '../../hooks/useNow'
@@ -271,6 +272,7 @@ export const NODE_DIMENSIONS: Record<
   ReplicaSet: { width: 280, height: 84 },
   Pod: { width: 300, height: 84 },
   PodGroup: { width: 200, height: 64 },
+  RunGroup: { width: 200, height: 64 },
   ConfigMap: { width: 180, height: 84 },
   Secret: { width: 180, height: 84 },
   ServiceAccount: { width: 220, height: 84 },
@@ -549,6 +551,8 @@ export function baseSubtitle(kind: NodeKind, nodeData: Record<string, unknown>):
       }
       return `${count} pods (${healthy} healthy)`;
     }
+    case RUN_GROUP_KIND:
+      return runGroupSummary(nodeData);
     case "KnativeService": {
       const mapped = (nodeData.mappedDomains as string[] | undefined) || [];
       if (mapped.length > 0) {
@@ -644,6 +648,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
   const clusterLocal = kind === 'KnativeService' && nodeData.visibility === 'cluster-local'
   const isInternet = kind === 'Internet'
   const isPodGroup = kind === 'PodGroup'
+  const isRunGroup = kind === RUN_GROUP_KIND
   const isSmallNode = kind === 'ConfigMap' || kind === 'Secret' || kind === 'ServiceAccount' || kind === 'SealedSecret' || kind === 'ServiceMonitor' || kind === 'PodMonitor' || kind === 'HorizontalPodAutoscaler'
   const canExpand = isPodGroup && onExpand && !isExpanded
   const canCollapse = isPodGroup && onCollapse && isExpanded
@@ -735,7 +740,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
               aria-hidden
             />
             <span className="text-[10px] uppercase tracking-wide text-theme-text-tertiary font-medium">
-              {isPodGroup ? "Pod Group" : displayKind(kind)}
+              {isPodGroup ? "Pod Group" : isRunGroup ? "Runs" : displayKind(kind)}
             </span>
             <div className="ml-auto flex items-center gap-1.5">
               {deploymentMembership && (
@@ -885,7 +890,7 @@ export const K8sResourceNode = memo(function K8sResourceNode({
           {/* Name — middle-ellipsis so the differentiating suffix survives
               (a column of pods sharing a long prefix must stay tellable apart). */}
           <div className="text-sm font-medium text-theme-text-primary truncate pr-1">
-            {midTruncate(name, NODE_NAME_LENGTH_LIMITS[kind] ?? 34)}
+            {isRunGroup ? runGroupTitle(nodeData) : midTruncate(name, NODE_NAME_LENGTH_LIMITS[kind] ?? 34)}
           </div>
 
           {/* Subtitle */}
@@ -905,6 +910,17 @@ export const K8sResourceNode = memo(function K8sResourceNode({
             )
           )}
         </div>
+        {/* The whole box is one button. It has no onClick: the click reaches
+            the graph's node click, which opens the run history. */}
+        {isRunGroup && (
+          <Tooltip content={runGroupActionLabel(name)} wrapperClassName="absolute inset-0">
+            <button
+              type="button"
+              aria-label={`${[runGroupTitle(nodeData), runGroupSummary(nodeData)].filter(Boolean).join(', ')}. ${runGroupActionLabel(name)}`}
+              className="h-full w-full cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            />
+          </Tooltip>
+        )}
       </div>
 
       <Handle

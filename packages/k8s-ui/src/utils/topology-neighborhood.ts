@@ -39,7 +39,7 @@ export interface NeighborhoodSeed {
 
 const IDENTITY_EDGES = new Set<EdgeType>(['manages'])
 const ROUTING_EDGES = new Set<EdgeType>(['exposes', 'routes-to'])
-const BATCH_RUN_FANOUT_LIMIT = 8
+export const BATCH_RUN_FANOUT_LIMIT = 8
 // A JobSet's member Jobs run side by side, so they aren't thinned like
 // retained runs; past this many, the failed and active ones are kept first.
 const JOBSET_MEMBER_LIMIT = 24
@@ -84,7 +84,7 @@ function isTemplateToRunEdge(edge: TopologyEdge, nodeById: Map<string, TopologyN
     && isTemplateConfiguredRun(nodeById.get(edge.target)?.kind ?? '')
 }
 
-function isBatchRunFanoutEdge(edge: TopologyEdge, nodeById: Map<string, TopologyNode>): boolean {
+export function isBatchRunFanoutEdge(edge: TopologyEdge, nodeById: Map<string, TopologyNode>): boolean {
   const source = nodeById.get(edge.source)
   const target = nodeById.get(edge.target)
   if (!source || !target) return false
@@ -150,7 +150,7 @@ function compareRunsNewestFirst(a: TopologyNode, b: TopologyNode): number {
   return b.name.localeCompare(a.name)
 }
 
-function runDisposition(node: TopologyNode): 'active' | 'failed' | 'succeeded' | 'other' {
+export function runDisposition(node: TopologyNode): 'active' | 'failed' | 'succeeded' | 'other' {
   const data = node.data ?? {}
   const phase = typeof data.phase === 'string' ? data.phase : ''
   if (phase === 'Running' || phase === 'Pending' || Number(data.active ?? 0) > 0) return 'active'
@@ -160,7 +160,10 @@ function runDisposition(node: TopologyNode): 'active' | 'failed' | 'succeeded' |
   return 'other'
 }
 
-function representativeRuns(targets: TopologyNode[]): TopologyNode[] {
+/** The runs of one definition shown one by one once it has more than
+ *  BATCH_RUN_FANOUT_LIMIT: its active runs, the latest failed and the latest
+ *  succeeded. */
+export function representativeRuns(targets: TopologyNode[]): TopologyNode[] {
   const sorted = [...targets].sort(compareRunsNewestFirst)
   const active = sorted.filter((node) => runDisposition(node) === 'active')
   const selected: TopologyNode[] = active.length > BATCH_RUN_FANOUT_LIMIT

@@ -2,6 +2,7 @@ import { Box, Tag } from 'lucide-react'
 import { displayKind, type HealthStatus } from '../../types'
 import type { GraphBoxSpec, GraphGroupTone, GraphInnerBoxSpec, GraphNodeMapper } from '../../utils/graph-model'
 import { pluralize } from '../../utils/pluralize'
+import { RUN_GROUP_KIND, runGroupTitle } from '../../utils/topology-run-folding'
 import { getSubtitle } from './K8sResourceNode'
 import { GRID_CARD_H, GRID_CARD_W, GRID_GAP, GRID_PAD } from './layout'
 
@@ -98,11 +99,12 @@ export const describeTopologyNode: GraphNodeMapper = ({ type, data }) => {
   if (kind === 'Internet') return { shape: 'internet', kind, name: 'Internet' }
   const nodeData = isRecord(data.nodeData) ? data.nodeData : {}
   const detail = getSubtitle(kind, nodeData)
+  const isRunGroup = kind === RUN_GROUP_KIND
   return {
     shape: 'resource',
     kind,
-    name,
-    kindLabel: kind === 'PodGroup' ? 'Pod Group' : displayKind(kind),
+    name: isRunGroup ? runGroupTitle(nodeData) : name,
+    kindLabel: kind === 'PodGroup' ? 'Pod Group' : isRunGroup ? 'Runs' : displayKind(kind),
     ...(detail ? { detail } : {}),
     ...(isStatus(data.status) ? { status: data.status } : {}),
   }

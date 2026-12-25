@@ -16,6 +16,7 @@ import { investigationWorkspaceSearch, isInvestigationWorkspacePath, useDiagnose
 import { type IssueTimelineEventTarget, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
 import { resetNavigationMap } from '@skyhook-io/k8s-ui/utils/navigation'
 import { seedNodeIds, topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
+import { foldBatchRuns, RUN_GROUP_KIND } from '@skyhook-io/k8s-ui/utils/topology-run-folding'
 import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
 import { serializeColumnFilters } from '@skyhook-io/k8s-ui/components/resources/resource-primitives'
 import { DrawerHostProvider } from './context/DrawerHost'
@@ -120,7 +121,7 @@ import type { APIResource, TopologyNode, GroupingMode, SelectedResource, Selecte
 import { VIEW_SHORTCUT_KEYS, viewShortcutViews, type AppMainView } from './utils/viewShortcuts'
 import { createViewMemory } from './utils/viewMemory'
 import { createKindFilterStore } from './utils/kindFilterStore'
-import { kindToPluralWithGroup, pluralToKind, openExternal, apiVersionToGroup, relatedResourcePath, searchHitToSelectedResource, withCrossViewParams, writeViewParams, CROSS_VIEW_PARAMS, namespacesFromSearch } from './utils/navigation'
+import { kindToPluralWithGroup, pluralToKind, openExternal, apiVersionToGroup, relatedResourcePath, runGroupHistoryPath, searchHitToSelectedResource, withCrossViewParams, writeViewParams, CROSS_VIEW_PARAMS, namespacesFromSearch } from './utils/navigation'
 import { findSelectedTopologyNode } from './utils/topology-selection'
 import {
   buildArchitectureReturnSearch,
@@ -1717,6 +1718,14 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // Skip Internet node - it's not a real resource
     if (node.kind === 'Internet') return
 
+    // A run group box stands for folded runs, not for a resource: it opens the
+    // page of their definition, which lists every run.
+    if (node.kind === RUN_GROUP_KIND) {
+      const historyPath = runGroupHistoryPath(node.data)
+      if (historyPath) navigateToPath(historyPath)
+      return
+    }
+
     const nodeGroup = apiVersionToGroup(node.data.apiVersion as string | undefined)
     const resourceKind = topologyNodeResourceKind(node)
     // Radar's topology PodGroup is a virtual pod aggregate. A Kubernetes
@@ -2275,24 +2284,55 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     return scopeTopologyToArchK8sScope(sourceTopology, archK8sScope)
   }, [displayedTopology, archK8sScope, location.key, queryClient])
 
+  // The graph node id of the currently open resource, used to highlight it on
+  // the canvas. Looked up from the topology (not reconstructed) because node
+  // ids are `<lowercaseKind>/<ns>/<name>` with special prefixes for CRD
+  // collisions - rebuilding the string can't match those reliably.
+  const selectedNodeId = useMemo(() => {
+    if (!selectedResource) return undefined
+    const match = findSelectedTopologyNode(displayedTopology, selectedResource)
+    return match?.id
+  }, [selectedResource, displayedTopology])
+
+  // What the user opened, or jumped to from search, is never folded into a
+  // run group box.
+  const focusedNodeId = topologyFocus?.id
+  const unfoldedNodeIds = useMemo(() => {
+    const keep = new Set<string>()
+    if (selectedNodeId) keep.add(selectedNodeId)
+    if (focusedNodeId) keep.add(focusedNodeId)
+    return keep
+  }, [selectedNodeId, focusedNodeId])
+
+  // Fleet mode overrides visible kinds to show only CAPI resources + Node
+  const effectiveKinds = topologyMode === 'fleet' ? FLEET_MODE_KINDS : visibleKinds
+
+  // Long run series fold before the kind filter and the layout, which never
+  // finishes on thousands of runs. An Architecture neighborhood already shows
+  // representative runs only.
+  const foldedTopology = useMemo((): Topology | null => {
+    if (!scopedTopology || archK8sScope) return scopedTopology
+    return foldBatchRuns(scopedTopology, { keep: unfoldedNodeIds, shownKinds: effectiveKinds })
+  }, [scopedTopology, archK8sScope, unfoldedNodeIds, effectiveKinds])
+
+  // Filter by namespace (client-side, skipped when already tightly scoped by an Architecture
+  // K8s neighborhood) and by visible kinds
+  const isNodeInTopologyView = useMemo(() => {
+    const nsSet = !archK8sScope && namespaces.length > 0 ? new Set(namespaces) : null
+    return (node: TopologyNode): boolean =>
+      (topologyMode === 'fleet' ? effectiveKinds.has(node.kind) : passesKindFilter(node, effectiveKinds, !replicaSetsChosen)) && isInNamespaceScope(node, nsSet)
+  }, [archK8sScope, namespaces, topologyMode, effectiveKinds, replicaSetsChosen])
+
   // Filter topology based on visible kinds (uses displayedTopology which respects pause)
   const filteredTopology = useMemo((): Topology | null => {
-    if (!scopedTopology) return null
+    if (!foldedTopology) return null
 
-    // Fleet mode overrides visible kinds to show only CAPI resources + Node
-    const effectiveKinds = topologyMode === 'fleet' ? FLEET_MODE_KINDS : visibleKinds
-
-    // Filter by namespace (client-side, skipped when already tightly scoped by an Architecture
-    // K8s neighborhood) and by visible kinds
-    const nsSet = !archK8sScope && namespaces.length > 0 ? new Set(namespaces) : null
-    const filteredNodes = scopedTopology.nodes.filter(node =>
-      (topologyMode === 'fleet' ? effectiveKinds.has(node.kind) : passesKindFilter(node, effectiveKinds, !replicaSetsChosen)) && isInNamespaceScope(node, nsSet)
-    )
+    const filteredNodes = foldedTopology.nodes.filter(isNodeInTopologyView)
     const filteredNodeIds = new Set(filteredNodes.map(n => n.id))
 
     // Keep edges where both source and target are visible
     // Also respect skipIfKindVisible - hide shortcut edges when intermediate kind is shown
-    const filteredEdges = scopedTopology.edges.filter(edge => {
+    const filteredEdges = foldedTopology.edges.filter(edge => {
       // Both endpoints must be visible
       if (!filteredNodeIds.has(edge.source) || !filteredNodeIds.has(edge.target)) {
         return false
@@ -2305,11 +2345,18 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     })
 
     return {
-      ...scopedTopology,
+      ...foldedTopology,
       nodes: filteredNodes,
       edges: filteredEdges,
     }
-  }, [scopedTopology, archK8sScope, visibleKinds, namespaces, topologyMode, replicaSetsChosen])
+  }, [foldedTopology, isNodeInTopologyView, effectiveKinds])
+
+  // Search also lists the runs folded into a box. Picking one opens it, which
+  // draws it.
+  const topologySearchNodes = useMemo(() => {
+    if (!scopedTopology || foldedTopology === scopedTopology) return filteredTopology?.nodes ?? []
+    return scopedTopology.nodes.filter(isNodeInTopologyView)
+  }, [scopedTopology, foldedTopology, filteredTopology, isNodeInTopologyView])
 
   // Namespace-scoped (or Architecture-neighborhood-scoped) but NOT kind-filtered:
   // the sidebar derives its kind list and visible/hidden footer counts from this prop,
@@ -2361,16 +2408,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }),
     }
   }, [filteredTopology, auditSeverityMap])
-
-  // The graph node id of the currently open resource, used to highlight it on
-  // the canvas. Looked up from the topology (not reconstructed) because node
-  // ids are `<lowercaseKind>/<ns>/<name>` with special prefixes for CRD
-  // collisions — rebuilding the string can't match those reliably.
-  const selectedNodeId = useMemo(() => {
-    if (!selectedResource) return undefined
-    const match = findSelectedTopologyNode(displayedTopology, selectedResource)
-    return match?.id
-  }, [selectedResource, displayedTopology])
 
   // Filter handlers
   const handleToggleKind = useCallback((kind: NodeKind) => {
@@ -2863,6 +2900,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 }}
                 topologyWithAudit={topologyWithAudit}
                 filteredTopology={filteredTopology}
+                searchNodes={topologySearchNodes}
                 displayedTopology={displayedTopology}
                 scopedTopology={scopedTopology}
                 archK8sScope={archK8sScope}
