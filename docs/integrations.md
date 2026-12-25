@@ -1118,6 +1118,40 @@ optional `sveltos` facts computed from that object alone. References and release
 holders reflect what Sveltos recorded. Opening a link reads the target with
 the viewer's own permissions. Sets use their own spec and status directly.
 
+Radar watches the four kinds below at startup. AI summaries use the same status as the resource pages.
+Sets and ClusterSets are available through discovery.
+
+| Resource | Timeline updates |
+|---|---|
+| ClusterProfile, Profile | Match counts with a preview of added and removed targets, pause and resume, spec edits (inline values hidden) |
+| ClusterSummary | Delivery and feature state changes, including when Sveltos marks a failure non-retriable. A copied profile edit, a retry or a new error message alone adds no row. |
+| SveltosCluster | Connection state, Kubernetes version and spec field changes |
+
+| Issue | Severity |
+|---|---|
+| Sveltos marked the cluster down | Critical when `status.connectionStatus` is `Down` |
+| Sveltos delivery failed | Critical after three consecutive failures of a feature or when Sveltos marks the failure non-retriable. Warning otherwise, including summary and chart errors without a feature count. |
+| Sveltos profiles are in conflict | Warning when profiles claim the same resource or Helm release |
+
+Radar groups summaries by profile and reason when you can read the owner. A conflict
+and a failed delivery on different summaries of a profile have separate rows. A summary
+with both counts as failed until the failure is fixed, and its page shows both. If the owner
+is hidden, you see each readable summary separately. Open a summary for the target cluster and the
+controller’s latest message. Paused deliveries, dry runs, dependency waits and cleanup
+alone raise no delivery issue. While Helm is blocked, starting a new rollout, in a dry run or
+being removed, Radar ignores release errors and conflicts from the previous attempt. A failed readiness or liveness
+check can mark a reachable cluster down. An unreachable cluster can cause delivery failures
+on each profile targeting it.
+
+Open ClusterSummary and SveltosCluster overviews refresh every 30 seconds to pick up
+message changes between state transitions. Retries without a diff send no change frame.
+
+Search, MCP and AI context omit inline chart values, Kustomize values, patch bodies
+and SveltosCluster data from redacted objects. They and Issues also hide template and
+patch input quoted in a resource's status errors. Kubernetes Events appear as Sveltos
+wrote them, and resource pages still show the full configuration to readers. Avoid
+inline credentials in profiles.
+
 With authentication enabled, ClusterReports, ClusterConfigurations, ConfigurationBundles,
 HealthCheckReports and EventReports require permission on the specific kind because
 they can contain Secret data or objects from other namespaces.

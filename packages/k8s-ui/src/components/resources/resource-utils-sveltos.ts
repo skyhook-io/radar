@@ -31,9 +31,9 @@ function getFeatureStatus(feature: any, dryRun: boolean): string {
   const { status, failureMessage, consecutiveFailures } = feature
   const failed = status === 'Failed' || status === 'FailedNonRetriable'
   if (dryRun && failureMessage === DRY_RUN_MESSAGE && (failed || status === 'Provisioning')) return 'Dry run'
-  if (status === 'Provisioning' && failureMessage && consecutiveFailures > 0) return 'Failed · retrying'
+  if (status === 'Provisioning' && failureMessage && (dryRun || consecutiveFailures > 0)) return 'Failed · retrying'
   if (dryRun && status === 'Provisioning') return 'Dry run'
-  if (status === 'FailedNonRetriable') return 'Failed · no retries'
+  if (status === 'FailedNonRetriable') return 'Failed · non-retriable'
   return status || 'Not reported'
 }
 

@@ -159,7 +159,7 @@ var categoryDescription = map[Category]string{
 	CategoryCrossplaneReconcile:   "A Crossplane managed or composite resource can't reconcile — its Ready or Synced condition is False.",
 	CategoryOperatorConditionFail: "An operator-managed resource is reporting a failed status condition.",
 	CategoryGitOpsResourceWarning: "Argo CD reports shared tracking, repeated rendering, or orphaned resources. Repeated rendering is info-level and excluded from the live critical/warning Issues stream.",
-	CategoryGitOpsSyncFailed:      "A GitOps app failed to sync (catch-all) — Argo CD or Flux couldn't reconcile it to the desired state.",
+	CategoryGitOpsSyncFailed:      "Argo CD, Flux or Sveltos could not apply the desired state.",
 	CategoryGitOpsRenderFailed:    "GitOps couldn't render manifests from Git — a kustomize/helm build or source fetch failed.",
 	CategoryGitOpsSpecInvalid:     "A GitOps app's spec is invalid — a bad destination, source, or project reference.",
 	CategoryGitOpsOperationFailed: "A GitOps sync ran but failed — a resource apply, install, or upgrade errored.",

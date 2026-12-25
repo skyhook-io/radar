@@ -14,6 +14,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/karpenter"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // summarizeUnstructured produces a Summary for CRDs and dynamic resources.
@@ -663,6 +664,10 @@ func summarizeGenericCRD(obj *unstructured.Unstructured, pause resourcecontext.C
 		Age:       age(obj.GetCreationTimestamp().Time),
 	}
 
+	if facts := sveltos.DescribeObject(obj); facts != nil {
+		s.Status = facts.State
+		return s
+	}
 	if pause != "" {
 		if ready, found := conditions.Find(obj, "Ready"); found {
 			s.Ready = ready.Status

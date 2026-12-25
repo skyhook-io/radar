@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/longhorn"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -82,7 +83,8 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 		// "Pod"/"pod" and CRD-typed "MyResource"/"myresource" both
 		// compare equal.
 		kagentImpactInput := gvr.Group == kagent.Group && wantKind["agent"] && (kind == kagent.KindModelConfig || kind == kagent.KindRemoteMCPServer)
-		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput && !(wantCertificateAttempt && gvr.Group == configrefs.CertManagerGroup && kind == "Certificate") {
+		profileInput := f.Grouped && gvr.Group == sveltos.ConfigGroup && kind == "ClusterSummary" && (wantKind["clusterprofile"] || wantKind["profile"])
+		if len(wantKind) > 0 && !wantKind[strings.ToLower(kind)] && !(gvr.Group == VeleroGroup && veleroInputs[kind]) && !kagentImpactInput && !profileInput && !(wantCertificateAttempt && gvr.Group == configrefs.CertManagerGroup && kind == "Certificate") {
 			continue
 		}
 		clusterScoped, _, _ := classifyDynamicScope(p, gvr, kind)
@@ -209,6 +211,12 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 			}
 			if gvr.Group == VolumeSnapshotGroup && kind == "VolumeSnapshot" {
 				out = append(out, VolumeSnapshotIssues(gvr, u)...)
+				continue
+			}
+			if sveltos.IsWatchedResource(gvr.Group, gvr.Resource) {
+				if iss := sveltosIssue(gvr, kind, u); iss != nil {
+					out = append(out, *iss)
+				}
 				continue
 			}
 			if ownedSubjects[resourceKey(gvr.Group, kind, u.GetNamespace(), u.GetName())] {

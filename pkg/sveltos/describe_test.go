@@ -54,7 +54,7 @@ func TestDescribeObject(t *testing.T) {
 		{"Profile", `"spec":{}`, "Not reported"},
 		{"ClusterSummary", `"spec":{"clusterProfileSpec":{"syncMode":"DryRun"}},"status":{"featureSummaries":[{"featureID":"Helm"}]}`, "Not reported"},
 		{"ClusterSummary", `"status":{"reconciliationSuspended":true,"pendingFeatures":[{"featureID":"Helm","reason":"pending"}]}`, "Paused"},
-		{"SveltosCluster", `"status":{"ready":true,"connectionStatus":"Down"}`, "Disconnected"},
+		{"SveltosCluster", `"status":{"ready":true,"connectionStatus":"Down"}`, "Down"},
 		{"SveltosCluster", `"status":{"failureMessage":"timeout"}`, "Not ready"},
 		{"SveltosCluster", `"status":{"connectionStatus":"Healthy"}`, "Not reported"},
 		{"SveltosCluster", `"status":{"ready":true}`, "Connected"},

@@ -3,6 +3,7 @@ package context
 import (
 	"github.com/skyhook-io/radar/pkg/kagent"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 var loggingOutputKinds = map[string]bool{
@@ -28,6 +29,35 @@ func redactCredentialCRDs(obj map[string]any) {
 	kind, _ := obj["kind"].(string)
 	spec, _ := obj["spec"].(map[string]any)
 	switch resourceid.GroupFromAPIVersion(apiVersion) {
+	case sveltos.ConfigGroup:
+		switch kind {
+		case "ClusterSummary":
+			spec, _ = spec["clusterProfileSpec"].(map[string]any)
+		case "ClusterProfile", "Profile":
+		default:
+			return
+		}
+		for field, key := range map[string]string{"helmCharts": "values", "kustomizationRefs": "values", "patches": "patch"} {
+			entries, _ := spec[field].([]any)
+			for _, entry := range entries {
+				m, _ := entry.(map[string]any)
+				delete(m, key)
+			}
+		}
+		status, _ := obj["status"].(map[string]any)
+		hideControllerInput(status, "failureMessage")
+		for key, field := range map[string]string{"featureSummaries": "failureMessage", "helmReleaseSummaries": "failureMessage", "pendingFeatures": "message"} {
+			rows, _ := status[key].([]any)
+			for _, row := range rows {
+				fields, _ := row.(map[string]any)
+				hideControllerInput(fields, field)
+			}
+		}
+	case sveltos.ClusterGroup:
+		if kind != "SveltosCluster" {
+			return
+		}
+		delete(spec, "data")
 	case "generators.external-secrets.io":
 		switch kind {
 		case "Fake":
@@ -93,6 +123,12 @@ func redactCredentialCRDs(obj map[string]any) {
 		return
 	}
 	dropAppliedCopies(obj)
+}
+
+func hideControllerInput(fields map[string]any, key string) {
+	if msg, ok := fields[key].(string); ok {
+		fields[key] = sveltos.SafeControllerMessage(msg)
+	}
 }
 
 var agentgatewaySensitiveContainers = map[string]bool{

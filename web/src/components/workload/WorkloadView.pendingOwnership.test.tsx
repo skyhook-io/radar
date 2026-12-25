@@ -43,9 +43,14 @@ it.each([
   ['a hidden drawer layer', { active: false }, undefined],
   ['a custom resource of the same name', { group: 'example.com' }, undefined],
   ['another kind', { kind: 'configmaps', group: '' }, undefined],
+  ['a Sveltos summary', { kind: 'clustersummaries', group: 'config.projectsveltos.io' }, 30_000],
+  ['a Sveltos registration', { kind: 'sveltosclusters', group: 'lib.projectsveltos.io' }, 30_000],
+  ['a summary without a route group', { kind: 'clustersummaries', group: '', apiVersion: 'config.projectsveltos.io/v1beta1' }, 30_000],
+  ['a foreign summary without a route group', { kind: 'clustersummaries', group: '', apiVersion: 'example.org/v1' }, undefined],
+  ['an unrelated summary', { kind: 'clustersummaries', group: 'example.org' }, undefined],
   ['the full page', { expanded: true }, 15_000],
   ['the Timeline tab', { expanded: true, tab: 'timeline' }, undefined],
-] as const)('sets the re-read interval for %s', (_, { tab, ...props }: { tab?: string; [prop: string]: unknown }, expected) => {
+] as const)('sets the re-read interval for %s', (_, { tab, apiVersion, ...props }: { tab?: string; apiVersion?: string; [prop: string]: unknown }, expected) => {
   const client = new QueryClient()
   const hook = vi.spyOn(api, 'useResourceWithRelationships')
   try {
@@ -58,7 +63,8 @@ it.each([
         </DockProvider></ToastProvider>
       </QueryClientProvider>,
     )
-    expect(hook.mock.calls[0][4]?.refetchInterval).toBe(expected)
+    const interval = hook.mock.calls[0][4]?.refetchInterval
+    expect(typeof interval === 'function' ? interval({ apiVersion: apiVersion || `${props.group}/v1` }) : interval).toBe(expected)
   } finally {
     hook.mockRestore()
     client.clear()

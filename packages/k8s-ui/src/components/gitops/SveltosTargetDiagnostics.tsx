@@ -4,8 +4,15 @@ import { Section } from '../ui/drawer-components'
 import { TimeValue } from '../ui/ScheduleValue'
 import { Badge } from '../ui/Badge'
 
+// Errors kept in these states describe an earlier attempt. A feature being removed can report a current one.
+const OLD_FEATURE_ERROR = ['Blocked', 'Provisioning', 'Dry run']
+const OLD_RELEASE_ERROR = [...OLD_FEATURE_ERROR, 'Removing', 'AgentRemoving', 'Removed']
+
 export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: SveltosResourceFacts }) {
   const { featureSummaries = [], helmReleaseSummaries = [], pendingFeatures = [] } = data.status ?? {}
+  const releases = OLD_RELEASE_ERROR.includes(facts.features?.Helm ?? '')
+    ? helmReleaseSummaries.filter((r: any) => !r.failureMessage && r.status !== 'Conflict')
+    : helmReleaseSummaries
   const helm = featureSummaries.find((f: any) => f.featureID === 'Helm')
   const dryRun = data.spec?.clusterProfileSpec?.syncMode === 'DryRun'
   return <div className="space-y-4 text-sm break-words">
@@ -24,7 +31,7 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
           {feature?.lastAppliedTime && (applied || failed) && <p className="text-xs text-theme-text-tertiary">
             {applied ? 'Last applied' : 'Last attempt'} <TimeValue timestamp={feature.lastAppliedTime} />
           </p>}
-          {state !== 'Dry run' && <>
+          {!OLD_FEATURE_ERROR.includes(state) && <>
             {feature?.failureReason && <p>{feature.failureReason}</p>}
             {feature?.failureMessage && <p className="whitespace-pre-wrap">{feature.failureMessage.trim()}</p>}
             {failed && !feature?.failureMessage && !feature?.failureReason && <p>Reason not reported.</p>}
@@ -32,8 +39,8 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
         </div>
       })}
     </Section>
-    {helmReleaseSummaries.length > 0 && <Section title="Helm releases" icon={Package}>
-      {helmReleaseSummaries.map((release: any, i: number) => {
+    {releases.length > 0 && <Section title="Helm releases" icon={Package}>
+      {releases.map((release: any, i: number) => {
         const conflict = release.status === 'Conflict'
         const message = release.failureMessage
         const releaseID = `${release.releaseNamespace}/${release.releaseName}`

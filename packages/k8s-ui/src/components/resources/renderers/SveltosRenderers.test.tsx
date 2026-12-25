@@ -85,6 +85,21 @@ describe('Sveltos resource details', () => {
     expect(getResourceStatus('clustersummaries', foreign, facts)?.text).not.toBe('In conflict')
   })
 
+  it.each(['Blocked', 'Provisioning', 'Dry run', 'Removing'])('hides stale Helm diagnostics during %s', state => {
+    const data = {
+      kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
+      status: {
+        featureSummaries: [{ featureID: 'Helm', status: state, failureMessage: 'feature error' }],
+        helmReleaseSummaries: [{ failureMessage: 'old version' }, { status: 'Conflict', conflictMessage: 'old holder' }, { releaseName: 'healthy-release', status: 'Managing' }],
+      },
+    }
+    const html = render('clustersummaries', data, { state, features: { Helm: state }, dependencies: state === 'Blocked' ? 'Waiting on database' : undefined })
+    expect(html).toContain(state === 'Blocked' ? 'Waiting on database' : state)
+    expect(html).toContain('healthy-release')
+    expect(html.includes('feature error')).toBe(state === 'Removing')
+    expect(html).not.toMatch(/old version|old holder/)
+  })
+
   it('distinguishes a missing match list from an evaluated empty list', () => {
     const data = {
       kind: 'Profile', apiVersion: config + '/v1beta1', metadata,
@@ -154,7 +169,7 @@ describe('Sveltos resource details', () => {
 
   it('shows connection failures alongside paused pull mode', () => {
     const data = { kind: 'SveltosCluster', apiVersion: lib + '/v1beta1', metadata, spec: { paused: true, pullMode: true }, status: { failureMessage: 'agent timeout' } }
-    const html = render('sveltosclusters', data, { state: 'Disconnected' })
+    const html = render('sveltosclusters', data, { state: 'Down' })
     for (const text of ['agent timeout', 'Pull', 'Paused', 'Not reported']) expect(html).toContain(text)
     expect(html).not.toContain('Kubeconfig Secret')
   })

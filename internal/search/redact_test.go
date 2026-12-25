@@ -113,6 +113,22 @@ func TestSearchOfCustomResourcesWithCredentials(t *testing.T) {
 	if !found(plan, "upgrade.cattle.io", "v1.30.0") || !found(chart, "helm.cattle.io", "traefik") {
 		t.Error("an object is not found by what is shown of it")
 	}
+	summary := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "config.projectsveltos.io/v1beta1", "kind": "ClusterSummary",
+		"status": map[string]any{"failureMessage": `error executing template "opensesame {{.missing}}": missing key`}}}
+	if found(summary, "config.projectsveltos.io", "opensesame") {
+		t.Error("found quoted template input")
+	}
+	summary.Object["status"] = map[string]any{"pendingFeatures": []any{map[string]any{"message": `error executing template "opensesame {{.missing}}": missing key`}}}
+	if found(summary, "config.projectsveltos.io", "opensesame") {
+		t.Error("found pending template input")
+	}
+	patch := "chart=shop: failed to unmarshal patch 'key:\n  opensesame': invalid YAML"
+	for field, key := range map[string]string{"featureSummaries": "failureMessage", "pendingFeatures": "message"} {
+		summary.Object["status"] = map[string]any{field: []any{map[string]any{key: patch}}}
+		if found(summary, "config.projectsveltos.io", "opensesame") {
+			t.Errorf("found patch input in %s", field)
+		}
+	}
 	if found(chart, "helm.cattle.io", "opensesame") {
 		t.Error("found by a hidden value")
 	}
