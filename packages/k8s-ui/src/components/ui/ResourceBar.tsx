@@ -8,14 +8,13 @@ interface ResourceBarProps {
   /** Formatted usage string (e.g., "847m", "2.1Gi", "17") */
   used: string
   /** Formatted total/allocatable string (e.g., "1930m", "7.6Gi", "110"). Omit
-   *  when the bar measures something other than `used` (see percentLabel). */
+   *  when there is no total; `note` can say why. */
   total?: string
+  /** Shown in place of the percentage when `percent` is omitted. */
+  note?: string
   /** Usage percentage (0–100). Omit when usage is unknown: the track stays
    *  empty and no percentage is shown. */
   percent?: number
-  /** What the bar and percentage measure when that isn't `used`, e.g. one
-   *  container of a pod. Shown before the percentage. Stacked layout only. */
-  percentLabel?: string
   /** Color scheme:
    *  - "utilization": green/yellow/red — node/workload detail surfaces
    *  - "count": blue/yellow
@@ -27,6 +26,9 @@ interface ResourceBarProps {
    *  Under "quiet" the marker itself turns amber at ≥95% — a cluster whose
    *  requests are at capacity is full to the scheduler even when usage is low. */
   markerPercent?: number
+  /** Splits the track into equal bars, one per part, each filled against its own
+   *  ceiling (percent) or dashed when it has none (undefined). Stacked layout only. */
+  segments?: Array<number | undefined>
   /** Optional tooltip content shown on hover */
   tooltip?: ReactNode
   /** The tooltip as plain text. Lets the keyboard reach a stacked bar's tooltip. */
@@ -58,24 +60,20 @@ function getMarkerColor(markerPercent: number, scheme: ColorScheme): string {
   return 'bg-theme-text-primary/85'
 }
 
-export function ResourceBar({
-  used,
-  total,
+/** The bar alone. `percent` undefined draws an empty track; `dashed` marks a part without a ceiling. */
+export function ResourceTrack({
   percent,
-  percentLabel,
   colorScheme = 'utilization',
   markerPercent,
-  tooltip,
-  tooltipLabel,
-  layout = 'stacked',
-  label,
-}: ResourceBarProps) {
+  thin,
+  dashed,
+  className,
+}: Pick<ResourceBarProps, 'percent' | 'colorScheme' | 'markerPercent'> & { thin?: boolean; dashed?: boolean; className?: string }) {
   const clampedPercent = percent !== undefined && Number.isFinite(percent) ? Math.max(0, Math.min(percent, 100)) : 0
   const hasMarker = markerPercent != null && Number.isFinite(markerPercent) && markerPercent > 0 && markerPercent <= 100
-
-  const track = (
-    <div className={clsx('relative', layout === 'inline' && 'min-w-16 flex-1')}>
-      <div className={clsx('rounded-full border border-theme-border bg-theme-elevated overflow-hidden', layout === 'inline' ? 'h-1' : 'h-1.5')}>
+  return (
+    <div className={clsx('relative', className)}>
+      <div className={clsx('rounded-full border border-theme-border overflow-hidden', dashed ? 'border-dashed' : 'bg-theme-elevated', thin ? 'h-1' : 'h-1.5')}>
         <div
           className={clsx('h-full rounded-full transition-[width] duration-300 ease-out', getBarColor(clampedPercent, colorScheme))}
           style={{ width: `${clampedPercent}%` }}
@@ -87,13 +85,35 @@ export function ResourceBar({
           data-marker-percent={markerPercent}
           className={clsx(
             'pointer-events-none absolute w-[2px] rounded-full ring-1 ring-theme-surface/80',
-            layout === 'inline' ? '-top-[1px] h-[calc(100%+2px)]' : '-top-[2px] h-[calc(100%+4px)]',
+            thin ? '-top-[1px] h-[calc(100%+2px)]' : '-top-[2px] h-[calc(100%+4px)]',
             getMarkerColor(markerPercent, colorScheme),
           )}
           style={{ left: `clamp(0px, calc(${markerPercent}% - 1px), calc(100% - 2px))` }}
         />
       )}
     </div>
+  )
+}
+
+export function ResourceBar({
+  used,
+  total,
+  note,
+  percent,
+  colorScheme = 'utilization',
+  markerPercent,
+  segments,
+  tooltip,
+  tooltipLabel,
+  layout = 'stacked',
+  label,
+}: ResourceBarProps) {
+  const track = segments ? (
+    <div className="flex gap-[3px]">
+      {segments.map((part, i) => <ResourceTrack key={i} percent={part} colorScheme={colorScheme} dashed={part === undefined} className="min-w-[4px] flex-1" />)}
+    </div>
+  ) : (
+    <ResourceTrack percent={percent} colorScheme={colorScheme} markerPercent={markerPercent} thin={layout === 'inline'} className={layout === 'inline' ? 'min-w-16 flex-1' : undefined} />
   )
 
   const bar =
@@ -111,17 +131,15 @@ export function ResourceBar({
         {...(tooltipLabel ? { tabIndex: 0, role: 'note', 'aria-label': tooltipLabel, onFocus: openTooltipOnKeyboardFocusOnly } : undefined)}
       >
         <div className="flex items-baseline justify-between gap-1">
-          <span className={clsx('text-xs font-mono text-theme-text-secondary truncate', percentLabel && 'shrink-0 max-w-[calc(100%-2rem)]')}>
+          <span className="text-xs font-mono text-theme-text-secondary truncate">
             {total === undefined ? used : `${used} / ${total}`}
           </span>
-          {percentLabel && (
-            <span className="ml-auto min-w-0 truncate text-[10px] text-theme-text-secondary">{percentLabel}</span>
-          )}
           {percent !== undefined && (
             <span className="text-[10px] font-mono text-theme-text-tertiary shrink-0">
               {Math.round(percent)}%
             </span>
           )}
+          {percent === undefined && note && <span className="text-[10px] text-theme-text-tertiary truncate">{note}</span>}
         </div>
         {track}
       </div>

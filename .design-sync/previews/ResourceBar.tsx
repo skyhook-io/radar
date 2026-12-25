@@ -21,6 +21,15 @@ export function WithRequestMarker() {
   )
 }
 
+export function SplitByPart() {
+  return (
+    <div style={col}>
+      <ResourceBar used="175Mi" total="640Mi" percent={27} segments={[12, 87, 92]} />
+      <ResourceBar used="109Mi" note="1 unbounded" segments={[93, undefined]} />
+    </div>
+  )
+}
+
 export function PodCounts() {
   return (
     <div style={col}>

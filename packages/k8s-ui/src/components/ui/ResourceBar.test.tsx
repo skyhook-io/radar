@@ -64,9 +64,10 @@ describe('ResourceBar', () => {
     expect(renderToStaticMarkup(<ResourceBar used="86Mi" total="100Mi" percent={UTILIZATION_DANGER_PERCENT + 0.1} />)).toContain('bg-red-500')
   })
 
-  it('names what the bar measures when that is not the used amount', () => {
-    const html = renderToStaticMarkup(<ResourceBar used="112Mi" percent={93} percentLabel="worker" />)
-    expect(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).toBe('112Mi worker 93%')
-    expect(html).toContain('width:93%')
+  it('splits the track into one bar per part, dashed where a part has no ceiling', () => {
+    const html = renderToStaticMarkup(<ResourceBar used="109Mi" note="1 unbounded" segments={[93, 40, undefined]} />)
+    expect(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).toBe('109Mi 1 unbounded')
+    expect([...html.matchAll(/(bg-\w+-500)" style="width:(\d+)%/g)].map(([, color, width]) => `${color} ${width}`)).toEqual(['bg-red-500 93', 'bg-green-500 40', 'bg-green-500 0'])
+    expect(html.match(/border-dashed/g)).toHaveLength(1)
   })
 })

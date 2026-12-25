@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ContainerResourceMetrics } from '../../types'
-import { buildContainerResourceTooltip, getHotMemoryContainers, podAggregate, readContainer } from './ResourcesView'
+import { buildContainerResourceTooltip, podAggregate, readContainer, splitMemoryByContainer } from './ResourcesView'
 
 // Build a CPU-only container fixture; memory fields default to 0.
 function cpu(name: string, usage: number, request: number, limit: number): ContainerResourceMetrics {
@@ -155,7 +155,8 @@ describe('buildContainerResourceTooltip with a pod-level budget', () => {
     expect(html).not.toContain('no limit')
     expect(html).toContain('pod limit')
     expect(html).toContain('Pod (shared)')
-    expect(html).toContain('400m · 40% · 1000m limit · req 500m')
+    expect(html).toContain('400m / 1000m')
+    expect(html).toContain('data-marker-percent="50"')
   })
 
   it('keeps "no limit" when there is no pod-level budget', () => {
@@ -165,45 +166,55 @@ describe('buildContainerResourceTooltip with a pod-level budget', () => {
   })
 })
 
-describe('getHotMemoryContainers', () => {
-  it('returns only running limited containers strictly above 85%, sorted by pct descending then name', () => {
-    const containers = [
-      mem('at-threshold', 85, 0, 100),   // 85.0% — not > 85
-      mem('hot-b', 90, 0, 100),          // 90%
-      mem('hot-a', 90, 0, 100),          // 90% tie -> sorts before hot-b
-      mem('hottest', 95, 0, 100),        // 95%
-      mem('req-only', 300, 100, 0),      // 300% of request — no limit, excluded
-      mem('unbounded', 500, 0, 0),       // no limit, excluded
-      mem('zero-usage', 0, 0, 100),      // 0 usage, excluded
-      mem('stopped', 98, 0, 100),        // not in runningNames, excluded
-    ]
-    const running = new Set(['at-threshold', 'hot-b', 'hot-a', 'hottest', 'req-only', 'unbounded', 'zero-usage'])
-    expect(getHotMemoryContainers(containers, running).map(c => c.name)).toEqual(['hottest', 'hot-a', 'hot-b'])
+describe('splitMemoryByContainer', () => {
+  const pod = (states: Record<string, 'running' | 'waiting'>, sidecars: string[] = []) => {
+    const statuses = Object.entries(states).map(([name, state]) => ({ name, ready: state === 'running', state: { [state]: {} } }))
+    const isSidecar = ({ name }: { name: string }) => sidecars.includes(name)
+    return {
+      spec: {
+        containers: statuses.filter(s => !isSidecar(s)).map(({ name }) => ({ name })),
+        initContainers: sidecars.map(name => ({ name, restartPolicy: 'Always' })),
+      },
+      status: { phase: 'Running', containerStatuses: statuses.filter(s => !isSidecar(s)), initContainerStatuses: statuses.filter(isSidecar) },
+    }
+  }
+
+  it('splits only when a container is strictly above 85% of its own limit', () => {
+    const states = pod({ a: 'running', b: 'running' })
+    expect(splitMemoryByContainer(states, [mem('a', 85, 0, 100), mem('b', 5, 0, 900)])).toBeUndefined()
+    expect(splitMemoryByContainer(states, [mem('a', 300, 100, 0), mem('b', 5, 0, 900)])).toBeUndefined()
+    expect(splitMemoryByContainer(states, [mem('a', 86, 0, 100), mem('b', 90, 0, 900)])).toEqual({ segments: [86, 10], nearLimit: ['a 86%'] })
   })
 
-  it("places the marker at the container's own request", () => {
-    const containers = [mem('with-request', 95, 25, 100), mem('without', 90, 0, 100)]
-    expect(getHotMemoryContainers(containers, new Set(['with-request', 'without'])).map(c => c.markerPct)).toEqual([25, undefined])
+  it('leaves a single container to the plain bar, which already shows it', () => {
+    expect(splitMemoryByContainer(pod({ a: 'running' }), [mem('a', 95, 0, 100)])).toBeUndefined()
+  })
+
+  it('follows the order of the Containers squares, sidecars first', () => {
+    // Metrics list containers as the spec does; statuses are sorted by name.
+    const states = pod({ api: 'running', 'log-shipper': 'running', worker: 'running', proxy: 'running' }, ['proxy'])
+    const metrics = [mem('worker', 95, 0, 100), mem('api', 10, 0, 100), mem('log-shipper', 88, 0, 100), mem('proxy', 20, 0, 100)]
+    expect(splitMemoryByContainer(states, metrics)).toEqual({ segments: [20, 10, 88, 95], nearLimit: ['log-shipper 88%', 'worker 95%'] })
+  })
+
+  it("ignores a stopped container's last sample", () => {
+    const metrics = [mem('a', 95, 0, 100), mem('b', 90, 0, 100)]
+    expect(splitMemoryByContainer(pod({ a: 'waiting', b: 'running' }), metrics)).toEqual({ segments: [0, 90], nearLimit: ['b 90%'] })
+    expect(splitMemoryByContainer(pod({ a: 'waiting', b: 'waiting' }), metrics)).toBeUndefined()
   })
 })
 
-describe('buildContainerResourceTooltip with hot containers', () => {
-  // Each listed container as "name", or "name!" when its reading is red.
-  const listed = (containers: ContainerResourceMetrics[], hot: string[]) => {
-    const html = renderToStaticMarkup(
-      buildContainerResourceTooltip('Memory', containers, 'memory', n => `${n}Mi`, undefined, undefined, new Set(hot)),
-    )
-    const names = [...html.matchAll(/<span[^>]*>([\w-]+)<\/span><span class="([^"]*)"/g)].map(([, name, cls]) => cls.includes('text-red-') ? `${name}!` : name)
-    return [...names, ...(html.match(/\+\d+ more/) ?? [])]
-  }
+describe('buildContainerResourceTooltip rows', () => {
+  const text = (containers: ContainerResourceMetrics[]) =>
+    renderToStaticMarkup(buildContainerResourceTooltip('Memory', containers, 'memory', n => `${n}Mi`)).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
 
-  it('lists a hot container ahead of request-only containers above 100%, so the cap cannot hide it', () => {
-    const containers = [mem('req-1', 300, 100, 0), mem('req-2', 200, 100, 0), mem('req-3', 150, 100, 0), mem('hot', 95, 0, 100)]
-    expect(listed(containers, ['hot'])).toEqual(['hot!', 'req-1', 'req-2', '+1 more'])
+  it('puts limited containers first, so one near its limit is never behind the cap', () => {
+    expect(text([mem('req-1', 300, 100, 0), mem('req-2', 200, 100, 0), mem('free', 50, 0, 0), mem('hot', 95, 0, 100)]))
+      .toBe('Memory by container hot 95Mi / 100Mi 95% req-1 300Mi / 100Mi request 300% req-2 200Mi / 100Mi request 200% +1 more → open pod')
   })
 
-  it('lists every hot container, even past the cap', () => {
-    const containers = [mem('a', 96, 0, 100), mem('b', 94, 0, 100), mem('c', 91, 0, 100), mem('d', 88, 0, 100), mem('idle', 5, 0, 900)]
-    expect(listed(containers, ['a', 'b', 'c', 'd'])).toEqual(['a!', 'b!', 'c!', 'd!', '+1 more'])
+  it('lists every container near its limit, even past the cap', () => {
+    expect(text([mem('a', 96, 0, 100), mem('b', 94, 0, 100), mem('c', 91, 0, 100), mem('d', 88, 0, 100), mem('idle', 5, 0, 100)]))
+      .toMatch(/ d 88Mi \/ 100Mi 88% \+1 more/)
   })
 })
