@@ -1118,6 +1118,25 @@ optional `sveltos` facts computed from that object alone. References and release
 holders reflect what Sveltos recorded. Opening a link reads the target with
 the viewer's own permissions. Sets use their own spec and status directly.
 
+### Dry runs
+
+Open **View dry run** beside a matching cluster on a dry-run profile or on its
+ClusterSummary. Each ClusterReport lists what Sveltos would change on one cluster.
+Compare action counts in Resources, then open the report for release and resource
+diffs, errors and conflicts. On push-mode clusters, Helm reports releases only.
+An empty report can mean the controller has yet to record a result or has nothing
+to report.
+
+The chart grants the ServiceAccount read access to ClusterReports with
+`rbac.crdGroups.sveltos` enabled and `rbac.secretAccess=auto` when sign-in,
+Radar Cloud, `rbac.helm` or `rbac.secrets` enables Secret reads. Signed-in viewers
+also need permission to read ClusterReports in the namespace of the target
+Cluster or SveltosCluster on the management cluster.
+The overview hides core Secret diff values and error details. Helm values can
+come from Secrets, so their diffs open only on request. AI and MCP resource
+answers omit those diffs and core Secret messages. The YAML contains the original
+values. Other manifests can also contain credentials.
+
 ### Resources delivered by Sveltos
 
 On a delivered resource, **Tracked by** names the profile from the object's annotations. For a lasting
@@ -1137,13 +1156,16 @@ Drift detection can undo a manual change. Continuous can overwrite it on the nex
 the resource. OneTime leaves the change alone. The annotations don't say which mode applies.
 See [ownership](ownership.md#what-manages-an-object) for the metadata and local checks.
 
-Radar watches the four kinds below at startup. AI summaries use the same status as the resource pages.
+Radar watches profiles, summaries and cluster registrations at startup.
+Opening the ClusterReport list starts its watch. AI summaries use the same status
+as the resource pages for profiles, summaries and cluster registrations.
 Sets and ClusterSets are available through discovery.
 
 | Resource | Timeline updates |
 |---|---|
 | ClusterProfile, Profile | Match counts with a preview of added and removed targets, pause and resume, spec edits (inline values hidden) |
 | ClusterSummary | Delivery and feature state changes, including when Sveltos marks a failure non-retriable. A copied profile edit, a retry or a new error message alone adds no row. |
+| ClusterReport (on demand) | Dry run plan changed, without values. Timestamp updates alone add no row. |
 | SveltosCluster | Connection state, Kubernetes version and spec field changes |
 
 | Issue | Severity |

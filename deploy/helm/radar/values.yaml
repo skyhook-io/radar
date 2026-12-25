@@ -104,7 +104,7 @@ rbac:
   # rbac.namespaces (get, list, watch), plus objects that can hold credentials
   # inline: VictoriaMetrics
   # VMAgent/VMCluster/VMSingle, and the MetalLB, kagent, External Secrets
-  # generator, Logging operator and ClickHouse kinds listed under rbac.secretAccess
+  # generator, Logging operator, ClickHouse and Sveltos kinds listed under rbac.secretAccess
   # when their rbac.crdGroups entry is on. Without auth or Radar Cloud this shows Secrets in the
   # resource list and backs the Helm releases view, since Helm stores releases
   # in Secrets. rbac.helm turns the same read on.
@@ -130,8 +130,8 @@ rbac:
   # read, and no read on VictoriaMetrics VMAgent/VMCluster/VMSingle, MetalLB
   # BGPPeers, kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates,
   # External Secrets Fakes/GeneratorStates/ClusterGenerators/Webhooks, Logging operator
-  # outputs or ClickHouse installations/templates/operator configurations,
-  # which can hold credentials inline. Radar never collects Secrets,
+  # outputs, ClickHouse installations/templates/operator configurations,
+  # and Sveltos ClusterReports, which can contain credentials. Radar never collects Secrets,
   # even where other RBAC would let it, so views built from them (the Secrets
   # list, certificates from TLS Secrets, background Helm release checks) say
   # Secrets aren't collected. A signed-in person still sees what their own
@@ -309,7 +309,7 @@ rbac:
     sealedSecrets: true     # bitnami.com
     secretsStoreCsi: true   # secrets-store.csi.x-k8s.io (Secrets Store CSI Driver: SecretProviderClasses, SecretProviderClassPodStatuses)
     strimzi: true           # strimzi.io, kafka.strimzi.io, core.strimzi.io (StrimziPodSet only)
-    sveltos: true           # config.projectsveltos.io, lib.projectsveltos.io (profiles, delivery summaries and cluster registrations only)
+    sveltos: true           # config.projectsveltos.io, lib.projectsveltos.io (profiles, delivery summaries and cluster registrations, plus ClusterReports when Secrets are granted)
     tekton: true            # tekton.dev
     traefik: true           # traefik.io, traefik.containo.us
     trivy: true             # aquasecurity.github.io
@@ -572,7 +572,7 @@ auth:
     #            BGPPeers, kagent RemoteMCPServers, ModelConfigs, Harnesses and
     #            SandboxTemplates, External Secrets Fakes, GeneratorStates and
     #            Webhooks, Logging operator outputs, ClickHouse installations,
-    #            templates and operator configurations, and Trivy
+    #            templates and operator configurations, Sveltos ClusterReports and Trivy
     #            ExposedSecretReports. Off unless granted.
     #            Helm actions, and changing those custom resources, need edit
     #            and secrets in the same namespace

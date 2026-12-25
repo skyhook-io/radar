@@ -6,6 +6,8 @@ import type { SveltosResourceFacts } from '../../../types/sveltos'
 import { getResourceStatus, ResourceRendererDispatch } from '../../shared/ResourceRendererDispatch'
 import { hasCuratedColumns } from '../ResourcesView'
 import { getCellFilterValue } from '../resource-utils'
+import { reportName } from '../resource-utils-sveltos'
+import { secretDiff } from './SveltosReport'
 
 const config = 'config.projectsveltos.io'
 const lib = 'lib.projectsveltos.io'
@@ -172,5 +174,89 @@ describe('Sveltos resource details', () => {
     const html = render('sveltosclusters', data, { state: 'Down' })
     for (const text of ['agent timeout', 'Pull', 'Paused', 'Not reported']) expect(html).toContain(text)
     expect(html).not.toContain('Kubeconfig Secret')
+  })
+})
+
+describe('Sveltos dry runs', () => {
+  const report = {
+    kind: 'ClusterReport', apiVersion: config + '/v1beta1',
+    metadata: { ...metadata, name: 'p--demo--capi--east', ownerReferences: [{ apiVersion: config + '/v1beta1', kind: 'Profile', name: 'demo' }] },
+    spec: { clusterNamespace: 'fleet', clusterName: 'east' },
+  }
+
+  it('keeps only plain Secret keys on changed lines', () => {
+    expect(secretDiff(`--- deployed
++++ proposed
+ data:
+-  api.token: old
++  api.token: new
++  tls-key: |
++    nested: hidden
++    plaintext
++    kubectl.kubernetes.io/last-applied-configuration: {"data":{"key":"value"}}
++  "quoted": value
++  key_with_digits2: value
+   context: private`)).toEqual(['-  api.token: …', '+  api.token: …', '+  tls-key: …', '+  key_with_digits2: …'])
+  })
+
+  it('orders results, renders messages and hides Secret values in both layouts', () => {
+    const resource = { kind: 'Secret', group: '', namespace: 'apps', name: 'db' }
+    const data = { ...report, status: {
+      releaseReports: [{ action: 'Upgrade', chartName: 'shop', releaseNamespace: 'web', chartVersion: '2' }],
+      resourceReports: [
+        { action: 'No Action', resource, message: 'fixed boilerplate' },
+        { action: 'Update', resource, message: '-  password: private' },
+        { action: 'Delete', resource: { kind: 'Service', name: 'gone' } },
+        { action: 'Conflict', resource: { kind: 'Service', name: 'busy' }, message: 'held by team' },
+        { action: 'Error', resource, message: 'invalid key' },
+      ],
+    } }
+    expect(getCellFilterValue(data, 'sveltosResult', 'clusterreports')).toMatch(/^1 error · 1 conflict · 1 delete/)
+    expect(getResourceStatus('clusterreports', data)).toMatchObject({ text: '1 error', level: 'unhealthy' })
+    for (const expanded of [false, true]) {
+      const html = render('clusterreports', data, undefined, expanded)
+      for (const text of ['Helm release web/shop', '1 upgrade', 'Secret details hidden', 'held by team', 'password:', '1 unchanged', 'fleet/east']) expect(html).toContain(text)
+      expect(html).not.toMatch(/private|invalid key|fixed boilerplate/)
+      expect(html.indexOf('held by team')).toBeLessThan(html.indexOf('gone'))
+    }
+  })
+
+  it('keeps the generic ClusterReport separate and leaves empty plans uncertain', () => {
+    expect(hasCuratedColumns('clusterreports', config)).toBe(true)
+    expect(render('clusterreports', report)).toContain('nothing to report')
+    expect(getResourceStatus('clusterreports', report)?.text).toBe('Not reported')
+    const other = { ...report, apiVersion: 'openreports.io/v1alpha1' }
+    expect(hasCuratedColumns('clusterreports', 'openreports.io')).toBe(false)
+    expect(getResourceStatus('clusterreports', other)).toBeNull()
+    expect(render('clusterreports', other)).not.toContain('Dry run')
+  })
+
+  it('links only recorded dry-run matches and summaries', () => {
+    const facts = { state: 'Active' }
+    const profile = { ...report, kind: 'Profile', spec: { syncMode: 'DryRun' },
+      status: { matchingClusters: [{ kind: 'Cluster', namespace: 'fleet', name: 'east' }] } }
+    expect(render('profiles', profile, facts)).toContain('View dry run')
+    expect(render('profiles', { ...profile, spec: {} }, facts)).not.toContain('View dry run')
+    const summary = { ...report, kind: 'ClusterSummary',
+      spec: { ...report.spec, clusterType: 'Capi', clusterProfileSpec: profile.spec } }
+    expect(render('clustersummaries', summary, facts)).toContain('View dry run')
+    expect(render('clustersummaries', { ...summary, metadata }, facts)).not.toContain('View dry run')
+  })
+
+  it('shows Helm ownership reasons without versions and handles partial status', () => {
+    const status = { resourceReports: null, releaseReports: [
+      { chartName: 'shop', releaseNamespace: 'web', action: 'Delete' },
+      { chartName: 'db', action: 'No Action', message: 'Currently managed by another ClusterProfile' },
+    ] }
+    const html = render('clusterreports', { ...report, status })
+    expect(html).toContain('Helm release web/shop')
+    expect(html).not.toContain('undefined')
+    expect(html).toContain('1 unchanged')
+    expect(getCellFilterValue({ ...report, status: { resourceReports: [{ action: 'Preview' }] } }, 'sveltosResult', 'clusterreports')).toBe('1 preview')
+  })
+
+  it('uses the profile scope and target type in the report name', () => {
+    expect(reportName({ kind: 'Profile', name: 'demo' }, 'Capi', 'east')).toBe('p--demo--capi--east')
+    expect(reportName({ kind: 'ClusterProfile', name: 'demo' }, 'Sveltos', 'east')).toBe('demo--sveltos--east')
   })
 })

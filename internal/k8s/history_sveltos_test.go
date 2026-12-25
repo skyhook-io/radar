@@ -12,6 +12,14 @@ import (
 )
 
 func TestSveltosTimeline(t *testing.T) {
+	foreign := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "openreports.io/v1alpha1", "kind": "ClusterReport", "status": map[string]any{"score": "low"},
+	}}
+	changed := foreign.DeepCopy()
+	changed.Object["status"].(map[string]any)["score"] = "high"
+	if ComputeDiff("ClusterReport", foreign, changed) == nil {
+		t.Fatal("OpenReports lost its generic status diff")
+	}
 	for _, other := range []string{"example.org/v1", "config.projectsveltos.io/v1beta1"} {
 		a := &unstructured.Unstructured{Object: map[string]any{"apiVersion": other, "kind": "Profile", "status": map[string]any{"revision": "a"}}}
 		b := a.DeepCopy()
@@ -21,6 +29,10 @@ func TestSveltosTimeline(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ kind, old, next, want string }{
+		{"ClusterReport", `{"status":{"resourceReports":[{"resource":{"lastAppliedTime":"a"}}]}}`, `{"status":{"resourceReports":[{"resource":{"lastAppliedTime":"b"}}]}}`, ""},
+		{"ClusterReport", `{"status":{"resourceReports":[{"message":"private"}]}}`, `{"status":{"resourceReports":[{"message":"private2"}]}}`, "Dry run plan changed"},
+		{"ClusterReport", `{"status":{"releaseReports":[{"action":"Delete"},{"action":"Install"}]}}`, `{"status":{"releaseReports":[{"action":"Install"},{"action":"Delete"}]}}`, ""},
+		{"ClusterReport", `{}`, `{"status":{"helmResourceReports":[{"action":"Create"}]}}`, "Dry run plan changed"},
 		{"ClusterSummary", `{"status":{"featureSummaries":[{"featureID":"Helm","status":"Provisioned"}]}}`, `{"status":{"featureSummaries":[{"featureID":"Helm","status":"Failed"}]}}`, "Delivery"},
 		{"ClusterSummary", `{"status":{"featureSummaries":[{"featureID":"Helm","status":"Failed"}]}}`, `{"status":{"featureSummaries":[{"featureID":"Helm","status":"FailedNonRetriable"}]}}`, "non-retriable"},
 		{"ClusterSummary", `{"status":{"featureSummaries":[{"featureID":"Helm","status":"Failed","consecutiveFailures":2}]}}`, `{"status":{"featureSummaries":[{"featureID":"Helm","status":"Provisioning","failureMessage":"retry","consecutiveFailures":3}]}}`, ""},

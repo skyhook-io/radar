@@ -1,7 +1,9 @@
 package k8s
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -73,4 +75,28 @@ func matchingClusters(u *unstructured.Unstructured) []string {
 		names = append(names, strings.TrimSpace(kind+" "+strings.TrimPrefix(ns+"/"+name, "/")))
 	}
 	return names
+}
+
+func diffSveltosReport(oldObj, newObj any) ([]FieldChange, []string) {
+	a, b, ok := unstructuredPair(oldObj, newObj)
+	if !ok || slices.Equal(reportPlan(a), reportPlan(b)) {
+		return nil, nil
+	}
+	return []FieldChange{{Path: "status", OldValue: "Previous plan", NewValue: "Updated plan"}}, []string{"Dry run plan changed"}
+}
+
+func reportPlan(u *unstructured.Unstructured) []string {
+	var plan []string
+	for _, field := range []string{"releaseReports", "resourceReports", "kustomizeResourceReports", "helmResourceReports"} {
+		items, _, _ := unstructured.NestedSlice(u.Object, "status", field)
+		for _, item := range items {
+			if row, ok := item.(map[string]any); ok {
+				unstructured.RemoveNestedField(row, "resource", "lastAppliedTime")
+			}
+			body, _ := json.Marshal(item)
+			plan = append(plan, field+string(body))
+		}
+	}
+	slices.Sort(plan)
+	return plan
 }

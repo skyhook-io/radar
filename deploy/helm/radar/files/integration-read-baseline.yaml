@@ -540,7 +540,7 @@ entries:
     scope: Namespaced
     collection: "sveltos"
     decision: withhold
-    reason: "Reports can include Secret diffs. Configurations inventory other teams' deployments on the same cluster."
+    reason: "ClusterReports can include Secret diffs. The collector reads them with Secrets, but viewers need their own access. ClusterConfigurations inventory other teams' deployments on the same cluster."
     source: "internal/k8s/sveltos_exact_access.go"
   - group: "lib.projectsveltos.io"
     resources: ["configurationbundles","healthcheckreports","eventreports"]

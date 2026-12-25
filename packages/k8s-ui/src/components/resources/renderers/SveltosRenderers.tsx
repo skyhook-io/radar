@@ -5,8 +5,9 @@ import { SveltosTargetDiagnostics } from '../../gitops/SveltosTargetDiagnostics'
 import { SVELTOS_CLUSTER_GROUP } from '../../gitops/sveltos-display'
 import { LabelSelectorDisplay, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 import { TimeValue } from '../../ui/ScheduleValue'
-import { SVELTOS_CONFIG_GROUP, summaryOwner, syncModeLabel } from '../resource-utils-sveltos'
-import { ClusterList, SveltosClusterSetRenderer } from './SveltosExtraRenderers'
+import { dryRun, SVELTOS_CONFIG_GROUP, summaryOwner, syncModeLabel } from '../resource-utils-sveltos'
+import { ReportLink, ClusterList, SveltosClusterSetRenderer } from './SveltosExtraRenderers'
+import { ReportRows } from './SveltosReport'
 
 interface SveltosProps {
   data: any
@@ -15,29 +16,35 @@ interface SveltosProps {
 
 export function SveltosRenderer({ data, facts, onNavigate }: SveltosProps & { facts?: SveltosResourceFacts }) {
   if (data.kind === 'Set' || data.kind === 'ClusterSet') return <SveltosClusterSetRenderer data={data} onNavigate={onNavigate} />
-  if (!facts) return null
+  const report = data.kind === 'ClusterReport'
   const { spec = {}, status = {}, metadata } = data
-  if (data.kind === 'ClusterSummary') {
+  if (report || (facts && data.kind === 'ClusterSummary')) {
     const owner = summaryOwner(data)
-    const clusterKind = spec.clusterType === 'Sveltos' ? 'SveltosCluster' : spec.clusterType === 'Capi' ? 'Cluster' : undefined
+    const type = report ? metadata.labels?.['projectsveltos.io/cluster-type'] : spec.clusterType
+    const clusterKind = type === 'Sveltos' ? 'SveltosCluster' : type === 'Capi' ? 'Cluster' : undefined
     const target = [spec.clusterNamespace, spec.clusterName].filter(Boolean).join('/')
     return <>
-      <Section title="Delivery" icon={Layers}>
+      <Section title={report ? "Dry run" : "Delivery"} icon={Layers}>
         <PropertyList>
           <Property label="Profile" value={owner ? <ResourceLink kind={owner.kind} name={owner.name} namespace={owner.kind === 'Profile' ? metadata.namespace : ''} group={SVELTOS_CONFIG_GROUP} label={`${owner.kind} ${owner.name}`} onNavigate={onNavigate} /> : 'Not reported'} />
           <Property label="Cluster" value={clusterKind && spec.clusterNamespace && spec.clusterName
             ? <ResourceLink kind={clusterKind} group={clusterKind === 'Cluster' ? 'cluster.x-k8s.io' : SVELTOS_CLUSTER_GROUP} namespace={spec.clusterNamespace} name={spec.clusterName} label={target} onNavigate={onNavigate} />
             : target || 'Not reported'} />
-          <Property label="Sync mode" value={syncModeLabel(spec.clusterProfileSpec?.syncMode)} />
-          {facts.paused && <Property label="Reconciliation" value="Paused · showing recorded results" />}
-          {status.suspensionReason && <Property label="Reason" value={status.suspensionReason} />}
-          {status.failureMessage && <Property label="Failure" value={status.failureMessage} />}
-          {facts.dependencies && <Property label="Dependencies" value={facts.dependencies} />}
+          {report ? <Property label="Result" value={dryRun(data).result} /> : <>
+            <Property label="Sync mode" value={syncModeLabel(spec.clusterProfileSpec?.syncMode)} />
+            {facts?.paused && <Property label="Reconciliation" value="Paused · showing recorded results" />}
+            {status.suspensionReason && <Property label="Reason" value={status.suspensionReason} />}
+            {status.failureMessage && <Property label="Failure" value={status.failureMessage} />}
+            {facts?.dependencies && <Property label="Dependencies" value={facts.dependencies} />}
+            {owner && clusterKind && spec.clusterNamespace && spec.clusterName && spec.clusterProfileSpec?.syncMode === 'DryRun' &&
+              <Property label="Report" value={<ReportLink owner={owner} type={type} namespace={spec.clusterNamespace} cluster={spec.clusterName} onNavigate={onNavigate} />} />}
+          </>}
         </PropertyList>
       </Section>
-      <SveltosTargetDiagnostics data={data} facts={facts} />
+      {report ? <ReportRows key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} /> : facts && <SveltosTargetDiagnostics data={data} facts={facts} />}
     </>
   }
+  if (!facts) return null
   if (data.kind === 'SveltosCluster') {
     return <Section title="Cluster registration" icon={Server}>
       <PropertyList>
@@ -82,7 +89,7 @@ export function SveltosRenderer({ data, facts, onNavigate }: SveltosProps & { fa
       </PropertyList>
     </Section>
     {spec.clusterRefs?.length > 0 && <ClusterList title="Explicit clusters" refs={spec.clusterRefs} namespace={metadata.namespace} onNavigate={onNavigate} />}
-    <ClusterList title="Matching clusters" refs={status.matchingClusters} namespace={metadata.namespace} onNavigate={onNavigate}
+    <ClusterList title="Matching clusters" refs={status.matchingClusters} profile={spec.syncMode === 'DryRun' ? data : undefined} namespace={metadata.namespace} onNavigate={onNavigate}
       missing={status.reconciliationSuspended || facts.state === 'Pause requested' ? 'Not evaluated while paused or suspended' : 'Sveltos may have found no matches or may still need to evaluate the profile.'} />
   </>
 }

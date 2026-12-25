@@ -447,7 +447,7 @@ const rowName = (r: any): string => `${r.metadata?.name ?? ''} ${r.metadata?.nam
 // Built-in sortable keys. Hoisted so getColumnMinWidth can reserve room for the
 // sort icon without the header render and the width math drifting apart.
 const BUILTIN_SORTABLE_COLUMN_KEYS = new Set([
-  'sveltosSyncMode', 'sveltosClusters', 'sveltosReconciliation', 'sveltosProfile', 'sveltosCluster', 'sveltosFeatures',
+  'sveltosSyncMode', 'sveltosClusters', 'sveltosReconciliation', 'sveltosProfile', 'sveltosCluster', 'sveltosFeatures', 'sveltosResult',
   'connectCluster', 'connectorClass', 'connectorTasks', 'artifacts',
   'kafkaVersion', 'kafkaWarnings', 'kafkaPools', 'kafkaListeners', 'poolKafka', 'poolRoles', 'poolReplicas',
   'snapshotSource', 'restoreSize', 'snapshotClass', 'snapshotContent', 'snapshotTaken', 'snapshotRef', 'snapshotDriver', 'deletionPolicy', 'defaultClass',
@@ -1499,6 +1499,14 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-36' },
     { key: 'sveltosFeatures', label: 'Feature status', width: 'w-56', sizing: 'fit', tooltip: 'The status Sveltos last recorded for each feature, not the delivery result. Open the row for its diagnostics.' },
+    { key: 'sveltosProfile', label: 'Profile', width: 'w-32', sizing: 'fit' },
+    { key: 'sveltosCluster', label: 'Cluster', width: 'w-32', sizing: 'fit' },
+    { key: 'age', label: 'Age', width: 'w-24' },
+  ],
+  sveltosclusterreports: [
+    { key: 'name', label: 'Name' },
+    { key: 'namespace', label: 'Namespace', width: 'w-36' },
+    { key: 'sveltosResult', label: 'Result', width: 'w-56', sizing: 'fit' },
     { key: 'sveltosProfile', label: 'Profile', width: 'w-32', sizing: 'fit' },
     { key: 'sveltosCluster', label: 'Cluster', width: 'w-32', sizing: 'fit' },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -3167,7 +3175,9 @@ const GROUP_QUALIFIED_COLUMN_KEYS: Record<string, Record<string, string>> = {
   profile: { 'config.projectsveltos.io': 'sveltosprofiles' },
   profiles: { 'config.projectsveltos.io': 'sveltosprofiles' },
   clustersummary: { 'config.projectsveltos.io': 'sveltosclustersummaries' },
+  clusterreport: { 'config.projectsveltos.io': 'sveltosclusterreports' },
   clustersummaries: { 'config.projectsveltos.io': 'sveltosclustersummaries' },
+  clusterreports: { 'config.projectsveltos.io': 'sveltosclusterreports' },
   agent: { 'api.kagent.dev': 'kagentagents' },
   agents: { 'api.kagent.dev': 'kagentagents' },
   modelconfig: { 'api.kagent.dev': 'kagentmodelconfigs' },
@@ -3563,6 +3573,7 @@ const CURATED_COLUMN_GROUPS: Record<string, readonly string[]> = {
   sveltosclusterprofiles: ['config.projectsveltos.io'],
   sveltosprofiles: ['config.projectsveltos.io'],
   sveltosclustersummaries: ['config.projectsveltos.io'],
+  sveltosclusterreports: ['config.projectsveltos.io'],
   kagentagents: ['api.kagent.dev'],
   kagentmodelconfigs: ['api.kagent.dev'],
   kagentmodelproviderconfigs: ['api.kagent.dev'],
@@ -9127,6 +9138,7 @@ function CellContent({ resource, kind, column, group, majorityNodeMinorVersion, 
     case 'sveltosclusterprofiles':
     case 'sveltosprofiles':
     case 'sveltosclustersummaries':
+    case 'sveltosclusterreports':
       return <SveltosCell resource={resource} column={column} />
     case 'kagentagents':
     case 'kagentmodelconfigs':
