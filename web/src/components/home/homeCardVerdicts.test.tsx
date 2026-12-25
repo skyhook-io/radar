@@ -60,7 +60,6 @@ describe('Best practices verdict', () => {
     )
     expect(html).toContain('aria-label="Show workloads not selected by a Kubernetes NetworkPolicy"')
     expect(html).toContain('Kubernetes NetworkPolicy gaps')
-    expect(html).toContain('title="Checks only Kubernetes NetworkPolicies, not Cilium or Calico policies"')
     expect(html).toContain('2 of 5 covered')
   })
 

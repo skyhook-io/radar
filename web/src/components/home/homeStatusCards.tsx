@@ -920,15 +920,16 @@ export function ChecksCard({ data, onNavigate, onOpenCheck }: { data: DashboardR
           </div>
         )}
         {onOpenCheck && np && (
-          <button
-            type="button"
-            title="Checks only Kubernetes NetworkPolicies, not Cilium or Calico policies"
-            aria-label="Show workloads not selected by a Kubernetes NetworkPolicy"
-            onClick={() => onOpenCheck('networkPolicyMissing')}
-            className="mt-1 self-start rounded text-left text-xs font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            Kubernetes NetworkPolicy gaps
-          </button>
+          <Tooltip content="Checks only Kubernetes NetworkPolicies, not Cilium or Calico policies" wrapperClassName="mt-1 self-start">
+            <button
+              type="button"
+              aria-label="Show workloads not selected by a Kubernetes NetworkPolicy"
+              onClick={() => onOpenCheck('networkPolicyMissing')}
+              className="rounded text-left text-xs font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              Kubernetes NetworkPolicy gaps
+            </button>
+          </Tooltip>
         )}
       </div>
     </HomeCard>
