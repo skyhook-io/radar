@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"testing"
@@ -377,8 +379,8 @@ func TestSecretFieldErrorsKeepTheirExplanationNotTheValue(t *testing.T) {
 	}{
 		{"immutable", field.Forbidden(field.NewPath("data"), "field is immutable when `immutable` is set"), "data FieldValueForbidden: field is immutable when `immutable` is set", ""},
 		{"too long", field.TooLong(field.NewPath("data"), "", 1048576), "data FieldValueTooLong: may not be more than 1048576 bytes", ""},
-		{"explanation repeats the value", field.Invalid(field.NewPath("data", "pw"), "QZrepeated77", "password QZrepeated77 was used before"), "data.pw FieldValueInvalid", "QZrepeated77"},
-		{"a webhook's own words", &field.Error{Type: "WeakPassword", Field: "data.pw", BadValue: field.OmitValueType{}, Detail: "weak password: QZweak5150"}, "data.pw. Radar left out", "QZweak5150"},
+		{"explanation repeats the value", field.Invalid(field.NewPath("data", "password"), "QZrepeated77", "password QZrepeated77 was used before"), "data.password FieldValueInvalid", "QZrepeated77"},
+		{"a webhook's own words", &field.Error{Type: "WeakPassword", Field: "data.password", BadValue: field.OmitValueType{}, Detail: "weak password: QZweak5150"}, "data.password. Radar left out", "QZweak5150"},
 		{"any kind printing a quoted value", &field.Error{Type: field.ErrorTypeTooMany, Field: "data", BadValue: "QZtooMany88", Detail: "must have at most 1 item"}, "data FieldValueTooMany: must have at most 1 item", "QZtooMany88"},
 	}
 	for _, tc := range cases {
@@ -463,7 +465,7 @@ func TestSecretWebhookCausesInTheirOwnWordsKeepOnlyTheField(t *testing.T) {
 		return true, nil, &apierrors.StatusError{ErrStatus: metav1.Status{
 			Status: metav1.StatusFailure, Code: 422, Reason: metav1.StatusReasonInvalid,
 			Details: &metav1.StatusDetails{Causes: []metav1.StatusCause{
-				{Type: "WeakPassword", Field: "data.pw", Message: "weak password: QZweak5150"},
+				{Type: "WeakPassword", Field: "data.password", Message: "weak password: QZweak5150"},
 			}},
 		}}
 	})
@@ -477,7 +479,7 @@ func TestSecretWebhookCausesInTheirOwnWordsKeepOnlyTheField(t *testing.T) {
 	if strings.Contains(err.Error(), "QZweak5150") || strings.Contains(err.Error(), "WeakPassword") {
 		t.Fatalf("a webhook's own cause text reached the error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "(Invalid, HTTP 422): data.pw.") {
+	if !strings.Contains(err.Error(), "(Invalid, HTTP 422): data.password.") {
 		t.Fatalf("the field should stay: %v", err)
 	}
 }
@@ -490,12 +492,13 @@ func TestSecretStatusOmitsUntrustedWebhookText(t *testing.T) {
 			Details: &metav1.StatusDetails{Name: marker, Group: marker, Kind: marker, Causes: []metav1.StatusCause{
 				{Field: "data.password", Type: "FieldValueForbidden", Message: message},
 				{Field: marker, Type: "FieldValue" + marker, Message: marker},
-				{Field: "data.token", Type: metav1.CauseTypeFieldManagerConflict, Message: marker},
+				{Field: "data." + marker},
+				{Field: ".data.password", Type: metav1.CauseTypeFieldManagerConflict, Message: marker},
 			}},
 		}}
-		clean := secretWriteError(err, "apply")
+		clean := secretWriteError(err, "apply", secretWithLastApplied("aHVudGVyMg=="))
 		out, _ := json.Marshal(applyFailureEntry(2, clean))
-		if !apierrors.IsConflict(clean) || strings.Contains(string(out), marker) || !strings.Contains(string(out), "ssa_field_ownership_conflict") {
+		if !apierrors.IsConflict(clean) || strings.Contains(string(out), marker) || !strings.Contains(string(out), "ssa_field_ownership_conflict") || !strings.Contains(string(out), `"field":".data.password"`) {
 			t.Errorf("bad conflict result: %s", out)
 		}
 	}
@@ -508,5 +511,105 @@ func TestApplyLogNamesTheNamespaceTheApplyUses(t *testing.T) {
 	})
 	if !strings.Contains(got, "ConfigMap staging/app") {
 		t.Fatalf("appliedTargets = %q, want the namespace argument to win", got)
+	}
+}
+
+func TestSecretWriteDiagnostics(t *testing.T) {
+	known := secretWithLastApplied("aHVudGVyMg==")
+	known.Object["data"].(map[string]any)["tls.crt"] = "hidden"
+	err := apierrors.NewInvalid(schema.GroupKind{Kind: "Secret"}, "db", field.ErrorList{
+		field.Invalid(field.NewPath("data").Key("tls.crt"), "hunter2", "field is immutable"),
+	})
+	msg := secretWriteError(err, "apply", known).Error()
+	assertNoSecretValues(t, msg)
+	if !strings.Contains(msg, "data[tls.crt] FieldValueInvalid: field is immutable") {
+		t.Fatal(msg)
+	}
+	if !errors.Is(secretWriteError(fmt.Errorf("hunter2: %w", context.DeadlineExceeded), "patch", nil), context.DeadlineExceeded) {
+		t.Fatal("lost deadline")
+	}
+	setupSecretResource(t)
+	for doc, want := range map[string]string{
+		"kind: Secret\nmetadata: {name: db}": "apiVersion",
+		"kind: Secret\napiVersion: v1":       "metadata.name",
+		"kind: Secret\napiVersion: v1\nmetadata: {name: db, namespace: prod}\ndata: {x: null}": "hidden or null",
+		"kind: Secret\napiVersion: v1\nmetadata: {name: db}\n  password: hunter2":              "line ",
+	} {
+		_, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{YAML: doc})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q, got %v", want, err)
+		} else {
+			assertNoSecretValues(t, err.Error())
+		}
+	}
+}
+
+func TestSecretReadFailureIsNotACreate(t *testing.T) {
+	fake := setupSecretResource(t, secretWithLastApplied("aHVudGVyMg=="))
+	fake.PrependReactor("get", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("hunter2")
+	})
+	res, _, err := handlePatchResource(context.Background(), nil, patchResourceInput{
+		Kind: "Secret", Namespace: "prod", Name: "db", DryRun: true,
+		Patch: `[{"op":"remove","path":"/data/password"}]`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := toolResultText(t, res)
+	assertNoSecretValues(t, text)
+	if strings.Contains(text, "previewDiff") || !strings.Contains(text, "unknown_before") || !strings.Contains(text, "preMutationRead") {
+		t.Fatal(text)
+	}
+	var buf bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&buf)
+	fake.PrependReactor("patch", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, secretWithLastApplied("bmV3cGFzcw=="), nil
+	})
+	res, _, err = handleApplyResource(context.Background(), nil, applyResourceInput{YAML: "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: prod}\nstringData: {password: newpass}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text = toolResultText(t, res)
+	assertNoSecretValues(t, text+buf.String())
+	if !strings.Contains(text, "Pre-apply GET failed") || !strings.Contains(buf.String(), "Secret read error omitted") {
+		t.Fatalf("%s %s", text, buf.String())
+	}
+}
+
+func TestSecretCreateVerificationAndPreview(t *testing.T) {
+	for _, verify := range []bool{true, false} {
+		t.Run(fmt.Sprint(verify), func(t *testing.T) {
+			setupSecretResource(t)
+			res, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
+				Mode: "create", Verify: &verify, DryRun: true,
+				YAML: "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: prod}\ndata: {password: aHVudGVyMg==}",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := toolResultText(t, res)
+			assertNoSecretValues(t, text)
+			if strings.Contains(text, "verification") != verify || strings.Contains(text, "/data/password") != verify {
+				t.Fatal(text)
+			}
+		})
+	}
+}
+
+func TestSecretPreviewRemovalAndLimit(t *testing.T) {
+	before := secretWithLastApplied("aHVudGVyMg==")
+	after := before.DeepCopy()
+	delete(after.Object, "data")
+	for i := range 14 {
+		before.Object["data"].(map[string]any)[fmt.Sprintf("k%02d", i)] = "hunter2"
+	}
+	diff := beforeAfterPreviewDiff(before, after)
+	body, _ := json.Marshal(diff)
+	assertNoSecretValues(t, string(body))
+	entries := diff["differences"].([]map[string]any)
+	if len(entries) != 12 || entries[0]["path"] != "/data/k00" || entries[11]["path"] != "/data/k11" || entries[0]["type"] != "removed" {
+		t.Fatal(string(body))
 	}
 }

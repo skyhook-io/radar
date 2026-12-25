@@ -228,7 +228,7 @@ func omitLastApplied(annotations map[string]any) {
 	for key, value := range annotations {
 		if isAppliedManifestAnnotation(key) {
 			text, _ := value.(string)
-			annotations[key] = fmt.Sprintf("[omitted: %d bytes]", len(text))
+			annotations[key] = fmt.Sprintf("[%d bytes omitted]", len(text))
 		}
 	}
 }

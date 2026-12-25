@@ -68,16 +68,20 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 	var results []map[string]any
 	var partialFailure bool
 	for i, doc := range docs {
-		target, targetErr := applyDocMutationTarget(doc, input.Namespace)
+		desired := applyDocDesiredObject(doc)
+		target, targetErr := applyDocMutationTarget(desired, input.Namespace)
+		docCtx := ctx
+		secretDoc := aicontext.IsCoreSecret(desired)
+		if secretDoc {
+			docCtx = k8s.WithSecretWrite(ctx)
+		}
 		var before *unstructured.Unstructured
 		var beforeErr string
 		var targetGVR schema.GroupVersionResource
 		if verify && targetErr == nil {
-			targetGVR, before, beforeErr = preReadApplyMutationTarget(ctx, dynClient, target)
+			targetGVR, before, beforeErr = preReadApplyMutationTarget(docCtx, dynClient, target)
 		}
-		desired := applyDocDesiredObject(doc)
-		secretDoc := aicontext.IsCoreSecret(desired)
-		result, err := k8s.ApplyResourceWithClient(ctx, k8s.ApplyResourceOptions{
+		result, err := k8s.ApplyResourceWithClient(docCtx, k8s.ApplyResourceOptions{
 			YAML:              doc,
 			Mode:              mode,
 			DryRun:            input.DryRun,
@@ -87,9 +91,9 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		if err != nil {
 			switch {
 			case secretDoc:
-				err = secretWriteError(err, mode)
+				err = secretWriteError(err, mode, desired)
 			case desired == nil:
-				err = errors.New("invalid YAML. Check the document syntax and field types. Radar omitted the parser message because it may contain Secret values")
+				err = safeManifestError(err)
 			}
 			if len(docs) > 1 {
 				results = append(results, applyFailureEntry(i+1, err))
@@ -115,15 +119,12 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		}
 		if len(result.Warnings) > 0 {
 			entry["warnings"] = result.Warnings
-			if secretDoc {
-				entry["warnings"] = secretWarnings(result.Warnings)
-			}
 		}
 		if verify {
 			if targetErr != nil {
 				entry["verification"] = map[string]any{"error": targetErr.Error()}
 			} else {
-				entry["verification"] = buildMutationVerification(ctx, dynClient, mutationVerificationOptions{
+				entry["verification"] = buildMutationVerification(docCtx, dynClient, mutationVerificationOptions{
 					Kind:        target.Kind,
 					Group:       target.Group,
 					Namespace:   target.Namespace,
@@ -291,10 +292,9 @@ func preReadApplyMutationTarget(ctx context.Context, dynClient dynamic.Interface
 	return gvr, got, ""
 }
 
-func applyDocMutationTarget(doc, namespaceOverride string) (applyMutationTarget, error) {
-	var obj unstructured.Unstructured
-	if err := yaml.Unmarshal([]byte(doc), &obj.Object); err != nil {
-		return applyMutationTarget{}, fmt.Errorf("failed to parse applied resource for verification: %w", err)
+func applyDocMutationTarget(obj *unstructured.Unstructured, namespaceOverride string) (applyMutationTarget, error) {
+	if obj == nil {
+		return applyMutationTarget{}, errors.New("invalid YAML")
 	}
 	kind := obj.GetKind()
 	if kind == "" {

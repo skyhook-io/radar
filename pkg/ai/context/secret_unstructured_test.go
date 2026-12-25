@@ -3,6 +3,7 @@ package context
 import (
 	"encoding/base64"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -100,4 +101,23 @@ func TestMinifyOfUnstructuredCustomResourceRedacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertAbsent(t, out, "argoSecret8", "tok3n")
+}
+
+func TestCoreSecretIdentityAndInput(t *testing.T) {
+	obj := unstructuredSecret()
+	obj.SetKind("secrets")
+	initial := obj.DeepCopy()
+	for _, level := range []VerbosityLevel{LevelDetail, LevelCompact} {
+		assertAbsent(t, MinifyUnstructured(obj, level), "hunter2", "s3cr3t", "admin")
+	}
+	if !reflect.DeepEqual(obj, initial) {
+		t.Fatal("minification changed cached object")
+	}
+	obj.SetKind("Secret")
+	obj.SetAPIVersion("example.test/v1")
+	obj.Object["spec"] = map[string]any{"description": "public-example"}
+	encoded, _ := json.Marshal(MinifyUnstructured(obj, LevelDetail))
+	if IsCoreSecret(obj) || !strings.Contains(string(encoded), "public-example") {
+		t.Fatalf("CRD treated as a core Secret: %s", encoded)
+	}
 }

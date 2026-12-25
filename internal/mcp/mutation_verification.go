@@ -41,17 +41,13 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 		out["mode"] = "dry_run_preview"
 	}
 
-	secret := opts.GVR.Group == "" && opts.GVR.Resource == "secrets" || aicontext.IsCoreSecret(opts.Post)
-	if secret && opts.BeforeErr != "" {
-		opts.BeforeErr = "Radar could not read the Secret before the write"
-	}
+	gvr := opts.GVR
 	post := opts.Post
 	if post == nil {
 		if dynClient == nil {
 			out["error"] = "post-mutation object unavailable and dynamic client is nil"
 			return out
 		}
-		gvr := opts.GVR
 		if gvr.Empty() {
 			resolved, _, err := resolveMutationGVR(ctx, opts.Kind, opts.Group)
 			if err != nil {
@@ -77,6 +73,13 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 		post = got
 	}
 
+	if gvr.Group == "" && gvr.Resource == "secrets" && !aicontext.IsCoreSecret(post) {
+		out["error"] = "Cannot verify Secret because the response has an unexpected resource type"
+		return out
+	}
+	if opts.BeforeErr != "" && aicontext.IsCoreSecret(post) {
+		opts.BeforeErr = "Radar could not read the Secret before the write"
+	}
 	if len(opts.JSONPatchOps) > 0 {
 		out["operations"] = verifyJSONPatchOperations(opts.Before, post, opts.JSONPatchOps, opts.BeforeErr)
 	}
@@ -86,7 +89,7 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 			"error":  opts.BeforeErr,
 		}
 	}
-	if opts.PreviewDiff {
+	if opts.PreviewDiff && opts.BeforeErr == "" {
 		if diff := beforeAfterPreviewDiff(opts.Before, post); len(diff) > 0 {
 			out["previewDiff"] = diff
 		}

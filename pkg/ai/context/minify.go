@@ -3,11 +3,12 @@ package context
 import (
 	"fmt"
 	"sort"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 // secretKeyNames returns the stable union of data and stringData keys. Besides
@@ -108,7 +109,8 @@ func IsCoreSecret(obj *unstructured.Unstructured) bool {
 		return false
 	}
 	gvk := obj.GroupVersionKind()
-	return gvk.Group == "" && (strings.EqualFold(gvk.Kind, "Secret") || strings.EqualFold(gvk.Kind, "secrets"))
+	builtin, ok := resourceid.BuiltinForName(gvk.Kind)
+	return gvk.Group == "" && ok && builtin.Kind == "Secret"
 }
 
 // coreSecretFromUnstructured rebuilds a core v1 Secret from an unstructured
