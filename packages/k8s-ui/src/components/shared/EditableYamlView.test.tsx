@@ -464,7 +464,6 @@ it("isolates drafts across clusters, remounts cleanly on switch, and restores wi
   expect(editorValue()).toBeNull();
   expect(text()).not.toContain("Restored an unsaved draft");
 
-  // Returning to cluster A restores its draft with a notice; Cancel drops it.
   renderView('["/api","cluster-a"]', cmA);
   expect(editorValue()).toContain("edited-a");
   expect(host.querySelector('[role="status"]')?.textContent).toContain("Restored an unsaved draft");

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -8,12 +8,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getApiBase, setApiBase } from '../../api/config'
 import { ConnectionProvider, useConnection, type ConnectionState } from '../../context/ConnectionContext'
 
-let latestOnChange: ((v: string) => void) | undefined
-let updateConnection: ((status: ConnectionState) => void) | undefined
+const editorRef: { onChange?: (v: string) => void } = {}
+const connectionRef: { update?: (status: ConnectionState) => void } = {}
 
 vi.mock('@skyhook-io/k8s-ui/components/ui/YamlEditor', () => ({
   YamlEditor: ({ value, onChange }: { value?: string; onChange?: (v: string) => void }) => {
-    latestOnChange = onChange
+    useEffect(() => {
+      editorRef.onChange = onChange
+      return () => {
+        if (editorRef.onChange === onChange) editorRef.onChange = undefined
+      }
+    }, [onChange])
     return <div data-testid="yaml-editor" data-value={value ?? ''} />
   },
 }))
@@ -22,7 +27,13 @@ const { WorkloadView } = await import('./WorkloadView')
 
 function ConnectionBridge() {
   const { updateFromSSE } = useConnection()
-  updateConnection = (status) => updateFromSSE(status)
+  useEffect(() => {
+    const update = (status: ConnectionState) => updateFromSSE(status)
+    connectionRef.update = update
+    return () => {
+      if (connectionRef.update === update) connectionRef.update = undefined
+    }
+  }, [updateFromSSE])
   return null
 }
 
@@ -42,8 +53,8 @@ const makeConfigMap = (uid: string, cluster: string) => ({
 })
 
 beforeEach(() => {
-  latestOnChange = undefined
-  updateConnection = undefined
+  editorRef.onChange = undefined
+  connectionRef.update = undefined
   sessionStorage.clear()
   originalApiBase = getApiBase()
   setApiBase('/api')
@@ -91,7 +102,7 @@ const renderWorkload = (expanded: boolean) =>
 
 const setConnectionContext = async (context: string) => {
   await act(async () => {
-    updateConnection?.({ state: context ? 'connected' : 'connecting', context })
+    connectionRef.update?.({ state: context ? 'connected' : 'connecting', context })
     await new Promise((r) => setTimeout(r, 0))
   })
 }
@@ -118,7 +129,7 @@ describe('WorkloadView YAML draft cluster scoping', () => {
     await setConnectionContext('in-cluster')
     await click(/^Edit$/)
     await act(async () => {
-      latestOnChange?.('apiVersion: v1\nkind: ConfigMap\ndata:\n  cluster: edited-hub-a\n')
+      editorRef.onChange?.('apiVersion: v1\nkind: ConfigMap\ndata:\n  cluster: edited-hub-a\n')
     })
 
     // Same origin, same context ("in-cluster"), same UID, different Radar Hub apiBase -> clean in drawer view too.
@@ -162,7 +173,7 @@ describe('WorkloadView YAML draft cluster scoping', () => {
     await setConnectionContext('radar-test-nonprod')
     await click(/^Edit$/)
     await act(async () => {
-      latestOnChange?.('apiVersion: v1\nkind: ConfigMap\ndata:\n  cluster: edited-nonprod\n')
+      editorRef.onChange?.('apiVersion: v1\nkind: ConfigMap\ndata:\n  cluster: edited-nonprod\n')
     })
 
     await setConnectionContext('radar-test-management')
@@ -185,7 +196,7 @@ describe('WorkloadView YAML draft cluster scoping', () => {
     expect(client.getQueryData(['cluster-info'])).toBeUndefined()
     await click(/^Edit$/)
     await act(async () => {
-      latestOnChange?.('apiVersion: v1\nkind: ConfigMap\ndata:\n  cluster: typed-before-cluster-info\n')
+      editorRef.onChange?.('apiVersion: v1\nkind: ConfigMap\ndata:\n  cluster: typed-before-cluster-info\n')
     })
 
     // Late cluster-info arrival must not remount the editor or discard typed text.
