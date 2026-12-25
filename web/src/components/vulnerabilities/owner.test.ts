@@ -29,6 +29,8 @@ describe('owner', () => {
       .toBe('Deployed by Argo CD Application argocd/shop, from charts.example.com, github.com/acme/deploy (apps). More than one Argo CD or Flux object manages it.')
     expect(ownerTip({ ...helm, manager: undefined, team: undefined, managerUnknown: true })).toBe("Radar couldn't tell what deploys it.")
     expect(ownerTip(undefined)).toBeUndefined()
+    expect(ownerTip({ ...helm, team: undefined, manager: { tool: 'sveltos', kind: 'ClusterProfile', namespace: '', name: 'base' } })).toBe('Deployed by Sveltos ClusterProfile base.')
+    expect(ownerTip({ ...helm, team: undefined, manager: { tool: 'sveltos', kind: 'Profile', namespace: 'ops', name: 'base' } })).toBe('Deployed by Sveltos Profile ops/base.')
     expect(managerLabel({ tool: 'fluxcd', kind: 'Kustomization', namespace: 'f', name: 'x' })).toBe('Flux Kustomization')
   })
 

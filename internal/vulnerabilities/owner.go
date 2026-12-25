@@ -17,6 +17,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/relations"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // Ownership says how this answer names who owns a workload. Its presence
@@ -51,7 +52,7 @@ type OwnerRead struct {
 // found nothing, which doesn't mean nobody owns it.
 type WorkloadOwner struct {
 	WorkloadRef
-	// Manager is the Helm release or GitOps object that deploys it, by the
+	// Manager is the Sveltos profile, Helm release or GitOps object that deploys it, by the
 	// rule list summaries apply to the ownership answer's lead
 	// (resourcecontext.ManagerSummary).
 	Manager *OwnerManager `json:"manager,omitempty"`
@@ -69,13 +70,13 @@ type WorkloadOwner struct {
 	TeamFrom string `json:"teamFrom,omitempty"`
 }
 
-// OwnerManager is a workload's Helm release, Argo CD Application or Flux
+// OwnerManager is a workload's Sveltos profile, Helm release, Argo CD Application or Flux
 // Kustomization or HelmRelease, and where it deploys from, as far as its
 // own object says. It names the app and the repository, never the file to
 // change: an image tag can come from CI, an image override or a values
 // file Radar doesn't read.
 type OwnerManager struct {
-	// Tool is helm, argocd or fluxcd.
+	// Tool is helm, argocd, fluxcd or sveltos.
 	Tool      string `json:"tool"`
 	Kind      string `json:"kind"`
 	Group     string `json:"group,omitempty"`
@@ -298,6 +299,8 @@ func (r *ownerReader) manager(ref resourceid.Ref, labels map[string]string) *Own
 	lead := ref
 	m := &OwnerManager{Kind: lead.Kind, Group: lead.Group, Namespace: lead.Namespace, Name: lead.Name}
 	switch {
+	case lead.Group == sveltos.ConfigGroup:
+		m.Tool = "sveltos"
 	case lead.Kind == "HelmRelease" && lead.Group == "":
 		m.Tool, m.Chart = "helm", labels[helmChartLabel]
 	case lead.Kind == "Application" && lead.Group == "argoproj.io":
@@ -548,7 +551,7 @@ func ownerCells(o *WorkloadOwner, join func([]string) string) []string {
 	switch m := o.Manager; {
 	case m != nil:
 		cells[0] = ownerKindCell(m)
-		cells[1] = m.Namespace + "/" + m.Name
+		cells[1] = strings.TrimPrefix(m.Namespace+"/"+m.Name, "/")
 		// Paths line up with repositories, an empty one kept in its place,
 		// so a reader can tell which repository a path is in.
 		var repos, paths []string
@@ -571,6 +574,8 @@ func ownerCells(o *WorkloadOwner, join func([]string) string) []string {
 
 func ownerKindCell(m *OwnerManager) string {
 	switch {
+	case m.Tool == "sveltos":
+		return "sveltos_" + strings.ToLower(m.Kind)
 	case m.Tool == "helm":
 		return "helm_release"
 	case m.Tool == "argocd":

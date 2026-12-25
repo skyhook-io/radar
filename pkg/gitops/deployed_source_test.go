@@ -13,6 +13,7 @@ func TestSelectDeployedManager(t *testing.T) {
 	argoLead := resourceid.NewRef("argoproj.io", "Application", "argocd", "api-prod")
 	argoNoNS := resourceid.NewRef("argoproj.io", "Application", "", "api-prod")
 	fluxLead := resourceid.NewRef("kustomize.toolkit.fluxcd.io", "Kustomization", "flux-system", "apps")
+	profile := resourceid.NewRef("config.projectsveltos.io", "ClusterProfile", "", "base")
 	helmLead := resourceid.NewRef("", "HelmRelease", "prod", "api")
 
 	tests := []struct {
@@ -24,6 +25,7 @@ func TestSelectDeployedManager(t *testing.T) {
 		wantReason string
 		wantTool   string
 	}{
+		{name: "Sveltos profile", state: "claimed", lead: &profile, wantReason: DeploymentUnknownManagerUnsupported, wantTool: "sveltos"},
 		{name: "none", state: "none", wantReason: DeploymentUnknownNoManager},
 		{name: "shared", state: "shared", lead: &argoLead, wantReason: DeploymentUnknownManagerAmbiguous},
 		{name: "disagree", state: "disagree", wantReason: DeploymentUnknownManagerAmbiguous},
