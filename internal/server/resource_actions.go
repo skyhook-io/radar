@@ -219,38 +219,51 @@ func (s *Server) buildResourceActionCall(r *http.Request, def resourceactions.Ac
 	}
 	conn := k8s.BoundOrCurrent(r.Context())
 	return resourceactions.ActionCall{
-		Client:        dynClient,
-		TypedClient:   typedClient,
-		ResolveGVR:    discoveryGVRResolver(conn.Discovery()),
+		Client:      dynClient,
+		TypedClient: typedClient,
+		ResolveGVR:  discoveryGVRResolver(conn.Discovery()),
+		Caller:      caller,
+		Now:         time.Now(),
+
 		CheckJobQueue: func(job *unstructured.Unstructured) error { return s.checkJobQueue(r, job) },
-		Caller:        caller,
-		Now:           time.Now(),
 	}, nil
 }
 
 // Kueue can manage Jobs without a queue-name label.
-func (s *Server) checkJobQueue(r *http.Request, job *unstructured.Unstructured) error {
+func (s *Server) jobQueueAccess(r *http.Request, ns string) (schema.GroupVersionResource, pkgactions.AccessVerdict) {
 	conn := k8s.BoundOrCurrent(r.Context())
 	disc, cache := conn.Discovery(), conn.DynamicResourceCache()
 	if disc == nil || cache == nil || disc.LastRefreshFailed() || disc.GroupHadPartialDiscovery(kueueGroup) || cache.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
-		return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot check for Kueue while discovery is incomplete", nil)
+		return schema.GroupVersionResource{}, pkgactions.AccessUnknown
 	}
 	gvr, installed := disc.GetGVRWithGroup("Workload", kueueGroup)
-	if !installed {
-		return nil
+	if installed {
+		allowed, authoritative := s.canReadDecision(r, kueueGroup, "workloads", ns, "list")
+		if !authoritative {
+			return gvr, pkgactions.AccessUnknown
+		}
+		if !allowed {
+			return gvr, pkgactions.AccessDenied
+		}
 	}
+	return gvr, pkgactions.AccessAllowed
+}
+
+func (s *Server) checkJobQueue(r *http.Request, job *unstructured.Unstructured) error {
 	ns := job.GetNamespace()
-	allowed, authoritative := s.canReadDecision(r, kueueGroup, "workloads", ns, "list")
-	if !authoritative {
-		return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot check access to Kueue Workloads right now", nil)
-	}
-	if !allowed {
+	gvr, access := s.jobQueueAccess(r, ns)
+	if access == pkgactions.AccessDenied {
 		return resourceactions.ErrForbidden("Cannot check whether Kueue manages this Job without permission to list Kueue Workloads", nil)
 	}
+	if access != pkgactions.AccessAllowed {
+		return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot check for Kueue Workloads right now", nil)
+	}
+	if gvr.Empty() {
+		return nil
+	}
+	cache := k8s.BoundOrCurrent(r.Context()).DynamicResourceCache()
 	if !cache.IsNamespaceSynced(gvr, ns) {
-		if _, err := cache.ListBlockingReadOnlyContext(r.Context(), gvr, ns, dynamicSyncWait); err != nil {
-			return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot read Kueue Workloads right now", err)
-		}
+		warmKueueKind(r.Context(), cache, gvr, []string{ns})
 	}
 	owned, ready := cache.ReadableIndexed(gvr, ns, k8score.OwnerUIDIndex, string(job.GetUID()))
 	if !ready {
@@ -322,6 +335,9 @@ func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Reque
 		req.Target.Namespace,
 		req.Target.Name,
 	)
+	if verdict == pkgactions.AccessAllowed && def.Family == resourceactions.FamilyJob {
+		_, verdict = s.jobQueueAccess(r.WithContext(ctx), req.Target.Namespace)
+	}
 	s.writeResourceActionJSON(w, http.StatusOK, pkgactions.AccessResponse{Access: verdict, ReasonCode: string(reason)})
 }
 

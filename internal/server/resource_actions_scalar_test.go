@@ -1439,25 +1439,50 @@ func TestMountedD4JobWithUnlabelledKueueWorkload(t *testing.T) {
 	waitFor(t, 5*time.Second, func() bool { return cache.GetDiscoveryStatus() == k8score.CRDDiscoveryComplete })
 	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/Job/resume/preview", `{"target":{"namespace":"shop","name":"import"}}`, nil)
 	assertD4ErrorResponse(t, rec, 422, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
+}
 
-	server := newAuthTestServer(t).srv
+func TestMountedD4JobQueueAccess(t *testing.T) {
+	s, _ := setupInProcessK8sStubWithResources(t, kueueTestAPIResources(), func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
+			http.NotFound(w, r)
+			return
+		}
+		var review authv1.SelfSubjectAccessReview
+		_ = json.NewDecoder(r.Body).Decode(&review)
+		review.Status.Allowed = true
+		_ = json.NewEncoder(w).Encode(review)
+	})
+	s.permCache = auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	cache := k8s.GetDynamicResourceCache()
+	cache.DiscoverAllCRDs()
+	waitFor(t, 5*time.Second, func() bool { return cache.GetDiscoveryStatus() == k8score.CRDDiscoveryComplete })
+	job := &unstructured.Unstructured{Object: resourceActionFluxObject("batch/v1", "Job", "shop", "import", "uid-job", "10", nil)}
 	for _, tc := range []struct {
-		user   string
+		access string
 		status int
 		retry  pkgactions.RetryPolicy
 	}{
+		{"allowed", 200, pkgactions.RetryNone},
 		{"denied", 403, pkgactions.RetryNone},
-		{"unavailable", 503, pkgactions.RetryLater},
+		{"unknown", 503, pkgactions.RetryLater},
 	} {
+		user := &auth.User{Username: tc.access}
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"shop"}}
-		if tc.user == "denied" {
-			perms.SetCanI("list", kueueGroup, "workloads", "shop", false)
+		if tc.access != "unknown" {
+			perms.SetCanI("list", kueueGroup, "workloads", "shop", tc.access == "allowed")
 		}
-		server.seedUserPerms(tc.user, nil, perms)
-		r := requestWithUser(http.MethodPost, "/", &auth.User{Username: tc.user})
-		err, ok := server.checkJobQueue(r, job).(*resourceactions.Error)
+		s.seedUserPerms(user.Username, nil, perms)
+		rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/Job/resume/access", `{"target":{"namespace":"shop","name":"import"}}`, user)
+		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"access":"`+tc.access+`"}` {
+			t.Fatalf("want %s, got %d: %s", tc.access, rec.Code, rec.Body.String())
+		}
+		if tc.access == "allowed" {
+			continue
+		}
+		r := requestWithUser(http.MethodPost, "/", user)
+		err, ok := s.checkJobQueue(r, job).(*resourceactions.Error)
 		if !ok || err.Status != tc.status || err.Retry != tc.retry {
-			t.Fatalf("%s: got %+v, want %d with retry %s", tc.user, err, tc.status, tc.retry)
+			t.Fatalf("%s: got %+v, want %d with retry %s", tc.access, err, tc.status, tc.retry)
 		}
 	}
 }

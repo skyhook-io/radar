@@ -359,7 +359,7 @@ Only the expanded Job page offers the action. It requires a Radar advertising th
 
 Radar refuses deleting, finishing and finished Jobs, external `spec.managedBy` controllers and controller owners other than a batch CronJob. Suspending a CronJob run leaves the schedule unchanged. With `Forbid` the suspended run can block later runs. With `Replace` the next run can delete it.
 
-For Kueue, manage the Workload instead. Radar checks the queue name, prebuilt Workload markers and Workloads controlled by the Job UID. Because Kueue can manage unlabelled Jobs, on clusters serving Kueue the check also needs permission to list Workloads in the namespace and a synced cache. The button stays hidden if Radar cannot check.
+For Kueue, manage the Workload instead. Radar checks the queue name, prebuilt Workload markers and Workloads controlled by the Job UID. Because Kueue can manage unlabelled Jobs, on clusters serving Kueue the check also needs permission to list Workloads in the namespace and a synced cache. The access check returns `denied` if the caller lacks that permission and `unknown` if discovery or the permission check is incomplete. The button stays hidden if Radar cannot check.
 
 ### Service routing scope
 

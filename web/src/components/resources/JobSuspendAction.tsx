@@ -57,6 +57,7 @@ export function JobSuspendAction({ job, adapter, enabled }: {
     queryFn: ({ signal }) => checkResourceActionAccess(actionId, { namespace, name }, { apiBase, connectionId, signal }),
     enabled: check,
     staleTime: ACCESS_STALE_MS,
+    refetchInterval: query => query.state.data?.access === 'unknown' ? ACCESS_STALE_MS : false,
     retry: false,
   })
   const admission = useKueueAdmission(namespace, name, check ? uid : undefined, { isJob: true })

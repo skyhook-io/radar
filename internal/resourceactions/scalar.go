@@ -119,7 +119,7 @@ func checkJobSuspension(live *unstructured.Unstructured, targetDesc string, _ ti
 	}
 	for _, ref := range job.OwnerReferences {
 		if ref.Controller != nil && *ref.Controller && (ref.Kind != "CronJob" || resourceid.GroupFromAPIVersion(ref.APIVersion) != "batch") {
-			return ErrActionNotApplicable(targetDesc+" is controlled by a "+ref.Kind+". Manage it there instead.", nil)
+			return ErrActionNotApplicable(targetDesc+" is controlled by "+ref.Kind+" "+ref.Name+". Manage it there instead.", nil)
 		}
 	}
 	return nil
