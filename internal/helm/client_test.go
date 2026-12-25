@@ -2029,7 +2029,7 @@ func TestReleaseDetailSuggestedRollback(t *testing.T) {
 	}
 }
 
-func TestSuggestedRollbackRequiresCurrentFailure(t *testing.T) {
+func TestSuggestedRollbackRequiresCurrentNativeFailure(t *testing.T) {
 	good := helmTestRelease("api", "default", 1, release.StatusDeployed, "Install complete")
 	failed := helmTestRelease("api", "default", 2, release.StatusFailed, "Upgrade failed: timeout")
 	history := []*release.Release{good, failed}
@@ -2041,6 +2041,18 @@ func TestSuggestedRollbackRequiresCurrentFailure(t *testing.T) {
 	detail.OperationInsight = buildOperationInsight(detail)
 	if got := suggestedRollbackRevision(detail, failed, history); got != 1 {
 		t.Fatalf("current failure target = %d, want 1", got)
+	}
+	managed := *detail
+	managed.ManagedByFlux = true
+	managed.OperationInsight = buildOperationInsight(&managed)
+	if got := suggestedRollbackRevision(&managed, failed, history); got != 0 {
+		t.Fatalf("Flux ownership should suppress rollback, got %d", got)
+	}
+	managed.ManagedByFlux = false
+	managed.Controller = &ReleaseController{Tool: "k3s"}
+	managed.OperationInsight = buildOperationInsight(&managed)
+	if got := suggestedRollbackRevision(&managed, failed, history); got != 0 {
+		t.Fatalf("k3s ownership should suppress rollback, got %d", got)
 	}
 	detail.History = append([]HelmRevision{{Revision: 3, Status: "deployed"}}, detail.History...)
 	if got := suggestedRollbackRevision(detail, failed, history); got != 0 {

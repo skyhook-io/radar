@@ -106,6 +106,7 @@ const drawer = vi.hoisted(() => ({
   allowed: true,
   target: 7 as number | undefined,
   stuck: false,
+  error: null as Error | null,
   rollback: vi.fn(),
 }))
 
@@ -113,6 +114,7 @@ vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
   useCanHelmAct: () => ({ allowed: drawer.allowed }),
   useHelmRelease: () => ({
+    error: drawer.error,
     data: {
       name: 'web', namespace: 'apps', revision: 9, status: drawer.stuck ? 'pending-upgrade' : 'failed', history: [], resources: [],
       lastOperation: drawer.stuck
@@ -155,7 +157,12 @@ describe('upgrade failure banner', () => {
       render()
       expect(button(label)).toBeUndefined()
       drawer.target = 7
+      drawer.error = new Error('Refresh failed')
       render()
+      expect(button(label)).toBeUndefined()
+      drawer.error = null
+      render()
+      expect(document.body.textContent).not.toContain('Check that the upgrade has stopped before rolling back.')
       expect(button(label)).toBeDefined()
       act(() => button(label)!.click())
       expect(document.body.textContent).toContain('Rollback "web" to revision 7?')
