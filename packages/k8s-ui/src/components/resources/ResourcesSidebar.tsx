@@ -70,6 +70,8 @@ export interface SidebarCategoryWorkspace {
   icon?: ComponentType<{ className?: string }>
   /** What needs attention across the integration, on its row. Same rendering as a destination's count. */
   count?: number | null
+  /** Set false for navigation-only sections that do not produce attention counts. */
+  countEnabled?: boolean
   countLowerBound?: boolean
   countTitle?: string
   /** Scope of the row's count (e.g. "cluster-wide", "namespace payments"), used in combined hover breakdowns. */

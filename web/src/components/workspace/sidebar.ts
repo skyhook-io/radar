@@ -54,10 +54,11 @@ function runtimeCountBreakdown(w: SidebarCategoryWorkspace): string {
 
 function combine(parts: SidebarCategoryWorkspace[]): SidebarCategoryWorkspace {
   const named = (w: SidebarCategoryWorkspace, text: string) => (w.tools ? `${w.tools}: ${text}` : text)
-  const counted = parts.filter((w) => w.count !== undefined)
+  const contributors = parts.filter((w) => w.countEnabled !== false)
+  const counted = contributors.filter((w) => w.count !== undefined)
   const sum = counted.reduce((n, w) => n + (w.count ?? 0), 0)
-  const lowerBound = parts.some((w) => w.count == null || w.countLowerBound)
-  const breakdown = parts.map(runtimeCountBreakdown).join(' · ')
+  const lowerBound = contributors.some((w) => w.count == null || w.countLowerBound)
+  const breakdown = contributors.map(runtimeCountBreakdown).join(' · ')
   const notes = parts.flatMap((w) => (w.scopeNote ? [named(w, w.scopeNote)] : []))
   if (notes.length > 0) {
     for (const w of parts) {
