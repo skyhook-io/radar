@@ -446,7 +446,7 @@ it('marks a pod whose container is near its memory limit, and leaves other rows 
   expect(cell('hot-limit', 'memory')).toBe('115Mi / 1000Mi 12% [12]')
 })
 
-it("doesn't show a stopped container's last memory reading in the popup, also when it is the pod's only one", () => {
+it("explains the triangle in the popup, and never shows a stopped container's last reading there", () => {
   vi.useFakeTimers()
   try {
     const Mi = 1024 * 1024
@@ -454,18 +454,29 @@ it("doesn't show a stopped container's last memory reading in the popup, also wh
       const p = pod(name, 'app')
       return { ...p, status: { ...p.status, containerStatuses: [{ name: 'app', state }] } }
     }
-    const items = [onePod('up', { running: {} }), onePod('down', { waiting: { reason: 'CrashLoopBackOff' } })]
-    const topPodMetrics = items.map(p => ({ namespace: 'app', name: p.metadata.name, cpu: 0, cpuRequest: 0, cpuLimit: 0, memory: 95 * Mi, memoryRequest: 0, memoryLimit: 100 * Mi }))
+    const reading = (name: string, used: number, limit: number) => ({ name, cpu: 0, cpuRequest: 0, cpuLimit: 0, memory: used * Mi, memoryRequest: 0, memoryLimit: limit * Mi })
+    const hot = onePod('hot', { running: {} })
+    hot.spec.containers.push({ ...hot.spec.containers[0], name: 'idle' })
+    const items = [onePod('up', { running: {} }), onePod('down', { waiting: { reason: 'CrashLoopBackOff' } }), hot]
+    const topPodMetrics = [
+      { namespace: 'app', ...reading('up', 95, 100) },
+      { namespace: 'app', ...reading('down', 95, 100) },
+      { namespace: 'app', ...reading('hot', 115, 1000), containers: [reading('app', 95, 100), reading('idle', 20, 900)] },
+    ]
     const popup = (name: string) => {
       const row = [...host!.querySelectorAll('tbody tr')].find(r => r.textContent!.includes(name))!
-      const numbers = [...row.querySelectorAll('span')].find(s => s.textContent === '95Mi / 100Mi')!
+      const numbers = [...row.querySelectorAll('span')].find(s => /^\d+Mi \/ \d+Mi$/.test(s.textContent!))!
       act(() => { numbers.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })); vi.advanceTimersByTime(1000) })
       const text = [...document.querySelectorAll('[role="tooltip"]')].at(-1)?.textContent
       act(() => { numbers.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body })); vi.advanceTimersByTime(1000) })
       return text
     }
     render(['app'], items, pods, { topPodMetrics })
+    expect(popup('hot')).toContain('A container is near its memory limitIt can be OOMKilled')
+    expect(popup('hot')).toContain('app95Mi / 100Mi 95%')
+    // The red bar needs no explanation.
     expect(popup('up')).toContain('95Mi / 100Mi')
+    expect(popup('up')).not.toContain('OOMKilled')
     expect(popup('down')).toContain('not running')
     expect(popup('down')).not.toContain('95Mi')
   } finally { vi.useRealTimers() }
