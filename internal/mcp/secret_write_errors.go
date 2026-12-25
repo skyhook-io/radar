@@ -7,10 +7,12 @@ import (
 	"regexp"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -19,7 +21,15 @@ import (
 // quoted value can each repeat the stored or submitted Secret, so the error is
 // rebuilt from parts that can't: the action, a known reason, the HTTP code,
 // and per field its path, error type and the validator's explanation.
-func secretWriteError(err error, action string, known *unstructured.Unstructured) error {
+func secretWriteError(ctx context.Context, err error, action string, known ...*unstructured.Unstructured) error {
+	// Only Radar's per-request recorder can vouch for a refusal. Do not
+	// forward the containing error or trust a server-supplied reason code.
+	if refusal, ok := k8s.ImpersonationRefusalInContext(ctx, err.Error()); ok && refusal.Code != "" {
+		return &apierrors.StatusError{ErrStatus: metav1.Status{
+			Status: metav1.StatusFailure, Code: int32(refusal.Status),
+			Reason: metav1.StatusReason(refusal.Code), Message: refusal.Message,
+		}}
+	}
 	var inputErr k8score.ApplyInputError
 	if errors.As(err, &inputErr) {
 		return inputErr
@@ -38,7 +48,7 @@ func secretWriteError(err error, action string, known *unstructured.Unstructured
 
 // rebuiltSecretStatus keeps what an agent needs to fix the request and drops
 // every free-text message.
-func rebuiltSecretStatus(status metav1.Status, action string, known *unstructured.Unstructured) metav1.Status {
+func rebuiltSecretStatus(status metav1.Status, action string, known []*unstructured.Unstructured) metav1.Status {
 	var problems []string
 	if status.Details != nil {
 		causes := make([]metav1.StatusCause, 0, len(status.Details.Causes))
@@ -84,6 +94,12 @@ func rebuiltSecretStatus(status metav1.Status, action string, known *unstructure
 	if status.Reason != metav1.StatusReasonUnknown {
 		msg = fmt.Sprintf("Kubernetes rejected the Secret %s (%s, HTTP %d)", action, status.Reason, status.Code)
 	}
+	// The API decoder can reject invalid base64 before producing field causes.
+	if len(problems) == 0 {
+		if diagnostic := base64Diagnostic.FindString(status.Message); diagnostic != "" {
+			problems = append(problems, diagnostic)
+		}
+	}
 	if len(problems) > 0 {
 		msg += ": " + strings.Join(problems, "; ")
 	}
@@ -92,8 +108,8 @@ func rebuiltSecretStatus(status metav1.Status, action string, known *unstructure
 }
 
 // Preserve SSA and validation paths, but never repeat a webhook-supplied
-// key unless it is present in the submitted or previously read object.
-func secretCauseField(field string, known *unstructured.Unstructured) string {
+// key unless Kubernetes defines it or it occurs in a known object.
+func secretCauseField(field string, known []*unstructured.Unstructured) string {
 	path := strings.TrimPrefix(field, ".")
 	switch path {
 	case "patch", "kind", "apiVersion", "type", "immutable", "metadata", "metadata.name", "metadata.namespace", "metadata.resourceVersion":
@@ -110,10 +126,25 @@ func secretCauseField(field string, known *unstructured.Unstructured) string {
 		if !ok {
 			continue
 		}
-		if known != nil {
-			fields := append(strings.Split(root, "."), key)
-			if _, present, _ := unstructured.NestedFieldNoCopy(known.Object, fields...); present {
+		if root == "data" || root == "stringData" {
+			// A required key can be missing, and the API folds stringData into data.
+			switch key {
+			case corev1.TLSCertKey, corev1.TLSPrivateKeyKey, corev1.DockerConfigKey, corev1.DockerConfigJsonKey,
+				corev1.BasicAuthUsernameKey, corev1.BasicAuthPasswordKey, corev1.SSHAuthPrivateKey, corev1.ServiceAccountTokenKey:
 				return field
+			}
+			for _, obj := range known {
+				_, data := nestedValue(obj, "data", key)
+				_, plain := nestedValue(obj, "stringData", key)
+				if data || plain {
+					return field
+				}
+			}
+		} else {
+			for _, obj := range known {
+				if _, present := nestedValue(obj, "metadata", strings.TrimPrefix(root, "metadata."), key); present {
+					return field
+				}
 			}
 		}
 		return root
@@ -144,4 +175,5 @@ var knownStatusReasons = map[metav1.StatusReason]bool{
 
 // Webhooks can use Kubernetes-style prefixes for arbitrary text. Match the
 // entire diagnostic instead of trusting a prefix or stripping quoted values.
+var base64Diagnostic = regexp.MustCompile(`illegal base64 data at input byte [0-9]{1,9}$`)
 var safeSecretExplanation = regexp.MustCompile("^(?:illegal base64 data at input byte [0-9]{1,9}|field is immutable(?: when `immutable` is set)?|may not be more than [0-9]{1,9} bytes|must have at most [0-9]{1,9} items?)$")

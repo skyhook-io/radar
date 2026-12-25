@@ -140,7 +140,12 @@ func beforeAfterPreviewDiff(before, after *unstructured.Unstructured) map[string
 	afterObj := mutationPreviewObject(after)
 	var differences []map[string]any
 	if aicontext.IsCoreSecret(after) {
-		differences = secretKeyDiffs(before, after, 12)
+		// A Secret can only be made immutable once. Always show that
+		// transition, even if the data changes alone fill the preview.
+		old, _ := nestedValue(before, "immutable")
+		next, _ := nestedValue(after, "immutable")
+		collectValueDiffs("/immutable", old, next, &differences, 12)
+		differences = append(differences, secretKeyDiffs(before, after, 12-len(differences))...)
 	}
 	collectValueDiffs("", beforeObj, afterObj, &differences, 12)
 	if len(differences) == 0 {

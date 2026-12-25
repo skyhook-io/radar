@@ -186,6 +186,9 @@ func minifySecretDetail(secret *corev1.Secret) map[string]any {
 		"keys":      secretKeyNames(secret),
 	}
 
+	if secret.Immutable != nil {
+		result["immutable"] = *secret.Immutable
+	}
 	if len(secret.Labels) > 0 {
 		result["labels"] = secret.Labels
 	}

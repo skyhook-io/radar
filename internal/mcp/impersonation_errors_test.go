@@ -3,13 +3,16 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -124,5 +127,51 @@ func TestImpersonationErrorCodesLeaveTheUsersOwnDenial(t *testing.T) {
 	want := `failed to delete deployment: deployments.apps "web" is forbidden: User "alice" cannot delete resource "deployments" in API group "apps" in the namespace "shop"`
 	if got := result.(*mcpsdk.CallToolResult).Content[0].(*mcpsdk.TextContent).Text; got != want {
 		t.Fatalf("both refuse = %q, want %q", got, want)
+	}
+}
+
+func TestSecretWriteImpersonationErrorCodes(t *testing.T) {
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
+	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "subjectaccessreviews") {
+			w.WriteHeader(http.StatusCreated)
+			allowed := !strings.HasSuffix(r.URL.Path, "selfsubjectaccessreviews")
+			_, _ = fmt.Fprintf(w, `{"apiVersion":"authorization.k8s.io/v1","status":{"allowed":%t}}`, allowed)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: 403, Reason: metav1.StatusReasonForbidden, Message: "hunter2"})
+	}))
+	t.Cleanup(srv.Close)
+	for _, recorded := range []bool{true, false} {
+		handler := impersonationErrorCodes(func(ctx context.Context, _ string, _ mcpsdk.Request) (mcpsdk.Result, error) {
+			var err error
+			if recorded {
+				var client *kubernetes.Clientset
+				client, err = kubernetes.NewForConfig(k8s.UserRESTConfig(&rest.Config{Host: srv.URL}, &pkgauth.User{Username: "alice"}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = client.CoreV1().Secrets("shop").Patch(ctx, "db", types.MergePatchType, []byte("{}"), metav1.PatchOptions{})
+				if err == nil {
+					t.Fatal("expected refusal")
+				}
+			} else {
+				err = &apierrors.StatusError{ErrStatus: metav1.Status{Code: 403, Reason: metav1.StatusReason(k8s.ErrorCodeRadarCeiling), Message: k8s.RadarCeilingMessage + ": needs edit and secrets in shop."}}
+			}
+			clean := secretWriteError(ctx, fmt.Errorf("hunter2: %w", err), "patch")
+			return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: clean.Error()}}}, nil
+		})
+		result, err := handler(context.Background(), "tools/call", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := toolResultText(t, result.(*mcpsdk.CallToolResult))
+		assertNoSecretValues(t, got)
+		if strings.Contains(got, "error_code: radar_ceiling, needs: edit and secrets in shop") != recorded || strings.Contains(got, k8s.RadarCeilingMessage) != recorded {
+			t.Errorf("recorded %v: %s", recorded, got)
+		}
 	}
 }

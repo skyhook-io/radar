@@ -125,6 +125,9 @@ func coreSecretFromUnstructured(obj *unstructured.Unstructured) (*corev1.Secret,
 	secret.Namespace = obj.GetNamespace()
 	secret.Labels = obj.GetLabels()
 	secret.Annotations = obj.GetAnnotations()
+	if immutable, ok := obj.Object["immutable"].(bool); ok {
+		secret.Immutable = &immutable
+	}
 	if secretType, ok := obj.Object["type"].(string); ok {
 		secret.Type = corev1.SecretType(secretType)
 	}

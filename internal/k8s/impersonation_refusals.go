@@ -33,9 +33,11 @@ type refusalRecord struct {
 // would grant to allow it, when Radar could name it. Code is empty for the
 // user's own denial: it keeps its 403 and carries no Radar code.
 type Refusal struct {
-	Code   string
-	Status int
-	Need   *CeilingNeed
+	// Message is Radar’s recorded text for a coded refusal, never the surrounding error.
+	Message string `json:"-"`
+	Code    string
+	Status  int
+	Need    *CeilingNeed
 }
 
 type refusalRecorder struct {
@@ -86,7 +88,7 @@ func (r *refusalRecorder) find(message string) (Refusal, bool) {
 				return Refusal{Status: http.StatusForbidden}, true
 			}
 			code, status, ok := refusalCode(rec.code)
-			return Refusal{Code: code, Status: status, Need: rec.need}, ok
+			return Refusal{Code: code, Status: status, Need: rec.need, Message: rec.message}, ok
 		}
 	}
 	return Refusal{}, false

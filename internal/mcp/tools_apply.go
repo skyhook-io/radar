@@ -91,7 +91,7 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		if err != nil {
 			switch {
 			case secretDoc:
-				err = secretWriteError(err, mode, desired)
+				err = secretWriteError(docCtx, err, mode, desired, before)
 			case desired == nil:
 				err = safeManifestError(err)
 			}

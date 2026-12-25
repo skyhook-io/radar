@@ -496,7 +496,7 @@ func TestSecretStatusOmitsUntrustedWebhookText(t *testing.T) {
 				{Field: ".data.password", Type: metav1.CauseTypeFieldManagerConflict, Message: marker},
 			}},
 		}}
-		clean := secretWriteError(err, "apply", secretWithLastApplied("aHVudGVyMg=="))
+		clean := secretWriteError(context.Background(), err, "apply", secretWithLastApplied("aHVudGVyMg=="))
 		out, _ := json.Marshal(applyFailureEntry(2, clean))
 		if !apierrors.IsConflict(clean) || strings.Contains(string(out), marker) || !strings.Contains(string(out), "ssa_field_ownership_conflict") || !strings.Contains(string(out), `"field":".data.password"`) {
 			t.Errorf("bad conflict result: %s", out)
@@ -520,12 +520,12 @@ func TestSecretWriteDiagnostics(t *testing.T) {
 	err := apierrors.NewInvalid(schema.GroupKind{Kind: "Secret"}, "db", field.ErrorList{
 		field.Invalid(field.NewPath("data").Key("tls.crt"), "hunter2", "field is immutable"),
 	})
-	msg := secretWriteError(err, "apply", known).Error()
+	msg := secretWriteError(context.Background(), err, "apply", known).Error()
 	assertNoSecretValues(t, msg)
 	if !strings.Contains(msg, "data[tls.crt] FieldValueInvalid: field is immutable") {
 		t.Fatal(msg)
 	}
-	if !errors.Is(secretWriteError(fmt.Errorf("hunter2: %w", context.DeadlineExceeded), "patch", nil), context.DeadlineExceeded) {
+	if !errors.Is(secretWriteError(context.Background(), fmt.Errorf("hunter2: %w", context.DeadlineExceeded), "patch", nil), context.DeadlineExceeded) {
 		t.Fatal("lost deadline")
 	}
 	setupSecretResource(t)
@@ -610,6 +610,39 @@ func TestSecretPreviewRemovalAndLimit(t *testing.T) {
 	assertNoSecretValues(t, string(body))
 	entries := diff["differences"].([]map[string]any)
 	if len(entries) != 12 || entries[0]["path"] != "/data/k00" || entries[11]["path"] != "/data/k11" || entries[0]["type"] != "removed" {
+		t.Fatal(string(body))
+	}
+}
+
+func TestSecretCauseKnownKeys(t *testing.T) {
+	before := secretWithLastApplied("aHVudGVyMg==")
+	before.Object["data"].(map[string]any)["prior"] = "hunter2"
+	desired := &unstructured.Unstructured{Object: map[string]any{"stringData": map[string]any{"new.key": "newpass"}}}
+	for _, field := range []string{"data[tls.key]", ".data.prior", "data[new.key]"} {
+		if got := secretCauseField(field, []*unstructured.Unstructured{desired, before}); got != field {
+			t.Errorf("%s became %s", field, got)
+		}
+	}
+	err := apierrors.NewBadRequest("hunter2: illegal base64 data at input byte 7")
+	msg := secretWriteError(context.Background(), err, "create", desired).Error()
+	assertNoSecretValues(t, msg)
+	if !strings.Contains(msg, "illegal base64 data at input byte 7") {
+		t.Fatal(msg)
+	}
+}
+
+func TestSecretImmutablePreview(t *testing.T) {
+	before := secretWithLastApplied("aHVudGVyMg==")
+	after := before.DeepCopy()
+	after.Object["immutable"] = true
+	for i := range 14 {
+		after.Object["data"].(map[string]any)[fmt.Sprintf("k%02d", i)] = "hunter2"
+	}
+	got := buildMutationVerification(context.Background(), nil, mutationVerificationOptions{Before: before, Post: after, PreviewDiff: true, GVR: secretsGVR})
+	body, _ := json.Marshal(got)
+	assertNoSecretValues(t, string(body))
+	entries := got["previewDiff"].(map[string]any)["differences"].([]map[string]any)
+	if len(entries) != 12 || entries[0]["path"] != "/immutable" || entries[0]["after"] != true || got["resource"].(map[string]any)["immutable"] != true {
 		t.Fatal(string(body))
 	}
 }
