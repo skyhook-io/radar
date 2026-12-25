@@ -216,9 +216,18 @@ describe('buildContainerResourceTooltip rows', () => {
       .toMatch(/ d 88Mi \/ 100Mi 88% \+1 more/)
   })
 
+  it("explains the cell's triangle, only when there is one", () => {
+    const explained = (count: number) =>
+      renderToStaticMarkup(buildContainerResourceTooltip('Memory', [mem('a', 95, 0, 100)], 'memory', n => `${n}Mi`, undefined, undefined, undefined, count))
+    expect(explained(1)).toContain('A container is near its memory limit')
+    expect(explained(1)).toContain('It can be OOMKilled even if the pod total looks fine.')
+    expect(explained(2)).toContain('2 containers are near their memory limits')
+    expect(explained(0)).not.toContain('OOMKilled')
+  })
+
   it("never shows a stopped container's last sample as a warning", () => {
     const containers = [mem('worker', 99, 60, 100), mem('proxy', 90, 40, 100)]
-    expect(text(containers, ['proxy'])).toBe('Memory by container proxy 90Mi / 100Mi 90% worker not running')
+    expect(text(containers, ['proxy'])).toBe('Memory by container request proxy 90Mi / 100Mi 90% worker not running')
     expect(html(containers, ['proxy']).match(/bg-red-/g)).toHaveLength(1)
     expect(html(containers, ['proxy']).match(/data-marker-percent="\d+"/g)).toEqual(['data-marker-percent="40"'])
   })

@@ -9691,8 +9691,8 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
         : undefined
       // Metrics keep a stopped container's last sample until the pod expires.
       const running = m.containers?.length ? new Set(getExecContainerNames(resource, { runningOnly: true })) : undefined
-      const tip = buildContainerResourceTooltip(label, list, kind, format, nodeCtx, podBudget, running)
       const nearLimit = isCPU ? [] : hiddenMemoryRisks(resource, usage)
+      const tip = buildContainerResourceTooltip(label, list, kind, format, nodeCtx, podBudget, running, nearLimit.length)
       const mark = nearLimit.length > 0 && (
         <AlertTriangle role="img" aria-label={`Near memory limit: ${nearLimit.join(', ')}`} className={clsx('h-3 w-3 shrink-0', SEVERITY_TEXT.error)} />
       )
@@ -10440,6 +10440,8 @@ export function buildContainerResourceTooltip(
   nodeCtx?: NodeContext,
   podBudget?: { usage: number; limit: number; request?: number },
   running?: ReadonlySet<string>,
+  /** How many containers the cell's triangle stands for; the tooltip then explains it. */
+  hiddenRisks = 0,
 ) {
   const rows = containers
     .map(c => {
@@ -10466,7 +10468,21 @@ export function buildContainerResourceTooltip(
 
   return (
     <div className="whitespace-normal w-72 flex flex-col gap-2 py-0.5">
-      <div className="text-[11px] text-theme-text-tertiary uppercase tracking-wide">{label} by container</div>
+      {hiddenRisks > 0 && (
+        <div className="flex flex-col gap-0.5 border-b border-theme-border/50 pb-2 text-[11px] leading-snug">
+          <span className={clsx('flex items-center gap-1 font-medium', SEVERITY_TEXT.error)}>
+            <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0" />
+            {hiddenRisks === 1 ? 'A container is near its memory limit' : `${hiddenRisks} containers are near their memory limits`}
+          </span>
+          <span className="text-theme-text-secondary">{hiddenRisks === 1 ? 'It' : 'They'} can be OOMKilled even if the pod total looks fine.</span>
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-2 text-[11px] text-theme-text-tertiary">
+        <span className="uppercase tracking-wide">{label} by container</span>
+        {shown.some(r => r.rank === 0 && r.request > 0 && r.request <= r.limit) && (
+          <span className="flex items-center gap-1"><span aria-hidden="true" className="h-2.5 w-[2px] rounded-full bg-theme-text-primary/85" />request</span>
+        )}
+      </div>
       {shown.map(r =>
         r.stopped ? row(r.name, 'not running', undefined, r.yardstick === 'limit' ? r : undefined)
           : r.yardstick === 'limit' ? row(r.name, `${formatFn(r.usage)} / ${formatFn(r.limit)}`, r.pct, r)
