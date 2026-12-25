@@ -55,7 +55,8 @@ const (
 	ReasonImpersonationUnavailable AccessReason = "impersonation_unavailable"
 	// ReasonRadarDisabled: an operator switch on this Radar (such as
 	// --disable-helm-write) turned the action off, whatever the permissions.
-	ReasonRadarDisabled AccessReason = "radar_disabled"
+	ReasonRadarDisabled      AccessReason = "radar_disabled"
+	ReasonNamespaceProtected AccessReason = "radar_namespace_protected"
 )
 
 // RadarRefusal recognizes a refusal Radar's constrained transport made, by
@@ -109,6 +110,8 @@ func ReviewStatusReason(status authv1.SubjectAccessReviewStatus) AccessReason {
 	switch {
 	case status.Allowed:
 		return ""
+	case IsBlockedRefusal(status.Reason):
+		return ReasonNamespaceProtected
 	case status.Reason == string(ReasonRadarCeiling):
 		return ReasonRadarCeiling
 	case status.EvaluationError != "" && !status.Denied:

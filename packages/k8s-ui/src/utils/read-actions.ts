@@ -27,6 +27,7 @@ export const READ_ACTIONS: Record<string, ReadAction> = {
   object_not_found: 'none',
   outside_namespace_pin: 'radar_config',
   radar_ceiling: 'radar_config',
+  radar_namespace_protected: 'radar_config',
   radar_credentials_rejected: 'radar_config',
   radar_forbidden: 'radar_config',
   radar_kind_not_collected: 'radar_config',
@@ -71,6 +72,8 @@ export function gapReasonText(reason: string): string {
     case 'radar_forbidden':
     case 'radar_credentials_rejected':
       return 'Radar may not list it'
+    case 'radar_namespace_protected':
+      return 'Radar protects its own namespace'
     case 'radar_ceiling':
       return "it isn't enabled for Radar on this cluster"
     case 'kind_not_watchable':

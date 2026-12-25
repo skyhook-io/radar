@@ -2899,3 +2899,17 @@ func TestResourceReadsReportSecretCollectionDisabledByPolicy(t *testing.T) {
 		}
 	}
 }
+
+// A read refused because the namespace is blocked in Radar says so, rather
+// than blaming the person's Kubernetes access.
+func TestResourcePermissionErrorInBlockedNamespace(t *testing.T) {
+	t.Cleanup(k8s.SetTestProtectedNamespace("https://api.example", "radar"))
+	member := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "alice", Groups: []string{"radar:member"}})
+	msg := resourcePermissionError(member, true, "get", "", "secrets", "radar").Error()
+	if !k8s.IsBlockedRefusal(msg) || strings.Contains(msg, "cluster admin can grant") {
+		t.Fatalf("member get secrets in radar = %q, want the blocked-namespace message", msg)
+	}
+	if msg := resourcePermissionError(member, true, "get", "", "secrets", "shop").Error(); k8s.IsBlockedRefusal(msg) {
+		t.Fatalf("another namespace = %q, want the access message", msg)
+	}
+}

@@ -286,6 +286,25 @@ func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Reque
 	s.writeResourceActionJSON(w, http.StatusOK, pkgactions.AccessResponse{Access: verdict, ReasonCode: string(reason)})
 }
 
+// blockedNamespaceActionRefusal refuses to preview an action Radar would then
+// refuse to run because it changes a blocked namespace.
+func blockedNamespaceActionRefusal(r *http.Request, def resourceactions.ActionDefinition, namespace, name string) *resourceactions.Error {
+	user := auth.UserFromContext(r.Context())
+	if user == nil || k8s.ProtectedNamespace() == "" {
+		return nil
+	}
+	checks, ok := resourceActionAccessChecks(def, k8s.BoundOrCurrent(r.Context()).Discovery(), namespace, name)
+	if !ok {
+		return nil
+	}
+	for _, c := range checks {
+		if msg, refused := k8s.BlockedRefusal(user, c.Namespace, c.Verb, c.Group, c.Resource, c.Subresource, c.Name); refused {
+			return resourceactions.ErrForbidden(msg, nil)
+		}
+	}
+	return nil
+}
+
 // handleResourceActionPreview serves POST /api/resource-actions/{group}/{kind}/{verb}/preview.
 func (s *Server) handleResourceActionPreview(w http.ResponseWriter, r *http.Request) {
 	var req pkgactions.PreviewRequest
@@ -307,6 +326,10 @@ func (s *Server) handleResourceActionPreview(w http.ResponseWriter, r *http.Requ
 	r = admittedReq
 	if pinErr := s.checkResourceActionNamespacePin(r, def.Scope, req.Target.Namespace); pinErr != nil {
 		s.writeResourceActionError(w, pinErr)
+		return
+	}
+	if refusal := blockedNamespaceActionRefusal(r, def, req.Target.Namespace, req.Target.Name); refusal != nil {
+		s.writeResourceActionError(w, refusal)
 		return
 	}
 	call, actionErr := s.buildResourceActionCall(r, def, caller)

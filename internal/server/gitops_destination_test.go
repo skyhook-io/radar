@@ -143,18 +143,23 @@ func TestRegisteredClusterServers(t *testing.T) {
 		name     string
 		secrets  []*corev1.Secret
 		scopedTo string
+		blocked  []string
 		appNS    string
 		want     []string
 	}{
-		{"one install serves apps in any namespace", single, "", "apps", []string{"https://prod.example.com"}},
-		{"the app's own install wins", two, "", "team-argo", []string{"https://team-prod.example.com"}},
-		{"several installs and none is the app's: unknown", two, "", "apps", nil},
-		{"cache scoped to the app's namespace", single, "argocd", "argocd", []string{"https://prod.example.com"}},
-		{"cache scoped elsewhere can't see the owner", single, "argocd", "apps", nil},
+		{"one install serves apps in any namespace", single, "", nil, "apps", []string{"https://prod.example.com"}},
+		{"the app's own install wins", two, "", nil, "team-argo", []string{"https://team-prod.example.com"}},
+		{"several installs and none is the app's: unknown", two, "", nil, "apps", nil},
+		{"cache scoped to the app's namespace", single, "argocd", nil, "argocd", []string{"https://prod.example.com"}},
+		{"cache scoped elsewhere can't see the owner", single, "argocd", nil, "apps", nil},
+		{"lone install in a blocked namespace", single, "", []string{"argocd"}, "apps", nil},
+		{"app's own install in a blocked namespace", two, "", []string{"team-argo"}, "team-argo", nil},
+		{"a blocked install doesn't make the other one the lone install", two, "", []string{"argocd"}, "apps", nil},
+		{"blocking another namespace changes nothing", two, "", []string{"radar"}, "team-argo", []string{"https://team-prod.example.com"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := registeredClusterServers(tc.secrets, tc.scopedTo, tc.appNS, "prod")
+			got := registeredClusterServers(tc.secrets, tc.scopedTo, tc.blocked, tc.appNS, "prod")
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("servers = %v, want %v", got, tc.want)
 			}

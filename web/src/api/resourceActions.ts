@@ -154,7 +154,7 @@ function parseAccessResponse(status: number, raw: unknown): ResourceActionAccess
   }
 }
 
-const VALID_ACCESS_REASONS = new Set<string>(['user_denied', 'radar_ceiling', 'identity_unsupported', 'check_failed', 'impersonation_unavailable'])
+const VALID_ACCESS_REASONS = new Set<string>(['user_denied', 'radar_namespace_protected', 'radar_ceiling', 'identity_unsupported', 'check_failed', 'impersonation_unavailable'])
 
 function parsePreviewResponse(status: number, raw: unknown): ResourceActionPreviewResponse {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {

@@ -102,7 +102,11 @@ func ResolveHelmNamespacesChecked(ctx context.Context, authz EvidenceAuthorizer,
 			if fallback, skipped := helm.ResolveNoAuthStorageScope(ctx); len(fallback) > 0 {
 				return fallback, true, true, skipped
 			}
-		} else if !canListEvidence(authz, "", "secrets", "") {
+		} else if canListEvidence(authz, "", "secrets", "") {
+			// Helm lists live. The transport filters the install namespace even
+			// when Radar collects no Secrets or has no namespace cache.
+			return nil, true, true, k8s.BlockedSecretNamespaces(auth.UserFromContext(ctx), "", "secrets")
+		} else {
 			// Authenticated user with cluster-wide pod access but NOT
 			// cluster-wide `list secrets`. Helm storage is Secrets, so a single
 			// cluster-wide list would 403 wholesale and blank the view. Resolve
@@ -257,6 +261,7 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 		Platform:                             platform,
 		ManifestResources:                    manifestResources,
 		HelmUnavailableNamespaces:            helmUnavailableNamespaces,
+		HelmProtectedNamespace:               k8s.ProtectedNamespace(),
 		HelmScopedNamespaces:                 helmScopedNamespaces,
 		HelmRadarCeiling:                     helmCeiling.refused,
 		HelmRadarCeilingNamespaces:           helmCeiling.namespaces,

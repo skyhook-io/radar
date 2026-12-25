@@ -173,12 +173,18 @@ export function useNamespacedCapabilities(namespace: string | undefined) {
   // A failed refetch keeps the last successful namespace answer; with none,
   // the global value is not an answer for this namespace.
   const namespaceUnknown = Boolean(namespace && !nsCaps && (isPending || error))
+  const isLocal = globalCaps.deployment?.mode === 'local'
+  const waitForNamespace = globalCaps === defaultCapabilities || globalCaps.deployment?.mode === 'cloud'
+  const hideConnectionActions = nsCaps?.namespaceProtected === true || (namespaceUnknown && waitForNamespace)
   return useMemo(() => ({
     canOpenEphemeralTerminal: !error && nsCaps?.podExecUID === true,
     podDebugImage: nsCaps?.podDebug ? nsCaps.podDebugImage : undefined,
     canExec: nsCaps?.exec ?? globalCaps.exec,
     canViewLogs: nsCaps?.logs ?? globalCaps.logs,
-    canPortForward: nsCaps?.portForward ?? globalCaps.portForward,
+    // Outside local mode Forward offers a kubectl command and Curl runs in-cluster.
+    showPortForward: !hideConnectionActions && (!isLocal || (nsCaps?.portForward ?? globalCaps.portForward)),
+    showCurl: !hideConnectionActions && !isLocal,
+    namespaceProtected: nsCaps?.namespaceProtected === true,
     canHelmWrite: nsCaps?.helmWrite ?? globalCaps.helmWrite,
     workloadWrites: nsCaps?.workloadWrites ?? globalCaps.workloadWrites,
     // Once the namespace answer exists it is the whole answer: no reasons
@@ -189,5 +195,5 @@ export function useNamespacedCapabilities(namespace: string | undefined) {
     workloadWritesPending: Boolean(namespace && isPending),
     helmWriteUnknown: namespaceUnknown,
     logsUnknown: namespaceUnknown,
-  }), [error, globalCaps.exec, globalCaps.logs, globalCaps.portForward, globalCaps.helmWrite, globalCaps.workloadWrites, globalCaps.reasons, globalCaps.needs, globalCaps.impersonation, isPending, namespace, nsCaps, namespaceUnknown])
+  }), [error, globalCaps.exec, globalCaps.logs, globalCaps.portForward, globalCaps.helmWrite, globalCaps.workloadWrites, globalCaps.reasons, globalCaps.needs, globalCaps.impersonation, isPending, namespace, nsCaps, namespaceUnknown, hideConnectionActions, isLocal])
 }

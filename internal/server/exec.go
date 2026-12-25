@@ -384,14 +384,21 @@ func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
 	if !s.requireExecEnabled(w) {
 		return
 	}
+	namespace := chi.URLParam(r, "namespace")
+	podName := chi.URLParam(r, "name")
+	// Answered as a plain 403 so the browser gets the reason without a
+	// terminal that opens and closes.
+	if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), namespace, "create", "", "pods", "exec", podName); refused {
+		s.writeError(w, http.StatusForbidden, msg)
+		return
+	}
+
 	admission, ok := k8s.AdmissionFrom(r.Context())
 	if !ok {
 		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable,
 			"Nothing was changed: Radar has no usable cluster connection right now. Try again once it is connected.")
 		return
 	}
-	namespace := chi.URLParam(r, "namespace")
-	podName := chi.URLParam(r, "name")
 	container := r.URL.Query().Get("container")
 	overrideShell := r.URL.Query().Get("shell")
 

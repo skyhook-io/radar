@@ -1103,6 +1103,8 @@ const (
 	// not read, so Radar does not answer it for them. Radar's other answers
 	// are unaffected.
 	UncheckedReasonCallerAccessDenied UncheckedReason = "caller_access_denied"
+	// The installation namespace is outside the Helm check by policy.
+	UncheckedReasonNamespaceProtected UncheckedReason = "radar_namespace_protected"
 	// UncheckedReasonCollectionDisabledByPolicy: the check reads data Radar
 	// was configured not to collect (Secrets, with rbac.secretAccess: none),
 	// so its own identities never read it. Granting access does not help;

@@ -107,6 +107,11 @@ other hostname users open Radar at, such as a Gateway listener or load balancer
 hostname, to allowedHosts.
 {{- end }}
 {{- end }}
+{{- if and .Values.cloud.enabled (not (dig "kubeconfigSecret" "name" "" (.Values.remoteCluster | default dict))) }}
+
+Use a dedicated namespace for Radar. In-cluster Cloud agents protect every
+workload in {{ $ns }} from changes through Radar, including changes by owners.
+{{- end }}
 {{- if include "radar.constrainedImpersonation" . | eq "true" }}
 
 Constrained impersonation. Radar may read as each person, and also:

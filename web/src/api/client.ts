@@ -2915,7 +2915,7 @@ export function useNamespaceCapabilities(
 ) {
   const needsCheck = namespace && globalCaps;
   const connected = useClusterConnected();
-  return useQuery<Capabilities>({
+  return useQuery<Capabilities & { namespaceProtected?: boolean }>({
     queryKey: ["capabilities", namespace],
     queryFn: () =>
       fetchJSON(`/capabilities?namespace=${encodeURIComponent(namespace!)}`),
@@ -3017,8 +3017,11 @@ export function useCloudRole() {
  * needs the chart's rbac.helm=true.
  */
 export function useCanHelmAct(namespace?: string): { allowed: boolean; reason?: string } {
-  const { canHelmWrite, helmWriteUnknown, reasons, needs, impersonation } = useNamespacedCapabilities(namespace);
+  const { canHelmWrite, helmWriteUnknown, namespaceProtected, reasons, needs, impersonation } = useNamespacedCapabilities(namespace);
   const authEnabled = useIsAuthEnabled();
+  if (namespaceProtected) {
+    return { allowed: false, reason: "Radar protects its own namespace. Use Helm outside Radar to manage this release." };
+  }
   // An operator switch or Radar's ceiling decides before the person's own RBAC.
   const radarReason = radarCapabilityCopy({ reasons, needs, impersonation }, 'helmWrite');
   if (!canHelmWrite && radarReason) {
@@ -7233,7 +7236,7 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
 // HelmInventory as the k8s-ui peer floor declares it, plus what newer Radars send.
 // storageReadNowhere: no namespace's Helm storage was read, though storageDenied
 // can still name the namespaces.
-export type HelmInventoryResponse = HelmInventory & { storageReadNowhere?: boolean }
+export type HelmInventoryResponse = HelmInventory & { storageReadNowhere?: boolean; storageProtectedNamespace?: string }
 
 export function useHelmInventory(namespaces: string[] = [], options?: { poll?: boolean }) {
   const params = helmNamespaceParams(namespaces);

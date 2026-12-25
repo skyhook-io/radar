@@ -65,7 +65,7 @@ import { CertaintyGlyph } from '../facts/certainty'
 import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeRequestsMark, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 import type { SelectedResource, APIResource, Capabilities } from '../../types'
 import { SECRETS_LIVE_READ_NOTE, SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE, isSecretsNotCollectedError, secretsCollectedManually, secretsNotCollectedByPolicy } from '../../utils/secret-collection'
-import { isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
+import { isBlockedInRadarError, isForbiddenError, isUserTokenRequiredError } from '../../types/fetch-error'
 import { apiVersionToGroup, namespacesFromSearch, type NavigateToResource } from '../../utils/navigation'
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
@@ -7899,7 +7899,7 @@ export function ResourcesView({
                   resource={selectedKind.name}
                   // A live Secrets read ran as the person, so its refusal is
                   // theirs; the counts' reason describes Radar's collection.
-                  reason={secretsOffByPolicy && secretLiveRead ? 'rbac_denied' : secretsManualNoAccess ? 'secrets-manual-no-access' : resourceReasons?.[selectedKindCountKey]}
+                  reason={isBlockedInRadarError(selectedQueryError) ? 'blocked-in-radar' : secretsOffByPolicy && secretLiveRead ? 'rbac_denied' : secretsManualNoAccess ? 'secrets-manual-no-access' : resourceReasons?.[selectedKindCountKey]}
                 />
               </div>
             </div>

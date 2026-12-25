@@ -197,6 +197,16 @@ func typedReadCoverage(cache *k8s.ResourceCache, resource string, namespaces []s
 }
 
 func typedReadCoverageFrom(cache *k8s.ResourceCache, permissions *k8s.PermissionCheckResult, resource string, namespaces []string, clusterScoped, explicit bool) (typedRead, error) {
+	// An all-namespace Secret read can narrow to zero namespaces before
+	// either informer has synced. An empty plan would report an observed zero.
+	if resource == k8score.Secrets && namespaces != nil && len(namespaces) == 0 && !explicit {
+		switch cache.KindReadinessFor(resource) {
+		case k8s.KindPending:
+			return typedRead{}, readFailuref(readreason.KindSyncPending, "Secrets are still loading, please retry shortly")
+		case k8s.KindFailed:
+			return typedRead{}, readFailuref(readreason.KindSyncTimedOut, "Secrets did not finish loading within the sync deadline. Radar keeps trying, so retry later")
+		}
+	}
 	facts := readplan.Typed(cache, permissions, resource, namespaces, clusterScoped)
 	inventory := readplan.ForInventory(facts, namespaces, explicit, clusterScoped)
 	plan := typedRead{wholeKindReady: inventory.WholeKindReady}
