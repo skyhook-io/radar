@@ -224,3 +224,225 @@ it('names a node problem on the Status icon for screen readers', () => {
   const icon = host!.querySelector<HTMLElement>('tbody [role=img]')!
   expect(icon.getAttribute('aria-label')).toMatch(/disk ?pressure/i)
 })
+
+it('flags a running container near its memory limit in the Pods list without double-warning or touching CPU', () => {
+  const Mi = 1024 * 1024
+  const multiPod = (name: string, containerStates: Array<{ name: string; running?: boolean; ready?: boolean; waiting?: boolean; terminated?: boolean; isSidecar?: boolean }>) => ({
+    apiVersion: 'v1', kind: 'Pod',
+    metadata: { name, namespace: 'app', uid: `app/${name}` },
+    spec: {
+      containers: containerStates.filter(c => !c.isSidecar).map(c => ({ name: c.name, image: 'example' })),
+      initContainers: containerStates.filter(c => c.isSidecar).map(c => ({ name: c.name, image: 'example', restartPolicy: 'Always' })),
+    },
+    status: {
+      phase: 'Running',
+      containerStatuses: containerStates.filter(c => !c.isSidecar).map(c => ({
+        name: c.name,
+        ready: c.ready ?? Boolean(c.running),
+        state: c.running ? { running: { startedAt: '2026-01-01T00:00:00Z' } } : c.waiting ? { waiting: { reason: 'CrashLoopBackOff' } } : { terminated: { reason: 'OOMKilled' } },
+      })),
+      initContainerStatuses: containerStates.filter(c => c.isSidecar).map(c => ({
+        name: c.name,
+        ready: c.ready ?? Boolean(c.running),
+        state: c.running ? { running: { startedAt: '2026-01-01T00:00:00Z' } } : { terminated: { reason: 'Completed' } },
+      })),
+    },
+  })
+
+  const items = [
+    multiPod('hot-limit', [{ name: 'worker', running: true }, { name: 'idle', running: true }]),
+    multiPod('hot-partial', [{ name: 'app', running: true }, { name: 'idle', running: true }]),
+    multiPod('hot-multi', [{ name: 'worker', running: true }, { name: 'cache', running: true }, { name: 'idle', running: true }]),
+    {
+      ...multiPod('hot-pod-budget', [{ name: 'app', running: true }, { name: 'sidecar', running: true }]),
+      spec: {
+        resources: { limits: { memory: '1Gi' } },
+        containers: [{ name: 'app', image: 'example' }, { name: 'sidecar', image: 'example' }],
+        initContainers: [],
+      },
+    },
+    {
+      ...multiPod('pod-budget-only', [{ name: 'app', running: true }, { name: 'sidecar', running: true }]),
+      spec: {
+        resources: { limits: { memory: '1Gi' } },
+        containers: [{ name: 'app', image: 'example' }, { name: 'sidecar', image: 'example' }],
+        initContainers: [],
+      },
+    },
+    multiPod('boundary-hot', [{ name: 'edge', running: true }, { name: 'idle', running: true }]),
+    multiPod('request-only', [{ name: 'app', running: true }, { name: 'idle', running: true }]),
+    multiPod('already-red', [{ name: 'a', running: true }, { name: 'b', running: true }]),
+    multiPod('single-hot', [{ name: 'solo', running: true }]),
+    multiPod('stopped-hot', [{ name: 'crashed', waiting: true }, { name: 'idle', running: true }]),
+    multiPod('terminated-hot', [{ name: 'job', terminated: true }, { name: 'sidecar', running: true }]),
+    multiPod('unready-hot', [{ name: 'warming', running: true, ready: false }, { name: 'idle', running: true }]),
+    multiPod('sidecar-hot', [{ name: 'app', running: true }, { name: 'istio-proxy', running: true, isSidecar: true }]),
+    multiPod('older-radar', [{ name: 'a', running: true }, { name: 'b', running: true }]),
+  ]
+
+  const topPodMetrics = [
+    {
+      namespace: 'app', name: 'hot-limit',
+      cpu: 950_000_000, cpuRequest: 0, cpuLimit: 2_000_000_000,
+      memory: 115 * Mi, memoryRequest: 0, memoryLimit: 1000 * Mi,
+      containers: [
+        { name: 'worker', cpu: 950_000_000, cpuRequest: 0, cpuLimit: 1_000_000_000, memory: 95 * Mi, memoryRequest: 0, memoryLimit: 100 * Mi },
+        { name: 'idle', cpu: 0, cpuRequest: 0, cpuLimit: 1_000_000_000, memory: 20 * Mi, memoryRequest: 0, memoryLimit: 900 * Mi },
+      ],
+    },
+    {
+      namespace: 'app', name: 'hot-partial',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 60 * Mi, memoryRequest: 0, memoryLimit: 60 * Mi,
+      containers: [
+        { name: 'app', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 57 * Mi, memoryRequest: 0, memoryLimit: 60 * Mi },
+        { name: 'idle', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 3 * Mi, memoryRequest: 0, memoryLimit: 0 },
+      ],
+    },
+    {
+      namespace: 'app', name: 'hot-multi',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 204 * Mi, memoryRequest: 0, memoryLimit: 1100 * Mi,
+      containers: [
+        { name: 'worker', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 95 * Mi, memoryRequest: 0, memoryLimit: 100 * Mi },
+        { name: 'cache', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 89 * Mi, memoryRequest: 0, memoryLimit: 100 * Mi },
+        { name: 'idle', cpu: 0, cpuRequest: 0, cpuLimit: 0, memory: 20 * Mi, memoryRequest: 0, memoryLimit: 900 * Mi },
+      ],
+    },
+    {
+      namespace: 'app', name: 'hot-pod-budget',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 115 * Mi, memoryRequest: 0, memoryLimit: 1024 * Mi,
+      containers: [
+        { name: 'app', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 95 * Mi, memoryRequest: 0, memoryLimit: 100 * Mi },
+        { name: 'sidecar', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 20 * Mi, memoryRequest: 0, memoryLimit: 0 },
+      ],
+    },
+    {
+      namespace: 'app', name: 'pod-budget-only',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 500 * Mi, memoryRequest: 0, memoryLimit: 1024 * Mi,
+      containers: [
+        { name: 'app', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 450 * Mi, memoryRequest: 0, memoryLimit: 0 },
+        { name: 'sidecar', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 50 * Mi, memoryRequest: 0, memoryLimit: 0 },
+      ],
+    },
+    {
+      namespace: 'app', name: 'boundary-hot',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 872 * Mi, memoryRequest: 0, memoryLimit: 2000 * Mi,
+      containers: [
+        { name: 'edge', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 852 * Mi, memoryRequest: 0, memoryLimit: 1000 * Mi },
+        { name: 'idle', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 20 * Mi, memoryRequest: 0, memoryLimit: 1000 * Mi },
+      ],
+    },
+    {
+      namespace: 'app', name: 'request-only',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 310 * Mi, memoryRequest: 200 * Mi, memoryLimit: 0,
+      containers: [
+        { name: 'app', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 300 * Mi, memoryRequest: 100 * Mi, memoryLimit: 0 },
+        { name: 'idle', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 10 * Mi, memoryRequest: 100 * Mi, memoryLimit: 0 },
+      ],
+    },
+    {
+      namespace: 'app', name: 'already-red',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 895 * Mi, memoryRequest: 0, memoryLimit: 1000 * Mi,
+      containers: [
+        { name: 'a', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 95 * Mi, memoryRequest: 0, memoryLimit: 100 * Mi },
+        { name: 'b', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 800 * Mi, memoryRequest: 0, memoryLimit: 900 * Mi },
+      ],
+    },
+    {
+      namespace: 'app', name: 'single-hot',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 95 * Mi, memoryRequest: 0, memoryLimit: 100 * Mi,
+    },
+    {
+      namespace: 'app', name: 'stopped-hot',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 115 * Mi, memoryRequest: 0, memoryLimit: 1000 * Mi,
+      containers: [
+        { name: 'crashed', cpu: 0, cpuRequest: 0, cpuLimit: 0, memory: 95 * Mi, memoryRequest: 0, memoryLimit: 100 * Mi },
+        { name: 'idle', cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0, memory: 20 * Mi, memoryRequest: 0, memoryLimit: 900 * Mi },
+      ],
+    },
+    {
+      namespace: 'app', name: 'terminated-hot',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 115 * Mi, memoryRequest: 0, memoryLimit: 1000 * Mi,
+      containers: [
+        { name: 'job', cpu: 0, cpuRequest: 0, cpuLimit: 0, memory: 95 * Mi, memoryRequest: 0, memoryLimit: 100 * Mi },
+        { name: 'sidecar', cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0, memory: 20 * Mi, memoryRequest: 0, memoryLimit: 900 * Mi },
+      ],
+    },
+    {
+      namespace: 'app', name: 'unready-hot',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 115 * Mi, memoryRequest: 0, memoryLimit: 1000 * Mi,
+      containers: [
+        { name: 'warming', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 95 * Mi, memoryRequest: 0, memoryLimit: 100 * Mi },
+        { name: 'idle', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 20 * Mi, memoryRequest: 0, memoryLimit: 900 * Mi },
+      ],
+    },
+    {
+      namespace: 'app', name: 'sidecar-hot',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 115 * Mi, memoryRequest: 0, memoryLimit: 1000 * Mi,
+      containers: [
+        { name: 'app', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 20 * Mi, memoryRequest: 0, memoryLimit: 900 * Mi },
+        { name: 'istio-proxy', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 95 * Mi, memoryRequest: 0, memoryLimit: 100 * Mi },
+      ],
+    },
+    {
+      // Older Radar: no containers breakdown.
+      namespace: 'app', name: 'older-radar',
+      cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+      memory: 115 * Mi, memoryRequest: 0, memoryLimit: 1000 * Mi,
+    },
+  ]
+
+  render(['app'], items, pods, { topPodMetrics })
+  const rows = [...host!.querySelectorAll<HTMLTableRowElement>('tbody tr')]
+  const rowOf = (podName: string) => rows.find(r => r.textContent?.includes(podName))!
+  const cpuIdx = headerKeys().indexOf('cpu')
+  const memIdx = headerKeys().indexOf('memory')
+
+  // hot-limit: Memory flags worker 95%, CPU does not flag worker at 95% CPU.
+  expect(rowOf('hot-limit').querySelectorAll('td')[cpuIdx].querySelector('[data-testid="hot-memory-container"]')).toBeNull()
+  const hotLimitWarn = rowOf('hot-limit').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')
+  expect(hotLimitWarn?.textContent).toContain('worker')
+  expect(hotLimitWarn?.textContent).toContain('95%')
+
+  // hot-partial: Memory keeps "1 unbounded" and flags app 95%.
+  const hotPartialCell = rowOf('hot-partial').querySelectorAll('td')[memIdx]
+  expect(hotPartialCell.textContent).toContain('1 unbounded')
+  expect(hotPartialCell.querySelector('[data-testid="hot-memory-container"]')?.textContent).toContain('app')
+  expect(hotPartialCell.querySelector('[data-testid="hot-memory-container"]')?.textContent).toContain('95%')
+
+  // hot-multi: flags hottest container plus "+1" extra hot container.
+  const hotMultiWarn = rowOf('hot-multi').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')
+  expect(hotMultiWarn?.textContent).toContain('worker')
+  expect(hotMultiWarn?.textContent).toContain('95%')
+  expect(hotMultiWarn?.textContent).toContain('+1')
+
+  // hot-pod-budget: pod-level limit makes aggregate bar green, still flags app 95%.
+  const hotPodBudgetWarn = rowOf('hot-pod-budget').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')
+  expect(hotPodBudgetWarn?.textContent).toContain('app')
+  expect(hotPodBudgetWarn?.textContent).toContain('95%')
+
+  // boundary-hot: 85.2% displays >85% rather than rounding down to 85%.
+  const boundaryWarn = rowOf('boundary-hot').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')
+  expect(boundaryWarn?.textContent).toContain('edge')
+  expect(boundaryWarn?.textContent).toContain('>85%')
+
+  // request-only, already-red, single-hot, stopped-hot, terminated-hot, pod-budget-only, older-radar: no extra warning.
+  for (const quietPod of ['request-only', 'already-red', 'single-hot', 'stopped-hot', 'terminated-hot', 'pod-budget-only', 'older-radar']) {
+    expect(rowOf(quietPod).querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')).toBeNull()
+  }
+
+  // running-but-unready and native sidecar: flagged.
+  expect(rowOf('unready-hot').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')?.textContent).toContain('warming')
+  expect(rowOf('sidecar-hot').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')?.textContent).toContain('istio-proxy')
+})

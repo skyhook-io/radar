@@ -33,7 +33,12 @@ interface ResourceBarProps {
   layout?: 'stacked' | 'inline'
   /** Short leading label for the inline layout (e.g. "CPU", "MEM"). */
   label?: string
+  /** Optional compact indicator beside the track in stacked layout. Keeps the
+   *  bar's 24px height budget. */
+  trackEnd?: ReactNode
 }
+
+export const UTILIZATION_DANGER_PERCENT = 85
 
 function getBarColor(percent: number, scheme: ColorScheme): string {
   if (scheme === 'count') {
@@ -42,7 +47,7 @@ function getBarColor(percent: number, scheme: ColorScheme): string {
   if (scheme === 'quiet') {
     return percent >= 90 ? 'bg-amber-500' : 'bg-emerald-400'
   }
-  if (percent > 85) return 'bg-red-500'
+  if (percent > UTILIZATION_DANGER_PERCENT) return 'bg-red-500'
   if (percent > 60) return 'bg-yellow-500'
   return 'bg-green-500'
 }
@@ -62,12 +67,13 @@ export function ResourceBar({
   tooltipLabel,
   layout = 'stacked',
   label,
+  trackEnd,
 }: ResourceBarProps) {
   const clampedPercent = percent !== undefined && Number.isFinite(percent) ? Math.max(0, Math.min(percent, 100)) : 0
   const hasMarker = markerPercent != null && Number.isFinite(markerPercent) && markerPercent > 0 && markerPercent <= 100
 
   const track = (
-    <div className={clsx('relative', layout === 'inline' && 'min-w-16 flex-1')}>
+    <div className={clsx('relative', layout === 'inline' ? 'min-w-16 flex-1' : trackEnd && 'flex-1 min-w-[16px]')}>
       <div className={clsx('rounded-full border border-theme-border bg-theme-elevated overflow-hidden', layout === 'inline' ? 'h-1' : 'h-1.5')}>
         <div
           className={clsx('h-full rounded-full transition-[width] duration-300 ease-out', getBarColor(clampedPercent, colorScheme))}
@@ -100,20 +106,30 @@ export function ResourceBar({
       </div>
     ) : (
       <div
-        className={clsx('flex flex-col gap-0.5 min-w-0', tooltip && 'w-full', tooltipLabel && 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500')}
+        className={clsx(
+          'flex flex-col min-w-0',
+          trackEnd ? '@container gap-[1px]' : 'gap-0.5',
+          tooltip && 'w-full',
+          tooltipLabel && 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500',
+        )}
         {...(tooltipLabel ? { tabIndex: 0, role: 'note', 'aria-label': tooltipLabel, onFocus: openTooltipOnKeyboardFocusOnly } : undefined)}
       >
         <div className="flex items-baseline justify-between gap-1">
-          <span className="text-xs font-mono text-theme-text-secondary truncate">
+          <span className={clsx('text-xs font-mono text-theme-text-secondary truncate', trackEnd && 'leading-[14px]')}>
             {used} / {total}
           </span>
           {percent !== undefined && (
-            <span className="text-[10px] font-mono text-theme-text-tertiary shrink-0">
+            <span className={clsx('text-[10px] font-mono text-theme-text-tertiary shrink-0', trackEnd && 'leading-[14px]')}>
               {Math.round(percent)}%
             </span>
           )}
         </div>
-        {track}
+        {trackEnd ? (
+          <div className="flex items-center gap-1.5 min-w-0 h-[10px]">
+            {track}
+            {trackEnd}
+          </div>
+        ) : track}
       </div>
     )
 

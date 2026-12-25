@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ContainerResourceMetrics } from '../../types'
-import { buildContainerResourceTooltip, podAggregate, readContainer } from './ResourcesView'
+import { buildContainerResourceTooltip, getHotMemoryContainers, podAggregate, readContainer } from './ResourcesView'
 
 // Build a CPU-only container fixture; memory fields default to 0.
 function cpu(name: string, usage: number, request: number, limit: number): ContainerResourceMetrics {
@@ -162,5 +162,80 @@ describe('buildContainerResourceTooltip with a pod-level budget', () => {
     const html = renderToStaticMarkup(buildContainerResourceTooltip('CPU', containers, 'cpu', fmt))
     expect(html).toContain('no limit')
     expect(html).not.toContain('Pod (shared)')
+  })
+})
+
+describe('getHotMemoryContainers', () => {
+  it('returns only running limited containers strictly above 85%, sorted by pct descending then name', () => {
+    const containers = [
+      mem('at-threshold', 85, 0, 100),   // 85.0% — not > 85
+      mem('hot-b', 90, 0, 100),          // 90%
+      mem('hot-a', 90, 0, 100),          // 90% tie -> sorts before hot-b
+      mem('hottest', 95, 0, 100),        // 95%
+      mem('req-only', 300, 100, 0),      // 300% of request — no limit, excluded
+      mem('unbounded', 500, 0, 0),       // no limit, excluded
+      mem('zero-usage', 0, 0, 100),      // 0 usage, excluded
+      mem('stopped', 98, 0, 100),        // not in runningNames, excluded
+    ]
+    const running = new Set(['at-threshold', 'hot-b', 'hot-a', 'hottest', 'req-only', 'unbounded', 'zero-usage'])
+    expect(getHotMemoryContainers(containers, running).map(c => c.name)).toEqual(['hottest', 'hot-a', 'hot-b'])
+  })
+
+  it('returns empty for missing or empty breakdowns', () => {
+    expect(getHotMemoryContainers(undefined)).toEqual([])
+    expect(getHotMemoryContainers([])).toEqual([])
+  })
+})
+
+describe('buildContainerResourceTooltip hot-container highlighting', () => {
+  const fmt = (n: number) => `${n}Mi`
+
+  it('sorts hot memory containers ahead of request-only containers above 100% and marks them', () => {
+    const containers = [
+      mem('req-1', 300, 100, 0),
+      mem('req-2', 200, 100, 0),
+      mem('req-3', 150, 100, 0),
+      mem('hot', 95, 0, 100),
+    ]
+    const html = renderToStaticMarkup(
+      buildContainerResourceTooltip('Memory', containers, 'memory', fmt, undefined, undefined, new Set(['hot'])),
+    )
+    expect(html).toContain('hot')
+    expect(html).toContain('near limit')
+    expect(html.indexOf('hot')).toBeLessThan(html.indexOf('req-1'))
+    expect(html).toContain('+1 more → open pod')
+    expect(html).not.toContain('1 near limit')
+  })
+
+  it('reports hidden hot containers in the overflow line when more than 3 are near limit', () => {
+    const containers = [
+      mem('c1', 96, 0, 100),
+      mem('c2', 94, 0, 100),
+      mem('c3', 91, 0, 100),
+      mem('c4', 88, 0, 100),
+      mem('idle', 5, 0, 100),
+    ]
+    const hot = new Set(['c1', 'c2', 'c3', 'c4'])
+    const html = renderToStaticMarkup(
+      buildContainerResourceTooltip('Memory', containers, 'memory', fmt, undefined, undefined, hot),
+    )
+    expect(html).toContain('+2 more (1 near limit) → open pod')
+  })
+
+  it('leaves the tooltip untouched when no hot container set is passed', () => {
+    const containers = [mem('hot', 95, 0, 100), mem('idle', 10, 0, 100)]
+    const html = renderToStaticMarkup(buildContainerResourceTooltip('Memory', containers, 'memory', fmt))
+    expect(html).not.toContain('near limit')
+  })
+
+  it('formats boundary hot percentages above 85% as >85% and wraps long hot container names', () => {
+    const longName = 'opentelemetry-collector-metrics-exporter-primary'
+    const containers = [mem(longName, 852, 0, 1000), mem('idle', 10, 0, 1000)]
+    const html = renderToStaticMarkup(
+      buildContainerResourceTooltip('Memory', containers, 'memory', fmt, undefined, undefined, new Set([longName])),
+    )
+    expect(html).toContain('&gt;85%')
+    expect(html).toContain('break-all')
+    expect(html).toContain(longName)
   })
 })
