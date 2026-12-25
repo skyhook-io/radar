@@ -70,29 +70,15 @@ describe('getSecretSource', () => {
   })
 
   it('keeps Event and missing/malformed apiVersion controller references non-navigable', () => {
-    const eventOwner = getSecretSource(secret({
-      ownerReferences: [{ apiVersion: 'v1', kind: 'Event', name: 'ev-1', controller: true, uid: 'e1' }],
-    }))
-    expect(eventOwner?.displayText).toBe('Event/ev-1')
-    expect(eventOwner?.navigable).toBe(false)
-
-    const missingApiVersionCrd = getSecretSource(secret({
-      ownerReferences: [{ kind: 'ExternalSecret', name: 'db', controller: true, uid: 'e2' }],
-    }))
-    expect(missingApiVersionCrd?.displayText).toBe('ExternalSecret/db')
-    expect(missingApiVersionCrd?.navigable).toBe(false)
-
-    const missingApiVersionCore = getSecretSource(secret({
-      ownerReferences: [{ kind: 'Pod', name: 'worker', controller: true, uid: 'e3' }],
-    }))
-    expect(missingApiVersionCore?.group).toBe('')
-    expect(missingApiVersionCore?.navigable).toBe(true)
-
-    const malformed = getSecretSource(secret({
-      ownerReferences: [{ apiVersion: 'a/b/c', kind: 'Widget', name: 'w', controller: true, uid: 'e4' }],
-    }))
-    expect(malformed?.displayText).toBe('Widget/w')
-    expect(malformed?.navigable).toBe(false)
+    for (const ref of [
+      { apiVersion: 'v1', kind: 'Event', name: 'ev-1', controller: true },
+      { kind: 'ExternalSecret', name: 'db', controller: true },
+      { apiVersion: 'a/b/c', kind: 'Widget', name: 'w', controller: true },
+    ]) {
+      const src = getSecretSource(secret({ ownerReferences: [ref] }))
+      expect(src?.displayText).toBe(`${ref.kind}/${ref.name}`)
+      expect(src?.navigable).toBe(false)
+    }
   })
 
   it('prefers Reflector mirror over copied cert-manager annotation and rejects malformed, padded, or self-referencing mirrors', () => {
@@ -210,8 +196,8 @@ describe('getSecretSource', () => {
       { group: '', version: 'v1', kind: 'Secret', name: 'secrets', namespaced: true, isCrd: false, verbs: ['get', 'list'] },
     ]))).toEqual({ kind: 'secrets', group: '', namespace: 'platform', name: 'shared-tls' })
 
-    // Copied TLS Secrets carrying Kubed or malformed mirror metadata must not
-    // fall back to a local Certificate of the inherited annotation name.
+    // Copied TLS Secrets carrying Kubed, Kyverno generate, or malformed mirror metadata
+    // must not fall back to a local Certificate of the inherited annotation name.
     expect(getSecretSource(secret({
       namespace: 'kube-prometheus-stack',
       type: 'kubernetes.io/tls',
@@ -219,6 +205,12 @@ describe('getSecretSource', () => {
         'cert-manager.io/certificate-name': 'ingress-cert-staging',
         'kubed.appscode.com/origin.namespace': 'cert-manager',
       },
+    }))).toBeNull()
+    expect(getSecretSource(secret({
+      namespace: 'shop',
+      type: 'kubernetes.io/tls',
+      annotations: { 'cert-manager.io/certificate-name': 'wildcard' },
+      labels: { 'generate.kyverno.io/policy-name': 'sync-tls' },
     }))).toBeNull()
     expect(getSecretSource(secret({
       namespace: 'app',

@@ -1,5 +1,5 @@
 import type { APIResource, SelectedResource } from '../../types'
-import { CORE_RESOURCES, isBuiltinCoreKind } from '../../utils/api-resources'
+import { CORE_RESOURCES } from '../../utils/api-resources'
 import { apiVersionToGroup } from '../../utils/navigation'
 import { validateRFC1123Label, validateRFC1123Subdomain } from '../../utils/validators'
 
@@ -14,6 +14,7 @@ const COPY_ORIGIN_KEYS = [
   'replicator.v1.mittwald.de/replicated-from-version',
   'kubed.appscode.com/origin',
   'kubed.appscode.com/origin.namespace',
+  'generate.kyverno.io/policy-name',
 ]
 
 export interface SecretSource {
@@ -27,13 +28,11 @@ export interface SecretSource {
   navigable: boolean
 }
 
-function parseOwnerApiVersionGroup(apiVersion: unknown): string | null | undefined {
-  if (apiVersion === undefined || apiVersion === null || apiVersion === '') return undefined
-  if (typeof apiVersion !== 'string') return null
-  if (/\s/.test(apiVersion)) return null
+function parseOwnerApiVersionGroup(apiVersion: unknown): string | undefined {
+  if (typeof apiVersion !== 'string' || !apiVersion || /\s/.test(apiVersion)) return undefined
   const slash = apiVersion.indexOf('/')
   if (slash === -1) return ''
-  if (slash === 0 || slash === apiVersion.length - 1 || apiVersion.indexOf('/', slash + 1) !== -1) return null
+  if (slash === 0 || slash === apiVersion.length - 1 || apiVersion.indexOf('/', slash + 1) !== -1) return undefined
   return apiVersionToGroup(apiVersion)
 }
 
@@ -69,10 +68,7 @@ export function getSecretSource(secret: any): SecretSource | null {
     const ref = controllers[0]
     const kind = ref.kind.trim()
     const name = ref.name.trim()
-    const parsedGroup = parseOwnerApiVersionGroup(ref.apiVersion)
-    const group = parsedGroup === undefined
-      ? (isBuiltinCoreKind(kind) ? '' : undefined)
-      : (parsedGroup === null ? undefined : parsedGroup)
+    const group = parseOwnerApiVersionGroup(ref.apiVersion)
     const isEvent = kind === 'Event' && (group === '' || group === 'events.k8s.io')
     return { kind, name, group, label: name, displayText: `${kind}/${name}`, navigable: group !== undefined && !isEvent }
   }
