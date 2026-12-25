@@ -162,6 +162,44 @@ describe('mergeGitOpsTrees', () => {
     expect(merged.edges).toContainEqual({ source: 'app1', target: 'dep1', type: 'owns' })
   })
 
+  test('drops a same-named Application’s destination Deployment and Pods', () => {
+    const root = ctrlNode('app', 'Application', 'web', 'team', { role: 'root' })
+    const controller: GitOpsResourceTree = {
+      root,
+      nodes: [root, ctrlNode('dep', 'Deployment', 'web', 'prod')],
+      edges: [{ source: 'app', target: 'dep', type: 'owns' }],
+    }
+    const destRoot = destNode('dest-root', 'Application', 'web', 'prod', { role: 'root' })
+    const destination: GitOpsResourceTree = {
+      root: destRoot,
+      nodes: [
+        destRoot,
+        destNode('own-dep', 'Deployment', 'web', 'prod', { health: 'Healthy' }),
+        destNode('own-rs', 'ReplicaSet', 'web-abc', 'prod', { role: 'generated' }),
+        destNode('own-pod', 'Pod', 'web-abc-xyz', 'prod', { role: 'generated' }),
+        destNode('foreign-dep', 'Deployment', 'web', 'other', { health: 'Degraded' }),
+        destNode('foreign-rs', 'ReplicaSet', 'web-def', 'other', { role: 'generated' }),
+        destNode('foreign-pod', 'Pod', 'web-def-xyz', 'other', { role: 'generated' }),
+      ],
+      edges: [
+        { source: 'dest-root', target: 'own-dep', type: 'owns' },
+        { source: 'dest-root', target: 'foreign-dep', type: 'owns' },
+        { source: 'foreign-dep', target: 'foreign-rs', type: 'owns' },
+        { source: 'foreign-rs', target: 'foreign-pod', type: 'owns' },
+        { source: 'own-rs', target: 'own-pod', type: 'owns' },
+        { source: 'own-dep', target: 'own-rs', type: 'owns' },
+      ],
+    }
+    const merged = mergeGitOpsTrees(controller, destination)
+    expect(merged.nodes.map(n => n.id)).toEqual(['app', 'dep', 'dest:own-rs', 'dest:own-pod'])
+    expect(merged.nodes.find(n => n.id === 'dep')?.health).toBe('Healthy')
+    expect(merged.edges).toEqual([
+      ...controller.edges,
+      { source: 'dest:own-rs', target: 'dest:own-pod', type: 'owns' },
+      { source: 'dep', target: 'dest:own-rs', type: 'owns' },
+    ])
+  })
+
   // Edge dedup must key on type — different edge types between the same
   // nodes are distinct and both should survive. A regression that drops
   // the type from the key would silently lose `owns` vs `dependsOn`.
@@ -252,9 +290,9 @@ describe('mergeGitOpsTrees', () => {
       nodes: [
         destNode('dr', 'Application', 'app', 'argocd', { role: 'root' }),
         destNode('dep', 'Deployment', 'web', 'prod'), // matches controller node
-        destNode('pod', 'Pod', 'web-xyz', 'prod'),    // destination-only
+        destNode('pod', 'Pod', 'web-xyz', 'prod', { role: 'generated' }),
       ],
-      edges: [],
+      edges: [{ source: 'dep', target: 'pod', type: 'owns' }],
     }
     const merged = mergeGitOpsTrees(controller, destination)
     for (const n of merged.nodes) {

@@ -1,6 +1,77 @@
 package server
 
-import "testing"
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+	gitopstree "github.com/skyhook-io/radar/pkg/gitops/tree"
+)
+
+func TestHandleGitOpsManagedResourcesAppNamespace(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod", Name: "bare",
+			Labels: map[string]string{gitopstree.ArgoInstanceLabel: "web"},
+		}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod", Name: "qualified",
+			Annotations: map[string]string{gitopstree.ArgoTrackingAnnotation: "team_web:apps/Deployment:prod/qualified"},
+		}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod", Name: "other-app",
+			Annotations: map[string]string{gitopstree.ArgoTrackingAnnotation: "other_web:apps/Deployment:prod/other-app"},
+		}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "staging", Name: "other-destination-namespace",
+			Labels: map[string]string{gitopstree.ArgoInstanceLabel: "team_web"},
+		}},
+	))
+	restore, err := k8s.SetTestResourceDiscovery(appsDiscovery())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+
+	cases := []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{name: "with app namespace", query: "&appNamespace=team", want: []string{"bare", "qualified"}},
+		{name: "without app namespace", want: []string{"bare"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/gitops/managed-resources?app=web&namespace=prod"+tc.query, nil)
+			rec := httptest.NewRecorder()
+			testServerSrv.handleGitOpsManagedResources(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
+			}
+			var tree gitopstree.ResourceTree
+			if err := json.NewDecoder(rec.Body).Decode(&tree); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, node := range tree.Nodes {
+				if node.Role != gitopstree.RoleRoot {
+					got = append(got, node.Ref.Name)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("matched resources = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 // TestManagedScanDenyList pins the deny-list contents that
 // handleGitOpsManagedResources uses to filter the dynamic discovery
