@@ -7,11 +7,8 @@ type ColorScheme = 'utilization' | 'count' | 'quiet'
 interface ResourceBarProps {
   /** Formatted usage string (e.g., "847m", "2.1Gi", "17") */
   used: string
-  /** Formatted total/allocatable string (e.g., "1930m", "7.6Gi", "110"). Omit
-   *  when there is no total; `note` can say why. */
-  total?: string
-  /** Shown in place of the percentage when `percent` is omitted. */
-  note?: string
+  /** Formatted total/allocatable string (e.g., "1930m", "7.6Gi", "110") */
+  total: string
   /** Usage percentage (0–100). Omit when usage is unknown: the track stays
    *  empty and no percentage is shown. */
   percent?: number
@@ -26,9 +23,8 @@ interface ResourceBarProps {
    *  Under "quiet" the marker itself turns amber at ≥95% — a cluster whose
    *  requests are at capacity is full to the scheduler even when usage is low. */
   markerPercent?: number
-  /** Splits the track into equal bars, one per part, each filled against its own
-   *  ceiling (percent) or dashed when it has none (undefined). Stacked layout only. */
-  segments?: Array<number | undefined>
+  /** A small icon right after the numbers. Stacked layout only. */
+  mark?: ReactNode
   /** Optional tooltip content shown on hover */
   tooltip?: ReactNode
   /** The tooltip as plain text. Lets the keyboard reach a stacked bar's tooltip. */
@@ -98,23 +94,16 @@ export function ResourceTrack({
 export function ResourceBar({
   used,
   total,
-  note,
   percent,
   colorScheme = 'utilization',
   markerPercent,
-  segments,
+  mark,
   tooltip,
   tooltipLabel,
   layout = 'stacked',
   label,
 }: ResourceBarProps) {
-  const track = segments ? (
-    <div className="flex gap-[3px]">
-      {segments.map((part, i) => <ResourceTrack key={i} percent={part} colorScheme={colorScheme} dashed={part === undefined} className="min-w-[4px] flex-1" />)}
-    </div>
-  ) : (
-    <ResourceTrack percent={percent} colorScheme={colorScheme} markerPercent={markerPercent} thin={layout === 'inline'} className={layout === 'inline' ? 'min-w-16 flex-1' : undefined} />
-  )
+  const track = <ResourceTrack percent={percent} colorScheme={colorScheme} markerPercent={markerPercent} thin={layout === 'inline'} className={layout === 'inline' ? 'min-w-16 flex-1' : undefined} />
 
   const bar =
     layout === 'inline' ? (
@@ -132,14 +121,14 @@ export function ResourceBar({
       >
         <div className="flex items-baseline justify-between gap-1">
           <span className="text-xs font-mono text-theme-text-secondary truncate">
-            {total === undefined ? used : `${used} / ${total}`}
+            {used} / {total}
           </span>
+          {mark && <span className="mr-auto shrink-0 self-center">{mark}</span>}
           {percent !== undefined && (
             <span className="text-[10px] font-mono text-theme-text-tertiary shrink-0">
               {Math.round(percent)}%
             </span>
           )}
-          {percent === undefined && note && <span className="text-[10px] text-theme-text-tertiary truncate">{note}</span>}
         </div>
         {track}
       </div>

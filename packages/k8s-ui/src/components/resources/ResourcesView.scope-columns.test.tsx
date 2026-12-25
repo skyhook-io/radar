@@ -225,7 +225,7 @@ it('names a node problem on the Status icon for screen readers', () => {
   expect(icon.getAttribute('aria-label')).toMatch(/disk ?pressure/i)
 })
 
-it('splits the memory bar when a running container is near its limit, and leaves other rows and CPU alone', () => {
+it('marks a pod whose container is near its memory limit, and leaves other rows and CPU alone', () => {
   const Mi = 1024 * 1024
   const multiPod = (name: string, containerStates: Array<{ name: string; running?: boolean; ready?: boolean; waiting?: boolean; terminated?: boolean; isSidecar?: boolean }>) => ({
     apiVersion: 'v1', kind: 'Pod',
@@ -394,28 +394,29 @@ it('splits the memory bar when a running container is near its limit, and leaves
   ]
 
   render(['app'], items, pods, { topPodMetrics })
-  // The cell's text, then the fill of each bar.
+  // The cell's text, the fill of its bar, then what the triangle names.
   const cell = (podName: string, column: string) => {
     const row = [...host!.querySelectorAll<HTMLTableRowElement>('tbody tr')].find(r => r.textContent?.includes(podName))!
     const td = row.querySelectorAll('td')[headerKeys().indexOf(column)]
-    const text = [...td.querySelectorAll('span')].filter(s => !s.querySelector('span')).map(s => s.textContent).join(' ')
-    const bars = [...td.querySelectorAll<HTMLElement>('[style*="width"]')].map(b => `${b.className.includes('bg-red-') ? 'red ' : ''}${Math.round(parseFloat(b.style.width))}`)
-    return `${text} [${bars.join(', ')}]`
+    const text = [...td.querySelectorAll('span')].filter(s => !s.querySelector('span')).map(s => s.textContent).filter(Boolean).join(' ')
+    const bars = [...td.querySelectorAll<HTMLElement>('[style*="width"]')].map(b => ` [${b.className.includes('bg-red-') ? 'red ' : ''}${Math.round(parseFloat(b.style.width))}]`)
+    const mark = td.querySelector('svg')?.getAttribute('aria-label')?.replace('Near memory limit:', ' !')
+    return `${text}${bars.join('')}${mark ?? ''}`
   }
 
-  // The text stays the pod's; the bars are the containers'.
-  expect(cell('hot-limit', 'memory')).toBe('115Mi / 1000Mi 12% [red 95, 2]')
-  expect(cell('hot-partial', 'memory')).toBe('60Mi 1 unbounded [red 95, 0]')
-  expect(cell('hot-multi', 'memory')).toBe('204Mi / 1.1Gi 19% [red 95, red 89, 2]')
-  expect(cell('hot-pod-budget', 'memory')).toBe('115Mi / 1.0Gi 11% [red 95, 0]')
-  expect(cell('unready-hot', 'memory')).toBe('115Mi / 1000Mi 12% [red 95, 2]')
-  expect(cell('sidecar-hot', 'memory')).toBe('115Mi / 1000Mi 12% [red 95, 2]')
-  expect(cell('already-red', 'memory')).toBe('895Mi / 1000Mi 90% [red 95, red 89]')
-  expect(host!.querySelector('[aria-label="Memory 204Mi. Near limit: worker 95%, cache 89%."]')).not.toBeNull()
+  // The text and the bar stay the pod's; the triangle is the container's.
+  expect(cell('hot-limit', 'memory')).toBe('115Mi / 1000Mi 12% [12] ! worker 95%')
+  expect(cell('hot-partial', 'memory')).toBe('60Mi 1 unbounded ! app 95%')
+  expect(cell('hot-multi', 'memory')).toBe('204Mi / 1.1Gi 19% [19] ! worker 95%, cache 89%')
+  expect(cell('hot-pod-budget', 'memory')).toMatch(/^115Mi \/ 1\.0Gi 11% \[11\] ! \w+ 95%$/)
+  expect(cell('unready-hot', 'memory')).toBe('115Mi / 1000Mi 12% [12] ! warming 95%')
+  expect(cell('sidecar-hot', 'memory')).toBe('115Mi / 1000Mi 12% [12] ! istio-proxy 95%')
 
   // CPU near its limit kills nothing.
   expect(cell('hot-limit', 'cpu')).toBe('950m / 2000m 48% [48]')
 
+  // A red bar says it already.
+  expect(cell('already-red', 'memory')).toBe('895Mi / 1000Mi 90% [red 90]')
   expect(cell('single-hot', 'memory')).toBe('95Mi / 100Mi 95% [red 95]')
   expect(cell('request-only', 'memory')).toBe('310Mi / 200Mi 155% [100]')
   expect(cell('pod-budget-only', 'memory')).toBe('500Mi / 1.0Gi 49% [49]')
@@ -436,7 +437,7 @@ it('splits the memory bar when a running container is near its limit, and leaves
   const running = [multiPod('hot-limit', [{ name: 'worker', running: true }, { name: 'idle', running: true }])]
   const crashed = [multiPod('hot-limit', [{ name: 'worker', waiting: true }, { name: 'idle', running: true }])]
   render(['app'], running, pods, { topPodMetrics: metricFor(95) })
-  expect(cell('hot-limit', 'memory')).toBe('115Mi / 1000Mi 12% [red 95, 2]')
+  expect(cell('hot-limit', 'memory')).toBe('115Mi / 1000Mi 12% [12] ! worker 95%')
   render(['app'], running, pods, { topPodMetrics: metricFor(70) })
   expect(cell('hot-limit', 'memory')).toBe('90Mi / 1000Mi 9% [9]')
   render(['app'], crashed, pods, { topPodMetrics: metricFor(95) })

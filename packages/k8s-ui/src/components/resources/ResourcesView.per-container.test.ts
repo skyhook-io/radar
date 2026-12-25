@@ -1,8 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ContainerResourceMetrics } from '../../types'
-import { getExecContainerNames } from './resource-utils'
-import { buildContainerResourceTooltip, podAggregate, readContainer, splitMemoryByContainer } from './ResourcesView'
+import { buildContainerResourceTooltip, hiddenMemoryRisks, podAggregate, readContainer } from './ResourcesView'
 
 // Build a CPU-only container fixture; memory fields default to 0.
 function cpu(name: string, usage: number, request: number, limit: number): ContainerResourceMetrics {
@@ -167,7 +166,7 @@ describe('buildContainerResourceTooltip with a pod-level budget', () => {
   })
 })
 
-describe('splitMemoryByContainer', () => {
+describe('hiddenMemoryRisks', () => {
   const pod = (states: Record<string, 'running' | 'waiting'>, sidecars: string[] = []) => {
     const statuses = Object.entries(states).map(([name, state]) => ({ name, ready: state === 'running', state: { [state]: {} } }))
     const isSidecar = ({ name }: { name: string }) => sidecars.includes(name)
@@ -180,31 +179,25 @@ describe('splitMemoryByContainer', () => {
     }
   }
 
-  const split = (resource: ReturnType<typeof pod>, containers: ContainerResourceMetrics[]) =>
-    splitMemoryByContainer(resource, containers, new Set(getExecContainerNames(resource, { runningOnly: true })))
+  const risks = (resource: ReturnType<typeof pod>, list: ContainerResourceMetrics[]) =>
+    hiddenMemoryRisks(resource, { list, ...podAggregate(list, 'memory') })
 
-  it('splits only when a container is strictly above 85% of its own limit', () => {
-    const states = pod({ a: 'running', b: 'running' })
-    expect(split(states, [mem('a', 85, 0, 100), mem('b', 5, 0, 900)])).toBeUndefined()
-    expect(split(states, [mem('a', 300, 100, 0), mem('b', 5, 0, 900)])).toBeUndefined()
-    expect(split(states, [mem('a', 86, 0, 100), mem('b', 90, 0, 900)])).toEqual({ segments: [86, 10], nearLimit: ['a 86%'] })
+  it('reports a container strictly above 85% of its own limit, highest first', () => {
+    const states = pod({ a: 'running', b: 'running', c: 'running' })
+    expect(risks(states, [mem('a', 85, 0, 100), mem('b', 5, 0, 900)])).toEqual([])
+    expect(risks(states, [mem('a', 300, 100, 0), mem('b', 5, 0, 900)])).toEqual([])
+    expect(risks(states, [mem('a', 86, 0, 100), mem('b', 5, 0, 900), mem('c', 95, 0, 100)])).toEqual(['c 95%', 'a 86%'])
   })
 
-  it('leaves a single container to the plain bar, which already shows it', () => {
-    expect(split(pod({ a: 'running' }), [mem('a', 95, 0, 100)])).toBeUndefined()
+  it("stays quiet when the pod's bar is red already", () => {
+    expect(risks(pod({ a: 'running' }), [mem('a', 95, 0, 100)])).toEqual([])
+    expect(risks(pod({ a: 'running', b: 'running' }), [mem('a', 95, 0, 100), mem('b', 800, 0, 900)])).toEqual([])
   })
 
-  it('follows the order of the Containers squares, sidecars first', () => {
-    // Metrics list containers as the spec does; statuses are sorted by name.
-    const states = pod({ api: 'running', 'log-shipper': 'running', worker: 'running', proxy: 'running' }, ['proxy'])
-    const metrics = [mem('worker', 95, 0, 100), mem('api', 10, 0, 100), mem('log-shipper', 88, 0, 100), mem('proxy', 20, 0, 100)]
-    expect(split(states, metrics)).toEqual({ segments: [20, 10, 88, 95], nearLimit: ['log-shipper 88%', 'worker 95%'] })
-  })
-
-  it("ignores a stopped container's last sample", () => {
-    const metrics = [mem('a', 95, 0, 100), mem('b', 90, 0, 100)]
-    expect(split(pod({ a: 'waiting', b: 'running' }), metrics)).toEqual({ segments: [0, 90], nearLimit: ['b 90%'] })
-    expect(split(pod({ a: 'waiting', b: 'waiting' }), metrics)).toBeUndefined()
+  it("counts native sidecars and ignores a stopped container's last sample", () => {
+    const metrics = [mem('a', 95, 0, 100), mem('b', 90, 0, 100), mem('idle', 5, 0, 900)]
+    expect(risks(pod({ a: 'waiting', b: 'running', idle: 'running' }, ['b']), metrics)).toEqual(['b 90%'])
+    expect(risks(pod({ a: 'waiting', b: 'waiting', idle: 'running' }), metrics)).toEqual([])
   })
 })
 
@@ -224,8 +217,9 @@ describe('buildContainerResourceTooltip rows', () => {
   })
 
   it("never shows a stopped container's last sample as a warning", () => {
-    const containers = [mem('worker', 99, 0, 100), mem('proxy', 90, 0, 100)]
+    const containers = [mem('worker', 99, 60, 100), mem('proxy', 90, 40, 100)]
     expect(text(containers, ['proxy'])).toBe('Memory by container proxy 90Mi / 100Mi 90% worker not running')
     expect(html(containers, ['proxy']).match(/bg-red-/g)).toHaveLength(1)
+    expect(html(containers, ['proxy']).match(/data-marker-percent="\d+"/g)).toEqual(['data-marker-percent="40"'])
   })
 })

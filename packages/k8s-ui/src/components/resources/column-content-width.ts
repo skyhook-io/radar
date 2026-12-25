@@ -396,13 +396,15 @@ export function containerSquaresWidth(squares: { isInit?: boolean }[]): number {
 }
 
 /** What a usage bar shows, for measuring: "used / limit" and a percentage, or a bare usage and a tag. */
-export type UsageLabel = { used: string; total: string; percent: string } | { usage: string; tag: string }
+export type UsageLabel = ({ used: string; total: string; percent: string } | { usage: string; tag: string }) & { mark?: boolean }
 
 /** Width of a usage bar's label, as ResourceBar and the no-limit cell lay it out. */
 export function usageLabelWidth(label: UsageLabel | null, measure: MeasureText): number {
   if (!label) return measure('-', 'body')
-  if ('usage' in label) return measure(label.usage, 'monoSm') + 6 + measure(label.tag, 'tiny')
-  return measure(`${label.used} / ${label.total}`, 'monoXs') + 4 + measure(label.percent, 'mono10')
+  const gap = 'usage' in label ? 6 : 4
+  const mark = label.mark ? gap + 12 : 0
+  if ('usage' in label) return measure(label.usage, 'monoSm') + gap + measure(label.tag, 'tiny') + mark
+  return measure(`${label.used} / ${label.total}`, 'monoXs') + gap + measure(label.percent, 'mono10') + mark
 }
 
 /**
