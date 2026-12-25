@@ -18,6 +18,7 @@ func TestCodeWireValues(t *testing.T) {
 		RadarCredentialsRejected:   "radar_credentials_rejected",
 		RadarNamespaceNotCollected: "radar_namespace_not_collected",
 		RadarCeiling:               "radar_ceiling",
+		RadarNamespaceProtected:    "radar_namespace_protected",
 		KindSyncPending:            "kind_sync_pending",
 		KindSyncTimedOut:           "kind_sync_timed_out",
 		RadarKindNotCollected:      "radar_kind_not_collected",

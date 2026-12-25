@@ -109,10 +109,9 @@ type AccessRequest struct {
 // AccessResponse is returned by POST /api/resource-actions/{group}/{kind}/{verb}/access.
 type AccessResponse struct {
 	Access AccessVerdict `json:"access"`
-	// ReasonCode says why a denied verdict is denied when Radar's
-	// constrained impersonation refused it: radar_ceiling,
-	// identity_unsupported or impersonation_unavailable. Empty for the
-	// caller's own permissions.
+	// ReasonCode names the Radar policy that denied access, including
+	// radar_namespace_protected for actions affecting the installation.
+	// Empty for the caller's own permissions.
 	ReasonCode string `json:"reasonCode,omitempty"`
 }
 

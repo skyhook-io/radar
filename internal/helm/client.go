@@ -527,7 +527,10 @@ func (c *Client) ListManifestResourcesAcrossNamespaces(ctx context.Context, name
 	unavailable = slices.Clone(ceilingRefused)
 	if namespaces == nil {
 		resources, parseErrors, err := c.listManifestResourcesAsUser(ctx, "", user)
-		return resources, nil, nil, parseErrors, err
+		if err == nil {
+			unavailable = k8s.BlockedSecretNamespaces(user, "", "secrets")
+		}
+		return resources, unavailable, nil, parseErrors, err
 	}
 	all := []ReleaseManifestResource{}
 	var firstError error

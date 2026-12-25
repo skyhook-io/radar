@@ -270,7 +270,7 @@ export function ProblemsPanel({
   warningEvents = 0,
   onNavigateToWarningEvents,
 }: ProblemsPanelProps) {
-  const { lines: uncheckedLines, loadingKinds, onlyLoading } = uncheckedNotice
+  const { lines: uncheckedLines, loadingKinds, onlyLoading, protection } = uncheckedNotice
   const unchecked = uncheckedLines.length > 0
   const uncheckedHelp = (
     <UncheckedSourceHelp onRetry={onRetryIssues} isRefreshing={isRefreshing} loadingKinds={loadingKinds} />
@@ -319,7 +319,7 @@ export function ProblemsPanel({
   const lastClientHeightRef = useRef<number>(0)
   const lastListOffsetTopRef = useRef<number>(0)
   const lastTotalCountRef = useRef<number>(issues.length)
-  const noticeLayoutKey = `${Boolean(error)}:${visibility?.impact ?? ''}:${Boolean(unchecked)}:${onlyLoading}:${uncheckedLines.join('|')}:${isTruncated}:${totalReturned}:${issueCount}`
+  const noticeLayoutKey = `${Boolean(error)}:${visibility?.impact ?? ''}:${Boolean(unchecked)}:${protection?.scope}:${onlyLoading}:${uncheckedLines.join('|')}:${isTruncated}:${totalReturned}:${issueCount}`
 
   const focusIssueAt = useCallback((targetIdx: number, edge: 'first' | 'last') => {
     const curIssues = issuesRef.current
@@ -609,6 +609,7 @@ export function ProblemsPanel({
                 Limited visibility - {visibility.impact} Results may be incomplete.
               </ProblemsPanelNotice>
             )}
+            {protection && <ProblemsPanelNotice tone="quiet">{protection.note}</ProblemsPanelNotice>}
             {(issues.length > 0 || hasLimitedVisibility) && unchecked && (
               onlyLoading ? (
                 <ProblemsPanelNotice tone="quiet" loading>
@@ -637,7 +638,7 @@ export function ProblemsPanel({
                       ? <AlertTriangle className="h-5 w-5 text-amber-500" />
                       : <CheckCircle className="h-5 w-5 text-green-500" />
                 }
-                title={hasLimitedVisibility ? 'No visible active issues' : onlyLoading ? 'No issues found yet' : unchecked ? 'No issues found' : 'No active issues'}
+                title={hasLimitedVisibility ? 'No visible active issues' : onlyLoading ? 'No issues found yet' : unchecked ? 'No issues found' : protection ? 'No visible active issues' : 'No active issues'}
                 body={
                   hasLimitedVisibility
                     ? 'Radar could not read every workload source in this scope.'
@@ -645,7 +646,7 @@ export function ProblemsPanel({
                       ? <UncheckedLoadingLine kinds={loadingKinds} />
                       : unchecked
                         ? uncheckedLines.join(' ')
-                        : 'No critical or warning issues across the selected scope.'
+                        : protection ? 'No critical or warning issues in the checks Radar ran.' : 'No critical or warning issues across the selected scope.'
                 }
                 action={unchecked && !onlyLoading && !hasLimitedVisibility ? uncheckedHelp : undefined}
               />

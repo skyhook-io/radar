@@ -258,6 +258,12 @@ func do(ctx context.Context, req Request, send func(context.Context, string, str
 		return Response{}, &Error{Status: http.StatusBadRequest, Message: "invalid path"}
 	}
 
+	// A blocked person reaches nothing in a blocked namespace through Radar,
+	// the same as through the API server's services/proxy.
+	if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(ctx), req.Namespace, "get", "", "services", "proxy", req.Name); refused {
+		return Response{}, &Error{Status: http.StatusForbidden, Message: msg}
+	}
+
 	conn := k8s.BoundOrCurrent(ctx)
 	if allowed, refusal, err := authorizeCurl(ctx, conn, req.Namespace, req.Name, mcpRequest); err != nil {
 		log.Printf("[servicehttp] Failed to authorize curl %s/%s: %v", req.Namespace, req.Name, err)

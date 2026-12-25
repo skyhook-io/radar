@@ -1162,8 +1162,16 @@ func authorizedNamespacedSSETuples(tuples []topology.SARTuple, group, resource s
 		return allowed
 	}
 	if authorize(group, resource, "", "list") {
+		// A cluster-wide grant doesn't reach protected namespaces; the
+		// per-namespace check there refuses people who are blocked.
+		var protected string
+		if group == "" && resource == "secrets" {
+			protected = k8s.ProtectedNamespace()
+		}
 		for _, tuple := range tuples {
-			allowed[tuple] = true
+			if protected == "" || protected != tuple.Namespace || authorize(group, resource, tuple.Namespace, "list") {
+				allowed[tuple] = true
+			}
 		}
 		return allowed
 	}

@@ -42,6 +42,11 @@ it("names the ceiling's grant when the ceiling refuses", async () => {
     .toEqual({ allowed: false, reason: 'Not enabled for Radar on this cluster: needs edit and secrets in shop.' })
 })
 
+it('explains Radar namespace protection even when the role allows Helm', async () => {
+  expect(await helmAct({ namespaceProtected: true, canHelmWrite: true }))
+    .toEqual({ allowed: false, reason: 'Radar protects its own namespace. Use Helm outside Radar to manage this release.' })
+})
+
 it("keeps the person's own denial", async () => {
   expect((await helmAct({ reasons: { helmWrite: 'user_denied' } }))?.reason).toBe("Your Kubernetes permissions don't allow managing Helm releases in shop (creating Secrets there).")
 })

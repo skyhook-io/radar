@@ -206,6 +206,7 @@ export type AccessReason =
   | 'check_failed'
   | 'impersonation_unavailable'
   | 'radar_disabled'
+  | 'radar_namespace_protected'
 
 export interface ImpersonationCapability {
   mode: 'legacy' | 'constrained'

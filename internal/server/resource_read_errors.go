@@ -32,6 +32,7 @@ var readStatus = map[readreason.Code]int{
 	readreason.RadarCredentialsRejected:   http.StatusServiceUnavailable,
 	readreason.RadarNamespaceNotCollected: http.StatusConflict,
 	readreason.RadarCeiling:               http.StatusForbidden,
+	readreason.RadarNamespaceProtected:    http.StatusForbidden,
 	readreason.KindSyncPending:            http.StatusServiceUnavailable,
 	readreason.KindSyncTimedOut:           http.StatusServiceUnavailable,
 	readreason.RadarKindNotCollected:      http.StatusServiceUnavailable,
