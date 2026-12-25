@@ -24,6 +24,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 // Plaintext and base64 forms of every Secret value used below. None may
@@ -497,7 +498,7 @@ func TestSecretStatusOmitsUntrustedWebhookText(t *testing.T) {
 				{Field: ".data.password", Type: metav1.CauseTypeFieldManagerConflict, Message: marker},
 			}},
 		}}
-		clean := secretWriteError(context.Background(), err, "apply", secretWithLastApplied("aHVudGVyMg=="), nil)
+		clean := secretWriteError(context.Background(), err, "apply", "prod", secretWithLastApplied("aHVudGVyMg=="), nil)
 		out, _ := json.Marshal(applyFailureEntry(2, clean))
 		if !apierrors.IsConflict(clean) || strings.Contains(string(out), marker) || !strings.Contains(string(out), "ssa_field_ownership_conflict") || !strings.Contains(string(out), `"field":".data.password"`) {
 			t.Errorf("bad conflict result: %s", out)
@@ -521,12 +522,12 @@ func TestSecretWriteDiagnostics(t *testing.T) {
 	err := apierrors.NewInvalid(schema.GroupKind{Kind: "Secret"}, "db", field.ErrorList{
 		field.Invalid(field.NewPath("data").Key("tls.crt"), "hunter2", "field is immutable"),
 	})
-	msg := secretWriteError(context.Background(), err, "apply", known, nil).Error()
+	msg := secretWriteError(context.Background(), err, "apply", "prod", known, nil).Error()
 	assertNoSecretValues(t, msg)
 	if !strings.Contains(msg, "data[tls.crt] FieldValueInvalid: field is immutable") {
 		t.Fatal(msg)
 	}
-	if !errors.Is(secretWriteError(context.Background(), fmt.Errorf("hunter2: %w", context.DeadlineExceeded), "patch", nil, nil), context.DeadlineExceeded) {
+	if !errors.Is(secretWriteError(context.Background(), fmt.Errorf("hunter2: %w", context.DeadlineExceeded), "patch", "prod", nil, nil), context.DeadlineExceeded) {
 		t.Fatal("lost deadline")
 	}
 	setupSecretResource(t)
@@ -625,7 +626,7 @@ func TestSecretCauseKnownKeys(t *testing.T) {
 		}
 	}
 	err := apierrors.NewBadRequest("hunter2: illegal base64 data at input byte 7")
-	msg := secretWriteError(context.Background(), err, "create", nil, desired).Error()
+	msg := secretWriteError(context.Background(), err, "create", "prod", nil, desired).Error()
 	assertNoSecretValues(t, msg)
 	if !strings.Contains(msg, "illegal base64 data at input byte 7") {
 		t.Fatal(msg)
@@ -666,6 +667,23 @@ func TestSecretPatchProtectsDataBeforeDispatch(t *testing.T) {
 			}
 		}
 	}
+	for _, dry := range []bool{false, true} {
+		for _, verify := range []bool{false, true} {
+			for _, op := range []jsonPatchOperation{
+				{Op: "move", From: "old", Path: "/data/new"},
+				{Op: "copy", From: "/data/old", Path: "new"},
+				{Op: "remove", Path: "key"},
+			} {
+				body, _ := json.Marshal([]jsonPatchOperation{op})
+				_, _, err := handlePatchResource(context.Background(), nil, patchResourceInput{
+					Kind: "Secret", Namespace: "prod", Name: "db", Patch: string(body), DryRun: dry, Verify: &verify,
+				})
+				if err == nil || !strings.Contains(err.Error(), "must start with /") {
+					t.Fatalf("malformed path: %v", err)
+				}
+			}
+		}
+	}
 	if len(client.Actions()) != 0 {
 		t.Fatal("rejected patch contacted Kubernetes")
 	}
@@ -696,15 +714,60 @@ func TestSecretConflictVerifiesLiveOwner(t *testing.T) {
 	} {
 		cause := metav1.StatusCause{Type: metav1.CauseTypeFieldManagerConflict, Field: ".data." + tc.key, Message: fmt.Sprintf(`conflict with "%s" using v1`, tc.manager)}
 		status := metav1.Status{Code: 409, Reason: metav1.StatusReasonConflict, Details: &metav1.StatusDetails{Causes: []metav1.StatusCause{cause}}}
-		clean := secretWriteError(context.Background(), &apierrors.StatusError{ErrStatus: status}, "apply", tc.live, before)
+		clean := secretWriteError(context.Background(), &apierrors.StatusError{ErrStatus: status}, "apply", "prod", tc.live, before)
 		if strings.Contains(clean.Error(), `conflict with "helm"`) != tc.want || !apierrors.IsConflict(clean) {
 			t.Fatal(clean)
 		}
 		assertNoSecretValues(t, clean.Error())
 	}
-	err := secretWriteError(context.Background(), fmt.Errorf("hunter2: %w", io.EOF), "patch", nil, nil)
+	err := secretWriteError(context.Background(), fmt.Errorf("hunter2: %w", io.EOF), "patch", "prod", nil, nil)
 	assertNoSecretValues(t, err.Error())
 	if !strings.Contains(err.Error(), "outcome is unknown") {
 		t.Fatal(err)
+	}
+}
+
+func TestSecretWriteNamespaceDiagnostics(t *testing.T) {
+	t.Cleanup(k8s.SetTestProtectedNamespace("https://api.example", "radar"))
+	user := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "alice"})
+	refused := apierrors.NewForbidden(corev1.Resource("secrets"), "db", errors.New("hunter2"))
+	for _, action := range []string{"patch", "apply", "create"} {
+		for _, ns := range []string{"radar", "other"} {
+			got := secretWriteError(user, refused, action, ns, nil, nil)
+			if !apierrors.IsForbidden(got) || k8s.IsBlockedRefusal(got.Error()) {
+				t.Errorf("%s %s: %v", action, ns, got)
+			}
+			assertNoSecretValues(t, got.Error())
+		}
+	}
+	missing := apierrors.NewNotFound(corev1.Resource("namespaces"), "prod")
+	for _, ns := range []string{"prod", "other"} {
+		got := secretWriteError(user, missing, "create", ns, nil, nil)
+		if !apierrors.IsNotFound(got) || strings.Contains(got.Error(), `"prod"`) != (ns == "prod") {
+			t.Errorf("%s: %v", ns, got)
+		}
+	}
+}
+
+func TestSecretApplyConflictWithVerificationOff(t *testing.T) {
+	before := secretWithLastApplied("aHVudGVyMg==")
+	before.Object["metadata"].(map[string]any)["managedFields"] = []any{
+		map[string]any{"manager": "helm", "fieldsV1": map[string]any{"f:data": map[string]any{"f:password": map[string]any{}}}},
+	}
+	client := setupSecretResource(t, before)
+	client.ClearActions()
+	client.PrependReactor("patch", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, &apierrors.StatusError{ErrStatus: metav1.Status{Code: 409, Reason: metav1.StatusReasonConflict, Details: &metav1.StatusDetails{
+			Causes: []metav1.StatusCause{{Type: metav1.CauseTypeFieldManagerConflict, Field: ".data.password", Message: `conflict with "helm"`}},
+		}}}
+	})
+	verify := false
+	_, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{Verify: &verify, YAML: "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: prod}\nstringData: {password: newpass}"})
+	if err == nil || !strings.Contains(err.Error(), `conflict with "helm"`) {
+		t.Fatalf("missing owner: %v", err)
+	}
+	assertNoSecretValues(t, err.Error())
+	if actions := client.Actions(); len(actions) != 2 || actions[0].GetVerb() != "get" || actions[1].GetVerb() != "patch" {
+		t.Fatal("expected one GET and one PATCH")
 	}
 }

@@ -132,7 +132,7 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 	patched, err := client.Patch(ctx, name, patchType, []byte(patchBody), opts)
 	if err != nil {
 		if secret {
-			err = secretWriteError(ctx, err, "patch", before, nil)
+			err = secretWriteError(ctx, err, "patch", namespace, before, nil)
 		}
 		return nil, nil, fmt.Errorf("failed to patch resource: %w", err)
 	}
@@ -225,15 +225,21 @@ func strategicPatchSupported(ctx context.Context, kind, group string, gvr schema
 // Check each operation independently, including dry runs and verify=false.
 // A Secret's protected fields must never be relocated to visible metadata.
 func validateSecretPatchOperation(op jsonPatchOperation) error {
+	if !strings.HasPrefix(op.Path, "/") {
+		return fmt.Errorf("Secret patch path must start with /")
+	}
 	if op.Op != "copy" && op.Op != "move" {
 		return nil
+	}
+	if !strings.HasPrefix(op.From, "/") {
+		return fmt.Errorf("Secret patch source must start with /")
 	}
 	data := func(path string) bool {
 		return path == "/data" || strings.HasPrefix(path, "/data/") ||
 			path == "/stringData" || strings.HasPrefix(path, "/stringData/")
 	}
 	switch op.From {
-	case "", "/metadata", "/metadata/annotations",
+	case "/metadata", "/metadata/annotations",
 		"/metadata/annotations/kubectl.kubernetes.io~1last-applied-configuration",
 		"/metadata/annotations/objectset.rio.cattle.io~1applied":
 		return fmt.Errorf("cannot copy or move a Secret or its applied manifest")

@@ -161,7 +161,7 @@ func TestSecretWriteImpersonationErrorCodes(t *testing.T) {
 			} else {
 				err = &apierrors.StatusError{ErrStatus: metav1.Status{Code: 403, Reason: metav1.StatusReason(k8s.ErrorCodeRadarCeiling), Message: k8s.RadarCeilingMessage + ": needs edit and secrets in shop."}}
 			}
-			clean := secretWriteError(ctx, fmt.Errorf("hunter2: %w", err), "patch", nil, nil)
+			clean := secretWriteError(ctx, fmt.Errorf("hunter2: %w", err), "patch", "shop", nil, nil)
 			return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: clean.Error()}}}, nil
 		})
 		result, err := handler(context.Background(), "tools/call", nil)
@@ -173,5 +173,27 @@ func TestSecretWriteImpersonationErrorCodes(t *testing.T) {
 		if strings.Contains(got, "error_code: radar_ceiling, needs: edit and secrets in shop") != recorded || strings.Contains(got, k8s.RadarCeilingMessage) != recorded {
 			t.Errorf("recorded %v: %s", recorded, got)
 		}
+	}
+}
+
+func TestSecretWriteProtectedNamespace(t *testing.T) {
+	const host = "http://127.0.0.1:1"
+	t.Cleanup(k8s.SetTestProtectedNamespace(host, "radar"))
+	user := &pkgauth.User{Username: "alice"}
+	ctx := pkgauth.ContextWithUser(context.Background(), user)
+	client, err := kubernetes.NewForConfig(k8s.UserRESTConfig(&rest.Config{Host: host}, user))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.CoreV1().Secrets("radar").Patch(ctx, "db", types.MergePatchType, []byte("{}"), metav1.PatchOptions{})
+	if !apierrors.IsForbidden(err) {
+		t.Fatalf("expected a local refusal: %v", err)
+	}
+	for _, action := range []string{"patch", "apply", "create"} {
+		got := secretWriteError(ctx, fmt.Errorf("hunter2: %w", err), action, "radar", nil, nil)
+		if !apierrors.IsForbidden(got) || !k8s.IsBlockedRefusal(got.Error()) || !strings.Contains(got.Error(), "Helm or kubectl") {
+			t.Errorf("%s: %v", action, got)
+		}
+		assertNoSecretValues(t, got.Error())
 	}
 }

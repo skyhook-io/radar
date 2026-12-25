@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -24,7 +25,7 @@ import (
 // quoted value can each repeat the stored or submitted Secret, so the error is
 // rebuilt from parts that can't: the action, a known reason, the HTTP code,
 // and per field its path, error type and the validator's explanation.
-func secretWriteError(ctx context.Context, err error, action string, before, desired *unstructured.Unstructured) error {
+func secretWriteError(ctx context.Context, err error, action, namespace string, before, desired *unstructured.Unstructured) error {
 	// Only Radar's per-request recorder can vouch for a refusal. Do not
 	// forward the containing error or trust a server-supplied reason code.
 	if refusal, ok := k8s.ImpersonationRefusalInContext(ctx, err.Error()); ok && refusal.Code != "" {
@@ -54,7 +55,24 @@ func secretWriteError(ctx context.Context, err error, action string, before, des
 		}
 		return fmt.Errorf("the Secret %s failed. Radar left out the error because it can contain Secret values", action)
 	}
-	return &apierrors.StatusError{ErrStatus: rebuiltSecretStatus(statusErr.ErrStatus, action, before, desired)}
+	status := statusErr.ErrStatus
+	// A differently bound cluster can have the same namespace name. Only
+	// recognize the exact refusal emitted by Radar's namespace transport.
+	if apierrors.IsForbidden(statusErr) {
+		verb := "patch" // apply uses server-side apply
+		if action == "create" {
+			verb = "create"
+		}
+		if msg, blocked := k8s.BlockedRefusal(pkgauth.UserFromContext(ctx), namespace, verb, "", "secrets", "", ""); blocked && status.Message == msg {
+			return &apierrors.StatusError{ErrStatus: metav1.Status{
+				Status: metav1.StatusFailure, Reason: metav1.StatusReasonForbidden, Code: 403, Message: msg,
+			}}
+		}
+	}
+	if d := status.Details; apierrors.IsNotFound(statusErr) && namespace != "" && d != nil && d.Group == "" && d.Kind == "namespaces" && d.Name == namespace {
+		return apierrors.NewNotFound(corev1.Resource("namespaces"), namespace)
+	}
+	return &apierrors.StatusError{ErrStatus: rebuiltSecretStatus(status, action, before, desired)}
 }
 
 // rebuiltSecretStatus keeps what an agent needs to fix the request and drops

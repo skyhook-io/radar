@@ -91,7 +91,12 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		if err != nil {
 			switch {
 			case secretDoc:
-				err = secretWriteError(docCtx, err, mode, before, desired)
+				// Apply reads the live object even with verification off.
+				// Use that snapshot for ownership and field diagnostics.
+				if result != nil {
+					before = result.Previous
+				}
+				err = secretWriteError(docCtx, err, mode, target.Namespace, before, desired)
 			case desired == nil:
 				err = safeManifestError(err)
 			}
