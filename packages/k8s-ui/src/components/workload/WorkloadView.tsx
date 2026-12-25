@@ -346,6 +346,8 @@ type WorkloadViewBaseProps = {
   previewResourceError?: string | null
   /** Load cluster schemas for YAML validation and completion. */
   yamlSchemaLoader?: EditableYamlViewProps['schemaLoader']
+  /** Opaque cluster scope for YAML editor session drafts. */
+  yamlDraftScope?: EditableYamlViewProps['draftScope']
 
   /** Requested tab ID. Omit for internal selection. Pending host tabs keep this ID while their content is unavailable. */
   activeTab?: WorkloadDetailTab
@@ -616,6 +618,7 @@ export function WorkloadView({
   isPreviewingResource,
   previewResourceError,
   yamlSchemaLoader,
+  yamlDraftScope,
   // Tab state
   activeTab: controlledTab,
   onTabChange,
@@ -1340,6 +1343,7 @@ export function WorkloadView({
               onCopy={(text) => copyToClipboard(text, 'yaml')}
               copied={copied === 'yaml'}
               readOnly={readOnlyYaml}
+              draftScope={yamlDraftScope}
               secretValuesWithheld={secretValuesWithheld}
               onSaved={handleSaved}
               onSave={onUpdateResource}
@@ -1802,6 +1806,7 @@ export function WorkloadView({
                   onCopy={(text) => copyToClipboard(text, 'yaml')}
                   copied={copied === 'yaml'}
                   readOnly={readOnlyYaml}
+                  draftScope={yamlDraftScope}
                   secretValuesWithheld={secretValuesWithheld}
                   onSaved={handleSaved}
                   onSave={onUpdateResource}

@@ -9,6 +9,7 @@ import {
   Eye,
   XCircle,
   AlertTriangle,
+  Info,
 } from 'lucide-react'
 import { Download } from 'lucide-react'
 import { stringify as yamlStringify } from 'yaml'
@@ -25,6 +26,7 @@ import type { SecretValuesWithheld, SelectedResource } from '../../types'
 import { resourceToYaml } from '../../utils/yaml'
 import { triggerDownload } from '../../utils/download'
 import { isCoreBatchJob } from '../../utils/api-resources'
+import { apiVersionToGroup } from '../../utils/navigation'
 import { usePhoneLayout } from '../../hooks/usePhoneLayout'
 
 // ============================================================================
@@ -139,6 +141,26 @@ function safeSessionRemove(key: string): void {
   }
 }
 
+const DRAFT_KEY_PREFIX = 'radar_yaml_draft:v2:'
+
+function isCoreSecret(data: { apiVersion?: string; kind?: string } | null | undefined): boolean {
+  return data?.kind === 'Secret' && data?.apiVersion === 'v1'
+}
+
+export function yamlDraftKey(
+  draftScope: string | undefined,
+  resource: Pick<SelectedResource, 'kind' | 'group' | 'namespace' | 'name'>,
+  data: { apiVersion?: string; kind?: string; metadata?: { namespace?: string; name?: string; uid?: string } } | null | undefined,
+): string | null {
+  const uid = typeof data?.metadata?.uid === 'string' ? data.metadata.uid : ''
+  if (!draftScope || !uid || isCoreSecret(data)) return null
+  const group = data?.apiVersion ? apiVersionToGroup(data.apiVersion) : (resource.group ?? '')
+  const kind = data?.kind || resource.kind
+  const namespace = data?.metadata?.namespace ?? resource.namespace ?? ''
+  const name = data?.metadata?.name ?? resource.name
+  return DRAFT_KEY_PREFIX + JSON.stringify([draftScope, group, kind, namespace, name, uid])
+}
+
 export interface EditableYamlViewProps {
   resource: SelectedResource
   data: any
@@ -146,6 +168,8 @@ export interface EditableYamlViewProps {
   copied: boolean
   /** Hide edit affordances when the host surface is read-only. */
   readOnly?: boolean
+  /** Opaque cluster scope for sessionStorage drafts; omitted disables persistence. */
+  draftScope?: string
   secretValuesWithheld?: SecretValuesWithheld
   /** Called after a successful save so the parent can refetch */
   onSaved?: () => void
@@ -189,7 +213,16 @@ export function EditableYamlView(props: EditableYamlViewProps) {
   if (props.secretValuesWithheld || hasMaskedSecretData(props.data)) {
     return <SecretYaml key={props.secretValuesWithheld ? "withheld" : secretRevisionKey(props.data)} {...props} />
   }
-  return <YamlView {...props} />
+  const draftKey = yamlDraftKey(props.draftScope, props.resource, props.data)
+  const editorKey = draftKey ?? [
+    props.draftScope ?? '',
+    props.data?.apiVersion ? apiVersionToGroup(props.data.apiVersion) : (props.resource.group ?? ''),
+    props.data?.kind || props.resource.kind,
+    props.data?.metadata?.namespace ?? props.resource.namespace ?? '',
+    props.data?.metadata?.name ?? props.resource.name,
+    typeof props.data?.metadata?.uid === 'string' ? props.data.metadata.uid : '',
+  ].join('\0')
+  return <YamlView key={editorKey} {...props} draftKey={draftKey} />
 }
 
 function SecretYaml(props: EditableYamlViewProps) {
@@ -241,7 +274,7 @@ function SecretYaml(props: EditableYamlViewProps) {
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
         {values
-          ? <YamlView {...props} data={full} onPreview={previewSecret} onSave={saveSecret} onSaved={() => { setValues(null); props.onSaved?.() }} />
+          ? <YamlView {...props} data={full} draftKey={null} onPreview={previewSecret} onSave={saveSecret} onSaved={() => { setValues(null); props.onSaved?.() }} />
           : <pre className="p-3 text-xs text-theme-text-secondary">{masked}</pre>}
       </div>
     </div>
@@ -254,6 +287,7 @@ function YamlView({
   onCopy,
   copied,
   readOnly = false,
+  draftKey,
   onSaved,
   onSave,
   isSaving,
@@ -264,23 +298,22 @@ function YamlView({
   schemaLoader,
   onDuplicate,
   onDownload,
-}: EditableYamlViewProps) {
-  const sensitive = data?.kind === 'Secret' && data?.apiVersion === 'v1'
-  const draftKey = `radar_yaml_draft:${resource.kind}/${resource.namespace}/${resource.name}`
+}: EditableYamlViewProps & { draftKey: string | null }) {
+  const sensitive = isCoreSecret(data)
   // Phones read YAML but don't start an edit or a duplicate: authoring YAML by
   // touch is error-prone. Not folded into readOnly, which would discard an edit
   // already open when a phone rotates from landscape to portrait.
   const isPhone = usePhoneLayout()
 
   // Restore draft from sessionStorage (e.g., after session-expiry redirect).
-  // All sessionStorage calls are wrapped in try-catch — storage can throw
-  // QuotaExceededError or be blocked by browser security policies.
-  const savedDraft = useRef(readOnly || sensitive ? null : safeSessionGet(draftKey))
+  const [initialDraft] = useState(() => (!readOnly && !sensitive && draftKey ? safeSessionGet(draftKey) || null : null))
   // Bumped by every apply and every change of review, so a refresh that lands
   // late never replaces the review that is on screen now.
   const reviewGeneration = useRef(0)
-  const [isEditing, setIsEditing] = useState(savedDraft.current !== null)
-  const [editedYaml, setEditedYaml] = useState(savedDraft.current ?? '')
+  const [isEditing, setIsEditing] = useState(initialDraft !== null)
+  const [editedYaml, setEditedYaml] = useState(initialDraft ?? '')
+  const [restoredDraft, setRestoredDraft] = useState(initialDraft !== null)
+  const wasEditingRef = useRef(initialDraft !== null)
   const pauseContextYaml = useDebouncedValue(!onPreview && isEditing ? editedYaml : '', 200)
   const pauseBaselineYaml = useMemo(() => !onPreview && isEditing ? resourceToYaml(data) : '', [data, onPreview, isEditing])
   const [yamlErrors, setYamlErrors] = useState<string[]>([])
@@ -300,26 +333,24 @@ function YamlView({
     changedSinceReview?: boolean
   } | null>(null)
 
-  // Clean up restored draft flag
-  useEffect(() => {
-    if (typeof savedDraft.current === 'string') {
-      safeSessionRemove(draftKey)
-      savedDraft.current = null
-    }
-  }, [draftKey])
-
   // Autosave draft to sessionStorage while editing (best-effort)
   useEffect(() => {
     if (readOnly) {
       setIsEditing(false)
       setEditedYaml('')
       setYamlErrors([])
-      safeSessionRemove(draftKey)
+      setPreview(null)
+      setRestoredDraft(false)
+      if (wasEditingRef.current && draftKey) safeSessionRemove(draftKey)
+      wasEditingRef.current = false
       return
     }
-    if (!sensitive && isEditing && editedYaml) {
+    if (!draftKey || sensitive) return
+    if (isEditing && editedYaml) {
+      wasEditingRef.current = true
       safeSessionSet(draftKey, editedYaml)
-    } else {
+    } else if (wasEditingRef.current) {
+      wasEditingRef.current = false
       safeSessionRemove(draftKey)
     }
   }, [isEditing, editedYaml, draftKey, readOnly, sensitive])
@@ -339,6 +370,7 @@ function YamlView({
     setEditedYaml(resourceToYaml(data))
     setYamlErrors([])
     setPreview(null)
+    setRestoredDraft(false)
     setIsEditing(true)
   }, [data, readOnly])
 
@@ -348,6 +380,7 @@ function YamlView({
     setEditedYaml('')
     setYamlErrors([])
     setPreview(null)
+    setRestoredDraft(false)
   }, [])
 
   const handleSaveEdit = useCallback(async () => {
@@ -386,6 +419,7 @@ function YamlView({
       })
       setIsEditing(false)
       setEditedYaml('')
+      setRestoredDraft(false)
       setTimeout(() => onSaved?.(), 1000)
     } catch {
       // Error handled by caller via saveError prop
@@ -411,6 +445,7 @@ function YamlView({
       setPreview(null)
       setIsEditing(false)
       setEditedYaml('')
+      setRestoredDraft(false)
       setTimeout(() => onSaved?.(), 1000)
     } catch {
       if (onPreview) {
@@ -544,6 +579,19 @@ function YamlView({
             </button>
           </div>
         </div>
+
+        {restoredDraft && (
+          <div
+            role="status"
+            className="flex items-center gap-2 px-4 py-2 text-xs bg-sky-50 dark:bg-sky-950/30 border-b border-sky-200 dark:border-sky-800/30 text-theme-text-secondary"
+          >
+            <Info className="w-4 h-4 text-sky-600 dark:text-sky-300 shrink-0" />
+            <span>
+              <span className="font-medium text-sky-700 dark:text-sky-300">Restored unsaved draft</span>{' '}
+              from earlier in this tab. Cancel discards it.
+            </span>
+          </div>
+        )}
 
         {!onPreview && <div className="px-4 pt-2"><CrossplaneYamlApplyNotice yaml={pauseContextYaml} baselineYaml={pauseBaselineYaml} resourceData={data} /></div>}
 

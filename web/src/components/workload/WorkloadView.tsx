@@ -122,6 +122,7 @@ import {
   useResource,
   useWorkloadRuns,
   useApplications,
+  useClusterInfo,
   fetchJSON,
   fetchYamlSchemas,
 } from '../../api/client'
@@ -1532,6 +1533,10 @@ export function WorkloadView({
     [servingRefs, servingQueries],
   )
 
+  const { data: clusterInfo } = useClusterInfo()
+  const yamlDraftScope = clusterInfo?.context
+    ? JSON.stringify([getApiBase(), clusterInfo.context])
+    : undefined
   const { links: openObserveLinks, isLoading: openObserveLinksLoading } = useOpenObserveLinks({ kind: apiKind, namespace, name, enabled: hasOpenObserveLinks(apiKind, resource?.apiVersion) })
   const detailSlots = resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace, kagentWorkspace })
   return (
@@ -1606,6 +1611,7 @@ export function WorkloadView({
         isPreviewingResource={previewResources.isPending}
         previewResourceError={previewResources.error?.message ?? null}
         yamlSchemaLoader={features?.yamlSchemas ? fetchYamlSchemas : undefined}
+        yamlDraftScope={yamlDraftScope}
         // Tab state (URL-synced)
         activeTab={migratedTab}
         extraTabsComplete={migratedTab === 'deploys' ? true : undefined}

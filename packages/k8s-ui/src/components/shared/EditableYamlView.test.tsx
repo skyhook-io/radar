@@ -10,10 +10,21 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SecretRevealProvider } from "./SecretReveal";
 import { resourceToYaml } from "../../utils/yaml";
 
+let latestOnChange: ((v: string) => void) | undefined;
+
 vi.mock("../ui/YamlEditor", async () => {
   const { useEffect } = await import("react");
   return {
-    YamlEditor: () => <div />,
+    YamlEditor: ({
+      value,
+      onChange,
+    }: {
+      value?: string;
+      onChange?: (v: string) => void;
+    }) => {
+      latestOnChange = onChange;
+      return <div data-testid="yaml-editor" data-value={value ?? ""} />;
+    },
     YamlDiffEditor: ({
       onReadyChange,
     }: {
@@ -25,7 +36,7 @@ vi.mock("../ui/YamlEditor", async () => {
   };
 });
 
-const { EditableYamlView } = await import("./EditableYamlView");
+const { EditableYamlView, yamlDraftKey } = await import("./EditableYamlView");
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 vi.stubGlobal(
@@ -39,6 +50,7 @@ vi.stubGlobal(
 let root: Root;
 let host: HTMLDivElement;
 beforeEach(() => {
+  latestOnChange = undefined;
   localStorage.clear();
   sessionStorage.clear();
   host = document.createElement("div");
@@ -279,20 +291,22 @@ it("uses the accent token for a generic ConfigMap Edit control", () => {
 
 it("keeps the SSA omission caveat in a direct editor save with a known paused baseline", () => {
   const target = { kind: "TaskBucket", namespace: "shop", name: "archive" };
-  const baseline = { apiVersion: "example.test/v1", kind: "TaskBucket", metadata: { name: "archive", namespace: "shop", annotations: { "crossplane.io/paused": "true" } }, spec: { providerConfigRef: { name: "default" } } };
-  sessionStorage.setItem("radar_yaml_draft:TaskBucket/shop/archive", "apiVersion: example.test/v1\nkind: TaskBucket\nmetadata:\n  name: archive\n  namespace: shop\nspec:\n  providerConfigRef:\n    name: default\n");
-  act(() => root.render(<EditableYamlView resource={target as never} data={baseline} onCopy={() => {}} copied={false} onSave={async () => {}} />));
+  const baseline = { apiVersion: "example.test/v1", kind: "TaskBucket", metadata: { name: "archive", namespace: "shop", uid: "bucket-1", annotations: { "crossplane.io/paused": "true" } }, spec: { providerConfigRef: { name: "default" } } };
+  const key = yamlDraftKey("cluster-a", target, baseline)!;
+  sessionStorage.setItem(key, "apiVersion: example.test/v1\nkind: TaskBucket\nmetadata:\n  name: archive\n  namespace: shop\nspec:\n  providerConfigRef:\n    name: default\n");
+  act(() => root.render(<EditableYamlView resource={target as never} data={baseline} draftScope="cluster-a" onCopy={() => {}} copied={false} onSave={async () => {}} />));
   expect(text()).toContain("Pause affects reconciliation");
   expect(text()).toContain("Omitting the annotation from server-side apply YAML does not guarantee its removal");
 });
 
 it("does not carry a paused baseline to a different API group in a direct editor save", async () => {
   const target = { kind: "TaskBucket", namespace: "shop", name: "archive" };
-  const baseline = { apiVersion: "example.test/v1", kind: "TaskBucket", metadata: { name: "archive", namespace: "shop", annotations: { "crossplane.io/paused": "true" } }, spec: { providerConfigRef: { name: "default" } } };
+  const baseline = { apiVersion: "example.test/v1", kind: "TaskBucket", metadata: { name: "archive", namespace: "shop", uid: "bucket-1", annotations: { "crossplane.io/paused": "true" } }, spec: { providerConfigRef: { name: "default" } } };
   const yaml = "apiVersion: another.example.test/v1\nkind: TaskBucket\nmetadata:\n  name: archive\n  namespace: shop\nspec: {}\n";
   const onSave = vi.fn(async () => {});
-  sessionStorage.setItem("radar_yaml_draft:TaskBucket/shop/archive", yaml);
-  act(() => root.render(<EditableYamlView resource={target as never} data={baseline} onCopy={() => {}} copied={false} onSave={onSave} />));
+  const key = yamlDraftKey("cluster-a", target, baseline)!;
+  sessionStorage.setItem(key, yaml);
+  act(() => root.render(<EditableYamlView resource={target as never} data={baseline} draftScope="cluster-a" onCopy={() => {}} copied={false} onSave={onSave} />));
   expect(text()).not.toContain("Pause affects reconciliation");
   expect(text()).not.toContain("Existing pause state is unknown");
   await click(/^Save$/);
@@ -400,4 +414,318 @@ it("prevents a newer review from overwriting a rotated Secret", async () => {
   expect(text()).toContain("Secret changed");
   expect(text()).not.toContain("Apply reviewed changes");
   expect(save).not.toHaveBeenCalled();
+});
+
+const editorValue = () =>
+  host.querySelector('[data-testid="yaml-editor"]')?.getAttribute("data-value") ?? null;
+
+const editText = async (yaml: string) => {
+  await act(async () => {
+    latestOnChange?.(yaml);
+    await new Promise((r) => setTimeout(r, 0));
+  });
+};
+
+it("isolates drafts across clusters, remounts cleanly on switch, and restores with a notice on return", async () => {
+  const cmA = {
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: { name: "app-settings", namespace: "shop", uid: "uid-a" },
+    data: { cluster: "a" },
+  };
+  const cmB = {
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: { name: "app-settings", namespace: "shop", uid: "uid-b" },
+    data: { cluster: "b" },
+  };
+  const target = { kind: "configmaps", namespace: "shop", name: "app-settings" };
+  const renderView = (draftScope: string, obj: typeof cmA) =>
+    act(() =>
+      root.render(
+        <EditableYamlView
+          resource={target as never}
+          data={obj}
+          draftScope={draftScope}
+          onCopy={() => {}}
+          copied={false}
+          onSave={async () => {}}
+        />,
+      ),
+    );
+
+  renderView('["/api","cluster-a"]', cmA);
+  await click(/^Edit$/);
+  await editText("apiVersion: v1\nkind: ConfigMap\ndata:\n  cluster: edited-a\n");
+  expect(host.querySelector('[role="status"]')).toBeNull();
+
+  // Switching cluster while mounted opens cluster B cleanly without losing A's draft.
+  renderView('["/api","cluster-b"]', cmB);
+  expect(editorValue()).toBeNull();
+  expect(text()).not.toContain("Restored unsaved draft");
+
+  // Returning to cluster A restores its draft with a notice; Cancel drops it.
+  renderView('["/api","cluster-a"]', cmA);
+  expect(editorValue()).toContain("edited-a");
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Restored unsaved draft");
+
+  await click(/^Cancel$/);
+  expect(editorValue()).toBeNull();
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("keeps drafts separate for kinds sharing a plural across two API groups", async () => {
+  const batchJob = {
+    apiVersion: "batch/v1",
+    kind: "Job",
+    metadata: { name: "nightly", namespace: "shop", uid: "uid-same" },
+  };
+  const customJob = {
+    apiVersion: "custom.example.com/v1",
+    kind: "Job",
+    metadata: { name: "nightly", namespace: "shop", uid: "uid-same" },
+  };
+  const scope = '["/api","cluster-a"]';
+
+  act(() =>
+    root.render(
+      <EditableYamlView
+        resource={{ kind: "jobs", group: "batch", namespace: "shop", name: "nightly" } as never}
+        data={batchJob}
+        draftScope={scope}
+        onCopy={() => {}}
+        copied={false}
+        onSave={async () => {}}
+      />,
+    ),
+  );
+  await click(/^Edit$/);
+  await editText("apiVersion: batch/v1\nkind: Job\n# batch draft\n");
+
+  act(() =>
+    root.render(
+      <EditableYamlView
+        resource={{ kind: "jobs", group: "custom.example.com", namespace: "shop", name: "nightly" } as never}
+        data={customJob}
+        draftScope={scope}
+        onCopy={() => {}}
+        copied={false}
+        onSave={async () => {}}
+      />,
+    ),
+  );
+  expect(editorValue()).toBeNull();
+  expect(text()).not.toContain("Restored unsaved draft");
+});
+
+it("starts clean when an object is deleted and recreated with the same name and a new UID", async () => {
+  const target = { kind: "configmaps", namespace: "shop", name: "app-settings" };
+  const original = {
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: { name: "app-settings", namespace: "shop", uid: "uid-1" },
+  };
+  const replacement = {
+    ...original,
+    metadata: { ...original.metadata, uid: "uid-2" },
+  };
+  const scope = '["/api","cluster-a"]';
+
+  act(() =>
+    root.render(
+      <EditableYamlView
+        resource={target as never}
+        data={original}
+        draftScope={scope}
+        onCopy={() => {}}
+        copied={false}
+        onSave={async () => {}}
+      />,
+    ),
+  );
+  await click(/^Edit$/);
+  await editText("apiVersion: v1\nkind: ConfigMap\n# old uid draft\n");
+
+  act(() =>
+    root.render(
+      <EditableYamlView
+        resource={target as never}
+        data={replacement}
+        draftScope={scope}
+        onCopy={() => {}}
+        copied={false}
+        onSave={async () => {}}
+      />,
+    ),
+  );
+  expect(editorValue()).toBeNull();
+  expect(text()).not.toContain("Restored unsaved draft");
+});
+
+it("does not store or restore without cluster scope or UID, and restores once scope arrives", async () => {
+  const target = { kind: "configmaps", namespace: "shop", name: "app-settings" };
+  const obj = {
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: { name: "app-settings", namespace: "shop", uid: "uid-1" },
+  };
+  const scope = '["/api","cluster-a"]';
+  const key = yamlDraftKey(scope, target, obj)!;
+  sessionStorage.setItem(key, "apiVersion: v1\nkind: ConfigMap\n# saved before reload\n");
+
+  // Cluster identity not known yet on mount: nothing restored and draft stays intact.
+  act(() =>
+    root.render(
+      <EditableYamlView
+        resource={target as never}
+        data={obj}
+        draftScope={undefined}
+        onCopy={() => {}}
+        copied={false}
+        onSave={async () => {}}
+      />,
+    ),
+  );
+  expect(editorValue()).toBeNull();
+  expect(sessionStorage.getItem(key)).toContain("saved before reload");
+
+  // Once cluster scope arrives, the editor remounts and restores the draft with the notice.
+  act(() =>
+    root.render(
+      <EditableYamlView
+        resource={target as never}
+        data={obj}
+        draftScope={scope}
+        onCopy={() => {}}
+        copied={false}
+        onSave={async () => {}}
+      />,
+    ),
+  );
+  expect(editorValue()).toContain("saved before reload");
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Restored unsaved draft");
+
+  // Without a UID, editing never writes to sessionStorage.
+  sessionStorage.clear();
+  act(() =>
+    root.render(
+      <EditableYamlView
+        resource={target as never}
+        data={{ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "app-settings", namespace: "shop" } }}
+        draftScope={scope}
+        onCopy={() => {}}
+        copied={false}
+        onSave={async () => {}}
+      />,
+    ),
+  );
+  await click(/^Edit$/);
+  await editText("apiVersion: v1\nkind: ConfigMap\n# no uid\n");
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("ignores legacy unscoped keys and keeps read-only mode from restoring or deleting drafts", async () => {
+  const target = { kind: "configmaps", namespace: "shop", name: "app-settings" };
+  const obj = {
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: { name: "app-settings", namespace: "shop", uid: "uid-1" },
+  };
+  const scope = '["/api","cluster-a"]';
+  sessionStorage.setItem("radar_yaml_draft:configmaps/shop/app-settings", "legacy: true\n");
+
+  act(() =>
+    root.render(
+      <EditableYamlView
+        resource={target as never}
+        data={obj}
+        draftScope={scope}
+        onCopy={() => {}}
+        copied={false}
+        onSave={async () => {}}
+      />,
+    ),
+  );
+  expect(editorValue()).toBeNull();
+  expect(text()).not.toContain("Restored unsaved draft");
+
+  // Read-only mount neither restores nor deletes an existing scoped draft.
+  const scopedKey = yamlDraftKey(scope, target, obj)!;
+  sessionStorage.setItem(scopedKey, "apiVersion: v1\nkind: ConfigMap\n# keep me\n");
+  act(() =>
+    root.render(
+      <EditableYamlView
+        resource={target as never}
+        data={obj}
+        draftScope={scope}
+        readOnly
+        onCopy={() => {}}
+        copied={false}
+        onSave={async () => {}}
+      />,
+    ),
+  );
+  expect(editorValue()).toBeNull();
+  expect(sessionStorage.getItem(scopedKey)).toContain("keep me");
+});
+
+it("sends a restored draft through normal review, clears it on save, and never stores Secrets", async () => {
+  const target = { kind: "configmaps", namespace: "shop", name: "app" };
+  const obj = {
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: { name: "app", namespace: "shop", uid: "uid-1" },
+    data: { a: "1" },
+  };
+  const scope = '["/api","cluster-a"]';
+  const draftYaml = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\n  namespace: shop\ndata:\n  a: '2'\n";
+  const key = yamlDraftKey(scope, target, obj)!;
+  sessionStorage.setItem(key, draftYaml);
+
+  const onPreview = vi.fn().mockResolvedValue(reviewed("1"));
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  act(() =>
+    root.render(
+      <EditableYamlView
+        resource={target as never}
+        data={obj}
+        draftScope={scope}
+        onCopy={() => {}}
+        copied={false}
+        onSave={onSave}
+        onPreview={onPreview}
+      />,
+    ),
+  );
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Restored unsaved draft");
+
+  await click(/Review changes/);
+  expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({ yaml: draftYaml, mode: "update" }));
+  await click(/Apply reviewed changes/);
+  expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ yaml: draftYaml, reviewedResourceVersion: "1" }));
+  expect(sessionStorage.getItem(key)).toBeNull();
+
+  // Unmasked v1 Secret with scope and UID still never stores a draft.
+  const secret = {
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: { name: "creds", namespace: "shop", uid: "sec-1" },
+    data: { token: "YWJj" },
+  };
+  expect(yamlDraftKey(scope, { kind: "secrets", namespace: "shop", name: "creds" }, secret)).toBeNull();
+  act(() =>
+    root.render(
+      <EditableYamlView
+        resource={{ kind: "secrets", namespace: "shop", name: "creds" } as never}
+        data={secret}
+        draftScope={scope}
+        onCopy={() => {}}
+        copied={false}
+        onSave={async () => {}}
+      />,
+    ),
+  );
+  await click(/^Edit$/);
+  await editText("apiVersion: v1\nkind: Secret\ndata:\n  token: ZGVm\n");
+  expect(sessionStorage.length).toBe(0);
 });
