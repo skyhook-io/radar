@@ -44,6 +44,11 @@ func RunChecks(input *CheckInput) *ScanResults {
 
 	// --- Security checks (container-level, attributed to owning workload) ---
 	findings = append(findings, checkWorkloadPodSpecs(tr, input)...)
+	if input.NetworkPolicies != nil {
+		findings = append(findings, checkNetworkPolicyMissing(tr, input.Deployments, input.StatefulSets, input.DaemonSets, input.NetworkPolicies)...)
+	} else {
+		missingInputs = append(missingInputs, "networkpolicies")
+	}
 	if input.ServiceAccounts == nil {
 		missingInputs = append(missingInputs, "serviceaccounts")
 	}

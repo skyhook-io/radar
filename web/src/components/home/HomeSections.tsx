@@ -83,7 +83,7 @@ export function HomeSections(props: Props) {
         <RolloutsCard namespaces={namespaces} apiResources={apiResources} onNavigateToKind={onNavigateToResourceKind} />
       </Section>
       <Section label="Posture">
-        {!checksDisabled && <ChecksCard data={data} onNavigate={() => onNavigateToView('checks')} />}
+        {!checksDisabled && <ChecksCard data={data} onNavigate={() => onNavigateToView('checks')} onOpenCheck={(checkID) => onNavigateToView('checks', { q: checkID })} />}
         {!checksDisabled && <VulnerabilitiesCard row={vulnerabilities} />}
         {/* Counted only from cert-manager, the certificates are its Certificates, not Secrets the user can't list. */}
         <CertificatesCard data={data} onNavigate={onNavigateToCerts ?? (data.certificateHealth?.certManager && data.certificateHealth.certManager === data.certificateHealth.total ? () => onNavigateToResourceKind('certificates', 'cert-manager.io') : () => onNavigateToResourceKind('secrets', undefined, { type: ['TLS'] }))} />
