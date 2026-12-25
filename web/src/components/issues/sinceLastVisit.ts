@@ -45,7 +45,8 @@ export interface ListCover {
 }
 
 /** What the person's permissions let the list show, as one comparable value. */
-export function visibilityKey(visibility: { state?: string; impact?: string } | undefined): string {
+export function visibilityKey(visibility: { state?: string; impact?: string } | undefined, protectedScope?: string): string {
+  if (protectedScope) return JSON.stringify([visibility?.state ?? "", visibility?.impact ?? "", protectedScope]);
   return visibility ? JSON.stringify([visibility.state ?? "", visibility.impact ?? ""]) : "";
 }
 

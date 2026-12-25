@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -531,5 +532,38 @@ func TestUserRESTConfig_ReusedClientFollowsTheCAFile(t *testing.T) {
 	}
 	if got := apiSeen(); len(got) != 0 {
 		t.Fatalf("a token call fell back to the API server: %+v", got)
+	}
+}
+
+// A user-token server may sit under a path. Namespace protection still reads
+// each request under that path, so the proxy never sees a refused one.
+func TestUserRESTConfig_NamespaceProtectionThroughAUserTokenServerPath(t *testing.T) {
+	withCredentialMode(t, pkgauth.CredentialsUserToken)
+	apiServer, _ := recordingAPIServer(t, map[string]bool{})
+	t.Cleanup(SetTestProtectedNamespace(apiServer.URL, "radar"))
+	proxy, proxySeen := tokenProxy(t)
+	for _, path := range []string{"", "/k8s/prod"} {
+		s, err := ParseUserTokenServer(proxy.URL+path, writeCAFile(t, proxy), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		withUserTokenServer(t, s)
+		base := &rest.Config{Host: apiServer.URL, BearerToken: "sa-token", ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+		client, err := kubernetes.NewForConfig(UserRESTConfig(base, &pkgauth.User{Username: "oidc:alice", Token: "alice-token"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := len(proxySeen())
+		_, err = client.CoreV1().Secrets("radar").Get(context.Background(), "radar-cloud", metav1.GetOptions{})
+		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "Blocked in Radar") {
+			t.Errorf("server path %q: Secret read in radar = %v, want Blocked in Radar", path, err)
+		}
+		err = client.CoreV1().Pods("radar").Delete(context.Background(), "radar-0", metav1.DeleteOptions{})
+		if !apierrors.IsForbidden(err) {
+			t.Errorf("server path %q: Pod delete in radar = %v, want refused", path, err)
+		}
+		if got := proxySeen()[before:]; len(got) != 0 {
+			t.Errorf("server path %q: refused requests reached the user-token server: %+v", path, got)
+		}
 	}
 }

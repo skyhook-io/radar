@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -91,10 +92,23 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 		if allowed, checked := s.canReadDecision(r, resourceGroup, resource, "", "list"); !allowed {
 			return listAuthorization{}, permissionFailure(checked, fmt.Sprintf("insufficient permissions to list %s", resource))
 		}
+		if rest, blocked, ok := k8s.WithoutBlockedSecretNamespaces(conn, auth.UserFromContext(r.Context()), resourceGroup, resource, nil); ok {
+			return listAuthorization{namespaces: rest, gaps: []resourceapi.Gap{gapOf(readreason.RadarNamespaceProtected, blocked)}}, nil
+		}
 		return listAuthorization{}, nil
 	}
 	allowed, denied, unchecked := s.partitionNamespacesByCanRead(r, resourceGroup, resource, "list", namespaces)
 	authz := listAuthorization{namespaces: allowed}
+	if len(denied) > 0 {
+		if rest, blocked, ok := k8s.WithoutBlockedSecretNamespaces(conn, auth.UserFromContext(r.Context()), resourceGroup, resource, denied); ok {
+			authz.gaps = append(authz.gaps, gapOf(readreason.RadarNamespaceProtected, blocked))
+			denied = rest
+			if len(allowed) == 0 && len(denied) == 0 && len(unchecked) == 0 {
+				msg, _ := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), blocked[0], "list", resourceGroup, resource, "", "")
+				return authz, readFailuref(readreason.RadarNamespaceProtected, "%s", msg)
+			}
+		}
+	}
 	if len(denied) > 0 {
 		authz.gaps = append(authz.gaps, gapOf(readreason.UserForbidden, denied))
 	}
@@ -167,6 +181,9 @@ func (s *Server) preflightResourceGetFrom(r *http.Request, cache *k8s.ResourceCa
 			}
 		}
 		if gvr, ok := k8s.BuiltinGVRAnyGroup(kind); ok && k8s.RequiresExactNamespaceAccess(gvr) && (group == "" || group == gvr.Group || gvr.Resource == "secrets") {
+			if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), namespace, "get", gvr.Group, gvr.Resource, "", name); refused {
+				return readFailuref(readreason.RadarNamespaceProtected, "%s", msg)
+			}
 			if allowed, checked := s.canReadDecision(r, gvr.Group, gvr.Resource, namespace, "get"); !allowed {
 				return permissionFailure(checked, fmt.Sprintf("no access to %s in namespace %q", gvr.Resource, namespace))
 			}

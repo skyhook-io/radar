@@ -48,6 +48,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/auditcontext"
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/kueuevisibility"
@@ -640,7 +641,7 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 
 	opts := resourcecontext.Options{
 		RelatedFindings: issues.CachedStrimziEvidence(conn, obj, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }),
-		Reflections:     k8s.ReflectionLookup{Cache: cache},
+		Reflections:     k8s.ReflectionLookup{Cache: cache, User: auth.UserFromContext(r.Context())},
 		Tier:            resourcecontext.TierBasic,
 		AccessChecker:   s.newRequestScopedChecker(r),
 		IssueSummary:    issueSum,

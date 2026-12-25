@@ -36,7 +36,8 @@ type cloudStartupFlags struct {
 	NamePrefix         string
 	NameSuffix         string
 	// RADAR_CLOUD_MODE, which the chart sets with Radar Cloud on.
-	CloudMode bool
+	CloudMode     bool
+	RemoteCluster bool
 	// From the chart's downward-API env.
 	PodNamespace string
 	HelmRelease  string
@@ -74,6 +75,9 @@ func joinedHubOrigin(start cloudStartup, cloudURL, explicitAppURL string) string
 // anything starts, so a configuration that can never work fails at once.
 func resolveCloudStartup(f cloudStartupFlags) (cloudStartup, error) {
 	var out cloudStartup
+	if f.RemoteCluster && !f.CloudMode {
+		return out, errors.New("--remote-cluster requires Radar Cloud mode")
+	}
 	switch {
 	case f.Token != "":
 		if f.EnrollmentKeyFile != "" {

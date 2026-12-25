@@ -5,6 +5,7 @@ import { ServiceRenderer } from './ServiceRenderer'
 
 const mock = vi.hoisted(() => ({
   local: true,
+  hideConnectionActions: false,
   serviceQuery: {} as any,
   namespaceQuery: {} as any,
   serviceReads: [] as any[],
@@ -14,8 +15,8 @@ vi.mock('../../../api/client', () => ({
   useServiceEndpointSlices: (...args: any[]) => { mock.serviceReads.push(args); return mock.serviceQuery },
   useResources: (...args: any[]) => { mock.namespaceReads.push(args); return mock.namespaceQuery },
 }))
-vi.mock('../../../contexts/CapabilitiesContext', () => ({ useNamespacedCapabilities: () => ({ canPortForward: false }), useIsLocalDeployment: () => mock.local }))
-vi.mock('../../portforward/PortForwardButton', () => ({ PortForwardInlineButton: () => null }))
+vi.mock('../../../contexts/CapabilitiesContext', () => ({ useNamespacedCapabilities: () => ({ showPortForward: !mock.local && !mock.hideConnectionActions, showCurl: !mock.local && !mock.hideConnectionActions }) }))
+vi.mock('../../portforward/PortForwardButton', () => ({ PortForwardInlineButton: () => <button>Service forward</button> }))
 vi.mock('../../curl/ServiceCurlButton', () => ({ CurlButton: () => <button>Service curl</button>, CurlPanel: () => null, isHttpishPort: () => true, defaultScheme: () => '', defaultPathForPort: () => '' }))
 
 const service = { apiVersion: 'v1', kind: 'Service', metadata: { name: 'web', namespace: 'team' }, spec: { selector: { app: 'web' } } }
@@ -26,6 +27,7 @@ const unsupported = () => new RadarFeatureUnsupportedError('serviceEndpointSlice
 
 beforeEach(() => {
   mock.local = true
+  mock.hideConnectionActions = false
   mock.serviceQuery = {}
   mock.namespaceQuery = {}
   mock.serviceReads = []
@@ -91,4 +93,14 @@ it('preserves in-cluster UI curl for all Service types', () => {
   expect(render({ ...service, spec: { ...service.spec, clusterIP: 'None', ports } })).toContain('Service curl')
   mock.local = true
   expect(render({ ...service, spec: { ...service.spec, ports } })).not.toContain('Service curl')
+})
+
+it('offers neither Curl nor Forward in a namespace blocked in Radar', () => {
+  mock.local = false
+  const data = { ...service, spec: { ...service.spec, ports: [{ port: 80 }] } }
+  expect(render(data)).toContain('Service curl')
+  expect(render(data)).toContain('Service forward')
+  mock.hideConnectionActions = true
+  expect(render(data)).not.toContain('Service curl')
+  expect(render(data)).not.toContain('Service forward')
 })

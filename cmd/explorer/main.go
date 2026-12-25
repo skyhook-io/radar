@@ -101,7 +101,7 @@ func main() {
 
 	// Parse flags (defaults come from config file, falling back to hardcoded values)
 	kubeconfig := flag.String("kubeconfig", fileCfg.Kubeconfig, "Path to primary kubeconfig file (default: ~/.kube/config)")
-	remoteCluster := flag.Bool("remote-cluster", false, "Read the cluster in --kubeconfig from a pod that runs on another cluster. Radar then reaches that cluster only through its API server, never by Service address, and turns off the local terminal, port-forward listeners and context switching. Requires --kubeconfig with one file")
+	remoteCluster := flag.Bool("remote-cluster", false, "Radar Cloud only. Read the cluster in --kubeconfig from a pod that runs on another cluster. Radar then reaches that cluster only through its API server, never by Service address, and turns off the local terminal, port-forward listeners and context switching. Requires --kubeconfig with one file")
 	kubeconfigDir := flag.String("kubeconfig-dir", fileCfg.KubeconfigDirsFlag(), "Comma-separated directories containing additional kubeconfig files")
 	namespace := flag.String("namespace", fileCfg.Namespace, "Initial namespace filter (empty = all namespaces)")
 	namespaces := flag.String("namespaces", fileCfg.NamespacesFlag(), "Initial namespace filters as a comma-separated list (e.g. ns1,ns2,ns3). Use this when you can list resources in specific namespaces but cannot list namespaces cluster-wide.")
@@ -267,6 +267,7 @@ func main() {
 		NamePrefix:         *clusterNamePrefix,
 		NameSuffix:         *clusterNameSuffix,
 		CloudMode:          cloud.Mode(),
+		RemoteCluster:      *remoteCluster,
 		PodNamespace:       os.Getenv("MY_POD_NAMESPACE"),
 		HelmRelease:        os.Getenv("RADAR_HELM_RELEASE"),
 	})

@@ -33,8 +33,10 @@ interface Props {
    *  "secrets-disabled-by-policy": a cluster admin turned off Radar's Secret
    *  collection — say so, with no snippet. "secrets-manual-no-access": a
    *  cluster admin picks where Radar reads Secrets and granted none — say how
-   *  to grant it, with no user snippet. */
-  reason?: 'rbac_denied' | 'unavailable' | 'secrets-disabled-by-policy' | 'secrets-manual-no-access' | string
+   *  to grant it, with no user snippet. "blocked-in-radar": the namespace is
+   *  blocked in Radar for this person; their own RBAC may allow it, so no
+   *  snippet either. */
+  reason?: 'rbac_denied' | 'unavailable' | 'secrets-disabled-by-policy' | 'secrets-manual-no-access' | 'blocked-in-radar' | string
   /** Tightens spacing for inline/embedded use (topology overlay, etc.). */
   compact?: boolean
   className?: string
@@ -77,6 +79,7 @@ export function RestrictedState({ kindLabel, group = '', resource, reason, compa
   const isUnavailable = reason === 'unavailable'
   const isSecretsPolicy = reason === 'secrets-disabled-by-policy'
   const isSecretsManual = reason === 'secrets-manual-no-access'
+  const isBlockedInRadar = reason === 'blocked-in-radar'
 
   // RBAC `resources` must be the lowercase API plural. selectedKind.name is
   // that in normal use, but a CRD deep-link can transiently carry the Kind
@@ -114,6 +117,14 @@ export function RestrictedState({ kindLabel, group = '', resource, reason, compa
         <>
           <p className="text-theme-text-secondary font-medium">{SECRETS_MANUAL_NO_ACCESS_TITLE}</p>
           <p className="text-sm mt-1 max-w-md">{SECRETS_MANUAL_NO_ACCESS_BODY}</p>
+        </>
+      ) : isBlockedInRadar ? (
+        <>
+          <p className="text-theme-text-secondary font-medium">Radar protects its own namespace</p>
+          <p className="text-sm mt-1 max-w-md">
+            Radar hides {kindLabel} resources in this namespace for everyone, including owners.
+            Use kubectl if your own access allows it, or ask a cluster admin.
+          </p>
         </>
       ) : isUnavailable ? (
         // Radar's ServiceAccount can't read this kind — a user grant won't help.

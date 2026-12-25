@@ -198,6 +198,8 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 			if failure = noAccessFailure(failure, countTarget(authz.gaps, clusterScoped), accessCheckFailed); failure.code == readreason.UserPermissionCheckFailed {
 				markUnavailable(kl.CountKey())
 				reasons[kl.CountKey()] = string(failure.code)
+			} else if failure.code == readreason.RadarNamespaceProtected {
+				markForbidden(kl.CountKey(), "blocked-in-radar")
 			} else {
 				markForbidden(kl.CountKey(), reasonRBACDenied)
 			}

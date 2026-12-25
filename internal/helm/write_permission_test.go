@@ -60,3 +60,19 @@ func TestCheckWritePermissionSecretCollectionDisabled(t *testing.T) {
 		t.Fatalf("signed-in write refused by Radar's own Secret policy: %v", err)
 	}
 }
+
+// A Helm write into a blocked namespace names the block, not the person's
+// RBAC, which may well allow it. Nothing is asked of Kubernetes first.
+func TestCheckWritePermissionBlockedNamespace(t *testing.T) {
+	t.Cleanup(k8s.SetTestProtectedNamespace("https://10.96.0.1:443", "radar"))
+	for name, user := range map[string]*pkgauth.User{
+		"member":            {Username: "alice", Groups: []string{"radar:member"}},
+		"user-token member": {Username: "alice", Groups: []string{"system:authenticated"}, Token: "t", HubGroups: []string{"radar:member"}},
+		"user-token owner":  {Username: "alice", Groups: []string{"system:authenticated"}, Token: "t", HubGroups: []string{"radar:owner"}},
+	} {
+		status, err := CheckWritePermission(pkgauth.ContextWithUser(context.Background(), user), "radar")
+		if status != http.StatusForbidden || err == nil || !k8s.IsBlockedRefusal(err.Error()) || strings.Contains(err.Error(), "RBAC") {
+			t.Fatalf("%s: got %d %v, want 403 with the blocked-namespace message", name, status, err)
+		}
+	}
+}

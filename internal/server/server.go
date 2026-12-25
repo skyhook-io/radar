@@ -96,6 +96,7 @@ type Server struct {
 	// advisory read (tests).
 	gpuFleetSnapshot        func(context.Context) (prometheuspkg.GPUFleetSnapshot, error)
 	router                  *chi.Mux
+	tunnelHandler           http.Handler
 	broadcaster             *SSEBroadcaster
 	portForwards            *PortForwardManager
 	execSessions            *execSessionManager
@@ -452,20 +453,34 @@ func (s *Server) applyAdmissionEffect(event k8s.AdmissionEvent, recordLastContex
 }
 
 func (s *Server) setupRoutes() {
+	root := s.router
+	if k8s.RemoteClusterConfigured() {
+		// The hosting cluster probes the pod. Only the Hub gets routes
+		// backed by the target cluster, including detailed diagnostics.
+		s.router.With(s.protectUnauthenticatedHost, s.requireSameOrigin).Get("/api/health", s.handleRemoteProbe)
+		root = chi.NewRouter()
+		s.tunnelHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !cloud.IsAuthenticatedTunnelRequest(r.Context()) {
+				http.NotFound(w, r)
+				return
+			}
+			root.ServeHTTP(w, r)
+		})
+	}
 	if s.basePath != "" {
 		if s.mcpOAuth != nil {
-			s.mountMCPOAuthMetadata(s.router, s.basePath)
+			s.mountMCPOAuthMetadata(root, s.basePath)
 		}
 		appRouter := chi.NewRouter()
 		s.setupAppRoutes(appRouter)
-		s.router.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		root.Get("/", func(w http.ResponseWriter, r *http.Request) {
 			s.hintRootRequestUnderBasePath()
 			http.Redirect(w, r, s.basePath+"/"+querySuffix(r), http.StatusFound)
 		})
-		s.router.Mount(s.basePath, s.basePathHandler(appRouter))
+		root.Mount(s.basePath, s.basePathHandler(appRouter))
 		return
 	}
-	s.setupAppRoutes(s.router)
+	s.setupAppRoutes(root)
 }
 
 // basePathHandler adapts the prefixed public URL space to the app router, which
@@ -1506,7 +1521,7 @@ func shouldWarnUnauthenticatedListener(listenAddress string, authEnabled bool) b
 // could reach the ClusterIP Service could spoof the Hub's forwarded identity
 // headers and use Radar as a Kubernetes impersonation deputy.
 func localTCPHandler(next, cloudManaged http.Handler) http.Handler {
-	if !cloud.Mode() {
+	if !cloud.Mode() && !k8s.RemoteClusterConfigured() {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1566,6 +1581,9 @@ func (s *Server) SetSaveFileStreamFunc(fn func(defaultFilename string, r io.Read
 // tunnel and httptest. In Cloud mode, Start exposes only the health-only wrapper
 // on the ordinary TCP listener.
 func (s *Server) Handler() http.Handler {
+	if s.tunnelHandler != nil {
+		return s.tunnelHandler
+	}
 	return s.router
 }
 
@@ -1597,13 +1615,20 @@ func (s *Server) Stop() {
 
 // Handlers
 
+func cacheHealth(cache *k8s.ResourceCache) string {
+	if cache == nil {
+		return "degraded"
+	}
+	return "healthy"
+}
+
+func (s *Server) handleRemoteProbe(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, map[string]string{"status": cacheHealth(k8s.BoundOrCurrent(r.Context()).ResourceCache())})
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	conn := k8s.BoundOrCurrent(r.Context())
 	cache := conn.ResourceCache()
-	status := "healthy"
-	if cache == nil {
-		status = "degraded"
-	}
 
 	// Timeline store status is informational only and doesn't affect overall status.
 	var timelineStats map[string]any
@@ -1641,7 +1666,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.writeJSON(w, map[string]any{
-		"status":        status,
+		"status":        cacheHealth(cache),
 		"resourceCount": cache.GetResourceCount(),
 		"timeline":      timelineStats,
 		"runtime":       runtimeStats,
@@ -1861,6 +1886,14 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			if nsCaps.Errors != (k8s.NamespaceCapabilityErrors{}) {
 				caps.ChecksIncomplete = true
 			}
+		}
+	}
+
+	if ns := r.URL.Query().Get("namespace"); ns != "" {
+		if _, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), ns, "get", "", "secrets", "", ""); refused {
+			caps.Secrets, caps.SecretsUpdate, caps.NamespaceProtected = false, false, true
+			caps.Exec, caps.PodExecUID, caps.PodDebug, caps.HelmWrite = false, false, false, false
+			caps.WorkloadWrites = k8s.WorkloadWritePermissions{}
 		}
 	}
 
@@ -2155,6 +2188,10 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 	if user == nil || s.permCache == nil {
 		return true, true
 	}
+	// Blocked namespaces refuse these whatever Kubernetes allows.
+	if _, refused := k8s.BlockedRefusal(user, namespace, verb, group, resource, "", ""); refused {
+		return false, true
+	}
 	perms := k8s.PermissionCacheFor(ctx, s.permCache).Get(user.Username, user.Groups)
 	// Keyed by connection generation, not context name: a reconnect under the
 	// same name can reach a different cluster, and the review must run on the
@@ -2189,6 +2226,10 @@ func canReadUserSARWith(ctx context.Context, client *kubernetes.Clientset, user 
 		// serving from the cache.
 		log.Printf("[auth] canReadUserSAR: K8s client unavailable, denying %s on %s/%s for %s", k8s.SanitizeForLog(verb), k8s.SanitizeForLog(group), k8s.SanitizeForLog(resource), k8s.SanitizeForLog(user.Username))
 		return false, false
+	}
+	// Blocked namespaces refuse these whatever Kubernetes allows.
+	if _, refused := k8s.BlockedRefusal(user, namespace, verb, group, resource, "", ""); refused {
+		return false, true
 	}
 	allowed, err := auth.SubjectCanI(ctx, client, user.Username, user.Groups, namespace, group, resource, verb)
 	if err != nil {
@@ -2274,8 +2315,12 @@ func (s *Server) authorizedNamespacedTopoTuples(r *http.Request, tuples []topolo
 		return allowed
 	}
 	if s.canRead(r, group, resource, "", "list") {
+		// A cluster-wide grant doesn't reach protected namespaces.
+		protected := k8s.BlockedSecretNamespaces(auth.UserFromContext(r.Context()), group, resource)
 		for _, tuple := range tuples {
-			allowed[tuple] = true
+			if !slices.Contains(protected, tuple.Namespace) {
+				allowed[tuple] = true
+			}
 		}
 		return allowed
 	}
@@ -5357,6 +5402,10 @@ func (s *Server) handleCAPIClusterKubeconfig(w http.ResponseWriter, r *http.Requ
 
 	// CAPI stores workload cluster kubeconfig in a Secret named "{cluster-name}-kubeconfig"
 	secretName := name + "-kubeconfig"
+	if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), ns, "get", "", "secrets", "", secretName); refused {
+		s.writeError(w, http.StatusForbidden, msg)
+		return
+	}
 	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
 		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
 		return
@@ -5443,6 +5492,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 
 	// Fetch the kubeconfig Secret
 	secretName := name + "-kubeconfig"
+	if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), ns, "get", "", "secrets", "", secretName); refused {
+		s.writeError(w, http.StatusForbidden, msg)
+		return
+	}
 	if k8s.OwnSecretReadBlocked(auth.UserFromContext(r.Context())) {
 		s.writeErrorCode(w, readStatusFor(readreason.RadarKindNotCollected), string(readreason.RadarKindNotCollected), fmt.Sprintf("Radar can't read kubeconfig Secret %q in namespace %q. %s.", secretName, ns, k8s.SecretCollectionDisabledMessage))
 		return

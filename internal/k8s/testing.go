@@ -1157,3 +1157,13 @@ func InitTestNodeMetrics(nodes ...string) (func(), error) {
 		store.Stop()
 	}, nil
 }
+
+func SetTestProtectedNamespace(host, namespace string) func() {
+	prev := installedIn.Load()
+	if namespace == "" {
+		installedIn.Store(nil)
+	} else {
+		installedIn.Store(&installIdentity{host: host, namespace: namespace})
+	}
+	return func() { installedIn.Store(prev) }
+}

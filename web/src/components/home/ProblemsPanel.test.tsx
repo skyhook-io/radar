@@ -37,6 +37,23 @@ function render(props: { issues?: Issue[]; unchecked?: IssuesResponse['unchecked
 }
 
 describe('Home Active Issues when Radar could not read Helm releases', () => {
+  const protectedHelm = { source: 'helm', reason: 'radar_namespace_protected', namespaces: ['radar'] }
+
+  it('explains an expected Helm exclusion without a failed-check warning', () => {
+    const html = render({ unchecked: [protectedHelm] })
+    expect(html).toContain('No visible active issues')
+    expect(html).toContain('Radar skips Helm checks in its protected namespace (radar).')
+    expect(html).not.toContain('text-amber-500')
+    expect(html).not.toContain('Retry')
+  })
+
+  it('still warns about a separate failure alongside namespace protection', () => {
+    const html = render({ unchecked: [protectedHelm, { source: 'resources', reason: 'read_failed' }] })
+    expect(html).toContain('Radar skips Helm checks')
+    expect(html).toContain("Some resources couldn't be checked")
+    expect(html).toContain('text-amber-500')
+  })
+
   it('gives no all-clear when nothing else was found', () => {
     const html = render({ unchecked: helm })
     expect(html).toContain('No issues found')

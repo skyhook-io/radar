@@ -28,10 +28,17 @@ func helmRecentChangesForContext(ctx context.Context, input getChangesInput, sin
 		return nil, nil, nil
 	}
 	user := userFromContext(ctx)
-	releases, _, denied, err := helmClient.ListReleasesRecordingAccess(ctx, resolveHelmListNamespaces(ctx, input.Namespace), user, nil)
+	namespaces, checked, skipped := resolveHelmStorageScope(ctx, input.Namespace)
+	if !checked {
+		return nil, nil, helm.ErrAccessCheckFailed
+	}
+	releases, _, denied, err := helmClient.ListReleasesRecordingAccess(ctx, namespaces, user, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to list Helm releases: %w", err)
 	}
+	denied = append(denied, skipped...)
+	slices.Sort(denied)
+	denied = slices.Compact(denied)
 	now := time.Now()
 	return issuecorrelation.HelmRecentChanges(releases, input.Name, issuecorrelation.Window{From: now.Add(-since), To: now, OpenEnded: true}), denied, nil
 }

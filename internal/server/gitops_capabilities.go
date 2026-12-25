@@ -93,6 +93,10 @@ func (s *Server) handleGitOpsCapabilities(w http.ResponseWriter, r *http.Request
 		if kubeClient == nil {
 			return false, fmt.Errorf("cluster client not available")
 		}
+		// Blocked namespaces refuse these whatever Kubernetes allows.
+		if _, refused := k8s.BlockedRefusal(user, attrs.Namespace, attrs.Verb, attrs.Group, attrs.Resource, attrs.Subresource, attrs.Name); refused {
+			return false, nil
+		}
 		if user != nil && !useToken {
 			groups := user.Groups
 			switch {
