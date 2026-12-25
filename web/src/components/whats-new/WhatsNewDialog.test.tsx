@@ -157,6 +157,33 @@ describe('WhatsNew', () => {
     expect(seenPosts).toEqual(['v1.25.0'])
   })
 
+  it.each([900, 899])('expands exactly one visible row at %ipx', async width => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(min-width: 900px)' && width >= 900,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    setCatalog(...SHIPPED)
+    serverState = { currentVersion: 'v1.25.0', storage: 'server', seenVersion: 'v1.24.2', priorInstall: true }
+    await render('/')
+    const rows = Array.from(dialog()!.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'))
+    const logs = rows.find(row => row.textContent?.includes('Logs hide recognized secrets'))!
+    const gateway = rows.find(row => row.textContent?.includes('Find failing Gateway listeners'))!
+    await act(async () => { logs.click() })
+    const panel = document.getElementById(logs.getAttribute('aria-controls')!)!
+    expect(panel.textContent).toContain('Live logs')
+    if (width === 900) {
+      expect(gateway).toBe(logs)
+      expect(panel.textContent).toContain('rejected routes')
+    } else {
+      expect(gateway.getAttribute('aria-expanded')).toBe('false')
+      expect(panel.textContent).not.toContain('rejected routes')
+    }
+    expect(rows.filter(row => row.getAttribute('aria-expanded') === 'true')).toEqual([logs])
+    await act(async () => { logs.click() })
+    expect(logs.getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('keeps the card layout when an illustrated release no longer leads', async () => {
     setCatalog({ version: 'v1.26.0', highlights: [card('newer', 'New headline', 10)], improvements: [] }, ...SHIPPED)
     serverState = { currentVersion: 'v1.26.0', storage: 'server', seenVersion: 'v1.24.2', priorInstall: true }

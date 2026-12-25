@@ -6,6 +6,7 @@ import { ArrowRight, Check, ExternalLink, Megaphone, X, ZoomIn } from 'lucide-re
 import { assetUrl, DialogPortal } from '@skyhook-io/k8s-ui'
 import { Collapse, CollapseChevron, useDisclosure } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { useTheme } from '../../context/ThemeContext'
+import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { getApiBase } from '../../api/config'
 import { markWhatsNewSeen, useCapabilities, useWhatsNewState, type WhatsNewState } from '../../api/client'
 import { compareVersions } from '../../utils/version'
@@ -397,23 +398,22 @@ export function WhatsNewContent({ titleId, notes, since, to: toVersion, onClose,
           </section>
         )}
         {image && (rest.length > 0 || notes.lines.length > 0) && alsoHeading}
-        <ul className={clsx('grid grid-cols-1 sm:grid-cols-2', image ? 'gap-x-6' : 'gap-2')}>
-          {lead && !image && (
-            <li className="sm:col-span-2">
-              <HighlightCard item={lead} lead tag={olderTag(lead.version)} onNavigate={onNavigate} />
-            </li>
-          )}
-          {rest.map((item, i) => (
-            // An odd card out spans the row instead of leaving a hole beside it.
-            <li key={`${item.version}/${item.id}`} className={clsx(rest.length % 2 === 1 && i === rest.length - 1 && 'sm:col-span-2')}>
-              {image ? (
-                <CompactHighlight item={item} tag={olderTag(item.version)} onNavigate={onNavigate} />
-              ) : (
+        {image ? (
+          <CompactHighlights items={rest} olderTag={olderTag} onNavigate={onNavigate} />
+        ) : (
+          <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {lead && (
+              <li className="sm:col-span-2">
+                <HighlightCard item={lead} lead tag={olderTag(lead.version)} onNavigate={onNavigate} />
+              </li>
+            )}
+            {rest.map((item, i) => (
+              <li key={`${item.version}/${item.id}`} className={clsx(rest.length % 2 === 1 && i === rest.length - 1 && 'sm:col-span-2')}>
                 <HighlightCard item={item} tone={TONE_TILES[i % TONE_TILES.length]} tag={olderTag(item.version)} onNavigate={onNavigate} />
-              )}
-            </li>
-          ))}
-        </ul>
+              </li>
+            ))}
+          </ul>
+        )}
 
         {notes.lines.length > 0 && (
           <div className={clsx('mt-4', image && rest.length > 0 && 'border-t border-theme-border pt-3')}>
@@ -472,41 +472,65 @@ function LeadImage({ image }: { image: NonNullable<ComposedHighlight['leadImage'
   )
 }
 
-interface HighlightProps {
-  item: ComposedHighlight
-  tag?: string | null
+interface CompactHighlightsProps {
+  items: ComposedHighlight[]
+  olderTag: (version: string) => string | null
   onNavigate: (path: string) => void
 }
 
-function CompactHighlight({ item, tag, onNavigate }: HighlightProps) {
+function CompactHighlights({ items, olderTag, onNavigate }: CompactHighlightsProps) {
+  // Match --breakpoint-sm so a disclosure always controls one visible row.
+  const columns = useMediaQuery('(min-width: 900px)') ? 2 : 1
+  const rows = []
+  for (let i = 0; i < items.length; i += columns) {
+    const row = items.slice(i, i + columns)
+    const key = row.map(item => `${item.version}/${item.id}`).join(',')
+    rows.push(<HighlightRow key={key} items={row} olderTag={olderTag} onNavigate={onNavigate} />)
+  }
+  return <ul>{rows}</ul>
+}
+
+function HighlightRow({ items, olderTag, onNavigate }: CompactHighlightsProps) {
   const [open, setOpen] = useState(false)
   const { panelId, buttonProps } = useDisclosure(open)
-  const Icon = item.icon
+  const grid = clsx('grid gap-x-6 pl-2 pr-9', items.length === 2 && 'grid-cols-2')
   return (
-    <>
+    <li>
       <button
         type="button"
         {...buttonProps}
         onClick={() => setOpen(value => !value)}
-        className="flex w-full items-center gap-2.5 rounded-lg py-2 px-2 text-left text-sm font-medium text-theme-text-primary hover:bg-theme-hover"
+        className={clsx(grid, 'relative w-full items-center rounded-lg py-2 text-left text-sm font-medium text-theme-text-primary hover:bg-theme-hover')}
       >
-        <Icon className="w-4 h-4 shrink-0 text-accent-text" aria-hidden />
-        {item.title}
-        {tag && <span className="font-mono font-normal text-[11px] text-theme-text-tertiary">{tag}</span>}
-        <CollapseChevron open={open} className="ml-auto w-4 h-4" />
+        {items.map(item => {
+          const Icon = item.icon
+          const tag = olderTag(item.version)
+          return (
+            <span key={`${item.version}/${item.id}`} className="flex items-center gap-3">
+              <Icon className="w-4 h-4 shrink-0 text-accent-text" aria-hidden />
+              {item.title}
+              {tag && <span className="font-mono font-normal text-[11px] text-theme-text-tertiary">{tag}</span>}
+            </span>
+          )
+        })}
+        <CollapseChevron open={open} className="absolute right-2 w-4 h-4" />
       </button>
       <Collapse open={open} id={panelId}>
-        <div className="pl-9 pr-3 pb-3 text-sm text-theme-text-secondary leading-relaxed">
-          {item.description}
-          {item.path && item.cta && (
-            <button type="button" onClick={() => onNavigate(item.path!)} className="flex items-center gap-1 mt-1 text-xs font-medium text-accent-text hover:underline">
-              {item.cta}
-              <ArrowRight className="w-3 h-3" aria-hidden />
-            </button>
-          )}
+        <div className={clsx(grid, 'pb-3 text-sm text-theme-text-secondary leading-relaxed')}>
+          {items.map(item => (
+            <div key={`${item.version}/${item.id}`} className="pl-7">
+              {item.description}
+              {item.path && item.cta && (
+                <button type="button" onClick={() => onNavigate(item.path!)} className="flex items-center gap-1 mt-1 text-xs font-medium text-accent-text hover:underline">
+                  {item.cta}
+                  <ArrowRight className="w-3 h-3" aria-hidden />
+                </button>
+              )}
+            </div>
+          ))}
         </div>
       </Collapse>
-    </>
+    </li>
   )
 }
 
@@ -519,7 +543,10 @@ const TONE_TILES = [
   'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400',
 ]
 
-function HighlightCard({ item, lead = false, tone, tag, onNavigate }: HighlightProps & {
+function HighlightCard({ item, lead = false, tone, tag, onNavigate }: {
+  item: ComposedHighlight
+  tag?: string | null
+  onNavigate: (path: string) => void
   lead?: boolean
   tone?: string
 }) {
