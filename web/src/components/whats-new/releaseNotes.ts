@@ -49,6 +49,73 @@ export const CHANGELOG_URL = 'https://radarhq.io/changelog'
 // release one without it.
 export const RELEASE_NOTES: ReleaseNotes[] = [
   {
+    version: 'v1.25.0',
+    highlights: [
+      {
+        id: 'topology-architecture',
+        icon: Network,
+        title: 'Map your services in Architecture (beta)',
+        description: 'Topology groups related workloads, maps routes and inferred connections, and overlays live traffic when available.',
+        leadDescription: 'Architecture replaces Network Flow in Topology. See how services connect through Ingress and Gateway routes, which links Radar infers from configuration, and where it observes live traffic when a traffic source is connected. Pick a service to explore the Kubernetes objects behind it.',
+        importance: 9,
+        path: '/topology?mode=architecture',
+        cta: 'Open Architecture',
+      },
+      {
+        id: 'pod-file-editing',
+        icon: Braces,
+        title: 'Edit text files in a running Pod',
+        description: 'With exec access, edit a file in the preview. If the file changed since you opened it, Radar keeps your edits and stops the save.',
+        importance: 7,
+      },
+      {
+        id: 'gpu-activity-history',
+        icon: ChartLine,
+        title: 'Track GPU use over time',
+        description: 'With Prometheus scraping DCGM Exporter, chart GPU compute and memory on Nodes and workloads. Sort by live readings in the GPUs workspace.',
+        importance: 7,
+      },
+      {
+        id: 'gateway-listener-failures',
+        icon: Link2,
+        title: 'Find failing Gateway listeners',
+        description: 'Radar flags failing listeners in Issues even when the Gateway looks healthy. Open the Gateway to see rejected routes and the reasons reported.',
+        importance: 7,
+      },
+      {
+        id: 'log-viewer-improvements',
+        icon: ScrollText,
+        title: 'Log viewer improvements',
+        description: 'Live logs use the selected range. Radar hides recognized secrets by default and can show the previous run when a container restarts without output.',
+        importance: 6,
+      },
+      {
+        id: 'keda-pause-resume',
+        icon: Scale,
+        title: 'Pause and resume KEDA scaling',
+        description: 'Review a pause or resume on a ScaledObject or ScaledJob. On a ScaledObject, you can also choose how many replicas to keep while paused.',
+        importance: 6,
+      },
+      {
+        id: 'inference-serving',
+        icon: Activity,
+        title: 'Diagnose model serving problems',
+        description: 'Find KServe failures in Issues. With Prometheus scraping vLLM or SGLang, check queue depth, cache use and time to first token in workload Metrics.',
+        importance: 5,
+      },
+    ],
+    improvements: [
+      'Choose a Pod debug profile and stop debug containers',
+      'Shared installs require sign-in for Node debug and the General Pod debug profile',
+      'Service port forwards try to reconnect when a Pod goes away',
+      'StatefulSet scale-down previews warn about PVC deletion',
+      'MCP apply and patch reject redaction markers',
+      'Sveltos ClusterSummaries show failures and Helm conflicts',
+      'Download a full Velero backup or restore log',
+      'Request cert-manager renewals and External Secrets syncs',
+    ],
+  },
+  {
     version: 'v1.24.0',
     highlights: [
       {
