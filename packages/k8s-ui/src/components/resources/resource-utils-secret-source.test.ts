@@ -158,6 +158,33 @@ describe('getSecretSource', () => {
     expect(getSecretSource(secret({
       annotations: { 'cert-manager.io/certificate-name': 'not a valid/name' },
     }))).toBeNull()
+
+    // Copied TLS Secrets carrying Kubed/Replicator/malformed Reflector origin metadata
+    // must not fall back to a local Certificate of the inherited annotation name.
+    expect(getSecretSource(secret({
+      namespace: 'kube-prometheus-stack',
+      type: 'kubernetes.io/tls',
+      annotations: {
+        'cert-manager.io/certificate-name': 'ingress-cert-staging',
+        'kubed.appscode.com/origin.namespace': 'cert-manager',
+      },
+    }))).toBeNull()
+    expect(getSecretSource(secret({
+      namespace: 'app',
+      type: 'kubernetes.io/tls',
+      annotations: {
+        'cert-manager.io/certificate-name': 'ingress-cert-staging',
+        'replicator.v1.mittwald.de/replicated-from': 'cert-manager/ingress-cert-staging',
+      },
+    }))).toBeNull()
+    expect(getSecretSource(secret({
+      namespace: 'app',
+      type: 'kubernetes.io/tls',
+      annotations: {
+        'cert-manager.io/certificate-name': 'ingress-cert-staging',
+        'reflector.v1.k8s.emberstack.com/reflects': 'BAD_NS/ingress-cert-staging',
+      },
+    }))).toBeNull()
   })
 
   it('leaves out GitOps labels, ESO Merge/Orphan, ServiceAccount tokens, Helm storage, and sparse older-server rows', () => {

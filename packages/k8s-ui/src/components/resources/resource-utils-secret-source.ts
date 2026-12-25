@@ -5,6 +5,12 @@ import { validateRFC1123Label, validateRFC1123Subdomain } from '../../utils/vali
 
 const REFLECTOR_REFLECTS_ANNO = 'reflector.v1.k8s.emberstack.com/reflects'
 const CERT_MANAGER_CERT_KEY = 'cert-manager.io/certificate-name'
+const COPY_ORIGIN_KEYS = [
+  REFLECTOR_REFLECTS_ANNO,
+  'kubed.appscode.com/origin',
+  'kubed.appscode.com/origin.namespace',
+  'replicator.v1.mittwald.de/replicated-from',
+]
 
 export interface SecretSource {
   kind: string
@@ -77,6 +83,10 @@ export function getSecretSource(secret: any): SecretSource | null {
     const label = reflected.namespace !== secretNamespace ? `${reflected.namespace}/${reflected.name}` : reflected.name
     return { kind: 'Secret', name: reflected.name, group: '', namespace: reflected.namespace, label, displayText: `Secret/${label}`, navigable: true }
   }
+
+  // Suppress local Certificate fallback when copy/mirror metadata indicates this Secret
+  // was synced from elsewhere and may carry an inherited cert-manager annotation.
+  if (COPY_ORIGIN_KEYS.some(k => Boolean(annotations[k] || labels[k]))) return null
 
   const rawCert = typeof annotations[CERT_MANAGER_CERT_KEY] === 'string' && annotations[CERT_MANAGER_CERT_KEY]
     ? annotations[CERT_MANAGER_CERT_KEY]

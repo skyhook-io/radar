@@ -916,7 +916,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
     { key: 'type', label: 'Type', width: 'w-28' },
-    { key: 'secretSource', label: 'Source', width: 'w-48', sizing: 'grow', defaultVisible: false, sortable: true, dropOrder: 1, tooltip: "Controller or source named in this Secret's metadata. Open the Secret to inspect live ownership." },
+    { key: 'secretSource', label: 'Source', width: 'w-48', sizing: 'grow', defaultVisible: false, sortable: true, dropOrder: 1, tooltip: "Controller or source named in this Secret's metadata." },
     { key: 'keys', label: 'Keys', width: 'w-20' },
     { key: 'expires', label: 'Expires', width: 'w-24', tooltip: "Days until the certificate in a TLS Secret expires. Blank for Secrets carrying no readable TLS certificate; ! means the expiry lookup itself failed." },
     { key: 'age', label: 'Age', width: 'w-24' },
