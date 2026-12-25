@@ -26,10 +26,10 @@ const secret = (overrides: {
 })
 
 describe('getSecretSource', () => {
-  it('prefers the unique controller ownerReference and counts extra non-controller owners', () => {
+  it('uses a unique controller ownerReference ahead of producer annotations', () => {
     const src = getSecretSource(secret({
       ownerReferences: [
-        { apiVersion: 'apps/v1', kind: 'Deployment', name: 'extra', uid: 'u2' },
+        { apiVersion: 'apps/v1', kind: 'ReplicaSet', name: 'consumer-rs', uid: 'u2' },
         { apiVersion: 'external-secrets.io/v1', kind: 'ExternalSecret', name: 'db-creds', controller: true, uid: 'u1' },
       ],
       annotations: { 'cert-manager.io/certificate-name': 'ignored-cert' },
@@ -38,52 +38,38 @@ describe('getSecretSource', () => {
       kind: 'ExternalSecret',
       name: 'db-creds',
       group: 'external-secrets.io',
-      prefix: 'ExternalSecret/',
       label: 'db-creds',
-      displayText: 'ExternalSecret/db-creds +1',
-      extraCount: 1,
-      allOwners: ['ExternalSecret/db-creds', 'Deployment/extra'],
+      displayText: 'ExternalSecret/db-creds',
       navigable: true,
     })
   })
 
-  it('uses a sole non-controller ownerReference', () => {
-    const src = getSecretSource(secret({
-      ownerReferences: [{ apiVersion: 'bitnami.com/v1alpha1', kind: 'SealedSecret', name: 'sealed-db', uid: 'u1' }],
+  it('ignores non-controller ownerReferences such as CSI driver workload GC links', () => {
+    // Secrets Store CSI driver attaches a non-controller ownerRef to the consuming
+    // ReplicaSet/Pod for garbage collection; that workload does not produce the Secret.
+    expect(getSecretSource(secret({
+      ownerReferences: [{ apiVersion: 'apps/v1', kind: 'ReplicaSet', name: 'web-abc', uid: 'u1' }],
+    }))).toBeNull()
+
+    // Non-controller ownerRef still allows a documented producer annotation to answer.
+    const certWithGcOwner = getSecretSource(secret({
+      ownerReferences: [{ apiVersion: 'apps/v1', kind: 'ReplicaSet', name: 'web-abc', uid: 'u1' }],
+      annotations: { 'cert-manager.io/certificate-name': 'web-tls' },
     }))
-    expect(src?.displayText).toBe('SealedSecret/sealed-db')
-    expect(src?.group).toBe('bitnami.com')
-    expect(src?.navigable).toBe(true)
+    expect(certWithGcOwner?.displayText).toBe('Certificate/web-tls')
   })
 
-  it('reports multiple owners as non-navigable when there is no unique controller', () => {
-    const noCtrl = getSecretSource(secret({
+  it('returns null when multiple controller ownerReferences exist instead of guessing or falling through', () => {
+    expect(getSecretSource(secret({
       ownerReferences: [
-        { apiVersion: 'apps/v1', kind: 'Deployment', name: 'a', uid: 'u1' },
-        { apiVersion: 'apps/v1', kind: 'Deployment', name: 'b', uid: 'u2' },
+        { apiVersion: 'external-secrets.io/v1', kind: 'ExternalSecret', name: 'a', controller: true, uid: 'u1' },
+        { apiVersion: 'external-secrets.io/v1', kind: 'ExternalSecret', name: 'b', controller: true, uid: 'u2' },
       ],
       annotations: { 'cert-manager.io/certificate-name': 'should-not-fall-through' },
-    }))
-    expect(noCtrl).toEqual({
-      kind: '',
-      name: '',
-      label: '2 owners',
-      displayText: '2 owners',
-      allOwners: ['Deployment/a', 'Deployment/b'],
-      navigable: false,
-    })
-
-    const twoCtrls = getSecretSource(secret({
-      ownerReferences: [
-        { apiVersion: 'apps/v1', kind: 'Deployment', name: 'a', controller: true, uid: 'u1' },
-        { apiVersion: 'apps/v1', kind: 'Deployment', name: 'b', controller: true, uid: 'u2' },
-      ],
-    }))
-    expect(twoCtrls?.displayText).toBe('2 owners')
-    expect(twoCtrls?.navigable).toBe(false)
+    }))).toBeNull()
   })
 
-  it('keeps Event and missing/malformed apiVersion ownerReferences non-navigable without falling through', () => {
+  it('keeps Event and missing/malformed apiVersion controller references non-navigable', () => {
     const eventOwner = getSecretSource(secret({
       ownerReferences: [{ apiVersion: 'v1', kind: 'Event', name: 'ev-1', controller: true, uid: 'e1' }],
     }))
@@ -97,7 +83,7 @@ describe('getSecretSource', () => {
     expect(missingApiVersionCrd?.navigable).toBe(false)
 
     const missingApiVersionCore = getSecretSource(secret({
-      ownerReferences: [{ kind: 'ServiceAccount', name: 'sa', controller: true, uid: 'e3' }],
+      ownerReferences: [{ kind: 'Pod', name: 'worker', controller: true, uid: 'e3' }],
     }))
     expect(missingApiVersionCore?.group).toBe('')
     expect(missingApiVersionCore?.navigable).toBe(true)
@@ -109,7 +95,7 @@ describe('getSecretSource', () => {
     expect(malformed?.navigable).toBe(false)
   })
 
-  it('prefers Reflector mirror over copied cert-manager annotation and rejects invalid or self-referencing mirrors', () => {
+  it('prefers Reflector mirror over copied cert-manager annotation and rejects malformed, padded, or self-referencing mirrors', () => {
     const reflected = getSecretSource(secret({
       name: 'tls-copy',
       namespace: 'app',
@@ -123,8 +109,7 @@ describe('getSecretSource', () => {
       kind: 'Secret',
       name: 'wildcard-tls',
       group: '',
-      explicitNamespace: 'platform',
-      prefix: 'Secret/',
+      namespace: 'platform',
       label: 'platform/wildcard-tls',
       displayText: 'Secret/platform/wildcard-tls',
       navigable: true,
@@ -136,13 +121,16 @@ describe('getSecretSource', () => {
       annotations: { 'reflector.v1.k8s.emberstack.com/reflects': 'platform/wildcard-tls' },
     }))
     expect(sameNsReflected?.displayText).toBe('Secret/wildcard-tls')
-    expect(sameNsReflected?.explicitNamespace).toBe('platform')
+    expect(sameNsReflected?.namespace).toBe('platform')
 
-    // Self-reference and invalid DNS names are ignored.
+    // Self-reference, whitespace-padded, and invalid DNS names are rejected.
     expect(getSecretSource(secret({
       name: 'self',
       namespace: 'app',
       annotations: { 'reflector.v1.k8s.emberstack.com/reflects': 'app/self' },
+    }))).toBeNull()
+    expect(getSecretSource(secret({
+      annotations: { 'reflector.v1.k8s.emberstack.com/reflects': ' platform/tls ' },
     }))).toBeNull()
     expect(getSecretSource(secret({
       annotations: { 'reflector.v1.k8s.emberstack.com/reflects': 'BAD_NS/name' },
@@ -172,36 +160,15 @@ describe('getSecretSource', () => {
     }))).toBeNull()
   })
 
-  it('reads ServiceAccount token annotation only for service-account-token Secrets', () => {
-    const token = getSecretSource(secret({
+  it('leaves out GitOps labels, ESO Merge/Orphan, ServiceAccount tokens, Helm storage, and sparse older-server rows', () => {
+    expect(getSecretSource(secret({
       type: 'kubernetes.io/service-account-token',
       annotations: { 'kubernetes.io/service-account.name': 'builder' },
-    }))
-    expect(token?.displayText).toBe('ServiceAccount/builder')
-    expect(token?.group).toBe('')
-    expect(token?.navigable).toBe(true)
-
-    expect(getSecretSource(secret({
-      type: 'Opaque',
-      annotations: { 'kubernetes.io/service-account.name': 'builder' },
     }))).toBeNull()
-  })
-
-  it('reads Helm release storage Secrets as non-navigable and excludes GitOps-managed app Secrets', () => {
-    const helmStorage = getSecretSource(secret({
+    expect(getSecretSource(secret({
       type: 'helm.sh/release.v1',
       labels: { owner: 'helm', name: 'traefik', version: '2' },
-    }))
-    expect(helmStorage?.displayText).toBe('Helm/traefik')
-    expect(helmStorage?.navigable).toBe(false)
-
-    const helmNoName = getSecretSource(secret({
-      type: 'helm.sh/release.v1',
-      labels: { owner: 'helm' },
-    }))
-    expect(helmNoName?.displayText).toBe('Helm')
-
-    // Regular app Secrets managed by Helm/Argo/Flux or ESO Merge/Orphan stay empty.
+    }))).toBeNull()
     expect(getSecretSource(secret({
       type: 'Opaque',
       labels: { 'app.kubernetes.io/managed-by': 'Helm' },
@@ -216,12 +183,8 @@ describe('getSecretSource', () => {
       labels: { 'reconcile.external-secrets.io/created-by': 'abc123' },
       annotations: { 'reconcile.external-secrets.io/data-hash': 'deadbeef' },
     }))).toBeNull()
-  })
-
-  it('handles older-server or sparse objects safely', () => {
     expect(getSecretSource(null)).toBeNull()
     expect(getSecretSource({})).toBeNull()
-    expect(getSecretSource({ metadata: { name: 'plain', namespace: 'shop' } })).toBeNull()
     expect(getSecretSourceDisplayText({ metadata: { name: 'plain' } })).toBe('')
   })
 })
@@ -235,6 +198,7 @@ describe('resolveSecretSourceTarget', () => {
     { group: 'ambiguous.io', version: 'v1', kind: 'Dup', name: 'dups-a', namespaced: true, isCrd: true, verbs: ['get'] },
     { group: 'ambiguous.io', version: 'v1', kind: 'Dup', name: 'dups-b', namespaced: true, isCrd: true, verbs: ['get'] },
     { group: 'readonly.io', version: 'v1', kind: 'NoGet', name: 'nogets', namespaced: true, isCrd: true, verbs: ['list'] },
+    { group: 'readonly.io', version: 'v1', kind: 'EmptyVerbs', name: 'emptyverbs', namespaced: true, isCrd: true, verbs: [] },
   ]
   const index = buildAPIResourceIndex(resources)
 
@@ -249,17 +213,19 @@ describe('resolveSecretSourceTarget', () => {
     expect(resolveSecretSourceTarget(ci, 'shop', index)).toEqual({ kind: 'clusterissuers', group: 'cert-manager.io', namespace: '', name: 'ca' })
   })
 
-  it('refuses unknown, ambiguous, or non-gettable kinds and defers CRDs until discovery loads', () => {
+  it('refuses unknown, ambiguous, or non-gettable kinds (including empty verbs) and defers CRDs until discovery loads', () => {
     const missing = getSecretSource(secret({ ownerReferences: [{ apiVersion: 'gone.io/v1', kind: 'Ghost', name: 'x', controller: true }] }))!
     const dup = getSecretSource(secret({ ownerReferences: [{ apiVersion: 'ambiguous.io/v1', kind: 'Dup', name: 'x', controller: true }] }))!
     const noGet = getSecretSource(secret({ ownerReferences: [{ apiVersion: 'readonly.io/v1', kind: 'NoGet', name: 'x', controller: true }] }))!
+    const emptyVerbs = getSecretSource(secret({ ownerReferences: [{ apiVersion: 'readonly.io/v1', kind: 'EmptyVerbs', name: 'x', controller: true }] }))!
     const cm = getSecretSource(secret({ annotations: { 'cert-manager.io/certificate-name': 'a' } }))!
-    const sa = getSecretSource(secret({ type: 'kubernetes.io/service-account-token', annotations: { 'kubernetes.io/service-account.name': 'bot' } }))!
+    const reflected = getSecretSource(secret({ annotations: { 'reflector.v1.k8s.emberstack.com/reflects': 'platform/tls' } }))!
 
     expect(resolveSecretSourceTarget(missing, 'shop', index)).toBeNull()
     expect(resolveSecretSourceTarget(dup, 'shop', index)).toBeNull()
     expect(resolveSecretSourceTarget(noGet, 'shop', index)).toBeNull()
+    expect(resolveSecretSourceTarget(emptyVerbs, 'shop', index)).toBeNull()
     expect(resolveSecretSourceTarget(cm, 'shop', buildAPIResourceIndex([]))).toBeNull()
-    expect(resolveSecretSourceTarget(sa, 'shop', buildAPIResourceIndex([]))).toEqual({ kind: 'serviceaccounts', group: '', namespace: 'shop', name: 'bot' })
+    expect(resolveSecretSourceTarget(reflected, 'shop', buildAPIResourceIndex([]))).toEqual({ kind: 'secrets', group: '', namespace: 'platform', name: 'tls' })
   })
 })

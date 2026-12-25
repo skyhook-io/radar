@@ -299,7 +299,7 @@ export const SKIP_FILTER_COLUMNS = new Set([
   'issuer', 'domain', 'presented', 'listeners', 'routes', 'addresses', 'hostnames',
   'parents', 'backends', 'controller', 'description', 'externalIP', 'address',
   'conditions', 'taints', 'desired', 'upToDate', 'available', 'owner',
-  'tls', 'endpoints', 'object', 'count', 'lastSeen', 'source', 'inventory',
+  'tls', 'endpoints', 'object', 'count', 'lastSeen', 'source', 'secretSource', 'inventory',
   'lastUpdated', 'chart', 'events', 'repo',
   'generators', 'applications', 'destinations', 'sources', 'budget', 'healthy', 'allowed',
   'secrets', 'subjects', 'role', 'entrypoint', 'templates',
@@ -916,7 +916,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'name', label: 'Name' },
     { key: 'namespace', label: 'Namespace', width: 'w-48' },
     { key: 'type', label: 'Type', width: 'w-28' },
-    { key: 'source', label: 'Source', width: 'w-48', sizing: 'grow', sortable: true, dropOrder: 1, tooltip: "Producer named in this Secret's owner reference or producer metadata. Blank when the Secret's own metadata names none; open the Secret to inspect live ownership." },
+    { key: 'secretSource', label: 'Source', width: 'w-48', sizing: 'grow', defaultVisible: false, sortable: true, dropOrder: 1, tooltip: "Controller or source named in this Secret's metadata. Open the Secret to inspect live ownership." },
     { key: 'keys', label: 'Keys', width: 'w-20' },
     { key: 'expires', label: 'Expires', width: 'w-24', tooltip: "Days until the certificate in a TLS Secret expires. Blank for Secrets carrying no readable TLS certificate; ! means the expiry lookup itself failed." },
     { key: 'age', label: 'Age', width: 'w-24' },
@@ -3832,7 +3832,7 @@ function filterHostExtras(
 }
 
 // Columns the data can show on its own (see columnsInData).
-const DATA_SHOWN_COLUMNS = new Set(['gpu', 'cpuRequested'])
+const DATA_SHOWN_COLUMNS = new Set(['gpu', 'cpuRequested', 'secretSource'])
 
 // localStorage helpers for column settings
 const COLUMN_SETTINGS_PREFIX = 'radar-columns-'
@@ -5889,11 +5889,17 @@ export function ResourcesView({
   // CPU requested does the same while requests are known: an older Radar, or a
   // user who can read no Pods, would get a column of question marks.
   const viewingNodes = selectedKind.name.toLowerCase() === 'nodes'
+  const viewingCoreSecrets = selectedKind.name.toLowerCase() === 'secrets' && !selectedKind.group
   const requestsInData = viewingNodes && !!nodePodSumCoverage && nodePodSumCoverage.certainty !== 'unknown'
+  const secretSourceInData = useMemo(() => {
+    if (!viewingCoreSecrets) return false
+    const rows = (resources as any[] | undefined) ?? []
+    return rows.some(r => getSecretSource(r) !== null)
+  }, [resources, viewingCoreSecrets])
   // Built from booleans, not rows: a new set on every refetch would re-render every row.
   const columnsInData = useMemo(
-    () => new Set([...(gpuInData ? ['gpu'] : []), ...(requestsInData ? ['cpuRequested'] : [])]),
-    [gpuInData, requestsInData],
+    () => new Set([...(gpuInData ? ['gpu'] : []), ...(requestsInData ? ['cpuRequested'] : []), ...(secretSourceInData ? ['secretSource'] : [])]),
+    [gpuInData, requestsInData, secretSourceInData],
   )
   const requestsMark = viewingNodes ? nodeRequestsMark(metricsLookup.nodeState, metricsLookup.nodes.size > 0) : undefined
   const narrowedNotice = resourceNarrowedNotice(selectedQuery?.coverage)
@@ -6305,7 +6311,7 @@ export function ResourcesView({
       }
       case 'artifacts':
         return kindLower === 'artifactgenerators' ? (getArtifactGeneratorCount(resource) ?? -1) : ''
-      case 'source':
+      case 'secretSource':
         return kindLower === 'secrets' && !selectedKind.group ? getSecretSourceDisplayText(resource) : ''
       default:
         return ''
@@ -6367,12 +6373,10 @@ export function ResourcesView({
         }
       } else if (!isTrivyKind) {
         const term = deferredSearchTerm.toLowerCase()
-        const isCoreSecrets = selectedKind.name.toLowerCase() === 'secrets' && !selectedKind.group
         result = result.filter((r: any) =>
           r.metadata?.name?.toLowerCase().includes(term) ||
           r.metadata?.namespace?.toLowerCase().includes(term) ||
-          getVolumeAttachmentSearchFields(r).some(field => field.toLowerCase().includes(term)) ||
-          (isCoreSecrets && getSecretSourceDisplayText(r).toLowerCase().includes(term))
+          getVolumeAttachmentSearchFields(r).some(field => field.toLowerCase().includes(term))
         )
       }
     }
@@ -7257,12 +7261,15 @@ export function ResourcesView({
     return labelSelector.split(',').filter(Boolean)
   }, [labelSelector])
 
-  const apiResourceIndex = useMemo(() => buildAPIResourceIndex(apiResourcesProp), [apiResourcesProp])
+  const apiResourceIndex = useMemo(
+    () => viewingCoreSecrets ? buildAPIResourceIndex(apiResourcesProp) : undefined,
+    [viewingCoreSecrets, apiResourcesProp],
+  )
   const isMultiCluster = Boolean(resolveRowCluster)
 
   const resourcesViewDataContextValue = useMemo<ResourcesViewData>(() => ({
     onNavigate,
-    onResourceClick,
+    onResourceClick: compareMode ? undefined : onResourceClick,
     apiResourceIndex,
     isMultiCluster,
     certExpiry,
@@ -7272,7 +7279,7 @@ export function ResourcesView({
     operationalIssuesIncomplete,
     onOpenLogs,
     onOpenWorkloadLogs,
-  }), [onNavigate, onResourceClick, apiResourceIndex, isMultiCluster, certExpiry, certExpiryError, auditBadges, operationalIssues, operationalIssuesIncomplete, onOpenLogs, onOpenWorkloadLogs])
+  }), [onNavigate, compareMode, onResourceClick, apiResourceIndex, isMultiCluster, certExpiry, certExpiryError, auditBadges, operationalIssues, operationalIssuesIncomplete, onOpenLogs, onOpenWorkloadLogs])
 
   const renderSidebar = (className?: string, inDrawer = false) => (
     <ResourcesSidebar
@@ -10116,7 +10123,7 @@ function SecretCell({ resource, column }: { resource: any; column: string }) {
         </span>
       )
     }
-    case 'source': {
+    case 'secretSource': {
       const source = getSecretSource(resource)
       if (!source) {
         return <span className="text-sm text-theme-text-tertiary">-</span>
@@ -10126,39 +10133,28 @@ function SecretCell({ resource, column }: { resource: any; column: string }) {
         ? resolveSecretSourceTarget(source, ns, apiResourceIndex)
         : null
       let tooltip: string | undefined
-      if (source.allOwners && source.allOwners.length > 1) {
-        tooltip = source.extraCount
-          ? `Controller: ${source.kind}/${source.label} · Also referenced by: ${source.allOwners.slice(1).join(', ')}`
-          : `Multiple owners (no controller): ${source.allOwners.join(', ')} — open Secret to inspect`
-      } else if (target && source.group !== undefined && apiResourceIndex?.collidingKinds.has(source.kind)) {
+      if (target && source.group !== undefined && apiResourceIndex?.collidingKinds.has(source.kind)) {
         tooltip = `${source.kind} (${source.group || 'core'})/${source.label}`
       } else if (source.navigable && apiResourceIndex?.loaded && !target && !isMultiCluster && onResourceClick) {
         tooltip = `${source.displayText} — not available to open in this cluster`
       }
       if (target && onResourceClick) {
-        const linkText = source.prefix ? `${source.prefix}${source.label}` : source.label
         return (
-          <div className="flex items-center min-w-0">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                onResourceClick(target)
-              }}
-              aria-label={`Open ${source.kind} ${source.label}`}
-              className="inline-flex min-w-0 max-w-full text-left group/src-link focus-visible:outline-none focus-visible:underline"
-            >
-              <TruncatedText text={linkText} tooltip={tooltip} className="text-sm text-accent-text">
-                {source.prefix && (
-                  <span className="text-theme-text-tertiary group-hover/src-link:text-accent-text">{source.prefix}</span>
-                )}
-                <span className="text-accent-text group-hover/src-link:underline">{source.label}</span>
-              </TruncatedText>
-            </button>
-            {source.extraCount ? (
-              <span className="shrink-0 ml-1 text-xs text-theme-text-tertiary" title={tooltip}>+{source.extraCount}</span>
-            ) : null}
-          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onResourceClick(target)
+            }}
+            onKeyDown={(e) => { if (e.key === 'Enter') e.stopPropagation() }}
+            aria-label={`Open ${source.kind} ${source.label}`}
+            className="inline-flex min-w-0 max-w-full text-left group/src-link focus-visible:outline-none focus-visible:underline"
+          >
+            <TruncatedText text={source.displayText} tooltip={tooltip} className="text-sm text-accent-text">
+              <span className="text-theme-text-tertiary group-hover/src-link:text-accent-text">{source.kind}/</span>
+              <span className="text-accent-text group-hover/src-link:underline">{source.label}</span>
+            </TruncatedText>
+          </button>
         )
       }
       return (

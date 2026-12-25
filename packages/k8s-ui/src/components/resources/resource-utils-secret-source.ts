@@ -5,67 +5,34 @@ import { validateRFC1123Label, validateRFC1123Subdomain } from '../../utils/vali
 
 const REFLECTOR_REFLECTS_ANNO = 'reflector.v1.k8s.emberstack.com/reflects'
 const CERT_MANAGER_CERT_KEY = 'cert-manager.io/certificate-name'
-const SA_NAME_ANNO = 'kubernetes.io/service-account.name'
-const SA_TOKEN_TYPE = 'kubernetes.io/service-account-token'
-const HELM_RELEASE_TYPE = 'helm.sh/release.v1'
 
 export interface SecretSource {
   kind: string
   name: string
-  /** API group (`''` for core); undefined when non-navigable. */
   group?: string
   /** Explicit target namespace when different from the Secret's own (Reflector mirrors). */
-  explicitNamespace?: string
-  prefix?: string
+  namespace?: string
   label: string
   displayText: string
-  extraCount?: number
-  allOwners?: string[]
   navigable: boolean
-}
-
-const asString = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
-
-function namedSource(
-  kind: string,
-  name: string,
-  opts: { group?: string; label?: string; explicitNamespace?: string; extraCount?: number; allOwners?: string[]; navigable: boolean },
-): SecretSource {
-  const label = opts.label ?? name
-  const prefix = `${kind}/`
-  const suffix = opts.extraCount ? ` +${opts.extraCount}` : ''
-  return {
-    kind,
-    name,
-    ...(opts.group !== undefined ? { group: opts.group } : {}),
-    ...(opts.explicitNamespace !== undefined ? { explicitNamespace: opts.explicitNamespace } : {}),
-    prefix,
-    label,
-    displayText: `${prefix}${label}${suffix}`,
-    ...(opts.extraCount ? { extraCount: opts.extraCount } : {}),
-    ...(opts.allOwners ? { allOwners: opts.allOwners } : {}),
-    navigable: opts.navigable,
-  }
 }
 
 function parseOwnerApiVersionGroup(apiVersion: unknown): string | null | undefined {
   if (apiVersion === undefined || apiVersion === null || apiVersion === '') return undefined
   if (typeof apiVersion !== 'string') return null
-  const trimmed = apiVersion.trim()
-  if (!trimmed) return undefined
-  if (/\s/.test(trimmed)) return null
-  const slash = trimmed.indexOf('/')
+  if (/\s/.test(apiVersion)) return null
+  const slash = apiVersion.indexOf('/')
   if (slash === -1) return ''
-  if (slash === 0 || slash === trimmed.length - 1 || trimmed.indexOf('/', slash + 1) !== -1) return null
-  return apiVersionToGroup(trimmed)
+  if (slash === 0 || slash === apiVersion.length - 1 || apiVersion.indexOf('/', slash + 1) !== -1) return null
+  return apiVersionToGroup(apiVersion)
 }
 
-function parseReflectorSecretSource(raw: unknown, secretNamespace: string, secretName: string) {
-  const value = asString(raw)
-  const slash = value.indexOf('/')
-  if (slash <= 0 || value.indexOf('/', slash + 1) !== -1) return null
-  const ns = value.slice(0, slash)
-  const name = value.slice(slash + 1)
+function parseReflectorMirror(raw: unknown, secretNamespace: string, secretName: string) {
+  if (typeof raw !== 'string') return null
+  const slash = raw.indexOf('/')
+  if (slash <= 0 || raw.indexOf('/', slash + 1) !== -1) return null
+  const ns = raw.slice(0, slash)
+  const name = raw.slice(slash + 1)
   if (!validateRFC1123Label(ns).valid || !validateRFC1123Subdomain(name).valid) return null
   if (ns === secretNamespace && name === secretName) return null
   return { namespace: ns, name }
@@ -73,76 +40,49 @@ function parseReflectorSecretSource(raw: unknown, secretNamespace: string, secre
 
 /**
  * Derive a Secret's producing source from its own metadata only.
- * Precedence: ownerReferences (controller or sole ref) → Reflector mirror →
- * cert-manager Certificate → ServiceAccount token → Helm release storage.
+ * Precedence: unique controller ownerReference → Reflector mirror → cert-manager Certificate.
+ * Non-controller ownerReferences (e.g. Secrets Store CSI driver GC links to workloads) are excluded.
  */
 export function getSecretSource(secret: any): SecretSource | null {
   const meta = secret?.metadata
   if (!meta || typeof meta !== 'object') return null
 
-  const secretNamespace = asString(meta.namespace)
-  const secretName = asString(meta.name)
+  const secretNamespace = typeof meta.namespace === 'string' ? meta.namespace : ''
+  const secretName = typeof meta.name === 'string' ? meta.name : ''
   const rawOwners: any[] = Array.isArray(meta.ownerReferences) ? meta.ownerReferences : []
-  const validOwners = rawOwners.filter((ref: any) => ref && asString(ref.kind) && asString(ref.name))
+  const controllers = rawOwners.filter(
+    (ref: any) => ref?.controller === true && typeof ref.kind === 'string' && ref.kind.trim() && typeof ref.name === 'string' && ref.name.trim(),
+  )
 
-  if (validOwners.length > 0) {
-    const controllers = validOwners.filter((ref: any) => ref.controller === true)
-    if (controllers.length === 1 || (controllers.length === 0 && validOwners.length === 1)) {
-      const primary = controllers.length === 1 ? controllers[0] : validOwners[0]
-      const kind = asString(primary.kind)
-      const name = asString(primary.name)
-      const others = validOwners.filter((ref: any) => ref !== primary)
-      const parsedGroup = parseOwnerApiVersionGroup(primary.apiVersion)
-      const group = parsedGroup === undefined
-        ? (isBuiltinCoreKind(kind) ? '' : undefined)
-        : (parsedGroup === null ? undefined : parsedGroup)
-      const isEvent = kind === 'Event' && (group === '' || group === 'events.k8s.io')
-      return namedSource(kind, name, {
-        group,
-        extraCount: others.length || undefined,
-        allOwners: others.length > 0 ? [primary, ...others].map((r: any) => `${asString(r.kind)}/${asString(r.name)}`) : undefined,
-        navigable: group !== undefined && !isEvent,
-      })
-    }
-    const label = `${validOwners.length} owners`
-    return {
-      kind: '',
-      name: '',
-      label,
-      displayText: label,
-      allOwners: validOwners.map((r: any) => `${asString(r.kind)}/${asString(r.name)}`),
-      navigable: false,
-    }
+  if (controllers.length > 1) return null
+  if (controllers.length === 1) {
+    const ref = controllers[0]
+    const kind = ref.kind.trim()
+    const name = ref.name.trim()
+    const parsedGroup = parseOwnerApiVersionGroup(ref.apiVersion)
+    const group = parsedGroup === undefined
+      ? (isBuiltinCoreKind(kind) ? '' : undefined)
+      : (parsedGroup === null ? undefined : parsedGroup)
+    const isEvent = kind === 'Event' && (group === '' || group === 'events.k8s.io')
+    return { kind, name, group, label: name, displayText: `${kind}/${name}`, navigable: group !== undefined && !isEvent }
   }
 
   const annotations = meta.annotations && typeof meta.annotations === 'object' ? meta.annotations : {}
   const labels = meta.labels && typeof meta.labels === 'object' ? meta.labels : {}
 
-  // Reflector mirrors copy source annotations (including cert-manager.io/certificate-name),
+  // Reflector copies source annotations (including cert-manager.io/certificate-name),
   // so an explicit mirror declaration must win over inherited certificate metadata.
-  const reflected = parseReflectorSecretSource(annotations[REFLECTOR_REFLECTS_ANNO], secretNamespace, secretName)
+  const reflected = parseReflectorMirror(annotations[REFLECTOR_REFLECTS_ANNO], secretNamespace, secretName)
   if (reflected) {
     const label = reflected.namespace !== secretNamespace ? `${reflected.namespace}/${reflected.name}` : reflected.name
-    return namedSource('Secret', reflected.name, { group: '', label, explicitNamespace: reflected.namespace, navigable: true })
+    return { kind: 'Secret', name: reflected.name, group: '', namespace: reflected.namespace, label, displayText: `Secret/${label}`, navigable: true }
   }
 
-  const certName = asString(annotations[CERT_MANAGER_CERT_KEY]) || asString(labels[CERT_MANAGER_CERT_KEY])
-  if (certName && validateRFC1123Subdomain(certName).valid) {
-    return namedSource('Certificate', certName, { group: 'cert-manager.io', navigable: true })
-  }
-
-  if (secret?.type === SA_TOKEN_TYPE) {
-    const saName = asString(annotations[SA_NAME_ANNO])
-    if (saName && validateRFC1123Subdomain(saName).valid) {
-      return namedSource('ServiceAccount', saName, { group: '', navigable: true })
-    }
-  }
-
-  if (secret?.type === HELM_RELEASE_TYPE && asString(labels.owner) === 'helm') {
-    const releaseName = asString(labels.name)
-    return releaseName
-      ? namedSource('Helm', releaseName, { navigable: false })
-      : { kind: 'Helm', name: '', label: 'Helm', displayText: 'Helm', navigable: false }
+  const rawCert = typeof annotations[CERT_MANAGER_CERT_KEY] === 'string' && annotations[CERT_MANAGER_CERT_KEY]
+    ? annotations[CERT_MANAGER_CERT_KEY]
+    : typeof labels[CERT_MANAGER_CERT_KEY] === 'string' ? labels[CERT_MANAGER_CERT_KEY] : ''
+  if (rawCert && validateRFC1123Subdomain(rawCert).valid) {
+    return { kind: 'Certificate', name: rawCert, group: 'cert-manager.io', label: rawCert, displayText: `Certificate/${rawCert}`, navigable: true }
   }
 
   return null
@@ -183,9 +123,8 @@ export function resolveSecretSourceTarget(
   const match = index?.loaded
     ? index.byGroupKind.get(`${source.group}/${source.kind}`)
     : CORE_RESOURCES.find(r => r.group === source.group && r.kind === source.kind)
-  if (!match) return null
-  if (match.verbs && match.verbs.length > 0 && !match.verbs.includes('get')) return null
-  const namespace = match.namespaced ? (source.explicitNamespace ?? secretNamespace) : ''
+  if (!match || !match.verbs?.includes('get')) return null
+  const namespace = match.namespaced ? (source.namespace ?? secretNamespace) : ''
   if (match.namespaced && !namespace) return null
   return { kind: match.name, group: match.group, namespace, name: source.name }
 }

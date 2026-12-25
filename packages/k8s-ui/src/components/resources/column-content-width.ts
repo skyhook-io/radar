@@ -272,7 +272,7 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'mutatingadmissionpolicybindings:policyName': text(r => r.spec?.policyName),
   'persistentvolumeclaims:volume': text(r => r.spec?.volumeName),
   'volumeattachments:volume': text(r => getVolumeAttachmentColumnValue(r, 'volume')),
-  'secrets:source': text(getSecretSourceDisplayText),
+  'secrets:secretSource': text(getSecretSourceDisplayText),
   'ingresses:hosts': text(getIngressHosts),
   'ingresses:rules': text(getIngressRules),
   'hpas:target': text(getHPATarget),
