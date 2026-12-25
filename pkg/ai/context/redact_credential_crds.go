@@ -31,6 +31,21 @@ func redactCredentialCRDs(obj map[string]any) {
 	switch resourceid.GroupFromAPIVersion(apiVersion) {
 	case sveltos.ConfigGroup:
 		switch kind {
+		case "ClusterReport":
+			status, _ := obj["status"].(map[string]any)
+			for _, field := range []string{"releaseReports", "resourceReports", "kustomizeResourceReports", "helmResourceReports"} {
+				rows, _ := status[field].([]any)
+				for _, row := range rows {
+					entry, _ := row.(map[string]any)
+					resource, _ := entry["resource"].(map[string]any)
+					group, _ := resource["group"].(string)
+					if entry["action"] == "Update Values" || (resource["kind"] == "Secret" && group == "") {
+						delete(entry, "message")
+					}
+				}
+			}
+			dropAppliedCopies(obj)
+			return
 		case "ClusterSummary":
 			spec, _ = spec["clusterProfileSpec"].(map[string]any)
 		case "ClusterProfile", "Profile":

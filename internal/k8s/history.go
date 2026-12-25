@@ -90,6 +90,7 @@ var diffFunctions = map[string]kindDiffRegistration{
 	"ClusterProfile":                 {group: sveltos.ConfigGroup, diff: diffSveltos, backstopRoot: "spec"},
 	"Profile":                        {group: sveltos.ConfigGroup, diff: diffSveltos, backstopRoot: "spec"},
 	"ClusterSummary":                 {group: sveltos.ConfigGroup, diff: diffSveltos, requestRoots: []string{"spec"}},
+	"ClusterReport":                  {group: sveltos.ConfigGroup, diff: diffSveltosReport},
 	"SveltosCluster":                 {group: sveltos.ClusterGroup, diff: diffSveltos, backstopRoot: "spec"},
 	"Application":                    {group: "argoproj.io", diff: diffApplication, backstopRoot: "spec", requestRoots: []string{"operation"}},
 	"Kustomization":                  {group: "kustomize.toolkit.fluxcd.io", diff: diffKustomization},

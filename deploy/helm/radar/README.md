@@ -701,7 +701,7 @@ refuses to render.
 | `disableExec` | Turn off pod exec through Radar for everyone on this cluster. See [Turning exec off](#turning-exec-off) | `false` |
 | `disableHelmWrite` | Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster (`--disable-helm-write`). Refuses to render with `rbac.helm: true` | `false` |
 | `disableSelfUpgrade` | Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows (`--disable-self-upgrade`). Radar Cloud offers no one-click upgrade; upgrade with Helm. Refuses to render with `rbac.selfUpgrade: true` | `false` |
-| `rbac.secretAccess` | `none` and `manual` remove every Secret read this chart gives Radar's ServiceAccount and `radar:system`, and the reads that share it on objects that can hold credentials inline (VictoriaMetrics, MetalLB BGPPeers, kagent, External Secrets generators, Logging operator outputs and ClickHouse), and the `rbac.traffic` rule. With `none` Radar never reads Secrets, and signed-in people's Secrets list and Secret pages are read from Kubernetes as them on each request; with `manual` it reads them wherever you grant its ServiceAccount access yourself, for example only in its own and cert-manager's namespaces. See [Hardening Radar's permissions](../../../docs/security-hardening.md#choosing-who-grants-radars-secret-access) | `auto` |
+| `rbac.secretAccess` | `none` and `manual` remove every Secret read this chart gives Radar's ServiceAccount and `radar:system`, and the reads that share it on objects that can hold credentials inline (VictoriaMetrics, MetalLB BGPPeers, kagent, External Secrets generators, Logging operator outputs, ClickHouse and Sveltos ClusterReports), and the `rbac.traffic` rule. With `none` Radar never reads Secrets, and signed-in people's Secrets list and Secret pages are read from Kubernetes as them on each request; with `manual` it reads them wherever you grant its ServiceAccount access yourself, for example only in its own and cert-manager's namespaces. See [Hardening Radar's permissions](../../../docs/security-hardening.md#choosing-who-grants-radars-secret-access) | `auto` |
 | `rbacOnly` | Install only Radar's RBAC: its ServiceAccount, ClusterRoles and bindings, and the Radar Cloud bindings for people, alerts and AI. No Radar pod, Service or Secret. See [Radar reading another cluster](#radar-reading-another-cluster). Requires `rbac.create: true` | `false` |
 | `rbac.create` | `false` renders no Role, ClusterRole or binding, for Radar or for people; you supply them (see Hardening Radar's permissions in the docs). Requires `cloud.defaultRbac.create: false` and `rbac.selfUpgrade: false` | `true` |
 | `mcp.execTools` | Opt in to `exec_pod` (`--mcp-exec-tools`); requires pods/exec. With auth off, every reachable client shares Radar’s ServiceAccount permissions. Ignored with `--disable-exec` or `--mcp-read-only` | `false` |
@@ -1073,7 +1073,7 @@ Some custom resources can hold a password, token or key in their own spec, so ch
 | `sveltos` | `clusterreports`, `clusterconfigurations` (`config.projectsveltos.io`), `configurationbundles`, `healthcheckreports`, `eventreports` (`lib.projectsveltos.io`) | `clusterprofiles`, `profiles`, `clustersummaries` (config), `sveltosclusters`, `sets`, `clustersets` (lib) |
 | `trivy` | `exposedsecretreports` (`aquasecurity.github.io`) | Every other Trivy report |
 
-Sveltos `clusterconfigurations` need the same protection because they list other teams’ deployments. Radar’s default role omits all five Sveltos kinds in the middle column.
+Sveltos `clusterconfigurations` need the same protection because they list other teams’ deployments. Of those five kinds, the chart grants the collector only ClusterReports, and only with the Secrets grant.
 
 In these API groups `edit` covers only the kinds in the last column, not every kind in the group: Kubernetes RBAC can't allow a whole group and leave one kind out. A kind in neither column, such as a MetalLB `Community`, can't be changed through Radar in constrained mode unless you add it with `extraRules`, which apply in every namespace. Their subresources, such as `/status`, are left out too. `clustergenerators` is cluster-scoped, so a grant in a namespace doesn't reach it. The other API groups of these collections, such as `external-secrets.io`, are covered by `edit` as a whole.
 
@@ -1459,7 +1459,7 @@ retain their finite grants.
 | `sealedSecrets` | `bitnami.com` |
 | `secretsStoreCsi` | `secrets-store.csi.x-k8s.io` (`secretproviderclasses`, `secretproviderclasspodstatuses` only) |
 | `strimzi` | `strimzi.io`, `kafka.strimzi.io`, `core.strimzi.io` (`strimzipodsets` only) |
-| `sveltos` | `config.projectsveltos.io` (ClusterProfile, Profile, ClusterSummary), `lib.projectsveltos.io` (SveltosCluster, Set, ClusterSet). Read-only, on by default. |
+| `sveltos` | `config.projectsveltos.io` (ClusterProfile, Profile, ClusterSummary, plus ClusterReport when Secrets are granted), `lib.projectsveltos.io` (SveltosCluster, Set, ClusterSet). Read-only, on by default. |
 | `systemUpgrade` | `upgrade.cattle.io` (`plans` only); **off by default**, because Plan env can carry values. Enable `rbac.crdGroups.systemUpgrade=true` on Rancher/k3s/RKE2 for the Plan drawer and per-node upgrade progress. |
 | `tekton` | `tekton.dev` |
 | `traefik` | `traefik.io`, `traefik.containo.us` |
@@ -1506,7 +1506,7 @@ field, and ClickHouse takes plaintext user passwords. With authentication on,
 a signed-in person reads these kinds only where their own RBAC allows that
 kind, as with Secrets.
 
-**Sveltos ClusterReports** (`config.projectsveltos.io`) can include Secret diffs.
+**Sveltos ClusterReports** (`config.projectsveltos.io`) can include Secret diffs. The ServiceAccount can read them with the Secrets grant when `rbac.crdGroups.sveltos` is enabled. Signed-in users need their own access to ClusterReports.
 **ConfigurationBundles, HealthCheckReports and EventReports** (`lib.projectsveltos.io`)
 can include rendered manifests or collected objects with Secret data.
 `rbac.secretAccess=none` rejects both groups in `additionalCrdGroups` and rules

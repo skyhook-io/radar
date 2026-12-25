@@ -128,6 +128,11 @@ rules:
     resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.sveltos }}
+  - apiGroups: ["config.projectsveltos.io"]
+    resources: ["clusterreports"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- end }}
 
   # Workload resources (read-only)

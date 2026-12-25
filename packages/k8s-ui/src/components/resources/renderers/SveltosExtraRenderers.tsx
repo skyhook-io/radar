@@ -3,6 +3,7 @@ import { LabelSelectorDisplay, Property, PropertyList, ResourceLink, Section } f
 import type { ResourceRef } from '../../../types/core'
 import { apiVersionToGroup } from '../../../utils/navigation'
 import { SVELTOS_CLUSTER_GROUP } from '../../gitops/sveltos-display'
+import { reportName, SVELTOS_CONFIG_GROUP } from '../resource-utils-sveltos'
 import { Badge } from '../../ui/Badge'
 
 export function SveltosClusterSetRenderer({ data, onNavigate }: { data: any; onNavigate?: (ref: ResourceRef) => void }) {
@@ -23,7 +24,19 @@ export function SveltosClusterSetRenderer({ data, onNavigate }: { data: any; onN
   </>
 }
 
-export function ClusterList({ title, refs, namespace, onNavigate, missing = 'Not reported' }: {
+export function ReportLink({ owner, type, namespace, cluster, onNavigate }: {
+  owner: { kind: string; name: string }
+  type: string
+  namespace: string
+  cluster: string
+  onNavigate?: (ref: ResourceRef) => void
+}) {
+  return <ResourceLink kind="ClusterReport" group={SVELTOS_CONFIG_GROUP} namespace={namespace}
+    name={reportName(owner, type, cluster)} label="View dry run" onNavigate={onNavigate} />
+}
+
+export function ClusterList({ profile, title, refs, namespace, onNavigate, missing = 'Not reported' }: {
+  profile?: any
   title: string
   refs?: { namespace?: string; kind?: string; name: string; apiVersion?: string }[]
   namespace?: string
@@ -39,6 +52,8 @@ export function ClusterList({ title, refs, namespace, onNavigate, missing = 'Not
         return <li key={i} className="flex flex-wrap items-center gap-2">
           <Badge kind={kind}>{kind}</Badge>
           <ResourceLink kind={kind} group={group} name={ref.name} namespace={ns} label={[ns, ref.name].filter(Boolean).join('/')} onNavigate={onNavigate} />
+          {profile && ns && <ReportLink owner={{ kind: profile.kind, name: profile.metadata.name }} type={kind === 'Cluster' ? 'Capi' : 'Sveltos'}
+            namespace={ns} cluster={ref.name} onNavigate={onNavigate} />}
         </li>
       })}
     </ul>}

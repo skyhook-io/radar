@@ -43,6 +43,7 @@ import {
   getNodePoolStatus,
 } from './resource-utils-karpenter'
 import { getClusterQueueCohort, getKueueWorkloadAdmittedBy, getLocalQueueClusterQueue } from './resource-utils-kueue'
+import { dryRun } from './resource-utils-sveltos'
 import { getBackupExpiry } from './resource-utils-velero'
 import { getVolumeAttachmentColumnValue } from './resource-utils-volumeattachment'
 import { getSecretSourceDisplayText } from './resource-utils-secret-source'
@@ -298,8 +299,11 @@ const CURATED_CELL_WIDTHS: Record<string, CellWidth> = {
   'sveltosprofiles:sveltosClusters': text(r => getCellFilterValue(r, 'sveltosClusters', 'sveltosprofiles')),
   'sveltosprofiles:sveltosReconciliation': text(r => getCellFilterValue(r, 'sveltosReconciliation', 'sveltosprofiles')),
   'sveltosclustersummaries:sveltosProfile': text(r => getCellFilterValue(r, 'sveltosProfile', 'sveltosclustersummaries')),
+  'sveltosclusterreports:sveltosProfile': text(r => getCellFilterValue(r, 'sveltosProfile', 'sveltosclusterreports')),
   'sveltosclustersummaries:sveltosCluster': text(r => getCellFilterValue(r, 'sveltosCluster', 'sveltosclustersummaries')),
+  'sveltosclusterreports:sveltosCluster': text(r => getCellFilterValue(r, 'sveltosCluster', 'sveltosclusterreports')),
   'sveltosclustersummaries:sveltosFeatures': badge(r => getCellFilterValue(r, 'sveltosFeatures', 'sveltosclustersummaries')),
+  'sveltosclusterreports:sveltosResult': badge(r => dryRun(r).compact),
   'services:type': badge(r => getServiceStatus(r).text),
   // An audit finding replaces the badge with "No endpoints", as the cell does.
   'services:endpoints': (r, measure, limit, ctx) => {

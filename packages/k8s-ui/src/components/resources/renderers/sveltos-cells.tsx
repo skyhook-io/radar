@@ -1,8 +1,12 @@
 import { Badge } from '../../ui/Badge'
 import { TruncatedText } from '../../ui/TruncatedText'
-import { getSveltosColumnValue } from '../resource-utils-sveltos'
+import { dryRun, getSveltosColumnValue } from '../resource-utils-sveltos'
 
 export function SveltosCell({ resource, column }: { resource: any; column: string }) {
+  if (column === 'sveltosResult') {
+    const { result, severity, compact } = dryRun(resource)
+    return <Badge severity={severity}><TruncatedText text={compact} tooltip={compact !== result ? result : undefined} /></Badge>
+  }
   const value = getSveltosColumnValue(resource, column) ?? '-'
   if (column === 'sveltosFeatures' && value !== '-') {
     const severity = value.includes(': Failed') ? 'error'
