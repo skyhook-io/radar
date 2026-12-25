@@ -649,7 +649,9 @@ it("ignores legacy unscoped keys and keeps read-only mode from restoring or dele
   expect(editorValue()).toBeNull();
   expect(text()).not.toContain("Restored an unsaved draft");
 
-  // Read-only mount neither restores nor deletes an existing scoped draft.
+  // Fresh read-only mount neither restores nor deletes an existing scoped draft.
+  act(() => root.unmount());
+  root = createRoot(host);
   const scopedKey = yamlDraftKey(scope, target, obj)!;
   sessionStorage.setItem(scopedKey, "apiVersion: v1\nkind: ConfigMap\n# keep me\n");
   act(() =>

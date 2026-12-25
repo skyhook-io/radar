@@ -129,7 +129,16 @@ describe('WorkloadView YAML draft cluster scoping', () => {
     await renderWorkload(false)
     expect(editorValue()).toBeNull()
 
-    // Back on cluster A before connection context is known -> stays clean without dropping the draft.
+    // Back on cluster A in drawer mode -> restores the same scoped draft with the notice.
+    setApiBase('/c/cluster-a/api')
+    client.setQueryData(['resource', 'configmaps', 'pr-yaml-draft', 'app-settings', ''], {
+      resource: makeConfigMap('uid-hub-a', 'a'),
+    })
+    await renderWorkload(false)
+    expect(editorValue()).toContain('edited-hub-a')
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Restored an unsaved draft')
+
+    // Fresh mount on cluster A before connection context is known -> stays clean without dropping the draft.
     await act(async () => root.unmount())
     root = createRoot(host)
     setApiBase('/c/cluster-a/api')

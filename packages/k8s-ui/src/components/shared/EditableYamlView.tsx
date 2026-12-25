@@ -147,7 +147,7 @@ function isCoreSecret(data: { apiVersion?: string; kind?: string } | null | unde
   return data?.kind === 'Secret' && data?.apiVersion === 'v1'
 }
 
-function draftParts(
+function yamlDraftIdentity(
   draftScope: string | undefined,
   resource: Pick<SelectedResource, 'kind' | 'group' | 'namespace' | 'name'>,
   data: { apiVersion?: string; kind?: string; metadata?: { namespace?: string; name?: string; uid?: string } } | null | undefined,
@@ -157,7 +157,11 @@ function draftParts(
   const namespace = data?.metadata?.namespace ?? resource.namespace ?? ''
   const name = data?.metadata?.name ?? resource.name
   const uid = typeof data?.metadata?.uid === 'string' ? data.metadata.uid : ''
-  return [draftScope ?? '', group, kind, namespace, name, uid] as const
+  const parts = [draftScope ?? '', group, kind, namespace, name, uid] as const
+  const draftKey = draftScope && uid && !isCoreSecret(data)
+    ? DRAFT_KEY_PREFIX + JSON.stringify(parts)
+    : null
+  return { draftKey, editorKey: draftKey ?? parts.join('\0') }
 }
 
 export function yamlDraftKey(
@@ -165,9 +169,7 @@ export function yamlDraftKey(
   resource: Pick<SelectedResource, 'kind' | 'group' | 'namespace' | 'name'>,
   data: { apiVersion?: string; kind?: string; metadata?: { namespace?: string; name?: string; uid?: string } } | null | undefined,
 ): string | null {
-  const parts = draftParts(draftScope, resource, data)
-  if (!parts[0] || !parts[5] || isCoreSecret(data)) return null
-  return DRAFT_KEY_PREFIX + JSON.stringify(parts)
+  return yamlDraftIdentity(draftScope, resource, data).draftKey
 }
 
 export interface EditableYamlViewProps {
@@ -222,11 +224,8 @@ export function EditableYamlView(props: EditableYamlViewProps) {
   if (props.secretValuesWithheld || hasMaskedSecretData(props.data)) {
     return <SecretYaml key={props.secretValuesWithheld ? "withheld" : secretRevisionKey(props.data)} {...props} />
   }
-  const parts = draftParts(props.draftScope, props.resource, props.data)
-  const draftKey = parts[0] && parts[5] && !isCoreSecret(props.data)
-    ? DRAFT_KEY_PREFIX + JSON.stringify(parts)
-    : null
-  return <YamlView key={draftKey ?? parts.join('\0')} {...props} draftKey={draftKey} />
+  const { draftKey, editorKey } = yamlDraftIdentity(props.draftScope, props.resource, props.data)
+  return <YamlView key={editorKey} {...props} draftKey={draftKey} />
 }
 
 function SecretYaml(props: EditableYamlViewProps) {
