@@ -267,13 +267,7 @@ import { GCPManagedControlPlaneCell, GCPManagedMachinePoolCell, GCPMachineCell, 
 import { AzureManagedControlPlaneCell, AzureManagedMachinePoolCell, AzureMachineCell, AzureMachineTemplateCell, AzureManagedClusterCell } from './renderers/azure-capi-cells'
 import { CalicoInfraCell, CalicoPolicyCell } from './renderers/calico-cells'
 import { isCalicoPolicyResource, isCoreNetworkPolicyKind } from './resource-utils-calico'
-import {
-  buildAPIResourceIndex,
-  getSecretSource,
-  getSecretSourceDisplayText,
-  resolveSecretSourceTarget,
-  type SecretSourceAPIResourceIndex,
-} from './resource-utils-secret-source'
+import { getSecretSource, getSecretSourceDisplayText } from './resource-utils-secret-source'
 import { useRegisterShortcut, useRegisterShortcuts, type KeyboardShortcut } from '../../hooks/useKeyboardShortcuts'
 import { ResourcesSidebar } from './ResourcesSidebar'
 import type { SelectedKindInfo, SidebarCategoryWorkspace, SidebarDisplayState } from './ResourcesSidebar'
@@ -3932,8 +3926,6 @@ const MetricsContext = React.createContext<MetricsLookup>({ pods: new Map(), nod
 interface ResourcesViewData {
   onNavigate?: (path: string, options?: { replace?: boolean }) => void
   onResourceClick?: (resource: SelectedResource | null) => void
-  apiResourceIndex?: SecretSourceAPIResourceIndex
-  isMultiCluster?: boolean
   certExpiry?: Record<string, { expired?: boolean; daysLeft: number }>
   certExpiryError?: boolean
   // Provider type per SecretStore, keyed 'ns/name' and 'name' for the
@@ -7261,17 +7253,9 @@ export function ResourcesView({
     return labelSelector.split(',').filter(Boolean)
   }, [labelSelector])
 
-  const apiResourceIndex = useMemo(
-    () => viewingCoreSecrets ? buildAPIResourceIndex(apiResourcesProp) : undefined,
-    [viewingCoreSecrets, apiResourcesProp],
-  )
-  const isMultiCluster = Boolean(resolveRowCluster)
-
   const resourcesViewDataContextValue = useMemo<ResourcesViewData>(() => ({
     onNavigate,
-    onResourceClick: compareMode ? undefined : onResourceClick,
-    apiResourceIndex,
-    isMultiCluster,
+    onResourceClick: compareMode || resolveRowCluster ? undefined : onResourceClick,
     certExpiry,
     certExpiryError,
     auditBadges,
@@ -7279,7 +7263,7 @@ export function ResourcesView({
     operationalIssuesIncomplete,
     onOpenLogs,
     onOpenWorkloadLogs,
-  }), [onNavigate, compareMode, onResourceClick, apiResourceIndex, isMultiCluster, certExpiry, certExpiryError, auditBadges, operationalIssues, operationalIssuesIncomplete, onOpenLogs, onOpenWorkloadLogs])
+  }), [onNavigate, compareMode, resolveRowCluster, onResourceClick, certExpiry, certExpiryError, auditBadges, operationalIssues, operationalIssuesIncomplete, onOpenLogs, onOpenWorkloadLogs])
 
   const renderSidebar = (className?: string, inDrawer = false) => (
     <ResourcesSidebar
@@ -10113,7 +10097,7 @@ function ConfigMapCell({ resource, column }: { resource: any; column: string }) 
 }
 
 function SecretCell({ resource, column }: { resource: any; column: string }) {
-  const { certExpiry, certExpiryError, onResourceClick, apiResourceIndex, isMultiCluster } = useContext(ResourcesViewDataContext)
+  const { certExpiry, certExpiryError, onResourceClick } = useContext(ResourcesViewDataContext)
   switch (column) {
     case 'type': {
       const { type, color } = getSecretType(resource)
@@ -10128,16 +10112,7 @@ function SecretCell({ resource, column }: { resource: any; column: string }) {
       if (!source) {
         return <span className="text-sm text-theme-text-tertiary">-</span>
       }
-      const ns = resource.metadata?.namespace || ''
-      const target = !isMultiCluster && onResourceClick
-        ? resolveSecretSourceTarget(source, ns, apiResourceIndex)
-        : null
-      let tooltip: string | undefined
-      if (target && source.group !== undefined && apiResourceIndex?.collidingKinds.has(source.kind)) {
-        tooltip = `${source.kind} (${source.group || 'core'})/${source.label}`
-      } else if (source.navigable && apiResourceIndex?.loaded && !target && !isMultiCluster && onResourceClick) {
-        tooltip = `${source.displayText} — not available to open in this cluster`
-      }
+      const target = source.target
       if (target && onResourceClick) {
         return (
           <button
@@ -10150,7 +10125,7 @@ function SecretCell({ resource, column }: { resource: any; column: string }) {
             aria-label={`Open ${source.kind} ${source.label}`}
             className="inline-flex min-w-0 max-w-full text-left group/src-link focus-visible:outline-none focus-visible:underline"
           >
-            <TruncatedText text={source.displayText} tooltip={tooltip} className="text-sm text-accent-text">
+            <TruncatedText text={source.displayText} className="text-sm text-accent-text">
               <span className="text-theme-text-tertiary group-hover/src-link:text-accent-text">{source.kind}/</span>
               <span className="text-accent-text group-hover/src-link:underline">{source.label}</span>
             </TruncatedText>
@@ -10158,7 +10133,7 @@ function SecretCell({ resource, column }: { resource: any; column: string }) {
         )
       }
       return (
-        <TruncatedText text={source.displayText} tooltip={tooltip} className="text-sm text-theme-text-secondary" />
+        <TruncatedText text={source.displayText} className="text-sm text-theme-text-secondary" />
       )
     }
     case 'keys': {

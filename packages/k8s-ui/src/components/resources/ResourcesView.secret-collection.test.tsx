@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ResourcesView, isColumnSortable } from './ResourcesView'
 import { KeyboardShortcutProvider } from '../../hooks/useKeyboardShortcuts'
 import type { APIResource, Capabilities, SelectedResource } from '../../types'
+import { initNavigationMap, resetNavigationMap } from '../../utils/navigation'
 import {
   SECRETS_LIVE_READ_NOTE,
   SECRETS_MANUAL_NO_ACCESS_TITLE,
@@ -31,6 +32,7 @@ afterEach(() => {
   host?.remove()
   root = undefined
   host = undefined
+  resetNavigationMap()
   vi.restoreAllMocks()
   localStorage.clear()
   window.history.replaceState({}, '', '/')
@@ -232,7 +234,6 @@ describe('Secrets list Source column', () => {
     { group: 'cert-manager.io', version: 'v1', kind: 'Certificate', name: 'certificates', namespaced: true, isCrd: true, verbs: ['get', 'list'] },
     { group: 'cert-manager.io', version: 'v1', kind: 'ClusterIssuer', name: 'clusterissuers', namespaced: false, isCrd: true, verbs: ['get', 'list'] },
     { group: 'networking.internal.knative.dev', version: 'v1alpha1', kind: 'Certificate', name: 'certificates', namespaced: true, isCrd: true, verbs: ['get', 'list'] },
-    { group: 'custom.example.io', version: 'v1', kind: 'ListOnlySecret', name: 'listonlysecrets', namespaced: true, isCrd: true, verbs: ['list'] },
   ]
 
   // Mirrors real /api/resources/secrets wire rows: typed informers omit apiVersion and kind.
@@ -249,6 +250,7 @@ describe('Secrets list Source column', () => {
     width?: number
     resolveRowCluster?: (r: any) => { id: string; name: string } | undefined
   }) {
+    initNavigationMap(apiResources)
     let room = options.width ?? 1400
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => room)
     window.history.replaceState({}, '', '/resources/secrets')
@@ -390,10 +392,10 @@ describe('Secrets list Source column', () => {
     expect(navigated.at(-1)).toContain('apiGroup=external-secrets.io')
   })
 
-  it('renders plain text for unopenable kinds, multi-cluster rows, and Compare mode', () => {
+  it('renders plain text for incomplete owner references, multi-cluster rows, and Compare mode', () => {
     const rows = [
-      row('a-missing-crd', {}, { ownerReferences: [{ apiVersion: 'removed.example.io/v1', kind: 'GoneKind', name: 'old', controller: true, uid: 'u1' }] }),
-      row('b-no-get-verb', {}, { ownerReferences: [{ apiVersion: 'custom.example.io/v1', kind: 'ListOnlySecret', name: 'no-get', controller: true, uid: 'u2' }] }),
+      row('a-incomplete-owner', {}, { ownerReferences: [{ kind: 'ExternalSecret', name: 'old', controller: true, uid: 'u1' }] }),
+      row('b-event-owner', {}, { ownerReferences: [{ apiVersion: 'v1', kind: 'Event', name: 'ev-1', controller: true, uid: 'u2' }] }),
       row('c-eso', {}, { ownerReferences: [{ apiVersion: 'external-secrets.io/v1', kind: 'ExternalSecret', name: 'db', controller: true, uid: 'u3' }] }),
     ]
     const { clicked } = renderSecrets({ rows })
@@ -402,7 +404,7 @@ describe('Secrets list Source column', () => {
     expect(sourceCells()[2].querySelector('button')).not.toBeNull()
     // Clicking a non-clickable Source cell selects the Secret row as usual.
     act(() => { sourceCells()[0].click() })
-    expect(clicked).toEqual([{ kind: 'secrets', group: '', namespace: 'shop', name: 'a-missing-crd' }])
+    expect(clicked).toEqual([{ kind: 'secrets', group: '', namespace: 'shop', name: 'a-incomplete-owner' }])
 
     // In Compare mode, Source becomes plain text so clicking it picks the Secret instead of leaving Compare.
     const compareBtn = [...host!.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')].find(b => b.querySelector('svg.lucide-git-compare'))!
