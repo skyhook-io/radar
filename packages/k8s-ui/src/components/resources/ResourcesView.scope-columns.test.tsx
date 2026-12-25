@@ -445,4 +445,22 @@ it('flags a running container near its memory limit in the Pods list without dou
   // running-but-unready and native sidecar: flagged.
   expect(rowOf('unready-hot').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')?.textContent).toContain('warming')
   expect(rowOf('sidecar-hot').querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')?.textContent).toContain('istio-proxy')
+
+  // Same-row refresh transitions: 95% running -> 70% running -> 95% waiting.
+  const metricFor = (workerMi: number) => [{
+    namespace: 'app', name: 'hot-limit',
+    cpu: 10_000_000, cpuRequest: 0, cpuLimit: 0,
+    memory: (workerMi + 20) * Mi, memoryRequest: 0, memoryLimit: 1000 * Mi,
+    containers: [
+      { name: 'worker', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: workerMi * Mi, memoryRequest: 0, memoryLimit: 100 * Mi },
+      { name: 'idle', cpu: 5_000_000, cpuRequest: 0, cpuLimit: 0, memory: 20 * Mi, memoryRequest: 0, memoryLimit: 900 * Mi },
+    ],
+  }]
+  const warnInOnlyRow = () => host!.querySelector('tbody tr')!.querySelectorAll('td')[memIdx].querySelector('[data-testid="hot-memory-container"]')
+  render(['app'], [multiPod('hot-limit', [{ name: 'worker', running: true }, { name: 'idle', running: true }])], pods, { topPodMetrics: metricFor(95) })
+  expect(warnInOnlyRow()?.textContent).toContain('95%')
+  render(['app'], [multiPod('hot-limit', [{ name: 'worker', running: true }, { name: 'idle', running: true }])], pods, { topPodMetrics: metricFor(70) })
+  expect(warnInOnlyRow()).toBeNull()
+  render(['app'], [multiPod('hot-limit', [{ name: 'worker', waiting: true }, { name: 'idle', running: true }])], pods, { topPodMetrics: metricFor(95) })
+  expect(warnInOnlyRow()).toBeNull()
 })

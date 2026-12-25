@@ -9663,8 +9663,14 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
       if (!m) return <span className="text-sm text-theme-text-tertiary">-</span>
       const label = isCPU ? 'CPU' : 'Memory'
       const format = isCPU ? formatCPU : formatMemoryShort
-      const { list, podRequest, podLimit, mode, totalUsage, denom, markerPct, unlimitedCount, aggPct, hotMemory } = podUsage(resource, m, kind)
+      const { list, podRequest, podLimit, mode, totalUsage, denom, markerPct, unlimitedCount, aggPct } = podUsage(resource, m, kind)
       if (totalUsage === 0) return <span className="text-sm text-theme-text-tertiary">-</span>
+      const barAlreadyRed = mode === 'limit' && aggPct > UTILIZATION_DANGER_PERCENT
+      // Metrics history keeps a stopped container's last sample until the pod expires,
+      // so restrict the warning to currently running containers.
+      const hotMemory = !isCPU && m.containers?.length && !barAlreadyRed
+        ? getHotMemoryContainers(m.containers, new Set(getExecContainerNames(resource, { runningOnly: true })))
+        : []
 
       // Pod-vs-node context: how full the pod's node is (the risk signal) and
       // how much of it this pod takes. Only when node metrics are loaded.
@@ -10358,12 +10364,11 @@ function formatHotMemoryLabel(hotMemory: HotMemoryContainer[]): string | undefin
 // A pod's usage of one resource as its cell shows it (see podAggregate).
 function podUsage(resource: any, m: TopPodMetrics, kind: 'cpu' | 'memory') {
   const isCPU = kind === 'cpu'
-  const hasBreakdown = Boolean(m.containers && m.containers.length > 0)
   // Multi-container pods (and any pod with a pod-level budget) carry a
   // per-container breakdown; other single-container pods fall back to the
   // pod-level fields as one synthetic container so the logic is uniform.
-  const list: ContainerResourceMetrics[] = hasBreakdown
-    ? m.containers!
+  const list: ContainerResourceMetrics[] = (m.containers && m.containers.length > 0)
+    ? m.containers
     : [{
         name: resource.spec?.containers?.[0]?.name ?? resource.metadata?.name ?? '',
         cpu: m.cpu, cpuRequest: m.cpuRequest, cpuLimit: m.cpuLimit,
@@ -10376,23 +10381,17 @@ function podUsage(resource: any, m: TopPodMetrics, kind: 'cpu' | 'memory') {
   const podLimit = podLevel?.limits?.[kind] ? (isCPU ? m.cpuLimit : m.memoryLimit) : undefined
   const agg = podAggregate(list, kind, { request: podRequest, limit: podLimit })
   const aggPct = agg.denom > 0 ? (agg.totalUsage / agg.denom) * 100 : 0
-  const barAlreadyRed = agg.mode === 'limit' && aggPct > UTILIZATION_DANGER_PERCENT
-  // Metrics history keeps a stopped container's last sample until the pod expires,
-  // so restrict the warning to currently running containers.
-  const hotMemory = !isCPU && hasBreakdown && !barAlreadyRed
-    ? getHotMemoryContainers(m.containers, new Set(getExecContainerNames(resource, { runningOnly: true })))
-    : []
-  return { list, podRequest, podLimit, aggPct, hotMemory, ...agg }
+  return { list, podRequest, podLimit, aggPct, ...agg }
 }
 
 // The text a usage cell shows, for measuring its column (column-content-width).
 function podUsageLabel(resource: any, m: TopPodMetrics | undefined, kind: 'cpu' | 'memory'): UsageLabel | null {
   if (!m) return null
-  const { mode, totalUsage, denom, unlimitedCount } = podUsage(resource, m, kind)
+  const { mode, totalUsage, denom, unlimitedCount, aggPct } = podUsage(resource, m, kind)
   if (totalUsage === 0) return null
   const format = kind === 'cpu' ? formatCPU : formatMemoryShort
   if (mode === 'limit' || mode === 'request') {
-    return { used: format(totalUsage), total: format(denom), percent: `${Math.round(denom > 0 ? (totalUsage / denom) * 100 : 0)}%` }
+    return { used: format(totalUsage), total: format(denom), percent: `${Math.round(aggPct)}%` }
   }
   return { usage: format(totalUsage), tag: mode === 'partial' ? `${unlimitedCount} unbounded` : 'no limit' }
 }
