@@ -26,6 +26,7 @@ type CheckInput struct {
 	CronJobs                 []*batchv1.CronJob
 	Services                 []*corev1.Service
 	Ingresses                []*networkingv1.Ingress
+	NetworkPolicies          []*networkingv1.NetworkPolicy
 	HorizontalPodAutoscalers []*autoscalingv2.HorizontalPodAutoscaler
 	PodDisruptionBudgets     []*policyv1.PodDisruptionBudget
 	ConfigMaps               []*corev1.ConfigMap

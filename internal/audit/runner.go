@@ -164,6 +164,7 @@ func CollectTypedInput(cache *k8s.ResourceCache, namespaces []string) *bp.CheckI
 	input := collectWorkloadInput(cache, namespaces)
 	input.Services = ListNamespaced(cache.Services(), namespaces)
 	input.Ingresses = ListNamespaced(cache.Ingresses(), namespaces)
+	input.NetworkPolicies = ListNamespaced(cache.NetworkPolicies(), namespaces)
 	input.HorizontalPodAutoscalers = ListNamespaced(cache.HorizontalPodAutoscalers(), namespaces)
 	input.PodDisruptionBudgets = ListNamespaced(cache.PodDisruptionBudgets(), namespaces)
 	input.ConfigMaps = ListNamespaced(cache.ConfigMaps(), namespaces)

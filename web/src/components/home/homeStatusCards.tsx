@@ -880,7 +880,7 @@ function npNotCounted(np: DashboardNetworkPolicyCoverage) {
   return parts.length ? ` Not counted: ${parts.join('; ')}.` : ''
 }
 
-export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
+export function ChecksCard({ data, onNavigate, onOpenCheck }: { data: DashboardResponse; onNavigate: () => void; onOpenCheck?: (checkID: string) => void }) {
   const a = data.audit
   if (!a) return null
   const np = data.networkPolicyCoverage
@@ -889,7 +889,7 @@ export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNa
   // A standing backlog, not breakage: the frame stays neutral so red keeps meaning "broken now"; the figures carry the colour.
   const cats = Object.entries(a.categories).filter(([, c]) => c.danger + c.warning > 0).sort(([, x], [, y]) => y.danger - x.danger || y.warning - x.warning).slice(0, 3)
   return (
-    <HomeCard title="Best practices" art="checks" tone={verdict === 'All passing' ? 'ok' : 'quiet'} status={verdict} partial={a.missingInputs?.length ? `${a.missingInputs.join(', ')} not read` : undefined} onNavigate={onNavigate}>
+    <HomeCard title="Best practices" art="checks" tone={verdict === 'All passing' ? 'ok' : 'quiet'} status={verdict} partial={a.missingInputs?.length ? `${a.missingInputs.join(', ')} not read` : undefined} onNavigate={onNavigate} linkedBody={!!onOpenCheck}>
       {/* Orange for High, as the Checks page colours it; red is for Critical, which these checks don't raise. */}
       <SplitBar parts={[{ value: a.danger, tone: 'alert' }, { value: a.warning, tone: 'warn' }, { value: a.passing, tone: 'ok' }]} />
       <div className="mt-3 flex flex-wrap gap-x-6 gap-y-3">
@@ -907,18 +907,32 @@ export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNa
           </div>
         ))}
         {/* One line, not a card: coverage moves when someone writes policies, and only Kubernetes NetworkPolicy objects count. */}
-        {np && (np.totalWorkloads > 0 || !!np.ignoredNamespaceWorkloads || !!np.hostNetworkWorkloads) && (
-          <div className="flex justify-between gap-3 text-xs">
-            <span className="whitespace-nowrap text-theme-text-secondary">Network policy</span>
-            <Tooltip content={`${formatCount(np.coveredWorkloads)} of ${formatCount(np.totalWorkloads)} workloads are matched by an enforced network policy${np.coveredWorkloadsIfStaged !== undefined && np.coveredWorkloadsIfStaged !== np.coveredWorkloads ? `; ${formatCount(np.coveredWorkloadsIfStaged)} would be once the staged policy changes apply` : ''}.${npNotCounted(np)}`} wrapperClassName="min-w-0">
-              <span className="truncate tabular-nums text-theme-text-tertiary">
-                {np.totalWorkloads === 0 ? 'no workloads assessed' : `${formatCompactCount(np.coveredWorkloads, 1000)} of ${formatCompactCount(np.totalWorkloads, 1000)} covered`}
-                {/* Staged changes can take protection away; the projected figure stays visible when it differs. */}
-                {np.coveredWorkloadsIfStaged !== undefined && np.coveredWorkloadsIfStaged !== np.coveredWorkloads && ` · ${formatCompactCount(np.coveredWorkloadsIfStaged, 1000)} after staged`}
-              </span>
-            </Tooltip>
-          </div>
-        )}
+        {np && (np.totalWorkloads > 0 || !!np.ignoredNamespaceWorkloads || !!np.hostNetworkWorkloads) && (() => {
+          const row = (
+            <>
+              <span className="whitespace-nowrap text-theme-text-secondary">Network policy</span>
+              <Tooltip content={`${formatCount(np.coveredWorkloads)} of ${formatCount(np.totalWorkloads)} workloads are matched by an enforced network policy${np.coveredWorkloadsIfStaged !== undefined && np.coveredWorkloadsIfStaged !== np.coveredWorkloads ? `; ${formatCount(np.coveredWorkloadsIfStaged)} would be once the staged policy changes apply` : ''}.${npNotCounted(np)}`} wrapperClassName="min-w-0">
+                <span className="truncate tabular-nums text-theme-text-tertiary">
+                  {np.totalWorkloads === 0 ? 'no workloads assessed' : `${formatCompactCount(np.coveredWorkloads, 1000)} of ${formatCompactCount(np.totalWorkloads, 1000)} covered`}
+                  {/* Staged changes can take protection away; the projected figure stays visible when it differs. */}
+                  {np.coveredWorkloadsIfStaged !== undefined && np.coveredWorkloadsIfStaged !== np.coveredWorkloads && ` · ${formatCompactCount(np.coveredWorkloadsIfStaged, 1000)} after staged`}
+                </span>
+              </Tooltip>
+            </>
+          )
+          return onOpenCheck ? (
+            <button
+              type="button"
+              aria-label="Show workloads not selected by a NetworkPolicy"
+              onClick={() => onOpenCheck('networkPolicyMissing')}
+              className="-mx-1 flex w-[calc(100%+0.5rem)] justify-between gap-3 rounded-md px-1 py-0.5 text-left text-xs transition-colors hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              {row}
+            </button>
+          ) : (
+            <div className="flex justify-between gap-3 text-xs">{row}</div>
+          )
+        })()}
       </div>
     </HomeCard>
   )

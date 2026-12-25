@@ -40,6 +40,28 @@ describe('Best practices verdict', () => {
     expect(html).not.toContain('All passing')
   })
 
+  it('links the network policy line to the missing-policy check', () => {
+    const html = renderToStaticMarkup(
+      <ChecksCard
+        onNavigate={() => {}}
+        onOpenCheck={() => {}}
+        data={dashboard({
+          audit: { passing: 1, warning: 2, danger: 0, categories: {} },
+          networkPolicyCoverage: {
+            totalPolicies: 1,
+            coveredWorkloads: 2,
+            coveredWorkloadsIfStaged: 2,
+            totalWorkloads: 5,
+            ignoredNamespaceWorkloads: 4,
+            hostNetworkWorkloads: 2,
+          },
+        })}
+      />,
+    )
+    expect(html).toContain('aria-label="Show workloads not selected by a NetworkPolicy"')
+    expect(html).toContain('2 of 5 covered')
+  })
+
   it('gives no all-clear when some inputs were not read', () => {
     const html = renderToStaticMarkup(<ChecksCard onNavigate={() => {}} data={dashboard({ audit: { passing: 40, warning: 0, danger: 0, categories: {}, missingInputs: ['pods'] } })} />)
     expect(html).toContain('Partly checked')

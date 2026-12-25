@@ -43,6 +43,7 @@ var (
 	refDeprecatedAPI    = Reference{Label: "K8s: Deprecated API Migration Guide", URL: "https://kubernetes.io/docs/reference/using-api/deprecation-guide/"}
 	refService          = Reference{Label: "K8s: Service", URL: "https://kubernetes.io/docs/concepts/services-networking/service/"}
 	refIngress          = Reference{Label: "K8s: Ingress", URL: "https://kubernetes.io/docs/concepts/services-networking/ingress/"}
+	refNetworkPolicies  = Reference{Label: "K8s: Network Policies", URL: "https://kubernetes.io/docs/concepts/services-networking/network-policies/"}
 	refTraefikCRD       = Reference{Label: "Traefik: Kubernetes IngressRoute", URL: "https://doc.traefik.io/traefik/routing/providers/kubernetes-crd/"}
 	refFinalizers       = Reference{Label: "K8s: Finalizers", URL: "https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/"}
 	refCrossplane       = Reference{Label: "Crossplane: Managed Resources", URL: "https://docs.crossplane.io/latest/concepts/managed-resources/"}
@@ -181,6 +182,15 @@ var CheckRegistry = map[string]CheckMeta{
 		Remediation: "Set automountServiceAccountToken: false on the pod spec. Only enable for pods that need API access.",
 		Frameworks:  []string{FrameworkNSACISA},
 		References:  []Reference{refSAToken, refNSACISA},
+	},
+	"networkPolicyMissing": {
+		ID:          "networkPolicyMissing",
+		Title:       "Workload not selected by a NetworkPolicy",
+		Category:    CategorySecurity,
+		Description: "No Kubernetes NetworkPolicy in the workload's namespace selects its pod template labels. Standard NetworkPolicy isolation applies only to workloads a policy selects; whether traffic is restricted without one depends on the cluster's network plugin and any other policy APIs. hostNetwork workloads are not evaluated.",
+		Remediation: "Add a NetworkPolicy in the same namespace whose podSelector matches the workload's pod template labels, with the ingress and egress rules the workload needs.",
+		Frameworks:  []string{FrameworkNSACISA},
+		References:  []Reference{refNetworkPolicies},
 	},
 
 	// ── Reliability ───────────────────────────────────────────────────
