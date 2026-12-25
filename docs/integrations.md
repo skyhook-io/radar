@@ -1303,6 +1303,11 @@ The volume filter uses request rate: setting it above zero hides TCP-only edges.
 
 [Velero](https://velero.io/) provides backup and restore capabilities for Kubernetes cluster resources and persistent volumes.
 
+On a Backup or Restore, open **Log** and choose **Download log** once the log
+has lines. The file includes lines outside the current filters. It uses the
+same redaction setting as the tab and marks any truncation on the last line.
+See [Contents and log](velero.md#contents-and-log) for download limits and permissions.
+
 ### What Radar Shows
 
 **Velero views** (the Overview at `/velero`, under the Velero category in the Resources sidebar, and Radar's own lists for the Schedule and BackupStorageLocation kinds): what needs attention, every schedule read against Velero's controller (next run, late or held, newest and newest successful run), and each storage location with the backups targeting it and the schedules writing to it. The Schedule drawer adds a Schedule activity section with recent runs. A Backup's drawer offers **Delete backup**, which asks Velero to delete it through a DeleteBackupRequest; the generic Delete, which would only remove the object, is not offered. Sources, certainty and states: [velero.md](velero.md).

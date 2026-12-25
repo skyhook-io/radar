@@ -311,7 +311,7 @@ One ranked queue of what's broken right now — crash loops, image pull failures
 
 ### Topology
 
-See which services talk to each other in **Architecture** (beta). Switch to **Resources** to follow a Deployment down to its ReplicaSets and Pods.
+In v1.25, **Architecture** (beta) replaces Network Flow in Topology. Start with a service map, then inspect the Kubernetes objects behind one service. Switch to **Resources** to follow a Deployment down to its ReplicaSets and Pods.
 
 <p align="center">
   <picture>
@@ -321,7 +321,8 @@ See which services talk to each other in **Architecture** (beta). Switch to **Re
   <br><em>Traffic observed by Hubble in the boutique namespace</em>
 </p>
 
-- Architecture groups related workloads and combines routes, configuration and live traffic when available
+- Architecture groups related workloads. Routes show where requests can go, and links inferred from configuration suggest dependencies. Only observed traffic confirms a connection during the observation window.
+- Select a component and choose **Inspect K8s Graph** to see its workloads, Services, Pods, routes and configuration. Use **← Architecture** to return to the map. Old `?mode=traffic` links open Resources.
 - Group by namespace, app label, or view ungrouped
 - Filter by resource kind — click any node for full details
 - See what is changing now: a rollout moving or a GitOps sync running spins and its ownership edges march; a rollout waiting for approval (an Argo Rollout to promote, a Flagger gate) is marked amber, and one whose new revision cannot start is marked red; a collapsed namespace counts what moves and what waits
@@ -354,6 +355,7 @@ Table-based resource browser with smart columns per resource kind.
 - Click any resource for YAML manifest, related resources, logs, and events
 - Open **Logs** on a ReplicaSet, or press **L** on its resource row, to follow the Pods controlled by that revision during a rollout.
 - Pod logs list init containers, marked `(init)`, and open on the init container a Pod is stuck on, so a Pod that never starts still shows why
+- [Pod logs](docs/configuration.md#pod-logs) respect the selected time range. With a line count selected, an empty container after a restart can show its previous run.
 - Set regular or init-container images on Deployments, StatefulSets, DaemonSets, and Argo Rollouts, with live rollout progress in tables, drawers, workload views, and Applications
 - Investigate app changes in Timeline and compare a workload’s retained revisions from Overview. Apps with identified Helm or GitOps delivery records also offer Deploys, with each recorded revision, outcome, and source.
 

@@ -128,6 +128,21 @@ only its own setting. Contradictory flags, or contradictory settings within the
 config file, are errors. See [MCP configuration](mcp.md#enabling--disabling) for
 examples, boolean parsing and alternate entrypoints.
 
+## Pod logs
+
+Choose a time range to investigate an incident. The Pod log viewer loads up to
+5,000 recent lines per container for that window, including when starting a live
+stream. If the viewer reports that it reached the limit, older lines in that
+window may be missing. An empty time window stays empty.
+
+With a line count selected, Radar can show the previous run when a restarted
+container has no output yet. The viewer identifies the previous run and pauses
+live streaming. Refresh to check the current run again.
+
+Radar hides recognized passwords, keys and tokens in log views and downloads
+by default. `--show-secrets-in-logs` changes this for everyone using that Radar
+instance. AI tools and reports still receive redacted output.
+
 ## Pod file uploads and edits
 
 The pod file browser can upload a file into the directory it shows, and edit a
@@ -988,6 +1003,12 @@ attempt is made; if that cannot reach the store, set `publicUrl` on the storage 
 
 Port-forwards you start from the UI, and evidence collection you trigger from the UI
 or an AI agent, still open port-forwards.
+
+For a tunnel you start yourself, choose a Service to follow a workload through
+a rollout. If the backing Pod disappears, the Service forward shows
+**Reconnecting** while Radar waits for another eligible Pod. If the forward
+stops with an error, fix the cause and choose **Retry**. A forward to a
+specific Pod ends when that Pod goes away. Start a new forward to its replacement.
 
 A placeholder `--prometheus-url` does not do the same job: it applies only to the
 launch context, so switching to another context goes back to discovery.
