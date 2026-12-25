@@ -157,6 +157,7 @@ describe('buildContainerResourceTooltip with a pod-level budget', () => {
     expect(html).toContain('Pod (shared)')
     expect(html).toContain('400m / 1000m')
     expect(html).toContain('data-marker-percent="50"')
+    expect(html).toContain('</span>request</span>')
   })
 
   it('keeps "no limit" when there is no pod-level budget', () => {
