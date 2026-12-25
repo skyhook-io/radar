@@ -9737,9 +9737,9 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
       const tag = mode === 'partial' ? `${unlimitedCount} unbounded` : 'no limit'
       return (
         <Tooltip content={tip} delay={200} position="top" wrapperClassName="w-full min-w-0">
-          <span className="inline-flex items-center gap-1.5 min-w-0">
+          <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
             <span className="text-sm text-theme-text-secondary font-mono">{format(totalUsage)}</span>
-            <span className="text-[10px] text-theme-text-tertiary shrink-0">{tag}</span>
+            <span className="text-[10px] text-theme-text-tertiary truncate">{tag}</span>
             {mark}
           </span>
         </Tooltip>

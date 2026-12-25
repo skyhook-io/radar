@@ -407,6 +407,8 @@ it('marks a pod whose container is near its memory limit, and leaves other rows 
   // The text and the bar stay the pod's; the triangle is the container's.
   expect(cell('hot-limit', 'memory')).toBe('115Mi / 1000Mi 12% [12] ! worker 95%')
   expect(cell('hot-partial', 'memory')).toBe('60Mi 1 unbounded ! app 95%')
+  // In a narrow column the tag gives way, so the triangle stays in view.
+  expect([...host!.querySelectorAll('tbody span')].find(s => s.textContent === '1 unbounded')!.className).toContain('truncate')
   expect(cell('hot-multi', 'memory')).toBe('204Mi / 1.1Gi 19% [19] ! worker 95%, cache 89%')
   expect(cell('hot-pod-budget', 'memory')).toMatch(/^115Mi \/ 1\.0Gi 11% \[11\] ! \w+ 95%$/)
   expect(cell('unready-hot', 'memory')).toBe('115Mi / 1000Mi 12% [12] ! warming 95%')
