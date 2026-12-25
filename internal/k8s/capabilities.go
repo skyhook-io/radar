@@ -1344,7 +1344,8 @@ func reviewAs(ctx context.Context, client *kubernetes.Clientset, username string
 		return authv1.SubjectAccessReviewStatus{}, true
 	}
 
-	return result.Status, false
+	status := result.Status
+	return status, !status.Allowed && !status.Denied && status.EvaluationError != ""
 }
 
 // resourceProbe describes one typed-resource probe target. The probe issues

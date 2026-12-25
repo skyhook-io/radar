@@ -60,7 +60,10 @@ func installReviewServer(t *testing.T, user, ceiling map[string]bool) func() [][
 				return
 			}
 			a := review.Spec.ResourceAttributes
-			if review.Spec.User == "frank" {
+			switch review.Spec.User {
+			case "frank", "deny-with-error", "allow-with-error":
+				review.Status.Denied = review.Spec.User == "deny-with-error"
+				review.Status.Allowed = review.Spec.User == "allow-with-error"
 				review.Status.EvaluationError = "webhook unavailable"
 				_ = json.NewEncoder(w).Encode(review)
 				return
@@ -96,6 +99,42 @@ func installReviewServer(t *testing.T, user, ceiling map[string]bool) func() [][
 var adminEverywhere = map[string]bool{
 	"patch deployments *": true, "create pods/exec *": true, "get pods/log *": true, "create secrets *": true,
 	"update pods/ephemeralcontainers *": true, "patch nodes *": true,
+}
+
+func TestUserCapabilitiesEvaluationError(t *testing.T) {
+	for _, mode := range []string{"legacy", "constrained"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "constrained" {
+				setConstrained(t)
+			}
+			installReviewServer(t, nil, map[string]bool{"create pods/exec ": true, "create pods/exec shop": true})
+			for _, tc := range []struct {
+				user                string
+				allowed, incomplete bool
+				reason              AccessReason
+			}{
+				{"frank", false, true, ReasonCheckFailed},
+				{"deny-with-error", false, false, ReasonUserDenied},
+				{"allow-with-error", true, false, ""},
+			} {
+				user := &pkgauth.User{Username: tc.user}
+				caps, err := CheckCapabilitiesForUser(t.Context(), user)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ns, err := CheckNamespaceCapabilitiesForUser(t.Context(), user, "shop")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if caps.Exec != tc.allowed || caps.ChecksIncomplete != tc.incomplete || ns.Exec != tc.allowed || ns.Errors.Exec != tc.incomplete {
+					t.Errorf("%s: exec=%v incomplete=%v, namespace exec=%v failed=%v", tc.user, caps.Exec, caps.ChecksIncomplete, ns.Exec, ns.Errors.Exec)
+				}
+				if mode == "constrained" && (caps.Reasons["exec"] != tc.reason || ns.Reasons["exec"] != tc.reason) {
+					t.Errorf("%s: exec reasons = %q, %q, want %q", tc.user, caps.Reasons["exec"], ns.Reasons["exec"], tc.reason)
+				}
+			}
+		})
+	}
 }
 
 func TestUserCapabilitiesLegacyIgnoreCeiling(t *testing.T) {
