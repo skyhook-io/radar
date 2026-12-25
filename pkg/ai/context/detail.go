@@ -43,6 +43,9 @@ func minifyDetail(obj runtime.Object) (map[string]any, error) {
 
 // minifyDetailUnstructured applies Detail-level pruning to an unstructured resource.
 func minifyDetailUnstructured(obj map[string]any) map[string]any {
+	if secret, ok := coreSecretFromUnstructured(&unstructured.Unstructured{Object: obj}); ok {
+		return minifySecretDetail(secret)
+	}
 	pruneMapDetail(obj, isCorePod(obj))
 	redactUnstructuredSecrets(obj)
 	return obj

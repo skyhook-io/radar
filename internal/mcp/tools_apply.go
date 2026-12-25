@@ -89,7 +89,7 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 			case secretDoc:
 				err = secretWriteError(err, mode)
 			case desired == nil:
-				err = withoutQuotedScalars(err)
+				err = errors.New("invalid YAML. Check the document syntax and field types. Radar omitted the parser message because it may contain Secret values")
 			}
 			if len(docs) > 1 {
 				results = append(results, applyFailureEntry(i+1, err))

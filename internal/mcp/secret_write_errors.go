@@ -3,17 +3,12 @@ package mcp
 import (
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
-
-const redactedValue = "[REDACTED]"
 
 // secretWriteError rewrites an error from a core Secret write so it carries
 // no Secret value. Kubernetes' message, a webhook's message and a validator's
@@ -23,12 +18,6 @@ const redactedValue = "[REDACTED]"
 func secretWriteError(err error, action string) error {
 	var statusErr *apierrors.StatusError
 	if !errors.As(err, &statusErr) {
-		var urlErr *url.Error
-		var netErr net.Error
-		if errors.As(err, &urlErr) || errors.As(err, &netErr) {
-			// A connection error names the API server, never the body.
-			return err
-		}
 		return fmt.Errorf("the Secret %s failed. Radar left out the error because it can contain Secret values", action)
 	}
 	return &apierrors.StatusError{ErrStatus: rebuiltSecretStatus(statusErr.ErrStatus, action)}
@@ -39,15 +28,34 @@ func secretWriteError(err error, action string) error {
 func rebuiltSecretStatus(status metav1.Status, action string) metav1.Status {
 	var problems []string
 	if status.Details != nil {
-		details := *status.Details
-		causes := make([]metav1.StatusCause, 0, len(details.Causes))
-		for _, cause := range details.Causes {
-			kept := metav1.StatusCause{Field: cause.Field, Message: causeExplanation(cause.Message)}
-			if strings.HasPrefix(string(cause.Type), "FieldValue") {
+		causes := make([]metav1.StatusCause, 0, len(status.Details.Causes))
+		for _, cause := range status.Details.Causes {
+			// Admission controllers can supply every string in the status.
+			// Retain only known cause types, Secret paths and bounded diagnostics.
+			var kept metav1.StatusCause
+			if secretCauseField.MatchString(cause.Field) {
+				kept.Field = cause.Field
+			}
+			switch cause.Type {
+			case metav1.CauseTypeFieldManagerConflict, metav1.CauseTypeFieldValueNotFound,
+				metav1.CauseTypeFieldValueRequired, metav1.CauseTypeFieldValueDuplicate,
+				metav1.CauseTypeFieldValueInvalid, metav1.CauseTypeFieldValueNotSupported,
+				metav1.CauseTypeTypeInvalid, "FieldValueForbidden", "FieldValueTooLong", "FieldValueTooMany":
 				kept.Type = cause.Type
 			}
+			if _, explanation, ok := strings.Cut(cause.Message, ": "); ok {
+				if i := strings.LastIndex(explanation, ": "); i >= 0 {
+					explanation = explanation[i+2:]
+				}
+				if safeSecretExplanation.MatchString(explanation) {
+					kept.Message = explanation
+				}
+			}
+			if kept == (metav1.StatusCause{}) {
+				continue
+			}
 			causes = append(causes, kept)
-			problem := strings.TrimSpace(strings.Join(nonEmpty(kept.Field, string(kept.Type)), " "))
+			problem := strings.TrimSpace(kept.Field + " " + string(kept.Type))
 			if kept.Message != "" {
 				problem = strings.TrimSpace(problem + ": " + kept.Message)
 			}
@@ -55,8 +63,7 @@ func rebuiltSecretStatus(status metav1.Status, action string) metav1.Status {
 				problems = append(problems, problem)
 			}
 		}
-		details.Causes = causes
-		status.Details = &details
+		status.Details = &metav1.StatusDetails{Causes: causes}
 	}
 	// An admission webhook sets its own reason text; only Kubernetes' known
 	// reasons are repeated.
@@ -71,17 +78,7 @@ func rebuiltSecretStatus(status metav1.Status, action string) metav1.Status {
 		msg += ": " + strings.Join(problems, "; ")
 	}
 	status.Message = msg + ". Radar left out the rest of Kubernetes' message because it can contain Secret values."
-	return status
-}
-
-func nonEmpty(values ...string) []string {
-	out := values[:0]
-	for _, v := range values {
-		if v != "" {
-			out = append(out, v)
-		}
-	}
-	return out
+	return metav1.Status{Status: metav1.StatusFailure, Reason: status.Reason, Code: status.Code, Message: status.Message, Details: status.Details}
 }
 
 // secretWarnings stands in for the warnings Kubernetes returned on a Secret
@@ -105,58 +102,7 @@ var knownStatusReasons = map[metav1.StatusReason]bool{
 	metav1.StatusReasonExpired: true, metav1.StatusReasonServiceUnavailable: true,
 }
 
-// causeExplanation returns the part of a field error's message (ErrorBody:
-// `Invalid value: "v": reason`, `Forbidden: reason`, `Too long: ...`) that
-// explains the problem, without the value. A message not in that format
-// yields "". A message that starts with a quoted
-// value loses the explanation when the explanation repeats it; a kind that
-// prints its value unquoted loses it always. A bare kind ("Required value")
-// yields "", since the cause's type already says it.
-func causeExplanation(message string) string {
-	kind, body, found := strings.Cut(message, ": ")
-	if !found || !fieldErrorKinds[kind] {
-		return ""
-	}
-	quoted, err := strconv.QuotedPrefix(body)
-	if err != nil {
-		if valueKinds[kind] {
-			return ""
-		}
-		return body
-	}
-	value, _ := strconv.Unquote(quoted)
-	explanation, ok := strings.CutPrefix(body[len(quoted):], ": ")
-	if !ok || (value != "" && strings.Contains(explanation, value)) {
-		return ""
-	}
-	return explanation
-}
-
-// fieldErrorKinds are the message prefixes Kubernetes' field errors use
-// (field.ErrorType.String). A cause in any other words came from a webhook
-// and is dropped, as is "Internal error", which wraps an unknown type's text.
-var fieldErrorKinds = map[string]bool{
-	"Not found": true, "Required value": true, "Duplicate value": true, "Invalid value": true,
-	"Unsupported value": true, "Forbidden": true, "Too long": true, "Too many": true,
-	"Too few": true, "Too short": true,
-}
-
-// valueKinds are the field error kinds whose message prints the offending
-// value before the explanation.
-var valueKinds = map[string]bool{
-	"Invalid value": true, "Unsupported value": true, "Duplicate value": true, "Not found": true,
-}
-
-// YAML parse errors quote the scalar they couldn't use (cannot decode !!str
-// `value` as a !!int; unsupported map key ... value: "value"). A document that
-// failed to parse can't be checked for its kind, so quoted text is masked for
-// every document.
-var yamlQuotedScalar = regexp.MustCompile("`[^`]*`|\"(?:[^\"\\\\]|\\\\.)*\"")
-
-func withoutQuotedScalars(err error) error {
-	masked := yamlQuotedScalar.ReplaceAllString(err.Error(), redactedValue)
-	if masked == err.Error() {
-		return err
-	}
-	return errors.New(masked)
-}
+// Webhooks can use Kubernetes-style prefixes for arbitrary text. Match the
+// entire diagnostic instead of trusting a prefix or stripping quoted values.
+var secretCauseField = regexp.MustCompile(`^(?:patch|kind|apiVersion|type|immutable|metadata(?:\.(?:name|namespace|labels|annotations|resourceVersion))?|(?:data|stringData)(?:\.[a-zA-Z0-9_.-]{1,253})?)$`)
+var safeSecretExplanation = regexp.MustCompile("^(?:illegal base64 data at input byte [0-9]{1,9}|field is immutable when `immutable` is set|may not be more than [0-9]{1,9} bytes|must have at most [0-9]{1,9} items?)$")

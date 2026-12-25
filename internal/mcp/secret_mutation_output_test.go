@@ -482,6 +482,25 @@ func TestSecretWebhookCausesInTheirOwnWordsKeepOnlyTheField(t *testing.T) {
 	}
 }
 
+func TestSecretStatusOmitsUntrustedWebhookText(t *testing.T) {
+	const marker = "syntheticPrivateValue"
+	for _, message := range []string{"Forbidden: " + marker, "Invalid value: \"other\": " + marker, "Required value: " + marker} {
+		err := &apierrors.StatusError{ErrStatus: metav1.Status{
+			Code: 409, Reason: metav1.StatusReasonConflict, Message: marker,
+			Details: &metav1.StatusDetails{Name: marker, Group: marker, Kind: marker, Causes: []metav1.StatusCause{
+				{Field: "data.password", Type: "FieldValueForbidden", Message: message},
+				{Field: marker, Type: "FieldValue" + marker, Message: marker},
+				{Field: "data.token", Type: metav1.CauseTypeFieldManagerConflict, Message: marker},
+			}},
+		}}
+		clean := secretWriteError(err, "apply")
+		out, _ := json.Marshal(applyFailureEntry(2, clean))
+		if !apierrors.IsConflict(clean) || strings.Contains(string(out), marker) || !strings.Contains(string(out), "ssa_field_ownership_conflict") {
+			t.Errorf("bad conflict result: %s", out)
+		}
+	}
+}
+
 func TestApplyLogNamesTheNamespaceTheApplyUses(t *testing.T) {
 	got := appliedTargets(applyResourceInput{
 		Namespace: "staging",

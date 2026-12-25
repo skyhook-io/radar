@@ -41,6 +41,10 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 		out["mode"] = "dry_run_preview"
 	}
 
+	secret := opts.GVR.Group == "" && opts.GVR.Resource == "secrets" || aicontext.IsCoreSecret(opts.Post)
+	if secret && opts.BeforeErr != "" {
+		opts.BeforeErr = "Radar could not read the Secret before the write"
+	}
 	post := opts.Post
 	if post == nil {
 		if dynClient == nil {
@@ -63,7 +67,11 @@ func buildMutationVerification(ctx context.Context, dynClient dynamic.Interface,
 		}
 		got, err := ri.Get(ctx, opts.Name, metav1.GetOptions{})
 		if err != nil {
-			out["error"] = fmt.Sprintf("post-mutation get failed: %v", err)
+			if gvr.Group == "" && gvr.Resource == "secrets" {
+				out["error"] = "Radar could not read the Secret after the write"
+			} else {
+				out["error"] = fmt.Sprintf("post-mutation get failed: %v", err)
+			}
 			return out
 		}
 		post = got
