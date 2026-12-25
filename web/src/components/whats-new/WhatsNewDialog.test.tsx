@@ -147,41 +147,17 @@ describe('WhatsNew', () => {
     expect(map.closest('a')?.getAttribute('href')).toBe(src)
     expect(modal.textContent).toContain('Also in this release')
     const buttons = Array.from(modal.querySelectorAll('button'))
-    const gpu = buttons.find(button => button.textContent === 'Track GPU use over time')!
-    expect(gpu.getAttribute('aria-expanded')).toBe('false')
-    await act(async () => { gpu.click() })
-    expect(gpu.getAttribute('aria-expanded')).toBe('true')
-    expect(document.getElementById(gpu.getAttribute('aria-controls')!)?.textContent).toContain('DCGM Exporter')
+    const [cards, improvements] = modal.querySelectorAll('ul')
+    expect(cards.children).toHaveLength(4)
+    expect(cards.querySelector('[aria-expanded]')).toBeNull()
+    expect(cards.textContent).toContain('DCGM Exporter')
+    expect(cards.textContent).toContain('rejected routes')
+    expect(cards.textContent).toContain('Live logs')
+    expect(cards.textContent).toContain('ScaledObject')
+    expect(improvements.textContent).toContain('Edit text files in a running Pod')
     await act(async () => { buttons.find(button => button.textContent === 'Open Architecture')!.click() })
     expect(navigate).toHaveBeenCalledWith('/topology?mode=architecture')
     expect(seenPosts).toEqual(['v1.25.0'])
-  })
-
-  it.each([900, 899])('expands exactly one visible row at %ipx', async width => {
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: query === '(min-width: 900px)' && width >= 900,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    }))
-    setCatalog(...SHIPPED)
-    serverState = { currentVersion: 'v1.25.0', storage: 'server', seenVersion: 'v1.24.2', priorInstall: true }
-    await render('/')
-    const rows = Array.from(dialog()!.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'))
-    const logs = rows.find(row => row.textContent?.includes('Logs hide recognized secrets'))!
-    const gateway = rows.find(row => row.textContent?.includes('Find failing Gateway listeners'))!
-    await act(async () => { logs.click() })
-    const panel = document.getElementById(logs.getAttribute('aria-controls')!)!
-    expect(panel.textContent).toContain('Live logs')
-    if (width === 900) {
-      expect(gateway).toBe(logs)
-      expect(panel.textContent).toContain('rejected routes')
-    } else {
-      expect(gateway.getAttribute('aria-expanded')).toBe('false')
-      expect(panel.textContent).not.toContain('rejected routes')
-    }
-    expect(rows.filter(row => row.getAttribute('aria-expanded') === 'true')).toEqual([logs])
-    await act(async () => { logs.click() })
-    expect(logs.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('keeps the card layout when an illustrated release no longer leads', async () => {

@@ -73,13 +73,6 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
         cta: 'Open Architecture',
       },
       {
-        id: 'pod-file-editing',
-        icon: Braces,
-        title: 'Edit text files in a running Pod',
-        description: 'With exec access, edit a file in the preview. If the file changed since you opened it, Radar keeps your edits and stops the save.',
-        importance: 7,
-      },
-      {
         id: 'gpu-activity-history',
         icon: ChartLine,
         title: 'Track GPU use over time',
@@ -113,6 +106,13 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
         title: 'Diagnose model serving problems',
         description: 'Find KServe failures in Issues. With Prometheus scraping vLLM or SGLang, check queue depth, cache use and time to first token in workload Metrics.',
         importance: 5,
+      },
+      {
+        id: 'pod-file-editing',
+        icon: Braces,
+        title: 'Edit text files in a running Pod',
+        description: 'With exec access, edit a file in the preview. If the file changed since you opened it, Radar keeps your edits and stops the save.',
+        importance: 4,
       },
     ],
     improvements: [
@@ -811,6 +811,7 @@ export function unreadReleases(
 // releases than this list covers are left to the changelog.
 export const RELEASE_WEIGHTS = [1, 0.75, 0.5]
 export const MAX_CARDS = 7
+const MAX_CARDS_WITH_IMAGE = 5
 // Auto-open weighs only the strongest cards, so a release can't clear the bar
 // on a long list of minor ones.
 export const SCORED_CARDS = 5
@@ -849,9 +850,10 @@ export function composeReleaseNotes(releases: ReleaseNotes[]): ComposedNotes {
   const ranked = shown
     .flatMap((notes, i) => notes.highlights.map(h => ({ ...h, version: notes.version, score: h.importance * RELEASE_WEIGHTS[i] })))
     .sort((a, b) => b.score - a.score)
-  const highlights = ranked.slice(0, MAX_CARDS)
+  const cardLimit = ranked[0]?.leadImage ? MAX_CARDS_WITH_IMAGE : MAX_CARDS
+  const highlights = ranked.slice(0, cardLimit)
   const lines: ComposedLine[] = [
-    ...ranked.slice(MAX_CARDS).map(h => ({ version: h.version, text: h.title })),
+    ...ranked.slice(cardLimit).map(h => ({ version: h.version, text: h.title })),
     ...shown.flatMap(notes => notes.improvements.map(text => ({ version: notes.version, text }))),
   ].slice(0, MAX_LINES)
   return {
