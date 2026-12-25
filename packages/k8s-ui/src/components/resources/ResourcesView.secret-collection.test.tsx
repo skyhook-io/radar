@@ -245,8 +245,6 @@ describe('Secrets list Source column', () => {
 
   function renderSecrets(options: {
     rows: any[]
-    api?: APIResource[]
-    onResourceClick?: (res: SelectedResource | null) => void
     controlled?: boolean
     width?: number
     resolveRowCluster?: (r: any) => { id: string; name: string } | undefined
@@ -270,7 +268,7 @@ describe('Secrets list Source column', () => {
           <KeyboardShortcutProvider>
             <ResourcesView
               namespaces={[]}
-              apiResources={options.api ?? apiResources}
+              apiResources={apiResources}
               resourceCounts={{ Secret: rows.length }}
               selectedResource={options.controlled ? selected : null}
               selectedKindQuery={{ isLoading: false, data: rows, resourceName: 'secrets', group: '' }}
@@ -279,7 +277,6 @@ describe('Secrets list Source column', () => {
               onNavigate={(path) => { navigated.push(path) }}
               onResourceClick={(res) => {
                 clicked.push(res)
-                options.onResourceClick?.(res)
                 if (options.controlled) setSelected(res)
               }}
               resolveRowCluster={options.resolveRowCluster}

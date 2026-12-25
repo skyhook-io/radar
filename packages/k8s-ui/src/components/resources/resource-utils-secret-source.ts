@@ -5,10 +5,12 @@ import { validateRFC1123Label, validateRFC1123Subdomain } from '../../utils/vali
 
 const REFLECTOR_REFLECTS_ANNO = 'reflector.v1.k8s.emberstack.com/reflects'
 const REPLICATOR_FROM_ANNO = 'replicator.v1.mittwald.de/replicate-from'
+const REPLICATOR_SOURCE_ANNO = 'replicator.v1.mittwald.de/replicated-from-source'
 const CERT_MANAGER_CERT_KEY = 'cert-manager.io/certificate-name'
 const COPY_ORIGIN_KEYS = [
   REFLECTOR_REFLECTS_ANNO,
   REPLICATOR_FROM_ANNO,
+  REPLICATOR_SOURCE_ANNO,
   'replicator.v1.mittwald.de/replicated-from-version',
   'kubed.appscode.com/origin',
   'kubed.appscode.com/origin.namespace',
@@ -83,6 +85,7 @@ export function getSecretSource(secret: any): SecretSource | null {
   // win over inherited certificate metadata.
   const mirrored = parseReflectorMirror(annotations[REFLECTOR_REFLECTS_ANNO], secretNamespace, secretName)
     ?? parseReflectorMirror(annotations[REPLICATOR_FROM_ANNO], secretNamespace, secretName)
+    ?? parseReflectorMirror(annotations[REPLICATOR_SOURCE_ANNO], secretNamespace, secretName)
   if (mirrored) {
     const label = mirrored.namespace !== secretNamespace ? `${mirrored.namespace}/${mirrored.name}` : mirrored.name
     return { kind: 'Secret', name: mirrored.name, group: '', namespace: mirrored.namespace, label, displayText: `Secret/${label}`, navigable: true }

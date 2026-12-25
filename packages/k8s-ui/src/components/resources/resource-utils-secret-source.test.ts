@@ -187,6 +187,29 @@ describe('getSecretSource', () => {
     expect(replicatedTls?.displayText).toBe('Secret/cert-manager/source-tls')
     expect(replicatedTls?.namespace).toBe('cert-manager')
 
+    // Push-replicated Secrets carry replicated-from-source alongside replicated-from-version.
+    const pushReplicated = getSecretSource(secret({
+      namespace: 'prod-1',
+      type: 'kubernetes.io/tls',
+      annotations: {
+        'cert-manager.io/certificate-name': 'shared-tls',
+        'replicator.v1.mittwald.de/replicated-from-source': 'platform/shared-tls',
+        'replicator.v1.mittwald.de/replicated-from-version': '12345',
+      },
+    }))
+    expect(pushReplicated).toEqual({
+      kind: 'Secret',
+      name: 'shared-tls',
+      group: '',
+      namespace: 'platform',
+      label: 'platform/shared-tls',
+      displayText: 'Secret/platform/shared-tls',
+      navigable: true,
+    })
+    expect(resolveSecretSourceTarget(pushReplicated!, 'prod-1', buildAPIResourceIndex([
+      { group: '', version: 'v1', kind: 'Secret', name: 'secrets', namespaced: true, isCrd: false, verbs: ['get', 'list'] },
+    ]))).toEqual({ kind: 'secrets', group: '', namespace: 'platform', name: 'shared-tls' })
+
     // Copied TLS Secrets carrying Kubed or malformed mirror metadata must not
     // fall back to a local Certificate of the inherited annotation name.
     expect(getSecretSource(secret({
