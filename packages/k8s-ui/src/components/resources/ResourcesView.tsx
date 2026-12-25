@@ -60,7 +60,7 @@ import {
   PanelLeft,
 } from 'lucide-react'
 import { clsx } from 'clsx'
-import { ResourceBar } from '../ui/ResourceBar'
+import { ResourceBar, ResourceTrack, UTILIZATION_DANGER_PERCENT } from '../ui/ResourceBar'
 import { CertaintyGlyph } from '../facts/certainty'
 import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeRequestsMark, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 import type { SelectedResource, APIResource, Capabilities } from '../../types'
@@ -182,6 +182,7 @@ import {
   getLogContainerNames,
   getDefaultLogContainerName,
   getInitContainerNames,
+  getExecContainerNames,
 } from './resource-utils'
 import { TRIVY_GROUP, searchTrivyFindings, type TrivyFindingMatch, type TrivyFindingsSearch } from './resource-utils-trivy'
 import { getGenericResourceStatus } from './generic-status'
@@ -808,7 +809,7 @@ const KNOWN_COLUMNS: Record<string, Column[]> = {
     { key: 'containers', label: 'Containers', width: 'w-32', tooltip: 'Container readiness; hover each square for name and state' },
     { key: 'status', label: 'Status', width: 'w-40' },
     { key: 'cpu', label: 'CPU', width: 'w-40', tooltip: 'CPU usage / limit (marker = request)' },
-    { key: 'memory', label: 'Memory', width: 'w-40', tooltip: 'Memory usage / limit (marker = request)' },
+    { key: 'memory', label: 'Memory', width: 'w-44', tooltip: 'Memory usage / limit (marker = request). The triangle means a container is above 85% of its own limit; hover to see which.' },
     { key: 'restarts', label: 'Restarts', width: 'w-28' },
     { key: 'gpu', label: 'GPU', width: 'w-28', tooltip: 'Effective GPU request (requests, falling back to limits) summed across containers', defaultVisible: false },
     { key: 'podIP', label: 'Pod IP', width: 'w-32', defaultVisible: false },
@@ -9686,7 +9687,8 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
       if (!m) return <span className="text-sm text-theme-text-tertiary">-</span>
       const label = isCPU ? 'CPU' : 'Memory'
       const format = isCPU ? formatCPU : formatMemoryShort
-      const { list, podRequest, podLimit, mode, totalUsage, denom, markerPct, unlimitedCount } = podUsage(resource, m, kind)
+      const usage = podUsage(resource, m, kind)
+      const { list, podRequest, podLimit, mode, totalUsage, denom, markerPct, unlimitedCount } = usage
       if (totalUsage === 0) return <span className="text-sm text-theme-text-tertiary">-</span>
 
       // Pod-vs-node context: how full the pod's node is (the risk signal) and
@@ -9711,7 +9713,16 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
       const podBudget = podLimit && m.containers?.length
         ? { usage: totalUsage, limit: podLimit, request: podRequest }
         : undefined
-      const tip = buildContainerResourceTooltip(label, list, kind, format, nodeCtx, podBudget)
+      // Metrics keep a stopped container's last sample until the pod expires. Without
+      // a breakdown, the one row is a container only when the pod has just one.
+      const running = m.containers?.length || getExecContainerNames(resource).length === 1
+        ? new Set(getExecContainerNames(resource, { runningOnly: true }))
+        : undefined
+      const nearLimit = isCPU ? [] : hiddenMemoryRisks(resource, usage)
+      const tip = buildContainerResourceTooltip(label, list, kind, format, nodeCtx, podBudget, running, nearLimit.length)
+      const mark = nearLimit.length > 0 && (
+        <AlertTriangle role="img" aria-label={`Near memory limit: ${nearLimit.join(', ')}`} className={clsx('h-3 w-3 shrink-0', SEVERITY_TEXT.error)} />
+      )
 
       // Every container is limited → aggregate bar against the summed limit; a
       // real pod-level ceiling, so it may go red.
@@ -9724,6 +9735,7 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
             percent={pct}
             colorScheme={getBulletBarScheme(pct, markerPct)}
             markerPercent={markerPct}
+            mark={mark}
             tooltip={tip}
           />
         )
@@ -9749,9 +9761,10 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
       const tag = mode === 'partial' ? `${unlimitedCount} unbounded` : 'no limit'
       return (
         <Tooltip content={tip} delay={200} position="top" wrapperClassName="w-full min-w-0">
-          <span className="inline-flex items-center gap-1.5 min-w-0">
+          <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
             <span className="text-sm text-theme-text-secondary font-mono">{format(totalUsage)}</span>
-            <span className="text-[10px] text-theme-text-tertiary shrink-0">{tag}</span>
+            <span className="text-[10px] text-theme-text-tertiary truncate">{tag}</span>
+            {mark}
           </span>
         </Tooltip>
       )
@@ -10331,6 +10344,19 @@ export function readContainer(c: ContainerResourceMetrics, kind: 'cpu' | 'memory
   return { usage, limit, request, yardstick, denom, pct }
 }
 
+// Running containers close to their own memory limit when the pod's bar isn't red
+// already. The kernel kills one container at its own limit, which the pod's sum
+// can hide.
+export function hiddenMemoryRisks(resource: any, { list, mode, totalUsage, denom }: { list: ContainerResourceMetrics[] } & Pick<PodAggregate, 'mode' | 'totalUsage' | 'denom'>): string[] {
+  if (mode === 'limit' && (totalUsage / denom) * 100 > UTILIZATION_DANGER_PERCENT) return []
+  const near = list
+    .map(c => ({ name: c.name, ...readContainer(c, 'memory') }))
+    .filter(r => r.yardstick === 'limit' && r.pct > UTILIZATION_DANGER_PERCENT)
+  if (near.length === 0) return []
+  const running = getExecContainerNames(resource, { runningOnly: true })
+  return near.filter(r => running.includes(r.name)).sort((a, b) => b.pct - a.pct).map(r => `${r.name} ${Math.round(r.pct)}%`)
+}
+
 // A pod's usage of one resource as its cell shows it (see podAggregate).
 function podUsage(resource: any, m: TopPodMetrics, kind: 'cpu' | 'memory') {
   const isCPU = kind === 'cpu'
@@ -10355,13 +10381,15 @@ function podUsage(resource: any, m: TopPodMetrics, kind: 'cpu' | 'memory') {
 // The text a usage cell shows, for measuring its column (column-content-width).
 function podUsageLabel(resource: any, m: TopPodMetrics | undefined, kind: 'cpu' | 'memory'): UsageLabel | null {
   if (!m) return null
-  const { mode, totalUsage, denom, unlimitedCount } = podUsage(resource, m, kind)
+  const usage = podUsage(resource, m, kind)
+  const { mode, totalUsage, denom, unlimitedCount } = usage
   if (totalUsage === 0) return null
+  const mark = kind === 'memory' && hiddenMemoryRisks(resource, usage).length > 0
   const format = kind === 'cpu' ? formatCPU : formatMemoryShort
   if (mode === 'limit' || mode === 'request') {
-    return { used: format(totalUsage), total: format(denom), percent: `${Math.round(denom > 0 ? (totalUsage / denom) * 100 : 0)}%` }
+    return { used: format(totalUsage), total: format(denom), percent: `${Math.round(denom > 0 ? (totalUsage / denom) * 100 : 0)}%`, mark }
   }
-  return { usage: format(totalUsage), tag: mode === 'partial' ? `${unlimitedCount} unbounded` : 'no limit' }
+  return { usage: format(totalUsage), tag: mode === 'partial' ? `${unlimitedCount} unbounded` : 'no limit', mark }
 }
 
 function nodeReading(metrics: MetricsLookup, resource: any, kind: 'cpu' | 'memory') {
@@ -10438,11 +10466,11 @@ export function podAggregate(
   return { mode: 'none', totalUsage, denom: 0, unlimitedCount }
 }
 
-// buildContainerResourceTooltip renders one row per container — usage against
-// its OWN yardstick (limit if set, otherwise request) and percentage — sorted
-// by pct descending, intermixing limited and request-only. Containers with
-// neither render the words "no limit". Capped at CONTAINER_TOOLTIP_CAP rows,
-// with a final "+N more" line pointing at the pod.
+// buildContainerResourceTooltip renders one bar per container — usage against
+// its OWN limit, with the request as the marker; dashed without a limit. Limited
+// containers come first, stopped ones last, each group by pct descending. Capped
+// at CONTAINER_TOOLTIP_CAP rows, or as many as are near their limit, with a final
+// "+N more" line pointing at the pod.
 // NodeContext answers "is this pod at risk from its node?" — how full the node
 // is (the risk signal) and how much of the node this pod takes (attribution).
 interface NodeContext {
@@ -10467,48 +10495,64 @@ export function buildContainerResourceTooltip(
   formatFn: (n: number) => string,
   nodeCtx?: NodeContext,
   podBudget?: { usage: number; limit: number; request?: number },
+  running?: ReadonlySet<string>,
+  /** How many containers the cell's triangle stands for; the tooltip then explains it. */
+  hiddenRisks = 0,
 ) {
-  const rows = [...containers].sort((a, b) => {
-    const diff = readContainer(b, kind).pct - readContainer(a, kind).pct
-    return diff !== 0 ? diff : a.name.localeCompare(b.name)
-  })
-  const shown = rows.slice(0, CONTAINER_TOOLTIP_CAP)
+  const rows = containers
+    .map(c => {
+      const reading = readContainer(c, kind)
+      const stopped = running !== undefined && !running.has(c.name)
+      return { name: c.name, ...reading, stopped, rank: stopped ? 2 : reading.yardstick === 'limit' ? 0 : 1 }
+    })
+    .sort((a, b) => a.rank - b.rank || b.pct - a.pct || a.name.localeCompare(b.name))
+  const nearLimit = rows.filter(r => r.rank === 0 && r.pct > UTILIZATION_DANGER_PERCENT).length
+  const shown = rows.slice(0, Math.max(CONTAINER_TOOLTIP_CAP, nearLimit))
   const remaining = rows.length - shown.length
+  const row = (name: string, amount: string, pct?: number, limited?: { request: number; limit: number }) => (
+    <div key={name} className="flex flex-col gap-1">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="min-w-0 break-words text-[11px] text-theme-text-secondary">{name}</span>
+        <span className="shrink-0 text-[11px] font-mono text-theme-text-primary">
+          {amount}
+          {pct !== undefined && <span className="text-theme-text-tertiary"> {Math.round(pct)}%</span>}
+        </span>
+      </div>
+      <ResourceTrack percent={limited && pct} markerPercent={limited && pct !== undefined ? (limited.request / limited.limit) * 100 : undefined} dashed={!limited} />
+    </div>
+  )
 
   return (
     <div className="whitespace-normal w-72 flex flex-col gap-2 py-0.5">
-      <div className="text-[11px] text-theme-text-tertiary uppercase tracking-wide">{label} by container</div>
-      <div className="flex flex-col gap-2">
-        {shown.map((c) => {
-          const r = readContainer(c, kind)
-          // Container name on its own line, the numbers below it. Limited
-          // containers also show the request (the tooltip is the detail
-          // surface and shouldn't drop it); request-only/unset show their
-          // single yardstick or "no limit".
-          const detail = r.yardstick === 'limit'
-            ? `${formatFn(r.usage)} · ${Math.round(r.pct)}% · ${formatFn(r.denom)} limit${r.request > 0 ? ` · req ${formatFn(r.request)}` : ''}`
-            : r.yardstick === 'request'
-              ? `${formatFn(r.usage)} · ${Math.round(r.pct)}% · ${formatFn(r.denom)} request`
-              : `${formatFn(r.usage)} · ${podBudget ? 'pod limit' : 'no limit'}`
-          return (
-            <div key={c.name} className="flex flex-col leading-snug">
-              <span className="text-[11px] text-theme-text-tertiary truncate">{c.name}</span>
-              <span className="text-xs font-mono text-theme-text-primary">{detail}</span>
-            </div>
-          )
-        })}
+      {hiddenRisks > 0 && (
+        <div className="flex flex-col gap-0.5 border-b border-theme-border/50 pb-2 text-[11px] leading-snug">
+          <span className={clsx('flex items-center gap-1 font-medium', SEVERITY_TEXT.error)}>
+            <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0" />
+            {hiddenRisks === 1 ? 'A container is near its memory limit' : `${hiddenRisks} containers are near their memory limits`}
+          </span>
+          <span className="text-theme-text-secondary">{hiddenRisks === 1 ? 'It' : 'They'} can be OOMKilled even if the pod total looks fine.</span>
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-2 text-[11px] text-theme-text-tertiary">
+        <span className="uppercase tracking-wide">{label} by container</span>
+        {[...shown.filter(r => r.rank === 0), podBudget].some(r => r?.request && r.request <= r.limit) && (
+          <span className="flex items-center gap-1"><span aria-hidden="true" className="h-2.5 w-[2px] rounded-full bg-theme-text-primary/85" />request</span>
+        )}
       </div>
+      {shown.map(r =>
+        r.stopped ? row(r.name, 'not running', undefined, r.yardstick === 'limit' ? r : undefined)
+          : r.yardstick === 'limit' ? row(r.name, `${formatFn(r.usage)} / ${formatFn(r.limit)}`, r.pct, r)
+            : r.yardstick === 'request' ? row(r.name, `${formatFn(r.usage)} / ${formatFn(r.request)} request`, r.pct)
+              : row(r.name, `${formatFn(r.usage)} · ${podBudget ? 'pod limit' : 'no limit'}`),
+      )}
       {remaining > 0 && (
         <div className="text-[11px] text-theme-text-tertiary border-t border-theme-border/50 pt-1">
           +{remaining} more → open pod
         </div>
       )}
       {podBudget && (
-        <div className="flex flex-col leading-snug border-t border-theme-border/50 pt-1">
-          <span className="text-[11px] text-theme-text-tertiary truncate">Pod (shared)</span>
-          <span className="text-xs font-mono text-theme-text-primary">
-            {`${formatFn(podBudget.usage)} · ${Math.round((podBudget.usage / podBudget.limit) * 100)}% · ${formatFn(podBudget.limit)} limit${podBudget.request ? ` · req ${formatFn(podBudget.request)}` : ''}`}
-          </span>
+        <div className="border-t border-theme-border/50 pt-1">
+          {row('Pod (shared)', `${formatFn(podBudget.usage)} / ${formatFn(podBudget.limit)}`, (podBudget.usage / podBudget.limit) * 100, { request: podBudget.request ?? 0, limit: podBudget.limit })}
         </div>
       )}
       {nodeCtx && (

@@ -232,6 +232,11 @@ describe('usageLabelWidth', () => {
     expect(usageLabelWidth({ usage: '5m', tag: 'no limit' }, measure)).toBe(20 + 6 + 80)
     expect(usageLabelWidth(null, measure)).toBe(10)
   })
+
+  it('leaves room for the warning mark', () => {
+    expect(usageLabelWidth({ used: '1', total: '2', percent: '3%', mark: true }, measure)).toBe('1 / 2'.length * 10 + 4 + 20 + 16)
+    expect(usageLabelWidth({ usage: '5m', tag: 'no limit', mark: true }, measure)).toBe(20 + 6 + 80 + 18)
+  })
 })
 
 describe('curated grow and fit columns', () => {

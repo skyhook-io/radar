@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { ResourceBar } from './ResourceBar'
+import { ResourceBar, UTILIZATION_DANGER_PERCENT } from './ResourceBar'
 
 describe('ResourceBar', () => {
   it('renders a positioned, accessible marker when markerPercent is in (0, 100]', () => {
@@ -57,5 +57,10 @@ describe('ResourceBar', () => {
 
     expect(html).toContain('width:100%')
     expect(html).toContain('110%')
+  })
+
+  it('turns utilization bars red strictly above UTILIZATION_DANGER_PERCENT', () => {
+    expect(renderToStaticMarkup(<ResourceBar used="85Mi" total="100Mi" percent={UTILIZATION_DANGER_PERCENT} />)).toContain('bg-yellow-500')
+    expect(renderToStaticMarkup(<ResourceBar used="86Mi" total="100Mi" percent={UTILIZATION_DANGER_PERCENT + 0.1} />)).toContain('bg-red-500')
   })
 })

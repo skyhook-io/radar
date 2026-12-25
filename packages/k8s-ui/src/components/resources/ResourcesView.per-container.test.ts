@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ContainerResourceMetrics } from '../../types'
-import { buildContainerResourceTooltip, podAggregate, readContainer } from './ResourcesView'
+import { buildContainerResourceTooltip, hiddenMemoryRisks, podAggregate, readContainer } from './ResourcesView'
 
 // Build a CPU-only container fixture; memory fields default to 0.
 function cpu(name: string, usage: number, request: number, limit: number): ContainerResourceMetrics {
@@ -155,12 +155,81 @@ describe('buildContainerResourceTooltip with a pod-level budget', () => {
     expect(html).not.toContain('no limit')
     expect(html).toContain('pod limit')
     expect(html).toContain('Pod (shared)')
-    expect(html).toContain('400m · 40% · 1000m limit · req 500m')
+    expect(html).toContain('400m / 1000m')
+    expect(html).toContain('data-marker-percent="50"')
+    expect(html).toContain('</span>request</span>')
   })
 
   it('keeps "no limit" when there is no pod-level budget', () => {
     const html = renderToStaticMarkup(buildContainerResourceTooltip('CPU', containers, 'cpu', fmt))
     expect(html).toContain('no limit')
     expect(html).not.toContain('Pod (shared)')
+  })
+})
+
+describe('hiddenMemoryRisks', () => {
+  const pod = (states: Record<string, 'running' | 'waiting'>, sidecars: string[] = []) => {
+    const statuses = Object.entries(states).map(([name, state]) => ({ name, ready: state === 'running', state: { [state]: {} } }))
+    const isSidecar = ({ name }: { name: string }) => sidecars.includes(name)
+    return {
+      spec: {
+        containers: statuses.filter(s => !isSidecar(s)).map(({ name }) => ({ name })),
+        initContainers: sidecars.map(name => ({ name, restartPolicy: 'Always' })),
+      },
+      status: { phase: 'Running', containerStatuses: statuses.filter(s => !isSidecar(s)), initContainerStatuses: statuses.filter(isSidecar) },
+    }
+  }
+
+  const risks = (resource: ReturnType<typeof pod>, list: ContainerResourceMetrics[]) =>
+    hiddenMemoryRisks(resource, { list, ...podAggregate(list, 'memory') })
+
+  it('reports a container strictly above 85% of its own limit, highest first', () => {
+    const states = pod({ a: 'running', b: 'running', c: 'running' })
+    expect(risks(states, [mem('a', 85, 0, 100), mem('b', 5, 0, 900)])).toEqual([])
+    expect(risks(states, [mem('a', 300, 100, 0), mem('b', 5, 0, 900)])).toEqual([])
+    expect(risks(states, [mem('a', 86, 0, 100), mem('b', 5, 0, 900), mem('c', 95, 0, 100)])).toEqual(['c 95%', 'a 86%'])
+  })
+
+  it("stays quiet when the pod's bar is red already", () => {
+    expect(risks(pod({ a: 'running' }), [mem('a', 95, 0, 100)])).toEqual([])
+    expect(risks(pod({ a: 'running', b: 'running' }), [mem('a', 95, 0, 100), mem('b', 800, 0, 900)])).toEqual([])
+  })
+
+  it("counts native sidecars and ignores a stopped container's last sample", () => {
+    const metrics = [mem('a', 95, 0, 100), mem('b', 90, 0, 100), mem('idle', 5, 0, 900)]
+    expect(risks(pod({ a: 'waiting', b: 'running', idle: 'running' }, ['b']), metrics)).toEqual(['b 90%'])
+    expect(risks(pod({ a: 'waiting', b: 'waiting', idle: 'running' }), metrics)).toEqual([])
+  })
+})
+
+describe('buildContainerResourceTooltip rows', () => {
+  const html = (containers: ContainerResourceMetrics[], running?: string[]) =>
+    renderToStaticMarkup(buildContainerResourceTooltip('Memory', containers, 'memory', n => `${n}Mi`, undefined, undefined, running && new Set(running)))
+  const text = (containers: ContainerResourceMetrics[], running?: string[]) => html(containers, running).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+
+  it('puts limited containers first, so one near its limit is never behind the cap', () => {
+    expect(text([mem('req-1', 300, 100, 0), mem('req-2', 200, 100, 0), mem('free', 50, 0, 0), mem('hot', 95, 0, 100)]))
+      .toBe('Memory by container hot 95Mi / 100Mi 95% req-1 300Mi / 100Mi request 300% req-2 200Mi / 100Mi request 200% +1 more → open pod')
+  })
+
+  it('lists every container near its limit, even past the cap', () => {
+    expect(text([mem('a', 96, 0, 100), mem('b', 94, 0, 100), mem('c', 91, 0, 100), mem('d', 88, 0, 100), mem('idle', 5, 0, 100)]))
+      .toMatch(/ d 88Mi \/ 100Mi 88% \+1 more/)
+  })
+
+  it("explains the cell's triangle, only when there is one", () => {
+    const explained = (count: number) =>
+      renderToStaticMarkup(buildContainerResourceTooltip('Memory', [mem('a', 95, 0, 100)], 'memory', n => `${n}Mi`, undefined, undefined, undefined, count))
+    expect(explained(1)).toContain('A container is near its memory limit')
+    expect(explained(1)).toContain('It can be OOMKilled even if the pod total looks fine.')
+    expect(explained(2)).toContain('2 containers are near their memory limits')
+    expect(explained(0)).not.toContain('OOMKilled')
+  })
+
+  it("never shows a stopped container's last sample as a warning", () => {
+    const containers = [mem('worker', 99, 60, 100), mem('proxy', 90, 40, 100)]
+    expect(text(containers, ['proxy'])).toBe('Memory by container request proxy 90Mi / 100Mi 90% worker not running')
+    expect(html(containers, ['proxy']).match(/bg-red-/g)).toHaveLength(1)
+    expect(html(containers, ['proxy']).match(/data-marker-percent="\d+"/g)).toEqual(['data-marker-percent="40"'])
   })
 })
