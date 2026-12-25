@@ -25,6 +25,7 @@ type Options struct {
 	Platform                             string
 	ManifestResources                    []upgradereadiness.ManifestResource
 	HelmUnavailableNamespaces            []string
+	HelmProtectedNamespace               string
 	HelmScopedNamespaces                 []string
 	HelmRadarCeiling                     bool
 	HelmRadarCeilingNamespaces           []string
@@ -79,6 +80,7 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts Options) (
 		SourceObjectUnavailableKinds:         opts.SourceObjectUnavailableKinds,
 		ManifestResources:                    opts.ManifestResources,
 		HelmUnavailableNamespaces:            opts.HelmUnavailableNamespaces,
+		HelmProtectedNamespace:               opts.HelmProtectedNamespace,
 		HelmScopedNamespaces:                 opts.HelmScopedNamespaces,
 		HelmRadarCeiling:                     opts.HelmRadarCeiling,
 		HelmRadarCeilingNamespaces:           opts.HelmRadarCeilingNamespaces,

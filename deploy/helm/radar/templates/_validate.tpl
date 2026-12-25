@@ -653,6 +653,9 @@ error. Radar checks its own addresses fully at startup.
 {{- $guarded := dict -}}
 {{- $remoteKubeconfig := dig "kubeconfigSecret" dict (ternary $v.remoteCluster dict (kindIs "map" $v.remoteCluster)) | default dict -}}
 {{- if dig "name" "" $remoteKubeconfig -}}
+{{- if not $v.cloud.enabled -}}
+{{- $errs = append $errs "remoteCluster.kubeconfigSecret requires cloud.enabled=true" -}}
+{{- end -}}
 {{- $_ := set $guarded "kubeconfig" (list "remoteCluster.kubeconfigSecret" "--kubeconfig") -}}
 {{- $_ := set $guarded "kubeconfig-dir" (list "remoteCluster.kubeconfigSecret" "the only kubeconfig") -}}
 {{- $_ := set $guarded "remote-cluster" (list "remoteCluster.kubeconfigSecret" "--remote-cluster") -}}
@@ -777,6 +780,8 @@ error. Radar checks its own addresses fully at startup.
 {{- end -}}
 {{- $errs = append $errs (printf "extraArgs %s conflicts with auth.mode, which sets how people sign in%s. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in.%s" $flag (ternary ", and the chart's RBAC follows it" "" $rbacRenders) $note) -}}
 {{- end -}}
+{{- else if and (eq $name "remote-cluster") (not $v.cloud.enabled) (not (regexMatch "=(0|f|F|false|False|FALSE)$" $arg)) -}}
+{{- $errs = append $errs (printf "extraArgs %s requires cloud.enabled=true" $flag) -}}
 {{- else if and $name (hasKey $guarded $name) -}}
 {{- $entry := get $guarded $name -}}
 {{- /* Name the flag as written, without its value: that can be a

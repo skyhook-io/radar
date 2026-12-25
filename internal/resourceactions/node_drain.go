@@ -12,6 +12,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
@@ -126,6 +128,9 @@ func registerNodeDrainAction(e *Engine) error {
 			if pod.Terminating {
 				terminating++
 				continue
+			}
+			if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(ctx), pod.Namespace, "create", "", "pods", "eviction", pod.Name); refused {
+				return nil, ErrForbidden("Cannot drain "+node.Name+" because it would evict "+pod.Namespace+"/"+pod.Name+". "+msg, nil)
 			}
 			approved = append(approved, pod.UID)
 			changes = append(changes, pkgactions.Change{

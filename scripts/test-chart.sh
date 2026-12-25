@@ -849,6 +849,7 @@ render_refused "a namespace name Kubernetes can't hold is refused" 'rbac\.namesp
 render_refused "an invalid namespace isn't also reported as listed twice" '^Error: execution error at \(radar/templates/validate\.yaml:2:4\): rbac\.namespaces entry 1 is not a namespace name' --set-json 'rbac.namespaces=[123,"123"]' --skip-schema-validation
 render_refused "an extraArgs entry that isn't a string is reported, not a template error" "extraArgs entry 1 must be a string, not a float64." --set-json 'extraArgs=[123]' --skip-schema-validation
 render_refused "rbac and auth as strings are both reported, not a template error" "Radar's values have 2 problems:" --set-string rbac=x --set-string auth=y --skip-schema-validation
+render_refused "remote kubeconfig requires Cloud" 'remoteCluster\.kubeconfigSecret requires cloud.enabled=true' --set remoteCluster.kubeconfigSecret.name=remote --skip-schema-validation
 render_refused "remoteCluster as a string is refused" 'remoteCluster must be a block of settings, not a string' --set-string remoteCluster=foo --skip-schema-validation
 render_refused "remoteCluster.kubeconfigSecret as a string is refused" 'remoteCluster\.kubeconfigSecret must be a block of settings, not a string' --set-string remoteCluster.kubeconfigSecret=foo --skip-schema-validation
 render_refused "a null auth.proxy with sign-in is refused" 'auth\.proxy is not set' --set auth.mode=proxy --set auth.proxy=null --skip-schema-validation
