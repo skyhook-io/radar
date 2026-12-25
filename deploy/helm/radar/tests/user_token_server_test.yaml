@@ -2,6 +2,7 @@ suite: user-token server
 templates:
   - templates/deployment.yaml
   - templates/user-token-server-ca.yaml
+  - templates/user-token-server-ca-role.yaml
   - templates/validate.yaml
 set:
   cloud.enabled: true
@@ -265,7 +266,7 @@ tests:
       auth.userTokenServer.caBundleExistingSecret: "  "
     asserts:
       - failedTemplate:
-          errorPattern: "caBundleExistingSecret must be the name of a Secret in Radar's namespace"
+          errorPattern: "caBundleExistingSecret must be the name of a Secret,"
   - it: refuses a ConfigMap name that isn't one
     template: templates/validate.yaml
     set:
@@ -301,3 +302,190 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "the empty value replaces the one the chart sets"
+  - it: reads a CA Secret in another namespace through the API, without mounting it
+    template: templates/deployment.yaml
+    release:
+      namespace: radar
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: workspace-a
+      auth.userTokenServer.caBundleExistingKey: tls-ca.pem
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET
+            value: workspace-a/proxy-tls
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET_KEY
+            value: tls-ca.pem
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE
+      - notContains:
+          path: spec.template.spec.volumes
+          any: true
+          content:
+            name: user-token-server-ca
+  - it: lets Radar read only that Secret in that namespace
+    template: templates/user-token-server-ca-role.yaml
+    release:
+      name: rel
+      namespace: radar
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: workspace-a
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: metadata.namespace
+          value: workspace-a
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["secrets"]
+              resourceNames: ["proxy-tls"]
+              verbs: ["get"]
+        documentIndex: 0
+      - equal:
+          path: subjects[0].namespace
+          value: radar
+        documentIndex: 1
+  - it: mounts the Secret as before when the namespace is Radar's own
+    template: templates/deployment.yaml
+    release:
+      namespace: workspace-a
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: workspace-a
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE
+            value: /etc/radar/user-token-server-ca/ca.crt
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET
+  - it: renders no Role when the Secret is in Radar's namespace
+    template: templates/user-token-server-ca-role.yaml
+    release:
+      namespace: workspace-a
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: workspace-a
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: refuses a Secret namespace without a Secret
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecretNamespace: workspace-a
+    asserts:
+      - failedTemplate:
+          errorPattern: caBundleExistingSecretNamespace is the namespace of caBundleExistingSecret
+  - it: refuses a Secret namespace that isn't a namespace name
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: Workspace_A
+    asserts:
+      - failedTemplate:
+          errorPattern: caBundleExistingSecretNamespace must be a namespace name
+  - it: refuses the CA Secret variable in env
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: workspace-a
+      env:
+        - name: RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET
+          value: other/secret
+    asserts:
+      - failedTemplate: {}
+  - it: leaves the Secret grant to the admin under rbac.create=false or secretAccess=manual
+    template: templates/user-token-server-ca-role.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: workspace-a
+      rbac.secretAccess: manual
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: renders no Secret grant without rbac.create
+    template: templates/user-token-server-ca-role.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: workspace-a
+      rbac.create: false
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: refuses a Secret in another namespace under secretAccess=none
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: workspace-a
+      rbac.secretAccess: none
+    asserts:
+      - failedTemplate:
+          errorPattern: rbac.secretAccess=none forbids
+  - it: refuses a Secret in another namespace with a remote cluster
+    template: templates/validate.yaml
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: workspace-a
+      remoteCluster.kubeconfigSecret.name: remote
+    asserts:
+      - failedTemplate:
+          errorPattern: can't be used with remoteCluster.kubeconfigSecret
+  - it: an rbacOnly release carries the Secret read for the Radar installed beside it
+    template: templates/user-token-server-ca-role.yaml
+    set:
+      rbacOnly: true
+      cloud.token: ""
+      cloud.existingSecret: radar-cloud-token
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: workspace-a
+    asserts:
+      - hasDocuments:
+          count: 2
+  - it: keeps a numeric namespace a string
+    template: templates/user-token-server-ca-role.yaml
+    release:
+      namespace: radar
+    set:
+      auth.userTokenServer.url: https://oidc-proxy.workspace-a.svc:443
+      auth.userTokenServer.caBundleExistingSecret: proxy-tls
+      auth.userTokenServer.caBundleExistingSecretNamespace: "123"
+    asserts:
+      - isKind:
+          of: Role
+        documentIndex: 0
+      - equal:
+          path: metadata.namespace
+          value: "123"
+        documentIndex: 0
+      - isType:
+          path: metadata.namespace
+          type: string
+        documentIndex: 1

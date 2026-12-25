@@ -398,7 +398,8 @@
             "url": { "type": "string", "description": "https:// address. Empty: the API server." },
             "caBundle": { "type": "string", "description": "PEM CA certificates Radar trusts for url. Empty: the system roots." },
             "caBundleExistingConfigMap": { "type": "string", "description": "ConfigMap in Radar's namespace holding the CA certificates for url, instead of caBundle." },
-            "caBundleExistingSecret": { "type": "string", "description": "Secret in Radar's namespace holding the CA certificates for url, instead of caBundle." },
+            "caBundleExistingSecret": { "type": "string", "description": "Secret holding the CA certificates for url, instead of caBundle. In Radar's namespace, or in caBundleExistingSecretNamespace." },
+            "caBundleExistingSecretNamespace": { "type": "string", "description": "Namespace of caBundleExistingSecret when it isn't Radar's own. Radar reads that one Secret there through the API." },
             "caBundleExistingKey": { "type": "string", "description": "Key holding the PEM in caBundleExistingConfigMap or caBundleExistingSecret. Empty: ca.crt." },
             "tlsServerName": { "type": "string", "description": "Name to check the certificate against, when it differs from the host in url." }
           }

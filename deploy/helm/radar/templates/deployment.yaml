@@ -15,7 +15,7 @@
 {{- $enroll := include "radar.cloudEnrollmentMode" . | eq "true" -}}
 {{- $cloudCA := and $enroll (not (empty .Values.cloud.caBundle)) -}}
 {{- $uts := include "radar.userTokenServer" . | fromJson -}}
-{{- $utsCA := and $uts.set $uts.anyCA -}}
+{{- $utsCA := and $uts.set $uts.anyCA (not $uts.secretRemote) -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -375,6 +375,13 @@ spec:
             {{- if $utsCA }}
             - name: RADAR_AUTH_K8S_USER_TOKEN_CA_FILE
               value: /etc/radar/user-token-server-ca/ca.crt
+            {{- else if $uts.secretRemote }}
+            - name: RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET
+              value: {{ printf "%s/%s" $uts.secretNamespace $uts.secret | quote }}
+            {{- if $uts.keySet }}
+            - name: RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET_KEY
+              value: {{ $uts.key | quote }}
+            {{- end }}
             {{- end }}
             {{- if $uts.nameSet }}
             - name: RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME

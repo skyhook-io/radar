@@ -527,6 +527,7 @@ Point Radar at the proxy and it sends every call it makes with a person's token 
 |---------|----------|-----|------------|
 | Proxy address, `https://` only | `--auth-k8s-user-token-server` | `RADAR_AUTH_K8S_USER_TOKEN_SERVER` | `auth.userTokenServer.url` |
 | CA certificates that signed the proxy's certificate | `--auth-k8s-user-token-ca-file` (PEM file) | `RADAR_AUTH_K8S_USER_TOKEN_CA_FILE` | `auth.userTokenServer.caBundle` (PEM text), or `caBundleExistingConfigMap` or `caBundleExistingSecret` with `caBundleExistingKey` (default `ca.crt`) |
+| The same CA, from a Secret in another namespace | `--auth-k8s-user-token-ca-secret` (`<namespace>/<name>`) and `--auth-k8s-user-token-ca-secret-key` (default `ca.crt`) | `RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET`, `RADAR_AUTH_K8S_USER_TOKEN_CA_SECRET_KEY` | `caBundleExistingSecret` with `caBundleExistingSecretNamespace` |
 | Name to check the proxy's certificate against, when it differs from the host in the address | `--auth-k8s-user-token-tls-server-name` | `RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME` | `auth.userTokenServer.tlsServerName` |
 
 ```yaml
@@ -541,7 +542,7 @@ auth:
 ```
 
 - For the proxy, Radar trusts only the CA you give it, or the system roots when you give none. It never uses the API server's CA there.
-- Radar reads the CA file again when it changes, so a renewed CA needs no restart. For a CA that rotates, such as one cert-manager issues, set `caBundleExistingSecret` (or `caBundleExistingConfigMap`) to the Secret that holds it. A long operation running at the moment the CA changes, such as a Helm install, may stop: run it again. If the file stops holding a certificate or can't be read, every call made with a person's token fails until you fix it.
+- Radar reads the CA file again when it changes, so a renewed CA needs no restart. For a CA that rotates, such as one cert-manager issues, set `caBundleExistingSecret` (or `caBundleExistingConfigMap`) to the Secret that holds it. A long operation running at the moment the CA changes, such as a Helm install, may stop: run it again. If the file stops holding a certificate or can't be read, every call made with a person's token fails until you fix it. When the CA Secret is in another namespace, Radar reads it with its ServiceAccount (the chart grants `get` on that one Secret), reads it again every minute, and won't start if it can't read it. If a later read times out or the API server is briefly unavailable, Radar keeps the CA it had and tries again a few seconds later. If the Secret is deleted, access to it is removed, or it stops holding a certificate, calls made with a person's token fail until you fix it.
 - If the proxy is down or its certificate doesn't check out, the call fails. A request whose token Radar hasn't checked yet gets a 503 (`token_review_unavailable`); a live call after that gets the connection error. Radar never retries the call on the API server or with its ServiceAccount, and it doesn't follow a redirect from the proxy to another host or to plain `http`.
 - Radar checks each token with a `SelfSubjectReview` through the proxy, so the proxy must pass that request on, and the username it maps must be the one your control plane forwards.
 - Terminals open over WebSocket and fall back to SPDY when the server refuses WebSocket, so the proxy must pass at least one of them on.
