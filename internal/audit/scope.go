@@ -16,16 +16,41 @@ type ReadScope struct {
 	Namespaces       []string
 	SecretNamespaces []string
 	ClusterResources map[string]bool
+	// NetworkPoliciesClusterWide is true when the caller can list
+	// networking.k8s.io NetworkPolicies across all namespaces.
+	NetworkPoliciesClusterWide bool
+	// NetworkPolicyNamespaces lists namespaces where the caller can list
+	// NetworkPolicies. ResolveReadScope always sets a non-nil slice (possibly
+	// empty) for authenticated read scopes. A nil slice with
+	// NetworkPoliciesClusterWide false preserves the legacy allow-all behavior
+	// of manually constructed scopes.
+	NetworkPolicyNamespaces []string
 }
 
-// ResolveReadScope keeps namespace visibility separate from Secret and cluster-resource grants.
+// ResolveReadScope keeps namespace visibility separate from Secret, NetworkPolicy, and cluster-resource grants.
 // A nil scope is the local, unauthenticated mode.
-func ResolveReadScope(dynamic *k8s.DynamicResourceCache, namespaces, secretNamespaces []string, canList func(group, resource, namespace string) bool) *ReadScope {
+func ResolveReadScope(dynamic *k8s.DynamicResourceCache, namespaces, secretNamespaces []string, canList func(group, resource, namespace string) bool, networkPolicyCandidates ...[]string) *ReadScope {
 	var watched []schema.GroupVersionResource
 	if dynamic != nil {
 		watched = dynamic.WatchedGVRs()
 	}
-	return resolveReadScope(namespaces, secretNamespaces, watched, canList)
+	scope := resolveReadScope(namespaces, secretNamespaces, watched, canList)
+	if canList("", "networkpolicies", "") {
+		scope.NetworkPoliciesClusterWide = true
+		return scope
+	}
+	candidates := namespaces
+	if candidates == nil && len(networkPolicyCandidates) > 0 {
+		candidates = networkPolicyCandidates[0]
+	}
+	scope.NetworkPolicyNamespaces = []string{}
+	for _, ns := range candidates {
+		if canList("", "networkpolicies", ns) {
+			scope.NetworkPolicyNamespaces = append(scope.NetworkPolicyNamespaces, ns)
+		}
+	}
+	slices.Sort(scope.NetworkPolicyNamespaces)
+	return scope
 }
 
 func resolveReadScope(namespaces, secretNamespaces []string, watched []schema.GroupVersionResource, canList func(group, resource, namespace string) bool) *ReadScope {

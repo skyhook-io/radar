@@ -23,6 +23,13 @@ func (s *Server) auditOptions(r *http.Request) *audit.RunOptions {
 		secrets = append([]string{}, candidates...)
 	}
 	secrets = s.secretReadableNamespaces(r, secrets)
-	scope := audit.ResolveReadScope(conn.DynamicResourceCache(), namespaces, secrets, func(group, resource, ns string) bool { return s.canRead(r, group, resource, ns, "list") })
+	var policyCandidates []string
+	if namespaces == nil {
+		policyCandidates = conn.AllNamespaceNames()
+		if len(policyCandidates) == 0 {
+			policyCandidates, _ = k8s.GetAccessibleNamespaces(r.Context())
+		}
+	}
+	scope := audit.ResolveReadScope(conn.DynamicResourceCache(), namespaces, secrets, func(group, resource, ns string) bool { return s.canRead(r, group, resource, ns, "list") }, policyCandidates)
 	return &audit.RunOptions{Scope: scope, Connection: conn}
 }

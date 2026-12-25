@@ -19,6 +19,8 @@ func checkNetworkPolicyMissing(
 	statefulSets []*appsv1.StatefulSet,
 	daemonSets []*appsv1.DaemonSet,
 	networkPolicies []*networkingv1.NetworkPolicy,
+	clusterWide bool,
+	authoritativeNamespaces map[string]bool,
 ) []Finding {
 	selectorsByNamespace := make(map[string][]labels.Selector)
 	for _, policy := range networkPolicies {
@@ -35,6 +37,10 @@ func checkNetworkPolicyMissing(
 	var findings []Finding
 	check := func(kind, namespace, name string, hostNetwork bool, podLabels map[string]string) {
 		if hostNetwork {
+			return
+		}
+		if !clusterWide && !authoritativeNamespaces[namespace] {
+			tr.skip("networkpolicies")
 			return
 		}
 		tr.record("networkPolicyMissing", namespace)

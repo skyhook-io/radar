@@ -148,6 +148,7 @@ func TestCheckCounts_MissingInputs(t *testing.T) {
 	input.Services = []*corev1.Service{}
 	input.Ingresses = []*networkingv1.Ingress{}
 	input.NetworkPolicies = []*networkingv1.NetworkPolicy{}
+	input.NetworkPoliciesAuthoritative = true
 	input.Secrets = []*corev1.Secret{}
 	input.HorizontalPodAutoscalers = []*autoscalingv2.HorizontalPodAutoscaler{}
 	input.StatefulSets = []*appsv1.StatefulSet{}
