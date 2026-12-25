@@ -110,6 +110,8 @@ const drawer = vi.hoisted(() => ({
   rollback: vi.fn(),
 }))
 
+vi.mock('./TrackChartSourceDialog', () => ({ TrackChartSourceDialog: () => null }))
+
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
   useCanHelmAct: () => ({ allowed: drawer.allowed }),
