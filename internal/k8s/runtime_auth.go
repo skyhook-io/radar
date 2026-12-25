@@ -118,7 +118,7 @@ func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create discovery client: %w", err)
 	}
-	dynamicClient, err := dynamic.NewForConfigAndClient(clientConfig, &observedClient)
+	dynamicClient, err := dynamic.NewForConfigAndClient(dynamicWriteConfig(clientConfig), &observedClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create dynamic client: %w", err)
 	}

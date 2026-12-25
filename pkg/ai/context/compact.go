@@ -39,6 +39,9 @@ func minifyCompact(obj runtime.Object) (map[string]any, error) {
 
 // minifyCompactUnstructured applies Compact-level pruning to an unstructured resource.
 func minifyCompactUnstructured(obj map[string]any) map[string]any {
+	if secret, ok := coreSecretFromUnstructured(&unstructured.Unstructured{Object: obj}); ok {
+		return minifySecretCompact(secret)
+	}
 	pruneMapCompact(obj, isCorePod(obj))
 	redactUnstructuredSecrets(obj)
 	return obj
