@@ -316,9 +316,9 @@ In v1.25, **Architecture** (beta) replaces Network Flow in Topology. Start with 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/architecture-dark.webp">
-    <img src="docs/screenshots/architecture-light.webp" alt="Checkout selected in Architecture with links to payment and shipping and the Inspect K8s Graph action" width="800">
+    <img src="docs/screenshots/architecture-light.webp" alt="Live traffic from the storefront through checkout to payment, shipping and other services" width="800">
   </picture>
-  <br><em>Example checkout dependencies in the boutique namespace with simulated Hubble traffic</em>
+  <br><em>Traffic observed by Hubble in the boutique namespace</em>
 </p>
 
 - Architecture groups related workloads. Routes show where requests can go, and links inferred from configuration suggest dependencies. Only observed traffic confirms a connection during the observation window.
