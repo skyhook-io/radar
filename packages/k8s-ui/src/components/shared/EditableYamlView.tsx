@@ -147,18 +147,27 @@ function isCoreSecret(data: { apiVersion?: string; kind?: string } | null | unde
   return data?.kind === 'Secret' && data?.apiVersion === 'v1'
 }
 
+function draftParts(
+  draftScope: string | undefined,
+  resource: Pick<SelectedResource, 'kind' | 'group' | 'namespace' | 'name'>,
+  data: { apiVersion?: string; kind?: string; metadata?: { namespace?: string; name?: string; uid?: string } } | null | undefined,
+) {
+  const group = data?.apiVersion ? apiVersionToGroup(data.apiVersion) : (resource.group ?? '')
+  const kind = data?.kind || resource.kind
+  const namespace = data?.metadata?.namespace ?? resource.namespace ?? ''
+  const name = data?.metadata?.name ?? resource.name
+  const uid = typeof data?.metadata?.uid === 'string' ? data.metadata.uid : ''
+  return [draftScope ?? '', group, kind, namespace, name, uid] as const
+}
+
 export function yamlDraftKey(
   draftScope: string | undefined,
   resource: Pick<SelectedResource, 'kind' | 'group' | 'namespace' | 'name'>,
   data: { apiVersion?: string; kind?: string; metadata?: { namespace?: string; name?: string; uid?: string } } | null | undefined,
 ): string | null {
-  const uid = typeof data?.metadata?.uid === 'string' ? data.metadata.uid : ''
-  if (!draftScope || !uid || isCoreSecret(data)) return null
-  const group = data?.apiVersion ? apiVersionToGroup(data.apiVersion) : (resource.group ?? '')
-  const kind = data?.kind || resource.kind
-  const namespace = data?.metadata?.namespace ?? resource.namespace ?? ''
-  const name = data?.metadata?.name ?? resource.name
-  return DRAFT_KEY_PREFIX + JSON.stringify([draftScope, group, kind, namespace, name, uid])
+  const parts = draftParts(draftScope, resource, data)
+  if (!parts[0] || !parts[5] || isCoreSecret(data)) return null
+  return DRAFT_KEY_PREFIX + JSON.stringify(parts)
 }
 
 export interface EditableYamlViewProps {
@@ -213,16 +222,11 @@ export function EditableYamlView(props: EditableYamlViewProps) {
   if (props.secretValuesWithheld || hasMaskedSecretData(props.data)) {
     return <SecretYaml key={props.secretValuesWithheld ? "withheld" : secretRevisionKey(props.data)} {...props} />
   }
-  const draftKey = yamlDraftKey(props.draftScope, props.resource, props.data)
-  const editorKey = draftKey ?? [
-    props.draftScope ?? '',
-    props.data?.apiVersion ? apiVersionToGroup(props.data.apiVersion) : (props.resource.group ?? ''),
-    props.data?.kind || props.resource.kind,
-    props.data?.metadata?.namespace ?? props.resource.namespace ?? '',
-    props.data?.metadata?.name ?? props.resource.name,
-    typeof props.data?.metadata?.uid === 'string' ? props.data.metadata.uid : '',
-  ].join('\0')
-  return <YamlView key={editorKey} {...props} draftKey={draftKey} />
+  const parts = draftParts(props.draftScope, props.resource, props.data)
+  const draftKey = parts[0] && parts[5] && !isCoreSecret(props.data)
+    ? DRAFT_KEY_PREFIX + JSON.stringify(parts)
+    : null
+  return <YamlView key={draftKey ?? parts.join('\0')} {...props} draftKey={draftKey} />
 }
 
 function SecretYaml(props: EditableYamlViewProps) {
@@ -587,8 +591,8 @@ function YamlView({
           >
             <Info className="w-4 h-4 text-sky-600 dark:text-sky-300 shrink-0" />
             <span>
-              <span className="font-medium text-sky-700 dark:text-sky-300">Restored unsaved draft</span>{' '}
-              from earlier in this tab. Cancel discards it.
+              <span className="font-medium text-sky-700 dark:text-sky-300">Restored an unsaved draft.</span>{' '}
+              Cancel discards it.
             </span>
           </div>
         )}

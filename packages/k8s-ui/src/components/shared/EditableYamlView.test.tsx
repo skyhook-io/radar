@@ -462,12 +462,12 @@ it("isolates drafts across clusters, remounts cleanly on switch, and restores wi
   // Switching cluster while mounted opens cluster B cleanly without losing A's draft.
   renderView('["/api","cluster-b"]', cmB);
   expect(editorValue()).toBeNull();
-  expect(text()).not.toContain("Restored unsaved draft");
+  expect(text()).not.toContain("Restored an unsaved draft");
 
   // Returning to cluster A restores its draft with a notice; Cancel drops it.
   renderView('["/api","cluster-a"]', cmA);
   expect(editorValue()).toContain("edited-a");
-  expect(host.querySelector('[role="status"]')?.textContent).toContain("Restored unsaved draft");
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Restored an unsaved draft");
 
   await click(/^Cancel$/);
   expect(editorValue()).toBeNull();
@@ -515,7 +515,7 @@ it("keeps drafts separate for kinds sharing a plural across two API groups", asy
     ),
   );
   expect(editorValue()).toBeNull();
-  expect(text()).not.toContain("Restored unsaved draft");
+  expect(text()).not.toContain("Restored an unsaved draft");
 });
 
 it("starts clean when an object is deleted and recreated with the same name and a new UID", async () => {
@@ -559,7 +559,7 @@ it("starts clean when an object is deleted and recreated with the same name and 
     ),
   );
   expect(editorValue()).toBeNull();
-  expect(text()).not.toContain("Restored unsaved draft");
+  expect(text()).not.toContain("Restored an unsaved draft");
 });
 
 it("does not store or restore without cluster scope or UID, and restores once scope arrives", async () => {
@@ -603,7 +603,7 @@ it("does not store or restore without cluster scope or UID, and restores once sc
     ),
   );
   expect(editorValue()).toContain("saved before reload");
-  expect(host.querySelector('[role="status"]')?.textContent).toContain("Restored unsaved draft");
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Restored an unsaved draft");
 
   // Without a UID, editing never writes to sessionStorage.
   sessionStorage.clear();
@@ -647,7 +647,7 @@ it("ignores legacy unscoped keys and keeps read-only mode from restoring or dele
     ),
   );
   expect(editorValue()).toBeNull();
-  expect(text()).not.toContain("Restored unsaved draft");
+  expect(text()).not.toContain("Restored an unsaved draft");
 
   // Read-only mount neither restores nor deletes an existing scoped draft.
   const scopedKey = yamlDraftKey(scope, target, obj)!;
@@ -697,7 +697,7 @@ it("sends a restored draft through normal review, clears it on save, and never s
       />,
     ),
   );
-  expect(host.querySelector('[role="status"]')?.textContent).toContain("Restored unsaved draft");
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Restored an unsaved draft");
 
   await click(/Review changes/);
   expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({ yaml: draftYaml, mode: "update" }));

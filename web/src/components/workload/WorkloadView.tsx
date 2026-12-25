@@ -122,7 +122,6 @@ import {
   useResource,
   useWorkloadRuns,
   useApplications,
-  useClusterInfo,
   fetchJSON,
   fetchYamlSchemas,
 } from '../../api/client'
@@ -138,6 +137,7 @@ import { PodEvictAction, podEvictAccessKey, type PodEvictTarget } from '../resou
 import { KueueWorkloadActiveAction, type KueueWorkloadTarget } from '../resources/KueueWorkloadActiveAction'
 import { KedaPauseAction, kedaPauseAccessKey, type KedaScaler } from '../resources/KedaPauseAction'
 import { useIsFeatureDisabled, useNavCustomization } from '../../context/NavCustomization'
+import { useOptionalConnection } from '../../context/ConnectionContext'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
 import { isOpenCostWorkloadKind } from '../cost/kinds'
@@ -1525,9 +1525,9 @@ export function WorkloadView({
     [servingRefs, servingQueries],
   )
 
-  const { data: clusterInfo } = useClusterInfo()
-  const yamlDraftScope = clusterInfo?.context
-    ? JSON.stringify([getApiBase(), clusterInfo.context])
+  const connectionContext = useOptionalConnection()?.connection.context
+  const yamlDraftScope = connectionContext
+    ? JSON.stringify([getApiBase(), connectionContext])
     : undefined
   const { links: openObserveLinks, isLoading: openObserveLinksLoading } = useOpenObserveLinks({ kind: apiKind, namespace, name, enabled: hasOpenObserveLinks(apiKind, resource?.apiVersion) })
   const detailSlots = resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace, kagentWorkspace })
