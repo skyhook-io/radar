@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
+	kjson "sigs.k8s.io/json"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 )
@@ -31,6 +32,7 @@ type patchResourceInput struct {
 
 type jsonPatchOperation struct {
 	Op    string          `json:"op"`
+	From  string          `json:"from,omitempty"`
 	Path  string          `json:"path"`
 	Value json.RawMessage `json:"value,omitempty"`
 }
@@ -91,6 +93,24 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 	verify := input.Verify == nil || *input.Verify
 
 	secret := gvr.Group == "" && gvr.Resource == "secrets"
+	var ops []jsonPatchOperation
+	if patchType == types.JSONPatchType && (verify || secret) {
+		if secret {
+			// Use exact field names and reject ambiguous operations before
+			// sending the original bytes to the API server.
+			problems, err := kjson.UnmarshalStrict([]byte(patchBody), &ops, kjson.DisallowDuplicateFields)
+			if err != nil || len(problems) != 0 || ops == nil {
+				return nil, nil, fmt.Errorf("expected a JSON Patch array without duplicate fields")
+			}
+			for _, op := range ops {
+				if err := validateSecretPatchOperation(op); err != nil {
+					return nil, nil, err
+				}
+			}
+		} else {
+			ops = parseJSONPatchOperations([]byte(patchBody))
+		}
+	}
 	if secret {
 		ctx = k8s.WithSecretWrite(ctx)
 	}
@@ -112,7 +132,7 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 	patched, err := client.Patch(ctx, name, patchType, []byte(patchBody), opts)
 	if err != nil {
 		if secret {
-			err = secretWriteError(ctx, err, "patch", before)
+			err = secretWriteError(ctx, err, "patch", before, nil)
 		}
 		return nil, nil, fmt.Errorf("failed to patch resource: %w", err)
 	}
@@ -135,10 +155,6 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 	}
 
 	if verify {
-		var ops []jsonPatchOperation
-		if patchType == types.JSONPatchType {
-			ops = parseJSONPatchOperations([]byte(patchBody))
-		}
 		result["verification"] = buildMutationVerification(ctx, dynClient, mutationVerificationOptions{
 			Kind:         kind,
 			Group:        group,
@@ -204,6 +220,28 @@ func strategicPatchSupported(ctx context.Context, kind, group string, gvr schema
 		}
 	}
 	return false
+}
+
+// Check each operation independently, including dry runs and verify=false.
+// A Secret's protected fields must never be relocated to visible metadata.
+func validateSecretPatchOperation(op jsonPatchOperation) error {
+	if op.Op != "copy" && op.Op != "move" {
+		return nil
+	}
+	data := func(path string) bool {
+		return path == "/data" || strings.HasPrefix(path, "/data/") ||
+			path == "/stringData" || strings.HasPrefix(path, "/stringData/")
+	}
+	switch op.From {
+	case "", "/metadata", "/metadata/annotations",
+		"/metadata/annotations/kubectl.kubernetes.io~1last-applied-configuration",
+		"/metadata/annotations/objectset.rio.cattle.io~1applied":
+		return fmt.Errorf("cannot copy or move a Secret or its applied manifest")
+	}
+	if data(op.From) && !data(op.Path) {
+		return fmt.Errorf("cannot copy or move Secret values outside data or stringData")
+	}
+	return nil
 }
 
 func parseJSONPatchOperations(raw []byte) []jsonPatchOperation {

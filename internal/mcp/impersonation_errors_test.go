@@ -161,7 +161,7 @@ func TestSecretWriteImpersonationErrorCodes(t *testing.T) {
 			} else {
 				err = &apierrors.StatusError{ErrStatus: metav1.Status{Code: 403, Reason: metav1.StatusReason(k8s.ErrorCodeRadarCeiling), Message: k8s.RadarCeilingMessage + ": needs edit and secrets in shop."}}
 			}
-			clean := secretWriteError(ctx, fmt.Errorf("hunter2: %w", err), "patch")
+			clean := secretWriteError(ctx, fmt.Errorf("hunter2: %w", err), "patch", nil, nil)
 			return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: clean.Error()}}}, nil
 		})
 		result, err := handler(context.Background(), "tools/call", nil)

@@ -2,8 +2,11 @@ package mcp
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"regexp"
 	"strings"
 
@@ -21,7 +24,7 @@ import (
 // quoted value can each repeat the stored or submitted Secret, so the error is
 // rebuilt from parts that can't: the action, a known reason, the HTTP code,
 // and per field its path, error type and the validator's explanation.
-func secretWriteError(ctx context.Context, err error, action string, known ...*unstructured.Unstructured) error {
+func secretWriteError(ctx context.Context, err error, action string, before, desired *unstructured.Unstructured) error {
 	// Only Radar's per-request recorder can vouch for a refusal. Do not
 	// forward the containing error or trust a server-supplied reason code.
 	if refusal, ok := k8s.ImpersonationRefusalInContext(ctx, err.Error()); ok && refusal.Code != "" {
@@ -41,14 +44,22 @@ func secretWriteError(ctx context.Context, err error, action string, known ...*u
 	}
 	var statusErr *apierrors.StatusError
 	if !errors.As(err, &statusErr) {
+		var cert *tls.CertificateVerificationError
+		var network net.Error
+		switch {
+		case errors.As(err, &cert):
+			return fmt.Errorf("Secret %s failed TLS certificate verification", action)
+		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.As(err, &network):
+			return fmt.Errorf("Secret %s connection failed. The outcome is unknown, check the live object before retrying", action)
+		}
 		return fmt.Errorf("the Secret %s failed. Radar left out the error because it can contain Secret values", action)
 	}
-	return &apierrors.StatusError{ErrStatus: rebuiltSecretStatus(statusErr.ErrStatus, action, known)}
+	return &apierrors.StatusError{ErrStatus: rebuiltSecretStatus(statusErr.ErrStatus, action, before, desired)}
 }
 
 // rebuiltSecretStatus keeps what an agent needs to fix the request and drops
 // every free-text message.
-func rebuiltSecretStatus(status metav1.Status, action string, known []*unstructured.Unstructured) metav1.Status {
+func rebuiltSecretStatus(status metav1.Status, action string, before, desired *unstructured.Unstructured) metav1.Status {
 	var problems []string
 	if status.Details != nil {
 		causes := make([]metav1.StatusCause, 0, len(status.Details.Causes))
@@ -56,7 +67,7 @@ func rebuiltSecretStatus(status metav1.Status, action string, known []*unstructu
 			// Admission controllers can supply every string in the status.
 			// Retain only known cause types, Secret paths and bounded diagnostics.
 			var kept metav1.StatusCause
-			kept.Field = secretCauseField(cause.Field, known)
+			kept.Field = secretCauseField(cause.Field, []*unstructured.Unstructured{before, desired})
 			switch cause.Type {
 			case metav1.CauseTypeFieldManagerConflict, metav1.CauseTypeFieldValueNotFound,
 				metav1.CauseTypeFieldValueRequired, metav1.CauseTypeFieldValueDuplicate,
@@ -68,7 +79,9 @@ func rebuiltSecretStatus(status metav1.Status, action string, known []*unstructu
 			if i := strings.LastIndex(explanation, ": "); i >= 0 {
 				explanation = explanation[i+2:]
 			}
-			if safeSecretExplanation.MatchString(explanation) {
+			if kept.Type == metav1.CauseTypeFieldManagerConflict && kept.Field == cause.Field {
+				kept.Message = verifiedSecretConflict(before, cause)
+			} else if safeSecretExplanation.MatchString(explanation) {
 				kept.Message = explanation
 			}
 			if kept == (metav1.StatusCause{}) {
@@ -105,6 +118,41 @@ func rebuiltSecretStatus(status metav1.Status, action string, known []*unstructu
 	}
 	status.Message = msg + ". Radar left out the rest of Kubernetes' message because it can contain Secret values."
 	return metav1.Status{Status: metav1.StatusFailure, Reason: status.Reason, Code: status.Code, Message: status.Message, Details: status.Details}
+}
+
+// Only report a manager the pre-write object records for the exact field.
+// The submitted manifest and admission message cannot establish ownership.
+var conflictManager = regexp.MustCompile(`^conflict with "([a-zA-Z0-9_.:/-]{1,128})"(?: using v1(?: at [0-9TZ:-]+)?)?$`)
+
+func verifiedSecretConflict(before *unstructured.Unstructured, cause metav1.StatusCause) string {
+	if before == nil || cause.Field == "" {
+		return ""
+	}
+	match := conflictManager.FindStringSubmatch(cause.Message)
+	if match == nil {
+		return ""
+	}
+	// SSA uses dots between components, but keys can themselves contain dots.
+	path := strings.SplitN(strings.TrimPrefix(cause.Field, "."), ".", 2)
+	if path[0] == "metadata" {
+		path = strings.SplitN(strings.TrimPrefix(cause.Field, "."), ".", 3)
+	}
+	fields := []string{"fieldsV1"}
+	for _, part := range path {
+		fields = append(fields, "f:"+part)
+	}
+	raw, _ := nestedValue(before, "metadata", "managedFields")
+	entries, _ := raw.([]any)
+	for _, entry := range entries {
+		manager, _ := entry.(map[string]any)
+		if manager["manager"] != match[1] || manager["subresource"] != nil && manager["subresource"] != "" {
+			continue
+		}
+		if _, ok, _ := unstructured.NestedFieldNoCopy(manager, fields...); ok {
+			return fmt.Sprintf("conflict with %q", match[1])
+		}
+	}
+	return ""
 }
 
 // Preserve SSA and validation paths, but never repeat a webhook-supplied
