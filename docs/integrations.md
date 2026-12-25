@@ -1132,8 +1132,9 @@ Sets and ClusterSets are available through discovery.
 | Sveltos profiles are in conflict | Warning when profiles claim the same resource or Helm release |
 
 Radar groups summaries by profile and reason when you can read the owner. A conflict
-and a failed delivery on the same profile have separate rows. If the owner is hidden,
-you see each readable summary separately. Open a summary for the target cluster and the
+and a failed delivery on different summaries of a profile have separate rows. A summary
+with both counts as failed until the failure is fixed, and its page shows both. If the owner
+is hidden, you see each readable summary separately. Open a summary for the target cluster and the
 controller’s latest message. Paused deliveries, dry runs, dependency waits and cleanup
 alone raise no delivery issue. While Helm is blocked, starting a new rollout, in a dry run or
 being removed, Radar ignores release errors and conflicts from the previous attempt. A failed readiness or liveness
