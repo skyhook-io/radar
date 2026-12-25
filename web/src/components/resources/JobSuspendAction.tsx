@@ -48,7 +48,8 @@ export function JobSuspendAction({ job, adapter, enabled }: {
   const resume = job.spec?.suspend === true
   const actionId = resume ? RESOURCE_ACTION_IDS.jobResume : RESOURCE_ACTION_IDS.jobSuspend
   const apiBase = getApiBase()
-  const connectionId = useCurrentConnectionId(apiBase)
+  const headerConnectionId = useCurrentConnectionId(apiBase)
+  const connectionId = adapter.getConnectionId ? adapter.getConnectionId() : headerConnectionId
   const check = enabled && !!namespace && !!name && !!uid && eligible(job) &&
     adapter.support === 'supported' && adapter.supportsAction(actionId)
   const access = useQuery({
@@ -84,7 +85,7 @@ export function JobSuspendAction({ job, adapter, enabled }: {
   return (
     <>
       {offered && (
-        <button type="button" className={objectActionClass('write')} onClick={review} disabled={session.isBusy()}>
+        <button type="button" className={objectActionClass('write')} onClick={review} disabled={session.isBusy()} aria-busy={session.isBusy()}>
           <Icon className="h-3.5 w-3.5" aria-hidden />
           {label}
         </button>

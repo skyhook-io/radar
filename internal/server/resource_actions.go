@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/auth"
@@ -222,14 +222,14 @@ func (s *Server) buildResourceActionCall(r *http.Request, def resourceactions.Ac
 		Client:        dynClient,
 		TypedClient:   typedClient,
 		ResolveGVR:    discoveryGVRResolver(conn.Discovery()),
-		CheckJobQueue: func(job metav1.Object) error { return s.checkJobQueue(r, job) },
+		CheckJobQueue: func(job *unstructured.Unstructured) error { return s.checkJobQueue(r, job) },
 		Caller:        caller,
 		Now:           time.Now(),
 	}, nil
 }
 
 // Kueue can manage Jobs without a queue-name label.
-func (s *Server) checkJobQueue(r *http.Request, job metav1.Object) error {
+func (s *Server) checkJobQueue(r *http.Request, job *unstructured.Unstructured) error {
 	conn := k8s.BoundOrCurrent(r.Context())
 	disc, cache := conn.Discovery(), conn.DynamicResourceCache()
 	if disc == nil || cache == nil || disc.LastRefreshFailed() || disc.GroupHadPartialDiscovery(kueueGroup) || cache.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
@@ -240,14 +240,26 @@ func (s *Server) checkJobQueue(r *http.Request, job metav1.Object) error {
 		return nil
 	}
 	ns := job.GetNamespace()
-	if !s.canRead(r, kueueGroup, "workloads", ns, "list") {
+	allowed, authoritative := s.canReadDecision(r, kueueGroup, "workloads", ns, "list")
+	if !authoritative {
+		return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot check access to Kueue Workloads right now", nil)
+	}
+	if !allowed {
 		return resourceactions.ErrForbidden("Cannot check whether Kueue manages this Job without permission to list Kueue Workloads", nil)
 	}
 	if !cache.IsNamespaceSynced(gvr, ns) {
+		if _, err := cache.ListBlockingReadOnlyContext(r.Context(), gvr, ns, dynamicSyncWait); err != nil {
+			return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot read Kueue Workloads right now", err)
+		}
+	}
+	owned, ready := cache.ReadableIndexed(gvr, ns, k8score.OwnerUIDIndex, string(job.GetUID()))
+	if !ready {
 		return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot check whether Kueue manages this Job until Workloads have synced", nil)
 	}
-	if kueueManagedRoot(cache, gvr, ns, liveIdentity{Object: job, UID: string(job.GetUID())}, true) {
-		return resourceactions.ErrActionNotApplicable("This Job may be managed by Kueue. Check its Workload instead.", nil)
+	for _, workload := range owned {
+		if admissionRootControls(job, workload) {
+			return resourceactions.ErrActionNotApplicable("This Job is managed by Kueue. Check its Workload instead.", nil)
+		}
 	}
 	return nil
 }

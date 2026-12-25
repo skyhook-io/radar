@@ -1437,11 +1437,29 @@ func TestMountedD4JobWithUnlabelledKueueWorkload(t *testing.T) {
 	cache := k8s.GetDynamicResourceCache()
 	cache.DiscoverAllCRDs()
 	waitFor(t, 5*time.Second, func() bool { return cache.GetDiscoveryStatus() == k8score.CRDDiscoveryComplete })
-	if _, err := cache.ListBlocking(gvr, "shop", 5*time.Second); err != nil {
-		t.Fatal(err)
-	}
 	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/Job/resume/preview", `{"target":{"namespace":"shop","name":"import"}}`, nil)
 	assertD4ErrorResponse(t, rec, 422, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
+
+	server := newAuthTestServer(t).srv
+	for _, tc := range []struct {
+		user   string
+		status int
+		retry  pkgactions.RetryPolicy
+	}{
+		{"denied", 403, pkgactions.RetryNone},
+		{"unavailable", 503, pkgactions.RetryLater},
+	} {
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"shop"}}
+		if tc.user == "denied" {
+			perms.SetCanI("list", kueueGroup, "workloads", "shop", false)
+		}
+		server.seedUserPerms(tc.user, nil, perms)
+		r := requestWithUser(http.MethodPost, "/", &auth.User{Username: tc.user})
+		err, ok := server.checkJobQueue(r, job).(*resourceactions.Error)
+		if !ok || err.Status != tc.status || err.Retry != tc.retry {
+			t.Fatalf("%s: got %+v, want %d with retry %s", tc.user, err, tc.status, tc.retry)
+		}
+	}
 }
 
 func TestMountedD4JobReadOnly(t *testing.T) {
