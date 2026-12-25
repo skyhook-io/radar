@@ -10,12 +10,28 @@ const (
 	ClusterGroup = "lib.projectsveltos.io"
 )
 
+func IsWatchedResource(group, resource string) bool {
+	return group == ConfigGroup && (resource == "clusterprofiles" || resource == "profiles" || resource == "clustersummaries") ||
+		group == ClusterGroup && resource == "sveltosclusters"
+}
+
 type ResourceFacts struct {
+	problem          deliveryProblem
 	Paused           bool              `json:"paused,omitempty"`
 	State            string            `json:"state"`
 	Dependencies     string            `json:"dependencies,omitempty"`
 	Features         map[string]string `json:"features,omitempty"`
 	KubeconfigSecret string            `json:"kubeconfigSecret,omitempty"`
+}
+
+func (r *ResourceFacts) DeliveryStep(id string) string {
+	switch r.Features[id] {
+	case "":
+		return "Not configured"
+	case retrying:
+		return "Failed"
+	}
+	return r.Features[id]
 }
 
 func DescribeObject(u *unstructured.Unstructured) *ResourceFacts {
@@ -66,7 +82,7 @@ func connectionState(status map[string]any) string {
 	ready, known := status["ready"].(bool)
 	switch {
 	case status["connectionStatus"] == "Down":
-		return "Disconnected"
+		return "Down"
 	case ready:
 		return "Connected"
 	case known || stringField(status, "failureMessage") != "":

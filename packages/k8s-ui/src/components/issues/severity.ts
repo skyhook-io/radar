@@ -199,6 +199,9 @@ const REASON_TITLE: Record<string, string> = {
   KueueInvalidWorkload: "Kueue can't admit the run's spec",
   AgentSandboxTemplateNotFound: 'Warm pool template not found',
   AgentSandboxNotReported: 'Controller has not reported on it',
+  SveltosClusterDown: 'Sveltos marked the cluster down',
+  SveltosDeliveryFailed: 'Sveltos delivery failed',
+  SveltosDeliveryConflict: 'Sveltos profiles are in conflict',
   // kagent (pkg/kagent Reason*): each names what it means for sessions.
   KagentNoPreparedRevision: 'No session can start',
   KagentChangeBlocked: 'Latest change blocked',

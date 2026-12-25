@@ -1,9 +1,10 @@
 [
   {"feature":{"status":"Failed","failureMessage":"mode is DryRun. Nothing is reconciled"},"dryRun":true,"want":"Dry run"},
   {"feature":{"status":"Failed","failureMessage":"mode is DryRun. Nothing is reconciled"},"dryRun":false,"want":"Failed"},
-  {"feature":{"status":"FailedNonRetriable","failureMessage":"bad template"},"dryRun":true,"want":"Failed · no retries"},
+  {"feature":{"status":"FailedNonRetriable","failureMessage":"bad template"},"dryRun":true,"want":"Failed · non-retriable"},
   {"feature":{"status":"Provisioning","consecutiveFailures":2,"failureMessage":"timeout"},"dryRun":true,"want":"Failed · retrying"},
   {"feature":{"status":"Provisioning","consecutiveFailures":1,"failureMessage":"mode is DryRun. Nothing is reconciled"},"dryRun":true,"want":"Dry run"},
+  {"feature":{"status":"Provisioning","failureMessage":"timeout"},"dryRun":true,"want":"Failed · retrying"},
   {"feature":{"status":"Provisioning"},"dryRun":true,"want":"Dry run"},
   {"feature":{"status":"Provisioning","failureMessage":"timeout"},"dryRun":false,"want":"Provisioning"},
   {"feature":{"status":"Provisioned"},"dryRun":false,"want":"Provisioned"},

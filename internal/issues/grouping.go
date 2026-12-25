@@ -614,7 +614,7 @@ func hasDiagnosis(i Issue) bool {
 }
 
 // betterRepresentative reports whether cand should replace cur as a group's
-// representative: worst severity wins, then newest last_seen, then a fully
+// representative: worst severity wins, then newest known last_seen, then a fully
 // deterministic total order over the identity-bearing fields. The representative
 // donates Source/Reason/Message/crash-context to the grouped row, so the
 // tiebreak must be total — same name with a different kind/group/source must
@@ -623,8 +623,8 @@ func betterRepresentative(cand, cur Issue) bool {
 	if c, r := SeverityRank(cand.Severity), SeverityRank(cur.Severity); c != r {
 		return c > r
 	}
-	if !cand.LastSeen.Equal(cur.LastSeen) {
-		return cand.LastSeen.After(cur.LastSeen)
+	if c, r := knownLastSeen(cand), knownLastSeen(cur); !c.Equal(r) {
+		return c.After(r)
 	}
 	ck := []string{cand.Group, cand.Kind, cand.Namespace, cand.Name, string(cand.Source), cand.Reason, cand.Message}
 	rk := []string{cur.Group, cur.Kind, cur.Namespace, cur.Name, string(cur.Source), cur.Reason, cur.Message}
@@ -634,6 +634,14 @@ func betterRepresentative(cand, cur Issue) bool {
 		}
 	}
 	return false
+}
+
+// knownLastSeen drops a last_seen that is only when Radar read the object.
+func knownLastSeen(i Issue) time.Time {
+	if i.OnsetUnknown {
+		return time.Time{}
+	}
+	return i.LastSeen
 }
 
 func affectedOf(refs []Ref) Affected {

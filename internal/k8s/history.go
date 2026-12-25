@@ -31,6 +31,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/gitops/diagnose"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/redact"
 )
 
@@ -86,6 +87,10 @@ var diffFunctions = map[string]kindDiffRegistration{
 	"PodDisruptionBudget":            {group: "policy", diff: diffPDB, backstopRoot: "spec"},
 	"Node":                           {group: "", diff: diffNode},
 	"PersistentVolumeClaim":          {group: "", diff: diffPVC},
+	"ClusterProfile":                 {group: sveltos.ConfigGroup, diff: diffSveltos, backstopRoot: "spec"},
+	"Profile":                        {group: sveltos.ConfigGroup, diff: diffSveltos, backstopRoot: "spec"},
+	"ClusterSummary":                 {group: sveltos.ConfigGroup, diff: diffSveltos, requestRoots: []string{"spec"}},
+	"SveltosCluster":                 {group: sveltos.ClusterGroup, diff: diffSveltos, backstopRoot: "spec"},
 	"Application":                    {group: "argoproj.io", diff: diffApplication, backstopRoot: "spec", requestRoots: []string{"operation"}},
 	"Kustomization":                  {group: "kustomize.toolkit.fluxcd.io", diff: diffKustomization},
 	"HelmRelease":                    {group: "helm.toolkit.fluxcd.io", diff: diffFluxHelmRelease},

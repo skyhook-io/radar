@@ -31,7 +31,7 @@ export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
     text = 'Dry run'
   }
   let level = 'neutral'
-  if (['Failed', 'In conflict', 'Disconnected', 'Not ready'].includes(text)) level = 'unhealthy'
+  if (['Failed', 'In conflict', 'Down', 'Not ready'].includes(text)) level = 'unhealthy'
   if (['Would conflict', 'Blocked', 'Suspended'].includes(text)) level = 'degraded'
   if (text === 'Not reported') level = 'unknown'
   if (['Connected', 'Delivered'].includes(text)) level = 'healthy'

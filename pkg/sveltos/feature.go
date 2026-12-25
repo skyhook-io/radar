@@ -9,6 +9,11 @@ import (
 
 var resourceConflictPattern = regexp.MustCompile(`The Sveltos profile currently deploying this resource is (ClusterProfile|Profile) [a-z0-9][a-z0-9.-]*(?:;|[[:space:]]|$)`)
 
+const (
+	retrying     = "Failed · retrying"
+	nonRetriable = "Failed · non-retriable"
+)
+
 const dryRunMessage = "mode is DryRun. Nothing is reconciled"
 
 func featureStatus(f map[string]any, dryRun bool) string {
@@ -20,15 +25,15 @@ func featureStatus(f map[string]any, dryRun bool) string {
 	}
 	if status == "Provisioning" {
 		failures, _, _ := unstructured.NestedInt64(f, "consecutiveFailures")
-		if failures > 0 && message != "" {
-			return "Failed · retrying"
+		if (dryRun || failures > 0) && message != "" {
+			return retrying
 		}
 		if dryRun {
 			return "Dry run"
 		}
 	}
 	if status == "FailedNonRetriable" {
-		return "Failed · no retries"
+		return nonRetriable
 	}
 	if status == "" {
 		return "Not reported"
@@ -55,7 +60,7 @@ func describeSummary(u *unstructured.Unstructured, spec, status map[string]any) 
 	_, paused := u.GetAnnotations()["cluster.x-k8s.io/paused"]
 	paused = paused || status["reconciliationSuspended"] == true
 	cleaning := u.GetDeletionTimestamp() != nil
-	failed, conflict := summaryFailures(status, reported, features)
+	problem := summaryFailures(status, reported, features)
 	dependencies := strings.TrimSpace(stringField(status, "dependencies"))
 	if dependencies == "no dependencies" || dependencies == "All dependencies deployed" {
 		dependencies = ""
@@ -71,13 +76,13 @@ func describeSummary(u *unstructured.Unstructured, spec, status map[string]any) 
 		missing = missing || state == "Not reported"
 		delivered = delivered && state == "Provisioned"
 	}
-	facts := &ResourceFacts{Paused: paused, Features: features, Dependencies: dependencies}
+	facts := &ResourceFacts{problem: problem, Paused: paused, Features: features, Dependencies: dependencies}
 	switch {
-	case failed:
+	case problem.failed:
 		facts.State = "Failed"
-	case conflict && dryRun:
+	case problem.conflict && dryRun:
 		facts.State = "Would conflict"
-	case conflict:
+	case problem.conflict:
 		facts.State = "In conflict"
 	case cleaning:
 		facts.State = "Cleaning up"
@@ -99,19 +104,33 @@ func describeSummary(u *unstructured.Unstructured, spec, status map[string]any) 
 	return facts
 }
 
-func summaryFailures(status map[string]any, reported []any, features map[string]string) (failed, conflict bool) {
+func summaryFailures(status map[string]any, reported []any, features map[string]string) (p deliveryProblem) {
 	message := stringField(status, "failureMessage")
-	conflict = resourceConflictPattern.MatchString(message)
-	failed = strings.TrimSpace(message) != "" && !conflict
+	if match := resourceConflictPattern.FindStringIndex(message); match != nil {
+		p.conflict = true
+		p.message = message[:match[0]]
+	} else if strings.TrimSpace(message) != "" {
+		p.failed = true
+		p.message = message
+	}
+	var releaseError string
 	conflicts := map[string]bool{}
 	releases, _ := status["helmReleaseSummaries"].([]any)
+	// Sveltos rewrites release summaries only when it attempts a deployment, so here they describe an older one.
+	switch features["Helm"] {
+	case "Blocked", "Provisioning", "Dry run", "Removing", "AgentRemoving", "Removed":
+		releases = nil
+	}
 	for _, item := range releases {
 		r, _ := item.(map[string]any)
-		if strings.TrimSpace(stringField(r, "failureMessage")) != "" {
-			failed = true
+		if msg := strings.TrimSpace(stringField(r, "failureMessage")); msg != "" {
+			releaseError = msg
 		}
 		if r["status"] == "Conflict" {
 			line := "cannot manage chart " + stringField(r, "releaseNamespace") + "/" + stringField(r, "releaseName") + "."
+			if !p.failed && p.message == "" {
+				p.message = line
+			}
 			if msg := strings.TrimSpace(stringField(r, "conflictMessage")); msg != "" {
 				line += " " + msg
 			}
@@ -125,20 +144,41 @@ func summaryFailures(status map[string]any, reported []any, features map[string]
 			continue
 		}
 		message := strings.TrimSpace(stringField(f, "failureMessage"))
-		if resourceConflictPattern.MatchString(message) {
-			conflict = true
+		if match := resourceConflictPattern.FindStringIndex(message); match != nil {
+			p.conflict = true
+			if !p.failed {
+				p.message = message[:match[0]]
+			}
 			continue
 		}
-		if id != "Helm" || message == "" || len(conflicts) == 0 {
-			failed = true
-			continue
+		if id == "Helm" && message != "" && len(conflicts) > 0 {
+			var other []string
+			for _, line := range strings.Split(message, "\n") {
+				line = strings.TrimSpace(line)
+				if line != "" && !conflicts[strings.TrimSuffix(line, ".")] {
+					other = append(other, line)
+				}
+			}
+			if len(other) == 0 {
+				continue
+			}
+			message = strings.Join(other, "\n")
 		}
-		for _, line := range strings.Split(message, "\n") {
-			line = strings.TrimSpace(line)
-			if line != "" && !conflicts[strings.TrimSuffix(line, ".")] {
-				failed = true
+		count, _, _ := unstructured.NestedInt64(f, "consecutiveFailures")
+		critical := count >= 3 || features[id] == nonRetriable
+		if !p.failed || critical && !p.critical || p.message == "" {
+			p.message = message
+			if message != "" {
+				p.message = id + ": " + message
 			}
 		}
+		p.failed = true
+		p.critical = p.critical || critical
 	}
-	return failed, conflict || len(conflicts) > 0
+	if releaseError != "" && (!p.failed || p.message == "") {
+		p.failed = true
+		p.message = releaseError
+	}
+	p.conflict = p.conflict || len(conflicts) > 0
+	return p
 }

@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // DynamicResourceCache wraps the shared k8score implementation.
@@ -114,9 +115,12 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			SyncStallAfter:              dynamicSyncStallAfter,
 			ObjectReadSyncWait:          dynamicObjectReadSyncWait,
 			WatchEmptyKindsLazily:       true,
-			SkipValueInterning:          IsCredentialBearingDynamicGVR,
-			HideAttachmentMetadata:      RunsAsServer(),
-			DebugEvents:                 DebugEvents,
+			// Profiles and copies in summaries can carry inline values under the normal CRD read policy.
+			SkipValueInterning: func(gvr schema.GroupVersionResource) bool {
+				return sveltos.IsWatchedResource(gvr.Group, gvr.Resource) || IsCredentialBearingDynamicGVR(gvr)
+			},
+			HideAttachmentMetadata: RunsAsServer(),
+			DebugEvents:            DebugEvents,
 		}
 		conn.configureDynamicCallbacks(&cfg)
 		core, err := k8score.NewDynamicResourceCache(cfg)
@@ -304,6 +308,12 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: "kafka.strimzi.io", Versions: []string{"v1", "v1beta2"}, Resource: "kafkanodepools", Kind: "KafkaNodePool", Namespaced: true},
 	{Group: "kafka.strimzi.io", Versions: []string{"v1", "v1beta2"}, Resource: "kafkaconnects", Kind: "KafkaConnect", Namespaced: true},
 	{Group: "kafka.strimzi.io", Versions: []string{"v1", "v1beta2"}, Resource: "kafkaconnectors", Kind: "KafkaConnector", Namespaced: true},
+
+	{Group: sveltos.ConfigGroup, Versions: []string{"v1beta1"}, Resource: "clusterprofiles", Kind: "ClusterProfile", Namespaced: false},
+	{Group: sveltos.ConfigGroup, Versions: []string{"v1beta1"}, Resource: "profiles", Kind: "Profile", Namespaced: true},
+	{Group: sveltos.ConfigGroup, Versions: []string{"v1beta1"}, Resource: "clustersummaries", Kind: "ClusterSummary", Namespaced: true},
+	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "sveltosclusters", Kind: "SveltosCluster", Namespaced: true},
+
 	{Group: "argoproj.io", Versions: []string{"v1alpha1"}, Resource: "applications", Kind: "Application", Namespaced: true},
 	{Group: "argoproj.io", Versions: []string{"v1alpha1"}, Resource: "applicationsets", Kind: "ApplicationSet", Namespaced: true},
 	{Group: "argoproj.io", Versions: []string{"v1alpha1"}, Resource: "appprojects", Kind: "AppProject", Namespaced: true},

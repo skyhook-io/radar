@@ -63,6 +63,24 @@ func TestCredentialCRDValuesNeverReachAIContext(t *testing.T) {
 				"state":    map[string]any{"secret": credentialSentinel, "nested": []any{credentialSentinel}},
 			})
 		}, []string{`"DB_AUTH"`, `"secret"`}},
+		{"ClusterSummary", func() *unstructured.Unstructured {
+			u := credentialObject("config.projectsveltos.io/v1beta1", "ClusterSummary", map[string]any{"clusterProfileSpec": map[string]any{"helmCharts": []any{map[string]any{"releaseName": "shop", "values": credentialSentinel}}}})
+			failure := map[string]any{"failureMessage": `error executing template "` + credentialSentinel + ` {{.missing}}": missing key`}
+			u.Object["status"] = map[string]any{
+				"featureSummaries": []any{failure}, "helmReleaseSummaries": []any{failure},
+				"pendingFeatures": []any{map[string]any{"message": failure["failureMessage"]}},
+			}
+			return u
+		}, []string{"shop"}},
+		{"ClusterSummary patch", func() *unstructured.Unstructured {
+			u := credentialObject("config.projectsveltos.io/v1beta1", "ClusterSummary", nil)
+			msg := "chart=shop: failed to unmarshal patch 'key:\n  " + credentialSentinel + "': invalid YAML"
+			u.Object["status"] = map[string]any{
+				"featureSummaries": []any{map[string]any{"failureMessage": msg}},
+				"pendingFeatures":  []any{map[string]any{"message": msg}},
+			}
+			return u
+		}, []string{"chart=shop"}},
 		{"Output", func() *unstructured.Unstructured {
 			return credentialObject("logging.banzaicloud.io/v1beta1", "Output", s3Output())
 		}, []string{`"aws_sec_key"`, "secretKeyRef"}},

@@ -779,6 +779,9 @@ export function WorkloadView({
   const yamlVisible = expanded ? migratedTab === 'yaml' : drawerView === 'yaml'
   const showsHPA = (apiKind === 'horizontalpodautoscalers' || apiKind === 'hpas') && (!rest.group || rest.group === 'autoscaling')
 
+  const sveltosGroup = apiKind === 'clustersummaries' ? 'config.projectsveltos.io'
+    : apiKind === 'sveltosclusters' ? 'lib.projectsveltos.io' : undefined
+
   // Fetch resource with relationships
   const {
     data: resourceResponse,
@@ -796,6 +799,7 @@ export function WorkloadView({
     // shows the attempt on every tab.
     refetchInterval: rest.active === false
       ? undefined
+      : sveltosGroup && overviewVisible ? (obj) => isApiGroup(obj.apiVersion, sveltosGroup) ? 30_000 : undefined
       : showsHPA && overviewVisible ? 15_000 : apiKind === 'certificates' && !yamlVisible ? issuingCertificateInterval : undefined,
   })
   const resource = resourceResponse?.resource
