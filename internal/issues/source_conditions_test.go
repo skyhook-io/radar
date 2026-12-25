@@ -1673,7 +1673,7 @@ func TestExternalSecretRefreshOverdue(t *testing.T) {
 	u.SetGeneration(2)
 	u.SetKind("ExternalSecret")
 	u.SetAPIVersion("external-secrets.io/v1")
-	u.Object["spec"] = map[string]any{"refreshInterval": "1h"}
+	u.Object["spec"] = map[string]any{"refreshInterval": "1h", "target": map[string]any{"creationPolicy": "CreateOrMerge"}}
 	status := u.Object["status"].(map[string]any)
 	status["refreshTime"] = last.Format(time.RFC3339)
 	status["syncedResourceVersion"] = "2-abc"
@@ -1775,6 +1775,7 @@ func TestExternalSecretRefreshSchedule(t *testing.T) {
 		{"spec.refreshPolicy", false}, {"spec.refreshInterval", 0.5}, {"spec.refreshInterval", ""}, {"spec.refreshInterval", "bad"},
 		{"spec.refreshInterval", "0s"}, {"spec.refreshInterval", "-1h"}, {"spec.refreshInterval", "2000000h"},
 		{"spec.syncWindows", map[string]any{"windows": []any{map[string]any{"kind": "deny"}}}},
+		{"spec.target.creationPolicy", "Other"}, {"spec.target.creationPolicy", true},
 		{"spec.target.immutable", true}, {"spec.target.creationPolicy", "None"}, {"spec.suspend", true},
 		{"metadata.deletionTimestamp", last.Format(time.RFC3339)}, {"metadata.generation", int64(2)},
 		{"metadata.generation", int64(10)}, {"status.syncedResourceVersion", ""}, {"status.syncedResourceVersion", "1-"},

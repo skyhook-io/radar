@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  isCurrentExternalSecretRefreshIssue, getExternalSecretStatus,
   getExternalSecretDataFromSources, getExternalSecretStoreKey, getExternalSecretSyncNoEffectReason,
   getPendingSyncRequest, getSecretStoreProviderKey, getSecretStoreProviderType, getSyncRequestedAt,
 } from './resource-utils-eso'
@@ -101,6 +102,26 @@ describe('getExternalSecretDataFromSources', () => {
     expect(details({ find: { tags: { env: 'prod' } } }).details).toBe('by tags')
     expect(details({ find: { name: { regexp: '^db/' }, tags: { env: 'prod' } } }).details).toBe('by name and tags')
   })
+})
+
+it('lets a new sync or a failure supersede the overdue badge before the next Issues poll', () => {
+  const issue = { category: 'secret_refresh_overdue', kind: 'ExternalSecret', group: 'external-secrets.io', namespace: 'shop', name: 'db', first_seen: '2026-12-01T10:00:00Z' }
+  const ready = { type: 'Ready', status: 'True', reason: 'SecretSynced' }
+  const resource = {
+    apiVersion: 'external-secrets.io/v1', kind: 'ExternalSecret', metadata: { namespace: 'shop', name: 'db' },
+    status: { refreshTime: '2026-12-01T08:00:00Z', conditions: [ready] },
+  }
+  expect(isCurrentExternalSecretRefreshIssue(resource, issue)).toBe(true)
+  expect(isCurrentExternalSecretRefreshIssue(resource, { ...issue, name: 'other' })).toBe(false)
+  ready.status = 'False'
+  ready.reason = 'SecretSyncedError'
+  expect(isCurrentExternalSecretRefreshIssue(resource, issue)).toBe(false)
+  expect(getExternalSecretStatus(resource).text).toBe('SecretSyncedError')
+  ready.status = 'True'
+  ready.reason = 'SecretSynced'
+  resource.status.refreshTime = '2026-12-01T10:02:00Z'
+  expect(isCurrentExternalSecretRefreshIssue(resource, issue)).toBe(false)
+  expect(getExternalSecretStatus(resource).text).toBe('Synced')
 })
 
 describe('getExternalSecretSyncNoEffectReason', () => {

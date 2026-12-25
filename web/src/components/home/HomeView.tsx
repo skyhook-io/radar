@@ -766,7 +766,7 @@ export function ProblemsPanel({
                 {bottomSpacerPx > 0 && <div aria-hidden style={{ height: bottomSpacerPx }} />}
                 {overdue > 1 && (
                   <button type="button" onClick={onNavigateToIssues}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-theme-text-primary hover:bg-theme-hover">
+                    className={clsx('flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-theme-text-primary hover:bg-theme-hover', issues.length > 0 && 'border-t border-theme-border')}>
                     <StatusDot tone="degraded" />
                     {overdue} ExternalSecret refreshes overdue
                   </button>

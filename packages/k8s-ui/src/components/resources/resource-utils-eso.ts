@@ -1,5 +1,7 @@
 // External Secrets Operator CRD utility functions
 
+import type { Issue } from '../issues/types'
+import { isApiGroup } from './resource-primitives'
 import type { StatusBadge } from './resource-utils'
 import { healthColors, formatAge } from './resource-utils'
 
@@ -225,6 +227,14 @@ export function getExternalSecretStatus(resource: any): StatusBadge {
   }
 
   return { text: 'Unknown', color: healthColors.unknown, level: 'unknown' }
+}
+
+// The resource watch can report failure or recovery before Issues polls again.
+export function isCurrentExternalSecretRefreshIssue(resource: any, issue: Pick<Issue, 'category' | 'kind' | 'group' | 'namespace' | 'name' | 'first_seen'>): boolean {
+  return issue.category === 'secret_refresh_overdue' && issue.kind === 'ExternalSecret' &&
+    issue.group === 'external-secrets.io' && isApiGroup(resource?.apiVersion, issue.group) &&
+    resource.kind === issue.kind && resource.metadata?.namespace === issue.namespace && resource.metadata?.name === issue.name &&
+    trueReadyReason(resource) === 'SecretSynced' && Date.parse(resource.status.refreshTime) < Date.parse(issue.first_seen ?? '')
 }
 
 export function getExternalSecretStore(resource: any): { name: string; kind: string } {

@@ -46,7 +46,9 @@ export function useAppIssueGroups<T>({ issues, issueKey, appForIssue, linkedIssu
     return ordered.map(group => {
       // Four fit without a disclosure. For longer groups show three, so
       // opening a panel always reveals at least two additional issues.
-      const preview = group.app?.summaryOnly && group.issues.length > 1 ? [] : group.issues.length <= 4 ? group.issues : group.issues.slice(0, 3);
+      const preview = group.app?.summaryOnly && group.issues.length > 1
+        ? []
+        : group.issues.length <= 4 ? group.issues : group.issues.slice(0, 3);
       return { ...group, preview, overflow: group.issues.slice(preview.length) };
     });
   }, [issues, appForIssue]);
@@ -128,7 +130,7 @@ export function AppIssueRows<T extends DisplayIssue>({ layout, issueKey, renderI
       appendBlocker(blockers[blockerIndex++]);
     }
     const panel = !!app && (applicationOverview || issues.length > 1);
-    const headerId = panel ? disclosurePanelId('app-heading-' + id, app.key) : undefined;
+    const headerId = panel && !app.summaryOnly ? disclosurePanelId('app-heading-' + id, app.key) : undefined;
     if (panel && !app.summaryOnly) {
       const Icon = applicationOverview ? AlertTriangle : Boxes;
       const link = applicationOverview ? undefined : renderAppLink?.(app.key, (
@@ -155,8 +157,9 @@ export function AppIssueRows<T extends DisplayIssue>({ layout, issueKey, renderI
       const last = !overflow.length && issue === preview[preview.length - 1];
       return (
         <li key={`issue:${key}`} id={disclosurePanelId(id, key)} data-app-issue-row={shown ? key : undefined}
-          tabIndex={shown ? -1 : undefined} aria-describedby={app?.summaryOnly ? undefined : headerId}
-          className={panel ? `border-x border-b border-theme-border bg-theme-surface ${last ? 'mb-2 overflow-clip rounded-b-xl' : ''}` : 'mb-2'}>
+          tabIndex={shown ? -1 : undefined} aria-describedby={headerId}
+          className={panel && app.summaryOnly ? 'border-t border-theme-border bg-theme-surface'
+            : panel ? `border-x border-b border-theme-border bg-theme-surface ${last ? 'mb-2 overflow-clip rounded-b-xl' : ''}` : 'mb-2'}>
           <IssueContent panel={panel} issue={issue} renderIssue={renderIssue} />
         </li>
       );

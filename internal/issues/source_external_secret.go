@@ -26,7 +26,16 @@ func externalSecretRefreshIssue(u *unstructured.Unstructured, now time.Time) (Is
 		return Issue{}, false
 	}
 	spec, ok := u.Object["spec"].(map[string]any)
-	if !ok || spec["syncWindows"] != nil || nestedString(spec, "target", "creationPolicy") == "None" {
+	if !ok || spec["syncWindows"] != nil {
+		return Issue{}, false
+	}
+	creation, _, err := unstructured.NestedString(spec, "target", "creationPolicy")
+	if err != nil {
+		return Issue{}, false
+	}
+	switch creation {
+	case "", "Owner", "Orphan", "Merge", "CreateOrMerge":
+	default:
 		return Issue{}, false
 	}
 	r := externalsecrets.ReadRefresh(spec)
