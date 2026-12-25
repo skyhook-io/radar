@@ -9688,8 +9688,10 @@ function PodCell({ resource, column }: { resource: any; column: string }) {
       const podBudget = podLimit && m.containers?.length
         ? { usage: totalUsage, limit: podLimit, request: podRequest }
         : undefined
-      const tip = buildContainerResourceTooltip(label, list, kind, format, nodeCtx, podBudget)
-      const split = isCPU ? undefined : splitMemoryByContainer(resource, list)
+      // Metrics keep a stopped container's last sample until the pod expires.
+      const running = new Set(getExecContainerNames(resource, { runningOnly: true }))
+      const tip = buildContainerResourceTooltip(label, list, kind, format, nodeCtx, podBudget, running)
+      const split = isCPU ? undefined : splitMemoryByContainer(resource, list, running)
       const splitLabel = split && `Memory ${format(totalUsage)}. Near limit: ${split.nearLimit.join(', ')}.`
 
       // Every container is limited → aggregate bar against the summed limit; a
@@ -10289,10 +10291,8 @@ export function readContainer(c: ContainerResourceMetrics, kind: 'cpu' | 'memory
 // The kernel kills one container at its own limit, which the pod's sum can hide.
 // When a running container is close to it, the bar splits into one per container,
 // in the order of the Containers squares.
-export function splitMemoryByContainer(resource: any, containers: ContainerResourceMetrics[]): { segments: Array<number | undefined>; nearLimit: string[] } | undefined {
+export function splitMemoryByContainer(resource: any, containers: ContainerResourceMetrics[], running: ReadonlySet<string>): { segments: Array<number | undefined>; nearLimit: string[] } | undefined {
   if (containers.length < 2) return undefined
-  // Metrics keep a stopped container's last sample until the pod expires.
-  const running = new Set(getExecContainerNames(resource, { runningOnly: true }))
   const order = getContainerSquareStates(resource).map(sq => sq.name)
   const parts = [...containers]
     .sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name))
@@ -10413,9 +10413,9 @@ export function podAggregate(
 
 // buildContainerResourceTooltip renders one bar per container — usage against
 // its OWN limit, with the request as the marker; dashed without a limit. Limited
-// containers come first, then by pct descending. Capped at CONTAINER_TOOLTIP_CAP
-// rows, or as many as are near their limit, with a final "+N more" line pointing
-// at the pod.
+// containers come first, stopped ones last, each group by pct descending. Capped
+// at CONTAINER_TOOLTIP_CAP rows, or as many as are near their limit, with a final
+// "+N more" line pointing at the pod.
 // NodeContext answers "is this pod at risk from its node?" — how full the node
 // is (the risk signal) and how much of the node this pod takes (attribution).
 interface NodeContext {
@@ -10440,11 +10440,16 @@ export function buildContainerResourceTooltip(
   formatFn: (n: number) => string,
   nodeCtx?: NodeContext,
   podBudget?: { usage: number; limit: number; request?: number },
+  running?: ReadonlySet<string>,
 ) {
   const rows = containers
-    .map(c => ({ name: c.name, ...readContainer(c, kind) }))
-    .sort((a, b) => Number(b.yardstick === 'limit') - Number(a.yardstick === 'limit') || b.pct - a.pct || a.name.localeCompare(b.name))
-  const nearLimit = rows.filter(r => r.yardstick === 'limit' && r.pct > UTILIZATION_DANGER_PERCENT).length
+    .map(c => {
+      const reading = readContainer(c, kind)
+      const stopped = running !== undefined && !running.has(c.name)
+      return { name: c.name, ...reading, stopped, rank: stopped ? 2 : reading.yardstick === 'limit' ? 0 : 1 }
+    })
+    .sort((a, b) => a.rank - b.rank || b.pct - a.pct || a.name.localeCompare(b.name))
+  const nearLimit = rows.filter(r => r.rank === 0 && r.pct > UTILIZATION_DANGER_PERCENT).length
   const shown = rows.slice(0, Math.max(CONTAINER_TOOLTIP_CAP, nearLimit))
   const remaining = rows.length - shown.length
   const row = (name: string, amount: string, pct?: number, limited?: { request: number; limit: number }) => (
@@ -10464,7 +10469,8 @@ export function buildContainerResourceTooltip(
     <div className="whitespace-normal w-72 flex flex-col gap-2 py-0.5">
       <div className="text-[11px] text-theme-text-tertiary uppercase tracking-wide">{label} by container</div>
       {shown.map(r =>
-        r.yardstick === 'limit' ? row(r.name, `${formatFn(r.usage)} / ${formatFn(r.limit)}`, r.pct, r)
+        r.stopped ? row(r.name, 'not running', undefined, r.yardstick === 'limit' ? r : undefined)
+          : r.yardstick === 'limit' ? row(r.name, `${formatFn(r.usage)} / ${formatFn(r.limit)}`, r.pct, r)
           : r.yardstick === 'request' ? row(r.name, `${formatFn(r.usage)} / ${formatFn(r.request)} request`, r.pct)
             : row(r.name, `${formatFn(r.usage)} · ${podBudget ? 'pod limit' : 'no limit'}`),
       )}

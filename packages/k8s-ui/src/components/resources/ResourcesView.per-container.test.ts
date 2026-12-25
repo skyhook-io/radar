@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ContainerResourceMetrics } from '../../types'
+import { getExecContainerNames } from './resource-utils'
 import { buildContainerResourceTooltip, podAggregate, readContainer, splitMemoryByContainer } from './ResourcesView'
 
 // Build a CPU-only container fixture; memory fields default to 0.
@@ -179,34 +180,38 @@ describe('splitMemoryByContainer', () => {
     }
   }
 
+  const split = (resource: ReturnType<typeof pod>, containers: ContainerResourceMetrics[]) =>
+    splitMemoryByContainer(resource, containers, new Set(getExecContainerNames(resource, { runningOnly: true })))
+
   it('splits only when a container is strictly above 85% of its own limit', () => {
     const states = pod({ a: 'running', b: 'running' })
-    expect(splitMemoryByContainer(states, [mem('a', 85, 0, 100), mem('b', 5, 0, 900)])).toBeUndefined()
-    expect(splitMemoryByContainer(states, [mem('a', 300, 100, 0), mem('b', 5, 0, 900)])).toBeUndefined()
-    expect(splitMemoryByContainer(states, [mem('a', 86, 0, 100), mem('b', 90, 0, 900)])).toEqual({ segments: [86, 10], nearLimit: ['a 86%'] })
+    expect(split(states, [mem('a', 85, 0, 100), mem('b', 5, 0, 900)])).toBeUndefined()
+    expect(split(states, [mem('a', 300, 100, 0), mem('b', 5, 0, 900)])).toBeUndefined()
+    expect(split(states, [mem('a', 86, 0, 100), mem('b', 90, 0, 900)])).toEqual({ segments: [86, 10], nearLimit: ['a 86%'] })
   })
 
   it('leaves a single container to the plain bar, which already shows it', () => {
-    expect(splitMemoryByContainer(pod({ a: 'running' }), [mem('a', 95, 0, 100)])).toBeUndefined()
+    expect(split(pod({ a: 'running' }), [mem('a', 95, 0, 100)])).toBeUndefined()
   })
 
   it('follows the order of the Containers squares, sidecars first', () => {
     // Metrics list containers as the spec does; statuses are sorted by name.
     const states = pod({ api: 'running', 'log-shipper': 'running', worker: 'running', proxy: 'running' }, ['proxy'])
     const metrics = [mem('worker', 95, 0, 100), mem('api', 10, 0, 100), mem('log-shipper', 88, 0, 100), mem('proxy', 20, 0, 100)]
-    expect(splitMemoryByContainer(states, metrics)).toEqual({ segments: [20, 10, 88, 95], nearLimit: ['log-shipper 88%', 'worker 95%'] })
+    expect(split(states, metrics)).toEqual({ segments: [20, 10, 88, 95], nearLimit: ['log-shipper 88%', 'worker 95%'] })
   })
 
   it("ignores a stopped container's last sample", () => {
     const metrics = [mem('a', 95, 0, 100), mem('b', 90, 0, 100)]
-    expect(splitMemoryByContainer(pod({ a: 'waiting', b: 'running' }), metrics)).toEqual({ segments: [0, 90], nearLimit: ['b 90%'] })
-    expect(splitMemoryByContainer(pod({ a: 'waiting', b: 'waiting' }), metrics)).toBeUndefined()
+    expect(split(pod({ a: 'waiting', b: 'running' }), metrics)).toEqual({ segments: [0, 90], nearLimit: ['b 90%'] })
+    expect(split(pod({ a: 'waiting', b: 'waiting' }), metrics)).toBeUndefined()
   })
 })
 
 describe('buildContainerResourceTooltip rows', () => {
-  const text = (containers: ContainerResourceMetrics[]) =>
-    renderToStaticMarkup(buildContainerResourceTooltip('Memory', containers, 'memory', n => `${n}Mi`)).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+  const html = (containers: ContainerResourceMetrics[], running?: string[]) =>
+    renderToStaticMarkup(buildContainerResourceTooltip('Memory', containers, 'memory', n => `${n}Mi`, undefined, undefined, running && new Set(running)))
+  const text = (containers: ContainerResourceMetrics[], running?: string[]) => html(containers, running).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
 
   it('puts limited containers first, so one near its limit is never behind the cap', () => {
     expect(text([mem('req-1', 300, 100, 0), mem('req-2', 200, 100, 0), mem('free', 50, 0, 0), mem('hot', 95, 0, 100)]))
@@ -216,5 +221,11 @@ describe('buildContainerResourceTooltip rows', () => {
   it('lists every container near its limit, even past the cap', () => {
     expect(text([mem('a', 96, 0, 100), mem('b', 94, 0, 100), mem('c', 91, 0, 100), mem('d', 88, 0, 100), mem('idle', 5, 0, 100)]))
       .toMatch(/ d 88Mi \/ 100Mi 88% \+1 more/)
+  })
+
+  it("never shows a stopped container's last sample as a warning", () => {
+    const containers = [mem('worker', 99, 0, 100), mem('proxy', 90, 0, 100)]
+    expect(text(containers, ['proxy'])).toBe('Memory by container proxy 90Mi / 100Mi 90% worker not running')
+    expect(html(containers, ['proxy']).match(/bg-red-/g)).toHaveLength(1)
   })
 })
