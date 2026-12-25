@@ -700,6 +700,10 @@ func lessIssue(a, b Issue) bool {
 	if a.Severity != b.Severity {
 		return SeverityRank(a.Severity) > SeverityRank(b.Severity)
 	}
+	// A stopped operator can fill the entire result limit with missed refreshes.
+	if (a.Category == issuesapi.CategorySecretRefreshOverdue) != (b.Category == issuesapi.CategorySecretRefreshOverdue) {
+		return b.Category == issuesapi.CategorySecretRefreshOverdue
+	}
 	if issueSourceRank(a.Source) != issueSourceRank(b.Source) {
 		return issueSourceRank(a.Source) > issueSourceRank(b.Source)
 	}

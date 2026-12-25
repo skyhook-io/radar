@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { useCloudConnectSelf, useDashboard, useIssues, useVersionCheck, type IssuesResponse } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
 import type { ClusterLoadState } from '../../types/clusterLoadState'
@@ -254,7 +254,7 @@ const KIND_ABBREVIATIONS: Record<string, string> = {
 
 
 export function ProblemsPanel({
-  issues,
+  issues: returned,
   issueCount,
   visibility,
   uncheckedNotice = NO_UNCHECKED,
@@ -270,6 +270,8 @@ export function ProblemsPanel({
   warningEvents = 0,
   onNavigateToWarningEvents,
 }: ProblemsPanelProps) {
+  const overdue = returned.filter(issue => issue.category === 'secret_refresh_overdue').length
+  const issues = useMemo(() => overdue > 1 ? returned.filter(issue => issue.category !== 'secret_refresh_overdue') : returned, [returned, overdue])
   const { lines: uncheckedLines, loadingKinds, onlyLoading, protection } = uncheckedNotice
   const unchecked = uncheckedLines.length > 0
   const uncheckedHelp = (
@@ -610,7 +612,7 @@ export function ProblemsPanel({
               </ProblemsPanelNotice>
             )}
             {protection && <ProblemsPanelNotice tone="quiet">{protection.note}</ProblemsPanelNotice>}
-            {(issues.length > 0 || hasLimitedVisibility) && unchecked && (
+            {(returned.length > 0 || hasLimitedVisibility) && unchecked && (
               onlyLoading ? (
                 <ProblemsPanelNotice tone="quiet" loading>
                   <p><UncheckedLoadingLine kinds={loadingKinds} /></p>
@@ -629,7 +631,7 @@ export function ProblemsPanel({
             )}
             </div>
 
-            {issues.length === 0 ? (
+            {returned.length === 0 ? (
               <ProblemsPanelState
                 icon={
                   onlyLoading && !hasLimitedVisibility
@@ -763,6 +765,13 @@ export function ProblemsPanel({
                   />
                 )}
                 {bottomSpacerPx > 0 && <div aria-hidden style={{ height: bottomSpacerPx }} />}
+                {overdue > 1 && (
+                  <button type="button" onClick={onNavigateToIssues}
+                    className={clsx('flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-theme-text-primary hover:bg-theme-hover', issues.length > 0 && 'border-t border-theme-border')}>
+                    <StatusDot tone="degraded" />
+                    {overdue} ExternalSecret refreshes overdue
+                  </button>
+                )}
               </div>
             )}
           </>

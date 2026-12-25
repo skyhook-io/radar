@@ -76,6 +76,7 @@ const CATEGORY_LABEL: Record<string, string> = {
   missing_config_ref: 'Missing reference',
   pdb_blocks_evictions: 'Evictions blocked',
   secret_sync_failed: 'Secret sync failed',
+  secret_refresh_overdue: 'ExternalSecret refresh overdue',
   agent_configuration: 'Agent configuration',
   service_no_endpoints: 'No endpoints',
   service_mixed_backends: 'Mixed Service backends',

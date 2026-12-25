@@ -46,6 +46,8 @@ import {
   setImageSelectionKey,
   gitOpsWriteEvidencePaths,
   isRadarAccessReason,
+  Badge,
+  isCurrentExternalSecretRefreshIssue,
   isApiGroup,
   isCertificateIssuing,
   type AccessReason,
@@ -1538,6 +1540,9 @@ export function WorkloadView({
         name={name}
         expanded={expanded}
         {...rest}
+        renderStatusBadge={!ordinaryIssues.error && liveIssues?.some(issue => isCurrentExternalSecretRefreshIssue(resource, issue))
+          ? () => <Badge severity="warning" className="whitespace-nowrap">Refresh overdue</Badge>
+          : rest.renderStatusBadge}
         renderShareAction={() => (
           <ShareLinkButton path={sharePath} subject={{ kind: resource?.kind ?? pluralToKind(apiKind), group: effectiveGroup, namespace, name }} />
         )}

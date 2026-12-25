@@ -504,6 +504,8 @@ export function compareIssueSortAnchors(a: Issue, b: Issue): number {
 export function compareIssues(a: Issue, b: Issue): number {
   const r = ISSUE_SEVERITY_RANK[b.severity] - ISSUE_SEVERITY_RANK[a.severity];
   if (r !== 0) return r;
+  const overdue = Number(a.category === 'secret_refresh_overdue') - Number(b.category === 'secret_refresh_overdue');
+  if (overdue !== 0) return overdue;
   const sr = (ISSUE_SOURCE_RANK[b.source] ?? 0) - (ISSUE_SOURCE_RANK[a.source] ?? 0);
   if (sr !== 0) return sr;
   const onset = compareIssueSortAnchors(a, b);

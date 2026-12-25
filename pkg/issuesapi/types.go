@@ -70,6 +70,7 @@ const (
 	CategoryInvalidConfiguration Category = "invalid_configuration"
 	CategoryPDBBlocksEvictions   Category = "pdb_blocks_evictions"
 	CategorySecretSyncFailed     Category = "secret_sync_failed"
+	CategorySecretRefreshOverdue Category = "secret_refresh_overdue"
 	// CategoryAgentConfiguration is an AI agent runtime object (kagent's
 	// api.kagent.dev kinds) whose configuration, or a model, MCP server or
 	// egress policy it uses, its controller reports a problem with.
@@ -164,6 +165,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryInvalidConfiguration:     GroupConfiguration,
 	CategoryPDBBlocksEvictions:       GroupConfiguration,
 	CategorySecretSyncFailed:         GroupConfiguration,
+	CategorySecretRefreshOverdue:     GroupConfiguration,
 	CategoryAgentConfiguration:       GroupConfiguration,
 	CategoryServiceNoEndpoints:       GroupNetworking,
 	CategoryServiceMixedBackends:     GroupNetworking,

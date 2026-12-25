@@ -140,3 +140,38 @@ it('re-reads an HPA opened again after its YAML view and another HPA', async () 
     vi.unstubAllGlobals()
   }
 })
+
+it.each([
+  ['an overdue refresh', 'True', 'SecretSynced', false, true],
+  ['a failed Issues read', 'True', 'SecretSynced', true, false],
+  ['a newer sync failure', 'False', 'SecretSyncedError', false, false],
+])('shows the correct ExternalSecret badge with cached Issues after %s', (_, status, reason, failed, overdue) => {
+  const client = new QueryClient()
+  const group = 'external-secrets.io'
+  const queryKey = ['issues', 'resource', 'externalsecrets', group, 'shop', 'db']
+  client.setQueryData(['resource', 'externalsecrets', 'shop', 'db', group], { resource: {
+    apiVersion: 'external-secrets.io/v1', kind: 'ExternalSecret', metadata: { namespace: 'shop', name: 'db' },
+    spec: { refreshInterval: '1h' },
+    status: { refreshTime: '2026-12-01T08:00:00Z', conditions: [{ type: 'Ready', status, reason }] },
+  } })
+  client.setQueryData(queryKey, [{
+    id: 'late', category: 'secret_refresh_overdue', severity: 'warning', source: 'condition', reason: 'ExternalSecretRefreshOverdue',
+    kind: 'ExternalSecret', group, namespace: 'shop', name: 'db', first_seen: '2026-12-01T10:00:00Z',
+  }])
+  if (failed) client.getQueryCache().find({ queryKey })!.setState({ status: 'error', error: new Error('Unavailable') })
+  try {
+    const html = renderToString(
+      <QueryClientProvider client={client}>
+        <ToastProvider><DockProvider>
+          <MemoryRouter>
+            <WorkloadView kind="externalsecrets" group={group} namespace="shop" name="db" expanded onBack={() => {}} />
+          </MemoryRouter>
+        </DockProvider></ToastProvider>
+      </QueryClientProvider>,
+    )
+    expect(html.includes('Refresh overdue')).toBe(overdue)
+    expect(html).toContain(status === 'True' ? 'Synced' : 'SecretSyncedError')
+  } finally {
+    client.clear()
+  }
+})

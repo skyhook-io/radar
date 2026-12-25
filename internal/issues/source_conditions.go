@@ -263,6 +263,11 @@ func detectGenericCRDIssues(p Provider, f Filters, ownedSubjects map[string]bool
 				condition, ok = findActionableConditionWithStatus(u, failingStatus, conditions.DefaultTrueConditionTypes...)
 			}
 			if !ok {
+				if gvr.Group == "external-secrets.io" && kind == "ExternalSecret" && (gvr.Version == "v1" || gvr.Version == "v1beta1") {
+					if issue, overdue := externalSecretRefreshIssue(u, time.Now()); overdue {
+						out = append(out, issue)
+					}
+				}
 				continue
 			}
 			condType, reason, msg := condition.Type, condition.Reason, condition.Message

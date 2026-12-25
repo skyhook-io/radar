@@ -1412,6 +1412,14 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 - Sync failure detection (AlertBanner when Ready condition is False)
 - **Sync Requested**: a sync asked for but not completed, whether from Radar, kubectl or another tool. It stays until the operator reports a later sync, and says when it has no effect
 
+**ExternalSecret refresh overdue**
+
+An ExternalSecret can keep reporting `Ready=True` long after its operator stops refreshing it. Radar warns when a scheduled refresh is late by more than one full interval or five minutes, whichever is longer. A one-minute schedule gets six minutes from the last sync. An hourly schedule gets two hours. The warning gives the last recorded sync and interval. It reads only the ExternalSecret and cannot tell whether a value rotated or why the refresh is late.
+
+- Applies to `external-secrets.io` v1 and v1beta1 with `SecretSynced`, a periodic schedule (default one hour), and a valid `status.refreshTime` for the current generation. Editing the spec can hide a warning until the operator syncs that generation. A failing condition takes precedence.
+- Skips sync windows, immutable targets, `creationPolicy: None`, non-Secret targets, `CreatedOnce`, `OnChange`, and zero or invalid intervals. A stopped operator can trigger warnings even during planned maintenance. A fast Radar clock or a stale watch after laptop sleep can also make a refresh look late.
+- Home and Issues group multiple overdue refreshes per cluster. Expand the Issues row to see each schedule. Counts, REST and MCP retain individual findings (`secret_refresh_overdue`) after other warnings, subject to the usual result limits. The detail page shows the warning alongside the operator's reported status. The resource table shows the operator's status alone.
+
 **PushSecret Detail View:**
 - Sync status, last sync time, refresh interval, and **Sync Requested** as on an ExternalSecret, except while the status is Source deleted. With an interval of 0 the page says that after a successful push the operator runs it again only on a change or a request
 - Source: the Secret, the label selector or the generator, and every destination store

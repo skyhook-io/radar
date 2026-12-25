@@ -1662,3 +1662,139 @@ func TestKServeInferenceServiceObservedGenerationNotTransient(t *testing.T) {
 		t.Fatalf("InferenceService with observedGeneration < generation must still emit Issue, got %+v", got)
 	}
 }
+
+func TestExternalSecretRefreshOverdue(t *testing.T) {
+	last := time.Now().UTC().Truncate(time.Second).Add(-3 * time.Hour)
+	gvr := schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1", Resource: "externalsecrets"}
+	ready := map[string]any{"type": "Ready", "status": "True", "reason": "SecretSynced"}
+	u := rolloutWithConditions([]map[string]any{ready})
+	u.SetName("checkout")
+	u.SetNamespace("store")
+	u.SetGeneration(2)
+	u.SetKind("ExternalSecret")
+	u.SetAPIVersion("external-secrets.io/v1")
+	u.Object["spec"] = map[string]any{"refreshInterval": "1h", "target": map[string]any{"creationPolicy": "CreateOrMerge"}}
+	status := u.Object["status"].(map[string]any)
+	status["refreshTime"] = last.Format(time.RFC3339)
+	status["syncedResourceVersion"] = "2-abc"
+	p := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {u}},
+		kinds:      map[schema.GroupVersionResource]string{gvr: "ExternalSecret"},
+		namespaced: map[schema.GroupVersionResource]bool{gvr: true},
+	}
+	f := Filters{Grouped: true, Kinds: []string{"ExternalSecret"}, Namespaces: []string{"store"}}
+	got := Compose(p, f)
+	if len(got) != 1 || got[0].Category != "secret_refresh_overdue" || got[0].Severity != SeverityWarning {
+		t.Fatalf("want one overdue warning despite Ready=True, got %+v", got)
+	}
+	i := got[0]
+	if !i.FirstSeen.Equal(last.Add(2*time.Hour)) || i.IssueTiming != "" || i.MessageSource != issuesapi.MessageSourceRadar ||
+		!strings.Contains(i.Cause, last.Format(time.RFC3339)) || !strings.Contains(i.Cause, "1h") || i.Action == "" {
+		t.Fatalf("wrong timing or explanation: %+v", i)
+	}
+	if related := RelatedIssues(p, RelatedIssueOptions{}, gvr.Group, u.GetKind(), u.GetNamespace(), u.GetName()); len(related) != 1 || related[0].ID != i.ID {
+		t.Fatalf("lost resource issue: %+v", related)
+	}
+	if denied := RelatedIssuesFrom(got, got, RelatedIssueOptions{CanReadSubject: func(Ref) bool { return false }}, gvr.Group, u.GetKind(), u.GetNamespace(), u.GetName()); len(denied) != 0 {
+		t.Fatalf("denied subject leaked: %+v", denied)
+	}
+	if hidden := Compose(strimziScopedProvider{p}, Filters{Namespaces: []string{"other"}}); len(hidden) != 0 {
+		t.Fatalf("namespace filter ignored: %+v", hidden)
+	}
+	for _, tc := range []struct {
+		group, version, kind string
+		want                 int
+	}{
+		{gvr.Group, "v1beta1", "ExternalSecret", 1}, {"other.io", "v1", "ExternalSecret", 0}, {gvr.Group, "v1", "ClusterExternalSecret", 0}, {gvr.Group, "v1alpha1", "PushSecret", 0},
+	} {
+		other := schema.GroupVersionResource{Group: tc.group, Version: tc.version, Resource: gvr.Resource}
+		pp := &fakeProvider{dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{other: {u}}, kinds: map[schema.GroupVersionResource]string{other: tc.kind}, namespaced: map[schema.GroupVersionResource]bool{other: true}}
+		if rows := Compose(pp, Filters{}); len(rows) != tc.want {
+			t.Errorf("dispatch %v: %+v", tc, rows)
+		}
+	}
+	if !lessIssue(Issue{Severity: SeverityWarning, Source: SourceProblem}, i) {
+		t.Error("a wave of late refreshes would crowd out other warnings")
+	}
+	status["conditions"] = []any{ready, map[string]any{"type": "Degraded", "status": "True", "reason": "Unavailable"}}
+	if failed := Compose(p, f); len(failed) != 1 || failed[0].Reason != "Degraded: Unavailable" {
+		t.Fatalf("lost other condition: %+v", failed)
+	}
+	status["conditions"] = []any{ready}
+	ready["status"], ready["reason"] = "False", "SecretSyncedError"
+	if failed := Compose(p, f); len(failed) != 1 || failed[0].Category != issuesapi.CategorySecretSyncFailed || failed[0].ID == i.ID {
+		t.Fatalf("actual sync failure must stand alone: %+v", failed)
+	}
+	ready["status"], ready["reason"] = "True", "SecretSynced"
+	status["refreshTime"] = time.Now().UTC().Format(time.RFC3339)
+	if recovered := Compose(p, f); len(recovered) != 0 {
+		t.Fatalf("fresh sync should clear warning: %+v", recovered)
+	}
+}
+
+func TestExternalSecretRefreshSchedule(t *testing.T) {
+	last := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	ready := map[string]any{"type": "Ready", "status": "True", "reason": "SecretSynced"}
+	u := rolloutWithConditions([]map[string]any{ready})
+	u.SetGeneration(1)
+	status := u.Object["status"].(map[string]any)
+	status["syncedResourceVersion"] = "1-def"
+	status["refreshTime"] = last.Format(time.RFC3339)
+	for _, tc := range []struct {
+		interval  string
+		threshold time.Duration
+	}{
+		{"", 2 * time.Hour},
+		{"1m", 6 * time.Minute},
+		{"0.5s", 5*time.Minute + 500*time.Millisecond},
+		{"1h30m", 3 * time.Hour},
+		{"720h", 60 * 24 * time.Hour},
+	} {
+		spec := map[string]any{}
+		if tc.interval != "" {
+			spec["refreshInterval"] = tc.interval
+			spec["refreshPolicy"] = "Periodic"
+		}
+		u.Object["spec"] = spec
+		at := last.Add(tc.threshold)
+		if _, ok := externalSecretRefreshIssue(u, at); ok {
+			t.Errorf("early at %v for %q", at, tc.interval)
+		}
+		now := at.Add(time.Nanosecond)
+		if i, ok := externalSecretRefreshIssue(u, now); !ok || !i.FirstSeen.Equal(at) || !i.LastSeen.Equal(now) {
+			t.Errorf("missing or mistimed after %v for %q: %+v", at, tc.interval, i)
+		}
+	}
+	u.Object["spec"] = map[string]any{"refreshInterval": "1m"}
+	now := last.Add(24 * time.Hour)
+	for _, tc := range []struct {
+		path  string
+		value any
+	}{
+		{"spec.refreshPolicy", "OnChange"}, {"spec.refreshPolicy", "CreatedOnce"}, {"spec.refreshPolicy", "Other"},
+		{"spec.refreshPolicy", false}, {"spec.refreshInterval", 0.5}, {"spec.refreshInterval", ""}, {"spec.refreshInterval", "bad"},
+		{"spec.refreshInterval", "0s"}, {"spec.refreshInterval", "-1h"}, {"spec.refreshInterval", "2000000h"},
+		{"spec.syncWindows", map[string]any{"windows": []any{map[string]any{"kind": "deny"}}}},
+		{"spec.target.creationPolicy", "Other"}, {"spec.target.creationPolicy", true},
+		{"spec.target.immutable", true}, {"spec.target.creationPolicy", "None"}, {"spec.suspend", true},
+		{"metadata.deletionTimestamp", last.Format(time.RFC3339)}, {"metadata.generation", int64(2)},
+		{"metadata.generation", int64(10)}, {"status.syncedResourceVersion", ""}, {"status.syncedResourceVersion", "1-"},
+		{"status.refreshTime", "0001-01-01T00:00:00Z"}, {"status.refreshTime", nil}, {"status.refreshTime", "bad"},
+		{"status.refreshTime", now.Add(time.Second).Format(time.RFC3339)},
+		{"metadata.creationTimestamp", now.Format(time.RFC3339)},
+	} {
+		obj := u.DeepCopy()
+		if err := unstructured.SetNestedField(obj.Object, tc.value, strings.Split(tc.path, ".")...); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := externalSecretRefreshIssue(obj, now); ok {
+			t.Errorf("warned for %s=%v", tc.path, tc.value)
+		}
+	}
+	for _, reason := range []string{"SecretDeleted", "SecretMissing", "ResourceSynced", ""} {
+		ready["reason"] = reason
+		if _, ok := externalSecretRefreshIssue(u, now); ok {
+			t.Errorf("warned for reason %q", reason)
+		}
+	}
+}
