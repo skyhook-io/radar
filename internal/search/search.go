@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -153,6 +154,10 @@ type pendingHit struct {
 	obj runtime.Object             // typed source (nil for CRD hits)
 	u   *unstructured.Unstructured // unstructured source (nil for typed hits)
 	c   candidate                  // for c.Group/Kind/Namespace/Name when invoking SummaryBuilder
+
+	// Set by rankTies, read by rankedBefore.
+	tier    int
+	created time.Time
 }
 
 // Search returns ranked hits within opts.Selection, resolved for this query
@@ -788,18 +793,10 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 		pending = out
 	}
 
-	sort.SliceStable(pending, func(i, j int) bool {
-		if pending[i].hit.Score != pending[j].hit.Score {
-			return pending[i].hit.Score > pending[j].hit.Score
-		}
-		if pending[i].hit.Kind != pending[j].hit.Kind {
-			return pending[i].hit.Kind < pending[j].hit.Kind
-		}
-		if pending[i].hit.Namespace != pending[j].hit.Namespace {
-			return pending[i].hit.Namespace < pending[j].hit.Namespace
-		}
-		return pending[i].hit.Name < pending[j].hit.Name
-	})
+	for i := range pending {
+		pending[i].rankTies()
+	}
+	sort.SliceStable(pending, func(i, j int) bool { return rankedBefore(pending[i], pending[j]) })
 	res.TotalMatched = len(pending)
 	if len(pending) > opts.Limit {
 		pending = pending[:opts.Limit]
@@ -823,6 +820,61 @@ func Search(ctx context.Context, p Provider, q Query, opts Options) (Result, err
 	res.Hits = hits
 	res.Total = len(hits)
 	return res, nil
+}
+
+// At equal score, runs and the Pods they create sort after everything else:
+// a schedule or template piles up runs named after it, which would otherwise
+// fill the first results and push it out.
+func rankedBefore(a, b pendingHit) bool {
+	if a.hit.Score != b.hit.Score {
+		return a.hit.Score > b.hit.Score
+	}
+	if a.tier != b.tier {
+		return a.tier < b.tier
+	}
+	if a.tier == tierRun {
+		if !a.created.Equal(b.created) {
+			return a.created.After(b.created)
+		}
+	} else if a.hit.Kind != b.hit.Kind {
+		return a.hit.Kind < b.hit.Kind
+	}
+	if a.hit.Namespace != b.hit.Namespace {
+		return a.hit.Namespace < b.hit.Namespace
+	}
+	if a.hit.Name != b.hit.Name {
+		return a.hit.Name < b.hit.Name
+	}
+	return a.hit.Kind < b.hit.Kind
+}
+
+const (
+	tierOther = iota
+	tierRun
+	tierRunPod
+)
+
+func isRunKind(group, kind string) bool {
+	return (group == "batch" && kind == "Job") || (group == "argoproj.io" && kind == "Workflow")
+}
+
+func (p *pendingHit) rankTies() {
+	var o metav1.Object
+	if p.u != nil {
+		o = p.u
+	} else if typed, ok := p.obj.(metav1.Object); ok {
+		o = typed
+	} else {
+		return
+	}
+	switch {
+	case isRunKind(p.hit.Group, p.hit.Kind):
+		p.tier, p.created = tierRun, o.GetCreationTimestamp().Time
+	case p.hit.Group == "" && p.hit.Kind == "Pod":
+		if owner := metav1.GetControllerOf(o); owner != nil && isRunKind(resourceid.GroupFromAPIVersion(owner.APIVersion), owner.Kind) {
+			p.tier = tierRunPod
+		}
+	}
 }
 
 // deniedReason names a refused caller permission check: a denial, or a check
