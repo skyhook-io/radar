@@ -66,6 +66,18 @@ describe('unreadReleases', () => {
 })
 
 describe('composeReleaseNotes', () => {
+  it.each(['v1.24.2', 'v1.23.1'])('keeps four cards below Architecture on upgrade from %s', seen => {
+    const notes = whatsNewToOpen('v1.25.0', seen, true)!
+    expect(notes.highlights.map(h => h.id)).toEqual([
+      'topology-architecture', 'secret-redaction', 'gpu-operations', 'gateway-listener-failures', 'operator-actions',
+    ])
+    expect(notes.score).toBe(38)
+    const lines = notes.lines.map(line => line.text)
+    expect(lines[0]).toBe('Diagnose KServe failures and chart vLLM or SGLang latency')
+    expect(lines).toContain('Edit text files in a running Pod')
+    expect(lines).toHaveLength(MAX_LINES)
+  })
+
   it('ranks highlights by importance, weighting older releases down', () => {
     const notes = composeReleaseNotes([entry('v1.17.0', [6]), entry('v1.16.0', [9]), entry('v1.15.0', [10])])
     expect(notes.highlights.map(h => [h.id, h.score])).toEqual([
@@ -178,6 +190,13 @@ describe('compareVersions', () => {
 })
 
 describe('the shipped catalog', () => {
+  it('shows every authored item when only one release is unread', () => {
+    for (const release of RELEASE_NOTES) {
+      const { highlights, lines } = composeReleaseNotes([release])
+      expect(highlights.length + lines.length, release.version).toBe(release.highlights.length + release.improvements.length)
+    }
+  })
+
   it('has one well-formed entry per release', () => {
     const versions = RELEASE_NOTES.map(n => n.version)
     expect(new Set(versions).size).toBe(versions.length)
@@ -189,7 +208,7 @@ describe('the shipped catalog', () => {
       const top = notes.highlights.reduce((best, h) => (h.importance > best.importance ? h : best))
       for (const h of notes.highlights) {
         expect(h.description.length, `${notes.version}/${h.id}: description fits a card`).toBeLessThanOrEqual(150)
-        if (h.leadDescription) expect(h.id, `${notes.version}/${h.id}: only the release's top highlight can lead`).toBe(top.id)
+        if (h.leadDescription || h.leadImage) expect(h.id, `${notes.version}/${h.id}: only the release's top highlight can lead`).toBe(top.id)
         expect(Number.isInteger(h.importance) && h.importance >= 1 && h.importance <= 10, `${notes.version}/${h.id}: importance is 1-10`).toBe(true)
         expect(!!h.path === !!h.cta, `${notes.version}/${h.id}: path and cta go together`).toBe(true)
         if (h.path) expect(h.path, `${notes.version}/${h.id}`).toMatch(/^\//)
