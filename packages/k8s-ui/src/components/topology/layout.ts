@@ -771,7 +771,7 @@ export function buildHierarchicalElkGraph(
           const uniqueKinds = new Set<string>()
           for (const nId of memberIds) {
             const n = nodeMapForGroups.get(nId)
-            if (n && n.kind !== 'PodGroup') uniqueKinds.add(n.kind)
+            if (n && n.kind !== 'PodGroup' && n.kind !== 'RunGroup') uniqueKinds.add(n.kind)
           }
           const maxPills = [2, 5, 8, 12][tier]
           const pillCount = Math.min(maxPills, uniqueKinds.size)
@@ -1443,7 +1443,7 @@ export async function applyHierarchicalLayout(
       const kindCounts: Record<string, number> = {}
       for (const id of memberIds) {
         const node = nodeMap.get(id)
-        if (!node || node.kind === 'PodGroup') continue
+        if (!node || node.kind === 'PodGroup' || node.kind === 'RunGroup') continue
         kindCounts[node.kind] = (kindCounts[node.kind] || 0) + 1
       }
 

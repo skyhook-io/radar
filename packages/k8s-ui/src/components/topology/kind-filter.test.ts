@@ -19,4 +19,9 @@ describe('kind filter', () => {
     expect(passesKindFilter(node('Service', { standalone: true }), visible, true)).toBe(false)
     expect(passesKindFilter(node('Pod'), visible, true)).toBe(true)
   })
+  it('shows a run group box only while the kind of its runs is shown', () => {
+    const box = node('RunGroup', { runKind: 'Workflow' })
+    expect(passesKindFilter(box, new Set<NodeKind>(['Workflow'] as NodeKind[]), true)).toBe(true)
+    expect(passesKindFilter(box, new Set<NodeKind>(['RunGroup', 'Job'] as NodeKind[]), true)).toBe(false)
+  })
 })

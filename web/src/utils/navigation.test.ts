@@ -3,7 +3,7 @@ import {
   initNavigationMap,
   resetNavigationMap,
 } from '@skyhook-io/k8s-ui/utils/navigation'
-import { openExternal, relatedResourcePath, resourcePath, withCrossViewParams, writeViewParams } from './navigation'
+import { openExternal, relatedResourcePath, resourcePath, runGroupHistoryPath, withCrossViewParams, writeViewParams } from './navigation'
 
 afterEach(resetNavigationMap)
 
@@ -59,6 +59,25 @@ describe('resource navigation paths', () => {
   })
 })
 
+
+describe('run group box navigation', () => {
+  const box = (kind: string, group: string, namespace: string, name: string) => ({ definition: { kind, group, namespace, name } })
+
+  it('opens the page of the definition whose runs the box stands for', () => {
+    expect(runGroupHistoryPath(box('CronJob', 'batch', 'ops', 'backup'))).toBe('/workload/cronjobs/ops/backup?apiGroup=batch')
+    expect(runGroupHistoryPath(box('WorkflowTemplate', 'argoproj.io', 'ci', 'build')))
+      .toBe('/workload/workflowtemplates/ci/build?apiGroup=argoproj.io')
+  })
+
+  it('opens a cluster-scoped template without a namespace', () => {
+    expect(runGroupHistoryPath(box('ClusterWorkflowTemplate', 'argoproj.io', '', 'shared')))
+      .toBe('/workload/clusterworkflowtemplates/_/shared?apiGroup=argoproj.io')
+  })
+
+  it('opens nothing for a box that names no definition', () => {
+    expect(runGroupHistoryPath({ hiddenRuns: 4 })).toBeUndefined()
+  })
+})
 
 describe('JobSet investigation navigation', () => {
   it('preserves selected member and tab on the exact JobSet route', () => {
