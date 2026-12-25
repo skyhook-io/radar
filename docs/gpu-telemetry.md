@@ -138,4 +138,28 @@ Cluster scope and the fleet-wide DCGM presence probe (only the families the rule
 
 **Known limit: one yes/no fact without Node access.** A Node is read only when it holds an exclusive whole-GPU Pod, so for a caller without Node access, `notJudgedByReason` can differ depending on whether a Pod they cannot see holds an exclusive GPU on the same Node as theirs. From that they can infer over time that another exclusive GPU workload shares their Node, and nothing more: never its name, namespace, GPU or usage. This is kept on purpose, because hiding Node-level reasons would also hide the setup hint that a Node has no GPU metrics (install the DCGM exporter). Kubernetes reveals comparable facts itself, for example a scheduling failure because the Node's GPUs are taken.
 
-Response: `context`, `generatedAt` (RFC3339 response time), `status` (`available`, `pod_cache_scoped`, `prometheus_unavailable`), `mode` (`on` or `validation`), `windowSeconds`, `thresholdPercent`, `refreshIntervalSeconds`, `computeQuietGpus`, `fleet` (over the Nodes behind the caller's exclusive GPUs only, so omitted without Node access: `nodesWaiting` not read yet or due and `nodesFailing` whose latest read failed; for a caller who reads Pods in every namespace also the whole read's `lastRefreshAt` in Unix seconds, `lastRefreshDurationSeconds` of the last full refresh, and `failedPasses` in a row, which hidden namespaces' Nodes would otherwise reveal), `lowerBound` (the caller's Pod read is partial for the selected namespaces), `coverage` (`judged` = active + compute-quiet, `total`, `oldestEvaluatedAt` in Unix seconds across counted judgments only, and `retainedJudged` counting judgments kept from failing Nodes or while Prometheus is unreachable), `classSplit`, `classes` (per exclusive class: `requested = active + computeQuiet + notJudged`, with `notJudgedByReason`), `rows` (per workload: `computeQuietGpus` and its GPUs, each the node advisory's device decision plus `evaluatedAt` in Unix seconds; at most 200, `rowsTotal` counts them all), `selectedNamespaces` and optional `forcedNamespace`. `active` means only `activity_above_threshold`: a serving, shared or unmeasured GPU is not judged. Not-judged reasons are `pkg/gpuadvisory`'s, the Node read's telemetry state, `not_evaluated` (its Node was not read yet), `evaluation_expired`, `no_reading` (its Node was read but showed no decision for it), `terminating` (live Pod has a deletion timestamp), `pod_cache_scoped` or `prometheus_unavailable`. Unlike the per-workload and per-Node routes, `rows` hold only firing GPUs under `on`; `validation` also lists matched non-firing GPUs (subject to the 200-workload cap). The counts and reasons are the same in both modes.
+### Reading the fleet response
+
+`rows` lists only workloads with at least one GPU that triggered the advisory.
+Each row gives the workload, its `computeQuietGpus` count and the matching GPUs,
+including their device decisions and `evaluatedAt` in Unix seconds. The response
+returns up to 200 workloads, highest count first. `rowsTotal` counts all matching
+workloads before that limit. The top-level `computeQuietGpus` counts GPUs.
+
+Use the other fields to tell an empty result from a gap in coverage.
+
+| Fields | How to read them |
+| --- | --- |
+| `context`, `selectedNamespaces`, optional `forcedNamespace`, `generatedAt` | Cluster context, namespace selection, any enforced namespace and the RFC3339 response time. The measurements may be older. |
+| `status` | `available`, `pod_cache_scoped` or `prometheus_unavailable`. A namespace-limited cache cannot establish exclusive use across the cluster. |
+| `windowSeconds`, `thresholdPercent`, `refreshIntervalSeconds` | The evaluation window, compute threshold and refresh interval. |
+| `lowerBound` | When true, Radar could read only some Pods in the selected namespaces. Counts are minimums. |
+| `coverage` | `judged` counts active and compute-quiet GPUs. Compare it with `total`, the exclusive GPU requests. `oldestEvaluatedAt` gives the oldest counted judgment in Unix seconds. `retainedJudged` counts decisions kept after a failed refresh or loss of Prometheus. |
+| `classSplit`, `classes` | With Node access, each exclusive class reports `requested = active + computeQuiet + notJudged` and a breakdown in `notJudgedByReason`. Without it, `classSplit` is `needs_node_access`, `classes` is empty and `coverage.total` is null. The response can still give top-level `notJudgedByReason` counts. |
+| `fleet` | With Node access, `nodesWaiting` and `nodesFailing` cover the Nodes behind the caller's exclusive GPUs. Only callers who can also read Pods in every namespace get whole-fleet refresh details (`lastRefreshAt` in Unix seconds, `lastRefreshDurationSeconds` and consecutive `failedPasses`). |
+
+Only `activity_above_threshold` counts as active. Radar leaves serving, shared
+or unmeasured GPUs unjudged. Alongside advisory and telemetry reasons, look for
+`not_evaluated` (Node not read yet), `evaluation_expired`, `no_reading` (Node
+read with no decision for this GPU), `terminating`, `pod_cache_scoped` or
+`prometheus_unavailable`.
