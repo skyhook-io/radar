@@ -69,11 +69,11 @@ describe('composeReleaseNotes', () => {
   it.each(['v1.24.2', 'v1.23.1'])('keeps four cards below Architecture on upgrade from %s', seen => {
     const notes = whatsNewToOpen('v1.25.0', seen, true)!
     expect(notes.highlights.map(h => h.id)).toEqual([
-      'topology-architecture', 'gpu-activity-history', 'gateway-listener-failures', 'log-viewer-improvements', 'keda-pause-resume',
+      'topology-architecture', 'secret-redaction', 'gpu-operations', 'gateway-listener-failures', 'operator-actions',
     ])
-    expect(notes.score).toBe(35)
+    expect(notes.score).toBe(38)
     const lines = notes.lines.map(line => line.text)
-    expect(lines).toContain('Diagnose model serving problems')
+    expect(lines[0]).toBe('Diagnose KServe failures and chart vLLM or SGLang latency')
     expect(lines).toContain('Edit text files in a running Pod')
     expect(lines).toHaveLength(MAX_LINES)
   })
