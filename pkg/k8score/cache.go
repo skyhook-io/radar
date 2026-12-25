@@ -136,9 +136,16 @@ type informerSetup struct {
 // single giant LIST of a high-cardinality kind can exceed the response-read
 // deadline or spike memory; paging bounds each request. When WatchList IS
 // available, client-go streams the initial state and never calls this ListFunc.
+//
+// fullListIfExpired chooses what happens when a page token expires: one
+// unpaginated list, or an error that makes the reflector start the pages again.
+// description names the kind in the reflector's logs when example doesn't.
 func newPagedInformer(
+	client any,
 	example apiruntime.Object,
+	description string,
 	pageSize int64,
+	fullListIfExpired bool,
 	listFn pager.ListPageFunc,
 	watchFn func(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error),
 ) cache.SharedIndexInformer {
@@ -146,6 +153,7 @@ func newPagedInformer(
 		ListWithContextFunc: func(ctx context.Context, _ metav1.ListOptions) (apiruntime.Object, error) {
 			p := pager.New(listFn)
 			p.PageSize = pageSize
+			p.FullListIfExpired = fullListIfExpired
 			// resourceVersion="" forces a consistent read the apiserver will
 			// paginate — RV=0 (watch-cache) reads ignore limit. We deliberately
 			// override the reflector's default RV here.
@@ -154,8 +162,10 @@ func newPagedInformer(
 		},
 		WatchFuncWithContext: watchFn,
 	}
-	inf := cache.NewSharedIndexInformer(lw, example, 0, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
-	return inf
+	return cache.NewSharedIndexInformerWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, client), example, cache.SharedIndexInformerOptions{
+		Indexers:          cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc},
+		ObjectDescription: description,
+	})
 }
 
 func cloneScopeNamespaces(in map[string][]string) map[string][]string {
@@ -1214,7 +1224,7 @@ func buildInformerSetups() []informerSetup {
 		withPaging(mk(Pods, "Pod", false, false, func(f informers.SharedInformerFactory) cache.SharedIndexInformer {
 			return f.Core().V1().Pods().Informer()
 		}), func(client kubernetes.Interface, ns string, pageSize int64) cache.SharedIndexInformer {
-			return newPagedInformer(&corev1.Pod{}, pageSize,
+			return newPagedInformer(client, &corev1.Pod{}, "", pageSize, true,
 				func(ctx context.Context, o metav1.ListOptions) (apiruntime.Object, error) {
 					return client.CoreV1().Pods(ns).List(ctx, o)
 				},
@@ -1255,7 +1265,7 @@ func buildInformerSetups() []informerSetup {
 		withPaging(mk(ReplicaSets, "ReplicaSet", false, false, func(f informers.SharedInformerFactory) cache.SharedIndexInformer {
 			return f.Apps().V1().ReplicaSets().Informer()
 		}), func(client kubernetes.Interface, ns string, pageSize int64) cache.SharedIndexInformer {
-			return newPagedInformer(&appsv1.ReplicaSet{}, pageSize,
+			return newPagedInformer(client, &appsv1.ReplicaSet{}, "", pageSize, true,
 				func(ctx context.Context, o metav1.ListOptions) (apiruntime.Object, error) {
 					return client.AppsV1().ReplicaSets(ns).List(ctx, o)
 				},

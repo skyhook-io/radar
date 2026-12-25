@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestGetDynamicWithGroupDirectFetchesAPIService(t *testing.T) {
@@ -243,5 +245,65 @@ func TestGetDynamicWithGroupReadsSBOMReportLive(t *testing.T) {
 	}
 	if count := GetDynamicResourceCache().GetInformerCount(); count != 0 {
 		t.Fatalf("GetDynamicWithGroup(SbomReport) started %d dynamic informer(s), want direct GET", count)
+	}
+}
+
+// The cache keeps only the Pod steps of a Workflow, so reading one Workflow
+// returns the live object. A caller that reads what the cache keeps asks for
+// the cached copy, and gets it without an API call once Workflows are watched.
+func TestGetDynamicWithGroupCachedReadsATrimmedKindFromTheCache(t *testing.T) {
+	defer ResetTestDynamicState()
+
+	gvr := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "workflows"}
+	workflow := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Workflow",
+		"metadata":   map[string]any{"name": "build-1", "namespace": "ci"},
+		"status": map[string]any{"phase": "Succeeded", "nodes": map[string]any{
+			"build-1":   map[string]any{"type": "DAG", "phase": "Succeeded"},
+			"build-1-a": map[string]any{"type": "Pod", "phase": "Succeeded"},
+		}},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{gvr: "WorkflowList"},
+		workflow,
+	)
+	var gets atomic.Int32
+	dyn.PrependReactor("get", "workflows", func(k8stesting.Action) (bool, runtime.Object, error) {
+		gets.Add(1)
+		return false, nil, nil
+	})
+	if err := InitTestDynamicResourceCache(dyn, []APIResource{{
+		Group: gvr.Group, Version: gvr.Version, Kind: "Workflow", Name: gvr.Resource, Namespaced: true, Verbs: []string{"get", "list", "watch"},
+	}}); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+	cache := &ResourceCache{}
+	read := func(get func(context.Context, string, string, string, string) (*unstructured.Unstructured, error)) (steps int) {
+		t.Helper()
+		u, err := get(context.Background(), "Workflow", "ci", "build-1", gvr.Group)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodes, _, _ := unstructured.NestedMap(u.Object, "status", "nodes")
+		return len(nodes)
+	}
+
+	if steps := read(cache.GetDynamicWithGroupCached); steps != 2 || gets.Load() != 1 || GetDynamicResourceCache().GetInformerCount() != 0 {
+		t.Fatalf("before Workflows are watched: %d of 2 steps, %d API reads, %d informers; want the live object and no new watch",
+			steps, gets.Load(), GetDynamicResourceCache().GetInformerCount())
+	}
+	if err := GetDynamicResourceCache().EnsureWatching(gvr); err != nil {
+		t.Fatal(err)
+	}
+	if !GetDynamicResourceCache().WaitForSync(gvr, 10*time.Second) {
+		t.Fatal("workflows did not sync")
+	}
+	if steps := read(cache.GetDynamicWithGroupCached); steps != 1 || gets.Load() != 1 {
+		t.Fatalf("cached read: %d steps after %d API reads, want the cached copy and no new API read", steps, gets.Load())
+	}
+	if steps := read(cache.GetDynamicWithGroup); steps != 2 || gets.Load() != 2 {
+		t.Fatalf("read of one Workflow: %d of 2 steps after %d API reads, want the live object", steps, gets.Load())
 	}
 }

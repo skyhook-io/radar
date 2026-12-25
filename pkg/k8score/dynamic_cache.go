@@ -111,6 +111,8 @@ type DynamicResourceCache struct {
 	// fanoutIncomplete records that a namespace fallback walk ended before all
 	// configured candidates were classified. Guarded by mu.
 	fanoutIncomplete map[schema.GroupVersionResource]bool
+	// workflowListSlot: see newTrimmedListInformer.
+	workflowListSlot chan struct{}
 	// probeRetries tracks access checks that got no answer, which the cache
 	// re-runs itself on a bounded schedule. Guarded by mu.
 	probeRetries    map[schema.GroupVersionResource]*probeRetry
@@ -193,6 +195,7 @@ func NewDynamicResourceCache(cfg DynamicCacheConfig) (*DynamicResourceCache, err
 		probeRetries:     make(map[schema.GroupVersionResource]*probeRetry),
 		stopCtx:          stopCtx,
 		probeSlots:       make(chan struct{}, 50),
+		workflowListSlot: make(chan struct{}, 1),
 		cancelStop:       cancelStop,
 		informers:        make(map[informerKey]*informerEntry),
 		config:           cfg,
@@ -721,17 +724,21 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 		return
 	}
 	key := informerKey{gvr: gvr, ns: scopeNS}
-	factory := d.factoryForNs(scopeNS)
-	informer := factory.ForResource(gvr).Informer()
+	transform := d.transformUnstructured
+	if d.config.SkipValueInterning != nil && d.config.SkipValueInterning(gvr) {
+		transform = d.transformUnstructuredKeysOnly
+	}
+	var informer cache.SharedIndexInformer
+	if isArgoWorkflows(gvr) {
+		informer = newTrimmedListInformer(d.config.DynamicClient, gvr, scopeNS, transform, d.workflowListSlot)
+	} else {
+		informer = d.factoryForNs(scopeNS).ForResource(gvr).Informer()
+	}
 	// Apply the dynamic-cache transform BEFORE informer.Run so every
 	// object entering the store is shrunk in place. SetTransform must
 	// be called pre-Run (returns ErrRunning otherwise). If it ever
 	// fails we log and continue — the informer still functions, just
 	// with fattier cached objects.
-	transform := d.transformUnstructured
-	if d.config.SkipValueInterning != nil && d.config.SkipValueInterning(gvr) {
-		transform = d.transformUnstructuredKeysOnly
-	}
 	if err := informer.SetTransform(transform); err != nil {
 		log.Printf("Warning: SetTransform failed for %v: %v (cache will retain managedFields/CRD schemas)", gvr, err)
 	}

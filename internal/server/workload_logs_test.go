@@ -985,3 +985,41 @@ func TestJobSetMemberRunsAgreeWithMembershipVectors(t *testing.T) {
 		t.Fatalf("member runs = %v (total %d), want %v", got, result.Total, want)
 	}
 }
+
+// The informer cache trims Workflows, and these rows are read from it.
+func TestWorkflowRowsReadTheSameFromATrimmedWorkflow(t *testing.T) {
+	whole := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Workflow",
+		"metadata": map[string]any{"name": "build-1", "namespace": "ci"},
+		"spec":     map[string]any{"workflowTemplateRef": map[string]any{"name": "build"}},
+		"status": map[string]any{
+			"phase": "Running", "progress": "1/4", "startedAt": "2026-01-01T00:00:00Z",
+			"nodes": map[string]any{
+				"dag": map[string]any{"type": "DAG", "phase": "Running"},
+				"a":   map[string]any{"type": "Pod", "phase": "Succeeded", "templateName": "step"},
+				"b":   map[string]any{"type": "Pod", "phase": "Error", "templateName": "step"},
+				"c":   map[string]any{"type": "Pod", "phase": "Running", "templateName": "step"},
+				"d":   map[string]any{"type": "Pod", "phase": "Pending", "templateName": "step"},
+			},
+			"storedWorkflowTemplateSpec": map[string]any{"templates": []any{
+				map[string]any{"name": "main", "dag": map[string]any{}},
+				map[string]any{"name": "step", "container": map[string]any{"image": "example.com/build:v1", "args": []any{"make"}}},
+			}},
+		},
+	}}
+	cached, err := k8score.DropUnstructuredManagedFields(whole.DeepCopy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	trimmed := cached.(*unstructured.Unstructured)
+	want := workflowRunInfo(whole)
+	if want.PodTotal != 4 || workflowPrimaryImage(whole) == "" {
+		t.Fatalf("fixture has nothing to lose: %+v", want)
+	}
+	if got := workflowRunInfo(trimmed); !reflect.DeepEqual(got, want) {
+		t.Errorf("run = %+v, want %+v", got, want)
+	}
+	if got, want := workflowPrimaryImage(trimmed), workflowPrimaryImage(whole); got != want {
+		t.Errorf("image = %q, want %q", got, want)
+	}
+}

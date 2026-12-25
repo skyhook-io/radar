@@ -37,15 +37,16 @@ type Provider interface {
 	// Pod exists), and pods stuck post-bind (CNI/volume). Surfaced under
 	// SourceScheduling so agents/UI can isolate "why won't this run".
 	DetectScheduling(namespaces []string) []k8s.Detection
-	// CRD-condition fallback inputs.
+	// CRD-condition fallback inputs. The ReadOnly lists return cached objects,
+	// which callers must not modify.
 	WatchedDynamic() []schema.GroupVersionResource
-	ListDynamic(gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, error)
-	// ListDynamicAllNamespaces unions a namespaced CRD's objects across every
+	ListDynamicReadOnly(gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, error)
+	// ListDynamicAllNamespacesReadOnly unions a namespaced CRD's objects across every
 	// watched scope (cluster-wide and/or per-namespace informers). Used ONLY on
 	// the cluster-wide-intent path (no namespace filter ⇒ caller is cluster-wide
-	// authorized), where a plain ListDynamic(gvr,"") would read only a
+	// authorized), where a plain ListDynamicReadOnly(gvr,"") would read only a
 	// cluster-wide informer and silently drop namespace-scoped contents.
-	ListDynamicAllNamespaces(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error)
+	ListDynamicAllNamespacesReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error)
 	KindForGVR(gvr schema.GroupVersionResource) string
 }
 
