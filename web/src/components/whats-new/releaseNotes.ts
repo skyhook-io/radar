@@ -122,7 +122,6 @@ export const RELEASE_NOTES: ReleaseNotes[] = [
       'StatefulSet scale-down previews warn about PVC deletion',
       'MCP apply and patch reject redaction markers',
       'Sveltos ClusterSummaries show failures and Helm conflicts',
-      'Download a full Velero backup or restore log',
     ],
   },
   {

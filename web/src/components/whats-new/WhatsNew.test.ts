@@ -190,6 +190,13 @@ describe('compareVersions', () => {
 })
 
 describe('the shipped catalog', () => {
+  it('shows every authored item when only one release is unread', () => {
+    for (const release of RELEASE_NOTES) {
+      const { highlights, lines } = composeReleaseNotes([release])
+      expect(highlights.length + lines.length, release.version).toBe(release.highlights.length + release.improvements.length)
+    }
+  })
+
   it('has one well-formed entry per release', () => {
     const versions = RELEASE_NOTES.map(n => n.version)
     expect(new Set(versions).size).toBe(versions.length)
