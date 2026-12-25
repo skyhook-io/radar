@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -237,13 +238,28 @@ func (s *Server) jobQueueAccess(r *http.Request, ns string) (schema.GroupVersion
 		return schema.GroupVersionResource{}, pkgactions.AccessUnknown
 	}
 	gvr, installed := disc.GetGVRWithGroup("Workload", kueueGroup)
-	if installed {
-		allowed, authoritative := s.canReadDecision(r, kueueGroup, "workloads", ns, "list")
-		if !authoritative {
-			return gvr, pkgactions.AccessUnknown
-		}
-		if !allowed {
+	if !installed {
+		return gvr, pkgactions.AccessAllowed
+	}
+	if s.permCache == nil && s.requiresAuthenticatedIdentity(r) {
+		return gvr, pkgactions.AccessUnknown
+	}
+	allowed, authoritative := s.canReadDecision(r, kueueGroup, "workloads", ns, "list")
+	if !authoritative {
+		return gvr, pkgactions.AccessUnknown
+	}
+	if !allowed {
+		return gvr, pkgactions.AccessDenied
+	}
+	if !cache.IsNamespaceSynced(gvr, ns) {
+		ctx, cancel := context.WithTimeout(r.Context(), dynamicSyncWait)
+		defer cancel()
+		err := cache.EnsureWatchingContext(ctx, gvr, ns)
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
 			return gvr, pkgactions.AccessDenied
+		}
+		if err != nil || !cache.WaitForSyncContext(ctx, gvr, ns) {
+			return gvr, pkgactions.AccessUnknown
 		}
 	}
 	return gvr, pkgactions.AccessAllowed
@@ -262,9 +278,6 @@ func (s *Server) checkJobQueue(r *http.Request, job *unstructured.Unstructured) 
 		return nil
 	}
 	cache := k8s.BoundOrCurrent(r.Context()).DynamicResourceCache()
-	if !cache.IsNamespaceSynced(gvr, ns) {
-		warmKueueKind(r.Context(), cache, gvr, []string{ns})
-	}
 	owned, ready := cache.ReadableIndexed(gvr, ns, k8score.OwnerUIDIndex, string(job.GetUID()))
 	if !ready {
 		return resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "Cannot check whether Kueue manages this Job until Workloads have synced", nil)

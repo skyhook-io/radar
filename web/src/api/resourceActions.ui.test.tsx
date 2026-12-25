@@ -812,8 +812,11 @@ describe('D4 resource actions UI regression journeys', () => {
       ? Response.json({ uid: 'uid-1', workloads: state === 'queued' ? [{}] : [] }, { status: state === 'unreadable' ? 403 : 200 })
       : Response.json({ access: state === 'denied' || state === 'unknown' ? state : 'allowed' }))
     await render(<JobBar data={{ ...job, spec: { suspend: true } }} />)
-    await vi.waitFor(() => expect(client.isFetching()).toBe(0))
-    expect(calls.some(c => c.url.endsWith('/Job/resume/access'))).toBe(true)
+    await vi.waitFor(() => {
+      expect(calls.some(c => c.url.endsWith('/Job/resume/access'))).toBe(true)
+      expect(calls.some(c => c.url.includes('/kueue/admission/'))).toBe(state === 'queued' || state === 'unreadable')
+      expect(client.isFetching()).toBe(0)
+    })
     expect(buttonByText('Resume')).toBeUndefined()
   })
 

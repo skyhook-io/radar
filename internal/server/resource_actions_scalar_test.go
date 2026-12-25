@@ -1443,6 +1443,10 @@ func TestMountedD4JobWithUnlabelledKueueWorkload(t *testing.T) {
 
 func TestMountedD4JobQueueAccess(t *testing.T) {
 	s, _ := setupInProcessK8sStubWithResources(t, kueueTestAPIResources(), func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/workloads") {
+			_, _ = io.WriteString(w, `{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"WorkloadList","items":[]}`)
+			return
+		}
 		if r.URL.Path != "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
 			http.NotFound(w, r)
 			return
@@ -1484,6 +1488,40 @@ func TestMountedD4JobQueueAccess(t *testing.T) {
 		if !ok || err.Status != tc.status || err.Retry != tc.retry {
 			t.Fatalf("%s: got %+v, want %d with retry %s", tc.access, err, tc.status, tc.retry)
 		}
+	}
+}
+
+func TestMountedD4JobQueueDeniedToRadar(t *testing.T) {
+	s, _ := setupInProcessK8sStubWithResources(t, kueueTestAPIResources(), func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews"):
+			var review authv1.SelfSubjectAccessReview
+			_ = json.NewDecoder(r.Body).Decode(&review)
+			review.Status.Allowed = review.Spec.ResourceAttributes.Resource == "jobs"
+			_ = json.NewEncoder(w).Encode(review)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs/import"):
+			_ = json.NewEncoder(w).Encode(resourceActionFluxObject("batch/v1", "Job", "shop", "import", "uid-job", "10", nil))
+		default:
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","code":403}`)
+		}
+	})
+	cache := k8s.GetDynamicResourceCache()
+	cache.DiscoverAllCRDs()
+	waitFor(t, 5*time.Second, func() bool { return cache.GetDiscoveryStatus() == k8score.CRDDiscoveryComplete })
+	s.permCache = auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"shop"}}
+	perms.SetCanI("list", kueueGroup, "workloads", "shop", true)
+	s.seedUserPerms("operator", nil, perms)
+	for _, user := range []*auth.User{nil, {Username: "operator"}} {
+		const base = "/api/resource-actions/batch/Job/suspend/"
+		const body = `{"target":{"namespace":"shop","name":"import"}}`
+		rec := doD4Request(t, s.router, http.MethodPost, base+"access", body, user)
+		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"access":"denied"}` {
+			t.Fatalf("access = %d: %s", rec.Code, rec.Body.String())
+		}
+		rec = doD4Request(t, s.router, http.MethodPost, base+"preview", body, user)
+		assertD4ErrorResponse(t, rec, 403, pkgactions.ErrCodeForbidden, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
 	}
 }
 

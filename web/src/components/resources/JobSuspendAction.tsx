@@ -60,9 +60,9 @@ export function JobSuspendAction({ job, adapter, enabled }: {
     refetchInterval: query => query.state.data?.access === 'unknown' ? ACCESS_STALE_MS : false,
     retry: false,
   })
-  const admission = useKueueAdmission(namespace, name, check ? uid : undefined, { isJob: true })
-  const offered = check && access.isSuccess && access.data.access === 'allowed' &&
-    admission.isSuccess && admission.data.uid === uid && !admission.data.workloads.length
+  const allowed = check && access.isSuccess && access.data.access === 'allowed'
+  const admission = useKueueAdmission(namespace, name, allowed ? uid : undefined, { isJob: true })
+  const offered = allowed && admission.isSuccess && admission.data.uid === uid && !admission.data.workloads.length
 
   const locator = enabled ? JSON.stringify([connectionId, adapter.context, namespace, name]) : null
   const identity = locator && uid ? locator + uid : null
