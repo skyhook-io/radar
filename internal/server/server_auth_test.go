@@ -104,6 +104,30 @@ func TestHandleAuthMe_AuthEnabled_WithUser(t *testing.T) {
 	if _, has := body["cloudRole"]; has {
 		t.Errorf("cloudRole should not be present for non-Cloud user (groups=%v)", groups)
 	}
+	if _, has := body["displayName"]; has {
+		t.Error("displayName should be absent when the user has no display name")
+	}
+}
+
+func TestHandleAuthMe_DisplayNameIsSeparateFromUsername(t *testing.T) {
+	s := newAuthServer(auth.Config{Mode: "oidc"})
+	w := httptest.NewRecorder()
+	r := requestWithUser("GET", "/api/auth/me", &auth.User{
+		Username:    "sub-123",
+		DisplayName: "Alice Example",
+		Groups:      []string{"devs"},
+	})
+	s.handleAuthMe(w, r)
+
+	var body map[string]any
+	json.NewDecoder(w.Body).Decode(&body)
+
+	if body["username"] != "sub-123" {
+		t.Errorf("username = %v, want sub-123", body["username"])
+	}
+	if body["displayName"] != "Alice Example" {
+		t.Errorf("displayName = %v, want Alice Example", body["displayName"])
+	}
 }
 
 func TestHandleAuthMe_CloudUser_ExposesCloudRole(t *testing.T) {

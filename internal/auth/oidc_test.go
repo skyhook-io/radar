@@ -864,13 +864,14 @@ func TestHandleCallback_Matrix(t *testing.T) {
 	past := time.Now().Add(-time.Hour).Unix()
 
 	tests := []struct {
-		name       string
-		alg        string
-		cfg        Config
-		setup      func(f *fakeIDP)
-		wantStatus int
-		wantUser   string
-		wantGroups []string
+		name            string
+		alg             string
+		cfg             Config
+		setup           func(f *fakeIDP)
+		wantStatus      int
+		wantUser        string
+		wantGroups      []string
+		wantDisplayName string
 	}{
 		{name: "success RS256", alg: oidc.RS256, wantStatus: http.StatusFound, wantUser: "alice@example.com", wantGroups: []string{"dev", "ops"}},
 		{name: "success ES256", alg: oidc.ES256, wantStatus: http.StatusFound, wantUser: "alice@example.com"},
@@ -916,6 +917,24 @@ func TestHandleCallback_Matrix(t *testing.T) {
 		}, wantStatus: http.StatusFound, wantUser: "alice@corp"},
 		{name: "configured username claim with prefix", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "sub", OIDCUsernamePrefix: "oidc:"},
 			wantStatus: http.StatusFound, wantUser: "oidc:alice"},
+		{name: "display name claim is UI-only and unprefixed", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "sub", OIDCUsernamePrefix: "oidc:", OIDCDisplayNameClaim: "name"}, setup: func(f *fakeIDP) {
+			f.claims = fmt.Sprintf(`{"iss":%q,"aud":"radar","sub":"s1","name":"  Alice Example  ","exp":%d}`, f.issuer, future)
+		}, wantStatus: http.StatusFound, wantUser: "oidc:s1", wantDisplayName: "Alice Example"},
+		{name: "missing display name claim falls back to the username", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "sub", OIDCDisplayNameClaim: "name"}, setup: func(f *fakeIDP) {
+			f.claims = fmt.Sprintf(`{"iss":%q,"aud":"radar","sub":"s1","exp":%d}`, f.issuer, future)
+		}, wantStatus: http.StatusFound, wantUser: "s1"},
+		{name: "blank display name claim falls back to the username", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "sub", OIDCDisplayNameClaim: "name"}, setup: func(f *fakeIDP) {
+			f.claims = fmt.Sprintf(`{"iss":%q,"aud":"radar","sub":"s1","name":"   ","exp":%d}`, f.issuer, future)
+		}, wantStatus: http.StatusFound, wantUser: "s1"},
+		{name: "non-string display name claim falls back to the username", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "sub", OIDCDisplayNameClaim: "name"}, setup: func(f *fakeIDP) {
+			f.claims = fmt.Sprintf(`{"iss":%q,"aud":"radar","sub":"s1","name":["Alice"],"exp":%d}`, f.issuer, future)
+		}, wantStatus: http.StatusFound, wantUser: "s1"},
+		{name: "display name at the length limit is kept", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "sub", OIDCDisplayNameClaim: "name"}, setup: func(f *fakeIDP) {
+			f.claims = fmt.Sprintf(`{"iss":%q,"aud":"radar","sub":"s1","name":%q,"exp":%d}`, f.issuer, strings.Repeat("A", oidcDisplayNameLimit), future)
+		}, wantStatus: http.StatusFound, wantUser: "s1", wantDisplayName: strings.Repeat("A", oidcDisplayNameLimit)},
+		{name: "oversized display name falls back without refusing sign-in", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "sub", OIDCDisplayNameClaim: "name"}, setup: func(f *fakeIDP) {
+			f.claims = fmt.Sprintf(`{"iss":%q,"aud":"radar","sub":"s1","name":%q,"exp":%d}`, f.issuer, strings.Repeat("A", oidcDisplayNameLimit+1), future)
+		}, wantStatus: http.StatusFound, wantUser: "s1"},
 		{name: "configured username claim missing does not fall back", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "upn"},
 			wantStatus: http.StatusBadRequest},
 		{name: "configured username claim not a string", alg: oidc.RS256, cfg: Config{OIDCUsernameClaim: "upn"}, setup: func(f *fakeIDP) {
@@ -957,6 +976,9 @@ func TestHandleCallback_Matrix(t *testing.T) {
 				s := sessionFrom(t, h, w)
 				if s.User.Username != tc.wantUser {
 					t.Errorf("username = %q, want %q", s.User.Username, tc.wantUser)
+				}
+				if s.User.DisplayName != tc.wantDisplayName {
+					t.Errorf("displayName = %q, want %q", s.User.DisplayName, tc.wantDisplayName)
 				}
 				if tc.wantGroups != nil && !equalStringSlices(s.User.Groups, tc.wantGroups) {
 					t.Errorf("groups = %v, want %v", s.User.Groups, tc.wantGroups)

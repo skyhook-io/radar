@@ -52,9 +52,11 @@ export function UserMenu({ variant = 'topbar', pinned = true }: UserMenuProps = 
     return null
   }
 
-  const initials = authMe.username
-    .split('@')[0]
-    .split(/[._-]/)
+  const configuredDisplayName = authMe.displayName?.trim()
+  const displayName = configuredDisplayName || authMe.username
+  const railLabel = configuredDisplayName || authMe.username.split('@')[0]
+  const initials = railLabel
+    .split(/[\s._@-]+/)
     .slice(0, 2)
     .map(s => s[0]?.toUpperCase() || '')
     .join('')
@@ -69,7 +71,7 @@ export function UserMenu({ variant = 'topbar', pinned = true }: UserMenuProps = 
   return (
     <div ref={menuRef} className={clsx('relative', isRail && 'group/item', isRail && !pinned && 'w-10')}>
       {isRail ? (
-        <Tooltip content={authMe.username} position="right" wrapperClassName="!block w-full">
+        <Tooltip content={displayName} position="right" wrapperClassName="!block w-full">
         <button
           onClick={() => setIsOpen(!isOpen)}
           className={clsx(
@@ -78,11 +80,11 @@ export function UserMenu({ variant = 'topbar', pinned = true }: UserMenuProps = 
           )}
         >
           <span className="flex w-10 shrink-0 items-center justify-center">{avatar}</span>
-          <span className={clsx('pr-3 truncate', !pinned && 'opacity-0')}>{authMe.username.split('@')[0]}</span>
+          <span className={clsx('pr-3 truncate', !pinned && 'opacity-0')}>{railLabel}</span>
         </button>
         </Tooltip>
       ) : (
-        <Tooltip content={authMe.username}>
+        <Tooltip content={displayName}>
         <button
           onClick={() => setIsOpen(!isOpen)}
           className="w-7 h-7 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center text-xs font-medium hover:bg-blue-500/25 transition-colors"
@@ -110,7 +112,7 @@ export function UserMenu({ variant = 'topbar', pinned = true }: UserMenuProps = 
           isRail ? 'bottom-full left-2 mb-1.5' : 'right-0 top-full mt-1.5',
         )}>
           <div className="px-3 py-2 border-b border-theme-border">
-            <p className="text-sm font-medium text-theme-text-primary truncate">{authMe.username}</p>
+            <p className="text-sm font-medium text-theme-text-primary truncate">{displayName}</p>
             {authMe.groups && authMe.groups.length > 0 && (
               <p className="text-[11px] text-theme-text-tertiary mt-0.5 truncate">
                 {authMe.groups.join(', ')}

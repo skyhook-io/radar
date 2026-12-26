@@ -638,6 +638,10 @@ auth:
     # so RBAC bindings resolve the same in Radar and kubectl. Empty uses email,
     # falling back to sub. When set, a token without that claim is refused.
     usernameClaim: ""
+    # Optional ID token claim shown as the signed-in user's name in Radar's
+    # UI. Empty shows the Kubernetes username. It never affects impersonation
+    # or RBAC, and a missing/blank/overlong claim falls back to the Kubernetes username.
+    displayNameClaim: ""
     groupsClaim: "groups"
     # OAuth2 scopes requested at authorization. Defaults to
     # ["openid", "profile", "email", "groups"] inside the binary when empty.
