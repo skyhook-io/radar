@@ -1,0 +1,262 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import type { SveltosResourceFacts } from '../../../types/sveltos'
+import { getResourceStatus, ResourceRendererDispatch } from '../../shared/ResourceRendererDispatch'
+import { hasCuratedColumns } from '../ResourcesView'
+import { getCellFilterValue } from '../resource-utils'
+import { reportName } from '../resource-utils-sveltos'
+import { secretDiff } from './SveltosReport'
+
+const config = 'config.projectsveltos.io'
+const lib = 'lib.projectsveltos.io'
+const metadata = { name: 'demo', namespace: 'fleet' }
+
+function render(kind: string, data: any, sveltos?: SveltosResourceFacts, expanded = false) {
+  return renderToStaticMarkup(<ResourceRendererDispatch resource={{ kind, namespace: 'fleet', name: 'demo' }}
+    data={data} sveltos={sveltos} expanded={expanded} onCopy={() => {}} copied={null} showCommonSections={false} />)
+}
+
+describe('Sveltos resource details', () => {
+  const vectors = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../../../pkg/sveltos/testdata/features.json', import.meta.url)), 'utf8'))
+  for (const { feature, dryRun, want, summary: partial } of vectors) {
+    if (partial) {
+      it('lists configured features missing from status', () => {
+        expect(getCellFilterValue(partial, 'sveltosFeatures', 'clustersummaries')).toBe(`Resources: Provisioned, Helm: ${want}`)
+      })
+      continue
+    }
+    it(`lists ${JSON.stringify(feature)} in dry run=${dryRun} as ${want}`, () => {
+      const summary = {
+        apiVersion: config + '/v1beta1', kind: 'ClusterSummary',
+        spec: { clusterProfileSpec: { syncMode: dryRun ? 'DryRun' : 'Continuous' } },
+        status: { featureSummaries: [{ ...feature, featureID: 'Helm' }] },
+      }
+      expect(getCellFilterValue(summary, 'sveltosFeatures', 'clustersummaries')).toBe(`Helm: ${want}`)
+    })
+  }
+
+  it('shows a pause alongside the recorded failure in both layouts', () => {
+    const data = {
+      kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
+      status: { reconciliationSuspended: true, featureSummaries: [{ featureID: 'Helm', status: 'Failed', failureMessage: 'missing chart' }] },
+    }
+    for (const expanded of [true, false]) {
+      const html = render('clustersummaries', data, { state: 'Failed', paused: true, features: { Helm: 'Failed' } }, expanded)
+      expect(html).toContain('Paused · showing recorded results')
+      expect(html).toContain('missing chart')
+    }
+  })
+
+  it('identifies the template input and distinguishes chart from release', () => {
+    const data = {
+      kind: 'Profile', apiVersion: config + '/v1beta1', metadata,
+      spec: {
+        templateResourceRefs: [{ identifier: 'Cfg', resource: { kind: 'ConfigMap', namespace: 'prod', name: 'cfg' } }],
+        helmCharts: [{ chartName: 'repo/app', chartVersion: '1.2', releaseNamespace: 'apps', releaseName: 'store' }],
+      },
+    }
+    const html = render('profiles', data, { state: 'Active' })
+    expect(html).toContain('ConfigMap prod/cfg')
+    expect(html).toContain('repo/app 1.2 → release apps/store')
+  })
+
+  it('shows the release holder, the dependency and the per-feature message in both layouts', () => {
+    const data = {
+      kind: 'ClusterSummary', apiVersion: config + '/v1beta1',
+      metadata: { ...metadata, ownerReferences: [{ kind: 'Profile', name: 'owner', apiVersion: config + '/v1beta1' }] },
+      spec: { clusterName: 'east', clusterNamespace: 'fleet', clusterType: 'Sveltos' },
+      status: {
+        featureSummaries: [{ featureID: 'Helm', status: 'Failed', failureMessage: 'cannot manage chart' }],
+        helmReleaseSummaries: [{ releaseNamespace: 'apps', releaseName: 'shop', status: 'Conflict', conflictMessage: 'ClusterSummary blue managing it' }],
+        dependencies: 'Waiting on database',
+      },
+    }
+    const facts = { state: 'In conflict', dependencies: data.status.dependencies, features: { Helm: 'Failed' } }
+    for (const expanded of [true, false]) {
+      const html = render('clustersummaries', data, facts, expanded)
+      for (const text of ['apps/shop', 'ClusterSummary blue managing it', 'cannot manage chart', 'Waiting on database', 'Profile owner', 'fleet/east']) expect(html).toContain(text)
+    }
+    expect(getResourceStatus('clustersummaries', data, facts)?.text).toBe('In conflict')
+    expect(getCellFilterValue(data, 'sveltosFeatures', 'clustersummaries')).toBe('Helm: Failed')
+    expect(render('clustersummaries', data)).not.toContain('Delivery')
+    expect(getResourceStatus('clustersummaries', data)?.text).not.toBe('In conflict')
+    const foreign = { ...data, apiVersion: 'foreign.' + data.apiVersion, spec: { marker: 'generic-probe' } }
+    expect(render('clustersummaries', foreign, facts)).toContain('generic-probe')
+    expect(getResourceStatus('clustersummaries', foreign, facts)?.text).not.toBe('In conflict')
+  })
+
+  it.each(['Blocked', 'Provisioning', 'Dry run', 'Removing'])('hides stale Helm diagnostics during %s', state => {
+    const data = {
+      kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
+      status: {
+        featureSummaries: [{ featureID: 'Helm', status: state, failureMessage: 'feature error' }],
+        helmReleaseSummaries: [{ failureMessage: 'old version' }, { status: 'Conflict', conflictMessage: 'old holder' }, { releaseName: 'healthy-release', status: 'Managing' }],
+      },
+    }
+    const html = render('clustersummaries', data, { state, features: { Helm: state }, dependencies: state === 'Blocked' ? 'Waiting on database' : undefined })
+    expect(html).toContain(state === 'Blocked' ? 'Waiting on database' : state)
+    expect(html).toContain('healthy-release')
+    expect(html.includes('feature error')).toBe(state === 'Removing')
+    expect(html).not.toMatch(/old version|old holder/)
+  })
+
+  it('distinguishes a missing match list from an evaluated empty list', () => {
+    const data = {
+      kind: 'Profile', apiVersion: config + '/v1beta1', metadata,
+      status: { reconciliationSuspended: true, suspensionReason: 'Profile is paused' },
+    }
+    const html = render('profiles', data, { state: 'Paused' })
+    expect(html).toContain('Not evaluated')
+    expect(getCellFilterValue(data, 'sveltosClusters', 'profiles')).toBe('Not evaluated')
+    expect(html).not.toContain('Matching clusters (0)')
+    expect(render('profiles', { ...data, status: { matchingClusters: [] } }, { state: 'Active' })).toContain('Matching clusters (0)')
+    expect(hasCuratedColumns('profiles', config)).toBe(true)
+    expect(hasCuratedColumns('clusterprofiles', config)).toBe(true)
+    expect(hasCuratedColumns('clustersummaries', config)).toBe(true)
+    expect(hasCuratedColumns('profiles', 'other.io')).toBe(false)
+  })
+
+  it('keeps foreign Sets generic even with selectedClusterRefs', () => {
+    const data = {
+      kind: 'Set', apiVersion: lib + '/v1beta1', metadata,
+      spec: { clusterSelector: { matchLabels: { region: 'east' } } },
+      status: { selectedClusterRefs: [{ name: 'east-1' }] },
+    }
+    expect(getResourceStatus('sets', data)?.text).toBe('1 selected')
+    const html = render('sets', data)
+    expect(html).toContain('Selected clusters')
+    expect(html).toContain('east-1')
+    expect(html).toContain('region')
+    const foreign = { ...data, apiVersion: 'other.' + data.apiVersion }
+    expect(getResourceStatus('sets', foreign)?.text).not.toBe('1 selected')
+    expect(render('sets', foreign)).not.toContain('Selected clusters')
+  })
+
+  it('treats the benign dry run as a preview while retaining real failures', () => {
+    const data = {
+      kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
+      spec: { clusterProfileSpec: { syncMode: 'DryRun' } },
+      status: {
+        featureSummaries: [
+          { featureID: 'Helm', status: 'Failed', failureMessage: vectors[0].feature.failureMessage },
+          { featureID: 'Resources', status: 'Failed', failureMessage: 'missing source' },
+        ],
+      },
+    }
+    const html = render('clustersummaries', data, { state: 'Failed', features: { Helm: 'Dry run', Resources: 'Failed' } })
+    expect(html).toContain('Dry run')
+    expect(html).not.toContain(vectors[0].feature.failureMessage)
+    expect(html).toContain('missing source')
+    expect(getCellFilterValue(data, 'sveltosFeatures', 'clustersummaries')).toBe('Resources: Failed, Helm: Dry run')
+  })
+
+  it('hides recorded pending changes after reconciliation resumes', () => {
+    const data = {
+      kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
+      status: {
+        reconciliationSuspended: true,
+        featureSummaries: [{ featureID: 'Helm', status: 'Provisioned' }],
+        pendingFeatures: [{ featureID: 'Helm', message: 'Awaiting approval' }],
+      },
+    }
+    const features = { Helm: 'Provisioned' }
+    expect(render('clustersummaries', data, { state: 'Paused', paused: true, features })).toContain('Awaiting approval')
+    data.status.reconciliationSuspended = false
+    const resumed = render('clustersummaries', data, { state: 'Delivered', features })
+    expect(resumed).not.toContain('Pending changes')
+    expect(resumed).not.toContain('Awaiting approval')
+  })
+
+  it('shows connection failures alongside paused pull mode', () => {
+    const data = { kind: 'SveltosCluster', apiVersion: lib + '/v1beta1', metadata, spec: { paused: true, pullMode: true }, status: { failureMessage: 'agent timeout' } }
+    const html = render('sveltosclusters', data, { state: 'Down' })
+    for (const text of ['agent timeout', 'Pull', 'Paused', 'Not reported']) expect(html).toContain(text)
+    expect(html).not.toContain('Kubeconfig Secret')
+  })
+})
+
+describe('Sveltos dry runs', () => {
+  const report = {
+    kind: 'ClusterReport', apiVersion: config + '/v1beta1',
+    metadata: { ...metadata, name: 'p--demo--capi--east', ownerReferences: [{ apiVersion: config + '/v1beta1', kind: 'Profile', name: 'demo' }] },
+    spec: { clusterNamespace: 'fleet', clusterName: 'east' },
+  }
+
+  it('keeps only plain Secret keys on changed lines', () => {
+    expect(secretDiff(`--- deployed
++++ proposed
+ data:
+-  api.token: old
++  api.token: new
++  tls-key: |
++    nested: hidden
++    plaintext
++    kubectl.kubernetes.io/last-applied-configuration: {"data":{"key":"value"}}
++  "quoted": value
++  key_with_digits2: value
+   context: private`)).toEqual(['-  api.token: …', '+  api.token: …', '+  tls-key: …', '+  key_with_digits2: …'])
+  })
+
+  it('orders results, renders messages and hides Secret values in both layouts', () => {
+    const resource = { kind: 'Secret', group: '', namespace: 'apps', name: 'db' }
+    const data = { ...report, status: {
+      releaseReports: [{ action: 'Upgrade', chartName: 'shop', releaseNamespace: 'web', chartVersion: '2' }],
+      resourceReports: [
+        { action: 'No Action', resource, message: 'fixed boilerplate' },
+        { action: 'Update', resource, message: '-  password: private' },
+        { action: 'Delete', resource: { kind: 'Service', name: 'gone' } },
+        { action: 'Conflict', resource: { kind: 'Service', name: 'busy' }, message: 'held by team' },
+        { action: 'Error', resource, message: 'invalid key' },
+      ],
+    } }
+    expect(getCellFilterValue(data, 'sveltosResult', 'clusterreports')).toMatch(/^1 error · 1 conflict · 1 delete/)
+    expect(getResourceStatus('clusterreports', data)).toMatchObject({ text: '1 error', level: 'unhealthy' })
+    for (const expanded of [false, true]) {
+      const html = render('clusterreports', data, undefined, expanded)
+      for (const text of ['Helm release web/shop', '1 upgrade', 'Secret details hidden', 'held by team', 'password:', '1 unchanged', 'fleet/east']) expect(html).toContain(text)
+      expect(html).not.toMatch(/private|invalid key|fixed boilerplate/)
+      expect(html.indexOf('held by team')).toBeLessThan(html.indexOf('gone'))
+    }
+  })
+
+  it('keeps the generic ClusterReport separate and leaves empty plans uncertain', () => {
+    expect(hasCuratedColumns('clusterreports', config)).toBe(true)
+    expect(render('clusterreports', report)).toContain('nothing to report')
+    expect(getResourceStatus('clusterreports', report)?.text).toBe('Not reported')
+    const other = { ...report, apiVersion: 'openreports.io/v1alpha1' }
+    expect(hasCuratedColumns('clusterreports', 'openreports.io')).toBe(false)
+    expect(getResourceStatus('clusterreports', other)).toBeNull()
+    expect(render('clusterreports', other)).not.toContain('Dry run')
+  })
+
+  it('links only recorded dry-run matches and summaries', () => {
+    const facts = { state: 'Active' }
+    const profile = { ...report, kind: 'Profile', spec: { syncMode: 'DryRun' },
+      status: { matchingClusters: [{ kind: 'Cluster', namespace: 'fleet', name: 'east' }] } }
+    expect(render('profiles', profile, facts)).toContain('View dry run')
+    expect(render('profiles', { ...profile, spec: {} }, facts)).not.toContain('View dry run')
+    const summary = { ...report, kind: 'ClusterSummary',
+      spec: { ...report.spec, clusterType: 'Capi', clusterProfileSpec: profile.spec } }
+    expect(render('clustersummaries', summary, facts)).toContain('View dry run')
+    expect(render('clustersummaries', { ...summary, metadata }, facts)).not.toContain('View dry run')
+  })
+
+  it('shows Helm ownership reasons without versions and handles partial status', () => {
+    const status = { resourceReports: null, releaseReports: [
+      { chartName: 'shop', releaseNamespace: 'web', action: 'Delete' },
+      { chartName: 'db', action: 'No Action', message: 'Currently managed by another ClusterProfile' },
+    ] }
+    const html = render('clusterreports', { ...report, status })
+    expect(html).toContain('Helm release web/shop')
+    expect(html).not.toContain('undefined')
+    expect(html).toContain('1 unchanged')
+    expect(getCellFilterValue({ ...report, status: { resourceReports: [{ action: 'Preview' }] } }, 'sveltosResult', 'clusterreports')).toBe('1 preview')
+  })
+
+  it('uses the profile scope and target type in the report name', () => {
+    expect(reportName({ kind: 'Profile', name: 'demo' }, 'Capi', 'east')).toBe('p--demo--capi--east')
+    expect(reportName({ kind: 'ClusterProfile', name: 'demo' }, 'Sveltos', 'east')).toBe('demo--sveltos--east')
+  })
+})

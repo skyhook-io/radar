@@ -473,8 +473,15 @@ describe('ResourceRendererDispatch — colliding plurals fall through', () => {
     // Velero's BackupRepository joined KNOWN_KINDS when it got a renderer, so
     // it needs the same fall-through as its siblings.
     ['backuprepositories', 'other.io/v1'],
+    ['pushsecrets', 'other.io/v1'],
   ])('renders something for a foreign %s CRD', (kind, apiVersion) => {
     expect(renderCollidingKind(kind, apiVersion)).toContain(COLLISION_PROBE)
+  })
+
+  it('renders the PushSecret page for an external-secrets.io pushsecrets', () => {
+    const html = renderCollidingKind('pushsecrets', 'external-secrets.io/v1alpha1')
+    expect(html).toContain('Source and Destination')
+    expect(html).not.toContain(COLLISION_PROBE)
   })
 
   // A Velero BackupRepository must reach its own renderer, not the generic one.
@@ -1354,6 +1361,21 @@ describe('CSI VolumeSnapshot exact group', () => {
   })
 })
 
+describe('VolumeAttachment exact group', () => {
+  const attachment = {apiVersion: 'storage.k8s.io/v1', kind: 'VolumeAttachment', metadata: {name: 'csi-1'}, spec: {attacher: 'ebs.csi.aws.com', nodeName: 'node-1', source: {persistentVolumeName: 'pv-1'}}, status: {attached: true}}
+  it('renders the Kubernetes kind and its status', () => {
+    expect(getResourceStatus('volumeattachments', attachment)?.text).toBe('Attached')
+    expect(renderKind('volumeattachments', attachment)).toContain('Attacher')
+  })
+  it('keeps the Longhorn kind of the same name on the generic view', () => {
+    const longhorn = {apiVersion: 'longhorn.io/v1beta2', kind: 'VolumeAttachment', metadata: {name: 'pvc-1', namespace: 'longhorn-system'}, spec: {volume: 'longhorn-sentinel', attachmentTickets: {}}, status: {attached: true}}
+    const html = renderKind('volumeattachments', longhorn, 'longhorn-system')
+    expect(html).toContain('longhorn-sentinel')
+    expect(html).not.toContain('Attacher')
+    expect(getResourceStatus('volumeattachments', longhorn)?.text).not.toBe('Attached')
+  })
+})
+
 it('keeps foreign customresourcedefinitions on generic renderer and status', () => {
   const data = { apiVersion: 'foreign.io/v1', kind: 'CustomResourceDefinition', metadata: { name: 'foreign' }, spec: { example: 'generic-sentinel' }, status: { conditions: [{ type: 'Established', status: 'True' }] } }
   const html = renderToString(<ResourceRendererDispatch resource={{ kind: 'customresourcedefinitions', name: 'foreign', namespace: '' }} data={data} onCopy={() => {}} copied={null} showCommonSections={false} />)
@@ -1369,6 +1391,36 @@ it('gives Diagnose the CRD health the header badge shows', () => {
   expect(diagnoseHealthHint('customresourcedefinitions', crd([{ type: 'NamesAccepted', status: 'False', reason: 'ListKindConflict' }]))).toBe('problem')
   expect(diagnoseHealthHint('customresourcedefinitions', crd([{ type: 'Established', status: 'True' }], { deletionTimestamp: '2026-01-01T00:00:00Z' }))).toBe('problem')
   expect(diagnoseHealthHint('customresourcedefinitions', crd([]))).toBe('unknown')
+})
+
+describe('ListenerSet, BackendTLSPolicy and ReferenceGrant', () => {
+  const GATEWAY_API = 'gateway.networking.k8s.io/v1'
+  const kinds = [['listenersets', 'ListenerSet', 'Waiting for a Controller'], ['backendtlspolicies', 'BackendTLSPolicy', 'No Status Reported'], ['referencegrants', 'ReferenceGrant', 'has no status']]
+  const render = (kind: string, data: any) => renderToString(
+    <ResourceRendererDispatch resource={{ kind, namespace: 'default', name: 'x' }} data={data} onCopy={() => {}} copied={null} showCommonSections={false} />,
+  )
+  const object = (apiVersion: string, kind: string, status?: any) => ({ apiVersion, kind, metadata: { name: 'x', namespace: 'default' }, spec: { collisionProbe: COLLISION_PROBE }, status })
+
+  it.each(kinds)('gives %s its own page, and a foreign CRD of the same name the generic one', (plural, kind, own) => {
+    expect(render(plural, object(GATEWAY_API, kind))).toContain(own)
+    const foreign = render(plural, object('example.io/v1', kind))
+    expect(foreign).toContain(COLLISION_PROBE)
+    expect(foreign).not.toContain(own)
+  })
+
+  it('keeps the generic page for a v1alpha2 BackendTLSPolicy, whose fields have other names', () => {
+    const page = render('backendtlspolicies', object('gateway.networking.k8s.io/v1alpha2', 'BackendTLSPolicy'))
+    expect(page).toContain(COLLISION_PROBE)
+    expect(page).not.toContain('No Status Reported')
+  })
+
+  it('tells Diagnose about a refused set and a rejected policy', () => {
+    const refused = { type: 'Accepted', status: 'False', reason: 'NotAllowed' }
+    expect(diagnoseHealthHint('listenersets', object(GATEWAY_API, 'ListenerSet', { conditions: [refused] }))).toBe('problem')
+    expect(diagnoseHealthHint('backendtlspolicies', object(GATEWAY_API, 'BackendTLSPolicy', { ancestors: [{ ancestorRef: { name: 'gw' }, conditions: [refused] }] }))).toBe('problem')
+    expect(diagnoseHealthHint('listenersets', object(GATEWAY_API, 'ListenerSet'))).toBe('unknown')
+    expect(getResourceStatus('referencegrants', object(GATEWAY_API, 'ReferenceGrant'))).toBeNull()
+  })
 })
 
 describe('Gateway API route plural collision', () => {
@@ -1598,5 +1650,146 @@ describe('kagent collision handling', () => {
       spec: { url: 'https://mcp.example.com/', headersFrom: [{ name: 'X-Api-Key', value: 'literal-t0ken' }] },
     })
     expect(html).not.toContain('literal-t0ken')
+  })
+})
+
+describe('KAI Scheduler vs Volcano collision handling', () => {
+  it('renders KAI Queue (scheduling.run.ai/v2) with KaiQueueRenderer and Volcano Queue with GenericRenderer', () => {
+    const kaiQueue = {
+      apiVersion: 'scheduling.run.ai/v2',
+      kind: 'Queue',
+      metadata: { name: 'team-a' },
+      spec: { parentQueue: 'default', priority: 100, resources: { gpu: { quota: 4, limit: 8 } } },
+      status: { allocated: { 'nvidia.com/gpu': '2' } },
+    }
+    const kaiHtml = renderKind('queues', kaiQueue)
+    expect(kaiHtml).toContain('Quota &amp; Limits')
+    expect(kaiHtml).toContain('Deserved Quota')
+
+    const volcanoQueue = {
+      apiVersion: 'scheduling.volcano.sh/v1beta1',
+      kind: 'Queue',
+      metadata: { name: 'volcano-default' },
+      spec: { weight: 1, reclaimable: true },
+      status: { state: 'Open' },
+    }
+    const volHtml = renderKind('queues', volcanoQueue)
+    expect(volHtml).not.toContain('Deserved Quota')
+    expect(volHtml).toContain('Specification')
+    expect(volHtml).toContain('Reclaimable')
+  })
+
+  it('renders KAI PodGroup (scheduling.run.ai/v2alpha2) with KaiPodGroupRenderer and Volcano PodGroup with GenericRenderer', () => {
+    const kaiPG = {
+      apiVersion: 'scheduling.run.ai/v2alpha2',
+      kind: 'PodGroup',
+      metadata: { name: 'pg-train', namespace: 'ml' },
+      spec: { queue: 'team-a', minMember: 2, priorityClassName: 'train' },
+      status: { phase: 'Running' },
+    }
+    const kaiHtml = renderKind('podgroups', kaiPG)
+    expect(kaiHtml).toContain('Min Members')
+    expect(kaiHtml).toContain('Priority Class')
+    expect(kaiHtml).toContain('team-a')
+
+    const volcanoPG = {
+      apiVersion: 'scheduling.volcano.sh/v1beta1',
+      kind: 'PodGroup',
+      metadata: { name: 'volcano-pg', namespace: 'ml' },
+      spec: { minMember: 2, queue: 'default' },
+      status: { phase: 'Running' },
+    }
+    const volHtml = renderKind('podgroups', volcanoPG)
+    expect(volHtml).not.toContain('Priority Class')
+    expect(volHtml).toContain('Specification')
+  })
+})
+
+describe('GAIE InferencePool/InferenceObjective and LeaderWorkerSet collision handling', () => {
+  it('renders native drawers for exact GAIE/llm-d/LWS groups and keeps foreign CRDs generic', () => {
+    const pool = {
+      apiVersion: 'inference.networking.k8s.io/v1',
+      kind: 'InferencePool',
+      metadata: { name: 'llama-pool', namespace: 'serving' },
+      spec: { targetPorts: [{ number: 8000 }], endpointPickerRef: { name: 'llama-epp' } },
+    }
+    expect(renderKind('inferencepools', pool)).toContain('Inference Pool')
+    const foreignPool = { ...pool, apiVersion: 'example.com/v1' }
+    const foreignPoolHtml = renderKind('inferencepools', foreignPool)
+    expect(foreignPoolHtml).not.toContain('Inference Pool')
+    expect(foreignPoolHtml).toContain('Specification')
+
+    const obj = {
+      apiVersion: 'llm-d.ai/v1alpha2',
+      kind: 'InferenceObjective',
+      metadata: { name: 'chat', namespace: 'serving' },
+      spec: { poolRef: { name: 'llama-pool' }, priority: 5 },
+    }
+    expect(renderKind('inferenceobjectives', obj)).toContain('Inference Objective')
+    const foreignObj = { ...obj, apiVersion: 'example.com/v1' }
+    expect(renderKind('inferenceobjectives', foreignObj)).not.toContain('Inference Objective')
+    expect(renderKind('inferenceobjectives', foreignObj)).toContain('Specification')
+
+    const lws = {
+      apiVersion: 'leaderworkerset.x-k8s.io/v1',
+      kind: 'LeaderWorkerSet',
+      metadata: { name: 'vllm-dist', namespace: 'serving' },
+      spec: { replicas: 2, leaderWorkerTemplate: { size: 4 } },
+    }
+    expect(renderKind('leaderworkersets', lws)).toContain('Ready Groups')
+    const foreignLws = { ...lws, apiVersion: 'example.com/v1' }
+    expect(renderKind('leaderworkersets', foreignLws)).not.toContain('Ready Groups')
+    expect(renderKind('leaderworkersets', foreignLws)).toContain('Specification')
+  })
+})
+
+describe('Agentgateway, NVIDIA Dynamo, and KubeAI collision & redaction handling', () => {
+  it('routes agentgateway.dev/v1alpha1 to native safe drawers and keeps foreign CRDs generic', () => {
+    const agw = {
+      apiVersion: 'agentgateway.dev/v1alpha1',
+      kind: 'AgentgatewayBackend',
+      metadata: { name: 'openai', namespace: 'gateway' },
+      spec: { ai: { provider: { openai: { model: 'gpt-4o' } } }, policies: { auth: { key: 'agw-secret-999' } } },
+    }
+    const html = renderKind('agentgatewaybackends', agw)
+    expect(html).toContain('Agentgateway Backend')
+    expect(html).not.toContain('agw-secret-999')
+
+    const foreign = { ...agw, apiVersion: 'example.com/v1' }
+    const foreignHtml = renderKind('agentgatewaybackends', foreign)
+    expect(foreignHtml).not.toContain('Agentgateway Backend')
+    expect(foreignHtml).toContain('Specification')
+  })
+
+  it('routes Dynamo and KubeAI Model by exact group/version and keeps foreign models generic', () => {
+    const dgd = {
+      apiVersion: 'nvidia.com/v1beta1',
+      kind: 'DynamoGraphDeployment',
+      metadata: { name: 'llama', namespace: 'serving' },
+      spec: { backendFramework: 'vllm' },
+      status: { state: 'successful' },
+    }
+    expect(renderKind('dynamographdeployments', dgd)).toContain('Dynamo Graph Deployment')
+    expect(getResourceStatus('dynamographdeployments', dgd)?.text).toBe('successful')
+
+    const kubeaiModel = {
+      apiVersion: 'kubeai.org/v1',
+      kind: 'Model',
+      metadata: { name: 'gemma', namespace: 'serving' },
+      spec: { engine: 'VLLM', url: 'hf://google/gemma' },
+      status: { replicas: { all: 0, ready: 0 } },
+    }
+    expect(renderKind('models', kubeaiModel)).toContain('KubeAI Model')
+    expect(getResourceStatus('models', kubeaiModel)?.text).toBe('Scaled to zero')
+
+    const foreignModel = {
+      apiVersion: 'ml.example.com/v1',
+      kind: 'Model',
+      metadata: { name: 'custom-model', namespace: 'serving' },
+      spec: { flavor: 'onnx' },
+    }
+    const foreignHtml = renderKind('models', foreignModel)
+    expect(foreignHtml).not.toContain('KubeAI Model')
+    expect(foreignHtml).toContain('Specification')
   })
 })

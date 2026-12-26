@@ -44,6 +44,7 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 		},
 	)
 
+	server.AddReceivingMiddleware(redactResults)
 	server.AddReceivingMiddleware(recoverMiddleware)
 	server.AddReceivingMiddleware(impersonationErrorCodes)
 

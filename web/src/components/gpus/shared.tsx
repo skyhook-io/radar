@@ -6,10 +6,12 @@ import {
   CertaintyGlyph,
   StatusDot,
   Tooltip,
+  pluralNoun,
 } from '@skyhook-io/k8s-ui'
 import type {
   AcceleratorSharingMode,
   CountFact,
+  GPUDeviceRow,
   PhysicalGPUInventory,
 } from '../../api/gpus'
 import { INCOMPLETE_COVERAGE_STATES, type WorkspaceKindCoverage } from '../workspace/coverage'
@@ -92,6 +94,31 @@ export function SharingBadge({
   }
 }
 
+// Singular forms for the plural unitLabel values emitted by pkg/accelerators/keys.go
+// (UnitPlural) plus the UI's "GPU units" label. Unknown or raw resource-key labels
+// (e.g. "nvidia.com/gpu", "gpu.intel.com/i915") are returned unchanged.
+const SINGULAR_UNIT_LABELS: Record<string, string> = {
+  GPUs: 'GPU',
+  'GPU units': 'GPU unit',
+  'MIG slices': 'MIG slice',
+  shares: 'share',
+  vGPUs: 'vGPU',
+  'DRA devices': 'DRA device',
+  'DRA claims': 'DRA claim',
+  'Neuron devices': 'Neuron device',
+  NeuronCores: 'NeuronCore',
+  'TPU chips': 'TPU chip',
+  'Gaudi cards': 'Gaudi card',
+  units: 'unit',
+}
+
+export function formatUnitNoun(unitLabel: string, count: number | null | undefined): string {
+  if (count === 1 && Object.prototype.hasOwnProperty.call(SINGULAR_UNIT_LABELS, unitLabel)) {
+    return SINGULAR_UNIT_LABELS[unitLabel]
+  }
+  return unitLabel
+}
+
 export function UnitQuantityCell({
   fact,
   unitLabel,
@@ -103,29 +130,34 @@ export function UnitQuantityCell({
 }) {
   if (fact.certainty === 'unknown' || fact.value === null) {
     return (
-      <span className="inline-flex items-center gap-1.5 font-mono text-xs text-theme-text-tertiary">
+      <span className="inline-flex max-w-full items-center gap-1.5 font-mono text-xs leading-5 text-theme-text-tertiary">
         <span>—</span>
-        <CertaintyGlyph certainty="unknown" title={title ?? 'Unavailable with current access'} />
+        <span className="inline-flex shrink-0 items-center">
+          <CertaintyGlyph certainty="unknown" title={title ?? 'Unavailable with current access'} />
+        </span>
       </span>
     )
   }
   const formatted = fact.value.toLocaleString()
+  const displayUnit = unitLabel ? formatUnitNoun(unitLabel, fact.value) : undefined
   return (
-    <span className="inline-flex items-center gap-1.5 font-mono text-xs text-theme-text-primary tabular-nums">
-      <span>
+    <span className="inline-flex max-w-full items-center gap-1.5 font-mono text-xs leading-5 text-theme-text-primary tabular-nums">
+      <span className="min-w-0 [overflow-wrap:anywhere]">
         {formatted}
-        {unitLabel ? <span className="ml-1 font-sans text-theme-text-tertiary">{unitLabel}</span> : null}
+        {displayUnit ? <span className="ml-1 font-sans text-theme-text-tertiary">{displayUnit}</span> : null}
       </span>
       {fact.certainty !== 'exact' && (
-        <CertaintyGlyph
-          certainty={fact.certainty}
-          title={
-            title ??
-            (fact.certainty === 'lower_bound'
-              ? 'Lower bound: some namespaces or nodes were not readable.'
-              : 'Approximate bound.')
-          }
-        />
+        <span className="inline-flex shrink-0 items-center">
+          <CertaintyGlyph
+            certainty={fact.certainty}
+            title={
+              title ??
+              (fact.certainty === 'lower_bound'
+                ? 'Lower bound: some namespaces or nodes were not readable.'
+                : 'Approximate bound.')
+            }
+          />
+        </span>
       )}
     </span>
   )
@@ -136,7 +168,7 @@ export function PhysicalInventorySummary({ inventory }: { inventory: PhysicalGPU
   if (!observed) return null
   const provable = inventory.provableNodes ?? 0
   const unprovable = Math.max(0, observed - provable)
-  const nodesText = `${observed} ${observed === 1 ? 'node' : 'nodes'}`
+  const nodesText = `${observed} ${pluralNoun(observed, 'node')}`
   if (inventory.total.certainty === 'unknown' || inventory.total.value === null) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-tertiary">
@@ -149,11 +181,11 @@ export function PhysicalInventorySummary({ inventory }: { inventory: PhysicalGPU
     )
   }
   const count = inventory.total.value.toLocaleString()
-  const noun = inventory.total.value === 1 ? 'physical GPU' : 'physical GPUs'
+  const noun = pluralNoun(inventory.total.value, 'physical GPU')
   const lowerBound = inventory.total.certainty !== 'exact'
   return (
     <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-secondary">
-      <span className="font-mono text-theme-text-primary">
+      <span className="whitespace-nowrap font-mono text-theme-text-primary">
         {lowerBound ? '≥' : ''}
         {count}
       </span>{' '}
@@ -163,7 +195,7 @@ export function PhysicalInventorySummary({ inventory }: { inventory: PhysicalGPU
       {lowerBound && (
         <CertaintyGlyph
           certainty={inventory.total.certainty}
-          title={`Provable on ${provable} of ${observed} GPU nodes; ${unprovable} lack physical card count labels.`}
+          title={`Provable on ${provable} of ${observed} GPU ${pluralNoun(observed, 'node')}; ${unprovable} ${unprovable === 1 ? 'lacks' : 'lack'} physical card count labels.`}
         />
       )}
     </span>
@@ -173,6 +205,7 @@ export function PhysicalInventorySummary({ inventory }: { inventory: PhysicalGPU
 export function DeviceHealthDot({
   ready,
   unschedulable,
+  pending,
   hasIssues,
   nodeAccessible,
   isPool,
@@ -181,6 +214,7 @@ export function DeviceHealthDot({
 }: {
   ready?: boolean
   unschedulable?: boolean
+  pending?: GPUDeviceRow['nodePending']
   hasIssues: boolean
   nodeAccessible: boolean
   isPool?: boolean
@@ -224,6 +258,14 @@ export function DeviceHealthDot({
       <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-tertiary">
         <StatusDot tone="unknown" size="sm" />
         <span>Node unreadable</span>
+      </span>
+    )
+  }
+  if (pending) {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs text-theme-text-primary">
+        <StatusDot tone={pending.level} size="sm" />
+        <span>{pending.label}</span>
       </span>
     )
   }

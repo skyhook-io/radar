@@ -36,6 +36,8 @@ import type {
   ClusterChaosContext,
   NamespaceCollection,
   NodeAllocatedResources,
+  NodePodSumCoverage,
+  TopNodeMetrics,
   SetWorkloadImagesResult,
   WorkloadImageInventory,
   WorkloadImageUpdate,
@@ -1064,6 +1066,9 @@ export function useResourceIssues(
   rootObservation?: string,
 ) {
   const clusterScoped = !namespace;
+  // Each of these reads scans the whole cluster, so only a kind that rarely
+  // changes gets one per change.
+  const followsChanges = !clusterScoped || (kind === "persistentvolumes" && !group);
   const pathNs = clusterScoped ? "_" : encodeURIComponent(namespace);
   const params = new URLSearchParams();
   if (group) params.set("group", group);
@@ -1102,7 +1107,7 @@ export function useResourceIssues(
       prior.rootObservation = rootObservation;
       return;
     }
-    if (clusterScoped || !enabled || !kind || !name || query.error instanceof RadarFeatureUnsupportedError ||
+    if (!followsChanges || !enabled || !kind || !name || query.error instanceof RadarFeatureUnsupportedError ||
       rootObservation === undefined || prior.rootObservation === rootObservation) return;
 
     // Keep the rootObservation out of the query key, and bound Compose requests even
@@ -1115,7 +1120,7 @@ export function useResourceIssues(
         refetchType: focusManager.isFocused() ? 'active' : 'none' });
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [identity, rootObservation, enabled, kind, name, clusterScoped, queryClient, query.error, query.dataUpdatedAt, queryKey]);
+  }, [identity, rootObservation, enabled, kind, name, followsChanges, queryClient, query.error, query.dataUpdatedAt, queryKey]);
   return query;
 }
 
@@ -2266,7 +2271,11 @@ export interface VersionInfo {
    * because Radar can't write to its folder. Absent: Update Now works.
    */
   manualUpdate?: 'appimage' | 'package' | 'download';
+  /** A newer release with no file for this desktop install yet. */
+  pendingVersion?: string;
   error?: string;
+  /** Set here, not by the server, on a failed check: whether the last successful one offered an update. */
+  lastOffered?: boolean;
   productHuntLaunch?: { enabled: boolean; url: string; start: string; end: string };
 }
 
@@ -2313,11 +2322,24 @@ export async function triggerDailyUpdateCheck(
   })
 }
 
-function versionCheckQueryOptions(apiBase: string) {
+function keepLastOffer(previous: unknown, next: unknown): VersionInfo {
+  const [before, info] = [previous as VersionInfo | undefined, next as VersionInfo]
+  if (!before || !info.error) return info
+  return { ...info, lastOffered: before.error ? before.lastOffered : before.updateAvailable }
+}
+
+export function versionCheckQueryOptions(apiBase: string) {
   return {
     queryKey: ["version-check", apiBase],
     queryFn: () => fetchJSON<VersionInfo>('/version-check'),
+    structuralSharing: keepLastOffer,
     staleTime: 60 * 60 * 1000, // 1 hour
+    // A visible desktop window finds a pending release's files without a
+    // restart. A failed check can't say whether one is still pending.
+    refetchInterval: (query: { state: { data?: VersionInfo } }) => {
+      const info = query.state.data
+      return info?.installMethod === 'desktop' && (info.pendingVersion || info.error) ? 60 * 60 * 1000 : false as const
+    },
     retry: false, // Don't retry on failure
   };
 }
@@ -2363,7 +2385,7 @@ export function useVersionCheck() {
  * affirmative support instead get `blockedReason` while checking or unavailable.
  */
 export function useRadarFeature(feature: RadarFeature) {
-  const { data: capabilities, isError: capabilitiesFailed } = useCapabilities()
+  const { data: capabilities, isError: capabilitiesFailed, refetch: refetchCapabilities } = useCapabilities()
   const { data: versionInfo } = useQuery<VersionInfo>(versionCheckQueryOptions(getApiBase()))
   const { radarVersion } = useRadarUpgradeHost()
   const currentVersion = versionInfo?.currentVersion || radarVersion
@@ -2379,6 +2401,8 @@ export function useRadarFeature(feature: RadarFeature) {
 
   return {
     support,
+    capabilitiesFailed,
+    refetchCapabilities,
     blockedReason,
     upgrade: !blockedReason && radarControlBlocked(support, capabilitiesFailed)
       ? radarUpgradeRequirement(feature, { currentVersion, latestVersion })
@@ -2721,9 +2745,9 @@ export interface CloudConnectInfo {
   assurances?: string[]
   notice?: string
   // Free-tier terms as a prose fragment completing "Radar Cloud is ___."
-  // (e.g. "free for 3 clusters"). Separate from assurances: chip copy and
-  // sentence copy have different grammar, and reusing one as the other breaks
-  // whenever either is reworded.
+  // (e.g. "free to start"); the dialog's free-plan line capitalizes it.
+  // Separate from assurances: chip copy and sentence copy have different
+  // grammar, and reusing one as the other breaks whenever either is reworded.
   freeTier?: string
 }
 
@@ -2891,7 +2915,7 @@ export function useNamespaceCapabilities(
 ) {
   const needsCheck = namespace && globalCaps;
   const connected = useClusterConnected();
-  return useQuery<Capabilities>({
+  return useQuery<Capabilities & { namespaceProtected?: boolean }>({
     queryKey: ["capabilities", namespace],
     queryFn: () =>
       fetchJSON(`/capabilities?namespace=${encodeURIComponent(namespace!)}`),
@@ -2993,8 +3017,11 @@ export function useCloudRole() {
  * needs the chart's rbac.helm=true.
  */
 export function useCanHelmAct(namespace?: string): { allowed: boolean; reason?: string } {
-  const { canHelmWrite, helmWriteUnknown, reasons, needs, impersonation } = useNamespacedCapabilities(namespace);
+  const { canHelmWrite, helmWriteUnknown, namespaceProtected, reasons, needs, impersonation } = useNamespacedCapabilities(namespace);
   const authEnabled = useIsAuthEnabled();
+  if (namespaceProtected) {
+    return { allowed: false, reason: "Radar protects its own namespace. Use Helm outside Radar to manage this release." };
+  }
   // An operator switch or Radar's ceiling decides before the person's own RBAC.
   const radarReason = radarCapabilityCopy({ reasons, needs, impersonation }, 'helmWrite');
   if (!canHelmWrite && radarReason) {
@@ -3062,6 +3089,7 @@ export function useTopology(
   return useQuery<Topology>({
     queryKey: [
       "topology",
+      getApiBase(),
       namespaces,
       viewMode,
       options?.includeReplicaSets ?? false,
@@ -3532,7 +3560,7 @@ export function useResourceWithRelationships<T>(
   namespace: string,
   name: string,
   group?: string,
-  options?: { cacheScope?: string; pollPendingOwnership?: boolean },
+  options?: { cacheScope?: string; pollPendingOwnership?: boolean; refetchInterval?: number | ((resource: T) => number | undefined) },
 ) {
   const client = useQueryClient();
   const cacheScope = options?.cacheScope;
@@ -3540,7 +3568,15 @@ export function useResourceWithRelationships<T>(
     () => resourceQueryOptions<T>(kind, namespace, name, group, { cacheScope }),
     [kind, namespace, name, group, cacheScope],
   );
-  const query = useQuery<ResourceWithRelationships<T>>({ ...resourceOptions, refetchIntervalInBackground: false });
+  const query = useQuery<ResourceWithRelationships<T>>({
+    ...resourceOptions,
+    refetchInterval: (query) => {
+      const { data, error } = query.state;
+      const interval = options?.refetchInterval;
+      return goneRecheckInterval(query, isForbiddenError(error) || !data ? undefined : typeof interval === "function" ? interval(data.resource) : interval);
+    },
+    refetchIntervalInBackground: false,
+  });
   const { refetch } = query;
   const poll = options?.pollPendingOwnership;
   const apiBase = getApiBase();
@@ -4356,13 +4392,12 @@ export interface TopPodMetrics {
   containers?: ContainerResourceMetrics[]
 }
 
-export interface TopNodeMetrics {
-  name: string;
-  cpu: number; // nanocores (usage)
-  memory: number; // bytes (usage)
-  podCount: number; // pods scheduled on this node
-  cpuAllocatable: number; // nanocores
-  memoryAllocatable: number; // bytes
+/** Usage per node, and how complete its Pod counts and requests are (absent unless asked for with podSums, and from an older Radar). */
+export interface TopNodes {
+  nodes: TopNodeMetrics[];
+  sumCoverage?: NodePodSumCoverage;
+  /** Why the user may not read nodes. */
+  refused?: string;
 }
 
 // Fetch bulk metrics for pods (for CPU/Memory columns in resource table)
@@ -4385,11 +4420,35 @@ export function useTopPodMetrics(options?: {
   });
 }
 
-// Fetch bulk metrics for all nodes (for CPU/Memory columns in resource table)
-export function useTopNodeMetrics(options?: { enabled?: boolean }) {
-  return useQuery<TopNodeMetrics[]>({
-    queryKey: ["top-node-metrics"],
-    queryFn: () => fetchJSON("/metrics/top/nodes"),
+type TopNodesBody = TopNodeMetrics[] | ({ nodes: TopNodeMetrics[] } & NodePodSumCoverage);
+
+/** A Radar that predates coverage=1 ignores it and answers with a bare array. */
+function topNodesFrom(body: TopNodesBody): TopNodes {
+  if (Array.isArray(body)) return { nodes: body };
+  return {
+    nodes: body.nodes,
+    sumCoverage: { certainty: body.certainty, podCoverage: body.podCoverage },
+  };
+}
+
+// Fetch bulk metrics for all nodes (for CPU/Memory columns in resource table).
+// podSums adds what each node's Pods request, which costs the server a pass over
+// every Pod's requests: ask only where it is shown.
+export function useTopNodeMetrics(options?: { enabled?: boolean; podSums?: boolean }) {
+  const podSums = options?.podSums ?? false;
+  return useQuery<TopNodes>({
+    queryKey: ["top-node-metrics", podSums],
+    queryFn: async () => {
+      try {
+        return topNodesFrom(
+          await fetchJSON<TopNodesBody>(`/metrics/top/nodes${podSums ? "?coverage=1" : ""}`),
+        );
+      } catch (error) {
+        // An answer, not an error: an error would keep figures this user may no longer read.
+        if (isForbiddenError(error)) return { nodes: [], refused: (error as Error).message };
+        throw error;
+      }
+    },
     enabled: options?.enabled ?? true,
     staleTime: 25000,
     refetchInterval: 30000,
@@ -5155,7 +5214,7 @@ export interface AvailablePort {
   protocol: string;
   containerName?: string;
   name?: string;
-  scheme?: "http" | "https";
+  scheme?: "http" | "https" | "tcp";
 }
 
 export function useAvailablePorts(
@@ -7054,6 +7113,7 @@ export type DrainCompletionOutcome = "complete" | "incomplete" | "unconfirmed" |
 
 interface DrainResultData {
   evictedPods?: string[];
+  terminatingPods?: string[];
   skippedPods?: DrainPlanPod[];
   errors?: string[];
   pendingPods?: string[];
@@ -7071,6 +7131,8 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
   outcome: DrainCompletionOutcome;
 } {
   const evicted = data.evictedPods?.length ?? 0;
+  const terminating = data.terminatingPods?.length ?? 0;
+  const removedTotal = evicted + terminating;
   const skipped = data.skippedPods ?? [];
   const errors = data.errors ?? [];
   const pending = data.pendingPods ?? [];
@@ -7082,7 +7144,7 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
   const outcome = data.outcome ?? (
     errors.length > 0 || pending.length > 0 || blocking.length > 0 ? "incomplete" :
     unconfirmed.length > 0 || data.verificationError ? "unconfirmed" :
-    evicted > 0 && !data.waitedForDeletion ? "started" :
+    removedTotal > 0 && !data.waitedForDeletion ? "started" :
     unknownSkips.length > 0 ? "unconfirmed" : "complete"
   );
   const parts: string[] = [];
@@ -7106,9 +7168,21 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
     parts.push(`Could not verify pod deletion: ${data.verificationError}`);
   }
   if (outcome === "started") {
-    parts.push("Eviction requests were accepted; pod deletion has not been confirmed.");
-  } else if (data.waitedForDeletion && evicted > 0 && pending.length === 0 && unconfirmed.length === 0 && !data.verificationError) {
-    parts.push("All evicted pods have left the node.");
+    if (evicted === 0 && terminating > 0) {
+      parts.push("Already-terminating pods are still leaving; pod deletion has not been confirmed.");
+    } else if (evicted > 0 && terminating > 0) {
+      parts.push("Eviction requests were accepted and already-terminating pods are leaving; pod deletion has not been confirmed.");
+    } else {
+      parts.push("Eviction requests were accepted; pod deletion has not been confirmed.");
+    }
+  } else if (data.waitedForDeletion && removedTotal > 0 && pending.length === 0 && unconfirmed.length === 0 && !data.verificationError) {
+    if (evicted === 0) {
+      parts.push("All already-terminating pods have left the node.");
+    } else if (terminating === 0) {
+      parts.push("All evicted pods have left the node.");
+    } else {
+      parts.push("All evicted and already-terminating pods have left the node.");
+    }
   }
   if (expected.length > 0) {
     parts.push(`Left in place by design: ${pluralize(expected.length, "pod")}.`);
@@ -7122,11 +7196,13 @@ export function describeDrainResult(data: DrainResultData, { recorded = false }:
     parts.push("Do not take the node down until required workloads are removed.");
   }
   const titles: Record<DrainCompletionOutcome, string> = {
-    complete: evicted > 0 ? `Drain complete: ${pluralize(evicted, "pod")} removed` : "Nothing to evict",
+    complete: removedTotal > 0 ? `Drain complete: ${pluralize(removedTotal, "pod")} removed` : "Nothing to evict",
     incomplete: errors.length > 0 ? `Drain incomplete: ${pluralize(errors.length, "failed eviction")}` :
       `Drain incomplete: ${pluralize(pending.length + blocking.length, "pod")} left on the node`,
     unconfirmed: "Could not confirm drain completion",
-    started: `Evictions started: ${evicted} accepted`,
+    started: evicted > 0
+      ? `Evictions started: ${evicted} accepted${terminating > 0 ? `, ${terminating} terminating` : ""}`
+      : `Drain started: ${pluralize(terminating, "terminating pod")}`,
   };
   const type = outcome === "complete" ? "success" : outcome === "started" ? "info" : errors.length > 0 ? "error" : "warning";
   return { title: titles[outcome], detail: parts.join("\n"), failed: outcome === "incomplete" || outcome === "unconfirmed", type, outcome };
@@ -7160,7 +7236,7 @@ export function helmInventoryRefetchInterval(inventory: Pick<HelmInventory, "obj
 // HelmInventory as the k8s-ui peer floor declares it, plus what newer Radars send.
 // storageReadNowhere: no namespace's Helm storage was read, though storageDenied
 // can still name the namespaces.
-export type HelmInventoryResponse = HelmInventory & { storageReadNowhere?: boolean }
+export type HelmInventoryResponse = HelmInventory & { storageReadNowhere?: boolean; storageProtectedNamespace?: string }
 
 export function useHelmInventory(namespaces: string[] = [], options?: { poll?: boolean }) {
   const params = helmNamespaceParams(namespaces);

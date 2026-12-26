@@ -37,10 +37,11 @@ rules:
       - poddisruptionbudgets
     verbs: ["get", "list", "watch"]
 
-  # Storage classes (cluster-scoped, separate API group)
+  # Storage classes and volume attachments (cluster-scoped, separate API group)
   - apiGroups: ["storage.k8s.io"]
     resources:
       - storageclasses
+      - volumeattachments
     verbs: ["get", "list", "watch"]
 
   # Upgrade impact evidence. These kinds are not cached or browsable.
@@ -100,6 +101,13 @@ rules:
     resources: ["remotemcpservers", "modelconfigs", "harnesses", "sandboxtemplates"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.inferenceGateway }}
+  # Agentgateway backends, policies, and parameters can hold inline API keys,
+  # auth headers, env vars, or opaque rawConfig credentials.
+  - apiGroups: ["agentgateway.dev"]
+    resources: ["agentgatewaybackends", "agentgatewaypolicies", "agentgatewayparameters"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.externalSecrets }}
   # A Fake returns its literal spec.data, a GeneratorState stores the value a
   # generator produced, a Webhook can send literal credentials in its request
@@ -118,6 +126,11 @@ rules:
   # configuration.users takes plaintext passwords.
   - apiGroups: ["clickhouse.altinity.com"]
     resources: ["clickhouseinstallations", "clickhouseinstallationtemplates", "clickhouseoperatorconfigurations"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.sveltos }}
+  - apiGroups: ["config.projectsveltos.io"]
+    resources: ["clusterreports"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- end }}
@@ -652,7 +665,9 @@ rules:
   {{- if .Values.rbac.crdGroups.inferenceGateway }}
   # InferencePool graduated to inference.networking.k8s.io; llm-d now owns
   # InferenceObjective while deployed alpha versions retain the old group.
-  - apiGroups: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai"]
+  # KubeAI Model is granted here; credential-bearing agentgateway.dev kinds
+  # require Secrets above.
+  - apiGroups: ["inference.networking.k8s.io", "inference.networking.x-k8s.io", "llm-d.ai", "kubeai.org"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
@@ -756,6 +771,14 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["core.strimzi.io"]
     resources: ["strimzipodsets"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.sveltos }}
+  - apiGroups: ["config.projectsveltos.io"]
+    resources: ["clusterprofiles", "profiles", "clustersummaries"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["lib.projectsveltos.io"]
+    resources: ["sveltosclusters", "sets", "clustersets"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.tekton }}

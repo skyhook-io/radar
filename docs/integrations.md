@@ -7,7 +7,7 @@ resource changes, coalesced to limit expensive checks. A once-per-minute visible
 refresh covers Pod-only changes and findings that depend on elapsed time. Returning
 to a stale view refreshes it without requiring the detail view to be reopened.
 
-Cluster-scoped drawers retain refresh-on-reopen/focus instead of automatic polling: their Issues request scans the whole cluster.
+Cluster-scoped drawers retain refresh-on-reopen/focus instead of automatic polling: their Issues request scans the whole cluster. A PersistentVolume's drawer also rereads them when the volume changes, which is rare.
 
 ## Longhorn
 
@@ -472,7 +472,7 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
 - Polling interval and cooldown period
 - Trigger list with type and metadata
 - Generated HPA name
-- Pause state detection (supports all 3 annotation variants)
+- Pause state, and whether KEDA has confirmed it (see [Pause states](#keda-pause-states))
 
 <p align="center">
   <img src="screenshots/integrations/keda-scaledobject-detail.png" alt="ScaledObject Detail" width="800">
@@ -481,6 +481,7 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
 
 **ScaledJob Detail View:**
 - Status conditions
+- Pause state, and whether KEDA has confirmed it
 - Job target reference
 - Scaling strategy (default, custom, accurate, eager)
 - Success/failure limits
@@ -498,6 +499,52 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
   <img src="screenshots/integrations/keda-scaledobjects-list.png" alt="ScaledObject List" width="800">
   <br><em>ScaledObject Resource Browser — Status, target workload, trigger count, and replica range</em>
 </p>
+
+### KEDA pause states
+
+Radar reads KEDA's pause annotations the way KEDA does. The resource list, detail pages, topology and AI summaries all use the same rule. Applications uses it for ScaledJobs: a confirmed pause shows as Paused unless the latest Job is running, failed or can't be scheduled.
+
+| Annotation (`autoscaling.keda.sh/…`) | Effect |
+|---|---|
+| `paused` | Stops scaling and keeps the current replicas. A ScaledJob starts no new Jobs. |
+| `paused-replicas: "N"` | Stops scaling and holds the workload at N. It pauses whatever its value, even next to `paused: "false"`. ScaledObject only. |
+| `paused-scale-in`, `paused-scale-out` | Stop one direction only (KEDA 2.18 and later). During a scale-out pause triggers can't start Pods from 0. KEDA can still raise the workload to its minimum, but not from 0 while a trigger is active or when `idleReplicaCount` is set. ScaledObject only. |
+
+A value that isn't a boolean, such as `yes` or an empty string, counts as true for `paused` and the two one-way annotations. KEDA 2.12 pauses on `paused` whatever its value, even `"false"`; Radar follows the newer rule.
+
+| Status | Meaning |
+|---|---|
+| Paused | KEDA confirmed the pause. AI summaries add a held count: `Paused at 3 replicas`, or `Paused, 3 replicas requested` while KEDA's status doesn't record that count. Some KEDA versions, including 2.18 and 2.19, can leave out a count the workload already runs. |
+| Scale-in paused, Scale-out paused, Scale-in/out paused | KEDA confirmed a one-way pause. |
+| Pause requested | The annotation is set, but KEDA's status doesn't confirm it yet. AI summaries add a requested count. |
+| Resume requested | No annotation pauses scaling any more, but KEDA still reports `Paused=True`. |
+
+`Ready=False` shows the failure instead of the pause, and an active fallback shows as Fallback. Once KEDA reports a full pause, Radar ignores the Fallback condition, because a fallback no longer changes the replica count. The detail page explains the pause in every case.
+
+KEDA sets the same `Paused=True` for a full and a one-way pause, so switching between them reads as confirmed before KEDA has acted. On KEDA 2.18 and 2.19, going from a one-way pause to `paused: "true"` never takes effect, whether you add it or replace the one-way annotation: KEDA keeps scaling and its HPA stays. Remove both annotations, wait until the status is no longer paused, then set `paused: "true"` again.
+
+KEDA sometimes keeps `Paused=True` after a resume although it is acting on its triggers again ([kedacore/keda#6982](https://github.com/kedacore/keda/issues/6982), also seen on 2.21.1). Radar shows Resume requested there. If a ScaledObject's Last Active keeps updating, KEDA is checking its triggers; its HPA shows the current scaling. If a ScaledJob keeps getting new Jobs, KEDA has resumed it.
+
+### Pause and resume autoscaling
+
+A ScaledObject's page offers **Pause…**. Keep the current replicas, or hold the workload at a count you choose. While it is paused, the page offers **Resume…** and **Set replicas…**. A ScaledJob's page offers **Pause…** and **Resume…**.
+
+| Action | What Radar writes on the ScaledObject or ScaledJob |
+|---|---|
+| Pause, keep the current replicas | `paused: "true"`, and removes `paused-replicas` |
+| Pause at a count, or Set replicas | `paused-replicas: "N"`, and removes `paused` |
+| Resume | removes both |
+
+On a ScaledJob, KEDA reads only `paused`, so Radar writes only that one.
+
+- Radar changes only these annotations, in one write. KEDA acts on them later: for a ScaledObject it deletes or recreates its HPA and scales the workload, for a ScaledJob it stops or starts creating Jobs. Until KEDA reports the change, the page shows Pause requested or Resume requested. If that stays, check that the KEDA operator is running.
+- Radar shows one-way pauses but doesn't set or remove them. If one is set, Pause and Resume say what it means.
+- KEDA can keep reporting Paused after a resume that worked. KEDA 2.19 and older can then ignore the next pause, so Radar warns before you confirm it.
+- If a ScaledJob was edited while paused, resuming deletes the Jobs KEDA created before the edit, even ones still running. KEDA 2.14.0 and older always delete all of its Jobs. The `gradual` rollout strategy prevents both. Radar warns before you confirm.
+- `paused` needs KEDA 2.12 for a ScaledObject and 2.11 for a ScaledJob. An older KEDA pauses a ScaledObject only on `paused-replicas` and can't pause a ScaledJob.
+- When Argo CD, Flux or Helm manages the object, the dialog says whether it can revert the change.
+
+These are reviewed actions (`keda.sh/ScaledObject/pause` and `/resume`, `keda.sh/ScaledJob/pause` and `/resume`, see [Resource Actions](resource-actions.md)). They need `get` and `patch` on `scaledobjects.keda.sh` or `scaledjobs.keda.sh`. Without that the buttons stay visible, turned off, and say what is missing. The chart gives Radar's own ServiceAccount no such right; add it with `rbac.additionalRules` where Radar runs without sign-in. If KEDA's admission webhook refuses the change, Radar shows its reason.
 
 ### Supported CRDs
 
@@ -518,7 +565,7 @@ Radar has first-class renderers for **AWS (CAPA)**, **GCP (CAPG)**, and **Azure 
 
 **Topology:** VPA nodes appear in the Resources view with `EdgeUses` edges to target workloads, grouped in the Scalers section alongside HPA and KEDA.
 
-**Detail View:** Target workload, update mode, per-container resource recommendations (target, lower bound, upper bound, uncapped), resource policy, and conditions.
+**Detail View:** Target workload, update mode, per-container resource recommendations (target, lower bound, upper bound, uncapped), resource policy, and conditions. Each recommendation sits under the container's declared requests, read from the target's pod template (a CloudNativePG Cluster's `spec.resources` for its `postgres` container); pods an updating VPA has resized may differ, and a target Radar can't read leaves the row out. A Pod's containers show the recommended target of the one VPA that targets the Pod's Deployment (else its direct owner, such as a StatefulSet or CloudNativePG Cluster), linking to it; with several VPAs on one owner, a conflict VPA itself refuses, none is shown.
 
 Target links use the API group in `targetRef.apiVersion`. Built-in targets without an API version use their standard group. A VPA that targets a CloudNativePG `Cluster` appears under the Cluster's Related Resources, and the VPA's scale target is the Cluster; topology has no CNPG Cluster node, so there is no edge.
 
@@ -538,14 +585,20 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 ### What Radar Shows
 
-**Topology:** Full network path — GatewayClass → Gateway → HTTPRoute/GRPCRoute/TCPRoute/TLSRoute/UDPRoute → Service → Pod. Visualize how traffic flows from the gateway controller through routes to your backend services.
+**Topology:** Full network path — GatewayClass → Gateway → HTTPRoute/GRPCRoute/TCPRoute/TLSRoute/UDPRoute → Service → Pod, with a ListenerSet drawn between the Gateway it names and the routes that name it. Visualize how traffic flows from the gateway controller through routes to your backend services.
 
 <p align="center">
   <img src="screenshots/integrations/gateway-topology.png" alt="Gateway API Topology" width="800">
   <br><em>Gateway API in Topology View — GatewayClass → Gateway → HTTPRoute → Service traffic path</em>
 </p>
 
-**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions.
+**Gateway Detail View:** Listeners, addresses, attached routes, and status conditions. A listener the controller reports as failing is named with its reason at the top of the page and on its card, and counted in the list, unless the report is about an earlier version of the Gateway. Each listener also lists direct routes bound to it with their controller status (accepted, rejected, unresolved references, pending, unknown, or no status) and reason; Gateway-wide or port-scoped aggregate routes and routes naming a missing listener appear in their own sections. "ListenerSets" says which ListenerSets the Gateway allows and how many are attached; the API's default is none.
+
+**ListenerSet Detail View:** Whether its Gateway accepted it and why not, the linked Gateway, and the same listener cards as a Gateway. A controller can report the set as Programmed while one of its listeners is dead, so failing listeners are counted from each listener's own conditions, on the page and in the list. A set no controller has reported on reads "Waiting for a Controller". After an edit, a report on the earlier version isn't used: the set reads "Pending", and its listeners don't count as failing, until the controller reports again. The page still shows the last report, marked as old. Route counts, and the number of attached ListenerSets on a Gateway, are always the last reported ones, also after an edit.
+
+**BackendTLSPolicy Detail View:** The Services it applies to (one port or all), the server name, the names the backend's certificate must match, and the trusted CA. Policy Status shows each Gateway's (or other ancestor's) answer; a failure several of them report is shown once, with their names. A Gateway is linked only when the controller reported its namespace. "Not reported" means no controller has written a status, which usually means no route uses a target as a backend. "Accepted" means the controller took the settings, not that a TLS connection was tested. Reports on an earlier version of the policy read "Pending", as for a ListenerSet. When only some are old and the current ones accept the policy, it reads "Accepted (1/2)" in grey: an old report can stay after its controller was removed. A `v1alpha2` policy, whose fields have other names, gets the generic page and reads "See YAML" in the list.
+
+**ReferenceGrant Detail View:** Which kinds in which namespaces may refer to what in this one. A target without a name reads "Any Service in this namespace", and API groups are shown as written, since a wrong group never matches. A ReferenceGrant has no status, so Radar shows no health for it.
 
 **GatewayClass Detail View:** Controller name, description, parameters reference, and status conditions.
 
@@ -553,17 +606,22 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 **GRPCRoute Detail View:** Service/method matching, backend references, and filters.
 
+**Issues:** A Gateway or GatewayClass that is not Accepted or Programmed, and each failing listener of a Gateway that is (Conflicted, not Accepted, not Programmed, or with unresolved references such as a missing certificate Secret). Listeners failing for the same reason share one issue that names them. A route a parent Gateway rejected is an issue on the route.
+
 ### Supported CRDs
 
 | CRD | Group | Topology | Detail View | AI Summary |
 |-----|-------|----------|-------------|------------|
 | GatewayClass | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | Gateway | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
+| ListenerSet | `gateway.networking.k8s.io/v1` | Yes | Yes | — |
 | HTTPRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | GRPCRoute | `gateway.networking.k8s.io/v1` | Yes | Yes | Yes |
 | TCPRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
 | TLSRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
 | UDPRoute | `gateway.networking.k8s.io/v1alpha2` | Yes | Yes | Yes |
+| BackendTLSPolicy | `gateway.networking.k8s.io/v1` | — | Yes | — |
+| ReferenceGrant | `gateway.networking.k8s.io/v1`, `v1beta1` | — | Yes | — |
 
 ---
 
@@ -587,7 +645,7 @@ Target links use the API group in `targetRef.apiVersion`. Built-in targets witho
 
 **Middleware drawer — Used by:** the IngressRoutes whose rules use the Middleware, each linked, counted over the routes the caller can see ("in namespaces you can view" when the caller can't see every namespace; an empty list then is not proof it is unused). Only direct references count: a route that reaches it through a chain Middleware or a `name@provider` reference isn't listed, and the drawer says so. Neither is a route in another namespace when the running Traefik that loads it refuses cross-namespace references (`allowCrossNamespace` off), since Traefik drops that route; the "used by N routes" count on the IngressRoute drawer leaves it out the same way. Middlewares an entry point adds (`entryPoints.<name>.http.middlewares` in Traefik's static configuration) aren't read, so they appear neither here nor in the request path. Routes are matched to the Middleware by namespace and name, not API group: a legacy `traefik.containo.us` route counts toward a `traefik.io` Middleware of the same name, although Traefik v3 doesn't load that group, so the list errs toward "in use". At most 200 routes are listed, without pod counts or certificates, which this drawer doesn't show. Gateway API HTTPRoutes and GRPCRoutes that run the Middleware through an `ExtensionRef` filter (Traefik's Gateway provider, `group: traefik.io`) are listed too, from the Middleware's Related Resources, which link them both ways: under Configuration on the route and Used By on the Middleware.
 
-Both read `GET /api/traefik/routes` (`?namespace=&name=[&group=]` for one IngressRoute, `?middleware=ns/name` for one Middleware's users; only `?namespaces` narrows the read), in both `traefik.io` and `traefik.containo.us`, composed from Radar's caches in one request: one row per rule with `hosts` parsed from `Host(...)`/`HostRegexp(...)`, per-kind `coverage`, and problem codes (`backend_missing`, `backend_port_missing`, `backend_not_ready`, `middleware_missing`, `cert_expired`, `cert_expiring`, `duplicate_host` for the same normalized rule on overlapping entry points in another IngressRoute). A rule of a child IngressRoute (`spec.parentRefs`, Traefik 3.6 multi-layer routing) carries its `parents`: Traefik matches it only after a parent's rule, so the request path starts it "after" the parent instead of at entry points, and it is never compared for `duplicate_host`. `usedBy` counts distinct IngressRoutes over every route the caller can see, including Middlewares a rule names on a backend (`services[].middlewares`, applied by Traefik v3); the request path does not draw those backend-level steps. The single-route and Middleware forms build full rows only for the routes they return; the plain list stops at 5,000 rows (`truncated`). On a Radar without the endpoint the drawers look as before. IngressRouteTCP/UDP are not covered.
+Both read `GET /api/traefik/routes` (`?namespace=&name=[&group=]` for one IngressRoute, `?middleware=ns/name` for one Middleware's users; only `?namespaces` narrows the read), in both `traefik.io` and `traefik.containo.us`, composed from Radar's caches in one request: one row per rule with `hosts` parsed from `Host(...)`/`HostRegexp(...)`, per-kind `coverage`, and problem codes (`backend_missing`, `backend_port_missing`, `backend_not_ready`, `middleware_missing`, `cert_expired`, `cert_expiring`, `duplicate_host` for the same normalized rule on overlapping entry points in another IngressRoute, `gateway_route_host` when an HTTPRoute or GRPCRoute the caller can read names one of the rule's `Host()` values exactly or under a wildcard, listed in `gatewayRoutes`). `gateway_route_host` is a migration hint: Radar doesn't join Gateway listeners or Traefik's static configuration to entry points, so it doesn't say which router wins; `HostRegexp` values, rules with a negation (`!`) and routes without `hostnames` aren't compared, and the Middleware form doesn't read Gateway routes. The IngressRoute drawer shows both host notes under each rule. A rule of a child IngressRoute (`spec.parentRefs`, Traefik 3.6 multi-layer routing) carries its `parents`: Traefik matches it only after a parent's rule, so the request path starts it "after" the parent instead of at entry points, and it is never compared for `duplicate_host`. `usedBy` counts distinct IngressRoutes over every route the caller can see, including Middlewares a rule names on a backend (`services[].middlewares`, applied by Traefik v3); the request path does not draw those backend-level steps. The single-route and Middleware forms build full rows only for the routes they return; the plain list stops at 5,000 rows (`truncated`). On a Radar without the endpoint the drawers look as before. IngressRouteTCP/UDP are not covered.
 
 **Resource Browser:** Smart columns show entry points, hosts (extracted from match expressions), route summaries, TLS status, and middleware counts. All 10 Traefik kinds have dedicated table columns — Middleware shows type, TraefikService shows type and targets, ServersTransport shows insecure/serverName, TLSOption shows min TLS version.
 
@@ -685,7 +743,25 @@ TLS references resolve local Secret names and delegated `namespace/name` names c
 - Subject, DNS names, issuer reference
 - Renewal time and last failure
 
-**Renewal failures:** Issues and AI issue context warn when cert-manager reports a failed issuance after the scheduled renewal time while the existing certificate is still reported Ready. The finding includes the latest failure time and controller error, expiration and whether a retry is in progress; successful issuance clears it. It remains visible and becomes critical if the recorded validity expires before the Ready condition changes; it does not establish a live TLS outage. Detection uses current-generation Certificate status only, without reading Secret values. Disabled renewal, early reissuance failures, stale or incomplete status, and stalled attempts without a reported failure are not covered.
+**Renew now:** asks cert-manager for a new certificate at once, as `cmctl renew` does. The dialog shows what changes and what could go wrong, such as an authority's rate limits, an issuer that isn't ready, or a private key that stays the same. A working certificate stays in use until the new one is issued.
+- It needs `get` on the Certificate and `update` on `certificates/status`, which cert-manager's default roles give to `edit` and `admin`. Without them there is no button.
+- Radar says "Renewal requested" while cert-manager works. Whether it worked shows in the Certificate's own status: a new revision and new dates, or a failed attempt and its reason.
+- If the renewal of a working certificate fails, cert-manager tries again only when that certificate is due. Failures add up until one attempt succeeds: each one doubles the wait between automatic retries, up to 32 hours by default.
+- The button is disabled while cert-manager is already issuing. A renewal does nothing until that attempt ends, and Radar can't cancel one. If the attempt doesn't end, look at the Certificate's events and its newest CertificateRequest. While the current certificate still works, there may be no Issue about it.
+- If an approval policy denied the last request, delete that CertificateRequest before you renew. Otherwise the renewal can fail on the old denial.
+- It is off on a [shared Radar without sign-in](authentication.md#without-authentication).
+- Before you renew because a private key leaked, set `spec.privateKey.rotationPolicy` to `Always`. With `Never`, and before cert-manager 1.18 also with no policy set, the new certificate keeps the old key. The dialog warns in both cases.
+- cert-manager doesn't issue on its own for a second Certificate that uses the same Secret, but a renewal does, and replaces what the Secret holds. The dialog names the other Certificates if you can list them.
+
+**Stuck certificates:** when a Certificate isn't ready, or its renewal failed, its Issue says where the current attempt stopped, quotes what the controller or certificate authority reported there, names and links that object, and gives the next step. Radar follows the attempt from the Certificate to its CertificateRequest, the Issuer or ClusterIssuer, and for ACME the Order and Challenge.
+
+- **Only the current attempt counts.** That is the one CertificateRequest owned by the Certificate, for the revision after the issued one and for the issuer the Certificate names now. A request that failed before the current attempt began is ignored. So is a newer request that cert-manager hasn't picked up after a failed attempt. When several requests match, none is quoted.
+- **Timing.** A recorded failure (a denied, invalid or failed request, a failed Order or Challenge, or a failed attempt on the Certificate) is an Issue at once, and stays one while cert-manager retries. So is an issuer that doesn't exist. A Certificate that was never issued, whose Secret doesn't exist and that has no recorded failure becomes an Issue after 5 minutes; until then its page says the certificate is being issued and shows its conditions. There is no such wait once another Issue the user can see, such as a Pod's or an Ingress's, reports its Secret missing: the Certificate's Issue then tells the real cause. A reissue has no such wait.
+- **Access.** The explanation uses only objects whose pages the user could open: the CertificateRequest, Issuer, Order and Challenge follow the user's access to the namespace, and a ClusterIssuer needs the user's own permission to get and list ClusterIssuers. Without it, the Issue says so and quotes the CertificateRequest instead. cert-manager's default `view` aggregation leaves out ClusterIssuers.
+- **One Issue per failure.** A failed CertificateRequest that its Certificate's Issue covers has no Issue of its own; the request, Order and Challenge pages show the Certificate's. Filtering issues by `kind=CertificateRequest`, `Order` or `Challenge` returns it too.
+- **Not covered:** a Certificate that cert-manager never gave a Ready condition, and reasons cert-manager writes only to Events, such as a solver that matches no domain. For those the Issue points to the events of the Order, or of the Certificate when cert-manager hasn't created a CertificateRequest.
+
+**Renewal failures:** Issues and AI issue context warn when cert-manager reports a failed issuance after the scheduled renewal time while the existing certificate is still reported Ready. The finding includes the latest failure time, the cause found as above, expiration and whether a retry is in progress; successful issuance clears it. It remains visible and becomes critical if the recorded validity expires before the Ready condition changes; it does not establish a live TLS outage. Detection uses current-generation Certificate status, without reading Secret values. Disabled renewal, early reissuance failures, stale or incomplete status, and stalled renewals without a reported failure are not covered.
 
 **Dashboard:** Certificate health card showing healthy/warning/critical/expired certificate counts across all namespaces.
 
@@ -808,9 +884,9 @@ Every view lists the most severe rows first, and exposed first within each sever
 - a LoadBalancer Service that selects the workload's Pods and has an address or node ports
 - a NodePort Service that selects them
 - an Ingress with an address whose backend Service selects them
-- an HTTPRoute, GRPCRoute, TCPRoute, TLSRoute or UDPRoute attached to a Gateway that has an address, whose backend Service selects them. A backend that a request mirror copies requests to counts too. A route the Gateway rejected (`Accepted=False`) doesn't count, and neither does a backend with weight 0 or a mirror set to copy no requests, since they get no traffic.
+- an HTTPRoute, GRPCRoute, TCPRoute, TLSRoute or UDPRoute attached to a Gateway that has an address, whose backend Service selects them. A backend that a request mirror copies requests to counts too. A route attached through a ListenerSet counts when that ListenerSet is attached to such a Gateway: the Gateway's `spec.allowedListeners` allows it and the ListenerSet's status says `Accepted=True`. A route the Gateway rejected (`Accepted=False`) doesn't count, and neither does a backend with weight 0 or a mirror set to copy no requests, since they get no traffic.
 
-A route is something Radar sees configured, not proof that traffic reaches the workload: a NetworkPolicy or a firewall can still block it. "Outside the cluster" isn't the same as public: an internal LoadBalancer or a NodePort on private nodes counts too. When the Gateway controller reports that a route refers to a Service in another namespace it isn't allowed to (`ResolvedRefs=False`, `RefNotPermitted`), Radar checks that route's cross-namespace backends against the ReferenceGrants in their namespaces: a backend no grant allows doesn't count, and where Radar can't read the grants, or you may not, those workloads read Unknown. Until a controller writes that status, a route to a Service in another namespace counts, so such a workload can be marked although the route doesn't reach it.
+A route is something Radar sees configured, not proof that traffic reaches the workload: a NetworkPolicy or a firewall can still block it. "Outside the cluster" isn't the same as public: an internal LoadBalancer or a NodePort on private nodes counts too. When the Gateway controller reports that a route refers to a Service in another namespace it isn't allowed to (`ResolvedRefs=False`, `RefNotPermitted`), Radar checks that route's cross-namespace backends against the ReferenceGrants in their namespaces: a backend no grant allows doesn't count, and where Radar can't read the grants, or you may not, those workloads read Unknown. Until a controller writes that status, a route to a Service in another namespace counts, so such a workload can be marked although the route doesn't reach it. Where Radar or you can't read the ListenerSet a route is attached through, the namespaces of that route's backends read Unknown; one that doesn't exist carries no traffic.
 
 Radar does not count these, so a workload reached only through one of them has no mark: an Ingress or Gateway without an address, hostNetwork and hostPort Pods, Istio Gateways and VirtualServices, Traefik IngressRoutes, Contour HTTPProxies, Knative Services, and Services without a selector. No mark never means a workload can't be reached. When the cluster serves any of those Istio, Traefik, Contour or Knative route kinds, the API lists them in `exposure.unchecked`. Where Radar can't read Ingresses, Gateways or routes, the page says so and those workloads read Unknown rather than unmarked. The same goes for your own access: Services and Ingresses you can't read in a workload's namespace, or Gateways and routes you can't read in every namespace (a shared Gateway can sit in any of them), leave your workloads without a route you can see reading Unknown. This depends only on your access, never on what exists where you can't look. Gateways and routes are read in every namespace you can see, whatever the namespace picker shows, since a shared Gateway often sits in its own namespace.
 
@@ -843,7 +919,7 @@ On the page, the **Known exploited** chip appears once an image has been scanned
 
 Without Trivy Operator the page says what it would show and links to the install guide; the Java4Shell check above it still works. An image whose OS release Trivy reports as end of life (`os.eosl`) reads "end of life" next to its OS, in gray with a calendar mark. The **OS end of life** filter in **More filters** keeps only those images; images not scanned yet stay listed because their OS is unknown. More columns are off by default. Turn them on from the page's ⋮ menu, below the downloads, and the choice is kept in your browser. A column is offered only when the answer has data for it, so a Radar or Trivy that doesn't report a field shows no empty column. By image offers **OS**, **Scanner** (the Trivy version that wrote the newest report) and **Package URL** (each finding's purl, in an expanded image). By CVE offers **Published** and **Age**, from Trivy's vulnerability database: Age is the days since the CVE was published, not how long it has been in the cluster. Every CSV carries more fields from Trivy's reports than the table shows. The image view adds `os_end_of_life` (`yes`, `no` only when the report states `eosl: false`, and empty otherwise: Trivy writes nothing both for "no" and for an OS it has no end-of-life data for), `scanner` and `scanner_version`. The CVE view adds `published`, `last_modified` and `days_since_published` (empty when Trivy has no date); `days_since_published` counts to when the file was made. The findings view adds all of these, plus `package_url` and `os`. REST: `eol=1` is that filter, and `summary.imagesOsEndOfLife` counts those images.
 
-**Owner** (By workload, off by default: turn it on with **Show Owner** in the page's ⋮ menu) says who deploys each workload, from what Radar already reads: its Helm release and chart (the workload's `helm.sh/chart` label, which for a subchart's workload names the subchart), or its Argo CD Application or Flux Kustomization or HelmRelease with the repository and path that object deploys from, and a team label. The manager is the one Related Resources' ownership answer leads with, read as the viewer: a manager or Flux source the viewer can't read adds no repository. Repository addresses lose any credentials, a query and a fragment, and any user name but `git`; an address without a scheme that holds `?` or `#` is left out, since a credential can't be told apart there. A multi-source Argo CD Application names no single chart: each Helm source keeps its own in the tooltip. When two or more Argo CD or Flux objects list a workload, or the controller that runs it, the one the ownership answer leads with is shown and marked as shared. Radar names the app and the repository, not the file to change, since an image tag can come from CI, an image override or a values file. A workload Radar finds nothing for shows nothing; `Unknown` means the evidence disagrees or couldn't all be read. `Not checked` means your access stopped the lookup: you can't read the workload itself or the app its labels name, or you can't read Argo CD Applications, Flux Kustomizations or Flux HelmReleases in every namespace, so an app there could list it without Radar being allowed to say. When none of the listed workloads has an owner, the menu item reads "none found" only if Radar could look everywhere with your access, and the column is then left out; otherwise it reads "not checked with your access", its tooltip naming the reads your access doesn't cover (including namespaces, for the team label), and the column stays available. Radar says this from your access alone, never from whether such an app exists. When your access doesn't cover namespaces, a workload with no team label of its own reads "team not checked" rather than a blank, and its CSV `team` cell stays empty. A native Helm release is read from the workload's own `meta.helm.sh` annotations, so it needs no access to Helm's release Secrets. The team is the value of the `team` label, read on the workload, else on its namespace; the key is not configurable. Hovering a workload in the other views shows the same owner. The workload and findings CSVs add `owner_kind` (`helm_release`, `argocd_application`, `flux_kustomization`, `flux_helmrelease`, or `unknown`, which covers not checked too), `owner` (namespace/name), `source_repo`, `source_path` (one entry per repository, in the same order, empty where a source has no path), `chart` and `team`, whatever the table shows. REST and MCP answers carry `owners` and `ownership`: an owner with `managerUnknown` and `managerUnchecked` was not checked with the caller's access, and `ownership.unchecked` lists the kinds that access doesn't reach (`partial` when it reaches some namespaces). Owners are read on every request, whatever the columns shown, since every view's workload hover shows them; it is a walk over Radar's caches with the caller's memoized permission checks, not an API call per workload.
+**Owner** (By workload, off by default: turn it on with **Show Owner** in the page's ⋮ menu) says who deploys each workload, from what Radar already reads: its Sveltos ClusterProfile or Profile from delivery annotations, its Helm release and chart (the workload's `helm.sh/chart` label, which for a subchart's workload names the subchart), or its Argo CD Application or Flux Kustomization or HelmRelease with the repository and path that object deploys from, and a team label. The manager is the one Related Resources' ownership answer leads with, read as the viewer: a manager or Flux source the viewer can't read adds no repository. Repository addresses lose any credentials, a query and a fragment, and any user name but `git`; an address without a scheme that holds `?` or `#` is left out, since a credential can't be told apart there. A multi-source Argo CD Application names no single chart: each Helm source keeps its own in the tooltip. When two or more Argo CD or Flux objects list a workload, or the controller that runs it, the one the ownership answer leads with is shown and marked as shared. Radar names the app and the repository, not the file to change, since an image tag can come from CI, an image override or a values file. A workload Radar finds nothing for shows nothing; `Unknown` means the evidence disagrees or couldn't all be read. `Not checked` means your access stopped the lookup: you can't read the workload itself or the app its labels name, or you can't read Argo CD Applications, Flux Kustomizations or Flux HelmReleases in every namespace, so an app there could list it without Radar being allowed to say. When none of the listed workloads has an owner, the menu item reads "none found" only if Radar could look everywhere with your access, and the column is then left out; otherwise it reads "not checked with your access", its tooltip naming the reads your access doesn't cover (including namespaces, for the team label), and the column stays available. Radar says this from your access alone, never from whether such an app exists. When your access doesn't cover namespaces, a workload with no team label of its own reads "team not checked" rather than a blank, and its CSV `team` cell stays empty. A native Helm release is read from the workload's own `meta.helm.sh` annotations, so it needs no access to Helm's release Secrets. The team is the value of the `team` label, read on the workload, else on its namespace; the key is not configurable. Hovering a workload in the other views shows the same owner. The workload and findings CSVs add `owner_kind` (`helm_release`, `argocd_application`, `flux_kustomization`, `flux_helmrelease`, `sveltos_clusterprofile`, `sveltos_profile`, or `unknown`, which covers not checked too), `owner` (namespace/name or a ClusterProfile name), `source_repo`, `source_path` (one entry per repository, in the same order, empty where a source has no path), `chart` and `team`, whatever the table shows. REST and MCP answers carry `owners` and `ownership`: an owner with `managerUnknown` and `managerUnchecked` was not checked with the caller's access, and `ownership.unchecked` lists the kinds that access doesn't reach (`partial` when it reaches some namespaces). Owners are read on every request, whatever the columns shown, since every view's workload hover shows them; it is a walk over Radar's caches with the caller's memoized permission checks, not an API call per workload.
 
 The filters sit on one line with the view switcher. **Severity** opens a checklist of Critical, High, Medium, Low and Unrated with their finding counts, and reads **Severity** with none selected, the severity's name with one, such as **Critical**, and **Severity: 2** with more (`severity=`). **Known exploited**, **Exposed** and **Serious risk** are chips of their own. **More filters** holds **Fix available** (not in By fix, which lists only fixable findings), **OS end of life** (when Radar reports end-of-life data and an image in scope has it) and **Risk factors** (when Radar reports Pod risk), and counts the ones that are on, such as **More filters · 2**. The risk factors count as one, and not when they are the Serious risk chip's three. Severity and has-a-fix filters apply to every view. A finding Trivy left unrated (common for Go modules) is rated from its CVSS score. A CVE counts once per package version in an image, so totals can be lower than the summaries in Trivy Operator's own reports.
 
@@ -915,6 +991,8 @@ The section reads `GET /api/sealedsecrets/controller?sealedSecretNamespace=<Seal
 
 **Sealing certificate.** `GET /api/sealedsecrets/cert?sealedSecretNamespace=<namespace>` returns `{certPem, certFingerprint, controller: {namespace, name}}`. Send the namespace of the Secret that will be sealed. Radar requires one controller whose scope covers that namespace, with a complete Deployment cache. Omit the query to use the controller view’s default selection. It prefers the standard kube-system controller, then a unique kube-system candidate, then a single cluster-wide candidate. The reply contains one current PEM certificate with an RSA public key. Its fingerprint is lowercase hex SHA-256 of the certificate’s DER. Responses containing the certificate use `Cache-Control: no-store`.
 
+If the controller runs in Radar’s protected namespace, Radar refuses the certificate request in both credential modes.
+
 Radar reads only `/v1/cert.pem` on the Service named like the controller Deployment. It uses the `http` port or the only TCP port. The Service must select pods. In-cluster Radar connects directly. Other modes use the API server’s services proxy. With auth on, the caller needs `get services/proxy` on the same `http:<service>:<port-name>` resource that kubeseal uses. A human caller in user-token mode must supply their Kubernetes token. Fetches time out after five seconds, carry a 64 KiB limit and follow no redirects.
 
 The `sealedSecretsCert` capability signals endpoint support. A 404 from a supported Radar version distinguishes `notInstalled`, `notFound` and `serviceNotFound`. Overlapping or unknown controller scope yields 409 `ambiguous` or `unknown`. Invalid namespaces yield 400. A refused permission yields 403. In user-token mode a missing person’s token yields 403 with `reason: user_token_required`. A switched connection yields 409 `connection_changed`. A namespace outside collection yields 409 `radar_namespace_not_collected`. Pending, timed-out or disabled collection is reported with its standard Radar read error code. A bad upstream response yields 502 `upstream`.
@@ -943,7 +1021,7 @@ See the main [README](../README.md#gitops) for the user-facing overview. This se
 | ArtifactGenerator | `source.extensions.fluxcd.io/v1beta1` (source-watcher) | When referenced | Yes | — |
 | Kustomization | `kustomize.toolkit.fluxcd.io/v1` | Yes | Yes | Yes |
 | HelmRelease | `helm.toolkit.fluxcd.io/v2` | Yes | Yes | Yes |
-| Alert | `notification.toolkit.fluxcd.io/v1beta3` | — | Yes | — |
+| Alert | `notification.toolkit.fluxcd.io/v1` (v1beta3, v1beta2 still read) | — | Yes | — |
 
 **Workflow operations**: Reconcile, Reconcile-with-source (Kustomization/HelmRelease), Suspend/Resume.
 
@@ -988,7 +1066,7 @@ no card; Radar never shows zeros for a report it could not read. The status of
 all four kinds reads `Suspended` when the object carries
 `fluxcd.controlplane.io/reconcile: disabled` (they have no `spec.suspend`).
 In a ResourceSetInputProvider URL, user info, every query value and the fragment
-are redacted in its column and drawer; the YAML view and MCP show the object as stored.
+are redacted in its column and drawer; the YAML view shows the object as stored, and MCP hides the secrets it recognizes.
 
 ### ArgoCD
 
@@ -1011,6 +1089,113 @@ are redacted in its column and drawer; the YAML view and MCP show the object as 
 **Limitations**:
 - SSA-applied resources (`ServerSideApply=true` sync-option) lack the `last-applied-configuration` annotation, so the local diff described above is unavailable for those rows. Configuring the [Argo CD API integration](gitops.md#argo-cd-api-integration-deep-diff) covers them: Radar then asks argocd-server for the Git-rendered desired state and diffs against that, which is canonical rather than annotation-derived. An annotation-free local fallback via `metadata.managedFields` is still tracked in [#601](https://github.com/skyhook-io/radar/issues/601).
 - Single-cluster only: Application↔resource edges only render when Radar is connected to the cluster where the managed resources live (not necessarily the cluster running the Argo controller).
+
+---
+
+## Sveltos
+
+The Helm chart enables read-only access to ClusterProfiles, Profiles, ClusterSummaries,
+SveltosClusters, Sets and ClusterSets by default (`rbac.crdGroups.sveltos`). Browse them
+in Resources. Profiles and summaries can include inline Helm values.
+
+- **ClusterProfile and Profile** show the sources, sync mode, reconciliation state
+  and last recorded matches. A missing match list is not a count. A profile
+  paused before its first evaluation has no recorded targets.
+- **ClusterSummary** shows what one cluster received. Follow the profile and
+  cluster references, inspect failures by feature, see who manages a conflicting
+  Helm release and read dependency messages. Pending changes appear only while
+  reconciliation is paused. A dry run
+  previews changes. Real errors during a preview still appear as failures.
+  A pause appears alongside recorded failures. The list and details mark each
+  configured feature missing from status as **Not reported**.
+- **SveltosCluster** shows readiness, connection failures, Kubernetes version,
+  push or pull mode, pause state and the kubeconfig Secret reference.
+- **Set and ClusterSet** show the selector and the members Sveltos selected.
+
+The profile and summary tables use the last values on each row. For profiles,
+summaries and cluster registrations, the individual resource response adds
+optional `sveltos` facts computed from that object alone. References and release
+holders reflect what Sveltos recorded. Opening a link reads the target with
+the viewer's own permissions. Sets use their own spec and status directly.
+
+### Dry runs
+
+Open **View dry run** beside a matching cluster on a dry-run profile or on its
+ClusterSummary. Each ClusterReport lists what Sveltos would change on one cluster.
+Compare action counts in Resources, then open the report for release and resource
+diffs, errors and conflicts. On push-mode clusters, Helm reports releases only.
+An empty report can mean the controller has yet to record a result or has nothing
+to report.
+
+The chart grants the ServiceAccount read access to ClusterReports with
+`rbac.crdGroups.sveltos` enabled and `rbac.secretAccess=auto` when sign-in,
+Radar Cloud, `rbac.helm` or `rbac.secrets` enables Secret reads. Signed-in viewers
+also need permission to read ClusterReports in the namespace of the target
+Cluster or SveltosCluster on the management cluster.
+The overview hides core Secret diff values and error details. Helm values can
+come from Secrets, so their diffs open only on request. AI and MCP resource
+answers omit those diffs and core Secret messages. The YAML contains the original
+values. Other manifests can also contain credentials.
+
+### Resources delivered by Sveltos
+
+On a delivered resource, **Tracked by** names the profile from the object's annotations. For a lasting
+change, open the profile on the management cluster and update the manifest or configuration it uses.
+When managers disagree, hover to compare the annotations with the managers' status lists.
+If Radar can read a matching profile here, select the chip to inspect it.
+The profile usually lives on the management cluster. Radar checks only the current cluster.
+
+| Delivery | What Radar shows |
+|---|---|
+| Raw manifests or Kustomize | Sveltos ClusterProfile or Profile. Older annotations may omit the Profile namespace. |
+| Helm chart installed by Sveltos | The Helm release. The chart's objects carry no Sveltos attribution. |
+| Controller-generated resources | The profile through the controller that carries the annotations. |
+
+Before an edit, Radar warns that Sveltos may overwrite the change.
+Drift detection can undo a manual change. Continuous can overwrite it on the next delivery that changes
+the resource. OneTime leaves the change alone. The annotations don't say which mode applies.
+See [ownership](ownership.md#what-manages-an-object) for the metadata and local checks.
+
+Radar watches profiles, summaries and cluster registrations at startup.
+Opening the ClusterReport list starts its watch. AI summaries use the same status
+as the resource pages for profiles, summaries and cluster registrations.
+Sets and ClusterSets are available through discovery.
+
+| Resource | Timeline updates |
+|---|---|
+| ClusterProfile, Profile | Match counts with a preview of added and removed targets, pause and resume, spec edits (inline values hidden) |
+| ClusterSummary | Delivery and feature state changes, including when Sveltos marks a failure non-retriable. A copied profile edit, a retry or a new error message alone adds no row. |
+| ClusterReport (on demand) | Dry run plan changed, without values. Timestamp updates alone add no row. |
+| SveltosCluster | Connection state, Kubernetes version and spec field changes |
+
+| Issue | Severity |
+|---|---|
+| Sveltos marked the cluster down | Critical when `status.connectionStatus` is `Down` |
+| Sveltos delivery failed | Critical after three consecutive failures of a feature or when Sveltos marks the failure non-retriable. Warning otherwise, including summary and chart errors without a feature count. |
+| Sveltos profiles are in conflict | Warning when profiles claim the same resource or Helm release |
+
+Radar groups summaries by profile and reason when you can read the owner. A conflict
+and a failed delivery on different summaries of a profile have separate rows. A summary
+with both counts as failed until the failure is fixed, and its page shows both. If the owner
+is hidden, you see each readable summary separately. Open a summary for the target cluster and the
+controller’s latest message. Paused deliveries, dry runs, dependency waits and cleanup
+alone raise no delivery issue. While Helm is blocked, starting a new rollout, in a dry run or
+being removed, Radar ignores release errors and conflicts from the previous attempt. A failed readiness or liveness
+check can mark a reachable cluster down. An unreachable cluster can cause delivery failures
+on each profile targeting it.
+
+Open ClusterSummary and SveltosCluster overviews refresh every 30 seconds to pick up
+message changes between state transitions. Retries without a diff send no change frame.
+
+Search, MCP and AI context omit inline chart values, Kustomize values, patch bodies
+and SveltosCluster data from redacted objects. They and Issues also hide template and
+patch input quoted in a resource's status errors. Kubernetes Events appear as Sveltos
+wrote them, and resource pages still show the full configuration to readers. Avoid
+inline credentials in profiles.
+
+With authentication enabled, ClusterReports, ClusterConfigurations, ConfigurationBundles,
+HealthCheckReports and EventReports require permission on the specific kind because
+they can contain Secret data or objects from other namespaces.
 
 ---
 
@@ -1159,6 +1344,11 @@ The volume filter uses request rate: setting it above zero hides TCP-only edges.
 
 [Velero](https://velero.io/) provides backup and restore capabilities for Kubernetes cluster resources and persistent volumes.
 
+On a Backup or Restore, open **Log** and choose **Download log** once the log
+has lines. The file includes lines outside the current filters. It uses the
+same redaction setting as the tab and marks any truncation on the last line.
+See [Contents and log](velero.md#contents-and-log) for download limits and permissions.
+
 ### What Radar Shows
 
 **Velero views** (the Overview at `/velero`, under the Velero category in the Resources sidebar, and Radar's own lists for the Schedule and BackupStorageLocation kinds): what needs attention, every schedule read against Velero's controller (next run, late or held, newest and newest successful run), and each storage location with the backups targeting it and the schedules writing to it. The Schedule drawer adds a Schedule activity section with recent runs. A Backup's drawer offers **Delete backup**, which asks Velero to delete it through a DeleteBackupRequest; the generic Delete, which would only remove the object, is not offered. Sources, certainty and states: [velero.md](velero.md).
@@ -1249,7 +1439,7 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 **Limitations**:
 - **A backup's phase is not its restorability.** A `Completed` backup can sit on an Unavailable storage location or be past its TTL. The BackupStorageLocation page shows stored and restorable counts. Unavailable means it cannot restore now; expired means Velero intends to delete it, so Radar excludes it even if garbage collection has not run yet. A backup counts against a location by its `spec.storageLocation`, which Velero fills when it first processes the backup; one Velero has not processed yet counts against none.
 - **Stalled-run detection depends on the phase.** `WaitingForPluginOperations` is measured against Velero's `spec.itemOperationTimeout`. For `InProgress` and `Finalizing`, that duration is only a yardstick because Velero defines no deadline. Radar reports the distinction and elapsed time without guessing at a cause. If the field is absent, Radar uses Velero's built-in four-hour default; a controller-level override is not visible in the resource.
-- **Fetching run messages needs a live controller and reachable storage.** Radar creates a `DownloadRequest` and follows Velero's pre-signed object-storage URL. A stopped controller or a URL unreachable from Radar returns an explicit error; configure the storage location's `publicUrl` when needed. Contents and log tabs use the same mechanism, with explicit size limits and coverage (see [Velero pages](velero.md#contents-and-log)). The Volumes tab adds the durable volume record and UID-matched current PodVolumeBackup/Restore and DataUpload/Download operations, with per-kind coverage and optional node-agent context; see [Volumes](velero.md#volumes).
+- **Fetching run messages needs a live controller and reachable storage.** Radar creates a `DownloadRequest` and follows Velero's pre-signed object-storage URL. A stopped controller or a URL unreachable from Radar returns an explicit error. A Radar only you can reach uses a port-forward when the URL names a Service in the cluster; otherwise set `publicUrl` on a storage location of Velero's AWS plugin (see [Reaching the object store](velero.md#reaching-the-object-store)). Contents and log tabs use the same mechanism, with explicit size limits and coverage (see [Velero pages](velero.md#contents-and-log)). The Volumes tab adds the durable volume record and UID-matched current PodVolumeBackup/Restore and DataUpload/Download operations, with per-kind coverage and optional node-agent context; see [Volumes](velero.md#volumes).
 
 ---
 
@@ -1266,10 +1456,42 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 - Data sources with type badges
 - Target secret configuration and creation policies
 - Sync failure detection (AlertBanner when Ready condition is False)
+- **Sync Requested**: a sync asked for but not completed, whether from Radar, kubectl or another tool. It stays until the operator reports a later sync, and says when it has no effect
+
+**ExternalSecret refresh overdue**
+
+An ExternalSecret can keep reporting `Ready=True` long after its operator stops refreshing it. Radar warns when a scheduled refresh is late by more than one full interval or five minutes, whichever is longer. A one-minute schedule gets six minutes from the last sync. An hourly schedule gets two hours. The warning gives the last recorded sync and interval. It reads only the ExternalSecret and cannot tell whether a value rotated or why the refresh is late.
+
+- Applies to `external-secrets.io` v1 and v1beta1 with `SecretSynced`, a periodic schedule (default one hour), and a valid `status.refreshTime` for the current generation. Editing the spec can hide a warning until the operator syncs that generation. A failing condition takes precedence.
+- Skips sync windows, immutable targets, `creationPolicy: None`, non-Secret targets, `CreatedOnce`, `OnChange`, and zero or invalid intervals. A stopped operator can trigger warnings even during planned maintenance. A fast Radar clock or a stale watch after laptop sleep can also make a refresh look late.
+- Home and Issues group multiple overdue refreshes per cluster. Expand the Issues row to see each schedule. Counts, REST and MCP retain individual findings (`secret_refresh_overdue`) after other warnings, subject to the usual result limits. The detail page shows the warning alongside the operator's reported status. The resource table shows the operator's status alone.
+
+**PushSecret Detail View:**
+- Sync status, last sync time, refresh interval, and **Sync Requested** as on an ExternalSecret, except while the status is Source deleted. With an interval of 0 the page says that after a successful push the operator runs it again only on a change or a request
+- Source: the Secret, the label selector or the generator, and every destination store
+- What happens to entries that already exist in the provider (`updatePolicy`) and which recorded entries are removed later (`deletionPolicy`). With `IfNotExists`, a later change to the source doesn't reach an existing entry. With `Delete`, the operator asks the provider to remove them, and that can include entries that existed before the PushSecret; some providers keep entries the operator didn't create. When the source Secret is gone, operator 2.4.1 or newer also asks for removal: at the next refresh, or with an interval of 0 at the next change or requested sync. A label selector that matches no Secret removes nothing, and the operator then forgets the entries
+- Mappings (Secret key → remote key, property) and bulk rules (`dataTo`)
+- Entries the operator recorded in each store, by name
+- Template: key names only. Template text and provider `metadata` can hold values, so the page doesn't show them; they are in the YAML
+- A failed push is an Issue while Radar watches PushSecrets: from the start with up to 100 of them, otherwise once someone opens the list. How much its message says depends on the operator version; the operator's log has the full error. An error in the template is only in that log: the operator doesn't report it on the object
+
+**Sync now** (ExternalSecret and PushSecret) asks the operator for a sync at once, by writing the time to the `external-secrets.io/force-sync` annotation. Radar says "requested"; the result comes from the object's status.
+- It needs `get` and `patch` on the object. Without them there is no button.
+- For an ExternalSecret one click sends the request. Radar asks first when the sync can lose something: a generator would replace the current value, `deletionPolicy` is `Delete` or `Merge`, or `refreshPolicy` is `OnChange`, where nothing else refreshes the Secret. It also asks when `syncWindows` is set, because a requested sync ignores the windows.
+- On a schedule with the default `deletionPolicy: Retain`, one click is enough. The sync still removes a key that disappeared from a `dataFrom` source, and with `creationPolicy: Orphan` it overwrites edits made by hand, as the next refresh would.
+- A PushSecret always asks, because it writes to the provider. The dialog names the source and stores, says whether existing entries are overwritten, and warns when `deletionPolicy: Delete` can delete entries from a provider or a generator makes a new value.
+- The button is disabled, with the reason, where a sync would change nothing. That is an ExternalSecret that has synced and has `refreshPolicy: CreatedOnce` or `refreshInterval` 0 (unless `refreshPolicy: OnChange`), where the operator ignores requests, or `spec.target.immutable`, where it never changes the Secret.
+- In a few rare cases Radar refuses although the operator would act on the request. Set the annotation with kubectl there:
+  - interval 0 with operator 0.10 or older
+  - `CreatedOnce`, interval 0 or an immutable target, when the first sync found nothing in the provider and created no Secret. For the first two with `creationPolicy: Orphan`, the operator ignores the annotation too: switch to `refreshPolicy: OnChange`
+  - an immutable target, when its Secret was deleted by hand (`creationPolicy: Orphan`) or the provider no longer has the value (`deletionPolicy: Delete`)
+- On an ExternalSecret that a ClusterExternalSecret created, the sync usually runs, but Last Sync may not change: the ClusterExternalSecret restores the object at once, so the operator's status write is lost, and a busy operator can miss the request. To sync every namespace and see it recorded, set the annotation on the ClusterExternalSecret itself (operator 0.20.4 or newer).
+- On a PushSecret that a ClusterPushSecret created, one request can push twice, because the ClusterPushSecret removes the request and the operator treats that as another change. The dialog says so when a generator would then make a second new value.
+- The time comes from Radar's clock. If it runs more than ten seconds ahead of the operator's, a completed request can still show as not completed.
 
 **ClusterExternalSecret Detail View:**
 - Overview: provisioned vs failed namespace counts
-- Namespace selection: explicit list or label selector
+- Namespace selection: listed names and every label selector. The operator selects a namespace that matches any of them
 - Provisioned namespaces (green badges)
 - Failed namespaces with per-namespace error details (AlertBanner)
 - ExternalSecret spec: refresh interval, store reference, data/source counts
@@ -1287,10 +1509,11 @@ When the fault clears, its Issue goes and each covered run that a later run has 
 
 | CRD | Group | Topology | Detail View | AI Summary |
 |-----|-------|----------|-------------|------------|
-| ExternalSecret | `external-secrets.io/v1beta1` | — | Yes | — |
-| ClusterExternalSecret | `external-secrets.io/v1beta1` | — | Yes | — |
-| SecretStore | `external-secrets.io/v1beta1` | — | Yes | — |
-| ClusterSecretStore | `external-secrets.io/v1beta1` | — | Yes | — |
+| ExternalSecret | `external-secrets.io/v1` | — | Yes | — |
+| ClusterExternalSecret | `external-secrets.io/v1` | — | Yes | — |
+| SecretStore | `external-secrets.io/v1` | — | Yes | — |
+| ClusterSecretStore | `external-secrets.io/v1` | — | Yes | — |
+| PushSecret | `external-secrets.io/v1alpha1` | — | Yes | — |
 
 ---
 
@@ -1322,7 +1545,7 @@ The driver never writes a status for a failed or pending mount, so a missing sta
 - Provider and synced Secrets (names, types and keys)
 - Pods in the namespace whose volumes name the class, with each Pod's mount state
 
-Provider `parameters` are not summarized. This is presentation only, not a redaction boundary: the YAML view and REST/MCP reads return the full object to callers who can read it.
+Provider `parameters` are not summarized. This is presentation only, not a redaction boundary: the YAML view and REST reads return the full object to callers who can read it. MCP reads hide the secrets they recognize.
 
 ### Supported CRDs
 
@@ -1467,11 +1690,11 @@ Strimzi marks a failed Kafka reconciliation with `NotReady=True`, never `Ready=F
 
 Strimzi never writes `Ready` or `NotReady` on a KafkaNodePool. It writes the pool's status (node IDs, roles, replicas and any `Warning` conditions) partway through reconciling the owning Kafka, before brokers roll. A pool therefore reads **Accepted** when that status matches its current generation, **Not applied** when its current status reports different replicas or roles than its spec (Strimzi refuses a scale-down or role removal while those brokers hold partitions, and records the reason as a `ScaleDownPreventionCheck` warning on the Kafka only), **Warnings** when it carries a `Warning` condition (for example `KafkaStorage`, meaning a storage change was ignored), **Status stale** when it is outdated, and **Not reconciled** when Strimzi has never written it (such as a pool whose `strimzi.io/cluster` label names no Kafka). None of these say whether the brokers are healthy; that is the owning Kafka's status. Strimzi honours `strimzi.io/pause-reconciliation` only on the Kafka, so Radar ignores it on a pool. A pool's assigned replica count is the number of node IDs Strimzi allocated, not the number of running broker Pods.
 
-A `NotReady=True` Kafka whose status matches its current generation produces one warning in Issues (including the API and MCP). Paused, stale, missing, creating or terminating status produces none, the condition message is left out of the issue, and KafkaNodePools produce none. Radar Cloud's default integration-read role does not grant `kafkas` or `kafkanodepools` because their specs can carry credentials. Both kinds are watched at startup when installed, so no extra Helm setting is needed beyond the existing `rbac.crdGroups.strimzi`.
+A `NotReady=True` Kafka whose status matches its current generation produces one warning in Issues (including the API and MCP), and so does a `KafkaConnect`, `KafkaMirrorMaker2`, `KafkaBridge`, `KafkaUser` or `KafkaRebalance`: Strimzi reports a failure the same way on all of them. Paused, stale, missing, creating or terminating status produces none, the condition message is left out of the issue, and KafkaNodePools produce none. A `KafkaTopic` with `NotReady=True` (older releases) follows the same rules; with `Ready=False` (current ones) it is read like any custom resource, so its issue includes the condition message and a pause clears it only once Strimzi rewrites the status. The five kinds after Kafka, and KafkaTopic, have no curated screens; their drawer badge shows the `NotReady` reason in amber, or a topic's `Ready=False` reason in red. Their table is Strimzi's own printer columns, as in `kubectl get`: the **Ready** column is blank for an object that failed with `NotReady=True`, and KafkaRebalance has a **Status** column instead. Radar Cloud's default integration-read role grants none of these kinds: Kafka, KafkaNodePool, KafkaConnect and KafkaConnector are withheld because their specs can carry credentials, and the others have no entry. The issues follow Radar's namespace access, like the resource lists. Kafka, KafkaNodePool, KafkaConnect and KafkaConnector are watched at startup when installed. The others follow Radar's rule for any custom resource: watched at startup up to 100 objects, and from the first time someone opens the kind above that. No extra Helm setting is needed beyond the existing `rbac.crdGroups.strimzi`.
 
 Checked against a running Strimzi 1.3.1 operator, which serves only `kafka.strimzi.io/v1`. Earlier releases serving `v1beta2` are read with the same field paths but were not run.
 
-Not covered: relationships beyond the exact references above (for example Pods managed through `StrimziPodSet`), `KafkaTopic`, `KafkaUser`, and any connection to Kafka itself.
+Not covered: relationships beyond the exact references above (for example Pods managed through `StrimziPodSet`), curated screens for kinds other than Kafka, KafkaNodePool and KafkaConnector, and any connection to Kafka itself.
 
 ## CloudNativePG
 
@@ -2040,7 +2263,7 @@ chart.
 
 ## NVIDIA GPU Operator
 
-The [NVIDIA GPU Operator](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/) manages the GPU software stack (driver, container toolkit, device plugin, DCGM) on Kubernetes.
+The [NVIDIA GPU Operator](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/) manages the GPU software stack (driver, container toolkit, device plugin, DCGM) on Kubernetes. For physical GPU inventory, sharing-mode classification, live DCGM compute and VRAM telemetry, 24h compute-quiet efficiency advisories, and NVSentinel/kubelet fault diagnosis, see the [GPUs Workspace](gpus.md), [GPU Telemetry (DCGM)](gpu-telemetry.md), and [Node Health Monitor Faults](nodes.md#health-monitor-faults).
 
 ### What Radar Shows
 
@@ -2258,11 +2481,24 @@ Topology, Issues, MCP summaries and `MultiNetworkPolicy` are not covered.
 
 ---
 
-## GPU & Batch Ecosystem (basic support)
+## GPU, Batch & Inference Ecosystem
 
-The baseline for the GPU scheduling, batch, and inference-serving ecosystem is **status badges, smart table columns, status filters, and sidebar grouping** for every kind below. Kueue Workloads, LocalQueues and ClusterQueues also have native detail views for admission evidence, quota accounting and policy. JobSet `v1alpha2` has typed definition and lifecycle detail plus contextual execution drilldown through controller-owned member Jobs, their Pods, logs, and activity, and is drawn in Topology as the root of its member Jobs and Pods. Other kinds use the standard spec/status renderer; selected resources also provide structured REST/MCP context as described below.
+Radar supports GPU scheduling, distributed training, and inference-serving CRDs with **status badges, smart table columns, status filters, and sidebar grouping** across every kind below, plus native detail views, Issues, Topology, and REST/MCP context for **Kueue**, **KubeRay**, **KServe**, and **JobSet**:
 
-These integrations expose resource state and selected admission/execution relationships, not physical GPU accounting. They do not inventory physical devices, distinguish virtual or fractional GPUs such as HAMi, measure GPU utilization, or provide a complete scheduling simulation. JobSet's current CPU/memory observations and Kueue's request-based quota accounting have different meanings and are described separately below.
+- **Kueue** (`ClusterQueue`, `LocalQueue`, `Workload`, `ResourceFlavor`, `AdmissionCheck`, plus Cluster Autoscaler `ProvisioningRequest`): native detail views for admission paths, quota accounting, and policy; pending queue position via the visibility API; Issues and Timeline admission history; reviewed **Stop / Resume** actions; and `/capacity` integration for awaiting-admission rollups and `ResourceFlavor` nominal quota vs observed node capacity ([Capacity](capacity.md#overview)).
+- **KServe** (`InferenceService`, `LLMInferenceService`): native detail drawers, tiered root-cause Issues, and bounded REST/MCP serving context for `v1beta1` `InferenceService`.
+- **KubeRay** (`RayCluster`, `RayJob`, `RayService`): native detail views, owned-Pod **Logs** tab on `RayCluster`, active/pending revision inspection on `RayService`, and REST/MCP serving context.
+- **JobSet** (`v1alpha2`): typed definition and lifecycle detail, contextual execution drilldown across controller-owned member Jobs (Pods, comparison table, logs, and activity), Topology (`JobSet → member Job → Pod`), Kueue admission cards, and REST/MCP execution context.
+- Other scheduling, batch, and model-serving kinds below use the standard spec/status renderer with curated columns, status badges, and API-group disambiguation.
+
+For hardware-level GPU inventory, utilization, and runtime telemetry across these workloads, see:
+
+- **[GPUs Workspace (`docs/gpus.md`)](gpus.md)** — unit-honest accelerator inventory across exclusive GPUs, MIG slices, time-slicing, MPS, HAMi, DRA, and non-GPU accelerators (Neuron, TPU, Gaudi), plus reviewed GPU node Cordon/Uncordon/Drain and Kueue Stop/Resume actions.
+- **[GPU Telemetry (`docs/gpu-telemetry.md`)](gpu-telemetry.md)** — live DCGM compute & VRAM metrics (dual-schema OpenMetrics + legacy), 24h compute-quiet efficiency advisories (enabled by default), and MCP `include=gpu,gpu-advisory`.
+- **[LLM Serving Metrics (`docs/workload-metrics.md`)](workload-metrics.md#llm-serving-metrics-vllm--sglang)** — vLLM and SGLang KV/token cache occupancy, waiting queues, and TTFT p50/p95 on the Workload **Metrics** tab.
+- **[Node Health Monitor Faults (`docs/nodes.md`)](nodes.md#health-monitor-faults)** — NVSentinel, EKS, AKS, and kubelet `ResourceHealthStatus` per-device faults.
+
+The CRD views below report Kubernetes resource state and admission/execution relationships rather than simulating a scheduler: Kueue's request-based quota accounting remains distinct from observed hardware capacity ([compared side-by-side in Capacity](capacity.md#overview)) and from measured DCGM utilization ([GPU Telemetry](gpu-telemetry.md)), and JobSet's current CPU/memory observations remain separate from declared extended-resource requests.
 
 ### Kueue + Cluster Autoscaler
 
@@ -2387,7 +2623,7 @@ names. Radar never derives position from timestamps or resource list order.
 
 #### Stop and Resume a Workload
 
-A Kueue Workload's page offers **Stop** while it is active and **Resume** while
+A Kueue Workload's page — and any Kueue-backed row in `/gpus/workloads` — offers **Stop** while it is active and **Resume** while
 it is stopped, as `kueuectl stop workload` and `kueuectl resume workload` do:
 the only write is `spec.active` (`false` to stop, `true` to resume) on the
 Workload. Kueue then evicts an admitted Workload and suspends its Job, and keeps
@@ -2400,6 +2636,10 @@ write is bound to the Workload the user reviewed. The button appears only when
 the caller may `get` and `patch` that Workload, and not on a finished or
 deleting Workload; Radar refuses both actions on one, including when it
 finishes after the preview.
+
+#### Capacity integration
+
+On clusters with Kueue installed, `/capacity` surfaces both **Kueue admission** (workloads actively awaiting admission, blocked/on-hold workloads, and admitted workloads with pending Pods) and **Kueue ResourceFlavor vs node capacity** (comparing each `ResourceFlavor`'s ClusterQueue nominal quota against the observed `status.allocatable` of label-matched nodes, highlighting overlapping flavor selectors and undeclared permanent node taints). See [Capacity Overview](capacity.md#overview).
 
 ### KubeRay
 
@@ -2479,30 +2719,59 @@ and MCP; incremental Gateway traffic shifting is outside that lane's proof.
 
 ### KServe
 
-| Resource | Group | Status source |
-|----------|-------|---------------|
-| InferenceService | `serving.kserve.io/v1beta1` | Ready condition + modelStatus.transitionStatus |
-| ServingRuntime / ClusterServingRuntime | `serving.kserve.io/v1alpha1` | spec.disabled |
-| InferenceGraph | `serving.kserve.io/v1alpha1` | Ready condition |
-| TrainedModel | `serving.kserve.io/v1alpha1` | Ready condition |
-| LLMInferenceService | `serving.kserve.io` (v1alpha2, v1alpha1) | Ready / aggregate conditions |
+| Resource | Group | Status source | Detail View |
+|----------|-------|---------------|-------------|
+| InferenceService | `serving.kserve.io/v1beta1` | Ready condition + modelStatus.transitionStatus | Native |
+| LLMInferenceService | `serving.kserve.io` (v1alpha2, v1alpha1) | Ready / tiered root-cause conditions | Native |
+| ServingRuntime / ClusterServingRuntime | `serving.kserve.io/v1alpha1` | spec.disabled | Generic |
+| InferenceGraph | `serving.kserve.io/v1alpha1` | Ready condition | Generic |
+| TrainedModel | `serving.kserve.io/v1alpha1` | Ready condition | Generic |
 
-For `serving.kserve.io/v1beta1` InferenceServices, REST AI detail and MCP
-`get_resource` include a bounded serving summary: reported mode/runtime names,
-predictor model transitions and failure evidence, Knative revisions and configured
-traffic, and Standard-mode canaries. Absent facts remain unreported, not healthy
-or zero. A Ready root can still report a non-ready transformer.
+**InferenceService detail (`serving.kserve.io/v1beta1`):** surfaces deployment
+mode, predictor model state (`BlockedByFailedLoad` / `InvalidSpec` alerts and
+the `lastFailureInfo` retention caveat), Knative revisions and declared traffic
+splits, Standard-mode canaries, status-only links to `ServingRuntime` /
+`ClusterServingRuntime` (falling back to plain text for declared runtime names),
+and ModelMesh isolation. Because KServe copies `status.observedGeneration` from
+the last reconciled child Deployment or Knative Service rather than the
+`InferenceService`'s own `metadata.generation`, Radar never compares them as
+staleness.
 
-Per-field notes explain writer-specific limits beside the relevant raw fields.
-Their reference release is not a detected controller version. Model state and
-failure history can outlive a rollout; configured traffic and ready-copy counts
-do not prove what serves. Confirm with Pod, route and request evidence.
+**LLMInferenceService detail (`serving.kserve.io/v1alpha1`, `v1alpha2`):**
+surfaces the served model, disaggregated decode/prefill replica counts,
+plain-word parallelism, links to controller-managed router `Gateway`s,
+`HTTPRoute`s, and `InferencePool`s (`inference.networking.k8s.io`), and neutral
+informational conditions (`PerModelPathsDropped`, `DisaggregatedSetUsed`,
+`ModelExpressReady`).
 
-This reads only the root: runtime names are unverified selections. ModelMesh
-gets only mode/runtime names; LLMInferenceService and list/search summaries are
-excluded. Raw spec/status remains available. Standard-mode status has live
-v0.20.0 proof; Knative traffic and serving-old/failing-new cases use writer-derived
-fixtures, not live proof.
+**Issues:** `InferenceService` (`v1beta1`) checks `PredictorReady`,
+`TransformerReady`, `ExplainerReady`, and `CanaryPredictorReady` in addition to
+default conditions, stays exempt from stale-`observedGeneration` suppression,
+and stays quiet when intentionally stopped (`serving.kserve.io/stop: "true"`
+with `Stopped=True`). `LLMInferenceService` selects the most specific
+root-cause failing condition (`PresetsCombined` first, then leaf workload,
+scaling, tokenizer, evictor, scheduler, and router conditions, then aggregates),
+filters `WVAUnsupported`, and stays quiet on intentional stops.
+
+**REST & MCP context:** For `serving.kserve.io/v1beta1` InferenceServices, REST
+AI detail and MCP `get_resource` include a bounded serving summary: reported
+mode/runtime names, predictor model transitions and failure evidence, Knative
+revisions and configured traffic, and Standard-mode canaries. Absent facts
+remain unreported, not healthy or zero. A Ready root can still report a
+non-ready transformer. Per-field notes explain writer-specific limits beside
+the relevant raw fields; their reference release is not a detected controller
+version. Model state and failure history can outlive a rollout; configured
+traffic and ready-copy counts do not prove what serves — confirm with Pod,
+route, and request evidence. This reads only the root (runtime names are
+unverified selections); ModelMesh gets only mode/runtime names, and
+`LLMInferenceService` and list/search summaries are excluded from the MCP
+serving summary. Raw spec/status remains available. Standard-mode status has
+live v0.20.0 proof; Knative traffic and serving-old/failing-new cases use
+writer-derived fixtures, not live proof.
+
+For vLLM (`vllm:*`, `kserve_vllm:*`) and SGLang (`sglang:*`) serving metrics on
+the underlying workload's **Metrics** tab, see
+[LLM serving metrics](workload-metrics.md#llm-serving-metrics-vllm--sglang).
 
 ### Gateway API Inference Extension
 

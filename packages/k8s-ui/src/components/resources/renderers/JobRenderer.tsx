@@ -1,7 +1,10 @@
 import type { ReactNode } from 'react'
 import { Clock } from 'lucide-react'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, useOperationalIssuesShown } from '../../ui/drawer-components'
-import { formatDuration, isJobTerminatingOrTerminal, isKueueQueuedJob } from '../resource-utils'
+import { formatDuration, getJobCompletions, isJobTerminatingOrTerminal, isKueueQueuedJob } from '../resource-utils'
+import { ExplainedLabel } from './ContainerEnvironmentSection'
+import { pluralize } from '../../../utils/pluralize'
+import { describeJobSuccessRules, describePodFailureRules, formatJobBackoffLimit, formatJobIndexes, formatJobRetryLimits, JOB_SUCCESS_RULES_NOTE, POD_FAILURE_RULES_NOTE } from '../../../utils/job-policy'
 
 interface JobRendererProps {
   data: any
@@ -41,7 +44,9 @@ function getJobProblems(data: any, operationalIssuesShown = false): string[] {
   const failedCondition = conditions.find((c: any) => c.type === 'Failed' && c.status === 'True')
   if (failedCondition && !operationalIssuesShown) {
     if (failedCondition.reason === 'BackoffLimitExceeded') {
-      problems.push(`Job failed: reached backoff limit (${spec.backoffLimit ?? 6} retries)`)
+      // This reason always means the overall limit; failed indexes have their own reasons.
+      const scope = spec.backoffLimitPerIndex != null ? 'overall backoff limit' : 'backoff limit'
+      problems.push(`Job failed: reached ${scope} (${formatJobBackoffLimit({ backoffLimit: spec.backoffLimit })})`)
     } else if (failedCondition.reason === 'DeadlineExceeded') {
       problems.push(`Job failed: exceeded active deadline (${spec.activeDeadlineSeconds}s)`)
     } else if (failedCondition.reason === 'PodFailurePolicy') {
@@ -72,15 +77,18 @@ function getJobProblems(data: any, operationalIssuesShown = false): string[] {
     )
   }
   if (!failedCondition && !completeCondition && status.failed > 0) {
-    const remaining = (spec.backoffLimit ?? 6) - status.failed
-    if (remaining > 0) {
-      problems.push(`${status.failed} pod(s) failed — ${remaining} retries remaining`)
-    } else {
-      problems.push(`${status.failed} pod(s) failed — no retries remaining`)
-    }
+    problems.push(`${pluralize(status.failed, 'pod')} failed — backoff limit ${formatJobBackoffLimit(spec)}`)
   }
 
   return problems
+}
+
+function jobCompletions(data: any): string {
+  const { succeeded, total } = getJobCompletions(data)
+  if (data.spec?.completions == null) return `${succeeded} succeeded, needs at least 1 (work queue)`
+  const completedIndexes = succeeded < total && data.status?.completedIndexes
+  const indexes = completedIndexes ? ` · ${/^\d+$/.test(completedIndexes) ? 'index' : 'indexes'} ${formatJobIndexes(completedIndexes)}` : ''
+  return `${succeeded} of ${total}${indexes}`
 }
 
 export function JobRenderer({ data, admissionContent, kueueManaged = false, sourceSection }: JobRendererProps) {
@@ -105,6 +113,14 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
 
   const isComplete = conditions.some((c: any) => c.type === 'Complete' && c.status === 'True')
   const isSuspended = spec.suspend === true
+  const pods = [
+    (status.active || (!terminalCondition && !isSuspended)) && `${status.active || 0} active`,
+    status.ready != null && (status.active || status.ready) && `${status.ready} ready`,
+    status.terminating && `${status.terminating} terminating`,
+    status.failed && `${status.failed} failed`,
+  ].filter(Boolean).join(' · ')
+  const failureRules = describePodFailureRules(spec)
+  const successRules = describeJobSuccessRules(spec)
   const heldByKueue = kueueManaged || isKueueQueuedJob(data)
 
   return (
@@ -131,10 +147,9 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
 
       <Section title="Status" icon={Clock}>
         <PropertyList>
-          <Property label="Succeeded" value={status.succeeded || 0} />
-          <Property label="Failed" value={status.failed || 0} />
-          <Property label="Active" value={status.active || 0} />
-          <Property label="Completions" value={`${status.succeeded || 0}/${spec.completions || 1}`} />
+          <Property label="Completions" value={jobCompletions(data)} />
+          <Property label="Failed Indexes" value={status.failedIndexes && formatJobIndexes(status.failedIndexes)} />
+          <Property label="Pods" value={pods} />
           {duration && <Property label="Duration" value={duration} />}
         </PropertyList>
       </Section>
@@ -143,17 +158,35 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false, sour
 
       <Section title="Configuration">
         <PropertyList>
-          <Property label="Parallelism" value={spec.parallelism || 1} />
-          <Property label="Completions" value={spec.completions || 1} />
-          <Property label="Backoff Limit" value={spec.backoffLimit ?? 6} />
+          {spec.completionMode === 'Indexed' && <Property label="Completion Mode" value={spec.completionMode} />}
+          {spec.podReplacementPolicy === 'Failed' && !spec.podFailurePolicy && (
+            <Property label="Pod Replacement Policy" value={spec.podReplacementPolicy} />
+          )}
+          {spec.managedBy && spec.managedBy !== 'kubernetes.io/job-controller' && <Property label="Managed By" value={spec.managedBy} />}
+          <Property label="Parallelism" value={spec.parallelism ?? 1} />
+          <Property label="Backoff Limit" value={formatJobRetryLimits(spec)} />
           {spec.activeDeadlineSeconds && <Property label="Deadline" value={`${spec.activeDeadlineSeconds}s`} />}
           {spec.ttlSecondsAfterFinished !== undefined && (
             <Property label="TTL After Finish" value={`${spec.ttlSecondsAfterFinished}s`} />
+          )}
+          {failureRules.length > 0 && (
+            <Property label={<ExplainedLabel label="Pod Failure Rules" explanation={POD_FAILURE_RULES_NOTE} />} value={<RuleList rules={failureRules} />} />
+          )}
+          {successRules.length > 0 && (
+            <Property label={<ExplainedLabel label="Success Rules" explanation={JOB_SUCCESS_RULES_NOTE} />} value={<RuleList rules={successRules} />} />
           )}
         </PropertyList>
       </Section>
 
       <ConditionsSection conditions={status.conditions} />
     </>
+  )
+}
+
+function RuleList({ rules }: { rules: string[] }) {
+  return (
+    <ul className="list-disc space-y-1 pl-4 [overflow-wrap:anywhere]">
+      {rules.map((rule, index) => <li key={index}>{rule}</li>)}
+    </ul>
   )
 }

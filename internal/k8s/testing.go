@@ -10,6 +10,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/policyreports"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
@@ -347,6 +348,15 @@ func InitTestDynamicResourceCache(dynClient dynamic.Interface, resources []APIRe
 		return err
 	}
 	return InitDynamicResourceCache(nil)
+}
+
+// InitTestStreamingDynamicResourceCache is InitTestDynamicResourceCache with
+// changes sent to the event stream, as in production.
+func InitTestStreamingDynamicResourceCache(dynClient dynamic.Interface, resources []APIResource) error {
+	if err := installTestDynamicClient(dynClient, resources); err != nil {
+		return err
+	}
+	return InitDynamicResourceCache(GetResourceCache().ChangesRaw())
 }
 
 func installTestDynamicClient(dynClient dynamic.Interface, resources []APIResource) error {
@@ -839,7 +849,7 @@ func ResetTestState() {
 	activeSourceConfig = nil
 	initializationStarted = false
 	remoteCluster = false
-	remoteServer = ""
+	pinnedServer = ""
 	kubeconfigDirectoryFileCount = 0
 	kubeconfigDirectoryPaths = nil
 	kubeconfigEnvWasIgnored = false
@@ -1110,4 +1120,50 @@ func SnapshotTestConnection() func() {
 		connectionStatusMu.Unlock()
 		clientMu.Unlock()
 	}
+}
+
+// InitTestNodeMetrics gives the current connection a metrics store holding a
+// 100m / 1Gi usage sample for each named Node, until the returned func runs.
+func InitTestNodeMetrics(nodes ...string) (func(), error) {
+	gvr := func(resource string) schema.GroupVersionResource {
+		return schema.GroupVersionResource{Group: k8score.MetricsAPIGroup, Version: "v1beta1", Resource: resource}
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		gvr("nodes"): "NodeMetricsList", gvr("pods"): "PodMetricsList",
+	})
+	for _, name := range nodes {
+		sample := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "metrics.k8s.io/v1beta1", "kind": "NodeMetrics",
+			"metadata": map[string]any{"name": name},
+			"usage":    map[string]any{"cpu": "100m", "memory": "1Gi"},
+		}}
+		if err := client.Tracker().Create(gvr("nodes"), sample, ""); err != nil {
+			return nil, err
+		}
+	}
+	store := k8score.NewMetricsHistoryStore(client)
+	store.Start()
+	for deadline := time.Now().Add(10 * time.Second); len(store.GetAllNodeMetricsLatest()) < len(nodes); {
+		if time.Now().After(deadline) {
+			store.Stop()
+			return nil, fmt.Errorf("node metrics were never collected")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	conn := Current()
+	prev := conn.metricsHistory.Swap(store)
+	return func() {
+		conn.metricsHistory.Store(prev)
+		store.Stop()
+	}, nil
+}
+
+func SetTestProtectedNamespace(host, namespace string) func() {
+	prev := installedIn.Load()
+	if namespace == "" {
+		installedIn.Store(nil)
+	} else {
+		installedIn.Store(&installIdentity{host: host, namespace: namespace})
+	}
+	return func() { installedIn.Store(prev) }
 }

@@ -70,6 +70,7 @@ const (
 	CategoryInvalidConfiguration Category = "invalid_configuration"
 	CategoryPDBBlocksEvictions   Category = "pdb_blocks_evictions"
 	CategorySecretSyncFailed     Category = "secret_sync_failed"
+	CategorySecretRefreshOverdue Category = "secret_refresh_overdue"
 	// CategoryAgentConfiguration is an AI agent runtime object (kagent's
 	// api.kagent.dev kinds) whose configuration, or a model, MCP server or
 	// egress policy it uses, its controller reports a problem with.
@@ -164,6 +165,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryInvalidConfiguration:     GroupConfiguration,
 	CategoryPDBBlocksEvictions:       GroupConfiguration,
 	CategorySecretSyncFailed:         GroupConfiguration,
+	CategorySecretRefreshOverdue:     GroupConfiguration,
 	CategoryAgentConfiguration:       GroupConfiguration,
 	CategoryServiceNoEndpoints:       GroupNetworking,
 	CategoryServiceMixedBackends:     GroupNetworking,
@@ -584,6 +586,10 @@ type DegradedFinding struct {
 	// populates RawMessage when supporting evidence is present produces the
 	// exact same wire payload as the baseline finding when evidence is denied.
 	ClearRawMessage bool `json:"-"`
+	// RequiredReads and Degraded nest a further degraded form, for a degraded
+	// form that itself rests on reads the caller may not be able to make.
+	RequiredReads []EvidenceRead   `json:"-"`
+	Degraded      *DegradedFinding `json:"-"`
 }
 
 // ConditionalCleanup is a step that is right only when Condition holds. It is
@@ -1099,6 +1105,8 @@ const (
 	// not read, so Radar does not answer it for them. Radar's other answers
 	// are unaffected.
 	UncheckedReasonCallerAccessDenied UncheckedReason = "caller_access_denied"
+	// The installation namespace is outside the Helm check by policy.
+	UncheckedReasonNamespaceProtected UncheckedReason = "radar_namespace_protected"
 	// UncheckedReasonCollectionDisabledByPolicy: the check reads data Radar
 	// was configured not to collect (Secrets, with rbac.secretAccess: none),
 	// so its own identities never read it. Granting access does not help;

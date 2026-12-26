@@ -2091,27 +2091,71 @@ type pvcResizeDetection struct {
 
 func pvcResizeProblem(pvc *corev1.PersistentVolumeClaim) pvcResizeDetection {
 	for _, cond := range pvc.Status.Conditions {
-		if cond.Status != corev1.ConditionTrue {
+		if cond.Status != corev1.ConditionTrue || !pvcErrorIsCurrent(pvc, cond) {
 			continue
 		}
-		switch string(cond.Type) {
-		case "ControllerResizeError", "ModifyVolumeError":
-			return pvcResizeDetection{
-				reason:             string(cond.Type),
-				message:            cond.Message,
-				severity:           "critical",
-				lastTransitionTime: cond.LastTransitionTime,
-			}
-		case "NodeResizeError":
-			return pvcResizeDetection{
-				reason:             string(cond.Type),
-				message:            cond.Message,
-				severity:           "critical",
-				lastTransitionTime: cond.LastTransitionTime,
-			}
+		return pvcResizeDetection{
+			reason:             string(cond.Type),
+			message:            cond.Message,
+			severity:           "critical",
+			lastTransitionTime: cond.LastTransitionTime,
 		}
 	}
 	return pvcResizeDetection{}
+}
+
+// pvcErrorIsCurrent reports whether cond is an error from the resize or class
+// change the claim is in now. Kubernetes keeps these conditions after it moves
+// on, so the claim's status decides. pvc-changes.ts applies the same rules to
+// the claim's page, and testdata/pvc_changes.json holds the cases for both.
+func pvcErrorIsCurrent(pvc *corev1.PersistentVolumeClaim, cond corev1.PersistentVolumeClaimCondition) bool {
+	resizeStage := string(pvc.Status.AllocatedResourceStatuses[corev1.ResourceStorage])
+	switch cond.Type {
+	case corev1.PersistentVolumeClaimNodeResizeError:
+		return !strings.HasPrefix(resizeStage, "ControllerResize") && !pvcDriverRefusesAgain(pvc)
+	case corev1.PersistentVolumeClaimControllerResizeError:
+		return !strings.HasPrefix(resizeStage, "NodeResize") || pvcDriverRefusesAgain(pvc)
+	case corev1.PersistentVolumeClaimVolumeModifyVolumeError:
+		change := pvc.Status.ModifyVolumeStatus
+		if change == nil {
+			return false
+		}
+		switch change.Status {
+		case corev1.PersistentVolumeClaimModifyVolumePending:
+			return false
+		case corev1.PersistentVolumeClaimModifyVolumeInProgress:
+			// InvalidArgument on this attempt would have made the status Infeasible.
+			return cond.Reason != "InvalidArgument"
+		case corev1.PersistentVolumeClaimModifyVolumeInfeasible:
+			requested := pvc.Spec.VolumeAttributesClassName
+			return requested != nil && *requested == change.TargetVolumeAttributesClassName
+		}
+		return true
+	}
+	return false
+}
+
+// pvcDriverRefusesAgain reports whether the driver now refuses a size that a
+// node rejected. The resizer asks the driver again in that stage without
+// changing it, and renews FileSystemResizePending each time the driver accepts.
+// NodeResizeError can't be compared: the kubelet keeps the time of its first failure.
+func pvcDriverRefusesAgain(pvc *corev1.PersistentVolumeClaim) bool {
+	if pvc.Status.AllocatedResourceStatuses[corev1.ResourceStorage] != corev1.PersistentVolumeClaimNodeResizeInfeasible {
+		return false
+	}
+	var accepted, refused time.Time
+	for _, cond := range pvc.Status.Conditions {
+		if cond.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch cond.Type {
+		case corev1.PersistentVolumeClaimFileSystemResizePending:
+			accepted = cond.LastTransitionTime.Time
+		case corev1.PersistentVolumeClaimControllerResizeError:
+			refused = cond.LastTransitionTime.Time
+		}
+	}
+	return !accepted.IsZero() && refused.After(accepted)
 }
 
 // pvcAwaitsFirstConsumer reports whether a Pending PVC is bound to a

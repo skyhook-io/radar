@@ -1,6 +1,9 @@
 import type { LucideIcon } from 'lucide-react'
+import type { AssetImport } from '@skyhook-io/k8s-ui/utils/asset-url'
 import { Activity, BellOff, Bot, Boxes, Braces, Bug, ChartLine, CircleArrowUp, Cpu, Database, Download, GitBranch, GitCommitHorizontal, GitCompareArrows, HardDrive, History, Hourglass, Layers, LayoutDashboard, Link2, MessageCircleQuestionMark, Network, RefreshCcw, Scale, ScanSearch, ScrollText, Search, ShieldAlert, SlidersHorizontal, Undo2, Zap } from 'lucide-react'
 import { compareVersions } from '../../utils/version'
+import architectureLight from '../../assets/whats-new/architecture-light.webp'
+import architectureDark from '../../assets/whats-new/architecture-dark.webp'
 
 export interface ReleaseHighlight {
   id: string
@@ -17,6 +20,8 @@ export interface ReleaseHighlight {
    * only that one may set it.
    */
   leadDescription?: string
+  /** Only the leading highlight gets an image. The viewBox frames the relevant part of the screenshot in source pixels. */
+  leadImage?: { light: AssetImport; dark: AssetImport; alt: string; viewBox: string }
   /**
    * 1-10, comparable across releases: it decides which highlights a user who
    * skipped releases sees, and whether the dialog opens by itself.
@@ -48,6 +53,77 @@ export const CHANGELOG_URL = 'https://radarhq.io/changelog'
 // major release must have its own entry: scripts/check-whats-new.sh refuses to
 // release one without it.
 export const RELEASE_NOTES: ReleaseNotes[] = [
+  {
+    version: 'v1.25.0',
+    highlights: [
+      {
+        id: 'topology-architecture',
+        icon: Network,
+        title: 'Map your services in Architecture (beta)',
+        description: 'Topology groups related workloads, maps routes and inferred connections, and overlays live traffic when available.',
+        leadDescription: 'Architecture replaces Network Flow in Topology. Trace routes and inferred connections, overlay live traffic when available, and select a service to see its Kubernetes resources.',
+        leadImage: {
+          light: architectureLight,
+          dark: architectureDark,
+          alt: 'Example service map showing traffic from the storefront through checkout to payment and shipping.',
+          viewBox: '412 426 2520 1092',
+        },
+        importance: 9,
+        path: '/topology?mode=architecture',
+        cta: 'Open Architecture',
+      },
+      {
+        id: 'secret-redaction',
+        icon: ShieldAlert,
+        title: 'Secret redaction in logs and AI tools',
+        description: 'Radar hides recognized passwords, tokens and keys in log views and downloads by default. It also redacts what agents read through MCP.',
+        importance: 8,
+      },
+      {
+        id: 'gpu-operations',
+        icon: ChartLine,
+        title: 'Track GPU use and act on faults',
+        description: 'With Prometheus and DCGM Exporter, sort by live usage and chart compute and memory over time. See Pods on faulted nodes and drain nodes from Devices.',
+        importance: 7,
+      },
+      {
+        id: 'gateway-listener-failures',
+        icon: Link2,
+        title: 'Find failing Gateway listeners',
+        description: 'Radar flags failing listeners in Issues even when the Gateway looks healthy. Open the Gateway to see rejected routes and the reasons reported.',
+        importance: 7,
+      },
+      {
+        id: 'operator-actions',
+        icon: SlidersHorizontal,
+        title: 'Run common operator actions',
+        description: 'Pause or resume KEDA scaling, request certificate renewal from cert-manager, or trigger a sync for an ExternalSecret or PushSecret.',
+        importance: 7,
+      },
+      {
+        id: 'inference-serving',
+        icon: Activity,
+        title: 'Diagnose KServe failures and chart vLLM or SGLang latency',
+        description: 'Find KServe failures in Issues. With Prometheus scraping vLLM or SGLang, check queue depth, cache use and time to first token in workload Metrics.',
+        importance: 6,
+      },
+      {
+        id: 'pod-file-editing',
+        icon: Braces,
+        title: 'Edit text files in a running Pod',
+        description: 'With exec access, edit a file in the preview. If the file changed since you opened it, Radar keeps your edits and stops the save.',
+        importance: 4,
+      },
+    ],
+    improvements: [
+      'Choose a Pod debug profile and stop debug containers',
+      'Shared installs require sign-in for Node debug and the General Pod debug profile',
+      'Service port forwards try to reconnect when a Pod goes away',
+      'StatefulSet scale-down previews warn about PVC deletion',
+      'MCP apply and patch reject redaction markers',
+      'Sveltos ClusterSummaries show failures and Helm conflicts',
+    ],
+  },
   {
     version: 'v1.24.0',
     highlights: [
@@ -733,6 +809,7 @@ export function unreadReleases(
 // releases than this list covers are left to the changelog.
 export const RELEASE_WEIGHTS = [1, 0.75, 0.5]
 export const MAX_CARDS = 7
+const MAX_CARDS_WITH_IMAGE = 5
 // Auto-open weighs only the strongest cards, so a release can't clear the bar
 // on a long list of minor ones.
 export const SCORED_CARDS = 5
@@ -771,9 +848,10 @@ export function composeReleaseNotes(releases: ReleaseNotes[]): ComposedNotes {
   const ranked = shown
     .flatMap((notes, i) => notes.highlights.map(h => ({ ...h, version: notes.version, score: h.importance * RELEASE_WEIGHTS[i] })))
     .sort((a, b) => b.score - a.score)
-  const highlights = ranked.slice(0, MAX_CARDS)
+  const cardLimit = ranked[0]?.leadImage ? MAX_CARDS_WITH_IMAGE : MAX_CARDS
+  const highlights = ranked.slice(0, cardLimit)
   const lines: ComposedLine[] = [
-    ...ranked.slice(MAX_CARDS).map(h => ({ version: h.version, text: h.title })),
+    ...ranked.slice(cardLimit).map(h => ({ version: h.version, text: h.title })),
     ...shown.flatMap(notes => notes.improvements.map(text => ({ version: notes.version, text }))),
   ].slice(0, MAX_LINES)
   return {

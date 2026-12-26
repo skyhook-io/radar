@@ -211,7 +211,8 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 		s.writeReadFailure(w, "", errReadHandlesChanged, nil)
 		return
 	}
-	s.writeJSON(w, resp)
+	// Agents read this through the Hub.
+	s.writeRedactedJSON(w, resp)
 }
 
 func (s *Server) issueClusterScopedAccess(r *http.Request) func(kind, group string) bool {

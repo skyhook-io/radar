@@ -43,6 +43,11 @@ export interface GitOpsOperationResponse {
  */
 export type SyncStatus = 'Synced' | 'OutOfSync' | 'Reconciling' | 'Unknown'
 
+/** The controller's sync word as Radar shows it. */
+export function syncStatusLabel(sync: string): string {
+  return sync === 'OutOfSync' ? 'Out of sync' : sync
+}
+
 /**
  * Unified health status across GitOps tools
  * - Healthy: All resources are healthy

@@ -36,6 +36,11 @@ writes, or wildcard groups/resources. Existing role grants are not changed.
 Trivy RBAC assessment reports remain readable as derived findings; this does not
 grant access to the underlying Role or ClusterRole objects.
 
+By default, the viewer, member and owner roles can read Sveltos ClusterProfiles and
+ClusterSets cluster-wide, and Profiles, ClusterSummaries, SveltosClusters and Sets in every namespace.
+This includes inline Helm values and the profile spec copied into ClusterSummaries.
+Set `rbac.crdGroups.sveltos=false` to exclude these grants when `rbac.crdGroups.all=false`.
+
 ## Intentional exceptions
 
 Withholding a kind leaves it out of the user's own Kubernetes grants. It does not
@@ -45,7 +50,9 @@ can see its namespace, apart from the few kinds Radar checks exactly, as
 
 | Resources withheld by this add-on | Why / effect |
 |---|---|
+| Sveltos ClusterReports, ClusterConfigurations, ConfigurationBundles, HealthCheckReports and EventReports | These can expose Secret data or other teams’ deployments. Radar checks permission on each kind. |
 | Kubernetes PodTemplate | Pod templates can contain inline container credentials. Relationship collection adds no caller grants, and native visibility adds no default caller grant. |
+| Kubernetes VolumeAttachment | `status.attachmentMetadata` holds whatever the storage driver returns, and some drivers return a connection password. Radar in the cluster hides those values, but a grant would also let the caller read them with `kubectl`. Radar checks this kind exactly, so withholding it also hides it inside Radar. |
 | Knative JobSink | Newly collected relationship dependency; no default caller grant pending review of inline Job configuration. |
 | OpenTelemetry Collector and Instrumentation | Collector configuration and instrumentation environment values can contain inline credentials. Native visibility adds no default caller grants. |
 | Flagger Canary and MetricTemplate | Canary webhook metadata and MetricTemplate provider headers may contain inline credentials. Collection is separately opt-in; native visibility adds no default caller grants. |
@@ -53,6 +60,7 @@ can see its namespace, apart from the few kinds Radar checks exactly, as
 | system-upgrade-controller Plan | `spec.upgrade.envs` and `spec.prepare.envs` may contain inline values, and `spec.secrets` names Secrets mounted into upgrade Jobs. Collection is separately opt-in; native visibility adds no default caller grants. |
 | Secrets Store CSI SecretProviderClass | `spec.parameters` is free-form provider configuration that the driver does not constrain. SecretProviderClassPodStatus (mount state and object versions only) remains readable, so the Pod drawer still shows whether a volume mounted. |
 | External Secrets SecretStore and ClusterSecretStore | Provider authentication can contain plaintext credentials, such as Scaleway `secretKey.value`. ExternalSecret/ClusterExternalSecret remain readable; store inspection requires a separate customer grant. |
+| External Secrets PushSecret | `spec.data[].metadata`, `spec.dataTo[].metadata` and `spec.template` are free-form and can contain inline values. Native visibility adds no default caller grants. |
 | MetalLB BGPPeer | `spec.password` can hold the BGP session's MD5 password inline. Radar checks BGPPeers exactly, so withholding them also hides them inside Radar. IPAddressPools, L2/BGP advertisements and ConfigurationStates remain readable. |
 | kagent RemoteMCPServer and ModelConfig | `spec.headersFrom[].value` (RemoteMCPServer) and `spec.defaultHeaders` (ModelConfig; also `spec.azureOpenAI.azureAdToken` in kagent 1.0.x) hold request headers, tokens included, inline. Radar checks these kinds exactly, so withholding them also hides them inside Radar. Agents, AgentTemplates, EgressPolicies and ModelProviderConfigs (Secret references only) remain readable. |
 | kagent Harness and SandboxTemplate | `spec.env[].value` is a literal runtime environment value; kagent has no Secret reference for it yet, so it can hold a credential. Radar requires exact-kind access for both kinds, so withholding them also hides them inside Radar. |

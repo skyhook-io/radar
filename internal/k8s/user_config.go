@@ -10,7 +10,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -32,11 +31,27 @@ import (
 // In impersonate mode it impersonates the user; in constrained mode its
 // requests also go through constrainedTransport, which refuses users Radar
 // can't act for. Every impersonated client is built here. In user-token mode it never
-// does: a user with a token gets a config carrying only that token, an
+// does: a user with a token gets a config carrying only that token (aimed at
+// the user-token server when one is set, see SetUserTokenServer), an
 // allow-listed system identity gets Radar's own credentials behind a
 // SubjectAccessReview of every request, and anyone else gets a config whose
-// every request is refused.
+// every request is refused. For a person blocked namespaces apply to, the
+// config also refuses what BlockedRefusal names.
 func UserRESTConfig(base *rest.Config, user *pkgauth.User) *rest.Config {
+	cfg := userCredentialsConfig(base, user)
+	if ns := protectedNamespaceFor(base); ns != "" && user != nil {
+		// Wrapped last, so it runs before every other wrapper on the config.
+		// The prefix is read from cfg, not base: a user-token server can sit
+		// under a path of its own.
+		prefix := apiPathPrefix(cfg)
+		cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
+			return &protectedNamespaceTransport{next: rt, namespace: ns, pathPrefix: prefix}
+		})
+	}
+	return cfg
+}
+
+func userCredentialsConfig(base *rest.Config, user *pkgauth.User) *rest.Config {
 	if !pkgauth.UserTokenMode() {
 		cfg := pkgauth.ImpersonatedConfig(base, user.Username, user.Groups)
 		if pkgauth.ConstrainedImpersonation() {
@@ -45,17 +60,12 @@ func UserRESTConfig(base *rest.Config, user *pkgauth.User) *rest.Config {
 		return cfg
 	}
 	if user.Token != "" {
-		cfg := rest.AnonymousClientConfig(base)
-		cfg.BearerToken = user.Token
-		return cfg
+		return userTokenConfig(base, user.Token)
 	}
 	cfg := rest.CopyConfig(base)
 	if user.System {
 		reviewer := subjectReviewer(base)
-		prefix := ""
-		if u, err := url.Parse(base.Host); err == nil {
-			prefix = strings.TrimSuffix(u.Path, "/")
-		}
+		prefix := apiPathPrefix(base)
 		cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
 			return &systemReviewTransport{next: rt, user: user, reviewer: reviewer, pathPrefix: prefix}
 		})
@@ -95,12 +105,7 @@ type systemReviewTransport struct {
 }
 
 func (t *systemReviewTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	parse := req
-	if t.pathPrefix != "" && strings.HasPrefix(req.URL.Path, t.pathPrefix+"/") {
-		parse = req.Clone(req.Context())
-		parse.URL.Path = strings.TrimPrefix(req.URL.Path, t.pathPrefix)
-	}
-	info, err := requestInfoFactory.NewRequestInfo(parse)
+	info, err := parseRequestInfo(req, t.pathPrefix)
 	if err != nil {
 		return deny(req, "Radar could not authorize this request: "+err.Error(), metav1.StatusReasonForbidden)
 	}

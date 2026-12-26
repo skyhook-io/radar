@@ -10,6 +10,7 @@ import { pluralNoun, pluralize } from './pluralize'
 const gapPhrases: [string, (where: string) => string][] = [
   ['kind_sync_pending', where => `some ${where} are still loading`],
   ['user_permission_check_failed', where => `access to some ${where} could not be verified`],
+  ['radar_namespace_protected', () => 'Radar protects its own namespace'],
   ['user_forbidden', where => `your permissions exclude some ${where}`],
   ['user_no_namespace_access', () => 'you have no access to namespaces on this cluster'],
   ['user_namespace_not_visible', where => `some ${where} aren't visible to you`],
@@ -53,6 +54,7 @@ export function resourceCoverageNotice(coverage: ResourceCoverage | undefined, k
   const namedPhrases: Record<string, string> = {
     kind_sync_pending: `${namedScope} are still loading`,
     user_permission_check_failed: `access to ${namedScope} could not be verified`,
+    radar_namespace_protected: `Radar protects its own namespace and hides ${namedScope}`,
     user_forbidden: `your permissions exclude ${namedScope}`,
     user_namespace_not_visible: `${names.join(', ')} ${names.length === 1 ? "isn't" : "aren't"} visible to you`,
     radar_ceiling: `Radar isn't enabled on this cluster to read ${namedScope}`,

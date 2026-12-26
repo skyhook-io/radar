@@ -30,6 +30,9 @@ export interface RadarFeatureSpec {
 }
 
 export const RADAR_FEATURES = {
+  architecture: { label: 'Architecture views', flag: 'architecture', flagShippedWithEndpoint: true },
+  architectureSignals: { label: 'Architecture lens signals', flag: 'architectureSignals', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  architectureEndpoints: { label: 'Architecture endpoints inventory', flag: 'architectureEndpoints', flagShippedWithEndpoint: true },
   datadogRightsizing: { label: 'Datadog-backed rightsizing', flag: 'datadogRightsizing', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   datadogAgentPresence: { label: 'Datadog Agent setup hints', flag: 'datadogAgentPresence', flagShippedWithEndpoint: true },
   cloudClusterAccess: { label: 'Cloud cluster access settings', flag: 'cloudClusterAccess', flagShippedWithEndpoint: true },
@@ -37,6 +40,7 @@ export const RADAR_FEATURES = {
   gitopsActionCapabilities: { label: 'GitOps action permission checks', flag: 'gitopsActionCapabilities', flagShippedWithEndpoint: true },
   openobserveCollectorPresence: { label: 'OpenObserve collector setup hints', flag: 'openobserveCollectorPresence', flagShippedWithEndpoint: true },
   openobserveLocalSetup: { label: 'OpenObserve connections in Settings', flag: 'openobserveLocalSetup', flagShippedWithEndpoint: true },
+  openobserveLinks: { label: 'Links to OpenObserve logs and traces', flag: 'openobserveLinks', flagShippedWithEndpoint: true },
   resourceReadCoverage: { label: 'Resource read coverage', flag: 'resourceReadCoverage', flagShippedWithEndpoint: true },
   searchCoverage: { label: 'Search coverage and object filters', flag: 'searchCoverage', flagShippedWithEndpoint: true },
   applicationEvidence: { label: 'Application evidence collection', flag: 'applicationEvidence', flagShippedWithEndpoint: true },
@@ -47,6 +51,8 @@ export const RADAR_FEATURES = {
   // An older Radar serves the route and ignores ?correlate=.
   issueCorrelation: { label: 'Recent changes on an issue', flag: 'issueCorrelation', flagShippedWithEndpoint: true },
   podDebugAccess: { label: 'Pod debug access', flag: 'podDebugAccess', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  podDebugProfiles: { label: 'Permission profiles for Pod debugging', flag: 'podDebugProfiles', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  podDebugStop: { label: 'Stopping debug containers', flag: 'podDebugStop', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   podEnvironment: { label: 'Values from ConfigMaps and Secrets', minimumVersion: 'v1.9.0', flag: 'podEnvironment' },
   policyResource: { label: 'Policy results', minimumVersion: 'v1.10.0', flag: 'policyResource' },
   capacity: { label: 'Capacity views', minimumVersion: 'v1.9.0' },
@@ -73,6 +79,7 @@ export const RADAR_FEATURES = {
   sealedSecretsCert: { label: 'Sealed Secrets sealing certificate', flag: 'sealedSecretsCert', flagShippedWithEndpoint: true },
   workflowStop: { label: 'Argo Workflow stop actions', flag: 'workflowStop', flagShippedWithEndpoint: true },
   workflowTemplateSubmit: { label: 'Argo WorkflowTemplate submissions', flag: 'workflowTemplateSubmit', flagShippedWithEndpoint: true },
+  kedaPause: { label: 'KEDA pause and resume actions', flag: 'kedaPause', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   cnpgProtectionSetup: { label: 'CloudNativePG backup setup', flag: 'cnpgProtectionSetup', flagShippedWithEndpoint: true },
   // Radars from v1.21.0 report these Checks in the workspace without advertising the flag.
   cnpgPostureChecks: { label: 'CloudNativePG backup and availability counts', minimumVersion: 'v1.21.0', flag: 'cnpgPostureChecks' },
@@ -82,6 +89,7 @@ export const RADAR_FEATURES = {
   veleroSchedulePause: { label: 'Pause and resume Velero schedules', flag: 'veleroSchedulePause', flagShippedWithEndpoint: true },
   veleroRunVolumes: { label: 'Velero run volumes', flag: 'veleroRunVolumes', flagShippedWithEndpoint: true },
   veleroRunArtifacts: { label: 'Velero run contents and log', flag: 'veleroRunArtifacts', flagShippedWithEndpoint: true },
+  veleroLogDownload: { label: 'Velero log downloads', flag: 'veleroLogDownload', flagShippedWithEndpoint: true },
   veleroRuns: { label: 'Velero backup and restore lists', flag: 'veleroRuns', flagShippedWithEndpoint: true },
   veleroDeleteBackup: { label: 'Delete a Velero backup', flag: 'veleroDeleteBackup', flagShippedWithEndpoint: true },
   rolloutPromoteGate: { label: 'Promote from the GitOps tree and topology', flag: 'rolloutPromoteGate', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
@@ -90,6 +98,7 @@ export const RADAR_FEATURES = {
   resourceDeletePreconditions: { label: 'Delete only the object you reviewed', flag: 'resourceDeletePreconditions', flagShippedWithEndpoint: true },
   gitopsWriteEvidence: { label: 'GitOps revert warnings', flag: 'gitopsWriteEvidence', flagShippedWithEndpoint: true },
   serviceEndpointSlices: { label: 'Service EndpointSlice inventories', flag: 'serviceEndpointSlices', flagShippedWithEndpoint: true },
+  gatewayRoutes: { label: 'Gateway listener route statuses', flag: 'gatewayRoutes', flagShippedWithEndpoint: true },
   trafficRecords: { label: 'Flow records for a graph selection', flag: 'trafficRecords', flagShippedWithEndpoint: true },
   kueuePendingPosition: { label: 'Kueue queue positions', flag: 'kueuePendingPosition', flagShippedWithEndpoint: true },
   kueueQueueWorkloads: { label: 'Workload lists on Kueue queues', flag: 'kueueQueueWorkloads', flagShippedWithEndpoint: true },
@@ -117,6 +126,7 @@ export const RADAR_FEATURES = {
   secretLiveRead: { label: 'Secrets read as you when Radar does not collect them', flag: 'secretLiveRead', flagShippedWithEndpoint: true },
   agentSigninCheck: { label: 'Agent sign-in checks', flag: 'agentSigninCheck', flagShippedWithEndpoint: true },
   podFileUpload: { label: 'Pod file uploads', flag: 'podFileUpload', flagShippedWithEndpoint: true },
+  podFileEdit: { label: 'Editing files in pods', flag: 'podFileEdit', flagShippedWithEndpoint: true },
   vulnerabilities: { label: 'Vulnerability views', flag: 'vulnerabilities', flagShippedWithEndpoint: true },
   vulnerabilitiesExport: { label: 'Vulnerability CSV downloads', flag: 'vulnerabilitiesExport', flagShippedWithEndpoint: true },
   runtimeAdvisoryChecks: { label: 'Java4Shell checks', flag: 'runtimeAdvisoryChecks', flagShippedWithEndpoint: true },
@@ -126,6 +136,7 @@ export const RADAR_FEATURES = {
   cronJobTriggerJobName: { label: 'Job names for manual CronJob runs', flag: 'cronJobTriggerJobName', flagShippedWithEndpoint: true },
   // Never blocks a control: without it the UI shows no impersonation status.
   constrainedImpersonation: { label: 'Constrained impersonation status notes', flag: 'constrainedImpersonation', flagShippedWithEndpoint: true },
+  managedWorkloadHealth: { label: 'Managed workload health', flag: 'managedWorkloadHealth', flagShippedWithEndpoint: true },
   // Never blocks a control: an older Radar keeps Delete shown, as before.
   resourceDeleteAccess: { label: 'Delete permission checks', flag: 'resourceDeleteAccess', flagShippedWithEndpoint: true },
   // A Radar with the flag answers kev=1 and carries KEV and EPSS in `intel`
@@ -136,10 +147,17 @@ export const RADAR_FEATURES = {
   // Requested rows and marks Accelerator Requested as "Needs newer Radar"
   // rather than fabricating 0 or hitting a 404.
   nodeAllocatedResources: { label: 'Node allocated resources', flag: 'nodeAllocatedResources', flagShippedWithEndpoint: true },
+  topNodesCoverage: { label: 'Requests in the Nodes list', flag: 'topNodesCoverage', flagShippedWithEndpoint: true },
   gpuTelemetry: { label: 'GPU metrics', flag: 'gpuTelemetry', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gpuWorkspace: { label: 'GPUs workspace', flag: 'gpuWorkspace', flagShippedWithEndpoint: true },
   gpuAdvisory: { label: 'GPU efficiency advisories', flag: 'gpuAdvisory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   gpuAdvisoryFleet: { label: 'GPU fleet efficiency advisories', flag: 'gpuAdvisoryFleet', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  // An older Radar serves ?range= without saying which samples come from another compute metric.
+  gpuHistory: { label: 'GPU charts over time', flag: 'gpuHistory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  gpuFleetTelemetry: { label: 'Live GPU utilization columns', flag: 'gpuFleetTelemetry', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  // Never blocks a control: an older Radar ignores ?sort=, so the UI sorts only a list that fits one page.
+  gpuTelemetrySort: { label: 'Sorting long GPU lists by live readings', flag: 'gpuTelemetrySort', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  servingMetrics: { label: 'LLM serving metrics', flag: 'servingMetrics', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
 } as const satisfies Record<string, RadarFeatureSpec>
 
 export type RadarFeature = keyof typeof RADAR_FEATURES

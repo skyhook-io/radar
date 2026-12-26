@@ -12,6 +12,8 @@ const NodeNetworkUnavailableGrace = 2 * time.Minute
 const NodeRemovalWarningAfter = 10 * time.Minute
 const NodeRemovalCriticalAfter = 30 * time.Minute
 
+const hyperPodHealthLabel = "sagemaker.amazonaws.com/node-health-status"
+
 // NodeFleetCounts partitions nodes into exclusive availability buckets.
 // RemovingUnhealthy is a subset of Removing, not an additional bucket.
 type NodeFleetCounts struct {
@@ -94,6 +96,16 @@ type NodeLifecycleState struct {
 	ReadinessFailed bool      `json:"readinessFailed"`
 	Problems        []string  `json:"problems,omitempty"`
 	Delayed         bool      `json:"delayed"`
+	// Pending is "replacement" or "reboot" while a node waits for its repair
+	// system to act. When that starts, and whether it drains the node first, is
+	// not known.
+	Pending string `json:"pending,omitempty"`
+}
+
+// RemoverDrains reports whether an active remover keeps Pods off the node and
+// drains it, so Radar's own cordon and drain must stay out of its way.
+func (s NodeLifecycleState) RemoverDrains() bool {
+	return s.Removing && s.Pending == ""
 }
 
 // NodeLifecycle treats readiness loss as expected only when it follows a known
@@ -146,8 +158,22 @@ func NodeLifecycle(node *corev1.Node, now time.Time) NodeLifecycleState {
 			}
 		}
 	}
+	if !s.Removing {
+		switch node.Labels[hyperPodHealthLabel] {
+		case "UnschedulablePendingReplacement":
+			s.Removing, s.Actor, s.Pending = true, "HyperPod", "replacement"
+		case "UnschedulablePendingReboot":
+			s.Actor, s.Pending = "HyperPod", "reboot"
+		}
+	}
 	s.ReadinessFailed = ready != nil && ready.Status != corev1.ConditionTrue
-	if s.Removing {
+	if s.Pending != "" {
+		s.Label, s.Level = "Pending "+s.Pending+" ("+s.Actor+")", LevelDegraded
+		if s.ReadinessFailed {
+			s.Level = LevelUnhealthy
+			s.Label += " · NotReady"
+		}
+	} else if s.Removing {
 		s.Label, s.Level = "Removing", LevelNeutral
 		if s.Actor != "" {
 			s.Label += " (" + s.Actor + ")"

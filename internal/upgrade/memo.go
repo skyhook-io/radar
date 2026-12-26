@@ -12,6 +12,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
 )
 
@@ -94,16 +95,20 @@ func NewMemo() *Memo {
 // per-kind grants can differ between two requests carrying the same username
 // with different group sets (forwarded-identity setups), and a whole scan is a
 // far bigger privileged blob than one cached SAR verdict.
-func upgradeScanKey(username string, groups []string, target string, namespaces []string) string {
-	sortedGroups := append([]string(nil), groups...)
-	slices.Sort(sortedGroups)
+// The identity includes the Hub groups, so two people on one Kubernetes
+// identity never share a scan.
+func upgradeScanKey(user *auth.User, target string, namespaces []string) string {
+	identity := ""
+	if user != nil {
+		identity = pkgauth.UserIdentityCacheKey(user)
+	}
 	scope := "\x02cluster-wide"
 	if namespaces != nil {
 		sorted := append([]string(nil), namespaces...)
 		slices.Sort(sorted)
 		scope = strings.Join(sorted, "\x01")
 	}
-	return username + "\x00" + strings.Join(sortedGroups, "\x01") + "\x00" + target + "\x00" + scope
+	return identity + "\x00" + target + "\x00" + scope
 }
 
 func newUpgradeScanID() string {
@@ -281,10 +286,6 @@ func ScanMemoized(ctx context.Context, memo *Memo, newAuthorizer func(context.Co
 		return ScanOutcome{}, err
 	}
 	targetVersion = resolvedTarget
-	username, groups := "", []string(nil)
-	if user := auth.UserFromContext(ctx); user != nil {
-		username, groups = user.Username, user.Groups
-	}
 	namespaces := authz.Namespaces()
 	scan := func(ctx context.Context) (*upgradereadiness.ScanResults, error) {
 		return runUpgradeReadinessScan(ctx, authz, namespaces, currentVersion, targetVersion)
@@ -292,6 +293,6 @@ func ScanMemoized(ctx context.Context, memo *Memo, newAuthorizer func(context.Co
 	if memo == nil {
 		return ScanOutcome{}, ErrScanNotReady
 	}
-	key := upgradeScanKey(username, groups, targetVersion, namespaces)
+	key := upgradeScanKey(auth.UserFromContext(ctx), targetVersion, namespaces)
 	return memo.get(ctx, key, refresh, scan)
 }

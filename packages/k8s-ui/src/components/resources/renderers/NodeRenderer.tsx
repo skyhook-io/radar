@@ -24,12 +24,12 @@ import {
 } from '../../../utils/extended-resources'
 import { getNodeLifecycle } from '../../../utils/node-lifecycle'
 import { pluralize } from '../../../utils/pluralize'
-import { primaryCoverageGapCode } from '../../../utils/resource-coverage'
+import { describeNodePodCoverage, formatExactRequestPercent } from '../../../utils/node-requests'
 import type { DrainPlan } from '../../shared/DrainPlanDialog'
 import type { MetricsDataPoint, NodeAllocatedResources } from '../../../types/core'
 import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
-import type { ResourceReadCoverage } from '../../../types/resource-coverage'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
+import { NoneVisible } from '../node-metric-cells'
 import { NodeGPUTelemetryStrip, type GPUTelemetryInput, type NodeGPUAdvisoryInput } from '../GPUTelemetryStrip'
 
 function trimTrailingPeriods(value: string): string {
@@ -91,77 +91,6 @@ function formatMemory(value: string | undefined): string {
 // Format storage values the same way as memory
 function formatStorage(value: string | undefined): string {
   return formatMemory(value)
-}
-
-function hiddenNamespaceCountForCode(coverage: ResourceReadCoverage, code: string | undefined): number | undefined {
-  if (!code) return undefined
-  let count = 0
-  let hasKnown = false
-  for (const gap of coverage.gaps) {
-    if (gap.code !== code) continue
-    if (gap.namespaces && !gap.namespaces.extent && gap.namespaces.count !== undefined && gap.namespaces.count > 0) {
-      count += gap.namespaces.count
-      hasKnown = true
-    }
-  }
-  return hasKnown ? count : undefined
-}
-
-function describeNodePodCoverage(
-  certainty: Certainty,
-  coverage: ResourceReadCoverage,
-  upToMore?: number,
-): string {
-  const gapCode = primaryCoverageGapCode(coverage)
-  if (certainty === 'unknown') {
-    switch (gapCode) {
-      case 'user_forbidden':
-      case 'user_no_namespace_access':
-        return 'Pods could not be read — your permissions exclude listing pods on this cluster.'
-      case 'user_namespace_not_visible':
-        return "Pods could not be read — no namespaces are visible to you on this cluster."
-      case 'outside_namespace_pin':
-        return 'Pods could not be read — Radar is pinned to another namespace with --namespace-scope.'
-      case 'user_permission_check_failed':
-        return 'Pods could not be read — pod permissions could not be verified.'
-      case 'radar_forbidden':
-      case 'radar_kind_not_collected':
-      case 'radar_namespace_not_collected':
-        return "Pods could not be read — Radar's collector cannot list pods on this cluster."
-      case 'radar_credentials_rejected':
-        return "Pods could not be read — Kubernetes rejected Radar's credentials for pods."
-      case 'kind_sync_pending':
-      case 'kind_sync_timed_out':
-        return 'Pods are still loading on this cluster.'
-      default:
-        return 'Pods could not be read on this cluster.'
-    }
-  }
-
-  const tail = upToMore !== undefined && upToMore > 0
-    ? `; up to ${upToMore} more within allocatable`
-    : ''
-  const missingCount = hiddenNamespaceCountForCode(coverage, gapCode)
-
-  if (coverage.narrowedBy?.includes('namespace_pin')) {
-    return `Radar is pinned with --namespace-scope; pods in other namespaces are excluded${tail}.`
-  }
-  if (missingCount !== undefined) {
-    if (gapCode === 'user_forbidden' || gapCode === 'user_namespace_not_visible') {
-      return `Pods in ${pluralize(missingCount, 'namespace')} aren't visible to you${tail}.`
-    }
-    if (gapCode === 'kind_sync_pending' || gapCode === 'kind_sync_timed_out') {
-      return `Pods in ${pluralize(missingCount, 'namespace')} are still loading${tail}.`
-    }
-    return `Pods in ${pluralize(missingCount, 'namespace')} could not be read${tail}.`
-  }
-  if (coverage.narrowedBy?.includes('user_access') || gapCode === 'user_forbidden' || gapCode === 'user_namespace_not_visible') {
-    return `Pods in other namespaces aren't visible to you${tail}.`
-  }
-  if (coverage.narrowedBy?.includes('namespace_collection') || gapCode === 'radar_namespace_not_collected') {
-    return `Radar collects pods only in a subset of namespaces${tail}.`
-  }
-  return `Pods in some namespaces could not be read${tail}.`
 }
 
 function upgradeNoteText(upgrade?: RadarUpgradeRequirement): string {
@@ -318,20 +247,6 @@ function formatLowerBoundMemory(raw: string): string {
   return `${Math.floor(bytes)} B`
 }
 
-// Preserve the 0% and 100% scheduling boundaries so rounding never hides a
-// small positive request as "0%" (or rounds <1% up to "1%") or conflates
-// under-allocatable (<100%) and overcommitted (>100%) totals with an exact 100% fit.
-function formatExactRequestPercent(reqVal: number, allocVal: number): string | null {
-  if (!(allocVal > 0 && Number.isFinite(reqVal) && reqVal >= 0)) return null
-  if (reqVal === 0) return '0%'
-  const pct = (reqVal / allocVal) * 100
-  if (pct < 1) return '<1%'
-  const rounded = Math.round(pct)
-  if (reqVal < allocVal && rounded >= 100) return '<100%'
-  if (reqVal > allocVal && rounded <= 100) return '>100%'
-  return `${rounded}%`
-}
-
 function NodeInUseLabel({ hasAllocatable }: { hasAllocatable: boolean }) {
   const tip = hasAllocatable
     ? 'Live whole-node usage from metrics-server vs. allocatable (includes system daemons).'
@@ -443,13 +358,9 @@ function NodePodsCapacityCard({
     const podsNum = rawPods !== undefined ? parseQuantityToNumber(rawPods) : 0
     const coverageDetail = describeNodePodCoverage(allocated.certainty, allocated.podCoverage)
     if (!Number.isFinite(podsNum) || podsNum <= 0) {
-      const zeroBoundTitle = `Pods scheduled: none observed in scope. ${coverageDetail}`
       body = (
         <div>
-          <div className="inline-flex items-center gap-1 text-sm font-semibold text-theme-text-secondary tabular-nums">
-            <CertaintyGlyph certainty="lower_bound" title={zeroBoundTitle} />
-            <span>None in scope</span>
-          </div>
+          <NoneVisible of="Pods scheduled" note={coverageDetail} />
           <div className="text-[11px] text-theme-text-tertiary">{podsAllocFmt} alloc</div>
         </div>
       )
@@ -568,15 +479,7 @@ function NodeCapacityRequestedRow({
     const rawRequested = allocated.requests[resourceKey] ?? '0'
     const reqVal = parseValue(rawRequested)
     if (!Number.isFinite(reqVal) || reqVal <= 0) {
-      const zeroBoundTitle = coverageDetail
-        ? `${resourceLabel} requested: none observed in scope. ${coverageDetail}`
-        : `${resourceLabel} requested: none observed in scope.`
-      valueNode = (
-        <span className="inline-flex items-center gap-1 text-theme-text-secondary">
-          <CertaintyGlyph certainty="lower_bound" title={zeroBoundTitle} />
-          <span>None in scope</span>
-        </span>
-      )
+      valueNode = <NoneVisible of={`${resourceLabel} requested`} note={coverageDetail} />
     } else {
       const lowerFmt = formatLowerBound(rawRequested)
       const lowerBoundTitle = coverageDetail
@@ -836,6 +739,7 @@ export function NodeRenderer({
   const problems = getNodeProblems(data, lifecycle)
   const hasProblems = problems.length > 0
   const isCordoned = !!spec.unschedulable
+  const activeRemoval = lifecycle.removing && !lifecycle.pending
   const nodeConditions: any[] = status.conditions || []
   const drainInProgressCond = nodeConditions.find((c: any) => c.type === 'DrainInProgress' && c.status === 'True')
   const drainedCond = nodeConditions.find((c: any) => c.type === 'Drained' && c.status === 'True')
@@ -908,7 +812,17 @@ export function NodeRenderer({
         <AlertBanner variant={lifecycle.level === 'unhealthy' ? 'error' : 'warning'} title="Issues Detected" items={problems} />
       )}
 
-      {lifecycle.removing ? (
+      {lifecycle.pending && (
+        <AlertBanner
+          variant={lifecycle.level === 'unhealthy' ? 'error' : 'warning'}
+          title={lifecycle.label}
+          message={lifecycle.pending === 'replacement'
+            ? 'This node is labeled for replacement by SageMaker HyperPod, after a failed health check or by hand. HyperPod replaces it only when automatic node recovery is on, and replacing it destroys its local volumes. AWS does not document moving running Pods off first, so drain the node if they need to stop cleanly.'
+            : 'This node is labeled for a reboot by SageMaker HyperPod, after a failed health check or by hand. HyperPod reboots it only when automatic node recovery is on. The node comes back afterwards, but Pods running here are interrupted.'}
+        />
+      )}
+
+      {activeRemoval ? (
         <AlertBanner
           variant={lifecycle.level === 'unhealthy' ? 'error' : lifecycle.level === 'degraded' ? 'warning' : 'info'}
           title={lifecycle.delayed ? `${lifecycle.label} — taking longer than expected` : lifecycle.label}
@@ -956,7 +870,7 @@ export function NodeRenderer({
         />
       ) : null}
 
-      {!lifecycle.removing && isCordoned && (drainInProgressCond || drainedCond || drainFailedCond) && (() => {
+      {!activeRemoval && isCordoned && (drainInProgressCond || drainedCond || drainFailedCond) && (() => {
         const formatCondTime = (cond: any) =>
           cond?.lastTransitionTime ? `reported ${formatRelativeAgeTime(cond.lastTransitionTime)}` : 'timestamp not reported'
         if (drainInProgressCond) {

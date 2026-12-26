@@ -107,7 +107,7 @@ func nodeFaultProblem(node *corev1.Node, fault health.NodeFault) NodeProblem {
 // neither: its remover already keeps new Pods off it (cordon's preview
 // refuses a deleted node outright), and a drain would race the remover's own.
 func nodeFaultActions(node *corev1.Node, fault health.NodeFault) []issuesapi.ReviewedAction {
-	if fault.Level != health.LevelUnhealthy || health.NodeLifecycle(node, time.Now()).Removing {
+	if fault.Level != health.LevelUnhealthy || health.NodeLifecycle(node, time.Now()).RemoverDrains() {
 		return nil
 	}
 	target := resourceactions.TargetRef{Name: node.Name}
@@ -116,27 +116,10 @@ func nodeFaultActions(node *corev1.Node, fault health.NodeFault) []issuesapi.Rev
 	if !node.Spec.Unschedulable {
 		actions = append(actions, issuesapi.ReviewedAction{ActionID: resourceactions.ActionNodeCordon, Target: target, Evidence: evidence})
 	}
-	if (fault.Source == health.NodeFaultSourceNVSentinel || fault.Source == health.NodeFaultSourceEKS) && !quarantinedByNVSentinel(node) {
+	if (fault.Source == health.NodeFaultSourceNVSentinel || fault.Source == health.NodeFaultSourceEKS) && !health.NVSentinelDrainOwned(node.Annotations, node.Labels) {
 		actions = append(actions, issuesapi.ReviewedAction{ActionID: resourceactions.ActionNodeDrain, Target: target, Evidence: evidence})
 	}
 	return actions
-}
-
-// nvsentinelQuarantineAnnotation is how NVSentinel's runbook tells its own
-// quarantine from anyone else's cordon or taint. Its cordon-by label is not
-// used: the prefix is configurable and the label may outlive an uncordon.
-const nvsentinelQuarantineAnnotation = "quarantineHealthEvent"
-
-// nvsentinelDryRunAnnotation marks a quarantine NVSentinel only recorded: in
-// dry-run it neither cordons nor drains.
-const nvsentinelDryRunAnnotation = "quarantineHealthEventDryRun"
-
-// The node need not be unschedulable: NVSentinel may quarantine by taint
-// alone, and its node-drainer drains either way. It treats an empty or "[]"
-// value as no quarantine.
-func quarantinedByNVSentinel(node *corev1.Node) bool {
-	v := strings.TrimSpace(node.Annotations[nvsentinelQuarantineAnnotation])
-	return v != "" && v != "[]" && node.Annotations[nvsentinelDryRunAnnotation] != "True"
 }
 
 // VersionSkew describes a detected minor version skew across cluster nodes.

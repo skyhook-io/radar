@@ -21,12 +21,17 @@ function mount(search = '') { return renderToStaticMarkup(<MemoryRouter initialE
 
 it('retains ordinary snapshot selectors and follows on the actual missing-flag capability state', async () => {
   mount()
-  await state.props.fetchAll({ container: 'postgres', tailLines: 40, sinceSeconds: 60 })
-  expect(fetchJSON).toHaveBeenCalledWith('/cnpg/clusters/db/pg/logs?container=postgres&tailLines=40&sinceSeconds=60', { signal: undefined })
+  await state.props.fetchAll({ container: 'postgres', tailLines: 40 })
+  expect(fetchJSON).toHaveBeenCalledWith('/cnpg/clusters/db/pg/logs?container=postgres&tailLines=40', { signal: undefined })
+  await state.props.fetchAll({ container: 'postgres', tailLines: 1000, sinceSeconds: 60 })
+  expect(fetchJSON).toHaveBeenLastCalledWith('/cnpg/clusters/db/pg/logs?container=postgres&sinceSeconds=60', { signal: undefined })
   const eventSource = vi.fn(function (url: string) { return { url } })
   vi.stubGlobal('EventSource', eventSource)
   state.props.createStream({ container: 'postgres' })
   expect(eventSource).toHaveBeenCalledWith('/api/cnpg/clusters/db/pg/logs/stream?container=postgres&tailLines=50', { withCredentials: false })
+  state.props.createStream({ container: 'postgres', tailLines: 1000, sinceSeconds: 300 })
+  expect(eventSource).toHaveBeenLastCalledWith('/api/cnpg/clusters/db/pg/logs/stream?container=postgres&tailLines=1000&sinceSeconds=300', { withCredentials: false })
+  expect(state.props.disableRangeSelect).toBe(false)
 })
 it('uses the old postgres default for empty and all selectors in both snapshot and SSE requests', async () => {
   mount()
@@ -38,9 +43,12 @@ it('uses the old postgres default for empty and all selectors in both snapshot a
   const eventSource = vi.fn(function (url: string) { return { url } })
   vi.stubGlobal('EventSource', eventSource)
   for (const container of [undefined, 'all']) {
+    await state.props.fetchAll({ container, tailLines: 40 })
+    const linePath = vi.mocked(fetchJSON).mock.lastCall![0]
+    expect(Object.fromEntries(new URL(linePath, 'http://radar.test').searchParams)).toEqual({ tailLines: '40' })
     await state.props.fetchAll({ container, tailLines: 40, sinceSeconds: 60 })
     const path = vi.mocked(fetchJSON).mock.lastCall![0]
-    expect(Object.fromEntries(new URL(path, 'http://radar.test').searchParams)).toEqual({ tailLines: '40', sinceSeconds: '60' })
+    expect(Object.fromEntries(new URL(path, 'http://radar.test').searchParams)).toEqual({ sinceSeconds: '60' })
     state.props.createStream({ container, sinceSeconds: 60 })
     const streamPath = eventSource.mock.lastCall![0]
     expect(Object.fromEntries(new URL(streamPath, 'http://radar.test').searchParams)).toEqual({ tailLines: '50', sinceSeconds: '60' })
@@ -94,6 +102,7 @@ it('uses the advertised interval contract without tailing or streaming', async (
   const params = new URL(path, 'http://radar.test').searchParams
   expect(Object.fromEntries(params)).toEqual({ sinceTime: state.interval.since, untilTime: state.interval.until, container: 'all' })
   expect(state.props.createStream).toBeUndefined()
+  expect(state.props.disableRangeSelect).toBe(true)
 })
 it('waits for capabilities before offering interval semantics, while ordinary logs remain immediate', () => {
   state.capabilities = undefined

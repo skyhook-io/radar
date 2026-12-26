@@ -16,9 +16,13 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
@@ -178,7 +182,7 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if err != nil {
 			return nil, nil, fmt.Errorf("scale failed: %w", err)
 		}
-		return toJSONResult(map[string]any{
+		resp := map[string]any{
 			"next":     fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
 			"status":   "ok",
 			"message":  fmt.Sprintf("Scaled %s %s/%s to %d replicas", kind, input.Namespace, input.Name, *input.Replicas),
@@ -191,7 +195,11 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 			"namespace": updated.GetNamespace(),
 			"name":      updated.GetName(),
 			"scaledAt":  time.Now().UTC(),
-		})
+		}
+		if warnings := scaleDownClaimWarnings(ctx, dynClient, updated, *input.Replicas); len(warnings) > 0 {
+			resp["warnings"] = warnings
+		}
+		return toJSONResult(resp)
 
 	case "rollback":
 		if input.Revision == nil {
@@ -577,6 +585,20 @@ func addMCPWorkloadLogEmptyMetadata(response map[string]any, metadata mcpWorkloa
 	}
 }
 
+// scaleDownClaimWarnings takes the object the patch returned: its policy is the
+// one Kubernetes applies, and its status still counts the Pods from before the write.
+func scaleDownClaimWarnings(ctx context.Context, client dynamic.Interface, updated *unstructured.Unstructured, replicas int32) []string {
+	var sts appsv1.StatefulSet
+	if updated.GetKind() != "StatefulSet" || runtime.DefaultUnstructuredConverter.FromUnstructured(updated.Object, &sts) != nil {
+		return nil
+	}
+	var out []string
+	for _, w := range resourceactions.ScaleDownClaimWarnings(ctx, client, &sts, int64(sts.Status.Replicas), int64(replicas)) {
+		out = append(out, w.Message)
+	}
+	return out
+}
+
 const schedulingBlockerReadBudget = 250 * time.Millisecond
 
 // schedulingBlockerWarnings detects when a restart won't accomplish what the
@@ -937,7 +959,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			return nil, nil, fmt.Errorf("drain failed: %w", err)
 		}
 		status, msg := describeNodeDrain(input.Name, result)
-		return toJSONResult(map[string]any{
+		resp := map[string]any{
 			"status":            status,
 			"message":           msg,
 			"evictedPods":       result.EvictedPods,
@@ -948,7 +970,11 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"unconfirmedPods":   result.UnconfirmedPods,
 			"verificationError": result.VerificationError,
 			"errors":            result.Errors,
-		})
+		}
+		if len(result.TerminatingPods) > 0 {
+			resp["terminatingPods"] = result.TerminatingPods
+		}
+		return toJSONResult(resp)
 
 	default:
 		return nil, nil, fmt.Errorf("unknown action %q: must be cordon, uncordon, or drain", input.Action)
@@ -984,7 +1010,14 @@ func describeNodeDrain(name string, result *k8s.DrainResult) (status, message st
 		details = append(details, fmt.Sprintf("Failed evictions: %d (see errors)", len(result.Errors)))
 	}
 	if len(result.PendingPods) > 0 {
-		details = append(details, fmt.Sprintf("Evicted pods still on the node: %d (see pendingPods)", len(result.PendingPods)))
+		switch {
+		case len(result.TerminatingPods) == 0:
+			details = append(details, fmt.Sprintf("Evicted pods still on the node: %d (see pendingPods)", len(result.PendingPods)))
+		case len(result.EvictedPods) == 0:
+			details = append(details, fmt.Sprintf("Terminating pods still on the node: %d (see pendingPods)", len(result.PendingPods)))
+		default:
+			details = append(details, fmt.Sprintf("Pods still on the node: %d (see pendingPods)", len(result.PendingPods)))
+		}
 	}
 	if blocking > 0 {
 		details = append(details, fmt.Sprintf("Skipped pods requiring attention: %d (see skippedPods for reasons)", blocking))
@@ -1005,11 +1038,35 @@ func describeNodeDrain(name string, result *k8s.DrainResult) (status, message st
 	case k8score.DrainUnconfirmed:
 		status, message = "partial", "Could not confirm drain completion on node "+name
 	case k8score.DrainStarted:
-		message = fmt.Sprintf("Evictions started on node %s: %d accepted; pod deletion has not been confirmed", name, len(result.EvictedPods))
+		switch {
+		case len(result.EvictedPods) > 0 && len(result.TerminatingPods) > 0:
+			message = fmt.Sprintf("Evictions started on node %s: %d accepted and %d already terminating; pod deletion has not been confirmed", name, len(result.EvictedPods), len(result.TerminatingPods))
+		case len(result.EvictedPods) == 0 && len(result.TerminatingPods) > 0:
+			podLabel := "pods"
+			if len(result.TerminatingPods) == 1 {
+				podLabel = "pod"
+			}
+			message = fmt.Sprintf("Drain started on node %s: %d already-terminating %s still leaving; pod deletion has not been confirmed", name, len(result.TerminatingPods), podLabel)
+		default:
+			message = fmt.Sprintf("Evictions started on node %s: %d accepted; pod deletion has not been confirmed", name, len(result.EvictedPods))
+		}
 	default:
-		if len(result.EvictedPods) == 0 {
+		switch {
+		case len(result.EvictedPods) == 0 && len(result.TerminatingPods) == 0:
 			message = "Drain complete on node " + name + ": nothing to evict"
-		} else {
+		case len(result.EvictedPods) == 0 && len(result.TerminatingPods) > 0:
+			podLabel := "pods"
+			if len(result.TerminatingPods) == 1 {
+				podLabel = "pod"
+			}
+			message = fmt.Sprintf("Drain complete on node %s: %d already-terminating %s confirmed gone", name, len(result.TerminatingPods), podLabel)
+		case len(result.TerminatingPods) > 0:
+			podLabel := "pods"
+			if len(result.EvictedPods) == 1 {
+				podLabel = "pod"
+			}
+			message = fmt.Sprintf("Drain complete on node %s: %d %s evicted and %d already-terminating confirmed gone", name, len(result.EvictedPods), podLabel, len(result.TerminatingPods))
+		default:
 			podLabel := "pods"
 			if len(result.EvictedPods) == 1 {
 				podLabel = "pod"

@@ -470,6 +470,45 @@
         "observe": true
       },
       {
+        "id": "batch/Job/resume",
+        "actionVersion": 1,
+        "family": "job",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "batch/Job/suspend",
+        "actionVersion": 1,
+        "family": "job",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "cert-manager.io/Certificate/renew",
+        "actionVersion": 1,
+        "family": "cert-manager",
+        "verb": "renew",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "core/Node/cordon",
         "actionVersion": 1,
         "family": "node",
@@ -579,6 +618,32 @@
         "observe": false
       },
       {
+        "id": "external-secrets.io/ExternalSecret/sync",
+        "actionVersion": 1,
+        "family": "external-secrets",
+        "verb": "sync",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "external-secrets.io/PushSecret/sync",
+        "actionVersion": 1,
+        "family": "external-secrets",
+        "verb": "sync",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "helm.toolkit.fluxcd.io/HelmRelease/reconcile",
         "actionVersion": 1,
         "family": "fluxcd",
@@ -609,6 +674,65 @@
         "actionVersion": 1,
         "family": "fluxcd",
         "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "keda.sh/ScaledJob/pause",
+        "actionVersion": 1,
+        "family": "keda",
+        "verb": "pause",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "keda.sh/ScaledJob/resume",
+        "actionVersion": 1,
+        "family": "keda",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "keda.sh/ScaledObject/pause",
+        "actionVersion": 1,
+        "family": "keda",
+        "verb": "pause",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "replicas": {
+              "description": "Replicas to hold while paused. Omit to hold no fixed count: the workload keeps the replicas it has when KEDA pauses it. 0 stops every Pod.",
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "keda.sh/ScaledObject/resume",
+        "actionVersion": 1,
+        "family": "keda",
+        "verb": "resume",
         "scope": "namespaced",
         "parametersSchema": {
           "additionalProperties": false,
@@ -1240,7 +1364,7 @@
       "httpStatus": 409,
       "body": {
         "code": "preview_mismatch",
-        "message": "target state or intended change no longer matches preview digest",
+        "message": "This change no longer matches what was previewed. Review the new preview before you confirm.",
         "retry": "reapprove",
         "executionId": "exec-01J0000001",
         "dispatch": "not_dispatched"

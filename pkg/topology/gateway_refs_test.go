@@ -44,36 +44,29 @@ func TestGatewayRouteEdgesHonorExplicitReferenceIdentity(t *testing.T) {
 		{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team"}},
 	}}
 
-	for _, viewMode := range []ViewMode{ViewModeResources, ViewModeTraffic} {
-		t.Run(string(viewMode), func(t *testing.T) {
-			opts := DefaultBuildOptions()
-			opts.ViewMode = viewMode
-			topo, err := NewBuilder(provider).WithDynamic(dynamic).Build(opts)
-			if err != nil {
-				t.Fatalf("Build: %v", err)
-			}
-			edges := map[string]bool{}
-			for _, edge := range topo.Edges {
-				key := edge.Source + " -> " + edge.Target
-				if edges[key] {
-					t.Errorf("duplicate edge %s", key)
-				}
-				edges[key] = true
-			}
-			for _, want := range []string{"gateway/team/edge -> httproute/team/web", "httproute/team/web -> service/team/web"} {
-				if !edges[want] {
-					t.Errorf("missing edge %s in %v", want, edges)
-				}
-			}
-			for _, unwanted := range []string{"gateway/team/shared -> httproute/team/web", "httproute/team/web -> service/team/api"} {
-				if edges[unwanted] {
-					t.Errorf("joined explicit non-default reference: %s", unwanted)
-				}
-			}
-			if viewMode == ViewModeTraffic && nodeByID(topo.Nodes, "service/team/api") != nil {
-				t.Error("traffic view pulled in a core Service for a custom-group backendRef")
-			}
-		})
+	opts := DefaultBuildOptions()
+	opts.ViewMode = ViewModeResources
+	topo, err := NewBuilder(provider).WithDynamic(dynamic).Build(opts)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	edges := map[string]bool{}
+	for _, edge := range topo.Edges {
+		key := edge.Source + " -> " + edge.Target
+		if edges[key] {
+			t.Errorf("duplicate edge %s", key)
+		}
+		edges[key] = true
+	}
+	for _, want := range []string{"gateway/team/edge -> httproute/team/web", "httproute/team/web -> service/team/web"} {
+		if !edges[want] {
+			t.Errorf("missing edge %s in %v", want, edges)
+		}
+	}
+	for _, unwanted := range []string{"gateway/team/shared -> httproute/team/web", "httproute/team/web -> service/team/api"} {
+		if edges[unwanted] {
+			t.Errorf("joined explicit non-default reference: %s", unwanted)
+		}
 	}
 }
 

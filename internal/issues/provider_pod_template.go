@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -202,7 +203,7 @@ func selfReportedMutations(pod *corev1.Pod, template *corev1.PodTemplateSpec, di
 		if _, copied := template.Annotations[annotation.key]; copied {
 			continue
 		}
-		if len(value) > 200 {
+		if value = aicontext.RedactField(annotation.key, value); len(value) > 200 {
 			value = value[:200] + "…"
 		}
 		out = append(out, fmt.Sprintf("The Pod's %s annotation, absent from the template, reads %q.", annotation.key, value))

@@ -155,7 +155,7 @@ error. Radar checks its own addresses fully at startup.
 {{- $unread = concat $unread (list "cloud.defaultRbac.helm" "cloud.defaultRbac.clusterScopedRead" "cloud.defaultRbac.integrationRead" "cloud.defaultRbac.integrationWrite") -}}
 {{- end -}}
 {{- /* Blocks of settings must be maps before anything reads inside them. */ -}}
-{{- range $path := list "image" "rbac" "cloud" "cloud.defaultRbac" "cloud.enrollment" "auth" "auth.oidc" "auth.impersonation" "mcp" "mcp.oauth" "substrate" "substrate.api" "probes" "probes.liveness" "probes.readiness" "timeline" "timeline.postgres" "ingress" "httpRoute" "persistence" "serviceAccount" "argocd" "traffic" "usageReporting" "helm" "service" "cost" "cost.kubecost" "debug" "auth.proxy" "rbac.crdGroups" "remoteCluster" "remoteCluster.kubeconfigSecret" -}}
+{{- range $path := list "image" "rbac" "cloud" "cloud.defaultRbac" "cloud.enrollment" "auth" "auth.oidc" "auth.impersonation" "mcp" "mcp.oauth" "substrate" "substrate.api" "probes" "probes.liveness" "probes.readiness" "timeline" "timeline.postgres" "ingress" "httpRoute" "persistence" "serviceAccount" "argocd" "traffic" "usageReporting" "helm" "service" "cost" "cost.kubecost" "debug" "auth.proxy" "rbac.crdGroups" "remoteCluster" "remoteCluster.kubeconfigSecret" "networkPolicy" -}}
 {{- $parts := splitList "." $path -}}
 {{- $parent := $v -}}
 {{- if gt (len $parts) 1 -}}
@@ -229,9 +229,10 @@ error. Radar checks its own addresses fully at startup.
 {{- $readsGranted := or (ne (toString (dig "mode" "none" (ternary $v.auth dict (kindIs "map" $v.auth)))) "none") (eq (toString (dig "enabled" false (ternary $v.cloud dict (kindIs "map" $v.cloud)))) "true") -}}
 {{- /* Every boolean in values.schema.json must be a real boolean: templates read any non-empty string as true. */ -}}
 {{- $groups := list
-      (list "" $v (list "rbacOnly" "disableExec" "disableHelmWrite" "disableSelfUpgrade" "hideCloudHints"))
+      (list "" $v (list "rbacOnly" "showSecretsInLogs" "disableExec" "disableHelmWrite" "disableSelfUpgrade" "hideCloudHints"))
       (list "ingress." $v.ingress (list "enabled"))
       (list "httpRoute." $v.httpRoute (list "enabled"))
+      (list "networkPolicy." $v.networkPolicy (list "enabled"))
       (list "persistence." $v.persistence (list "enabled"))
       (list "serviceAccount." $v.serviceAccount (list "create"))
       (list "argocd." $v.argocd (list "insecureTls"))
@@ -266,7 +267,7 @@ error. Radar checks its own addresses fully at startup.
 {{- end -}}
 {{- /* The keys of values.schema.json and values.yaml, by block;
        test-chart.sh checks them. */ -}}
-{{- $settingKeys := dict "" (list "affinity" "allowedHosts" "argocd" "audit" "auth" "basePath" "cloud" "cost" "debug" "disableExec" "disableHelmWrite" "disableSelfUpgrade" "env" "extraArgs" "extraVolumeMounts" "extraVolumes" "fullnameOverride" "helm" "hideCloudHints" "httpRoute" "image" "imagePullSecrets" "ingress" "initContainers" "listPageSize" "mcp" "nameOverride" "nodeSelector" "persistence" "podAnnotations" "podLabels" "podSecurityContext" "probes" "rbac" "rbacOnly" "remoteCluster" "replicaCount" "resources" "securityContext" "service" "serviceAccount" "substrate" "timeline" "tolerations" "traffic" "trustedOrigins" "usageReporting") "rbac" (list "additionalCrdGroups" "additionalRules" "crdGroups" "create" "helm" "metrics" "namespaces" "podExec" "podLogs" "portForward" "secretAccess" "secrets" "selfUpgrade" "traffic" "viewAdmissionPolicies" "viewNodeRuntime" "viewRBAC" "viewWebhooks") "cloud" (list "aiRbac" "caBundle" "clusterName" "clusterNamePrefix" "clusterNameSuffix" "defaultRbac" "enabled" "enrollment" "existingSecret" "existingSecretKey" "hubURL" "insecureSkipVerify" "systemRbac" "token" "url") "rbac.crdGroups" (list "agentSandbox" "agentSubstrate" "all" "amdGpu" "antrea" "apiRegistration" "argo" "awsNetworkPolicy" "awx" "calico" "certManager" "chaosMesh" "cilium" "clickhouse" "cloudnativePg" "clusterApi" "contour" "cosi" "crossplane" "descheduler" "dra" "envoyAiGateway" "envoyGateway" "externalDns" "externalSecrets" "flagger" "flux" "fluxOperator" "gatekeeper" "gatewayApi" "gcpMonitoring" "grafana" "inferenceGateway" "istio" "jobset" "k3sHelm" "kagent" "kaiScheduler" "kaito" "karpenter" "keda" "knative" "kserve" "kubeflow" "kuberay" "kubeshark" "kubevirt" "kueue" "kured" "kyverno" "loggingOperator" "longhorn" "lws" "mariadb" "metallb" "multus" "networkPolicyApi" "nginx" "nimOperator" "nodeFeatureDiscovery" "nvidia" "objectBucket" "openshift" "opentelemetry" "prometheus" "reflector" "reloader" "rook" "sealedSecrets" "secretsStoreCsi" "strimzi" "systemUpgrade" "tekton" "traefik" "trivy" "velero" "verticalPodAutoscaler" "volcano" "volumeSnapshots") -}}
+{{- $settingKeys := dict "" (list "showSecretsInLogs" "affinity" "allowedHosts" "argocd" "audit" "auth" "basePath" "cloud" "cost" "debug" "disableExec" "disableHelmWrite" "disableSelfUpgrade" "env" "extraArgs" "extraVolumeMounts" "extraVolumes" "fullnameOverride" "helm" "hideCloudHints" "httpRoute" "image" "imagePullSecrets" "ingress" "initContainers" "listPageSize" "mcp" "nameOverride" "networkPolicy" "nodeSelector" "persistence" "podAnnotations" "podLabels" "podSecurityContext" "probes" "rbac" "rbacOnly" "remoteCluster" "replicaCount" "resources" "securityContext" "service" "serviceAccount" "substrate" "timeline" "tolerations" "traffic" "trustedOrigins" "usageReporting") "rbac" (list "additionalCrdGroups" "additionalRules" "crdGroups" "create" "helm" "metrics" "namespaces" "podExec" "podLogs" "portForward" "secretAccess" "secrets" "selfUpgrade" "traffic" "viewAdmissionPolicies" "viewNodeRuntime" "viewRBAC" "viewWebhooks") "cloud" (list "aiRbac" "caBundle" "clusterName" "clusterNamePrefix" "clusterNameSuffix" "defaultRbac" "enabled" "enrollment" "existingSecret" "existingSecretKey" "hubURL" "insecureSkipVerify" "systemRbac" "token" "url") "rbac.crdGroups" (list "agentSandbox" "agentSubstrate" "all" "amdGpu" "antrea" "apiRegistration" "argo" "awsNetworkPolicy" "awx" "calico" "certManager" "chaosMesh" "cilium" "clickhouse" "cloudnativePg" "clusterApi" "contour" "cosi" "crossplane" "descheduler" "dra" "envoyAiGateway" "envoyGateway" "externalDns" "externalSecrets" "flagger" "flux" "fluxOperator" "gatekeeper" "gatewayApi" "gcpMonitoring" "grafana" "inferenceGateway" "istio" "jobset" "k3sHelm" "kagent" "kaiScheduler" "kaito" "karpenter" "keda" "knative" "kserve" "kubeflow" "kuberay" "kubeshark" "kubevirt" "kueue" "kured" "kyverno" "loggingOperator" "longhorn" "lws" "mariadb" "metallb" "multus" "networkPolicyApi" "nginx" "nimOperator" "nodeFeatureDiscovery" "nvidia" "objectBucket" "openshift" "opentelemetry" "prometheus" "reflector" "reloader" "rook" "sealedSecrets" "secretsStoreCsi" "strimzi" "sveltos" "systemUpgrade" "tekton" "traefik" "trivy" "velero" "verticalPodAutoscaler" "volcano" "volumeSnapshots") -}}
 {{- /* Maps whose every entry is a switch. A misspelled key would leave the
        switch it meant at its default, so keys are checked too; rbac.crdGroups
        also accepts groups this chart doesn't list. */ -}}
@@ -469,6 +470,67 @@ error. Radar checks its own addresses fully at startup.
 {{- if and $userToken (not $v.rbacOnly) $releaseTag (semverCompare "<1.18.0-0" $version) -}}
 {{- $errs = append $errs (printf "auth.kubernetesCredentials=user-token requires Radar 1.18.0 or later, but image.tag pins Radar %s. Unset image.tag to use the chart's version, or pin 1.18.0 or later." $version) -}}
 {{- end -}}
+{{- /* Where calls made with a person's token go. Radar refuses to start on
+       any of these mistakes; the chart says so before the pod is created. */ -}}
+{{- /* The schema checks these types, but not with schema validation skipped,
+       and radar.userTokenServer reads anything else as unset: a CA or proxy
+       setting would silently fall away. */ -}}
+{{- $authMap := ternary $v.auth dict (kindIs "map" $v.auth) -}}
+{{- $utsRaw := get $authMap "userTokenServer" -}}
+{{- if and (hasKey $authMap "userTokenServer") (not (or (kindIs "invalid" $utsRaw) (kindIs "map" $utsRaw))) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer must be a map with url, caBundle, caBundleExistingConfigMap, caBundleExistingSecret, caBundleExistingKey and tlsServerName, not %s." (include "radar.shown" $utsRaw)) -}}
+{{- else if kindIs "map" $utsRaw -}}
+{{- $utsKeys := list "url" "caBundle" "caBundleExistingConfigMap" "caBundleExistingSecret" "caBundleExistingKey" "tlsServerName" -}}
+{{- range $key := keys $utsRaw | sortAlpha -}}
+{{- $val := get $utsRaw $key -}}
+{{- if not (has $key $utsKeys) -}}
+{{- $errs = append $errs (printf "%s: use %s." (include "radar.unknownKey" (dict "parent" "auth.userTokenServer" "key" $key "allowed" $utsKeys)) (join ", " $utsKeys)) -}}
+{{- else if not (or (kindIs "invalid" $val) (kindIs "string" $val)) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.%s must be a string, not %s." $key (include "radar.shown" $val)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $uts := include "radar.userTokenServer" . | fromJson -}}
+{{- if $uts.set -}}
+{{- $utsParts := include "radar.urlParts" $uts.url | fromJson -}}
+{{- if eq $uts.url "" -}}
+{{- $errs = append $errs "auth.userTokenServer.url is blank. Set the https:// address of the proxy, or leave it empty (\"\") to send people's calls to the API server." -}}
+{{- else if or (not $utsParts.ok) (ne (toString $utsParts.scheme) "https") $utsParts.userinfo $utsParts.query $utsParts.fragment -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.url must be an https:// address with no user, query or fragment, not %q: people's tokens travel over it." $uts.url) -}}
+{{- end -}}
+{{- if not $userToken -}}
+{{- $errs = append $errs "auth.userTokenServer needs auth.kubernetesCredentials=user-token: only calls made with a person's own token go there." -}}
+{{- end -}}
+{{- if and $releaseTag (semverCompare "<1.24.2-0" $version) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer requires Radar 1.24.2 or later, but image.tag pins Radar %s, which would send people's calls to the API server instead. Unset image.tag to use the chart's version, or pin a later release." $version) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not $uts.set) (or $uts.anyCA $uts.keySet $uts.nameSet) -}}
+{{- $errs = append $errs "auth.userTokenServer.caBundle, caBundleExistingConfigMap, caBundleExistingSecret, caBundleExistingKey and tlsServerName need auth.userTokenServer.url." -}}
+{{- end -}}
+{{- /* One CA source, so none is mounted while another is silently ignored. */ -}}
+{{- if gt (len (without (list $uts.caSet $uts.configMapSet $uts.secretSet) false)) 1 -}}
+{{- $errs = append $errs "auth.userTokenServer: set only one of caBundle, caBundleExistingConfigMap and caBundleExistingSecret." -}}
+{{- end -}}
+{{- if and $uts.keySet (not (or $uts.configMapSet $uts.secretSet)) -}}
+{{- $errs = append $errs "auth.userTokenServer.caBundleExistingKey names the key in caBundleExistingConfigMap or caBundleExistingSecret. Set one of those, or remove it." -}}
+{{- end -}}
+{{- range $field := list "configMap" "secret" -}}
+{{- $given := get $uts (printf "%sSet" $field) -}}
+{{- $nm := get $uts $field -}}
+{{- if and $given (or (gt (len $nm) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $nm))) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.caBundleExisting%s must be the name of a %s in Radar's namespace, not %q." (ternary "ConfigMap" "Secret" (eq $field "configMap")) (ternary "ConfigMap" "Secret" (eq $field "configMap")) $nm) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $uts.keySet (or (gt (len $uts.key) 253) (not (regexMatch "^[-._a-zA-Z0-9]+$" $uts.key))) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.caBundleExistingKey must be a key name (letters, digits, -, _ and .), not %q." $uts.key) -}}
+{{- end -}}
+{{- if and $uts.caSet (not (contains "-----BEGIN CERTIFICATE-----" $uts.caBundle)) -}}
+{{- $errs = append $errs "auth.userTokenServer.caBundle holds no PEM certificate (-----BEGIN CERTIFICATE-----). Paste the CA that signed the proxy's certificate, or leave it empty to trust the system roots." -}}
+{{- end -}}
+{{- if and $uts.nameSet (or (eq $uts.tlsServerName "") (regexMatch "[\\s/:]" $uts.tlsServerName)) -}}
+{{- $errs = append $errs (printf "auth.userTokenServer.tlsServerName must be a host name, not %q." $uts.tlsServerName) -}}
+{{- end -}}
 
 {{- /* Secret access. rbac.traffic is not refused: under none and manual the
        ClusterRole drops its Secret rule and keeps nothing else from it. */ -}}
@@ -507,15 +569,17 @@ error. Radar checks its own addresses fully at startup.
 {{- $coversVM := and (or (has "operator.victoriametrics.com" $groups) $anyGroup) (or $anyResource (has "vmagents" $resources) (has "vmclusters" $resources) (has "vmsingles" $resources)) -}}
 {{- $coversBGP := and (or (has "metallb.io" $groups) $anyGroup) (or $anyResource (has "bgppeers" $resources)) -}}
 {{- $coversKagent := and (or (has "api.kagent.dev" $groups) $anyGroup) (or $anyResource (has "remotemcpservers" $resources) (has "modelconfigs" $resources) (has "harnesses" $resources) (has "sandboxtemplates" $resources)) -}}
+{{- $coversAgentgateway := and (or (has "agentgateway.dev" $groups) $anyGroup) (or $anyResource (has "agentgatewaybackends" $resources) (has "agentgatewaypolicies" $resources) (has "agentgatewayparameters" $resources)) -}}
 {{- $coversGenerators := and (or (has "generators.external-secrets.io" $groups) $anyGroup) (or $anyResource (has "fakes" $resources) (has "generatorstates" $resources) (has "clustergenerators" $resources) (has "webhooks" $resources)) -}}
 {{- $coversLoggingOutputs := and (or (has "logging.banzaicloud.io" $groups) $anyGroup) (or $anyResource (has "outputs" $resources) (has "clusteroutputs" $resources) (has "syslogngoutputs" $resources) (has "syslogngclusteroutputs" $resources)) -}}
 {{- $coversClickHouse := and (or (has "clickhouse.altinity.com" $groups) $anyGroup) (or $anyResource (has "clickhouseinstallations" $resources) (has "clickhouseinstallationtemplates" $resources) (has "clickhouseoperatorconfigurations" $resources)) -}}
-{{- if or $coversSecrets $coversVM $coversBGP $coversKagent $coversGenerators $coversLoggingOutputs $coversClickHouse -}}
-{{- $errs = append $errs (printf "rbac.additionalRules entry %d covers Secrets or objects that can hold credentials inline, which conflicts with rbac.secretAccess=none. Remove the rule, or narrow it so it covers none of core Secrets, VictoriaMetrics VMAgent/VMCluster/VMSingle, MetalLB BGPPeers, kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates, External Secrets Fakes/GeneratorStates/ClusterGenerators/Webhooks, Logging operator outputs or ClickHouse installations/templates/operator configurations. To grant Radar Secret access yourself, use rbac.secretAccess=manual." (add1 $ruleIndex)) -}}
+{{- $coversSveltos := or (and (or (has "config.projectsveltos.io" $groups) $anyGroup) (or $anyResource (has "clusterreports" $resources))) (and (or (has "lib.projectsveltos.io" $groups) $anyGroup) (or $anyResource (has "configurationbundles" $resources) (has "healthcheckreports" $resources) (has "eventreports" $resources))) -}}
+{{- if or $coversSecrets $coversVM $coversBGP $coversKagent $coversAgentgateway $coversGenerators $coversLoggingOutputs $coversClickHouse $coversSveltos -}}
+{{- $errs = append $errs (printf "rbac.additionalRules entry %d covers Secrets or objects that can hold credentials inline, which conflicts with rbac.secretAccess=none. Remove the rule, or narrow it so it covers none of core Secrets, VictoriaMetrics VMAgent/VMCluster/VMSingle, MetalLB BGPPeers, kagent RemoteMCPServers/ModelConfigs/Harnesses/SandboxTemplates, agentgateway AgentgatewayBackends/AgentgatewayPolicies/AgentgatewayParameters, External Secrets Fakes/GeneratorStates/ClusterGenerators/Webhooks, Logging operator outputs, ClickHouse installations/templates/operator configurations or Sveltos ClusterReports/ConfigurationBundles/HealthCheckReports/EventReports. To grant Radar Secret access yourself, use rbac.secretAccess=manual." (add1 $ruleIndex)) -}}
 {{- end -}}
 {{- end -}}
 {{- range (ternary $v.rbac.additionalCrdGroups list (and $rbacRenders (kindIs "slice" $v.rbac.additionalCrdGroups))) -}}
-{{- if has (toString .) (list "*" "" "operator.victoriametrics.com" "metallb.io" "api.kagent.dev" "generators.external-secrets.io" "logging.banzaicloud.io" "clickhouse.altinity.com") -}}
+{{- if has (toString .) (list "*" "" "operator.victoriametrics.com" "metallb.io" "api.kagent.dev" "agentgateway.dev" "generators.external-secrets.io" "logging.banzaicloud.io" "clickhouse.altinity.com" "config.projectsveltos.io" "lib.projectsveltos.io") -}}
 {{- $errs = append $errs (printf "rbac.additionalCrdGroups lists %q, which conflicts with rbac.secretAccess=none: that group includes Secrets or objects that can hold credentials inline. Remove it from rbac.additionalCrdGroups." (toString .)) -}}
 {{- end -}}
 {{- end -}}
@@ -589,6 +653,9 @@ error. Radar checks its own addresses fully at startup.
 {{- $guarded := dict -}}
 {{- $remoteKubeconfig := dig "kubeconfigSecret" dict (ternary $v.remoteCluster dict (kindIs "map" $v.remoteCluster)) | default dict -}}
 {{- if dig "name" "" $remoteKubeconfig -}}
+{{- if not $v.cloud.enabled -}}
+{{- $errs = append $errs "remoteCluster.kubeconfigSecret requires cloud.enabled=true" -}}
+{{- end -}}
 {{- $_ := set $guarded "kubeconfig" (list "remoteCluster.kubeconfigSecret" "--kubeconfig") -}}
 {{- $_ := set $guarded "kubeconfig-dir" (list "remoteCluster.kubeconfigSecret" "the only kubeconfig") -}}
 {{- $_ := set $guarded "remote-cluster" (list "remoteCluster.kubeconfigSecret" "--remote-cluster") -}}
@@ -630,6 +697,9 @@ error. Radar checks its own addresses fully at startup.
 {{- $credNote = " If that is user-token, the chart also stops granting the port-forward rbac.portForward gives, which Radar uses to reach Hubble and Goldmane when it can't connect to them directly." -}}
 {{- end -}}
 {{- $_ := set $guarded "auth-k8s-credentials" (list "auth.kubernetesCredentials" "Radar's credential mode and the RBAC that goes with it" "move" $credNote) -}}
+{{- $_ := set $guarded "auth-k8s-user-token-server" (list "auth.userTokenServer.url" "where Radar sends people's tokens" "move") -}}
+{{- $_ := set $guarded "auth-k8s-user-token-ca-file" (list "auth.userTokenServer.caBundle" "the CA Radar trusts for auth.userTokenServer.url" "Remove it. If Radar reads it now, set auth.userTokenServer.caBundleExistingConfigMap or caBundleExistingSecret to where that file comes from, or caBundle to the certificates in it, in the same upgrade.") -}}
+{{- $_ := set $guarded "auth-k8s-user-token-tls-server-name" (list "auth.userTokenServer.tlsServerName" "the name Radar checks the certificate of auth.userTokenServer.url against" "move") -}}
 {{- /* Radar sends its connection credential to whichever address it reads,
        and connects even without cloud.enabled, which the chart's sign-in and
        RBAC follow. Radar ignores the other mode's address and key file: with
@@ -710,6 +780,8 @@ error. Radar checks its own addresses fully at startup.
 {{- end -}}
 {{- $errs = append $errs (printf "extraArgs %s conflicts with auth.mode, which sets how people sign in%s. Set auth.mode to the mode Radar should use and remove the flag in the same upgrade: if Radar reads the flag now, removing it alone changes how people sign in.%s" $flag (ternary ", and the chart's RBAC follows it" "" $rbacRenders) $note) -}}
 {{- end -}}
+{{- else if and (eq $name "remote-cluster") (not $v.cloud.enabled) (not (regexMatch "=(0|f|F|false|False|FALSE)$" $arg)) -}}
+{{- $errs = append $errs (printf "extraArgs %s requires cloud.enabled=true" $flag) -}}
 {{- else if and $name (hasKey $guarded $name) -}}
 {{- $entry := get $guarded $name -}}
 {{- /* Name the flag as written, without its value: that can be a
@@ -746,11 +818,23 @@ error. Radar checks its own addresses fully at startup.
 {{- if include "radar.userTokenMode" . | eq "true" -}}
 {{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_CREDENTIALS" -}}
 {{- end -}}
+{{- if $uts.set -}}
+{{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_USER_TOKEN_SERVER" -}}
+{{- if $uts.anyCA -}}
+{{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_USER_TOKEN_CA_FILE" -}}
+{{- end -}}
+{{- if $uts.nameSet -}}
+{{- $chartEnv = append $chartEnv "RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME" -}}
+{{- end -}}
+{{- end -}}
 {{- if and $tokenMode (kindIs "bool" $v.cloud.insecureSkipVerify) $v.cloud.insecureSkipVerify -}}
 {{- $chartFlags = append $chartFlags "cloud-insecure-skip-verify" -}}
 {{- end -}}
 {{- $envFlag := dict
       "RADAR_AUTH_K8S_CREDENTIALS" "auth-k8s-credentials"
+      "RADAR_AUTH_K8S_USER_TOKEN_SERVER" "auth-k8s-user-token-server"
+      "RADAR_AUTH_K8S_USER_TOKEN_CA_FILE" "auth-k8s-user-token-ca-file"
+      "RADAR_AUTH_K8S_USER_TOKEN_TLS_SERVER_NAME" "auth-k8s-user-token-tls-server-name"
       "RADAR_CLOUD_URL" "cloud-url"
       "RADAR_CLOUD_HUB_URL" "cloud-hub-url"
       "RADAR_CLOUD_TOKEN" "cloud-token"
@@ -807,8 +891,12 @@ error. Radar checks its own addresses fully at startup.
 {{- if $hub.userinfo -}}
 {{- $errs = append $errs "cloud.hubURL must not include credentials" -}}
 {{- end -}}
-{{- if not (has $hub.path (list "" "/")) -}}
-{{- $errs = append $errs "cloud.hubURL must not include a path: use the Hub's address only, like https://hub.example.com" -}}
+{{- /* A Hub can be served under a path, such as https://example.com/hub. */ -}}
+{{- $hubPath := regexReplaceAll "/+$" $hub.path "" -}}
+{{- if or (not (regexMatch "^(/[A-Za-z0-9._~-]+)*$" $hubPath)) (regexMatch "(^|/)\\.{1,2}(/|$)" $hubPath) -}}
+{{- $errs = append $errs "cloud.hubURL has a path Radar can't use: each part may contain only letters, digits, \".\", \"_\", \"~\" and \"-\"" -}}
+{{- else if hasSuffix "/api" $hubPath -}}
+{{- $errs = append $errs "cloud.hubURL must not end in /api: use the Hub's address, like https://hub.example.com" -}}
 {{- end -}}
 {{- if or $hub.query $hub.fragment -}}
 {{- $errs = append $errs "cloud.hubURL must not include a query string or fragment" -}}

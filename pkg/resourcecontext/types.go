@@ -274,7 +274,7 @@ type ManagerContext struct {
 type ManagerClaimContext struct {
 	Manager ContextRef `json:"manager"`
 	// Check: "recorded", "omitted" (its list was read and doesn't name the
-	// resource), "unreadable", "remote", "missing", "not-recording" (a native
+	// resource), "unreadable", "remote", "missing", "not-recording" (a Sveltos profile or native
 	// Helm release), "unresolved" (no namespace), "withheld" (the caller may
 	// not read the manager) or "unchecked" (Radar couldn't establish what its list says).
 	Check string `json:"check"`
@@ -291,7 +291,7 @@ type ManagerClaimContext struct {
 type ManagedByRef struct {
 	Kind      string `json:"kind"` // "Application" | "Kustomization" | "HelmRelease" | "Deployment" | "DaemonSet" | "StatefulSet" | "Rollout" | …
 	Group     string `json:"group,omitempty"`
-	Source    string `json:"source"` // "argocd" | "flux" | "helm" | "native"
+	Source    string `json:"source"` // "argocd" | "flux" | "helm" | "sveltos" | "native"
 	Name      string `json:"name"`
 	Namespace string `json:"namespace,omitempty"`
 }
@@ -867,7 +867,8 @@ type JobSummary struct {
 	Failed                   int32                     `json:"failed,omitempty"`
 	Completions              int32                     `json:"completions,omitempty"`
 	Parallelism              int32                     `json:"parallelism,omitempty"`
-	BackoffLimit             int32                     `json:"backoffLimit,omitempty"`
+	BackoffLimit             *int32                    `json:"backoffLimit,omitempty"` // absent when only the per-index limit applies
+	BackoffLimitPerIndex     *int32                    `json:"backoffLimitPerIndex,omitempty"`
 	Suspended                bool                      `json:"suspended,omitempty"`
 	ContainerCompletionSplit *ContainerCompletionSplit `json:"containerCompletionSplit,omitempty"`
 }

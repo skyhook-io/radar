@@ -1,4 +1,5 @@
 import { builtinGroupForKind } from './api-resources'
+import { isGpuResourceKey } from './extended-resources'
 import type { ResourceRef } from '../types/core'
 import { groupQualifiesLaneId, laneId, laneResourceKey, parseLaneId } from './navigation'
 import { rolloutActivityLevel, type WorkloadRolloutActivity } from './workload-rollout'
@@ -31,9 +32,29 @@ export interface AppWorkload {
   reason?: string;
   rollout?: WorkloadRolloutActivity;
   batch?: AppBatchSummary;
+  /** Accelerator / GPU requests per exact Kubernetes resource key (omitted when none are reported or evidence is unavailable). */
+  accelerators?: AppAcceleratorRequest[];
   /** When the newest retained ReplicaSet or ControllerRevision was created; a rollback doesn't move it. */
   latestRevisionAt?: string;
   creationTimestamp?: string;
+}
+
+export interface AppAcceleratorRequest {
+  /** Exact recognized Kubernetes extended-resource key (e.g. nvidia.com/gpu, nvidia.com/mig-1g.5gb). */
+  resourceKey: string;
+  /** Authoritative sum across owner-verified non-terminal Pods; omitted when Pod requests were not observed or were withheld. */
+  requested?: number;
+  /** Positive, uniform per-Pod accelerator request from the workload's current template; omitted when heterogeneous or unavailable. */
+  templatePerPod?: number;
+}
+
+export interface AppAcceleratorSummary {
+  resourceKey: string;
+  /** Sum of observed requested counts across workloads carrying this exact key; undefined when none had Pod visibility. */
+  requested?: number;
+  /** True when at least one workload carrying this key lacked Pod visibility, making `requested` a lower bound. */
+  lowerBound: boolean;
+  isGpu: boolean;
 }
 
 export interface AppRolloutSummary {
@@ -1311,7 +1332,7 @@ export function batchActivityForApp(app: AppRow): AppBatchActivity[] {
     );
 }
 
-export function batchSignalForApp(app: AppRow): BatchSignal | null {
+export function batchSignalForApp(app: Pick<AppRow, "workloads">): BatchSignal | null {
   let best: BatchSignal | null = null;
   for (const workload of app.workloads || []) {
     const signal = batchSignalForWorkload(workload);
@@ -1338,19 +1359,20 @@ function batchSignalForWorkload(workload: AppWorkload): BatchSignal | null {
       workload,
     };
   }
-  if (batch.suspended) {
+  if ((batch.activeRuns ?? 0) > 0) {
+    const active = `${batch.activeRuns} active run${batch.activeRuns === 1 ? "" : "s"}`;
     return {
       tone: "sky",
-      label: "schedule suspended",
-      detail: `${name} will not create new runs until resumed.`,
+      label: active,
+      detail: `${name} currently has ${active}.`,
       workload,
     };
   }
-  if ((batch.activeRuns ?? 0) > 0) {
+  if (batch.suspended) {
     return {
       tone: "sky",
-      label: `${batch.activeRuns} running`,
-      detail: `${name} currently has ${batch.activeRuns} active run${batch.activeRuns === 1 ? "" : "s"}.`,
+      label: workload.kind === "ScaledJob" ? "scaling paused" : "schedule suspended",
+      detail: `${name} will not create new runs until resumed.`,
       workload,
     };
   }
@@ -1416,6 +1438,19 @@ export function batchRuntimeForApp(app: AppRow): AppBatchRuntime {
         : `${blocked.length} batch workloads are scheduling blocked.`;
     return { label: "Scheduling blocked", health: "degraded", detail };
   }
+  if (
+    activity.length > 0 &&
+    activity.every((item) => item.workload.batch?.suspended)
+  ) {
+    const paused = activity.every((item) => item.workload.kind === "ScaledJob");
+    return {
+      label: paused ? "Paused" : "Suspended",
+      health: "neutral",
+      detail: paused
+        ? "KEDA starts no new Jobs while paused."
+        : "All batch launchers are suspended.",
+    };
+  }
   const latest = [...activity].sort(
     (a, b) => batchActivityTimestamp(b) - batchActivityTimestamp(a),
   )[0];
@@ -1426,16 +1461,6 @@ export function batchRuntimeForApp(app: AppRow): AppBatchRuntime {
       detail: latest.latestRunName
         ? `Latest retained run: ${latest.latestRunName}`
         : "The latest retained run succeeded.",
-    };
-  }
-  if (
-    activity.length > 0 &&
-    activity.every((item) => item.workload.batch?.suspended)
-  ) {
-    return {
-      label: "Suspended",
-      health: "neutral",
-      detail: "All batch launchers are suspended.",
     };
   }
   if (activity.some((item) => item.retainedRuns > 0)) {
@@ -1635,7 +1660,7 @@ function batchActivityForWorkload(
       workload,
       tone: "sky",
       rank: 30,
-      label: "Schedule suspended",
+      label: workload.kind === "ScaledJob" ? "Scaling paused" : "Schedule suspended",
       detail: `${name} will not create new runs until resumed.`,
       latestRunName: batch.latestRunName,
       latestRunPhase: latestPhase,
@@ -1670,13 +1695,14 @@ function batchActivityForWorkload(
 }
 
 function batchSignalRank(signal: BatchSignal): number {
+  const batch = signal.workload.batch;
   switch (signal.tone) {
     case "rose":
-      return 5;
+      return 6;
     case "amber":
-      return 4;
+      return 5;
     case "sky":
-      return 3;
+      return batch?.activeRuns || batch?.latestRunPhase === "Active" ? 4 : 3;
     case "emerald":
       return 2;
     default:
@@ -1865,4 +1891,99 @@ export function searchTextForEntry(e: AppEntry): string {
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
+}
+
+/** Short unit-honest label for a Kubernetes accelerator resource key, aligned
+ *  with Radar's GPUs workspace unit vocabulary. Never claims exclusive physical
+ *  GPUs when sharing is unproven, and keeps distinct units apart. */
+export function shortAcceleratorResourceLabel(resourceKey: string, plural: boolean): string {
+  if (resourceKey === "nvidia.com/gpu") return "nvidia.com/gpu";
+  if (resourceKey === "nvidia.com/gpu.shared") return plural ? "shared GPUs" : "shared GPU";
+  if (resourceKey === "nvidia.com/vgpu") return plural ? "vGPUs" : "vGPU";
+  if (resourceKey.startsWith("nvidia.com/mig-")) {
+    const profile = resourceKey.slice("nvidia.com/mig-".length);
+    return `MIG ${profile}`;
+  }
+  if (resourceKey === "amd.com/gpu") return "amd.com/gpu";
+  if (resourceKey === "amd.com/gpu.shared") return plural ? "shared AMD GPUs" : "shared AMD GPU";
+  if (resourceKey === "aws.amazon.com/neuroncore") return plural ? "NeuronCores" : "NeuronCore";
+  if (resourceKey === "aws.amazon.com/neurondevice" || resourceKey === "aws.amazon.com/neuron") {
+    return plural ? "Neuron devices" : "Neuron device";
+  }
+  if (resourceKey === "google.com/tpu" || resourceKey.startsWith("google.com/tpu-")) {
+    return plural ? "TPU chips" : "TPU chip";
+  }
+  if (resourceKey.startsWith("habana.ai/")) return plural ? "Gaudi cards" : "Gaudi card";
+  return resourceKey;
+}
+
+/** Formats one workload or application accelerator request concisely and honestly. */
+export function formatAppAcceleratorLabel(entry: {
+  resourceKey: string;
+  requested?: number;
+  templatePerPod?: number;
+  lowerBound?: boolean;
+}): string {
+  const { resourceKey, requested, templatePerPod, lowerBound } = entry;
+  const perPodVal = templatePerPod !== undefined && templatePerPod > 0 ? templatePerPod : undefined;
+
+  if (requested !== undefined && requested > 0) {
+    const prefix = lowerBound ? "≥" : "";
+    const unit = shortAcceleratorResourceLabel(resourceKey, requested !== 1);
+    return `${prefix}${requested.toLocaleString()} ${unit} requested`;
+  }
+  if (requested === 0 && lowerBound) {
+    const unit = shortAcceleratorResourceLabel(resourceKey, true);
+    return `≥0 ${unit} requested`;
+  }
+  if (requested === 0 && !lowerBound) {
+    const unit = shortAcceleratorResourceLabel(resourceKey, perPodVal !== 1);
+    if (perPodVal !== undefined) {
+      return `0 requested · ${perPodVal.toLocaleString()} × ${unit}/pod`;
+    }
+    return `0 ${unit} requested`;
+  }
+  const unit = shortAcceleratorResourceLabel(resourceKey, perPodVal !== 1);
+  if (perPodVal !== undefined) {
+    return `${perPodVal.toLocaleString()} × ${unit}/pod (template)`;
+  }
+  return `${unit} declared`;
+}
+
+/** Aggregates accelerator requests across an app's workloads, strictly per
+ *  exact Kubernetes resource key (never summing distinct GPU/MIG/accelerator keys). */
+export function summarizeAppAccelerators(workloads: readonly AppWorkload[]): AppAcceleratorSummary[] {
+  const byKey = new Map<
+    string,
+    { requestedSum: number; observedCount: number; unobservedCount: number }
+  >();
+  for (const w of workloads) {
+    for (const acc of w.accelerators ?? []) {
+      if (!acc.resourceKey) continue;
+      let bucket = byKey.get(acc.resourceKey);
+      if (!bucket) {
+        bucket = { requestedSum: 0, observedCount: 0, unobservedCount: 0 };
+        byKey.set(acc.resourceKey, bucket);
+      }
+      if (typeof acc.requested === "number") {
+        bucket.requestedSum += acc.requested;
+        bucket.observedCount++;
+      } else {
+        bucket.unobservedCount++;
+      }
+    }
+  }
+  if (byKey.size === 0) return [];
+
+  return [...byKey.entries()]
+    .map(([resourceKey, b]): AppAcceleratorSummary => ({
+      resourceKey,
+      requested: b.observedCount > 0 ? b.requestedSum : undefined,
+      lowerBound: b.unobservedCount > 0 && b.observedCount > 0,
+      isGpu: isGpuResourceKey(resourceKey),
+    }))
+    .sort((a, b) => {
+      if (a.isGpu !== b.isGpu) return a.isGpu ? -1 : 1;
+      return a.resourceKey.localeCompare(b.resourceKey);
+    });
 }

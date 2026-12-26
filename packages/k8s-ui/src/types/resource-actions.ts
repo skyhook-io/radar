@@ -11,6 +11,8 @@ export type KnownResourceActionID =
   | 'apps/Deployment/resume'
   | 'batch/CronJob/suspend'
   | 'batch/CronJob/resume'
+  | 'batch/Job/suspend'
+  | 'batch/Job/resume'
   | 'apps/Deployment/restart'
   | 'apps/StatefulSet/restart'
   | 'apps/DaemonSet/restart'
@@ -19,9 +21,19 @@ export type KnownResourceActionID =
   | 'apps/StatefulSet/rollback'
   | 'apps/DaemonSet/rollback'
   | 'batch/CronJob/trigger'
+  | 'cert-manager.io/Certificate/renew'
   | 'core/Pod/evict'
+  | 'keda.sh/ScaledObject/pause'
+  | 'keda.sh/ScaledObject/resume'
+  | 'keda.sh/ScaledJob/pause'
+  | 'keda.sh/ScaledJob/resume'
   | 'kueue.x-k8s.io/Workload/stop'
   | 'kueue.x-k8s.io/Workload/resume'
+  | 'external-secrets.io/ExternalSecret/sync'
+  | 'external-secrets.io/PushSecret/sync'
+  | 'core/Node/cordon'
+  | 'core/Node/uncordon'
+  | 'core/Node/drain'
 
 export type ResourceActionID = KnownResourceActionID | (string & {})
 
@@ -33,7 +45,12 @@ export type ResourceActionVerb =
   | 'restart'
   | 'rollback'
   | 'trigger'
+  | 'renew'
   | 'evict'
+  | 'sync'
+  | 'cordon'
+  | 'uncordon'
+  | 'drain'
 
 export type ResourceActionStage = 'access' | 'preview' | 'execute'
 

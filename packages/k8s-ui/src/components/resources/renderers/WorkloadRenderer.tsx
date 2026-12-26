@@ -20,7 +20,7 @@ import {
   rbacResourceBadgeClass,
   rbacApiGroupBadgeClass,
 } from '../../../utils/rbac-badges'
-import { getWorkloadRolloutActivity } from '../../../utils/workload-rollout'
+import { getWorkloadRolloutActivity, partitionReach } from '../../../utils/workload-rollout'
 import { useProgressiveRefresh } from '../../../hooks/useProgressiveRefresh'
 import { WorkloadRolloutNotice } from '../../workload/WorkloadRolloutNotice'
 import { ReviewedActionDialog, useReviewedActionSession } from '../../shared/ReviewedActionDialog'
@@ -124,7 +124,7 @@ function getWorkloadProblems(status: any, spec: any, kind: string, rolloutExplai
 }
 
 function compactHPASummary(diagnosis: HPADiagnosis): string {
-  if (diagnosis.state === 'limited_max') {
+  if (diagnosis.state === 'limited_max' && !diagnosis.reasons?.some((r) => r.id === 'scale_down_stabilized')) {
     return `Wants more; capped at maxReplicas=${diagnosis.bounds.max}`
   }
   if (diagnosis.state === 'pinned') {
@@ -151,6 +151,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
 
   const isDaemonSet = kind === 'daemonsets'
   const isStatefulSet = kind === 'statefulsets'
+  const updatePartition = (spec.updateStrategy?.type ?? 'RollingUpdate') === 'RollingUpdate' ? (spec.updateStrategy?.rollingUpdate?.partition ?? 0) : 0
   const isScalableKind = kind === 'deployments' || kind === 'statefulsets'
   const isScaleBlocked = !!scaleBlockedBy?.length
   const scaleActionId = deriveResourceActionId({ kind, apiVersion: data?.apiVersion, verb: 'scale' })
@@ -464,6 +465,18 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
                 spec.serviceName ? <ResourceLink name={spec.serviceName} kind="services" namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} /> : undefined
               } />
               <Property label="Pod Management" value={spec.podManagementPolicy || 'OrderedReady'} />
+              {updatePartition > 0 && (
+                <Property label="Update Partition" value={updatePartition >= (spec.replicas ?? 1)
+                  ? `${updatePartition}: no pods are updated`
+                  : `${updatePartition}: ${partitionReach(updatePartition, spec.ordinals?.start)}`} />
+              )}
+              {spec.ordinals?.start > 0 && <Property label="First Pod Number" value={spec.ordinals.start} />}
+              {spec.volumeClaimTemplates?.length > 0 && (
+                <>
+                  <Property label="PVC Policy on Scale-down" value={spec.persistentVolumeClaimRetentionPolicy?.whenScaled === 'Delete' ? 'Delete template claims of removed pods' : 'Retain'} />
+                  <Property label="PVC Policy on Delete" value={spec.persistentVolumeClaimRetentionPolicy?.whenDeleted === 'Delete' ? 'Delete template claims' : 'Retain'} />
+                </>
+              )}
             </>
           )}
         </PropertyList>

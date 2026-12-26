@@ -37,7 +37,9 @@ import {
 } from "./PrometheusCharts";
 import { RestartEventLane, buildSparseRestartAnnotations } from "./RestartChart";
 import { Tooltip } from "../ui/Tooltip";
-import { WorkloadMetricsSection } from "./WorkloadMetricsSection";
+import { HistoryNotice, WorkloadMetricsSection } from "./WorkloadMetricsSection";
+import { GPUHistoryLatest, GPUHistoryPlot, useGPUHistory, type GPUHistoryPanel } from "./GPUHistoryCharts";
+import { previousPodsSharingNote } from "./gpuHistorySeries";
 import { RightsizingStrip } from "./RightsizingStrip";
 import { leastCertainScope, NAME_MATCHED_CLUSTER_NOTE, NAME_MATCHED_SUMMARY } from "./nameMatchedScope";
 import { MetricsNotConnected, OpenObserveUnavailable } from "./MetricsNotConnected";
@@ -126,6 +128,8 @@ export function PrometheusChartsGrid({
     return list.length > 0 ? list : undefined;
   }, [kind, restartsQuery.data]);
 
+  const gpu = useGPUHistory({ kind, namespace, name, resource, range: timeRange, enabled: isConnected, previousPods: isWorkload, explainUnread: kind === "Node" });
+
   if (!isSupported) return null;
 
   const rangeControl = <select
@@ -208,6 +212,9 @@ export function PrometheusChartsGrid({
     if (tx) primaryCats.push({ def: tx });
   }
   const disk = hasDisk ? findCategory("filesystem") : undefined;
+  const gpuPanels = gpu.panels.map((panel) => (
+    <GPUHistoryChartPanel key={`gpu-${panel.metric}`} panel={panel} data={gpu.data} scopeWithheld={gpu.scopeWithheld} loading={gpu.loading} error={gpu.error} />
+  ));
   const chartPanels = disk ? [...primaryCats, { def: disk }] : primaryCats;
   const renderPanel = ({ def, refLines }: { def: CategoryDef; refLines?: ReferenceLine[] }) => (
     <MetricsPanel
@@ -231,6 +238,13 @@ export function PrometheusChartsGrid({
           controls={rangeControl} workloadTotals={workloadTotals}
           cpuReferenceLines={cpuRefLines} memoryReferenceLines={memRefLines}
           nameMatchedCharts={{ cpu: cpu && renderPanel({ def: cpu }), memory: mem && renderPanel({ def: mem }) }}
+          gpuCharts={gpuPanels.length > 0 && <section aria-label="GPU over time">
+            <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h3 className="text-sm font-semibold text-theme-text-primary">GPU</h3>
+              {!gpu.loading && !gpu.error && !gpu.scopeWithheld && <HistoryNotice scope={gpu.data?.history} note={previousPodsSharingNote(gpu.data)} />}
+            </div>
+            <div className="metrics-chart-grid">{gpuPanels}</div>
+          </section>}
           restartLane={showRestartLane && <div className="mb-3"><RestartEventLane kind={kind} namespace={namespace} name={name} range={timeRange} metricsQuery={restartsQuery} /></div>} />
       )}
 
@@ -254,7 +268,9 @@ export function PrometheusChartsGrid({
           <p className="mt-2 max-w-2xl text-sm leading-relaxed">These charts match current Pod names, independently of the identity-checked charts above. {nameMatchedNote ?? "Matching names in a shared backend may include another cluster."}</p>
         </Disclosure>}
         <div className="metrics-chart-grid">
-          {chartPanels.filter(({ def }) => !isWorkload || (def.key !== "cpu" && def.key !== "memory")).map(renderPanel)}
+          {isWorkload
+            ? chartPanels.filter(({ def }) => def.key !== "cpu" && def.key !== "memory").map(renderPanel)
+            : [...chartPanels.slice(0, 2).map(renderPanel), ...gpuPanels, ...chartPanels.slice(2).map(renderPanel)]}
         </div>
       </div>
 
@@ -400,6 +416,31 @@ function MetricsPanel({
   );
 }
 
+function GPUHistoryChartPanel({ panel, data, scopeWithheld, loading, error }: {
+  panel: GPUHistoryPanel;
+  data: ReturnType<typeof useGPUHistory>["data"];
+  scopeWithheld: ReturnType<typeof useGPUHistory>["scopeWithheld"];
+  loading: boolean;
+  error: Error | null;
+}) {
+  const { chart } = panel;
+  return (
+    <section className="metrics-chart rounded-lg border border-theme-border bg-theme-surface/30 p-3 flex flex-col min-w-0">
+      <header className="flex flex-wrap items-center justify-between mb-2 gap-3">
+        <h3 className="text-xs font-medium text-theme-text-secondary">
+          <span className="uppercase tracking-wide">{panel.label}</span>
+          {!loading && chart?.measure && <span className="text-theme-text-tertiary"> · {chart.measure}</span>}
+        </h3>
+        {!loading && !error && <GPUHistoryLatest chart={chart} />}
+      </header>
+      {loading ? <PanelLoading />
+        : scopeWithheld ? <ClusterScopeNote scope={scopeWithheld} />
+        : error ? <PanelError title="Could not read GPU history" message={error.message} />
+        : chart && data && <GPUHistoryPlot panel={panel} chart={chart} data={data} layout="dashboard" />}
+    </section>
+  );
+}
+
 function SaturationChip({
   ratio,
   against,
@@ -433,13 +474,13 @@ function PanelLoading() {
   );
 }
 
-function PanelError({ message }: { message: string }) {
+function PanelError({ title = "Query failed", message }: { title?: string; message: string }) {
   return (
     <div
       role="alert"
       className={`flex flex-1 flex-col items-center justify-center py-6 ${SEVERITY_TEXT.warning} text-xs px-3 text-center`}
     >
-      Query failed
+      {title}
       <Tooltip content={message} wrapperClassName="!block w-full">
         <span
           tabIndex={0}

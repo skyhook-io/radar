@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { getApiBase } from '../../api/config'
 import { renderToString } from 'react-dom/server'
@@ -43,9 +43,9 @@ const { PrometheusChartsGrid } = await import('./PrometheusChartsGrid')
 const { PARTIAL_DATA_NOTE } = await import('@skyhook-io/k8s-ui/components/charts')
 const resource = { spec: { template: { spec: { containers: [{ resources: { requests: { cpu: '100m' }, limits: { cpu: '200m' } } }] } } } }
 const render = (url = '/workloads/Deployment/demo/web?tab=metrics', embedded = false) => renderToString(
-  <MemoryRouter initialEntries={[url]}><NavCustomizationProvider value={embedded ? { embedded: true } : {}}>
+  <QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={[url]}><NavCustomizationProvider value={embedded ? { embedded: true } : {}}>
     <PrometheusChartsGrid kind="Deployment" namespace="demo" name="web" resource={resource} />
-  </NavCustomizationProvider></MemoryRouter>,
+  </NavCustomizationProvider></MemoryRouter></QueryClientProvider>,
 )
 
 beforeEach(() => {
@@ -230,6 +230,11 @@ describe('Expanded metrics recovery and scope', () => {
 })
 
 describe('Mapped workload Metrics tab', () => {
+  // WorkloadView pulls in most of the app; load it once outside the per-test timeout.
+  beforeAll(async () => {
+    await import('../workload/WorkloadView')
+  }, 30_000)
+
   async function renderMapped(denied = false) {
     const { MetricsTabContent } = await import('../workload/WorkloadView')
     const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } })

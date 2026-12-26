@@ -43,7 +43,13 @@ func previewFactsScope(def resourceactions.ActionDefinition) facts.Scope {
 		pkgactions.ActionStatefulSetSetImages,
 		pkgactions.ActionDaemonSetSetImages,
 		pkgactions.ActionCronJobSuspend,
-		pkgactions.ActionCronJobResume:
+		pkgactions.ActionCronJobResume,
+		pkgactions.ActionJobSuspend,
+		pkgactions.ActionJobResume,
+		pkgactions.ActionScaledObjectPause,
+		pkgactions.ActionScaledObjectResume,
+		pkgactions.ActionScaledJobPause,
+		pkgactions.ActionScaledJobResume:
 		return facts.Scope{GitOps: true}
 	default:
 		return facts.Scope{}

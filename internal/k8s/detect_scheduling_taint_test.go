@@ -206,7 +206,7 @@ func TestDetectSchedulingProblems_BlockingTaintCause(t *testing.T) {
 			if p.Cause != want {
 				t.Errorf("Cause = %q, want %q", p.Cause, want)
 			}
-			if len(p.RequiredReads) != 1 || p.RequiredReads[0].Resource != "nodes" || p.Degraded == nil || p.Degraded.Cause != "" {
+			if len(p.RequiredReads) != 1 || p.RequiredReads[0].Resource != "nodes" || told(p) == nil || told(p).Cause != "" {
 				t.Errorf("RequiredReads = %+v, Degraded = %+v: a caller without node access must not see the Node's taint", p.RequiredReads, p.Degraded)
 			}
 			return

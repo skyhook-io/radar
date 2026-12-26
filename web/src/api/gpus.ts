@@ -3,7 +3,7 @@ import type { Certainty } from '@skyhook-io/k8s-ui'
 import type { GPUAdvisoryDevice, GPUAdvisoryResponse, GPUTelemetryResponse } from '@skyhook-io/k8s-ui/types/gpu-telemetry'
 import type { WorkspaceKindCoverage } from '../components/workspace/coverage'
 import { getApiBase } from './config'
-import { ApiError, fetchJSON, useCapabilities, useRadarFeature } from './client'
+import { ApiError, fetchJSON, useCapabilities, useRadarFeature, type PrometheusTimeRange } from './client'
 import { shouldRetryRadarQuery } from './radarFeatures'
 import { useIsFeatureDisabled } from '../context/NavCustomization'
 
@@ -37,6 +37,8 @@ export type DiscoverySource =
   | 'kueueWorkloads'
   | 'resourceSlices'
   | 'resourceClaims'
+
+export type GPUPresence = 'positive' | 'checked_empty' | 'unchecked'
 
 export type AttentionSeverity = 'critical' | 'warning'
 export type AttentionCategory = 'device' | 'workload'
@@ -97,6 +99,20 @@ export interface PendingResourceRequest {
   quantity: number
 }
 
+export interface GPUAttentionFault {
+  id: string
+  severity: AttentionSeverity
+  reason: string
+  title: string
+}
+
+export interface GPUAttentionAffectedPod {
+  namespace: string
+  name: string
+  message?: string
+  workload?: GPUAttentionTarget
+}
+
 export interface GPUAttentionItem {
   id: string
   severity: AttentionSeverity
@@ -113,11 +129,16 @@ export interface GPUAttentionItem {
   requestedByKey?: PendingResourceRequest[]
   waitingSince?: string
   issueTarget?: GPUAttentionTarget
+  /** A faulted Node's other accelerator faults; absent on an older Radar. */
+  moreFaults?: GPUAttentionFault[]
+  /** Readable Pods on a faulted Node with an unhealthy device; absent on an older Radar. */
+  affectedPods?: GPUAttentionAffectedPod[]
 }
 
 export interface GPUDeviceRow {
   id: string
   nodeName: string
+  nodeUid?: string
   poolName?: string
   sliceName?: string
   nodeAccessible: boolean
@@ -141,6 +162,7 @@ export interface GPUDeviceRow {
   pods: CountFact
   nodeReady?: boolean
   unschedulable?: boolean
+  nodePending?: { label: string; level: 'degraded' | 'unhealthy' }
   issues: GPUAttentionItem[]
 }
 
@@ -216,6 +238,7 @@ export interface GPUWorkloadsScopeSummary {
 export interface GPUWorkspaceSidebarResponse {
   context: string
   discovered: boolean
+  presence?: GPUPresence
 }
 
 export interface GPUWorkspaceResponse {
@@ -245,6 +268,14 @@ export interface GPUWorkspaceResponse {
   unresolvedDemand?: boolean
 }
 
+export interface GPUTelemetrySort {
+  key: 'compute' | 'memory'
+  dir: 'asc' | 'desc'
+}
+
+/** The sort Radar applied over every matching row; evaluatedAt is its fleet read's. */
+export type GPUAppliedSort = GPUTelemetrySort & { evaluatedAt: number }
+
 export interface GPUDevicesResponse {
   context: string
   generatedAt: string
@@ -261,6 +292,7 @@ export interface GPUDevicesResponse {
   nodeReadOnly?: boolean
   /** True when the caller can list DRA ResourceSlices but lacks get ResourceSlices. */
   sliceReadOnly?: boolean
+  sort?: GPUAppliedSort
 }
 
 export interface GPUWorkloadRequestEntry {
@@ -281,6 +313,12 @@ export interface GPUWorkloadRef {
   name: string
 }
 
+export interface GPUFractionalRequestEntry {
+  provider: 'kai' | 'hami'
+  label: string
+  pods: number
+}
+
 export interface GPUWorkloadRow {
   id: string
   ref: GPUWorkloadRef
@@ -290,6 +328,7 @@ export interface GPUWorkloadRow {
   unknownPods: number
   status: 'running' | 'pending' | 'degraded'
   requests: GPUWorkloadRequestEntry[]
+  fractionalRequests?: GPUFractionalRequestEntry[]
   nodes: string[]
   nodeCount: number
   issues: GPUAttentionItem[]
@@ -298,6 +337,7 @@ export interface GPUWorkloadRow {
   kueueWorkload?: string
   /** Absent from an older Radar. */
   kueueWorkloadUid?: string
+  kaiQueue?: string
 }
 
 export interface GPUWorkloadsResponse {
@@ -315,17 +355,26 @@ export interface GPUWorkloadsResponse {
   forcedNamespace?: string
   unresolvedDemand?: boolean
   coverage: Record<string, WorkspaceKindCoverage>
+  sort?: GPUAppliedSort
+}
+
+/**
+ * Shared gate for all curated GPU surfaces (workspace, DCGM telemetry, and
+ * future GPU advisory hooks): false when the embedding host disabled `'gpus'`.
+ */
+export function useGPUsFeatureEnabled(): boolean {
+  return !useIsFeatureDisabled('gpus')
 }
 
 export function useGPUSidebarDiscovery(options?: { enabled?: boolean }) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   return useQuery<GPUWorkspaceSidebarResponse>({
     queryKey: ['gpus', 'sidebar', base, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() => fetchJSON<GPUWorkspaceSidebarResponse>('/gpus/workspace?view=sidebar', signal, base)),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 60_000,
     refetchInterval: 60_000,
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
@@ -337,7 +386,7 @@ export function useGPUWorkspace(
   namespaces: string[] = [],
   options?: { enabled?: boolean },
 ) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const nsKey = [...namespaces].sort().join(',')
@@ -348,7 +397,7 @@ export function useGPUWorkspace(
         const qs = nsKey ? `?namespaces=${encodeURIComponent(nsKey)}` : ''
         return fetchJSON<GPUWorkspaceResponse>(`/gpus/workspace${qs}`, signal, base)
       }),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -357,11 +406,17 @@ export function useGPUWorkspace(
   })
 }
 
+// The sort is a list key's only object, and only a sorted list has one.
+function sameSort(queryKey: readonly unknown[], sort?: GPUTelemetrySort): boolean {
+  const prev = queryKey.find((part) => typeof part === 'object') as GPUTelemetrySort | undefined
+  return prev?.key === sort?.key && prev?.dir === sort?.dir
+}
+
 export function useGPUDevices(
-  params: { classId?: string; q?: string; limit?: number; offset?: number },
+  params: { classId?: string; q?: string; sort?: GPUTelemetrySort; limit?: number; offset?: number },
   options?: { enabled?: boolean },
 ) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const classId = params.classId?.trim() || ''
@@ -369,17 +424,21 @@ export function useGPUDevices(
   const limit = params.limit ?? 50
   const offset = params.offset ?? 0
   return useQuery<GPUDevicesResponse>({
-    queryKey: ['gpus', 'devices', base, classId, q, limit, offset, ...gatedKey],
+    queryKey: ['gpus', 'devices', base, classId, q, limit, offset, ...gatedKey, ...(params.sort ? [params.sort] : [])],
     queryFn: ({ signal }) =>
       guard(() => {
         const qs = new URLSearchParams()
         if (classId) qs.set('class', classId)
         if (q) qs.set('q', q)
+        if (params.sort) {
+          qs.set('sort', params.sort.key)
+          qs.set('dir', params.sort.dir)
+        }
         qs.set('limit', String(limit))
         qs.set('offset', String(offset))
         return fetchJSON<GPUDevicesResponse>(`/gpus/devices?${qs}`, signal, base)
       }),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -387,7 +446,7 @@ export function useGPUDevices(
       prevQuery?.queryKey[3] === classId &&
       prevQuery?.queryKey[4] === q &&
       prevQuery?.queryKey[5] === limit &&
-      prevQuery?.queryKey[6] === offset
+      (prevQuery?.queryKey[6] === offset || !sameSort(prevQuery?.queryKey, params.sort))
         ? prev
         : undefined,
     retry: shouldRetryRadarQuery,
@@ -395,10 +454,10 @@ export function useGPUDevices(
 }
 
 export function useGPUWorkloads(
-  params: { namespaces: string[]; classId?: string; q?: string; limit?: number; offset?: number },
+  params: { namespaces: string[]; classId?: string; q?: string; sort?: GPUTelemetrySort; limit?: number; offset?: number },
   options?: { enabled?: boolean },
 ) {
-  const gpusDisabled = useIsFeatureDisabled('gpus')
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { guard, gatedKey } = useRadarFeature('gpuWorkspace')
   const base = getApiBase()
   const nsKey = [...params.namespaces].sort().join(',')
@@ -407,18 +466,22 @@ export function useGPUWorkloads(
   const limit = params.limit ?? 50
   const offset = params.offset ?? 0
   return useQuery<GPUWorkloadsResponse>({
-    queryKey: ['gpus', 'workloads', base, nsKey, classId, q, limit, offset, ...gatedKey],
+    queryKey: ['gpus', 'workloads', base, nsKey, classId, q, limit, offset, ...gatedKey, ...(params.sort ? [params.sort] : [])],
     queryFn: ({ signal }) =>
       guard(() => {
         const qs = new URLSearchParams()
         if (nsKey) qs.set('namespaces', nsKey)
         if (classId) qs.set('class', classId)
         if (q) qs.set('q', q)
+        if (params.sort) {
+          qs.set('sort', params.sort.key)
+          qs.set('dir', params.sort.dir)
+        }
         qs.set('limit', String(limit))
         qs.set('offset', String(offset))
         return fetchJSON<GPUWorkloadsResponse>(`/gpus/workloads?${qs}`, signal, base)
       }),
-    enabled: !gpusDisabled && (options?.enabled ?? true),
+    enabled: gpusEnabled && (options?.enabled ?? true),
     staleTime: 10_000,
     refetchInterval: 30_000,
     placeholderData: (prev, prevQuery) =>
@@ -427,11 +490,104 @@ export function useGPUWorkloads(
       prevQuery?.queryKey[4] === classId &&
       prevQuery?.queryKey[5] === q &&
       prevQuery?.queryKey[6] === limit &&
-      prevQuery?.queryKey[7] === offset
+      (prevQuery?.queryKey[7] === offset || !sameSort(prevQuery?.queryKey, params.sort))
         ? prev
         : undefined,
     retry: shouldRetryRadarQuery,
   })
+}
+
+export type GPUMeasurementUnit = 'physical_gpu' | 'mig_slice' | 'mig_compute_instance'
+
+export type GPUFleetTelemetryStatus =
+  | 'available'
+  | 'prometheus_unavailable'
+  | 'query_failed'
+  | 'access_denied'
+  | 'scope_unprovable'
+  | 'no_dcgm_series'
+  | 'no_series_for_target'
+
+/** Latest fresh readings of devices of one unit; a mean is absent when no device reported. */
+export interface GPUReadingSummary {
+  devices: number
+  computeDevices: number
+  computeMeanPercent?: number
+  /** Devices whose compute comes from a less preferred DCGM metric, left out of the mean. */
+  computeOtherFamilyDevices?: number
+  memoryDevices: number
+  fbUsedBytes?: number
+  fbTotalBytes?: number
+}
+
+export interface GPUFleetNodeTelemetry extends GPUReadingSummary {
+  node: string
+  unit: GPUMeasurementUnit
+  migProfile?: string
+  sharing: AcceleratorSharingMode
+  expectedDevices?: number
+}
+
+export interface GPUWorkloadReading extends GPUReadingSummary {
+  unit: GPUMeasurementUnit
+  provenance: 'uid_verified' | 'pod_label_only'
+  otherUnitDevices?: number
+}
+
+export interface GPUWorkloadTelemetry {
+  /** Joins GPUWorkloadRow.id. */
+  id: string
+  /** The root's UID, as GPUWorkloadRow.uid. */
+  uid?: string
+  reading?: GPUWorkloadReading
+  sharedPods?: number
+  /** Shared GPUs' device readings; only for callers who can list Nodes. */
+  sharedDevices?: GPUReadingSummary
+  /** Scheduled GPU Pods; those neither reading nor shared have no reading at all. */
+  scheduledPods: number
+  readingPods: number
+  /** Whole NVIDIA GPUs the reading Pods request; absent when unknown. */
+  expectedDevices?: number
+}
+
+export interface GPUFleetTelemetryResponse {
+  status: GPUFleetTelemetryStatus
+  reason?: string
+  evaluatedAt: number
+  nodesWithheld?: boolean
+  nodes: GPUFleetNodeTelemetry[]
+  workloads: GPUWorkloadTelemetry[]
+  selectedNamespaces: string[]
+}
+
+// Live Compute and GPU memory for the Devices and Workloads tabs. An older
+// Radar has no endpoint: supported is false and the columns stay hidden.
+export function useGPUFleetTelemetry(namespaces: string[] = [], options?: { enabled?: boolean; nodesOnly?: boolean }) {
+  const gpusEnabled = useGPUsFeatureEnabled()
+  const { support, guard, gatedKey } = useRadarFeature('gpuFleetTelemetry')
+  const { support: sortSupport } = useRadarFeature('gpuTelemetrySort')
+  const base = getApiBase()
+  const supported = gpusEnabled && support === 'supported'
+  const nsKey = [...namespaces].sort().join(',')
+  const view = options?.nodesOnly ? 'nodes' : ''
+  const query = useQuery<GPUFleetTelemetryResponse>({
+    queryKey: ['gpus', 'telemetry', base, nsKey, view, ...gatedKey],
+    queryFn: ({ signal }) =>
+      guard(() => {
+        const qs = new URLSearchParams()
+        if (nsKey) qs.set('namespaces', nsKey)
+        if (view) qs.set('view', view)
+        const suffix = qs.size > 0 ? `?${qs}` : ''
+        return fetchJSON<GPUFleetTelemetryResponse>(`/gpus/telemetry${suffix}`, signal, base)
+      }),
+    enabled: supported && (options?.enabled ?? true),
+    staleTime: 15_000,
+    refetchInterval: 30_000,
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey[2] === base && prevQuery?.queryKey[3] === nsKey && prevQuery?.queryKey[4] === view ? prev : undefined,
+    retry: shouldRetryRadarQuery,
+  })
+  return { ...query, supported, sortsLists: supported && sortSupport === 'supported' }
 }
 
 // access_denied (403) and some query_failed (502/503) answers arrive as error
@@ -456,9 +612,10 @@ async function fetchGPUTelemetry<T extends { status: string; reason?: string; er
 }
 
 function useGPUTelemetry(path: string, enabled: boolean) {
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { support, guard, gatedKey } = useRadarFeature('gpuTelemetry')
   const base = getApiBase()
-  const supported = support === 'supported'
+  const supported = gpusEnabled && support === 'supported'
   const query = useQuery<GPUTelemetryResponse>({
     queryKey: ['gpu-telemetry', base, path, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchGPUTelemetry(path, signal, base)),
@@ -479,14 +636,39 @@ export function useWorkloadGPUTelemetry(kind: string, namespace: string, name: s
   return useGPUTelemetry(path, enabled && Boolean(kind && namespace && name))
 }
 
+export function useGPUHistoryTelemetry(
+  { kind, namespace, name, range, previousPods }: { kind: string; namespace: string; name: string; range: PrometheusTimeRange; previousPods: boolean },
+  enabled: boolean,
+) {
+  const gpusEnabled = useGPUsFeatureEnabled()
+  const { support, guard, gatedKey } = useRadarFeature('gpuHistory')
+  const base = getApiBase()
+  const path = kind === 'Node'
+    ? `/prometheus/gpu/nodes/${encodeURIComponent(name)}`
+    : `/prometheus/gpu/workloads/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`
+  const params = new URLSearchParams({ range, ...(previousPods && { previousPods: 'true' }) })
+  const supported = gpusEnabled && support === 'supported'
+  const query = useQuery<GPUTelemetryResponse>({
+    queryKey: ['gpu-history', base, path, previousPods, range, ...gatedKey],
+    queryFn: ({ signal }) => guard(() => fetchGPUTelemetry(`${path}?${params}`, signal, base)),
+    enabled: enabled && supported,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === base && prevQuery?.queryKey[2] === path ? prev : undefined),
+    retry: shouldRetryRadarQuery,
+  })
+  return { ...query, supported }
+}
+
 // The efficiency advisory: read whenever the connected Radar advertises the
 // route and reports capabilities.gpuAdvisory (current Radars always send true;
 // checking both avoids 404s against v1.24.0 clusters where the route was gated).
 function useGPUAdvisory(path: string, enabled: boolean) {
+  const gpusEnabled = useGPUsFeatureEnabled()
   const { data: capabilities } = useCapabilities()
   const { support, guard, gatedKey } = useRadarFeature('gpuAdvisory')
   const base = getApiBase()
-  const on = capabilities?.gpuAdvisory === true && support === 'supported'
+  const on = gpusEnabled && capabilities?.gpuAdvisory === true && support === 'supported'
   const query = useQuery<GPUAdvisoryResponse>({
     queryKey: ['gpu-advisory', base, path, ...gatedKey],
     queryFn: ({ signal }) => guard(() => fetchGPUTelemetry<GPUAdvisoryResponse>(path, signal, base)),

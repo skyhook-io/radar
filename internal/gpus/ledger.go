@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/health"
 )
 
 func isTerminalPod(pod *corev1.Pod) bool {
@@ -49,6 +50,14 @@ func isNodeReady(node *corev1.Node) *bool {
 		}
 	}
 	return nil
+}
+
+func nodePending(node *corev1.Node) *NodePending {
+	lifecycle := health.NodeLifecycle(node, time.Now())
+	if lifecycle.Pending == "" {
+		return nil
+	}
+	return &NodePending{Label: lifecycle.Label, Level: lifecycle.Level}
 }
 
 type workspaceClassAgg struct {
@@ -137,11 +146,13 @@ type workspaceBuilder struct {
 
 	kueueAwaitingCount            int64
 	hasUnresolvedKueueDRAAwaiting bool
+	hasUnresolvedKueueDRA         bool
 
 	requestedByNodeKey              map[nodeKeyPair]int64
 	podsByNodeKey                   map[nodeKeyPair]int64
 	gpuPodKeys                      map[string]bool
 	gpuPodClasses                   map[string]map[string]struct{}
+	gpuPodNode                      map[string]string
 	attentionGPUNodeNames           map[string]bool
 	gpuPodPending                   map[string]podPendingMeta
 	pendingGPUPodCount              int64
@@ -193,6 +204,7 @@ func newWorkspaceBuilder(in WorkspaceInput) *workspaceBuilder {
 		podsByNodeKey:         map[nodeKeyPair]int64{},
 		gpuPodKeys:            map[string]bool{},
 		gpuPodClasses:         map[string]map[string]struct{}{},
+		gpuPodNode:            map[string]string{},
 		attentionGPUNodeNames: map[string]bool{},
 		gpuPodPending:         map[string]podPendingMeta{},
 		pendingReqsByKey:      map[string]int64{},
@@ -494,15 +506,18 @@ func (b *workspaceBuilder) ingestResourceClaims() {
 // and terse awaiting count linking to Capacity).
 func (b *workspaceBuilder) ingestKueueWorkloads() {
 	for _, wl := range b.in.KueueWorkloads {
-		requestsGPU, awaiting, unresolvedDRAAwaiting := kueueWorkloadGPUState(wl)
+		requestsGPU, awaiting, unresolvedDRA := kueueWorkloadGPUState(wl)
 		if requestsGPU {
 			b.hasGPU = true
 			b.addSource(DiscoveryKueueWorkloads)
 			if awaiting {
 				b.kueueAwaitingCount++
 			}
-		} else if unresolvedDRAAwaiting {
-			b.hasUnresolvedKueueDRAAwaiting = true
+		} else if unresolvedDRA {
+			b.hasUnresolvedKueueDRA = true
+			if awaiting {
+				b.hasUnresolvedKueueDRAAwaiting = true
+			}
 		}
 	}
 }
@@ -600,7 +615,8 @@ func (b *workspaceBuilder) ingestPods() {
 		b.recordUnresolvedDRAPod(pod)
 		reqs := accelerators.EffectivePodAcceleratorRequests(pod)
 		draClaimKeys := PodGPUClaimKeys(pod, b.gpuClaimDrivers)
-		if len(reqs) == 0 && len(draClaimKeys) == 0 {
+		hasFractional := accelerators.HasFractionalGPURequest(pod)
+		if len(reqs) == 0 && len(draClaimKeys) == 0 && !hasFractional {
 			continue
 		}
 		podHasGPU := false
@@ -611,6 +627,11 @@ func (b *workspaceBuilder) ingestPods() {
 				b.addSource(DiscoveryPods)
 			}
 		}
+		if hasFractional {
+			b.hasGPU = true
+			podHasGPU = true
+			b.addSource(DiscoveryPods)
+		}
 		if len(draClaimKeys) > 0 {
 			b.hasGPU = true
 			podHasGPU = true
@@ -620,6 +641,7 @@ func (b *workspaceBuilder) ingestPods() {
 			b.gpuPodKeys[podSubject] = true
 			if pod.Spec.NodeName != "" {
 				b.attentionGPUNodeNames[pod.Spec.NodeName] = true
+				b.gpuPodNode[podSubject] = pod.Spec.NodeName
 			}
 			for claimKey := range draClaimKeys {
 				for _, cid := range b.model.ClaimClassesByKey[claimKey] {
@@ -765,6 +787,19 @@ func (b *workspaceBuilder) finalizeDiscoveryAndPhysicalInventory() {
 		return b.model.DiscoverySources[i] < b.model.DiscoverySources[j]
 	})
 	b.model.Discovered = b.hasGPU
+	b.model.HasUnresolvedKueueDRADemand = b.hasUnresolvedKueueDRAAwaiting
+	unresolvedDRADemand := b.hasUnresolvedKueueDRA ||
+		len(b.model.UnresolvedDRAPodNamespaces) > 0 ||
+		len(b.model.UnresolvedBoundDRAPodNamespaces) > 0
+	b.model.Presence = presenceFromCoverage(
+		b.hasGPU,
+		b.in.NodesState,
+		b.in.PodsState,
+		b.in.ResourceSlicesState,
+		b.in.ResourceClaimsState,
+		b.in.KueueWorkloadsState,
+		b.draIncomplete || unresolvedDRADemand,
+	)
 
 	// Physical GPU inventory certainty. Omit node tallies when Nodes are
 	// unreadable so denied clusters never serialize zero GPU nodes. Never claim
@@ -1027,10 +1062,14 @@ func (b *workspaceBuilder) buildDevices() {
 			node := b.nodeByName[nodeName]
 			var ready *bool
 			var unsched *bool
+			var nodeUID string
+			var pending *NodePending
 			if node != nil {
 				ready = isNodeReady(node)
 				u := node.Spec.Unschedulable
 				unsched = &u
+				nodeUID = string(node.UID)
+				pending = nodePending(node)
 			}
 			issues := b.nodeIssues[nodeName]
 			if issues == nil {
@@ -1068,6 +1107,7 @@ func (b *workspaceBuilder) buildDevices() {
 				b.model.Devices = append(b.model.Devices, DeviceRow{
 					ID:             fmt.Sprintf("%s/%s", nodeName, e.ResourceKey),
 					NodeName:       nodeName,
+					NodeUID:        nodeUID,
 					NodeAccessible: node != nil,
 					ClassID:        cid,
 					Family:         e.Family,
@@ -1085,6 +1125,7 @@ func (b *workspaceBuilder) buildDevices() {
 					Pods:           pCount,
 					NodeReady:      ready,
 					Unschedulable:  unsched,
+					NodePending:    pending,
 					Issues:         issues,
 				})
 			}
@@ -1134,10 +1175,16 @@ func (b *workspaceBuilder) buildDevices() {
 		}
 		var ready *bool
 		var unsched *bool
+		var nodeUID string
+		var pending *NodePending
 		if node != nil {
 			ready = isNodeReady(node)
 			u := node.Spec.Unschedulable
 			unsched = &u
+			if b.nodesReadable {
+				nodeUID = string(node.UID)
+				pending = nodePending(node)
+			}
 		}
 		issues := b.nodeIssues[nodeName]
 		if issues == nil {
@@ -1171,6 +1218,7 @@ func (b *workspaceBuilder) buildDevices() {
 		b.model.Devices = append(b.model.Devices, DeviceRow{
 			ID:             rowID,
 			NodeName:       nodeName,
+			NodeUID:        nodeUID,
 			PoolName:       poolName,
 			SliceName:      rec.info.Name,
 			NodeAccessible: b.nodesReadable && node != nil,
@@ -1192,6 +1240,7 @@ func (b *workspaceBuilder) buildDevices() {
 			Pods:           accelerators.UnknownCount(),
 			NodeReady:      ready,
 			Unschedulable:  unsched,
+			NodePending:    pending,
 			Issues:         issues,
 		})
 	}

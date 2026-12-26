@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HelmInventory, ObservedHelmRelease } from '../../types'
 import { ApiError, fetchJSON, isHelmReleaseNotCollected, isHelmReleaseReadDenied } from '../../api/client'
 import { SECRETS_NOT_COLLECTED_BODY, SECRETS_NOT_COLLECTED_TITLE } from '@skyhook-io/k8s-ui/utils/secret-collection'
-import { compareRows, HelmView } from './HelmView'
+import { HelmView, sortRows } from './HelmView'
 import { ObservedHelmNotice } from './ObservedHelmNotice'
 
 const inventoryState = vi.hoisted(() => ({
@@ -151,6 +151,17 @@ describe('Helm list without Secret access', () => {
     expect(inventoryState.refetchUpgrades).toHaveBeenCalledOnce()
   })
 
+  it('lists numbered namespaces and releases in number order until a column is clicked', () => {
+    const container = renderView({ data: denied([
+      { ...observed, name: 'app-1', namespace: 'team-10' },
+      { ...observed, name: 'app-1', namespace: 'team-2' },
+      { ...observed, name: 'app-10', namespace: 'team-2' },
+      { ...observed, name: 'app-2', namespace: 'team-2' },
+    ]) })
+    const rows = [...container.querySelectorAll<HTMLTableRowElement>('tbody tr')].map((tr) => [...tr.cells].slice(0, 2).map((cell) => cell.querySelector('span')?.textContent).join(' '))
+    expect(rows).toEqual(['app-1 team-2', 'app-2 team-2', 'app-10 team-2', 'app-1 team-10'])
+  })
+
   it('waits rather than saying there are no releases while the read has not started', () => {
     expect(renderView({ isPending: true }).textContent).not.toContain('No Helm releases found')
   })
@@ -205,7 +216,7 @@ describe('ObservedHelmNotice', () => {
     const toggle = container.querySelector('button')!
     expect(toggle.textContent).toContain('What’s affected')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(container.textContent).toContain('How to get the full view: get and list access to Secrets')
+    expect(container.textContent).toContain('If Kubernetes denied the read')
     expect(container.textContent).toContain('That opens every Secret there')
     act(() => toggle.click())
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
@@ -213,6 +224,19 @@ describe('ObservedHelmNotice', () => {
     for (const heading of ['Not shown', 'Not listed', 'Can differ from Helm']) {
       expect(container.querySelector(`section[aria-label="${heading}"]`)).not.toBeNull()
     }
+  })
+
+  it('explains a protected release without suggesting broader Secret access', () => {
+    const inventory = { ...denied([]), storageDenied: { count: 1, names: ['radar'] }, storageProtectedNamespace: 'radar' }
+    const text = mount(<ObservedHelmNotice inventory={inventory} />).textContent
+    expect(text).toContain('Radar protects its own namespace, radar')
+    expect(text).not.toContain('get and list access')
+  })
+
+  it('keeps separate guidance when both protection and Kubernetes access limit the list', () => {
+    const text = mount(<ObservedHelmNotice inventory={{ ...denied([]), storageProtectedNamespace: 'team-a' }} />).textContent
+    expect(text).toContain('Radar protects its own namespace, team-a')
+    expect(text).toContain('In the other namespaces, Helm needs get and list access')
   })
 
   it('counts namespaces it cannot name', () => {
@@ -243,7 +267,7 @@ describe('Helm list when Radar does not collect Secrets', () => {
     expect(callout).not.toBeNull()
     expect(callout!.textContent).toContain(SECRETS_NOT_COLLECTED_BODY)
     expect(callout!.textContent).toContain('this list comes from labels and annotations on deployed objects')
-    expect(callout!.textContent).not.toContain('How to get the full view')
+    expect(callout!.textContent).not.toContain('If Kubernetes denied the read')
     expect(callout!.textContent).not.toContain('Radar can’t read Helm’s release Secrets')
     expect(row(container, 'api')).toContain('api-1.2.3')
   })
@@ -258,7 +282,7 @@ describe('Helm list when Radar does not collect Secrets', () => {
   it('keeps the access wording for a denied caller', () => {
     const onReleaseClick = vi.fn()
     const container = renderView({ data: denied([observed]) }, onReleaseClick)
-    expect(container.textContent).toContain('How to get the full view')
+    expect(container.textContent).toContain('If Kubernetes denied the read')
     expect(container.textContent).not.toContain(SECRETS_NOT_COLLECTED_TITLE)
     act(() => (container.querySelector('tbody tr') as HTMLElement).click())
     expect(onReleaseClick).toHaveBeenCalledWith('team-b', 'api', undefined, true, false)
@@ -288,25 +312,30 @@ describe('isHelmReleaseNotCollected', () => {
   })
 })
 
-describe('compareRows', () => {
+describe('sortRows', () => {
   const full = (name: string, status: string, revision: number) => ({
     observed: false as const,
     release: { name, namespace: 'ns', chart: 'c', chartVersion: '1', appVersion: '1', status, revision, updated: '2026-01-01T00:00:00Z' } as HelmInventory['releases'][number],
   })
   const seen = (name: string) => ({ observed: true as const, release: { name, namespace: 'ns', resourceCount: 1 } })
+  const names = (rows: ReturnType<typeof sortRows>) => rows.map((row) => row.release.name)
 
   it('sorts an unknown value last in both directions', () => {
-    for (const direction of [1, -1] as const) {
-      const sorted = [seen('b'), full('a', 'deployed', 2), seen('a'), full('b', 'failed', 1)]
-        .sort((x, y) => compareRows(x, y, 'revision', direction))
-        .map((r) => r.observed)
-      expect(sorted).toEqual([false, false, true, true])
-    }
+    const rows = [seen('seen-10'), full('a', 'deployed', 2), seen('seen-2'), full('b', 'failed', 1)]
+    expect(names(sortRows(rows, 'revision', 'asc'))).toEqual(['b', 'a', 'seen-2', 'seen-10'])
+    expect(names(sortRows(rows, 'revision', 'desc'))).toEqual(['a', 'b', 'seen-2', 'seen-10'])
   })
 
   it('sorts what an observed row does know alongside the rest', () => {
-    const sorted = [seen('b'), full('a', 'deployed', 2)].sort((x, y) => compareRows(x, y, 'name', 1))
-    expect(sorted[0].release.name).toBe('a')
+    const rows = [seen('app-10'), full('app-1', 'deployed', 2), full('app-11', 'deployed', 2), seen('app-2')]
+    expect(names(sortRows(rows, 'name', 'asc'))).toEqual(['app-1', 'app-2', 'app-10', 'app-11'])
+    expect(names(sortRows(rows, 'name', 'desc'))).toEqual(['app-11', 'app-10', 'app-2', 'app-1'])
+  })
+
+  it('keeps releases with the same status in name order in both directions', () => {
+    const rows = [full('app-10', 'deployed', 1), full('app-2', 'deployed', 1), full('app-1', 'failed', 1)]
+    expect(names(sortRows(rows, 'status', 'asc'))).toEqual(['app-2', 'app-10', 'app-1'])
+    expect(names(sortRows(rows, 'status', 'desc'))).toEqual(['app-1', 'app-2', 'app-10'])
   })
 })
 

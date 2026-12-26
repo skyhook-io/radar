@@ -36,6 +36,7 @@
     ],
     "./components/resources/KueuePendingPosition": "./src/components/resources/KueuePendingPosition.tsx",
     "./components/resources/GPUTelemetryStrip": "./src/components/resources/GPUTelemetryStrip.tsx",
+    "./components/resources/ServingMetricsPanel": "./src/components/resources/ServingMetricsPanel.tsx",
     "./components/resources/renderers/*": [
       "./src/components/resources/renderers/*.tsx",
       "./src/components/resources/renderers/*.ts"
@@ -97,7 +98,7 @@
     "html-to-image": "^1.11.0",
     "monaco-yaml": "5.5.1",
     "react-virtuoso": "^4.18.26",
-    "shiki": "^4.6.0"
+    "shiki": "^4.6.1"
   },
   "peerDependencies": {
     "@xterm/addon-fit": ">=0.10.0",

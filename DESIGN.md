@@ -120,7 +120,7 @@ Standard Tailwind type scale. No custom sizes or tracking. Use Tailwind utilitie
 ### Buttons
 | Class | Use for |
 |-------|---------|
-| `.btn-brand` | Primary CTAs — brand-colored bg, white text, 10px radius |
+| `.btn-brand` | Primary CTAs — brand-colored bg (`--btn-brand-bg`, the same in both themes), white text, 10px radius |
 | `.btn-brand-muted` | Secondary brand actions — dimmed brand bg, white text |
 | `.btn-brand-toggle` | Toggle buttons — 50% brand bg, primary text |
 
@@ -335,6 +335,7 @@ The curve everywhere is `CSS_EASE` = `cubic-bezier(0.32, 0.72, 0, 1)` (fast out 
 - Use `shadow-theme-sm` / `shadow-theme-md` / `shadow-theme-lg` for elevation
 - Use `font-sans` (DM Sans) and `font-mono` (DM Mono) — they're the defaults
 - Use `<Collapse>` + `<CollapseChevron>` for anything that expands in place, and the presence recipe (`useAnimatedUnmount` + `overlayExitMs` + `overlayTransitionStyle`) for anything that floats — see §7 Motion
+- Use `naturalSort` for lists of names (`web-2` before `web-10`): sort by name, then sort that result by the column, so equal rows stay in name order
 - Use `light-dark()` in CSS when adding new custom properties that need theme awareness. Note: `light-dark()` doesn't work for comma-separated values (e.g., multi-layer shadows) — use a `.dark {}` override block instead, as done in `variables.css`
 
 ### Don't

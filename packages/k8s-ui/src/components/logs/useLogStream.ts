@@ -16,24 +16,30 @@ export interface LogStreamHandlers {
   onNotice?: (data: unknown) => void
   /** Called when the server ends the stream cleanly */
   onEnd?: (data: unknown) => void
+  /** Called when the stream reports an error (not on normal close after `end`) */
+  onError?: (errorCode: string | null, data: Record<string, unknown> | null) => void
 }
 
-function errorCodeOf(event: Event): string | null {
+function parseErrorEventData(event: Event): Record<string, unknown> | null {
   if (!(event instanceof MessageEvent) || typeof event.data !== 'string') return null
   try {
     const data: unknown = JSON.parse(event.data)
-    if (typeof data === 'object' && data !== null && 'error_code' in data && typeof data.error_code === 'string') return data.error_code
+    if (typeof data === 'object' && data !== null && !Array.isArray(data)) return data as Record<string, unknown>
   } catch {
-    // Not JSON: no code.
+    // Not JSON.
   }
   return null
+}
+
+function errorCodeOf(data: Record<string, unknown> | null): string | null {
+  return data && typeof data.error_code === 'string' ? data.error_code : null
 }
 
 /**
  * Manages an SSE log stream: EventSource lifecycle, isStreaming state, cleanup.
  * Callers provide a factory function that creates the EventSource with current params.
  */
-export function useLogStream() {
+export function useLogStream(initialConnecting = true) {
   const [isStreaming, setIsStreaming] = useState(false)
   // Set when the connection fails (and not on a clean end — see endedRef).
   const [streamError, setStreamError] = useState<string | null>(null)
@@ -43,13 +49,15 @@ export function useLogStream() {
   // error / stop). Lets callers show a connecting spinner that won't reappear
   // after a clean end. Starts true so an auto-stream viewer paints the spinner
   // immediately instead of flashing the empty state.
-  const [connecting, setConnecting] = useState(true)
+  const [connecting, setConnecting] = useState(initialConnecting)
   const eventSourceRef = useRef<EventSource | null>(null)
   // EventSource fires a generic 'error' on the normal close that follows the
   // server's 'end'; this distinguishes a clean end from a real failure.
   const endedRef = useRef(false)
+  const streamOpenRef = useRef(false)
 
   const stopStreaming = useCallback(() => {
+    streamOpenRef.current = false
     eventSourceRef.current?.close()
     eventSourceRef.current = null
     setIsStreaming(false)
@@ -63,6 +71,7 @@ export function useLogStream() {
     handlers: LogStreamHandlers,
     errorContext = 'Log stream error',
   ) => {
+    streamOpenRef.current = true
     eventSourceRef.current?.close()
     endedRef.current = false
     setStreamError(null)
@@ -132,6 +141,7 @@ export function useLogStream() {
     es.addEventListener('end', (event) => {
       if (!isCurrent()) return
       endedRef.current = true
+      streamOpenRef.current = false
       setIsStreaming(false)
       setConnecting(false)
       if (handlers.onEnd) {
@@ -143,21 +153,25 @@ export function useLogStream() {
 
     es.addEventListener('error', (event) => {
       if (!isCurrent()) { es.close(); return }
+      streamOpenRef.current = false
       setIsStreaming(false)
       setConnecting(false)
       es.close()
       // The browser fires 'error' on the normal close that follows a clean
       // 'end'; that's not a failure, so don't log it or surface it.
       if (endedRef.current) return
+      const data = parseErrorEventData(event)
+      const code = errorCodeOf(data)
       setStreamError(handleSSEError(event, errorContext, () => {}))
-      setStreamErrorCode(errorCodeOf(event))
+      setStreamErrorCode(code)
+      handlers.onError?.(code, data)
     })
 
     eventSourceRef.current = es
   }, [])
 
   // Cleanup on unmount
-  useEffect(() => () => { eventSourceRef.current?.close() }, [])
+  useEffect(() => () => { streamOpenRef.current = false; eventSourceRef.current?.close() }, [])
 
-  return { isStreaming, streamError, streamErrorCode, connecting, startStreaming, stopStreaming }
+  return { isStreaming, streamError, streamErrorCode, connecting, streamOpenRef, startStreaming, stopStreaming }
 }

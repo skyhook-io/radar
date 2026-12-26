@@ -539,7 +539,6 @@ func charCases() []charCase {
 		{"resources-default", DefaultBuildOptions},
 		{"resources-shop", func() BuildOptions { o := DefaultBuildOptions(); o.Namespaces = []string{"shop"}; return o }},
 		{"resources-no-generic-crds", func() BuildOptions { o := DefaultBuildOptions(); o.IncludeGenericCRDs = false; return o }},
-		{"traffic", func() BuildOptions { o := DefaultBuildOptions(); o.ViewMode = ViewModeTraffic; return o }},
 	}
 }
 

@@ -36,7 +36,11 @@ describe('Job suspension banner', () => {
 
   it('suppresses terminal Job Issues when Operational Issues owns presentation, while keeping retry-budget and completion banners', () => {
     const failedJob = { apiVersion: 'batch/v1', kind: 'Job', metadata: {}, spec: { backoffLimit: 0 }, status: { conditions: [{ type: 'Failed', status: 'True', reason: 'BackoffLimitExceeded' }] } }
-    expect(renderToStaticMarkup(<JobRenderer data={failedJob} />)).toContain('Job Issues')
+    expect(renderToStaticMarkup(<JobRenderer data={failedJob} />)).toContain('Job failed: reached backoff limit (0)')
+    const perIndex = { ...failedJob, spec: { backoffLimit: 2, backoffLimitPerIndex: 1 } }
+    expect(renderToStaticMarkup(<JobRenderer data={perIndex} />)).toContain('Job failed: reached overall backoff limit (2)')
+    const failedIndexes = { conditions: [{ type: 'Failed', status: 'True', reason: 'FailedIndexes', message: 'Job has failed indexes' }] }
+    expect(renderToStaticMarkup(<JobRenderer data={{ ...perIndex, status: failedIndexes }} />)).toContain('Job failed: FailedIndexes - Job has failed indexes')
     expect(
       renderToStaticMarkup(
         <OperationalIssuesShownContext.Provider value={true}>
@@ -53,7 +57,7 @@ describe('Job suspension banner', () => {
           <JobRenderer data={retryingJob} />
         </OperationalIssuesShownContext.Provider>,
       ),
-    ).toContain('2 pod(s) failed — 4 retries remaining')
+    ).toContain('2 pods failed — backoff limit 6')
 
     // Completion banner stays independent of OperationalIssuesShownContext so it
     // does not flicker/shift while the issues feed is pending.
@@ -113,5 +117,76 @@ describe('Job suspension banner', () => {
       'Job failed (podFailurePolicy rule &quot;non-retriable&quot;): Container worker for pod ml/train-0 failed with exit code 42 matching FailJob rule at index 0',
     )
     expect(policyHtml).not.toContain('matching FailJob rule at index 0 (non-retriable)</li>')
+  })
+})
+
+describe('Job retries and indexes', () => {
+  const text = (data: object) => renderToStaticMarkup(<JobRenderer data={data} />).replace(/(<[^>]+>)+/g, ' | ')
+
+  it('keeps Pod counts together and shows only non-default configuration', () => {
+    const html = text({ ...job, spec: { completionMode: 'Indexed', managedBy: 'example.com/jobs', podReplacementPolicy: 'Failed' },
+      status: { active: 2, ready: 0, terminating: 1, failed: 3 } })
+    expect(html).toContain('| Pods | 2 active · 0 ready · 1 terminating · 3 failed |')
+    expect(html).toContain('| Completion Mode | Indexed |')
+    expect(html).toContain('| Pod Replacement Policy | Failed |')
+    expect(html).toContain('| Managed By | example.com/jobs |')
+  })
+
+  it.each([{}, { podReplacementPolicy: 'TerminatingOrFailed', completionMode: 'NonIndexed', managedBy: 'kubernetes.io/job-controller' },
+    { podFailurePolicy: { rules: [] }, podReplacementPolicy: 'Failed' }])('omits defaults for %j', spec => {
+    const html = text({ ...job, spec, status: { active: 2, ready: 1, terminating: 0 } })
+    expect(html).toContain('| Pods | 2 active · 1 ready |')
+    expect(html).not.toMatch(/Completion Mode|Pod Replacement Policy|Managed By/)
+    expect(text({ ...job, status: { ready: 0, terminating: 0 } })).not.toContain('| Pods |')
+  })
+
+  it('reports a per-index Job without the stored overall-limit placeholder or a computed remainder', () => {
+    const html = text({
+      ...job,
+      spec: {
+        completions: 5, parallelism: 5, completionMode: 'Indexed', backoffLimit: 2147483647, backoffLimitPerIndex: 1, maxFailedIndexes: 3,
+        podFailurePolicy: { rules: [{ action: 'FailIndex', onExitCodes: { operator: 'In', values: [42] } }] },
+        successPolicy: { rules: [{ succeededIndexes: '0' }] },
+      },
+      status: { active: 1, succeeded: 2, failed: 3, completedIndexes: '0,2', failedIndexes: '1,3' },
+    })
+    expect(html).toContain('3 pods failed — backoff limit 1 per index')
+    expect(html).toContain('| Completions | 2 of 5 · indexes 0, 2 |')
+    expect(html).toContain('| Failed Indexes | 1, 3 |')
+    expect(html).toContain('| Pods | 1 active · 3 failed |')
+    expect(html).toContain('| Backoff Limit | 1 per index, stops early above 3 failed indexes |')
+    expect(html).toContain('Exit code 42 → fail this index, no retry')
+    expect(html).toContain('Index 0 succeeds')
+    expect(html).not.toContain('21474836')
+    expect(html).not.toContain('remaining')
+  })
+
+  it('shows zero parallelism and leaves index and policy rows off an ordinary Job', () => {
+    const html = text({ ...job, spec: { parallelism: 0, completions: 3, backoffLimit: 6 } })
+    expect(html).toContain('| Completions | 0 of 3 |')
+    expect(html).toContain('| Pods | 0 active |')
+    expect(html).toContain('| Parallelism | 0 |')
+    expect(html).toContain('| Backoff Limit | 6 |')
+    expect(html).not.toContain('Indexes')
+    expect(html).not.toContain('Rules')
+  })
+
+  it.each([
+    ['needs one success for a work queue', { parallelism: 3 }, { active: 2, succeeded: 1 }, '1 succeeded, needs at least 1 (work queue)', '2 active'],
+    ['needs one success for a work queue scaled down to 1', { parallelism: 1 }, { active: 1, succeeded: 2 }, '2 succeeded, needs at least 1 (work queue)', '1 active'],
+    ['needs one success for a paused work queue', { parallelism: 0 }, { succeeded: 2 }, '2 succeeded, needs at least 1 (work queue)', '0 active'],
+    ['shows the target Kubernetes stores when neither field was set', { parallelism: 1, completions: 1 }, { active: 1 }, '0 of 1', '1 active'],
+    ['shows no pods for a suspended Job', { suspend: true, completions: 3 }, {}, '0 of 3', undefined],
+    ['keeps failed pods of a suspended Job', { suspend: true, completions: 3 }, { failed: 1 }, '0 of 3', '1 failed'],
+    ['does not list the indexes when all are complete', { completions: 2 }, { succeeded: 2, completedIndexes: '0,1', failedIndexes: '', conditions: [{ type: 'Complete', status: 'True' }] }, '2 of 2', undefined],
+    ['shows pods still running after a suspend', { suspend: true, completions: 3 }, { active: 1 }, '0 of 3', '1 active'],
+    ['keeps the indexes of a Job its success rules completed early', { completions: 5 }, { succeeded: 2, completedIndexes: '0,1', conditions: [{ type: 'Complete', status: 'True' }] }, '2 of 5 · indexes 0, 1', undefined],
+    ['names one completed index', { completions: 2 }, { succeeded: 1, failed: 2, completedIndexes: '1', conditions: [{ type: 'Failed', status: 'True' }] }, '1 of 2 · index 1', '2 failed'],
+  ])('%s', (_, spec, status, completions, pods) => {
+    const html = text({ ...job, spec, status })
+    expect(html).toContain(`| Completions | ${completions} |`)
+    if (pods) expect(html).toContain(`| Pods | ${pods} |`)
+    else expect(html).not.toContain('| Pods |')
+    expect(html).not.toContain('Failed Indexes')
   })
 })

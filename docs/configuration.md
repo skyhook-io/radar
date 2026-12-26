@@ -12,7 +12,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 |------|---------|-------------|
 | `--kubeconfig` | `~/.kube/config` | Path to primary kubeconfig file |
 | `--kubeconfig-dir` | | Comma-separated directories containing additional kubeconfig files |
-| `--remote-cluster` | `false` | Read the cluster in `--kubeconfig` from a pod that runs on another cluster. Radar reaches it only through its API server, never by Service address, and turns off port forwarding, the local terminal and context switching. Requires `--kubeconfig` with one file. Helm: `remoteCluster.kubeconfigSecret`, see [Reading another cluster](../deploy/helm/radar/README.md#reading-another-cluster) |
+| `--remote-cluster` | `false` | Radar Cloud only. Read the cluster in `--kubeconfig` from a pod that runs on another cluster. Radar reaches it only through its API server, never by Service address, and turns off port forwarding, the local terminal and context switching. Requires `--kubeconfig` with one file. Helm: `remoteCluster.kubeconfigSecret`, see [Reading another cluster](../deploy/helm/radar/README.md#reading-another-cluster) |
 | `--namespace` | (context namespace) | Initial namespace filter (supports multi-select in the UI; also used as RBAC fallback for namespace-scoped users). Unset, Radar uses your saved pick, then the kubeconfig context's namespace, then all namespaces ([Namespace Picker](#namespace-picker)) |
 | `--namespaces` | (context namespace) | Initial namespace filters as a comma-separated list, e.g. `--namespaces ns1,ns2,ns3`. Use this when your identity can list resources in specific namespaces but cannot list namespaces cluster-wide. |
 | `--namespace-scope` | `false` | Pin namespaced informer caches to a **single** namespace for large clusters (scoping to multiple namespaces is not supported yet). Requires `--namespace`, a kubeconfig context namespace, or a saved local single-namespace pick. Local mode can rebuild the cache when switching namespaces; auth/cloud mode locks the shared cache to the startup namespace. |
@@ -27,12 +27,13 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--timeline-db` | `~/.radar/timeline.db` | Path to SQLite database (when using sqlite storage) |
 | `--timeline-max-size` | `1Gi` | Maximum SQLite DB + WAL size before pruning oldest events (e.g. `800Mi`, `8Gi`; `0` disables) |
 | `--history-limit` | `10000` | Maximum events to retain in timeline (memory only) |
+| `--show-secrets-in-logs` | `false` | Show logs as they are in the log viewers and their downloads. By default Radar hides the passwords, keys and tokens it recognizes there. What AI agents read, Helm hook evidence and reports made for sharing are redacted either way. Lines of a private key whose first line is not among the lines read are shown. So is a Kubernetes Secret printed as YAML where Radar reads a log line by line (streams, Velero and Substrate logs, and the logs in CloudNativePG reports), as only its last lines tell what it is |
 | `--disable-exec` | `false` | Disable pod terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP `exec_pod` |
 | `--disable-helm-write` | `false` | Disable release writes, per-release source updates, values previews and `manage_helm`; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue |
 | `--disable-self-upgrade` | `false` | Disable upgrading Radar from Radar Cloud, even when Radar's ServiceAccount may patch its own Deployment. Radar Cloud offers no one-click upgrade; upgrade with Helm. Set by the chart's `disableSelfUpgrade` |
 | `--secret-access` | `auto` | `manual` reads Secrets wherever Radar's RBAC allows, like `auto`, and tells clients a cluster admin chose where, so views name the namespaces Radar doesn't collect Secrets in. `none` stops Radar from reading Secrets with its own identity: no Secret cache, no TLS Secrets for certificates or traffic sources, no Helm release checks for background callers. Without auth, Helm release and repository changes are off too, as with `--disable-helm-write`. A signed-in person's own reads still work: their Secrets list and Secret pages are read from Kubernetes as them on each request, and nothing they read is kept. Set by the chart's `rbac.secretAccess`; see [Hardening Radar's permissions](security-hardening.md) |
 | `--disable-local-terminal` | `false` | Disable the host local terminal |
-| `--disable-auto-port-forward` | `false` | Never open a port-forward on Radar's own initiative (metrics, traffic, cost, Argo CD and Agent Substrate). Port-forwards you start still work. See [Automatic port-forwarding](#automatic-port-forwarding) |
+| `--disable-auto-port-forward` | `false` | Never open a port-forward on Radar's own initiative (metrics, traffic, cost, Argo CD, Agent Substrate and Velero downloads). Port-forwards you start still work. See [Automatic port-forwarding](#automatic-port-forwarding) |
 | `--debug-image` | `busybox:latest` | Default image for ephemeral debug containers and node debug pods. On a running Pod, **Debug** opens a target container and image chooser. The chooser shows this default. Leave it unchanged or clear the field to use the server setting. If built-in restricted PodSecurity rejects the default pod debug container, Radar retries with a restricted-compatible Linux security context using the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. |
 | `--list-page-size` | `0` (off) | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) at this size. Helps very large clusters that fail to sync; only used when WatchList streaming is unavailable. Try `2000`. |
 | `--context-switch-timeout` | See description | Overrides the target connectivity check (normally 5s, or 11s with a kubeconfig exec credential plugin). Synchronous switches and in-cluster recovery use a 30s initialization deadline by default. Setting this option overrides that deadline too. Widen on high-latency control planes — see [Tuning for slow clusters](#tuning-for-slow-or-high-latency-clusters). Env: `RADAR_CONTEXT_SWITCH_TIMEOUT`. |
@@ -127,12 +128,28 @@ only its own setting. Contradictory flags, or contradictory settings within the
 config file, are errors. See [MCP configuration](mcp.md#enabling--disabling) for
 examples, boolean parsing and alternate entrypoints.
 
-## Pod file uploads
+## Pod logs
 
-The pod file browser can upload a file into the directory it shows. Uploads
-run over `pods/exec`, so they follow the exec permission rather than a switch of
-their own: anyone who can exec into a pod could already write files through the
-terminal. `--disable-exec` turns uploads off along with the terminal.
+Choose a time range to investigate an incident. The Pod log viewer loads up to
+5,000 recent lines per container for that window, including when starting a live
+stream. If the viewer reports that it reached the limit, older lines in that
+window may be missing. An empty time window stays empty.
+
+With a line count selected, Radar can show the previous run when a restarted
+container has no output yet. The viewer identifies the previous run and pauses
+live streaming. Refresh to check the current run again.
+
+Radar hides recognized passwords, keys and tokens in log views and downloads
+by default. `--show-secrets-in-logs` changes this for everyone using that Radar
+instance. AI tools and reports still receive redacted output.
+
+## Pod file uploads and edits
+
+The pod file browser can upload a file into the directory it shows, and edit a
+text file it previews. Both run over `pods/exec`, so they follow the exec
+permission rather than a switch of their own: anyone who can exec into a pod
+could already write files through the terminal. `--disable-exec` turns them off
+along with the terminal, and Radar Cloud doesn't offer them.
 
 - **Who can write.** The exec runs as the requesting user, so in auth-enabled
   mode the user's own RBAC decides. Inside the container the file is written as
@@ -155,6 +172,24 @@ terminal. `--disable-exec` turns uploads off along with the terminal.
   most four uploads run at once per Radar process, and an upload whose data
   stops arriving for two minutes is ended (408). A proxy in front of Radar may
   have a smaller request size limit of its own; raise it to allow uploads.
+
+**Editing** starts from the preview: **Edit** makes it editable, **Save** writes
+the file back through the same path as an upload (so the guarantees above hold),
+and **Cancel** puts the opened contents back.
+
+- **What can be edited.** What the preview shows: UTF-8 text up to 1 MiB, empty
+  files included. The size and text checks run again on save. The byte-order
+  mark and line endings are kept as they were. A file that mixes line endings
+  stays read-only, since the editor would rewrite them one way.
+- **Changed since you opened it.** A save carries the SHA-256 of the contents
+  that were opened. Radar re-reads the file and refuses with 409 if it no longer
+  matches, was removed, or grew past the limit. The container checks the hash
+  again just before the rename, where `sha256sum` exists. Only the instant
+  between that last check and the rename is left uncovered. On a 409 the editor
+  keeps your edits.
+- **Unsaved changes.** Leaving the file with unsaved edits (back, Escape, a
+  breadcrumb, closing the browser) asks before discarding them. Closing or
+  reloading the browser tab shows the browser's own warning.
 
 Changes apply to the running container only and are lost when it is recreated,
 unless they land on a volume that outlives it.
@@ -282,6 +317,15 @@ release its cluster access, quit explicitly.
 On Linux and Windows, closing the window always quits. Neither gives Radar
 anything to reopen from — no Dock, and Wails v2 ships no tray icon — so hiding
 there would leave a running process with no way to reach it.
+
+View → Zoom In, Zoom Out and Reset Zoom change the size of the whole app, from
+50% to 200%. Radar Desktop keeps the zoom after a reload, a cluster switch and a
+restart, as a whole percentage in `~/.radar/desktop-zoom`. Reset Zoom (Cmd+0, or
+Ctrl+0 on Linux and Windows) goes back to 100% and deletes the file. On Windows,
+menus and tooltips can open away from their button, or outside the window, after
+any zoom change, including Reset Zoom, until Radar Desktop restarts. After a
+start at a high zoom, the sidebar can also stay icons-only until then. Radar in a browser uses the
+browser's own zoom.
 
 ## Linux desktop rendering
 
@@ -427,6 +471,7 @@ below describe that installation-scoped behavior.
   "noBrowser": false,
   "noVersionCheck": false,
   "disableAutoPortForward": false,
+  "showSecretsInLogs": false,
   "browser": "",
   "timelineStorage": "memory",
   "timelineDbPath": "~/.radar/timeline.db",
@@ -458,6 +503,7 @@ All fields are optional — omitted fields use built-in defaults.
 | `noBrowser` | Don't auto-open browser |
 | `noVersionCheck` | Disable automatic version checks; Desktop's manual Check for Updates remains available |
 | `disableAutoPortForward` | Never open a port-forward on Radar's own initiative (same as `--disable-auto-port-forward`) |
+| `showSecretsInLogs` | Show logs in the log viewers with the passwords, keys and tokens in them (same as `--show-secrets-in-logs`). AI agents and reports still get them hidden |
 | `browser` | Browser for automatic launch (same as `--browser`; on macOS, app names like `Google Chrome` are supported) |
 | `timelineStorage` | `memory`, `sqlite`, or `postgres` |
 | `timelineDbPath` | Path to SQLite database (sqlite only) |
@@ -539,14 +585,14 @@ When Radar runs inside a Kubernetes pod, Kubernetes automatically sets the `KUBE
 
 However, **explicit kubeconfig takes precedence**. If you set `KUBECONFIG` or pass `--kubeconfig`, Radar uses that instead of in-cluster config. Configured directories also prevent in-cluster detection. This allows you to:
 
-- Run Radar inside a pod but connect to a different cluster (add `--remote-cluster` so Radar never dials that cluster's Service addresses, which resolve in the pod's own cluster)
+- Run a Radar Cloud agent against a different cluster using `--remote-cluster`
 - Use specific credentials instead of the pod's service account
 - Test with a custom kubeconfig while developing inside a cluster
 
 **Example: Override in-cluster config**
 ```bash
-# Inside a pod, connect to a different cluster
-export KUBECONFIG=/path/to/other-cluster.yaml
+# Use an explicit kubeconfig inside a development pod
+export KUBECONFIG=/path/to/dev.yaml
 kubectl radar
 ```
 
@@ -715,7 +761,9 @@ Unsaved edits stay in the dialog when switching Settings tabs. Closing it asks
 before discarding them. If another client changes the active cluster while you
 are editing, Radar freezes the old draft; explicitly discard and reload to edit
 the new cluster. A stale save is rejected rather than applied to a different
-context or merged with a concurrent file edit.
+context or merged with a concurrent file edit. If Radar loses the cluster and
+reconnects to it, the draft stays and can still be saved. The exception is an
+Agent Substrate draft, which has to be discarded and entered again.
 
 #### File editing and refresh
 
@@ -945,8 +993,22 @@ Agent Substrate's API is reached through a port-forward whenever no endpoint is
 saved; there is no direct attempt first. With port-forwarding off, save an endpoint
 in [Settings → Agent Substrate](#agent-substrate-connection).
 
+On a Radar only you can reach, Velero downloads (a run's messages, contents, log and
+volumes) go through a port-forward first when the download link names a Service in the
+cluster (a short name only if it does not exist on your machine), one for each read. If
+that fails, Radar tries the address directly. With port-forwarding off, only the direct
+attempt is made; if that cannot reach the store, set `publicUrl` on the storage location
+(Velero's AWS plugin only; the Azure and GCP plugins refuse it). See
+[Reaching the object store](velero.md#reaching-the-object-store).
+
 Port-forwards you start from the UI, and evidence collection you trigger from the UI
 or an AI agent, still open port-forwards.
+
+For a tunnel you start yourself, choose a Service to follow a workload through
+a rollout. If the backing Pod disappears, the Service forward shows
+**Reconnecting** while Radar waits for another eligible Pod. If the forward
+stops with an error, fix the cause and choose **Retry**. A forward to a
+specific Pod ends when that Pod goes away. Start a new forward to its replacement.
 
 A placeholder `--prometheus-url` does not do the same job: it applies only to the
 launch context, so switching to another context goes back to discovery.
@@ -1013,6 +1075,24 @@ by its kube-system namespace UID:
 
 Changing the address or organization removes the saved matches, since they
 describe another organization's data.
+
+**Links to logs and traces.** On a cluster that uses OpenObserve, Pods,
+Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs and CronJobs link to
+OpenObserve: **Last 24 hours in OpenObserve** with the logs, which for a
+workload includes Pods that are gone, and **OpenObserve traces** next to the
+name, for the last hour. Each opens a new tab, filtered to that workload in
+this cluster. You sign in to OpenObserve as yourself; Radar doesn't pass on its
+token. The links open the `default` log and trace streams, where OpenObserve's
+collector writes. A link is missing when its stream doesn't exist, or lacks the
+fields that tell the cluster, namespace and workload apart. The logs link is
+also missing when the cluster sent no logs in the last 15 minutes, and the
+traces link when the workload sent no traces in the last hour. To check, Radar
+searches each stream once for the whole cluster, reading one timestamp from the
+logs and the names of the workloads and Pods that sent traces. It keeps the
+answer for up to an hour, and searches again after 10 minutes when the answer
+hides the link. If the search fails, the link stays. On a cluster matched by
+name, the logs and traces must carry the name under the same label, and rows
+that carry another cluster's ID are left out.
 
 **Matching.** Radar finds each cluster by its kube-system namespace UID. It
 looks for that UID in a `radar_cluster_uid` label (Prometheus remote write) or
@@ -1517,9 +1597,9 @@ say what it means.
   under Autoscaler, isn't listed again.
 - **The resources topology**, as a dotted teal edge with the rule's label. A
   namespaced CRD object is drawn when it links to something already drawn, up
-  to 50 per kind, and only when CRDs are shown. The traffic view doesn't draw
-  these links yet, and neither does the resources topology for a rule whose
-  source is a built-in kind such as a Deployment.
+  to 50 per kind, and only when CRDs are shown. The resources topology doesn't
+  draw these links for a rule whose source is a built-in kind such as a
+  Deployment.
 - **The AI resource context and MCP tools**, as `ruleReferences` on the source
   and `ruleReferrers` on the target, each with the rule's `label`.
 
@@ -1657,13 +1737,16 @@ output) for plain text. URLs, tokens, and suggested commands remain unstyled.
 ### What Radar sends
 
 Until you connect a cluster to Cloud, Radar makes these outbound requests,
-all to Skyhook, none containing your resources, logs or events:
+none containing your resources, logs or events. They go to Skyhook unless noted:
 
 - **Update check** — to `releases.skyhook.io`, with the Radar version, OS/arch,
   install method, whether it is running locally or in-cluster, and the
   installation timestamp when Radar can determine it. Radar caches the release
   result for one hour. Development builds skip the browser relay and use
   release-only lookups when fetching release metadata.
+  When that host can't be reached, or the newest release has no file for your
+  Radar Desktop install, Radar reads the releases from `api.github.com`.
+  **Update Now** in Radar Desktop downloads from GitHub.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
   current terms shown in it. It names which kind of setup footer the dialog
@@ -1699,9 +1782,8 @@ Disable automatic version checks with `--no-version-check`,
 including Desktop launched from Finder or the Dock. These controls stop both
 automatic release lookups and the in-cluster browser relay. Desktop's Help >
 Check for Updates remains available and makes one fresh lookup when clicked,
-including when automatic checks are disabled. It reports an available update,
-an up-to-date installation or a lookup failure, and leaves the automatic-check
-setting unchanged. `DO_NOT_TRACK` does not
+including when automatic checks are disabled. It reports what it found and
+leaves the automatic-check setting unchanged. `DO_NOT_TRACK` does not
 change version checks; [usage stats](usage-stats.md) are controlled separately.
 
 For Helm deployments, use the chart's existing environment-variable support:

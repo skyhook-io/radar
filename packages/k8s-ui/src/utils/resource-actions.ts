@@ -4,6 +4,7 @@ import type {
   GitOpsFactController,
   KnownResourceActionID,
   ResourceActionClientAdapter,
+  ResourceActionDelta,
   ResourceActionErrorEnvelope,
   ResourceActionFact,
   ResourceActionID,
@@ -26,6 +27,8 @@ export const RESOURCE_ACTION_IDS = {
   deploymentResume: 'apps/Deployment/resume',
   cronJobSuspend: 'batch/CronJob/suspend',
   cronJobResume: 'batch/CronJob/resume',
+  jobSuspend: 'batch/Job/suspend',
+  jobResume: 'batch/Job/resume',
   deploymentRestart: 'apps/Deployment/restart',
   statefulSetRestart: 'apps/StatefulSet/restart',
   daemonSetRestart: 'apps/DaemonSet/restart',
@@ -34,9 +37,19 @@ export const RESOURCE_ACTION_IDS = {
   statefulSetRollback: 'apps/StatefulSet/rollback',
   daemonSetRollback: 'apps/DaemonSet/rollback',
   cronJobTrigger: 'batch/CronJob/trigger',
+  certificateRenew: 'cert-manager.io/Certificate/renew',
   podEvict: 'core/Pod/evict',
+  scaledObjectPause: 'keda.sh/ScaledObject/pause',
+  scaledObjectResume: 'keda.sh/ScaledObject/resume',
+  scaledJobPause: 'keda.sh/ScaledJob/pause',
+  scaledJobResume: 'keda.sh/ScaledJob/resume',
   kueueWorkloadStop: 'kueue.x-k8s.io/Workload/stop',
   kueueWorkloadResume: 'kueue.x-k8s.io/Workload/resume',
+  externalSecretSync: 'external-secrets.io/ExternalSecret/sync',
+  pushSecretSync: 'external-secrets.io/PushSecret/sync',
+  nodeCordon: 'core/Node/cordon',
+  nodeUncordon: 'core/Node/uncordon',
+  nodeDrain: 'core/Node/drain',
 } as const satisfies Record<string, KnownResourceActionID>
 
 const COVERED_ACTION_ID_SET = new Set<string>(Object.values(RESOURCE_ACTION_IDS))
@@ -52,8 +65,12 @@ const CANONICAL_KIND_BY_NAME: Record<string, { group: string; kind: string }> = 
   rollouts: { group: 'argoproj.io', kind: 'Rollout' },
   cronjob: { group: 'batch', kind: 'CronJob' },
   cronjobs: { group: 'batch', kind: 'CronJob' },
+  job: { group: 'batch', kind: 'Job' },
+  jobs: { group: 'batch', kind: 'Job' },
   pod: { group: '', kind: 'Pod' },
   pods: { group: '', kind: 'Pod' },
+  node: { group: '', kind: 'Node' },
+  nodes: { group: '', kind: 'Node' },
 }
 
 export interface DeriveResourceActionIdInput {
@@ -207,8 +224,12 @@ export function formatResourceActionObject(ref: ResourceActionObjectRef): string
   return [ref.kind, where].filter(Boolean).join(' ')
 }
 
+// The server's stand-in for a time it only picks when the action runs.
+const GENERATED_AT_EXECUTE = '<generated-at-execute>'
+
 export function formatPreviewValue(value: unknown): string {
   if (value === undefined) return 'unset'
+  if (value === GENERATED_AT_EXECUTE) return 'the time you confirm'
   if (value === null) return 'null'
   if (typeof value === 'string') return value
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
@@ -219,18 +240,20 @@ export function formatPreviewValue(value: unknown): string {
   }
 }
 
+function formatDelta(d: ResourceActionDelta): { path: string; before?: string; after?: string } {
+  return {
+    path: d.path.replace(/~1/g, '/').replace(/~0/g, '~'),
+    before: d.before == null ? undefined : formatPreviewValue(d.before),
+    after: d.after == null ? undefined : formatPreviewValue(d.after),
+  }
+}
+
 export function previewDeltaLines(preview: ResourceActionPreviewResponse | null | undefined): PreviewDeltaLine[] {
   if (!preview?.changes?.length) return []
   return preview.changes.flatMap((change) => {
     const object = formatResourceActionObject(change.object)
     if (!change.deltas?.length) return [{ object, changeType: change.changeType, path: '' }]
-    return change.deltas.map((d) => ({
-      object,
-      changeType: change.changeType,
-      path: d.path,
-      before: d.before !== undefined ? formatPreviewValue(d.before) : undefined,
-      after: d.after !== undefined ? formatPreviewValue(d.after) : undefined,
-    }))
+    return change.deltas.map((d) => ({ object, changeType: change.changeType, ...formatDelta(d) }))
   })
 }
 
@@ -239,11 +262,12 @@ export function previewWrites(preview: ResourceActionPreviewResponse | null | un
   return preview.changes.map((change) => {
     const summary = `${change.changeType} ${formatResourceActionObject(change.object)}`.trim()
     const detail = (change.deltas ?? [])
-      .map((d) => {
-        if (d.before !== undefined && d.after !== undefined) return `${d.path}: ${formatPreviewValue(d.before)} -> ${formatPreviewValue(d.after)}`
-        if (d.after !== undefined) return `${d.path} = ${formatPreviewValue(d.after)}`
-        if (d.before !== undefined) return `${d.path}: ${formatPreviewValue(d.before)} -> unset`
-        return d.path
+      .map(formatDelta)
+      .map(({ path, before, after }) => {
+        if (before !== undefined && after !== undefined) return `${path}: ${before} -> ${after}`
+        if (after !== undefined) return `${path} = ${after}`
+        if (before !== undefined) return `${path}: ${before} -> unset`
+        return path
       })
       .join('\n')
     return detail ? { summary, detail } : { summary }

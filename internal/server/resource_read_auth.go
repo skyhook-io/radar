@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -25,9 +26,10 @@ type listAuthorization struct {
 // parseNamespacesForUser (which primes the canI cache that canRead relies on).
 //
 // A failure means nothing may be read: a denied cluster-scoped kind, no
-// namespace access, or the kind denied in every namespace. Otherwise Secrets, Roles, RoleBindings,
-// LimitRanges and Trivy reports — which need the caller's exact list permission, not
-// namespace visibility — are narrowed to the namespaces it allows, and the
+// namespace access, or the kind denied in every namespace. Otherwise exact-gated
+// kinds (Secrets, Roles, RoleBindings, LimitRanges, Trivy reports, Kueue Workloads,
+// and credential-bearing operator CRDs) — which need the caller's exact list permission,
+// not namespace visibility — are narrowed to the namespaces it allows, and the
 // rest become gaps.
 func (s *Server) preflightResourceList(r *http.Request, kind, group string, namespaces []string) (listAuthorization, *resourceReadFailure) {
 	// "namespaces" is cluster-scoped at the K8s API. Full Namespace objects
@@ -71,9 +73,10 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 	// rbac.helm, auth.mode != "none", or cloud.enabled — see deploy/helm/
 	// radar/templates/clusterrole.yaml). When any of those triggers fires
 	// the cache holds every secret in the cluster, so per-user RBAC must
-	// gate the read. Roles, RoleBindings, LimitRanges and Trivy Operator reports (an
-	// ExposedSecretReport quotes the leaked credential) and MetalLB BGPPeers
-	// (an inline session password) get the same exact gate. Other namespaced kinds use namespace visibility.
+	// gate the read. Roles, RoleBindings, LimitRanges, Trivy Operator reports (an
+	// ExposedSecretReport quotes the leaked credential), MetalLB BGPPeers
+	// (an inline session password), Kueue Workloads, and credential-bearing
+	// operator CRDs get the same exact gate. Other namespaced kinds use namespace visibility.
 	exactGroup := group
 	if kind == "secrets" || kind == "secret" {
 		exactGroup = ""
@@ -89,10 +92,23 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 		if allowed, checked := s.canReadDecision(r, resourceGroup, resource, "", "list"); !allowed {
 			return listAuthorization{}, permissionFailure(checked, fmt.Sprintf("insufficient permissions to list %s", resource))
 		}
+		if rest, blocked, ok := k8s.WithoutBlockedSecretNamespaces(conn, auth.UserFromContext(r.Context()), resourceGroup, resource, nil); ok {
+			return listAuthorization{namespaces: rest, gaps: []resourceapi.Gap{gapOf(readreason.RadarNamespaceProtected, blocked)}}, nil
+		}
 		return listAuthorization{}, nil
 	}
 	allowed, denied, unchecked := s.partitionNamespacesByCanRead(r, resourceGroup, resource, "list", namespaces)
 	authz := listAuthorization{namespaces: allowed}
+	if len(denied) > 0 {
+		if rest, blocked, ok := k8s.WithoutBlockedSecretNamespaces(conn, auth.UserFromContext(r.Context()), resourceGroup, resource, denied); ok {
+			authz.gaps = append(authz.gaps, gapOf(readreason.RadarNamespaceProtected, blocked))
+			denied = rest
+			if len(allowed) == 0 && len(denied) == 0 && len(unchecked) == 0 {
+				msg, _ := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), blocked[0], "list", resourceGroup, resource, "", "")
+				return authz, readFailuref(readreason.RadarNamespaceProtected, "%s", msg)
+			}
+		}
+	}
 	if len(denied) > 0 {
 		authz.gaps = append(authz.gaps, gapOf(readreason.UserForbidden, denied))
 	}
@@ -121,7 +137,9 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 //  2. cluster-scoped (Node/CRD/…) → per-kind get SAR (ClassifyKindScope)
 //  3. namespaced                   → namespace access via getUserNamespaces,
 //     namespace_not_found for a caller who can see every namespace, then
-//     per-namespace get SAR for Secrets, Roles, RoleBindings, LimitRanges, Trivy reports and MetalLB BGPPeers
+//     per-namespace get SAR for exact-gated kinds (Secrets, Roles, RoleBindings,
+//     LimitRanges, Trivy reports, MetalLB BGPPeers, Kueue Workloads, and
+//     credential-bearing operator CRDs)
 func (s *Server) preflightResourceGet(r *http.Request, kind, namespace, name, group string) *resourceReadFailure {
 	return s.preflightResourceGetFrom(r, readCache(k8s.BoundOrCurrent(r.Context())), kind, namespace, name, group)
 }
@@ -163,6 +181,9 @@ func (s *Server) preflightResourceGetFrom(r *http.Request, cache *k8s.ResourceCa
 			}
 		}
 		if gvr, ok := k8s.BuiltinGVRAnyGroup(kind); ok && k8s.RequiresExactNamespaceAccess(gvr) && (group == "" || group == gvr.Group || gvr.Resource == "secrets") {
+			if msg, refused := k8s.BlockedRefusal(auth.UserFromContext(r.Context()), namespace, "get", gvr.Group, gvr.Resource, "", name); refused {
+				return readFailuref(readreason.RadarNamespaceProtected, "%s", msg)
+			}
 			if allowed, checked := s.canReadDecision(r, gvr.Group, gvr.Resource, namespace, "get"); !allowed {
 				return permissionFailure(checked, fmt.Sprintf("no access to %s in namespace %q", gvr.Resource, namespace))
 			}

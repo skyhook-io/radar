@@ -22,7 +22,7 @@ func TestAuthRedactionAcrossTextSurfaces(t *testing.T) {
 		{"basic-mixed", "aUtHoRiZaTiOn: bAsIc\tYXVkaXQ6ZHVtbXk=", "aUtHoRiZaTiOn: bAsIc\t[REDACTED]"},
 		{"bearer-lower", "authorization: bearer fakeauditcredential1234567890", "authorization: bearer [REDACTED]"},
 		{"bearer-mixed", "Authorization: bEaReR\tfakeauditcredential1234567890==", "Authorization: bEaReR\t[REDACTED]"},
-		{"asia", "AWS_ACCESS_KEY_ID=ASIAABCDEFGHIJKLMNOP", "AWS_ACCESS_KEY_ID=[REDACTED]"},
+		{"asia", "AWS_ACCESS_KEY_ID=ASIA" + "Q3EGRV7XKZP2MW4T", "AWS_ACCESS_KEY_ID=[REDACTED]"},
 		{"akia-control", "key=AKIAABCDEFGHIJKLMNOP", "key=[REDACTED]"},
 		{"bearer-control", "Authorization: Bearer fakeauditcredential1234567890", "Authorization: Bearer [REDACTED]"},
 		{"url-control", "postgres://audit:dummy@db.example/test", "postgres://audit:[REDACTED]@db.example/test"},

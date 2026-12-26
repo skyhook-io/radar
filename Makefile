@@ -1,5 +1,6 @@
-.PHONY: build install clean dev frontend backend test test-changed test-e2e test-prom-engine test-chart lint help restart restart-fe kill watch-backend watch-frontend loadtest bench-relationships
+.PHONY: build install clean dev frontend backend test test-changed check-starters test-e2e test-prom-engine test-chart lint help restart restart-fe kill watch-backend watch-frontend loadtest bench-relationships
 .PHONY: calico-demo calico-demo-down calico-demo-status
+.PHONY: sveltos-demo sveltos-demo-down sveltos-demo-status
 .PHONY: kueue-demo kueue-demo-down kueue-demo-status kueue-demo-verify
 .PHONY: cilium-demo cilium-demo-down cilium-demo-status
 .PHONY: gpu-ecosystem-demo gpu-ecosystem-demo-down gpu-ecosystem-demo-status
@@ -165,6 +166,11 @@ test:
 test-changed:
 	./scripts/test-changed.sh $(BASE)
 
+# Server dry-run of every Create starter the cluster serves (on-demand, not in CI)
+check-starters:
+	@test -n "$(CONTEXT)" || { echo "usage: make check-starters CONTEXT=<kubectl context>"; exit 1; }
+	cd packages/k8s-ui && STARTER_CONTEXT=$(CONTEXT) npx vitest run --reporter=verbose src/utils/skeleton-yaml.dry-run.test.ts
+
 # Run e2e tests against the current kubeconfig cluster (on-demand, not in CI)
 test-e2e:
 	go test -tags e2e -v -timeout 5m ./internal/k8s/
@@ -192,6 +198,17 @@ gitops-demo-status:
 
 gitops-demo-drift:
 	./scripts/gitops-demo.sh drift
+
+# Bootstrap a Sveltos management cluster and two managed clusters (kind), with
+# Flux applying the ClusterProfiles. See scripts/sveltos-demo/README.md.
+sveltos-demo:
+	./scripts/sveltos-demo.sh up
+
+sveltos-demo-down:
+	./scripts/sveltos-demo.sh down
+
+sveltos-demo-status:
+	./scripts/sveltos-demo.sh status
 
 # Bootstrap a kind cluster pre-loaded with Kyverno 1.18.2 and curated policy
 # fixtures (both API families, the four enforcement-posture cases, dual-API
@@ -587,11 +604,13 @@ help:
 	@echo "  make watch-backend   - Go with air hot reload (port 9280)"
 	@echo "  make run             - Run built binary"
 	@echo "  make test            - Run tests"
+	@echo "  make check-starters  - Server dry-run of the Create starters (CONTEXT=<kubectl context>)"
 	@echo "  make test-changed    - Fast loop: only what the change touches (BASE=origin/main)"
 	@echo "  make bench-relationships - Relationship graph and cache-index cost baselines"
 	@echo ""
 	@echo "Demo clusters:"
 	@echo "  make gitops-demo      - GitOps fixtures (Argo CD + Flux)"
+	@echo "  make sveltos-demo     - Sveltos management cluster + 2 managed clusters, Flux-applied profiles"
 	@echo "  make crossplane-demo  - Crossplane fixtures"
 	@echo "  make kyverno-demo     - Live Kyverno policy + report fixtures"
 	@echo "  make rollouts-demo    - Argo Rollouts progression fixtures"

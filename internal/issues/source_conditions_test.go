@@ -1473,7 +1473,7 @@ func TestKServeIntentionalStopConditions(t *testing.T) {
 		{name: "unacknowledged stop", annotation: "true", stopped: "False", want: "Ready: Stopped"},
 		{name: "unknown stop", annotation: "true", stopped: "Unknown", want: "Ready: Stopped"},
 		{name: "wrong group", annotation: "true", stopped: "True", group: "serving.kserve.io.example.com", want: "Ready: Stopped"},
-		{name: "wrong kind", annotation: "true", stopped: "True", kind: "LLMInferenceService", want: "Ready: Stopped"},
+		{name: "wrong kind", annotation: "true", stopped: "True", kind: "InferenceGraph", want: "Ready: Stopped"},
 		{name: "transformer failure after stop", annotation: "true", stopped: "True", failureType: "TransformerReady", failureReason: "RevisionFailed", want: "TransformerReady: RevisionFailed"},
 		{name: "transformer failure before stop", annotation: "true", stopped: "True", failureType: "TransformerReady", failureReason: "RevisionFailed", failureFirst: true, want: "TransformerReady: RevisionFailed"},
 		{name: "runtime failure", annotation: "true", stopped: "True", failureType: "PredictorReady", failureReason: "RuntimeUnhealthy", want: "PredictorReady: RuntimeUnhealthy"},
@@ -1535,5 +1535,266 @@ func TestKServeIntentionalStopConditions(t *testing.T) {
 				t.Fatal("condition detection mutated the resource")
 			}
 		})
+	}
+}
+
+func TestKServeLLMInferenceServiceIssues(t *testing.T) {
+	makeLLM := func(ann map[string]string, conds []map[string]any) *unstructured.Unstructured {
+		u := rolloutWithConditions(conds)
+		u.SetAPIVersion("serving.kserve.io/v1alpha2")
+		u.SetKind("LLMInferenceService")
+		u.SetName("qwen-72b")
+		u.SetNamespace("ml")
+		if ann != nil {
+			u.SetAnnotations(ann)
+		}
+		return u
+	}
+	gvr := schema.GroupVersionResource{Group: "serving.kserve.io", Version: "v1alpha2", Resource: "llminferenceservices"}
+	run := func(u *unstructured.Unstructured) []Issue {
+		p := &fakeProvider{
+			dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {u}},
+			kinds:      map[schema.GroupVersionResource]string{gvr: "LLMInferenceService"},
+			namespaced: map[schema.GroupVersionResource]bool{gvr: true},
+		}
+		return Compose(p, Filters{Namespaces: []string{"ml"}})
+	}
+
+	// 1. Quiet stop with annotation + Reason=Stopped (no Stopped condition exists on LLMInferenceService).
+	stopped := makeLLM(map[string]string{"serving.kserve.io/stop": "true"}, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "Stopped"},
+		{"type": "WorkloadsReady", "status": "False", "reason": "Stopped"},
+		{"type": "MainWorkloadReady", "status": "False", "reason": "Stopped"},
+	})
+	if got := run(stopped); len(got) != 0 {
+		t.Fatalf("expected quiet stop for LLMInferenceService, got %+v", got)
+	}
+
+	// 2. Without stop annotation, Ready=False/Stopped still fires an issue.
+	unannotatedStop := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "Stopped"},
+	})
+	if got := run(unannotatedStop); len(got) != 1 || got[0].Reason != "Ready: Stopped" {
+		t.Fatalf("expected Ready: Stopped without annotation, got %+v", got)
+	}
+
+	// 3. Specific leaf sub-condition (PrefillWorkloadReady) deduplicates generic parent Ready=False.
+	cascading := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "WorkloadsNotReady"},
+		{"type": "WorkloadsReady", "status": "False", "reason": "PrefillNotReady"},
+		{"type": "PrefillWorkloadReady", "status": "False", "reason": "ImagePullBackOff", "message": "pull failed"},
+	})
+	if got := run(cascading); len(got) != 1 || got[0].Reason != "PrefillWorkloadReady: ImagePullBackOff" {
+		t.Fatalf("expected specific PrefillWorkloadReady issue instead of generic Ready, got %+v", got)
+	}
+
+	// 4. Informational conditions (PerModelPathsDropped, DisaggregatedSetUsed, ModelExpressReady) never emit issues.
+	informational := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "True"},
+		{"type": "PerModelPathsDropped", "status": "False", "reason": "SingleModel"},
+		{"type": "DisaggregatedSetUsed", "status": "False", "reason": "UnifiedMode"},
+		{"type": "ModelExpressReady", "status": "False", "reason": "NotConfigured"},
+	})
+	if got := run(informational); len(got) != 0 {
+		t.Fatalf("informational LLMInferenceService conditions must not emit issues, got %+v", got)
+	}
+
+	// 5. Stop with BOTH WorkloadsReady and RouterReady Stopped leaves tier empty and must NOT revive Ready.
+	stoppedBoth := makeLLM(map[string]string{"serving.kserve.io/stop": "true"}, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "Stopped"},
+		{"type": "WorkloadsReady", "status": "False", "reason": "Stopped"},
+		{"type": "RouterReady", "status": "False", "reason": "Stopped"},
+	})
+	if got := run(stoppedBoth); len(got) != 0 {
+		t.Fatalf("expected quiet stop when both WorkloadsReady and RouterReady are Stopped, got %+v", got)
+	}
+
+	// 6. PresetsCombined=False takes precedence over downstream router/workload failures.
+	presetFailed := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "PresetsNotCombined"},
+		{"type": "GatewaysReady", "status": "False", "reason": "StaleGateway"},
+		{"type": "PresetsCombined", "status": "False", "reason": "PresetNotFound", "message": "preset vllm-h100 missing"},
+	})
+	if got := run(presetFailed); len(got) != 1 || got[0].Reason != "PresetsCombined: PresetNotFound" {
+		t.Fatalf("expected PresetsCombined to take precedence, got %+v", got)
+	}
+
+	// 7. PrefillWorkerWorkloadReady leaf is surfaced specifically.
+	prefillWorker := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "False", "reason": "WorkloadsNotReady"},
+		{"type": "WorkloadsReady", "status": "False", "reason": "PrefillWorkerFailed"},
+		{"type": "PrefillWorkerWorkloadReady", "status": "False", "reason": "OOMKilled"},
+	})
+	if got := run(prefillWorker); len(got) != 1 || got[0].Reason != "PrefillWorkerWorkloadReady: OOMKilled" {
+		t.Fatalf("expected PrefillWorkerWorkloadReady issue, got %+v", got)
+	}
+
+	// 8. ScalingReady=False with WVAUnsupported is ignored when WVA is not installed.
+	wvaUnsupported := makeLLM(nil, []map[string]any{
+		{"type": "Ready", "status": "True"},
+		{"type": "ScalingReady", "status": "False", "reason": "WVAUnsupported"},
+		{"type": "PrefillScalingReady", "status": "False", "reason": "WVAUnsupported"},
+	})
+	if got := run(wvaUnsupported); len(got) != 0 {
+		t.Fatalf("expected WVAUnsupported scaling conditions to be ignored, got %+v", got)
+	}
+}
+
+func TestKServeInferenceServiceObservedGenerationNotTransient(t *testing.T) {
+	u := rolloutWithConditions([]map[string]any{
+		{"type": "Ready", "status": "False", "reason": "RevisionFailed", "message": "container exited"},
+	})
+	u.SetAPIVersion("serving.kserve.io/v1beta1")
+	u.SetKind("InferenceService")
+	u.SetName("llama-3")
+	u.SetNamespace("ml")
+	u.SetGeneration(5)
+	_ = unstructured.SetNestedField(u.Object, int64(2), "status", "observedGeneration")
+
+	gvr := schema.GroupVersionResource{Group: "serving.kserve.io", Version: "v1beta1", Resource: "inferenceservices"}
+	p := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {u}},
+		kinds:      map[schema.GroupVersionResource]string{gvr: "InferenceService"},
+		namespaced: map[schema.GroupVersionResource]bool{gvr: true},
+	}
+	got := Compose(p, Filters{Namespaces: []string{"ml"}})
+	if len(got) != 1 || got[0].Reason != "Ready: RevisionFailed" {
+		t.Fatalf("InferenceService with observedGeneration < generation must still emit Issue, got %+v", got)
+	}
+}
+
+func TestExternalSecretRefreshOverdue(t *testing.T) {
+	last := time.Now().UTC().Truncate(time.Second).Add(-3 * time.Hour)
+	gvr := schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1", Resource: "externalsecrets"}
+	ready := map[string]any{"type": "Ready", "status": "True", "reason": "SecretSynced"}
+	u := rolloutWithConditions([]map[string]any{ready})
+	u.SetName("checkout")
+	u.SetNamespace("store")
+	u.SetGeneration(2)
+	u.SetKind("ExternalSecret")
+	u.SetAPIVersion("external-secrets.io/v1")
+	u.Object["spec"] = map[string]any{"refreshInterval": "1h", "target": map[string]any{"creationPolicy": "CreateOrMerge"}}
+	status := u.Object["status"].(map[string]any)
+	status["refreshTime"] = last.Format(time.RFC3339)
+	status["syncedResourceVersion"] = "2-abc"
+	p := &fakeProvider{
+		dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {u}},
+		kinds:      map[schema.GroupVersionResource]string{gvr: "ExternalSecret"},
+		namespaced: map[schema.GroupVersionResource]bool{gvr: true},
+	}
+	f := Filters{Grouped: true, Kinds: []string{"ExternalSecret"}, Namespaces: []string{"store"}}
+	got := Compose(p, f)
+	if len(got) != 1 || got[0].Category != "secret_refresh_overdue" || got[0].Severity != SeverityWarning {
+		t.Fatalf("want one overdue warning despite Ready=True, got %+v", got)
+	}
+	i := got[0]
+	if !i.FirstSeen.Equal(last.Add(2*time.Hour)) || i.IssueTiming != "" || i.MessageSource != issuesapi.MessageSourceRadar ||
+		!strings.Contains(i.Cause, last.Format(time.RFC3339)) || !strings.Contains(i.Cause, "1h") || i.Action == "" {
+		t.Fatalf("wrong timing or explanation: %+v", i)
+	}
+	if related := RelatedIssues(p, RelatedIssueOptions{}, gvr.Group, u.GetKind(), u.GetNamespace(), u.GetName()); len(related) != 1 || related[0].ID != i.ID {
+		t.Fatalf("lost resource issue: %+v", related)
+	}
+	if denied := RelatedIssuesFrom(got, got, RelatedIssueOptions{CanReadSubject: func(Ref) bool { return false }}, gvr.Group, u.GetKind(), u.GetNamespace(), u.GetName()); len(denied) != 0 {
+		t.Fatalf("denied subject leaked: %+v", denied)
+	}
+	if hidden := Compose(strimziScopedProvider{p}, Filters{Namespaces: []string{"other"}}); len(hidden) != 0 {
+		t.Fatalf("namespace filter ignored: %+v", hidden)
+	}
+	for _, tc := range []struct {
+		group, version, kind string
+		want                 int
+	}{
+		{gvr.Group, "v1beta1", "ExternalSecret", 1}, {"other.io", "v1", "ExternalSecret", 0}, {gvr.Group, "v1", "ClusterExternalSecret", 0}, {gvr.Group, "v1alpha1", "PushSecret", 0},
+	} {
+		other := schema.GroupVersionResource{Group: tc.group, Version: tc.version, Resource: gvr.Resource}
+		pp := &fakeProvider{dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{other: {u}}, kinds: map[schema.GroupVersionResource]string{other: tc.kind}, namespaced: map[schema.GroupVersionResource]bool{other: true}}
+		if rows := Compose(pp, Filters{}); len(rows) != tc.want {
+			t.Errorf("dispatch %v: %+v", tc, rows)
+		}
+	}
+	if !lessIssue(Issue{Severity: SeverityWarning, Source: SourceProblem}, i) {
+		t.Error("a wave of late refreshes would crowd out other warnings")
+	}
+	status["conditions"] = []any{ready, map[string]any{"type": "Degraded", "status": "True", "reason": "Unavailable"}}
+	if failed := Compose(p, f); len(failed) != 1 || failed[0].Reason != "Degraded: Unavailable" {
+		t.Fatalf("lost other condition: %+v", failed)
+	}
+	status["conditions"] = []any{ready}
+	ready["status"], ready["reason"] = "False", "SecretSyncedError"
+	if failed := Compose(p, f); len(failed) != 1 || failed[0].Category != issuesapi.CategorySecretSyncFailed || failed[0].ID == i.ID {
+		t.Fatalf("actual sync failure must stand alone: %+v", failed)
+	}
+	ready["status"], ready["reason"] = "True", "SecretSynced"
+	status["refreshTime"] = time.Now().UTC().Format(time.RFC3339)
+	if recovered := Compose(p, f); len(recovered) != 0 {
+		t.Fatalf("fresh sync should clear warning: %+v", recovered)
+	}
+}
+
+func TestExternalSecretRefreshSchedule(t *testing.T) {
+	last := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	ready := map[string]any{"type": "Ready", "status": "True", "reason": "SecretSynced"}
+	u := rolloutWithConditions([]map[string]any{ready})
+	u.SetGeneration(1)
+	status := u.Object["status"].(map[string]any)
+	status["syncedResourceVersion"] = "1-def"
+	status["refreshTime"] = last.Format(time.RFC3339)
+	for _, tc := range []struct {
+		interval  string
+		threshold time.Duration
+	}{
+		{"", 2 * time.Hour},
+		{"1m", 6 * time.Minute},
+		{"0.5s", 5*time.Minute + 500*time.Millisecond},
+		{"1h30m", 3 * time.Hour},
+		{"720h", 60 * 24 * time.Hour},
+	} {
+		spec := map[string]any{}
+		if tc.interval != "" {
+			spec["refreshInterval"] = tc.interval
+			spec["refreshPolicy"] = "Periodic"
+		}
+		u.Object["spec"] = spec
+		at := last.Add(tc.threshold)
+		if _, ok := externalSecretRefreshIssue(u, at); ok {
+			t.Errorf("early at %v for %q", at, tc.interval)
+		}
+		now := at.Add(time.Nanosecond)
+		if i, ok := externalSecretRefreshIssue(u, now); !ok || !i.FirstSeen.Equal(at) || !i.LastSeen.Equal(now) {
+			t.Errorf("missing or mistimed after %v for %q: %+v", at, tc.interval, i)
+		}
+	}
+	u.Object["spec"] = map[string]any{"refreshInterval": "1m"}
+	now := last.Add(24 * time.Hour)
+	for _, tc := range []struct {
+		path  string
+		value any
+	}{
+		{"spec.refreshPolicy", "OnChange"}, {"spec.refreshPolicy", "CreatedOnce"}, {"spec.refreshPolicy", "Other"},
+		{"spec.refreshPolicy", false}, {"spec.refreshInterval", 0.5}, {"spec.refreshInterval", ""}, {"spec.refreshInterval", "bad"},
+		{"spec.refreshInterval", "0s"}, {"spec.refreshInterval", "-1h"}, {"spec.refreshInterval", "2000000h"},
+		{"spec.syncWindows", map[string]any{"windows": []any{map[string]any{"kind": "deny"}}}},
+		{"spec.target.creationPolicy", "Other"}, {"spec.target.creationPolicy", true},
+		{"spec.target.immutable", true}, {"spec.target.creationPolicy", "None"}, {"spec.suspend", true},
+		{"metadata.deletionTimestamp", last.Format(time.RFC3339)}, {"metadata.generation", int64(2)},
+		{"metadata.generation", int64(10)}, {"status.syncedResourceVersion", ""}, {"status.syncedResourceVersion", "1-"},
+		{"status.refreshTime", "0001-01-01T00:00:00Z"}, {"status.refreshTime", nil}, {"status.refreshTime", "bad"},
+		{"status.refreshTime", now.Add(time.Second).Format(time.RFC3339)},
+		{"metadata.creationTimestamp", now.Format(time.RFC3339)},
+	} {
+		obj := u.DeepCopy()
+		if err := unstructured.SetNestedField(obj.Object, tc.value, strings.Split(tc.path, ".")...); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := externalSecretRefreshIssue(obj, now); ok {
+			t.Errorf("warned for %s=%v", tc.path, tc.value)
+		}
+	}
+	for _, reason := range []string{"SecretDeleted", "SecretMissing", "ResourceSynced", ""} {
+		ready["reason"] = reason
+		if _, ok := externalSecretRefreshIssue(u, now); ok {
+			t.Errorf("warned for reason %q", reason)
+		}
 	}
 }

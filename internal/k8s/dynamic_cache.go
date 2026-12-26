@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 // DynamicResourceCache wraps the shared k8score implementation.
@@ -114,8 +115,12 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			SyncStallAfter:              dynamicSyncStallAfter,
 			ObjectReadSyncWait:          dynamicObjectReadSyncWait,
 			WatchEmptyKindsLazily:       true,
-			SkipValueInterning:          IsCredentialBearingDynamicGVR,
-			DebugEvents:                 DebugEvents,
+			// Profiles and copies in summaries can carry inline values under the normal CRD read policy.
+			SkipValueInterning: func(gvr schema.GroupVersionResource) bool {
+				return sveltos.IsWatchedResource(gvr.Group, gvr.Resource) || IsCredentialBearingDynamicGVR(gvr)
+			},
+			HideAttachmentMetadata: RunsAsServer(),
+			DebugEvents:            DebugEvents,
 		}
 		conn.configureDynamicCallbacks(&cfg)
 		core, err := k8score.NewDynamicResourceCache(cfg)
@@ -305,6 +310,12 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: "kafka.strimzi.io", Versions: []string{"v1", "v1beta2"}, Resource: "kafkanodepools", Kind: "KafkaNodePool", Namespaced: true},
 	{Group: "kafka.strimzi.io", Versions: []string{"v1", "v1beta2"}, Resource: "kafkaconnects", Kind: "KafkaConnect", Namespaced: true},
 	{Group: "kafka.strimzi.io", Versions: []string{"v1", "v1beta2"}, Resource: "kafkaconnectors", Kind: "KafkaConnector", Namespaced: true},
+
+	{Group: sveltos.ConfigGroup, Versions: []string{"v1beta1"}, Resource: "clusterprofiles", Kind: "ClusterProfile", Namespaced: false},
+	{Group: sveltos.ConfigGroup, Versions: []string{"v1beta1"}, Resource: "profiles", Kind: "Profile", Namespaced: true},
+	{Group: sveltos.ConfigGroup, Versions: []string{"v1beta1"}, Resource: "clustersummaries", Kind: "ClusterSummary", Namespaced: true},
+	{Group: sveltos.ClusterGroup, Versions: []string{"v1beta1"}, Resource: "sveltosclusters", Kind: "SveltosCluster", Namespaced: true},
+
 	{Group: "argoproj.io", Versions: []string{"v1alpha1"}, Resource: "applications", Kind: "Application", Namespaced: true},
 	{Group: "argoproj.io", Versions: []string{"v1alpha1"}, Resource: "applicationsets", Kind: "ApplicationSet", Namespaced: true},
 	{Group: "argoproj.io", Versions: []string{"v1alpha1"}, Resource: "appprojects", Kind: "AppProject", Namespaced: true},
@@ -332,7 +343,7 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: "source.toolkit.fluxcd.io", Versions: []string{"v1"}, Resource: "externalartifacts", Kind: "ExternalArtifact", Namespaced: true},
 	{Group: "kustomize.toolkit.fluxcd.io", Versions: []string{"v1", "v1beta2"}, Resource: "kustomizations", Kind: "Kustomization", Namespaced: true},
 	{Group: "helm.toolkit.fluxcd.io", Versions: []string{"v2", "v2beta2", "v2beta1"}, Resource: "helmreleases", Kind: "HelmRelease", Namespaced: true},
-	{Group: "notification.toolkit.fluxcd.io", Versions: []string{"v1beta3", "v1beta2"}, Resource: "alerts", Kind: "Alert", Namespaced: true},
+	{Group: "notification.toolkit.fluxcd.io", Versions: []string{"v1", "v1beta3", "v1beta2"}, Resource: "alerts", Kind: "Alert", Namespaced: true},
 	{Group: "fluxcd.controlplane.io", Versions: []string{"v1"}, Resource: "fluxinstances", Kind: "FluxInstance", Namespaced: true},
 	{Group: "fluxcd.controlplane.io", Versions: []string{"v1"}, Resource: "fluxreports", Kind: "FluxReport", Namespaced: true},
 	{Group: "fluxcd.controlplane.io", Versions: []string{"v1"}, Resource: "resourcesets", Kind: "ResourceSet", Namespaced: true},
@@ -353,6 +364,7 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: "admissionregistration.k8s.io", Versions: []string{"v1", "v1beta1", "v1alpha1"}, Resource: "mutatingadmissionpolicybindings", Kind: "MutatingAdmissionPolicyBinding", NativeDiscovery: true},
 	{Group: "gateway.networking.k8s.io", Versions: []string{"v1", "v1beta1"}, Resource: "gatewayclasses", Kind: "GatewayClass", Namespaced: false},
 	{Group: "gateway.networking.k8s.io", Versions: []string{"v1", "v1beta1"}, Resource: "gateways", Kind: "Gateway", Namespaced: true},
+	{Group: "gateway.networking.k8s.io", Versions: []string{"v1"}, Resource: "listenersets", Kind: "ListenerSet", Namespaced: true},
 	{Group: "gateway.networking.k8s.io", Versions: []string{"v1", "v1beta1"}, Resource: "httproutes", Kind: "HTTPRoute", Namespaced: true},
 	{Group: "gateway.networking.k8s.io", Versions: []string{"v1", "v1beta1"}, Resource: "grpcroutes", Kind: "GRPCRoute", Namespaced: true},
 	{Group: "gateway.networking.k8s.io", Versions: []string{"v1alpha2"}, Resource: "tcproutes", Kind: "TCPRoute", Namespaced: true},
@@ -589,10 +601,18 @@ var supportedCRDFallbacks = []supportedCRDResource{
 	{Group: "resource.k8s.io", Versions: []string{"v1", "v1beta2"}, Resource: "resourceclaimtemplates", Kind: "ResourceClaimTemplate", Namespaced: true},
 	{Group: "resource.k8s.io", Versions: []string{"v1", "v1beta2"}, Resource: "deviceclasses", Kind: "DeviceClass", Namespaced: false},
 	{Group: "resource.k8s.io", Versions: []string{"v1", "v1beta2"}, Resource: "resourceslices", Kind: "ResourceSlice", Namespaced: false},
-	// NVIDIA GPU Operator. ClusterPolicy collides with Kyverno's — group
+	// NVIDIA GPU Operator & NVIDIA Dynamo. ClusterPolicy collides with Kyverno's — group
 	// disambiguates everywhere downstream.
 	{Group: "nvidia.com", Versions: []string{"v1"}, Resource: "clusterpolicies", Kind: "ClusterPolicy", Namespaced: false},
 	{Group: "nvidia.com", Versions: []string{"v1alpha1"}, Resource: "nvidiadrivers", Kind: "NVIDIADriver", Namespaced: false},
+	{Group: "nvidia.com", Versions: []string{"v1beta1", "v1alpha1"}, Resource: "dynamographdeployments", Kind: "DynamoGraphDeployment", Namespaced: true},
+	{Group: "nvidia.com", Versions: []string{"v1beta1", "v1alpha1"}, Resource: "dynamocomponentdeployments", Kind: "DynamoComponentDeployment", Namespaced: true},
+	{Group: "nvidia.com", Versions: []string{"v1alpha1"}, Resource: "dynamomodels", Kind: "DynamoModel", Namespaced: true},
+	// Agentgateway (vCluster metered-inference) & KubeAI serving.
+	{Group: "agentgateway.dev", Versions: []string{"v1alpha1"}, Resource: "agentgatewaybackends", Kind: "AgentgatewayBackend", Namespaced: true},
+	{Group: "agentgateway.dev", Versions: []string{"v1alpha1"}, Resource: "agentgatewaypolicies", Kind: "AgentgatewayPolicy", Namespaced: true},
+	{Group: "agentgateway.dev", Versions: []string{"v1alpha1"}, Resource: "agentgatewayparameters", Kind: "AgentgatewayParameters", Namespaced: true},
+	{Group: "kubeai.org", Versions: []string{"v1"}, Resource: "models", Kind: "Model", Namespaced: true},
 	{Group: "k8s.cni.cncf.io", Versions: []string{"v1"}, Resource: "network-attachment-definitions", Kind: "NetworkAttachmentDefinition", Namespaced: true},
 	// Agent runtimes. Substrate's actors are not Kubernetes objects; only its
 	// pools and runtime configuration are.

@@ -499,7 +499,7 @@ func TestVeleroResultsErrorsNeverCarryTheSignedURL(t *testing.T) {
 	}
 	// The message shown to the reader is built from the sentinel, so it cannot
 	// carry the URL either.
-	if msg := veleroFetchMessage(err); strings.Contains(msg, signature) {
+	if msg := veleroArtifactFetchMessage(err, "messages", signed); strings.Contains(msg, signature) {
 		t.Errorf("message %q carries the signature", msg)
 	}
 
@@ -541,8 +541,8 @@ func TestVeleroDownloadDestinations(t *testing.T) {
 	if !errors.Is(err, errDownloadDestination) || hits != 0 {
 		t.Fatalf("refusal %v, hits %d", err, hits)
 	}
-	if strings.Contains(veleroFetchMessage(err), "secret") || !strings.Contains(veleroFetchMessage(err), "destination") {
-		t.Fatal(veleroFetchMessage(err))
+	if msg := veleroArtifactFetchMessage(err, "messages", hostname+"?signature=secret"); strings.Contains(msg, "secret") || !strings.Contains(msg, "destination") {
+		t.Fatal(msg)
 	}
 	_, err = fetchVeleroResults(t.Context(), srv.URL, localVeleroDownloadPolicy)
 	if !errors.Is(err, errStorageRefused) || hits != 1 {

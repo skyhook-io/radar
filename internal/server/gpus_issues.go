@@ -15,6 +15,8 @@ import (
 	"github.com/skyhook-io/radar/internal/issues"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/pkg/accelerators"
+	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
@@ -66,7 +68,7 @@ func (s *Server) loadGPUAttentionIssues(
 		if workloadsOnly && len(issueNamespaces) > 0 && !slices.Contains(issueNamespaces, pod.Namespace) {
 			continue
 		}
-		hasGPU := len(gpus.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)) > 0
+		hasGPU := len(gpus.PodGPUClaimKeys(pod, snap.gpuClaimDrivers)) > 0 || accelerators.HasFractionalGPURequest(pod)
 		if !hasGPU {
 			for k := range accelerators.EffectivePodAcceleratorRequests(pod) {
 				if accelerators.IsGPUCountKey(k) {
@@ -76,7 +78,7 @@ func (s *Server) loadGPUAttentionIssues(
 			}
 		}
 		if hasGPU {
-			if !nodesOnly {
+			if !nodesOnly && !accelerators.IsKAIReservationPod(pod) {
 				relevantSubjects[gpus.SubjectKey("", "Pod", pod.Namespace, pod.Name)] = true
 			}
 			// Include the bound Node even when its device plugin stopped advertising
@@ -136,6 +138,11 @@ func (s *Server) loadGPUAttentionIssues(
 		category := gpus.AttentionWorkload
 		if iss.Group == "" && iss.Kind == "Node" && iss.Namespace == "" {
 			category = gpus.AttentionDevice
+		}
+		acceleratorNodeFault := false
+		if iss.Category == issuesapi.CategoryNodeFault {
+			known, ok := health.KnownNodeFaultCondition(corev1.NodeConditionType(iss.Reason))
+			acceleratorNodeFault = ok && known.Accelerator
 		}
 		itemID := iss.ID
 		var groupKey, ownerKind, ownerGroup, ownerNamespace, ownerName string
@@ -213,6 +220,9 @@ func (s *Server) loadGPUAttentionIssues(
 			OwnerNamespace: ownerNamespace,
 			OwnerName:      ownerName,
 			IssueTarget:    issueTarget,
+
+			AcceleratorNodeFault: acceleratorNodeFault,
+			UnhealthyDevice:      iss.Category == issuesapi.CategoryDeviceUnhealthy,
 		})
 	}
 	return out, true

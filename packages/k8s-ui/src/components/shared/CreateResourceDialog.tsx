@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent as ReactDragEvent, useId } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, useId } from 'react'
 import { AlertTriangle, Check, Loader2, Upload, X } from 'lucide-react'
+import { parseAllDocuments, visit } from 'yaml'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { DialogPortal } from '../ui/DialogPortal'
@@ -61,10 +62,12 @@ export interface CreateResourceDialogProps {
   schemaLoader?: YamlSchemaLoader
   /** Receives the first result and the exact submitted manifest, after a successful write. */
   onCreated?: (result: ApplyResult, submittedYaml: string) => void
-  /** Start in strict create mode (e.g. a prefilled manifest that must not update an existing object). */
+  /** Start in strict create mode (e.g. a prefilled manifest that must not update an existing object). Importing a file switches to Apply, and says so, unless the user picked a mode. */
   initialMode?: 'apply' | 'create'
-  /** Stay in `initialMode` with the Apply/Create choice and Force hidden, even after a partial create (e.g. a new object that must only be created). */
+  /** Stay in `initialMode` with the Apply/Create choice and Force hidden, even after an import or a partial create (e.g. a new object that must only be created). */
   lockMode?: boolean
+  /** Refuse to submit while a `<placeholder>` from `initialYaml` is still in the manifest. */
+  rejectPlaceholders?: boolean
 }
 
 export function CreateResourceDialog({
@@ -83,15 +86,21 @@ export function CreateResourceDialog({
   onCreated,
   initialMode = 'apply',
   lockMode = false,
+  rejectPlaceholders = false,
 }: CreateResourceDialogProps) {
   const titleId = useId()
   const [yaml, setYaml] = useState(initialYaml)
   const pauseContextYaml = useDebouncedValue(onPreview ? '' : yaml, 200)
   const [mode, setMode] = useState<'apply' | 'create'>(initialMode)
+  const [modeSetBy, setModeSetBy] = useState<'host' | 'user' | 'import'>('host')
   const [dryRun, setDryRun] = useState(false)
   const [force, setForce] = useState(false)
   const [yamlValid, setYamlValid] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  // What the user started from, for its placeholders. An imported file is their own.
+  const [starter, setStarter] = useState(initialYaml)
+  const [refused, setRefused] = useState(false)
+  const unfilled = useMemo(() => refused ? unfilledPlaceholders(starter, yaml) : [], [refused, starter, yaml])
   const [success, setSuccess] = useState<string | null>(null)
   const [partialCreates, setPartialCreates] = useState<ApplyResult[]>([])
   const [preview, setPreview] = useState<{
@@ -121,6 +130,10 @@ export function CreateResourceDialog({
   useEffect(() => {
     yamlRef.current = yaml
   }, [yaml])
+  const modeRef = useRef({ mode, setBy: modeSetBy })
+  useEffect(() => {
+    modeRef.current = { mode, setBy: modeSetBy }
+  }, [mode, modeSetBy])
 
   const retireDeferredImports = useCallback(() => {
     importGeneration.current += 1
@@ -146,8 +159,11 @@ export function CreateResourceDialog({
   useEffect(() => {
     if (!open) return
     cancelScheduledClose()
+    setStarter(initialYaml)
+    setRefused(false)
     setYaml(initialYaml)
     setMode(initialMode)
+    setModeSetBy('host')
     setDryRun(false)
     setForce(false)
     setYamlValid(true)
@@ -217,7 +233,13 @@ export function CreateResourceDialog({
       setImporting(fileName)
       scheduleFrame(generation, () => {
         scheduleFrame(generation, () => {
+          setStarter('')
           setYaml(content)
+          // Read now, not when the file was chosen: the user may have picked a mode since.
+          if (!lockMode && modeRef.current.mode === 'create' && modeRef.current.setBy !== 'user') {
+            setMode('apply')
+            setModeSetBy('import')
+          }
           // Clearing it in this same callback would batch it into the very
           // render that blocks, retiring the status while the editor is still
           // unusable. Wait for a frame to arrive on time instead: that is the
@@ -236,7 +258,7 @@ export function CreateResourceDialog({
         })
       })
     },
-    [scheduleFrame],
+    [lockMode, scheduleFrame],
   )
 
   const loadFiles = useCallback(
@@ -251,8 +273,9 @@ export function CreateResourceDialog({
       // every path out of this function has to leave it in a sane state — the
       // ones that return early below would otherwise strand it on screen.
       setImporting(null)
-      if (!result.ok) {
+      if (result.ok === false) { // not !result.ok: consumers without strictNullChecks don't narrow on it
         setSuccess(null)
+        setRefused(false)
         setError(result.message)
         return
       }
@@ -319,6 +342,9 @@ export function CreateResourceDialog({
     }
     setError(null)
     setSuccess(null)
+    const refuse = rejectPlaceholders && unfilledPlaceholders(starter, yaml).length > 0
+    setRefused(refuse)
+    if (refuse) return
     try {
       if (onPreview) {
         const reviewedForce = mode === 'apply' && force
@@ -344,13 +370,15 @@ export function CreateResourceDialog({
       setError(caught instanceof Error ? caught.message : 'Unknown error')
       if (!onPreview) recoverPartialCreate(caught, yaml, mode, dryRun)
     }
-  }, [yaml, mode, dryRun, force, onApply, onPreview, finishApply, recoverPartialCreate])
+  }, [rejectPlaceholders, starter, yaml, mode, dryRun, force, onApply, onPreview, finishApply, recoverPartialCreate])
 
   const handleApplyReviewed = useCallback(async () => {
     if (!preview) return
     setError(null)
     try {
-      const reviewedResourceVersions = reviewedResourceVersionsForPreview(preview.documents)
+      // A create fails on an existing object by itself. Asking the server to
+      // confirm absence first would only refuse a user who may create but not read.
+      const reviewedResourceVersions = preview.mode === 'create' ? undefined : reviewedResourceVersionsForPreview(preview.documents)
       const results = await onApply({
         yaml: preview.yaml,
         mode: preview.mode,
@@ -413,6 +441,7 @@ export function CreateResourceDialog({
           applyLabel={
             preview.mode === 'create' ? 'Create reviewed resources' : 'Apply reviewed changes'
           }
+          offersApply={!lockMode}
           onClose={handleClose}
           onBack={() => {
             setError(null)
@@ -498,8 +527,8 @@ export function CreateResourceDialog({
           </div>
 
           {!onPreview && <div className="px-4"><CrossplaneYamlApplyNotice yaml={pauseContextYaml} baselineUnavailable={mode === 'apply'} /></div>}
-          {(error || previewError || partialCreates.length > 0) && (
-            <ApplyErrorBanner error={error || previewError || 'Resources were created before the previous attempt stopped.'} partialCreates={partialCreates} strictCreate={lockMode && mode === 'create'} hasPreview={Boolean(onPreview)} />
+          {(unfilled.length > 0 || error || previewError || partialCreates.length > 0) && (
+            <ApplyErrorBanner error={unfilled.length > 0 ? `Replace ${unfilled.join(', ')} before continuing` : error || previewError || 'Resources were created before the previous attempt stopped.'} partialCreates={partialCreates} strictCreate={lockMode && mode === 'create'} hasPreview={Boolean(onPreview)} />
           )}
           {success && (
             <div className="mx-5 mb-2 flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-600 dark:text-emerald-400">
@@ -524,7 +553,10 @@ export function CreateResourceDialog({
                       <button
                         type="button"
                         key={option}
-                        onClick={() => setMode(option)}
+                        onClick={() => {
+                          setMode(option)
+                          setModeSetBy('user')
+                        }}
                         role="radio"
                         aria-checked={mode === option}
                         className={`rounded px-2.5 py-1 text-xs font-medium capitalize transition-colors ${
@@ -575,6 +607,10 @@ export function CreateResourceDialog({
                     Force
                   </label>
                 </Tooltip>
+              )}
+
+              {showModeControls && modeSetBy === 'import' && (
+                <span role="status" className="text-xs text-theme-text-secondary">Switched to Apply for the imported file</span>
               )}
             </div>
 
@@ -635,6 +671,17 @@ export function CreateResourceDialog({
       />
     </DialogPortal>
   )
+}
+
+/** The starter's placeholders that a key or value still holds; one left in a comment does not count. */
+function unfilledPlaceholders(starter: string, yaml: string): string[] {
+  const placeholders = [...new Set(starter.match(/<[a-z][a-z-]*>/g))].filter(placeholder => yaml.includes(placeholder))
+  if (placeholders.length === 0) return []
+  const values: string[] = []
+  for (const document of parseAllDocuments(yaml)) {
+    visit(document, { Scalar: (_key, node) => { values.push(String(node.value)) } })
+  }
+  return placeholders.filter(placeholder => values.some(value => value.includes(placeholder)))
 }
 
 function ApplyErrorBanner({ error, partialCreates, strictCreate, hasPreview }: { error: string; partialCreates: ApplyResult[]; strictCreate: boolean; hasPreview: boolean }) {

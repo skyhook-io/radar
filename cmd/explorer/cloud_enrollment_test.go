@@ -24,6 +24,36 @@ func enrollFlags() cloudStartupFlags {
 	}
 }
 
+func TestRemoteClusterCloudStartup(t *testing.T) {
+	token := cloudStartupFlags{CloudURL: "wss://hub.example.com/agent", Token: "rhc_x", ClusterName: "prod"}
+	for _, tt := range []struct {
+		name  string
+		flags cloudStartupFlags
+		want  cloudStartupMode
+	}{
+		{"standalone", cloudStartupFlags{}, cloudOff},
+		{"token", token, cloudTokenMode},
+		{"enrollment", enrollFlags(), cloudEnrollMode},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := tt.flags
+			f.RemoteCluster = true
+			if _, err := resolveCloudStartup(f); err == nil || !strings.Contains(err.Error(), "--remote-cluster requires Radar Cloud") {
+				t.Fatalf("standalone remote startup: %v", err)
+			}
+			f.CloudMode = true
+			got, err := resolveCloudStartup(f)
+			if tt.want == cloudOff {
+				if err == nil || !strings.Contains(err.Error(), "no --cloud-token") {
+					t.Fatalf("remote startup without credentials: %v", err)
+				}
+			} else if err != nil || got.mode != tt.want {
+				t.Fatalf("mode %v, error %v, want %v", got.mode, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestResolveCloudStartup(t *testing.T) {
 	t.Run("Radar Cloud mode needs something to connect with, and a token needs an address", func(t *testing.T) {
 		if _, err := resolveCloudStartup(cloudStartupFlags{CloudMode: true}); err == nil || !strings.Contains(err.Error(), "no --cloud-token or --cloud-enrollment-key-file") {

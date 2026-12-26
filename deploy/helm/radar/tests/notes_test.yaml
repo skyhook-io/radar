@@ -221,7 +221,7 @@ tests:
       - notMatchRegexRaw:
           pattern: Warning
 
-  - it: Radar Cloud prints the tunnel endpoint and the log command only
+  - it: Radar Cloud shows the tunnel, log command and namespace guidance
     templates:
       - NOTES.txt
     set:
@@ -239,6 +239,8 @@ tests:
           pattern: cloud\.example
       - matchRegexRaw:
           pattern: kubectl logs -n radar deploy/radar
+      - matchRegexRaw:
+          pattern: workload in radar from changes through Radar
       - notMatchRegexRaw:
           pattern: (port-forward svc|Open Radar at|Warning)
 
@@ -579,6 +581,11 @@ tests:
     templates:
       - NOTES.txt
     set:
+      cloud.enabled: true
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: prod
+      cloud.existingSecret: radar-cloud-config
+      cloud.defaultRbac.create: false
       rbac:
         create: false
       remoteCluster:
@@ -586,9 +593,11 @@ tests:
           name: target-kubeconfig
     asserts:
       - matchRegexRaw:
-          pattern: "rbac.create=false: this chart created no roles or bindings. Radar reads another\ncluster, so that cluster decides what Radar and people can do there:"
+          pattern: "rbac.create=false: this chart created no roles or bindings. Radar reads another\ncluster, so that cluster decides what Radar and Radar Cloud people can do there:"
       - notMatchRegexRaw:
           pattern: "access you grant its ServiceAccount"
+      - notMatchRegexRaw:
+          pattern: "Use a dedicated namespace"
 
   - it: rbac.selfUpgrade in an rbacOnly install is listed as doing nothing
     templates:

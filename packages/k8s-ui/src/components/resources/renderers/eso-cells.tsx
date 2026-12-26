@@ -10,6 +10,9 @@ import {
   getClusterExternalSecretStatus,
   getClusterExternalSecretNamespaceCount,
   getClusterExternalSecretFailedCount,
+  getPushSecretStatus,
+  getPushSecretStores,
+  getPushSecretStoreSummary,
   getSecretStoreStatus,
   getSecretStoreProviderType,
   getClusterSecretStoreStatus,
@@ -58,6 +61,21 @@ export function ExternalSecretCell({ resource, column, storeProviders }: {
     }
     default:
       return <span className="text-sm text-theme-text-tertiary">-</span>
+  }
+}
+
+export function PushSecretCell({ resource, column }: { resource: any; column: string }) {
+  switch (column) {
+    case 'status': {
+      const status = getPushSecretStatus(resource)
+      return <span className={clsx('badge', status.color)}>{status.text}</span>
+    }
+    case 'store': {
+      const title = getPushSecretStores(resource).map(store => `${store.kind}/${store.name ?? 'by labels'}`).join(', ')
+      return <span className="text-sm text-theme-text-secondary truncate block" title={title}>{getPushSecretStoreSummary(resource)}</span>
+    }
+    default:
+      return <ExternalSecretCell resource={resource} column={column} />
   }
 }
 

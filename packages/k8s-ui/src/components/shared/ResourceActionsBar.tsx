@@ -118,6 +118,8 @@ interface ResourceActionsBarProps {
   renderPodDebug?: (pod: any) => React.ReactNode
   podEvictAction?: React.ReactNode
   kueueWorkloadAction?: React.ReactNode
+  /** An integration's own actions on this object, after the regular ones. */
+  integrationActions?: React.ReactNode
 
   // Port forward render prop (injected by platform)
   renderPortForward?: (props: { type: 'pod' | 'service'; namespace: string; name: string; className?: string }) => React.ReactNode
@@ -291,7 +293,7 @@ export function ResourceActionsBar({
   onUncordonNode, isUncordoningNode,
   onDrainNode, isDrainingNode,
   onPlanDrain, onPlanDrainReset, drainPlan, isPlanningDrain, drainPlanError, drainPlanUpgrade,
-  renderPodDebug, podDebugAction, podEvictAction, kueueWorkloadAction,
+  renderPodDebug, podDebugAction, podEvictAction, kueueWorkloadAction, integrationActions,
 }: ResourceActionsBarProps) {
   const kind = resource.kind.toLowerCase()
   const isFluxAction = FLUX_ACTION_KINDS.has(kind) && getGitOpsTool(kind, apiVersionToGroup(data?.apiVersion)) === 'flux'
@@ -476,6 +478,7 @@ export function ResourceActionsBar({
     )
   }
 
+  const nodeLifecycle = kind === 'nodes' && isCoreNode(data) ? getNodeLifecycle(data) : undefined
   const isRunning = kind === 'pods' ? data?.status?.phase === 'Running' : true
   const containers = data?.spec?.containers?.map((c: any) => c.name) || []
   const logContainers = getLogContainerNames(data)
@@ -612,7 +615,7 @@ export function ResourceActionsBar({
             </button>
           )}
 
-          {canNodeWrite && !getNodeLifecycle(data).removing && (
+          {canNodeWrite && (!nodeLifecycle?.removing || nodeLifecycle.pending) && (
             <>
               {data?.spec?.unschedulable ? (
                 onUncordonNode && (
@@ -992,6 +995,8 @@ export function ResourceActionsBar({
           Logs
         </button>
       )}
+
+      {integrationActions}
 
       </div>
       <div className="ml-auto flex flex-wrap items-center gap-1.5" data-action-group="utility">

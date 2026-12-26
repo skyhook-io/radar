@@ -36,11 +36,7 @@ var kagentURLFields = map[string][][]string{
 // Names, Secret references and digests stay, so readers still see what is
 // configured and where a credential comes from.
 func RedactKagentLiterals(obj map[string]any, kind string) {
-	if meta, ok := obj["metadata"].(map[string]any); ok {
-		if annotations, ok := meta["annotations"].(map[string]any); ok {
-			delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
-		}
-	}
+	dropAppliedCopies(obj)
 	spec, _ := obj["spec"].(map[string]any)
 	status, _ := obj["status"].(map[string]any)
 	// Free text first: the URL fields below then lose their whole query.

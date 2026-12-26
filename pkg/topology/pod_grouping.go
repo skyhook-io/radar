@@ -11,19 +11,14 @@ import (
 
 // PodGroup represents a collection of pods grouped by app label or owner
 type PodGroup struct {
-	Key        string          // Unique key: namespace/groupKind/groupName, plus /<uid> for an earlier same-named Job's Pods (see PodGroupingOptions.JobUIDs)
-	GroupKind  string          // "app", "ReplicaSet", "DaemonSet", etc.
-	GroupName  string          // App name or owner name
-	Namespace  string          // Namespace of the pods
-	Pods       []*corev1.Pod   // Pods in this group
-	ServiceIDs map[string]bool // Service IDs that route to at least one pod in this group (for traffic view)
-	// PodServiceIDs[i] are the Services whose selectors match Pods[i]. Pods
-	// group by app label, so one group can hold stable and canary pods that
-	// different Services select.
-	PodServiceIDs [][]string
-	Healthy       int // Count of healthy pods
-	Degraded      int // Count of degraded pods
-	Unhealthy     int // Count of unhealthy pods
+	Key       string        // Unique key: namespace/groupKind/groupName, plus /<uid> for an earlier same-named Job's Pods (see PodGroupingOptions.JobUIDs)
+	GroupKind string        // "app", "ReplicaSet", "DaemonSet", etc.
+	GroupName string        // App name or owner name
+	Namespace string        // Namespace of the pods
+	Pods      []*corev1.Pod // Pods in this group
+	Healthy   int           // Count of healthy pods
+	Degraded  int           // Count of degraded pods
+	Unhealthy int           // Count of unhealthy pods
 }
 
 // PodGroupingResult contains the result of grouping pods
@@ -33,10 +28,7 @@ type PodGroupingResult struct {
 
 // PodGroupingOptions configures pod grouping behavior
 type PodGroupingOptions struct {
-	Namespaces      []string                              // Filter to specific namespaces (empty = all)
-	ServiceMatching bool                                  // Whether to match pods to services (for traffic view)
-	ServicesByNS    map[string]map[string]*corev1.Service // Namespace -> svcKey -> service
-	ServiceIDs      map[string]string                     // svcKey -> serviceID
+	Namespaces []string // Filter to specific namespaces (empty = all)
 	// JobUIDs (namespace/name -> UID of the drawn Job) puts the Pods of an
 	// earlier Job with the same name in a group of their own, so a recreated
 	// Job's group counts only its own Pods. A nil map, a missing entry or an
@@ -60,22 +52,6 @@ func GroupPods(pods []*corev1.Pod, opts PodGroupingOptions) *PodGroupingResult {
 			continue
 		}
 
-		// For traffic view, find matching services first
-		var matchingServiceIDs []string
-		if opts.ServiceMatching && opts.ServicesByNS != nil {
-			for svcKey, svc := range opts.ServicesByNS[pod.Namespace] {
-				if matchesSelector(pod.Labels, svc.Spec.Selector) {
-					if svcID, ok := opts.ServiceIDs[svcKey]; ok {
-						matchingServiceIDs = append(matchingServiceIDs, svcID)
-					}
-				}
-			}
-			// Skip pods with no service connections in traffic view
-			if len(matchingServiceIDs) == 0 {
-				continue
-			}
-		}
-
 		// Determine group key
 		groupKey, groupKind, groupName := determineGroupKey(pod)
 		// Whatever label grouped it, a Pod of an earlier same-named Job
@@ -88,23 +64,16 @@ func GroupPods(pods []*corev1.Pod, opts PodGroupingOptions) *PodGroupingResult {
 
 		if _, exists := result.Groups[groupKey]; !exists {
 			result.Groups[groupKey] = &PodGroup{
-				Key:        groupKey,
-				GroupKind:  groupKind,
-				GroupName:  groupName,
-				Namespace:  pod.Namespace,
-				Pods:       make([]*corev1.Pod, 0),
-				ServiceIDs: make(map[string]bool),
+				Key:       groupKey,
+				GroupKind: groupKind,
+				GroupName: groupName,
+				Namespace: pod.Namespace,
+				Pods:      make([]*corev1.Pod, 0),
 			}
 		}
 
 		group := result.Groups[groupKey]
 		group.Pods = append(group.Pods, pod)
-		group.PodServiceIDs = append(group.PodServiceIDs, matchingServiceIDs)
-
-		// Track services (for traffic view)
-		for _, svcID := range matchingServiceIDs {
-			group.ServiceIDs[svcID] = true
-		}
 
 		// Track health
 		status := podSummaryStatus(pod)
@@ -196,7 +165,6 @@ func CreatePodNode(pod *corev1.Pod, provider ResourceProvider, includeNodeName b
 		"statusIssue": statusIssue,
 	}
 
-	// Only include nodeName for resources view (not traffic view)
 	if includeNodeName {
 		data["nodeName"] = pod.Spec.NodeName
 	}

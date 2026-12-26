@@ -115,6 +115,17 @@ describe('NodeRenderer removal advice', () => {
     expect(html).not.toContain('Uncordon')
     expect(html).toContain('Pod and disruption-budget checks are not available')
   })
+  it.each([
+    ['UnschedulablePendingReplacement', 'Pending replacement (HyperPod)', 'drain the node'],
+    ['UnschedulablePendingReboot', 'Pending reboot (HyperPod)', 'comes back afterwards'],
+  ])('names HyperPod on a node labeled %s, and keeps the cordon banner', (value, title, advice) => {
+    const data = { ...node, metadata: { ...node.metadata, labels: { 'sagemaker.amazonaws.com/node-health-status': value } }, spec: { unschedulable: true } }
+    const html = renderToStaticMarkup(<NodeRenderer data={data} />)
+    expect(html).toContain(title)
+    expect(html).toContain(advice)
+    expect(html).toContain('who cordoned it is not recorded')
+    expect(html).not.toContain('marked for removal')
+  })
   it('does not assert who caused a bare cordon', () => {
     const html = renderToStaticMarkup(<NodeRenderer data={{ ...node, spec: { unschedulable: true } }} />)
     expect(html).toContain('Cordoned')
@@ -290,7 +301,7 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(html).not.toContain('Unavailable')
   })
 
-  it('preserves 0%, <1%, <100%, 100%, and >100% boundaries on exact Requested percentages and reports (0 Pods) for exact zero', () => {
+  it('preserves 0%, <1%, 99.9%, 100%, and >100% boundaries on exact Requested percentages and reports (0 Pods) for exact zero', () => {
     const renderReq = (cpu: string, memory: string, requestingPods?: Record<string, number>) => renderToStaticMarkup(
       <NodeRenderer
         data={node}
@@ -323,12 +334,12 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(subOneHtml).not.toContain('(1%)')
 
     const justUnderHtml = renderReq('3999m', '7167Mi', { cpu: 3, memory: 3 })
-    expect(justUnderHtml).toContain('(&lt;100%)')
-    expect(justUnderHtml).toContain('· &lt;100% of allocatable (3 Pods)')
+    expect(justUnderHtml).toContain('(99.9%)')
+    expect(justUnderHtml).toContain('· 99.9% of allocatable (3 Pods)')
 
     const exactFullHtml = renderReq('4', '7Gi', { cpu: 4, memory: 4 })
     expect(exactFullHtml).toContain('(100%)')
-    expect(exactFullHtml).not.toContain('&lt;100%')
+    expect(exactFullHtml).not.toContain('99.9%')
     expect(exactFullHtml).not.toContain('&gt;100%')
 
     const justOverHtml = renderReq('4001m', '7169Mi', { cpu: 5, memory: 5 })
@@ -481,9 +492,10 @@ describe('NodeRenderer allocated extended resources', () => {
         }}
       />,
     )
-    expect(partialZeroHtml).toContain('None in scope')
-    expect(partialZeroHtml).toContain('CPU requested: none observed in scope. Pods in 2 namespaces aren&#x27;t visible to you.')
-    expect(partialZeroHtml).toContain('Memory requested: none observed in scope. Pods in 2 namespaces aren&#x27;t visible to you.')
+    expect(partialZeroHtml).toContain('None visible')
+    expect(partialZeroHtml).not.toContain('≥')
+    expect(partialZeroHtml).toContain('CPU requested: none visible. Pods in 2 namespaces aren&#x27;t visible to you.')
+    expect(partialZeroHtml).toContain('Memory requested: none visible. Pods in 2 namespaces aren&#x27;t visible to you.')
     expect(partialZeroHtml).not.toContain('>0 cores<')
     expect(partialZeroHtml).not.toContain('>0 B<')
   })
@@ -1165,7 +1177,7 @@ describe('NodeRenderer allocated extended resources', () => {
     expect(siHtml).toContain('/ 1000 alloc')
     expect(siHtml).toContain('scheduled · &lt;1%')
 
-    // Lower bound with visible pods shows >= N without implying an upper bound; zero visible pods shows None in scope (never 0).
+    // Lower bound with visible pods shows >= N without implying an upper bound; zero visible pods shows None visible (never 0).
     const lowerHtml = renderToStaticMarkup(
       <NodeRenderer
         data={node}
@@ -1210,7 +1222,7 @@ describe('NodeRenderer allocated extended resources', () => {
         }}
       />,
     )
-    expect(lowerZeroHtml).toContain('Pods scheduled: none observed in scope. Pods in 2 namespaces aren&#x27;t visible to you.')
+    expect(lowerZeroHtml).toContain('Pods scheduled: none visible. Pods in 2 namespaces aren&#x27;t visible to you.')
     expect(lowerZeroHtml).not.toContain('up to 110 more')
 
     // Unknown (RBAC denied) and unavailable (fetch error) show ? Unavailable and never fall back to relationships.pods.

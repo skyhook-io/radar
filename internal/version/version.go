@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -24,6 +25,8 @@ import (
 var (
 	releasesURL = "https://releases.skyhook.io/radar/latest"
 	githubURL   = "https://api.github.com/repos/skyhook-io/radar/releases/latest"
+	// Ten is far more than the releases in a row that could lack a desktop build.
+	githubListURL = "https://api.github.com/repos/skyhook-io/radar/releases?per_page=10"
 
 	// Current is the current version of Radar, set at build time
 	Current = "dev"
@@ -75,16 +78,23 @@ type UpdateInfo struct {
 	// manager) or "download" (Radar can't write to its folder). Empty: the
 	// in-app updater works.
 	ManualUpdate string `json:"manualUpdate,omitempty"`
-	Error        string `json:"error,omitempty"`
+	// PendingVersion is a newer release that has no file for this desktop
+	// install yet. LatestVersion is then the newest one it can use, or empty
+	// when there is none or Error says it couldn't be looked up.
+	PendingVersion string `json:"pendingVersion,omitempty"`
+	Error          string `json:"error,omitempty"`
 	// Added by WithProductHuntLaunch, not by the lookup.
 	ProductHuntLaunch *launchday.Launch `json:"productHuntLaunch,omitempty"`
 }
 
 // githubRelease represents a GitHub release response
 type githubRelease struct {
-	TagName string `json:"tag_name"`
-	HTMLURL string `json:"html_url"`
-	Body    string `json:"body"`
+	TagName    string        `json:"tag_name"`
+	HTMLURL    string        `json:"html_url"`
+	Body       string        `json:"body"`
+	Draft      bool          `json:"draft"`
+	Prerelease bool          `json:"prerelease"`
+	Assets     []githubAsset `json:"assets"`
 	// Added by releases.skyhook.io; absent from GitHub's own response.
 	ProductHuntLaunch *launchday.Launch `json:"productHuntLaunch,omitempty"`
 }
@@ -403,9 +413,25 @@ func fetchLatestRelease(ctx context.Context, options checkOptions) *UpdateInfo {
 		}
 	}
 
-	result.LatestVersion = strings.TrimPrefix(release.TagName, "v")
-	result.ReleaseURL = release.HTMLURL
-	result.ReleaseNotes = truncateNotes(release.Body, 500)
+	latest := &release
+	if method == InstallDesktop && !IsDevelopmentBuild() {
+		latest, err = newestDesktopRelease(ctx, &release)
+		if newer, _ := isNewerVersion(release.TagName, Current); newer && (latest == nil || latest.TagName != release.TagName) {
+			result.PendingVersion = strings.TrimPrefix(release.TagName, "v")
+		}
+		if err != nil {
+			result.Error = err.Error()
+			log.Printf("[version] %s", result.Error)
+			return result
+		}
+		if latest == nil {
+			return result
+		}
+	}
+
+	result.LatestVersion = strings.TrimPrefix(latest.TagName, "v")
+	result.ReleaseURL = latest.HTMLURL
+	result.ReleaseNotes = truncateNotes(latest.Body, 500)
 	// An unreleased build (git describe of a commit past a tag, a dirty tree)
 	// parses as a prerelease of its tag, so the tag would always read as newer.
 	if IsDevelopmentBuild() {
@@ -424,6 +450,57 @@ func fetchLatestRelease(ctx context.Context, options checkOptions) *UpdateInfo {
 	result.UpdateAvail = newer
 
 	return result
+}
+
+func allowTestBuilds() bool {
+	return os.Getenv("RADAR_SELF_UPGRADE_ALLOW_TEST_BUILDS") == "true"
+}
+
+func allowedDevImage(value string) bool {
+	sha, ok := strings.CutPrefix(value, "dev-")
+	return ok && isCommitVersion(sha) && allowTestBuilds()
+}
+
+var upgradePrerelease = regexp.MustCompile(`^(alpha|beta|rc)\.?[0-9]+$`)
+
+func upgradeRelease(value string) *semver.Version {
+	v, err := semver.StrictNewVersion(value)
+	if err != nil || v.Metadata() != "" || (v.Prerelease() != "" && !upgradePrerelease.MatchString(v.Prerelease())) {
+		return nil
+	}
+	return v
+}
+
+func CanSelfUpgradeFrom(value string) bool {
+	return upgradeRelease(strings.TrimPrefix(value, "v")) != nil || allowedDevImage(value)
+}
+
+// CheckSelfUpgrade returns whether the requested version is already running.
+// The running binary or a mirror can carry a leading v. Published image tags omit it.
+// A dev image has no release order, so only test installs can switch between
+// pinned commits and return to a release.
+func CheckSelfUpgrade(running, target string) (same bool, err error) {
+	from := upgradeRelease(strings.TrimPrefix(running, "v"))
+	if from == nil && !allowedDevImage(running) {
+		return false, fmt.Errorf("Radar can't compare its build %q with a release. Upgrade Radar with Helm.", running)
+	}
+	if strings.TrimPrefix(running, "v") == target {
+		return true, nil
+	}
+	if allowedDevImage(target) {
+		return false, nil
+	}
+	to := upgradeRelease(target)
+	if to == nil {
+		return false, fmt.Errorf("%q isn't a supported Radar release. Use Helm to install a custom build.", target)
+	}
+	if from != nil && to.LessThan(from) {
+		return false, fmt.Errorf("%s is older than %s. To go back, use Helm or GitOps.", target, running)
+	}
+	if to.Prerelease() != "" && !allowTestBuilds() {
+		return false, fmt.Errorf("%s is a pre-release. Use Helm to install it.", target)
+	}
+	return false, nil
 }
 
 // IsReleaseVersion accepts only stable x.y.z builds.

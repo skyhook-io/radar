@@ -3,10 +3,10 @@ package server
 import (
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
-	velerosvc "github.com/skyhook-io/radar/internal/velero"
 	"io"
 	"log"
 	"net"
@@ -14,8 +14,10 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/skyhook-io/radar/internal/podlogs"
+	velerosvc "github.com/skyhook-io/radar/internal/velero"
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -42,7 +44,8 @@ import (
 //
 // Two things this cannot do, both reported rather than hidden: it needs Velero's
 // controller running (nothing else serves a DownloadRequest), and it needs the
-// object storage the URL points at to be reachable from wherever Radar runs.
+// object storage the URL points at to be reachable from wherever Radar runs,
+// directly or through a port-forward (velero_store.go).
 
 var downloadRequestGVR = schema.GroupVersionResource{
 	Group: veleroGroup, Version: "v1", Resource: "downloadrequests",
@@ -94,6 +97,11 @@ var (
 	errNotAResultsFile     = errors.New("what came back is not a Velero results file")
 	errDownloadDestination = errors.New("download destination is not allowed")
 	errMalformedURL        = errors.New("Velero returned a URL that cannot be parsed")
+	errStorageUntrusted    = errors.New("the object store's certificate could not be verified")
+	errStoragePlainHTTP    = errors.New("the object store answered an https link without TLS")
+	errStorageInterrupted  = errors.New("the download ended before the whole file arrived")
+	// The connection the run was read on has closed.
+	errVeleroConnectionChanged = errors.New("the cluster connection changed during the download")
 )
 
 // urlSafeCause strips the URL out of an HTTP client error.
@@ -121,6 +129,8 @@ const (
 	// approaching this is not a results file.
 	maxResultsBytes = 8 << 20
 	maxMessages     = 500
+	// Covers the whole transfer, body included.
+	veleroFetchTimeout = 30 * time.Second
 )
 
 // handleVeleroRunMessages returns the warnings and errors behind a run's counts.
@@ -317,10 +327,10 @@ func (s *Server) downloadVeleroRunArtifact(ctx context.Context, run veleroRun, a
 				downloadRequestTimeout, namespace)}
 	}
 
-	results, err := fetchVeleroArtifact(ctx, downloadURL, s.veleroDownloadPolicy(), compressedLimit, decodedLimit, decode)
+	results, err := s.fetchFromVeleroStore(ctx, namespace, downloadURL, compressedLimit, decodedLimit, decode)
 	if err != nil {
-		log.Printf("[velero] Failed to fetch %s for %s %s/%s: %v",
-			artifact, targetKind, sanitizeForLog(namespace), sanitizeForLog(name), err)
+		log.Printf("[velero] Failed to fetch %s for %s %s/%s: %s",
+			artifact, targetKind, sanitizeForLog(namespace), sanitizeForLog(name), sanitizeForLog(err.Error()))
 		// Which failure it was decides where the reader goes, so they are
 		// distinguished — but from sentinels, never by pasting the error in.
 		// The error can carry Velero's pre-signed URL, which is a credential
@@ -329,33 +339,50 @@ func (s *Server) downloadVeleroRunArtifact(ctx context.Context, run veleroRun, a
 		if errors.Is(err, errStorageMissing) {
 			return nil, &veleroArtifactFailure{http.StatusNotFound, "Velero has no " + artifact + " for this run"}
 		}
-		return nil, &veleroArtifactFailure{http.StatusServiceUnavailable, veleroArtifactFetchMessage(err, artifact)}
+		return nil, &veleroArtifactFailure{http.StatusServiceUnavailable, veleroArtifactFetchMessage(err, artifact, downloadURL)}
 	}
 	return results, nil
 }
 
-// veleroFetchMessage turns a results-fetch failure into what the reader should
+// veleroArtifactFetchMessage turns a fetch failure into what the reader should
 // do about it. Each branch sends them somewhere different: the object store is
 // a different thing to check from the Velero controller, and a store that
 // answered with the wrong bytes is different again.
-func veleroFetchMessage(err error) string {
-	return veleroArtifactFetchMessage(err, "messages")
-}
-
-func veleroArtifactFetchMessage(err error, artifact string) string {
+func veleroArtifactFetchMessage(err error, artifact, rawURL string) string {
 	link := "Velero returned a link to the " + artifact
+	address, orOwnAddress := veleroLinkWording(rawURL)
+	pointing := "Velero's link to the " + artifact + " points at " + address
+	checkStore := "Check that the object store is running and reachable from where Radar runs" + orOwnAddress + "."
 	file := "a Velero " + artifact + " file"
 	if artifact == "messages" {
 		file = "a results file"
 	}
-	const reach = "Radar reaches the object store directly, so it has to be reachable from wherever Radar runs."
+	var blocked *veleroForwardBlocked
+	var unresolved *net.DNSError
 	switch {
+	case errors.Is(err, errVeleroConnectionChanged):
+		return "Radar's connection to the cluster changed while it was reading the " + artifact + ". Try again."
 	case errors.Is(err, errDownloadDestination):
 		return "Radar refused the " + artifact + " download destination: link-local, unspecified and multicast addresses are never allowed, and loopback is allowed only on a local private listener."
 	case errors.Is(err, errVeleroCompressedLimit), errors.Is(err, errVeleroDecodedLimit):
 		return "The Velero file exceeds Radar’s download or decoded size limit; its complete counts could not be read."
+	case errors.As(err, &blocked):
+		if !blocked.ownAddress {
+			orOwnAddress = ""
+		}
+		return pointing + ". Radar could not reach it directly, and " + blocked.reason + ". " + blocked.step + orOwnAddress + "."
+	case errors.Is(err, errStorageUnreachable) && errors.As(err, &unresolved):
+		return pointing + ", a name Radar could not resolve. " + veleroMakeReachable + orOwnAddress + "."
 	case errors.Is(err, errStorageUnreachable):
-		return link + ", but the object store did not answer. " + reach
+		return pointing + ", which did not answer. " + checkStore
+	case errors.Is(err, errStorageUntrusted):
+		return pointing + ", whose certificate Radar could not verify. It must be current, issued for that name and signed by an authority trusted where Radar runs; for a private one, add it to the trusted certificates there. Radar does not use the storage location's caCert or insecureSkipTLSVerify."
+	case errors.Is(err, errStoragePlainHTTP):
+		return "Velero's link to the " + artifact + " uses https, but the object store at " + address + " does not use TLS. Change that address to http in the storage location's config."
+	case errors.Is(err, errStorageInterrupted) && veleroTimedOut(err):
+		return link + fmt.Sprintf(", but the file did not arrive within Radar's %d-second limit.", int(veleroFetchTimeout.Seconds()))
+	case errors.Is(err, errStorageInterrupted):
+		return link + ", but the connection to the object store broke before the whole file arrived. Try again."
 	case errors.Is(err, errStorageRefused):
 		return link + ", but the object store refused it. " +
 			"A pre-signed link is only valid for a short window, and the credentials Velero signed it with must still be valid."
@@ -367,7 +394,7 @@ func veleroArtifactFetchMessage(err error, artifact string) string {
 	case errors.Is(err, errMalformedURL):
 		return link + " that Radar could not parse."
 	default:
-		return link + ", but Radar could not read it. " + reach
+		return link + ", but Radar could not read it. " + checkStore
 	}
 }
 
@@ -401,7 +428,7 @@ func awaitDownloadURL(ctx context.Context, client dynamic.Interface, namespace, 
 }
 
 func fetchVeleroResults(ctx context.Context, rawURL string, destinationAllowed func(net.IP) bool) (VeleroRunMessagesResponse, error) {
-	result, err := fetchVeleroArtifact(ctx, rawURL, destinationAllowed, maxResultsBytes, maxResultsBytes, decodeVeleroMessages)
+	result, err := fetchVeleroArtifact(ctx, rawURL, veleroPolicyDial(destinationAllowed), maxResultsBytes, maxResultsBytes, decodeVeleroMessages)
 	if err != nil {
 		return VeleroRunMessagesResponse{}, err
 	}
@@ -409,8 +436,8 @@ func fetchVeleroResults(ctx context.Context, rawURL string, destinationAllowed f
 }
 
 // Signed object-store links must answer directly. Redirects and proxies could
-// reach a destination that the dial-time policy never checked.
-func fetchVeleroArtifact(ctx context.Context, rawURL string, destinationAllowed func(net.IP) bool, compressedLimit, decodedLimit int64, decode func(io.Reader) (any, error)) (any, error) {
+// reach a destination that dial never checked.
+func fetchVeleroArtifact(ctx context.Context, rawURL string, dial veleroDial, compressedLimit, decodedLimit int64, decode func(io.Reader) (any, error)) (any, error) {
 	var out any
 
 	parsed, err := url.Parse(rawURL)
@@ -430,18 +457,11 @@ func fetchVeleroArtifact(ctx context.Context, rawURL string, destinationAllowed 
 		// line it costs. NewRequest wraps its parse failure in *url.Error.
 		return out, errMalformedURL
 	}
-	dialer := &net.Dialer{Timeout: 30 * time.Second, Control: func(network, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
-		if err != nil || !destinationAllowed(net.ParseIP(host)) {
-			return errDownloadDestination
-		}
-		return nil
-	}}
-	transport := &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true}
+	transport := &http.Transport{DialContext: dial, TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   30 * time.Second,
+		Timeout:   veleroFetchTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -451,7 +471,14 @@ func fetchVeleroArtifact(ctx context.Context, rawURL string, destinationAllowed 
 		if errors.Is(err, errDownloadDestination) {
 			return out, errDownloadDestination
 		}
-		return out, fmt.Errorf("%w: %v", errStorageUnreachable, urlSafeCause(err))
+		if errors.Is(err, http.ErrSchemeMismatch) {
+			return out, errStoragePlainHTTP
+		}
+		var untrusted *tls.CertificateVerificationError
+		if errors.As(err, &untrusted) {
+			return out, fmt.Errorf("%w: %w", errStorageUntrusted, urlSafeCause(err))
+		}
+		return out, fmt.Errorf("%w: %w", errStorageUnreachable, urlSafeCause(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
@@ -466,10 +493,14 @@ func fetchVeleroArtifact(ctx context.Context, rawURL string, destinationAllowed 
 		return out, fmt.Errorf("%w: %s", errStorageRefused, resp.Status)
 	}
 
-	gz, err := gzip.NewReader(&veleroLimitReader{reader: resp.Body, remaining: compressedLimit, limitError: errVeleroCompressedLimit})
+	body := &veleroBody{Reader: resp.Body}
+	gz, err := gzip.NewReader(&veleroLimitReader{reader: body, remaining: compressedLimit, limitError: errVeleroCompressedLimit})
 	if err != nil {
 		if errors.Is(err, errVeleroCompressedLimit) {
 			return nil, err
+		}
+		if body.err != nil {
+			return nil, fmt.Errorf("%w: %w", errStorageInterrupted, body.err)
 		}
 		return out, fmt.Errorf("%w: not gzip", errNotAResultsFile)
 	}
@@ -479,6 +510,9 @@ func fetchVeleroArtifact(ctx context.Context, rawURL string, destinationAllowed 
 	if err != nil {
 		if errors.Is(err, errVeleroCompressedLimit) || errors.Is(err, errVeleroDecodedLimit) {
 			return nil, err
+		}
+		if body.err != nil {
+			return nil, fmt.Errorf("%w: %w", errStorageInterrupted, body.err)
 		}
 		return nil, fmt.Errorf("%w: unreadable", errNotAResultsFile)
 	}
@@ -522,21 +556,22 @@ func flattenVeleroResult(r veleroResults) ([]VeleroMessage, bool) {
 		add(ns, r.Namespaces[ns])
 	}
 
-	if len(out) > maxMessages {
-		return out[:maxMessages], true
+	truncated := len(out) > maxMessages
+	out = out[:min(len(out), maxMessages)]
+	for i := range out {
+		out[i].Message = podlogs.RedactLog(out[i].Message)
 	}
-	return out, false
+	return out, truncated
 }
 
 // veleroDownloadPolicy is the destination check every Velero download dials
 // through: loopback only for a local Radar on a private listener.
 func (s *Server) veleroDownloadPolicy() func(net.IP) bool {
-	allowLoopback := !k8s.RunsAsServer() && !s.sharedListener()
+	allowLoopback := s.veleroPrivateListener()
 	return func(ip net.IP) bool { return veleroDownloadAddressAllowed(ip, allowLoopback) }
 }
 
-// Control receives the resolved dial address, so DNS changes cannot bypass this
-// check. The transport does not use proxies, which would hide that destination.
+// The transport does not use proxies, which would hide the destination.
 func veleroDownloadAddressAllowed(ip net.IP, allowLoopback bool) bool {
 	return ip != nil && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsUnspecified() && !ip.IsMulticast() && (allowLoopback || !ip.IsLoopback())
 }

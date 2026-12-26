@@ -13,6 +13,7 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/redact"
 )
 
 const (
@@ -597,6 +598,9 @@ func int64Pointer(value any) *int64 {
 
 func truncateMessage(message string, maxBytes int) string {
 	message = strings.TrimSpace(message)
+	if len(message) > maxBytes {
+		message = redact.Text(message) // half a secret is not known for one
+	}
 	if len(message) <= maxBytes {
 		return message
 	}

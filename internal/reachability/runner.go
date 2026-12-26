@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/probe"
 	authzv1 "k8s.io/api/authorization/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -778,6 +779,7 @@ func probeRunID() string {
 }
 
 func truncate(s string, n int) string {
+	s = aicontext.BeforeCut(s, n)
 	if len(s) <= n {
 		return s
 	}

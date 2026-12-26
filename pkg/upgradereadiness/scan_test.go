@@ -351,6 +351,18 @@ func TestUpgradeSourceObjectCandidatesFollowChecksAndDeprecationCatalog(t *testi
 	}
 }
 
+func TestScanManifestsExplainsProtectedNamespace(t *testing.T) {
+	input := completeInput()
+	input.HelmUnavailableNamespaces = []string{"radar", "payments"}
+	input.HelmProtectedNamespace = "radar"
+	input.ManifestResources = []ManifestResource{{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "web", Name: "api", Source: "Helm"}}
+	got, _ := Scan(input, "1.35", "1.36")
+	check := checkByID(t, got, "manifest-api-compatibility")
+	if check.Status != CheckUnknown || !strings.Contains(check.Caveat, "protects its own namespace radar") || !strings.Contains(check.Caveat, "in: payments.") {
+		t.Fatalf("expected distinct reasons for missing Helm evidence: %+v", check)
+	}
+}
+
 func TestScanManifestFindingRetainsPartialHelmCoverage(t *testing.T) {
 	input := completeInput()
 	input.ManifestResources = []ManifestResource{{APIVersion: "extensions/v1beta1", Kind: "Ingress", Namespace: "web", Name: "api", Source: "Helm"}}

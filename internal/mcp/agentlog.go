@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/logsafe"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 // agentLogFields is the fixed shape of the agent-context log line emitted
@@ -140,7 +141,7 @@ func logToolCall[In any](
 				loggedInput = deletion
 			}
 			args, _ := json.Marshal(loggedInput)
-			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m %s", name, string(args))
+			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m %s", name, aicontext.RedactToolArgs(args))
 		}
 
 		start := time.Now()
@@ -159,9 +160,9 @@ func logToolCall[In any](
 		} else if toolErr != nil && sensitive {
 			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[31mERROR\033[0m (%s)", name, dur.Round(time.Millisecond))
 		} else if toolErr != nil {
-			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[31mERROR\033[0m (%s) %v", name, dur.Round(time.Millisecond), toolErr)
+			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[31mERROR\033[0m (%s) %v", name, dur.Round(time.Millisecond), aicontext.RedactKnownSecrets(toolErr.Error()))
 			if cause := collectorCause(err); cause != nil {
-				log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m collector response: %v", name, cause)
+				log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m collector response: %s", name, aicontext.RedactKnownSecrets(cause.Error()))
 			}
 		} else {
 			log.Printf("\033[1;35m[MCP]\033[0m \033[1m%s\033[0m \033[32mOK\033[0m (%s)", name, dur.Round(time.Millisecond))

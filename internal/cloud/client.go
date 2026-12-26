@@ -94,8 +94,8 @@ type Config struct {
 	// a process restart.
 	ClusterCAFingerprints func() []string
 
-	// SelfUpgradeAvailable reports whether this installation has the RBAC
-	// Radar's in-cluster self-upgrade endpoint needs. It is advertised
+	// SelfUpgradeAvailable checks the install method, Helm release storage
+	// and RBAC needed to upgrade this Deployment. It is advertised
 	// explicitly on every Cloud tunnel handshake so the Hub never has to infer
 	// capability from the Radar version.
 	//
@@ -203,7 +203,8 @@ func Run(ctx context.Context, cfg Config) error {
 
 		log.Printf("[cloud] dialing Radar Cloud: %s cluster=%s", HostOf(cfg.URL), cfg.ClusterID)
 		advertised := cfg.SelfUpgradeAvailable != nil && cfg.SelfUpgradeAvailable()
-		sess, err := dial(ctx, cfg, advertised)
+		admission := &tunnelAdmission{}
+		sess, err := dial(ctx, cfg, advertised, admission.handleText)
 		if err != nil {
 			failures++
 			setJoinStatus(tunnelJoinStatus(err, cfg.URL, cfg.Enrolled))
@@ -229,7 +230,7 @@ func Run(ctx context.Context, cfg Config) error {
 
 		log.Printf("[cloud] connected to Radar Cloud; serving streams")
 		connectedAt := time.Now()
-		setJoinStatus(JoinStatus{Phase: JoinJoined})
+		admission.connected()
 		publishHubAPI(cfg)
 		if cfg.OnConnected != nil {
 			cfg.OnConnected()
@@ -250,10 +251,21 @@ func Run(ctx context.Context, cfg Config) error {
 		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("[cloud] session ended: %v", err)
 		}
-		setJoinStatus(JoinStatus{Phase: JoinConnecting})
-
 		if ctx.Err() != nil {
+			setJoinStatus(JoinStatus{Phase: JoinConnecting})
 			return ctx.Err()
+		}
+		// A refusal keeps its status until the next dial, which waits long
+		// enough for an owner to make room.
+		if admission.wasRefused() {
+			if !sleep(ctx, admissionRetryInterval) {
+				return ctx.Err()
+			}
+			backoff = 1 * time.Second
+			continue
+		}
+		if !admission.stillPending() {
+			setJoinStatus(JoinStatus{Phase: JoinConnecting})
 		}
 
 		// Only reset backoff if the session stayed up long enough to count

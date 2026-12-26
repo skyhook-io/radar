@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { GitBranch, Package } from 'lucide-react'
 import { clsx } from 'clsx'
-import { activeManagerClaims, gitOpsOwnerFromRef, managerCandidates, managerChipPresentation, managerChoices, managerRefLabel, type GitOpsOwnerRef, type ManagerChoice, type ManagerListing } from '../../utils/gitops-owner'
+import { refToSelectedResource, type NavigateToResource } from '../../utils/navigation'
+import { activeManagerClaims, isSveltosProfile, gitOpsOwnerFromRef, managerChipPresentation, managerChoices, managerRefLabel, type GitOpsOwnerRef, type ManagerChoice, type ManagerListing } from '../../utils/gitops-owner'
 import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
 import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
 import type { ManagerAnswer, ResourceRef } from '../../types/core'
@@ -32,6 +33,7 @@ export function ManagedByChip({
   manager,
   status,
   onOpen,
+  onNavigate,
   verified = true,
   pending = false,
   source,
@@ -42,13 +44,14 @@ export function ManagedByChip({
   manager?: ManagerAnswer
   status?: GitOpsStatus | null
   onOpen?: (ref: GitOpsOwnerRef) => void
+  onNavigate?: NavigateToResource
   verified?: boolean
   pending?: boolean
   source?: string | null
   listing?: ManagerListing
   variant?: 'inline' | 'block'
 }) {
-  if (manager) return <ManagerAnswerChip manager={manager} status={status} onOpen={onOpen} variant={variant} />
+  if (manager) return <ManagerAnswerChip manager={manager} status={status} onOpen={onOpen} onNavigate={onNavigate} variant={variant} />
   if (!owner) return null
   const toolLabel = owner.tool === 'argocd' ? 'ArgoCD' : 'FluxCD'
   const ownerKindLabel = gitOpsOwnerKindLabel(owner)
@@ -125,10 +128,11 @@ export function ManagedByChip({
   )
 }
 
-function ManagerAnswerChip({ manager, status, onOpen, variant }: {
+function ManagerAnswerChip({ manager, status, onOpen, onNavigate, variant }: {
   manager: ManagerAnswer
   status?: GitOpsStatus | null
   onOpen?: (ref: GitOpsOwnerRef) => void
+  onNavigate?: NavigateToResource
   variant: 'inline' | 'block'
 }) {
   const [open, setOpen] = useState(false)
@@ -162,30 +166,32 @@ function ManagerAnswerChip({ manager, status, onOpen, variant }: {
   // no namespace stays unlinked: Radar doesn't guess it.
   const choices = managerChoices(manager).map(c => {
     const owner = gitOpsOwnerFromRef(c.ref)
-    return { ...c, owner: c.found && owner?.namespace ? owner : null }
+    const open = c.found && owner?.namespace && onOpen ? () => onOpen(owner)
+      : c.found && isSveltosProfile(c.ref) && onNavigate ? () => onNavigate(refToSelectedResource(c.ref)) : undefined
+    return { ...c, open }
   })
   // A label naming no namespace is unresolved only when its own check says
   // so; otherwise Applications of that name list the object and it doesn't
   // say which.
   const evidence = manager.via ?? manager.direct
   const unresolved = (ref: ResourceRef) => activeManagerClaims(evidence).some(c => c.check === 'unresolved' && resourceRefKey(c.manager) === resourceRefKey(ref))
-  const several = managerCandidates(manager).length > 1
+  const several = choices.length > 1
   const lead = manager.lead ? gitOpsOwnerFromRef(manager.lead) : null
-  const direct = !several ? choices.find(c => c.owner && lead && c.owner.name === lead.name && c.owner.namespace === lead.namespace)?.owner ?? null : null
-  const menu = Boolean(onOpen) && several && choices.some(c => c.owner)
+  const direct = !several && manager.lead ? choices[0]?.open : undefined
+  const menu = several && choices.some(c => c.open)
   // The manager's own status, shown only when it is confirmed to manage this
   // resource: beside a list alone, Synced reads as this resource's state.
   const statusLabel = lead && status && !several && manager.state === 'agree' ? gitOpsStatusLabel(status) : null
   const chipClass = clsx(
     'inline-flex min-w-0 items-center gap-1 rounded border border-theme-border bg-theme-elevated px-1.5 py-0.5 text-[11px] text-theme-text-secondary',
-    (menu || direct && onOpen) && 'hover:border-accent hover:text-accent transition-colors',
+    (menu || direct) && 'hover:border-accent hover:text-accent transition-colors',
   )
   const content = (
     <>
       <GitBranch className="h-3 w-3 shrink-0" />
       {presentation.warning && <StatusDot tone="degraded" size="xs" />}
       <span className="shrink-0 text-theme-text-tertiary">{presentation.prefix}</span>
-      <span className="truncate max-w-[180px]">{presentation.label}</span>
+      <span className={clsx('truncate', manager.state !== 'shared' && choices.some(c => isSveltosProfile(c.ref)) ? 'max-w-[300px]' : 'max-w-[180px]')}>{presentation.label}</span>
       {presentation.via && <span className="shrink-0 text-theme-text-tertiary">via {presentation.via}</span>}
       {statusLabel && <><span className="mx-0.5 text-theme-text-disabled">·</span><StatusDot tone={gitOpsStatusTone(status!)} size="xs" /><span>{statusLabel}</span></>}
     </>
@@ -193,8 +199,8 @@ function ManagerAnswerChip({ manager, status, onOpen, variant }: {
   const tooltip = `${presentation.tooltip}${statusLabel ? ` ${statusLabel}${status?.message ? `: ${status.message}` : ''}.` : ''}`
   const chip = menu ? (
     <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(v => !v)} className={chipClass}>{content}</button>
-  ) : direct && onOpen ? (
-    <button type="button" onClick={() => onOpen(direct)} className={chipClass}>{content}</button>
+  ) : direct ? (
+    <button type="button" onClick={direct} className={chipClass}>{content}</button>
   ) : (
     // Focusable, so keyboard users reach the tooltip that explains it.
     <span tabIndex={0} className={chipClass}>{content}</span>
@@ -219,19 +225,19 @@ function ManagerAnswerChip({ manager, status, onOpen, variant }: {
               key={`${c.ref.group}/${c.ref.kind}/${c.ref.namespace}/${c.ref.name}`}
               type="button"
               role="menuitem"
-              disabled={!c.owner}
+              disabled={!c.open}
               onClick={() => {
-                if (!c.owner) return
+                if (!c.open) return
                 setOpen(false)
-                onOpen?.(c.owner)
+                c.open()
               }}
               className={clsx(
                 'flex w-full flex-col items-start px-3 py-1.5 text-left text-xs transition-colors',
-                c.owner ? 'text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary' : 'cursor-default text-theme-text-tertiary',
+                c.open ? 'text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary' : 'cursor-default text-theme-text-tertiary',
               )}
             >
               <span className="truncate">{managerRefLabel(c.ref)}</span>
-              <span className="text-[11px] text-theme-text-tertiary">{choiceRole(c)}{c.owner ? '' : !c.ref.namespace ? unresolved(c.ref) ? ` · Radar found no ${c.ref.kind} of this name listing it; it may be managed from another cluster` : ` · its label doesn't say which ${c.ref.kind} of this name` : !c.found ? ' · Radar found no such manager you can view' : ''}</span>
+              <span className="text-[11px] text-theme-text-tertiary">{choiceRole(c)}{c.open || isSveltosProfile(c.ref) ? '' : !c.ref.namespace ? unresolved(c.ref) ? ` · Radar found no ${c.ref.kind} of this name listing it; it may be managed from another cluster` : ` · its label doesn't say which ${c.ref.kind} of this name` : !c.found ? ' · Radar found no such manager you can view' : ''}</span>
             </button>
           ))}
         </div>
@@ -314,7 +320,7 @@ function gitOpsStatusLabel(status: GitOpsStatus): string {
   if (status.sync === 'Reconciling') return 'Syncing'
   if (status.health === 'Degraded') return 'Degraded'
   if (status.health === 'Missing') return 'Missing'
-  if (status.sync === 'OutOfSync') return 'OutOfSync'
+  if (status.sync === 'OutOfSync') return 'Out of sync'
   if (status.health === 'Progressing') return 'Progressing'
   if (status.sync === 'Synced' && status.health === 'Healthy') return 'Synced'
   if (status.sync !== 'Unknown') return status.sync

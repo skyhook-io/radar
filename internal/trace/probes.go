@@ -551,6 +551,11 @@ func pathDivergenceFindings(probes []probe.Result) []Finding {
 // available. The user never sees this distinction at the primary level;
 // it surfaces only in the Detail tag of each result.
 func probeHop(ctx context.Context, h *Hop, vantage probe.Vantage, client kubernetes.Interface, path string) []probe.Result {
+	if v, _ := h.Meta["listenerSetOnly"].(bool); v {
+		// The Gateway's own listeners, which its trace tests, don't serve this
+		// route, so it is no gap in that test.
+		return nil
+	}
 	switch h.Resource.Kind {
 	case "Service":
 		return probeService(ctx, h, vantage, client, path)
@@ -567,11 +572,18 @@ func probeHop(ctx context.Context, h *Hop, vantage probe.Vantage, client kuberne
 		// belongs on the Gateway listener and on the backend Service.
 		return []probe.Result{probe.Skipped(probe.LayerTCP, "", vantage,
 			"route has no own address; reachability lives on parent Gateway and backend Service")}
+	case "ListenerSet":
+		if h.Resource.Name == "" {
+			// The ones outside the caller's access, attached or not.
+			return nil
+		}
+		return []probe.Result{probe.Skipped(probe.LayerTCP, "", vantage,
+			"ListenerSet has no own address; its listeners are reached through its Gateway")}
 	case "TCPRoute", "TLSRoute":
 		// L4 routes are inventoried on the Gateway trace but not traced or
 		// tested - say so instead of leaving the hop's coverage unexplained.
 		return []probe.Result{probe.Skipped(probe.LayerTCP, "", vantage,
-			"L4 route - radar doesn't trace or test TCPRoute/TLSRoute backends; the parent Gateway listener's TCP reachability is still probed")}
+			"L4 route - radar doesn't trace or test TCPRoute/TLSRoute backends; the Gateway's own listeners are still probed for TCP reachability")}
 	case "UDPRoute":
 		return []probe.Result{probe.Skipped(probe.LayerTCP, "", vantage,
 			"UDP route - radar doesn't trace or test UDPRoute backends, and UDP listeners aren't probed")}

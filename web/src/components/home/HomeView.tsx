@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { useCloudConnectSelf, useDashboard, useIssues, useVersionCheck, type IssuesResponse } from '../../api/client'
 import { useConnection } from '../../context/ConnectionContext'
 import type { ClusterLoadState } from '../../types/clusterLoadState'
@@ -254,7 +254,7 @@ const KIND_ABBREVIATIONS: Record<string, string> = {
 
 
 export function ProblemsPanel({
-  issues,
+  issues: returned,
   issueCount,
   visibility,
   uncheckedNotice = NO_UNCHECKED,
@@ -270,7 +270,9 @@ export function ProblemsPanel({
   warningEvents = 0,
   onNavigateToWarningEvents,
 }: ProblemsPanelProps) {
-  const { lines: uncheckedLines, loadingKinds, onlyLoading } = uncheckedNotice
+  const overdue = returned.filter(issue => issue.category === 'secret_refresh_overdue').length
+  const issues = useMemo(() => overdue > 1 ? returned.filter(issue => issue.category !== 'secret_refresh_overdue') : returned, [returned, overdue])
+  const { lines: uncheckedLines, loadingKinds, onlyLoading, protection } = uncheckedNotice
   const unchecked = uncheckedLines.length > 0
   const uncheckedHelp = (
     <UncheckedSourceHelp onRetry={onRetryIssues} isRefreshing={isRefreshing} loadingKinds={loadingKinds} />
@@ -319,7 +321,7 @@ export function ProblemsPanel({
   const lastClientHeightRef = useRef<number>(0)
   const lastListOffsetTopRef = useRef<number>(0)
   const lastTotalCountRef = useRef<number>(issues.length)
-  const noticeLayoutKey = `${Boolean(error)}:${visibility?.impact ?? ''}:${Boolean(unchecked)}:${onlyLoading}:${uncheckedLines.join('|')}:${isTruncated}:${totalReturned}:${issueCount}`
+  const noticeLayoutKey = `${Boolean(error)}:${visibility?.impact ?? ''}:${Boolean(unchecked)}:${protection?.scope}:${onlyLoading}:${uncheckedLines.join('|')}:${isTruncated}:${totalReturned}:${issueCount}`
 
   const focusIssueAt = useCallback((targetIdx: number, edge: 'first' | 'last') => {
     const curIssues = issuesRef.current
@@ -609,7 +611,8 @@ export function ProblemsPanel({
                 Limited visibility - {visibility.impact} Results may be incomplete.
               </ProblemsPanelNotice>
             )}
-            {(issues.length > 0 || hasLimitedVisibility) && unchecked && (
+            {protection && <ProblemsPanelNotice tone="quiet">{protection.note}</ProblemsPanelNotice>}
+            {(returned.length > 0 || hasLimitedVisibility) && unchecked && (
               onlyLoading ? (
                 <ProblemsPanelNotice tone="quiet" loading>
                   <p><UncheckedLoadingLine kinds={loadingKinds} /></p>
@@ -628,7 +631,7 @@ export function ProblemsPanel({
             )}
             </div>
 
-            {issues.length === 0 ? (
+            {returned.length === 0 ? (
               <ProblemsPanelState
                 icon={
                   onlyLoading && !hasLimitedVisibility
@@ -637,7 +640,7 @@ export function ProblemsPanel({
                       ? <AlertTriangle className="h-5 w-5 text-amber-500" />
                       : <CheckCircle className="h-5 w-5 text-green-500" />
                 }
-                title={hasLimitedVisibility ? 'No visible active issues' : onlyLoading ? 'No issues found yet' : unchecked ? 'No issues found' : 'No active issues'}
+                title={hasLimitedVisibility ? 'No visible active issues' : onlyLoading ? 'No issues found yet' : unchecked ? 'No issues found' : protection ? 'No visible active issues' : 'No active issues'}
                 body={
                   hasLimitedVisibility
                     ? 'Radar could not read every workload source in this scope.'
@@ -645,7 +648,7 @@ export function ProblemsPanel({
                       ? <UncheckedLoadingLine kinds={loadingKinds} />
                       : unchecked
                         ? uncheckedLines.join(' ')
-                        : 'No critical or warning issues across the selected scope.'
+                        : protection ? 'No critical or warning issues in the checks Radar ran.' : 'No critical or warning issues across the selected scope.'
                 }
                 action={unchecked && !onlyLoading && !hasLimitedVisibility ? uncheckedHelp : undefined}
               />
@@ -762,6 +765,13 @@ export function ProblemsPanel({
                   />
                 )}
                 {bottomSpacerPx > 0 && <div aria-hidden style={{ height: bottomSpacerPx }} />}
+                {overdue > 1 && (
+                  <button type="button" onClick={onNavigateToIssues}
+                    className={clsx('flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-theme-text-primary hover:bg-theme-hover', issues.length > 0 && 'border-t border-theme-border')}>
+                    <StatusDot tone="degraded" />
+                    {overdue} ExternalSecret refreshes overdue
+                  </button>
+                )}
               </div>
             )}
           </>

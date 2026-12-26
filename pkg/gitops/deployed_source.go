@@ -14,6 +14,7 @@ import (
 
 	"github.com/skyhook-io/radar/pkg/imagesource"
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 )
 
 const (
@@ -92,7 +93,8 @@ type FluxSourceLookup func(ref resourceid.Ref) (*unstructured.Unstructured, bool
 // Only a single lead in state "agree", "listed", or "claimed" via a non-copied
 // Argo tracking-id annotation whose check is "unreadable" or "unchecked" is
 // accepted. State "unknown" (no evidence readable) reports manager_unknown;
-// claims marked "withheld" report manager_unreadable; claims whose named
+// A Sveltos lead returns manager_unsupported even when missing locally.
+// Other claims marked "withheld" report manager_unreadable; claims whose named
 // manager is "missing" report no_manager; "shared", "disagree", "omitted",
 // "remote", and "unresolved" report manager_ambiguous.
 func SelectDeployedManager(state string, lead *resourceid.Ref, claims []ManagerClaimSummary) (resourceid.Ref, *DeploymentUnknown) {
@@ -115,6 +117,9 @@ func SelectDeployedManager(state string, lead *resourceid.Ref, claims []ManagerC
 		}
 		return *lead, nil
 	case "claimed":
+		if lead != nil && lead.Group == sveltos.ConfigGroup {
+			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerUnsupported, Tool: "sveltos"}
+		}
 		if lead == nil || lead.Name == "" {
 			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerAmbiguous}
 		}
@@ -706,10 +711,27 @@ func fluxSourceObjectURL(obj *unstructured.Unstructured) string {
 	case "Bucket":
 		endpoint, _, _ := unstructured.NestedString(obj.Object, "spec", "endpoint")
 		bucket, _, _ := unstructured.NestedString(obj.Object, "spec", "bucketName")
-		if endpoint == "" || bucket == "" {
+		endpoint = strings.TrimSpace(endpoint)
+		scheme, hostport, hasScheme := strings.Cut(endpoint, "://")
+		if !hasScheme {
+			scheme, hostport = "https", endpoint
+		}
+		// An "@" past the host is a credential with an unescaped delimiter,
+		// which can't be told apart from the host.
+		if i := strings.IndexAny(hostport, "/?#"); i >= 0 && strings.Contains(hostport[i:], "@") {
 			return ""
 		}
-		return redactDeploymentURL(strings.TrimRight(endpoint, "/") + "/" + bucket)
+		if i := strings.IndexAny(hostport, "?#"); i >= 0 {
+			hostport = hostport[:i]
+		}
+		if hostport == "" || bucket == "" {
+			return ""
+		}
+		redacted := redactDeploymentURL(scheme + "://" + strings.TrimRight(hostport, "/") + "/" + bucket)
+		if !hasScheme {
+			return strings.TrimPrefix(redacted, scheme+"://")
+		}
+		return redacted
 	default:
 		return ""
 	}

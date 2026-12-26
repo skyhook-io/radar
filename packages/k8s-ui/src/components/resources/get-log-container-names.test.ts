@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getDefaultLogContainerName, getLogContainerNames } from './resource-utils'
+import { getDefaultLogContainerName, getLogContainerNames, getRestartedContainerNames } from './resource-utils'
 
 const initializingPod = (initStatuses: any[], annotation?: string, status: Record<string, unknown> = { phase: 'Pending' }) => ({
   metadata: annotation ? { annotations: { 'kubectl.kubernetes.io/default-container': annotation } } : {},
@@ -121,5 +121,27 @@ describe('getDefaultLogContainerName', () => {
 
   it('falls back to the default container before any init status exists', () => {
     expect(getDefaultLogContainerName(initializingPod([]))).toBe('app')
+  })
+})
+
+describe('getRestartedContainerNames', () => {
+  it('returns init and regular containers with restarts or lastState.terminated', () => {
+    const pod = {
+      status: {
+        initContainerStatuses: [
+          { name: 'migrate', restartCount: 0 },
+          { name: 'seed', restartCount: 2 },
+        ],
+        containerStatuses: [
+          { name: 'worker', restartCount: 0, lastState: { terminated: { exitCode: 3 } } },
+          { name: 'sidecar', restartCount: 0 },
+        ],
+      },
+    }
+    expect(getRestartedContainerNames(pod)).toEqual(['seed', 'worker'])
+  })
+
+  it('returns an empty list when status is missing', () => {
+    expect(getRestartedContainerNames({})).toEqual([])
   })
 })

@@ -182,7 +182,7 @@ func TestGenericCRDPassRoutesRookKinds(t *testing.T) {
 		kinds:      map[schema.GroupVersionResource]string{cephClusterGVR: "CephCluster", cephBlockPoolGVR: "CephBlockPool"},
 		namespaced: map[schema.GroupVersionResource]bool{cephClusterGVR: true, cephBlockPoolGVR: true},
 	}
-	got := detectGenericCRDIssues(p, Filters{}, nil, nil)
+	got := detectGenericCRDIssues(p, Filters{}, nil, nil, nil)
 	reasons := map[string]int{}
 	for _, iss := range got {
 		reasons[iss.Reason]++

@@ -3,12 +3,14 @@ import { type WorkloadExtraTab } from '@skyhook-io/k8s-ui'
 import type { RenderDiagnoseAction } from '../context/DiagnoseCustomization'
 import { apiVersionToGroup } from '../utils/navigation'
 import type { SelectedResource } from '../types'
+import { certManagerResourceHost } from '../components/cert-manager/host'
 import { cnpgResourceHost } from '../components/cnpg/host'
 import { veleroResourceHost } from '../components/velero/host'
 import { substrateResourceHost } from '../components/substrate/host'
 import { agentSandboxResourceHost } from '../components/agentsandbox/host'
 import { kagentResourceHost } from '../components/kagent/host'
 import { crdResourceHost } from '../components/resources/crd/host'
+import { externalSecretsResourceHost } from '../components/external-secrets/host'
 import {
   composeDetailSlots, composeResourceHosts, hostsForResource, resourceHostForSlot,
   type DetailSlots, type HostResource, type HostFeatures,
@@ -33,8 +35,10 @@ import { RoleBindingRenderer } from '../components/resources/renderers/RoleBindi
 import { NamespaceRenderer } from '../components/resources/renderers/NamespaceRenderer'
 import { CAPIClusterRenderer } from '../components/resources/renderers/CAPIClusterRenderer'
 import { HPARenderer } from '../components/resources/renderers/HPARenderer'
+import { VPARenderer } from '../components/resources/renderers/VPARenderer'
 import { PVCRenderer } from '../components/resources/renderers/PVCRenderer'
 import { HTTPRouteRenderer } from '../components/resources/renderers/HTTPRouteRenderer'
+import { GatewayRenderer } from '../components/resources/renderers/GatewayRenderer'
 import { RolloutRenderer } from '../components/resources/renderers/RolloutRenderer'
 import { KyvernoPolicyCoverage } from '../components/resources/renderers/KyvernoPolicyCoverage'
 import { KyvernoPolicyQueued } from '../components/resources/renderers/KyvernoPolicyQueued'
@@ -54,8 +58,8 @@ import {
 } from '../components/resources/renderers/AdmissionPolicyRenderers'
 
 export const resourceHosts: readonly ResourceHost[] = [
-  { id: 'kubernetes', renderers: { PodRenderer, NodeRenderer, ServiceRenderer, WorkloadRenderer, HPARenderer, PVCRenderer } },
-  { id: 'gateway-api', renderers: { HTTPRouteRenderer } },
+  { id: 'kubernetes', renderers: { PodRenderer, NodeRenderer, ServiceRenderer, WorkloadRenderer, HPARenderer, VPARenderer, PVCRenderer } },
+  { id: 'gateway-api', renderers: { GatewayRenderer, HTTPRouteRenderer } },
   { id: 'rbac', renderers: { ServiceAccountRenderer, RoleRenderer, RoleBindingRenderer, NamespaceRenderer } },
   { id: 'sealed-secrets', renderers: { SealedSecretRenderer } },
   { id: 'traefik', renderers: { TraefikIngressRouteRenderer, TraefikMiddlewareRenderer } },
@@ -69,6 +73,7 @@ export const resourceHosts: readonly ResourceHost[] = [
     resources: [{ name: 'localqueues', group: 'kueue.x-k8s.io' }],
     detailSlots: () => ({ renderStatusBadge: (resource: any) => <LocalQueueStatusBadge data={resource} /> }),
   },
+  certManagerResourceHost,
   { id: 'opentelemetry', renderers: { OpenTelemetryCollectorRenderer } },
   { id: 'ray', renderers: { RayJobRenderer, RayServiceRenderer, RayClusterRenderer } },
   { id: 'capacity', renderers: { KarpenterNodePoolRenderer } },
@@ -82,6 +87,7 @@ export const resourceHosts: readonly ResourceHost[] = [
   agentSandboxResourceHost,
   kagentResourceHost,
   { id: 'flux', renderers: { FluxHelmReleaseRenderer } },
+  externalSecretsResourceHost,
   { id: 'secrets-store-csi', renderers: { SecretProviderClassRenderer } },
   { id: 'admission-policy', renderers: { ValidatingAdmissionPolicyRenderer, ValidatingAdmissionPolicyBindingRenderer, MutatingAdmissionPolicyRenderer, MutatingAdmissionPolicyBindingRenderer } },
   cnpgResourceHost,

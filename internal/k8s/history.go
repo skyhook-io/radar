@@ -31,6 +31,8 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/gitops/diagnose"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/sveltos"
+	"github.com/skyhook-io/redact"
 )
 
 // Type aliases — canonical definitions live in pkg/k8score.
@@ -85,6 +87,11 @@ var diffFunctions = map[string]kindDiffRegistration{
 	"PodDisruptionBudget":            {group: "policy", diff: diffPDB, backstopRoot: "spec"},
 	"Node":                           {group: "", diff: diffNode},
 	"PersistentVolumeClaim":          {group: "", diff: diffPVC},
+	"ClusterProfile":                 {group: sveltos.ConfigGroup, diff: diffSveltos, backstopRoot: "spec"},
+	"Profile":                        {group: sveltos.ConfigGroup, diff: diffSveltos, backstopRoot: "spec"},
+	"ClusterSummary":                 {group: sveltos.ConfigGroup, diff: diffSveltos, requestRoots: []string{"spec"}},
+	"ClusterReport":                  {group: sveltos.ConfigGroup, diff: diffSveltosReport},
+	"SveltosCluster":                 {group: sveltos.ClusterGroup, diff: diffSveltos, backstopRoot: "spec"},
 	"Application":                    {group: "argoproj.io", diff: diffApplication, backstopRoot: "spec", requestRoots: []string{"operation"}},
 	"Kustomization":                  {group: "kustomize.toolkit.fluxcd.io", diff: diffKustomization},
 	"HelmRelease":                    {group: "helm.toolkit.fluxcd.io", diff: diffFluxHelmRelease},
@@ -239,10 +246,38 @@ func buildDiff(changes []FieldChange, summaryParts []string) *DiffInfo {
 		}
 	}
 
+	// The timeline keeps these, and a status message can quote a secret.
+	for i := range changes {
+		changes[i].Path = aicontext.RedactKnownSecrets(changes[i].Path)
+		changes[i].OldValue = redactChange(changes[i].OldValue)
+		changes[i].NewValue = redactChange(changes[i].NewValue)
+	}
 	return &DiffInfo{
 		Fields:  changes,
-		Summary: summary.String(),
+		Summary: aicontext.RedactKnownSecrets(summary.String()),
 	}
+}
+
+// redactChange hides the secrets in one side of a change. Not every type that a
+// differ puts there is one of a JSON document.
+func redactChange(value any) any {
+	switch value.(type) {
+	case string, []string, map[string]string, map[string]any, []any:
+		clean, err := redact.Object(value)
+		if err == nil {
+			return clean
+		}
+		// A map can hold a Kubernetes type, such as the list of resources.
+		raw, err := json.Marshal(value)
+		if err != nil || json.Unmarshal(raw, &value) != nil {
+			return aicontext.HiddenValue
+		}
+		if clean, err = redact.Object(value); err != nil {
+			return aicontext.HiddenValue
+		}
+		return clean
+	}
+	return value
 }
 
 func unstructuredPair(oldObj, newObj any) (*unstructured.Unstructured, *unstructured.Unstructured, bool) {
@@ -1350,7 +1385,14 @@ func structuredConfigValueDiff(key, oldVal, newVal string) ([]FieldChange, bool)
 		nodeCap:      configMapStructuredNodeCap,
 		redactValues: isPropertiesConfigKey(key),
 	}
-	state.diff(fmt.Sprintf("data.%s", key), oldParsed, newParsed, 0)
+	// What a value is called tells whether it is a secret, as in {"name":
+	// "DB_PASSWORD", "value": …}, so hide those before the values are taken apart.
+	oldClean, errOld := redact.Object(oldParsed)
+	newClean, errNew := redact.Object(newParsed)
+	if errOld != nil || errNew != nil {
+		return nil, false
+	}
+	state.diff(fmt.Sprintf("data.%s", key), oldParsed, newParsed, oldClean, newClean, 0)
 	if state.capped {
 		return nil, false
 	}
@@ -1530,7 +1572,8 @@ type structuredDiffState struct {
 	capped       bool
 }
 
-func (s *structuredDiffState) diff(path string, oldVal, newVal any, depth int) {
+// diff compares the values, and adds the clean ones of what differs.
+func (s *structuredDiffState) diff(path string, oldVal, newVal, oldClean, newClean any, depth int) {
 	if s.capped {
 		return
 	}
@@ -1555,8 +1598,10 @@ func (s *structuredDiffState) diff(path string, oldVal, newVal any, depth int) {
 			sorted = append(sorted, k)
 		}
 		sort.Strings(sorted)
+		oldCleanMap, _ := oldClean.(map[string]any)
+		newCleanMap, _ := newClean.(map[string]any)
 		for _, k := range sorted {
-			s.diff(path+"."+k, oldMap[k], newMap[k], depth+1)
+			s.diff(path+"."+k, oldMap[k], newMap[k], oldCleanMap[k], newCleanMap[k], depth+1)
 		}
 		return
 	}
@@ -1565,17 +1610,19 @@ func (s *structuredDiffState) diff(path string, oldVal, newVal any, depth int) {
 	newSlice, newIsSlice := newVal.([]any)
 	if oldIsSlice && newIsSlice {
 		if len(oldSlice) != len(newSlice) {
-			s.add(path, oldVal, newVal, depth)
+			s.add(path, oldClean, newClean, depth)
 			return
 		}
+		oldCleanSlice, _ := oldClean.([]any)
+		newCleanSlice, _ := newClean.([]any)
 		for i := range oldSlice {
-			s.diff(fmt.Sprintf("%s[%d]", path, i), oldSlice[i], newSlice[i], depth+1)
+			s.diff(fmt.Sprintf("%s[%d]", path, i), oldSlice[i], newSlice[i], oldCleanSlice[i], newCleanSlice[i], depth+1)
 		}
 		return
 	}
 
 	if !reflect.DeepEqual(oldVal, newVal) {
-		s.add(path, oldVal, newVal, depth)
+		s.add(path, oldClean, newClean, depth)
 	}
 }
 
@@ -1704,6 +1751,7 @@ func sensitiveConfigKeyQualifier(part string) bool {
 }
 
 func truncateConfigScalar(value string, max int) string {
+	value = aicontext.BeforeCut(value, max)
 	if len(value) <= max {
 		return value
 	}
@@ -2934,6 +2982,7 @@ func truncateRevision(rev string) string {
 
 // truncateMessage truncates a message to a reasonable display length
 func truncateMessage(msg string) string {
+	msg = aicontext.RedactKnownSecrets(msg) // before a cut that could leave half a key
 	if len(msg) > 50 {
 		return msg[:47] + "..."
 	}
@@ -3633,11 +3682,15 @@ func diffPodTemplateConfig(oldSpec, newSpec corev1.PodSpec) ([]FieldChange, []st
 			}
 		}
 		if !equalStringSlices(oldC.Command, newC.Command) {
-			changes = append(changes, FieldChange{Path: newC.fieldPath(name, "command"), OldValue: commandArgDisplayValues(oldC.Command), NewValue: commandArgDisplayValues(newC.Command)})
+			oldCommand, _ := commandDisplayValues(oldC.Container)
+			newCommand, _ := commandDisplayValues(newC.Container)
+			changes = append(changes, FieldChange{Path: newC.fieldPath(name, "command"), OldValue: oldCommand, NewValue: newCommand})
 			summary = append(summary, fmt.Sprintf("command(%s) changed", name))
 		}
 		if !equalStringSlices(oldC.Args, newC.Args) {
-			changes = append(changes, FieldChange{Path: newC.fieldPath(name, "args"), OldValue: commandArgDisplayValues(oldC.Args), NewValue: commandArgDisplayValues(newC.Args)})
+			_, oldArgs := commandDisplayValues(oldC.Container)
+			_, newArgs := commandDisplayValues(newC.Container)
+			changes = append(changes, FieldChange{Path: newC.fieldPath(name, "args"), OldValue: oldArgs, NewValue: newArgs})
 			summary = append(summary, fmt.Sprintf("args(%s) changed", name))
 		}
 		if oldMounts, newMounts := volumeMountRefs(oldC.VolumeMounts), volumeMountRefs(newC.VolumeMounts); !equalStringSlices(oldMounts, newMounts) {
@@ -3900,7 +3953,7 @@ func envVarDisplayValue(env corev1.EnvVar) string {
 	if envNameLooksSecret(env.Name) {
 		return "[REDACTED]"
 	}
-	return truncateConfigScalar(aicontext.RedactSecrets(env.Value), 200)
+	return truncateConfigScalar(aicontext.RedactSecrets(aicontext.RedactField(env.Name, env.Value)), 200)
 }
 
 func envValueFromDisplay(from *corev1.EnvVarSource) string {
@@ -4043,6 +4096,19 @@ func valueOrNil(v string, ok bool) any {
 
 func envNameLooksSecret(name string) bool {
 	return aicontext.IsSensitiveEnvName(name)
+}
+
+// commandDisplayValues returns the command and the args of a container as they
+// are shown. They are one command line: the last word of the command can be the
+// flag whose value is the first of the args.
+func commandDisplayValues(c corev1.Container) (command, args []string) {
+	line := slices.Concat(c.Command, c.Args)
+	shown := commandArgDisplayValues(line)
+	if clean, err := redact.Object(shown); err == nil {
+		shown = clean.([]string)
+	}
+	n := len(c.Command)
+	return shown[:n:n], shown[n:]
 }
 
 func commandArgDisplayValues(values []string) []string {

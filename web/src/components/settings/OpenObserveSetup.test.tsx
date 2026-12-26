@@ -180,6 +180,34 @@ describe('OpenObserve setup', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(false)
   })
 
+  it('does not save until it knows the cluster, and keeps what was typed while it checks again', async () => {
+    await mount({ connection: null, cluster: { error: 'Radar isn’t connected to this cluster yet.' } })
+    await click(radio('OpenObserve'))
+    type(field('Address'), 'https://oo.example.com')
+    expect(button('Save changes')?.disabled).toBe(true)
+    expect(container.textContent).toContain('You can save once Radar knows which cluster this is.')
+    replies['GET /integrations/openobserve'] = [{ status: 500, body: { error: 'Radar is restarting' } }, { body: unmatched }]
+    await click(button('Check again'))
+    expect(container.textContent).toContain('The last check failed: Radar is restarting')
+    expect(field('Address').value).toBe('https://oo.example.com')
+    act(() => button('Check again')!.click())
+    expect(container.textContent).not.toContain('The last check failed')
+    expect(button('Checking…')?.disabled).toBe(true)
+    await flush()
+    expect(container.textContent).not.toContain('which cluster this is')
+    expect(radio('OpenObserve').getAttribute('aria-checked')).toBe('true')
+    expect(field('Address').value).toBe('https://oo.example.com')
+    reply('POST /integrations/openobserve/setup', { body: { outcome: 'not_found', clusterUid: 'uid-123', clusterNames: [] } })
+    await click(button('Save changes'))
+    expect(posts()[0].body).toMatchObject({ baseUrl: 'https://oo.example.com', clusterUid: 'uid-123' })
+  })
+
+  it('does not offer the saved connection to a cluster it does not know', async () => {
+    await mount({ connection: connection(), cluster: { error: 'Radar couldn’t read this cluster’s ID.' } })
+    await click(radio('OpenObserve'))
+    expect(button('Use for this cluster')?.disabled).toBe(true)
+  })
+
   it('asks to confirm a name match and resends the same fields with the confirmation', async () => {
     await mount(unmatched)
     await click(radio('OpenObserve'))

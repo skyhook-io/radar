@@ -14,7 +14,7 @@
 import type { TimelineEvent, Topology } from '../types/core'
 import { isWorkloadKind } from '../types/core'
 import { canonicalResourceGroup } from './api-resources'
-import { apiVersionToGroup, laneId, laneResourceKey, groupQualifiesLaneId, parseLaneId } from './navigation'
+import { apiVersionToGroup, laneId, laneResourceKey, groupQualifiesLaneId, parseLaneId, timelineOwnerRef } from './navigation'
 import type { AppMembership, AppMembershipIndex } from './applications'
 import { topologyNodeResourceKind } from './topology-neighborhood'
 
@@ -524,13 +524,19 @@ export function buildResourceHierarchy(options: HierarchyOptions): ResourceLane[
 
   // Merge exact identities from topology and timeline. Built-in groups share
   // the same bare lane identity; CRD groups remain distinct.
-  for (const event of events) {
-    if ((event.kind === 'Event' && event.owner) || !event.apiVersion) continue
-    const rk = laneResourceKey(event.kind, event.namespace, event.name)
+  const addIdentity = (kind: string, group: string, namespace: string, name: string): void => {
+    const rk = laneResourceKey(kind, namespace, name)
     const groups = identityGroupsByResourceKey.get(rk) ?? new Set<string>()
-    const group = apiVersionToGroup(event.apiVersion)
     groups.add(groupQualifiesLaneId(group) ? group : '')
     identityGroupsByResourceKey.set(rk, groups)
+  }
+  for (const event of events) {
+    if (event.owner?.apiVersion) {
+      const owner = timelineOwnerRef(event.owner, event.namespace)
+      addIdentity(owner.kind, owner.group ?? '', owner.namespace, owner.name)
+    }
+    if ((event.kind === 'Event' && event.owner) || !event.apiVersion) continue
+    addIdentity(event.kind, apiVersionToGroup(event.apiVersion), event.namespace, event.name)
   }
 
   // API group fallback for a stored event that shipped without apiVersion.
@@ -683,14 +689,19 @@ export function buildResourceHierarchy(options: HierarchyOptions): ResourceLane[
   if (grouping !== 'flat') {
 
   // Source 1: Owner references from events (most reliable for Deployment→RS→Pod).
-  // Owner refs carry no group, so parenting is group-agnostic: the child resolves
-  // onto the FIRST lane registered for the owner's key. The residual (same
-  // kind+name+ns colliding across groups within an ownership match) is accepted —
+  // An owner recorded without its apiVersion is matched group-agnostically: the
+  // child resolves onto the FIRST lane registered for the owner's key. The residual
+  // (same kind+name+ns colliding across groups within an ownership match) is accepted —
   // see the confidence-ladder note above the KIND_CONTRACTS block.
   for (const [id, lane] of laneMap) {
     const eventWithOwner = lane.events.find(e => e.owner)
     if (eventWithOwner?.owner) {
-      const ownerKey = laneResourceKey(eventWithOwner.owner.kind, lane.namespace, eventWithOwner.owner.name)
+      const owner = timelineOwnerRef(eventWithOwner.owner, lane.namespace)
+      if (owner.group !== undefined) {
+        laneParent.set(id, ensureTopologyLane(laneId(owner.kind, owner.group, owner.namespace, owner.name)))
+        continue
+      }
+      const ownerKey = laneResourceKey(owner.kind, owner.namespace, owner.name)
       if (ambiguousResourceKeys.has(ownerKey)) continue
       const ownerId = ensureRefLane(ownerKey)
       laneParent.set(id, ownerId)
@@ -736,11 +747,12 @@ export function buildResourceHierarchy(options: HierarchyOptions): ResourceLane[
       }
 
       // A manages edge can represent inventory membership or a shortcut over
-      // ReplicaSets/Jobs. Only refine the owner actually recorded by the event.
+      // ReplicaSets/Jobs. Only refine an owner the event recorded without its
+      // apiVersion; one recorded with it already has its exact parent.
       if (edge.type === 'manages') {
         const source = parseLaneId(sourceId)!
         const owner = laneMap.get(targetId)?.events.find(event => event.owner)?.owner
-        if (targetExists && owner?.kind === source.kind && owner.name === source.name
+        if (targetExists && owner && !owner.apiVersion && owner.kind === source.kind && owner.name === source.name
           && laneMap.get(targetId)?.namespace === source.namespace
           && !sameAppMembers(targetId, sourceId)) {
           laneParent.set(targetId, ensureTopologyLane(sourceId))
