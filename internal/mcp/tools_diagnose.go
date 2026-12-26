@@ -996,8 +996,19 @@ func dnsConfigSignalsForPodSpec(name string, spec corev1.PodSpec) []string {
 
 func logEntriesContainDNSSymptoms(entries []podLogEntry) bool {
 	for _, e := range entries {
+		if e.analyzed {
+			if e.hasDNSSymptom || textContainsDNSSymptom(e.Error) {
+				return true
+			}
+			continue
+		}
 		for _, line := range e.Logs.Lines {
-			if textContainsDNSSymptom(line) {
+			if aicontext.LineHasDNSSymptom(line, !e.Logs.Fallback) {
+				return true
+			}
+		}
+		for _, line := range e.Logs.Tail {
+			if aicontext.LineHasDNSSymptom(line, false) {
 				return true
 			}
 		}
@@ -1009,13 +1020,7 @@ func logEntriesContainDNSSymptoms(entries []podLogEntry) bool {
 }
 
 func textContainsDNSSymptom(text string) bool {
-	low := strings.ToLower(text)
-	return strings.Contains(low, "no such host") ||
-		strings.Contains(low, "nxdomain") ||
-		strings.Contains(low, "temporary failure in name resolution") ||
-		strings.Contains(low, "name or service not known") ||
-		strings.Contains(low, "server misbehaving") ||
-		strings.Contains(low, "lookup ") && strings.Contains(low, ".svc")
+	return aicontext.LineHasDNSSymptom(text, true)
 }
 
 // startupBlockersAndProvisioning runs the pre-Running detectors over the

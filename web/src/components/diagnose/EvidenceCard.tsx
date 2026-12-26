@@ -209,10 +209,12 @@ export function EvidenceCard({
   const inlineLogs = excerpt?.kind === "lines";
   const inlineMetrics = excerpt?.kind === "chart";
   const storyLogRest = excerpt?.kind === "lines" ? excerpt.rest : [];
+  const storyLogTail = excerpt?.kind === "lines" ? (excerpt.tail ?? []) : [];
   const hasExpandableBody =
     (hasEvidenceDetails && !inlineLogs && !inlineMetrics) || meaningfulHistory;
   const bodyExpandable =
-    !compact && (hasExpandableBody || storyLogRest.length > 0);
+    !compact &&
+    (hasExpandableBody || storyLogRest.length > 0 || storyLogTail.length > 0);
   // A placed chart folds behind the card's chevron, compact or not, starting
   // as the excerpt says until the reader toggles it. Its fold is the card's
   // own: the body behind it (earlier reads) opens and closes with the chart,

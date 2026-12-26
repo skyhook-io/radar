@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,8 +11,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/skyhook-io/radar/internal/issues"
-	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
+
+func diagnoseLogEntry(pod, container, rawLogs string) podLogEntry {
+	entry := podLogEntry{Pod: pod, Container: container}
+	populatePodLogEntry(&entry, rawLogs, "")
+	return entry
+}
 
 func TestCrashCauseForDiagnoseSelectsAndDeduplicatesEvidence(t *testing.T) {
 	now := time.Now()
@@ -20,8 +26,8 @@ func TestCrashCauseForDiagnoseSelectsAndDeduplicatesEvidence(t *testing.T) {
 		activeCrashLoopPod("api-0", "app", now),
 	}
 	previous := []podLogEntry{
-		{Pod: "api-0", Container: "app", Logs: aicontext.FilterLogs("WARN retrying\npanic: assignment to entry in nil map\nERROR cleanup failed")},
-		{Pod: "api-1", Container: "app", Logs: aicontext.FilterLogs("WARN retrying\npanic: assignment to entry in nil map\nERROR cleanup failed")},
+		diagnoseLogEntry("api-0", "app", "WARN retrying\npanic: assignment to entry in nil map\nERROR cleanup failed"),
+		diagnoseLogEntry("api-1", "app", "WARN retrying\npanic: assignment to entry in nil map\nERROR cleanup failed"),
 	}
 
 	got, truncated := crashCauseForDiagnose(pods, nil, previous, now)
@@ -50,8 +56,8 @@ func TestCrashCauseForDiagnoseUsesCurrentLogsForCurrentTermination(t *testing.T)
 	now := time.Now()
 	pod := activeCrashLoopPod("api-0", "app", now)
 	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 2}}
-	current := []podLogEntry{{Pod: "api-0", Container: "app", Logs: aicontext.FilterLogs("FATAL current instance failed")}}
-	previous := []podLogEntry{{Pod: "api-0", Container: "app", Logs: aicontext.FilterLogs("FATAL previous instance failed")}}
+	current := []podLogEntry{diagnoseLogEntry("api-0", "app", "FATAL current instance failed")}
+	previous := []podLogEntry{diagnoseLogEntry("api-0", "app", "FATAL previous instance failed")}
 
 	got, _ := crashCauseForDiagnose([]*corev1.Pod{pod}, current, previous, now)
 	if len(got) != 1 {
@@ -70,8 +76,8 @@ func TestCrashCauseForDiagnoseFallbackAndRedaction(t *testing.T) {
 	}
 	secret := "sk-abc123def456ghi789jkl012mno345pqr678stu901"
 	previous := []podLogEntry{
-		{Pod: "fallback", Container: "app", Logs: aicontext.FilterLogs("INFO starting\nconnection closed")},
-		{Pod: "secret", Container: "app", Logs: aicontext.FilterLogs("FATAL authentication failed with key " + secret)},
+		diagnoseLogEntry("fallback", "app", "INFO starting\nconnection closed"),
+		diagnoseLogEntry("secret", "app", "FATAL authentication failed with key "+secret),
 	}
 
 	got, _ := crashCauseForDiagnose(pods, nil, previous, now)
@@ -94,9 +100,9 @@ func TestCrashCauseForDiagnoseIncludesRecentServingWarning(t *testing.T) {
 	recovered.Status.ContainerStatuses[0].State = corev1.ContainerState{
 		Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now.Add(-time.Minute))},
 	}
-	previous := []podLogEntry{{
-		Pod: "recovered", Container: "app", Logs: aicontext.FilterLogs("FATAL startup dependency unavailable"),
-	}}
+	previous := []podLogEntry{
+		diagnoseLogEntry("recovered", "app", "FATAL startup dependency unavailable"),
+	}
 
 	got, truncated := crashCauseForDiagnose([]*corev1.Pod{recovered}, nil, previous, now)
 	if truncated || len(got) != 1 {
@@ -119,8 +125,8 @@ func TestCrashCauseForDiagnoseKeepsRecoveringAndDownEvidenceSeparate(t *testing.
 		Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now.Add(-time.Minute))},
 	}
 	previous := []podLogEntry{
-		{Pod: "down", Container: "app", Logs: aicontext.FilterLogs("FATAL shared startup failure")},
-		{Pod: "recovering", Container: "app", Logs: aicontext.FilterLogs("FATAL shared startup failure")},
+		diagnoseLogEntry("down", "app", "FATAL shared startup failure"),
+		diagnoseLogEntry("recovering", "app", "FATAL shared startup failure"),
 	}
 
 	got, truncated := crashCauseForDiagnose([]*corev1.Pod{recovering, down}, nil, previous, now)
@@ -143,9 +149,9 @@ func TestCrashCauseForDiagnoseFailsClosed(t *testing.T) {
 	errored := activeCrashLoopPod("errored", "app", now)
 	empty := activeCrashLoopPod("empty", "app", now)
 	previous := []podLogEntry{
-		{Pod: "failed-once", Container: "app", Logs: aicontext.FilterLogs("FATAL not a crashloop")},
+		diagnoseLogEntry("failed-once", "app", "FATAL not a crashloop"),
 		{Pod: "errored", Container: "app", Error: "previous container not found"},
-		{Pod: "empty", Container: "app", Logs: aicontext.FilterLogs("")},
+		diagnoseLogEntry("empty", "app", ""),
 	}
 
 	got, truncated := crashCauseForDiagnose([]*corev1.Pod{failedOnce, missing, errored, empty}, nil, previous, now)
@@ -164,7 +170,7 @@ func TestCrashCauseForDiagnoseSupportsAlreadyFetchedInitLogs(t *testing.T) {
 			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 127}},
 		}}},
 	}
-	previous := []podLogEntry{{Pod: "api-0", Container: "migrate", Logs: aicontext.FilterLogs("FATAL migration binary missing")}}
+	previous := []podLogEntry{diagnoseLogEntry("api-0", "migrate", "FATAL migration binary missing")}
 
 	got, _ := crashCauseForDiagnose([]*corev1.Pod{pod}, nil, previous, now)
 	if len(got) != 1 || got[0].Container != "migrate" || got[0].ExitCode != 127 {
@@ -184,7 +190,7 @@ func TestCrashCauseForDiagnoseBoundsRowsAndLines(t *testing.T) {
 			State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
 			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: int32(i + 1)}},
 		})
-		previous = append(previous, podLogEntry{Pod: "many", Container: name, Logs: aicontext.FilterLogs("FATAL bounded failure")})
+		previous = append(previous, diagnoseLogEntry("many", name, "FATAL bounded failure"))
 	}
 
 	got, truncated := crashCauseForDiagnose([]*corev1.Pod{pod}, nil, previous, now)
@@ -197,7 +203,7 @@ func TestCrashCauseForDiagnoseBoundsRowsAndLines(t *testing.T) {
 	longCauses, longTruncated := crashCauseForDiagnose(
 		[]*corev1.Pod{longPod},
 		nil,
-		[]podLogEntry{{Pod: "long", Container: "app", Logs: aicontext.FilterLogs(longLine)}},
+		[]podLogEntry{diagnoseLogEntry("long", "app", longLine)},
 		now,
 	)
 	if longTruncated || len(longCauses) != 1 {
@@ -221,7 +227,7 @@ func TestCrashCauseForDiagnoseBoundsTotalBytes(t *testing.T) {
 			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: int32(i + 1)}},
 		})
 		line := "FATAL " + strings.Repeat("界", maxCrashCauseRunes-6)
-		previous = append(previous, podLogEntry{Pod: "many", Container: name, Logs: aicontext.FilterLogs(line)})
+		previous = append(previous, diagnoseLogEntry("many", name, line))
 	}
 
 	got, truncated := crashCauseForDiagnose([]*corev1.Pod{pod}, nil, previous, now)
@@ -355,4 +361,265 @@ func activeCrashLoopPod(name, container string, now time.Time) *corev1.Pod {
 			}},
 		}}},
 	}
+}
+
+func TestCrashCauseSelectsPreCapFatalErrorAcrossTailLengths(t *testing.T) {
+	now := time.Now()
+	pod := activeCrashLoopPod("vllm-0", "server", now)
+
+	var b strings.Builder
+	for i := 0; i < 100; i++ {
+		fmt.Fprintf(&b, "2026-09-29T05:23:10Z (Init) INFO loading shard %d\n", i)
+	}
+	for w := 1; w <= 4; w++ {
+		for i := 0; i < 42; i++ {
+			fmt.Fprintf(&b, "2026-09-29T05:23:15Z (Worker pid=505%d) ERROR frame %d\n", w, i)
+		}
+		fmt.Fprintf(&b, "2026-09-29T05:23:15Z (Worker pid=505%d) ERROR RuntimeError: NCCL error: unhandled cuda error (run with NCCL_DEBUG=INFO for details)\n", w)
+	}
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&b, "2026-09-29T05:23:16Z (EngineCore pid=4662) ERROR frame %d\n", i)
+	}
+	b.WriteString("2026-09-29T05:23:16Z (EngineCore pid=4662) Exception: WorkerProc initialization failed due to an exception in a background process. See stack trace for root cause.\n")
+	for i := 0; i < 98; i++ {
+		fmt.Fprintf(&b, "2026-09-29T05:23:17Z (APIServer pid=3686) INFO frame %d\n", i)
+	}
+	b.WriteString("2026-09-29T05:23:17Z (APIServer pid=3686) RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}\n")
+
+	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
+
+	// When the worker's real error is inside the fetched tail, the 50-line
+	// display cap must never drop it from crashCause.
+	for _, n := range []int{150, 170, 200, 210, 240, 300, 400} {
+		raw := strings.Join(lines[len(lines)-n:], "\n")
+		entry := diagnoseLogEntry("vllm-0", "server", raw)
+
+		got, truncated := crashCauseForDiagnose([]*corev1.Pod{pod}, nil, []podLogEntry{entry}, now)
+		if truncated || len(got) != 1 {
+			t.Fatalf("tail=%d: got=%+v truncated=%v", n, got, truncated)
+		}
+		if got[0].LineSelection != crashLineFatalPattern || !strings.Contains(got[0].LogLine, "NCCL error") {
+			t.Errorf("tail=%d: selected [%s] %q, want fatal_pattern with NCCL error", n, got[0].LineSelection, got[0].LogLine)
+		}
+		// Invariant: the chosen crashCause line must also appear inside
+		// logsPrevious.lines (and survive the 32 KiB bundle cap).
+		if !strings.Contains(strings.Join(entry.Logs.Lines, "\n"), "NCCL error") {
+			t.Errorf("tail=%d: NCCL error omitted from Logs.Lines: %#v", n, entry.Logs.Lines)
+		}
+		capped, _ := capMultiPodLogBundles(nil, []podLogEntry{entry})
+		if !strings.Contains(strings.Join(capped[1][0].Logs.Lines, "\n"), "NCCL error") {
+			t.Errorf("tail=%d: NCCL error dropped by capMultiPodLogBundles", n)
+		}
+		// Wire JSON for podLogEntry must not leak private fields.
+		wire, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(wire), "crashLine") || strings.Contains(string(wire), "lineTiers") || strings.Contains(string(wire), "hasDNSSymptom") {
+			t.Fatalf("tail=%d: private fields leaked into podLogEntry JSON: %s", n, wire)
+		}
+	}
+
+	// At tail_lines=100 and tail_lines=50 the real worker error is outside the
+	// window; delegation wrappers stay demoted and last_matched_line picks the
+	// latest matched line (the outer APIServer wrapper).
+	for _, n := range []int{100, 50} {
+		raw := strings.Join(lines[len(lines)-n:], "\n")
+		entry := diagnoseLogEntry("vllm-0", "server", raw)
+		got, _ := crashCauseForDiagnose([]*corev1.Pod{pod}, nil, []podLogEntry{entry}, now)
+		if len(got) != 1 {
+			t.Fatalf("tail=%d: got=%+v", n, got)
+		}
+		if got[0].LineSelection != crashLineLastMatchedLine || !strings.Contains(got[0].LogLine, "Engine core initialization failed") {
+			t.Errorf("tail=%d: got [%s] %q, want last_matched_line with latest APIServer wrapper", n, got[0].LineSelection, got[0].LogLine)
+		}
+	}
+}
+
+func TestCrashCauseWrapperDemotionAndSourceEchoControls(t *testing.T) {
+	t.Run("forward-reference wrapper does not hide subsequent fatal error", func(t *testing.T) {
+		lines := []string{
+			"2026-09-29T05:23:17.100Z Exception: See root cause below.",
+			"2026-09-29T05:23:17.101Z Traceback (most recent call last):",
+			"2026-09-29T05:23:17.102Z RuntimeError: CUDA out of memory",
+		}
+		got, selection := selectCrashLogLine(lines, false)
+		if selection != crashLineFatalPattern || !strings.Contains(got, "CUDA out of memory") {
+			t.Fatalf("got [%s] %q, want CUDA out of memory as fatal_pattern", selection, got)
+		}
+	})
+
+	t.Run("vLLM EngineDeadError wrapper is demoted below real error", func(t *testing.T) {
+		lines := []string{
+			"(APIServer pid=3686) EngineDeadError: EngineCore encountered an issue. See stack trace (above) for the root cause.",
+			"(Worker pid=5055) torch.OutOfMemoryError: CUDA out of memory.",
+		}
+		got, selection := selectCrashLogLine(lines, false)
+		if selection != crashLineFatalPattern || !strings.Contains(got, "CUDA out of memory") {
+			t.Fatalf("got [%s] %q, want CUDA out of memory as fatal_pattern", selection, got)
+		}
+		onlyWrapper, selOnly := selectCrashLogLine(lines[:1], false)
+		if selOnly != crashLineLastMatchedLine || !strings.Contains(onlyWrapper, "EngineDeadError") {
+			t.Fatalf("wrapper-only got [%s] %q, want last_matched_line", selOnly, onlyWrapper)
+		}
+	})
+
+	t.Run("later concrete ERROR wins over earlier wrapper in fallback path", func(t *testing.T) {
+		lines := []string{
+			"(EngineCore pid=4662) Exception: WorkerProc initialization failed. See stack trace for root cause.",
+			"(Worker pid=5055) ERROR failed to bind NCCL socket: address already in use",
+		}
+		got, selection := selectCrashLogLine(lines, false)
+		if selection != crashLineLastMatchedLine || !strings.Contains(got, "address already in use") {
+			t.Fatalf("got [%s] %q, want later concrete ERROR line as last_matched_line", selection, got)
+		}
+	})
+
+	t.Run("wrapper followed by bare traceback header does not downgrade to header-only", func(t *testing.T) {
+		lines := []string{
+			"(APIServer pid=3686) RuntimeError: Engine core initialization failed. See root cause above.",
+			"Traceback (most recent call last):",
+		}
+		got, selection := selectCrashLogLine(lines, false)
+		if selection != crashLineLastMatchedLine || !strings.Contains(got, "Engine core initialization failed") {
+			t.Fatalf("got [%s] %q, want wrapper as last_matched_line instead of header-only", selection, got)
+		}
+	})
+
+	t.Run("prefixed Python traceback source echoes and Exception ignored header do not match fatal_pattern", func(t *testing.T) {
+		now := time.Now()
+		pod := activeCrashLoopPod("vllm-0", "server", now)
+		raw := strings.Join([]string{
+			"2026-09-29T05:23:16.100Z (EngineCore pid=4662) ERROR 09-29 05:23:16 [core.py:704] Traceback (most recent call last):",
+			`2026-09-29T05:23:16.101Z (EngineCore pid=4662) ERROR 09-29 05:23:16 [core.py:704]   File "/usr/local/lib/python3.12/dist-packages/vllm/v1/engine/core.py", line 704, in run_engine_core`,
+			"2026-09-29T05:23:16.102Z (EngineCore pid=4662) ERROR 09-29 05:23:16 [core.py:704]     raise Exception(",
+			"2026-09-29T05:23:16.103Z (EngineCore pid=4662) ERROR 09-29 05:23:16 [core.py:704]     except Exception:",
+			"2026-09-29T05:23:16.104Z (EngineCore pid=4662) ERROR 09-29 05:23:16 [core.py:704]     except Exception as e:",
+			"2026-09-29T05:23:16.105Z (EngineCore pid=4662) ERROR 09-29 05:23:16 [core.py:704]     except (ValueError, RuntimeError) as e:",
+			"2026-09-29T05:23:16.106Z Exception ignored in: <function ResourceTracker.__del__ at 0x7f>",
+			"2026-09-29T05:23:16.107Z (EngineCore pid=4662) Exception: WorkerProc initialization failed due to an exception in a background process. See stack trace for root cause.",
+		}, "\n")
+		entry := diagnoseLogEntry("vllm-0", "server", raw)
+		got, _ := crashCauseForDiagnose([]*corev1.Pod{pod}, nil, []podLogEntry{entry}, now)
+		if len(got) != 1 || got[0].LineSelection != crashLineLastMatchedLine || !strings.Contains(got[0].LogLine, "WorkerProc initialization failed") {
+			t.Fatalf("source echo or teardown header outranked delegation wrapper: got=%+v", got)
+		}
+	})
+
+	genuineControls := []struct {
+		name string
+		line string
+	}{
+		{"worker NCCL error mentioning NCCL_DEBUG for details",
+			"(Worker pid=5055) ERROR 09-29 05:23:15 [v1/executor/multiproc_executor.py:944] RuntimeError: NCCL error: unhandled cuda error (run with NCCL_DEBUG=INFO for details)"},
+		{"concrete error mentioning logs above for details",
+			"(EngineCore pid=4662) torch.OutOfMemoryError: CUDA allocation failed. See logs above for details."},
+		{"fatal line with lowercase except prose",
+			"FATAL: every check passed except auth: token invalid"},
+		{"fatal line with uppercase except prose",
+			"FATAL: every check passed except OAuth: token invalid"},
+		{"fatal line with exception-named except prose",
+			"FATAL: every check passed except ConnectionError: connection refused"},
+		{"go panic",
+			"panic: corrupted allocation table"},
+		{"structured JSON CUDA OOM",
+			`{"level":"error","msg":"RuntimeError: CUDA out of memory"}`},
+	}
+	for _, tc := range genuineControls {
+		t.Run(tc.name, func(t *testing.T) {
+			got, selection := selectCrashLogLine([]string{tc.line}, false)
+			if got != tc.line || selection != crashLineFatalPattern {
+				t.Fatalf("genuine error was demoted: got [%s] %q, want fatal_pattern", selection, got)
+			}
+		})
+	}
+}
+
+func TestCrashCauseOmittedSecretIsRedactedAndCurrentStreamPaired(t *testing.T) {
+	now := time.Now()
+	pod := activeCrashLoopPod("api-0", "app", now)
+	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{
+		Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 2},
+	}
+
+	secret := "sk-abc123def456ghi789jkl012mno345pqr678stu901"
+	var curBuf strings.Builder
+	for i := 0; i < 35; i++ {
+		fmt.Fprintf(&curBuf, "2026-09-29T05:00:%02dZ ERROR frame %d\n", i, i)
+	}
+	fmt.Fprintf(&curBuf, "2026-09-29T05:00:36Z FATAL dial tcp: lookup db.prod.svc.cluster.local: no such host (token=%s)\n", secret)
+	for i := 0; i < 25; i++ {
+		fmt.Fprintf(&curBuf, "2026-09-29T05:01:%02dZ ERROR cleanup %d\n", i, i)
+	}
+
+	curEntry := diagnoseLogEntry("api-0", "app", curBuf.String())
+	prevEntry := diagnoseLogEntry("api-0", "app", "FATAL old previous error\n")
+
+	got, _ := crashCauseForDiagnose([]*corev1.Pod{pod}, []podLogEntry{curEntry}, []podLogEntry{prevEntry}, now)
+	if len(got) != 1 {
+		t.Fatalf("got=%+v, want 1", got)
+	}
+	if got[0].LogSource != "current" || got[0].ExitCode != 2 || got[0].LineSelection != crashLineFatalPattern {
+		t.Fatalf("wrong stream pairing: %+v", got[0])
+	}
+	if !strings.Contains(got[0].LogLine, "no such host") || strings.Contains(got[0].LogLine, secret) || !strings.Contains(got[0].LogLine, "[REDACTED]") {
+		t.Fatalf("omitted secret-bearing line not preserved/redacted: %q", got[0].LogLine)
+	}
+
+	// Explicit grep keeps literal matching-only semantics and does not populate
+	// diagnostic crash-cause fields or trailing raw tail.
+	grepEntry := podLogEntry{Pod: "api-0", Container: "app"}
+	populatePodLogEntry(&grepEntry, curBuf.String(), "frame")
+	if grepEntry.crashLine != "" || grepEntry.crashLineSelection != "" || len(grepEntry.Logs.Tail) != 0 {
+		t.Fatalf("explicit grep must not populate crashLine or Tail, got crash=%q (%s) tail=%#v", grepEntry.crashLine, grepEntry.crashLineSelection, grepEntry.Logs.Tail)
+	}
+}
+
+func TestCrashCauseConfidenceHonestyWithTrailingTailAndPreCapDNS(t *testing.T) {
+	now := time.Now()
+
+	t.Run("WARN followed by INFO tail keeps WARN as last_matched_line and puts INFO in Tail", func(t *testing.T) {
+		pod := activeCrashLoopPod("api-0", "app", now)
+		entry := diagnoseLogEntry("api-0", "app", "WARN retrying\nINFO shutting down\n")
+		got, _ := crashCauseForDiagnose([]*corev1.Pod{pod}, nil, []podLogEntry{entry}, now)
+		if len(got) != 1 || got[0].LineSelection != crashLineLastMatchedLine || got[0].LogLine != "WARN retrying" {
+			t.Fatalf("got=%+v, want WARN retrying as last_matched_line", got)
+		}
+		if len(entry.Logs.Tail) != 1 || entry.Logs.Tail[0] != "INFO shutting down" {
+			t.Fatalf("expected INFO shutting down in Tail, got %#v", entry.Logs.Tail)
+		}
+	})
+
+	t.Run("bare Traceback followed by frames stays traceback_header_only while exposing frames in Tail", func(t *testing.T) {
+		pod := activeCrashLoopPod("py-0", "app", now)
+		raw := "Traceback (most recent call last):\n  File \"/app/main.py\", line 12, in <module>\n    run()\n"
+		entry := diagnoseLogEntry("py-0", "app", raw)
+		got, _ := crashCauseForDiagnose([]*corev1.Pod{pod}, nil, []podLogEntry{entry}, now)
+		if len(got) != 1 || got[0].LineSelection != crashLineHeaderOnly {
+			t.Fatalf("got=%+v, want traceback_header_only", got)
+		}
+		if len(entry.Logs.Tail) != 2 || !strings.Contains(entry.Logs.Tail[0], "/app/main.py") {
+			t.Fatalf("expected traceback frames in Tail, got %#v", entry.Logs.Tail)
+		}
+	})
+
+	t.Run("pre-cap DNS symptom survives 50-line cap while ignoring healthy CoreDNS NXDOMAIN", func(t *testing.T) {
+		var b strings.Builder
+		for i := 0; i < 35; i++ {
+			fmt.Fprintf(&b, "2026-09-29T05:00:%02dZ ERROR retry %d\n", i, i)
+		}
+		b.WriteString("2026-09-29T05:00:36Z ERROR dial tcp: lookup db.prod.svc.cluster.local: no such host\n")
+		for i := 0; i < 25; i++ {
+			fmt.Fprintf(&b, "2026-09-29T05:01:%02dZ ERROR cleanup %d\n", i, i)
+		}
+		dnsEntry := diagnoseLogEntry("api-0", "app", b.String())
+		if !logEntriesContainDNSSymptoms([]podLogEntry{dnsEntry}) {
+			t.Fatal("buried DNS failure was missed by logEntriesContainDNSSymptoms")
+		}
+
+		healthyCoreDNS := diagnoseLogEntry("coredns-0", "coredns", `[INFO] 10.0.0.1:53 - 1 "A IN nope.default.svc.cluster.local. udp" NXDOMAIN`)
+		if logEntriesContainDNSSymptoms([]podLogEntry{healthyCoreDNS}) {
+			t.Fatal("healthy CoreDNS INFO NXDOMAIN falsely triggered DNS symptoms")
+		}
+	})
 }

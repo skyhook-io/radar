@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   associateContinuations,
@@ -10,6 +12,19 @@ import {
   type LogLevel,
 } from './log-level'
 import { applySearchMode } from '../components/logs/useLogSearch'
+
+interface SharedSeverityFixture {
+  cases: Array<{
+    name: string
+    line: string
+    level: LogLevel
+    source: LevelSource
+  }>
+}
+
+const SHARED_SEVERITY_FIXTURE: SharedSeverityFixture = JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../../../pkg/ai/context/testdata/log_severity.json', import.meta.url)), 'utf8'),
+)
 
 // Lines taken from real clusters (lightly shortened), grouped by the library that wrote them.
 const CASES: [string, string, LogLevel, LevelSource][] = [
@@ -78,6 +93,15 @@ describe('detectLevel', () => {
   it.each(CASES)('%s', (_name, line, level, source) => {
     expect(detectLevel(line)).toEqual({ level, source })
   })
+})
+
+describe('detectLevel shared Go/TS conformance fixture', () => {
+  it.each(SHARED_SEVERITY_FIXTURE.cases.map(c => [c.name, c.line, c.level, c.source] as const))(
+    '%s',
+    (_name, line, level, source) => {
+      expect(detectLevel(line)).toEqual({ level, source })
+    },
+  )
 })
 
 describe('normalizeLevel', () => {
@@ -166,6 +190,32 @@ describe('isContinuationLine', () => {
     ]
     expect(lines[2].levelSource).toBe('header')
     expect(associateContinuations(lines).headOf).toEqual([0, 0, 0, 0])
+  })
+
+  it('keeps interleaved multiprocess and PyTorch rank tracebacks grouped per worker prefix', () => {
+    const lines = [
+      entry(0, '(Worker pid=1) Traceback (most recent call last):'),
+      entry(1, '(Worker pid=2) INFO ready'),
+      entry(2, '(Worker pid=1)   File "/app/core.py", line 704, in run'),
+      entry(3, '(Worker pid=1)     self._start()'),
+      entry(4, '(Worker pid=1) RuntimeError: Engine core failed'),
+      entry(5, '(Worker pid=1) INFO shutting down'),
+      entry(6, '[rank0]: Traceback (most recent call last):'),
+      entry(7, '[rank1]: INFO step 10'),
+      entry(8, '[rank0]:   File "/app/train.py", line 42, in step'),
+      entry(9, '[rank0]: RuntimeError: NCCL error'),
+    ]
+    const { headOf, effectiveLevel } = associateContinuations(lines)
+    expect(headOf).toEqual([0, 1, 0, 0, 0, 5, 6, 7, 6, 6])
+    expect(effectiveLevel).toEqual(['error', 'info', 'error', 'error', 'error', 'info', 'error', 'info', 'error', 'error'])
+
+    // ANSI-colored multiprocess prefixes also stay grouped.
+    const colored = [
+      entry(0, '\x1b[36m(Worker pid=1)\x1b[0m Traceback (most recent call last):'),
+      entry(1, '\x1b[36m(Worker pid=1)\x1b[0m   File "/app/core.py", line 12, in run'),
+      entry(2, '\x1b[36m(Worker pid=1)\x1b[0m RuntimeError: colored failure'),
+    ]
+    expect(associateContinuations(colored).headOf).toEqual([0, 0, 0])
   })
 
   it('keeps a Go panic together as one error record', () => {

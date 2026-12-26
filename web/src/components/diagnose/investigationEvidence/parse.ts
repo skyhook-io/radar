@@ -295,17 +295,24 @@ export function filteredLogs(
     (!Array.isArray(candidate.lines) && candidate.lines !== null) ||
     (Array.isArray(candidate.lines) &&
       !candidate.lines.every((line) => typeof line === "string")) ||
+    (candidate.tail !== undefined &&
+      (!Array.isArray(candidate.tail) ||
+        !candidate.tail.every((line) => typeof line === "string"))) ||
     typeof candidate.totalLines !== "number" ||
     typeof candidate.matchedLines !== "number" ||
     typeof candidate.fallback !== "boolean"
   ) {
     return undefined;
   }
+  const tail = Array.isArray(candidate.tail)
+    ? candidate.tail.map((line) => stripAnsi(line))
+    : undefined;
   return {
     ...(candidate as unknown as DiagnosisFilteredLogs),
     lines: Array.isArray(candidate.lines)
       ? candidate.lines.map((line) => stripAnsi(line))
       : candidate.lines,
+    ...(tail !== undefined ? { tail } : {}),
   } as DiagnosisFilteredLogs;
 }
 export function resourceRef(value: unknown): DiagnosisResourceRef | undefined {

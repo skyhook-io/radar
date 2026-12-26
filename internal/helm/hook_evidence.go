@@ -433,10 +433,11 @@ func fetchHookLog(ctx context.Context, client kubernetes.Interface, namespace, p
 		}
 	}
 	filtered := aicontext.FilterLogs(string(data))
-	if len(filtered.Lines) == 0 {
+	if len(filtered.Lines) == 0 && len(filtered.Tail) == 0 {
 		return log, false
 	}
 	log.Lines = filtered.Lines
+	log.Tail = filtered.Tail
 	log.TotalLines = filtered.TotalLines
 	log.MatchedLines = filtered.MatchedLines
 	log.Fallback = filtered.Fallback
@@ -452,7 +453,7 @@ func (e HookEvidence) hasLiveEvidence() bool {
 		return true
 	}
 	for _, log := range e.Logs {
-		if len(log.Lines) > 0 {
+		if len(log.Lines) > 0 || len(log.Tail) > 0 {
 			return true
 		}
 	}

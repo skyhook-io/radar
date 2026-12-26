@@ -340,4 +340,59 @@ describe("workload logs adapter", () => {
       "Radar found 3 pods but got no logs from them",
     );
   });
+
+  it("preserves ANSI-stripped trailing tail lines without promoting them into supporting evidence", () => {
+    const withTail = project([
+      tool(
+        "pod-tail",
+        "get_pod_logs",
+        {
+          container: "app",
+          lines: ["WARN deprecated env var"],
+          tail: ["\u001b[31mKilled\u001b[0m", "INFO exit 137"],
+          totalLines: 10,
+          matchedLines: 1,
+          fallback: false,
+        },
+        { summary: JSON.stringify({ namespace: "shop", name: "worker" }) },
+      ),
+    ]);
+    const obs = groupsOf(withTail.groups, "logs")[0].latest;
+    // WARN alone is not a failure signature; trailing raw tail must not promote it.
+    expect(obs.tier).toBe("context");
+    expect(obs.summary).toBe("1 selected line · 2 trailing");
+    expect(obs.data).toMatchObject({
+      type: "logs",
+      logs: {
+        lines: ["WARN deprecated env var"],
+        tail: ["Killed", "INFO exit 137"],
+      },
+    });
+
+    // A stream whose matched lines were capped out but whose tail survived must
+    // still project as a log observation instead of "No log lines were available."
+    const tailOnly = project([
+      tool(
+        "pod-tail-only",
+        "get_pod_logs",
+        {
+          container: "app",
+          lines: [],
+          tail: ["Killed"],
+          totalLines: 5,
+          matchedLines: 1,
+          fallback: false,
+        },
+        { summary: JSON.stringify({ namespace: "shop", name: "worker" }) },
+      ),
+    ]);
+    expect(tailOnly.limitations).toHaveLength(0);
+    const tailOnlyObs = groupsOf(tailOnly.groups, "logs")[0].latest;
+    expect(tailOnlyObs.tier).toBe("context");
+    expect(tailOnlyObs.summary).toBe("1 trailing line");
+    expect(tailOnlyObs.data).toMatchObject({
+      type: "logs",
+      logs: { lines: [], tail: ["Killed"] },
+    });
+  });
 });

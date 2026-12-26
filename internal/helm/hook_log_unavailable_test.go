@@ -59,3 +59,27 @@ func TestFetchHookLogSaysThatALineIsTooLong(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, ok)
 	}
 }
+
+func TestFetchHookLogPreservesTrailingTail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("WARN deprecated migration flag\nINFO payload={\"args\":[\"redis-cli\",\"-a\",\"hunter2\",\"PING\"]} duration=5ms\nKilled\n"))
+	}))
+	defer server.Close()
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := fetchHookLog(context.Background(), client, "apps", "migrate-abc", "migrate", false)
+	if !ok || got.Error != "" {
+		t.Fatalf("got %+v, %v", got, ok)
+	}
+	if len(got.Lines) != 1 || !strings.Contains(got.Lines[0], "WARN deprecated") {
+		t.Fatalf("expected WARN in Lines, got %#v", got.Lines)
+	}
+	if len(got.Tail) != 2 || got.Tail[1] != "Killed" {
+		t.Fatalf("expected trailing unmatched lines including Killed in Tail, got %#v", got.Tail)
+	}
+	if strings.Contains(strings.Join(got.Tail, "\n"), "hunter2") {
+		t.Fatalf("prefixed JSON credential leaked in hook log Tail: %#v", got.Tail)
+	}
+}

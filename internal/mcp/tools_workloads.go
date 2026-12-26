@@ -749,6 +749,15 @@ type podLogEntry struct {
 	// previousLogNotFound distinguishes the specific kubelet absence response
 	// from denied, unavailable, or interrupted reads. Never serialized.
 	previousLogNotFound bool
+	// Pre-cap diagnostic metadata computed by aicontext.AnalyzeLogs. Private;
+	// never serialized.
+	analyzed           bool
+	lineTiers          []aicontext.LogLineTier
+	crashLine          string
+	crashLineSelection string
+	hasCrashLine       bool
+	crashLineIdx       int
+	hasDNSSymptom      bool
 }
 
 // MarshalJSON omits the zero-value logs stub on error rows (encoding/json
@@ -828,6 +837,7 @@ func fetchPodLogs(ctx context.Context, pods []*corev1.Pod, namespace, containerF
 					Pod:                     podName,
 					Container:               containerName,
 					expectedPreviousAbsence: expectedPreviousAbsence,
+					crashLineIdx:            -1,
 				}
 
 				stream, err := client.CoreV1().Pods(namespace).GetLogs(podName, opts).Stream(ctx)
@@ -859,19 +869,7 @@ func fetchPodLogs(ctx context.Context, pods []*corev1.Pod, namespace, containerF
 					return
 				}
 
-				// Capture pre-grep line count so callers can detect upstream
-				// truncation even when grep filters heavily — see RawLines.
-				entry.RawLines = countLines(string(data))
-				// handleGetWorkloadLogs pre-validates the regex, but this
-				// helper is exported within the package — propagate any
-				// filter error per-entry so a future caller that skips
-				// pre-validation doesn't silently lose log lines.
-				filtered, filterErr := aicontext.FilterLogsByPattern(string(data), grep)
-				if filterErr != nil {
-					entry.Error = formatLogGrepError(filterErr).Error()
-				} else {
-					entry.Logs = filtered
-				}
+				populatePodLogEntry(&entry, string(data), grep)
 
 				mu.Lock()
 				allLogs = append(allLogs, entry)
@@ -889,6 +887,38 @@ func fetchPodLogs(ctx context.Context, pods []*corev1.Pod, namespace, containerF
 		return allLogs[i].Container < allLogs[j].Container
 	})
 	return allLogs
+}
+
+func populatePodLogEntry(entry *podLogEntry, rawLogs, grep string) {
+	// Capture pre-grep line count so callers can detect upstream truncation
+	// even when grep filters heavily — see RawLines.
+	entry.RawLines = countLines(rawLogs)
+	entry.analyzed = false
+	entry.hasCrashLine = false
+	entry.crashLineIdx = -1
+	if strings.TrimSpace(grep) == "" {
+		analysis := aicontext.AnalyzeLogs(rawLogs)
+		entry.analyzed = true
+		entry.Logs = analysis.Filtered
+		entry.lineTiers = analysis.LineTiers
+		entry.hasDNSSymptom = analysis.HasDNSSymptom
+		if analysis.CrashLine != "" {
+			entry.crashLine = truncateCrashLogLine(analysis.CrashLine, maxCrashCauseRunes)
+			entry.crashLineSelection = analysis.CrashLineKind
+			entry.hasCrashLine = analysis.CrashLineIdx >= 0
+			entry.crashLineIdx = analysis.CrashLineIdx
+		}
+		return
+	}
+	// handleGetWorkloadLogs pre-validates the regex, but fetchPodLogs is
+	// package-internal — propagate any filter error per-entry so a caller
+	// that skips pre-validation doesn't silently lose log lines.
+	filtered, filterErr := aicontext.FilterLogsByPattern(rawLogs, grep)
+	if filterErr != nil {
+		entry.Error = formatLogGrepError(filterErr).Error()
+	} else {
+		entry.Logs = filtered
+	}
 }
 
 // Node tool input and handler

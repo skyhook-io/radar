@@ -123,7 +123,11 @@ export function evidenceHasDetails(
       );
     }
     case "logs":
-      return (data.logs?.lines?.length ?? 0) > 0 || Boolean(data.error);
+      return (
+        (data.logs?.lines?.length ?? 0) > 0 ||
+        (data.logs?.tail?.length ?? 0) > 0 ||
+        Boolean(data.error)
+      );
     case "changes":
       return data.changes.length > 0 || Boolean(data.changeContext?.evidence);
     default:

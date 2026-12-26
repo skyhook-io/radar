@@ -247,6 +247,7 @@ type HookLogEvidence struct {
 	Container    string   `json:"container"`
 	Previous     bool     `json:"previous,omitempty"`
 	Lines        []string `json:"lines,omitempty"`
+	Tail         []string `json:"tail,omitempty"`
 	TotalLines   int      `json:"totalLines,omitempty"`
 	MatchedLines int      `json:"matchedLines,omitempty"`
 	Fallback     bool     `json:"fallback,omitempty"`

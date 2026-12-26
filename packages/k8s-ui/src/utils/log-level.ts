@@ -1,4 +1,4 @@
-import { stripAnsi } from './log-format'
+import { LOGFMT_PAIR_RE, stripAnsi } from './log-format'
 import type { LogEntry } from '../components/logs/useLogBuffer'
 
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug' | 'unknown'
@@ -21,8 +21,11 @@ const WARN_NAMES = new Set(['warn', 'warning', 'wrn'])
 const INFO_NAMES = new Set(['info', 'inf', 'information', 'notice', 'log'])
 const DEBUG_NAMES = new Set(['debug', 'dbg', 'debg', 'trace', 'trc', 'verbose', 'fine', 'finer', 'finest'])
 
-function levelFromNumber(n: number): LogLevel {
-  // Pino/bunyan: 10 trace, 20 debug, 30 info, 40 warn, 50 error, 60 fatal
+function levelFromNumber(n: number): LogLevel | null {
+  // Ignore syslog/GELF 0..7 (inverted scale), Monolog 100..600 (which ships
+  // level_name alongside level), and non-finite values.
+  // Pino/bunyan: 10 trace, 20 debug, 30 info, 40 warn, 50 error, 60 fatal.
+  if (!Number.isFinite(n) || n < 10 || n >= 100) return null
   if (n >= 50) return 'error'
   if (n >= 40) return 'warn'
   if (n >= 30) return 'info'
@@ -35,7 +38,7 @@ function levelFromNumber(n: number): LogLevel {
  * next source; a present but unrecognized name is `unknown`.
  */
 export function normalizeLevel(raw: unknown): LogLevel | null {
-  if (typeof raw === 'number') return Number.isFinite(raw) ? levelFromNumber(raw) : null
+  if (typeof raw === 'number') return levelFromNumber(raw)
   if (typeof raw !== 'string') return null
   const v = raw.trim().toLowerCase()
   if (!v) return null
@@ -54,7 +57,7 @@ const POSTGRES_SEVERITIES: Record<string, LogLevel> = {
   DEBUG: 'debug', LOG: 'info', INFO: 'info', NOTICE: 'info', WARNING: 'warn', ERROR: 'error', FATAL: 'error', PANIC: 'error',
 }
 
-const LEVEL_FIELD_KEYS = ['level', 'lvl', 'severity', 'levelname', 'log.level'] as const
+const LEVEL_FIELD_KEYS = ['level', 'level_name', 'lvl', 'severity', 'levelname', 'log.level'] as const
 
 export function selectPostgresRecord(obj: Record<string, unknown>): { record: Record<string, unknown>; raw: string; level: LogLevel } | null {
   const record = obj.record
@@ -88,9 +91,8 @@ export function selectLevelField(obj: Record<string, unknown>): { raw: unknown; 
   return null
 }
 
-// Same tokenization as parseLogfmt: a quoted value is consumed whole, so a
-// `level=` inside a quoted message is never read as the line's own level.
-const LOGFMT_PAIR_RE = /(?:^|\s)([a-zA-Z_][\w.]*)=((?:"(?:[^"\\]|\\.)*")|(?:[^\s]*))/g
+// Uses shared LOGFMT_PAIR_RE from log-format.ts so severity detection and
+// structured logfmt rendering tokenize identical pairs.
 const LOGFMT_LEVEL_KEYS = new Set(['level', 'lvl', 'severity', 'log.level'])
 const LOGFMT_LEVEL_HINT = /(?:^|\s)(?:level|lvl|severity|log\.level)=/
 
@@ -100,19 +102,105 @@ interface PlacedLevel {
   at: number
 }
 
-function logfmtLevel(line: string): PlacedLevel | null {
-  if (!LOGFMT_LEVEL_HINT.test(line)) return null
+function trimTrailingPunctuation(s: string): string {
+  let end = s.length
+  while (end > 0 && (s[end - 1] === ',' || s[end - 1] === ';')) end--
+  return end === s.length ? s : s.slice(0, end)
+}
+
+function logfmtLevel(line: string, maskedLine: string): PlacedLevel | null {
+  if (!LOGFMT_LEVEL_HINT.test(maskedLine)) return null
   const re = LOGFMT_PAIR_RE
   re.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = re.exec(line)) !== null) {
+    const keyOffset = match[0].startsWith(match[1]) ? match.index : match.index + 1
+    // Reject pairs whose key sits inside a masked quoted span.
+    if (maskedLine[keyOffset] !== line[keyOffset]) continue
     if (!LOGFMT_LEVEL_KEYS.has(match[1])) continue
     let value = match[2]
-    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) value = value.slice(1, -1)
+    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith('\'') && value.endsWith('\'')))) {
+      value = value.slice(1, -1)
+    } else {
+      value = trimTrailingPunctuation(value)
+    }
     const level = normalizeLevel(value)
     if (level) return { level, at: match.index }
   }
   return null
+}
+
+// Outer kubelet/application timestamps that may precede structured JSON, klog,
+// or header tokens (matches pkg/ai/context/logs.go's normalizeLogLine).
+const LEADING_TIMESTAMP_RE = /^(?:(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})|\[(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})\]|(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})) ([^\n]*)$/
+
+function isValidCalendarTimestamp(
+  year: number, month: number, day: number,
+  hour: number, minute: number, second: number,
+  tz?: string,
+): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return false
+  if (tz && tz !== 'Z') {
+    const tzH = Number(tz.slice(1, 3))
+    const tzM = Number(tz.slice(4, 6))
+    if (tzH > 23 || tzM > 59) return false
+  }
+  const dt = new Date(0)
+  dt.setUTCFullYear(year, month - 1, day)
+  dt.setUTCHours(hour, minute, second, 0)
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day
+}
+
+function stripUpToTwoTimestamps(rawTrimmed: string): string {
+  let cur = rawTrimmed
+  for (let i = 0; i < 2; i++) {
+    const m = LEADING_TIMESTAMP_RE.exec(cur)
+    if (!m) break
+    const isRFC = Boolean(m[1])
+    const isBracket = Boolean(m[8])
+    const base = isRFC ? 1 : isBracket ? 8 : 15
+    const tz = isRFC ? m[7] : isBracket ? m[14] : undefined
+    if (!isValidCalendarTimestamp(
+      Number(m[base]), Number(m[base + 1]), Number(m[base + 2]),
+      Number(m[base + 3]), Number(m[base + 4]), Number(m[base + 5]),
+      tz,
+    )) {
+      break
+    }
+    const next = m[21].trim()
+    if (!next) break
+    cur = next
+  }
+  return cur
+}
+
+// Replace characters inside balanced double-quoted strings and `='...'`
+// single-quoted logfmt values with spaces of the same length in a single O(n)
+// pass so header and crash-head scans ignore tokens inside quoted values
+// without shifting offsets or disturbing prose apostrophes.
+function maskQuotedSpans(s: string): string {
+  if (!s.includes('"') && !s.includes('\'')) return s
+  const chars = s.split('')
+  for (let i = 0; i < chars.length; i++) {
+    const quote = chars[i]
+    if (quote !== '"' && !(quote === '\'' && i > 0 && chars[i - 1] === '=')) continue
+    let j = i + 1
+    while (j < chars.length) {
+      if (chars[j] === '\\' && j + 1 < chars.length) {
+        j += 2
+        continue
+      }
+      if (chars[j] === quote) break
+      j++
+    }
+    if (j >= chars.length) {
+      // Unterminated quote: stop scanning immediately to stay O(n).
+      break
+    }
+    for (let k = i + 1; k < j; k++) chars[k] = ' '
+    i = j
+  }
+  return chars.join('')
 }
 
 // klog: Lmmdd hh:mm:ss.uuuuuu threadid file:line]
@@ -121,51 +209,119 @@ const KLOG_LEVELS: Record<string, LogLevel> = { I: 'info', W: 'warn', E: 'error'
 
 // A standalone uppercase level word near the start of the line: zap and
 // zerolog console output, logback/log4j, Python logging, NestJS. The window
-// covers prefixes such as timestamps, thread names and agent tags.
+// covers prefixes such as timestamps, thread names and agent tags. Bare `LOG`
+// mid-sentence is excluded so prose like "cannot open LOG file" is not treated
+// as an INFO header; Postgres `LOG:` and NestJS padded `  LOG ` match LOG_HEADER_RE.
 const HEADER_WINDOW = 100
-const HEADER_TOKEN_RE = /(?:^|[\s[<|(])(TRACE|TRC|DEBUG|DBG|DEBG|VERBOSE|INFO|INF|LOG|NOTICE|WARN|WARNING|WRN|ERROR|ERR|FATAL|FTL|PANIC|PNC|DPANIC|CRITICAL|CRIT|SEVERE|LEVEL\(-\d+\))(?=$|[\s\]>|:)])/
+const HEADER_TOKEN_RE = /(?:^|[\s[<|(])(TRACE|TRC|DEBUG|DBG|DEBG|VERBOSE|INFO|INF|NOTICE|WARN|WARNING|WRN|ERROR|ERR|FATAL|FTL|PANIC|PNC|DPANIC|CRITICAL|CRIT|SEVERE|LEVEL\(-\d+\))(?=$|[\s\]>|:)])/
+const LOG_HEADER_RE = /(?:^LOG(?:$|\s|:)|\sLOG:\s{2}|\]\s+LOG\s|\s{2,}LOG\s)/
 // `[error]` (nginx, envoy), `<Information>` (ClickHouse)
-const BRACKETED_TOKEN_RE = /[[<](trace|debug|information|info|notice|warning|warn|error|critical|crit|alert|emerg|fatal)[\]>]/i
-// telegraf and the CloudWatch agent: `2026-09-29T20:38:42Z E! message`
-const BANG_PREFIX_RE = /^\S+\s([DIWE])!\s/
+const BRACKETED_TOKEN_RE = /(?:\[(trace|debug|information|info|log|notice|warning|warn|error|critical|crit|alert|emerg|fatal)\]|<(trace|debug|information|info|log|notice|warning|warn|error|critical|crit|alert|emerg|fatal)>)/i
+// Tab-delimited lowercase level columns (e.g. Istio/Envoy `<ts>\tinfo\t...`).
+const TAB_LOWER_HEADER_RE = /\t(trace|debug|info|warn|warning|error|fatal|critical)\t/
+// telegraf and the CloudWatch agent: `<timestamp> E! message` or `E! message` (post-timestamp strip)
+const BANG_PREFIX_RE = /^(?:\S+\s)?([DIWE])!\s/
 const BANG_LEVELS: Record<string, LogLevel> = { D: 'debug', I: 'info', W: 'warn', E: 'error' }
+// npm CLI error prefix at start of line (after optional timestamp): `npm ERR! ...`
+const NPM_ERR_HEADER_RE = /^npm ERR!(?:\s|$)/
+// Concrete panic/exception/severity head preceding a spurious uppercase prose token
+// or trailing logfmt pair (e.g. `panic: failed to open LOG file`, `Error: invalid log level: INFO`).
+const LEADING_CRASH_CI_RE = /\b(?:panic:|panicked at\b|error:|fatal(?:\s+error)?:|warn(?:ing)?:)/i
+const LEADING_EXCEPTION_HEAD_RE = /\bException(?:\s+in\b|:)|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?:/
 
-function headerLevel(line: string): PlacedLevel | null {
-  const klog = KLOG_RE.exec(line)
-  if (klog) return { level: KLOG_LEVELS[klog[1]], at: 0 }
-  const bang = BANG_PREFIX_RE.exec(line)
-  if (bang) return { level: BANG_LEVELS[bang[1]], at: 0 }
-  const head = line.slice(0, HEADER_WINDOW)
-  const token = HEADER_TOKEN_RE.exec(head)
-  const tokenLevel = token && normalizeLevel(token[1])
-  if (token && tokenLevel) return { level: tokenLevel, at: token.index }
-  const bracketed = BRACKETED_TOKEN_RE.exec(head)
-  const bracketedLevel = bracketed && normalizeLevel(bracketed[1])
-  if (bracketed && bracketedLevel) return { level: bracketedLevel, at: bracketed.index }
-  return null
+function findCrashHeadStart(head: string): number {
+  const ci = LEADING_CRASH_CI_RE.exec(head)
+  const exc = LEADING_EXCEPTION_HEAD_RE.exec(head)
+  if (ci && exc) return Math.min(ci.index, exc.index)
+  if (ci) return ci.index
+  if (exc) return exc.index
+  return -1
 }
 
-// A word followed by `=` is a key name (`errors=0`, `debug=false`), and a JSON
-// key with an empty value says nothing happened.
-const NOT_A_KEY = String.raw`(?!\s*=)(?!"\s*:\s*(?:null|false|0|""|\[\]|\{\})\s*[,}])`
-const KEYWORD_ERROR_RE = new RegExp(String.raw`\b(?:error|fatal|panic|critical|crit|exception)\b` + NOT_A_KEY)
-const KEYWORD_WARN_RE = new RegExp(String.raw`\b(?:warn|warning)\b` + NOT_A_KEY)
-const KEYWORD_DEBUG_RE = new RegExp(String.raw`\bdebug\b` + NOT_A_KEY)
-const KEYWORD_INFO_RE = new RegExp(String.raw`\binfo\b` + NOT_A_KEY)
-const PYTHON_TRACEBACK_HEAD = 'Traceback (most recent call last):'
+function headerLevel(body: string, head: string, crashHeadStart: number): PlacedLevel | null {
+  const klog = KLOG_RE.exec(body)
+  if (klog) return { level: KLOG_LEVELS[klog[1]], at: 0 }
+  const bang = BANG_PREFIX_RE.exec(body)
+  if (bang) return { level: BANG_LEVELS[bang[1]], at: 0 }
+  if (NPM_ERR_HEADER_RE.test(body)) return { level: 'error', at: 0 }
+
+  let best: PlacedLevel | null = null
+  const consider = (rawToken: string | undefined, at: number) => {
+    if (!rawToken) return
+    if (crashHeadStart >= 0 && at > crashHeadStart) return
+    if (best && at >= best.at) return
+    const lvl = normalizeLevel(rawToken)
+    if (lvl) best = { level: lvl, at }
+  }
+
+  const token = HEADER_TOKEN_RE.exec(head)
+  if (token) consider(token[1], token.index)
+  const logHdr = LOG_HEADER_RE.exec(head)
+  if (logHdr) consider('LOG', logHdr.index)
+  const bracketed = BRACKETED_TOKEN_RE.exec(head)
+  if (bracketed) consider(bracketed[1] ?? bracketed[2], bracketed.index)
+  const tabLower = TAB_LOWER_HEADER_RE.exec(head)
+  if (tabLower) consider(tabLower[1], tabLower.index)
+  return best
+}
+
+// Keyword-level sanitization shared with pkg/ai/context/log_level.go.
+const JSON_EMPTY_LEVEL_FIELD_RE = /"(?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)"\s*:\s*(?:null|false|0|""|\[\]|\{\})\s*[,}]/gi
+const JSON_PANIC_BOOL_TRUE_RE = /"panic"\s*:\s*true\s*[,}]/gi
+const QUERY_PARAM_LEVEL_RE = /[?&](?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)=[^\s"'&;)\]}]*/gi
+const KV_BARE_EMPTY_VAL_RE = /\b(?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)=(\s*(?:$|[,;)\]}])|\s+[A-Za-z_][\w.-]*=)/gi
+const KV_EMPTY_VAL_RE = /\b(?:error|fatal|panic|critical|crit|exception|warn|warning|debug|info)\s*=\s*(?:""|''|"(?:0(?:\.0+)?%?|false|null|nil|none|<nil>)"|'(?:0(?:\.0+)?%?|false|null|nil|none|<nil>)'|0(?:\.0+)?%?|false|null|nil|none|<nil>)(?:$|\s|[,;)\]}])/gi
+const KV_FLAG_OR_THRESHOLD_RE = /(?:\b(?:panic|debug|info)\s*=\s*(?:true|1)|\b(?:critical|crit|warn|warning)\s*=\s*\d+(?:\.\d+)?%?)(?:$|\s|[,;)\]}])/gi
+const BENIGN_NON_FATAL_RE = /\bnon-fatal\b/gi
+const BENIGN_ZERO_CRITICAL_RE = /\b0\s+critical\b/g
+
+function sanitizeForKeywordLevel(text: string): string {
+  let s = text
+    .replace(JSON_EMPTY_LEVEL_FIELD_RE, ' ')
+    .replace(JSON_PANIC_BOOL_TRUE_RE, ' ')
+    .replace(QUERY_PARAM_LEVEL_RE, ' ')
+  for (;;) {
+    const next = s.replace(KV_BARE_EMPTY_VAL_RE, ' $1')
+    if (next === s) break
+    s = next
+  }
+  return s
+    .replace(KV_EMPTY_VAL_RE, ' ')
+    .replace(KV_FLAG_OR_THRESHOLD_RE, ' ')
+    .replace(BENIGN_NON_FATAL_RE, ' ')
+    .replace(BENIGN_ZERO_CRITICAL_RE, ' ')
+}
+
+const KEYWORD_FATAL_CI_RE = /\bpanic:|\bpanicked at\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|\bsegmentation fault\b|\b(?:fatal|critical)\b/i
+const KEYWORD_FATAL_EXCEPTION_RE = /\bException(?:\s+in\b|:)|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]|\bCaused by:\s*\S/
+const STANDALONE_EXCEPTION_CLASS_RE = /^(?:[\w$]+\.)*[A-Z][A-Za-z0-9_$]*(?:Error|Exception)(?:\s*\[[\w-]+\])?$/
+const KEYWORD_ERROR_RE = /\b(?:error|crit|exception)\b|\bpanic(?:$|[^\w.=(])|\bTraceback\b|\bnpm ERR!|\b(?:address already in use|no space left on device|cannot allocate memory|read-only file system|command not found|executable file not found|out of memory|oom-kill(?:ed)?)\b/i
+const KEYWORD_WARN_RE = /\b(?:warn|warning)\b/i
+const KEYWORD_DEBUG_RE = /\bdebug\b/i
+const KEYWORD_INFO_RE = /\binfo\b/i
+
+// Matches bare or multiprocess-prefixed Python traceback headers, e.g.
+// `Traceback (most recent call last):`, `(EngineCore pid=123) Traceback (most recent call last):`,
+// or PyTorch DDP `[rank0]: Traceback (most recent call last):`.
+const PYTHON_TRACEBACK_HEAD_RE = /^((?:\([^)\n]+\)|\[[^\]\n]+\]):? )?Traceback \(most recent call last\):$/
+// Leading single-space-delimited multiprocess prefix, preserving any indentation that follows.
+const PROCESS_PREFIX_RE = /^((?:\([^)\n]+\)|\[[^\]\n]+\]):? )/
 // The unindented line that ends a traceback: `ValueError: bad`, `Exception: boom`, `KeyboardInterrupt`
 const PYTHON_EXCEPTION_LINE_RE = /^[A-Za-z_][\w.]*(?::|$)/
-// The first line of an exception: `MongoServerError: ...`, `java.lang.IllegalStateException`,
-// `Traceback (most recent call last):`.
-const EXCEPTION_HEAD_RE = /^(?:(?:[\w$]+\.)*[A-Z][\w$]*(?:Error|Exception)(?: \[[\w-]+\])?(?::|\s*$)|Traceback \(most recent call last\):)/
 
-function keywordLevel(line: string): LogLevel | null {
-  if (EXCEPTION_HEAD_RE.test(line)) return 'error'
-  const lower = line.toLowerCase()
-  if (KEYWORD_ERROR_RE.test(lower)) return 'error'
-  if (KEYWORD_WARN_RE.test(lower)) return 'warn'
-  if (KEYWORD_DEBUG_RE.test(lower)) return 'debug'
-  if (KEYWORD_INFO_RE.test(lower)) return 'info'
+function keywordLevel(body: string): LogLevel | null {
+  const sanitized = sanitizeForKeywordLevel(body)
+  if (
+    KEYWORD_FATAL_CI_RE.test(sanitized) ||
+    KEYWORD_FATAL_EXCEPTION_RE.test(sanitized) ||
+    STANDALONE_EXCEPTION_CLASS_RE.test(body.trim())
+  ) {
+    return 'error'
+  }
+  if (KEYWORD_ERROR_RE.test(sanitized)) return 'error'
+  if (KEYWORD_WARN_RE.test(sanitized)) return 'warn'
+  if (KEYWORD_DEBUG_RE.test(sanitized)) return 'debug'
+  if (KEYWORD_INFO_RE.test(sanitized)) return 'info'
   return null
 }
 
@@ -173,14 +329,18 @@ function keywordLevel(line: string): LogLevel | null {
  * Resolve a log line's severity. Sources are tried from most to least
  * authoritative, and the first that yields a level wins: a structured field,
  * then a header the logging library wrote, then words in the message.
+ * Keep in lockstep with pkg/ai/context/log_level.go via pkg/ai/context/testdata/log_severity.json.
  */
 export function detectLevel(content: string): DetectedLevel {
   const line = content.includes('\x1b') ? stripAnsi(content) : content
-  const trimmed = line.trim()
+  const rawTrimmed = line.trim()
+  if (!rawTrimmed) return { level: 'unknown', source: 'none' }
+  const body = stripUpToTwoTimestamps(rawTrimmed)
+  if (!body) return { level: 'unknown', source: 'none' }
 
-  if (trimmed[0] === '{' && trimmed[trimmed.length - 1] === '}') {
+  if (body[0] === '{' && body[body.length - 1] === '}') {
     try {
-      const obj = JSON.parse(trimmed)
+      const obj = JSON.parse(body)
       if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
         const selected = selectLevelField(obj as Record<string, unknown>)
         if (selected) return { level: selected.level, source: 'structured' }
@@ -188,15 +348,22 @@ export function detectLevel(content: string): DetectedLevel {
     } catch {}
   }
 
+  const maskedBody = maskQuotedSpans(body)
+  const head = maskedBody.slice(0, HEADER_WINDOW)
+  const crashHeadStart = findCrashHeadStart(head)
+
   // A console line can carry key=value pairs in its message, so between a
   // header level word and a `level=` pair the one written first is the
   // line's own.
-  const fromHeader = headerLevel(line.trimEnd())
-  const fromLogfmt = trimmed[0] === '{' ? null : logfmtLevel(line.trimEnd())
+  const fromHeader = headerLevel(body, head, crashHeadStart)
+  let fromLogfmt = body[0] === '{' ? null : logfmtLevel(body, maskedBody)
+  if (fromLogfmt && crashHeadStart >= 0 && fromLogfmt.at > crashHeadStart) {
+    fromLogfmt = null
+  }
   if (fromLogfmt && (!fromHeader || fromLogfmt.at <= fromHeader.at)) return { level: fromLogfmt.level, source: 'structured' }
   if (fromHeader) return { level: fromHeader.level, source: 'header' }
 
-  const fromKeyword = keywordLevel(trimmed)
+  const fromKeyword = keywordLevel(body)
   if (fromKeyword) return { level: fromKeyword, source: 'keyword' }
 
   return { level: 'unknown', source: 'none' }
@@ -264,28 +431,48 @@ export function associateContinuations(entries: readonly AssociableEntry[]): Con
   const headOf = new Array<number>(entries.length)
   const effectiveLevel = new Array<LogLevel>(entries.length)
   const lastHeadBySource = new Map<string, number>()
-  // Sources whose current record is a Python traceback still waiting for its
-  // closing `ValueError: ...` line, which Python prints unindented.
-  const openTraceback = new Set<string>()
+  // Open Python tracebacks keyed by `(pod, container, processPrefix)` -> head index,
+  // so interleaved workers (e.g. `(Worker pid=1)` / `(Worker pid=2)` or PyTorch
+  // `[rank0]:` / `[rank1]:`) do not clear or splice into each other's tracebacks.
+  const openTraceback = new Map<string, number>()
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]
     const source = `${entry.pod ?? ''}\x00${entry.container}`
     const lastHead = lastHeadBySource.get(source)
+    const explicit = entry.levelSource === 'structured' || entry.levelSource === 'header'
+
+    const cleanContent = entry.content.includes('\x1b') ? stripAnsi(entry.content) : entry.content
+    const prefixMatch = PROCESS_PREFIX_RE.exec(cleanContent)
+    const prefix = prefixMatch ? prefixMatch[1] : ''
+    const tbKey = `${source}\x00${prefix}`
+    const openTbHead = openTraceback.get(tbKey)
+    if (openTbHead !== undefined) {
+      const stripped = prefix ? cleanContent.slice(prefix.length) : cleanContent
+      const indentedFrame = isIndented(stripped)
+      const closesTraceback = !explicit && PYTHON_EXCEPTION_LINE_RE.test(stripped)
+      if (indentedFrame || closesTraceback) {
+        headOf[i] = openTbHead
+        effectiveLevel[i] = effectiveLevel[openTbHead]
+        if (closesTraceback) openTraceback.delete(tbKey)
+        continue
+      }
+      openTraceback.delete(tbKey)
+    }
+
     // Indentation always continues a record, even when a frame's source text
     // holds a level word; the unindented patterns yield to a line's own level.
-    const explicit = entry.levelSource === 'structured' || entry.levelSource === 'header'
-    const closesTraceback = openTraceback.has(source) && PYTHON_EXCEPTION_LINE_RE.test(entry.content)
-    const continues = isIndented(entry.content) || (!explicit && (closesTraceback || looksLikeUnindentedFrame(entry.content)))
+    const continues = isIndented(entry.content) || (!explicit && looksLikeUnindentedFrame(cleanContent))
     if (lastHead !== undefined && continues) {
       headOf[i] = lastHead
       effectiveLevel[i] = effectiveLevel[lastHead]
-      if (closesTraceback) openTraceback.delete(source)
     } else {
       headOf[i] = i
       effectiveLevel[i] = entry.level
       lastHeadBySource.set(source, i)
-      if (entry.content.startsWith(PYTHON_TRACEBACK_HEAD)) openTraceback.add(source)
-      else openTraceback.delete(source)
+      const tbHead = PYTHON_TRACEBACK_HEAD_RE.exec(cleanContent.trim())
+      if (tbHead) {
+        openTraceback.set(`${source}\x00${tbHead[1] ?? ''}`, i)
+      }
     }
   }
   return { headOf, effectiveLevel }

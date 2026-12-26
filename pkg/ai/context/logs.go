@@ -1,6 +1,7 @@
 package context
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -15,9 +16,41 @@ import (
 // a hidden value would tell what it is.
 type FilteredLogs struct {
 	Lines        []string `json:"lines"`
+	Tail         []string `json:"tail,omitempty"` // trailing unmatched raw lines after the last match (omitted on fallback or explicit grep)
 	TotalLines   int      `json:"totalLines"`
 	MatchedLines int      `json:"matchedLines"`
 	Fallback     bool     `json:"fallback"` // true if no error patterns matched, using last N raw lines
+}
+
+// LogLineTier ranks diagnostic importance for bounded log selection and
+// multi-pod bundle budgeting.
+type LogLineTier uint8
+
+const (
+	LogTierNormal LogLineTier = iota
+	LogTierWarn
+	LogTierError
+	LogTierFatal
+)
+
+// Crash-line selection confidence tokens returned by AnalyzeLogs and
+// SelectCrashLogLine in descending order of confidence.
+const (
+	CrashLineFatalPattern    = "fatal_pattern"         // matched a concrete crash-class marker
+	CrashLineHeaderOnly      = "traceback_header_only" // a bare traceback header matched without its informative line
+	CrashLineLastMatchedLine = "last_matched_line"     // no concrete crash-class marker; latest matched line (may be a delegation wrapper, ERROR, or WARN)
+	CrashLineLogTail         = "log_tail"              // nothing matched the diagnostic filter; raw tail
+)
+
+// LogAnalysis pairs the bounded FilteredLogs display excerpt with pre-cap
+// diagnostic signals computed over the full redacted log stream.
+type LogAnalysis struct {
+	Filtered      FilteredLogs
+	LineTiers     []LogLineTier // parallel to Filtered.Lines (LogTierNormal for omission sentinels / fallback)
+	CrashLine     string
+	CrashLineKind string
+	CrashLineIdx  int // index of CrashLine in Filtered.Lines, or -1 if absent
+	HasDNSSymptom bool
 }
 
 type logTimestampPattern struct {
@@ -26,13 +59,69 @@ type logTimestampPattern struct {
 }
 
 var (
-	// Beyond level words and structured-log levels: `panicked at` is Rust's
-	// stable panic marker; SIG*/segmentation fault mark signal deaths; the
-	// case-sensitive class alternative catches conventionally-named exception
-	// finals ("KeyError: ...", "Caused by: java.net.ConnectException: ...",
-	// "(NoMethodError)") that carry no standalone level word — case-sensitive
-	// so lowercase prose such as "an error:" never matches.
-	errorPatterns        = regexp.MustCompile(`(?i)(\bERROR\b|\bFATAL\b|\bWARN(?:ING)?\b|\bException\b|\bpanic:|\bpanicked at\b|\bTraceback\b|\bCRITICAL\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|segmentation fault|"level"\s*:\s*"(?:error|fatal|warn)"|(?-i:\b[A-Z][A-Za-z]*(?:Error|Exception)[:)]))`)
+	// Crash-class markers: runtime panics, signals, and conventionally-named
+	// exception classes ("Exception in thread ...", "Exception: ...",
+	// "KeyError:", "Caused by: ...", "(NoMethodError)"). Used to upgrade
+	// ERROR-level lines to LogTierFatal.
+	fatalCrashLogPattern = regexp.MustCompile(`(?i)(\bpanic:|\bpanicked at\b|\bFATAL\b|\bCRITICAL\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|segmentation fault|(?-i:\bException(?:\s+in\b|:)|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]|\bCaused by:\s*\S))`)
+
+	// Hard process-exit crash markers (panics, Go "fatal error:", signals,
+	// segfaults) rescued even on lines whose logger declared INFO/LOG/WARN.
+	// Intentionally excludes bare "fatal"/"critical" prose words so INFO prose
+	// like "INFO all critical services healthy" is never promoted.
+	hardProcessExitCrashPattern = regexp.MustCompile(`(?i)\bpanic:|\bpanicked at\b|\bfatal error:|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|\bsegmentation fault\b`)
+
+	// Concrete exception-class and uppercase FATAL markers rescued on declared
+	// INFO/LOG/WARN lines (e.g. Airflow "INFO - ModuleNotFoundError:",
+	// supervisord "INFO gave up: app entered FATAL state",
+	// "WARN TaskSetManager: java.lang.OutOfMemoryError:", or
+	// "WARN db: failed to connect: FATAL: password authentication failed").
+	infoExceptionRescuePattern = regexp.MustCompile(`(?-i:\bFATAL\b|\bException(?:\s+in\b|:)|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)])`)
+
+	// Always-terminal OS failure phrases rescued on declared INFO/LOG/WARN lines
+	// and CNPG Postgres records (last-wins after traceback header, yields to
+	// ordinary ERRORs and exception markers).
+	infoOSRescuePattern = regexp.MustCompile(`(?i)\b(?:address already in use|no space left on device|cannot allocate memory|read-only file system|command not found|executable file not found|out of memory|oom-kill(?:ed)?)\b`)
+
+	// Lowercase info/debug logger prefixes (e.g. Unbound
+	// "[1790720767] unbound[7:0] info: ... NXDOMAIN", syslog
+	// "Dec 27 12:00:00 host unbound[7:0] info: ... NXDOMAIN", or
+	// "info query returned NXDOMAIN") used to suppress routine DNS server
+	// NXDOMAIN logs in LineHasDNSSymptom without matching hostnames like info.default.svc.
+	lowercaseInfoPrefixPattern = regexp.MustCompile(`(?i)^(?:(?:\S+\s+){0,6}(?:info|debug):|(?:\S+\s+)?(?:info|debug)(?:\s|$))`)
+
+	// Bare OS/network error phrases that can also appear in recovered startup
+	// retry loops ("waiting for db: connection refused"). Only matched when
+	// near the end of the log stream (or on a line that already carries a
+	// warning/error severity marker).
+	trailingOSPhrasePattern = regexp.MustCompile(`(?i)\b(?:connection refused|permission denied|no such file or directory|no such host|temporary failure in name resolution|name or service not known|server misbehaving)\b`)
+
+	// Delegation wrapper lines that explicitly point elsewhere in the log for
+	// the root cause (e.g. vLLM's "See stack trace for root cause." or "See
+	// root cause above."). Demoted below concrete fatal lines so they don't
+	// hide the real failure or claim fatal_pattern confidence when the real
+	// error fell outside the fetched tail.
+	rootCauseDelegationPattern = regexp.MustCompile(`(?i)\bsee\s+(?:the\s+)?(?:(?:stack\s*trace|traceback)(?:\s*\((?:above|below|earlier)\))?\s+for\s+(?:the\s+)?root\s+cause|root\s+cause\s+(?:above|below|earlier))\b`)
+
+	// Python interpreter shutdown destructor header ("Exception ignored in: ...").
+	// Its immediately following Traceback + exception line are shutdown noise,
+	// not the process's primary crash cause.
+	pythonDestructorHeaderPattern = regexp.MustCompile(`(?i)\bException ignored in:`)
+
+	// Indented source-code / caret lines inside a logger-prefixed Python
+	// traceback (e.g. "[core.py:704]     self._stop()",
+	// "(APIServer pid=3686)     self._stop()", or "ERROR     x()").
+	pythonPrefixedIndentPattern = regexp.MustCompile(`(?:[\])]\s|\b(?:ERROR|WARN(?:ING)?|INFO)\s)\s{2,}`)
+
+	// Process-level fatal markers that must never be absorbed into a preceding
+	// Python destructor block even if the destructor traceback was truncated.
+	fatalProcessExitPattern = regexp.MustCompile(`(?i)(?:\bFATAL\b|\bpanic:|\bpanicked at\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b|segmentation fault)`)
+
+	// Python traceback source-code echo of an except clause ("except Exception:",
+	// "except (ValueError, RuntimeError) as e:"), which ends with ":" but is
+	// source code rather than a raised exception.
+	pythonExceptClausePattern = regexp.MustCompile(`(?:^|\s)except\s+(?:(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(?:Exception|[A-Z][A-Za-z0-9_]*(?:Error|Exception))|\([^)\n]*(?:Exception|[A-Z][A-Za-z0-9_]*(?:Error|Exception))[^)\n]*\))(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?:\s*$`)
+
 	rfc3339LogPrefix     = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) (.*)$`)
 	bracketedLogPrefix   = regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\] (.*)$`)
 	spaceDateLogPrefix   = regexp.MustCompile(`^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) (.*)$`)
@@ -44,74 +133,986 @@ var (
 )
 
 const (
-	maxFilteredLines = 50
-	headLines        = 30
-	tailLines        = 20
-	fallbackLines    = 20
+	maxFilteredLines       = 50
+	maxRenderedLines       = maxFilteredLines + 1 // matches 30 head + 1 omission sentinel + 20 tail
+	headLines              = 30
+	tailLines              = 20
+	recentMatchedTail      = 10
+	recentTailPhraseWindow = 10
+	fallbackLines          = 20
+	tailHeadLines          = 10
+	tailEndLines           = 10
+	maxTailBytes           = 8 * 1024
 )
 
-// FilterLogs extracts diagnostically relevant log lines (errors, warnings, panics).
-// If no error patterns match, falls back to the last 20 raw lines.
+type lineClassification struct {
+	tier                LogLineTier
+	bareTraceback       bool
+	delegationWrapper   bool
+	destructorHeader    bool
+	destructorNoise     bool
+	explicitFatal       bool // structured/header fatal level (Pino 60, JSON fatal, CNPG FATAL, klog F, FATAL header); exits destructor tracking
+	hardCrashMarker     bool // rescued panic/fatal-error/signal/segfault on INFO/LOG line; beats generic ERRORs/WARNs and preserves split panic tail
+	softExceptionMarker bool // rescued concrete exception or uppercase FATAL on INFO/WARN line; first-wins over WARNs, yields to ordinary ERRORs
+	softOSMarker        bool // rescued always-terminal OS failure on INFO/WARN line; last-wins after traceback header, yields to ordinary ERRORs & exceptions
+	warnTrailingPhrase  bool // WARN promoted to Error tier via trailing OS phrase; does not count as an ordinary ERROR
+	trailingPhraseOnly  bool
+	dnsBackstopOnly     bool
+	exceptClause        bool
+	dnsSymptom          bool
+}
+
+func classifyLogLine(raw string, inTrailingWindow bool) lineClassification {
+	cleanRaw := stripANSI(raw)
+	norm := normalizeLogLine(cleanRaw)
+	body := trimLogSpace(norm.key)
+	if body == "" {
+		return lineClassification{}
+	}
+	var c lineClassification
+	if isBareTracebackHeader(body) {
+		c.tier = LogTierError
+		c.bareTraceback = true
+	} else {
+		detected := detectLogLevel(cleanRaw)
+		// When a structured logger emitted an unrecognized level (e.g.
+		// `{"level":"E","msg":"error: db down"}`), fall back to keyword
+		// severity for diagnostic extraction while keeping detectLogLevel
+		// aligned with the UI's `{unknown, structured}` contract.
+		if detected.Source == logLevelSourceStructured && detected.Level == logLevelUnknown {
+			if kw, ok := detectKeywordLevel(stripUpToTwoTimestamps(trimLogSpace(cleanRaw))); ok {
+				detected = kw
+			}
+		}
+		c.explicitFatal = (detected.Source == logLevelSourceStructured || detected.Source == logLevelSourceHeader) && detected.Fatal
+		c.exceptClause = pythonExceptClausePattern.MatchString(body)
+		c.delegationWrapper = rootCauseDelegationPattern.MatchString(body)
+		c.destructorHeader = pythonDestructorHeaderPattern.MatchString(body)
+		fatalCandidate := sanitizeForKeywordLevel(body)
+		hasFatalMarker := fatalCrashLogPattern.MatchString(fatalCandidate) || standaloneExceptionClassPattern.MatchString(body)
+		hasHardProcessExit := hardProcessExitCrashPattern.MatchString(fatalCandidate)
+		hasSoftException := infoExceptionRescuePattern.MatchString(fatalCandidate)
+		hasSoftOS := infoOSRescuePattern.MatchString(fatalCandidate)
+		eligibleCrash := !c.exceptClause && !c.delegationWrapper && !c.destructorHeader
+		switch detected.Level {
+		case logLevelError:
+			if eligibleCrash && (detected.Fatal || hasFatalMarker) {
+				c.tier = LogTierFatal
+			} else {
+				c.tier = LogTierError
+			}
+		case logLevelWarn:
+			if eligibleCrash && hasHardProcessExit {
+				c.tier = LogTierFatal
+			} else if eligibleCrash && hasSoftException {
+				c.tier = LogTierError
+				c.softExceptionMarker = true
+			} else if eligibleCrash && hasSoftOS {
+				c.tier = LogTierError
+				c.softOSMarker = true
+			} else if inTrailingWindow && trailingOSPhrasePattern.MatchString(body) {
+				c.tier = LogTierError
+				c.warnTrailingPhrase = true
+			} else {
+				c.tier = LogTierWarn
+			}
+		default:
+			// Always rescue concrete process-exit crashes (panic:, fatal error:,
+			// SIG*, Segmentation fault) regardless of declared severity; rescue
+			// concrete exception classes / uppercase FATAL and always-terminal OS
+			// failures on header-INFO/LOG lines and validated CNPG Postgres records
+			// as lower-priority soft markers (yield to real ERRORs, never fire on
+			// bare lowercase "fatal"/"critical" prose).
+			if eligibleCrash && hasHardProcessExit {
+				c.tier = LogTierError
+				c.hardCrashMarker = true
+			} else if eligibleCrash && (detected.Source != logLevelSourceStructured || detected.CNPGPostgres) && hasSoftException {
+				c.tier = LogTierError
+				c.softExceptionMarker = true
+			} else if eligibleCrash && (detected.Source != logLevelSourceStructured || detected.CNPGPostgres) && hasSoftOS {
+				c.tier = LogTierError
+				c.softOSMarker = true
+			} else if (detected.Source == logLevelSourceNone || detected.Source == logLevelSourceKeyword || detected.Level == logLevelUnknown) &&
+				inTrailingWindow && trailingOSPhrasePattern.MatchString(body) {
+				c.tier = LogTierError
+				c.trailingPhraseOnly = true
+			}
+		}
+	}
+	c.dnsSymptom = LineHasDNSSymptom(body, c.tier >= LogTierWarn)
+	return c
+}
+
+func isPythonTracebackFrameLine(raw, body string) bool {
+	if strings.Contains(body, `File "`) && strings.Contains(body, ", line ") {
+		return true
+	}
+	normKey := normalizeLogLine(raw).key
+	if strings.HasPrefix(normKey, "  ") || strings.HasPrefix(normKey, "\t") {
+		return true
+	}
+	return pythonPrefixedIndentPattern.MatchString(body)
+}
+
+// destructorTracker tracks Python "Exception ignored in:" shutdown destructor
+// blocks in a single forward pass over raw (unfiltered) lines with O(1) memory,
+// downgrading suppressed lines to LogTierWarn so they never outrank real
+// Fatal/Error lines during tiered selection or multi-pod bundle capping.
+type destructorTracker struct {
+	inDestructor  bool
+	seenTraceback bool
+	remaining     int
+}
+
+func (d *destructorTracker) apply(raw string, info *lineClassification) {
+	suppress := func() {
+		info.destructorNoise = true
+		if info.tier > LogTierWarn {
+			info.tier = LogTierWarn
+		}
+	}
+	if info.destructorHeader {
+		suppress()
+		d.inDestructor = true
+		d.seenTraceback = false
+		d.remaining = 40
+		return
+	}
+	if !d.inDestructor {
+		return
+	}
+	cleanRaw := stripANSI(raw)
+	body := strings.TrimSpace(normalizeLogLine(cleanRaw).key)
+	d.remaining--
+	if d.remaining < 0 || body == "" {
+		d.inDestructor = false
+		return
+	}
+	// Never absorb an independent process-exit fatal (panic/FATAL/SIG*/klog F,
+	// structured Pino 60 / JSON fatal / CNPG FATAL) or a delegation wrapper into
+	// a preceding destructor block.
+	if info.delegationWrapper || info.explicitFatal || fatalProcessExitPattern.MatchString(body) {
+		d.inDestructor = false
+		return
+	}
+	if !d.seenTraceback {
+		if info.bareTraceback {
+			suppress()
+			d.seenTraceback = true
+			return
+		}
+		if info.tier == LogTierFatal {
+			suppress()
+		}
+		d.inDestructor = false
+		return
+	}
+	if isPythonTracebackFrameLine(cleanRaw, body) {
+		suppress()
+		return
+	}
+	suppress()
+	d.inDestructor = false
+}
+
+// LineHasDNSSymptom reports whether a single redacted log line or event text
+// indicates a DNS resolution failure. Matched warning/error lines may trigger
+// on generic lookup/.svc or NXDOMAIN tokens; unmatched lines ignore INFO-level
+// server query logs (such as healthy CoreDNS NXDOMAIN access logs) and
+// successful lookup logs.
+func LineHasDNSSymptom(line string, matched bool) bool {
+	body := strings.TrimSpace(normalizeLogLine(line).key)
+	if body == "" {
+		return false
+	}
+	low := strings.ToLower(body)
+	if strings.Contains(low, "no such host") ||
+		strings.Contains(low, "temporary failure in name resolution") ||
+		strings.Contains(low, "name or service not known") ||
+		strings.Contains(low, "server misbehaving") {
+		return true
+	}
+	if strings.Contains(low, "lookup ") && strings.Contains(low, ".svc") {
+		if matched ||
+			strings.Contains(low, "i/o timeout") ||
+			strings.Contains(low, "timed out") ||
+			strings.Contains(low, "timeout") ||
+			strings.Contains(low, "refused") ||
+			strings.Contains(low, "failed") ||
+			strings.Contains(low, "error") ||
+			strings.Contains(low, "cannot") ||
+			strings.Contains(low, "can't") ||
+			strings.Contains(low, "unable") {
+			return true
+		}
+	}
+	if strings.Contains(low, "nxdomain") {
+		// Explicit DNS client failures (e.g. nslookup "** server can't find ...")
+		// always indicate a DNS symptom regardless of hostname wording.
+		if matched || strings.Contains(low, "server can't find") {
+			return true
+		}
+		// Healthy DNS servers (CoreDNS, kube-dns, Unbound) log routine NXDOMAIN
+		// queries at INFO/DEBUG level.
+		detected := detectLogLevel(body)
+		isBenignLevel := (detected.Level == logLevelInfo || detected.Level == logLevelDebug) &&
+			(detected.Source == logLevelSourceStructured || detected.Source == logLevelSourceHeader || lowercaseInfoPrefixPattern.MatchString(body))
+		return !isBenignLevel
+	}
+	return false
+}
+
+// IsOmittedLogSentinel reports whether line is an omission placeholder inserted
+// between non-contiguous log segments.
+func IsOmittedLogSentinel(line string) bool {
+	return strings.HasPrefix(line, "... (") && strings.HasSuffix(line, " lines omitted) ...")
+}
+
+// OmittedLogSentinelCount parses the omitted line count from a sentinel
+// produced by FilterLogs/AnalyzeLogs, returning 0 if line is not a sentinel.
+func OmittedLogSentinelCount(line string) int {
+	if !IsOmittedLogSentinel(line) {
+		return 0
+	}
+	mid := strings.TrimSuffix(strings.TrimPrefix(line, "... ("), " lines omitted) ...")
+	n := 0
+	for i := 0; i < len(mid); i++ {
+		if mid[i] < '0' || mid[i] > '9' {
+			return 0
+		}
+		n = n*10 + int(mid[i]-'0')
+	}
+	return n
+}
+
+// isBareTracebackHeader matches Python's "Traceback (most recent call last):"
+// line (possibly timestamp- or dedup-decorated), which carries no failure
+// information on its own.
+func isBareTracebackHeader(line string) bool {
+	const marker = "(most recent call last):"
+	idx := strings.Index(line, marker)
+	if idx < 0 || !strings.Contains(line[:idx], "Traceback ") {
+		return false
+	}
+	rest := strings.TrimSpace(line[idx+len(marker):])
+	return rest == "" || strings.HasPrefix(rest, "(repeated ")
+}
+
+// FilterLogs extracts diagnostically relevant log lines (panics, errors,
+// warnings), preserving higher-severity failures over noisy errors/warnings
+// when capped and attaching any trailing unmatched lines in Tail.
+// If no diagnostic patterns match, it falls back to the last 20 raw lines.
 func FilterLogs(rawLogs string) FilteredLogs {
+	return AnalyzeLogs(rawLogs).Filtered
+}
+
+// AnalyzeLogs redacts rawLogs once, computes pre-cap diagnostic signals
+// (CrashLine, HasDNSSymptom), and returns a bounded FilteredLogs excerpt that
+// guarantees any selected CrashLine is pinned inside Filtered.Lines.
+func AnalyzeLogs(rawLogs string) LogAnalysis {
 	if rawLogs == "" {
-		return FilteredLogs{}
+		return LogAnalysis{CrashLineIdx: -1}
 	}
 
 	totalLines := countLogLines(rawLogs)
 	allLines := splitLogLines(redactLog(rawLogs))
 
-	// Match error/warning patterns
-	var matched []string
-	for _, line := range allLines {
-		if errorPatterns.MatchString(line) {
+	// Determine the trailing suffix where bare OS/network phrases are eligible
+	// as terminal crash evidence (not followed by ordinary non-frame output
+	// that would indicate a recovered startup retry, e.g. "waiting for db:
+	// connection refused" -> "connected" -> "Migration failed").
+	trailingPhraseFloor := len(allLines)
+	for i := len(allLines) - 1; i >= 0; i-- {
+		cleanLine := stripANSI(allLines[i])
+		body := strings.TrimSpace(normalizeLogLine(cleanLine).key)
+		if body == "" {
+			continue
+		}
+		if isPythonTracebackFrameLine(cleanLine, body) {
+			trailingPhraseFloor = i
+			continue
+		}
+		if trailingOSPhrasePattern.MatchString(body) {
+			detected := detectLogLevel(cleanLine)
+			if detected.Level == logLevelError || detected.Level == logLevelWarn ||
+				detected.Level == logLevelUnknown ||
+				detected.Source == logLevelSourceNone || detected.Source == logLevelSourceKeyword {
+				trailingPhraseFloor = i
+				continue
+			}
+		}
+		break
+	}
+
+	var (
+		matched                   []string
+		matchedInfo               []lineClassification
+		lastMatchedRawIdx         = -1
+		lastMatchedInfo           lineClassification
+		hasStructuredMatch        bool
+		hasEligibleTrailingPhrase bool
+		hasDNSSymptom             bool
+		destructor                destructorTracker
+	)
+	trailingWindowStart := max(0, len(allLines)-recentTailPhraseWindow)
+	for i, line := range allLines {
+		eligibleTrailingPhrase := i >= trailingWindowStart && i >= trailingPhraseFloor
+		info := classifyLogLine(line, eligibleTrailingPhrase)
+		destructor.apply(line, &info)
+		// Only count DNS symptoms from matched warning/error lines or lines in
+		// the trailing window so early recovered startup retries do not trigger
+		// phantom DNS failure warnings. Ensure any unprefixed trailing DNS
+		// failure (e.g. nslookup NXDOMAIN before a trailing WARN) also enters
+		// matched lines without altering explicit WARN/ERROR lines or turning
+		// recovered retries into crashCause.
+		if info.dnsSymptom && (info.tier >= LogTierWarn || i >= trailingWindowStart) {
+			hasDNSSymptom = true
+			if info.tier == LogTierNormal {
+				info.tier = LogTierError
+				info.trailingPhraseOnly = true
+				info.dnsBackstopOnly = !eligibleTrailingPhrase
+			}
+		}
+		if info.tier >= LogTierWarn {
 			matched = append(matched, line)
+			matchedInfo = append(matchedInfo, info)
+			lastMatchedRawIdx = i
+			lastMatchedInfo = info
+			if !info.trailingPhraseOnly {
+				hasStructuredMatch = true
+			} else if !info.dnsBackstopOnly {
+				hasEligibleTrailingPhrase = true
+			}
 		}
 	}
 
-	if len(matched) == 0 {
-		// Fallback: include last N raw lines
+	if len(matched) == 0 || !hasStructuredMatch {
 		start := 0
 		if len(allLines) > fallbackLines {
 			start = len(allLines) - fallbackLines
 		}
 		lines := deduplicateStackTraces(allLines[start:])
-		return FilteredLogs{
-			Lines:        lines,
-			TotalLines:   totalLines,
-			MatchedLines: 0,
-			Fallback:     true,
+		tiers := make([]LogLineTier, len(lines))
+		crashLine, crashKind, crashIdx := selectCrashFromLines(lines, true)
+		if hasEligibleTrailingPhrase {
+			// Trailing bare OS/network phrase matched at the end of the log
+			// without any structured severity marker: keep the full 20-line
+			// raw fallback context in Lines while highlighting the eligible phrase line.
+			for i := len(lines) - 1; i >= 0; i-- {
+				if classifyLogLine(lines[i], true).trailingPhraseOnly {
+					tiers[i] = LogTierError
+					crashLine = strings.TrimSpace(lines[i])
+					crashKind = CrashLineLastMatchedLine
+					crashIdx = i
+					break
+				}
+			}
+		}
+		return LogAnalysis{
+			Filtered: FilteredLogs{
+				Lines:        lines,
+				TotalLines:   totalLines,
+				MatchedLines: 0,
+				Fallback:     true,
+			},
+			LineTiers:     tiers,
+			CrashLine:     crashLine,
+			CrashLineKind: crashKind,
+			CrashLineIdx:  crashIdx,
+			HasDNSSymptom: hasDNSSymptom,
 		}
 	}
 
-	return formatMatchedLogs(totalLines, matched)
+	runs := deduplicateClassifiedRuns(matched, matchedInfo)
+	crashRunIdx, crashKind := selectCrashRun(runs)
+	var crashLine string
+	if crashRunIdx >= 0 {
+		crashLine = strings.TrimSpace(runs[crashRunIdx].text)
+	}
+
+	dnsPinIdx := -1
+	if hasDNSSymptom {
+		for i, run := range runs {
+			if run.info.dnsSymptom {
+				dnsPinIdx = i
+				break
+			}
+		}
+	}
+
+	lines, lineTiers, crashLineIdx := renderTieredRuns(runs, crashRunIdx, dnsPinIdx)
+
+	var tail []string
+	if lastMatchedRawIdx < len(allLines)-1 {
+		preserveHead := lastMatchedInfo.tier == LogTierFatal || lastMatchedInfo.bareTraceback || lastMatchedInfo.hardCrashMarker || lastMatchedInfo.softExceptionMarker
+		tail = buildTrailingTail(allLines[lastMatchedRawIdx+1:], preserveHead)
+	}
+
+	return LogAnalysis{
+		Filtered: FilteredLogs{
+			Lines:        lines,
+			Tail:         tail,
+			TotalLines:   totalLines,
+			MatchedLines: len(matched),
+			Fallback:     false,
+		},
+		LineTiers:     lineTiers,
+		CrashLine:     crashLine,
+		CrashLineKind: crashKind,
+		CrashLineIdx:  crashLineIdx,
+		HasDNSSymptom: hasDNSSymptom,
+	}
 }
 
-func formatMatchedLogs(totalLines int, matched []string) FilteredLogs {
+// buildTrailingTail deduplicates trailing unmatched lines in O(1) memory using
+// bounded head and suffix run buffers, enforcing maxTailBytes while preserving
+// explicit omission markers for any dropped middle or trailing runs.
+func buildTrailingTail(trailingRaw []string, preserveHead bool) []string {
+	if len(trailingRaw) == 0 {
+		return nil
+	}
+
+	var (
+		headRuns      []deduplicatedLogRun
+		suffixRing    [fallbackLines]deduplicatedLogRun
+		suffixCount   int
+		totalRuns     int
+		totalRawLines int
+	)
+	emitRun := func(run deduplicatedLogRun) {
+		if preserveHead && len(headRuns) < tailHeadLines {
+			headRuns = append(headRuns, run)
+		}
+		suffixRing[totalRuns%fallbackLines] = run
+		if suffixCount < fallbackLines {
+			suffixCount++
+		}
+		totalRuns++
+		totalRawLines += run.occurrences
+	}
+
+	first := normalizeLogLine(trailingRaw[0])
+	last := first
+	count := 1
+	for _, line := range trailingRaw[1:] {
+		current := normalizeLogLine(line)
+		if current.key == last.key && current.hasTimestamp == last.hasTimestamp {
+			last = current
+			count++
+			continue
+		}
+		emitRun(deduplicatedLogRun{text: formatDedupRun(first, last, count), occurrences: count})
+		first = current
+		last = current
+		count = 1
+	}
+	emitRun(deduplicatedLogRun{text: formatDedupRun(first, last, count), occurrences: count})
+
+	// Materialize the bounded suffix runs in chronological order (<= 20 runs).
+	suffixRuns := make([]deduplicatedLogRun, suffixCount)
+	startSlot := 0
+	if totalRuns > fallbackLines {
+		startSlot = totalRuns % fallbackLines
+	}
+	for i := 0; i < suffixCount; i++ {
+		suffixRuns[i] = suffixRing[(startSlot+i)%fallbackLines]
+	}
+
+	if preserveHead && totalRuns > fallbackLines {
+		var head []string
+		headBytes := 0
+		headBudget := maxTailBytes / 2
+		headKeptLines := 0
+		for _, run := range headRuns {
+			lineBytes := len(run.text) + 1
+			if headBytes+lineBytes > headBudget {
+				break
+			}
+			head = append(head, run.text)
+			headBytes += lineBytes
+			headKeptLines += run.occurrences
+		}
+
+		// Candidate end runs are the last tailEndLines of suffixRuns.
+		endCandidates := suffixRuns
+		if len(endCandidates) > tailEndLines {
+			endCandidates = endCandidates[len(endCandidates)-tailEndLines:]
+		}
+		var end []string
+		endBytes := 0
+		// Reserve space for up to two omission markers (middle + optional trailing).
+		endBudget := maxTailBytes - headBytes - 72
+		endKeptLines := 0
+		omittedAfterEnd := 0
+		for i := len(endCandidates) - 1; i >= 0; i-- {
+			lineBytes := len(endCandidates[i].text) + 1
+			if endBytes+lineBytes > endBudget {
+				if len(end) == 0 {
+					omittedAfterEnd += endCandidates[i].occurrences
+					continue
+				}
+				break
+			}
+			end = append(end, endCandidates[i].text)
+			endBytes += lineBytes
+			endKeptLines += endCandidates[i].occurrences
+		}
+		slices.Reverse(end)
+
+		if len(head) == 0 && len(end) == 0 {
+			if totalRawLines > 0 {
+				return []string{fmt.Sprintf("... (%d lines omitted) ...", totalRawLines)}
+			}
+			return nil
+		}
+		out := make([]string, 0, len(head)+2+len(end))
+		out = append(out, head...)
+		middleOmitted := totalRawLines - headKeptLines - endKeptLines - omittedAfterEnd
+		if middleOmitted > 0 && len(head) > 0 {
+			if len(end) > 0 {
+				out = append(out, fmt.Sprintf("... (%d lines omitted) ...", middleOmitted))
+			} else {
+				// Nothing fit in end: fold all omitted trailing lines into one
+				// explicit terminal omission marker.
+				omittedAfterEnd += middleOmitted
+			}
+		}
+		out = append(out, end...)
+		if omittedAfterEnd > 0 {
+			out = append(out, fmt.Sprintf("... (%d lines omitted) ...", omittedAfterEnd))
+		}
+		return out
+	}
+
+	// Enforce maxTailBytes as a contiguous suffix so huge unmatched JSON blobs
+	// cannot turn a small matched get_pod_logs response into a multi-megabyte
+	// payload or silently join non-adjacent lines. If trailing line(s)
+	// themselves exceed maxTailBytes, append an explicit omission marker.
+	var kept []string
+	usedBytes := 0
+	omittedAfter := 0
+	for i := len(suffixRuns) - 1; i >= 0; i-- {
+		lineBytes := len(suffixRuns[i].text) + 1
+		reserve := 0
+		if omittedAfter > 0 {
+			reserve = 36
+		}
+		if usedBytes+lineBytes+reserve > maxTailBytes {
+			if len(kept) == 0 {
+				omittedAfter += suffixRuns[i].occurrences
+				continue
+			}
+			break
+		}
+		kept = append(kept, suffixRuns[i].text)
+		usedBytes += lineBytes
+	}
+	if len(kept) == 0 {
+		if omittedAfter > 0 {
+			return []string{fmt.Sprintf("... (%d lines omitted) ...", omittedAfter)}
+		}
+		return nil
+	}
+	slices.Reverse(kept)
+	if omittedAfter > 0 {
+		kept = append(kept, fmt.Sprintf("... (%d lines omitted) ...", omittedAfter))
+	}
+	return kept
+}
+
+type classifiedLogRun struct {
+	text        string
+	occurrences int
+	info        lineClassification
+}
+
+func deduplicateClassifiedRuns(lines []string, infos []lineClassification) []classifiedLogRun {
+	if len(lines) == 0 {
+		return nil
+	}
+	result := make([]classifiedLogRun, 0, min(len(lines), 1024))
+	first := normalizeLogLine(lines[0])
+	firstInfo := infos[0]
+	last := first
+	count := 1
+
+	flush := func() {
+		result = append(result, classifiedLogRun{
+			text:        formatDedupRun(first, last, count),
+			occurrences: count,
+			info:        firstInfo,
+		})
+	}
+
+	for i := 1; i < len(lines); i++ {
+		current := normalizeLogLine(lines[i])
+		if current.key == last.key && current.hasTimestamp == last.hasTimestamp {
+			last = current
+			count++
+			// Preserve crash eligibility if a later occurrence in the merged
+			// run is eligible (e.g. an earlier DNS-backstop retry repeated at
+			// the terminal crash position).
+			firstInfo.dnsBackstopOnly = firstInfo.dnsBackstopOnly && infos[i].dnsBackstopOnly
+			firstInfo.trailingPhraseOnly = firstInfo.trailingPhraseOnly && infos[i].trailingPhraseOnly
+			firstInfo.hardCrashMarker = firstInfo.hardCrashMarker || infos[i].hardCrashMarker
+			firstInfo.softExceptionMarker = firstInfo.softExceptionMarker || infos[i].softExceptionMarker
+			firstInfo.softOSMarker = firstInfo.softOSMarker || infos[i].softOSMarker
+			firstInfo.warnTrailingPhrase = firstInfo.warnTrailingPhrase || infos[i].warnTrailingPhrase
+			if infos[i].tier > firstInfo.tier {
+				firstInfo.tier = infos[i].tier
+			}
+			continue
+		}
+		flush()
+		first = current
+		firstInfo = infos[i]
+		last = current
+		count = 1
+	}
+	flush()
+	return result
+}
+
+func selectCrashRun(runs []classifiedLogRun) (int, string) {
+	headerIdx := -1
+	lastWrapperIdx := -1
+	firstHardCrashMarkerIdx := -1
+	firstSoftExceptionIdx := -1
+	lastSoftOSIdx := -1
+	lastOrdinaryErrorIdx := -1
+	for i, run := range runs {
+		line := strings.TrimSpace(run.text)
+		if line == "" || IsOmittedLogSentinel(line) {
+			continue
+		}
+		if run.info.bareTraceback {
+			if headerIdx < 0 && !run.info.destructorNoise {
+				headerIdx = i
+			}
+			continue
+		}
+		if run.info.exceptClause || run.info.destructorNoise {
+			continue
+		}
+		if run.info.delegationWrapper {
+			lastWrapperIdx = i
+			continue
+		}
+		if run.info.tier == LogTierFatal {
+			return i, CrashLineFatalPattern
+		}
+		if run.info.hardCrashMarker {
+			if firstHardCrashMarkerIdx < 0 {
+				firstHardCrashMarkerIdx = i
+			}
+			continue
+		}
+		if run.info.softExceptionMarker {
+			if firstSoftExceptionIdx < 0 {
+				firstSoftExceptionIdx = i
+			}
+			continue
+		}
+		if run.info.softOSMarker {
+			lastSoftOSIdx = i
+			continue
+		}
+		if run.info.tier >= LogTierError && !run.info.dnsBackstopOnly && !run.info.trailingPhraseOnly && !run.info.warnTrailingPhrase {
+			lastOrdinaryErrorIdx = i
+		}
+	}
+	if firstHardCrashMarkerIdx >= 0 {
+		// Rescued hard process-exit crashes on declared-INFO/LOG lines (e.g.
+		// Postgres "LOG: ... Segmentation fault", {"level":"info","msg":"panic: boom"},
+		// "INFO fatal error: ...") outrank generic ERRORs, shutdown warnings, and
+		// delegation wrappers without claiming fatal_pattern.
+		return firstHardCrashMarkerIdx, CrashLineLastMatchedLine
+	}
+	hasOrdinaryErrorAfterHeader := lastOrdinaryErrorIdx > headerIdx
+	if firstSoftExceptionIdx >= 0 && !hasOrdinaryErrorAfterHeader {
+		return firstSoftExceptionIdx, CrashLineLastMatchedLine
+	}
+	if lastWrapperIdx >= 0 {
+		// A concrete Error-tier line after the delegation wrapper still wins,
+		// but trailing shutdown warnings, promoted WARN phrases, soft INFO
+		// rescues, and destructor blocks must not displace the wrapper.
+		stop := max(headerIdx, lastWrapperIdx)
+		for i := len(runs) - 1; i > stop; i-- {
+			if runs[i].info.exceptClause || runs[i].info.delegationWrapper || runs[i].info.bareTraceback || runs[i].info.destructorNoise || runs[i].info.dnsBackstopOnly || runs[i].info.trailingPhraseOnly || runs[i].info.warnTrailingPhrase || runs[i].info.softExceptionMarker || runs[i].info.softOSMarker {
+				continue
+			}
+			if runs[i].info.tier < LogTierError {
+				continue
+			}
+			line := strings.TrimSpace(runs[i].text)
+			if line != "" && !IsOmittedLogSentinel(line) {
+				return i, CrashLineLastMatchedLine
+			}
+		}
+		return lastWrapperIdx, CrashLineLastMatchedLine
+	}
+	if !hasOrdinaryErrorAfterHeader && lastSoftOSIdx > headerIdx {
+		return lastSoftOSIdx, CrashLineLastMatchedLine
+	}
+	for i := len(runs) - 1; i > headerIdx; i-- {
+		if runs[i].info.exceptClause || runs[i].info.bareTraceback || runs[i].info.destructorNoise || runs[i].info.dnsBackstopOnly {
+			continue
+		}
+		// When a real ordinary ERROR exists after any traceback header, do not
+		// let a later rescued soft INFO/WARN line (e.g. "INFO cleanup: helper:
+		// command not found") displace it.
+		if hasOrdinaryErrorAfterHeader && (runs[i].info.softExceptionMarker || runs[i].info.softOSMarker) {
+			continue
+		}
+		line := strings.TrimSpace(runs[i].text)
+		if line != "" && !IsOmittedLogSentinel(line) {
+			// If the latest match is only a trailing bare OS/network phrase
+			// (e.g. shutdown telemetry "connection refused"), prefer an earlier
+			// structured Error-tier line when one exists so shutdown noise
+			// never hides a real ERROR; phrases still outrank earlier WARNs.
+			if runs[i].info.trailingPhraseOnly {
+				for j := i - 1; j > headerIdx; j-- {
+					if runs[j].info.exceptClause || runs[j].info.bareTraceback || runs[j].info.destructorNoise || runs[j].info.delegationWrapper || runs[j].info.trailingPhraseOnly || runs[j].info.warnTrailingPhrase || runs[j].info.softExceptionMarker || runs[j].info.softOSMarker {
+						continue
+					}
+					if runs[j].info.tier < LogTierError {
+						continue
+					}
+					cand := strings.TrimSpace(runs[j].text)
+					if cand != "" && !IsOmittedLogSentinel(cand) {
+						return j, CrashLineLastMatchedLine
+					}
+				}
+			}
+			return i, CrashLineLastMatchedLine
+		}
+	}
+	if headerIdx >= 0 {
+		return headerIdx, CrashLineHeaderOnly
+	}
+	for i := len(runs) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(runs[i].text)
+		if line != "" && !IsOmittedLogSentinel(line) {
+			return i, CrashLineLastMatchedLine
+		}
+	}
+	return -1, ""
+}
+
+// SelectCrashLogLine picks the highest-signal crash-evidence line from a slice
+// of log lines and reports its confidence token. Used directly for unit-tested
+// line slices and fallback streams; AnalyzeLogs runs the same rules pre-cap.
+func SelectCrashLogLine(lines []string, unfiltered bool) (string, string) {
+	line, kind, _ := selectCrashFromLines(lines, unfiltered)
+	return line, kind
+}
+
+func selectCrashFromLines(lines []string, unfiltered bool) (string, string, int) {
+	if unfiltered {
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := strings.TrimSpace(lines[i])
+			if line != "" && !IsOmittedLogSentinel(line) {
+				return line, CrashLineLogTail, i
+			}
+		}
+		return "", "", -1
+	}
+	var destructor destructorTracker
+	runs := make([]classifiedLogRun, len(lines))
+	for i, line := range lines {
+		info := classifyLogLine(line, true)
+		destructor.apply(line, &info)
+		runs[i] = classifiedLogRun{
+			text:        line,
+			occurrences: 1,
+			info:        info,
+		}
+	}
+	idx, kind := selectCrashRun(runs)
+	if idx < 0 {
+		return "", "", -1
+	}
+	return strings.TrimSpace(lines[idx]), kind, idx
+}
+
+func renderTieredRuns(runs []classifiedLogRun, pinnedIdx, extraPinIdx int) ([]string, []LogLineTier, int) {
+	if len(runs) <= maxFilteredLines {
+		lines := make([]string, len(runs))
+		tiers := make([]LogLineTier, len(runs))
+		for i, run := range runs {
+			lines[i] = run.text
+			tiers[i] = run.info.tier
+		}
+		return lines, tiers, pinnedIdx
+	}
+
+	selected := make([]bool, len(runs))
+	rendered := 0 // selected count + internal gaps between selected runs
+	selectedCount := 0
+	minSelected := len(runs)
+	maxSelected := -1
+
+	trySelect := func(idx int) bool {
+		if idx < 0 || idx >= len(runs) || selected[idx] {
+			return false
+		}
+		delta := renderedDelta(selected, idx, selectedCount, minSelected, maxSelected)
+		if rendered+delta > maxRenderedLines {
+			return false
+		}
+		selected[idx] = true
+		rendered += delta
+		selectedCount++
+		if idx < minSelected {
+			minSelected = idx
+		}
+		if idx > maxSelected {
+			maxSelected = idx
+		}
+		return true
+	}
+
+	// 1. Pin the pre-cap crash candidate (and one supporting DNS line if any)
+	// so every pre-cap diagnostic signal is backed by a visible line in Lines.
+	if pinnedIdx >= 0 {
+		trySelect(pinnedIdx)
+	}
+	if extraPinIdx >= 0 && extraPinIdx != pinnedIdx {
+		trySelect(extraPinIdx)
+	}
+
+	// 2. Always keep a contiguous recent tail of matched lines.
+	tailStart := max(0, len(runs)-recentMatchedTail)
+	for i := len(runs) - 1; i >= tailStart; i-- {
+		trySelect(i)
+	}
+
+	// 3. Fill remaining budget by descending severity tier, balancing head and
+	// tail within an overflowing tier so uniform ERROR streams preserve the
+	// familiar head-30 / tail-20 window while middle FATALs are never evicted.
+	for _, tier := range []LogLineTier{LogTierFatal, LogTierError, LogTierWarn} {
+		var candidates []int
+		for i, run := range runs {
+			if !selected[i] && run.info.tier == tier {
+				candidates = append(candidates, i)
+			}
+		}
+		if len(candidates) == 0 {
+			continue
+		}
+		if rendered >= maxRenderedLines {
+			break
+		}
+		selectBalancedCandidates(candidates, tier == LogTierFatal, trySelect, func() int { return rendered }, maxRenderedLines)
+	}
+
+	lines := make([]string, 0, rendered)
+	tiers := make([]LogLineTier, 0, rendered)
+	outPinnedIdx := -1
+	lastSelected := -1
+	for i, run := range runs {
+		if !selected[i] {
+			continue
+		}
+		if lastSelected >= 0 && i > lastSelected+1 {
+			omitted := 0
+			for k := lastSelected + 1; k < i; k++ {
+				omitted += runs[k].occurrences
+			}
+			lines = append(lines, fmt.Sprintf("... (%d lines omitted) ...", omitted))
+			tiers = append(tiers, LogTierNormal)
+		}
+		if i == pinnedIdx {
+			outPinnedIdx = len(lines)
+		}
+		lines = append(lines, run.text)
+		tiers = append(tiers, run.info.tier)
+		lastSelected = i
+	}
+	return lines, tiers, outPinnedIdx
+}
+
+// renderedDelta computes in O(1) the net change in rendered rows (selected
+// lines plus omission sentinels between non-adjacent selected runs) if
+// selected[idx] flips from false to true.
+func renderedDelta(selected []bool, idx, selectedCount, minSelected, maxSelected int) int {
+	leftAdj := idx > 0 && selected[idx-1]
+	rightAdj := idx+1 < len(selected) && selected[idx+1]
+	hasLeft := !leftAdj && selectedCount > 0 && minSelected < idx
+	hasRight := !rightAdj && selectedCount > 0 && maxSelected > idx
+	gapDelta := 0
+	switch {
+	case leftAdj && rightAdj:
+		// Adjacent on both sides means idx was a single-run gap; filling it
+		// removes that sentinel.
+		gapDelta = -1
+	case leftAdj || rightAdj:
+		// Extends an existing block into a gap or boundary: no new gap.
+		gapDelta = 0
+	case hasLeft && hasRight:
+		// Splits one existing gap into two.
+		gapDelta = 1
+	case hasLeft || hasRight:
+		// Creates one new gap between this isolated run and the existing set.
+		gapDelta = 1
+	}
+	return 1 + gapDelta
+}
+
+func selectBalancedCandidates(candidates []int, splitEvenly bool, trySelect func(int) bool, getRendered func() int, limit int) {
+	startRendered := getRendered()
+	remaining := limit - startRendered
+	if remaining <= 0 {
+		return
+	}
+	// Each isolated candidate can cost up to 2 rows (line + gap sentinel).
+	if len(candidates)*2 <= remaining {
+		for _, idx := range candidates {
+			trySelect(idx)
+		}
+		return
+	}
+	// Allocate row budget between head and tail: even 50/50 split for fatal
+	// overflow (preserving both initiating and terminal crashes), and ~30/20
+	// head/tail balance for error/warn tiers accounting for the reserved tail.
+	headRowBudget := remaining / 2
+	if !splitEvenly {
+		headRowBudget = min(headLines+1, (remaining*3)/4)
+	}
+	if headRowBudget < 1 {
+		headRowBudget = 1
+	}
+	headStop := startRendered + headRowBudget
+	left := 0
+	for ; left < len(candidates) && getRendered() < headStop; left++ {
+		trySelect(candidates[left])
+	}
+	for right := len(candidates) - 1; right >= left && getRendered() < limit; right-- {
+		trySelect(candidates[right])
+	}
+}
+
+func formatGrepMatchedLogs(totalLines int, matched []string) FilteredLogs {
 	matchedLines := len(matched)
-	runs := deduplicateLogRuns(matched, true)
-	formatted := make([]string, 0, len(runs))
+	runs := deduplicateLogRuns(matched)
+	lines := make([]string, 0, min(len(runs), maxRenderedLines))
 	if len(runs) > maxFilteredLines {
 		omittedLines := 0
 		for _, run := range runs[headLines : len(runs)-tailLines] {
 			omittedLines += run.occurrences
 		}
-		truncated := make([]string, 0, maxFilteredLines+1)
 		for _, run := range runs[:headLines] {
-			truncated = append(truncated, run.text)
+			lines = append(lines, run.text)
 		}
-		truncated = append(truncated, fmt.Sprintf("... (%d lines omitted) ...", omittedLines))
+		lines = append(lines, fmt.Sprintf("... (%d lines omitted) ...", omittedLines))
 		for _, run := range runs[len(runs)-tailLines:] {
-			truncated = append(truncated, run.text)
+			lines = append(lines, run.text)
 		}
-		formatted = truncated
 	} else {
 		for _, run := range runs {
-			formatted = append(formatted, run.text)
+			lines = append(lines, run.text)
 		}
 	}
-
-	// The pre-pass deliberately leaves raw duplicates for the legacy post-cap collapse.
-	lines := deduplicateStackTraces(formatted)
 	return FilteredLogs{
 		Lines:        lines,
 		TotalLines:   totalLines,
@@ -137,7 +1138,7 @@ func FilterLogsByPattern(rawLogs, pattern string) (FilteredLogs, error) {
 			matched = append(matched, line)
 		}
 	}
-	return formatMatchedLogs(totalLines, matched), nil
+	return formatGrepMatchedLogs(totalLines, matched), nil
 }
 
 // RedactLines hides the secrets in the lines of a log, which have no timestamps.
@@ -182,13 +1183,81 @@ func RedactLines(lines []string) []string {
 // belongs to redis-cli, or that a value is that of the name after it. Objects
 // without a list, a value or an object in them tell no more than their text, and are not worth the time.
 func RedactJSONLine(line string) string {
-	if !strings.ContainsRune(line, '[') && !strings.Contains(line, "alue") && strings.Count(line, "{") < 2 {
+	hasObj := strings.ContainsRune(line, '{') && (strings.ContainsRune(line, '[') || strings.Contains(line, "alue") || strings.Count(line, "{") >= 2)
+	hasArr := strings.ContainsRune(line, '[') && strings.ContainsRune(line, '"')
+	if !hasObj && !hasArr {
 		return line
 	}
-	if text := strings.TrimSpace(line); len(text) < 2 || text[0] != '{' || text[len(text)-1] != '}' {
+	// Structurally redact bare, prefixed, and embedded JSON objects and arrays
+	// (including "INFO payload={...} duration=5ms", "INFO payload='{'...'}'",
+	// and "INFO argv=[\"redis-cli\",\"-a\",...]"). Maintain separate scan (pos)
+	// and output (written) cursors so invalid or unchanged tokens never drop
+	// surrounding text. Only tokens starting like a real JSON object (`{"`) or
+	// string/object array (`["` / `[{` / `[[`) invoke json.Decoder.
+	var out strings.Builder
+	pos := 0
+	written := 0
+	failedAttempts := 0
+	changed := false
+	for pos < len(line) {
+		rel := strings.IndexAny(line[pos:], "{[")
+		if rel < 0 {
+			break
+		}
+		idx := pos + rel
+		open := line[idx]
+		next := idx + 1
+		for next < len(line) && (line[next] == ' ' || line[next] == '\t') {
+			next++
+		}
+		if next >= len(line) {
+			break
+		}
+		if open == '{' && line[next] != '"' {
+			pos = idx + 1
+			continue
+		}
+		if open == '[' && line[next] != '"' && line[next] != '{' && line[next] != '[' {
+			pos = idx + 1
+			continue
+		}
+		if failedAttempts >= 64 {
+			// Adversarial line with 64+ malformed JSON-like openings: fail closed
+			// rather than returning unchecked JSON-shaped text.
+			if !changed {
+				out.Grow(len(line))
+				changed = true
+			}
+			out.WriteString(line[written:idx])
+			out.WriteString(HiddenValue)
+			return out.String()
+		}
+		dec := json.NewDecoder(strings.NewReader(line[idx:]))
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil || len(raw) == 0 || raw[0] != open {
+			failedAttempts++
+			pos = idx + 1
+			continue
+		}
+		end := idx + int(dec.InputOffset())
+		original := line[idx:end]
+		redacted := string(RedactJSON([]byte(original)))
+		if redacted != original {
+			if !changed {
+				out.Grow(len(line))
+				changed = true
+			}
+			out.WriteString(line[written:idx])
+			out.WriteString(redacted)
+			written = end
+		}
+		pos = end
+	}
+	if !changed {
 		return line
 	}
-	return string(RedactJSON([]byte(line)))
+	out.WriteString(line[written:])
+	return out.String()
 }
 
 func redactJSONLines(lines []string) []string {
@@ -277,35 +1346,36 @@ func normalizeLogLine(line string) normalizedLogLine {
 	return normalizedLogLine{raw: line, key: line}
 }
 
-func deduplicateLogRuns(lines []string, timestampedOnly bool) []deduplicatedLogRun {
+func formatDedupRun(first, last normalizedLogLine, count int) string {
+	if count <= 1 {
+		return first.raw
+	}
+	if first.hasTimestamp {
+		return fmt.Sprintf("%s (repeated ×%d, %s→%s)", first.raw, count, first.timestamp.Format("15:04:05"), last.timestamp.Format("15:04:05"))
+	}
+	return fmt.Sprintf("%s (repeated x%d)", first.raw, count)
+}
+
+func deduplicateLogRuns(lines []string) []deduplicatedLogRun {
 	if len(lines) == 0 {
 		return nil
 	}
 
-	result := make([]deduplicatedLogRun, 0, len(lines))
+	result := make([]deduplicatedLogRun, 0, min(len(lines), 1024))
 	first := normalizeLogLine(lines[0])
 	last := first
 	count := 1
 
 	flush := func() {
-		text := first.raw
-		if count > 1 {
-			if first.hasTimestamp {
-				text = fmt.Sprintf("%s (repeated ×%d, %s→%s)", first.raw, count, first.timestamp.Format("15:04:05"), last.timestamp.Format("15:04:05"))
-			} else {
-				text = fmt.Sprintf("%s (repeated x%d)", first.raw, count)
-			}
-		}
-		result = append(result, deduplicatedLogRun{text: text, occurrences: count})
+		result = append(result, deduplicatedLogRun{
+			text:        formatDedupRun(first, last, count),
+			occurrences: count,
+		})
 	}
 
 	for _, line := range lines[1:] {
 		current := normalizeLogLine(line)
-		sameRun := current.key == last.key && current.hasTimestamp == last.hasTimestamp
-		if timestampedOnly {
-			sameRun = sameRun && current.hasTimestamp
-		}
-		if sameRun {
+		if current.key == last.key && current.hasTimestamp == last.hasTimestamp {
 			last = current
 			count++
 			continue
@@ -321,7 +1391,7 @@ func deduplicateLogRuns(lines []string, timestampedOnly bool) []deduplicatedLogR
 
 // deduplicateStackTraces strips only validated timestamp prefixes before comparison.
 func deduplicateStackTraces(lines []string) []string {
-	runs := deduplicateLogRuns(lines, false)
+	runs := deduplicateLogRuns(lines)
 	result := make([]string, 0, len(runs))
 	for _, run := range runs {
 		result = append(result, run.text)

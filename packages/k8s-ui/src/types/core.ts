@@ -1451,6 +1451,7 @@ export interface HookLogEvidence {
   container: string
   previous?: boolean
   lines?: string[]
+  tail?: string[]
   totalLines?: number
   matchedLines?: number
   fallback?: boolean

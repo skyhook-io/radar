@@ -857,4 +857,93 @@ describe("story card defaults", () => {
     act(() => root.unmount());
     container.remove();
   });
+
+  it("exposes trailing tail lines inside expandable story cards and tail-only captured cards", () => {
+    const logRef = evidenceRef("t", "a");
+    const tailOnlyRef = evidenceRef("t", "b");
+    const projection = projectInvestigationEvidence(
+      [
+        {
+          timeline: [
+            tool(
+              "logs-with-tail",
+              "get_pod_logs",
+              {
+                container: "app",
+                lines: ["WARN deprecated env var"],
+                tail: ["Killed"],
+                totalLines: 10,
+                matchedLines: 1,
+                fallback: false,
+              },
+              {
+                evidenceRef: logRef,
+                summary: JSON.stringify({ namespace: "shop", name: "worker-0" }),
+              },
+            ),
+            tool(
+              "logs-tail-only",
+              "get_pod_logs",
+              {
+                container: "sidecar",
+                lines: [],
+                tail: ["exit status 137"],
+                totalLines: 5,
+                matchedLines: 1,
+                fallback: false,
+              },
+              {
+                evidenceRef: tailOnlyRef,
+                summary: JSON.stringify({ namespace: "shop", name: "worker-1" }),
+              },
+            ),
+          ],
+        },
+      ],
+      target,
+    );
+    const evidence: DiagnosisEvidenceItem[] = [
+      {
+        status: "linked",
+        ref: logRef,
+        role: "symptom",
+        claim: "Process was killed.",
+      },
+      {
+        status: "linked",
+        ref: tailOnlyRef,
+        role: "context",
+        claim: "Sidecar also exited with 137.",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <InvestigationEvidencePane
+        projection={projection}
+        investigationCase={resolveInvestigationCase(
+          projection,
+          { evidence },
+          0,
+        )}
+        story={{
+          report: "Worker exited.\n\n[[radar:evidence=0]]",
+          evidence,
+        }}
+        collecting={false}
+        animateGroupIds={new Set()}
+        onViewSource={() => {}}
+        onViewActivity={() => {}}
+      />,
+    );
+    // Placed story card with 1 matched line + trailing tail is expandable and renders Trailing log lines.
+    const story = html.slice(0, html.indexOf("Captured results"));
+    expect(story).toContain("WARN deprecated env var");
+    expect(story).toContain("Trailing log lines");
+    expect(story).toContain("Killed");
+    expect(story).toContain('aria-expanded="false"');
+    // Unplaced tail-only card under Captured results has expandable details showing its tail.
+    const captured = html.slice(html.indexOf("Captured results"));
+    expect(captured).toContain("worker-1");
+    expect(captured).toContain("exit status 137");
+    expect(captured).toContain("1 trailing line");
+  });
 });

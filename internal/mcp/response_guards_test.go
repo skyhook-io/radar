@@ -320,3 +320,295 @@ func TestNotFoundSuggestion_CrossNamespaceRBACGated(t *testing.T) {
 		t.Fatalf("suggestion = %q, want namespace correction for permitted user", s)
 	}
 }
+
+func TestCapMultiPodLogBundles_ProtectsPinnedFatalAndSkipsOversizedTail(t *testing.T) {
+	// 10 noisy pods each with long WARN lines and 10 raw Tail lines, plus 1 pod
+	// with an early pinned FATAL line — the FATAL must survive the 32 KiB cap
+	// and raw Tail lines must never evict it.
+	pad := strings.Repeat("word ", 80)
+	noisy := make([]podLogEntry, 0, 10)
+	for i := 0; i < 10; i++ {
+		var raw strings.Builder
+		for j := 0; j < 10; j++ {
+			fmt.Fprintf(&raw, "2026-09-29T05:00:%02dZ WARN noisy %d-%d %s\n", j, i, j, pad)
+		}
+		for j := 0; j < 10; j++ {
+			fmt.Fprintf(&raw, "2026-09-29T05:01:%02dZ INFO tail %d-%d %s\n", j, i, j, pad)
+		}
+		e := podLogEntry{Pod: fmt.Sprintf("noisy-%02d", i), Container: "app"}
+		populatePodLogEntry(&e, raw.String(), "")
+		noisy = append(noisy, e)
+	}
+	var fatalRaw strings.Builder
+	fatalRaw.WriteString("2026-09-29T05:00:00Z RuntimeError: NCCL error: unhandled cuda error\n")
+	for j := 0; j < 15; j++ {
+		fmt.Fprintf(&fatalRaw, "2026-09-29T05:01:%02dZ WARN later warning %d %s\n", j, j, pad)
+	}
+	fatalEntry := podLogEntry{Pod: "vllm-0", Container: "server"}
+	populatePodLogEntry(&fatalEntry, fatalRaw.String(), "")
+
+	got, stats := capMultiPodLogBundles(noisy, []podLogEntry{fatalEntry})
+	if !stats.Truncated {
+		t.Fatal("expected bundle over 32 KiB to be truncated")
+	}
+	if !strings.Contains(strings.Join(got[1][0].Logs.Lines, "\n"), "NCCL error") {
+		t.Fatalf("pinned fatal line was evicted under 32 KiB cap: %#v", got[1][0].Logs.Lines)
+	}
+
+	// An oversized final line in a stream must be skipped without blocking
+	// earlier shorter lines in the same stream.
+	hugeFinal := podLogEntry{
+		Pod:       "mixed",
+		Container: "app",
+		Logs: aicontext.FilteredLogs{
+			Lines: []string{
+				"ERROR earlier short line",
+				strings.Repeat("z", maxMultiPodLogBundleBytes+10),
+			},
+		},
+	}
+	gotMixed, statsMixed := capMultiPodLogBundles([]podLogEntry{hugeFinal})
+	if !statsMixed.Truncated {
+		t.Fatal("expected oversized line to mark bundle truncated")
+	}
+	if !reflect.DeepEqual(gotMixed[0][0].Logs.Lines, []string{"ERROR earlier short line"}) {
+		t.Fatalf("oversized final line blocked earlier useful line: %#v", gotMixed[0][0].Logs.Lines)
+	}
+
+	// Omission sentinels must never appear as orphans after aggregate capping.
+	withSentinel := podLogEntry{
+		Pod:       "sentinel-pod",
+		Container: "app",
+		Logs: aicontext.FilteredLogs{
+			Lines: []string{
+				"ERROR head " + strings.Repeat("a", 20000),
+				"... (10 lines omitted) ...",
+				"ERROR tail " + strings.Repeat("b", 20000),
+			},
+		},
+	}
+	gotSentinel, _ := capMultiPodLogBundles([]podLogEntry{withSentinel})
+	for _, line := range gotSentinel[0][0].Logs.Lines {
+		if aicontext.IsOmittedLogSentinel(line) {
+			t.Fatalf("orphan omission sentinel survived aggregate cap: %#v", gotSentinel[0][0].Logs.Lines)
+		}
+	}
+
+	// Healthy current streams with large INFO fallback lines exceeding 32 KiB
+	// must never evict a FATAL crash line from logsPrevious.
+	bigInfo := "2026-09-29T05:00:00Z INFO healthy request " + strings.Repeat("payload ", 520)
+	healthyCurrent := make([]podLogEntry, 0, 10)
+	for i := 0; i < 10; i++ {
+		e := podLogEntry{Pod: fmt.Sprintf("a-healthy-%02d", i), Container: "app"}
+		populatePodLogEntry(&e, bigInfo+"\n", "")
+		healthyCurrent = append(healthyCurrent, e)
+	}
+	prevCrash := podLogEntry{Pod: "z-crashing-0", Container: "server"}
+	populatePodLogEntry(&prevCrash, "2026-09-29T05:00:00Z FATAL out of GPU memory\n", "")
+	gotCompeting, statsCompeting := capMultiPodLogBundles(healthyCurrent, []podLogEntry{prevCrash})
+	if !statsCompeting.Truncated {
+		t.Fatal("expected competing >32 KiB healthy INFO fallback bundle to be truncated")
+	}
+	if !strings.Contains(strings.Join(gotCompeting[1][0].Logs.Lines, "\n"), "FATAL out of GPU memory") {
+		t.Fatalf("healthy INFO fallback lines evicted logsPrevious FATAL: %#v", gotCompeting[1][0].Logs.Lines)
+	}
+
+	// Non-adjacent kept lines mark the gap while staying strictly within 32 KiB
+	// (including sentinel bytes).
+	discontiguous := podLogEntry{Pod: "gap-0", Container: "app"}
+	var gapRaw strings.Builder
+	gapRaw.WriteString("2026-09-29T05:00:00Z FATAL root cause crash\n")
+	for i := 0; i < 20; i++ {
+		fmt.Fprintf(&gapRaw, "2026-09-29T05:00:%02dZ WARN filler %d %s\n", i+1, i, strings.Repeat("filler ", 300))
+	}
+	gapRaw.WriteString("2026-09-29T05:01:00Z ERROR final teardown error\n")
+	populatePodLogEntry(&discontiguous, gapRaw.String(), "")
+	gotGap, statsGap := capMultiPodLogBundles([]podLogEntry{discontiguous})
+	if !statsGap.Truncated {
+		t.Fatal("expected discontiguous entry to be truncated")
+	}
+	gapLines := gotGap[0][0].Logs.Lines
+	if len(gapLines) < 3 || !strings.Contains(gapLines[0], "FATAL root cause crash") || !strings.Contains(gapLines[len(gapLines)-1], "final teardown error") {
+		t.Fatalf("expected pinned FATAL and final ERROR kept, got %#v", gapLines)
+	}
+	hasGapSentinel := false
+	gapBytes := 0
+	for _, line := range gapLines {
+		gapBytes += len(line) + 1
+		if aicontext.IsOmittedLogSentinel(line) {
+			hasGapSentinel = true
+		}
+	}
+	if !hasGapSentinel {
+		t.Fatalf("expected omission sentinel between non-adjacent kept lines, got %#v", gapLines)
+	}
+	if gapBytes > maxMultiPodLogBundleBytes {
+		t.Fatalf("capped lines including sentinels exceeded 32 KiB: %d > %d", gapBytes, maxMultiPodLogBundleBytes)
+	}
+
+	// Sentinel-heavy bundle whose real lines alone fit under 32 KiB but whose
+	// sentinel bytes push the total over 32 KiB must still be capped <= 32 KiB.
+	sentinelHeavy := make([]podLogEntry, 0, 20)
+	for i := 0; i < 20; i++ {
+		lines := make([]string, 0, 25)
+		lines = append(lines, "ERROR "+strings.Repeat("word ", 320))
+		for j := 0; j < 20; j++ {
+			lines = append(lines, "... (5 lines omitted) ...")
+		}
+		sentinelHeavy = append(sentinelHeavy, podLogEntry{
+			Pod:       fmt.Sprintf("sh-%02d", i),
+			Container: "app",
+			Logs:      aicontext.FilteredLogs{Lines: lines, TotalLines: 1, MatchedLines: 1},
+		})
+	}
+	gotHeavy, _ := capMultiPodLogBundles(sentinelHeavy)
+	heavyBytes := 0
+	for _, e := range gotHeavy[0] {
+		for _, line := range e.Logs.Lines {
+			heavyBytes += len(line) + 1
+		}
+	}
+	if heavyBytes > maxMultiPodLogBundleBytes {
+		t.Fatalf("sentinel-heavy bundle exceeded 32 KiB: %d > %d", heavyBytes, maxMultiPodLogBundleBytes)
+	}
+
+	// Noisy sidecar with 51 ERROR lines (~640B each) must not starve a main
+	// container whose only crash line is an unpatterned fallback ("Killed").
+	var sidecarRaw strings.Builder
+	for i := 0; i < 51; i++ {
+		fmt.Fprintf(&sidecarRaw, "2026-09-29T05:00:%02dZ ERROR proxy upstream reset %d %s\n", i%60, i, strings.Repeat("sidecar ", 100))
+	}
+	sidecar := podLogEntry{Pod: "app-0", Container: "envoy"}
+	populatePodLogEntry(&sidecar, sidecarRaw.String(), "")
+	mainCrash := podLogEntry{Pod: "app-0", Container: "main"}
+	populatePodLogEntry(&mainCrash, "booting model\nloading weights\nKilled\n", "")
+	gotFair, statsFair := capMultiPodLogBundles([]podLogEntry{sidecar}, []podLogEntry{mainCrash})
+	if !statsFair.Truncated {
+		t.Fatal("expected sidecar+main bundle to be truncated")
+	}
+	if !strings.Contains(strings.Join(gotFair[1][0].Logs.Lines, "\n"), "Killed") {
+		t.Fatalf("noisy sidecar ERROR burst starved main container fallback crash line: %#v", gotFair[1][0].Logs.Lines)
+	}
+
+	// WARN-only pods must not evict an actionable ERROR from a pod that ends
+	// in a trailing cleanup WARN.
+	warnPods := make([]podLogEntry, 0, 20)
+	for i := 0; i < 20; i++ {
+		e := podLogEntry{Pod: fmt.Sprintf("a-warn-%02d", i), Container: "app"}
+		populatePodLogEntry(&e, fmt.Sprintf("2026-09-29T05:00:00Z WARN noisy %d %s\n", i, strings.Repeat("warn ", 420)), "")
+		warnPods = append(warnPods, e)
+	}
+	errThenWarn := podLogEntry{Pod: "z-err-0", Container: "app"}
+	populatePodLogEntry(&errThenWarn, "2026-09-29T05:00:00Z ERROR database write failed\n2026-09-29T05:00:01Z WARN closing pool\n", "")
+	gotErrTier, _ := capMultiPodLogBundles(append(warnPods, errThenWarn))
+	if !strings.Contains(strings.Join(gotErrTier[0][20].Logs.Lines, "\n"), "ERROR database write failed") {
+		t.Fatalf("WARN-only streams evicted actionable ERROR: %#v", gotErrTier[0][20].Logs.Lines)
+	}
+
+	// Skipped deduplicated runs report their full occurrence count in gap markers.
+	dedupEntry := podLogEntry{
+		Pod:       "dedup-0",
+		Container: "app",
+		Logs: aicontext.FilteredLogs{
+			Lines: []string{
+				"FATAL root crash",
+				"WARN noisy " + strings.Repeat("pad ", 9000) + " (repeated ×15, 05:00:01→05:00:15)",
+				"ERROR terminal failure",
+			},
+		},
+		lineTiers:    []aicontext.LogLineTier{aicontext.LogTierFatal, aicontext.LogTierWarn, aicontext.LogTierError},
+		hasCrashLine: true,
+		crashLineIdx: 0,
+	}
+	gotDedup, _ := capMultiPodLogBundles([]podLogEntry{dedupEntry})
+	if !strings.Contains(strings.Join(gotDedup[0][0].Logs.Lines, "\n"), "... (15 lines omitted) ...") {
+		t.Fatalf("expected 15 omitted raw lines for skipped repeated run, got %#v", gotDedup[0][0].Logs.Lines)
+	}
+
+	// When capping leaves a stream with zero lines, FirstOmitted* prefers that
+	// starved stream over a noisy stream that already received lines.
+	starved := podLogEntry{Pod: "z-starved-0", Container: "worker"}
+	populatePodLogEntry(&starved, "INFO "+strings.Repeat("huge ", 400)+"\n", "")
+	gotStarved, statsStarved := capMultiPodLogBundles([]podLogEntry{sidecar, starved})
+	if len(gotStarved[0][1].Logs.Lines) != 0 {
+		t.Fatalf("expected oversized fallback stream to be starved, got %#v", gotStarved[0][1].Logs.Lines)
+	}
+	if statsStarved.FirstOmittedPod != "z-starved-0" || statsStarved.FirstOmittedContainer != "worker" {
+		t.Fatalf("expected FirstOmitted* to name starved stream, got pod=%q container=%q", statsStarved.FirstOmittedPod, statsStarved.FirstOmittedContainer)
+	}
+
+	// An oversized ERROR candidate must fall through to a shorter ERROR in the
+	// same stream before WARN-only streams consume the remaining budget.
+	oversizedErr := podLogEntry{
+		Pod:       "a-err-0",
+		Container: "app",
+		Logs: aicontext.FilteredLogs{
+			Lines: []string{
+				"ERROR short actionable failure",
+				"ERROR " + strings.Repeat("huge ", 7000),
+			},
+		},
+		lineTiers:    []aicontext.LogLineTier{aicontext.LogTierError, aicontext.LogTierError},
+		hasCrashLine: true,
+		crashLineIdx: 1,
+	}
+	gotShortErr, _ := capMultiPodLogBundles(append([]podLogEntry{oversizedErr}, warnPods...))
+	if !strings.Contains(strings.Join(gotShortErr[0][0].Logs.Lines, "\n"), "ERROR short actionable failure") {
+		t.Fatalf("oversized ERROR let WARN pods starve shorter ERROR in same stream: %#v", gotShortErr[0][0].Logs.Lines)
+	}
+
+	// WARN + Tail ("Killed") must survive noisy sidecar ERRORs and healthy INFO fallback pods.
+	warnKilled := podLogEntry{Pod: "z-killed-0", Container: "main"}
+	populatePodLogEntry(&warnKilled, "WARN deprecated flag\nINFO running\nKilled\n", "")
+	gotWarnKilled, _ := capMultiPodLogBundles([]podLogEntry{sidecar}, []podLogEntry{warnKilled})
+	if !strings.Contains(strings.Join(gotWarnKilled[1][0].Logs.Tail, "\n"), "Killed") {
+		t.Fatalf("WARN + Killed tail was dropped under sidecar ERROR pressure: lines=%#v tail=%#v", gotWarnKilled[1][0].Logs.Lines, gotWarnKilled[1][0].Logs.Tail)
+	}
+
+	// One giant ~32 KiB FATAL in the first-sorted pod must not starve a short
+	// FATAL crash in a second pod.
+	giantFatal := podLogEntry{Pod: "a-giant-0", Container: "app"}
+	populatePodLogEntry(&giantFatal, "FATAL "+strings.Repeat("word ", 6400)+"\n", "")
+	shortFatal := podLogEntry{Pod: "z-short-0", Container: "app"}
+	populatePodLogEntry(&shortFatal, "FATAL out of memory\n", "")
+	gotGiant, _ := capMultiPodLogBundles([]podLogEntry{giantFatal, shortFatal})
+	if !strings.Contains(strings.Join(gotGiant[0][1].Logs.Lines, "\n"), "FATAL out of memory") {
+		t.Fatalf("first pod's giant FATAL starved second pod's short FATAL: %#v", gotGiant[0][1].Logs.Lines)
+	}
+
+	// Existing terminal omission marker in Tail must survive aggregate capping
+	// so trailing truncation is never silently erased.
+	withTerminalTailOmission := podLogEntry{Pod: "z-omitted-tail", Container: "app"}
+	populatePodLogEntry(&withTerminalTailOmission, "WARN start\nINFO last short line\nINFO "+strings.Repeat("blob ", 2000)+"\n", "")
+	gotTermTail, _ := capMultiPodLogBundles([]podLogEntry{sidecar}, []podLogEntry{withTerminalTailOmission})
+	tailOut := gotTermTail[1][0].Logs.Tail
+	if len(tailOut) < 2 || !aicontext.IsOmittedLogSentinel(tailOut[len(tailOut)-1]) {
+		t.Fatalf("terminal omission marker in Tail was erased by aggregate capping: %#v", tailOut)
+	}
+
+	// Nine 3200-byte WARN streams must not evict a 4096-byte FATAL in the 10th
+	// stream (within-tier overflow redistribution runs before lower tiers).
+	nineWarns := make([]podLogEntry, 0, 10)
+	for i := 0; i < 9; i++ {
+		e := podLogEntry{Pod: fmt.Sprintf("a-warn-%02d", i), Container: "app"}
+		populatePodLogEntry(&e, fmt.Sprintf("2026-09-29T05:00:00Z WARN big %d %s\n", i, strings.Repeat("warn ", 635)), "")
+		nineWarns = append(nineWarns, e)
+	}
+	bigFatal := podLogEntry{Pod: "z-fatal-0", Container: "app"}
+	populatePodLogEntry(&bigFatal, "2026-09-29T05:00:00Z FATAL gpu crash "+strings.Repeat("data ", 820)+"\n", "")
+	gotFatalVsWarns, _ := capMultiPodLogBundles(append(nineWarns, bigFatal))
+	if !strings.Contains(strings.Join(gotFatalVsWarns[0][9].Logs.Lines, "\n"), "FATAL gpu crash") {
+		t.Fatalf("WARN streams evicted 4 KiB FATAL line: %#v", gotFatalVsWarns[0][9].Logs.Lines)
+	}
+
+	// A 17 KiB initiating FATAL followed by a short secondary FATAL must still
+	// keep the initiating crashLineIdx ahead of a competing 16 KiB WARN stream.
+	twoFatals := podLogEntry{Pod: "a-fatal-0", Container: "app"}
+	populatePodLogEntry(&twoFatals, "FATAL initiating root "+strings.Repeat("data ", 3400)+"\nFATAL secondary cleanup\n", "")
+	bigWarn := podLogEntry{Pod: "b-warn-0", Container: "app"}
+	populatePodLogEntry(&bigWarn, "WARN large warning "+strings.Repeat("warn ", 3200)+"\n", "")
+	gotTwoFatals, _ := capMultiPodLogBundles([]podLogEntry{twoFatals, bigWarn})
+	if !strings.Contains(strings.Join(gotTwoFatals[0][0].Logs.Lines, "\n"), "FATAL initiating root") {
+		t.Fatalf("secondary FATAL + competing WARN evicted initiating 17 KiB FATAL: %#v", gotTwoFatals[0][0].Logs.Lines)
+	}
+}

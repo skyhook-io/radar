@@ -27,7 +27,7 @@ export const VISIBLE_LOG_EVIDENCE_LINES = 12;
  * excerpt is a slice of Radar's record.
  */
 export type StoryExcerpt =
-  | { kind: "lines"; head: string[]; rest: string[] }
+  | { kind: "lines"; head: string[]; rest: string[]; tail?: string[] }
   | { kind: "rows"; entries: ReturnType<typeof namedInventoryRows> }
   | { kind: "ranking"; rows: InvestigationRankingRow[] }
   | { kind: "posture"; findings: InvestigationPostureFinding[] }
@@ -39,6 +39,37 @@ export interface StoryExcerptItem {
   subject?: DiagnosisEvidenceSubject;
 }
 
+const isOmittedLogSentinel = (line: string): boolean =>
+  line.startsWith("... (") && line.endsWith(" lines omitted) ...");
+
+/**
+ * Selects the last two real log lines while preserving any intervening or
+ * trailing omission markers so non-adjacent or truncated lines never look
+ * contiguous in story cards or copied receipts.
+ */
+export function selectLogPreviewLines(source: readonly string[]): {
+  head: string[];
+  rest: string[];
+} {
+  const nonSentinelIdx: number[] = [];
+  for (let i = 0; i < source.length; i++) {
+    if (!isOmittedLogSentinel(source[i])) nonSentinelIdx.push(i);
+  }
+  const headIdx =
+    nonSentinelIdx.length > 0
+      ? nonSentinelIdx.slice(-2)
+      : source.map((_, i) => i).slice(-2);
+  if (headIdx.length === 0) return { head: [], rest: [] };
+  let end = headIdx[headIdx.length - 1] + 1;
+  while (end < source.length && isOmittedLogSentinel(source[end])) {
+    end++;
+  }
+  return {
+    head: source.slice(headIdx[0], end),
+    rest: source.slice(0, headIdx[0]),
+  };
+}
+
 export function storyExcerpt(
   observation: InvestigationEvidenceObservation,
   items: readonly StoryExcerptItem[],
@@ -47,11 +78,25 @@ export function storyExcerpt(
   const data = observation.data;
   // The lines are the card: a compact log card keeps them.
   if (data.type === "logs") {
-    const lines = (data.logs?.lines ?? [])
+    const matched = (data.logs?.lines ?? [])
       .slice(-VISIBLE_LOG_EVIDENCE_LINES)
       .map((line) => stripAnsi(line));
-    if (lines.length === 0) return undefined;
-    return { kind: "lines", head: lines.slice(-2), rest: lines.slice(0, -2) };
+    // Producer-bounded tail (<=21 lines, <=8 KiB) may carry a split panic
+    // stack (head frames + omission marker + end lines); preserve it whole
+    // behind the card's fold rather than cutting off the panicking frame.
+    const tail = (data.logs?.tail ?? []).map((line) => stripAnsi(line));
+    if (matched.length > 0) {
+      const { head, rest } = selectLogPreviewLines(matched);
+      return {
+        kind: "lines",
+        head,
+        rest,
+        ...(tail.length > 0 ? { tail } : {}),
+      };
+    }
+    if (tail.length === 0) return undefined;
+    const { head, rest } = selectLogPreviewLines(tail);
+    return { kind: "lines", head, rest };
   }
   // So is the chart: a compact card drops the agent's note, not Radar's
   // record. Compact folds the chart, but the agent marks cards compact for

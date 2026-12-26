@@ -7,6 +7,7 @@ import type { ChaosExperimentState, HPADiagnosisView } from "@skyhook-io/k8s-ui"
 
 export interface DiagnosisFilteredLogs {
   lines: string[] | null;
+  tail?: string[];
   totalLines: number;
   matchedLines: number;
   fallback: boolean;

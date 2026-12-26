@@ -1827,6 +1827,7 @@ function HookDiagnosticEvidence({ diagnostic }: { diagnostic: HookDiagnostic }) 
 
 function HookLogEvidenceBlock({ log }: { log: HookLogEvidence }) {
   const visibleLines = (log.lines || []).slice(0, 8)
+  const visibleTail = log.tail || []
 
   return (
     <div className="rounded bg-theme-well/40 px-2 py-2">
@@ -1840,11 +1841,25 @@ function HookLogEvidenceBlock({ log }: { log: HookLogEvidence }) {
         <div className="text-theme-text-tertiary">{log.error}</div>
       ) : (
         <>
-          <pre className="max-h-44 overflow-auto whitespace-pre-wrap rounded bg-theme-well px-2 py-1 font-mono text-[11px] leading-5 text-theme-text-secondary">
-            {visibleLines.join('\n')}
-          </pre>
-          {log.lines && log.lines.length > visibleLines.length && (
-            <div className="mt-1 text-theme-text-tertiary">+{log.lines.length - visibleLines.length} more lines in API response</div>
+          {visibleLines.length > 0 && (
+            <>
+              <pre className="max-h-44 overflow-auto whitespace-pre-wrap rounded bg-theme-well px-2 py-1 font-mono text-[11px] leading-5 text-theme-text-secondary">
+                {visibleLines.join('\n')}
+              </pre>
+              {log.lines && log.lines.length > visibleLines.length && (
+                <div className="mt-1 text-theme-text-tertiary">+{log.lines.length - visibleLines.length} more lines in API response</div>
+              )}
+            </>
+          )}
+          {visibleTail.length > 0 && (
+            <div className={visibleLines.length > 0 ? 'mt-1.5' : ''}>
+              <div className="mb-0.5 text-[11px] text-theme-text-tertiary">
+                Trailing lines
+              </div>
+              <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded bg-theme-well px-2 py-1 font-mono text-[11px] leading-5 text-theme-text-secondary">
+                {visibleTail.join('\n')}
+              </pre>
+            </div>
           )}
         </>
       )}

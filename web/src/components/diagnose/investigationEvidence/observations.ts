@@ -986,10 +986,11 @@ export function addLogs(
   namespace?: string,
 ): void {
   const lines = (value.logs?.lines ?? []).map((line) => stripAnsi(line));
+  const tail = (value.logs?.tail ?? []).map((line) => stripAnsi(line));
   const containerLabel = value.container ?? "container unknown";
   const normalizedWarnings = warnings.map((warning) => stripAnsi(warning));
   const normalizedError = value.error ? stripAnsi(value.error) : undefined;
-  if (lines.length === 0) {
+  if (lines.length === 0 && tail.length === 0) {
     builder.limit(
       source,
       `${value.pod} / ${containerLabel}`,
@@ -1025,15 +1026,21 @@ export function addLogs(
     title: `${previous ? "Previous" : "Current"} logs · ${value.pod} / ${containerLabel}`,
     summary:
       lines.length > 0
-        ? `${lines.length} selected line${lines.length === 1 ? "" : "s"}`
-        : "No log lines available",
+        ? tail.length > 0
+          ? `${lines.length} selected line${lines.length === 1 ? "" : "s"} · ${tail.length} trailing`
+          : `${lines.length} selected line${lines.length === 1 ? "" : "s"}`
+        : tail.length > 0
+          ? `${tail.length} trailing line${tail.length === 1 ? "" : "s"}`
+          : "No log lines available",
     data: {
       type: "logs",
       pod: value.pod,
       container: value.container,
       namespace,
       previous,
-      logs: value.logs ? { ...value.logs, lines } : undefined,
+      logs: value.logs
+        ? { ...value.logs, lines, ...(tail.length > 0 ? { tail } : {}) }
+        : undefined,
       warnings: normalizedWarnings,
       error: normalizedError,
     },

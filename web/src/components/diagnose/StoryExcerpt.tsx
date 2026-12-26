@@ -51,12 +51,28 @@ export function StoryExcerpt({
         <div data-story-log-lines className={padding}>
           <TerminalBlock
             footer={
-              excerpt.rest.length > 0 ? (
+              excerpt.rest.length > 0 || (excerpt.tail?.length ?? 0) > 0 ? (
                 <Collapse open={open && canExpand}>
-                  <TerminalBlockLabel divider>Earlier lines</TerminalBlockLabel>
-                  <pre className="overflow-x-auto whitespace-pre-wrap break-words px-3 pb-2.5 font-mono text-xs leading-relaxed text-[var(--terminal-text)]">
-                    {excerpt.rest.join("\n")}
-                  </pre>
+                  {excerpt.rest.length > 0 ? (
+                    <>
+                      <TerminalBlockLabel divider>
+                        Earlier lines
+                      </TerminalBlockLabel>
+                      <pre className="overflow-x-auto whitespace-pre-wrap break-words px-3 pb-2.5 font-mono text-xs leading-relaxed text-[var(--terminal-text)]">
+                        {excerpt.rest.join("\n")}
+                      </pre>
+                    </>
+                  ) : null}
+                  {excerpt.tail && excerpt.tail.length > 0 ? (
+                    <>
+                      <TerminalBlockLabel divider>
+                        Trailing log lines
+                      </TerminalBlockLabel>
+                      <pre className="overflow-x-auto whitespace-pre-wrap break-words px-3 pb-2.5 font-mono text-xs leading-relaxed text-[var(--terminal-text)]">
+                        {excerpt.tail.join("\n")}
+                      </pre>
+                    </>
+                  ) : null}
                 </Collapse>
               ) : null
             }

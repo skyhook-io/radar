@@ -30,6 +30,11 @@ export function LogsBody({
     .slice(-VISIBLE_LOG_EVIDENCE_LINES)
     .map((line) => stripAnsi(line));
   const omittedLines = lines.length - visibleLines.length;
+  const tail = data.logs?.tail ?? [];
+  // Producer already bounds tail (<=21 lines, <=8 KiB) and may keep head+end
+  // stack frames around an omission marker; render the full bounded tail so
+  // expanded views never drop the panicking goroutine/frame.
+  const visibleTail = tail.map((line) => stripAnsi(line));
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -61,16 +66,25 @@ export function LogsBody({
             Showing the last {visibleLines.length} of {lines.length} lines.
           </p>
         ) : null
-      ) : visibleLines.length > 0 ? (
-        <TerminalBlock
-          label={
-            omittedLines > 0
-              ? `Selected log excerpt · last ${visibleLines.length} of ${lines.length} lines`
-              : "Selected log excerpt"
-          }
-        >
-          {visibleLines.join("\n")}
-        </TerminalBlock>
+      ) : visibleLines.length > 0 || visibleTail.length > 0 ? (
+        <>
+          {visibleLines.length > 0 ? (
+            <TerminalBlock
+              label={
+                omittedLines > 0
+                  ? `Selected log excerpt · last ${visibleLines.length} of ${lines.length} lines`
+                  : "Selected log excerpt"
+              }
+            >
+              {visibleLines.join("\n")}
+            </TerminalBlock>
+          ) : null}
+          {visibleTail.length > 0 ? (
+            <TerminalBlock label="Trailing log lines">
+              {visibleTail.join("\n")}
+            </TerminalBlock>
+          ) : null}
+        </>
       ) : (
         <p className="text-xs italic text-theme-text-tertiary">
           No lines were captured from this stream.

@@ -46,6 +46,7 @@ import {
   canInvestigateFurther,
 } from "./investigationState";
 import type { AssessmentExplanation } from "./parts";
+import { selectLogPreviewLines } from "./investigationEvidence/excerpt";
 import { investigationRunningLabel } from "./toolCallLabel";
 import { AGENT_ROLE_LABELS } from "./AgentCase";
 import {
@@ -1902,7 +1903,11 @@ export function InvestigationView({
         const observation = item.observation!;
         const lines =
           observation.data.type === "logs"
-            ? (observation.data.logs?.lines ?? []).slice(-2)
+            ? selectLogPreviewLines(
+                (observation.data.logs?.lines?.length ?? 0) > 0
+                  ? (observation.data.logs?.lines ?? [])
+                  : (observation.data.logs?.tail ?? []),
+              ).head
             : observation.summary
               ? [observation.summary]
               : [];

@@ -454,9 +454,10 @@ export function unescapeJsonStrings(text: string): string {
   return result + text.slice(copied)
 }
 
-// logfmt detection and parsing
+// logfmt detection and parsing — shared with log-level.ts so severity detection
+// and structured logfmt rendering tokenize the exact same pairs.
 
-const LOGFMT_PAIR_RE = /(?:^|\s)([a-zA-Z_][\w.]*)=((?:"(?:[^"\\]|\\.)*")|(?:[^\s]*))/g
+export const LOGFMT_PAIR_RE = /(?:^|\s)([a-zA-Z_][\w.-]*)=((?:"(?:[^"\\]|\\.)*")|(?:'(?:[^'\\]|\\.)*')|(?:[^\s]*))/g
 
 /**
  * Detect if a log line is in logfmt format (key=value pairs).
@@ -487,6 +488,8 @@ export function parseLogfmt(content: string): Record<string, string> | null {
     let val = match[2]
     if (val.startsWith('"') && val.endsWith('"')) {
       val = val.slice(1, -1).replace(/\\"/g, '"').replace(/\\n/g, '\n').replace(/\\t/g, '\t')
+    } else if (val.startsWith('\'') && val.endsWith('\'')) {
+      val = val.slice(1, -1).replace(/\\'/g, '\'').replace(/\\n/g, '\n').replace(/\\t/g, '\t')
     }
     result[key] = val
     count++

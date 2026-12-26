@@ -197,14 +197,12 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_pod_logs",
 		Description: "Use only after narrowing to a specific Pod/container. Returns " +
-			"diagnostically relevant log lines (errors, panics, stack traces, warnings) " +
-			"or falls back to recent tail lines. When grep is set, it replaces diagnostic " +
-			"filtering and returns only regex matches, like `kubectl logs | grep PATTERN`. " +
-			"Use it when you know an error string, request path, " +
-			"service name, or trace id. For broad incidents, first use issues, " +
-			"get_cluster_overview, search, list_resources, or get_neighborhood to avoid reading " +
-			"logs from many unrelated pods. If the target is a config value, feature flag, " +
-			"CRD field, env ref, or YAML/spec content, use search rather than logs.",
+			"matched log lines (errors, panics, stack traces, warnings) plus trailing " +
+			"`tail`, or recent tail fallback. When grep is set, returns only regex matches " +
+			"(`kubectl logs | grep PATTERN`) for a known error, path, service, or trace id. " +
+			"For broad incidents, first use issues, get_cluster_overview, search, " +
+			"list_resources, or get_neighborhood to avoid reading unrelated pods. " +
+			"For config values, feature flags, CRD fields, env refs, or YAML/spec, use search instead.",
 		Annotations: readOnly,
 	}, logToolCall("get_pod_logs", handleGetPodLogs))
 
@@ -220,7 +218,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		"`crashCause` is evidence, not a root-cause verdict. `logLineSelection` ranks " +
 		"`" + crashLineFatalPattern + "`, `" + crashLineHeaderOnly + "`, `" +
 		crashLineLastMatchedLine + "`, then `" + crashLineLogTail + "`. Inspect source logs for low-confidence " +
-		"selections; `traceback_header_only` means the informative line was not captured. " +
+		"selections; `traceback_header_only` means no informative line was captured, and `" +
+		crashLineLastMatchedLine + "` may be a delegation wrapper when no fatal line matched. " +
 		"`auditSummary.highestSeverity` uses critical|high|medium|low (built-ins high|medium), posture-remediation priority " +
 		"on a separate scale from live `issueSummary` critical|warning. `application_configuration_change: true` marks " +
 		"an application configuration edit; it is a ranking hint, not proof of cause, and unflagged changes may still matter. Application, Kustomization and Flux HelmRelease return " +
@@ -594,14 +593,12 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_workload_logs",
-		Description: "Get aggregated logs from all pods of a workload (Deployment, StatefulSet, " +
-			"DaemonSet, Argo Rollout, Job, or Argo Workflow). Logs are collected from all matching pods concurrently, then " +
-			"server-side filtered to errors, warnings, panics, and stack traces using " +
-			"deterministic regex patterns and deduplicated. When grep is set, it replaces " +
-			"diagnostic filtering and returns only regex matches, like `kubectl logs --timestamps | grep PATTERN`. " +
-			"More useful than get_pod_logs when you need logs across all replicas of a workload. " +
-			"If the target is a config value, feature flag, CRD field, env ref, or YAML/spec " +
-			"content, use search rather than logs.",
+		Description: "Get aggregated logs across all pods of a workload (Deployment, StatefulSet, " +
+			"DaemonSet, Argo Rollout, Job, or Argo Workflow), collected concurrently and " +
+			"filtered to deduplicated errors, warnings, panics, and stack traces plus trailing " +
+			"`tail` lines. When grep is set, returns only regex matches (`kubectl logs --timestamps | grep PATTERN`). " +
+			"Prefer over get_pod_logs across all replicas. " +
+			"For config values, feature flags, CRD fields, env refs, or YAML/spec, use search instead.",
 		Annotations: readOnly,
 	}, logToolCall("get_workload_logs", handleGetWorkloadLogs))
 

@@ -442,7 +442,7 @@ func TestFilterLogsByPattern_TruncatesMatches(t *testing.T) {
 	}
 }
 
-func TestFilterLogsByPattern_DeduplicatesAfterTruncation(t *testing.T) {
+func TestFilterLogsByPattern_DeduplicatesBeforeTruncation(t *testing.T) {
 	lines := make([]string, 60)
 	for i := range lines {
 		lines[i] = "selected duplicate"
@@ -453,9 +453,7 @@ func TestFilterLogsByPattern_DeduplicatesAfterTruncation(t *testing.T) {
 		t.Fatalf("FilterLogsByPattern returned error: %v", err)
 	}
 	want := []string{
-		"selected duplicate (repeated x30)",
-		"... (10 lines omitted) ...",
-		"selected duplicate (repeated x20)",
+		"selected duplicate (repeated x60)",
 	}
 	if result.MatchedLines != 60 || !reflect.DeepEqual(result.Lines, want) {
 		t.Fatalf("Unexpected result: %#v", result)
@@ -591,5 +589,48 @@ func TestFilterLogsByPattern_InvalidRegex(t *testing.T) {
 	_, err := FilterLogsByPattern("INFO ok", "[")
 	if err == nil {
 		t.Fatal("Expected invalid regex error")
+	}
+}
+
+func TestAnalyzeLogs_PinsMiddleFatalRedactsSecretsAndPreservesTail(t *testing.T) {
+	secret := "sk-abc123def456ghi789jkl012mno345pqr678stu901"
+	var b strings.Builder
+	for i := 0; i < 35; i++ {
+		fmt.Fprintf(&b, "2026-07-22T10:00:%02dZ ERROR frame %d\n", i, i)
+	}
+	fmt.Fprintf(&b, "2026-07-22T10:00:36Z ERROR RuntimeError: auth failed with key %s\n", secret)
+	for i := 0; i < 25; i++ {
+		fmt.Fprintf(&b, "2026-07-22T10:01:%02dZ ERROR tail %d\n", i, i)
+	}
+	b.WriteString("2026-07-22T10:01:30Z INFO process exiting with status 1\n")
+
+	raw := b.String()
+	analysis := AnalyzeLogs(raw)
+	plain := FilterLogs(raw)
+	if !reflect.DeepEqual(analysis.Filtered, plain) {
+		t.Fatalf("AnalyzeLogs FilteredLogs diverged from FilterLogs:\ngot:  %#v\nwant: %#v", analysis.Filtered, plain)
+	}
+	if analysis.CrashLineKind != CrashLineFatalPattern {
+		t.Fatalf("CrashLineKind = %q, want %q", analysis.CrashLineKind, CrashLineFatalPattern)
+	}
+	if analysis.CrashLineIdx < 0 || analysis.CrashLineIdx >= len(analysis.Filtered.Lines) {
+		t.Fatalf("CrashLineIdx = %d out of bounds (len=%d)", analysis.CrashLineIdx, len(analysis.Filtered.Lines))
+	}
+	pinned := analysis.Filtered.Lines[analysis.CrashLineIdx]
+	if !strings.Contains(pinned, "RuntimeError: auth failed") || strings.Contains(pinned, secret) || !strings.Contains(pinned, "[REDACTED]") {
+		t.Fatalf("pinned fatal line must be retained in Filtered.Lines and redacted, got %q", pinned)
+	}
+	if len(analysis.Filtered.Lines) > maxRenderedLines {
+		t.Fatalf("rendered %d lines, cap is %d", len(analysis.Filtered.Lines), maxRenderedLines)
+	}
+	if len(analysis.Filtered.Tail) != 1 || !strings.Contains(analysis.Filtered.Tail[0], "process exiting with status 1") {
+		t.Fatalf("expected trailing unmatched line in Tail, got %#v", analysis.Filtered.Tail)
+	}
+
+	if fb := AnalyzeLogs("INFO healthy\nINFO ready"); !fb.Filtered.Fallback || fb.CrashLineKind != CrashLineLogTail || len(fb.Filtered.Tail) != 0 {
+		t.Fatalf("fallback logs unexpected: %#v", fb)
+	}
+	if empty := AnalyzeLogs(""); empty.Filtered.TotalLines != 0 || empty.CrashLineIdx != -1 {
+		t.Fatalf("empty logs unexpected: %#v", empty)
 	}
 }
