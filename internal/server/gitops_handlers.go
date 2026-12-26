@@ -199,6 +199,12 @@ func (s *Server) resolveGitOpsTree(r *http.Request, req *gitopsRequest, set conn
 	resolver.canReadClusterScoped = s.issueClusterScopedAccess(r)
 	resolver.canReadSubject = s.issueSubjectAccess(r)
 	resolver.canReadEvidence = s.issueEvidenceAccess(r)
+	resolver.canReadAppProject = func(ns string) bool {
+		if auth.UserFromContext(r.Context()) == nil {
+			return true
+		}
+		return s.canRead(r, "argoproj.io", "appprojects", ns, "get")
+	}
 	memoKey := fmt.Sprintf("%d/%s", req.Cache.Generation(), gitopsIssuesMemoKey(auth.UserFromContext(r.Context()), req.AllowedNamespaces))
 	resolver.composed = func() ([]issues.Issue, []issues.Issue) {
 		return s.gitopsIssuesMemo.load(memoKey, resolver.composeIssues)
@@ -473,6 +479,9 @@ func (s *Server) handleGitOpsInsights(w http.ResponseWriter, r *http.Request) {
 	}
 	insight := gitopsinsights.Build(root, tree, resolver)
 	insight.Warnings = appendWarnings(insight.Warnings, tree.Warnings...)
+	if resolver.appProjectDenied {
+		insight.Warnings = appendWarnings(insight.Warnings, "AppProject sync windows are hidden by RBAC.")
+	}
 	insight = s.filterGitOpsInsightForUser(r, req, insight, tree)
 	if insight.Summary.Tool == "argocd" {
 		manager := set.ArgoCD
@@ -997,6 +1006,8 @@ type insightsResolver struct {
 	canReadClusterScoped func(kind, group string) bool
 	canReadSubject       func(issues.Ref) bool
 	canReadEvidence      func(issues.EvidenceRead) bool
+	canReadAppProject    func(namespace string) bool
+	appProjectDenied     bool
 
 	// The cluster-wide issue set is composed at most once per insights request
 	// (lazily, only if a degraded managed resource asks for it) and reused
@@ -1295,6 +1306,38 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 		})
 	}
 	return out
+}
+
+// GetAppProject implements gitopsinsights.AppProjectResolver. It enforces
+// namespace allowlist and explicit `get appprojects.argoproj.io` RBAC before
+// consulting the dynamic cache (avoiding any discovery-race bypass), tracks
+// denials so the handler can surface an RBAC warning, and returns nil on any
+// denial or miss.
+func (r *insightsResolver) GetAppProject(namespace, name string) *unstructured.Unstructured {
+	if r == nil || r.cache == nil || namespace == "" || name == "" {
+		return nil
+	}
+	if !r.namespaceAllowed(namespace) {
+		r.appProjectDenied = true
+		return nil
+	}
+	if r.canReadAppProject != nil {
+		if !r.canReadAppProject(namespace) {
+			r.appProjectDenied = true
+			return nil
+		}
+	} else if r.canAccess != nil && !r.canAccess("argoproj.io", "AppProject", namespace, name) {
+		r.appProjectDenied = true
+		return nil
+	}
+	obj, err := r.cache.GetDynamicWithGroup(r.ctx, "appprojects", namespace, name, "argoproj.io")
+	if err != nil {
+		if !apierrors.IsNotFound(err) && !errors.Is(err, k8score.ErrResourceNotFound) && !errors.Is(err, k8s.ErrUnknownDynamicKind) {
+			log.Printf("[gitops] insights GetAppProject %s/%s failed: %v", sanitizeForLog(namespace), sanitizeForLog(name), err)
+		}
+		return nil
+	}
+	return obj
 }
 
 // composeIssues runs the cluster-wide issues engine for this request's

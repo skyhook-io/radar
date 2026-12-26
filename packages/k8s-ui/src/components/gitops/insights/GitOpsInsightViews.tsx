@@ -4,8 +4,9 @@ import { IssueGuidance } from '../../issues/IssueGuidance'
 import { PaneLoader } from '../../ui/PaneLoader'
 import { clsx } from 'clsx'
 import { Fragment, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import type { GitOpsChange, GitOpsDrift, GitOpsHistoryItem, GitOpsInsight, GitOpsInsightSummary, GitOpsInsightRef, GitOpsIssue, GitOpsPlanItem, GitOpsRemediation, GitOpsResourceTree, GitOpsTreeNode } from '../../../types'
+import type { GitOpsChange, GitOpsDrift, GitOpsHistoryItem, GitOpsInsight, GitOpsInsightSummary, GitOpsInsightRef, GitOpsIssue, GitOpsPlanItem, GitOpsRemediation, GitOpsResourceTree, GitOpsSyncWindowSummary, GitOpsTreeNode } from '../../../types'
 import { HealthStatusBadge, SyncStatusBadge } from '../GitOpsStatusBadge'
+import { formatSyncWindowNextChange } from '../useSyncWindowRefresh'
 import { radarHealthNote } from '../health-provenance'
 import { SEVERITY_BADGE, SEVERITY_TEXT } from '../../../utils/badge-colors'
 import { formatRelativeAgeTime } from '../../../utils/format'
@@ -420,12 +421,14 @@ function MetaFact({ label, value, mono = false, tooltip }: { label: string; valu
 // stopped reconciling once deletion started.
 export function GitOpsIssuesBand({
   issues,
+  syncWindow,
   onSelectIssue,
   onRemediate,
   remediationPending,
   terminating,
 }: {
   issues?: GitOpsIssue[] | null
+  syncWindow?: GitOpsSyncWindowSummary | null
   onSelectIssue?: (issue: GitOpsIssue) => void
   onRemediate?: (remediation: GitOpsRemediation) => void
   remediationPending?: boolean
@@ -442,11 +445,11 @@ export function GitOpsIssuesBand({
     <div className="border-b border-theme-border">
       {lifecycle && <GitOpsLifecycleBanner issue={lifecycle} />}
       {showHistoricalCollapsed ? (
-        <GitOpsHistoricalIssuesDisclosure operationFailure={operationFailure} others={others} onSelectIssue={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />
+        <GitOpsHistoricalIssuesDisclosure operationFailure={operationFailure} others={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />
       ) : (
         <>
           {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
-          {others.length > 0 && <GitOpsCompactIssueStack issues={others} onSelectIssue={onSelectIssue} />}
+          {others.length > 0 && <GitOpsCompactIssueStack issues={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} />}
         </>
       )}
     </div>
@@ -484,12 +487,14 @@ function GitOpsLifecycleBanner({ issue }: { issue: GitOpsIssue }) {
 function GitOpsHistoricalIssuesDisclosure({
   operationFailure,
   others,
+  syncWindow,
   onSelectIssue,
   onRemediate,
   remediationPending,
 }: {
   operationFailure?: GitOpsIssue
   others: GitOpsIssue[]
+  syncWindow?: GitOpsSyncWindowSummary | null
   onSelectIssue?: (issue: GitOpsIssue) => void
   onRemediate?: (remediation: GitOpsRemediation) => void
   remediationPending?: boolean
@@ -518,7 +523,7 @@ function GitOpsHistoricalIssuesDisclosure({
       <Collapse open={expanded}>
         <div className="border-t border-theme-border">
           {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
-          {others.length > 0 && <GitOpsCompactIssueStack issues={others} onSelectIssue={onSelectIssue} />}
+          {others.length > 0 && <GitOpsCompactIssueStack issues={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} />}
         </div>
       </Collapse>
     </div>
@@ -685,13 +690,14 @@ function refText(ref: GitOpsInsightRef | undefined): string {
   return `${ref.kind} ${ref.name}`
 }
 
-function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssue[]; onSelectIssue?: (issue: GitOpsIssue) => void }) {
+function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues: GitOpsIssue[]; syncWindow?: GitOpsSyncWindowSummary | null; onSelectIssue?: (issue: GitOpsIssue) => void }) {
   const [expanded, setExpanded] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const detailsDisclosure = useDisclosure(detailsOpen)
   if (issues.length === 0) return null
   const headline = issues[0]!
   const wrapHeadline = headline.reason === 'RolledBack' || headline.reason === 'RollbackRevisionMismatch' || headline.reason === 'SyncWindowBlocked' || headline.reason === 'AutoSyncBlockedEmpty'
+  const syncWindowLocal = formatSyncWindowNextChange(syncWindow?.nextChange)
   const remaining = issues.length - 1
   const tone = severityTone(headline.severity)
   const headlineRef = headline.refs?.[0]
@@ -730,6 +736,14 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
             >
               {headline.message}
             </span>
+            {headline.reason === 'SyncWindowBlocked' && syncWindowLocal && (
+              <Tooltip content={syncWindowLocal.tooltip} delay={250} wrapperClassName="shrink-0">
+                <span className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base/60 px-1.5 py-0.5 text-[10px] font-medium text-theme-text-secondary">
+                  <Clock3 className="h-2.5 w-2.5 shrink-0" />
+                  {syncWindowLocal.short}
+                </span>
+              </Tooltip>
+            )}
             {/* Inline count when there are more issues behind the headline.
                 Lightweight text — pairs with the chevron as a single disclosure
                 unit instead of a separator-bordered count button. */}
@@ -1441,6 +1455,11 @@ function explainChangeStatus(
     if (parentFailed) return 'Sync failed for this resource — see the operation error above for the cause.'
     if (inFlight) return 'Live state differs from Git. A sync is in progress — wait for it to finish.'
     if (context?.rolledBack) return 'Live state differs from Git after a rollback. Sync applies the desired state and can undo the rollback.'
+    if (isAuto && summary.syncWindow?.autoBlocked) {
+      return summary.syncWindow.manualBlocked
+        ? 'Live state differs from Git. Syncs are paused by an AppProject sync window.'
+        : 'Live state differs from Git. Auto-sync is paused by an AppProject sync window (manual sync is allowed).'
+    }
     if (isAuto) return 'Live state differs from Git. Auto-sync should reconcile this within a few minutes; click Sync to force it.'
     return 'Live state differs from Git. Review the desired changes and sync policy before deciding whether to sync.'
   }

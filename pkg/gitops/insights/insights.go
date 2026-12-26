@@ -103,6 +103,32 @@ type Summary struct {
 	// ResourceHealthAPIRetrying: the host couldn't reach the controller's API
 	// server and is retrying; ask again now and then.
 	ResourceHealthAPIRetrying bool `json:"resourceHealthApiRetrying,omitempty"`
+	// SyncWindow discloses how the Application's governing AppProject
+	// spec.syncWindows govern it right now. Only populated when the AppProject
+	// was readable, evaluated (including active full-deny alongside an
+	// indeterminate sibling or an invalid matching window), and declares at
+	// least one matching window. Nil means unknown, RBAC-denied, Flux, older
+	// Radar, or no matching windows — never assume nil means "allowed".
+	SyncWindow *SyncWindowSummary `json:"syncWindow,omitempty"`
+}
+
+// SyncWindowSummary carries the proactive AppProject sync-window policy for an
+// Argo CD Application at the response instant (independent of running ops and
+// action RBAC). Within a non-nil SyncWindowSummary, omitted AutoBlocked or
+// ManualBlocked means false (allowed by policy).
+//
+// NextChange is an RFC3339Nano UTC timestamp when (AutoBlocked, ManualBlocked)
+// next transitions (auto or manual permission change), letting the UI refresh
+// across window boundaries without K8s writes. RecheckAt is set instead
+// (mutually exclusive with NextChange) when overlapping schedules exhaust the
+// bounded transition search or when an active full deny coexists with an
+// indeterminate sibling window; neither is set when unbounded/invalid.
+type SyncWindowSummary struct {
+	Project       string `json:"project,omitempty"`
+	AutoBlocked   bool   `json:"autoBlocked,omitempty"`
+	ManualBlocked bool   `json:"manualBlocked,omitempty"`
+	NextChange    string `json:"nextChange,omitempty"`
+	RecheckAt     string `json:"recheckAt,omitempty"`
 }
 
 // IgnoredDifferencesSummary is the comparison-coverage disclosure for an Argo
@@ -419,6 +445,16 @@ type Resolver interface {
 	ResourceProblems(group, kind, namespace, name string) []ResourceProblem
 }
 
+// AppProjectResolver is an optional Resolver extension for reading the Argo CD
+// AppProject governing an Application in its controller namespace
+// (status.controllerNamespace). Implementations must enforce caller-scoped
+// namespace access and explicit `get appprojects.argoproj.io` RBAC, returning
+// nil when absent, denied, or unavailable. Kept separate from Resolver so
+// external Resolver implementations remain source-compatible.
+type AppProjectResolver interface {
+	GetAppProject(namespace, name string) *unstructured.Unstructured
+}
+
 // ResourceProblem is a flat, vocabulary-neutral projection of one issue the
 // cluster-wide issues engine classified for a managed resource. The insights
 // package stays free of the issuesapi wire model — the host (which owns the
@@ -445,6 +481,10 @@ type EventSummary struct {
 // Build derives the detail-page insight for an Argo CD or Flux root. A root
 // that is neither gets only its identity: no tool, operations or history.
 func Build(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTree, resolver Resolver) Insight {
+	return buildAt(root, resourceTree, resolver, time.Now())
+}
+
+func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTree, resolver Resolver, now time.Time) Insight {
 	tool := detectTool(root)
 	if tool == "" {
 		if root == nil {
@@ -452,13 +492,34 @@ func Build(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTre
 		}
 		return Insight{Summary: Summary{Kind: root.GetKind(), Namespace: root.GetNamespace(), Name: root.GetName()}}
 	}
+	var sw gitops.SyncWindowStatus
+	if tool == gitops.ToolArgoCD {
+		sw = resolveArgoSyncWindowStatus(root, resolver, now)
+	}
 	out := Insight{
 		Summary:      buildSummary(root, tool),
-		Issues:       buildIssues(root, resourceTree, tool, resolver),
+		Issues:       buildIssuesAt(root, resourceTree, tool, resolver, sw, now),
 		Changes:      buildChanges(root, resourceTree, tool, resolver),
 		Plan:         buildPlan(root, resourceTree, tool),
 		Capabilities: buildCapabilities(root, tool),
 		Partial:      true,
+	}
+	if sw.Evaluated && sw.HasMatchingWindows {
+		nextChange := ""
+		if !sw.NextChange.IsZero() {
+			nextChange = sw.NextChange.UTC().Format(time.RFC3339Nano)
+		}
+		recheckAt := ""
+		if nextChange == "" && !sw.RecheckAt.IsZero() {
+			recheckAt = sw.RecheckAt.UTC().Format(time.RFC3339Nano)
+		}
+		out.Summary.SyncWindow = &SyncWindowSummary{
+			Project:       sw.Project,
+			AutoBlocked:   !sw.AutoAllowed,
+			ManualBlocked: !sw.ManualAllowed,
+			NextChange:    nextChange,
+			RecheckAt:     recheckAt,
+		}
 	}
 	if tool == gitops.ToolFluxCD {
 		applyFluxChain(&out.Summary, root, resourceTree)
@@ -599,6 +660,17 @@ func describeArgoAutoSync(root *unstructured.Unstructured) string {
 }
 
 func buildIssues(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTree, tool string, resolver Resolver) []Issue {
+	return buildIssuesAt(root, resourceTree, tool, resolver, gitops.SyncWindowStatus{}, time.Now().UTC())
+}
+
+func buildIssuesAt(
+	root *unstructured.Unstructured,
+	resourceTree *gitopstree.ResourceTree,
+	tool string,
+	resolver Resolver,
+	sw gitops.SyncWindowStatus,
+	now time.Time,
+) []Issue {
 	var out []Issue
 	// Argo's app-level health is its verdict on every resource it assesses.
 	// Radar's own reads (topology fill, degraded counts) must not contradict
@@ -681,33 +753,72 @@ func buildIssues(root *unstructured.Unstructured, resourceTree *gitopstree.Resou
 				suppressedNamespaces[parsed.RemediationTarget] = true
 			}
 			out = append(out, issue)
+			if proactive := argoProactiveSyncWindowIssue(root, sw, syncHazard, true, false); proactive != nil {
+				out = append(out, *proactive)
+			}
 		} else if blocked := argoSyncWindowBlockedIssue(phase, root); blocked != nil {
+			if sw.Evaluated && !sw.AutoAllowed {
+				opAutomated, _, _ := unstructured.NestedBool(root.Object, "status", "operationState", "operation", "initiatedBy", "automated")
+				var parts []string
+				if sw.InvalidWindowError != "" {
+					parts = append(parts, fmt.Sprintf("AppProject %s has an invalid matching sync window (%s).", sw.Project, sw.InvalidWindowError))
+				} else if opAutomated && !sw.NextAutoAllowed && !sw.NextAutoOpen.IsZero() {
+					ts := sw.NextAutoOpen.UTC().Format("15:04 UTC (2006-01-02)")
+					parts = append(parts, fmt.Sprintf("AppProject %s sync window next allows automated syncs at %s.", sw.Project, ts))
+				} else if !sw.NextChange.IsZero() {
+					ts := sw.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
+					switch {
+					case !sw.ManualAllowed && !sw.NextAutoAllowed && sw.NextManualAllowed:
+						parts = append(parts, fmt.Sprintf("AppProject %s sync window opens manual sync at %s (auto-sync remains blocked).", sw.Project, ts))
+					case sw.ManualAllowed && !sw.NextAutoAllowed && !sw.NextManualAllowed:
+						parts = append(parts, fmt.Sprintf("AppProject %s sync window closes manual sync at %s (auto-sync remains blocked).", sw.Project, ts))
+					default:
+						parts = append(parts, fmt.Sprintf("AppProject %s sync window next changes at %s.", sw.Project, ts))
+					}
+				}
+				if len(sw.Descriptions) > 0 {
+					parts = append(parts, "Window note: "+strings.Join(sw.Descriptions, "; "))
+				}
+				if len(parts) > 0 {
+					blocked.Cause = strings.Join(parts, " ")
+				}
+			}
 			out = append(out, *blocked)
 		} else if phase == "Running" {
 			out = append(out, Issue{Severity: SeverityInfo, Scope: ScopeOperation, Reason: "Running", Message: "A sync operation is currently running.", Action: "Wait for completion or terminate if it is stuck."})
-		} else if mismatch := DetectArgoRollbackRevisionMismatch(root); mismatch != nil {
-			out = append(out, *mismatch)
-		} else if argoEmptyRenderGuardActive(root) {
-			// The guard condition below already explains why the app stays
-			// OutOfSync; a drift row would misread it and suggest a sync that
-			// prunes everything.
-		} else if stuck := detectStuckDriftLoop(root); stuck != nil {
-			// Stuck-drift-loop detector: the user's "this is stuck forever and
-			// nothing tells me why" case. Argo reports the last sync as
-			// Succeeded but the app is still OutOfSync, auto-sync is on, and
-			// reconciledAt is recent. Something is mutating the resource
-			// after each apply (controller defaults, conversion webhook,
-			// another operator). Without this issue, the only signal is the
-			// OutOfSync badge — which the user has been staring at for hours.
-			out = append(out, *stuck)
-		} else if drift := detectManualDriftWithoutAutoSync(root, syncHazard); drift != nil {
-			out = append(out, *drift)
-		} else if drift := detectAutoDriftSelfHealOff(root, syncHazard); drift != nil {
-			// Auto-sync on but self-heal off: Argo deploys new Git revisions
-			// yet won't correct live drift, so an OutOfSync app sits drifted
-			// with nothing to reconcile it. Same "why isn't this fixing
-			// itself?" confusion as manual mode, different cause.
-			out = append(out, *drift)
+		} else {
+			windowAutoBlocked := sw.Evaluated && !sw.AutoAllowed
+			windowFullBlocked := windowAutoBlocked && !sw.ManualAllowed
+			postApplyDrift := windowAutoBlocked && detectStuckDriftLoopAt(root, now) != nil
+			if proactive := argoProactiveSyncWindowIssue(root, sw, syncHazard, false, postApplyDrift); proactive != nil {
+				out = append(out, *proactive)
+			}
+			if mismatch := DetectArgoRollbackRevisionMismatch(root); mismatch != nil {
+				out = append(out, *mismatch)
+			} else if argoEmptyRenderGuardActive(root) {
+				// The guard condition below already explains why the app stays
+				// OutOfSync; a drift row would misread it and suggest a sync that
+				// prunes everything.
+			} else if stuck := func() *Issue {
+				if windowAutoBlocked {
+					return nil
+				}
+				return detectStuckDriftLoopAt(root, now)
+			}(); stuck != nil {
+				out = append(out, *stuck)
+			} else if drift := detectManualDriftWithoutAutoSync(root, syncHazard); drift != nil {
+				if !windowFullBlocked || drift.Reason == "RolledBack" || syncHazard != "" {
+					out = append(out, *drift)
+				}
+			} else if drift := detectAutoDriftSelfHealOff(root, syncHazard); drift != nil {
+				// While a sync window blocks auto-sync, only show SelfHealDisabled
+				// if the current comparison was already applied (live cluster drift
+				// that will remain even after the window opens) or a syncHazard is
+				// active — not for an unapplied new Git revision waiting on the window.
+				if !windowAutoBlocked || gitops.ArgoAppliedCurrentComparison(root) || syncHazard != "" {
+					out = append(out, *drift)
+				}
+			}
 		}
 		// Argo Application status.conditions are how the controller signals
 		// app-level problems that aren't tied to a specific operation
@@ -1045,7 +1156,8 @@ func argoSyncWindowBlockedIssue(phase string, root *unstructured.Unstructured) *
 		return &Issue{
 			Severity: SeverityWarning,
 			Scope:    ScopeOperation,
-			Reason:   "SyncWindowBlocked",
+			Reason:   ReasonSyncWindowBlocked,
+			Source:   string(gitopstree.HealthSourceController),
 			Message:  "This operation was terminated while a sync window held it. Argo CD completes the termination when a window allows syncing. It applies nothing more; changes already applied stay.",
 			Action:   "Wait for the window to open, or change the AppProject's sync windows.",
 		}
@@ -1053,9 +1165,138 @@ func argoSyncWindowBlockedIssue(phase string, root *unstructured.Unstructured) *
 	return &Issue{
 		Severity: SeverityWarning,
 		Scope:    ScopeOperation,
-		Reason:   "SyncWindowBlocked",
+		Reason:   ReasonSyncWindowBlocked,
+		Source:   string(gitopstree.HealthSourceController),
 		Message:  "A sync window is holding this sync. Argo CD continues it when the AppProject's sync windows allow syncing.",
 		Action:   "Wait for the window, or terminate the operation to drop it. Termination also waits for a window; changes already applied stay.",
+	}
+}
+
+func resolveArgoSyncWindowStatus(root *unstructured.Unstructured, resolver Resolver, now time.Time) gitops.SyncWindowStatus {
+	if resolver == nil {
+		return gitops.SyncWindowStatus{}
+	}
+	pr, ok := resolver.(AppProjectResolver)
+	if !ok {
+		return gitops.SyncWindowStatus{}
+	}
+	projNS, projName, ok := gitops.ArgoAppProjectLocation(root)
+	if !ok {
+		return gitops.SyncWindowStatus{}
+	}
+	proj := pr.GetAppProject(projNS, projName)
+	if proj == nil {
+		return gitops.SyncWindowStatus{}
+	}
+	return gitops.EvaluateArgoSyncWindows(root, proj, now)
+}
+
+// argoProactiveSyncWindowIssue emits an advisory issue when the Application's
+// governing AppProject currently restricts syncing AND the restriction is
+// operationally relevant right now (Application is OutOfSync, an operation just
+// failed, or a matching sync window has an invalid schedule/duration). Healthy,
+// Synced Applications surface active window posture calmly via
+// Summary.SyncWindow in the header rather than cluttering the Issues band.
+//
+// Sets Source="radar" to distinguish local AppProject policy evaluation from
+// controller-observed holds (Source="controller").
+func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.SyncWindowStatus, syncHazard string, operationFailed, postApplyDrift bool) *Issue {
+	if !sw.Evaluated || sw.AutoAllowed {
+		return nil
+	}
+	if sw.InvalidWindowError != "" {
+		action := fmt.Sprintf("Fix the invalid spec.syncWindows entry on AppProject %s — Argo CD blocks all syncs for matching Applications while a sync window cannot be parsed.", sw.Project)
+		if syncHazard != "" {
+			action = syncHazard
+		}
+		return &Issue{
+			Severity: SeverityWarning,
+			Scope:    ScopeOperation,
+			Reason:   ReasonSyncWindowBlocked,
+			Source:   string(gitopstree.HealthSourceRadar),
+			Message:  fmt.Sprintf("Syncs are blocked because AppProject %q has an invalid matching sync window.", sw.Project),
+			Cause:    sw.InvalidWindowError,
+			Action:   action,
+			Hazard:   syncHazard,
+		}
+	}
+	autoEnabled := gitops.ArgoAutoSyncEnabled(root)
+	if sw.ManualAllowed && !autoEnabled {
+		return nil
+	}
+	syncStatus, _, _ := unstructured.NestedString(root.Object, "status", "sync", "status")
+	// Healthy Synced apps with no failed op show window posture calmly in the
+	// header chip from Summary.SyncWindow instead of an Issues-band banner.
+	if syncStatus != "OutOfSync" && !operationFailed {
+		return nil
+	}
+	severity := SeverityWarning
+	if syncStatus != "OutOfSync" {
+		severity = SeverityInfo
+	}
+	nextTimestamp := ""
+	if !sw.NextChange.IsZero() {
+		nextTimestamp = sw.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
+	}
+	var causeParts []string
+	if postApplyDrift {
+		causeParts = append(causeParts, "Live state differs from the last successful apply while automatic reconciliation appears paused by the sync window.")
+	}
+	if len(sw.Descriptions) > 0 {
+		causeParts = append(causeParts, "Window note: "+strings.Join(sw.Descriptions, "; "))
+	}
+	cause := strings.Join(causeParts, " ")
+	if !sw.ManualAllowed {
+		msg := fmt.Sprintf("Syncs are blocked by AppProject %q sync window.", sw.Project)
+		if nextTimestamp != "" {
+			switch {
+			case sw.NextAutoAllowed:
+				msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window until %s.", sw.Project, nextTimestamp)
+			case sw.NextManualAllowed:
+				msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window (manual sync opens at %s).", sw.Project, nextTimestamp)
+			default:
+				msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window (window changes at %s).", sw.Project, nextTimestamp)
+			}
+		}
+		action := fmt.Sprintf("Wait for the window to allow syncing, or adjust spec.syncWindows on AppProject %s. A sync requested through Radar will queue until Argo CD allows it.", sw.Project)
+		if syncHazard != "" {
+			action = syncHazard
+		}
+		return &Issue{
+			Severity: severity,
+			Scope:    ScopeOperation,
+			Reason:   ReasonSyncWindowBlocked,
+			Source:   string(gitopstree.HealthSourceRadar),
+			Message:  msg,
+			Cause:    cause,
+			Action:   action,
+			Hazard:   syncHazard,
+		}
+	}
+	msg := fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window; manual sync is allowed.", sw.Project)
+	if nextTimestamp != "" {
+		switch {
+		case sw.NextAutoAllowed:
+			msg = fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window until %s; manual sync is allowed.", sw.Project, nextTimestamp)
+		case !sw.NextManualAllowed:
+			msg = fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window; manual sync is allowed until %s.", sw.Project, nextTimestamp)
+		default:
+			msg = fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window (window changes at %s); manual sync is allowed.", sw.Project, nextTimestamp)
+		}
+	}
+	action := "Wait for the window to allow auto-sync, or trigger a manual sync if an immediate rollout is needed."
+	if syncHazard != "" {
+		action = syncHazard
+	}
+	return &Issue{
+		Severity: severity,
+		Scope:    ScopeOperation,
+		Reason:   ReasonSyncWindowBlocked,
+		Source:   string(gitopstree.HealthSourceRadar),
+		Message:  msg,
+		Cause:    cause,
+		Action:   action,
+		Hazard:   syncHazard,
 	}
 }
 
@@ -2290,6 +2531,10 @@ func DetectArgoRollbackRevisionMismatch(root *unstructured.Unstructured) *Issue 
 //
 // Returns nil when conditions don't match — callers append only on hit.
 func detectStuckDriftLoop(root *unstructured.Unstructured) *Issue {
+	return detectStuckDriftLoopAt(root, time.Now().UTC())
+}
+
+func detectStuckDriftLoopAt(root *unstructured.Unstructured, now time.Time) *Issue {
 	sync, _, _ := unstructured.NestedString(root.Object, "status", "sync", "status")
 	if sync != "OutOfSync" {
 		return nil
@@ -2318,7 +2563,7 @@ func detectStuckDriftLoop(root *unstructured.Unstructured) *Issue {
 	// resource (think CRDs that take many seconds per reconcile) to settle,
 	// short enough that "haven't reconciled in an hour" doesn't trigger the
 	// stuck banner — that case is a different problem (controller down).
-	if time.Since(t) > 30*time.Minute {
+	if now.Sub(t) > 30*time.Minute {
 		return nil
 	}
 	return &Issue{

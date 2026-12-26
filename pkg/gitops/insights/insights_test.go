@@ -3182,3 +3182,336 @@ func TestBuildHistoryArgoCompareOnlyAdjacentSyncsFromSameSource(t *testing.T) {
 		}
 	}
 }
+
+type fakeAppProjectResolver struct {
+	fakeResolver
+	projects map[string]*unstructured.Unstructured
+}
+
+func (f *fakeAppProjectResolver) GetAppProject(namespace, name string) *unstructured.Unstructured {
+	return f.projects[namespace+"/"+name]
+}
+
+func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
+	now := time.Date(2026, 6, 1, 11, 30, 0, 0, time.UTC)
+	mkApp := func(syncStatus, opPhase string, autoSync bool) *unstructured.Unstructured {
+		spec := map[string]any{
+			"project":     "prod",
+			"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "prod"},
+		}
+		if autoSync {
+			spec["syncPolicy"] = map[string]any{"automated": map[string]any{"prune": true, "selfHeal": true}}
+		}
+		status := map[string]any{
+			"controllerNamespace": "argocd",
+			"sync":                map[string]any{"status": syncStatus},
+		}
+		if opPhase != "" {
+			status["operationState"] = map[string]any{"phase": opPhase}
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "Application",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "billing"},
+			"spec":       spec,
+			"status":     status,
+		}}
+	}
+	mkProj := func(manualSync bool) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+			"spec": map[string]any{"syncWindows": []any{map[string]any{
+				"kind": "deny", "schedule": "0 9 * * 1-5", "duration": "8h",
+				"applications": []any{"billing"}, "manualSync": manualSync,
+				"description": "Business hours freeze",
+			}}},
+		}}
+	}
+
+	t.Run("full deny on OutOfSync app emits warning with radar source and Summary.SyncWindow", func(t *testing.T) {
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)}}
+		got := buildAt(mkApp("OutOfSync", "", true), nil, r, now)
+		if got.Summary.SyncWindow == nil || !got.Summary.SyncWindow.AutoBlocked || !got.Summary.SyncWindow.ManualBlocked || got.Summary.SyncWindow.NextChange != "2026-06-01T17:00:00Z" {
+			t.Fatalf("unexpected Summary.SyncWindow: %+v", got.Summary.SyncWindow)
+		}
+		if len(got.Issues) != 1 || got.Issues[0].Reason != ReasonSyncWindowBlocked || got.Issues[0].Severity != SeverityWarning || got.Issues[0].Source != "radar" {
+			t.Fatalf("unexpected issues: %+v", got.Issues)
+		}
+		if !strings.Contains(got.Issues[0].Message, "17:00 UTC") || !strings.Contains(got.Issues[0].Cause, "Business hours freeze") {
+			t.Fatalf("unexpected issue text: %+v", got.Issues[0])
+		}
+	})
+
+	t.Run("full deny on healthy Synced app populates Summary.SyncWindow without Issues-band banner", func(t *testing.T) {
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)}}
+		got := buildAt(mkApp("Synced", "", true), nil, r, now)
+		if got.Summary.SyncWindow == nil || !got.Summary.SyncWindow.AutoBlocked || !got.Summary.SyncWindow.ManualBlocked {
+			t.Fatalf("expected active Summary.SyncWindow for calm header chip, got %+v", got.Summary.SyncWindow)
+		}
+		if len(got.Issues) != 0 {
+			t.Fatalf("healthy Synced app in normal deny window should not emit Issues-band banner, got %+v", got.Issues)
+		}
+	})
+
+	t.Run("malformed matching AppProject syncWindow emits warning even on Synced app", func(t *testing.T) {
+		badProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+			"spec": map[string]any{"syncWindows": []any{map[string]any{
+				"kind": "deny", "schedule": "not a cron", "duration": "8h",
+				"applications": []any{"billing"},
+			}}},
+		}}
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": badProj}}
+		got := buildAt(mkApp("Synced", "", true), nil, r, now)
+		if len(got.Issues) != 1 || got.Issues[0].Reason != ReasonSyncWindowBlocked || got.Issues[0].Severity != SeverityWarning || !strings.Contains(got.Issues[0].Message, "invalid matching sync window") {
+			t.Fatalf("expected warning SyncWindowBlocked for malformed project window, got %+v", got.Issues)
+		}
+	})
+
+	t.Run("reactive automated waiting operation uses NextAutoOpen and controller source", func(t *testing.T) {
+		overlapProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+			"spec": map[string]any{"syncWindows": []any{
+				map[string]any{"kind": "deny", "schedule": "0 10 * * *", "duration": "2h", "applications": []any{"billing"}, "manualSync": false},
+				map[string]any{"kind": "deny", "schedule": "0 10 * * *", "duration": "7h", "applications": []any{"billing"}, "manualSync": true},
+			}},
+		}}
+		app := mkApp("OutOfSync", "Running", true)
+		_ = unstructured.SetNestedMap(app.Object, map[string]any{
+			"phase":   "Running",
+			"message": "Operation blocked by sync window",
+			"operation": map[string]any{
+				"initiatedBy": map[string]any{"automated": true},
+			},
+		}, "status", "operationState")
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": overlapProj}}
+		got := buildAt(app, nil, r, now)
+		var found *Issue
+		for i := range got.Issues {
+			if got.Issues[i].Reason == ReasonSyncWindowBlocked {
+				found = &got.Issues[i]
+			}
+		}
+		if found == nil || found.Source != "controller" {
+			t.Fatalf("expected reactive controller SyncWindowBlocked issue, got %+v", got.Issues)
+		}
+		// Manual opens at 12:00 UTC, but auto-sync doesn't open until 17:00 UTC.
+		if !strings.Contains(found.Cause, "17:00 UTC") {
+			t.Fatalf("automated reactive wait should cite NextAutoOpen (17:00 UTC), not manual-only 12:00 UTC: %+v", found)
+		}
+	})
+
+	t.Run("post-apply drift suppressed by sync window preserves drift fact in Cause", func(t *testing.T) {
+		src := map[string]any{"repoURL": "https://example.test/repo", "path": "app", "targetRevision": "main"}
+		app := mkApp("OutOfSync", "", true)
+		_ = unstructured.SetNestedMap(app.Object, src, "spec", "source")
+		_ = unstructured.SetNestedMap(app.Object, map[string]any{"status": "OutOfSync", "revision": "rev-1", "comparedTo": map[string]any{"source": src}}, "status", "sync")
+		_ = unstructured.SetNestedMap(app.Object, map[string]any{
+			"phase":      "Succeeded",
+			"syncResult": map[string]any{"revision": "rev-1", "source": src},
+		}, "status", "operationState")
+		_ = unstructured.SetNestedField(app.Object, now.Add(-2*time.Minute).Format(time.RFC3339), "status", "reconciledAt")
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)}}
+		got := buildAt(app, nil, r, now)
+		if len(got.Issues) != 1 || got.Issues[0].Reason != ReasonSyncWindowBlocked {
+			t.Fatalf("expected only SyncWindowBlocked (suppressing StuckDriftLoop), got %+v", got.Issues)
+		}
+		if !strings.Contains(got.Issues[0].Cause, "Live state differs from the last successful apply") {
+			t.Fatalf("expected post-apply drift context preserved in Cause, got %q", got.Issues[0].Cause)
+		}
+	})
+
+	t.Run("failed operation during full deny emits proactive SyncWindowBlocked alongside failure", func(t *testing.T) {
+		app := mkApp("OutOfSync", "Failed", true)
+		_ = unstructured.SetNestedField(app.Object, "one or more objects failed to apply", "status", "operationState", "message")
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)}}
+		got := buildAt(app, nil, r, now)
+		found := false
+		for _, iss := range got.Issues {
+			if iss.Reason == ReasonSyncWindowBlocked && iss.Source == "radar" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected proactive SyncWindowBlocked alongside failed operation, got %+v", got.Issues)
+		}
+	})
+
+	t.Run("manualSync=true deny on manual app emits nothing (window has no effect)", func(t *testing.T) {
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(true)}}
+		got := buildAt(mkApp("OutOfSync", "", false), nil, r, now)
+		for _, iss := range got.Issues {
+			if iss.Reason == ReasonSyncWindowBlocked {
+				t.Fatalf("unexpected SyncWindowBlocked on manual app when manualSync=true: %+v", iss)
+			}
+		}
+	})
+
+	t.Run("manualSync=true deny on auto-sync app explains auto-sync blocked, manual allowed", func(t *testing.T) {
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(true)}}
+		got := buildAt(mkApp("OutOfSync", "", true), nil, r, now)
+		if len(got.Issues) != 1 || got.Issues[0].Reason != ReasonSyncWindowBlocked || !strings.Contains(got.Issues[0].Message, "manual sync is allowed") {
+			t.Fatalf("unexpected issues: %+v", got.Issues)
+		}
+	})
+
+	t.Run("suppressed while non-blocked Running operation is in flight (syncOverrun/manual override)", func(t *testing.T) {
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)}}
+		got := buildAt(mkApp("OutOfSync", "Running", true), nil, r, now)
+		for _, iss := range got.Issues {
+			if iss.Reason == ReasonSyncWindowBlocked {
+				t.Fatalf("must not contradict an in-flight Running operation: %+v", iss)
+			}
+		}
+	})
+
+	t.Run("outside deny window populates NextChange for allowed-to-blocked transition without issue", func(t *testing.T) {
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)}}
+		before := time.Date(2026, 6, 1, 8, 30, 0, 0, time.UTC)
+		got := buildAt(mkApp("Synced", "", true), nil, r, before)
+		if got.Summary.SyncWindow == nil || got.Summary.SyncWindow.AutoBlocked || got.Summary.SyncWindow.NextChange != "2026-06-01T09:00:00Z" {
+			t.Fatalf("expected NextChange for upcoming deny start: %+v", got.Summary.SyncWindow)
+		}
+		if len(got.Issues) != 0 {
+			t.Fatalf("expected no issues outside window, got %+v", got.Issues)
+		}
+	})
+
+	t.Run("missing controllerNamespace does not guess AppProject in app namespace", func(t *testing.T) {
+		app := mkApp("OutOfSync", "", true)
+		unstructured.RemoveNestedField(app.Object, "status", "controllerNamespace")
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)}}
+		got := buildAt(app, nil, r, now)
+		if got.Summary.SyncWindow != nil {
+			t.Fatalf("expected nil SyncWindow when controllerNamespace missing: %+v", got.Summary.SyncWindow)
+		}
+		for _, iss := range got.Issues {
+			if iss.Reason == ReasonSyncWindowBlocked {
+				t.Fatalf("must not emit SyncWindowBlocked without controllerNamespace: %+v", iss)
+			}
+		}
+	})
+
+	t.Run("syncHazard overrides manual-sync advice and preserves SelfHealDisabled", func(t *testing.T) {
+		app := mkApp("OutOfSync", "", true)
+		_ = unstructured.SetNestedMap(app.Object, map[string]any{"prune": true, "selfHeal": false}, "spec", "syncPolicy", "automated")
+		_ = unstructured.SetNestedSlice(app.Object, []any{
+			map[string]any{"type": "SharedResourceWarning", "message": "ConfigMap/shared is part of applications argocd/billing and argocd/other"},
+		}, "status", "conditions")
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(true)}}
+		got := buildAt(app, nil, r, now)
+		var winIssue, selfHealIssue *Issue
+		for i := range got.Issues {
+			switch got.Issues[i].Reason {
+			case ReasonSyncWindowBlocked:
+				winIssue = &got.Issues[i]
+			case "SelfHealDisabled":
+				selfHealIssue = &got.Issues[i]
+			}
+		}
+		if winIssue == nil || winIssue.Hazard == "" || strings.Contains(winIssue.Action, "trigger a manual sync") {
+			t.Fatalf("proactive window issue must carry hazard and not suggest manual sync: %+v", winIssue)
+		}
+		if selfHealIssue == nil || selfHealIssue.Hazard == "" {
+			t.Fatalf("SelfHealDisabled must remain visible alongside sync window: %+v", got.Issues)
+		}
+	})
+
+	t.Run("blocked new Git revision with selfHeal=false suppresses SelfHealDisabled while live drift keeps it", func(t *testing.T) {
+		src := map[string]any{"repoURL": "https://example.test/repo", "path": "app", "targetRevision": "main"}
+		mkSelfHealApp := func(appliedRev string) *unstructured.Unstructured {
+			app := mkApp("OutOfSync", "", true)
+			_ = unstructured.SetNestedMap(app.Object, src, "spec", "source")
+			_ = unstructured.SetNestedMap(app.Object, map[string]any{"prune": true, "selfHeal": false}, "spec", "syncPolicy", "automated")
+			_ = unstructured.SetNestedMap(app.Object, map[string]any{"status": "OutOfSync", "revision": "rev-new", "comparedTo": map[string]any{"source": src}}, "status", "sync")
+			_ = unstructured.SetNestedMap(app.Object, map[string]any{
+				"phase":      "Succeeded",
+				"syncResult": map[string]any{"revision": appliedRev, "source": src},
+			}, "status", "operationState")
+			return app
+		}
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)}}
+
+		// New Git revision (rev-old applied, rev-new desired) blocked by deny window:
+		// Argo will deploy rev-new when the window opens, so do not emit SelfHealDisabled.
+		pendingRollout := buildAt(mkSelfHealApp("rev-old"), nil, r, now)
+		for _, iss := range pendingRollout.Issues {
+			if iss.Reason == "SelfHealDisabled" {
+				t.Fatalf("pending new Git revision behind deny window must not emit SelfHealDisabled: %+v", pendingRollout.Issues)
+			}
+		}
+
+		// Live drift (rev-new already applied, still OutOfSync with selfHeal=false):
+		// drift will persist even after the window opens, so keep SelfHealDisabled.
+		liveDrift := buildAt(mkSelfHealApp("rev-new"), nil, r, now)
+		foundSelfHeal := false
+		for _, iss := range liveDrift.Issues {
+			if iss.Reason == "SelfHealDisabled" {
+				foundSelfHeal = true
+			}
+		}
+		if !foundSelfHeal {
+			t.Fatalf("live drift with selfHeal=false should keep SelfHealDisabled alongside sync window: %+v", liveDrift.Issues)
+		}
+	})
+
+	t.Run("manual-only unlock transition labels boundary accurately", func(t *testing.T) {
+		overlapProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+			"spec": map[string]any{"syncWindows": []any{
+				map[string]any{"kind": "deny", "schedule": "0 10 * * *", "duration": "2h", "applications": []any{"billing"}, "manualSync": false},
+				map[string]any{"kind": "deny", "schedule": "0 10 * * *", "duration": "7h", "applications": []any{"billing"}, "manualSync": true},
+			}},
+		}}
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": overlapProj}}
+		got := buildAt(mkApp("OutOfSync", "", true), nil, r, now)
+		if len(got.Issues) != 1 || !strings.Contains(got.Issues[0].Message, "manual sync opens at 12:00 UTC") {
+			t.Fatalf("expected manual-only unlock wording, got %+v", got.Issues)
+		}
+	})
+
+	t.Run("stricter window closing manual sync does not claim auto-sync resumes", func(t *testing.T) {
+		stricterProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+			"spec": map[string]any{"syncWindows": []any{
+				map[string]any{"kind": "deny", "schedule": "0 10 * * *", "duration": "7h", "applications": []any{"billing"}, "manualSync": true},
+				map[string]any{"kind": "deny", "schedule": "0 12 * * *", "duration": "2h", "applications": []any{"billing"}, "manualSync": false},
+			}},
+		}}
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": stricterProj}}
+		got := buildAt(mkApp("OutOfSync", "", true), nil, r, now)
+		if len(got.Issues) != 1 || !strings.Contains(got.Issues[0].Message, "manual sync is allowed until 12:00 UTC") {
+			t.Fatalf("expected stricter-at-noon wording without claiming auto-sync resumes, got %+v", got.Issues)
+		}
+	})
+
+	t.Run("exhausted overlap populates Summary.SyncWindow.RecheckAt without unverified until time", func(t *testing.T) {
+		busyProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+			"spec": map[string]any{"syncWindows": []any{
+				map[string]any{"kind": "deny", "schedule": "0 0 1 6 *", "duration": "24h", "applications": []any{"billing"}},
+				map[string]any{"kind": "deny", "schedule": "* * * * *", "duration": "30s", "applications": []any{"billing"}},
+			}},
+		}}
+		r := &fakeAppProjectResolver{projects: map[string]*unstructured.Unstructured{"argocd/prod": busyProj}}
+		got := buildAt(mkApp("OutOfSync", "", true), nil, r, now)
+		if got.Summary.SyncWindow == nil || got.Summary.SyncWindow.NextChange != "" || got.Summary.SyncWindow.RecheckAt == "" {
+			t.Fatalf("expected empty NextChange and populated RecheckAt, got %+v", got.Summary.SyncWindow)
+		}
+		if len(got.Issues) != 1 || strings.Contains(got.Issues[0].Message, "until") {
+			t.Fatalf("must not advertise an unverified reopening time: %+v", got.Issues)
+		}
+	})
+}

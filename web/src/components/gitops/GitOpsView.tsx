@@ -44,6 +44,7 @@ import {
   parseArgoRollbackID,
   radarUpgradeNoteText,
   toggleSet,
+  useSyncWindowRefresh,
   type APIResource,
   type ArgoActionHandlers,
   type FluxActionHandlers,
@@ -563,6 +564,11 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const fluxResume = useFluxResume()
 
   const appKey = JSON.stringify([getApiBase(), connection.context, kind, effectiveGroup, namespace, name])
+  useSyncWindowRefresh({
+    appKey,
+    syncWindow: insightsQ.data?.summary?.syncWindow,
+    refetch: insightsQ.refetch,
+  })
   const [syncDialog, setSyncDialog] = useState<{ appKey: string; target: ArgoSyncDialogTarget } | null>(null)
   if (syncDialog && syncDialog.appKey !== appKey) setSyncDialog(null)
   const syncDialogTarget = syncDialog?.appKey === appKey ? syncDialog.target : null
@@ -1049,6 +1055,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             validationRawError={validationStale ? undefined : argoResourceValidation.error?.rawDetail}
             syncError={argoSync.error?.message}
             syncRawError={argoSync.error?.rawDetail}
+            syncWindow={insightsQ.data?.summary?.syncWindow}
             onCancel={closeArgoSyncDialog}
             onValidationReset={() => argoResourceValidation.reset()}
             onValidate={syncDialogTarget?.scope === 'resource' ? (opts) => {

@@ -14,8 +14,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	fakediscovery "k8s.io/client-go/discovery/fake"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -574,5 +576,46 @@ func TestWriteGitOpsPartialSourceErrorPreservesStatusAndNote(t *testing.T) {
 				t.Fatalf("summary lost the denied source: %v", body)
 			}
 		})
+	}
+}
+
+func TestInsightsResolverGetAppProjectRespectsRBAC(t *testing.T) {
+	appProjGVR := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "appprojects"}
+	proj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "AppProject",
+		"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+		"spec":       map[string]any{"description": "secret-project-windows"},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{appProjGVR: "AppProjectList"}, proj)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: "argoproj.io", Version: "v1alpha1", Kind: "AppProject", Name: "appprojects", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	liveCache := k8s.GetResourceCache()
+
+	deniedResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canReadAppProject: func(string) bool { return false },
+	}
+	if got := deniedResolver.GetAppProject("argocd", "prod"); got != nil || !deniedResolver.appProjectDenied {
+		t.Fatalf("expected nil and appProjectDenied=true when canReadAppProject denies access, got %+v (denied=%v)", got, deniedResolver.appProjectDenied)
+	}
+
+	allowedResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canReadAppProject: func(string) bool { return true },
+	}
+	if got := allowedResolver.GetAppProject("argocd", "prod"); got == nil || got.GetName() != "prod" {
+		t.Fatalf("expected AppProject prod when canReadAppProject allows, got %+v", got)
 	}
 }

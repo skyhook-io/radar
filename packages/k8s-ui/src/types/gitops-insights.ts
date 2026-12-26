@@ -115,6 +115,34 @@ export interface GitOpsInsightSummary {
   // The host couldn't reach the controller's API server and is retrying;
   // ask again now and then.
   resourceHealthApiRetrying?: boolean
+  // Proactive AppProject sync-window policy evaluated at the response instant
+  // for an Argo CD Application. Absent (`undefined`) when the governing
+  // AppProject was unreadable, unknown/indeterminate, declared no matching
+  // windows, or the cluster Radar predates sync-window evaluation — never
+  // interpret absence as "syncs are allowed".
+  syncWindow?: GitOpsSyncWindowSummary
+}
+
+export interface GitOpsSyncWindowSummary {
+  // Name of the governing AppProject in status.controllerNamespace.
+  project?: string
+  // True when matching sync windows currently block automated syncs. Omitted
+  // (`false`) within a present summary means auto-sync is allowed by policy
+  // (independently of whether auto-sync is enabled on the Application).
+  autoBlocked?: boolean
+  // True when matching sync windows currently block manual syncs. Omitted
+  // (`false`) within a present summary means manual sync is allowed by policy
+  // (RBAC, lifecycle, and action permissions are evaluated separately).
+  manualBlocked?: boolean
+  // RFC3339Nano UTC timestamp of the next verified window state transition
+  // (auto or manual permission change) so the UI can refresh across boundaries.
+  // Mutually exclusive with `recheckAt`; absent when unbounded or unverified.
+  nextChange?: string
+  // RFC3339Nano UTC wake-up hint set instead of `nextChange` when overlapping
+  // schedules exhausted the bounded transition search or when an active full
+  // deny coexists with an indeterminate sibling window. Does not promise a
+  // verified permission change.
+  recheckAt?: string
 }
 
 export interface GitOpsIgnoredDifferences {

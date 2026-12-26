@@ -1478,3 +1478,84 @@ func TestApplyArgoOperationDiagnosis_CreateNamespaceAlreadySet(t *testing.T) {
 		}
 	})
 }
+
+func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T) {
+	now := time.Date(2026, 6, 1, 11, 30, 0, 0, time.UTC) // Monday 11:30 UTC
+	src := map[string]any{"repoURL": "https://example.test/repo", "path": "app", "targetRevision": "main"}
+	mkApp := func(syncStatus string, postApplyDrift bool) *unstructured.Unstructured {
+		status := map[string]any{
+			"controllerNamespace": "argocd",
+			"health":              map[string]any{"status": "Healthy"},
+			"sync":                map[string]any{"status": syncStatus, "revision": "rev-1", "comparedTo": map[string]any{"source": src}},
+			"reconciledAt":        now.Add(-2 * time.Minute).Format(time.RFC3339),
+		}
+		if postApplyDrift {
+			status["operationState"] = map[string]any{
+				"phase":      "Succeeded",
+				"syncResult": map[string]any{"revision": "rev-1", "source": src},
+			}
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "Application",
+			"metadata":   map[string]any{"name": "billing", "namespace": "argocd", "uid": "uid-billing"},
+			"spec": map[string]any{
+				"project":     "prod",
+				"source":      src,
+				"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "prod"},
+				"syncPolicy":  map[string]any{"automated": map[string]any{"prune": true, "selfHeal": true}},
+			},
+			"status": status,
+		}}
+	}
+	denyProj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "AppProject",
+		"metadata":   map[string]any{"name": "prod", "namespace": "argocd"},
+		"spec": map[string]any{"syncWindows": []any{map[string]any{
+			"kind": "deny", "schedule": "0 9 * * 1-5", "duration": "8h",
+			"applications": []any{"billing"}, "manualSync": false,
+			"description": "Business hours freeze",
+		}}},
+	}}
+	projects := map[string]*unstructured.Unstructured{"argocd/prod": denyProj}
+
+	t.Run("OutOfSync with sustained post-apply drift marks StuckDriftLoop ExpectedWhenVerified and emits SyncWindowBlocked", func(t *testing.T) {
+		tr := newArgoDriftTracker()
+		tr.observe(types.UID("uid-billing"), true, now.Add(-10*time.Minute))
+		got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, projects, tr, now)
+		if len(got) != 2 {
+			t.Fatalf("expected baseline ExpectedWhenVerified StuckDriftLoop + SyncWindowBlocked, got %+v", got)
+		}
+		stuck, ok1 := findDetectionReason(got, "StuckDriftLoop")
+		win, ok2 := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok1 || !ok2 {
+			t.Fatalf("missing expected rows: %+v", got)
+		}
+		if !stuck.ExpectedWhenVerified || stuck.Degraded == nil || len(stuck.RequiredReads) != 1 || stuck.RequiredReads[0].Resource != "appprojects" || !stuck.RequiredReads[0].Exact {
+			t.Fatalf("StuckDriftLoop must degrade cleanly when caller lacks AppProject RBAC: %+v", stuck)
+		}
+		if win.Severity != "warning" || win.Degraded != nil || len(win.RequiredReads) != 1 || !strings.Contains(win.Message, "17:00 UTC") || !strings.Contains(win.Cause, "drifted again") {
+			t.Fatalf("unexpected SyncWindowBlocked detection: %+v", win)
+		}
+	})
+
+	t.Run("healthy Synced app in normal deny window emits no cluster issue", func(t *testing.T) {
+		got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("Synced", false)}, projects, nil, now)
+		if len(got) != 0 {
+			t.Fatalf("healthy Synced app in normal deny window must not emit cluster issues, got %+v", got)
+		}
+	})
+
+	t.Run("malformed matching AppProject syncWindow emits SyncWindowBlocked warning even on Synced app", func(t *testing.T) {
+		badProj := denyProj.DeepCopy()
+		_ = unstructured.SetNestedSlice(badProj.Object, []any{map[string]any{
+			"kind": "deny", "schedule": "bad-cron", "duration": "8h", "applications": []any{"billing"},
+		}}, "spec", "syncWindows")
+		got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("Synced", false)}, map[string]*unstructured.Unstructured{"argocd/prod": badProj}, nil, now)
+		win, ok := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok || win.Severity != "warning" || !strings.Contains(win.Message, "invalid sync window") {
+			t.Fatalf("expected SyncWindowBlocked warning for invalid schedule, got %+v", got)
+		}
+	})
+}

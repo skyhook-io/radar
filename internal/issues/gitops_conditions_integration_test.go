@@ -234,3 +234,87 @@ func TestGitOpsFailedOperationAndIndependentConditionThroughIssues(t *testing.T)
 		}
 	}
 }
+
+func TestGitOpsProactiveSyncWindowThroughIssuesRBACAndGrouping(t *testing.T) {
+	defer k8s.ResetTestDynamicState()
+	now := time.Now().UTC()
+	appGVR := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
+	projGVR := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "appprojects"}
+	src := map[string]any{"repoURL": "https://example.test/repo", "path": "app", "targetRevision": "main"}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Application",
+		"metadata":   map[string]any{"name": "billing", "namespace": "argocd", "uid": "uid-win"},
+		"spec": map[string]any{
+			"project":     "prod",
+			"source":      src,
+			"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "prod"},
+			"syncPolicy":  map[string]any{"automated": map[string]any{"prune": true, "selfHeal": true}},
+		},
+		"status": map[string]any{
+			"controllerNamespace": "argocd",
+			"health":              map[string]any{"status": "Healthy"},
+			"sync":                map[string]any{"status": "OutOfSync", "revision": "rev-1", "comparedTo": map[string]any{"source": src}},
+			"reconciledAt":        now.Add(-1 * time.Minute).Format(time.RFC3339),
+		},
+	}}
+	// Always-active deny window (every hour for 2h).
+	proj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "AppProject",
+		"metadata":   map[string]any{"name": "prod", "namespace": "argocd"},
+		"spec": map[string]any{"syncWindows": []any{map[string]any{
+			"kind": "deny", "schedule": "0 * * * *", "duration": "2h",
+			"applications": []any{"billing"}, "manualSync": false,
+			"description": "Secret change freeze",
+		}}},
+	}}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		appGVR:  "ApplicationList",
+		projGVR: "AppProjectList",
+	}, app, proj)
+	if err := k8s.InitTestDynamicResourceCache(client, []k8s.APIResource{
+		{Group: appGVR.Group, Version: appGVR.Version, Name: appGVR.Resource, Kind: "Application", Namespaced: true, Verbs: []string{"list", "watch"}},
+		{Group: projGVR.Group, Version: projGVR.Version, Name: projGVR.Resource, Kind: "AppProject", Namespaced: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cache := k8s.GetDynamicResourceCache()
+	for _, gvr := range []schema.GroupVersionResource{appGVR, projGVR} {
+		if err := cache.EnsureWatching(gvr); err != nil {
+			t.Fatal(err)
+		}
+		if !cache.WaitForSync(gvr, 5*time.Second) {
+			t.Fatalf("informer %s did not sync", gvr)
+		}
+	}
+	provider := &CacheProvider{dynamic: cache, discovery: k8s.GetResourceDiscovery()}
+	p := &fakeProvider{gitopsProblems: provider.DetectGitOpsProblems([]string{"argocd"})}
+
+	for _, grouped := range []bool{false, true} {
+		// Caller WITH AppProject get access sees ONLY SyncWindowBlocked (warning), NOT OutOfSync.
+		allowed := Compose(p, Filters{
+			Limit:           NoLimit,
+			Grouped:         grouped,
+			CanReadEvidence: func(EvidenceRead) bool { return true },
+		})
+		if len(allowed) != 1 || allowed[0].Reason != insights.ReasonSyncWindowBlocked || allowed[0].Severity != SeverityWarning {
+			t.Fatalf("grouped=%v authorized caller: want single warning SyncWindowBlocked, got %+v", grouped, allowed)
+		}
+
+		// Caller WITHOUT AppProject get access sees ONLY baseline OutOfSync, zero leak of window note.
+		denied := Compose(p, Filters{
+			Limit:   NoLimit,
+			Grouped: grouped,
+			CanReadEvidence: func(read EvidenceRead) bool {
+				return read.Resource != "appprojects"
+			},
+		})
+		if len(denied) != 1 || denied[0].Reason != "OutOfSync" {
+			t.Fatalf("grouped=%v restricted caller: want baseline OutOfSync, got %+v", grouped, denied)
+		}
+		if strings.Contains(denied[0].Message+denied[0].Cause+denied[0].Action, "Secret change freeze") {
+			t.Fatalf("grouped=%v restricted caller leaked hidden AppProject description: %+v", grouped, denied[0])
+		}
+	}
+}
