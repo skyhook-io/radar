@@ -1022,6 +1022,25 @@ GitOps `diagnose` root reads apply the same readiness checks. Codes are defined
 in `pkg/readreason`, and the coverage types in `pkg/resourceapi`; REST resource
 reads and search use the same codes.
 
+### Sveltos delivery
+
+For ClusterProfiles and Profiles, `list_resources` keeps the profile status and
+counts current matches by delivery result in `clusterResults`. An empty object
+means no recorded matches. `context=none` skips delivery details on both tools.
+
+`get_resource` returns `resourceContext.sveltos` with the page state and up to
+25 rows, problems first. Profile `counts` cover all current matches.
+`rowsOmitted` counts extra rows, including former matches.
+
+On a SveltosCluster, `counts` cover readable ClusterSummaries. Radar excludes
+former matches from counts when it can verify them against the owning profile.
+An empty `counts` means no results to count in scope. If Radar couldn’t read
+the summaries, it returns `unavailable: true` and omits `counts`.
+
+**Delivered** means Sveltos recorded delivery. Check workload health separately.
+For more failure details, call `get_resource` with the `kind`, `group`,
+`namespace` and `name` from the row’s `clusterSummary`.
+
 ### Words first
 
 An agent reading these results has not been trained on Radar's vocabulary, and

@@ -18,11 +18,11 @@ type Results struct {
 }
 
 type Result struct {
-	Target       resourceid.Ref `json:"target"`
-	Summary      string         `json:"summary,omitempty"`
-	State        string         `json:"state"`
-	Reason       string         `json:"reason,omitempty"`
-	OutsideMatch bool           `json:"outsideMatch,omitempty"`
+	Target         resourceid.Ref  `json:"target"`
+	ClusterSummary *resourceid.Ref `json:"clusterSummary,omitempty"`
+	State          string          `json:"state"`
+	Reason         string          `json:"reason,omitempty"`
+	OutsideMatch   bool            `json:"outsideMatch,omitempty"`
 }
 
 var clusterGroups = map[string]string{"SveltosCluster": ClusterGroup, "Cluster": "cluster.x-k8s.io"}
@@ -112,7 +112,8 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			continue
 		}
 		target := resourceid.NewRef(clusterGroups[kind], kind, ns, name)
-		row := Result{Summary: u.GetName()}
+		summary := resourceid.NewRef(ConfigGroup, "ClusterSummary", ns, u.GetName())
+		row := Result{ClusterSummary: &summary}
 		profile, cluster := page, clusters[target]
 		if owner := profileOwner(u); owner.UID != "" {
 			ownerNS := ns
@@ -180,9 +181,15 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 	for _, row := range pending {
 		out.Rows = append(out.Rows, row)
 	}
+	summaryName := func(row Result) string {
+		if row.ClusterSummary == nil {
+			return ""
+		}
+		return row.ClusterSummary.Name
+	}
 	slices.SortFunc(out.Rows, func(a, b Result) int {
 		return cmp.Or(cmp.Compare(deliveryOrder[a.State], deliveryOrder[b.State]), cmp.Compare(a.Target.Namespace, b.Target.Namespace),
-			cmp.Compare(a.Target.Name, b.Target.Name), cmp.Compare(a.Target.Kind, b.Target.Kind), cmp.Compare(a.Summary, b.Summary))
+			cmp.Compare(a.Target.Name, b.Target.Name), cmp.Compare(a.Target.Kind, b.Target.Kind), cmp.Compare(summaryName(a), summaryName(b)))
 	})
 	return out
 }
@@ -218,14 +225,21 @@ func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[st
 	}
 	out := make(map[types.UID]ProfileRollup, len(pages))
 	for _, page := range pages {
-		entry := ProfileRollup{State: DescribeObject(page).State, Counts: map[string]int{}}
-		for _, row := range ResultsFor(page, byOwner[page.GetUID()], loaded, nil, clusters).Rows {
-			if !row.OutsideMatch {
-				entry.Worst = cmp.Or(entry.Worst, row.State)
-				entry.Counts[row.State]++
-			}
-		}
+		entry := ProfileRollup{State: DescribeObject(page).State}
+		entry.Counts, entry.Worst = ResultsFor(page, byOwner[page.GetUID()], loaded, nil, clusters).Rollup()
 		out[page.GetUID()] = entry
 	}
 	return out
+}
+
+func (r *Results) Rollup() (map[string]int, string) {
+	counts := map[string]int{}
+	var worst string
+	for _, row := range r.Rows {
+		if !row.OutsideMatch {
+			worst = cmp.Or(worst, row.State)
+			counts[row.State]++
+		}
+	}
+	return counts, worst
 }

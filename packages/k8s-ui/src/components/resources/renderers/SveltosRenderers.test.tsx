@@ -21,9 +21,10 @@ function render(kind: string, data: any, sveltos?: SveltosResourceFacts, expande
 describe('Sveltos resource details', () => {
   it('puts failed delivery in the header and keeps reconciliation visible', () => {
     const data = { metadata, kind: 'Profile', apiVersion: config + '/v1beta1', status: { matchingClusters: [{ name: 'east' }] } }
-    const delivered = { target: { namespace: 'fleet', kind: 'SveltosCluster', name: 'east' }, state: 'Delivered', summary: 'ok' }
-    const failure = { ...delivered, target: { ...delivered.target, name: 'west' }, state: 'Failed', reason: 'Missing chart', summary: 'bad' }
-    const facts = { state: 'Active', results: { rows: [failure, delivered, { ...delivered, target: { ...delivered.target, name: 'old' }, summary: 'gone', outsideMatch: true }] } }
+    const summary = { group: config, kind: 'ClusterSummary', namespace: 'fleet' }
+    const delivered = { target: { namespace: 'fleet', kind: 'SveltosCluster', name: 'east' }, state: 'Delivered', clusterSummary: { ...summary, name: 'ok' } }
+    const failure = { ...delivered, target: { ...delivered.target, name: 'west' }, state: 'Failed', reason: 'Missing chart', clusterSummary: { ...summary, name: 'bad' } }
+    const facts = { state: 'Active', results: { rows: [failure, delivered, { ...delivered, target: { ...delivered.target, name: 'old' }, clusterSummary: { ...summary, name: 'gone' }, outsideMatch: true }] } }
     expect(getResourceStatus('profiles', data, facts)?.text).toBe('Failed')
     expect(getResourceStatus('profiles', data, { ...facts, state: 'Paused' })?.text).toBe('Paused')
     for (const expanded of [true, false]) {

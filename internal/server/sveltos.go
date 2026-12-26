@@ -18,26 +18,40 @@ import (
 
 func (s *Server) sveltosResults(r *http.Request, page *unstructured.Unstructured) *sveltos.Results {
 	data := s.readSveltos(r, []*unstructured.Unstructured{page})
+	return data.Results(page)
+}
+
+func (data SveltosRead) Results(page *unstructured.Unstructured) *sveltos.Results {
 	return sveltos.ResultsFor(page, data.summaries, data.loaded, data.profiles, data.clusters)
 }
 
-type sveltosRead struct {
+func (data SveltosRead) Rollups(pages []*unstructured.Unstructured) map[types.UID]sveltos.ProfileRollup {
+	return sveltos.ProfileRollups(pages, data.summaries, data.loaded, data.clusters)
+}
+
+type SveltosRead struct {
 	summaries []*unstructured.Unstructured
 	loaded    map[string]bool
 	profiles  map[types.UID]*unstructured.Unstructured
 	clusters  map[resourceid.Ref]*unstructured.Unstructured
 }
 
-func (s *Server) readSveltos(r *http.Request, pages []*unstructured.Unstructured) sveltosRead {
+func (s *Server) readSveltos(r *http.Request, pages []*unstructured.Unstructured) SveltosRead {
 	conn := k8s.BoundOrCurrent(r.Context())
 	base := readCache(conn)
+	scope, code := s.requestNamespaceSelection(r, base, nil)
+	return ReadSveltos(conn, base, pages, scope, code, func() bool {
+		return s.preflightResourceGetFrom(r, base, "clusterprofiles", "", "", sveltos.ConfigGroup) == nil
+	})
+}
+
+// ReadSveltos uses the caller's resource GET namespace ceiling, independent of list filters.
+func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstructured.Unstructured, scope readscope.Selection, code readreason.Code, canGetClusterProfiles func() bool) SveltosRead {
 	profiles := map[types.UID]*unstructured.Unstructured{}
 	clusters := map[resourceid.Ref]*unstructured.Unstructured{}
 	loaded := map[string]bool{}
 
-	data := sveltosRead{loaded: loaded, profiles: profiles, clusters: clusters}
-	// These namespaced CRDs use the resource GET namespace ceiling, with no extra per-kind check.
-	scope, code := s.requestNamespaceSelection(r, base, nil)
+	data := SveltosRead{loaded: loaded, profiles: profiles, clusters: clusters}
 	if scope.Namespaces == nil || code == readreason.UserPermissionCheckFailed ||
 		slices.Equal(scope.NarrowedBy, []resourceapi.Narrowing{resourceapi.NarrowedByNamespacePin}) {
 		loaded[""] = false
@@ -91,7 +105,7 @@ func (s *Server) readSveltos(r *http.Request, pages []*unstructured.Unstructured
 	summaries := list("clustersummaries", sveltos.ConfigGroup, namespaces)
 	if reverse && len(summaries) > 0 {
 		owners := list("profiles", sveltos.ConfigGroup, namespaces)
-		if s.preflightResourceGetFrom(r, base, "clusterprofiles", "", "", sveltos.ConfigGroup) == nil {
+		if canGetClusterProfiles() {
 			owners = append(owners, list("clusterprofiles", sveltos.ConfigGroup, nil)...)
 		}
 		for _, p := range owners {

@@ -61,6 +61,7 @@ func listDynamicResources(ctx context.Context, cache *k8s.ResourceCache, kind, g
 		})
 		defer cancel()
 		summarycontext.AttachToUnstructuredList(allItems, items, builder)
+		attachClusterResults(ctx, cache, items, allItems)
 	}
 
 	if !r.current() {

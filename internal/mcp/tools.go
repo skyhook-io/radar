@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -1323,6 +1324,10 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		}
 	}
 
+	var responseContext any = resourceCtx
+	if page, ok := rawObj.(*unstructured.Unstructured); ok && resourceCtx != nil && tier == resourcecontext.TierBasic {
+		responseContext = sveltosContext(ctx, cache, page, resourceCtx)
+	}
 	if !resourceReadCacheIsCurrent(conn, cache) {
 		return nil, nil, errConnectionChanged()
 	}
@@ -1347,7 +1352,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		attachRelatedIssueDetails(result, issueRows)
 	}
 	if resourceCtx != nil {
-		result["resourceContext"] = resourceCtx
+		result["resourceContext"] = responseContext
 	}
 	if len(warnings) > 0 {
 		result["warnings"] = warnings

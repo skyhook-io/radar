@@ -352,7 +352,7 @@ func (s *Server) writeResourceList(w http.ResponseWriter, r *http.Request, listC
 		if group == sveltos.ConfigGroup && (kind == "clusterprofiles" || kind == "profiles") {
 			if pages := coerceUnstructured(result); len(pages) > 0 {
 				data := s.readSveltos(r, pages)
-				resp.Sveltos = sveltos.ProfileRollups(pages, data.summaries, data.loaded, data.clusters)
+				resp.Sveltos = data.Rollups(pages)
 			}
 		}
 		applySummaryStrip(result)

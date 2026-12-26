@@ -135,18 +135,17 @@ function ResultRows({ data, rows, onNavigate }: SveltosProps & { rows: SveltosRe
   const [open, setOpen] = useState(false)
   const limit = 10
   const render = (row: SveltosResult) => {
-    const { target, summary, state } = row
+    const { target, clusterSummary, state } = row
     const { namespace, kind, name } = target
     const reverse = data.kind === 'SveltosCluster'
-    const ns = reverse ? data.metadata.namespace : namespace
-    return <div key={summary ? ns + '/' + summary : [namespace, kind, name].join('/')} className="space-y-1 py-2 text-sm [overflow-wrap:anywhere]">
+    return <div key={clusterSummary ? clusterSummary.namespace + '/' + clusterSummary.name : [namespace, kind, name].join('/')} className="space-y-1 py-2 text-sm [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-2">
         <Badge colorClass={HEALTH_BADGE_COLORS[sveltosLevel(state)]}>{state}</Badge>
         <Badge kind={kind}>{kind}</Badge>
         <ResourceLink className="min-w-0 text-left" {...target} label={[namespace, name].filter(Boolean).join('/')} onNavigate={onNavigate} />
         {!reverse && data.spec?.syncMode === 'DryRun' && !row.outsideMatch && <>· <ReportLink owner={{ kind: data.kind, name: data.metadata.name }}
           type={kind === 'Cluster' ? 'Capi' : 'Sveltos'} namespace={namespace} cluster={name} onNavigate={onNavigate} /></>}
-        {summary && <>· <ResourceLink kind="ClusterSummary" group={SVELTOS_CONFIG_GROUP} namespace={ns} name={summary} label="ClusterSummary" title={summary} onNavigate={onNavigate} /></>}
+        {clusterSummary && <>· <ResourceLink {...clusterSummary} label={clusterSummary.kind} title={clusterSummary.name} onNavigate={onNavigate} /></>}
       </div>
       {row.reason && <p className="text-theme-text-secondary">{row.reason}</p>}
     </div>

@@ -1122,6 +1122,8 @@ Sveltos hasn't listed the cluster in `status.updatedClusters`. Radar doesn't
 check the readiness of Cluster API clusters. **Dry run failed** means the
 preview failed; nothing was deployed.
 
+MCP exposes the same [delivery results and profile counts](mcp.md#sveltos-delivery).
+
 References and release holders reflect what Sveltos recorded. Opening a link
 reads the target with the viewer's own permissions. Sets use their own spec
 and status directly.

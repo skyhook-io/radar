@@ -17,7 +17,7 @@ export interface SveltosResourceFacts {
 
 export interface SveltosResult {
   target: ResourceRef
-  summary?: string
+  clusterSummary?: ResourceRef
   state: string
   reason?: string
   outsideMatch?: boolean

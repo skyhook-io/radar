@@ -96,7 +96,7 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.sveltosResults(r, page)
-	if len(got.Rows) != 2 || got.Rows[0].State != "Pending" || got.Rows[1].State != "No access" || got.Rows[1].Summary != "" || got.Rows[1].Reason == "private error" {
+	if len(got.Rows) != 2 || got.Rows[0].State != "Pending" || got.Rows[1].State != "No access" || got.Rows[1].ClusterSummary != nil || got.Rows[1].Reason == "private error" {
 		t.Fatal(got)
 	}
 
@@ -126,8 +126,8 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	checkList(r, "No access", "Pending")
 	s.seedUserPerms("both", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta"}})
 	both := requestWithUser(http.MethodGet, "/?namespaces=alpha", &auth.User{Username: "both"})
-	if rows := s.sveltosResults(both, page).Rows; len(rows) != 3 || rows[0].Summary != "hidden" || rows[1].State != "Pending" ||
-		rows[2].State != "Delivered earlier" || !rows[2].OutsideMatch || rows[2].Summary != "recorded" {
+	if rows := s.sveltosResults(both, page).Rows; len(rows) != 3 || rows[0].ClusterSummary == nil || rows[0].ClusterSummary.Name != "hidden" || rows[1].State != "Pending" ||
+		rows[2].State != "Delivered earlier" || !rows[2].OutsideMatch || rows[2].ClusterSummary == nil || rows[2].ClusterSummary.Name != "recorded" {
 		t.Fatalf("picker narrowed delivery: %+v", rows)
 	}
 	checkList(both, "Failed", "Failed")
@@ -145,8 +145,8 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 			perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", allowed)
 			s.seedUserPerms(user.Username, nil, perms)
 			rows := s.sveltosResults(requestWithUser(http.MethodGet, "/", user), cluster).Rows
-			if len(rows) != 2 || rows[0].State != "Delivered earlier" || rows[0].Summary != "recorded" || strings.Contains(rows[0].Reason, "rolling out") != allowed ||
-				rows[1].State != "Dry run" || rows[1].Summary != "retained" {
+			if len(rows) != 2 || rows[0].State != "Delivered earlier" || rows[0].ClusterSummary == nil || rows[0].ClusterSummary.Name != "recorded" || strings.Contains(rows[0].Reason, "rolling out") != allowed ||
+				rows[1].State != "Dry run" || rows[1].ClusterSummary == nil || rows[1].ClusterSummary.Name != "retained" {
 				t.Fatalf("allowed=%v: %+v", allowed, rows)
 			}
 			if rows[0].OutsideMatch || rows[1].OutsideMatch != allowed || strings.Contains(rows[0].Reason, "couldn’t check") == allowed {
@@ -158,11 +158,11 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	k8s.SetFallbackNamespace("alpha")
 	t.Cleanup(func() { k8s.ForceNamespaceScope = false; k8s.SetFallbackNamespace("") })
 	checkList(both, "No access", "Pending")
-	if rows := s.sveltosResults(both, page).Rows; len(rows) != 2 || rows[1].State != "No access" || rows[1].Summary != "" {
+	if rows := s.sveltosResults(both, page).Rows; len(rows) != 2 || rows[1].State != "No access" || rows[1].ClusterSummary != nil {
 		t.Fatalf("pin: %+v", rows)
 	}
 	local := newAuthServer(auth.Config{Mode: "none"})
-	if rows := local.sveltosResults(httptest.NewRequest(http.MethodGet, "/", nil), page).Rows; len(rows) != 2 || rows[1].State != "Unavailable" || rows[1].Summary != "" {
+	if rows := local.sveltosResults(httptest.NewRequest(http.MethodGet, "/", nil), page).Rows; len(rows) != 2 || rows[1].State != "Unavailable" || rows[1].ClusterSummary != nil {
 		t.Fatalf("local pin: %+v", rows)
 	}
 }
