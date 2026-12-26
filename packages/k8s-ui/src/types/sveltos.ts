@@ -1,5 +1,11 @@
 import type { ResourceRef } from './core'
 
+export interface SveltosProfileRollup {
+  state: string
+  worst: string
+  counts: Record<string, number>
+}
+
 export interface SveltosResourceFacts {
   results?: { rows: SveltosResult[]; unavailable?: boolean }
   paused?: boolean

@@ -11,6 +11,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/topology"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -99,12 +100,37 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 		t.Fatal(got)
 	}
 
+	page.SetAPIVersion(hidden.GetAPIVersion())
+	checkList := func(req *http.Request, want, worst string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		item := page.DeepCopy()
+		item.Object["spec"] = map[string]any{"patches": []any{"large"}, "helmCharts": []any{map[string]any{"values": "private", "chartName": "app"}}}
+		s.writeResourceList(rec, req, readCache(k8s.BoundOrCurrent(req.Context())), false, "clusterprofiles", sveltos.ConfigGroup, []*unstructured.Unstructured{item}, resourceapi.Coverage{}, true)
+		raw := httptest.NewRecorder()
+		s.writeResourceList(raw, req, nil, false, "clusterprofiles", sveltos.ConfigGroup, []*unstructured.Unstructured{page}, resourceapi.Coverage{}, false)
+		if strings.Contains(raw.Body.String(), `"sveltos":`) {
+			t.Fatal(raw.Body.String())
+		}
+		var response struct {
+			Sveltos map[string]sveltos.ProfileRollup
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		entry := response.Sveltos["parent"]
+		if entry.Worst != worst || entry.Counts[want] != 1 || entry.Counts["Pending"] != 1 || len(entry.Counts) != 2 || strings.Contains(rec.Body.String(), "private") || strings.Contains(rec.Body.String(), "large") || !strings.Contains(rec.Body.String(), "chartName") {
+			t.Fatal(rec.Body.String())
+		}
+	}
+	checkList(r, "No access", "Pending")
 	s.seedUserPerms("both", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta"}})
 	both := requestWithUser(http.MethodGet, "/?namespaces=alpha", &auth.User{Username: "both"})
 	if rows := s.sveltosResults(both, page).Rows; len(rows) != 3 || rows[0].Summary != "hidden" || rows[1].State != "Pending" ||
 		rows[2].State != "Delivered earlier" || !rows[2].OutsideMatch || rows[2].Summary != "recorded" {
 		t.Fatalf("picker narrowed delivery: %+v", rows)
 	}
+	checkList(both, "Failed", "Failed")
 	t.Run("reverse profile access", func(t *testing.T) {
 		if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(r.Context(), owners, "", 3*time.Second); err != nil {
 			t.Fatal(err)
@@ -131,6 +157,7 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	k8s.ForceNamespaceScope = true
 	k8s.SetFallbackNamespace("alpha")
 	t.Cleanup(func() { k8s.ForceNamespaceScope = false; k8s.SetFallbackNamespace("") })
+	checkList(both, "No access", "Pending")
 	if rows := s.sveltosResults(both, page).Rows; len(rows) != 2 || rows[1].State != "No access" || rows[1].Summary != "" {
 		t.Fatalf("pin: %+v", rows)
 	}

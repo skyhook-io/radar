@@ -15,6 +15,7 @@ export {
   summarizeGitOpsRows,
   normalizeArgoApplication,
   normalizeArgoApplicationSet,
+  normalizeSveltosProfile,
   normalizeFluxKustomization,
   normalizeFluxHelmRelease,
   buildFluxSourceUrlMap,

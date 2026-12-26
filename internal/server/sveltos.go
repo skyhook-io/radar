@@ -13,16 +13,29 @@ import (
 	"github.com/skyhook-io/radar/pkg/sveltos"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 )
 
 func (s *Server) sveltosResults(r *http.Request, page *unstructured.Unstructured) *sveltos.Results {
+	data := s.readSveltos(r, []*unstructured.Unstructured{page})
+	return sveltos.ResultsFor(page, data.summaries, data.loaded, data.profiles, data.clusters)
+}
+
+type sveltosRead struct {
+	summaries []*unstructured.Unstructured
+	loaded    map[string]bool
+	profiles  map[types.UID]*unstructured.Unstructured
+	clusters  map[resourceid.Ref]*unstructured.Unstructured
+}
+
+func (s *Server) readSveltos(r *http.Request, pages []*unstructured.Unstructured) sveltosRead {
 	conn := k8s.BoundOrCurrent(r.Context())
 	base := readCache(conn)
 	profiles := map[types.UID]*unstructured.Unstructured{}
 	clusters := map[resourceid.Ref]*unstructured.Unstructured{}
 	loaded := map[string]bool{}
 
-	reverse := page.GetKind() == "SveltosCluster"
+	data := sveltosRead{loaded: loaded, profiles: profiles, clusters: clusters}
 	// These namespaced CRDs use the resource GET namespace ceiling, with no extra per-kind check.
 	scope, code := s.requestNamespaceSelection(r, base, nil)
 	if scope.Namespaces == nil || code == readreason.UserPermissionCheckFailed ||
@@ -30,11 +43,16 @@ func (s *Server) sveltosResults(r *http.Request, page *unstructured.Unstructured
 		loaded[""] = false
 	}
 	if code != "" {
-		return sveltos.ResultsFor(page, nil, loaded, nil, nil)
+		return data
 	}
 	namespaces := scope.Namespaces
-	if ns := page.GetNamespace(); ns != "" {
-		namespaces = readscope.SelectNamespaces(namespaces, []string{ns})
+	reverse := pages[0].GetKind() == "SveltosCluster"
+	if pages[0].GetKind() != "ClusterProfile" {
+		wanted := sets.New[string]()
+		for _, page := range pages {
+			wanted.Insert(page.GetNamespace())
+		}
+		namespaces = readscope.SelectNamespaces(namespaces, wanted.UnsortedList())
 	}
 	for _, ns := range namespaces {
 		loaded[ns] = false
@@ -84,5 +102,6 @@ func (s *Server) sveltosResults(r *http.Request, page *unstructured.Unstructured
 			clusters[resourceid.NewRef(sveltos.ClusterGroup, c.GetKind(), c.GetNamespace(), c.GetName())] = c
 		}
 	}
-	return sveltos.ResultsFor(page, summaries, loaded, profiles, clusters)
+	data.summaries = summaries
+	return data
 }

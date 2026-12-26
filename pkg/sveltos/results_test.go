@@ -186,3 +186,21 @@ func TestLastSuccessFollowsPausedDelivery(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestProfileRollups(t *testing.T) {
+	p, summary, c := resultFixture(t)
+	other := p.DeepCopy()
+	other.SetUID("another")
+	other.Object["status"] = map[string]any{}
+	old := summary.DeepCopy()
+	old.Object["spec"].(map[string]any)["clusterName"] = "removed"
+	old.Object["status"] = map[string]any{"failureMessage": "old"}
+	got := ProfileRollups([]*unstructured.Unstructured{p, other}, []*unstructured.Unstructured{old, summary}, map[string]bool{"ns": true}, map[resourceid.Ref]*unstructured.Unstructured{resourceid.NewRef(ClusterGroup, "SveltosCluster", "ns", "east"): c})
+	entry := got[p.GetUID()]
+	if entry.State != "Active" || entry.Worst != "Pending" || len(entry.Counts) != 3 || entry.Counts["Delivered"] != 1 || entry.Counts["Pending"] != 1 || entry.Counts["No access"] != 1 {
+		t.Fatal(entry)
+	}
+	if other := got[other.GetUID()]; other.Worst != "" || len(other.Counts) != 0 {
+		t.Fatal(other)
+	}
+}

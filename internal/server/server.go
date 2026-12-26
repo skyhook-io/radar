@@ -2720,11 +2720,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		if !s.checkResourceListSize(w, len(list.rows), limit, target, list.gaps) {
 			return
 		}
-		var result any = list.rows
-		if includeSummary {
-			result = applySummaryStrip(result)
-		}
-		s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage)
+		s.writeResourceList(w, r, cache, tableMode, kind, group, list.rows, coverage, includeSummary)
 		return
 	}
 	if liveSecretRead(r, kind, group) {
@@ -3107,7 +3103,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
-	s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage)
+	s.writeResourceList(w, r, cache, tableMode, kind, group, result, coverage, false)
 }
 
 // normalizeKind converts K8s kind names to lowercase for case-insensitive matching

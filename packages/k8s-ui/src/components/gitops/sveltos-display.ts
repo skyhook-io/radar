@@ -25,9 +25,15 @@ export function isSveltosResource(kind: string, data: any, facts?: SveltosResour
 export function sveltosLevel(text: string) {
   if (['Failed', 'In conflict', 'Down', 'Not ready'].includes(text)) return 'unhealthy'
   if (['Would conflict', 'Dry run failed', 'Blocked', 'Suspended'].includes(text)) return 'degraded'
-  if (['Not reported', 'No access', 'Unavailable'].includes(text)) return 'unknown'
+  if (['Unknown', 'Not reported', 'No access', 'Unavailable'].includes(text)) return 'unknown'
   if (['Connected', 'Delivered'].includes(text)) return 'healthy'
   return 'neutral'
+}
+
+export function profileDelivery(data: any, state: string, worst?: string) {
+  if (state !== 'Active') return state
+  if (data.spec?.syncMode === 'DryRun') return 'Dry run'
+  return worst && ['unhealthy', 'degraded'].includes(sveltosLevel(worst)) ? worst : state
 }
 
 export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
@@ -42,8 +48,7 @@ export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
   if (data.kind === 'ClusterSet' || data.kind === 'Set') {
     if (Array.isArray(selected)) text = `${selected.length}${max == null ? '' : '/' + max} selected`
   } else if (text === 'Active') {
-    const problem = facts?.results?.rows.find(row => !row.outsideMatch && ['unhealthy', 'degraded'].includes(sveltosLevel(row.state)))
-    text = data.spec?.syncMode === 'DryRun' ? 'Dry run' : problem?.state ?? text
+    text = profileDelivery(data, text, facts?.results?.rows.find(row => !row.outsideMatch)?.state)
   }
   const level = sveltosLevel(text)
   return { text, level, color: HEALTH_BADGE_COLORS[level] }

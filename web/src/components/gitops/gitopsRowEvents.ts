@@ -1,9 +1,15 @@
 import { isGitOpsCountGroup } from '@skyhook-io/k8s-ui/components/gitops/gitops-count-group'
+import { SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
+import { SVELTOS_CLUSTER_GROUP } from '@skyhook-io/k8s-ui/components/gitops/sveltos-display'
 
 const FLUX_SOURCES = 'source.toolkit.fluxcd.io'
 
-// Row kinds, plus the Flux sources whose URLs the rows show.
+// Dependencies include Flux sources and the Sveltos objects that determine delivery.
 const ROW_KINDS: Record<string, string> = {
+  ClusterProfile: SVELTOS_CONFIG_GROUP,
+  Profile: SVELTOS_CONFIG_GROUP,
+  ClusterSummary: SVELTOS_CONFIG_GROUP,
+  SveltosCluster: SVELTOS_CLUSTER_GROUP,
   Application: 'argoproj.io',
   ApplicationSet: 'argoproj.io',
   Kustomization: 'kustomize.toolkit.fluxcd.io',
@@ -24,8 +30,9 @@ export function changesGitOpsRow(kind: string, group: string | undefined): boole
  * add or delete its totals. A status update never changes a total.
  */
 export function gitopsTableChange(kind: string, group: string | undefined, operation: string): { rows: boolean; counts: boolean } {
+  const addsOrDeletes = operation === 'add' || operation === 'delete'
   return {
     rows: changesGitOpsRow(kind, group),
-    counts: (operation === 'add' || operation === 'delete') && isGitOpsCountGroup(group),
+    counts: addsOrDeletes && isGitOpsCountGroup(group, kind),
   }
 }

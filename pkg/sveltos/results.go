@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/pkg/resourceid"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -113,10 +114,7 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		target := resourceid.NewRef(clusterGroups[kind], kind, ns, name)
 		row := Result{Summary: u.GetName()}
 		profile, cluster := page, clusters[target]
-		for _, owner := range u.GetOwnerReferences() {
-			if resourceid.GroupFromAPIVersion(owner.APIVersion) != ConfigGroup || (owner.Kind != "Profile" && owner.Kind != "ClusterProfile") || owner.UID == "" {
-				continue
-			}
+		if owner := profileOwner(u); owner.UID != "" {
 			ownerNS := ns
 			if owner.Kind == "ClusterProfile" {
 				ownerNS = ""
@@ -127,7 +125,6 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			} else if page.GetUID() == owner.UID && page.GetKind() == owner.Kind && page.GetName() == owner.Name && ownerNS == page.GetNamespace() {
 				row.Target = target
 			}
-			break
 		}
 		if row.Target.Name == "" {
 			continue
@@ -194,4 +191,41 @@ var deliveryOrder = map[string]int{
 	"Failed": 1, "In conflict": 2, "Would conflict": 3, "Dry run failed": 4, "Blocked": 5,
 	"In progress": 6, "Pending": 7, "Paused": 8, "Cleaning up": 9, "Not reported": 10,
 	"Unavailable": 11, "No access": 12, "Delivered earlier": 13, "Dry run": 14, "Delivered": 15,
+}
+
+func profileOwner(summary *unstructured.Unstructured) metav1.OwnerReference {
+	for _, owner := range summary.GetOwnerReferences() {
+		if resourceid.GroupFromAPIVersion(owner.APIVersion) == ConfigGroup && (owner.Kind == "Profile" || owner.Kind == "ClusterProfile") {
+			return owner
+		}
+	}
+	return metav1.OwnerReference{}
+}
+
+// ProfileRollup is what a list row shows of a profile's results. Counts covers the clusters the profile matches now.
+type ProfileRollup struct {
+	State  string         `json:"state"`
+	Worst  string         `json:"worst"`
+	Counts map[string]int `json:"counts"`
+}
+
+// ProfileRollups takes the same authorized reads as ResultsFor.
+func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[string]bool, clusters map[resourceid.Ref]*unstructured.Unstructured) map[types.UID]ProfileRollup {
+	byOwner := map[types.UID][]*unstructured.Unstructured{}
+	for _, summary := range summaries {
+		uid := profileOwner(summary).UID
+		byOwner[uid] = append(byOwner[uid], summary)
+	}
+	out := make(map[types.UID]ProfileRollup, len(pages))
+	for _, page := range pages {
+		entry := ProfileRollup{State: DescribeObject(page).State, Counts: map[string]int{}}
+		for _, row := range ResultsFor(page, byOwner[page.GetUID()], loaded, nil, clusters).Rows {
+			if !row.OutsideMatch {
+				entry.Worst = cmp.Or(entry.Worst, row.State)
+				entry.Counts[row.State]++
+			}
+		}
+		out[page.GetUID()] = entry
+	}
+	return out
 }

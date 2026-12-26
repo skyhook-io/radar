@@ -1,3 +1,4 @@
+import type { SveltosProfileRollup } from './sveltos'
 import type { ReadGap, ReadNameSet, ReadNarrowing } from './read-coverage'
 
 export interface ResourceReadScope {
@@ -30,6 +31,8 @@ export interface ResourceListResponse<T> {
   group?: string
   columns?: import('../components/resources/printer-columns').PrinterColumnDef[] | null
   cells?: Record<string, unknown[]> | null
+  /** Delivery results keyed by metadata.uid, on Sveltos profile lists asked for with include=summary. */
+  sveltos?: Record<string, SveltosProfileRollup>
 }
 
 /** A failed resource read's body, on REST and in MCP results alike. */

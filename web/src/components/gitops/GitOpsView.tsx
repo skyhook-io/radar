@@ -38,6 +38,7 @@ import {
   kindToPluralWithGroup,
   normalizeArgoApplication,
   normalizeArgoApplicationSet,
+  normalizeSveltosProfile,
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
   parseArgoRollbackID,
@@ -59,6 +60,8 @@ import {
   type SelectedResource,
 } from '@skyhook-io/k8s-ui'
 import { GitOpsActionError } from '../../api/httpErrors'
+import { buildWorkloadPath } from '../../utils/navigation'
+import { SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
 import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
 import { useToast } from '../ui/Toast'
 import { useContextSwitchFlow } from '../useContextSwitchFlow'
@@ -188,12 +191,14 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   }
 
 
+  const profileKinds = useMemo(() => ['clusterprofiles', 'profiles'].filter(kind =>
+    hasAPIResource(apiResources, kind, SVELTOS_CONFIG_GROUP)), [apiResources])
   const hasGitOpsRowResource = useMemo(() => (
-    hasAPIResource(apiResources, 'applications', 'argoproj.io') ||
+    profileKinds.length > 0 || hasAPIResource(apiResources, 'applications', 'argoproj.io') ||
     hasAPIResource(apiResources, 'applicationsets', 'argoproj.io') ||
     hasAPIResource(apiResources, 'kustomizations', 'kustomize.toolkit.fluxcd.io') ||
     hasAPIResource(apiResources, 'helmreleases', 'helm.toolkit.fluxcd.io')
-  ), [apiResources])
+  ), [apiResources, profileKinds])
 
   // Counts come from radar's /api/resource-counts. The extracted
   // GitOpsTableView reads only the GitOps keys for the empty-state
@@ -225,6 +230,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           // never read and which dominate the payload on large fleets.
           const result = await fetchCoveredResourceList<any>(kind, { group, namespaces: namespacesParam ? namespacesParam.split(',') : [], summary: true })
           coverage.push(result.coverage)
+          if (group === SVELTOS_CONFIG_GROUP) {
+            return result.items.map(profile => normalizeSveltosProfile(profile, result.sveltos?.[profile.metadata.uid]))
+          }
           return result.items
         } catch (error) {
           if (error instanceof ApiError && error.status === 401) throw error
@@ -241,7 +249,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
       const hasHelmRepos = hasFluxSources && hasAPIResource(apiResources, 'helmrepositories', 'source.toolkit.fluxcd.io')
       const hasOCIRepos = hasFluxSources && hasAPIResource(apiResources, 'ocirepositories', 'source.toolkit.fluxcd.io')
       const hasBuckets = hasFluxSources && hasAPIResource(apiResources, 'buckets', 'source.toolkit.fluxcd.io')
-      const [applications, applicationSets, kustomizations, helmReleases, gitRepos, helmRepos, ociRepos, buckets] = await Promise.all([
+      const [applications, applicationSets, kustomizations, helmReleases, gitRepos, helmRepos, ociRepos, buckets, ...profileLists] = await Promise.all([
         hasApplications ? fetchResourceList('applications', 'argoproj.io', namespacesParam) : Promise.resolve([]),
         hasApplicationSets ? fetchResourceList('applicationsets', 'argoproj.io', namespacesParam) : Promise.resolve([]),
         hasKustomizations ? fetchResourceList('kustomizations', 'kustomize.toolkit.fluxcd.io', namespacesParam) : Promise.resolve([]),
@@ -250,15 +258,16 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         hasHelmRepos ? fetchResourceList('helmrepositories', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
         hasOCIRepos ? fetchResourceList('ocirepositories', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
         hasBuckets ? fetchResourceList('buckets', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
+        ...profileKinds.map(kind => fetchResourceList(kind, SVELTOS_CONFIG_GROUP, namespacesParam)),
       ])
       if (coverage.length === 0 && failures.length > 0) throw failures[0]
       const fluxSourceUrls = buildFluxSourceUrlMap([...gitRepos, ...helmRepos, ...ociRepos, ...buckets])
       // Discovery that finds no row kind is itself a complete answer: nothing
       // was fetched because there is nothing to fetch.
-      const rowKindsDiscovered = hasApplications || hasApplicationSets || hasKustomizations || hasHelmReleases
-      const coverageStatus = combinedListStatus(coverage, failures.length > 0, apiResources != null && !rowKindsDiscovered)
+      const coverageStatus = combinedListStatus(coverage, failures.length > 0, apiResources != null && !hasGitOpsRowResource)
       return { coverageStatus, // With namespaces picked, the user's pick narrowed the rows, not their access.
       userAccess: coverageStatus === 'complete' && namespaces.length === 0 && narrowedByUserAccess(coverage), rows: [
+        ...profileLists.flat(),
         ...applications.map((r) => normalizeArgoApplication(r)),
         ...applicationSets.map((r) => normalizeArgoApplicationSet(r)),
         ...kustomizations.map((r) => normalizeFluxKustomization(r, fluxSourceUrls)),
@@ -383,6 +392,10 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           />
         }
         onRowClick={(row) => {
+          if (row.tool === 'sveltos') {
+            navigate(buildWorkloadPath({ kind: row.kindName, namespace: row.namespace, name: row.name, group: row.group }))
+            return
+          }
           const ns = row.namespace || '_'
           const params = new URLSearchParams()
           params.set('apiGroup', row.group)
@@ -395,7 +408,9 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         argoResumeBlockedReason={argoResumeBlockedReason}
         searchHotkey
         emptyStateTitle={rowsQuery.data?.userAccess ? 'No GitOps resources in your namespaces' : undefined}
-        emptyStateBody={rowsQuery.data?.userAccess ? 'No Argo CD or Flux resources in the namespaces you can read. Radar checks only those.' : undefined}
+        emptyStateBody={rowsQuery.data?.userAccess
+          ? `No ${profileKinds.length ? 'Argo CD, Flux or Sveltos' : 'Argo CD or Flux'} resources in the namespaces you can read. Radar checks only those.`
+          : profileKinds.length ? 'No Argo CD, Flux or Sveltos resources were found.' : undefined}
         globalNamespaces={namespaces}
         onClearNamespaces={onClearNamespaces}
       />

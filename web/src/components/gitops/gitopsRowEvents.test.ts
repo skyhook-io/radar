@@ -10,6 +10,17 @@ describe('changesGitOpsRow', () => {
     expect(changesGitOpsRow('HelmRelease', 'helm.toolkit.fluxcd.io')).toBe(true)
   })
 
+  it('tracks profile results and counts only in the right groups', () => {
+    const group = 'config.projectsveltos.io'
+    for (const kind of ['ClusterProfile', 'Profile']) {
+      expect(gitopsTableChange(kind, group, 'add')).toEqual({ rows: true, counts: true })
+      expect(changesGitOpsRow(kind, 'other.io')).toBe(false)
+    }
+    expect(changesGitOpsRow('ClusterSummary', group)).toBe(true)
+    expect(gitopsTableChange('ClusterSummary', group, 'add').counts).toBe(false)
+    expect(gitopsTableChange('SveltosCluster', 'lib.projectsveltos.io', 'update')).toEqual({ rows: true, counts: false })
+  })
+
   it('matches the Flux sources whose URLs the rows show', () => {
     for (const kind of ['GitRepository', 'HelmRepository', 'OCIRepository', 'Bucket']) {
       expect(changesGitOpsRow(kind, 'source.toolkit.fluxcd.io')).toBe(true)
