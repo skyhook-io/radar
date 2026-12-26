@@ -222,6 +222,7 @@ export { StrimziKafkaRenderer, StrimziKafkaNodePoolRenderer } from './StrimziKaf
 export { VolumeSnapshotRenderer, VolumeSnapshotContentRenderer, VolumeSnapshotClassRenderer } from './VolumeSnapshotRenderers'
 export { VolumeAttachmentRenderer } from './VolumeAttachmentRenderer'
 export { MetalLBIPAddressPoolRenderer, MetalLBL2AdvertisementRenderer, MetalLBBGPAdvertisementRenderer, MetalLBBGPPeerRenderer, MetalLBConfigurationStateRenderer } from './MetalLBRenderers'
+export { CephClusterRenderer, CephBlockPoolRenderer } from './RookCephRenderers'
 
 export { CustomResourceDefinitionRenderer } from './CustomResourceDefinitionRenderer'
 

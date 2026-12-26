@@ -12,6 +12,8 @@ import { getVolumeAttachmentStatus, isVolumeAttachment } from '../resources/reso
 import { VolumeAttachmentRenderer } from '../resources/renderers/VolumeAttachmentRenderer'
 import { getMetalLBPoolStatus, getMetalLBConfigurationStateStatus, isMetalLBIPAddressPool, isMetalLBL2Advertisement, isMetalLBBGPAdvertisement, isMetalLBBGPPeer, isMetalLBConfigurationState } from '../resources/resource-utils-metallb'
 import { MetalLBIPAddressPoolRenderer, MetalLBL2AdvertisementRenderer, MetalLBBGPAdvertisementRenderer, MetalLBBGPPeerRenderer, MetalLBConfigurationStateRenderer } from '../resources/renderers/MetalLBRenderers'
+import { getCephClusterStatus, getCephBlockPoolStatus, isCephCluster, isCephBlockPool } from '../resources/resource-utils-rook'
+import { CephClusterRenderer, CephBlockPoolRenderer } from '../resources/renderers/RookCephRenderers'
 import { KagentAgentRenderer } from '../resources/renderers/KagentAgentRenderer'
 import { getKagentStatus, isKagentAgent } from '../resources/resource-utils-kagent'
 import { getOpenTelemetryCollectorStatus, getOpenTelemetryInstrumentationStatus } from '../resources/resource-utils-opentelemetry'
@@ -610,6 +612,7 @@ const KNOWN_KINDS = new Set([
   'volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses',
   'volumeattachments',
   'ipaddresspools', 'l2advertisements', 'bgpadvertisements', 'bgppeers', 'configurationstates',
+  'cephclusters', 'cephblockpools',
   'agents',
   'opentelemetrycollectors', 'instrumentations',
   'canaries', 'metrictemplates',
@@ -925,6 +928,7 @@ export function ResourceRendererDispatch({
     ['volumesnapshots', 'volumesnapshotcontents', 'volumesnapshotclasses'].includes(kind) ||
     kind === 'volumeattachments' ||
     ['ipaddresspools', 'l2advertisements', 'bgpadvertisements', 'bgppeers', 'configurationstates'].includes(kind) ||
+    kind === 'cephclusters' || kind === 'cephblockpools' ||
     kind === 'agents' ||
     ['opentelemetrycollectors', 'instrumentations'].includes(kind) ||
     ['canaries', 'metrictemplates'].includes(kind) ||
@@ -968,6 +972,8 @@ export function ResourceRendererDispatch({
     (kind === 'bgpadvertisements' && isMetalLBBGPAdvertisement(data)) ||
     (kind === 'bgppeers' && isMetalLBBGPPeer(data)) ||
     (kind === 'configurationstates' && isMetalLBConfigurationState(data)) ||
+    (kind === 'cephclusters' && isCephCluster(data)) ||
+    (kind === 'cephblockpools' && isCephBlockPool(data)) ||
     (kind === 'agents' && isKagentAgent(data)) ||
     (kind === 'pushsecrets' && isApiGroup(data?.apiVersion, 'external-secrets.io')) ||
     (['opentelemetrycollectors', 'instrumentations'].includes(kind) && isApiGroup(data?.apiVersion, 'opentelemetry.io')) ||
@@ -1459,6 +1465,8 @@ export function ResourceRendererDispatch({
         {kind === 'bgpadvertisements' && isMetalLBBGPAdvertisement(data) && <MetalLBBGPAdvertisementRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'bgppeers' && isMetalLBBGPPeer(data) && <MetalLBBGPPeerRenderer data={data} />}
         {kind === 'configurationstates' && isMetalLBConfigurationState(data) && <MetalLBConfigurationStateRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'cephclusters' && isCephCluster(data) && <CephClusterRenderer data={data} />}
+        {kind === 'cephblockpools' && isCephBlockPool(data) && <CephBlockPoolRenderer data={data} />}
         {kind === 'agents' && isKagentAgent(data) && <KagentAgentComp data={data} onNavigate={onNavigate} />}
         {kind === 'instrumentations' && isApiGroup(data?.apiVersion, 'opentelemetry.io') && <OpenTelemetryInstrumentationRenderer data={data} />}
         {kind === 'canaries' && isApiGroup(data?.apiVersion, 'flagger.app') && <FlaggerCanaryRenderer data={data} onNavigate={onNavigate} />}
@@ -1543,6 +1551,8 @@ export function getResourceStatus(kind: string, data: any, sveltos?: SveltosReso
   if (k === 'configurationstates' && isMetalLBConfigurationState(data)) return getMetalLBConfigurationStateStatus(data)
   // Advertisements and peers are configuration; MetalLB writes no status on them.
   if ((k === 'l2advertisements' && isMetalLBL2Advertisement(data)) || (k === 'bgpadvertisements' && isMetalLBBGPAdvertisement(data)) || (k === 'bgppeers' && isMetalLBBGPPeer(data))) return null
+  if (k === 'cephclusters' && isCephCluster(data)) return getCephClusterStatus(data)
+  if (k === 'cephblockpools' && isCephBlockPool(data)) return getCephBlockPoolStatus(data)
 
   if (isApiGroup(data.apiVersion, 'opentelemetry.io')) {
     if (k === 'opentelemetrycollectors') return getOpenTelemetryCollectorStatus(data)
