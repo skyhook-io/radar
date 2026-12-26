@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { PodRenderer } from './PodRenderer'
-import { describeVolumeSource, formatProbeSummary, getPodAggregateUsage, getPodRestartSummary, PodContainerSpecsSection } from './PodDetailHelpers'
+import { describeVolumeSource, formatProbeSummary, getPodAggregateUsage, getPodRestartSummary, PodContainerSpecsSection, PodSchedulingSection } from './PodDetailHelpers'
 import { ContainerEnvironmentSection } from './ContainerEnvironmentSection'
 import { resolvedEnvFromKey } from '../../../utils/env-from'
 import type { ResolvedEnvFrom } from '../../../types'
@@ -961,5 +961,37 @@ describe('PodRenderer in-place resize display', () => {
     expect(html).not.toContain('Desired requests')
     expect(html).not.toContain('Applied requests')
     expect(html).not.toContain('In-place resize')
+  })
+})
+
+describe('PodSchedulingSection tolerations', () => {
+  const renderTolerations = (tolerations: any[]) =>
+    renderToString(<PodSchedulingSection data={{ metadata: { namespace: 'default' }, spec: { tolerations } }} />)
+
+  it('shows the value of a toleration whose operator is left out, which means Equal', () => {
+    const html = renderTolerations([{ key: 'dedicated', value: 'gpu', effect: 'NoSchedule' }])
+    expect(html).toContain('dedicated=gpu:NoSchedule')
+  })
+
+  it('shows the comparison of an Lt or Gt toleration', () => {
+    const html = renderTolerations([
+      { key: 'gpu-count', operator: 'Gt', value: '3', effect: 'NoSchedule' },
+      { key: 'disk-gb', operator: 'Lt', value: '500' },
+    ])
+    expect(html).toContain('gpu-count&gt;3:NoSchedule')
+    expect(html).toContain('disk-gb&lt;500')
+  })
+
+  it('keeps Equal, Exists and keyless tolerations as before', () => {
+    const html = renderTolerations([
+      { key: 'team', operator: 'Equal', value: 'ml', effect: 'NoSchedule' },
+      { key: 'node.kubernetes.io/not-ready', operator: 'Exists', effect: 'NoExecute', tolerationSeconds: 300 },
+      { operator: 'Exists', effect: 'NoSchedule' },
+      { operator: 'Exists' },
+    ])
+    expect(html).toContain('team=ml:NoSchedule')
+    expect(html).toContain('node.kubernetes.io/not-ready:NoExecute')
+    expect(html).toContain('*:NoSchedule')
+    expect(html).toContain('>*<')
   })
 })
