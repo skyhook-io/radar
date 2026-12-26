@@ -116,3 +116,107 @@ it('names a role denial ahead of the auto-sync advice on Rollback', async () => 
   element.remove()
   vi.useRealTimers()
 })
+
+describe('Argo Activity cross-revision Compare', () => {
+  const sha0 = '0'.repeat(40)
+  const sha1 = '1'.repeat(40)
+  const sha2 = '2'.repeat(40)
+
+  it('supports inline Compare defaulting to previous revision, chronological #0, swap direction, appKey reset, and survives incoming rows', async () => {
+    const element = document.createElement('div')
+    document.body.appendChild(element)
+    const root = createRoot(element)
+    const renderDiff = vi.fn(({ base, target }) => (
+      <div data-testid="history-diff">{`${base.id}->${target.id}:${base.revision.slice(0, 4)}->${target.revision.slice(0, 4)}`}</div>
+    ))
+    const baseInsight = (extraRows: GitOpsInsight['history'] = [], appName = 'guestbook'): GitOpsInsight => ({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: appName, autoSyncMode: 'Manual' },
+      capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
+      history: [
+        ...(extraRows ?? []),
+        { id: '2', revision: sha2, deployedAt: '2026-11-10T12:00:00Z', git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+        { id: '1', revision: sha1, deployedAt: '2026-11-10T11:00:00Z', git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+        { id: '0', revision: sha0, deployedAt: '2026-11-10T10:00:00Z', git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+      ],
+    })
+
+    await act(async () => {
+      root.render(<GitOpsActivityInsightView insight={baseInsight()} renderHistoryDiff={renderDiff} />)
+    })
+    expect(element.textContent).toContain(`#2 · ${sha2.slice(0, 7)}`)
+    const compareButtons = [...element.querySelectorAll('button')].filter((b) => b.textContent?.includes('Compare'))
+    expect(compareButtons).toHaveLength(3)
+
+    // Open Compare on row #2 → defaults to previous older revision #1.
+    await act(async () => { compareButtons[0]!.click() })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
+    expect(element.innerHTML).toContain(`https://github.com/acme/repo/compare/${sha1}..${sha2}`)
+
+    // Swap direction flips 1 -> 2 into 2 -> 1.
+    const swapBtn = element.querySelector('button[aria-label="Swap comparison direction"]') as HTMLButtonElement
+    await act(async () => { swapBtn.click() })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('2->1:2222->1111')
+    expect(element.innerHTML).toContain(`https://github.com/acme/repo/compare/${sha2}..${sha1}`)
+    await act(async () => { swapBtn.click() })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
+
+    // Switch base to #0 (non-adjacent 0 → 2).
+    const select = element.querySelector('select') as HTMLSelectElement
+    await act(async () => {
+      select.value = '0'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('0->2:0000->2222')
+
+    // A new row arrives at index 0: stable keys preserve open panel & #0 base selection!
+    await act(async () => {
+      root.render(
+        <GitOpsActivityInsightView
+          insight={baseInsight([{ phase: 'Running', revision: sha2, startedAt: '2026-11-10T12:05:00Z' }])}
+          renderHistoryDiff={renderDiff}
+        />,
+      )
+    })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('0->2:0000->2222')
+
+    // Evict #0 from retained history: falls back cleanly to remaining eligible base #1 without crashing.
+    const evicted: GitOpsInsight = {
+      ...baseInsight(),
+      history: baseInsight().history!.filter((h) => h.id !== '0'),
+    }
+    await act(async () => {
+      root.render(<GitOpsActivityInsightView insight={evicted} renderHistoryDiff={renderDiff} />)
+    })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
+
+    // Switching to another app resets Compare panel state cleanly.
+    await act(async () => {
+      root.render(<GitOpsActivityInsightView insight={baseInsight([], 'other-app')} renderHistoryDiff={renderDiff} />)
+    })
+    expect(element.querySelector('[data-testid="history-diff"]')).toBeNull()
+
+    // Open Compare on oldest entry #0: defaults chronologically forward (#0 → #1).
+    const buttonsAgain = [...element.querySelectorAll('button')].filter((b) => b.textContent?.includes('Compare'))
+    await act(async () => { buttonsAgain[2]!.click() })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('0->1:0000->1111')
+
+    await act(async () => root.unmount())
+    element.remove()
+  })
+
+  it('hides Compare when fewer than two distinct renderable revisions exist', () => {
+    const html = renderToString(
+      <GitOpsActivityInsightView
+        insight={{
+          summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook' },
+          history: [
+            { id: '2', revision: sha0, git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+            { id: '1', revision: sha0, git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+          ],
+        }}
+        renderHistoryDiff={() => <div />}
+      />,
+    )
+    expect(html).not.toContain('Compare')
+  })
+})

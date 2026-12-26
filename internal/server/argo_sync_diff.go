@@ -24,6 +24,23 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
+// handleArgoSyncDiff compares rendered manifests between two retained Argo CD
+// sync revisions via GET /api/argo/applications/{namespace}/{name}/sync-diff.
+//
+// Two query modes are supported:
+//   - Adjacent mode (previousSyncID omitted): syncID >= 1 compares retained
+//     history entry syncID against syncID-1, with previous and revision matching
+//     the recorded 40-hex Git SHAs (and previous != revision).
+//   - Arbitrary pair mode (previousSyncID present): syncID >= 0 and
+//     previousSyncID >= 0 (distinct, either chronological direction) compare
+//     two retained renderable history entries with distinct recorded 40-hex SHAs.
+//
+// Status codes: 400 invalid/empty/identical IDs or SHAs; 403 Application RBAC
+// denied; 409 identity, history, source-setting, or connection mismatch;
+// 422 local render comparison error/limit; 502 Argo CD render failure;
+// 503 Kubernetes or Argo CD API disconnected. Individual rendered resources
+// denied by caller RBAC or outside Radar's --namespace-scope pin are withheld
+// symmetrically from both sides and reported via partial=true.
 func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.requireConnected(w) {
@@ -32,9 +49,18 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 	ns, name := normalizeNamespaceParam(chi.URLParam(r, "namespace")), chi.URLParam(r, "name")
 	q := r.URL.Query()
 	id, err := strconv.ParseInt(q.Get("syncID"), 10, 64)
+	hasPrevID := q.Has("previousSyncID")
+	var prevID int64
 	previous, revision := q.Get("previous"), q.Get("revision")
-	if err != nil || id < 1 || ns == "" || !gitops.IsFullGitSHA(previous) || !gitops.IsFullGitSHA(revision) {
-		s.writeError(w, 400, "A retained sync ID and both full Git revisions are required.")
+	if hasPrevID {
+		var prevErr error
+		prevID, prevErr = strconv.ParseInt(q.Get("previousSyncID"), 10, 64)
+		if err != nil || prevErr != nil || id < 0 || prevID < 0 || id == prevID || previous == revision || ns == "" || !gitops.IsFullGitSHA(previous) || !gitops.IsFullGitSHA(revision) {
+			s.writeError(w, 400, "Two distinct retained sync IDs and both full Git revisions are required.")
+			return
+		}
+	} else if err != nil || id < 1 || previous == revision || ns == "" || !gitops.IsFullGitSHA(previous) || !gitops.IsFullGitSHA(revision) {
+		s.writeError(w, 400, "A retained sync ID and two distinct full Git revisions are required.")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
@@ -45,6 +71,10 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 	cache, discovery := conn.ResourceCache(), conn.Discovery()
 	if cache == nil || discovery == nil {
 		s.writeError(w, 503, "Kubernetes discovery is unavailable.")
+		return
+	}
+	if failure := outsideNamespacePin(conn, ns); failure != nil {
+		s.writeReadFailure(w, "applications", failure, nil)
 		return
 	}
 	if failure := s.preflightResourceGetFrom(r, cache, "applications", ns, name, "argoproj.io"); failure != nil {
@@ -60,7 +90,13 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, 409, "The Application identity could not be verified.")
 		return
 	}
-	if pair, ok := gitops.RenderableArgoSyncPairs(app)[id]; !ok || pair.Previous != previous || pair.Revision != revision {
+	if hasPrevID {
+		revs := gitops.RenderableArgoSyncRevisions(app)
+		if revs[prevID] != previous || revs[id] != revision {
+			s.writeError(w, 409, "These revisions cannot be rendered with their recorded source settings on this cluster.")
+			return
+		}
+	} else if pair, ok := gitops.RenderableArgoSyncPairs(app)[id]; !ok || pair.Previous != previous || pair.Revision != revision {
 		s.writeError(w, 409, "These revisions cannot be rendered with their recorded source settings on this cluster.")
 		return
 	}
@@ -100,7 +136,7 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 			changed()
 			return
 		}
-		s.writeError(w, 502, "Argo CD could not render the previous Git revision.")
+		s.writeError(w, 502, "Argo CD could not render Git revision "+shortGitSHA(previous)+".")
 		return
 	}
 	after, err := client.RevisionManifests(ctx, query, revision)
@@ -109,11 +145,14 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 			changed()
 			return
 		}
-		s.writeError(w, 502, "Argo CD could not render the selected Git revision.")
+		s.writeError(w, 502, "Argo CD could not render Git revision "+shortGitSHA(revision)+".")
 		return
 	}
 	dest, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "namespace")
 	resolve := argoRenderResolver(dest, discovery.GetResourceWithGroup, func(info k8s.APIResource, ns, name string) bool {
+		if info.Namespaced && outsideNamespacePin(conn, ns) != nil {
+			return false
+		}
 		allowed, _ := s.grantDecision(r, Grant{Verb: "get", Group: info.Group, Resource: info.Name, Namespace: ns})
 		return allowed && s.preflightResourceGetFrom(r, cache, info.Name, ns, name, info.Group) == nil
 	})
@@ -128,6 +167,13 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, diff)
+}
+
+func shortGitSHA(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
 }
 
 type renderedKey struct {

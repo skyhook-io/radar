@@ -99,6 +99,7 @@ import { combinedListStatus, narrowedByUserAccess } from '../../api/resourceList
 import { useConnection } from '../../context/ConnectionContext'
 import { useRegisterShortcut } from '../../hooks/useKeyboardShortcuts'
 import { CodeViewer } from '../ui/CodeViewer'
+import { ArgoHistoryDiffLoader } from './ArgoHistoryDiffLoader'
 import { ArgoResourceDiffLoader } from './ArgoResourceDiffLoader'
 import { RevisionMetaChip } from './RevisionMetaChip'
 import { RemoteDestinationCloudHint } from './RemoteDestinationCloudHint'
@@ -957,6 +958,15 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
               } : undefined}
               rollbackUpgrade={argoRollbackUpgrade}
               rollbackBlockedReason={argoRollbackBlockedReason}
+              renderHistoryDiff={isArgoApp ? ({ base, target }) => (
+                <ArgoHistoryDiffLoader
+                  appNamespace={namespace}
+                  appName={name}
+                  base={base}
+                  target={target}
+                  onOpenSettings={onOpenSettings}
+                />
+              ) : undefined}
             />
           )
         }

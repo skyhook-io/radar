@@ -302,23 +302,35 @@ type PlanItem struct {
 }
 
 // SyncGitSource identifies the Git input recorded by a single-source Argo CD sync.
+// Shared across /api/applications/.../history (adjacent Deploys comparison) and
+// /api/gitops/insights/... (arbitrary Activity comparison).
 type SyncGitSource struct {
 	RepoURL string `json:"repoURL"`
 	Path    string `json:"path,omitempty"`
 	// PreviousRevision is from the immediately preceding retained history ID
-	// for this application, only when both syncs used the same repository and path.
+	// (exact id-1) for this application, only when both syncs used the same
+	// repository and path (consumed by Applications → Deploys).
 	PreviousRevision string `json:"previousRevision,omitempty"`
-	// HistoryID identifies a sync eligible for an Argo API render comparison.
+	// HistoryID is this entry's history ID ONLY when (id-1, id) forms a
+	// renderable adjacent pair for Applications → Deploys. Absent on ID 0 and
+	// after ID gaps even when Renderable is true.
 	HistoryID string `json:"historyID,omitempty"`
+	// Renderable reports that this single history entry's full 40-hex Git SHA
+	// and source settings match today's local single-source Application and can
+	// participate in an arbitrary /sync-diff?previousSyncID=... comparison.
+	Renderable bool `json:"renderable,omitempty"`
 }
 
 type HistoryItem struct {
-	Git *SyncGitSource `json:"-"`
+	// Git holds recorded single-Git-source metadata for Argo revision rows;
+	// nil on Flux, multi-source, Helm chart, event, and current-op rows.
+	Git *SyncGitSource `json:"git,omitempty"`
 	// Condition identifies a controller observation rather than a recorded delivery.
-	Condition   bool   `json:"-"`
-	ID          string `json:"id,omitempty"`
-	Revision    string `json:"revision,omitempty"`
-	StartedAt   string `json:"startedAt,omitempty"`
+	Condition bool   `json:"-"`
+	ID        string `json:"id,omitempty"`
+	Revision  string `json:"revision,omitempty"`
+	// StartedAt is RFC3339 deployStartedAt (Argo history) or operationState.startedAt.
+	StartedAt string `json:"startedAt,omitempty"`
 	DeployedAt  string `json:"deployedAt,omitempty"`
 	Phase       string `json:"phase,omitempty"`
 	Message     string `json:"message,omitempty"`
@@ -1570,7 +1582,7 @@ func buildHistory(root *unstructured.Unstructured, tool string) []HistoryItem {
 			}
 			out = append(out, HistoryItem{Git: gitSource, ID: id, Revision: argoRevisionLabel(m), StartedAt: gitops.StringValue(m["deployStartedAt"]), DeployedAt: gitops.StringValue(m["deployedAt"]), Source: argoSourceLabel(m), InitiatedBy: initiatedBy, Rollbackable: &rollbackable, RollbackMultiSourceWarning: len(currentSources) > 0 || len(sources) > 0 || len(revisions) > 0})
 		}
-		renderable := gitops.RenderableArgoSyncPairs(root)
+		renderableRevs := gitops.RenderableArgoSyncRevisions(root)
 		byID := make(map[int64]HistoryItem, len(out))
 		for _, item := range out {
 			if id, err := strconv.ParseInt(item.ID, 10, 64); err == nil {
@@ -1579,10 +1591,17 @@ func buildHistory(root *unstructured.Unstructured, tool string) []HistoryItem {
 		}
 		for _, item := range out {
 			id, err := strconv.ParseInt(item.ID, 10, 64)
+			if err != nil || item.Git == nil {
+				continue
+			}
+			rev, isRenderable := renderableRevs[id]
+			if isRenderable && rev != "" {
+				item.Git.Renderable = true
+			}
 			prev := byID[id-1]
-			if err == nil && id > 0 && item.Git != nil && prev.Git != nil && item.Git.RepoURL == prev.Git.RepoURL && item.Git.Path == prev.Git.Path {
+			if id > 0 && prev.Git != nil && item.Git.RepoURL == prev.Git.RepoURL && item.Git.Path == prev.Git.Path {
 				item.Git.PreviousRevision = prev.Revision
-				if _, ok := renderable[id]; ok {
+				if prevRev := renderableRevs[id-1]; isRenderable && prevRev != "" && prevRev != rev {
 					item.Git.HistoryID = item.ID
 				}
 			}

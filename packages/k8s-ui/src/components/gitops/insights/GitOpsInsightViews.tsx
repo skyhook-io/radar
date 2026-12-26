@@ -1,10 +1,10 @@
-import { shortRevisionForCommit, commitURLForRepo, gitTreeURL } from '../git-source-links'
-import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, CircleAlert, Clock3, GitBranch, Info, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { shortRevisionForCommit, commitURLForRepo, compareSyncURL, gitTreeURL } from '../git-source-links'
+import { AlertTriangle, ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, CircleAlert, Clock3, ExternalLink, GitBranch, GitCompare, Info, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { IssueGuidance } from '../../issues/IssueGuidance'
 import { PaneLoader } from '../../ui/PaneLoader'
 import { clsx } from 'clsx'
 import { Fragment, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import type { GitOpsChange, GitOpsDrift, GitOpsHistoryItem, GitOpsInsight, GitOpsInsightSummary, GitOpsInsightRef, GitOpsIssue, GitOpsPlanItem, GitOpsRemediation, GitOpsResourceTree, GitOpsTreeNode } from '../../../types'
+import type { GitOpsChange, GitOpsComparableHistoryItem, GitOpsDrift, GitOpsHistoryItem, GitOpsInsight, GitOpsInsightSummary, GitOpsInsightRef, GitOpsIssue, GitOpsPlanItem, GitOpsRemediation, GitOpsResourceTree, GitOpsTreeNode } from '../../../types'
 import { HealthStatusBadge, SyncStatusBadge } from '../GitOpsStatusBadge'
 import { radarHealthNote } from '../health-provenance'
 import { SEVERITY_BADGE, SEVERITY_TEXT } from '../../../utils/badge-colors'
@@ -1841,9 +1841,18 @@ interface GitOpsActivityInsightViewProps {
   // renders disabled, with the upgrade note above the history.
   rollbackUpgrade?: RadarUpgradeRequirement | null
   rollbackBlockedReason?: string
+  // Optional host-wired cross-revision diff renderer for Argo CD history rows.
+  // When provided and at least two retained renderable revisions exist with
+  // distinct commits, eligible rows offer an inline Compare panel with a
+  // base-revision picker.
+  renderHistoryDiff?: (params: { base: GitOpsComparableHistoryItem; target: GitOpsComparableHistoryItem }) => ReactNode
 }
 
-export function GitOpsActivityInsightView({ insight, error, onRollback, rollbackDisabledReason, rollbackUpgrade, rollbackBlockedReason }: GitOpsActivityInsightViewProps) {
+function isComparableHistoryItem(item: GitOpsHistoryItem): item is GitOpsComparableHistoryItem {
+  return item.kind !== 'event' && item.kind !== 'condition' && !!item.id && !!item.revision && !!item.git?.renderable
+}
+
+export function GitOpsActivityInsightView({ insight, error, onRollback, rollbackDisabledReason, rollbackUpgrade, rollbackBlockedReason, renderHistoryDiff }: GitOpsActivityInsightViewProps) {
   if (error && !insight) return <InsightErrorState error={error} />
   if (!insight) return <PaneLoader label="Loading GitOps activity…" className="h-full" />
   const canRollback = !!insight.capabilities?.rollback && !!onRollback
@@ -1852,6 +1861,18 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
   // immediately. Argo's own Web UI disables the button in this state. Detect
   // by autoSyncMode prefix so "Auto · prune", "Auto · self-heal", etc. all match.
   const autoSyncBlocksRollback = (insight.summary?.autoSyncMode ?? '').toLowerCase().startsWith('auto')
+  const items = insight.history ?? []
+  const distinctRenderableRevs = new Set(items.filter(isComparableHistoryItem).map((i) => i.revision)).size
+  const hasCompare = !!renderHistoryDiff && distinctRenderableRevs >= 2
+  const rollbackReady = canRollback && !upgrade && !rollbackBlockedReason && !rollbackDisabledReason
+  const headerHint = rollbackReady && hasCompare
+    ? 'Eligible revisions can be compared or rolled back to.'
+    : rollbackReady
+      ? 'Each revision can be rolled back to.'
+      : hasCompare
+        ? 'Eligible revisions can be compared inline.'
+        : undefined
+  const appIdentityKey = `${insight.summary.tool}/${insight.summary.kind}/${insight.summary.namespace}/${insight.summary.name}`
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
       {/* History is the only section here. The current operation surfaces as
@@ -1861,12 +1882,13 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
         <SectionHeader
           icon={Clock3}
           title="History"
-          hint={canRollback && !upgrade && !rollbackBlockedReason && !rollbackDisabledReason ? 'Each revision can be rolled back to.' : undefined}
+          hint={headerHint}
         />
         {upgrade && <RadarUpgradeNote requirement={upgrade} className="border-b border-theme-border px-4 py-2.5" />}
         {canRollback && rollbackBlockedReason && <p className="border-b border-theme-border px-4 py-2.5 text-xs text-theme-text-secondary">{rollbackBlockedReason}</p>}
         <HistoryRows
-          items={insight.history ?? []}
+          key={appIdentityKey}
+          items={items}
           canRollback={canRollback}
           // A newer Radar comes first, then the role: without patch access, disabling auto-sync is not an option either.
           rollbackBlockedReason={rollbackBlockedReason || (upgrade
@@ -1875,10 +1897,58 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
               ? 'Auto-sync is enabled. Disable it to enable rollback — otherwise the controller will sync forward to HEAD again.'
               : undefined))}
           onRollback={onRollback}
+          renderHistoryDiff={renderHistoryDiff}
         />
       </section>
     </div>
   )
+}
+
+function stableHistoryRowKeys(items: GitOpsHistoryItem[]): string[] {
+  const counts = new Map<string, number>()
+  return items.map((item) => {
+    let base: string
+    if (item.kind === 'event') {
+      base = `ev:${item.id || ''}:${item.deployedAt || ''}:${item.message || ''}`
+    } else if (item.kind === 'condition') {
+      base = `cond:${item.id || ''}:${item.deployedAt || ''}`
+    } else if (item.id) {
+      base = `rev:${item.id}`
+    } else {
+      base = `op:${item.startedAt || item.deployedAt || ''}:${item.revision || ''}`
+    }
+    const n = (counts.get(base) ?? 0) + 1
+    counts.set(base, n)
+    return n === 1 ? base : `${base}#${n}`
+  })
+}
+
+function defaultCompareSelection(
+  row: GitOpsComparableHistoryItem,
+  candidates: GitOpsComparableHistoryItem[],
+): { other: GitOpsComparableHistoryItem; swapped: boolean } | undefined {
+  if (candidates.length === 0) return undefined
+  const rowNum = Number(row.id)
+  if (Number.isInteger(rowNum)) {
+    let bestOlder: GitOpsComparableHistoryItem | undefined
+    let bestOlderID = -Infinity
+    let bestNewer: GitOpsComparableHistoryItem | undefined
+    let bestNewerID = Infinity
+    for (const c of candidates) {
+      const cid = Number(c.id)
+      if (!Number.isInteger(cid)) continue
+      if (cid < rowNum && cid > bestOlderID) {
+        bestOlderID = cid
+        bestOlder = c
+      } else if (cid > rowNum && cid < bestNewerID) {
+        bestNewerID = cid
+        bestNewer = c
+      }
+    }
+    if (bestOlder) return { other: bestOlder, swapped: false }
+    if (bestNewer) return { other: bestNewer, swapped: true }
+  }
+  return { other: candidates[0]!, swapped: false }
 }
 
 // Vertical timeline; left-gutter dot color encodes outcome at a glance.
@@ -1887,6 +1957,7 @@ function HistoryRows({
   canRollback = false,
   rollbackBlockedReason,
   onRollback,
+  renderHistoryDiff,
 }: {
   items: GitOpsHistoryItem[]
   canRollback?: boolean
@@ -1894,8 +1965,13 @@ function HistoryRows({
   // tooltip explaining why. Null/undefined means rollback is enabled normally.
   rollbackBlockedReason?: string
   onRollback?: (item: GitOpsHistoryItem) => void
+  renderHistoryDiff?: (params: { base: GitOpsComparableHistoryItem; target: GitOpsComparableHistoryItem }) => ReactNode
 }) {
   const rollbackDescriptionId = useId()
+  const [openCompareId, setOpenCompareId] = useState<string | null>(null)
+  const [otherByRow, setOtherByRow] = useState<Record<string, string>>({})
+  const [swappedByRow, setSwappedByRow] = useState<Record<string, boolean>>({})
+
   if (items.length === 0) {
     return (
       <div className="flex items-center gap-3 px-4 py-6 text-sm text-theme-text-tertiary">
@@ -1904,85 +1980,268 @@ function HistoryRows({
       </div>
     )
   }
+
+  const rowKeys = stableHistoryRowKeys(items)
+  const renderableItems = renderHistoryDiff ? items.filter(isComparableHistoryItem) : []
+  const hasDistinctRenderable = new Set(renderableItems.map((i) => i.revision)).size >= 2
+
   return (
     <ol className="px-4 py-3">
       {items.map((item, index) => {
-        const tone = entryTone(item)
+        const rowKey = rowKeys[index]!
         const isLast = index === items.length - 1
-        const sourceDisplay = compactSource(item.source)
-        // Only history entries with a numeric ID can be rolled back to —
-        // the in-flight current operation row has no ID and rolling "back"
-        // to it is meaningless.
-        const showRollback = canRollback && !!item.id && !!onRollback
-        const blockedReason = historyRollbackBlockedReason(item, rollbackBlockedReason)
-        const descriptionId = blockedReason ? `${rollbackDescriptionId}-${index}` : undefined
+        const comparable = hasDistinctRenderable && isComparableHistoryItem(item)
+        const compareOpen = comparable && openCompareId === item.id
+        const compareCandidates = compareOpen
+          ? renderableItems.filter((other) => other.id !== item.id && other.revision !== item.revision)
+          : []
+        const defaultSel = compareOpen ? defaultCompareSelection(item, compareCandidates) : undefined
+        const storedOtherId = comparable ? otherByRow[item.id] : undefined
+        const selectedOther = compareOpen
+          ? (compareCandidates.find((c) => c.id === storedOtherId) ?? defaultSel?.other)
+          : undefined
+        const isSwapped = compareOpen
+          ? (swappedByRow[item.id] ?? defaultSel?.swapped ?? false)
+          : false
+
         return (
-          // `group` enables the Rollback button's hover-reveal; baseline
-          // opacity-40 keeps it touch-discoverable.
-          <li key={`${item.id}-${item.revision}-${index}`} className="group relative grid grid-cols-[16px_minmax(0,1fr)] gap-3 pb-4 last:pb-0">
-            <div className="relative flex justify-center">
-              {!isLast && <span className="absolute left-1/2 top-3 h-full w-[2px] -translate-x-1/2 bg-theme-text-tertiary/30" />}
-              <Tooltip content={item.phase || tone.inferredFrom || 'unknown'} delay={120}>
-                <span className={clsx('relative mt-1 h-2.5 w-2.5 rounded-full ring-2 ring-theme-surface', tone.dot)} />
-              </Tooltip>
-            </div>
-            <div className="min-w-0 text-sm">
-              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="font-mono text-xs text-theme-text-primary">{(item.kind === 'event' ? item.id : item.kind === 'condition' && item.id ? `${item.id} condition` : item.revision) || item.phase || '-'}</span>
-                <PhaseChip phase={item.phase} message={item.message} />
-                <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
-                {item.duration && <span className="text-[11px] text-theme-text-tertiary">took {formatFluxDuration(item.duration)}</span>}
-                {item.kind === 'revision' && item.runs ? <span className="text-[11px] text-theme-text-tertiary">{item.runs} {item.runs === 1 ? 'run' : 'runs'}</span> : null}
-                {item.firstAt && item.firstAt !== item.deployedAt && <span className="text-[11px] text-theme-text-tertiary">first {formatRelativeAgeTime(item.firstAt)}</span>}
-                {item.initiatedBy && (
-                  <span className="text-[11px] text-theme-text-tertiary">by {item.initiatedBy}</span>
-                )}
-                {showRollback && (
-                  <>
-                    {descriptionId && <span id={descriptionId} className="sr-only">{blockedReason}</span>}
-                    <Tooltip
-                      preserveWords
-                      content={blockedReason || `Roll back to revision ${item.revision || `#${item.id}`}`}
-                      delay={200}
-                      wrapperClassName="ml-auto"
-                    >
-                      {/* Two visually distinct states:
-                          - Enabled: low-emphasis baseline (opacity-40), brightens on row hover
-                          - Disabled (auto-sync on, or an entry with no source): full opacity but desaturated, cursor-not-allowed,
-                            no hover affordance — reads unambiguously as "not actionable, here's why" */}
-                      <button
-                        type="button"
-                        onClick={() => !blockedReason && onRollback?.(item)}
-                        aria-disabled={!!blockedReason}
-                        aria-describedby={descriptionId}
-                        className={clsx(
-                          'rounded border px-1.5 py-0.5 text-[10px] transition-opacity',
-                          blockedReason
-                            ? 'cursor-not-allowed border-theme-border bg-theme-base text-theme-text-tertiary'
-                            : 'border-theme-border bg-theme-elevated text-theme-text-secondary opacity-40 hover:bg-theme-hover hover:text-theme-text-primary hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100'
-                        )}
-                      >
-                        Rollback
-                      </button>
-                    </Tooltip>
-                  </>
-                )}
-              </div>
-              {sourceDisplay && (
-                <Tooltip content={item.source} delay={400} wrapperClassName="mt-0.5 block max-w-full">
-                  <span className="block truncate text-xs text-theme-text-secondary">{sourceDisplay}</span>
-                </Tooltip>
-              )}
-              {item.message && (
-                <Tooltip content={item.rawMessage || item.message} delay={400} wrapperClassName="mt-0.5 block max-w-full">
-                  <div className={clsx('line-clamp-2 text-[11px]', sourceDisplay ? 'text-theme-text-tertiary' : 'text-theme-text-secondary')}>{item.message}</div>
-                </Tooltip>
-              )}
-            </div>
-          </li>
+          <HistoryRow
+            key={rowKey}
+            rowKey={rowKey}
+            item={item}
+            isLast={isLast}
+            canRollback={canRollback}
+            rollbackBlockedReason={rollbackBlockedReason}
+            rollbackDescriptionId={rollbackDescriptionId}
+            onRollback={onRollback}
+            canCompare={comparable}
+            compareOpen={compareOpen}
+            compareCandidates={compareCandidates}
+            selectedOther={selectedOther}
+            isSwapped={isSwapped}
+            onToggleCompare={() => {
+              if (item.id) setOpenCompareId((cur) => (cur === item.id ? null : item.id!))
+            }}
+            onSelectOther={(otherId) => {
+              if (item.id) setOtherByRow((prev) => ({ ...prev, [item.id!]: otherId }))
+            }}
+            onToggleSwap={() => {
+              if (item.id) setSwappedByRow((prev) => ({ ...prev, [item.id!]: !isSwapped }))
+            }}
+            renderHistoryDiff={renderHistoryDiff}
+          />
         )
       })}
     </ol>
+  )
+}
+
+function HistoryRow({
+  rowKey,
+  item,
+  isLast,
+  canRollback,
+  rollbackBlockedReason,
+  rollbackDescriptionId,
+  onRollback,
+  canCompare,
+  compareOpen,
+  compareCandidates,
+  selectedOther,
+  isSwapped,
+  onToggleCompare,
+  onSelectOther,
+  onToggleSwap,
+  renderHistoryDiff,
+}: {
+  rowKey: string
+  item: GitOpsHistoryItem
+  isLast: boolean
+  canRollback: boolean
+  rollbackBlockedReason?: string
+  rollbackDescriptionId: string
+  onRollback?: (item: GitOpsHistoryItem) => void
+  canCompare: boolean
+  compareOpen: boolean
+  compareCandidates: GitOpsComparableHistoryItem[]
+  selectedOther?: GitOpsComparableHistoryItem
+  isSwapped: boolean
+  onToggleCompare: () => void
+  onSelectOther: (otherId: string) => void
+  onToggleSwap: () => void
+  renderHistoryDiff?: (params: { base: GitOpsComparableHistoryItem; target: GitOpsComparableHistoryItem }) => ReactNode
+}) {
+  const tone = entryTone(item)
+  const sourceDisplay = compactSource(item.source)
+  const isNonRevision = item.kind === 'event' || item.kind === 'condition'
+  const showRollback = canRollback && !isNonRevision && !!item.id && !!onRollback
+  const blockedReason = historyRollbackBlockedReason(item, rollbackBlockedReason)
+  const descriptionId = blockedReason ? `${rollbackDescriptionId}-${rowKey}` : undefined
+  const compareDisclosure = useDisclosure(compareOpen)
+
+  const lastCompareRef = useRef<{
+    candidates: GitOpsComparableHistoryItem[]
+    other: GitOpsComparableHistoryItem
+    swapped: boolean
+  } | null>(null)
+  if (compareOpen && selectedOther) {
+    lastCompareRef.current = { candidates: compareCandidates, other: selectedOther, swapped: isSwapped }
+  }
+  const activeCompare = compareOpen && selectedOther
+    ? { candidates: compareCandidates, other: selectedOther, swapped: isSwapped }
+    : lastCompareRef.current
+
+  const isArgoRevision = !isNonRevision && !!item.id && !!item.revision
+  const heading = item.kind === 'event'
+    ? item.id
+    : item.kind === 'condition' && item.id
+      ? `${item.id} condition`
+      : item.revision
+
+  return (
+    <li className="group relative grid grid-cols-[16px_minmax(0,1fr)] gap-3 pb-4 last:pb-0">
+      <div className="relative flex justify-center">
+        {!isLast && <span className="absolute left-1/2 top-3 h-full w-[2px] -translate-x-1/2 bg-theme-text-tertiary/30" />}
+        <Tooltip content={item.phase || tone.inferredFrom || 'unknown'} delay={120}>
+          <span className={clsx('relative mt-1 h-2.5 w-2.5 rounded-full ring-2 ring-theme-surface', tone.dot)} />
+        </Tooltip>
+      </div>
+      <div className="min-w-0 text-sm">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          {isArgoRevision ? (
+            <Tooltip content={item.revision} delay={300}>
+              <span className="font-mono text-xs text-theme-text-primary">
+                #{item.id} · {shortRevisionForCommit(item.revision!)}
+              </span>
+            </Tooltip>
+          ) : (
+            <span className="font-mono text-xs text-theme-text-primary">{heading || item.phase || '-'}</span>
+          )}
+          <PhaseChip phase={item.phase} message={item.message} />
+          <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
+          {item.duration && <span className="text-[11px] text-theme-text-tertiary">took {formatFluxDuration(item.duration)}</span>}
+          {item.kind === 'revision' && item.runs ? <span className="text-[11px] text-theme-text-tertiary">{item.runs} {item.runs === 1 ? 'run' : 'runs'}</span> : null}
+          {item.firstAt && item.firstAt !== item.deployedAt && <span className="text-[11px] text-theme-text-tertiary">first {formatRelativeAgeTime(item.firstAt)}</span>}
+          {item.initiatedBy && (
+            <span className="text-[11px] text-theme-text-tertiary">by {item.initiatedBy}</span>
+          )}
+          {(canCompare || showRollback) && (
+            <div className="ml-auto flex items-center gap-1.5">
+              {canCompare && item.id && (
+                <button
+                  type="button"
+                  {...compareDisclosure.buttonProps}
+                  onClick={onToggleCompare}
+                  className={clsx(
+                    'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] transition-opacity',
+                    compareOpen
+                      ? 'selection selection-text selection-ring border-transparent opacity-100'
+                      : 'border-theme-border bg-theme-elevated text-theme-text-secondary opacity-75 hover:bg-theme-hover hover:text-theme-text-primary hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100',
+                  )}
+                >
+                  <GitCompare className="h-3 w-3" />
+                  Compare
+                </button>
+              )}
+              {showRollback && (
+                <>
+                  {descriptionId && <span id={descriptionId} className="sr-only">{blockedReason}</span>}
+                  <Tooltip
+                    preserveWords
+                    content={blockedReason || `Roll back to revision ${item.revision || `#${item.id}`}`}
+                    delay={200}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => !blockedReason && onRollback?.(item)}
+                      aria-disabled={!!blockedReason}
+                      aria-describedby={descriptionId}
+                      className={clsx(
+                        'rounded border px-1.5 py-0.5 text-[10px] transition-opacity',
+                        blockedReason
+                          ? 'cursor-not-allowed border-theme-border bg-theme-base text-theme-text-tertiary'
+                          : 'border-theme-border bg-theme-elevated text-theme-text-secondary opacity-40 hover:bg-theme-hover hover:text-theme-text-primary hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100'
+                      )}
+                    >
+                      Rollback
+                    </button>
+                  </Tooltip>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+        {sourceDisplay && (
+          <Tooltip content={item.source} delay={400} wrapperClassName="mt-0.5 block max-w-full">
+            <span className="block truncate text-xs text-theme-text-secondary">{sourceDisplay}</span>
+          </Tooltip>
+        )}
+        {item.message && (
+          <Tooltip content={item.rawMessage || item.message} delay={400} wrapperClassName="mt-0.5 block max-w-full">
+            <div className={clsx('line-clamp-2 text-[11px]', sourceDisplay ? 'text-theme-text-tertiary' : 'text-theme-text-secondary')}>{item.message}</div>
+          </Tooltip>
+        )}
+        {canCompare && isComparableHistoryItem(item) && (
+          <Collapse open={compareOpen} unmountOnExit id={compareDisclosure.panelId}>
+            {activeCompare && (() => {
+              const fromItem = activeCompare.swapped ? item : activeCompare.other
+              const toItem = activeCompare.swapped ? activeCompare.other : item
+              const repoURL = toItem.git?.repoURL || fromItem.git?.repoURL || ''
+              const compareHref = repoURL && fromItem.revision && toItem.revision
+                ? compareSyncURL(repoURL, fromItem.revision, toItem.revision)
+                : null
+              return (
+                <div className="mt-2 space-y-2 rounded-md border border-theme-border bg-theme-well/60 p-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-theme-text-secondary">
+                    <label htmlFor={`compare-base-${rowKey}`} className="text-[11px] font-medium text-theme-text-tertiary">
+                      Compare with
+                    </label>
+                    <select
+                      id={`compare-base-${rowKey}`}
+                      value={activeCompare.other.id}
+                      onChange={(e) => onSelectOther(e.target.value)}
+                      className="rounded border border-theme-border bg-theme-field px-2 py-0.5 font-mono text-[11px] text-theme-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
+                    >
+                      {activeCompare.candidates.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          #{c.id} · {shortRevisionForCommit(c.revision)}{c.deployedAt ? ` (${formatRelativeAgeTime(c.deployedAt)})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="font-mono text-[11px] text-theme-text-tertiary">
+                      #{fromItem.id} · {shortRevisionForCommit(fromItem.revision)} → #{toItem.id} · {shortRevisionForCommit(toItem.revision)}
+                    </span>
+                    <Tooltip content="Swap comparison direction" delay={200}>
+                      <button
+                        type="button"
+                        onClick={onToggleSwap}
+                        aria-label="Swap comparison direction"
+                        className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base px-1.5 py-0.5 text-[10px] text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
+                      >
+                        <ArrowLeftRight className="h-3 w-3" />
+                        Swap
+                      </button>
+                    </Tooltip>
+                  </div>
+                  {renderHistoryDiff?.({ base: fromItem, target: toItem })}
+                  {compareHref && (
+                    <a
+                      href={compareHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline"
+                    >
+                      Compare commits in Git
+                      <ExternalLink aria-hidden className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+              )
+            })()}
+          </Collapse>
+        )}
+      </div>
+    </li>
   )
 }
 
