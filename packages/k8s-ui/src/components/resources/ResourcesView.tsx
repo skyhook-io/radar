@@ -10229,7 +10229,7 @@ function CronJobCell({ resource, column }: { resource: any; column: string }) {
       return (
         <div className="flex flex-col">
           <span className="text-sm text-theme-text-secondary font-mono">{cron}</span>
-          <span className="text-xs text-theme-text-tertiary">{readable}</span>
+          {readable !== cron && <span className="text-xs text-theme-text-tertiary">{readable}</span>}
         </div>
       )
     }
