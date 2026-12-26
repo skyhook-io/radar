@@ -3347,10 +3347,20 @@ export interface RenderedSyncDiff {
   secretsMasked?: boolean;
 }
 
-export function useArgoSyncDiff(namespace: string, name: string, syncID: string, previous: string, revision: string) {
+export function useArgoSyncDiff(
+  namespace: string,
+  name: string,
+  syncID: string,
+  previous: string,
+  revision: string,
+  previousSyncID?: string,
+) {
   const params = new URLSearchParams({ syncID, previous, revision });
+  if (previousSyncID !== undefined && previousSyncID !== "") {
+    params.set("previousSyncID", previousSyncID);
+  }
   return useQuery<RenderedSyncDiff>({
-    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision],
+    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision, previousSyncID ?? ""],
     queryFn: ({ signal }) => fetchJSON(`/argo/applications/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/sync-diff?${params}`, signal),
     // Results depend on today's render settings and the viewer's access.
     gcTime: 0,

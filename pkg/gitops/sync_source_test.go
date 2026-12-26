@@ -64,3 +64,33 @@ func TestMatchesArgoSyncSource(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderableArgoSyncRevisionsOmitsDuplicatesAndInvalid(t *testing.T) {
+	sha0 := strings.Repeat("0", 40)
+	sha1 := strings.Repeat("1", 40)
+	sha2 := strings.Repeat("2", 40)
+	source := map[string]any{"repoURL": "https://example.test/git", "path": "a", "targetRevision": "main"}
+	otherSource := map[string]any{"repoURL": "https://example.test/git", "path": "b", "targetRevision": "main"}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"source": source, "destination": map[string]any{"name": "in-cluster"}},
+		"status": map[string]any{"history": []any{
+			map[string]any{"id": int64(0), "revision": sha0, "source": source},
+			map[string]any{"id": int64(1), "revision": sha1, "source": otherSource},
+			// Three duplicate ID=2 entries: even if the first was invalid and the third valid, ID=2 must stay absent.
+			map[string]any{"id": int64(2), "revision": "short", "source": source},
+			map[string]any{"id": int64(2), "revision": sha2, "source": source},
+			map[string]any{"id": int64(2), "revision": sha2, "source": source},
+			map[string]any{"id": int64(5), "revision": sha2, "source": source},
+		}},
+	}}
+	got := RenderableArgoSyncRevisions(app)
+	if len(got) != 2 || got[0] != sha0 || got[5] != sha2 {
+		t.Fatalf("RenderableArgoSyncRevisions = %+v, want only IDs 0 and 5", got)
+	}
+	if _, exists := got[1]; exists {
+		t.Error("mismatched source entry must not appear as map key")
+	}
+	if _, exists := got[2]; exists {
+		t.Error("duplicate ID entry must not appear as map key")
+	}
+}

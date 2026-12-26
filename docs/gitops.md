@@ -81,7 +81,9 @@ OutOfSync alerts in the Issues band at the top of the page are clickable — the
 
 ### Activity tab
 
-Operation history with deploy timestamps, the git revision deployed, who initiated the sync (human user or automation), an outcome chip per row, and per-revision **Rollback** buttons for Argo. In-progress operations pin to the top of the timeline. History `rollbackable` only reports whether an entry has an ID and recorded source(s); auto-sync, lifecycle, in-flight operations and RBAC are separate checks.
+Operation history with deploy timestamps, the git revision deployed, who initiated the sync (human user or automation), an outcome chip per row, per-revision **Compare** controls (when Argo CD is connected), and per-revision **Rollback** buttons for Argo. In-progress operations pin to the top of the timeline. History `rollbackable` only reports whether an entry has an ID and recorded source(s); auto-sync, lifecycle, in-flight operations and RBAC are separate checks.
+
+For Argo CD Applications, the root Application's recent Kubernetes events are also merged into Activity: every Warning event, and Normal events other than routine reconcile noise (`ResourceUpdated`, `StatusRefreshed`, `OperationStarted`, `OperationCompleted`, `ResourceCreated`), matched strictly to the Application's `argoproj.io` API group and UID. Radar reads events only when the caller has `list events` access in the Application's namespace and keeps at most the 5 newest notable events, so older events can be missing. On single-Git-source Applications targeting the connected cluster, each eligible history entry also offers an inline **Compare** panel (and a Git comparison link when the host is supported) that lets you compare its rendered manifests against any other eligible retained revision whose source settings match the Application's current spec.
 
 For Flux, the rows come from the object's own `status.history`, newest first. A Kustomization row is one rendered manifest set and outcome, as Flux records them: the revision it last reconciled, when it was first and last reconciled, how long the last run took (**took**), how many runs it had and whether they succeeded (**Applied** or **Failed** with Flux's status). Flux keys an entry on the manifest digest and the outcome, so a new commit that renders the same manifests updates the existing row, and the same manifests failing and succeeding are two rows. Flux keeps the last 5 entries. A HelmRelease row is one Helm release: chart version, release number and Helm status, as many as `maxHistory` keeps. The root's recent events are merged in: every Warning, and Normal events other than `ReconciliationSucceeded` and `ArtifactUpToDate`, which repeat on every interval. Radar reads at most the 5 newest events for the object, so an older one can be missing. While Ready is False or Stalled is True, that condition sits on top, so a release that fails before any Helm action still shows why. A Flux without `status.history` keeps the condition rows.
 
@@ -96,6 +98,8 @@ In resource conditions, `InvalidRolloutConfig=True` is a problem independently o
 The Issues band at the top of the detail page surfaces seven classes of problems:
 
 - **Operation failures** (Argo) — the parser recognizes known controller failures (annotation-too-large, label-too-long, hook failure, admission webhook denial, RBAC, conflict, immutable field, schema migration, connectivity, etc.) and rewrites each into a plain-English cause
+- **Sync wave gating** (Argo) — when a failed non-dry-run sync attempt for the current comparison stopped in an earlier sync phase or wave (for example, a `PreSync` hook or wave `-1` resource failed before wave `0` ran), Radar raises a `SyncWaveBlocked` warning naming the blocking phase/wave and resources, and marks waiting wave headers in the Resources tab. Preflight validation failures (automatic dry-run or task validation before waves start), prune tasks (which run in reverse wave order or `PruneLast`), and resources skipped by selective sync or `ApplyOutOfSyncOnly` do not trigger this diagnosis. Resources hidden by RBAC or unresolvable by discovery are never named in the issue or wave counts
+- **Proactive sync windows** (Argo) — when Radar can read the Application's `AppProject` in the controller namespace recorded in `status.controllerNamespace` (matching the caller's RBAC), it evaluates `spec.syncWindows` at the current time. If an active deny window or absence of an active allow window currently blocks automated syncs (and no sync is currently running — respecting `syncOverrun` and manual sync overrides), Radar shows an advisory `SyncWindowBlocked` notice naming when the window next changes (or when manual sync opens) and refreshes the page across that boundary (using bounded wake-ups for multi-day windows). Sync hazards (`SharedResourceWarning`, prune-all) take precedence over manual-sync advice. If a sync is already blocked by Argo's reactive `SyncWindowBlocked` condition, the issue enriches the cause with the matching window details. Sync-window status is advisory only and never disables actions; unreadable `AppProject`s, missing `controllerNamespace`, ambiguous cluster selectors, or unparseable schedules are treated as unknown rather than guessing
 - **Stuck-drift loop** — when sync succeeded at the current desired comparison’s sources and revisions but the app is *still* OutOfSync with auto-sync on and a recent reconcile, something is mutating resources after each apply. The Issue calls out likely culprits (mutating webhook, sibling controller, schema migration). An older successful apply or rollback against different desired sources/revisions remains ordinary pending drift, including after auto-sync is re-enabled behind a sync window. Missing apply/comparison evidence does not establish a loop
 - **Manual drift without auto-sync** — drift exists but auto-sync is disabled. The Issue asks you to review the desired changes and sync policy before deciding whether to sync, unless a sync would be hazardous (see below). Auto-sync being off does not rule out another controller initiating a sync, including ApplicationSet RollingSync. The visible sync-mode label is "Auto-sync off"; API responses retain "Manual". A rollback marker in the latest operation, if successful, instead gives an informational note naming the applied revision(s) and recorded initiator; resource rows explain that Sync can undo the rollback (a current sync hazard replaces that advice, since the hazard is the more urgent consequence), including Missing rows while the current comparison is Unknown. Rows use `summary.rollbackRevision`, the revision(s) deployed by the latest successful marked rollback, only while effective auto-sync is off, independently of the OutOfSync-only informational note. Its absence does not mean no rollback happened. This records the last rollback, not the current live state: later changes can also show as drift. Syncing or enabling auto-sync deploys the current revision and can undo the rollback. A marked, completed rollback whose result sources or revisions differ from the requested ones instead gives a warning in both detail and cluster Issues, even if the app is Synced. A known requested target with no recorded applied revisions warns that the rollback target could not be verified. This operation-outcome warning uses the shared diagnosis and remains stable while that operation is latest, independently of the manual-drift timer. It belongs to the GitOps operation-failure category, with a distinct issue identity so current sync errors, operation failures or drift loops do not absorb its warning and recovery advice. Cluster Issues retains its delayed manual-drift warning after a successful rollback, with guidance to fix or revert Git before syncing again. Dry runs and failed or pending operations do not qualify. A later operation, including a dry-run, replaces the rollback evidence even if it does not move the app; Radar then returns to ordinary diagnosis. Argo's native rollback and a sync to an older revision have indistinguishable durable operation records, so Radar does not infer a rollback from old revisions or expiring audit events.
 - **Flux source and dependency failures** — when Flux reports that a Kustomization or HelmRelease is waiting on its source, chart or `dependsOn` target, the Issue links the object Flux names, so one click opens the failing GitRepository or HelmChart. A source that fails to fetch while the root is still Ready gets a warning: Flux can keep applying the last artifact it fetched, so new commits don't land while the fetch keeps failing
@@ -286,22 +290,25 @@ diff**: desired (rendered from Git, with Argo's own normalizations and every
 `ignoreDifferences` rule applied — including jq rules Radar can't evaluate)
 vs live, per managed resource, as a full YAML line diff.
 
-The same connection lets you open a sync in an application's **Deploys** tab
-and compare the Kubernetes resources Argo renders at that Git commit and at
-the previous sync's commit. A Kustomize image override, for example, appears
-as a change to the workload's container image. Expand **Deployment metadata**
-to inspect changes to the `build.run.url`, `deployment-id`, and
-`deployment-timestamp` annotations. Other annotations and labels remain
-with their resource. A change confined to annotations on a pod template can
-still trigger a rollout.
+The same connection lets you compare the Kubernetes resources Argo renders at
+two retained Git sync revisions — both in an application's **Deploys** tab
+(against the previous sync) and inline in a GitOps Application's **Activity**
+tab (against any other eligible retained revision via `previousSyncID`). A
+Kustomize image override, for example, appears as a change to the workload's
+container image. Expand **Deployment metadata** to inspect changes to the
+`build.run.url`, `deployment-id`, and `deployment-timestamp` annotations. Other
+annotations and labels remain with their resource. A change confined to
+annotations on a pod template can still trigger a rollout.
 
-This comparison uses adjacent retained syncs for a single Git source targeting
-the connected cluster. Both history entries must match the Application's
+This comparison works for retained syncs on a single Git source targeting the
+connected cluster (adjacent by default, or any pair of distinct revisions when
+`previousSyncID` is specified). Both history entries must match the Application's
 current rendering options. Changes to the tracked tag or branch are supported
-because Radar requests each commit by SHA. Argo renders the commits on demand using its current
-renderer and dependencies. Use workload **Revisions** to inspect the pod
-templates the controller retained. Without an Argo API connection, the sync
-can still link to the commits and their comparison on supported Git hosts.
+because Radar requests each commit by SHA. Argo renders both commits on demand
+using its current source settings, renderer, and dependencies. Use workload
+**Revisions** to inspect the pod templates the controller retained. Without an
+Argo API connection, the sync can still link to the commits and their comparison
+on supported Git hosts.
 
 Setup (Settings → Argo CD; the API is `PUT /api/integrations/connections` in
 local CLI and Desktop, and `PUT /api/integrations/argocd` in Radar Cloud):

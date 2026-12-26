@@ -115,6 +115,21 @@ export interface GitOpsInsightSummary {
   // The host couldn't reach the controller's API server and is retrying;
   // ask again now and then.
   resourceHealthApiRetrying?: boolean
+  // Proactive AppProject sync-window status for an Argo CD Application (only
+  // set when the governing AppProject was readable and had matching windows).
+  syncWindow?: GitOpsSyncWindowSummary
+}
+
+export interface GitOpsSyncWindowSummary {
+  project?: string
+  autoBlocked?: boolean
+  manualBlocked?: boolean
+  // RFC3339 UTC timestamp of the next window state transition (unlock or new
+  // restriction) so the UI can refresh across boundaries without K8s writes.
+  nextChange?: string
+  // RFC3339 UTC wake-up timestamp set when overlapping schedules exhaust the
+  // bounded transition search without advertising an unverified reopening time.
+  recheckAt?: string
 }
 
 export interface GitOpsIgnoredDifferences {
@@ -249,22 +264,35 @@ export interface GitOpsPlanItem {
   notes?: string[]
 }
 
+export interface GitOpsHistoryGit {
+  repoURL: string
+  path?: string
+  previousRevision?: string
+  historyID?: string
+  renderable?: boolean
+}
+
 export interface GitOpsHistoryItem {
   id?: string
+  // Event reason on Argo event rows (kept out of `id` so older UIs never offer
+  // Rollback on an event row).
+  reason?: string
   revision?: string
+  startedAt?: string
   deployedAt?: string
   phase?: string
   message?: string
   rawMessage?: string
   source?: string
   initiatedBy?: string
+  git?: GitOpsHistoryGit
   // Whether an Argo CD history entry has an ID and recorded source(s), independently
   // of auto-sync, lifecycle, in-flight operations and RBAC. Absent where not
   // applicable (current-operation and Flux rows), or not supplied by Radar.
   rollbackable?: boolean
   // Compatibility warning: the current Application or history entry uses plural sources.
   rollbackMultiSourceWarning?: boolean
-  // Flux Activity: deployedAt is the last time, firstAt the first.
+  // Activity fields: deployedAt is the last time, firstAt the first.
   firstAt?: string
   runs?: number
   duration?: string

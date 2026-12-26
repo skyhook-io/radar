@@ -14,8 +14,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	fakediscovery "k8s.io/client-go/discovery/fake"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -24,7 +26,9 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 	gitopsinsights "github.com/skyhook-io/radar/pkg/gitops/insights"
 	gitopstree "github.com/skyhook-io/radar/pkg/gitops/tree"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // TestWriteGitOpsErrorStatusMapping pins the typed-sentinel → HTTP
@@ -574,5 +578,264 @@ func TestWriteGitOpsPartialSourceErrorPreservesStatusAndNote(t *testing.T) {
 				t.Fatalf("summary lost the denied source: %v", body)
 			}
 		})
+	}
+}
+
+func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
+	base := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	mkEv := func(name, evType, reason, apiVer string, uid types.UID, offset time.Duration) k8score.EventView {
+		return k8score.NewEventView(&corev1.Event{
+			ObjectMeta:    metav1.ObjectMeta{Name: name, Namespace: "argocd"},
+			Type:          evType,
+			Reason:        reason,
+			Message:       reason + " msg",
+			LastTimestamp: metav1.NewTime(base.Add(offset)),
+			InvolvedObject: corev1.ObjectReference{
+				APIVersion: apiVer,
+				Kind:       "Application",
+				Namespace:  "argocd",
+				Name:       "billing",
+				UID:        uid,
+			},
+		})
+	}
+	views := []k8score.EventView{
+		// Six newer routine Normal events that would bury the Warning if capped before filtering.
+		mkEv("n1", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 6*time.Minute),
+		mkEv("n2", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 5*time.Minute),
+		mkEv("n3", "Normal", "StatusRefreshed", "argoproj.io/v1alpha1", "uid-current", 4*time.Minute),
+		mkEv("n4", "Normal", "OperationStarted", "argoproj.io/v1alpha1", "uid-current", 3*time.Minute),
+		mkEv("n5", "Normal", "OperationCompleted", "argoproj.io/v1alpha1", "uid-current", 2*time.Minute),
+		mkEv("n6", "Normal", "ResourceCreated", "argoproj.io/v1alpha1", "uid-current", 1*time.Minute),
+		// The older Warning on the current UID must survive.
+		mkEv("w-current", "Warning", "FailedToLoadSource", "argoproj.io/v1alpha1", "uid-current", 0),
+		// Same-name recreated Application predecessor (different UID) must be excluded.
+		mkEv("w-old-uid", "Warning", "OldAppWarning", "argoproj.io/v1alpha1", "uid-deleted", 7*time.Minute),
+		// UID-less stale event must be excluded when root carries a UID.
+		mkEv("w-no-uid", "Warning", "NoUIDWarning", "argoproj.io/v1alpha1", "", 8*time.Minute),
+		// Different API group Application (app.k8s.io) must be excluded.
+		mkEv("w-other-group", "Warning", "OtherGroupWarning", "app.k8s.io/v1beta1", "uid-current", 9*time.Minute),
+		// Missing apiVersion must be excluded for a grouped resource.
+		mkEv("w-no-group", "Warning", "NoGroupWarning", "", "uid-current", 10*time.Minute),
+		// Recurring events.k8s.io/v1 Series event: first EventTime is old (-1h),
+		// but Series.LastObservedTime is newest (+20m) with Series.Count=7.
+		k8score.NewEventView(&corev1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: "w-series", Namespace: "argocd"},
+			Type:       "Warning",
+			Reason:     "SeriesWarning",
+			Message:    "recurring warning",
+			EventTime:  metav1.NewMicroTime(base.Add(-1 * time.Hour)),
+			Series: &corev1.EventSeries{
+				Count:            7,
+				LastObservedTime: metav1.NewMicroTime(base.Add(20 * time.Minute)),
+			},
+			InvolvedObject: corev1.ObjectReference{
+				APIVersion: "argoproj.io/v1alpha1",
+				Kind:       "Application",
+				Namespace:  "argocd",
+				Name:       "billing",
+				UID:        "uid-current",
+			},
+		}),
+	}
+	idx := indexEventViewsByInvolvedObject(views)
+	skip := map[string]bool{
+		"ResourceUpdated": true, "StatusRefreshed": true,
+		"OperationStarted": true, "OperationCompleted": true, "ResourceCreated": true,
+	}
+	got := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "uid-current", skip)
+	if len(got) != 2 || got[0].Reason != "SeriesWarning" || got[0].Count != 7 || got[1].Reason != "FailedToLoadSource" {
+		t.Fatalf("filterRootEventViews = %+v, want SeriesWarning (count 7) then FailedToLoadSource", got)
+	}
+}
+
+func TestFilterGitOpsInsightWaveBlockedZeroRBACLeak(t *testing.T) {
+	// Build a real waved failure insight where blocker is in ns "secret-ns" and
+	// waiters are in "public" (wave 1) and "secret-ns" (wave 2).
+	src := map[string]any{"repoURL": "https://example.test/repo", "path": "app", "targetRevision": "main"}
+	mkApp := func(blockerNS string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "Application",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "shop"},
+			"spec":       map[string]any{"source": src, "destination": map[string]any{"server": "https://kubernetes.default.svc"}},
+			"status": map[string]any{
+				"sync": map[string]any{"status": "OutOfSync", "revision": "rev-a", "comparedTo": map[string]any{"source": src}},
+				"resources": []any{
+					map[string]any{"group": "apps", "kind": "Deployment", "namespace": blockerNS, "name": "secret-blocker", "status": "OutOfSync", "syncWave": int64(0)},
+					map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "api", "status": "OutOfSync", "syncWave": int64(1)},
+					map[string]any{"group": "apps", "kind": "Deployment", "namespace": "secret-ns", "name": "hidden-waiter", "status": "OutOfSync", "syncWave": int64(2)},
+				},
+				"operationState": map[string]any{
+					"phase": "Failed", "message": "failed",
+					"operation": map[string]any{"sync": map[string]any{}},
+					"syncResult": map[string]any{
+						"revision": "rev-a", "source": src,
+						"resources": []any{
+							map[string]any{"group": "apps", "kind": "Deployment", "namespace": blockerNS, "name": "secret-blocker", "status": "SyncFailed", "syncPhase": "Sync"},
+						},
+					},
+				},
+			},
+		}}
+	}
+	mkTree := func(blockerNS string) *gitopstree.ResourceTree {
+		return &gitopstree.ResourceTree{Nodes: []gitopstree.Node{
+			{ID: "blocker", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: blockerNS, Name: "secret-blocker"}, Data: map[string]any{"syncWave": "0"}},
+			{ID: "api", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "public", Name: "api"}, Data: map[string]any{"syncWave": "1"}},
+			{ID: "hidden", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "secret-ns", Name: "hidden-waiter"}, Data: map[string]any{"syncWave": "2"}},
+		}}
+	}
+
+	userReq := httptest.NewRequest(http.MethodGet, "/api/gitops/insights/applications/argocd/shop", nil)
+	userReq = userReq.WithContext(auth.ContextWithUser(userReq.Context(), &auth.User{Username: "alice"}))
+	req := &gitopsRequest{Kind: "applications", Namespace: "argocd", Name: "shop", AllowedNamespaces: []string{"argocd", "public"}}
+
+	// Case 1: blocker is in denied "secret-ns" → blocker name must not appear anywhere in serialized response.
+	s := &Server{}
+	tree1 := mkTree("secret-ns")
+	raw1 := gitopsinsights.Build(mkApp("secret-ns"), tree1, nil)
+	filtered1 := s.filterGitOpsInsightForUser(userReq, req, raw1, tree1)
+	b1, _ := json.Marshal(filtered1)
+	if strings.Contains(string(b1), "secret-blocker") {
+		t.Fatalf("denied blocker name leaked into serialized insight: %s", b1)
+	}
+	if strings.Contains(string(b1), "SyncWaveBlocked") {
+		t.Fatalf("SyncWaveBlocked should be dropped when blocker is denied: %s", b1)
+	}
+
+	// Case 2: blocker is in allowed "public", one waiter in "public" (wave 1) and one in denied "secret-ns" (wave 2).
+	// Waiter count/wave in SyncWaveBlocked must reflect ONLY the 1 visible waiter in wave 1.
+	tree2 := mkTree("public")
+	raw2 := gitopsinsights.Build(mkApp("public"), tree2, nil)
+	filtered2 := s.filterGitOpsInsightForUser(userReq, req, raw2, tree2)
+	b2, _ := json.Marshal(filtered2)
+	if strings.Contains(string(b2), "hidden-waiter") || strings.Contains(string(b2), "Waves 1–2") || strings.Contains(string(b2), "2 resources") {
+		t.Fatalf("denied waiter leaked count or wave into serialized insight: %s", b2)
+	}
+	if !strings.Contains(string(b2), "Wave 1 (1 resource)") {
+		t.Fatalf("expected SyncWaveBlocked to report only visible Wave 1 (1 resource): %s", b2)
+	}
+
+	// Case 3: unresolvable/removed CRD PreSync hook blocker in allowed namespace
+	// must NOT bypass positive authorization via unknown discovery.
+	app3 := mkApp("public")
+	_ = unstructured.SetNestedSlice(app3.Object, []any{
+		map[string]any{
+			"group": "removed.example.io", "kind": "SecretHook", "namespace": "public", "name": "hidden-hook",
+			"status": "SyncFailed", "hookPhase": "Failed", "syncPhase": "PreSync",
+		},
+	}, "status", "operationState", "syncResult", "resources")
+	raw3 := gitopsinsights.Build(app3, tree2, nil)
+	filtered3 := s.filterGitOpsInsightForUser(userReq, req, raw3, tree2)
+	b3, _ := json.Marshal(filtered3)
+	if strings.Contains(string(b3), "hidden-hook") || strings.Contains(string(b3), "SyncWaveBlocked") {
+		t.Fatalf("unresolvable CRD wave blocker must be withheld: %s", b3)
+	}
+
+	// Case 4: visible blocker with only an unresolvable CRD waiter must NOT
+	// inflate SyncWaveBlocked counts/waves or emit blockedBy without positive RBAC.
+	app4 := mkApp("public")
+	_ = unstructured.SetNestedSlice(app4.Object, []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "secret-blocker", "status": "OutOfSync", "syncWave": int64(0)},
+		map[string]any{"group": "removed.example.io", "kind": "Widget", "namespace": "public", "name": "hidden-crd-waiter", "status": "OutOfSync", "syncWave": int64(1)},
+	}, "status", "resources")
+	tree4 := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{
+		{ID: "blocker", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "public", Name: "secret-blocker"}, Data: map[string]any{"syncWave": "0"}},
+		{ID: "waiter", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "removed.example.io", Kind: "Widget", Namespace: "public", Name: "hidden-crd-waiter"}, Data: map[string]any{"syncWave": "1"}},
+	}}
+	raw4 := gitopsinsights.Build(app4, tree4, nil)
+	filtered4 := s.filterGitOpsInsightForUser(userReq, req, raw4, tree4)
+	b4, _ := json.Marshal(filtered4)
+	if strings.Contains(string(b4), "SyncWaveBlocked") || strings.Contains(string(b4), "blockedBy") {
+		t.Fatalf("unresolvable CRD waiter must not produce SyncWaveBlocked or blockedBy: %s", b4)
+	}
+}
+
+func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
+	ev := &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{Name: "warn-1", Namespace: "argocd"},
+		Type:       "Warning",
+		Reason:     "FailedToLoadSource",
+		Message:    "secret repo url error",
+		InvolvedObject: corev1.ObjectReference{
+			APIVersion: "argoproj.io/v1alpha1",
+			Kind:       "Application",
+			Namespace:  "argocd",
+			Name:       "billing",
+			UID:        "uid-1",
+		},
+	}
+	root := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Application",
+		"metadata":   map[string]any{"namespace": "argocd", "name": "billing", "uid": "uid-1"},
+	}}
+	resolver := &insightsResolver{
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents:     func(string) bool { return false },
+		eventIndex:        indexEventViewsByInvolvedObject([]k8score.EventView{k8score.NewEventView(ev)}),
+	}
+	resolver.eventsOnce.Do(func() {})
+	// With cache nil we exercise the canListEvents guard via filter path; test both cache-nil guard and denied canListEvents.
+	if got := resolver.RootEvents(root, nil); len(got) != 0 {
+		t.Fatalf("expected nil when list events denied, got %+v", got)
+	}
+	// Test GetAppProject against a real populated dynamic AppProject cache:
+	// explicit canReadAppProject denial must withhold the project even when
+	// canAccess returns true (eliminating any discovery-race bypass).
+	appProjGVR := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "appprojects"}
+	proj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "AppProject",
+		"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+		"spec":       map[string]any{"description": "secret-project-windows"},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{appProjGVR: "AppProjectList"}, proj)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: "argoproj.io", Version: "v1alpha1", Kind: "AppProject", Name: "appprojects", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	liveCache := k8s.GetResourceCache()
+	deniedEventsResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents:     func(string) bool { return false },
+		eventIndex:        indexEventViewsByInvolvedObject([]k8score.EventView{k8score.NewEventView(ev)}),
+	}
+	deniedEventsResolver.eventsOnce.Do(func() {})
+	if got := deniedEventsResolver.RootEvents(root, nil); len(got) != 0 || !deniedEventsResolver.rootEventsDenied {
+		t.Fatalf("expected nil and rootEventsDenied=true on denied list events, got %+v (denied=%v)", got, deniedEventsResolver.rootEventsDenied)
+	}
+	if got := deniedEventsResolver.RecentEvents("argoproj.io", "Application", "argocd", "billing"); len(got) != 0 {
+		t.Fatalf("expected RecentEvents to also withhold events when list events is denied, got %+v", got)
+	}
+
+	deniedResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canReadAppProject: func(string) bool { return false },
+	}
+	if got := deniedResolver.GetAppProject("argocd", "prod"); got != nil {
+		t.Fatalf("expected nil when canReadAppProject denies access on populated cache, got %+v", got)
+	}
+
+	allowedResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canReadAppProject: func(string) bool { return true },
+	}
+	if got := allowedResolver.GetAppProject("argocd", "prod"); got == nil || got.GetName() != "prod" {
+		t.Fatalf("expected AppProject prod when canReadAppProject allows, got %+v", got)
 	}
 }

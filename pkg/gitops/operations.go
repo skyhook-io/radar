@@ -1315,10 +1315,12 @@ func IsFullGitSHA(revision string) bool { return fullGitSHA.MatchString(revision
 // ArgoSyncRevisionPair identifies the Git inputs to two consecutive syncs.
 type ArgoSyncRevisionPair struct{ Previous, Revision string }
 
-// RenderableArgoSyncPairs indexes consecutive syncs that can be rendered with
-// today's local, single-source Application. GetManifests overrides targetRevision
-// with each SHA. All other source settings must agree with both history entries.
-func RenderableArgoSyncPairs(app *unstructured.Unstructured) map[int64]ArgoSyncRevisionPair {
+// RenderableArgoSyncRevisions indexes retained history IDs that can be rendered
+// with today's local, single-source Application. GetManifests overrides
+// targetRevision with each SHA, so every other source setting must match the
+// current spec. Entries with duplicate IDs or mismatched source settings are
+// omitted rather than stored with a sentinel.
+func RenderableArgoSyncRevisions(app *unstructured.Unstructured) map[int64]string {
 	if !IsInClusterDestination(app) {
 		return nil
 	}
@@ -1345,6 +1347,7 @@ func RenderableArgoSyncPairs(app *unstructured.Unstructured) map[int64]ArgoSyncR
 	}
 	history, _, _ := unstructured.NestedFieldNoCopy(app.Object, "status", "history")
 	entries, _ := history.([]any)
+	seen := make(map[int64]bool, len(entries))
 	revisions := make(map[int64]string, len(entries))
 	for _, raw := range entries {
 		entry, _ := raw.(map[string]any)
@@ -1352,15 +1355,28 @@ func RenderableArgoSyncPairs(app *unstructured.Unstructured) map[int64]ArgoSyncR
 		if !ok || id < 0 {
 			continue
 		}
+		if seen[id] {
+			// Duplicate IDs make the entry ambiguous; never let a third entry resurrect it.
+			delete(revisions, id)
+			continue
+		}
+		seen[id] = true
 		revision, _ := entry["revision"].(string)
 		if !IsFullGitSHA(revision) || !jsonValueIsZero(entry["sources"]) || !jsonValueIsZero(entry["revisions"]) || !reflect.DeepEqual(current, renderOptions(entry["source"])) {
-			revision = ""
-		}
-		// Duplicate IDs make the predecessor ambiguous.
-		if _, duplicate := revisions[id]; duplicate {
-			revision = ""
+			continue
 		}
 		revisions[id] = revision
+	}
+	return revisions
+}
+
+// RenderableArgoSyncPairs indexes consecutive syncs that can be rendered with
+// today's local, single-source Application. GetManifests overrides targetRevision
+// with each SHA. All other source settings must agree with both history entries.
+func RenderableArgoSyncPairs(app *unstructured.Unstructured) map[int64]ArgoSyncRevisionPair {
+	revisions := RenderableArgoSyncRevisions(app)
+	if len(revisions) == 0 {
+		return nil
 	}
 	out := make(map[int64]ArgoSyncRevisionPair)
 	for id, revision := range revisions {

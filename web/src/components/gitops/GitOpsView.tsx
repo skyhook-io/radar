@@ -97,6 +97,7 @@ import { useConnection } from '../../context/ConnectionContext'
 import { useRegisterShortcut } from '../../hooks/useKeyboardShortcuts'
 import { CodeViewer } from '../ui/CodeViewer'
 import { ArgoResourceDiffLoader } from './ArgoResourceDiffLoader'
+import { ArgoHistoryDiffLoader } from './ArgoHistoryDiffLoader'
 import { RevisionMetaChip } from './RevisionMetaChip'
 import { RemoteDestinationCloudHint } from './RemoteDestinationCloudHint'
 
@@ -464,6 +465,59 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const resourceQ = useResource<any>(kind, namespace, name, group)
   const treeQ = useGitOpsTree(kind, namespace, name, group, namespaces)
   const insightsQ = useGitOpsInsights(kind, namespace, name, group, namespaces)
+  const syncWindowWakeAt = insightsQ.data?.summary?.syncWindow?.nextChange || insightsQ.data?.summary?.syncWindow?.recheckAt
+  const refetchInsights = insightsQ.refetch
+  // Re-evaluate when an AppProject sync window opens or closes even if no
+  // Kubernetes object changed in the cluster. Chunk distant waits (e.g. weekly
+  // windows) in 6h increments so the timer re-arms cleanly until the boundary
+  // instead of exceeding 32-bit timer limits or firing once and stopping. If a
+  // boundary arrives already slightly in the past (slow response or client
+  // clock skew ahead of the server), perform up to 3 bounded retries before
+  // stopping so an idle page does not stay stale.
+  useEffect(() => {
+    if (!syncWindowWakeAt) return
+    const targetMs = Date.parse(syncWindowWakeAt)
+    if (!Number.isFinite(targetMs)) return
+    const maxChunkMs = 6 * 60 * 60 * 1000
+    const retryDelayMs = 15 * 1000
+    const maxExpiredRetries = 3
+    let timerId: number | undefined
+    let cancelled = false
+    let expiredRetries = 0
+    const triggerRefetch = () => {
+      if (cancelled) return
+      void refetchInsights().finally(() => {
+        if (cancelled) return
+        if (expiredRetries < maxExpiredRetries) {
+          expiredRetries += 1
+          timerId = window.setTimeout(triggerRefetch, retryDelayMs)
+        }
+      })
+    }
+    const schedule = () => {
+      if (cancelled) return
+      const remainingMs = targetMs - Date.now() + 1500
+      if (remainingMs <= 0) {
+        triggerRefetch()
+        return
+      }
+      if (remainingMs > maxChunkMs) {
+        timerId = window.setTimeout(schedule, maxChunkMs)
+      } else {
+        timerId = window.setTimeout(triggerRefetch, remainingMs)
+      }
+    }
+    if (targetMs - Date.now() + 1500 <= 0) {
+      expiredRetries = 1
+      timerId = window.setTimeout(triggerRefetch, retryDelayMs)
+    } else {
+      schedule()
+    }
+    return () => {
+      cancelled = true
+      if (timerId !== undefined) window.clearTimeout(timerId)
+    }
+  }, [syncWindowWakeAt, refetchInsights])
   const switchFlow = useContextSwitchFlow()
   const effectiveGroup = gitOpsDetailGroup(group, resourceQ.data)
   const tool = resourceQ.data ? getGitOpsTool(kind, effectiveGroup) : null
@@ -942,6 +996,15 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
               } : undefined}
               rollbackUpgrade={argoRollbackUpgrade}
               rollbackBlockedReason={argoRollbackBlockedReason}
+              renderHistoryDiff={isArgoApp ? ({ base, target }) => (
+                <ArgoHistoryDiffLoader
+                  appNamespace={namespace}
+                  appName={name}
+                  base={base}
+                  target={target}
+                  onOpenSettings={onOpenSettings}
+                />
+              ) : undefined}
             />
           )
         }

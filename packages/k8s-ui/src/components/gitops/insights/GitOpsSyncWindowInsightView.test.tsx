@@ -14,6 +14,11 @@ const windowIssues: GitOpsIssue[] = [
     message: 'This operation was terminated while a sync window held it. Argo CD completes the termination when a window allows syncing. It applies nothing more; changes already applied stay.',
     action: "Wait for the window to open, or change the AppProject's sync windows.",
   },
+  {
+    reason: 'SyncWaveBlocked', scope: 'operation', severity: 'warning',
+    message: 'Wave 1 (2 resources) did not run because Deployment db in wave 0 failed.',
+    action: 'Fix Deployment db in wave 0, then retry the sync to unblock later waves.',
+  },
 ]
 
 describe('sync-window insights', () => {

@@ -116,3 +116,113 @@ it('names a role denial ahead of the auto-sync advice on Rollback', async () => 
   element.remove()
   vi.useRealTimers()
 })
+
+describe('Argo Activity events and cross-revision Compare', () => {
+  const sha0 = '0'.repeat(40)
+  const sha1 = '1'.repeat(40)
+  const sha2 = '2'.repeat(40)
+
+  it('renders Argo event rows using reason without offering Rollback (even if a legacy event has id)', () => {
+    const html = render({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', autoSyncMode: 'Manual' },
+      capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
+      history: [
+        { kind: 'event', reason: 'FailedToLoadSource', phase: 'Warning', message: 'repo unreachable', runs: 3, deployedAt: '2026-11-10T11:30:00Z' },
+        { kind: 'event', id: 'LegacyEventID', phase: 'Warning', message: 'legacy event row', deployedAt: '2026-11-10T11:20:00Z' },
+        { id: '1', revision: sha1, rollbackable: true, deployedAt: '2026-11-10T11:00:00Z' },
+      ],
+    })
+    expect(html).toContain('FailedToLoadSource')
+    expect(html).toContain('×3')
+    expect(html).toContain('repo unreachable')
+    expect(html).toContain('LegacyEventID')
+    // Only the real revision entry (#1) should carry a Rollback button.
+    expect([...html.matchAll(/<button[^>]*>Rollback<\/button>/g)]).toHaveLength(1)
+  })
+
+  it('supports inline Compare defaulting to previous revision, arbitrary base selection, ID 0, and survives incoming events', async () => {
+    const element = document.createElement('div')
+    document.body.appendChild(element)
+    const root = createRoot(element)
+    const renderDiff = vi.fn(({ base, target }) => (
+      <div data-testid="history-diff">{`${base.id}->${target.id}:${base.revision?.slice(0, 4)}->${target.revision?.slice(0, 4)}`}</div>
+    ))
+    const baseInsight = (extraEvents: GitOpsInsight['history'] = []): GitOpsInsight => ({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', autoSyncMode: 'Manual' },
+      capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
+      history: [
+        ...(extraEvents ?? []),
+        { id: '2', revision: sha2, deployedAt: '2026-11-10T12:00:00Z', git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+        { id: '1', revision: sha1, deployedAt: '2026-11-10T11:00:00Z', git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+        { id: '0', revision: sha0, deployedAt: '2026-11-10T10:00:00Z', git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+      ],
+    })
+
+    await act(async () => {
+      root.render(<GitOpsActivityInsightView insight={baseInsight()} renderHistoryDiff={renderDiff} />)
+    })
+    const compareButtons = [...element.querySelectorAll('button')].filter((b) => b.textContent?.includes('Compare'))
+    expect(compareButtons).toHaveLength(3)
+
+    // Open Compare on row #2 → defaults to previous older revision #1.
+    await act(async () => { compareButtons[0]!.click() })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
+    expect(element.innerHTML).toContain(`https://github.com/acme/repo/compare/${sha1}..${sha2}`)
+
+    // Switch base to #0 (non-adjacent 0 → 2).
+    const select = element.querySelector('select') as HTMLSelectElement
+    await act(async () => {
+      select.value = '0'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('0->2:0000->2222')
+
+    // A new Warning event arrives at index 0: stable keys preserve open panel & #0 base selection!
+    await act(async () => {
+      root.render(
+        <GitOpsActivityInsightView
+          insight={baseInsight([{ kind: 'event', reason: 'SyncError', phase: 'Warning', message: 'boom', deployedAt: '2026-11-10T12:05:00Z' }])}
+          renderHistoryDiff={renderDiff}
+        />,
+      )
+    })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('0->2:0000->2222')
+
+    // Evict #0 from retained history: falls back cleanly to remaining eligible base #1 without crashing.
+    const evicted: GitOpsInsight = {
+      ...baseInsight(),
+      history: baseInsight().history!.filter((h) => h.id !== '0'),
+    }
+    await act(async () => {
+      root.render(<GitOpsActivityInsightView insight={evicted} renderHistoryDiff={renderDiff} />)
+    })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
+
+    // Open Compare on oldest entry #0 (2 → 0): picks another distinct revision as base.
+    await act(async () => {
+      root.render(<GitOpsActivityInsightView insight={baseInsight()} renderHistoryDiff={renderDiff} />)
+    })
+    const buttonsAgain = [...element.querySelectorAll('button')].filter((b) => b.textContent?.includes('Compare'))
+    await act(async () => { buttonsAgain[2]!.click() })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('2->0:2222->0000')
+
+    await act(async () => root.unmount())
+    element.remove()
+  })
+
+  it('hides Compare when fewer than two distinct renderable revisions exist', () => {
+    const html = renderToString(
+      <GitOpsActivityInsightView
+        insight={{
+          summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook' },
+          history: [
+            { id: '2', revision: sha0, git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+            { id: '1', revision: sha0, git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+          ],
+        }}
+        renderHistoryDiff={() => <div />}
+      />,
+    )
+    expect(html).not.toContain('Compare')
+  })
+})

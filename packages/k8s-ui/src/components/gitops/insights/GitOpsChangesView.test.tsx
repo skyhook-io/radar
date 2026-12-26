@@ -24,6 +24,7 @@ function makeInsight(overrides: {
   summary?: Partial<GitOpsInsight['summary']>
   capabilities?: Partial<NonNullable<GitOpsInsight['capabilities']>>
   changes?: GitOpsChange[]
+  plan?: GitOpsInsight['plan']
 } = {}): GitOpsInsight {
   return {
     summary: {
@@ -50,6 +51,7 @@ function makeInsight(overrides: {
       ...overrides.capabilities,
     },
     changes: overrides.changes ?? [makeChange()],
+    plan: overrides.plan,
   }
 }
 
@@ -309,5 +311,29 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     await act(async () => { toggle.click() })
     expect(onOpenResource).toHaveBeenCalledTimes(1)
     expect(getPanel(toggle)).toBeNull()
+  })
+
+  it('annotates wave headers with gating blockers when plan items carry blockedBy', async () => {
+    const dbRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'db' }
+    const apiRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          changes: [
+            makeChange({ ref: dbRef, sync: 'OutOfSync' }),
+            makeChange({ ref: apiRef, sync: 'OutOfSync' }),
+          ],
+          plan: [
+            // Go serializes Wave with omitempty, so explicit wave 0 omits `wave`.
+            { ref: dbRef, waveSet: true, order: 1 },
+            { ref: apiRef, wave: 1, waveSet: true, order: 2, blockedBy: [dbRef] },
+          ],
+        })}
+      />,
+    )
+    expect(container.textContent).toContain('Wave 0')
+    expect(container.textContent).not.toContain('Wave undefined')
+    expect(container.textContent).toContain('Wave 1')
+    expect(container.textContent).toContain('Blocked by Deployment/db')
   })
 })

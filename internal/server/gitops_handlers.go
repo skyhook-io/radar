@@ -32,6 +32,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/ownership"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -199,6 +200,18 @@ func (s *Server) resolveGitOpsTree(r *http.Request, req *gitopsRequest, set conn
 	resolver.canReadClusterScoped = s.issueClusterScopedAccess(r)
 	resolver.canReadSubject = s.issueSubjectAccess(r)
 	resolver.canReadEvidence = s.issueEvidenceAccess(r)
+	resolver.canListEvents = func(ns string) bool {
+		if auth.UserFromContext(r.Context()) == nil {
+			return true
+		}
+		return s.canRead(r, "", "events", ns, "list")
+	}
+	resolver.canReadAppProject = func(ns string) bool {
+		if auth.UserFromContext(r.Context()) == nil {
+			return true
+		}
+		return s.canRead(r, "argoproj.io", "appprojects", ns, "get")
+	}
 	memoKey := fmt.Sprintf("%d/%s", req.Cache.Generation(), gitopsIssuesMemoKey(auth.UserFromContext(r.Context()), req.AllowedNamespaces))
 	resolver.composed = func() ([]issues.Issue, []issues.Issue) {
 		return s.gitopsIssuesMemo.load(memoKey, resolver.composeIssues)
@@ -473,6 +486,9 @@ func (s *Server) handleGitOpsInsights(w http.ResponseWriter, r *http.Request) {
 	}
 	insight := gitopsinsights.Build(root, tree, resolver)
 	insight.Warnings = appendWarnings(insight.Warnings, tree.Warnings...)
+	if resolver.rootEventsDenied {
+		insight.Warnings = appendWarnings(insight.Warnings, "Application Kubernetes events are hidden by RBAC.")
+	}
 	insight = s.filterGitOpsInsightForUser(r, req, insight, tree)
 	if insight.Summary.Tool == "argocd" {
 		manager := set.ArgoCD
@@ -842,6 +858,19 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 	canAccess := func(ref gitopsinsights.Ref) bool {
 		return remoteDeclarations[ref] || s.canAccessGitOpsRef(r, req, ref.Group, ref.Kind, ref.Namespace, ref.Name, false)
 	}
+	// Wave blockers come from syncResult (which can include hooks or removed
+	// CRDs absent from discovery/tree), so require positive authorization
+	// rather than treating unknown discovery as visible. Memoized per unique
+	// ref so large waves authorize each distinct blocker once.
+	blockerAccessCache := make(map[gitopsinsights.Ref]bool)
+	canAccessBlocker := func(ref gitopsinsights.Ref) bool {
+		if allowed, cached := blockerAccessCache[ref]; cached {
+			return allowed
+		}
+		allowed := remoteDeclarations[ref] || s.canAccessGitOpsRefStrict(r, req, ref.Group, ref.Kind, ref.Namespace, ref.Name)
+		blockerAccessCache[ref] = allowed
+		return allowed
+	}
 
 	// Allocate fresh slices rather than the `[:0]` in-place pattern.
 	// `insight` is value-received, so its slice *headers* are local copies,
@@ -865,15 +894,20 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 			changed = true
 			continue
 		}
-		blockedBy := make([]gitopsinsights.Ref, 0, len(item.BlockedBy))
-		for _, ref := range item.BlockedBy {
-			if canAccess(ref) {
-				blockedBy = append(blockedBy, ref)
-			} else {
-				changed = true
+		if len(item.BlockedBy) > 0 && !canAccessBlocker(item.Ref) {
+			item.BlockedBy = nil
+			changed = true
+		} else {
+			blockedBy := make([]gitopsinsights.Ref, 0, len(item.BlockedBy))
+			for _, ref := range item.BlockedBy {
+				if canAccessBlocker(ref) {
+					blockedBy = append(blockedBy, ref)
+				} else {
+					changed = true
+				}
 			}
+			item.BlockedBy = blockedBy
 		}
-		item.BlockedBy = blockedBy
 		plan = append(plan, item)
 	}
 	insight.Plan = plan
@@ -884,9 +918,13 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 			issues = append(issues, issue)
 			continue
 		}
+		refAllowed := canAccess
+		if issue.Reason == "SyncWaveBlocked" {
+			refAllowed = canAccessBlocker
+		}
 		refs := make([]gitopsinsights.Ref, 0, len(issue.Refs))
 		for _, ref := range issue.Refs {
-			if canAccess(ref) {
+			if refAllowed(ref) {
 				refs = append(refs, ref)
 			} else {
 				changed = true
@@ -901,6 +939,20 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 				issues = append(issues, issue)
 				continue
 			}
+		}
+		if issue.Reason == "SyncWaveBlocked" {
+			rebuilt, keep := gitopsinsights.ReconcileWaveBlockedIssue(issue, refs, insight.Plan)
+			if !keep {
+				// Clear plan wave-blocker annotations too so a partial blocker
+				// list cannot survive after any blocker was withheld.
+				for i := range insight.Plan {
+					insight.Plan[i].BlockedBy = nil
+				}
+				changed = true
+				continue
+			}
+			issues = append(issues, rebuilt)
+			continue
 		}
 		if len(refs) == 0 {
 			changed = true
@@ -937,6 +989,14 @@ func appendWarnings(existing []string, warnings ...string) []string {
 }
 
 func (s *Server) canAccessGitOpsRef(r *http.Request, req *gitopsRequest, group, kind, namespace, name string, root bool) bool {
+	return s.canAccessGitOpsRefWithDiscoveryPolicy(r, req, group, kind, namespace, name, root, true)
+}
+
+func (s *Server) canAccessGitOpsRefStrict(r *http.Request, req *gitopsRequest, group, kind, namespace, name string) bool {
+	return s.canAccessGitOpsRefWithDiscoveryPolicy(r, req, group, kind, namespace, name, false, false)
+}
+
+func (s *Server) canAccessGitOpsRefWithDiscoveryPolicy(r *http.Request, req *gitopsRequest, group, kind, namespace, name string, root, allowUnknownNamespacedDiscovery bool) bool {
 	if auth.UserFromContext(r.Context()) == nil {
 		return true
 	}
@@ -962,10 +1022,10 @@ func (s *Server) canAccessGitOpsRef(r *http.Request, req *gitopsRequest, group, 
 			return s.canRead(r, "", "pods", namespace, "get")
 		}
 		gvrGroup, resource := discovery.LookupResourceGVR(kind, group)
-		// Unknown discovery is not a permission denial. The dynamic getter
-		// returns unknown-kind rather than local metadata for an unserved kind,
-		// and remote inventory declarations must remain available for Hub merge.
-		return resource == "" || s.canRead(r, gvrGroup, resource, namespace, "get")
+		if resource == "" {
+			return allowUnknownNamespacedDiscovery
+		}
+		return s.canRead(r, gvrGroup, resource, namespace, "get")
 	}
 	if clusterScoped, gvrGroup, gvrResource := discovery.ClassifyKindScope(kind, group); clusterScoped {
 		return s.canRead(r, gvrGroup, gvrResource, "", "list")
@@ -997,6 +1057,9 @@ type insightsResolver struct {
 	canReadClusterScoped func(kind, group string) bool
 	canReadSubject       func(issues.Ref) bool
 	canReadEvidence      func(issues.EvidenceRead) bool
+	canListEvents        func(namespace string) bool
+	canReadAppProject    func(namespace string) bool
+	rootEventsDenied     bool
 
 	// The cluster-wide issue set is composed at most once per insights request
 	// (lazily, only if a degraded managed resource asks for it) and reused
@@ -1269,6 +1332,9 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 	if !r.namespaceAllowed(namespace) {
 		return nil
 	}
+	if r.canListEvents != nil && !r.canListEvents(namespace) {
+		return nil
+	}
 	if r.canAccess != nil && !r.canAccess(group, kind, namespace, name) {
 		return nil
 	}
@@ -1295,6 +1361,115 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 		})
 	}
 	return out
+}
+
+// GetAppProject implements gitopsinsights.AppProjectResolver. It enforces
+// namespace allowlist and explicit `get appprojects.argoproj.io` RBAC before
+// consulting the dynamic cache (avoiding any discovery-race bypass) and
+// returns nil on any denial or miss.
+func (r *insightsResolver) GetAppProject(namespace, name string) *unstructured.Unstructured {
+	if r == nil || r.cache == nil || namespace == "" || name == "" {
+		return nil
+	}
+	if !r.namespaceAllowed(namespace) {
+		return nil
+	}
+	if r.canReadAppProject != nil {
+		if !r.canReadAppProject(namespace) {
+			return nil
+		}
+	} else if r.canAccess != nil && !r.canAccess("argoproj.io", "AppProject", namespace, name) {
+		return nil
+	}
+	obj, err := r.cache.GetDynamicWithGroup(r.ctx, "appprojects", namespace, name, "argoproj.io")
+	if err != nil {
+		return nil
+	}
+	return obj
+}
+
+// RootEvents implements gitopsinsights.RootEventsResolver. Unlike RecentEvents
+// (which caps before caller filtering and tolerates empty apiVersion/UID), this
+// enforces explicit `list events` access, exact API group and UID matching
+// (preventing recreated-object bleed), and drops routine Normal reasons before
+// sorting and capping at recentEventsCap.
+func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, skipNormalReasons map[string]bool) []gitopsinsights.EventSummary {
+	if r == nil || r.cache == nil || r.cache.Events() == nil || root == nil {
+		return nil
+	}
+	ns := root.GetNamespace()
+	if !r.namespaceAllowed(ns) {
+		return nil
+	}
+	if r.canListEvents != nil && !r.canListEvents(ns) {
+		r.rootEventsDenied = true
+		return nil
+	}
+	group := resourceid.GroupFromAPIVersion(root.GetAPIVersion())
+	kind := root.GetKind()
+	name := root.GetName()
+	if kind == "" || name == "" {
+		return nil
+	}
+	if r.canAccess != nil && !r.canAccess(group, kind, ns, name) {
+		return nil
+	}
+	r.eventsOnce.Do(r.buildEventIndex)
+	return filterRootEventViews(r.eventIndex, group, kind, ns, name, string(root.GetUID()), skipNormalReasons)
+}
+
+func filterRootEventViews(index map[string][]k8score.EventView, group, kind, namespace, name, uid string, skipNormalReasons map[string]bool) []gitopsinsights.EventSummary {
+	bucket := index[kind+"|"+name]
+	matched := make([]k8score.EventView, 0, len(bucket))
+	for _, ev := range bucket {
+		if namespace != "" && ev.Namespace() != namespace {
+			continue
+		}
+		if !eventMatchesGroupStrict(group, ev.InvolvedAPIVersion()) {
+			continue
+		}
+		if uid != "" && string(ev.InvolvedUID()) != uid {
+			continue
+		}
+		if ev.Type() != corev1.EventTypeWarning && skipNormalReasons[ev.Reason()] {
+			continue
+		}
+		matched = append(matched, ev)
+	}
+	sort.SliceStable(matched, func(i, j int) bool {
+		return matched[i].LastTimestamp().After(matched[j].LastTimestamp())
+	})
+	if len(matched) > recentEventsCap {
+		matched = matched[:recentEventsCap]
+	}
+	out := make([]gitopsinsights.EventSummary, 0, len(matched))
+	for _, ev := range matched {
+		ts := ev.LastTimestamp()
+		tsStr := ""
+		if !ts.IsZero() {
+			tsStr = ts.UTC().Format(time.RFC3339)
+		}
+		reporting := ""
+		if coreEv := ev.ToCoreEvent(); coreEv != nil {
+			reporting = coreEv.ReportingController
+		}
+		out = append(out, gitopsinsights.EventSummary{
+			Type:               ev.Type(),
+			Reason:             ev.Reason(),
+			Message:            ev.Message(),
+			Count:              int32(ev.OccurrenceCount()),
+			LastTimestamp:      tsStr,
+			ReportingComponent: reporting,
+		})
+	}
+	return out
+}
+
+func eventMatchesGroupStrict(group, apiVersion string) bool {
+	if group == "" {
+		return apiVersion == "" || resourceid.GroupFromAPIVersion(apiVersion) == ""
+	}
+	return apiVersion != "" && resourceid.GroupFromAPIVersion(apiVersion) == group
 }
 
 // composeIssues runs the cluster-wide issues engine for this request's

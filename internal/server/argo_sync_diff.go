@@ -32,8 +32,18 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 	ns, name := normalizeNamespaceParam(chi.URLParam(r, "namespace")), chi.URLParam(r, "name")
 	q := r.URL.Query()
 	id, err := strconv.ParseInt(q.Get("syncID"), 10, 64)
+	prevIDRaw := q.Get("previousSyncID")
+	hasPrevID := prevIDRaw != ""
+	var prevID int64
 	previous, revision := q.Get("previous"), q.Get("revision")
-	if err != nil || id < 1 || ns == "" || !gitops.IsFullGitSHA(previous) || !gitops.IsFullGitSHA(revision) {
+	if hasPrevID {
+		var prevErr error
+		prevID, prevErr = strconv.ParseInt(prevIDRaw, 10, 64)
+		if err != nil || prevErr != nil || id < 0 || prevID < 0 || id == prevID || previous == revision || ns == "" || !gitops.IsFullGitSHA(previous) || !gitops.IsFullGitSHA(revision) {
+			s.writeError(w, 400, "Two distinct retained sync IDs and both full Git revisions are required.")
+			return
+		}
+	} else if err != nil || id < 1 || ns == "" || !gitops.IsFullGitSHA(previous) || !gitops.IsFullGitSHA(revision) {
 		s.writeError(w, 400, "A retained sync ID and both full Git revisions are required.")
 		return
 	}
@@ -60,7 +70,13 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, 409, "The Application identity could not be verified.")
 		return
 	}
-	if pair, ok := gitops.RenderableArgoSyncPairs(app)[id]; !ok || pair.Previous != previous || pair.Revision != revision {
+	if hasPrevID {
+		revs := gitops.RenderableArgoSyncRevisions(app)
+		if revs[prevID] != previous || revs[id] != revision {
+			s.writeError(w, 409, "These revisions cannot be rendered with their recorded source settings on this cluster.")
+			return
+		}
+	} else if pair, ok := gitops.RenderableArgoSyncPairs(app)[id]; !ok || pair.Previous != previous || pair.Revision != revision {
 		s.writeError(w, 409, "These revisions cannot be rendered with their recorded source settings on this cluster.")
 		return
 	}
