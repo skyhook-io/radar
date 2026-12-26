@@ -120,7 +120,7 @@ Standard Tailwind type scale. No custom sizes or tracking. Use Tailwind utilitie
 ### Buttons
 | Class | Use for |
 |-------|---------|
-| `.btn-brand` | Primary CTAs — brand-colored bg, white text, 10px radius |
+| `.btn-brand` | Primary CTAs — brand-colored bg (`--btn-brand-bg`, the same in both themes), white text, 10px radius |
 | `.btn-brand-muted` | Secondary brand actions — dimmed brand bg, white text |
 | `.btn-brand-toggle` | Toggle buttons — 50% brand bg, primary text |
 

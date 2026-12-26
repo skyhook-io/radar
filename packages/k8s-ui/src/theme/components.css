@@ -21,13 +21,13 @@
   /* ── BRAND BUTTONS ── */
 
   .btn-brand {
-    background-color: var(--color-brand);
+    background-color: var(--btn-brand-bg);
     color: var(--on-brand);
     border-radius: 0.625rem;
     transition: background-color 0.15s ease;
   }
   .btn-brand:hover {
-    background-color: var(--color-brand-light);
+    background-color: var(--btn-brand-bg-hover);
   }
   .btn-brand:disabled {
     opacity: 0.5;
@@ -40,7 +40,7 @@
     transition: background-color 0.15s ease;
   }
   .btn-brand-muted:hover {
-    background-color: var(--color-brand);
+    background-color: var(--btn-brand-bg);
   }
   .btn-brand-muted:disabled {
     opacity: 0.5;
