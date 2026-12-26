@@ -19,6 +19,73 @@ function render(kind: string, data: any, sveltos?: SveltosResourceFacts, expande
 }
 
 describe('Sveltos resource details', () => {
+  it('puts failed delivery in the header and keeps reconciliation visible', () => {
+    const data = { metadata, kind: 'Profile', apiVersion: config + '/v1beta1', status: { matchingClusters: [{ name: 'east' }] } }
+    const delivered = { target: { namespace: 'fleet', kind: 'SveltosCluster', name: 'east' }, state: 'Delivered', summary: 'ok' }
+    const failure = { ...delivered, target: { ...delivered.target, name: 'west' }, state: 'Failed', reason: 'Missing chart', summary: 'bad' }
+    const facts = { state: 'Active', results: { rows: [failure, delivered, { ...delivered, target: { ...delivered.target, name: 'old' }, summary: 'gone', outsideMatch: true }] } }
+    expect(getResourceStatus('profiles', data, facts)?.text).toBe('Failed')
+    expect(getResourceStatus('profiles', data, { ...facts, state: 'Paused' })?.text).toBe('Paused')
+    for (const expanded of [true, false]) {
+      const html = render('profiles', data, facts, expanded)
+      expect(html).toContain('1 failed · 1 delivered')
+      expect(html).toContain('Active')
+      expect(html).toContain('Missing chart')
+      expect(html).toContain('ClusterSummary')
+      expect(html).toContain('Clusters that no longer match')
+    }
+    expect(render('profiles', data, { state: 'Active' })).not.toContain('delivered')
+    expect(render('profiles', data, { state: 'Active', results: { rows: [] } })).not.toContain('fleet/east')
+    const cluster = { metadata, apiVersion: lib + '/v1beta1', kind: 'SveltosCluster', status: { connectionStatus: 'Down' } }
+    const down = { state: 'Down', results: { rows: [{ ...failure, target: { name: 'base', kind: 'ClusterProfile', namespace: '' } }] } }
+    expect(getResourceStatus('sveltosclusters', cluster, down)?.text).toBe('Down')
+    const html = render('sveltosclusters', cluster, down)
+    expect(html).toContain('1 failed')
+    expect(html).toContain('cluster is down')
+    expect(render('sveltosclusters', { ...cluster, status: {} }, { ...down, state: 'Not reported' })).toContain('confirm cluster readiness')
+    expect(html).toContain('ClusterProfile')
+    expect(html).toContain('base')
+    const preview = { ...down.results.rows[0], state: 'Dry run failed' }
+    expect(render('sveltosclusters', cluster, { state: 'Down', results: { rows: [...down.results.rows, preview] } })).toContain('1 failed · 1 dry run failed')
+    const none = render('sveltosclusters', cluster, { state: 'Down', results: { rows: [] } })
+    expect(none).toContain('No recorded results')
+    expect(none).not.toContain('last report')
+  })
+
+  it.each(['Dry run failed', 'Would conflict'])('keeps the Dry run header when a preview reports %s', state => {
+    const data = { metadata, kind: 'ClusterProfile', apiVersion: config + '/v1beta1', spec: { syncMode: 'DryRun' } }
+    const rows = [state, 'Dry run'].map((state, i) => ({ target: { namespace: 'fleet', kind: 'SveltosCluster', name: String(i) }, state }))
+    const facts = { state: 'Active', results: { rows } }
+    expect(getResourceStatus('clusterprofiles', data, facts)?.text).toBe('Dry run')
+    const html = render('clusterprofiles', data, facts)
+    expect(html).toContain(`1 ${state.toLowerCase()} · 1 dry run`)
+    expect(html).toContain(state)
+  })
+
+  it('folds even failures after ten and excludes former matches from cluster counts', () => {
+    const data = { metadata, apiVersion: lib + '/v1beta1', kind: 'SveltosCluster' }
+    const rows = Array.from({ length: 13 }, (_, i) => ({
+      target: { name: 'base-' + i, kind: 'ClusterProfile', namespace: '' }, state: 'Failed', outsideMatch: i === 12,
+    }))
+    const html = render('sveltosclusters', data, { state: 'Connected', results: { rows } })
+    expect(html).toContain('12 failed')
+    expect(html).toContain('Show 2 more')
+    expect(html).toContain('Profiles that no longer match this cluster')
+  })
+
+  it('counts every state and only promotes matching problems', () => {
+    const data = { metadata, kind: 'ClusterProfile', apiVersion: config + '/v1beta1' }
+    const rows = ['In progress', 'No access', 'No access', 'Paused', 'Unavailable', 'Pending', 'Failed'].map((state, i) => ({
+      target: { namespace: 'fleet', kind: 'SveltosCluster', name: String(i) }, state, outsideMatch: state === 'Failed',
+    }))
+    const facts = { state: 'Active', results: { rows } }
+    expect(getResourceStatus('clusterprofiles', data, facts)?.text).toBe('Active')
+    const html = render('clusterprofiles', data, facts)
+    expect(html).toContain('1 in progress · 2 inaccessible · 1 paused · 1 unavailable · 1 pending')
+    expect(html).not.toContain('delivered')
+    expect(render('clusterprofiles', data, { state: 'Paused', results: { rows: [] } })).toContain('Not evaluated')
+  })
+
   const vectors = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../../../pkg/sveltos/testdata/features.json', import.meta.url)), 'utf8'))
   for (const { feature, dryRun, want, summary: partial } of vectors) {
     if (partial) {

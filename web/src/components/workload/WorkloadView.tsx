@@ -781,7 +781,7 @@ export function WorkloadView({
   const yamlVisible = expanded ? migratedTab === 'yaml' : drawerView === 'yaml'
   const showsHPA = (apiKind === 'horizontalpodautoscalers' || apiKind === 'hpas') && (!rest.group || rest.group === 'autoscaling')
 
-  const sveltosGroup = apiKind === 'clustersummaries' ? 'config.projectsveltos.io'
+  const sveltosGroup = ['clustersummaries', 'clusterprofiles', 'profiles'].includes(apiKind) ? 'config.projectsveltos.io'
     : apiKind === 'sveltosclusters' ? 'lib.projectsveltos.io' : undefined
 
   // Fetch resource with relationships

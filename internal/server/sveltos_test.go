@@ -2,10 +2,23 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/topology"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestSingleResourceSveltosFacts(t *testing.T) {
@@ -32,5 +45,109 @@ func TestSingleResourceSveltosFacts(t *testing.T) {
 		if _, ok := response["sveltos"]; ok != tc.want {
 			t.Errorf("%s: %s", tc.kind, data)
 		}
+	}
+}
+
+func TestSveltosNamespaceAccess(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(testNamespaces("alpha", "beta")...))
+	gvr := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+	hidden := &unstructured.Unstructured{}
+	if err := hidden.UnmarshalJSON([]byte(`{"kind":"ClusterSummary","apiVersion":"config.projectsveltos.io/v1beta1","metadata":{"namespace":"beta","name":"hidden",
+ "ownerReferences":[{"kind":"ClusterProfile","name":"base","apiVersion":"config.projectsveltos.io/v1beta1","uid":"parent"}]},
+ "spec":{"clusterNamespace":"beta","clusterName":"b","clusterType":"Sveltos"},"status":{"failureMessage":"private error"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	owners := gvr
+	owners.Resource = "clusterprofiles"
+	owner := &unstructured.Unstructured{}
+	if err := owner.UnmarshalJSON([]byte(`{"apiVersion":"config.projectsveltos.io/v1beta1","kind":"ClusterProfile","metadata":{"name":"base","uid":"parent"},"status":{"matchingClusters":[{"namespace":"beta","name":"c"}],"updatingClusters":{"hash":"private"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	success := hidden.DeepCopy()
+	success.SetName("recorded")
+	success.Object["spec"] = map[string]any{"clusterNamespace": "beta", "clusterName": "c", "clusterType": "Sveltos"}
+	success.Object["status"] = map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioned"}}}
+	preview := success.DeepCopy()
+	preview.SetName("retained")
+	preview.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: owner.GetAPIVersion(), Kind: owner.GetKind(), Name: "preview", UID: "preview"}})
+	preview.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"syncMode": "DryRun"}
+	preview.Object["status"] = map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}}}
+	former := owner.DeepCopy()
+	former.SetName("preview")
+	former.SetUID("preview")
+	delete(former.Object, "status")
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "ClusterSummaryList", owners: "ClusterProfileList"}, hidden, owner, success, former, preview)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{{Group: owners.Group, Version: owners.Version, Name: owners.Resource, Kind: "ClusterProfile", IsCRD: true, Verbs: []string{"get", "list", "watch"}}, {Group: gvr.Group, Version: gvr.Version, Name: gvr.Resource, Kind: "ClusterSummary", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	s.seedUserPerms("reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
+	r := requestWithUser(http.MethodGet, "/?namespaces=beta", &auth.User{Username: "reader"})
+	page := &unstructured.Unstructured{}
+	if err := page.UnmarshalJSON([]byte(`{"kind":"ClusterProfile","metadata":{"name":"base","uid":"parent"},"status":{"matchingClusters":[{"namespace":"alpha","name":"a"},{"namespace":"beta","name":"b"}]}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if rows := s.sveltosResults(r, page).Rows; len(rows) != 2 || rows[0].State != "Unavailable" {
+		t.Fatalf("cold cache: %+v", rows)
+	}
+	if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(r.Context(), gvr, "", 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	got := s.sveltosResults(r, page)
+	if len(got.Rows) != 2 || got.Rows[0].State != "Pending" || got.Rows[1].State != "No access" || got.Rows[1].Summary != "" || got.Rows[1].Reason == "private error" {
+		t.Fatal(got)
+	}
+
+	s.seedUserPerms("both", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta"}})
+	both := requestWithUser(http.MethodGet, "/?namespaces=alpha", &auth.User{Username: "both"})
+	if rows := s.sveltosResults(both, page).Rows; len(rows) != 3 || rows[0].Summary != "hidden" || rows[1].State != "Pending" ||
+		rows[2].State != "Delivered earlier" || !rows[2].OutsideMatch || rows[2].Summary != "recorded" {
+		t.Fatalf("picker narrowed delivery: %+v", rows)
+	}
+	t.Run("reverse profile access", func(t *testing.T) {
+		if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(r.Context(), owners, "", 3*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		cluster := &unstructured.Unstructured{}
+		if err := cluster.UnmarshalJSON([]byte(`{"apiVersion":"lib.projectsveltos.io/v1beta1","kind":"SveltosCluster","metadata":{"namespace":"beta","name":"c"},"status":{"ready":true}}`)); err != nil {
+			t.Fatal(err)
+		}
+		for _, allowed := range []bool{true, false} {
+			user := &auth.User{Username: fmt.Sprint(allowed)}
+			perms := &auth.UserPermissions{AllowedNamespaces: []string{"beta"}}
+			perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", allowed)
+			s.seedUserPerms(user.Username, nil, perms)
+			rows := s.sveltosResults(requestWithUser(http.MethodGet, "/", user), cluster).Rows
+			if len(rows) != 2 || rows[0].State != "Delivered earlier" || rows[0].Summary != "recorded" || strings.Contains(rows[0].Reason, "rolling out") != allowed ||
+				rows[1].State != "Dry run" || rows[1].Summary != "retained" {
+				t.Fatalf("allowed=%v: %+v", allowed, rows)
+			}
+			if rows[0].OutsideMatch || rows[1].OutsideMatch != allowed || strings.Contains(rows[0].Reason, "couldn’t check") == allowed {
+				t.Fatalf("allowed=%v: %+v", allowed, rows)
+			}
+		}
+	})
+	k8s.ForceNamespaceScope = true
+	k8s.SetFallbackNamespace("alpha")
+	t.Cleanup(func() { k8s.ForceNamespaceScope = false; k8s.SetFallbackNamespace("") })
+	if rows := s.sveltosResults(both, page).Rows; len(rows) != 2 || rows[1].State != "No access" || rows[1].Summary != "" {
+		t.Fatalf("pin: %+v", rows)
+	}
+	local := newAuthServer(auth.Config{Mode: "none"})
+	if rows := local.sveltosResults(httptest.NewRequest(http.MethodGet, "/", nil), page).Rows; len(rows) != 2 || rows[1].State != "Unavailable" || rows[1].Summary != "" {
+		t.Fatalf("local pin: %+v", rows)
+	}
+}
+
+func TestSveltosPermissionCheckFailure(t *testing.T) {
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	r := requestWithUser(http.MethodGet, "/", &auth.User{Username: "unchecked"})
+	page := &unstructured.Unstructured{}
+	if err := page.UnmarshalJSON([]byte(`{"kind":"ClusterProfile","status":{"matchingClusters":[{"namespace":"alpha","name":"a"}]}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if rows := s.sveltosResults(r, page).Rows; len(rows) != 1 || rows[0].State != "Unavailable" {
+		t.Fatalf("%+v", rows)
 	}
 }

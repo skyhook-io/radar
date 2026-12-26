@@ -43,6 +43,8 @@ it.each([
   ['a hidden drawer layer', { active: false }, undefined],
   ['a custom resource of the same name', { group: 'example.com' }, undefined],
   ['another kind', { kind: 'configmaps', group: '' }, undefined],
+  ['a Sveltos cluster profile', { kind: 'clusterprofiles', group: 'config.projectsveltos.io' }, 30_000],
+  ['a Sveltos profile', { kind: 'profiles', group: 'config.projectsveltos.io' }, 30_000],
   ['a Sveltos summary', { kind: 'clustersummaries', group: 'config.projectsveltos.io' }, 30_000],
   ['a Sveltos registration', { kind: 'sveltosclusters', group: 'lib.projectsveltos.io' }, 30_000],
   ['a summary without a route group', { kind: 'clustersummaries', group: '', apiVersion: 'config.projectsveltos.io/v1beta1' }, 30_000],
