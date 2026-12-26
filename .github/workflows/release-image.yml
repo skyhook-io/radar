@@ -22,7 +22,7 @@ on:
         description: 'Version to build, e.g. 1.9.0 (stamped into the binary and used as the image tag)'
         required: true
       push_latest:
-        description: 'Also move the :latest tag (leave off for out-of-band/patch images)'
+        description: 'Also move :latest (stable versions only, leave off for out-of-band images)'
         type: boolean
         default: false
 
@@ -50,9 +50,14 @@ jobs:
       # GitHub Release is cut — the v* tag that would trigger release.yml is not
       # pushed to the remote.
       - name: Create local version tag
+        id: tag
         env:
           INPUT_VERSION: ${{ inputs.version }}
-        run: git tag -- "v${INPUT_VERSION}"
+          INPUT_PUSH_LATEST: ${{ inputs.push_latest }}
+        run: |
+          bash .github/scripts/check-image-tag.sh release "$INPUT_VERSION" "$INPUT_PUSH_LATEST"
+          git tag -- "v${INPUT_VERSION}"
+          echo "version=${INPUT_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -72,8 +77,11 @@ jobs:
       - name: GoReleaser build (no publish)
         uses: goreleaser/goreleaser-action@v7
         with:
-          version: latest
+          # Keep in sync with release.yml
+          version: v2.20.7
           args: build --clean
+        env:
+          GORELEASER_CURRENT_TAG: v${{ steps.tag.outputs.version }}
 
       - name: Prepare binaries
         run: |
@@ -97,7 +105,7 @@ jobs:
       - name: Compute Docker tags
         id: tags
         env:
-          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_VERSION: ${{ steps.tag.outputs.version }}
           INPUT_PUSH_LATEST: ${{ inputs.push_latest }}
         run: |
           TAGS="${DOCKER_REPO}:${INPUT_VERSION}"

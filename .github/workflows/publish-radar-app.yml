@@ -34,18 +34,23 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set package version
-        run: npm version --no-git-tag-version --allow-same-version -- "${GITHUB_REF_NAME#radar-app-v}"
-
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          # Node 24.5+ bundles npm >=11.5.1 for trusted publishing.
+          node-version: '>=24.5.0 <25'
           registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
 
-      # npm trusted publishing (OIDC) needs npm >= 11.5.1; Node 20 bundles 10.x
-      - name: Update npm for trusted publishing
-        run: npm install -g npm@latest
+      - name: Set package version
+        run: |
+          version="${GITHUB_REF_NAME#radar-app-v}"
+          if [[ ! $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Expected a stable package version like 1.2.3."
+            exit 1
+          fi
+          npm version "$version" --no-git-tag-version --allow-same-version --workspaces-update=false --ignore-scripts
+          test "$(node -p "require('./package.json').version")" = "$version"
 
       - name: Publish
         run: npm publish --provenance --access public

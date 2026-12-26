@@ -171,7 +171,7 @@ release_local() {
   create_tag
 
   info "Running goreleaser locally..."
-  goreleaser release --clean
+  GORELEASER_CURRENT_TAG="$VERSION" goreleaser release --clean
 
   info "Binaries released to GitHub + Homebrew"
   echo ""
