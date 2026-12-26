@@ -83,6 +83,11 @@ func NodeMetrics() []string {
 	return []string{MetricNodeTotalHourlyCost, MetricNodeCPUHourlyCost, MetricNodeRAMHourlyCost}
 }
 
+// GPUPriceMetrics names what ComputeGPUPrices reads.
+func GPUPriceMetrics() []string {
+	return []string{MetricNodeGPUHourlyCost, MetricNodeGPUCount, MetricNodeTotalHourlyCost}
+}
+
 // TrendMetrics names what ComputeCostTrendFromProm reads.
 func TrendMetrics() []string {
 	return []string{MetricCPUAllocation, MetricMemoryAllocation, MetricNodeCPUHourlyCost, MetricNodeRAMHourlyCost}
@@ -146,6 +151,12 @@ func (q *costQuerier) note(res *prom.QueryResult) {
 
 func (q *costQuerier) Query(ctx context.Context, query string) (*prom.QueryResult, error) {
 	res, err := q.client.Query(ctx, query)
+	q.note(res)
+	return res, err
+}
+
+func (q *costQuerier) QueryAt(ctx context.Context, query string, at time.Time) (*prom.QueryResult, error) {
+	res, err := q.client.QueryAt(ctx, query, at)
 	q.note(res)
 	return res, err
 }

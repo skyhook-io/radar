@@ -130,6 +130,7 @@ type Manager struct {
 	metricsEpoch   uint64
 	envManaged     bool
 	configErr      error
+	gpuPrices      gpuPriceMemo
 }
 
 func NewManager(conn *k8s.Connection, inCluster bool, client *prometheuspkg.Client, metricsError error) *Manager {
