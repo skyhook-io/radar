@@ -124,7 +124,7 @@ func TestDeliveryEvidence(t *testing.T) {
 				delete(summary.Object, "status")
 				set(summary, `"status":{`+tc.summaryStatus+"}")
 			}
-			if tc.mode != "OneTime" {
+			if tc.mode == "DryRun" {
 				if err := unstructured.SetNestedField(summary.Object, tc.mode, "spec", "clusterProfileSpec", "syncMode"); err != nil {
 					t.Fatal(err)
 				}

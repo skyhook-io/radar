@@ -142,13 +142,12 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		}
 		row.OutsideMatch = !matched
 		status, _ := u.Object["status"].(map[string]any)
-		mode, _, _ := unstructured.NestedString(spec, "clusterProfileSpec", "syncMode")
 		facts := DescribeObject(u)
 		row.State = facts.State
 		reason := facts.problem.message
 		switch row.State {
 		case "Failed":
-			if mode == "DryRun" {
+			if mode, _, _ := unstructured.NestedString(spec, "clusterProfileSpec", "syncMode"); mode == "DryRun" {
 				row.State = "Dry run failed"
 			}
 		case "Not reported":
@@ -171,7 +170,7 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			}
 			if !matched || shown != "" || reason != "" {
 				row.State = "Delivered earlier"
-			} else if reverse && mode == "OneTime" {
+			} else if mode, _, _ := unstructured.NestedString(profile.Object, "spec", "syncMode"); reverse && mode == "OneTime" {
 				reason = "Later profile edits don’t reach this cluster."
 			}
 		}
