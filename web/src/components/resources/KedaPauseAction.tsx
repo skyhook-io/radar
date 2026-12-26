@@ -2,22 +2,17 @@ import { useEffect, useId, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { CirclePause, CirclePlay, Scale } from 'lucide-react'
 import {
-  GitOpsWriteWarning,
   RESOURCE_ACTION_IDS,
   ReplicaStepper,
   ReviewedActionDialog,
   Tooltip,
-  canConfirmGitOpsWrite,
-  gitOpsWriteGuardKey,
   getKedaPause,
-  gitOpsRouteForOwner,
   objectActionClass,
   objectReferenceToResourceRef,
   radarUpgradeNoteText,
   useReviewedActionSession,
   KEDA_PAUSED_ANNOTATION,
   KEDA_PAUSED_REPLICAS_ANNOTATION,
-  type GitOpsWrite,
   type ResourceActionClientAdapter,
   type ReviewedActionSession,
 } from '@skyhook-io/k8s-ui'
@@ -26,10 +21,9 @@ import { connectionHeaderValue, useCurrentConnectionId } from '../../api/connect
 import { useRadarFeature, useResource } from '../../api/client'
 import { checkResourceActionAccess } from '../../api/resourceActions'
 import { useSharedServiceAccount } from '../../contexts/CapabilitiesContext'
-import { useGitOpsWriteGuard } from '../../hooks/useGitOpsWriteGuard'
 import { kindToPluralWithGroup } from '../../utils/navigation'
-import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
-import { ACCESS_STALE_MS, radarRefusalCopy } from './KueueWorkloadActiveAction'
+import { pauseAccessReason, usePauseGuard } from './pauseAction'
+import { ACCESS_STALE_MS } from './KueueWorkloadActiveAction'
 
 const KEDA_GROUP = 'keda.sh'
 const MAX_REPLICAS = 10000
@@ -104,13 +98,7 @@ export function KedaPauseAction({ scaler, adapter, enabled = true }: {
     if (feature.upgrade) return radarUpgradeNoteText(feature.upgrade)
     if (!supported) return 'Reviewed actions aren’t available on this Radar.'
     if (scaler.metadata?.deletionTimestamp) return `This ${kind} is being deleted.`
-    if (access.data?.access === 'denied') {
-      return radarRefusalCopy(access.data) ?? (sharedServiceAccount
-        ? `Radar’s ServiceAccount can’t change ${kind}s. Ask a cluster admin to grant it get and patch on ${resource}.${KEDA_GROUP} (Helm value rbac.additionalRules).`
-        : `You don’t have permission to ${verb} this ${kind}. It needs get and patch on ${resource}.${KEDA_GROUP}.`)
-    }
-    if (access.data?.access === 'allowed') return undefined
-    return access.data || access.isError ? `Couldn’t check your permission to ${verb} this ${kind}.` : 'Checking your permission…'
+    return pauseAccessReason(access.data, access.isError, sharedServiceAccount, verb, kind, resource, KEDA_GROUP)
   })()
 
   const start = (slot: Slot) => {
@@ -187,7 +175,6 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
   const slot = draft.config.slot as Slot
   const choosesReplicas = kind === 'ScaledObject' && slot !== 'resume'
   const choiceId = useId()
-  const navigate = useWorkspaceNavigate()
 
   const scaleTarget = scaler.spec?.scaleTargetRef
   const targetRef = choosesReplicas
@@ -234,16 +221,10 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
     else repreview({})
   }
 
-  const [acknowledgedKey, setAcknowledgedKey] = useState('')
   const annotations = kind === 'ScaledJob' ? [KEDA_PAUSED_ANNOTATION] : [KEDA_PAUSED_ANNOTATION, KEDA_PAUSED_REPLICAS_ANNOTATION]
   const sets = slot === 'resume' ? undefined : holding ? KEDA_PAUSED_REPLICAS_ANNOTATION : KEDA_PAUSED_ANNOTATION
   const changes = annotations.filter((key) => key === sets || key in (scaler.metadata?.annotations ?? {}))
-  const paths = (keys: string[]) => keys.map((key) => `metadata.annotations["${key}"]`)
-  const writes: GitOpsWrite[] = [{ scope: 'metadata', paths: paths(changes) }]
-  const { guard } = useGitOpsWriteGuard({ target: { kind, group: KEDA_GROUP, namespace, name }, writes, evidencePaths: paths(annotations) })
-  const guardKey = gitOpsWriteGuardKey(guard)
-  const acknowledged = guardKey !== '' && acknowledgedKey === guardKey
-  const ownerRoute = guard?.owner ? gitOpsRouteForOwner(guard.owner) : null
+  const guardProps = usePauseGuard({ kind, group: KEDA_GROUP, namespace, name }, changes, annotations)
 
   const stepper = waitingForCount ? (
     <p className="text-theme-text-secondary">Reading the current replica count…</p>
@@ -261,16 +242,7 @@ function KedaPauseDialog({ scaler, kind, session, adapter }: {
       warnings={slot === 'pause' && choosesReplicas && !holding && current === 0
         ? [`${targetRef!.kind} ${targetRef!.name} has 0 replicas now. If it still has 0 when KEDA pauses it, triggers can’t start Pods until autoscaling is resumed.`]
         : undefined}
-      guard={guard ? (
-        <GitOpsWriteWarning
-          guard={guard}
-          acknowledged={acknowledged}
-          onAcknowledgedChange={(value) => setAcknowledgedKey(value ? guardKey : '')}
-          onOpenOwner={ownerRoute ? () => navigate(ownerRoute) : undefined}
-          onOpenManager={(owner) => navigate(gitOpsRouteForOwner(owner))}
-        />
-      ) : null}
-      guardSatisfied={guard ? canConfirmGitOpsWrite(guard, acknowledged) : false}
+      {...guardProps}
     >
       {slot === 'replicas' ? stepper : choosesReplicas ? (
         <fieldset disabled={session.isExecuting} className="space-y-2 text-sm text-theme-text-primary">

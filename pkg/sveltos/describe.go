@@ -6,8 +6,9 @@ import (
 )
 
 const (
-	ConfigGroup  = "config.projectsveltos.io"
-	ClusterGroup = "lib.projectsveltos.io"
+	PauseAnnotation = "profile.projectsveltos.io/paused"
+	ConfigGroup     = "config.projectsveltos.io"
+	ClusterGroup    = "lib.projectsveltos.io"
 )
 
 func IsWatchedResource(group, resource string) bool {
@@ -46,7 +47,7 @@ func DescribeObject(u *unstructured.Unstructured) *ResourceFacts {
 	case group == ConfigGroup && u.GetKind() == "ClusterSummary":
 		return describeSummary(u, spec, status)
 	case group == ConfigGroup && (u.GetKind() == "Profile" || u.GetKind() == "ClusterProfile"):
-		_, requested := u.GetAnnotations()["profile.projectsveltos.io/paused"]
+		_, requested := u.GetAnnotations()[PauseAnnotation]
 		return &ResourceFacts{State: profileState(status, requested)}
 	case group == ClusterGroup && u.GetKind() == "SveltosCluster":
 		secret := stringField(spec, "kubeconfigName")

@@ -1,7 +1,7 @@
 import { isApiGroup } from './resource-primitives'
 
 export const SVELTOS_CONFIG_GROUP = 'config.projectsveltos.io'
-const PAUSE_ANNOTATION = 'profile.projectsveltos.io/paused'
+export const SVELTOS_PAUSE_ANNOTATION = 'profile.projectsveltos.io/paused'
 
 export function syncModeLabel(mode?: string): string {
   switch (mode) {
@@ -13,7 +13,7 @@ export function syncModeLabel(mode?: string): string {
 }
 
 function getProfileReconciliation(profile: any): string {
-  const requested = PAUSE_ANNOTATION in (profile.metadata?.annotations ?? {})
+  const requested = SVELTOS_PAUSE_ANNOTATION in (profile.metadata?.annotations ?? {})
   if (!profile.status?.reconciliationSuspended) {
     if (requested) return 'Pause requested'
     return profile.status && Object.keys(profile.status).length ? 'Active' : 'Not reported'
@@ -65,7 +65,7 @@ export function getSveltosColumnValue(resource: any, column: string): string | u
     case 'sveltosSyncMode': return syncModeLabel(resource.spec?.syncMode)
     // Sveltos can omit the list both when nothing matches and before it has evaluated the profile.
     case 'sveltosClusters':
-      if (resource.status?.matchingClusters == null && (resource.status?.reconciliationSuspended || PAUSE_ANNOTATION in (resource.metadata?.annotations ?? {}))) {
+      if (resource.status?.matchingClusters == null && (resource.status?.reconciliationSuspended || SVELTOS_PAUSE_ANNOTATION in (resource.metadata?.annotations ?? {}))) {
         return 'Not evaluated'
       }
       return String(resource.status?.matchingClusters?.length ?? '-')

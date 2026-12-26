@@ -509,6 +509,58 @@
         "observe": false
       },
       {
+        "id": "config.projectsveltos.io/ClusterProfile/pause",
+        "actionVersion": 1,
+        "family": "sveltos",
+        "verb": "pause",
+        "scope": "cluster",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "config.projectsveltos.io/ClusterProfile/resume",
+        "actionVersion": 1,
+        "family": "sveltos",
+        "verb": "resume",
+        "scope": "cluster",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "config.projectsveltos.io/Profile/pause",
+        "actionVersion": 1,
+        "family": "sveltos",
+        "verb": "pause",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "config.projectsveltos.io/Profile/resume",
+        "actionVersion": 1,
+        "family": "sveltos",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "core/Node/cordon",
         "actionVersion": 1,
         "family": "node",

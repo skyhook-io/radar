@@ -1101,6 +1101,16 @@ in Resources. Profiles and summaries can include inline Helm values.
 - **ClusterProfile and Profile** show the sources, sync mode, reconciliation state
   and last recorded matches. A missing match list is not a count. A profile
   paused before its first evaluation has no recorded targets.
+  Choose **Pause…** or **Resume…** in the drawer or on the full page.
+  Pausing leaves deployed resources in place. Before Sveltos 1.19, clusters that
+  already have the profile can still apply changes from referenced ConfigMaps,
+  Secrets and Flux sources, retry failures and correct drift if drift detection
+  is enabled. On those versions, resume a paused profile to let deletion proceed.
+  Resuming can roll out pending changes immediately and remove resources from
+  clusters that no longer match. OneTime skips completed deployments on clusters
+  that still match. DryRun previews changes without deploying them. Before 1.19,
+  previews for existing clusters can still refresh during a pause, and a change
+  to the sync mode reaches those clusters only after you resume.
 - **ClusterSummary** shows what one cluster received. Follow the profile and
   cluster references, inspect failures by feature, see who manages a conflicting
   Helm release and read dependency messages. Pending changes appear only while
@@ -1111,6 +1121,14 @@ in Resources. Profiles and summaries can include inline Helm values.
 - **SveltosCluster** shows readiness, connection failures, Kubernetes version,
   push or pull mode, pause state and the kubeconfig Secret reference.
 - **Set and ClusterSet** show the selector and the members Sveltos selected.
+
+With normal signed-in impersonation, your Kubernetes identity needs `get` and
+`patch` on `profiles.config.projectsveltos.io` in its namespace or on
+`clusterprofiles.config.projectsveltos.io` cluster-wide. With constrained
+impersonation, the ceiling also needs `edit` in the Profile namespace or
+`{resource: clusterprofiles.config.projectsveltos.io, verbs: [patch]}` under
+`auth.impersonation.clusterScoped`. In shared mode without sign-in, the chart's ServiceAccount
+needs patch access through `rbac.additionalRules`.
 
 A profile's **Matching clusters** and a SveltosCluster's **Profiles on this
 cluster** show each delivery result, problems first. They are joined from the

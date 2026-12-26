@@ -9,6 +9,8 @@ import { getApiBase, setApiBase } from '../../api/config'
 import { observeConnectionStatus, resetConnectionBindingForTest } from '../../api/connectionBinding'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { showApiSuccess } from '../ui/Toast'
+import { SveltosPauseAction } from './SveltosPauseAction'
+import { SVELTOS_CONFIG_GROUP, SVELTOS_PAUSE_ANNOTATION } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
 import { KedaPauseAction, type KedaScaler } from './KedaPauseAction'
 
 vi.mock('../ui/Toast', async (importOriginal) => {
@@ -65,6 +67,13 @@ function preview(actionId: string, body: { parameters?: Record<string, unknown> 
 
 function Harness({ data }: { data: KedaScaler }) {
   const adapter = useResourceActionAdapter()
+  if (data.kind === 'Profile' || data.kind === 'ClusterProfile') {
+    return <ResourceActionsBar
+      resource={{ kind: data.kind.toLowerCase() + 's', group: SVELTOS_CONFIG_GROUP, namespace: data.metadata?.namespace ?? '', name: 'web-scaler' }}
+      data={data}
+      integrationActions={<SveltosPauseAction profile={data} adapter={adapter} enabled />}
+    />
+  }
   return (
     <ResourceActionsBar
       resource={{ kind: data.kind === 'ScaledJob' ? 'scaledjobs' : 'scaledobjects', group: 'keda.sh', namespace: 'shop', name: 'web-scaler' }}
@@ -148,6 +157,36 @@ describe('KedaPauseAction', () => {
     await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')).not.toBeNull())
     return document.querySelector('[role="tooltip"]')!.textContent
   }
+
+  const profile = (annotations: Record<string, string> = {}) => scaler(annotations, 'Profile', { apiVersion: SVELTOS_CONFIG_GROUP + '/v1beta1' })
+
+  it('reviews the Sveltos annotation even when its value is false', async () => {
+    await open(profile({ [SVELTOS_PAUSE_ANNOTATION]: 'false' }), 'Resume…')
+    await vi.waitFor(() => expect(text()).toContain('server summary'))
+    expect(calls.some(c => c.url.endsWith('/config.projectsveltos.io/Profile/resume/preview'))).toBe(true)
+    expect(guardState.targets.at(-1)).toMatchObject({
+      target: { kind: 'Profile', group: SVELTOS_CONFIG_GROUP, namespace: 'shop' },
+      writes: [{ scope: 'metadata', paths: [`metadata.annotations["${SVELTOS_PAUSE_ANNOTATION}"]`] }],
+    })
+  })
+
+  it('offers a cluster-wide pause and explains missing patch access', async () => {
+    access = { access: 'denied', reasonCode: 'user_denied' }
+    await render({ ...profile(), kind: 'ClusterProfile', metadata: { name: 'web-scaler', uid: 'cp' } })
+    await vi.waitFor(() => expect(buttons('Pause…')[0]?.getAttribute('aria-label')).toContain('get and patch'))
+    expect(await reason()).toContain('get and patch on clusterprofiles.config.projectsveltos.io')
+    expect(buttons('Pause…')[0].disabled).toBe(true)
+    expect(calls.find(c => c.url.endsWith('/access'))?.body?.target).toEqual({ name: 'web-scaler' })
+  })
+
+  it('hides Sveltos writes on a colliding kind or when absent from the catalog', async () => {
+    await render({ ...profile(), apiVersion: 'other.io/v1' })
+    expect(labels()).toEqual([])
+    client.setQueryData(['capabilities'], { features: { resourceActions: true }, reviewedActions: { contractVersion: 1, actions: ['batch/Job/resume'] } })
+    await render(profile())
+    expect(labels()).toEqual([])
+    expect(calls.some(c => c.url.endsWith('/access'))).toBe(false)
+  })
 
   it.each([
     ['running', scaler(), ['Pause…']],
