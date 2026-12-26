@@ -3,6 +3,7 @@ module github.com/skyhook-io/radar/pkg
 go 1.27.4
 
 require (
+	github.com/gobwas/glob v0.2.3
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/netresearch/go-cron v0.15.0

@@ -115,20 +115,33 @@ export interface GitOpsInsightSummary {
   // The host couldn't reach the controller's API server and is retrying;
   // ask again now and then.
   resourceHealthApiRetrying?: boolean
-  // Proactive AppProject sync-window status for an Argo CD Application (only
-  // set when the governing AppProject was readable and had matching windows).
+  // Proactive AppProject sync-window policy evaluated at the response instant
+  // for an Argo CD Application. Absent (`undefined`) when the governing
+  // AppProject was unreadable, unknown/indeterminate, declared no matching
+  // windows, or the cluster Radar predates sync-window evaluation — never
+  // interpret absence as "syncs are allowed".
   syncWindow?: GitOpsSyncWindowSummary
 }
 
 export interface GitOpsSyncWindowSummary {
+  // Name of the governing AppProject in status.controllerNamespace.
   project?: string
+  // True when matching sync windows currently block automated syncs. Omitted
+  // (`false`) within a present summary means auto-sync is allowed by policy
+  // (independently of whether auto-sync is enabled on the Application).
   autoBlocked?: boolean
+  // True when matching sync windows currently block manual syncs. Omitted
+  // (`false`) within a present summary means manual sync is allowed by policy
+  // (RBAC, lifecycle, and action permissions are evaluated separately).
   manualBlocked?: boolean
-  // RFC3339 UTC timestamp of the next window state transition (unlock or new
-  // restriction) so the UI can refresh across boundaries without K8s writes.
+  // RFC3339Nano UTC timestamp of the next verified window state transition
+  // (auto or manual permission change) so the UI can refresh across boundaries.
+  // Mutually exclusive with `recheckAt`; absent when unbounded or unverified.
   nextChange?: string
-  // RFC3339 UTC wake-up timestamp set when overlapping schedules exhaust the
-  // bounded transition search without advertising an unverified reopening time.
+  // RFC3339Nano UTC wake-up hint set instead of `nextChange` when overlapping
+  // schedules exhausted the bounded transition search or when an active full
+  // deny coexists with an indeterminate sibling window. Does not promise a
+  // verified permission change.
   recheckAt?: string
 }
 
@@ -254,30 +267,64 @@ export type GitOpsEventType = 'Normal' | 'Warning'
 export interface GitOpsPlanItem {
   ref: GitOpsInsightRef
   phase?: string
+  // Explicit sync wave when `waveSet` is true. Older Radars omit `wave` when
+  // it is 0, so consumers must default `waveSet ? (wave ?? 0) : undefined`.
   wave?: number
+  // True when a parseable sync wave was recorded; false/omitted means default wave.
   waveSet?: boolean
   order: number
   hook?: string
   relationship?: string
   status?: string
+  // Up to 3 earlier-phase/wave blocker refs that halted execution before this
+  // item ran (the SyncWaveBlocked issue holds the full blocker list). Absence
+  // does not guarantee execution succeeded (may be omitted or RBAC-withheld).
   blockedBy?: GitOpsInsightRef[]
   notes?: string[]
 }
 
+// Git source metadata recorded for a single-Git-source Argo CD sync entry.
+// Shared across `/api/applications/.../history` (adjacent Deploys comparison)
+// and `/api/gitops/insights/...` (arbitrary Activity comparison).
 export interface GitOpsHistoryGit {
+  // Repository URL recorded on the history entry's source.
   repoURL: string
+  // Source path within repoURL (used by Applications → Deploys).
   path?: string
+  // Immediately preceding retained history entry's SHA (exact ID - 1) when both
+  // syncs used the same repoURL and path (used by Applications → Deploys).
   previousRevision?: string
+  // Current entry's history ID ONLY when `(id - 1, id)` forms a renderable
+  // adjacent pair for Applications → Deploys. Absent on ID 0 and after ID gaps
+  // even when `renderable` is true.
   historyID?: string
+  // True when this single history entry's full 40-hex Git SHA and source
+  // settings match the current local single-source Application and can
+  // participate in an arbitrary `/sync-diff?previousSyncID=...` comparison.
   renderable?: boolean
 }
 
+// Narrowed history entry guaranteed by GitOpsActivityInsightView when invoking
+// `renderHistoryDiff` — both `id` and `revision` are non-empty and `git.renderable` is true.
+export type GitOpsComparableHistoryItem = GitOpsHistoryItem & {
+  id: string
+  revision: string
+  git: GitOpsHistoryGit
+}
+
 export interface GitOpsHistoryItem {
+  // Row identifier (producer-dependent): decimal history ID on Argo revision
+  // rows; empty on Argo event and current-operation rows; manifest digest or
+  // Helm release version on Flux revision rows; condition type on Flux
+  // condition rows; legacy event reason mirror on Flux event rows.
   id?: string
-  // Event reason on Argo event rows (kept out of `id` so older UIs never offer
-  // Rollback on an event row).
+  // Kubernetes event reason on `kind === 'event'` rows (populated on Argo and
+  // Flux event rows; Argo leaves `id` empty so older UIs never offer Rollback
+  // on an event row).
   reason?: string
   revision?: string
+  // RFC3339 operation start time (`status.operationState.startedAt`) or Argo
+  // history `deployStartedAt`; absent on events and older entries.
   startedAt?: string
   deployedAt?: string
   phase?: string
@@ -285,6 +332,8 @@ export interface GitOpsHistoryItem {
   rawMessage?: string
   source?: string
   initiatedBy?: string
+  // Recorded single-Git-source metadata for Argo revision rows; absent on Flux,
+  // multi-source, Helm charts, events, current operations, and older Radars.
   git?: GitOpsHistoryGit
   // Whether an Argo CD history entry has an ID and recorded source(s), independently
   // of auto-sync, lifecycle, in-flight operations and RBAC. Absent where not
@@ -292,10 +341,15 @@ export interface GitOpsHistoryItem {
   rollbackable?: boolean
   // Compatibility warning: the current Application or history entry uses plural sources.
   rollbackMultiSourceWarning?: boolean
-  // Activity fields: deployedAt is the last time, firstAt the first.
+  // Activity fields: `deployedAt` is the latest time, `firstAt` the first.
+  // `runs` holds Flux reconcile count on `kind === 'revision'` rows and K8s
+  // event occurrence count on `kind === 'event'` rows.
   firstAt?: string
   runs?: number
   duration?: string
+  // Row variant: `'revision'` (Flux), `'event'` (Argo/Flux K8s events),
+  // `'condition'` (Flux conditions), or omitted (`undefined`) for Argo recorded
+  // sync history entries and the current Argo operation row.
   kind?: 'revision' | 'event' | 'condition'
 }
 

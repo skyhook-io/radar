@@ -1,6 +1,7 @@
 package insights
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"sort"
@@ -104,18 +105,25 @@ type Summary struct {
 	// server and is retrying; ask again now and then.
 	ResourceHealthAPIRetrying bool `json:"resourceHealthApiRetrying,omitempty"`
 	// SyncWindow discloses how the Application's governing AppProject
-	// spec.syncWindows govern it right now (only set when the AppProject was
-	// readable, matched definitively, and declares at least one matching window).
+	// spec.syncWindows govern it right now. Only populated when the AppProject
+	// was readable, evaluated (including active full-deny alongside an
+	// indeterminate sibling or an invalid matching window), and declares at
+	// least one matching window. Nil means unknown, RBAC-denied, Flux, older
+	// Radar, or no matching windows — never assume nil means "allowed".
 	SyncWindow *SyncWindowSummary `json:"syncWindow,omitempty"`
 }
 
-// SyncWindowSummary carries the proactive AppProject sync-window status for an
-// Argo CD Application. NextChange is an RFC3339 UTC timestamp when the verdict
-// next transitions (either unlocking a blocked sync or entering a restriction),
-// allowing the UI to refresh across window boundaries without K8s writes.
-// RecheckAt is set instead when overlapping schedules exhaust the bounded
-// transition search, letting the UI wake up without advertising an unverified
-// reopening time.
+// SyncWindowSummary carries the proactive AppProject sync-window policy for an
+// Argo CD Application at the response instant (independent of running ops and
+// action RBAC). Within a non-nil SyncWindowSummary, omitted AutoBlocked or
+// ManualBlocked means false (allowed by policy).
+//
+// NextChange is an RFC3339Nano UTC timestamp when (AutoBlocked, ManualBlocked)
+// next transitions (auto or manual permission change), letting the UI refresh
+// across window boundaries without K8s writes. RecheckAt is set instead
+// (mutually exclusive with NextChange) when overlapping schedules exhaust the
+// bounded transition search or when an active full deny coexists with an
+// indeterminate sibling window; neither is set when unbounded/invalid.
 type SyncWindowSummary struct {
 	Project       string `json:"project,omitempty"`
 	AutoBlocked   bool   `json:"autoBlocked,omitempty"`
@@ -311,42 +319,83 @@ type DriftEntry struct {
 }
 
 type PlanItem struct {
-	Ref          Ref      `json:"ref"`
-	Phase        string   `json:"phase,omitempty"`
-	Wave         int      `json:"wave,omitempty"`
-	WaveSet      bool     `json:"waveSet,omitempty"`
-	Order        int      `json:"order"`
-	Hook         string   `json:"hook,omitempty"`
-	Relationship string   `json:"relationship,omitempty"`
-	Status       string   `json:"status,omitempty"`
-	BlockedBy    []Ref    `json:"blockedBy,omitempty"`
-	Notes        []string `json:"notes,omitempty"`
+	Ref   Ref    `json:"ref"`
+	Phase string `json:"phase,omitempty"`
+	// Wave is the explicit sync wave when WaveSet is true (MarshalJSON emits
+	// "wave":0 whenever WaveSet is true so older UIs never render "Wave undefined").
+	Wave int `json:"wave,omitempty"`
+	// WaveSet reports whether an explicit parseable sync wave was recorded;
+	// false/omitted means default wave.
+	WaveSet      bool   `json:"waveSet,omitempty"`
+	Order        int    `json:"order"`
+	Hook         string `json:"hook,omitempty"`
+	Relationship string `json:"relationship,omitempty"`
+	Status       string `json:"status,omitempty"`
+	// BlockedBy carries up to 3 earlier-phase/wave blocker refs (maxPlanBlockedBy)
+	// that halted execution before this item ran; the SyncWaveBlocked issue holds
+	// the complete blocker list for all-or-nothing RBAC reconciliation. Absence
+	// does not establish that execution succeeded.
+	BlockedBy []Ref    `json:"blockedBy,omitempty"`
+	Notes     []string `json:"notes,omitempty"`
+}
+
+// MarshalJSON preserves explicit wave 0 on the wire whenever WaveSet is true,
+// overriding Go's omitempty on Wave so older UIs and non-UI consumers never see
+// {"waveSet":true} without a numeric "wave" key.
+func (p PlanItem) MarshalJSON() ([]byte, error) {
+	type alias PlanItem
+	type wire struct {
+		alias
+		Wave *int `json:"wave,omitempty"`
+	}
+	w := wire{alias: alias(p)}
+	if p.WaveSet {
+		v := p.Wave
+		w.Wave = &v
+	}
+	return json.Marshal(w)
 }
 
 // SyncGitSource identifies the Git input recorded by a single-source Argo CD sync.
+// Shared across /api/applications/.../history (adjacent Deploys comparison) and
+// /api/gitops/insights/... (arbitrary Activity comparison).
 type SyncGitSource struct {
 	RepoURL string `json:"repoURL"`
 	Path    string `json:"path,omitempty"`
 	// PreviousRevision is from the immediately preceding retained history ID
-	// for this application, only when both syncs used the same repository and path.
+	// (exact id-1) for this application, only when both syncs used the same
+	// repository and path (consumed by Applications → Deploys).
 	PreviousRevision string `json:"previousRevision,omitempty"`
-	// HistoryID identifies a sync eligible for an Argo API render comparison.
+	// HistoryID is this entry's history ID ONLY when (id-1, id) forms a
+	// renderable adjacent pair for Applications → Deploys. Absent on ID 0 and
+	// after ID gaps even when Renderable is true.
 	HistoryID string `json:"historyID,omitempty"`
-	// Renderable reports that this history entry matches today's local
-	// single-source Application render settings and can participate in an
-	// Argo API manifest comparison (including as a non-adjacent base or target).
+	// Renderable reports that this single history entry's full 40-hex Git SHA
+	// and source settings match today's local single-source Application and can
+	// participate in an arbitrary /sync-diff?previousSyncID=... comparison.
 	Renderable bool `json:"renderable,omitempty"`
 }
 
+// HistoryItem represents one chronological entry in Activity:
+//   - Argo recorded syncs: Kind="", ID=<decimal history id>, Git populated on single-Git-source entries.
+//   - Argo current operation: Kind="", ID="", Phase=<Running|Terminating|Failed|Error|Succeeded>.
+//   - Argo K8s events: Kind="event", ID="" (keeps older UIs from offering Rollback), Reason=<event reason>, Runs=<occurrence count>.
+//   - Flux revisions: Kind="revision", ID=<digest or Helm version>, Runs=<reconcile count>.
+//   - Flux conditions: Kind="condition", ID=<condition type>.
+//   - Flux K8s events: Kind="event", Reason=<event reason>, ID=<compat mirror of event reason>, Runs=<occurrence count>.
 type HistoryItem struct {
+	// Git holds recorded single-Git-source metadata for Argo revision rows;
+	// nil on Flux, multi-source, Helm chart, event, and current-op rows.
 	Git *SyncGitSource `json:"git,omitempty"`
 	// Condition identifies a controller observation rather than a recorded delivery.
-	Condition bool   `json:"-"`
-	ID        string `json:"id,omitempty"`
-	// Reason carries the Kubernetes event reason for event rows without
-	// occupying ID (older UIs gate Rollback on non-empty ID).
-	Reason      string `json:"reason,omitempty"`
-	Revision    string `json:"revision,omitempty"`
+	Condition bool `json:"-"`
+	// ID carries the producer-specific row identifier (see HistoryItem doc).
+	ID string `json:"id,omitempty"`
+	// Reason carries the Kubernetes event reason on Kind="event" rows (both
+	// Argo and Flux; Argo leaves ID empty so older UIs never offer Rollback).
+	Reason   string `json:"reason,omitempty"`
+	Revision string `json:"revision,omitempty"`
+	// StartedAt is RFC3339 deployStartedAt (Argo history) or operationState.startedAt.
 	StartedAt   string `json:"startedAt,omitempty"`
 	DeployedAt  string `json:"deployedAt,omitempty"`
 	Phase       string `json:"phase,omitempty"`
@@ -360,8 +409,9 @@ type HistoryItem struct {
 	Rollbackable *bool `json:"rollbackable,omitempty"`
 	// RollbackMultiSourceWarning warns when either the current spec or this entry uses plural sources.
 	RollbackMultiSourceWarning bool `json:"rollbackMultiSourceWarning,omitempty"`
-	// Activity fields. DeployedAt stays the last time; Kind is
-	// "revision", "event" or "condition".
+	// Activity fields. DeployedAt stays the latest time; Runs holds Flux
+	// reconcile runs on Kind="revision" or K8s event occurrence count on
+	// Kind="event"; Kind is "revision", "event", "condition", or "" (Argo sync/op).
 	FirstAt  string `json:"firstAt,omitempty"`
 	Runs     int64  `json:"runs,omitempty"`
 	Duration string `json:"duration,omitempty"`
@@ -449,17 +499,24 @@ type Resolver interface {
 }
 
 // AppProjectResolver is an optional Resolver extension for reading the Argo CD
-// AppProject governing an Application. Kept separate from Resolver so external
-// Resolver implementations remain source-compatible.
+// AppProject governing an Application in its controller namespace
+// (status.controllerNamespace). Implementations must enforce caller-scoped
+// namespace access and explicit `get appprojects.argoproj.io` RBAC, returning
+// nil when absent, denied, or unavailable. Kept separate from Resolver so
+// external Resolver implementations remain source-compatible.
 type AppProjectResolver interface {
 	GetAppProject(namespace, name string) *unstructured.Unstructured
 }
 
 // RootEventsResolver is an optional Resolver extension returning notable
-// Kubernetes events for a GitOps root object, matched by API group and UID
-// with routine Normal reasons filtered out before capping.
+// Kubernetes events for a GitOps root object, newest first (capped).
+// Implementations must enforce caller-scoped namespace access, explicit
+// `list events` RBAC (returning denied=true when refused), exact API group and
+// non-empty UID matching, Warning preservation over Normal events, and pre-cap
+// filtering of Normal events matched by skipNormal (Warning events always
+// bypass skipNormal).
 type RootEventsResolver interface {
-	RootEvents(root *unstructured.Unstructured, skipNormalReasons map[string]bool) []EventSummary
+	RootEvents(root *unstructured.Unstructured, skipNormal func(reason string) bool) (events []EventSummary, denied bool)
 }
 
 // ResourceProblem is a flat, vocabulary-neutral projection of one issue the
@@ -508,7 +565,7 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 	plan := buildPlanWithGating(root, resourceTree, tool, gating)
 	out := Insight{
 		Summary:      buildSummary(root, tool),
-		Issues:       buildIssuesAt(root, resourceTree, tool, resolver, sw, gating, plan),
+		Issues:       buildIssuesAt(root, resourceTree, tool, resolver, sw, gating, plan, now),
 		Changes:      buildChanges(root, resourceTree, tool, resolver),
 		Plan:         plan,
 		Capabilities: buildCapabilities(root, tool),
@@ -517,11 +574,11 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 	if sw.Evaluated && sw.HasMatchingWindows {
 		nextChange := ""
 		if !sw.NextChange.IsZero() {
-			nextChange = sw.NextChange.UTC().Format(time.RFC3339)
+			nextChange = sw.NextChange.UTC().Format(time.RFC3339Nano)
 		}
 		recheckAt := ""
 		if nextChange == "" && !sw.RecheckAt.IsZero() {
-			recheckAt = sw.RecheckAt.UTC().Format(time.RFC3339)
+			recheckAt = sw.RecheckAt.UTC().Format(time.RFC3339Nano)
 		}
 		out.Summary.SyncWindow = &SyncWindowSummary{
 			Project:       sw.Project,
@@ -531,11 +588,15 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 			RecheckAt:     recheckAt,
 		}
 	}
+	var eventsDenied bool
 	if tool == gitops.ToolFluxCD {
 		applyFluxChain(&out.Summary, root, resourceTree)
-		out.History = BuildFluxActivity(root, resolver)
+		out.History, eventsDenied = buildFluxActivityWithAccess(root, resolver)
 	} else {
-		out.History = buildArgoActivity(root, resolver)
+		out.History, eventsDenied = buildArgoActivity(root, resolver)
+	}
+	if eventsDenied {
+		out.Warnings = append(out.Warnings, "Kubernetes events for this resource are hidden by RBAC.")
 	}
 	out.Summary.PartialReason = "Radar shows the controller's drift assessment plus a per-resource field diff and recent events (when available). For the canonical line-by-line diff against Git, use the Argo CD UI or `argocd app diff`."
 	if resourceTree != nil {
@@ -670,7 +731,7 @@ func describeArgoAutoSync(root *unstructured.Unstructured) string {
 }
 
 func buildIssues(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTree, tool string, resolver Resolver) []Issue {
-	return buildIssuesAt(root, resourceTree, tool, resolver, gitops.SyncWindowStatus{}, nil, nil)
+	return buildIssuesAt(root, resourceTree, tool, resolver, gitops.SyncWindowStatus{}, nil, nil, time.Now().UTC())
 }
 
 func buildIssuesAt(
@@ -681,6 +742,7 @@ func buildIssuesAt(
 	sw gitops.SyncWindowStatus,
 	gating *waveGatingResult,
 	plan []PlanItem,
+	now time.Time,
 ) []Issue {
 	var out []Issue
 	// Argo's app-level health is its verdict on every resource it assesses.
@@ -764,22 +826,37 @@ func buildIssuesAt(
 				suppressedNamespaces[parsed.RemediationTarget] = true
 			}
 			out = append(out, issue)
+			proactive := argoProactiveSyncWindowIssue(root, sw, syncHazard, true, false)
+			if proactive != nil {
+				// Surface active sync-window freeze BEFORE wave-gating so an active
+				// freeze is never hidden behind "+1 more" while advising "retry".
+				out = append(out, *proactive)
+			}
+			syncBlockedBy := ""
+			if sw.Evaluated && !sw.ManualAllowed {
+				syncBlockedBy = fmt.Sprintf("AppProject %q sync window currently blocks manual syncs.", sw.Project)
+			}
 			if gating != nil {
 				if resourceTree != nil {
 					if len(collectBlockedPlanItems(plan)) > 0 {
-						out = append(out, gating.buildIssue(plan, syncHazard))
+						out = append(out, gating.buildIssue(plan, syncHazard, syncBlockedBy))
 					}
 				} else {
-					out = append(out, formatWaveBlockedIssue(gating.blockers, gating.meta, nil, syncHazard))
+					meta := gating.meta
+					meta.syncBlockedBy = syncBlockedBy
+					out = append(out, formatWaveBlockedIssue(gating.blockers, meta, nil, syncHazard))
 				}
-			}
-			if proactive := argoProactiveSyncWindowIssue(root, sw, syncHazard); proactive != nil {
-				out = append(out, *proactive)
 			}
 		} else if blocked := argoSyncWindowBlockedIssue(phase, root); blocked != nil {
 			if sw.Evaluated && !sw.AutoAllowed {
+				opAutomated, _, _ := unstructured.NestedBool(root.Object, "status", "operationState", "operation", "initiatedBy", "automated")
 				var parts []string
-				if !sw.NextChange.IsZero() {
+				if sw.InvalidWindowError != "" {
+					parts = append(parts, fmt.Sprintf("AppProject %s has an invalid matching sync window (%s).", sw.Project, sw.InvalidWindowError))
+				} else if opAutomated && !sw.NextAutoAllowed && !sw.NextAutoOpen.IsZero() {
+					ts := sw.NextAutoOpen.UTC().Format("15:04 UTC (2006-01-02)")
+					parts = append(parts, fmt.Sprintf("AppProject %s sync window next allows automated syncs at %s.", sw.Project, ts))
+				} else if !sw.NextChange.IsZero() {
 					ts := sw.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
 					switch {
 					case !sw.ManualAllowed && !sw.NextAutoAllowed && sw.NextManualAllowed:
@@ -803,7 +880,8 @@ func buildIssuesAt(
 		} else {
 			windowAutoBlocked := sw.Evaluated && !sw.AutoAllowed
 			windowFullBlocked := windowAutoBlocked && !sw.ManualAllowed
-			if proactive := argoProactiveSyncWindowIssue(root, sw, syncHazard); proactive != nil {
+			postApplyDrift := windowAutoBlocked && detectStuckDriftLoopAt(root, now) != nil
+			if proactive := argoProactiveSyncWindowIssue(root, sw, syncHazard, false, postApplyDrift); proactive != nil {
 				out = append(out, *proactive)
 			}
 			if mismatch := DetectArgoRollbackRevisionMismatch(root); mismatch != nil {
@@ -816,7 +894,7 @@ func buildIssuesAt(
 				if windowAutoBlocked {
 					return nil
 				}
-				return detectStuckDriftLoop(root)
+				return detectStuckDriftLoopAt(root, now)
 			}(); stuck != nil {
 				out = append(out, *stuck)
 			} else if drift := detectManualDriftWithoutAutoSync(root, syncHazard); drift != nil {
@@ -1169,7 +1247,8 @@ func argoSyncWindowBlockedIssue(phase string, root *unstructured.Unstructured) *
 		return &Issue{
 			Severity: SeverityWarning,
 			Scope:    ScopeOperation,
-			Reason:   "SyncWindowBlocked",
+			Reason:   ReasonSyncWindowBlocked,
+			Source:   string(gitopstree.HealthSourceController),
 			Message:  "This operation was terminated while a sync window held it. Argo CD completes the termination when a window allows syncing. It applies nothing more; changes already applied stay.",
 			Action:   "Wait for the window to open, or change the AppProject's sync windows.",
 		}
@@ -1177,7 +1256,8 @@ func argoSyncWindowBlockedIssue(phase string, root *unstructured.Unstructured) *
 	return &Issue{
 		Severity: SeverityWarning,
 		Scope:    ScopeOperation,
-		Reason:   "SyncWindowBlocked",
+		Reason:   ReasonSyncWindowBlocked,
+		Source:   string(gitopstree.HealthSourceController),
 		Message:  "A sync window is holding this sync. Argo CD continues it when the AppProject's sync windows allow syncing.",
 		Action:   "Wait for the window, or terminate the operation to drop it. Termination also waits for a window; changes already applied stay.",
 	}
@@ -1203,30 +1283,60 @@ func resolveArgoSyncWindowStatus(root *unstructured.Unstructured, resolver Resol
 }
 
 // argoProactiveSyncWindowIssue emits an advisory issue when the Application's
-// governing AppProject currently restricts syncing. Never fires when the window
-// only blocks auto-sync on an Application whose auto-sync is already off, and
-// gives syncHazard precedence over manual-sync advice.
-func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.SyncWindowStatus, syncHazard string) *Issue {
+// governing AppProject currently restricts syncing AND the restriction is
+// operationally relevant right now (Application is OutOfSync, an operation just
+// failed, or a matching sync window has an invalid schedule/duration). Healthy,
+// Synced Applications surface active window posture calmly via
+// Summary.SyncWindow in the header rather than cluttering the Issues band.
+//
+// Sets Source="radar" to distinguish local AppProject policy evaluation from
+// controller-observed holds (Source="controller").
+func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.SyncWindowStatus, syncHazard string, operationFailed, postApplyDrift bool) *Issue {
 	if !sw.Evaluated || sw.AutoAllowed {
 		return nil
+	}
+	if sw.InvalidWindowError != "" {
+		action := fmt.Sprintf("Fix the invalid spec.syncWindows entry on AppProject %s — Argo CD blocks all syncs for matching Applications while a sync window cannot be parsed.", sw.Project)
+		if syncHazard != "" {
+			action = syncHazard
+		}
+		return &Issue{
+			Severity: SeverityWarning,
+			Scope:    ScopeOperation,
+			Reason:   ReasonSyncWindowBlocked,
+			Source:   string(gitopstree.HealthSourceRadar),
+			Message:  fmt.Sprintf("Syncs are blocked because AppProject %q has an invalid matching sync window.", sw.Project),
+			Cause:    sw.InvalidWindowError,
+			Action:   action,
+			Hazard:   syncHazard,
+		}
 	}
 	autoEnabled := gitops.ArgoAutoSyncEnabled(root)
 	if sw.ManualAllowed && !autoEnabled {
 		return nil
 	}
 	syncStatus, _, _ := unstructured.NestedString(root.Object, "status", "sync", "status")
-	severity := SeverityInfo
-	if syncStatus == "OutOfSync" {
-		severity = SeverityWarning
+	// Healthy Synced apps with no failed op show window posture calmly in the
+	// header chip from Summary.SyncWindow instead of an Issues-band banner.
+	if syncStatus != "OutOfSync" && !operationFailed {
+		return nil
+	}
+	severity := SeverityWarning
+	if syncStatus != "OutOfSync" {
+		severity = SeverityInfo
 	}
 	nextTimestamp := ""
 	if !sw.NextChange.IsZero() {
 		nextTimestamp = sw.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
 	}
-	cause := ""
-	if len(sw.Descriptions) > 0 {
-		cause = "Window note: " + strings.Join(sw.Descriptions, "; ")
+	var causeParts []string
+	if postApplyDrift {
+		causeParts = append(causeParts, "Live state differs from the last successful apply while automatic reconciliation appears paused by the sync window.")
 	}
+	if len(sw.Descriptions) > 0 {
+		causeParts = append(causeParts, "Window note: "+strings.Join(sw.Descriptions, "; "))
+	}
+	cause := strings.Join(causeParts, " ")
 	if !sw.ManualAllowed {
 		msg := fmt.Sprintf("Syncs are blocked by AppProject %q sync window.", sw.Project)
 		if nextTimestamp != "" {
@@ -1246,7 +1356,8 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 		return &Issue{
 			Severity: severity,
 			Scope:    ScopeOperation,
-			Reason:   "SyncWindowBlocked",
+			Reason:   ReasonSyncWindowBlocked,
+			Source:   string(gitopstree.HealthSourceRadar),
 			Message:  msg,
 			Cause:    cause,
 			Action:   action,
@@ -1271,7 +1382,8 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 	return &Issue{
 		Severity: severity,
 		Scope:    ScopeOperation,
-		Reason:   "SyncWindowBlocked",
+		Reason:   ReasonSyncWindowBlocked,
+		Source:   string(gitopstree.HealthSourceRadar),
 		Message:  msg,
 		Cause:    cause,
 		Action:   action,
@@ -1806,7 +1918,6 @@ func buildHistory(root *unstructured.Unstructured, tool string) []HistoryItem {
 			out = append(out, HistoryItem{Git: gitSource, ID: id, Revision: argoRevisionLabel(m), StartedAt: gitops.StringValue(m["deployStartedAt"]), DeployedAt: gitops.StringValue(m["deployedAt"]), Source: argoSourceLabel(m), InitiatedBy: initiatedBy, Rollbackable: &rollbackable, RollbackMultiSourceWarning: len(currentSources) > 0 || len(sources) > 0 || len(revisions) > 0})
 		}
 		renderableRevs := gitops.RenderableArgoSyncRevisions(root)
-		renderable := gitops.RenderableArgoSyncPairs(root)
 		byID := make(map[int64]HistoryItem, len(out))
 		for _, item := range out {
 			if id, err := strconv.ParseInt(item.ID, 10, 64); err == nil {
@@ -1818,13 +1929,14 @@ func buildHistory(root *unstructured.Unstructured, tool string) []HistoryItem {
 			if err != nil || item.Git == nil {
 				continue
 			}
-			if rev, ok := renderableRevs[id]; ok && rev != "" {
+			rev, isRenderable := renderableRevs[id]
+			if isRenderable && rev != "" {
 				item.Git.Renderable = true
 			}
 			prev := byID[id-1]
 			if id > 0 && prev.Git != nil && item.Git.RepoURL == prev.Git.RepoURL && item.Git.Path == prev.Git.Path {
 				item.Git.PreviousRevision = prev.Revision
-				if _, ok := renderable[id]; ok {
+				if prevRev := renderableRevs[id-1]; isRenderable && prevRev != "" && prevRev != rev {
 					item.Git.HistoryID = item.ID
 				}
 			}
@@ -2532,6 +2644,10 @@ func DetectArgoRollbackRevisionMismatch(root *unstructured.Unstructured) *Issue 
 //
 // Returns nil when conditions don't match — callers append only on hit.
 func detectStuckDriftLoop(root *unstructured.Unstructured) *Issue {
+	return detectStuckDriftLoopAt(root, time.Now().UTC())
+}
+
+func detectStuckDriftLoopAt(root *unstructured.Unstructured, now time.Time) *Issue {
 	sync, _, _ := unstructured.NestedString(root.Object, "status", "sync", "status")
 	if sync != "OutOfSync" {
 		return nil
@@ -2560,7 +2676,7 @@ func detectStuckDriftLoop(root *unstructured.Unstructured) *Issue {
 	// resource (think CRDs that take many seconds per reconcile) to settle,
 	// short enough that "haven't reconciled in an hour" doesn't trigger the
 	// stuck banner — that case is a different problem (controller down).
-	if time.Since(t) > 30*time.Minute {
+	if now.Sub(t) > 30*time.Minute {
 		return nil
 	}
 	return &Issue{

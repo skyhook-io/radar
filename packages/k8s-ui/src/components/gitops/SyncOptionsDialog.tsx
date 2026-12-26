@@ -8,7 +8,8 @@ import { AlertBanner } from '../ui/AlertBanner'
 export { argoSyncOptionsForRequest } from './sync-options'
 import { RawErrorDetails } from '../ui/RawErrorDetails'
 import { SEVERITY_TEXT } from '../../utils/badge-colors'
-import type { GitOpsInsightRef } from '../../types/gitops-insights'
+import type { GitOpsInsightRef, GitOpsSyncWindowSummary } from '../../types/gitops-insights'
+import { formatSyncWindowNextChange } from './useSyncWindowRefresh'
 
 // =============================================================================
 // SyncOptionsDialog — Argo CD Sync drawer, shared between per-cluster
@@ -69,6 +70,10 @@ export interface SyncOptionsDialogProps {
   // Why the last confirm failed, for a host that keeps the dialog open to retry.
   syncError?: string | null
   syncRawError?: string
+  // Active AppProject sync-window summary from insights. When manualBlocked is
+  // true (and dryRun is off), warns that Radar queues the operation onto the
+  // Application CR until the window opens and relabels the CTA to "Queue sync".
+  syncWindow?: GitOpsSyncWindowSummary | null
   onCancel: () => void
   onConfirm: (opts: ArgoSyncOpts) => void
   onValidate?: (opts: ArgoSyncOpts) => void
@@ -84,7 +89,7 @@ export interface ResourceValidationResult {
   }
 }
 
-export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevision, pinsComparedRevision, resource, disabledReason, applicationSyncOptions, pending, autoSyncEnabled, validationPending, operationInProgress, validationResult, validationError, validationRawError, syncError, syncRawError, onCancel, onConfirm, onValidate, onValidationReset }: SyncOptionsDialogProps) {
+export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevision, pinsComparedRevision, resource, disabledReason, applicationSyncOptions, pending, autoSyncEnabled, validationPending, operationInProgress, validationResult, validationError, validationRawError, syncError, syncRawError, syncWindow, onCancel, onConfirm, onValidate, onValidationReset }: SyncOptionsDialogProps) {
   const titleId = useId()
   const syncOptionsUnknown = applicationSyncOptions === undefined
   const liveAppOptions = applicationSyncOptions ?? EMPTY_OPTIONS
@@ -164,7 +169,11 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
   const disruptive = !dryRun || richResourceValidation
     ? [replace && 'replace', force && 'force'].filter((mode): mode is string => !!mode)
     : []
-  const syncLabel = resource ? 'Sync resource' : 'Sync now'
+  const willQueueForSyncWindow = !!syncWindow?.manualBlocked && (!dryRun || richResourceValidation)
+  const syncWindowChange = willQueueForSyncWindow ? formatSyncWindowNextChange(syncWindow?.nextChange) : null
+  const syncLabel = willQueueForSyncWindow
+    ? (resource ? 'Queue resource sync' : 'Queue sync')
+    : (resource ? 'Sync resource' : 'Sync now')
   const showSyncError = !!syncError && !pending
   const showValidationError = richResourceValidation && !!validationError && !validationPending
 
@@ -267,6 +276,23 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
             </div>
           )}
         </fieldset>
+        {willQueueForSyncWindow && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2.5">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-theme-text-primary">
+                  Sync window is currently blocking manual syncs
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-theme-text-secondary">
+                  AppProject <span className="font-medium text-theme-text-primary">{syncWindow?.project || 'default'}</span> currently blocks manual syncs
+                  {syncWindowChange ? ` — next change ${syncWindowChange.short}` : ''}.{' '}
+                  Radar writes the operation directly onto the Application, so Argo CD will queue it as Running until the window opens. Termination also waits for a window.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
         {disruptive.length > 0 && (
           <p className={`flex items-start gap-1.5 text-xs ${SEVERITY_TEXT.warning}`}>
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -319,7 +345,7 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
               </button>
             </Tooltip>
           )}
-          <PrimaryButton onClick={submit} disabled={optionsDisabled} icon={pending ? Loader2 : RefreshCw} loading={pending} label={dryRun && !richResourceValidation ? 'Run dry-run' : disruptive.length > 0 ? `${syncLabel === 'Sync now' ? 'Sync' : syncLabel} with ${disruptive.join(' and ')}` : syncLabel} warning={disruptive.length > 0} />
+          <PrimaryButton onClick={submit} disabled={optionsDisabled} icon={pending ? Loader2 : RefreshCw} loading={pending} label={dryRun && !richResourceValidation ? 'Run dry-run' : disruptive.length > 0 ? `${syncLabel === 'Sync now' ? 'Sync' : syncLabel} with ${disruptive.join(' and ')}` : syncLabel} warning={disruptive.length > 0 || willQueueForSyncWindow} />
         </div>
       </div>
     </DialogPortal>
@@ -451,7 +477,7 @@ function PrimaryButton({ onClick, disabled, icon: Icon, loading, label, warning 
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`${warning ? 'bg-amber-600 text-theme-text-primary hover:bg-amber-700' : 'btn-brand'} inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50`}
+      className={`${warning ? 'bg-amber-600 text-white hover:bg-amber-700' : 'btn-brand'} inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50`}
     >
       <Icon className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
       {label}

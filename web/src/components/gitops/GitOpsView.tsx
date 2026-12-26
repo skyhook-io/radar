@@ -43,6 +43,7 @@ import {
   parseArgoRollbackID,
   radarUpgradeNoteText,
   toggleSet,
+  useSyncWindowRefresh,
   type APIResource,
   type ArgoActionHandlers,
   type FluxActionHandlers,
@@ -465,59 +466,6 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const resourceQ = useResource<any>(kind, namespace, name, group)
   const treeQ = useGitOpsTree(kind, namespace, name, group, namespaces)
   const insightsQ = useGitOpsInsights(kind, namespace, name, group, namespaces)
-  const syncWindowWakeAt = insightsQ.data?.summary?.syncWindow?.nextChange || insightsQ.data?.summary?.syncWindow?.recheckAt
-  const refetchInsights = insightsQ.refetch
-  // Re-evaluate when an AppProject sync window opens or closes even if no
-  // Kubernetes object changed in the cluster. Chunk distant waits (e.g. weekly
-  // windows) in 6h increments so the timer re-arms cleanly until the boundary
-  // instead of exceeding 32-bit timer limits or firing once and stopping. If a
-  // boundary arrives already slightly in the past (slow response or client
-  // clock skew ahead of the server), perform up to 3 bounded retries before
-  // stopping so an idle page does not stay stale.
-  useEffect(() => {
-    if (!syncWindowWakeAt) return
-    const targetMs = Date.parse(syncWindowWakeAt)
-    if (!Number.isFinite(targetMs)) return
-    const maxChunkMs = 6 * 60 * 60 * 1000
-    const retryDelayMs = 15 * 1000
-    const maxExpiredRetries = 3
-    let timerId: number | undefined
-    let cancelled = false
-    let expiredRetries = 0
-    const triggerRefetch = () => {
-      if (cancelled) return
-      void refetchInsights().finally(() => {
-        if (cancelled) return
-        if (expiredRetries < maxExpiredRetries) {
-          expiredRetries += 1
-          timerId = window.setTimeout(triggerRefetch, retryDelayMs)
-        }
-      })
-    }
-    const schedule = () => {
-      if (cancelled) return
-      const remainingMs = targetMs - Date.now() + 1500
-      if (remainingMs <= 0) {
-        triggerRefetch()
-        return
-      }
-      if (remainingMs > maxChunkMs) {
-        timerId = window.setTimeout(schedule, maxChunkMs)
-      } else {
-        timerId = window.setTimeout(triggerRefetch, remainingMs)
-      }
-    }
-    if (targetMs - Date.now() + 1500 <= 0) {
-      expiredRetries = 1
-      timerId = window.setTimeout(triggerRefetch, retryDelayMs)
-    } else {
-      schedule()
-    }
-    return () => {
-      cancelled = true
-      if (timerId !== undefined) window.clearTimeout(timerId)
-    }
-  }, [syncWindowWakeAt, refetchInsights])
   const switchFlow = useContextSwitchFlow()
   const effectiveGroup = gitOpsDetailGroup(group, resourceQ.data)
   const tool = resourceQ.data ? getGitOpsTool(kind, effectiveGroup) : null
@@ -602,6 +550,11 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const fluxResume = useFluxResume()
 
   const appKey = JSON.stringify([getApiBase(), connection.context, kind, effectiveGroup, namespace, name])
+  useSyncWindowRefresh({
+    appKey,
+    syncWindow: insightsQ.data?.summary?.syncWindow,
+    refetch: insightsQ.refetch,
+  })
   const [syncDialog, setSyncDialog] = useState<{ appKey: string; target: ArgoSyncDialogTarget } | null>(null)
   if (syncDialog && syncDialog.appKey !== appKey) setSyncDialog(null)
   const syncDialogTarget = syncDialog?.appKey === appKey ? syncDialog.target : null
@@ -887,8 +840,17 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       onSelectIssue={(issue) => {
         const ref = issue.refs?.[0]
         if (!ref) return
+        const targetKey = gitOpsInsightChangeKey(ref)
+        const inResourcesTable = (insightsQ.data?.changes ?? []).some((c) => gitOpsInsightChangeKey(c.ref) === targetKey)
+        if (!inResourcesTable) {
+          // Operation-only resources (e.g. a failed PreSync Job hook) do not
+          // appear in status.resources[] / Resources tab — open the resource
+          // drawer directly instead of stranding the user on an unfocused list.
+          openResourceFromTree(ref)
+          return
+        }
         setAppView('changes')
-        setChangesFocusKey(gitOpsInsightChangeKey(ref))
+        setChangesFocusKey(targetKey)
         // Window the highlight: 4s is long enough to find the row visually
         // but short enough that it doesn't linger if the user navigates
         // away and back.
@@ -1097,6 +1059,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             validationRawError={validationStale ? undefined : argoResourceValidation.error?.rawDetail}
             syncError={argoSync.error?.message}
             syncRawError={argoSync.error?.rawDetail}
+            syncWindow={insightsQ.data?.summary?.syncWindow}
             onCancel={closeArgoSyncDialog}
             onValidationReset={() => argoResourceValidation.reset()}
             onValidate={syncDialogTarget?.scope === 'resource' ? (opts) => {

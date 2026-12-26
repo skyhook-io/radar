@@ -1318,10 +1318,13 @@ type ArgoSyncRevisionPair struct{ Previous, Revision string }
 // RenderableArgoSyncRevisions indexes retained history IDs that can be rendered
 // with today's local, single-source Application. GetManifests overrides
 // targetRevision with each SHA, so every other source setting must match the
-// current spec. Entries with duplicate IDs or mismatched source settings are
-// omitted rather than stored with a sentinel.
+// current spec (after stripping Go omitempty zero/empty defaults so explicit
+// false/empty fields in spec.source match Argo CD's marshaled history entries).
+// Applications targeting another cluster or whose last recorded comparison
+// targeted another cluster return nil. Entries with duplicate IDs or mismatched
+// source settings are omitted rather than stored with a sentinel.
 func RenderableArgoSyncRevisions(app *unstructured.Unstructured) map[int64]string {
-	if !IsInClusterDestination(app) {
+	if !IsInClusterDestination(app) || ArgoAppliesElsewhere(app) {
 		return nil
 	}
 	spec, _, _ := unstructured.NestedFieldNoCopy(app.Object, "spec")
@@ -1339,7 +1342,8 @@ func RenderableArgoSyncRevisions(app *unstructured.Unstructured) map[int64]strin
 		options := maps.Clone(source)
 		delete(options, "targetRevision")
 		delete(options, "chart")
-		return options
+		normalized, _ := pruneZeroSourceValues(options).(map[string]any)
+		return normalized
 	}
 	current := renderOptions(settings["source"])
 	if current == nil {
@@ -1370,9 +1374,45 @@ func RenderableArgoSyncRevisions(app *unstructured.Unstructured) map[int64]strin
 	return revisions
 }
 
+// pruneZeroSourceValues strips Go omitempty zero/empty fields recursively from
+// an ApplicationSource map so explicit spec defaults (e.g. directory.recurse:
+// false, kustomize: {}, path: "") compare equal to Argo CD's marshaled
+// status.history[].source.
+func pruneZeroSourceValues(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			pruned := pruneZeroSourceValues(val)
+			if jsonValueIsZero(pruned) {
+				continue
+			}
+			out[k] = pruned
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	case []any:
+		if len(t) == 0 {
+			return nil
+		}
+		out := make([]any, len(t))
+		for i, elem := range t {
+			out[i] = pruneZeroSourceValues(elem)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 // RenderableArgoSyncPairs indexes consecutive syncs that can be rendered with
-// today's local, single-source Application. GetManifests overrides targetRevision
-// with each SHA. All other source settings must agree with both history entries.
+// today's local, single-source Application. The returned map is keyed by the
+// later (target) sync's history ID; its predecessor must exist at exact id-1
+// with a distinct Git SHA. Entries across an ID gap or with equal revisions are
+// omitted. GetManifests overrides targetRevision with each SHA; all other
+// source settings must agree across both history entries and spec.source.
 func RenderableArgoSyncPairs(app *unstructured.Unstructured) map[int64]ArgoSyncRevisionPair {
 	revisions := RenderableArgoSyncRevisions(app)
 	if len(revisions) == 0 {

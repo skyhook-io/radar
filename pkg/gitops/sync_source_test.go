@@ -94,3 +94,48 @@ func TestRenderableArgoSyncRevisionsOmitsDuplicatesAndInvalid(t *testing.T) {
 		t.Error("duplicate ID entry must not appear as map key")
 	}
 }
+
+func TestRenderableArgoSyncRevisionsNormalizesZeroDefaultsAndRejectsRemoteComparison(t *testing.T) {
+	sha0 := strings.Repeat("0", 40)
+	sha1 := strings.Repeat("1", 40)
+	specSource := map[string]any{
+		"repoURL":        "https://example.test/git",
+		"path":           "",
+		"targetRevision": "main",
+		"directory":      map[string]any{"recurse": false},
+		"kustomize":      map[string]any{},
+		"helm":           map[string]any{"ignoreMissingValueFiles": false},
+	}
+	// Argo CD marshals status.history[].source with Go omitempty, stripping zero defaults.
+	historySource := map[string]any{
+		"repoURL":        "https://example.test/git",
+		"targetRevision": "main",
+	}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"source": specSource, "destination": map[string]any{"name": "in-cluster"}},
+		"status": map[string]any{"history": []any{
+			map[string]any{"id": int64(0), "revision": sha0, "source": historySource},
+			map[string]any{"id": int64(1), "revision": sha1, "source": historySource},
+		}},
+	}}
+	got := RenderableArgoSyncRevisions(app)
+	if len(got) != 2 || got[0] != sha0 || got[1] != sha1 {
+		t.Fatalf("explicit zero defaults in spec.source should match omitempty history: got %+v", got)
+	}
+
+	// Non-zero spec option must still reject mismatched history.
+	nonZero := app.DeepCopy()
+	nonZero.Object["spec"].(map[string]any)["source"].(map[string]any)["directory"] = map[string]any{"recurse": true}
+	if got := RenderableArgoSyncRevisions(nonZero); len(got) != 0 {
+		t.Fatalf("non-zero directory.recurse=true should not match history without recurse: got %+v", got)
+	}
+
+	// If last comparison recorded a remote destination, refuse local rendering.
+	remoteCompared := app.DeepCopy()
+	remoteCompared.Object["status"].(map[string]any)["sync"] = map[string]any{
+		"comparedTo": map[string]any{"destination": map[string]any{"server": "https://other.cluster.example"}},
+	}
+	if got := RenderableArgoSyncRevisions(remoteCompared); got != nil {
+		t.Fatalf("recorded remote comparison should reject local rendering: got %+v", got)
+	}
+}

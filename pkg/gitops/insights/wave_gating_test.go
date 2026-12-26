@@ -1,6 +1,7 @@
 package insights
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -41,8 +42,9 @@ func wavedFailedApp(op map[string]any, syncRev string, resources []any, syncResu
 }
 
 func TestWaveGatingDetectsWave0FailureBlockingWave1(t *testing.T) {
+	// Real Argo CD omits syncWave on wave-0 entries (json:"syncWave,omitempty").
 	resources := []any{
-		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "OutOfSync", "syncWave": int64(0)},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "OutOfSync"},
 		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync", "syncWave": int64(1)},
 		map[string]any{"group": "", "kind": "Service", "namespace": "shop", "name": "api", "status": "OutOfSync", "syncWave": float64(2)},
 	}
@@ -53,7 +55,7 @@ func TestWaveGatingDetectsWave0FailureBlockingWave1(t *testing.T) {
 	tree := &gitopstree.ResourceTree{
 		Nodes: []gitopstree.Node{
 			{ID: "root", Role: gitopstree.RoleRoot, Ref: gitopstree.ResourceRef{Group: "argoproj.io", Kind: "Application", Namespace: "argocd", Name: "shop"}},
-			{ID: "db", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "db"}, Data: map[string]any{"syncWave": "0"}},
+			{ID: "db", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "db"}},
 			{ID: "api", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "api"}, Data: map[string]any{"syncWave": "1"}},
 			{ID: "svc", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "", Kind: "Service", Namespace: "shop", Name: "api"}, Data: map[string]any{"syncWave": "2"}},
 			// Generated Pod must NOT be marked BlockedBy or counted as waiting.
@@ -64,7 +66,7 @@ func TestWaveGatingDetectsWave0FailureBlockingWave1(t *testing.T) {
 	got := Build(app, tree, nil)
 	var waveIssue *Issue
 	for i := range got.Issues {
-		if got.Issues[i].Reason == "SyncWaveBlocked" {
+		if got.Issues[i].Reason == ReasonSyncWaveBlocked {
 			waveIssue = &got.Issues[i]
 			break
 		}
@@ -72,7 +74,7 @@ func TestWaveGatingDetectsWave0FailureBlockingWave1(t *testing.T) {
 	if waveIssue == nil {
 		t.Fatalf("expected SyncWaveBlocked issue, got %+v", got.Issues)
 	}
-	if !strings.Contains(waveIssue.Message, "Waves 1–2 (2 resources)") || !strings.Contains(waveIssue.Message, "Deployment db in wave 0") {
+	if !strings.Contains(waveIssue.Message, "Waves 1–2 (2 resources)") || !strings.Contains(waveIssue.Message, "Deployment db in declared wave 0") {
 		t.Fatalf("unexpected message: %q", waveIssue.Message)
 	}
 	if len(waveIssue.Refs) != 1 || waveIssue.Refs[0].Name != "db" {
@@ -116,8 +118,56 @@ func TestWaveGatingDetectsPreSyncHookFailure(t *testing.T) {
 			waveIssue = &got.Issues[i]
 		}
 	}
-	if waveIssue == nil || waveIssue.Message != "1 resource did not run because PreSync Job db-migrate failed." {
+	if waveIssue == nil || waveIssue.Message != "1 resource recorded no sync result after PreSync Job db-migrate failed." {
 		t.Fatalf("expected clean PreSync wave-blocked message without nested parens, got %+v", got.Issues)
+	}
+}
+
+func TestWaveGatingDetectsFailedSyncPhaseHookWithPersistedWave(t *testing.T) {
+	resources := []any{
+		map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "db-migrate", "hook": true, "syncWave": int64(-1)},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+	}
+	syncResults := []any{
+		map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "db-migrate", "hookType": "Sync", "hookPhase": "Failed", "syncPhase": "Sync"},
+	}
+	app := wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults)
+	g := detectArgoWaveGating(app)
+	if g == nil || len(g.blockers) != 1 || g.blockers[0].Name != "db-migrate" || g.meta.wave != -1 || !g.waitingKeys[healthRefKey("apps", "Deployment", "shop", "api")] {
+		t.Fatalf("expected failed Sync-phase hook at wave -1 to gate omitted wave-0 Deployment, got %+v", g)
+	}
+}
+
+func TestWaveGatingExplicitEmptySyncOptionsDoesNotInheritApplyOutOfSyncOnly(t *testing.T) {
+	resources := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "OutOfSync"},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "Synced", "syncWave": int64(1)},
+	}
+	syncResults := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "SyncFailed", "syncPhase": "Sync"},
+	}
+	// Spec sets ApplyOutOfSyncOnly=true, but operation.sync explicitly overrides
+	// syncOptions to [] (which Argo/Radar omit via omitempty).
+	app := wavedFailedApp(map[string]any{"prune": false}, "rev-a", resources, syncResults)
+	_ = unstructured.SetNestedStringSlice(app.Object, []string{"ApplyOutOfSyncOnly=true"}, "spec", "syncPolicy", "syncOptions")
+	g := detectArgoWaveGating(app)
+	if g == nil || !g.waitingKeys[healthRefKey("apps", "Deployment", "shop", "api")] {
+		t.Fatalf("explicit empty operation.sync.syncOptions must not inherit spec ApplyOutOfSyncOnly=true, got %+v", g)
+	}
+}
+
+func TestWaveGatingSkipsPromotedNamespaceEffectiveWaveAttribution(t *testing.T) {
+	resources := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+		map[string]any{"group": "", "kind": "Namespace", "name": "shop", "status": "OutOfSync", "syncWave": int64(2)},
+		map[string]any{"group": "", "kind": "Service", "namespace": "shop", "name": "web", "status": "OutOfSync", "syncWave": int64(3)},
+	}
+	syncResults := []any{
+		map[string]any{"group": "", "kind": "Namespace", "name": "shop", "status": "SyncFailed", "syncPhase": "Sync"},
+	}
+	app := wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults)
+	if g := detectArgoWaveGating(app); g != nil {
+		t.Fatalf("promoted Namespace at declared wave 2 ahead of unrun wave 0 should not misattribute wave 2, got %+v", g)
 	}
 }
 
@@ -301,9 +351,34 @@ func TestReconcileWaveBlockedIssueZeroLeak(t *testing.T) {
 	}
 	orig := formatWaveBlockedIssue([]Ref{blockerA, blockerB}, waveBlockerMeta{phase: "Sync", wave: 0, waveKnown: true}, waiting, "")
 
-	// Dropping one blocker drops the entire issue (no leaked name).
-	if _, keep := ReconcileWaveBlockedIssue(orig, []Ref{blockerB}, waiting[:1]); keep {
+	// Dropping one blocker drops the entire issue AND clears BlockedBy across visiblePlan.
+	planCopy := append([]PlanItem(nil), waiting[:1]...)
+	if _, keep := ReconcileWaveBlockedIssue(orig, []Ref{blockerB}, planCopy); keep {
 		t.Fatal("expected issue dropped when any blocker ref was filtered by RBAC")
+	}
+	if len(planCopy[0].BlockedBy) != 0 {
+		t.Fatalf("expected ReconcileWaveBlockedIssue to clear Plan.BlockedBy when dropped, got %+v", planCopy[0].BlockedBy)
+	}
+
+	// Forged equal-length keptRefs slice with unrelated ref must also fail closed.
+	forged := []Ref{blockerB, {Group: "apps", Kind: "Deployment", Namespace: "public", Name: "unrelated"}}
+	planCopy2 := append([]PlanItem(nil), waiting[:1]...)
+	if _, keep := ReconcileWaveBlockedIssue(orig, forged, planCopy2); keep || len(planCopy2[0].BlockedBy) != 0 {
+		t.Fatalf("expected forged keptRefs slice to fail closed, keep=%v blockedBy=%+v", keep, planCopy2[0].BlockedBy)
+	}
+
+	// JSON round-trip strips unexported waveBlocker metadata: must fail CLOSED, never open!
+	rawJSON, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deserialized Issue
+	if err := json.Unmarshal(rawJSON, &deserialized); err != nil {
+		t.Fatal(err)
+	}
+	planCopy3 := append([]PlanItem(nil), waiting[:1]...)
+	if _, keep := ReconcileWaveBlockedIssue(deserialized, []Ref{blockerA, blockerB}, planCopy3); keep || len(planCopy3[0].BlockedBy) != 0 {
+		t.Fatalf("deserialized SyncWaveBlocked without waveBlocker metadata must fail closed, keep=%v blockedBy=%+v", keep, planCopy3[0].BlockedBy)
 	}
 
 	// Single visible blocker, only 1 of 2 waiting items visible: message must report 1 resource in wave 1, never wave 2 or count 2.
@@ -322,6 +397,25 @@ func TestReconcileWaveBlockedIssueZeroLeak(t *testing.T) {
 	// Zero visible waiting items: issue dropped entirely.
 	if _, keep := ReconcileWaveBlockedIssue(single, []Ref{blockerB}, nil); keep {
 		t.Fatal("expected issue dropped when zero waiting items survived RBAC")
+	}
+}
+
+func TestPlanItemMarshalJSONEmitsExplicitWaveZero(t *testing.T) {
+	waveZero := PlanItem{Ref: Ref{Kind: "Deployment", Name: "db"}, Wave: 0, WaveSet: true, Order: 1}
+	b, err := json.Marshal(waveZero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"wave":0`) || !strings.Contains(string(b), `"waveSet":true`) {
+		t.Fatalf("explicit wave 0 must serialize wave:0 for older UIs, got %s", b)
+	}
+	defaultWave := PlanItem{Ref: Ref{Kind: "Deployment", Name: "api"}, Wave: 0, WaveSet: false, Order: 2}
+	b2, err := json.Marshal(defaultWave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b2), `"wave"`) {
+		t.Fatalf("unset wave must omit wave key, got %s", b2)
 	}
 }
 

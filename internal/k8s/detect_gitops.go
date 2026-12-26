@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/gitops/diagnose"
 	gitopsinsights "github.com/skyhook-io/radar/pkg/gitops/insights"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/timeutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -162,8 +163,24 @@ func DetectGitOpsProblems(cache *ResourceCache, dynamicCache *DynamicResourceCac
 	// here degrades gracefully.
 	argoApps := list("Application", argoGroup)
 
+	// Load already-watched AppProjects (read-only) so sync-window awareness in
+	// cluster Issues agrees with the GitOps detail page. Any detection derived
+	// from an AppProject carries RequiredReads on exact `get appprojects` so
+	// RBAC-restricted callers never learn about hidden project rules.
+	var appProjects map[string]*unstructured.Unstructured
+	if len(argoApps) > 0 {
+		if projGVR, ok := discovery.GetGVRWithGroup("AppProject", argoGroup); ok {
+			if items, err := dynamicCache.ListWatchedReadOnly(projGVR); err == nil && len(items) > 0 {
+				appProjects = make(map[string]*unstructured.Unstructured, len(items))
+				for _, p := range items {
+					appProjects[p.GetNamespace()+"/"+p.GetName()] = p
+				}
+			}
+		}
+	}
+
 	var problems []Detection
-	problems = append(problems, detectArgoAppProblems(argoApps, driftTracker(cache), now)...)
+	problems = append(problems, detectArgoAppProblemsWithProjects(argoApps, appProjects, driftTracker(cache), now)...)
 	// Controller-staleness is a cluster-wide signal: it needs global Application
 	// counts plus cross-namespace controller-pod health, and a namespace-scoped
 	// viewer can't see the controller pods anyway. Compute it only on the
@@ -208,6 +225,10 @@ func gitopsProblem(now time.Time, kind, group, ns, name, severity, reason, messa
 // Degraded health retains Argo's health message alongside error conditions.
 // The latest rollback outcome is independent of the current health/drift row.
 func detectArgoAppProblems(apps []*unstructured.Unstructured, tracker *argoDriftTracker, now time.Time) []Detection {
+	return detectArgoAppProblemsWithProjects(apps, nil, tracker, now)
+}
+
+func detectArgoAppProblemsWithProjects(apps []*unstructured.Unstructured, appProjects map[string]*unstructured.Unstructured, tracker *argoDriftTracker, now time.Time) []Detection {
 	var out []Detection
 	for _, app := range apps {
 		ns, name := app.GetNamespace(), app.GetName()
@@ -355,29 +376,73 @@ func detectArgoAppProblems(apps []*unstructured.Unstructured, tracker *argoDrift
 			out = append(out, dd)
 			continue
 		}
+		var syncWin *gitops.SyncWindowStatus
+		var syncWinRead issuesapi.EvidenceRead
+		if len(appProjects) > 0 {
+			if ctrlNS, projName, ok := gitops.ArgoAppProjectLocation(app); ok {
+				if proj := appProjects[ctrlNS+"/"+projName]; proj != nil {
+					eval := gitops.EvaluateArgoSyncWindows(app, proj, now)
+					if eval.Evaluated && (!eval.AutoAllowed || eval.InvalidWindowError != "") {
+						syncWin = &eval
+						syncWinRead = issuesapi.EvidenceRead{
+							Group:     argoGroup,
+							Resource:  "appprojects",
+							Namespace: ctrlNS,
+							Verb:      "get",
+							Exact:     true,
+						}
+					}
+				}
+			}
+		}
+
 		if outOfSync && automated {
 			// Stuck-drift loop: the last sync Succeeded yet the app is still
 			// OutOfSync and reconciled recently — something is mutating resources
 			// after each apply (mutating webhook, sibling controller, conversion
 			// webhook). Critical and distinct from ordinary drift, where the apply
 			// simply hasn't run.
-			if isArgoStuckDriftLoop(app, now) && outOfSyncFor >= argoStuckDriftMinDuration {
-				d := gitopsProblem(now, "Application", argoGroup, ns, name, "critical",
+			postApplyDrift := isArgoStuckDriftLoop(app, now)
+			var base Detection
+			if postApplyDrift && outOfSyncFor >= argoStuckDriftMinDuration {
+				base = gitopsProblem(now, "Application", argoGroup, ns, name, "critical",
 					"StuckDriftLoop", "Sync succeeded but the application is still OutOfSync — a controller or admission webhook is likely mutating resources after each apply.", createdAt)
-				setDetectionOnset(&d, now, outOfSyncAt)
-				d.Stuck = true
-				d.Cause = "Auto-sync applied cleanly and reconciled recently, yet live state keeps diverging from Git. Common causes: a mutating admission webhook adds defaults Argo isn't told to ignore; a sibling controller (Karpenter, Istio, cert-manager) writes back into spec; or a conversion webhook rewrites a deprecated API schema."
-				d.Action = "Open Resources to see the per-resource drift, then match it against your Git manifest, the resource's controller, and any mutating webhooks."
-				out = append(out, d)
+				setDetectionOnset(&base, now, outOfSyncAt)
+				base.Stuck = true
+				base.Cause = "Auto-sync applied cleanly and reconciled recently, yet live state keeps diverging from Git. Common causes: a mutating admission webhook adds defaults Argo isn't told to ignore; a sibling controller (Karpenter, Istio, cert-manager) writes back into spec; or a conversion webhook rewrites a deprecated API schema."
+				base.Action = "Open Resources to see the per-resource drift, then match it against your Git manifest, the resource's controller, and any mutating webhooks."
 			} else {
-				dd := gitopsProblem(now, "Application", argoGroup, ns, name, "high",
+				base = gitopsProblem(now, "Application", argoGroup, ns, name, "high",
 					"OutOfSync", "auto-synced Application has drifted from the desired manifests", createdAt)
 				if outOfSyncFor > 0 {
-					setDetectionOnset(&dd, now, outOfSyncAt)
+					setDetectionOnset(&base, now, outOfSyncAt)
 				}
-				dd.Action = "Review the diff, then fix Git (or ignoreDifferences / the mutating controller) and refresh; check Argo events if it keeps drifting."
-				out = append(out, dd)
+				base.Action = "Review the diff, then fix Git (or ignoreDifferences / the mutating controller) and refresh; check Argo events if it keeps drifting."
 			}
+
+			if syncWin != nil {
+				// Authorized callers (who can read the governing AppProject) do not
+				// get a false-alarm StuckDriftLoop / "fix Git" OutOfSync row — they
+				// see the SyncWindowBlocked warning below instead. Callers without
+				// AppProject RBAC see the unchanged baseline row with zero leak.
+				base.ExpectedWhenVerified = true
+				base.RequiredReads = []issuesapi.EvidenceRead{syncWinRead}
+				base.Degraded = &issuesapi.DegradedFinding{
+					Message:          base.Message,
+					Cause:            base.Cause,
+					Action:           base.Action,
+					KeepSubjectOnset: true,
+				}
+				out = append(out, base)
+				d := argoSyncWindowDetection(now, app, syncWin, syncWinRead, postApplyDrift, outOfSyncAt, outOfSyncFor)
+				out = append(out, d)
+			} else {
+				out = append(out, base)
+			}
+		} else if syncWin != nil && syncWin.InvalidWindowError != "" {
+			// A malformed matching AppProject sync window blocks all syncs even
+			// on Synced or manual apps — surface as a warning gated on AppProject RBAC.
+			out = append(out, argoSyncWindowDetection(now, app, syncWin, syncWinRead, false, outOfSyncAt, outOfSyncFor))
 		}
 		// Drift with auto-sync off can be intentional, so warn only after the
 		// existing grace period rather than during review or orchestration.
@@ -398,6 +463,69 @@ func detectArgoAppProblems(apps []*unstructured.Unstructured, tracker *argoDrift
 		}
 	}
 	return out
+}
+
+func argoSyncWindowDetection(now time.Time, app *unstructured.Unstructured, win *gitops.SyncWindowStatus, read issuesapi.EvidenceRead, postApplyDrift bool, outOfSyncAt time.Time, outOfSyncFor time.Duration) Detection {
+	ns, name := app.GetNamespace(), app.GetName()
+	createdAt := app.GetCreationTimestamp().Time
+	proj := strings.TrimSpace(win.Project)
+	if proj == "" {
+		proj = "default"
+	}
+
+	var msg, cause, action string
+	if win.InvalidWindowError != "" {
+		msg = fmt.Sprintf("AppProject %q has an invalid sync window that blocks all syncs.", proj)
+		cause = win.InvalidWindowError
+		action = fmt.Sprintf("Fix the malformed spec.syncWindows entry on AppProject %q so Argo CD can resume syncing.", proj)
+	} else {
+		manualBlocked := !win.ManualAllowed
+		timeSuffix := ""
+		if !win.NextChange.IsZero() {
+			until := win.NextChange.UTC().Format("15:04 UTC")
+			switch {
+			case manualBlocked && win.NextAutoAllowed:
+				timeSuffix = " until " + until
+			case manualBlocked && win.NextManualAllowed:
+				timeSuffix = "; manual sync opens at " + until
+			case !manualBlocked && win.NextAutoAllowed:
+				timeSuffix = " until " + until
+			default:
+				timeSuffix = "; manual sync is allowed until " + until
+			}
+		}
+		if manualBlocked {
+			msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window%s.", proj, timeSuffix)
+			action = "Wait for the sync window to open, or ask a project admin to update AppProject spec.syncWindows."
+		} else {
+			msg = fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window%s (manual sync is allowed).", proj, timeSuffix)
+			action = "Wait for the sync window to open, or trigger a manual sync if an immediate rollout is needed."
+		}
+		if len(win.Descriptions) > 0 {
+			cause = "Window note: " + strings.Join(win.Descriptions, "; ")
+		} else {
+			cause = fmt.Sprintf("AppProject %q enforces an active sync window matching this Application.", proj)
+		}
+		if postApplyDrift {
+			cause += " Live state also drifted again after the last successful sync — inspect Resources for a mutating webhook or sibling controller."
+		}
+		if hazard := argoSyncHazardAction(app); hazard != "" {
+			action = hazard
+		}
+	}
+
+	d := gitopsProblem(now, "Application", argoGroup, ns, name, "warning", gitopsinsights.ReasonSyncWindowBlocked, msg, createdAt)
+	d.Fingerprint = "argo:sync-window-blocked"
+	d.Cause = cause
+	d.Action = action
+	d.RequiredReads = []issuesapi.EvidenceRead{read}
+	if hazard := argoSyncHazardAction(app); hazard != "" {
+		d.Hazard = hazard
+	}
+	if outOfSyncFor > 0 {
+		setDetectionOnset(&d, now, outOfSyncAt)
+	}
+	return d
 }
 
 func argoResourceWarningProblems(app *unstructured.Unstructured, now time.Time) []Detection {

@@ -1,11 +1,12 @@
 import { shortRevisionForCommit, commitURLForRepo, compareSyncURL, gitTreeURL } from '../git-source-links'
-import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, CircleAlert, Clock3, ExternalLink, GitBranch, GitCompare, Info, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, CircleAlert, Clock3, ExternalLink, GitBranch, GitCompare, Info, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { IssueGuidance } from '../../issues/IssueGuidance'
 import { PaneLoader } from '../../ui/PaneLoader'
 import { clsx } from 'clsx'
 import { Fragment, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import type { GitOpsChange, GitOpsDrift, GitOpsHistoryItem, GitOpsInsight, GitOpsInsightSummary, GitOpsInsightRef, GitOpsIssue, GitOpsPlanItem, GitOpsRemediation, GitOpsResourceTree, GitOpsTreeNode } from '../../../types'
+import type { GitOpsChange, GitOpsComparableHistoryItem, GitOpsDrift, GitOpsHistoryItem, GitOpsInsight, GitOpsInsightSummary, GitOpsInsightRef, GitOpsIssue, GitOpsPlanItem, GitOpsRemediation, GitOpsResourceTree, GitOpsSyncWindowSummary, GitOpsTreeNode } from '../../../types'
 import { HealthStatusBadge, SyncStatusBadge } from '../GitOpsStatusBadge'
+import { formatSyncWindowNextChange } from '../useSyncWindowRefresh'
 import { radarHealthNote } from '../health-provenance'
 import { SEVERITY_BADGE, SEVERITY_TEXT } from '../../../utils/badge-colors'
 import { formatRelativeAgeTime } from '../../../utils/format'
@@ -420,12 +421,14 @@ function MetaFact({ label, value, mono = false, tooltip }: { label: string; valu
 // stopped reconciling once deletion started.
 export function GitOpsIssuesBand({
   issues,
+  syncWindow,
   onSelectIssue,
   onRemediate,
   remediationPending,
   terminating,
 }: {
   issues?: GitOpsIssue[] | null
+  syncWindow?: GitOpsSyncWindowSummary | null
   onSelectIssue?: (issue: GitOpsIssue) => void
   onRemediate?: (remediation: GitOpsRemediation) => void
   remediationPending?: boolean
@@ -442,11 +445,11 @@ export function GitOpsIssuesBand({
     <div className="border-b border-theme-border">
       {lifecycle && <GitOpsLifecycleBanner issue={lifecycle} />}
       {showHistoricalCollapsed ? (
-        <GitOpsHistoricalIssuesDisclosure operationFailure={operationFailure} others={others} onSelectIssue={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />
+        <GitOpsHistoricalIssuesDisclosure operationFailure={operationFailure} others={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />
       ) : (
         <>
           {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
-          {others.length > 0 && <GitOpsCompactIssueStack issues={others} onSelectIssue={onSelectIssue} />}
+          {others.length > 0 && <GitOpsCompactIssueStack issues={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} />}
         </>
       )}
     </div>
@@ -484,12 +487,14 @@ function GitOpsLifecycleBanner({ issue }: { issue: GitOpsIssue }) {
 function GitOpsHistoricalIssuesDisclosure({
   operationFailure,
   others,
+  syncWindow,
   onSelectIssue,
   onRemediate,
   remediationPending,
 }: {
   operationFailure?: GitOpsIssue
   others: GitOpsIssue[]
+  syncWindow?: GitOpsSyncWindowSummary | null
   onSelectIssue?: (issue: GitOpsIssue) => void
   onRemediate?: (remediation: GitOpsRemediation) => void
   remediationPending?: boolean
@@ -518,7 +523,7 @@ function GitOpsHistoricalIssuesDisclosure({
       <Collapse open={expanded}>
         <div className="border-t border-theme-border">
           {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
-          {others.length > 0 && <GitOpsCompactIssueStack issues={others} onSelectIssue={onSelectIssue} />}
+          {others.length > 0 && <GitOpsCompactIssueStack issues={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} />}
         </div>
       </Collapse>
     </div>
@@ -685,13 +690,14 @@ function refText(ref: GitOpsInsightRef | undefined): string {
   return `${ref.kind} ${ref.name}`
 }
 
-function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssue[]; onSelectIssue?: (issue: GitOpsIssue) => void }) {
+function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues: GitOpsIssue[]; syncWindow?: GitOpsSyncWindowSummary | null; onSelectIssue?: (issue: GitOpsIssue) => void }) {
   const [expanded, setExpanded] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const detailsDisclosure = useDisclosure(detailsOpen)
   if (issues.length === 0) return null
   const headline = issues[0]!
   const wrapHeadline = headline.reason === 'RolledBack' || headline.reason === 'RollbackRevisionMismatch' || headline.reason === 'SyncWindowBlocked' || headline.reason === 'SyncWaveBlocked' || headline.reason === 'AutoSyncBlockedEmpty'
+  const syncWindowLocal = formatSyncWindowNextChange(syncWindow?.nextChange)
   const remaining = issues.length - 1
   const tone = severityTone(headline.severity)
   const headlineRef = headline.refs?.[0]
@@ -730,6 +736,14 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
             >
               {headline.message}
             </span>
+            {headline.reason === 'SyncWindowBlocked' && syncWindowLocal && (
+              <Tooltip content={syncWindowLocal.tooltip} delay={250} wrapperClassName="shrink-0">
+                <span className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base/60 px-1.5 py-0.5 text-[10px] font-medium text-theme-text-secondary">
+                  <Clock3 className="h-2.5 w-2.5 shrink-0" />
+                  {syncWindowLocal.short}
+                </span>
+              </Tooltip>
+            )}
             {/* Inline count when there are more issues behind the headline.
                 Lightweight text — pairs with the chevron as a single disclosure
                 unit instead of a separator-bordered count button. */}
@@ -995,9 +1009,9 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   const filtersActive = search.trim() !== '' || statusFilters.size > 0
   // Wave grouping only reads correctly in apply order (ascending). Any column
   // sort or a descending flip breaks the sequence, so drop the headers and
-  // render a flat list. Also skip them for single-wave / no-wave apps — an
-  // "always wave 0" label is noise.
-  const groupByWave = sort.key === 'order' && sort.dir === 'asc' && plan.some((i) => i.waveSet)
+  // render a flat list. Show headers whenever explicit waves OR wave-gating
+  // blockers are present (e.g. an unwaved app gated by a failed PreSync hook).
+  const groupByWave = sort.key === 'order' && sort.dir === 'asc' && plan.some((i) => i.waveSet || (i.blockedBy?.length ?? 0) > 0)
   // Source URL for Missing rows. We can't show their live state (resource
   // doesn't exist), but we CAN point at where they're declared in Git —
   // which is the most useful thing to do when there's no drawer to open.
@@ -1247,12 +1261,13 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                 // Go serializes PlanItem.Wave with omitempty, so explicit wave 0
                 // arrives as { waveSet: true } without wave.
                 const wave = waveSet ? (planItem?.wave ?? 0) : undefined
+                const blockedBy = planItem?.blockedBy
                 const rowKey = refKey(change.ref)
                 const focused = focusKey === rowKey
                 const explanation = change.missing
                   ? missingResourceMessage(change.sync, { hazard: syncHazard, rolledBack })
                   : !change.syncError && !change.message
-                    ? explainChangeStatus(change.sync, change.health, insight.summary, { hazard: syncHazard, rolledBack })
+                    ? explainChangeStatus(change.sync, change.health, insight.summary, { hazard: syncHazard, rolledBack, blockedBy })
                     : ''
                 const hasInlineDetail = !!(
                   (change.drift && change.drift.entries.length > 0) ||
@@ -1268,8 +1283,8 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                 const showArgoDiffPrompt = canPromptArgoDiff && changeSync(change) === 'OutOfSync'
                 // Render a wave separator above this row when the wave value
                 // changed from the previous one. waveSet=false rows under a
-                // waved plan get a "Default wave" header — matches how Argo's
-                // UI separates explicitly-waved from default. Only in apply
+                // waved or gated plan get a "Wave 0 (default)" header so the
+                // wording matches "Wave 0" in SyncWaveBlocked. Only in apply
                 // order (groupByWave); a column sort renders a flat list.
                 const prevPlan = idx > 0 ? planByRef.get(planRefKey(displayChanges[idx - 1]!.ref)) : undefined
                 const prevWaveSet = !!prevPlan?.waveSet
@@ -1280,7 +1295,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                   <Fragment key={`${change.ref.group}/${change.ref.kind}/${change.ref.namespace}/${change.ref.name}`}>
                     {showWaveHeader && (
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 bg-theme-base/50 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">
-                        <span>{waveSet ? `Wave ${wave}` : 'Default wave'}</span>
+                        <span>{waveSet ? `Wave ${wave}` : 'Wave 0 (default)'}</span>
                         {waveBlockerLabel && (
                           <span className="font-normal normal-case tracking-normal text-warning-text">
                             · Blocked by {waveBlockerLabel}
@@ -1291,6 +1306,8 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                     <ChangeRow
                       change={change}
                       hook={hook}
+                      blockedBy={blockedBy}
+                      showRowWaveBlocker={!groupByWave}
                       explanation={explanation}
                       syncUnavailable={syncUnavailable}
                       focused={focused}
@@ -1453,20 +1470,28 @@ function formatWaveBlockersForHeader(
   return `${names[0]}, ${names[1]} & more`
 }
 
+function formatBlockedByNames(refs: GitOpsInsightRef[]): string {
+  const names = refs.map((r) => `${r.kind}/${r.name}`)
+  if (names.length <= 2) return names.join(', ')
+  return `${names[0]}, ${names[1]} & more`
+}
+
 // explainChangeStatus turns a (sync, health) tuple into a one-sentence
 // explanation that's contextual to the parent app's posture (auto-sync,
-// in-flight operation). Returned only for cases where neither a sync error
-// nor a health message is available — otherwise those carry the truth and
-// this would just add noise. Empty string falls through to no row content.
-//
+// sync windows, wave gating, in-flight operation). Returned only for cases
+// where neither a sync error nor a health message is available — otherwise
+// those carry the truth and this would just add noise.
 function explainChangeStatus(
   sync: string | undefined,
   health: string | undefined,
   summary: GitOpsInsight['summary'],
-  context?: { hazard?: string; rolledBack?: boolean },
+  context?: { hazard?: string; rolledBack?: boolean; blockedBy?: GitOpsInsightRef[] },
 ): string {
   if (context?.hazard && (sync === 'OutOfSync' || health === 'Missing')) {
     return 'See the sync warning above before syncing this Application.'
+  }
+  if (context?.blockedBy && context.blockedBy.length > 0 && (sync === 'OutOfSync' || health === 'Missing')) {
+    return `Did not run — waiting on earlier wave (${formatBlockedByNames(context.blockedBy)}) to succeed.`
   }
   if (context?.rolledBack && health === 'Missing') return missingResourceMessage(sync, context)
   const isAuto = (summary.autoSyncMode ?? '').toLowerCase().startsWith('auto')
@@ -1481,6 +1506,11 @@ function explainChangeStatus(
     if (parentFailed) return 'Sync failed for this resource — see the operation error above for the cause.'
     if (inFlight) return 'Live state differs from Git. A sync is in progress — wait for it to finish.'
     if (context?.rolledBack) return 'Live state differs from Git after a rollback. Sync applies the desired state and can undo the rollback.'
+    if (isAuto && summary.syncWindow?.autoBlocked) {
+      return summary.syncWindow.manualBlocked
+        ? 'Live state differs from Git. Syncs are paused by an AppProject sync window.'
+        : 'Live state differs from Git. Auto-sync is paused by an AppProject sync window (manual sync is allowed).'
+    }
     if (isAuto) return 'Live state differs from Git. Auto-sync should reconcile this within a few minutes; click Sync to force it.'
     return 'Live state differs from Git. Review the desired changes and sync policy before deciding whether to sync.'
   }
@@ -1506,6 +1536,8 @@ function explainChangeStatus(
 function ChangeRow({
   change,
   hook,
+  blockedBy,
+  showRowWaveBlocker,
   explanation,
   syncUnavailable,
   focused,
@@ -1526,6 +1558,10 @@ function ChangeRow({
   // Falls back to change.hookPhase (the executed phase) for visibility on
   // resources that already ran their hook.
   hook: string | undefined
+  blockedBy?: GitOpsInsightRef[]
+  // True when wave headers are hidden (column sort or descending order) so a
+  // gated row still carries a visible indicator.
+  showRowWaveBlocker?: boolean
   explanation: string
   // True when the parent app can't compare against Git at all (ComparisonError):
   // this row's Unknown sync is derivative, so render it muted instead of loud.
@@ -1626,6 +1662,13 @@ function ChangeRow({
               <Tooltip content={`Sync hook: ${hookLabel}`} delay={200} wrapperClassName="shrink-0">
                 <span className="rounded border border-violet-400/40 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-violet-700 dark:text-violet-400">
                   {hookLabel}
+                </span>
+              </Tooltip>
+            )}
+            {showRowWaveBlocker && blockedBy && blockedBy.length > 0 && (
+              <Tooltip content={`Waiting on earlier wave: ${formatBlockedByNames(blockedBy)}`} delay={200} wrapperClassName="shrink-0">
+                <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                  Waiting on wave
                 </span>
               </Tooltip>
             )}
@@ -1885,7 +1928,11 @@ interface GitOpsActivityInsightViewProps {
   // When provided and at least two retained renderable revisions exist with
   // distinct commits, eligible rows offer an inline Compare panel with a
   // base-revision picker.
-  renderHistoryDiff?: (params: { base: GitOpsHistoryItem; target: GitOpsHistoryItem }) => ReactNode
+  renderHistoryDiff?: (params: { base: GitOpsComparableHistoryItem; target: GitOpsComparableHistoryItem }) => ReactNode
+}
+
+function isComparableHistoryItem(item: GitOpsHistoryItem): item is GitOpsComparableHistoryItem {
+  return item.kind !== 'event' && item.kind !== 'condition' && !!item.id && !!item.revision && !!item.git?.renderable
 }
 
 export function GitOpsActivityInsightView({ insight, error, onRollback, rollbackDisabledReason, rollbackUpgrade, rollbackBlockedReason, renderHistoryDiff }: GitOpsActivityInsightViewProps) {
@@ -1897,6 +1944,18 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
   // immediately. Argo's own Web UI disables the button in this state. Detect
   // by autoSyncMode prefix so "Auto · prune", "Auto · self-heal", etc. all match.
   const autoSyncBlocksRollback = (insight.summary?.autoSyncMode ?? '').toLowerCase().startsWith('auto')
+  const items = insight.history ?? []
+  const distinctRenderableRevs = new Set(items.filter(isComparableHistoryItem).map((i) => i.revision)).size
+  const hasCompare = !!renderHistoryDiff && distinctRenderableRevs >= 2
+  const rollbackReady = canRollback && !upgrade && !rollbackBlockedReason && !rollbackDisabledReason
+  const headerHint = rollbackReady && hasCompare
+    ? 'Eligible revisions can be compared or rolled back to.'
+    : rollbackReady
+      ? 'Each revision can be rolled back to.'
+      : hasCompare
+        ? 'Eligible revisions can be compared inline.'
+        : undefined
+  const appIdentityKey = `${insight.summary.tool}/${insight.summary.kind}/${insight.summary.namespace}/${insight.summary.name}`
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
       {/* History is the only section here. The current operation surfaces as
@@ -1906,12 +1965,13 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
         <SectionHeader
           icon={Clock3}
           title="History"
-          hint={canRollback && !upgrade && !rollbackBlockedReason && !rollbackDisabledReason ? 'Each revision can be rolled back to.' : undefined}
+          hint={headerHint}
         />
         {upgrade && <RadarUpgradeNote requirement={upgrade} className="border-b border-theme-border px-4 py-2.5" />}
         {canRollback && rollbackBlockedReason && <p className="border-b border-theme-border px-4 py-2.5 text-xs text-theme-text-secondary">{rollbackBlockedReason}</p>}
         <HistoryRows
-          items={insight.history ?? []}
+          key={appIdentityKey}
+          items={items}
           canRollback={canRollback}
           // A newer Radar comes first, then the role: without patch access, disabling auto-sync is not an option either.
           rollbackBlockedReason={rollbackBlockedReason || (upgrade
@@ -1946,23 +2006,34 @@ function stableHistoryRowKeys(items: GitOpsHistoryItem[]): string[] {
   })
 }
 
-function defaultCompareBase(target: GitOpsHistoryItem, candidates: GitOpsHistoryItem[]): GitOpsHistoryItem | undefined {
+function defaultCompareSelection(
+  row: GitOpsComparableHistoryItem,
+  candidates: GitOpsComparableHistoryItem[],
+): { other: GitOpsComparableHistoryItem; swapped: boolean } | undefined {
   if (candidates.length === 0) return undefined
-  const targetNum = Number(target.id)
-  if (Number.isInteger(targetNum)) {
-    // Prefer the highest-ID earlier sync (e.g. previous sync before target).
-    let bestOlder: GitOpsHistoryItem | undefined
+  const rowNum = Number(row.id)
+  if (Number.isInteger(rowNum)) {
+    // Prefer the highest-ID earlier sync (chronological: earlier → row).
+    let bestOlder: GitOpsComparableHistoryItem | undefined
     let bestOlderID = -Infinity
+    let bestNewer: GitOpsComparableHistoryItem | undefined
+    let bestNewerID = Infinity
     for (const c of candidates) {
       const cid = Number(c.id)
-      if (Number.isInteger(cid) && cid < targetNum && cid > bestOlderID) {
+      if (!Number.isInteger(cid)) continue
+      if (cid < rowNum && cid > bestOlderID) {
         bestOlderID = cid
         bestOlder = c
+      } else if (cid > rowNum && cid < bestNewerID) {
+        bestNewerID = cid
+        bestNewer = c
       }
     }
-    if (bestOlder) return bestOlder
+    if (bestOlder) return { other: bestOlder, swapped: false }
+    // Oldest retained row (e.g. #0): compare forward chronologically (#0 → #1).
+    if (bestNewer) return { other: bestNewer, swapped: true }
   }
-  return candidates[0]
+  return { other: candidates[0]!, swapped: false }
 }
 
 // Vertical timeline; left-gutter dot color encodes outcome at a glance.
@@ -1979,11 +2050,12 @@ function HistoryRows({
   // tooltip explaining why. Null/undefined means rollback is enabled normally.
   rollbackBlockedReason?: string
   onRollback?: (item: GitOpsHistoryItem) => void
-  renderHistoryDiff?: (params: { base: GitOpsHistoryItem; target: GitOpsHistoryItem }) => ReactNode
+  renderHistoryDiff?: (params: { base: GitOpsComparableHistoryItem; target: GitOpsComparableHistoryItem }) => ReactNode
 }) {
   const rollbackDescriptionId = useId()
   const [openCompareId, setOpenCompareId] = useState<string | null>(null)
-  const [baseByTarget, setBaseByTarget] = useState<Record<string, string>>({})
+  const [otherByRow, setOtherByRow] = useState<Record<string, string>>({})
+  const [swappedByRow, setSwappedByRow] = useState<Record<string, boolean>>({})
 
   if (items.length === 0) {
     return (
@@ -1995,25 +2067,29 @@ function HistoryRows({
   }
 
   const rowKeys = stableHistoryRowKeys(items)
-  const renderableItems = renderHistoryDiff
-    ? items.filter((it) => it.kind !== 'event' && it.kind !== 'condition' && !!it.id && !!it.revision && !!it.git?.renderable)
-    : []
+  const renderableItems = renderHistoryDiff ? items.filter(isComparableHistoryItem) : []
+  const hasDistinctRenderable = new Set(renderableItems.map((i) => i.revision)).size >= 2
 
   return (
     <ol className="px-4 py-3">
       {items.map((item, index) => {
         const rowKey = rowKeys[index]!
         const isLast = index === items.length - 1
-        const isNonRevision = item.kind === 'event' || item.kind === 'condition'
-        const compareCandidates = !isNonRevision && item.id && item.revision && item.git?.renderable
+        const comparable = hasDistinctRenderable && isComparableHistoryItem(item)
+        const canCompare = comparable
+        const compareOpen = comparable && openCompareId === item.id
+        // Compute candidate list lazily only for the open row (O(H) when closed).
+        const compareCandidates = compareOpen
           ? renderableItems.filter((other) => other.id !== item.id && other.revision !== item.revision)
           : []
-        const canCompare = !!renderHistoryDiff && compareCandidates.length > 0
-        const compareOpen = canCompare && openCompareId === item.id
-        const storedBaseId = item.id ? baseByTarget[item.id] : undefined
-        const selectedBase = compareOpen
-          ? (compareCandidates.find((c) => c.id === storedBaseId) ?? defaultCompareBase(item, compareCandidates))
+        const defaultSel = compareOpen ? defaultCompareSelection(item, compareCandidates) : undefined
+        const storedOtherId = comparable ? otherByRow[item.id] : undefined
+        const selectedOther = compareOpen
+          ? (compareCandidates.find((c) => c.id === storedOtherId) ?? defaultSel?.other)
           : undefined
+        const isSwapped = compareOpen
+          ? (swappedByRow[item.id] ?? defaultSel?.swapped ?? false)
+          : false
 
         return (
           <HistoryRow
@@ -2028,12 +2104,16 @@ function HistoryRows({
             canCompare={canCompare}
             compareOpen={compareOpen}
             compareCandidates={compareCandidates}
-            selectedBase={selectedBase}
+            selectedOther={selectedOther}
+            isSwapped={isSwapped}
             onToggleCompare={() => {
               if (item.id) setOpenCompareId((cur) => (cur === item.id ? null : item.id!))
             }}
-            onSelectBase={(baseId) => {
-              if (item.id) setBaseByTarget((prev) => ({ ...prev, [item.id!]: baseId }))
+            onSelectOther={(otherId) => {
+              if (item.id) setOtherByRow((prev) => ({ ...prev, [item.id!]: otherId }))
+            }}
+            onToggleSwap={() => {
+              if (item.id) setSwappedByRow((prev) => ({ ...prev, [item.id!]: !isSwapped }))
             }}
             renderHistoryDiff={renderHistoryDiff}
           />
@@ -2054,9 +2134,11 @@ function HistoryRow({
   canCompare,
   compareOpen,
   compareCandidates,
-  selectedBase,
+  selectedOther,
+  isSwapped,
   onToggleCompare,
-  onSelectBase,
+  onSelectOther,
+  onToggleSwap,
   renderHistoryDiff,
 }: {
   rowKey: string
@@ -2068,11 +2150,13 @@ function HistoryRow({
   onRollback?: (item: GitOpsHistoryItem) => void
   canCompare: boolean
   compareOpen: boolean
-  compareCandidates: GitOpsHistoryItem[]
-  selectedBase?: GitOpsHistoryItem
+  compareCandidates: GitOpsComparableHistoryItem[]
+  selectedOther?: GitOpsComparableHistoryItem
+  isSwapped: boolean
   onToggleCompare: () => void
-  onSelectBase: (baseId: string) => void
-  renderHistoryDiff?: (params: { base: GitOpsHistoryItem; target: GitOpsHistoryItem }) => ReactNode
+  onSelectOther: (otherId: string) => void
+  onToggleSwap: () => void
+  renderHistoryDiff?: (params: { base: GitOpsComparableHistoryItem; target: GitOpsComparableHistoryItem }) => ReactNode
 }) {
   const tone = entryTone(item)
   const sourceDisplay = compactSource(item.source)
@@ -2085,6 +2169,21 @@ function HistoryRow({
   const descriptionId = blockedReason ? `${rollbackDescriptionId}-${rowKey}` : undefined
   const compareDisclosure = useDisclosure(compareOpen)
 
+  // Keep the last active compare selection while Collapse animates shut
+  // (unmountOnExit unmounts it once the close transition finishes).
+  const lastCompareRef = useRef<{
+    candidates: GitOpsComparableHistoryItem[]
+    other: GitOpsComparableHistoryItem
+    swapped: boolean
+  } | null>(null)
+  if (compareOpen && selectedOther) {
+    lastCompareRef.current = { candidates: compareCandidates, other: selectedOther, swapped: isSwapped }
+  }
+  const activeCompare = compareOpen && selectedOther
+    ? { candidates: compareCandidates, other: selectedOther, swapped: isSwapped }
+    : lastCompareRef.current
+
+  const isArgoRevision = !isNonRevision && !!item.id && !!item.revision
   const heading = item.kind === 'event'
     ? (item.reason || item.id)
     : item.kind === 'condition' && item.id
@@ -2093,7 +2192,7 @@ function HistoryRow({
 
   return (
     // `group` enables the row action buttons' hover-reveal; baseline
-    // opacity-40 keeps them touch-discoverable.
+    // opacity keeps them touch-discoverable.
     <li className="group relative grid grid-cols-[16px_minmax(0,1fr)] gap-3 pb-4 last:pb-0">
       <div className="relative flex justify-center">
         {!isLast && <span className="absolute left-1/2 top-3 h-full w-[2px] -translate-x-1/2 bg-theme-text-tertiary/30" />}
@@ -2103,8 +2202,17 @@ function HistoryRow({
       </div>
       <div className="min-w-0 text-sm">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <span className="font-mono text-xs text-theme-text-primary">{heading || item.phase || '-'}</span>
-          <PhaseChip phase={item.phase} message={item.message} />
+          {isArgoRevision ? (
+            <Tooltip content={item.revision} delay={300}>
+              <span className="font-mono text-xs text-theme-text-primary">
+                #{item.id} · {shortRevisionForCommit(item.revision!)}
+              </span>
+            </Tooltip>
+          ) : (
+            <span className="font-mono text-xs text-theme-text-primary">{heading || item.phase || '-'}</span>
+          )}
+          {item.kind === 'event' && <Badge severity="neutral" size="sm">Event</Badge>}
+          <PhaseChip phase={item.phase} message={item.message} isEvent={item.kind === 'event'} />
           {item.kind === 'event' && item.runs && item.runs > 1 ? (
             <span className="text-[10px] text-theme-text-tertiary">×{item.runs}</span>
           ) : null}
@@ -2126,7 +2234,7 @@ function HistoryRow({
                     'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] transition-opacity',
                     compareOpen
                       ? 'selection selection-text selection-ring border-transparent opacity-100'
-                      : 'border-theme-border bg-theme-elevated text-theme-text-secondary opacity-50 hover:bg-theme-hover hover:text-theme-text-primary hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100',
+                      : 'border-theme-border bg-theme-elevated text-theme-text-secondary opacity-75 hover:bg-theme-hover hover:text-theme-text-primary hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100',
                   )}
                 >
                   <GitCompare className="h-3 w-3" />
@@ -2175,38 +2283,50 @@ function HistoryRow({
             <div className={clsx('line-clamp-2 text-[11px]', sourceDisplay ? 'text-theme-text-tertiary' : 'text-theme-text-secondary')}>{item.message}</div>
           </Tooltip>
         )}
-        {canCompare && item.id && (
-          <Collapse open={compareOpen} mountLazily id={compareDisclosure.panelId}>
-            {selectedBase && (
-              <div className="mt-2 space-y-2 rounded-md border border-theme-border bg-theme-well/60 p-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-theme-text-secondary">
-                  <label htmlFor={`compare-base-${rowKey}`} className="text-[11px] font-medium text-theme-text-tertiary">
-                    Compare against
-                  </label>
-                  <select
-                    id={`compare-base-${rowKey}`}
-                    value={selectedBase.id}
-                    onChange={(e) => onSelectBase(e.target.value)}
-                    className="rounded border border-theme-border bg-theme-field px-2 py-0.5 font-mono text-[11px] text-theme-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
-                  >
-                    {compareCandidates.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        #{c.id} · {shortRevisionForCommit(c.revision ?? '')}{c.deployedAt ? ` (${formatRelativeAgeTime(c.deployedAt)})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="font-mono text-[11px] text-theme-text-tertiary">
-                    → #{item.id} · {shortRevisionForCommit(item.revision ?? '')}
-                  </span>
-                </div>
-                {renderHistoryDiff?.({ base: selectedBase, target: item })}
-                {(() => {
-                  const repoURL = item.git?.repoURL || selectedBase.git?.repoURL || ''
-                  const compareHref = repoURL && selectedBase.revision && item.revision
-                    ? compareSyncURL(repoURL, selectedBase.revision, item.revision)
-                    : null
-                  if (!compareHref) return null
-                  return (
+        {canCompare && isComparableHistoryItem(item) && (
+          <Collapse open={compareOpen} unmountOnExit id={compareDisclosure.panelId}>
+            {activeCompare && (() => {
+              const fromItem = activeCompare.swapped ? item : activeCompare.other
+              const toItem = activeCompare.swapped ? activeCompare.other : item
+              const repoURL = toItem.git?.repoURL || fromItem.git?.repoURL || ''
+              const compareHref = repoURL && fromItem.revision && toItem.revision
+                ? compareSyncURL(repoURL, fromItem.revision, toItem.revision)
+                : null
+              return (
+                <div className="mt-2 space-y-2 rounded-md border border-theme-border bg-theme-well/60 p-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-theme-text-secondary">
+                    <label htmlFor={`compare-base-${rowKey}`} className="text-[11px] font-medium text-theme-text-tertiary">
+                      Compare with
+                    </label>
+                    <select
+                      id={`compare-base-${rowKey}`}
+                      value={activeCompare.other.id}
+                      onChange={(e) => onSelectOther(e.target.value)}
+                      className="rounded border border-theme-border bg-theme-field px-2 py-0.5 font-mono text-[11px] text-theme-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
+                    >
+                      {activeCompare.candidates.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          #{c.id} · {shortRevisionForCommit(c.revision)}{c.deployedAt ? ` (${formatRelativeAgeTime(c.deployedAt)})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="font-mono text-[11px] text-theme-text-tertiary">
+                      #{fromItem.id} · {shortRevisionForCommit(fromItem.revision)} → #{toItem.id} · {shortRevisionForCommit(toItem.revision)}
+                    </span>
+                    <Tooltip content="Swap comparison direction" delay={200}>
+                      <button
+                        type="button"
+                        onClick={onToggleSwap}
+                        aria-label="Swap comparison direction"
+                        className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base px-1.5 py-0.5 text-[10px] text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
+                      >
+                        <ArrowLeftRight className="h-3 w-3" />
+                        Swap
+                      </button>
+                    </Tooltip>
+                  </div>
+                  {renderHistoryDiff?.({ base: fromItem, target: toItem })}
+                  {compareHref && (
                     <a
                       href={compareHref}
                       target="_blank"
@@ -2216,10 +2336,10 @@ function HistoryRow({
                       Compare commits in Git
                       <ExternalLink aria-hidden className="h-3 w-3" />
                     </a>
-                  )
-                })()}
-              </div>
-            )}
+                  )}
+                </div>
+              )
+            })()}
           </Collapse>
         )}
       </div>
@@ -2233,8 +2353,8 @@ function HistoryRow({
 // don't immediately decode the color palette. Falls back to message-derived
 // phase when the controller didn't populate phase explicitly (Argo only fills
 // phase on the most recent revision; older entries lose it without inference).
-function PhaseChip({ phase, message }: { phase?: string; message?: string }) {
-  const effective = phase || messageToPhase(message)
+function PhaseChip({ phase, message, isEvent }: { phase?: string; message?: string; isEvent?: boolean }) {
+  const effective = phase || (isEvent ? undefined : messageToPhase(message))
   if (!effective) return null
   const severity = gitopsToSeverity(effective)
   // Don't render a neutral chip — it adds visual noise without information.

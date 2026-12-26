@@ -122,33 +122,38 @@ describe('Argo Activity events and cross-revision Compare', () => {
   const sha1 = '1'.repeat(40)
   const sha2 = '2'.repeat(40)
 
-  it('renders Argo event rows using reason without offering Rollback (even if a legacy event has id)', () => {
+  it('renders Argo event rows with Event badge, neutral Normal events, and #id · shortSHA revisions without offering Rollback on events', () => {
     const html = render({
       summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', autoSyncMode: 'Manual' },
       capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
       history: [
-        { kind: 'event', reason: 'FailedToLoadSource', phase: 'Warning', message: 'repo unreachable', runs: 3, deployedAt: '2026-11-10T11:30:00Z' },
+        { kind: 'event', reason: 'SyncError', phase: 'Warning', message: 'repo unreachable', runs: 3, deployedAt: '2026-11-10T11:30:00Z' },
+        { kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: error cleared', deployedAt: '2026-11-10T11:25:00Z' },
         { kind: 'event', id: 'LegacyEventID', phase: 'Warning', message: 'legacy event row', deployedAt: '2026-11-10T11:20:00Z' },
         { id: '1', revision: sha1, rollbackable: true, deployedAt: '2026-11-10T11:00:00Z' },
       ],
     })
-    expect(html).toContain('FailedToLoadSource')
+    expect(html).toContain('SyncError')
+    expect(html).toContain('>Event<')
     expect(html).toContain('×3')
     expect(html).toContain('repo unreachable')
     expect(html).toContain('LegacyEventID')
+    expect(html).toContain(`#1 · ${sha1.slice(0, 7)}`)
+    // Normal event mentioning "error" must NOT receive a red Failed chip.
+    expect(html).not.toContain('>Failed<')
     // Only the real revision entry (#1) should carry a Rollback button.
     expect([...html.matchAll(/<button[^>]*>Rollback<\/button>/g)]).toHaveLength(1)
   })
 
-  it('supports inline Compare defaulting to previous revision, arbitrary base selection, ID 0, and survives incoming events', async () => {
+  it('supports inline Compare defaulting to previous revision, chronological #0, swap direction, appKey reset, and survives incoming events', async () => {
     const element = document.createElement('div')
     document.body.appendChild(element)
     const root = createRoot(element)
     const renderDiff = vi.fn(({ base, target }) => (
-      <div data-testid="history-diff">{`${base.id}->${target.id}:${base.revision?.slice(0, 4)}->${target.revision?.slice(0, 4)}`}</div>
+      <div data-testid="history-diff">{`${base.id}->${target.id}:${base.revision.slice(0, 4)}->${target.revision.slice(0, 4)}`}</div>
     ))
-    const baseInsight = (extraEvents: GitOpsInsight['history'] = []): GitOpsInsight => ({
-      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', autoSyncMode: 'Manual' },
+    const baseInsight = (extraEvents: GitOpsInsight['history'] = [], appName = 'guestbook'): GitOpsInsight => ({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: appName, autoSyncMode: 'Manual' },
       capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
       history: [
         ...(extraEvents ?? []),
@@ -168,6 +173,14 @@ describe('Argo Activity events and cross-revision Compare', () => {
     await act(async () => { compareButtons[0]!.click() })
     expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
     expect(element.innerHTML).toContain(`https://github.com/acme/repo/compare/${sha1}..${sha2}`)
+
+    // Swap direction flips 1 -> 2 into 2 -> 1.
+    const swapBtn = element.querySelector('button[aria-label="Swap comparison direction"]') as HTMLButtonElement
+    await act(async () => { swapBtn.click() })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('2->1:2222->1111')
+    expect(element.innerHTML).toContain(`https://github.com/acme/repo/compare/${sha2}..${sha1}`)
+    await act(async () => { swapBtn.click() })
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
 
     // Switch base to #0 (non-adjacent 0 → 2).
     const select = element.querySelector('select') as HTMLSelectElement
@@ -198,13 +211,16 @@ describe('Argo Activity events and cross-revision Compare', () => {
     })
     expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
 
-    // Open Compare on oldest entry #0 (2 → 0): picks another distinct revision as base.
+    // Switching to another app resets Compare panel state cleanly.
     await act(async () => {
-      root.render(<GitOpsActivityInsightView insight={baseInsight()} renderHistoryDiff={renderDiff} />)
+      root.render(<GitOpsActivityInsightView insight={baseInsight([], 'other-app')} renderHistoryDiff={renderDiff} />)
     })
+    expect(element.querySelector('[data-testid="history-diff"]')).toBeNull()
+
+    // Open Compare on oldest entry #0: defaults chronologically forward (#0 → #1, not #2 → #0).
     const buttonsAgain = [...element.querySelectorAll('button')].filter((b) => b.textContent?.includes('Compare'))
     await act(async () => { buttonsAgain[2]!.click() })
-    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('2->0:2222->0000')
+    expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('0->1:0000->1111')
 
     await act(async () => root.unmount())
     element.remove()

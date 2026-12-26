@@ -1,7 +1,13 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { GitOpsIssue } from '../../../types/gitops-insights'
+import { SyncOptionsDialog } from '../SyncOptionsDialog'
 import { GitOpsIssuesBand } from './GitOpsInsightViews'
+
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
 const windowIssues: GitOpsIssue[] = [
   {
@@ -30,5 +36,37 @@ describe('sync-window insights', () => {
       expect(html).toContain(issue.message.replaceAll("'", '&#x27;'))
       expect(html).toContain(`>${issue.action!.replaceAll("'", '&#x27;')}</p>`)
     }
+  })
+
+  it('renders local-time pill when syncWindow.nextChange is supplied on SyncWindowBlocked', () => {
+    const future = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+    const html = renderToString(
+      <GitOpsIssuesBand
+        issues={[windowIssues[0]!]}
+        syncWindow={{ project: 'prod', autoBlocked: true, manualBlocked: true, nextChange: future }}
+      />,
+    )
+    expect(html).toContain('in 2h')
+  })
+
+  it('warns and labels primary CTA as Queue sync in SyncOptionsDialog when manualBlocked is true', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <SyncOptionsDialog
+          open
+          appLabel="argocd/billing"
+          syncWindow={{ project: 'prod', autoBlocked: true, manualBlocked: true, nextChange: new Date(Date.now() + 3600_000).toISOString() }}
+          onCancel={() => {}}
+          onConfirm={() => {}}
+        />,
+      )
+    })
+    expect(document.body.textContent).toContain('Sync window is currently blocking manual syncs')
+    expect(document.body.textContent).toContain('Queue sync')
+    await act(async () => { root.unmount() })
+    container.remove()
   })
 })

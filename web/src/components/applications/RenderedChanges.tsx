@@ -55,7 +55,19 @@ function displayValue(value: unknown, other: unknown): string | undefined {
   return JSON.stringify(value, null, 2);
 }
 
-function ValueDiff({ before, after, inline = false }: { before: unknown; after: unknown; inline?: boolean }) {
+function ValueDiff({
+  before,
+  after,
+  inline = false,
+  fromLabel = "Previous sync",
+  toLabel = "Selected sync",
+}: {
+  before: unknown;
+  after: unknown;
+  inline?: boolean;
+  fromLabel?: string;
+  toLabel?: string;
+}) {
   const previous = displayValue(before, after);
   const selected = displayValue(after, before);
   // Keep numeric runs together: the useful units in image tags and build URLs are version components and IDs.
@@ -75,7 +87,7 @@ function ValueDiff({ before, after, inline = false }: { before: unknown; after: 
       const content = part.value.join("");
       return (added ? part.added : part.removed) ? <Mark className={markClass} key={i}>{content}</Mark> : content;
     }) : <Mark className={markClass}>{text}</Mark>}</code>;
-    const label = <span className="sr-only">{added ? "Selected sync: " : "Previous sync: "}</span>;
+    const label = <span className="sr-only">{added ? `${toLabel}: ` : `${fromLabel}: `}</span>;
     if (inline) return <>{label}{value}</>;
     return <span className="flex items-baseline gap-2">
       <span aria-hidden="true" className={`w-3 shrink-0 select-none text-center font-mono font-bold ${added ? "text-green-700 dark:text-green-300" : "text-red-700 dark:text-red-300"}`}>{added ? "+" : "−"}</span>
@@ -87,7 +99,17 @@ function ValueDiff({ before, after, inline = false }: { before: unknown; after: 
   return <div className="space-y-0.5">{side(previous, false)}{side(selected, true)}</div>;
 }
 
-function ChangeValues({ fields, images = false }: { fields: RenderedFieldChange[]; images?: boolean }) {
+function ChangeValues({
+  fields,
+  images = false,
+  fromLabel,
+  toLabel,
+}: {
+  fields: RenderedFieldChange[];
+  images?: boolean;
+  fromLabel?: string;
+  toLabel?: string;
+}) {
   return <div className="overflow-x-auto rounded border border-theme-border bg-theme-surface">
     <table className="w-full table-fixed text-left text-xs">
       <thead className="border-b border-theme-border text-theme-text-secondary">
@@ -107,7 +129,7 @@ function ChangeValues({ fields, images = false }: { fields: RenderedFieldChange[
             </span>
           </> : fieldPath(field.path)}
         </th>
-        <td className="px-3 py-2"><ValueDiff before={field.before} after={field.after} /></td>
+        <td className="px-3 py-2"><ValueDiff before={field.before} after={field.after} fromLabel={fromLabel} toLabel={toLabel} /></td>
       </tr>)}</tbody>
     </table>
   </div>;
@@ -133,7 +155,15 @@ function ResourceTitle({ resource }: { resource: RenderedResourceChange }) {
   </p>;
 }
 
-export function RenderedChanges({ diff }: { diff: RenderedSyncDiff }) {
+export function RenderedChanges({
+  diff,
+  fromLabel,
+  toLabel,
+}: {
+  diff: RenderedSyncDiff;
+  fromLabel?: string;
+  toLabel?: string;
+}) {
   type VersionChange = { resource: RenderedResourceChange; field: RenderedFieldChange };
   const versions = new Map<string, VersionChange[]>();
   for (const resource of diff.changes) {
@@ -182,7 +212,9 @@ export function RenderedChanges({ diff }: { diff: RenderedSyncDiff }) {
   return <section aria-label="Rendered changes" className="space-y-3 rounded-lg border border-theme-border bg-theme-surface p-3">
     <div>
       <h3 className="font-semibold text-theme-text-primary">Rendered changes</h3>
-      <p className="text-xs text-theme-text-secondary">Desired resources rendered by Argo CD at both Git revisions.</p>
+      <p className="text-xs text-theme-text-secondary">
+        Desired resources rendered by Argo CD at both Git revisions using the Application&apos;s current source settings and renderer.
+      </p>
     </div>
     {diff.partial && <p className="text-xs text-amber-700 dark:text-amber-300">Partial comparison. Some resources could not be included.</p>}
     {diff.secretsMasked && <p className="text-xs text-theme-text-secondary">Secret values are masked. Changes to those values may be unavailable.</p>}
@@ -197,10 +229,10 @@ export function RenderedChanges({ diff }: { diff: RenderedSyncDiff }) {
       const remaining = fields.length - previewCount;
       return <div key={key} className="space-y-1.5">
         <ResourceTitle resource={resource} />
-        {!!images.length && <ChangeValues fields={images} images />}
-        {previewCount > 0 && <ChangeValues fields={fields.slice(0, previewCount)} />}
+        {!!images.length && <ChangeValues fields={images} images fromLabel={fromLabel} toLabel={toLabel} />}
+        {previewCount > 0 && <ChangeValues fields={fields.slice(0, previewCount)} fromLabel={fromLabel} toLabel={toLabel} />}
         {remaining > 0 && <Disclosure label={`${remaining} ${previewCount || images.length ? "more " : ""}field ${remaining === 1 ? "change" : "changes"}`}>
-          <ChangeValues fields={fields.slice(previewCount)} />
+          <ChangeValues fields={fields.slice(previewCount)} fromLabel={fromLabel} toLabel={toLabel} />
         </Disclosure>}
       </div>;
     })}
@@ -208,7 +240,7 @@ export function RenderedChanges({ diff }: { diff: RenderedSyncDiff }) {
       const { before, after } = entries[0].field;
       const resources = new Set(entries.map(entry => entry.resource)).size;
       return <Disclosure key={JSON.stringify([before, after])} label={<>
-        Version label <ValueDiff before={before} after={after} inline /> on {resources} {resources === 1 ? "resource" : "resources"}
+        Version label <ValueDiff before={before} after={after} inline fromLabel={fromLabel} toLabel={toLabel} /> on {resources} {resources === 1 ? "resource" : "resources"}
       </>}>
         <ul className="space-y-1">
           {entries.map(({ resource, field }) => <li key={JSON.stringify([resource.kind, resource.group, resource.namespace, resource.name, field.path])} className="text-xs">
@@ -222,7 +254,7 @@ export function RenderedChanges({ diff }: { diff: RenderedSyncDiff }) {
       <Disclosure label={`Deployment metadata (${metaCount} ${metaCount === 1 ? "change" : "changes"})`}>
         {metadataGroups.map(({ resource, metadata, key }) => <div className="space-y-1" key={key}>
           <ResourceTitle resource={resource} />
-          <ChangeValues fields={metadata} />
+          <ChangeValues fields={metadata} fromLabel={fromLabel} toLabel={toLabel} />
         </div>)}
       </Disclosure>
       {[...builds].map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="mr-3 inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline">

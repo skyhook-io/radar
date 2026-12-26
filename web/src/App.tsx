@@ -1325,6 +1325,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     timer: number | null
   }>({ updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null })
   const timelineInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
+  const gitopsEventsInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
   const workloadSourceInvalidatorRef = useRef<WorkloadSourceInvalidator | null>(null)
   if (!workloadSourceInvalidatorRef.current) {
     workloadSourceInvalidatorRef.current = createWorkloadSourceInvalidator()
@@ -1348,8 +1349,18 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }, 5000)
     }
 
-    // Skip K8s Event kind — informational, not resource mutations
-    if (event.kind === 'Event') return
+    // Skip K8s Event kind for generic resource tiers — informational, not
+    // resource mutations. When the GitOps view is mounted, schedule a low-frequency
+    // trailing invalidation of gitops-insights so Argo/Flux Activity events stay live.
+    if (event.kind === 'Event') {
+      if (mainViewRef.current === 'gitops' && gitopsEventsInvalidationRef.current.timer === null) {
+        gitopsEventsInvalidationRef.current.timer = window.setTimeout(() => {
+          queryClient.invalidateQueries({ queryKey: ['gitops-insights'] }, { cancelRefetch: false })
+          gitopsEventsInvalidationRef.current = { timer: null }
+        }, 5000)
+      }
+      return
+    }
 
     workloadSourceInvalidatorRef.current?.handleEvent(queryClient, event)
 
@@ -1492,11 +1503,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (fastInvalidationRef.current.timer !== null) clearTimeout(fastInvalidationRef.current.timer)
     if (slowInvalidationRef.current.timer !== null) clearTimeout(slowInvalidationRef.current.timer)
     if (timelineInvalidationRef.current.timer !== null) clearTimeout(timelineInvalidationRef.current.timer)
+    if (gitopsEventsInvalidationRef.current.timer !== null) clearTimeout(gitopsEventsInvalidationRef.current.timer)
     if (traefikInvalidationRef.current.timer !== null) clearTimeout(traefikInvalidationRef.current.timer)
     traefikInvalidationRef.current = { timer: null }
     fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
     slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
     timelineInvalidationRef.current = { timer: null }
+    gitopsEventsInvalidationRef.current = { timer: null }
     workloadSourceInvalidatorRef.current?.reset()
   }, [])
 
@@ -1518,9 +1531,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       if (fastInvalidationRef.current.timer !== null) clearTimeout(fastInvalidationRef.current.timer)
       if (slowInvalidationRef.current.timer !== null) clearTimeout(slowInvalidationRef.current.timer)
       if (timelineInvalidationRef.current.timer !== null) clearTimeout(timelineInvalidationRef.current.timer)
+      if (gitopsEventsInvalidationRef.current.timer !== null) clearTimeout(gitopsEventsInvalidationRef.current.timer)
       fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
       timelineInvalidationRef.current = { timer: null }
+      gitopsEventsInvalidationRef.current = { timer: null }
       workloadSourceInvalidatorRef.current?.reset()
 
       // Close any open drawers/overlays — old cluster's resources don't exist on the new one

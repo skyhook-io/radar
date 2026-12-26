@@ -3262,9 +3262,10 @@ export function useGitOpsInsights(
 
   return useQuery<GitOpsInsight>({
     queryKey: ["gitops-insights", kind, namespace, name, group, namespaces],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchJSON(
         `/gitops/insights/${kind}/${ns}/${name}${queryString ? `?${queryString}` : ""}`,
+        signal,
       ),
     enabled: Boolean(kind && name),
     staleTime: 5000,
@@ -3347,6 +3348,11 @@ export interface RenderedSyncDiff {
   secretsMasked?: boolean;
 }
 
+// Compares rendered Argo CD manifests between two retained sync revisions.
+// When `previousSyncID` is omitted (undefined or ""), uses legacy adjacent mode
+// (`syncID >= 1` compared against `syncID - 1`). When `previousSyncID` is set
+// (including `"0"`), compares arbitrary distinct retained syncs (`previousSyncID`
+// → `syncID`) with their recorded 40-hex Git SHAs (`previous` → `revision`).
 export function useArgoSyncDiff(
   namespace: string,
   name: string,
@@ -3362,6 +3368,7 @@ export function useArgoSyncDiff(
   return useQuery<RenderedSyncDiff>({
     queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision, previousSyncID ?? ""],
     queryFn: ({ signal }) => fetchJSON(`/argo/applications/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/sync-diff?${params}`, signal),
+    enabled: Boolean(namespace && name && syncID !== "" && previous && revision),
     // Results depend on today's render settings and the viewer's access.
     gcTime: 0,
     staleTime: 0,

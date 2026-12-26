@@ -334,6 +334,14 @@ func TestArgoSyncDiffArbitraryRevisionsAndIDZero(t *testing.T) {
 	if w := req("previousSyncID=0&syncID=2&previous=" + sha1 + "&revision=" + sha2); w.Code != 409 {
 		t.Fatalf("mismatched previous SHA should return 409, got %d", w.Code)
 	}
+	// Present but empty previousSyncID must be rejected with 400 (never fall back to adjacent mode).
+	if w := req("previousSyncID=&syncID=1&previous=" + sha0 + "&revision=" + sha1); w.Code != 400 {
+		t.Fatalf("empty previousSyncID should return 400, got %d", w.Code)
+	}
+	// Identical SHAs in adjacent mode also return 400 consistently.
+	if w := req("syncID=1&previous=" + sha1 + "&revision=" + sha1); w.Code != 400 {
+		t.Fatalf("identical SHAs in adjacent mode should return 400, got %d", w.Code)
+	}
 }
 
 func TestCompareArgoRendersNamedWorkloadLists(t *testing.T) {

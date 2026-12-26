@@ -313,12 +313,13 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(getPanel(toggle)).toBeNull()
   })
 
-  it('annotates wave headers with gating blockers when plan items carry blockedBy', async () => {
+  it('annotates wave headers with gating blockers and per-row waiting explanations', async () => {
     const dbRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'db' }
     const apiRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }
     const container = await mount(
       <GitOpsChangesView
         insight={makeInsight({
+          summary: { operationPhase: 'Failed' },
           changes: [
             makeChange({ ref: dbRef, sync: 'OutOfSync' }),
             makeChange({ ref: apiRef, sync: 'OutOfSync' }),
@@ -335,5 +336,47 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(container.textContent).not.toContain('Wave undefined')
     expect(container.textContent).toContain('Wave 1')
     expect(container.textContent).toContain('Blocked by Deployment/db')
+    // Blocked Wave 1 row (api) must say it did not run rather than blaming itself for failing.
+    const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
+    expect(apiRow?.textContent).toContain('Did not run — waiting on earlier wave (Deployment/db) to succeed.')
+    expect(apiRow?.textContent).not.toContain('Sync failed for this resource — see the operation error above')
+
+    // Sorting by Name hides wave headers, so a compact row badge preserves wave-gating context.
+    const sortByName = [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Sort by Resource')!
+    await act(async () => { sortByName.click() })
+    expect(container.textContent).toContain('Waiting on wave')
+  })
+
+  it('shows Wave 0 (default) header for unwaved apps gated by a PreSync hook', async () => {
+    const hookRef = { group: 'batch', kind: 'Job', namespace: 'shop', name: 'migrate' }
+    const apiRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          summary: { operationPhase: 'Failed' },
+          changes: [makeChange({ ref: apiRef, sync: 'OutOfSync' })],
+          plan: [{ ref: apiRef, waveSet: false, order: 1, blockedBy: [hookRef] }],
+        })}
+      />,
+    )
+    expect(container.textContent).toContain('Wave 0 (default)')
+    expect(container.textContent).toContain('Blocked by Job/migrate')
+    expect(container.textContent).toContain('Did not run — waiting on earlier wave (Job/migrate) to succeed.')
+  })
+
+  it('explains sync-window pause on OutOfSync rows instead of saying auto-sync will reconcile within minutes', async () => {
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          summary: {
+            autoSyncMode: 'Auto · prune',
+            syncWindow: { project: 'prod', autoBlocked: true, manualBlocked: false },
+          },
+          changes: [makeChange({ sync: 'OutOfSync' })],
+        })}
+      />,
+    )
+    expect(container.textContent).toContain('Auto-sync is paused by an AppProject sync window (manual sync is allowed).')
+    expect(container.textContent).not.toContain('Auto-sync should reconcile this within a few minutes')
   })
 })

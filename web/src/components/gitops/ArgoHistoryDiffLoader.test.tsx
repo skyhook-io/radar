@@ -31,12 +31,12 @@ describe('ArgoHistoryDiffLoader', () => {
 
   const sha0 = '0'.repeat(40)
   const sha2 = '2'.repeat(40)
-  const base = { id: '0', revision: sha0 }
-  const target = { id: '2', revision: sha2 }
+  const base = { id: '0', revision: sha0, git: { repoURL: 'https://github.com/acme/repo', renderable: true } }
+  const target = { id: '2', revision: sha2, git: { repoURL: 'https://github.com/acme/repo', renderable: true } }
 
   it('prompts to connect Argo CD when disconnected without firing sync-diff', async () => {
     const onOpenSettings = vi.fn()
-    hooks.useArgoStatus.mockReturnValue({ isPending: false, isError: false, data: { connected: false } })
+    hooks.useArgoStatus.mockReturnValue({ isPending: false, isError: false, data: { configured: false, connected: false } })
     await act(async () => {
       root.render(<ArgoHistoryDiffLoader appNamespace="argocd" appName="shop" base={base} target={target} onOpenSettings={onOpenSettings} />)
     })
@@ -47,8 +47,18 @@ describe('ArgoHistoryDiffLoader', () => {
     expect(onOpenSettings).toHaveBeenCalledTimes(1)
   })
 
-  it('passes previousSyncID to useArgoSyncDiff and renders RenderedChanges when connected', async () => {
-    hooks.useArgoStatus.mockReturnValue({ isPending: false, isError: false, data: { connected: true } })
+  it('prompts to check settings when Argo CD is configured but unavailable', async () => {
+    hooks.useArgoStatus.mockReturnValue({ isPending: false, isError: false, data: { configured: true, connected: false, reason: 'token rejected' } })
+    await act(async () => {
+      root.render(<ArgoHistoryDiffLoader appNamespace="argocd" appName="shop" base={base} target={target} />)
+    })
+    expect(hooks.useArgoSyncDiff).not.toHaveBeenCalled()
+    expect(el.textContent).toContain('Check Argo CD in Settings')
+    expect(el.textContent).toContain('token rejected')
+  })
+
+  it('passes previousSyncID to useArgoSyncDiff and renders RenderedChanges with revision labels when connected', async () => {
+    hooks.useArgoStatus.mockReturnValue({ isPending: false, isError: false, data: { configured: true, connected: true } })
     hooks.useArgoSyncDiff.mockReturnValue({
       isError: false,
       isFetching: false,
@@ -65,10 +75,12 @@ describe('ArgoHistoryDiffLoader', () => {
     expect(hooks.useArgoSyncDiff).toHaveBeenCalledWith('argocd', 'shop', '2', sha0, sha2, '0')
     expect(el.textContent).toContain('Rendered changes')
     expect(el.textContent).toContain('spec.replicas')
+    expect(el.textContent).toContain('Revision #0 (0000000):')
+    expect(el.textContent).toContain('Revision #2 (2222222):')
   })
 
   it('surfaces backend error cleanly', async () => {
-    hooks.useArgoStatus.mockReturnValue({ isPending: false, isError: false, data: { connected: true } })
+    hooks.useArgoStatus.mockReturnValue({ isPending: false, isError: false, data: { configured: true, connected: true } })
     hooks.useArgoSyncDiff.mockReturnValue({
       isError: true,
       isFetching: false,

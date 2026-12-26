@@ -1,6 +1,7 @@
 package gitops
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -59,7 +60,8 @@ func TestArgoAppProjectLocationRequiresControllerNamespace(t *testing.T) {
 }
 
 func TestEvaluateArgoSyncWindowsDenyAndManualSync(t *testing.T) {
-	app := syncWindowApp("billing-prod", "prod", "argocd", "https://kubernetes.default.svc", "in-cluster", "production")
+	// Valid Argo CD Application specifies server OR name, never both.
+	app := syncWindowApp("billing-prod", "prod", "argocd", "https://kubernetes.default.svc", "", "production")
 	proj := syncWindowProject("prod", map[string]any{
 		"kind":         "deny",
 		"schedule":     "0 9 * * 1-5",
@@ -124,7 +126,7 @@ func TestEvaluateArgoSyncWindowsDenyAndManualSync(t *testing.T) {
 }
 
 func TestEvaluateArgoSyncWindowsAllowDenyPrecedenceAndChainedTransition(t *testing.T) {
-	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "in-cluster", "prod")
+	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "", "prod")
 	// Allow window: 02:00-04:00 daily; Deny window: 02:00-03:00 daily.
 	proj := syncWindowProject("prod",
 		map[string]any{"kind": "allow", "schedule": "0 2 * * *", "duration": "2h", "applications": []any{"web"}},
@@ -162,7 +164,7 @@ func TestEvaluateArgoSyncWindowsAllowDenyPrecedenceAndChainedTransition(t *testi
 }
 
 func TestEvaluateArgoSyncWindowsTimeZoneAndAndOperator(t *testing.T) {
-	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "in-cluster", "staging")
+	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "", "staging")
 	// In summer (EDT = UTC-4), 09:00 America/New_York is 13:00 UTC.
 	proj := syncWindowProject("prod", map[string]any{
 		"kind":         "deny",
@@ -180,7 +182,7 @@ func TestEvaluateArgoSyncWindowsTimeZoneAndAndOperator(t *testing.T) {
 		t.Fatalf("andOperator mismatch should allow: %+v", got)
 	}
 
-	prodApp := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "in-cluster", "prod")
+	prodApp := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "", "prod")
 	got = EvaluateArgoSyncWindows(prodApp, proj, now)
 	if !got.Evaluated || got.AutoAllowed || got.ManualAllowed {
 		t.Fatalf("EDT deny window should block at 14:00 UTC: %+v", got)
@@ -235,21 +237,44 @@ func TestEvaluateArgoSyncWindowsAmbiguousClusterAndInvalidFieldsFailIndeterminat
 		t.Fatalf("andOperator with definite miss should evaluate cleanly, got %+v", got)
 	}
 
-	// Unknown timeZone on matching window → indeterminate.
+	// Single-field server-only app with an unrelated wildcard URL window
+	// ("https://*.staging.example.com") must NOT collapse to Indeterminate.
+	projWildcardURL := syncWindowProject("prod",
+		map[string]any{"kind": "deny", "schedule": "* * * * *", "duration": "1h", "clusters": []any{"https://*.staging.example.com"}},
+		map[string]any{"kind": "allow", "schedule": "0 2 * * *", "duration": "1h", "applications": []any{"web"}},
+	)
+	got = EvaluateArgoSyncWindows(appServerOnly, projWildcardURL, now)
+	if !got.Evaluated || got.Indeterminate || got.AutoAllowed {
+		t.Fatalf("unrelated wildcard cluster URL must not blind server-only app to inactive allow: %+v", got)
+	}
+
+	// Single-field name-only app with a non-matching cluster-name glob
+	// ("prod-*") must NOT collapse to Indeterminate (cannot match http(s)://).
+	stagingNameOnly := syncWindowApp("web", "prod", "argocd", "", "staging", "staging")
+	projNameGlob := syncWindowProject("prod",
+		map[string]any{"kind": "deny", "schedule": "* * * * *", "duration": "1h", "clusters": []any{"prod-*"}},
+	)
+	got = EvaluateArgoSyncWindows(stagingNameOnly, projNameGlob, now)
+	if !got.Evaluated || got.Indeterminate || !got.AutoAllowed || got.HasMatchingWindows {
+		t.Fatalf("unrelated cluster-name glob prod-* must not blind name-only staging app: %+v", got)
+	}
+
+	// Unknown timeZone on matching window falls back to UTC (matching upstream
+	// syncWindowLocation) and continues enforcing the window.
 	projBadTZ := syncWindowProject("prod", map[string]any{
 		"kind":         "deny",
 		"schedule":     "0 9 * * *",
-		"duration":     "1h",
+		"duration":     "4h",
 		"timeZone":     "Mars/Olympus",
 		"applications": []any{"web"},
 	})
 	got = EvaluateArgoSyncWindows(appServerOnly, projBadTZ, now)
-	if got.Evaluated || !got.Indeterminate {
-		t.Fatalf("unknown timezone must be indeterminate, got %+v", got)
+	if !got.Evaluated || got.Indeterminate || got.AutoAllowed || got.ManualAllowed {
+		t.Fatalf("unknown timezone must fall back to UTC and enforce active 09:00-13:00 UTC deny, got %+v", got)
 	}
 
-	// Malformed inline TZ=/CRON_TZ= schedule prefixes must fail indeterminate
-	// without panicking in robfig/cron/v3 v3.0.1.
+	// Malformed inline TZ=/CRON_TZ= schedule prefixes on a matching window block
+	// all syncs with InvalidWindowError (matching upstream CanSync) without panicking.
 	for _, badSched := range []string{"TZ=UTC", "CRON_TZ=UTC", "TZ=America/New_York 0 9 * * *"} {
 		projBadSched := syncWindowProject("prod", map[string]any{
 			"kind":         "deny",
@@ -258,21 +283,21 @@ func TestEvaluateArgoSyncWindowsAmbiguousClusterAndInvalidFieldsFailIndeterminat
 			"applications": []any{"web"},
 		})
 		got = EvaluateArgoSyncWindows(appServerOnly, projBadSched, now)
-		if got.Evaluated || !got.Indeterminate {
-			t.Fatalf("schedule %q must fail indeterminate without panic, got %+v", badSched, got)
+		if !got.Evaluated || got.AutoAllowed || got.ManualAllowed || got.InvalidWindowError == "" {
+			t.Fatalf("schedule %q must block syncs with InvalidWindowError without panic, got %+v", badSched, got)
 		}
 	}
 
-	// Unsupported brace glob `{a,b}` → indeterminate.
+	// Brace alternation `{web,api}` is supported by gobwas/glob (matching upstream Argo CD).
 	projBrace := syncWindowProject("prod", map[string]any{
 		"kind":         "deny",
 		"schedule":     "0 9 * * *",
-		"duration":     "1h",
+		"duration":     "4h",
 		"applications": []any{"{web,api}"},
 	})
 	got = EvaluateArgoSyncWindows(appServerOnly, projBrace, now)
-	if got.Evaluated || !got.Indeterminate {
-		t.Fatalf("unsupported brace glob must be indeterminate, got %+v", got)
+	if !got.Evaluated || got.Indeterminate || got.AutoAllowed || got.ManualAllowed {
+		t.Fatalf("brace glob {web,api} must match web and enforce active deny, got %+v", got)
 	}
 
 	// Empty selectors match nothing.
@@ -300,8 +325,13 @@ func TestMatchArgoGlob(t *testing.T) {
 		{"app-[0-9]", "app-7", true, true},
 		{"app-[!0-9]", "app-a", true, true},
 		{"app-[!0-9]", "app-7", false, true},
+		// gobwas/glob treats '^' as a literal character inside [...], never negation!
+		{"billing-[^a]", "billing-b", false, true},
+		{"billing-[^a]", "billing-^", true, true},
+		{"billing-[^a]", "billing-a", true, true},
 		{"https://*.example.com", "https://prod.example.com", true, true},
-		{"{a,b}", "a", false, false},
+		{"{a,b}", "a", true, true},
+		{"{a,b}", "c", false, true},
 		{"app-[unterminated", "app-a", false, false},
 	}
 	for _, tc := range cases {
@@ -317,7 +347,7 @@ func TestEvaluateArgoSyncWindowsAcrossDSTFallback(t *testing.T) {
 	// A 4-hour deny window starting 00:00 America/New_York starts at 04:00 UTC
 	// (EDT, UTC-4). After 06:00 UTC the zone offset becomes EST (UTC-5), so in
 	// local wall clock Argo's isActiveAt keeps it active until 09:00 UTC (04:00 EST).
-	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "in-cluster", "prod")
+	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "", "prod")
 	proj := syncWindowProject("prod", map[string]any{
 		"kind":         "deny",
 		"schedule":     "0 0 * * *",
@@ -421,7 +451,7 @@ func TestEvaluateArgoSyncWindowsIndeterminateAllowVsActiveFullDeny(t *testing.T)
 }
 
 func TestEvaluateArgoSyncWindowsSubSecondDuration(t *testing.T) {
-	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "in-cluster", "prod")
+	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "", "prod")
 	proj := syncWindowProject("prod", map[string]any{
 		"kind":         "deny",
 		"schedule":     "0 9 * * *",
@@ -443,7 +473,7 @@ func TestEvaluateArgoSyncWindowsSubSecondDuration(t *testing.T) {
 }
 
 func TestEvaluateArgoSyncWindowsManualOnlyUnlockAndExactStartBoundary(t *testing.T) {
-	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "in-cluster", "prod")
+	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "", "prod")
 	proj := syncWindowProject("prod",
 		map[string]any{
 			"kind":         "deny",
@@ -467,8 +497,9 @@ func TestEvaluateArgoSyncWindowsManualOnlyUnlockAndExactStartBoundary(t *testing
 		t.Fatalf("exact start second must be active full deny, got %+v", got)
 	}
 	wantManualOpen := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	if !got.NextChange.Equal(wantManualOpen) || got.NextAutoAllowed || !got.NextManualAllowed {
-		t.Fatalf("expected NextChange=%v with NextAutoAllowed=false, NextManualAllowed=true, got %+v", wantManualOpen, got)
+	wantAutoOpen := time.Date(2026, 6, 1, 17, 0, 0, 0, time.UTC)
+	if !got.NextChange.Equal(wantManualOpen) || got.NextAutoAllowed || !got.NextManualAllowed || !got.NextAutoOpen.Equal(wantAutoOpen) {
+		t.Fatalf("expected NextChange=%v (manual open) and NextAutoOpen=%v, got %+v", wantManualOpen, wantAutoOpen, got)
 	}
 
 	// Exact end second 17:00:00 must be inactive (allowed).
@@ -480,7 +511,7 @@ func TestEvaluateArgoSyncWindowsManualOnlyUnlockAndExactStartBoundary(t *testing
 }
 
 func TestEvaluateArgoSyncWindowsStricterTransitionAndOverlappingRecheck(t *testing.T) {
-	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "in-cluster", "prod")
+	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "", "prod")
 
 	// Auto-only deny 10:00-17:00 overlapped by a stricter full deny starting at 12:00.
 	// At 11:00, manual sync is allowed now, and the next change at 12:00 CLOSES manual sync
@@ -514,7 +545,17 @@ func TestEvaluateArgoSyncWindowsStricterTransitionAndOverlappingRecheck(t *testi
 		map[string]any{"kind": "deny", "schedule": "* * * * *", "duration": "30s", "applications": []any{"web"}},
 	)
 	gotExhausted := EvaluateArgoSyncWindows(app, projEveryMin, time.Date(2026, 6, 1, 0, 5, 0, 0, time.UTC))
-	if !gotExhausted.NextChange.IsZero() || gotExhausted.RecheckAt.IsZero() {
-		t.Fatalf("expected zero NextChange and non-zero RecheckAt when search cap reached, got %+v", gotExhausted)
+	// SyncWindowStatus is an internal evaluation struct — marshaling it must not
+	// drop all verdict fields while keeping only "project".
+	raw, err := json.Marshal(gotExhausted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decoded["Evaluated"]; !ok {
+		t.Fatalf("SyncWindowStatus should have no asymmetric json:\"-\" tags, got %s", raw)
 	}
 }

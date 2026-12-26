@@ -1,6 +1,7 @@
 package insights
 
 import (
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -9,12 +10,13 @@ import (
 type fakeRootEventsResolver struct {
 	fakeResolver
 	rootEvents []EventSummary
-	gotSkipped map[string]bool
+	denied     bool
+	gotSkip    func(string) bool
 }
 
-func (f *fakeRootEventsResolver) RootEvents(_ *unstructured.Unstructured, skip map[string]bool) []EventSummary {
-	f.gotSkipped = skip
-	return f.rootEvents
+func (f *fakeRootEventsResolver) RootEvents(_ *unstructured.Unstructured, skip func(string) bool) ([]EventSummary, bool) {
+	f.gotSkip = skip
+	return f.rootEvents, f.denied
 }
 
 func TestBuildArgoActivityMergesEventsWithoutRollbackID(t *testing.T) {
@@ -26,7 +28,7 @@ func TestBuildArgoActivityMergesEventsWithoutRollbackID(t *testing.T) {
 	})
 	resolver := &fakeRootEventsResolver{
 		rootEvents: []EventSummary{
-			{Type: "Warning", Reason: "FailedToLoadSource", Message: "repo timeout", LastTimestamp: "2026-11-10T12:30:00+02:00", Count: 3},
+			{Type: "Normal", Reason: "ResourceUpdated", Message: "Updated health status: Healthy -> Degraded", LastTimestamp: "2026-11-10T12:30:00+02:00", Count: 3},
 		},
 	}
 
@@ -42,12 +44,75 @@ func TestBuildArgoActivityMergesEventsWithoutRollbackID(t *testing.T) {
 	if ev.ID != "" {
 		t.Fatalf("Argo event row must leave ID empty (older UI rollback guard), got %q", ev.ID)
 	}
-	if ev.Reason != "FailedToLoadSource" || ev.Phase != "Warning" || ev.Message != "repo timeout" || ev.Runs != 3 {
+	if ev.Reason != "ResourceUpdated" || ev.Phase != "Normal" || ev.Message != "Updated health status: Healthy -> Degraded" || ev.Runs != 3 {
 		t.Fatalf("unexpected event row: %+v", ev)
 	}
-	for _, routine := range []string{"ResourceUpdated", "StatusRefreshed", "OperationStarted", "OperationCompleted", "ResourceCreated"} {
-		if !resolver.gotSkipped[routine] {
-			t.Errorf("expected %q in skipNormalReasons", routine)
+	if resolver.gotSkip == nil {
+		t.Fatal("expected skipNormal predicate to be passed")
+	}
+	if resolver.gotSkip("ResourceUpdated") {
+		t.Error("ResourceUpdated must NOT be skipped (carries real health/sync status transitions)")
+	}
+	for _, routine := range []string{"StatusRefreshed", "OperationStarted", "OperationCompleted", "ResourceCreated"} {
+		if !resolver.gotSkip(routine) {
+			t.Errorf("expected %q to be skipped", routine)
+		}
+	}
+	if resolver.gotSkip("created") || resolver.gotSkip("updated") {
+		t.Error("ApplicationSet routine reasons should not be skipped on Application")
+	}
+}
+
+func TestBuildArgoActivityFiltersApplicationSetRoutineEvents(t *testing.T) {
+	appSet := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "ApplicationSet",
+		"metadata":   map[string]any{"namespace": "argocd", "name": "fleet"},
+		"status":     map[string]any{},
+	}}
+	resolver := &fakeRootEventsResolver{
+		rootEvents: []EventSummary{
+			{Type: "Warning", Reason: "ErrorOccurred", Message: "generator error: git repo not found", LastTimestamp: "2026-11-10T12:00:00Z", Count: 2},
+		},
+	}
+
+	got := Build(appSet, nil, resolver)
+	if len(got.History) != 1 || got.History[0].Kind != "event" || got.History[0].Reason != "ErrorOccurred" {
+		t.Fatalf("unexpected ApplicationSet history: %+v", got.History)
+	}
+	if resolver.gotSkip == nil || !resolver.gotSkip("created") || !resolver.gotSkip("updated") || !resolver.gotSkip("Updated") {
+		t.Fatalf("expected ApplicationSet routine created/updated reasons to be skipped")
+	}
+}
+
+func TestBuildArgoActivityDeduplicatesFailedOperationCompletedEvent(t *testing.T) {
+	app := argoApp(map[string]any{
+		"operationState": map[string]any{
+			"phase":      "Failed",
+			"startedAt":  "2026-11-10T11:59:00Z",
+			"finishedAt": "2026-11-10T12:00:00Z",
+			"message":    "one or more objects failed to apply",
+		},
+		"history": []any{
+			map[string]any{"id": int64(1), "revision": "aaa111", "deployedAt": "2026-11-10T11:00:00Z"},
+		},
+	})
+	resolver := &fakeRootEventsResolver{
+		rootEvents: []EventSummary{
+			// Exact duplicate emitted by recordOperationCompletion within 10s of finishedAt.
+			{Type: "Warning", Reason: "OperationCompleted", Message: "Partial sync operation to bbb222 failed: one or more objects failed to apply", LastTimestamp: "2026-11-10T12:00:04Z", Count: 1},
+			// Distinct earlier Warning must be kept.
+			{Type: "Warning", Reason: "OperationCompleted", Message: "Earlier failed sync", LastTimestamp: "2026-11-10T11:30:00Z", Count: 1},
+		},
+	}
+
+	rows := Build(app, nil, resolver).History
+	if len(rows) != 3 {
+		t.Fatalf("expected failed op + earlier event + history (3 rows, deduping concurrent OperationCompleted), got %d: %+v", len(rows), rows)
+	}
+	for _, r := range rows {
+		if r.Kind == "event" && strings.Contains(r.Message, "Partial sync operation") {
+			t.Fatalf("concurrent Warning OperationCompleted should have been deduplicated: %+v", r)
 		}
 	}
 }
@@ -61,7 +126,7 @@ func TestBuildArgoActivitySkipsEventsOnLegacyResolverWithoutRootEvents(t *testin
 	resolver := &fakeResolver{
 		events: map[string][]EventSummary{
 			"billing": {
-				{Type: "Warning", Reason: "FailedToLoadSource", Message: "secret repo error", LastTimestamp: "2026-11-10T12:00:00Z"},
+				{Type: "Warning", Reason: "OperationCompleted", Message: "secret repo error", LastTimestamp: "2026-11-10T12:00:00Z"},
 			},
 		},
 	}
@@ -72,28 +137,64 @@ func TestBuildArgoActivitySkipsEventsOnLegacyResolverWithoutRootEvents(t *testin
 	}
 }
 
-func TestBuildArgoActivityPinsRunningOperationAboveNewerEvents(t *testing.T) {
-	app := argoApp(map[string]any{
-		"operationState": map[string]any{
-			"phase":     "Running",
-			"startedAt": "2026-11-10T12:00:00Z",
-			"message":   "waiting for healthy state",
-		},
+func TestBuildArgoActivityPinsRunningAndTerminatingOperationsAboveNewerEvents(t *testing.T) {
+	for _, phase := range []string{"Running", "Terminating"} {
+		t.Run(phase, func(t *testing.T) {
+			app := argoApp(map[string]any{
+				"operationState": map[string]any{
+					"phase":     phase,
+					"startedAt": "2026-11-10T12:00:00Z",
+					"message":   "waiting for operation",
+				},
+				"history": []any{
+					map[string]any{"id": int64(1), "revision": "aaa111", "deployedAt": "2026-11-10T11:00:00Z"},
+				},
+			})
+			resolver := &fakeRootEventsResolver{
+				rootEvents: []EventSummary{
+					{Type: "Normal", Reason: "ResourceUpdated", Message: "Updated health status: Progressing -> Degraded", LastTimestamp: "2026-11-10T12:05:00Z", Count: 1},
+				},
+			}
+
+			rows := Build(app, nil, resolver).History
+			if len(rows) != 3 {
+				t.Fatalf("len = %d, want 3: %+v", len(rows), rows)
+			}
+			if rows[0].Phase != phase || rows[0].Kind != "" || rows[1].Kind != "event" || rows[2].ID != "1" {
+				t.Fatalf("%s operation must remain pinned above newer events: %+v", phase, rows)
+			}
+		})
+	}
+}
+
+func TestBuildActivityPropagatesEventsDeniedWarningForArgoAndFlux(t *testing.T) {
+	argo := argoApp(map[string]any{
 		"history": []any{
-			map[string]any{"id": int64(1), "revision": "aaa111", "deployedAt": "2026-11-10T11:00:00Z"},
+			map[string]any{"id": int64(1), "revision": "aaa111", "deployedAt": "2026-11-10T10:00:00Z"},
 		},
 	})
-	resolver := &fakeRootEventsResolver{
-		rootEvents: []EventSummary{
-			{Type: "Warning", Reason: "SyncError", Message: "transient error", LastTimestamp: "2026-11-10T12:05:00Z", Count: 1},
-		},
+	argoRes := Build(argo, nil, &fakeRootEventsResolver{denied: true})
+	if len(argoRes.Warnings) == 0 || !strings.Contains(argoRes.Warnings[0], "hidden by RBAC") {
+		t.Fatalf("expected RBAC events warning on Argo, got %+v", argoRes.Warnings)
 	}
 
-	rows := Build(app, nil, resolver).History
-	if len(rows) != 3 {
-		t.Fatalf("len = %d, want 3: %+v", len(rows), rows)
+	flux := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+		"kind":       "Kustomization",
+		"metadata":   map[string]any{"namespace": "flux-system", "name": "apps"},
+		"status":     map[string]any{},
+	}}
+	fluxDenied := Build(flux, nil, &fakeRootEventsResolver{denied: true})
+	if len(fluxDenied.Warnings) == 0 || !strings.Contains(fluxDenied.Warnings[0], "hidden by RBAC") {
+		t.Fatalf("expected RBAC events warning on Flux, got %+v", fluxDenied.Warnings)
 	}
-	if rows[0].Phase != "Running" || rows[0].Kind != "" || rows[1].Kind != "event" || rows[2].ID != "1" {
-		t.Fatalf("Running operation must remain pinned above newer events: %+v", rows)
+
+	fluxWithEvents := Build(flux, nil, &fakeRootEventsResolver{
+		rootEvents: []EventSummary{
+			{Type: "Warning", Reason: "ReconciliationFailed", Message: "kustomize build failed", LastTimestamp: "2026-11-10T12:00:00Z", Count: 2},
+		},
+	})
+	if len(fluxWithEvents.History) != 1 || fluxWithEvents.History[0].Kind != "event" || fluxWithEvents.History[0].Reason != "ReconciliationFailed" || fluxWithEvents.History[0].ID != "ReconciliationFailed" {
+		t.Fatalf("expected Flux event row with both Reason and ID populated, got %+v", fluxWithEvents.History)
 	}
 }

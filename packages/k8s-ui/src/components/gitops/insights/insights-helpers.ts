@@ -152,6 +152,12 @@ export interface EntryTone {
 export function entryTone(item: GitOpsHistoryItem): EntryTone {
   const explicit = phaseToTone(item.phase)
   if (explicit) return { dot: explicit }
+  // Kubernetes event rows already carry an authoritative Event.type (Normal vs
+  // Warning) in `phase`. Inferring error/success from message substrings on a
+  // Normal event would falsely paint routine status transitions red or green.
+  if (item.kind === 'event') {
+    return { dot: SEVERITY_DOT.neutral }
+  }
   const inferred = phaseToTone(messageToPhase(item.message))
   if (inferred) return { dot: inferred, inferredFrom: 'inferred from message' }
   // No signal at all — keep the dot visible but neutral. Coloring it green

@@ -600,18 +600,22 @@ func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
 		})
 	}
 	views := []k8score.EventView{
-		// Six newer routine Normal events that would bury the Warning if capped before filtering.
-		mkEv("n1", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 6*time.Minute),
-		mkEv("n2", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 5*time.Minute),
-		mkEv("n3", "Normal", "StatusRefreshed", "argoproj.io/v1alpha1", "uid-current", 4*time.Minute),
-		mkEv("n4", "Normal", "OperationStarted", "argoproj.io/v1alpha1", "uid-current", 3*time.Minute),
-		mkEv("n5", "Normal", "OperationCompleted", "argoproj.io/v1alpha1", "uid-current", 2*time.Minute),
-		mkEv("n6", "Normal", "ResourceCreated", "argoproj.io/v1alpha1", "uid-current", 1*time.Minute),
-		// The older Warning on the current UID must survive.
-		mkEv("w-current", "Warning", "FailedToLoadSource", "argoproj.io/v1alpha1", "uid-current", 0),
+		// Routine Normal events that must be skipped before capping.
+		mkEv("n1", "Normal", "StatusRefreshed", "argoproj.io/v1alpha1", "uid-current", 6*time.Minute),
+		mkEv("n2", "Normal", "OperationStarted", "argoproj.io/v1alpha1", "uid-current", 5*time.Minute),
+		mkEv("n3", "Normal", "OperationCompleted", "argoproj.io/v1alpha1", "uid-current", 4*time.Minute),
+		mkEv("n4", "Normal", "ResourceCreated", "argoproj.io/v1alpha1", "uid-current", 3*time.Minute),
+		// Five newer non-routine Normal ResourceUpdated events: Warnings must still be reserved slots ahead of them.
+		mkEv("ru1", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 15*time.Minute),
+		mkEv("ru2", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 14*time.Minute),
+		mkEv("ru3", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 13*time.Minute),
+		mkEv("ru4", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 12*time.Minute),
+		mkEv("ru5", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 11*time.Minute),
+		// Older Warning on the current UID must survive even with 5 newer Normal events.
+		mkEv("w-current", "Warning", "SyncError", "argoproj.io/v1alpha1", "uid-current", 0),
 		// Same-name recreated Application predecessor (different UID) must be excluded.
 		mkEv("w-old-uid", "Warning", "OldAppWarning", "argoproj.io/v1alpha1", "uid-deleted", 7*time.Minute),
-		// UID-less stale event must be excluded when root carries a UID.
+		// UID-less stale event must be excluded.
 		mkEv("w-no-uid", "Warning", "NoUIDWarning", "argoproj.io/v1alpha1", "", 8*time.Minute),
 		// Different API group Application (app.k8s.io) must be excluded.
 		mkEv("w-other-group", "Warning", "OtherGroupWarning", "app.k8s.io/v1beta1", "uid-current", 9*time.Minute),
@@ -639,19 +643,49 @@ func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
 		}),
 	}
 	idx := indexEventViewsByInvolvedObject(views)
-	skip := map[string]bool{
-		"ResourceUpdated": true, "StatusRefreshed": true,
-		"OperationStarted": true, "OperationCompleted": true, "ResourceCreated": true,
+	skip := func(reason string) bool {
+		switch reason {
+		case "StatusRefreshed", "OperationStarted", "OperationCompleted", "ResourceCreated":
+			return true
+		}
+		return false
 	}
 	got := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "uid-current", skip)
-	if len(got) != 2 || got[0].Reason != "SeriesWarning" || got[0].Count != 7 || got[1].Reason != "FailedToLoadSource" {
-		t.Fatalf("filterRootEventViews = %+v, want SeriesWarning (count 7) then FailedToLoadSource", got)
+	if len(got) != recentEventsCap {
+		t.Fatalf("len(filterRootEventViews) = %d, want %d: %+v", len(got), recentEventsCap, got)
+	}
+	if got[0].Reason != "SeriesWarning" || got[0].Count != 7 {
+		t.Fatalf("expected newest SeriesWarning (count 7) first, got %+v", got[0])
+	}
+	// Both Warnings must survive ahead of older Normal ResourceUpdated events.
+	if got[4].Reason != "SyncError" || got[4].Type != "Warning" {
+		t.Fatalf("expected older Warning SyncError preserved over 5 newer Normal events, got %+v", got)
+	}
+	// Empty UID must return nil (never match across recreated objects).
+	if emptyUID := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "", skip); len(emptyUID) != 0 {
+		t.Fatalf("empty root UID must return nil, got %+v", emptyUID)
 	}
 }
 
 func TestFilterGitOpsInsightWaveBlockedZeroRBACLeak(t *testing.T) {
-	// Build a real waved failure insight where blocker is in ns "secret-ns" and
-	// waiters are in "public" (wave 1) and "secret-ns" (wave 2).
+	// Real permission cache with explicit SAR grants (not nil permCache).
+	newServer := func(setup func(p *auth.UserPermissions)) (*Server, *http.Request, *gitopsRequest) {
+		s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"argocd", "public"}}
+		perms.SetCanI("get", "apps", "deployments", "public", true)
+		perms.SetCanI("get", "apps", "deployments", "secret-ns", false)
+		perms.SetCanI("get", "batch", "jobs", "public", true)
+		perms.SetCanI("list", "rbac.authorization.k8s.io", "clusterroles", "", false)
+		if setup != nil {
+			setup(perms)
+		}
+		s.seedUserPerms("alice", nil, perms)
+		userReq := httptest.NewRequest(http.MethodGet, "/api/gitops/insights/applications/argocd/shop", nil)
+		userReq = userReq.WithContext(auth.ContextWithUser(userReq.Context(), &auth.User{Username: "alice"}))
+		req := &gitopsRequest{Kind: "applications", Namespace: "argocd", Name: "shop", AllowedNamespaces: []string{"argocd", "public"}}
+		return s, userReq, req
+	}
+
 	src := map[string]any{"repoURL": "https://example.test/repo", "path": "app", "targetRevision": "main"}
 	mkApp := func(blockerNS string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
@@ -687,12 +721,8 @@ func TestFilterGitOpsInsightWaveBlockedZeroRBACLeak(t *testing.T) {
 		}}
 	}
 
-	userReq := httptest.NewRequest(http.MethodGet, "/api/gitops/insights/applications/argocd/shop", nil)
-	userReq = userReq.WithContext(auth.ContextWithUser(userReq.Context(), &auth.User{Username: "alice"}))
-	req := &gitopsRequest{Kind: "applications", Namespace: "argocd", Name: "shop", AllowedNamespaces: []string{"argocd", "public"}}
-
 	// Case 1: blocker is in denied "secret-ns" → blocker name must not appear anywhere in serialized response.
-	s := &Server{}
+	s, userReq, req := newServer(nil)
 	tree1 := mkTree("secret-ns")
 	raw1 := gitopsinsights.Build(mkApp("secret-ns"), tree1, nil)
 	filtered1 := s.filterGitOpsInsightForUser(userReq, req, raw1, tree1)
@@ -700,12 +730,11 @@ func TestFilterGitOpsInsightWaveBlockedZeroRBACLeak(t *testing.T) {
 	if strings.Contains(string(b1), "secret-blocker") {
 		t.Fatalf("denied blocker name leaked into serialized insight: %s", b1)
 	}
-	if strings.Contains(string(b1), "SyncWaveBlocked") {
-		t.Fatalf("SyncWaveBlocked should be dropped when blocker is denied: %s", b1)
+	if strings.Contains(string(b1), "SyncWaveBlocked") || strings.Contains(string(b1), "blockedBy") {
+		t.Fatalf("SyncWaveBlocked and blockedBy must be dropped when blocker is denied: %s", b1)
 	}
 
 	// Case 2: blocker is in allowed "public", one waiter in "public" (wave 1) and one in denied "secret-ns" (wave 2).
-	// Waiter count/wave in SyncWaveBlocked must reflect ONLY the 1 visible waiter in wave 1.
 	tree2 := mkTree("public")
 	raw2 := gitopsinsights.Build(mkApp("public"), tree2, nil)
 	filtered2 := s.filterGitOpsInsightForUser(userReq, req, raw2, tree2)
@@ -750,13 +779,76 @@ func TestFilterGitOpsInsightWaveBlockedZeroRBACLeak(t *testing.T) {
 	if strings.Contains(string(b4), "SyncWaveBlocked") || strings.Contains(string(b4), "blockedBy") {
 		t.Fatalf("unresolvable CRD waiter must not produce SyncWaveBlocked or blockedBy: %s", b4)
 	}
+
+	// Case 5 (S3-01): remote-destination Application with an operation-only PreSync
+	// Job blocker in "public". Even though alice has local `get batch/jobs` in "public",
+	// remote operation-only hooks absent from remoteDeclarations must NOT fall through
+	// to local-cluster RBAC.
+	remoteApp := mkApp("public")
+	_ = unstructured.SetNestedMap(remoteApp.Object, map[string]any{"server": "https://prod-remote.example.com", "namespace": "public"}, "spec", "destination")
+	_ = unstructured.SetNestedSlice(remoteApp.Object, []any{
+		map[string]any{"group": "batch", "kind": "Job", "namespace": "public", "name": "remote-secret-hook", "status": "SyncFailed", "hookPhase": "Failed", "syncPhase": "PreSync"},
+	}, "status", "operationState", "syncResult", "resources")
+	remoteTree := &gitopstree.ResourceTree{
+		RemoteDestination: true,
+		Nodes: []gitopstree.Node{
+			{ID: "api", Role: gitopstree.RoleDeclared, Remote: true, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "public", Name: "api"}, Data: map[string]any{"syncWave": "1"}},
+		},
+	}
+	raw5 := gitopsinsights.Build(remoteApp, remoteTree, nil)
+	filtered5 := s.filterGitOpsInsightForUser(userReq, req, raw5, remoteTree)
+	b5, _ := json.Marshal(filtered5)
+	if strings.Contains(string(b5), "remote-secret-hook") || strings.Contains(string(b5), "SyncWaveBlocked") || strings.Contains(string(b5), "blockedBy") {
+		t.Fatalf("remote operation-only blocker must not authorize via local RBAC: %s", b5)
+	}
+
+	// Case 6 (S3-02): cluster-scoped ClusterRole PreSync task carrying destination
+	// namespace "public" must require cluster-scoped `list clusterroles` SAR, NOT
+	// namespaced `get` in "public".
+	s6, userReq6, req6 := newServer(func(p *auth.UserPermissions) {
+		p.SetCanI("get", "rbac.authorization.k8s.io", "clusterroles", "public", true)
+		p.SetCanI("list", "rbac.authorization.k8s.io", "clusterroles", "", false)
+	})
+	app6 := mkApp("public")
+	_ = unstructured.SetNestedSlice(app6.Object, []any{
+		map[string]any{"group": "rbac.authorization.k8s.io", "kind": "ClusterRole", "namespace": "public", "name": "cluster-admin-hook", "status": "SyncFailed", "syncPhase": "PreSync"},
+	}, "status", "operationState", "syncResult", "resources")
+	raw6 := gitopsinsights.Build(app6, tree2, nil)
+	filtered6 := s6.filterGitOpsInsightForUser(userReq6, req6, raw6, tree2)
+	b6, _ := json.Marshal(filtered6)
+	if strings.Contains(string(b6), "cluster-admin-hook") || strings.Contains(string(b6), "SyncWaveBlocked") {
+		t.Fatalf("cluster-scoped blocker carrying destination namespace must require cluster-scoped SAR: %s", b6)
+	}
+
+	// Case 7: 4 blockers where only the 4th (beyond maxPlanBlockedBy=3) is in
+	// denied "secret-ns" → entire SyncWaveBlocked AND all Plan.BlockedBy cleared.
+	app7 := mkApp("public")
+	_ = unstructured.SetNestedSlice(app7.Object, []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "b1", "status": "OutOfSync", "syncWave": int64(0)},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "b2", "status": "OutOfSync", "syncWave": int64(0)},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "b3", "status": "OutOfSync", "syncWave": int64(0)},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "secret-ns", "name": "b4-hidden", "status": "OutOfSync", "syncWave": int64(0)},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "api", "status": "OutOfSync", "syncWave": int64(1)},
+	}, "status", "resources")
+	_ = unstructured.SetNestedSlice(app7.Object, []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "b1", "status": "SyncFailed", "syncPhase": "Sync"},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "b2", "status": "SyncFailed", "syncPhase": "Sync"},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "b3", "status": "SyncFailed", "syncPhase": "Sync"},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "secret-ns", "name": "b4-hidden", "status": "SyncFailed", "syncPhase": "Sync"},
+	}, "status", "operationState", "syncResult", "resources")
+	raw7 := gitopsinsights.Build(app7, nil, nil)
+	filtered7 := s.filterGitOpsInsightForUser(userReq, req, raw7, nil)
+	b7, _ := json.Marshal(filtered7)
+	if strings.Contains(string(b7), "b4-hidden") || strings.Contains(string(b7), "SyncWaveBlocked") || strings.Contains(string(b7), "blockedBy") {
+		t.Fatalf("denying 4th blocker must drop SyncWaveBlocked and clear all Plan.BlockedBy: %s", b7)
+	}
 }
 
 func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 	ev := &corev1.Event{
 		ObjectMeta: metav1.ObjectMeta{Name: "warn-1", Namespace: "argocd"},
 		Type:       "Warning",
-		Reason:     "FailedToLoadSource",
+		Reason:     "SyncError",
 		Message:    "secret repo url error",
 		InvolvedObject: corev1.ObjectReference{
 			APIVersion: "argoproj.io/v1alpha1",
@@ -778,13 +870,12 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 		eventIndex:        indexEventViewsByInvolvedObject([]k8score.EventView{k8score.NewEventView(ev)}),
 	}
 	resolver.eventsOnce.Do(func() {})
-	// With cache nil we exercise the canListEvents guard via filter path; test both cache-nil guard and denied canListEvents.
-	if got := resolver.RootEvents(root, nil); len(got) != 0 {
-		t.Fatalf("expected nil when list events denied, got %+v", got)
+	// With cache nil we exercise the cache-nil guard.
+	if got, denied := resolver.RootEvents(root, nil); len(got) != 0 || denied {
+		t.Fatalf("expected nil,false when cache is nil, got %+v denied=%v", got, denied)
 	}
 	// Test GetAppProject against a real populated dynamic AppProject cache:
-	// explicit canReadAppProject denial must withhold the project even when
-	// canAccess returns true (eliminating any discovery-race bypass).
+	// explicit canReadAppProject denial must withhold the project and set appProjectDenied.
 	appProjGVR := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "appprojects"}
 	proj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1",
@@ -810,11 +901,11 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 		eventIndex:        indexEventViewsByInvolvedObject([]k8score.EventView{k8score.NewEventView(ev)}),
 	}
 	deniedEventsResolver.eventsOnce.Do(func() {})
-	if got := deniedEventsResolver.RootEvents(root, nil); len(got) != 0 || !deniedEventsResolver.rootEventsDenied {
-		t.Fatalf("expected nil and rootEventsDenied=true on denied list events, got %+v (denied=%v)", got, deniedEventsResolver.rootEventsDenied)
+	if got, denied := deniedEventsResolver.RootEvents(root, nil); len(got) != 0 || !denied {
+		t.Fatalf("expected nil and denied=true on denied list events, got %+v (denied=%v)", got, denied)
 	}
-	if got := deniedEventsResolver.RecentEvents("argoproj.io", "Application", "argocd", "billing"); len(got) != 0 {
-		t.Fatalf("expected RecentEvents to also withhold events when list events is denied, got %+v", got)
+	if got := deniedEventsResolver.RecentEvents("argoproj.io", "Application", "argocd", "billing"); len(got) != 0 || !deniedEventsResolver.recentEventsDenied {
+		t.Fatalf("expected RecentEvents to withhold events and record recentEventsDenied, got %+v (denied=%v)", got, deniedEventsResolver.recentEventsDenied)
 	}
 
 	deniedResolver := &insightsResolver{
@@ -824,8 +915,8 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 		canAccess:         func(_, _, _, _ string) bool { return true },
 		canReadAppProject: func(string) bool { return false },
 	}
-	if got := deniedResolver.GetAppProject("argocd", "prod"); got != nil {
-		t.Fatalf("expected nil when canReadAppProject denies access on populated cache, got %+v", got)
+	if got := deniedResolver.GetAppProject("argocd", "prod"); got != nil || !deniedResolver.appProjectDenied {
+		t.Fatalf("expected nil and appProjectDenied=true when canReadAppProject denies access, got %+v (denied=%v)", got, deniedResolver.appProjectDenied)
 	}
 
 	allowedResolver := &insightsResolver{

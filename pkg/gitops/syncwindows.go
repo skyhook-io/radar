@@ -3,53 +3,155 @@ package gitops
 import (
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	_ "time/tzdata"
 
+	"github.com/gobwas/glob"
 	"github.com/robfig/cron/v3"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 var argoSyncWindowCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
-// SyncWindowStatus summarizes how an AppProject's spec.syncWindows govern an
-// Argo CD Application at a single instant.
-//
-// Evaluated is false when the project was absent or no definitive reading
-// could be established (Indeterminate=true: malformed window, unsupported glob
-// syntax, or a cluster selector that cannot be matched against spec.destination
-// alone). Callers must treat Evaluated=false as unknown — never as allowed or
-// blocked.
-type SyncWindowStatus struct {
-	Evaluated          bool   `json:"-"`
-	Indeterminate      bool   `json:"-"`
-	Project            string `json:"project,omitempty"`
-	HasMatchingWindows bool   `json:"-"`
-	AutoAllowed        bool   `json:"-"`
-	ManualAllowed      bool   `json:"-"`
-	// NextChange is the next instant (UTC) at which the window verdict changes
-	// — either when a blocked sync next becomes allowed, or when an allowed
-	// app with matching windows next becomes restricted. Zero when unknown or
-	// unbounded.
-	NextChange time.Time `json:"-"`
-	// NextAutoAllowed and NextManualAllowed carry the verdict immediately after
-	// NextChange (valid when !NextChange.IsZero()), so callers can distinguish
-	// full reopening from manual-only opening or a stricter window starting.
-	NextAutoAllowed   bool `json:"-"`
-	NextManualAllowed bool `json:"-"`
-	// RecheckAt is set when overlapping schedules exhausted the bounded
-	// transition search without a verified change, giving the UI a safe wake-up
-	// timestamp without advertising an unverified reopening time.
-	RecheckAt time.Time `json:"-"`
-	// Descriptions carry operator-authored blocking window descriptions when
-	// present, for diagnostic context.
-	Descriptions []string `json:"-"`
+const syncWindowCacheLimit = 1024
+
+var (
+	syncWindowLocCache    sync.Map
+	syncWindowLocCount    atomic.Int64
+	syncWindowSchedCache  sync.Map
+	syncWindowSchedCount  atomic.Int64
+	syncWindowGlobCache   sync.Map
+	syncWindowGlobCount   atomic.Int64
+)
+
+type cachedGlob struct {
+	g   glob.Glob
+	err error
 }
 
-// ArgoAppProjectLocation returns the namespace and name of the AppProject that
-// governs app. It requires status.controllerNamespace to be populated so Radar
-// never guesses ownership across namespaces when multiple Argo CD installations
-// exist or an Application lives outside the control plane.
+type cachedSchedule struct {
+	s   cron.Schedule
+	err error
+}
+
+func boundedCacheStore(m *sync.Map, count *atomic.Int64, key string, val any) {
+	if count.Load() >= syncWindowCacheLimit {
+		return
+	}
+	if _, loaded := m.LoadOrStore(key, val); !loaded {
+		count.Add(1)
+	}
+}
+
+func cachedSyncWindowLocation(name string) *time.Location {
+	if name == "" || name == "UTC" {
+		return time.UTC
+	}
+	if v, ok := syncWindowLocCache.Load(name); ok {
+		return v.(*time.Location)
+	}
+	// Upstream argoproj/argo-cd syncWindowLocation logs a warning and falls back
+	// to time.UTC on an unrecognized timeZone, continuing to enforce the window.
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		loc = time.UTC
+	}
+	boundedCacheStore(&syncWindowLocCache, &syncWindowLocCount, name, loc)
+	return loc
+}
+
+func cachedSyncWindowSchedule(spec string) (cron.Schedule, error) {
+	if v, ok := syncWindowSchedCache.Load(spec); ok {
+		c := v.(cachedSchedule)
+		return c.s, c.err
+	}
+	// robfig/cron/v3 v3.0.1 panics with slice bounds [-1] on "TZ=..." /
+	// "CRON_TZ=..." without a following space, and Argo CD uses spec.timeZone
+	// rather than inline cron TZ prefixes. Reject them cleanly.
+	upper := strings.ToUpper(spec)
+	if strings.HasPrefix(upper, "TZ=") || strings.HasPrefix(upper, "CRON_TZ=") {
+		err := fmt.Errorf("unsupported inline timezone prefix in schedule %q", spec)
+		boundedCacheStore(&syncWindowSchedCache, &syncWindowSchedCount, spec, cachedSchedule{err: err})
+		return nil, err
+	}
+	s, err := argoSyncWindowCronParser.Parse(spec)
+	boundedCacheStore(&syncWindowSchedCache, &syncWindowSchedCount, spec, cachedSchedule{s: s, err: err})
+	return s, err
+}
+
+func cachedArgoGlob(pattern string) (glob.Glob, error) {
+	if v, ok := syncWindowGlobCache.Load(pattern); ok {
+		c := v.(cachedGlob)
+		return c.g, c.err
+	}
+	g, err := glob.Compile(pattern)
+	boundedCacheStore(&syncWindowGlobCache, &syncWindowGlobCount, pattern, cachedGlob{g: g, err: err})
+	return g, err
+}
+
+// SyncWindowStatus summarizes how an AppProject's spec.syncWindows govern an
+// Argo CD Application at a single instant. This is an internal Go evaluation
+// result; JSON wire projection belongs to pkg/gitops/insights.SyncWindowSummary.
+//
+// Four (Evaluated, Indeterminate) states are possible:
+//   - Evaluated=false, Indeterminate=false: missing app or project input; no verdict.
+//   - Evaluated=false, Indeterminate=true: at least one potentially relevant window
+//     had an ambiguous selector (e.g. cluster name vs server URL) and no active full
+//     deny settled the result; no verdict.
+//   - Evaluated=true, Indeterminate=false: definitive current verdict (including
+//     HasMatchingWindows=false when no windows match, or InvalidWindowError!=""
+//     when a matching window has an unparseable schedule/duration — which causes
+//     upstream Argo CD's CanSync to block all syncs).
+//   - Evaluated=true, Indeterminate=true: a known active full deny settles the
+//     current verdict (AutoAllowed=false, ManualAllowed=false) despite an
+//     indeterminate sibling window; NextChange is zero and RecheckAt gives the
+//     earliest useful re-evaluation time.
+//
+// Callers must read AutoAllowed, ManualAllowed, and HasMatchingWindows only
+// when Evaluated is true, and NextAutoAllowed / NextManualAllowed only when
+// !NextChange.IsZero().
+type SyncWindowStatus struct {
+	Evaluated          bool
+	Indeterminate      bool
+	Project            string
+	HasMatchingWindows bool
+	AutoAllowed        bool
+	ManualAllowed      bool
+	// InvalidWindowError is non-empty when a matching window failed schedule,
+	// duration, or kind parsing. Upstream Argo CD's CanSync returns false on
+	// parse error, blocking both automatic and manual syncs until fixed.
+	InvalidWindowError string
+	// NextChange is the next verified instant (UTC) at which (AutoAllowed,
+	// ManualAllowed) changes — either unlocking a blocked sync, opening manual
+	// sync, or entering a stricter restriction. Zero when unknown, unbounded,
+	// or unverified due to indeterminate siblings or search-step exhaustion.
+	NextChange time.Time
+	// NextAutoAllowed and NextManualAllowed carry the verdict immediately after
+	// NextChange (valid only when !NextChange.IsZero()).
+	NextAutoAllowed   bool
+	NextManualAllowed bool
+	// NextAutoOpen is the next verified instant (UTC) at which AutoAllowed
+	// becomes true when !AutoAllowed and NextChange only changes ManualAllowed
+	// (for example, a full-deny window overlapping a longer auto-only deny).
+	NextAutoOpen time.Time
+	// RecheckAt is set instead of NextChange when no transition can be verified
+	// — either because overlapping schedules exhausted the bounded transition
+	// search or because an active full deny coexists with an indeterminate
+	// sibling window — giving callers a safe wake-up timestamp without
+	// advertising an unverified reopening time.
+	RecheckAt time.Time
+	// Descriptions carry deduplicated operator-authored descriptions from the
+	// currently blocking windows (active denies or inactive allows).
+	Descriptions []string
+}
+
+// ArgoAppProjectLocation returns the controller namespace and AppProject name
+// that govern app. It requires status.controllerNamespace (populated by
+// Argo CD >= 2.8) so Radar never guesses ownership across namespaces on
+// multi-install or app-in-any-namespace clusters. An omitted or blank
+// spec.project defaults to "default", matching Argo CD.
 func ArgoAppProjectLocation(app *unstructured.Unstructured) (namespace, name string, ok bool) {
 	if app == nil || ToolOf(app) != ToolArgoCD || app.GetKind() != "Application" {
 		return "", "", false
@@ -73,7 +175,6 @@ type parsedSyncWindow struct {
 	duration    time.Duration
 	loc         *time.Location
 	manualSync  bool
-	syncOverrun bool
 	description string
 }
 
@@ -86,13 +187,25 @@ const (
 )
 
 // EvaluateArgoSyncWindows evaluates project.spec.syncWindows against app at
-// now, following upstream Argo CD's SyncWindows.Matches and CanSync semantics.
+// now using Argo CD's selector (gobwas/glob, positive-only, optional
+// andOperator), 5-field cron schedule, Go duration, and allow/deny/manualSync
+// precedence rules.
+//
+// Callers are responsible for supplying the Application's governing AppProject
+// (normally resolved via ArgoAppProjectLocation). Returns zero SyncWindowStatus
+// (Evaluated=false) when app or project is nil. Unrecognized timeZone names
+// fall back to UTC (matching upstream syncWindowLocation), while unparseable
+// schedule/duration/kind on a matching window block both auto and manual syncs
+// with InvalidWindowError populated (matching upstream CanSync). Ambiguous
+// cluster selectors fail conservatively to Indeterminate unless an active full
+// deny already settles the current verdict.
 func EvaluateArgoSyncWindows(app, project *unstructured.Unstructured, now time.Time) SyncWindowStatus {
 	if app == nil || project == nil {
 		return SyncWindowStatus{}
 	}
 	projectName := project.GetName()
-	rawWindows, _, _ := unstructured.NestedSlice(project.Object, "spec", "syncWindows")
+	rawField, _, _ := unstructured.NestedFieldNoCopy(project.Object, "spec", "syncWindows")
+	rawWindows, _ := rawField.([]any)
 	if len(rawWindows) == 0 {
 		return SyncWindowStatus{
 			Evaluated:     true,
@@ -109,6 +222,7 @@ func EvaluateArgoSyncWindows(app, project *unstructured.Unstructured, now time.T
 
 	var matched []parsedSyncWindow
 	hasIndeterminate := false
+	var invalidErr error
 
 	for _, item := range rawWindows {
 		m, ok := item.(map[string]any)
@@ -126,10 +240,27 @@ func EvaluateArgoSyncWindows(app, project *unstructured.Unstructured, now time.T
 		case windowMatch:
 			pw, err := parseSyncWindow(m)
 			if err != nil {
-				hasIndeterminate = true
+				if invalidErr == nil {
+					invalidErr = err
+				}
 				continue
 			}
 			matched = append(matched, pw)
+		}
+	}
+
+	// Upstream Argo CD's CanSync returns false + error when any matching window
+	// has an invalid schedule, duration, or kind, blocking both auto and manual
+	// syncs until the AppProject is fixed.
+	if invalidErr != nil {
+		return SyncWindowStatus{
+			Evaluated:          true,
+			Indeterminate:      hasIndeterminate,
+			Project:            projectName,
+			HasMatchingWindows: true,
+			AutoAllowed:        false,
+			ManualAllowed:      false,
+			InvalidWindowError: invalidErr.Error(),
 		}
 	}
 
@@ -146,7 +277,8 @@ func EvaluateArgoSyncWindows(app, project *unstructured.Unstructured, now time.T
 		}
 	}
 
-	autoAllowed, manualAllowed, activeFullDeny, descs := evaluateWindowsAt(matched, nowUTC)
+	autoAllowed, manualAllowed, activeFullDeny := evaluateWindowVerdictAt(matched, nowUTC)
+	descs := collectBlockingDescriptions(matched, nowUTC)
 
 	// An indeterminate window could alter any verdict except a definitive full
 	// deny from a known active deny window (an active deny beats any allow
@@ -185,6 +317,7 @@ func EvaluateArgoSyncWindows(app, project *unstructured.Unstructured, now time.T
 		NextChange:         transition.at,
 		NextAutoAllowed:    transition.nextAuto,
 		NextManualAllowed:  transition.nextManual,
+		NextAutoOpen:       transition.nextAutoOpen,
 		RecheckAt:          transition.recheckAt,
 		Descriptions:       descs,
 	}
@@ -199,15 +332,7 @@ func parseSyncWindow(m map[string]any) (parsedSyncWindow, error) {
 	if schedStr == "" {
 		return parsedSyncWindow{}, fmt.Errorf("empty sync window schedule")
 	}
-	// robfig/cron/v3 v3.0.1 panics with slice bounds [-1] on "TZ=..." /
-	// "CRON_TZ=..." without a following space, and Argo CD uses spec.timeZone
-	// rather than inline cron TZ prefixes. Reject them so malformed schedules
-	// fail indeterminate cleanly.
-	upperSched := strings.ToUpper(schedStr)
-	if strings.HasPrefix(upperSched, "TZ=") || strings.HasPrefix(upperSched, "CRON_TZ=") {
-		return parsedSyncWindow{}, fmt.Errorf("unsupported inline timezone prefix in schedule %q", schedStr)
-	}
-	sched, err := argoSyncWindowCronParser.Parse(schedStr)
+	sched, err := cachedSyncWindowSchedule(schedStr)
 	if err != nil {
 		return parsedSyncWindow{}, fmt.Errorf("parse schedule %q: %w", schedStr, err)
 	}
@@ -216,32 +341,22 @@ func parseSyncWindow(m map[string]any) (parsedSyncWindow, error) {
 	if err != nil || dur <= 0 {
 		return parsedSyncWindow{}, fmt.Errorf("invalid duration %q", durStr)
 	}
-	tzName := strings.TrimSpace(StringValue(m["timeZone"]))
-	loc := time.UTC
-	if tzName != "" && tzName != "UTC" {
-		loaded, err := time.LoadLocation(tzName)
-		if err != nil {
-			return parsedSyncWindow{}, fmt.Errorf("unknown timeZone %q: %w", tzName, err)
-		}
-		loc = loaded
-	}
+	loc := cachedSyncWindowLocation(strings.TrimSpace(StringValue(m["timeZone"])))
 	manualSync, _ := m["manualSync"].(bool)
-	syncOverrun, _ := m["syncOverrun"].(bool)
 	return parsedSyncWindow{
 		kind:        kind,
 		schedule:    sched,
 		duration:    dur,
 		loc:         loc,
 		manualSync:  manualSync,
-		syncOverrun: syncOverrun,
 		description: strings.TrimSpace(StringValue(m["description"])),
 	}, nil
 }
 
 // matchSyncWindow mirrors Argo CD's SyncWindows.Matches semantics:
 //   - empty selectors match nothing
-//   - useAndOperator=false (default): matches if any non-empty selector list matches
-//   - useAndOperator=true: matches only if every non-empty selector list matches
+//   - andOperator=false (default): matches if any non-empty selector list matches
+//   - andOperator=true: matches only if every non-empty selector list matches
 //
 // When a cluster selector cannot be proven to miss because spec.destination
 // omits either name or server, the result is windowMatchIndeterminate unless
@@ -256,20 +371,24 @@ func matchSyncWindow(m map[string]any, appName, destName, destServer, destNamesp
 		return windowNoMatch
 	}
 
-	var results []windowMatchResult
+	var results [3]windowMatchResult
+	n := 0
 	if len(apps) > 0 {
-		results = append(results, matchAnyGlob(apps, appName))
+		results[n] = matchAnyGlob(apps, appName)
+		n++
 	}
 	if len(clusters) > 0 {
-		results = append(results, matchClusterPatterns(clusters, destName, destServer))
+		results[n] = matchClusterPatterns(clusters, destName, destServer)
+		n++
 	}
 	if len(namespaces) > 0 {
-		results = append(results, matchAnyGlob(namespaces, destNamespace))
+		results[n] = matchAnyGlob(namespaces, destNamespace)
+		n++
 	}
 
 	if andOp {
 		indeterminate := false
-		for _, r := range results {
+		for _, r := range results[:n] {
 			if r == windowNoMatch {
 				return windowNoMatch
 			}
@@ -284,7 +403,7 @@ func matchSyncWindow(m map[string]any, appName, destName, destServer, destNamesp
 	}
 
 	indeterminate := false
-	for _, r := range results {
+	for _, r := range results[:n] {
 		if r == windowMatch {
 			return windowMatch
 		}
@@ -318,15 +437,18 @@ func matchClusterPatterns(patterns []string, destName, destServer string) window
 		if pattern == "*" && (destName != "" || destServer != "") {
 			return windowMatch
 		}
-		// Argo resolves cluster name <-> server through its cluster Secrets
-		// before matching. If spec.destination only sets one of them and the
-		// pattern could target the omitted form (including wildcard patterns
-		// such as "*example.com" that lack "://"), we cannot prove a non-match.
-		hasWildcard := strings.ContainsAny(pattern, "*?[")
-		if destName == "" && (!looksLikeClusterURL(pattern) || hasWildcard) {
+		// Valid Argo CD Applications set only one of spec.destination.name or
+		// spec.destination.server. Only treat an omitted side as indeterminate
+		// when pattern could plausibly match that side:
+		//   - omitted destName: patterns containing "://" target a cluster
+		//     server URL (e.g. "https://*.prod.example.com"), not a cluster name.
+		//   - omitted destServer: patterns starting with a literal prefix that
+		//     cannot match an http(s):// scheme (e.g. "prod-*") cannot match a
+		//     cluster server URL.
+		if destName == "" && !looksLikeClusterURL(pattern) {
 			indeterminate = true
 		}
-		if destServer == "" && (looksLikeClusterURL(pattern) || hasWildcard) {
+		if destServer == "" && couldMatchClusterURL(pattern) {
 			indeterminate = true
 		}
 	}
@@ -338,6 +460,33 @@ func matchClusterPatterns(patterns []string, destName, destServer string) window
 
 func looksLikeClusterURL(pattern string) bool {
 	return strings.Contains(pattern, "://")
+}
+
+// couldMatchClusterURL reports whether pattern could plausibly match an
+// http:// or https:// cluster server URL when spec.destination.server is
+// omitted. Literal cluster-name patterns like "prod-eks" or "prod-*" return
+// false so unrelated single-field Applications do not collapse to Indeterminate.
+func couldMatchClusterURL(pattern string) bool {
+	if pattern == "" {
+		return false
+	}
+	if looksLikeClusterURL(pattern) {
+		return true
+	}
+	// Leading glob metacharacters (*, ?, [, {, \) can match a URL scheme.
+	switch pattern[0] {
+	case '*', '?', '[', '{', '\\':
+		return true
+	}
+	lower := strings.ToLower(pattern)
+	// Extract the literal prefix before the first glob metacharacter.
+	litEnd := strings.IndexAny(lower, "*?[{\\")
+	if litEnd < 0 {
+		// Pure literal without "://" cannot be an http(s):// server URL.
+		return false
+	}
+	prefix := lower[:litEnd]
+	return strings.HasPrefix("https://", prefix) || strings.HasPrefix("http://", prefix)
 }
 
 func matchAnyGlob(patterns []string, value string) windowMatchResult {
@@ -358,133 +507,19 @@ func matchAnyGlob(patterns []string, value string) windowMatchResult {
 	return windowNoMatch
 }
 
-// matchArgoGlob matches value against an Argo CD glob pattern (gobwas/glob
-// with no path separator: `*`, `?`, `[class]`). Returns ok=false for syntax we
-// do not evaluate (such as `{a,b}` brace alternation or malformed `[` brackets)
-// so callers fail indeterminate rather than guessing.
+// matchArgoGlob matches value against an Argo CD glob pattern using
+// github.com/gobwas/glob with no separator — matching upstream Argo CD's
+// util/glob.Match. Returns ok=false on compile error so malformed patterns
+// fail conservatively to Indeterminate.
 func matchArgoGlob(pattern, value string) (matched, ok bool) {
 	if pattern == "*" {
 		return true, true
 	}
-	if strings.ContainsAny(pattern, "{}") {
+	g, err := cachedArgoGlob(pattern)
+	if err != nil {
 		return false, false
 	}
-	return matchGlobRunes([]rune(pattern), []rune(value))
-}
-
-func matchGlobRunes(pat, val []rune) (bool, bool) {
-	// Validate bracket expressions up front so malformed syntax is never
-	// masked by an early mismatch.
-	for i := 0; i < len(pat); i++ {
-		switch pat[i] {
-		case '\\':
-			if i+1 < len(pat) {
-				i++
-			}
-		case '[':
-			end, ok := findClassEnd(pat, i)
-			if !ok {
-				return false, false
-			}
-			i = end
-		}
-	}
-
-	pi, vi := 0, 0
-	starP, starV := -1, -1
-	for vi < len(val) {
-		if pi < len(pat) {
-			switch pat[pi] {
-			case '*':
-				starP = pi
-				starV = vi
-				pi++
-				continue
-			case '?':
-				pi++
-				vi++
-				continue
-			case '\\':
-				if pi+1 < len(pat) && pat[pi+1] == val[vi] {
-					pi += 2
-					vi++
-					continue
-				}
-			case '[':
-				end, _ := findClassEnd(pat, pi)
-				if matchCharClass(pat[pi+1:end], val[vi]) {
-					pi = end + 1
-					vi++
-					continue
-				}
-			default:
-				if pat[pi] == val[vi] {
-					pi++
-					vi++
-					continue
-				}
-			}
-		}
-		if starP >= 0 {
-			starV++
-			vi = starV
-			pi = starP + 1
-			continue
-		}
-		return false, true
-	}
-	for pi < len(pat) && pat[pi] == '*' {
-		pi++
-	}
-	return pi == len(pat), true
-}
-
-func findClassEnd(pat []rune, start int) (int, bool) {
-	i := start + 1
-	if i < len(pat) && (pat[i] == '!' || pat[i] == '^') {
-		i++
-	}
-	if i >= len(pat) {
-		return 0, false
-	}
-	// A leading ']' is part of the class in POSIX/gobwas globs.
-	if pat[i] == ']' {
-		i++
-	}
-	for ; i < len(pat); i++ {
-		if pat[i] == ']' {
-			return i, true
-		}
-	}
-	return 0, false
-}
-
-func matchCharClass(class []rune, r rune) bool {
-	negated := false
-	if len(class) > 0 && (class[0] == '!' || class[0] == '^') {
-		negated = true
-		class = class[1:]
-	}
-	found := false
-	for i := 0; i < len(class); i++ {
-		if i+2 < len(class) && class[i+1] == '-' {
-			lo, hi := class[i], class[i+2]
-			if r >= lo && r <= hi {
-				found = true
-				break
-			}
-			i += 2
-			continue
-		}
-		if class[i] == r {
-			found = true
-			break
-		}
-	}
-	if negated {
-		return !found
-	}
-	return found
+	return g.Match(value), true
 }
 
 func (w parsedSyncWindow) tzOffsetAt(utc time.Time) time.Duration {
@@ -523,89 +558,131 @@ func (w parsedSyncWindow) nextStartAt(utc time.Time) time.Time {
 	return startShifted.Add(-endOff).UTC()
 }
 
-func evaluateWindowsAt(windows []parsedSyncWindow, utc time.Time) (autoAllowed, manualAllowed, activeFullDeny bool, blockingDescriptions []string) {
-	var activeDenies, inactiveAllows []parsedSyncWindow
+// evaluateWindowVerdictAt computes the (autoAllowed, manualAllowed,
+// activeFullDeny) verdict at utc with zero heap allocations so it can run
+// inside the bounded transition search loop cheaply.
+func evaluateWindowVerdictAt(windows []parsedSyncWindow, utc time.Time) (autoAllowed, manualAllowed, activeFullDeny bool) {
+	hasActiveDeny := false
+	allActiveDeniesManual := true
 	hasActiveAllow := false
+	hasInactiveAllow := false
+	allInactiveAllowsManual := true
 
-	for _, w := range windows {
+	for i := range windows {
+		w := windows[i]
 		active, _ := w.activeAt(utc)
 		if active {
 			switch w.kind {
 			case "deny":
-				activeDenies = append(activeDenies, w)
+				hasActiveDeny = true
+				if !w.manualSync {
+					allActiveDeniesManual = false
+				}
 			case "allow":
 				hasActiveAllow = true
 			}
 		} else if w.kind == "allow" {
-			inactiveAllows = append(inactiveAllows, w)
-		}
-	}
-
-	if len(activeDenies) > 0 {
-		allManual := true
-		for _, w := range activeDenies {
+			hasInactiveAllow = true
 			if !w.manualSync {
-				allManual = false
-			}
-			if w.description != "" {
-				blockingDescriptions = append(blockingDescriptions, w.description)
+				allInactiveAllowsManual = false
 			}
 		}
-		return false, allManual, !allManual, dedupeStrings(blockingDescriptions)
 	}
 
+	if hasActiveDeny {
+		return false, allActiveDeniesManual, !allActiveDeniesManual
+	}
 	if hasActiveAllow {
-		return true, true, false, nil
+		return true, true, false
 	}
+	if hasInactiveAllow {
+		return false, allInactiveAllowsManual, false
+	}
+	return true, true, false
+}
 
-	if len(inactiveAllows) > 0 {
-		allManual := true
-		for _, w := range inactiveAllows {
-			if !w.manualSync {
-				allManual = false
+// collectBlockingDescriptions returns deduplicated operator-authored
+// descriptions from the windows currently blocking syncs at utc.
+func collectBlockingDescriptions(windows []parsedSyncWindow, utc time.Time) []string {
+	var denyDescs, inactiveAllowDescs []string
+	hasActiveDeny := false
+	hasActiveAllow := false
+
+	for i := range windows {
+		w := windows[i]
+		active, _ := w.activeAt(utc)
+		if active {
+			switch w.kind {
+			case "deny":
+				hasActiveDeny = true
+				if w.description != "" {
+					denyDescs = append(denyDescs, w.description)
+				}
+			case "allow":
+				hasActiveAllow = true
 			}
-			if w.description != "" {
-				blockingDescriptions = append(blockingDescriptions, w.description)
-			}
+		} else if w.kind == "allow" && w.description != "" {
+			inactiveAllowDescs = append(inactiveAllowDescs, w.description)
 		}
-		return false, allManual, false, dedupeStrings(blockingDescriptions)
 	}
-
-	return true, true, false, nil
+	if hasActiveDeny {
+		return dedupeStrings(denyDescs)
+	}
+	if hasActiveAllow {
+		return nil
+	}
+	return dedupeStrings(inactiveAllowDescs)
 }
 
 type windowTransition struct {
-	at         time.Time
-	nextAuto   bool
-	nextManual bool
-	recheckAt  time.Time
+	at           time.Time
+	nextAuto     bool
+	nextManual   bool
+	nextAutoOpen time.Time
+	recheckAt    time.Time
 }
 
 const maxWindowTransitionSteps = 64
 
 // findNextWindowTransition steps across candidate schedule boundaries to find
-// the next instant when the (autoAllowed, manualAllowed) verdict actually
-// changes. Bounded to maxWindowTransitionSteps so overlapping schedules never
-// loop indefinitely; when exhausted, sets recheckAt so the UI still wakes up to
-// re-evaluate without claiming an unverified reopening time.
+// the next instant when (autoAllowed, manualAllowed) actually changes. When
+// auto-sync is blocked and the first change only toggles manualAllowed, it
+// continues within the same bounded step budget to also locate NextAutoOpen.
 func findNextWindowTransition(windows []parsedSyncWindow, nowUTC time.Time, autoNow, manualNow bool) windowTransition {
 	cursor := nowUTC
+	var first windowTransition
+	foundFirst := false
+
 	for range maxWindowTransitionSteps {
 		candidate := earliestBoundaryAfter(windows, cursor)
 		if candidate.IsZero() || !candidate.After(cursor) {
-			return windowTransition{}
+			return first
 		}
 		// Evaluate at the exact half-open [start, end) boundary so sub-second
 		// windows are never skipped and DST transitions re-evaluate cleanly.
-		nextAuto, nextManual, _, _ := evaluateWindowsAt(windows, candidate)
-		if nextAuto != autoNow || nextManual != manualNow {
-			return windowTransition{
+		nextAuto, nextManual, _ := evaluateWindowVerdictAt(windows, candidate)
+		if !foundFirst && (nextAuto != autoNow || nextManual != manualNow) {
+			first = windowTransition{
 				at:         candidate,
 				nextAuto:   nextAuto,
 				nextManual: nextManual,
 			}
+			if nextAuto {
+				first.nextAutoOpen = candidate
+				return first
+			}
+			if autoNow {
+				return first
+			}
+			foundFirst = true
+		} else if foundFirst && !autoNow && nextAuto {
+			first.nextAutoOpen = candidate
+			return first
 		}
 		cursor = candidate
+	}
+	if foundFirst {
+		return first
 	}
 	return windowTransition{recheckAt: cursor}
 }
@@ -620,7 +697,8 @@ func earliestBoundaryAfter(windows []parsedSyncWindow, cursor time.Time) time.Ti
 			best = t
 		}
 	}
-	for _, w := range windows {
+	for i := range windows {
+		w := windows[i]
 		if active, endsAt := w.activeAt(cursor); active {
 			consider(endsAt)
 		}
