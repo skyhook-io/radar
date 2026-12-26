@@ -2000,7 +2000,7 @@ export function normalizeSveltosProfile(resource: any, rollup?: SveltosProfileRo
     : matched === '-' ? 'None reported' : `${matched} cluster${matched === '1' ? '' : 's'}`
   const result = rollup?.worst
   const header = rollup ? profileDelivery(resource, rollup.state, result) : 'Unknown'
-  const text = header === 'Active' ? result || (matched === '0' ? 'No matches' : 'Not reported') : header
+  const text = header === 'Active' ? result || 'No matches' : header
   const severity = sveltosLevel(result ?? '')
   const outcome = result && (severity === 'unhealthy' || (text === 'Dry run' && severity === 'degraded')) ? result : text
   const suspended = text === 'Paused' || text === 'Suspended'

@@ -1,6 +1,5 @@
 import { isGitOpsCountGroup } from '@skyhook-io/k8s-ui/components/gitops/gitops-count-group'
 import { SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
-import { SVELTOS_CLUSTER_GROUP } from '@skyhook-io/k8s-ui/components/gitops/sveltos-display'
 
 const FLUX_SOURCES = 'source.toolkit.fluxcd.io'
 
@@ -9,7 +8,7 @@ const ROW_KINDS: Record<string, string> = {
   ClusterProfile: SVELTOS_CONFIG_GROUP,
   Profile: SVELTOS_CONFIG_GROUP,
   ClusterSummary: SVELTOS_CONFIG_GROUP,
-  SveltosCluster: SVELTOS_CLUSTER_GROUP,
+  SveltosCluster: 'lib.projectsveltos.io',
   Application: 'argoproj.io',
   ApplicationSet: 'argoproj.io',
   Kustomization: 'kustomize.toolkit.fluxcd.io',

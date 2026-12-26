@@ -56,7 +56,7 @@ describe('Sveltos delivery', () => {
   it('distinguishes absent results, empty matches and an unevaluated pause', () => {
     expect(normalizeSveltosProfile(profile).sync).toBe('Unknown')
     const empty = { state: 'Active', worst: '', counts: {} }
-    expect(normalizeSveltosProfile({ ...profile, status: { matchingClusters: [] } }, empty).sync).toBe('No matches')
+    expect(normalizeSveltosProfile({ ...profile, status: { updatedClusters: { hash: 'x' } } }, empty).sync).toBe('No matches')
     const paused = normalizeSveltosProfile({ ...profile, status: { reconciliationSuspended: true } }, { ...empty, state: 'Suspended' })
     const omitted = normalizeSveltosProfile({ ...profile, status: undefined }, { ...empty, state: 'Not reported' })
     expect(omitted.delivery?.text).toBe('Not reported')
