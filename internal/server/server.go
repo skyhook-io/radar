@@ -3454,12 +3454,13 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			read.RelatedFindings = issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
 			read.HPADiagnosis = hpaDiagnosisFor(r.Context(), cache, resource)
 		}
+		out := s.resourceReadResponseFor(r, read)
 		if readCache(conn) != cache {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 			return
 		}
 
-		s.writeJSON(w, s.resourceReadResponseFor(r, read))
+		s.writeJSON(w, out)
 		return
 	}
 
@@ -3708,11 +3709,12 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		response.Resource = withoutSecretValues(secret)
 	}
 
+	out := s.resourceReadResponseFor(r, response)
 	if readCache(conn) != cache {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
-	s.writeJSON(w, s.resourceReadResponseFor(r, response))
+	s.writeJSON(w, out)
 }
 
 // servedSecret returns a cached Secret as it may be served: without values

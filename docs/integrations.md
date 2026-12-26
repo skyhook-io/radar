@@ -1112,11 +1112,19 @@ in Resources. Profiles and summaries can include inline Helm values.
   push or pull mode, pause state and the kubeconfig Secret reference.
 - **Set and ClusterSet** show the selector and the members Sveltos selected.
 
-The profile and summary tables use the last values on each row. For profiles,
-summaries and cluster registrations, the individual resource response adds
-optional `sveltos` facts computed from that object alone. References and release
-holders reflect what Sveltos recorded. Opening a link reads the target with
-the viewer's own permissions. Sets use their own spec and status directly.
+A profile's **Matching clusters** and a SveltosCluster's **Profiles on this
+cluster** show each delivery result, problems first. They are joined from the
+ClusterSummaries the viewer can read. Results for former matches are listed
+separately. **Delivered earlier** marks a past success Radar can't confirm for
+the current profile: the profile is paused, suspended or unreadable, the
+SveltosCluster is paused, down or not ready, or a rollout is under way and
+Sveltos hasn't listed the cluster in `status.updatedClusters`. Radar doesn't
+check the readiness of Cluster API clusters. **Dry run failed** means the
+preview failed; nothing was deployed.
+
+References and release holders reflect what Sveltos recorded. Opening a link
+reads the target with the viewer's own permissions. Sets use their own spec
+and status directly.
 
 ### Dry runs
 
@@ -1184,7 +1192,7 @@ being removed, Radar ignores release errors and conflicts from the previous atte
 check can mark a reachable cluster down. An unreachable cluster can cause delivery failures
 on each profile targeting it.
 
-Open ClusterSummary and SveltosCluster overviews refresh every 30 seconds to pick up
+Open profile, ClusterSummary and SveltosCluster overviews refresh every 30 seconds to pick up
 message changes between state transitions. Retries without a diff send no change frame.
 
 Search, MCP and AI context omit inline chart values, Kustomize values, patch bodies

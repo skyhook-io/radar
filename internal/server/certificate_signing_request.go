@@ -10,7 +10,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
-// A single-resource read can carry facts derived from the same authorized object.
+// A single-resource read can carry facts derived from authorized objects.
 type resourceReadResponse struct {
 	topology.ResourceWithRelationships
 	Sveltos                   *sveltos.ResourceFacts `json:"sveltos,omitempty"`

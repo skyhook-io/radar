@@ -22,6 +22,14 @@ export function isSveltosResource(kind: string, data: any, facts?: SveltosResour
   }
 }
 
+export function sveltosLevel(text: string) {
+  if (['Failed', 'In conflict', 'Down', 'Not ready'].includes(text)) return 'unhealthy'
+  if (['Would conflict', 'Dry run failed', 'Blocked', 'Suspended'].includes(text)) return 'degraded'
+  if (['Not reported', 'No access', 'Unavailable'].includes(text)) return 'unknown'
+  if (['Connected', 'Delivered'].includes(text)) return 'healthy'
+  return 'neutral'
+}
+
 export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
   const selected = data.status?.selectedClusterRefs
   const max = data.spec?.maxReplicas
@@ -33,13 +41,10 @@ export function getSveltosStatus(data: any, facts?: SveltosResourceFacts) {
   }
   if (data.kind === 'ClusterSet' || data.kind === 'Set') {
     if (Array.isArray(selected)) text = `${selected.length}${max == null ? '' : '/' + max} selected`
-  } else if (text === 'Active' && data.spec?.syncMode === 'DryRun') {
-    text = 'Dry run'
+  } else if (text === 'Active') {
+    const problem = facts?.results?.rows.find(row => !row.outsideMatch && ['unhealthy', 'degraded'].includes(sveltosLevel(row.state)))
+    text = data.spec?.syncMode === 'DryRun' ? 'Dry run' : problem?.state ?? text
   }
-  let level = 'neutral'
-  if (['Failed', 'In conflict', 'Down', 'Not ready'].includes(text)) level = 'unhealthy'
-  if (['Would conflict', 'Blocked', 'Suspended'].includes(text)) level = 'degraded'
-  if (text === 'Not reported') level = 'unknown'
-  if (['Connected', 'Delivered'].includes(text)) level = 'healthy'
+  const level = sveltosLevel(text)
   return { text, level, color: HEALTH_BADGE_COLORS[level] }
 }

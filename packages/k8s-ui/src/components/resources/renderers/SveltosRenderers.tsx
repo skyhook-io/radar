@@ -1,8 +1,12 @@
+import { useState } from 'react'
+import { Badge } from '../../ui/Badge'
+import { Disclosure } from '../../ui/Disclosure'
 import { Layers, Server, Settings2 } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
-import type { SveltosResourceFacts } from '../../../types/sveltos'
+import type { SveltosResourceFacts, SveltosResult } from '../../../types/sveltos'
 import { SveltosTargetDiagnostics } from '../../gitops/SveltosTargetDiagnostics'
-import { SVELTOS_CLUSTER_GROUP } from '../../gitops/sveltos-display'
+import { HEALTH_BADGE_COLORS } from '../../../utils/badge-colors'
+import { SVELTOS_CLUSTER_GROUP, sveltosLevel } from '../../gitops/sveltos-display'
 import { LabelSelectorDisplay, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 import { TimeValue } from '../../ui/ScheduleValue'
 import { dryRun, SVELTOS_CONFIG_GROUP, summaryOwner, syncModeLabel } from '../resource-utils-sveltos'
@@ -46,19 +50,22 @@ export function SveltosRenderer({ data, facts, onNavigate }: SveltosProps & { fa
   }
   if (!facts) return null
   if (data.kind === 'SveltosCluster') {
-    return <Section title="Cluster registration" icon={Server}>
-      <PropertyList>
-        {status.ready != null && <Property label="Ready" value={status.ready ? 'Yes' : 'No'} />}
-        {status.connectionStatus && <Property label="Controller status" value={status.connectionStatus} />}
-        {status.failureMessage && <Property label="Last failure" value={status.failureMessage} />}
-        <Property label="Kubernetes version" value={status.version || 'Not reported'} />
-        <Property label="Mode" value={spec.pullMode ? 'Pull' : 'Push'} />
-        <Property label="Paused" value={spec.paused ? 'Yes' : 'No'} />
-        {spec.workloadIdentity && <Property label="Authentication" value="Workload identity" />}
-        {facts.kubeconfigSecret && <Property label="Kubeconfig Secret" value={<ResourceLink kind="Secret" namespace={metadata.namespace} name={facts.kubeconfigSecret} onNavigate={onNavigate} />} />}
-        {spec.pullMode && <Property label="Last agent report" value={<TimeValue timestamp={status.agentLastReportTime} fallback="Not reported" />} />}
-      </PropertyList>
-    </Section>
+    return <>
+      <Section title="Cluster registration" icon={Server}>
+        <PropertyList>
+          {status.ready != null && <Property label="Ready" value={status.ready ? 'Yes' : 'No'} />}
+          {status.connectionStatus && <Property label="Controller status" value={status.connectionStatus} />}
+          {status.failureMessage && <Property label="Last failure" value={status.failureMessage} />}
+          <Property label="Kubernetes version" value={status.version || 'Not reported'} />
+          <Property label="Mode" value={spec.pullMode ? 'Pull' : 'Push'} />
+          <Property label="Paused" value={spec.paused ? 'Yes' : 'No'} />
+          {spec.workloadIdentity && <Property label="Authentication" value="Workload identity" />}
+          {facts.kubeconfigSecret && <Property label="Kubeconfig Secret" value={<ResourceLink kind="Secret" namespace={metadata.namespace} name={facts.kubeconfigSecret} onNavigate={onNavigate} />} />}
+          {spec.pullMode && <Property label="Last agent report" value={<TimeValue timestamp={status.agentLastReportTime} fallback="Not reported" />} />}
+        </PropertyList>
+      </Section>
+      {facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} results={facts.results} onNavigate={onNavigate} />}
+    </>
   }
   const setKind = data.kind === 'Profile' ? 'Set' : 'ClusterSet'
   const sources: [string, Record<string, string>[]][] = [
@@ -88,8 +95,67 @@ export function SveltosRenderer({ data, facts, onNavigate }: SveltosProps & { fa
         <Property label="Cluster selector" value={<LabelSelectorDisplay selector={spec.clusterSelector} emptyText="No label selector specified" />} />
       </PropertyList>
     </Section>
+    {facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} results={facts.results} onNavigate={onNavigate} />}
     {spec.clusterRefs?.length > 0 && <ClusterList title="Explicit clusters" refs={spec.clusterRefs} namespace={metadata.namespace} onNavigate={onNavigate} />}
-    <ClusterList title="Matching clusters" refs={status.matchingClusters} profile={spec.syncMode === 'DryRun' ? data : undefined} namespace={metadata.namespace} onNavigate={onNavigate}
-      missing={status.reconciliationSuspended || facts.state === 'Pause requested' ? 'Not evaluated while paused or suspended' : 'Sveltos may have found no matches or may still need to evaluate the profile.'} />
+    {!facts.results && <ClusterList title="Matching clusters" refs={status.matchingClusters} profile={spec.syncMode === 'DryRun' ? data : undefined} namespace={metadata.namespace} onNavigate={onNavigate}
+      missing={status.reconciliationSuspended || facts.state === 'Pause requested' ? 'Not evaluated while paused or suspended' : 'Sveltos may have found no matches or may still need to evaluate the profile.'} />}
+  </>
+}
+
+function Results({ data, state, results, onNavigate }: SveltosProps & { state: string; results: NonNullable<SveltosResourceFacts['results']> }) {
+  const reverse = data.kind === 'SveltosCluster'
+  const rows = results.rows.filter(row => !row.outsideMatch)
+  const others = results.rows.filter(row => row.outsideMatch)
+  const counts = new Map<string, number>()
+  for (const { state } of rows) counts.set(state, (counts.get(state) ?? 0) + 1)
+  const summary = Array.from(counts, ([state, n]) => `${n} ${state === 'No access' ? 'inaccessible' : state.toLowerCase()}`).join(' · ')
+  const paused = data.status?.reconciliationSuspended || ['Pause requested', 'Paused', 'Suspended'].includes(state)
+  const clusterIssue = data.spec?.paused ? 'The cluster is paused.' : state === 'Not reported' ? 'Radar couldn’t confirm cluster readiness.'
+    : ['Down', 'Not ready'].includes(state) ? `The cluster is ${state.toLowerCase()}.` : ''
+  const empty = others.length ? 'No current matches' : reverse ? 'No recorded results' : data.status?.matchingClusters != null ? 'None'
+    : paused ? 'Not evaluated while paused or suspended' : 'Sveltos hasn’t reported which clusters match.'
+  return <>
+    <Section title={reverse ? 'Profiles on this cluster' : 'Matching clusters'} icon={Server}>
+      {results.unavailable ? <p className="text-sm">Radar couldn’t load delivery results for this cluster.</p>
+        : !rows.length ? <p className="text-sm">{empty}</p>
+        : <>
+          <p className="mb-2 text-sm font-medium">{summary}</p>
+          {reverse && clusterIssue && <p className="mb-2 text-sm text-warning-text">{clusterIssue} Results reflect the last report.</p>}
+          {!reverse && data.spec?.syncMode === 'OneTime' && <p className="mb-2 text-sm">Later edits don’t reach clusters that already received this profile.</p>}
+          <ResultRows data={data} rows={rows} onNavigate={onNavigate} />
+        </>}
+    </Section>
+    {others.length > 0 && <Section title={reverse ? 'Profiles that no longer match this cluster' : 'Clusters that no longer match'} icon={Layers}>
+      <ResultRows data={data} rows={others} onNavigate={onNavigate} />
+    </Section>}
+  </>
+}
+
+function ResultRows({ data, rows, onNavigate }: SveltosProps & { rows: SveltosResult[] }) {
+  const [open, setOpen] = useState(false)
+  const limit = 10
+  const render = (row: SveltosResult) => {
+    const { target, summary, state } = row
+    const { namespace, kind, name } = target
+    const reverse = data.kind === 'SveltosCluster'
+    const ns = reverse ? data.metadata.namespace : namespace
+    return <div key={summary ? ns + '/' + summary : [namespace, kind, name].join('/')} className="space-y-1 py-2 text-sm [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge colorClass={HEALTH_BADGE_COLORS[sveltosLevel(state)]}>{state}</Badge>
+        <Badge kind={kind}>{kind}</Badge>
+        <ResourceLink className="min-w-0 text-left" {...target} label={[namespace, name].filter(Boolean).join('/')} onNavigate={onNavigate} />
+        {!reverse && data.spec?.syncMode === 'DryRun' && !row.outsideMatch && <>· <ReportLink owner={{ kind: data.kind, name: data.metadata.name }}
+          type={kind === 'Cluster' ? 'Capi' : 'Sveltos'} namespace={namespace} cluster={name} onNavigate={onNavigate} /></>}
+        {summary && <>· <ResourceLink kind="ClusterSummary" group={SVELTOS_CONFIG_GROUP} namespace={ns} name={summary} label="ClusterSummary" title={summary} onNavigate={onNavigate} /></>}
+      </div>
+      {row.reason && <p className="text-theme-text-secondary">{row.reason}</p>}
+    </div>
+  }
+  return <>
+    <div className="table-divide-subtle">{rows.slice(0, limit).map(render)}</div>
+    {rows.length > limit && <Disclosure open={open} onOpenChange={setOpen} mountLazily summary={open ? 'Show fewer' : `Show ${rows.length - limit} more`}
+      summaryClassName="border-t-subtle py-2 text-sm text-theme-text-secondary hover:text-theme-text-primary">
+      <div className="table-divide-subtle">{rows.slice(limit).map(render)}</div>
+    </Disclosure>}
   </>
 }
