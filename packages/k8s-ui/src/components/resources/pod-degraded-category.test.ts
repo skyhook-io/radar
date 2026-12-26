@@ -16,8 +16,15 @@ const probed = (notReadyFor: number) => ({
   status: { ...running({ ready: false }).status, conditions: [{ type: 'Ready', status: 'False', lastTransitionTime: ago(notReadyFor) }] },
 })
 
+const startupProbed = (started: boolean) => ({
+  ...running({ ready: false, started }),
+  spec: { nodeName: 'n1', containers: [{ name: 'app', startupProbe: { exec: { command: ['cat', '/tmp/ready'] } }, readinessProbe: { exec: { command: ['cat', '/tmp/ready'] } } }] },
+  status: { ...running({ ready: false, started }).status, conditions: [{ type: 'Ready', status: 'False', lastTransitionTime: ago(10) }] },
+})
+
 const degraded = {
   'running, its readiness probe failing for six minutes': probed(6),
+  'running, its readiness probe failing after its startup probe passed': startupProbed(true),
   'pending past the startup grace with no container problem yet': { metadata: { name: 'p', creationTimestamp: ago(7) }, spec: { nodeName: 'n1' }, status: { phase: 'Pending' } },
   'unschedulable past the grace': { metadata: { name: 'p', creationTimestamp: ago(7) }, spec: {}, status: { phase: 'Pending', conditions: [{ type: 'PodScheduled', status: 'False', reason: 'Unschedulable' }] } },
   'on a lost node (phase Unknown)': { metadata: { name: 'p', creationTimestamp: ago(60) }, spec: { nodeName: 'n1' }, status: { phase: 'Unknown' } },
@@ -29,6 +36,7 @@ const notDegraded = {
   healthy: running({}),
   'running, its readiness probe failing for one minute (still rolling out)': probed(1),
   'running, a container not ready with no readiness probe': running({ ready: false }),
+  'running, its startup probe not passed yet, so the readiness probe has not run': startupProbed(false),
   'crash looping (counted as failing)': running({ ready: false, restartCount: 9, state: { waiting: { reason: 'CrashLoopBackOff' } } }),
   'failed (counted as failing)': { metadata: { name: 'p', creationTimestamp: ago(60) }, spec: {}, status: { phase: 'Failed' } },
   'pending within the grace': { metadata: { name: 'p', creationTimestamp: ago(1) }, spec: { nodeName: 'n1' }, status: { phase: 'Pending' } },
