@@ -2,7 +2,32 @@ package tree
 
 import (
 	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+func TestParseArgoManagedResourcesSyncWaveTypes(t *testing.T) {
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"status": map[string]any{
+			"resources": []any{
+				map[string]any{"group": "apps", "kind": "Deployment", "namespace": "app", "name": "from-int64", "syncWave": int64(2)},
+				map[string]any{"group": "apps", "kind": "Deployment", "namespace": "app", "name": "from-float64", "syncWave": float64(-1)},
+				map[string]any{"group": "apps", "kind": "Deployment", "namespace": "app", "name": "from-string", "syncWave": "3"},
+				map[string]any{"group": "apps", "kind": "Deployment", "namespace": "app", "name": "omitted"},
+			},
+		},
+	}}
+	got := parseArgoManagedResources(app)
+	want := []string{"2", "-1", "3", ""}
+	if len(got) != len(want) {
+		t.Fatalf("len = %d, want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		if got[i].Data["syncWave"] != w {
+			t.Errorf("row %d (%s): syncWave = %q, want %q", i, got[i].Ref.Name, got[i].Data["syncWave"], w)
+		}
+	}
+}
 
 func TestParseFluxInventoryID(t *testing.T) {
 	cases := []struct {

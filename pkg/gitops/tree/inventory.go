@@ -1,6 +1,8 @@
 package tree
 
 import (
+	"math"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -47,7 +49,7 @@ func parseArgoManagedResources(root *unstructured.Unstructured) []managedResourc
 			Health: normalizeHealth(health),
 			Data: map[string]any{
 				"hook":      gitops.StringValue(m["hook"]),
-				"syncWave":  gitops.StringValue(m["syncWave"]),
+				"syncWave":  formatSyncWave(m["syncWave"]),
 				"syncPhase": gitops.StringValue(m["syncPhase"]),
 			},
 		}
@@ -57,6 +59,27 @@ func parseArgoManagedResources(root *unstructured.Unstructured) []managedResourc
 		out = append(out, res)
 	}
 	return out
+}
+
+// formatSyncWave extracts Argo CD's status.resources[].syncWave, which is an
+// int64 in the CRD (decoded as int64 by client-go or float64 by encoding/json)
+// and occasionally written as a string in synthetic inputs.
+func formatSyncWave(v any) string {
+	switch val := v.(type) {
+	case int64:
+		return strconv.FormatInt(val, 10)
+	case int:
+		return strconv.Itoa(val)
+	case float64:
+		if math.Trunc(val) == val {
+			return strconv.FormatInt(int64(val), 10)
+		}
+		return ""
+	case string:
+		return strings.TrimSpace(val)
+	default:
+		return ""
+	}
 }
 
 // argoHealthMode reads where the Application keeps per-resource health.

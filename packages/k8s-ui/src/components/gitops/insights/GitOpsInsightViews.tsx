@@ -691,7 +691,7 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
   const detailsDisclosure = useDisclosure(detailsOpen)
   if (issues.length === 0) return null
   const headline = issues[0]!
-  const wrapHeadline = headline.reason === 'RolledBack' || headline.reason === 'RollbackRevisionMismatch' || headline.reason === 'SyncWindowBlocked' || headline.reason === 'AutoSyncBlockedEmpty'
+  const wrapHeadline = headline.reason === 'RolledBack' || headline.reason === 'RollbackRevisionMismatch' || headline.reason === 'SyncWindowBlocked' || headline.reason === 'SyncWaveBlocked' || headline.reason === 'AutoSyncBlockedEmpty'
   const remaining = issues.length - 1
   const tone = severityTone(headline.severity)
   const headlineRef = headline.refs?.[0]
@@ -972,7 +972,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   // each change row and order the list by the plan's apply sequence.
   const planByRef = new Map<string, GitOpsPlanItem>()
   for (const item of plan) {
-    const key = refKey(item.ref)
+    const key = planRefKey(item.ref)
     if (!planByRef.has(key)) planByRef.set(key, item)
   }
   // Apply-order baseline: the list in the sequence the controller reconciles.
@@ -981,9 +981,9 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   // status-only entries). Extras-from-tree land after all declared rows.
   // The column-sort/search/facet controls derive off this ordered baseline.
   const applyOrdered = [...changes, ...extraFromTree].sort((a, b) => {
-    const ap = planByRef.get(refKey(a.ref))?.order
-    const bp = planByRef.get(refKey(b.ref))?.order
-    if (ap == null && bp == null) return refKey(a.ref).localeCompare(refKey(b.ref))
+    const ap = planByRef.get(planRefKey(a.ref))?.order
+    const bp = planByRef.get(planRefKey(b.ref))?.order
+    if (ap == null && bp == null) return planRefKey(a.ref).localeCompare(planRefKey(b.ref))
     if (ap == null) return 1
     if (bp == null) return -1
     return ap - bp
@@ -995,9 +995,9 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   const filtersActive = search.trim() !== '' || statusFilters.size > 0
   // Wave grouping only reads correctly in apply order (ascending). Any column
   // sort or a descending flip breaks the sequence, so drop the headers and
-  // render a flat list. Also skip them for single-wave / no-wave apps — an
-  // "always wave 0" label is noise.
-  const groupByWave = sort.key === 'order' && sort.dir === 'asc' && plan.some((i) => i.waveSet)
+  // render a flat list. Show headers whenever explicit waves OR wave-gating
+  // blockers are present (e.g. an unwaved app gated by a failed PreSync hook).
+  const groupByWave = sort.key === 'order' && sort.dir === 'asc' && plan.some((i) => i.waveSet || (i.blockedBy?.length ?? 0) > 0)
   // Source URL for Missing rows. We can't show their live state (resource
   // doesn't exist), but we CAN point at where they're declared in Git —
   // which is the most useful thing to do when there's no drawer to open.
@@ -1241,16 +1241,19 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
             </div>
             <div className="divide-y divide-theme-border">
               {displayChanges.map((change, idx) => {
-                const planItem = planByRef.get(refKey(change.ref))
+                const planItem = planByRef.get(planRefKey(change.ref))
                 const hook = planItem?.hook
-                const wave = planItem?.wave
                 const waveSet = !!planItem?.waveSet
+                // Go serializes PlanItem.Wave with omitempty, so explicit wave 0
+                // arrives as { waveSet: true } without wave on older Radars.
+                const wave = waveSet ? (planItem?.wave ?? 0) : undefined
+                const blockedBy = planItem?.blockedBy
                 const rowKey = refKey(change.ref)
                 const focused = focusKey === rowKey
                 const explanation = change.missing
                   ? missingResourceMessage(change.sync, { hazard: syncHazard, rolledBack })
                   : !change.syncError && !change.message
-                    ? explainChangeStatus(change.sync, change.health, insight.summary, { hazard: syncHazard, rolledBack })
+                    ? explainChangeStatus(change.sync, change.health, insight.summary, { hazard: syncHazard, rolledBack, blockedBy })
                     : ''
                 const hasInlineDetail = !!(
                   (change.drift && change.drift.entries.length > 0) ||
@@ -1266,21 +1269,31 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                 const showArgoDiffPrompt = canPromptArgoDiff && changeSync(change) === 'OutOfSync'
                 // Render a wave separator above this row when the wave value
                 // changed from the previous one. waveSet=false rows under a
-                // waved plan get a "Default wave" header — matches how Argo's
-                // UI separates explicitly-waved from default. Only in apply
+                // waved or gated plan get a "Wave 0 (default)" header so the
+                // wording matches "Wave 0" in SyncWaveBlocked. Only in apply
                 // order (groupByWave); a column sort renders a flat list.
-                const prevPlan = idx > 0 ? planByRef.get(refKey(displayChanges[idx - 1]!.ref)) : undefined
-                const showWaveHeader = groupByWave && (idx === 0 || prevPlan?.wave !== wave || prevPlan?.waveSet !== waveSet)
+                const prevPlan = idx > 0 ? planByRef.get(planRefKey(displayChanges[idx - 1]!.ref)) : undefined
+                const prevWaveSet = !!prevPlan?.waveSet
+                const prevWave = prevWaveSet ? (prevPlan?.wave ?? 0) : undefined
+                const showWaveHeader = groupByWave && (idx === 0 || prevWave !== wave || prevWaveSet !== waveSet)
+                const waveBlockerLabel = showWaveHeader ? formatWaveBlockersForHeader(displayChanges, idx, planByRef, wave, waveSet) : ''
                 return (
                   <Fragment key={`${change.ref.group}/${change.ref.kind}/${change.ref.namespace}/${change.ref.name}`}>
                     {showWaveHeader && (
-                      <div className="bg-theme-base/50 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">
-                        {waveSet ? `Wave ${wave}` : 'Default wave'}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 bg-theme-base/50 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">
+                        <span>{waveSet ? `Wave ${wave}` : 'Wave 0 (default)'}</span>
+                        {waveBlockerLabel && (
+                          <span className="font-normal normal-case tracking-normal text-warning-text">
+                            · Blocked by {waveBlockerLabel}
+                          </span>
+                        )}
                       </div>
                     )}
                     <ChangeRow
                       change={change}
                       hook={hook}
+                      blockedBy={blockedBy}
+                      showRowWaveBlocker={!groupByWave}
                       explanation={explanation}
                       syncUnavailable={syncUnavailable}
                       focused={focused}
@@ -1413,20 +1426,58 @@ function refKey(ref: { kind: string; namespace?: string; name: string }): string
   return `${ref.kind}/${ref.namespace || ''}/${ref.name}`
 }
 
+function planRefKey(ref: { group?: string; kind: string; namespace?: string; name: string }): string {
+  return `${ref.group || ''}/${ref.kind}/${ref.namespace || ''}/${ref.name}`
+}
+
+function formatWaveBlockersForHeader(
+  changes: GitOpsChange[],
+  startIdx: number,
+  planByRef: Map<string, GitOpsPlanItem>,
+  wave: number | undefined,
+  waveSet: boolean,
+): string {
+  const seen = new Set<string>()
+  const names: string[] = []
+  for (let i = startIdx; i < changes.length; i++) {
+    const p = planByRef.get(planRefKey(changes[i]!.ref))
+    const pWaveSet = !!p?.waveSet
+    const pWave = pWaveSet ? (p?.wave ?? 0) : undefined
+    if (pWave !== wave || pWaveSet !== waveSet) break
+    for (const ref of p?.blockedBy ?? []) {
+      const k = planRefKey(ref)
+      if (seen.has(k)) continue
+      seen.add(k)
+      names.push(`${ref.kind}/${ref.name}`)
+    }
+  }
+  if (names.length === 0) return ''
+  if (names.length <= 2) return names.join(', ')
+  return `${names[0]}, ${names[1]} & more`
+}
+
+function formatBlockedByNames(refs: GitOpsInsightRef[]): string {
+  const names = refs.map((r) => `${r.kind}/${r.name}`)
+  if (names.length <= 2) return names.join(', ')
+  return `${names[0]}, ${names[1]} & more`
+}
+
 // explainChangeStatus turns a (sync, health) tuple into a one-sentence
 // explanation that's contextual to the parent app's posture (auto-sync,
-// in-flight operation). Returned only for cases where neither a sync error
-// nor a health message is available — otherwise those carry the truth and
-// this would just add noise. Empty string falls through to no row content.
-//
+// wave gating, in-flight operation). Returned only for cases where neither
+// a sync error nor a health message is available — otherwise those carry
+// the truth and this would just add noise.
 function explainChangeStatus(
   sync: string | undefined,
   health: string | undefined,
   summary: GitOpsInsight['summary'],
-  context?: { hazard?: string; rolledBack?: boolean },
+  context?: { hazard?: string; rolledBack?: boolean; blockedBy?: GitOpsInsightRef[] },
 ): string {
   if (context?.hazard && (sync === 'OutOfSync' || health === 'Missing')) {
     return 'See the sync warning above before syncing this Application.'
+  }
+  if (context?.blockedBy && context.blockedBy.length > 0 && (sync === 'OutOfSync' || health === 'Missing')) {
+    return `Did not run — waiting on earlier wave (${formatBlockedByNames(context.blockedBy)}) to succeed.`
   }
   if (context?.rolledBack && health === 'Missing') return missingResourceMessage(sync, context)
   const isAuto = (summary.autoSyncMode ?? '').toLowerCase().startsWith('auto')
@@ -1466,6 +1517,8 @@ function explainChangeStatus(
 function ChangeRow({
   change,
   hook,
+  blockedBy,
+  showRowWaveBlocker,
   explanation,
   syncUnavailable,
   focused,
@@ -1486,6 +1539,10 @@ function ChangeRow({
   // Falls back to change.hookPhase (the executed phase) for visibility on
   // resources that already ran their hook.
   hook: string | undefined
+  blockedBy?: GitOpsInsightRef[]
+  // True when wave headers are hidden (column sort or descending order) so a
+  // gated row still carries a visible indicator.
+  showRowWaveBlocker?: boolean
   explanation: string
   // True when the parent app can't compare against Git at all (ComparisonError):
   // this row's Unknown sync is derivative, so render it muted instead of loud.
@@ -1586,6 +1643,13 @@ function ChangeRow({
               <Tooltip content={`Sync hook: ${hookLabel}`} delay={200} wrapperClassName="shrink-0">
                 <span className="rounded border border-violet-400/40 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-violet-700 dark:text-violet-400">
                   {hookLabel}
+                </span>
+              </Tooltip>
+            )}
+            {showRowWaveBlocker && blockedBy && blockedBy.length > 0 && (
+              <Tooltip content={`Waiting on earlier wave: ${formatBlockedByNames(blockedBy)}`} delay={200} wrapperClassName="shrink-0">
+                <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                  Waiting on wave
                 </span>
               </Tooltip>
             )}

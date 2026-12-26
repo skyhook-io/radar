@@ -24,6 +24,7 @@ function makeInsight(overrides: {
   summary?: Partial<GitOpsInsight['summary']>
   capabilities?: Partial<NonNullable<GitOpsInsight['capabilities']>>
   changes?: GitOpsChange[]
+  plan?: GitOpsInsight['plan']
 } = {}): GitOpsInsight {
   return {
     summary: {
@@ -50,6 +51,7 @@ function makeInsight(overrides: {
       ...overrides.capabilities,
     },
     changes: overrides.changes ?? [makeChange()],
+    plan: overrides.plan,
   }
 }
 
@@ -309,5 +311,56 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     await act(async () => { toggle.click() })
     expect(onOpenResource).toHaveBeenCalledTimes(1)
     expect(getPanel(toggle)).toBeNull()
+  })
+
+  it('annotates wave headers with gating blockers and per-row waiting explanations', async () => {
+    const dbRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'db' }
+    const apiRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          summary: { operationPhase: 'Failed' },
+          changes: [
+            makeChange({ ref: dbRef, sync: 'OutOfSync' }),
+            makeChange({ ref: apiRef, sync: 'OutOfSync' }),
+          ],
+          plan: [
+            // Older Radars serialize Wave with omitempty, so explicit wave 0 omits `wave`.
+            { ref: dbRef, waveSet: true, order: 1 },
+            { ref: apiRef, wave: 1, waveSet: true, order: 2, blockedBy: [dbRef] },
+          ],
+        })}
+      />,
+    )
+    expect(container.textContent).toContain('Wave 0')
+    expect(container.textContent).not.toContain('Wave undefined')
+    expect(container.textContent).toContain('Wave 1')
+    expect(container.textContent).toContain('Blocked by Deployment/db')
+    // Blocked Wave 1 row (api) must say it did not run rather than blaming itself for failing.
+    const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
+    expect(apiRow?.textContent).toContain('Did not run — waiting on earlier wave (Deployment/db) to succeed.')
+    expect(apiRow?.textContent).not.toContain('Sync failed for this resource — see the operation error above')
+
+    // Sorting by Name hides wave headers, so a compact row badge preserves wave-gating context.
+    const sortByName = [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Sort by Resource')!
+    await act(async () => { sortByName.click() })
+    expect(container.textContent).toContain('Waiting on wave')
+  })
+
+  it('shows Wave 0 (default) header for unwaved apps gated by a PreSync hook', async () => {
+    const hookRef = { group: 'batch', kind: 'Job', namespace: 'shop', name: 'migrate' }
+    const apiRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          summary: { operationPhase: 'Failed' },
+          changes: [makeChange({ ref: apiRef, sync: 'OutOfSync' })],
+          plan: [{ ref: apiRef, waveSet: false, order: 1, blockedBy: [hookRef] }],
+        })}
+      />,
+    )
+    expect(container.textContent).toContain('Wave 0 (default)')
+    expect(container.textContent).toContain('Blocked by Job/migrate')
+    expect(container.textContent).toContain('Did not run — waiting on earlier wave (Job/migrate) to succeed.')
   })
 })

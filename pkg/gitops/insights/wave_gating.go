@@ -1,0 +1,603 @@
+package insights
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/pkg/gitops"
+)
+
+type waveBlockerMeta struct {
+	phase         string
+	wave          int
+	waveKnown     bool
+	syncBlockedBy string // non-empty when an active full-deny sync window blocks retrying
+}
+
+type waveGatingResult struct {
+	blockers    []Ref
+	meta        waveBlockerMeta
+	waitingKeys map[string]bool
+}
+
+type declaredWaveResource struct {
+	ref             Ref
+	wave            int
+	syncStatus      string
+	requiresPruning bool
+}
+
+// detectArgoWaveGating checks whether a failed Argo CD sync operation stopped
+// in an earlier (syncPhase, declared syncWave) and recorded no sync results for
+// declared resources in later waves for the same comparison.
+//
+// Operates strictly on Application CR status/spec fields (no live objects or
+// generated children) and requires:
+//   - operationState.phase is Failed or Error (never fires on normal Running waits)
+//   - operation was not a dry run
+//   - operation's syncResult matches the current comparison (ArgoAppliedCurrentComparison)
+//   - syncResult.resources is non-empty
+func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
+	if root == nil || gitops.ToolOf(root) != gitops.ToolArgoCD || root.GetKind() != "Application" {
+		return nil
+	}
+	phase, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "phase")
+	if phase != "Failed" && phase != "Error" {
+		return nil
+	}
+	if dryRun, _, _ := unstructured.NestedBool(root.Object, "status", "operationState", "operation", "sync", "dryRun"); dryRun {
+		return nil
+	}
+	if !gitops.ArgoAppliedCurrentComparison(root) {
+		return nil
+	}
+	syncResultsRaw, _, _ := unstructured.NestedFieldNoCopy(root.Object, "status", "operationState", "syncResult", "resources")
+	syncResults, _ := syncResultsRaw.([]any)
+	if len(syncResults) == 0 {
+		return nil
+	}
+	opMsg, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "message")
+	if isArgoPreflightFailure(opMsg) {
+		return nil
+	}
+
+	declaredField, _, _ := unstructured.NestedFieldNoCopy(root.Object, "status", "resources")
+	declaredRaw, _ := declaredField.([]any)
+	if len(declaredRaw) == 0 {
+		return nil
+	}
+	declaredByKey := make(map[string]declaredWaveResource, len(declaredRaw))
+	// Live hook objects remain in status.resources[] with hook: true and their
+	// syncWave persisted by controller/state.go. Track their waves separately so
+	// failed Sync-phase hooks resolve their wave without ever counting stale
+	// hooks as waiting declared resources.
+	hookWaveByKey := make(map[string]int)
+	for _, item := range declaredRaw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		ref := Ref{
+			Group:     gitops.StringValue(m["group"]),
+			Kind:      gitops.StringValue(m["kind"]),
+			Namespace: gitops.StringValue(m["namespace"]),
+			Name:      gitops.StringValue(m["name"]),
+		}
+		if ref.Kind == "" || ref.Name == "" {
+			continue
+		}
+		wave, _ := parseArgoSyncWave(m["syncWave"])
+		key := healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)
+		if isHook, _ := m["hook"].(bool); isHook {
+			hookWaveByKey[key] = wave
+			continue
+		}
+		reqPrune, _ := m["requiresPruning"].(bool)
+		declaredByKey[key] = declaredWaveResource{
+			ref:             ref,
+			wave:            wave,
+			syncStatus:      gitops.StringValue(m["status"]),
+			requiresPruning: reqPrune,
+		}
+	}
+	if len(declaredByKey) == 0 {
+		return nil
+	}
+
+	selective := argoOperationSelectiveIndex(root)
+	applyOutOfSyncOnly := argoOperationApplyOutOfSyncOnly(root)
+
+	seenPhaseResult := make(map[string]bool, len(syncResults))
+	hasPostSyncResult := false
+	hasSyncPhaseResult := false
+	type failedTask struct {
+		ref       Ref
+		phase     string
+		phaseRank int
+		wave      int
+		waveKnown bool
+	}
+	var failed []failedTask
+	anyNonDryRunFailure := false
+
+	for _, item := range syncResults {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		syncPhase := normalizeArgoSyncPhase(gitops.StringValue(m["syncPhase"]))
+		if syncPhase == "SyncFail" || syncPhase == "PostDelete" {
+			continue
+		}
+		ref := Ref{
+			Group:     gitops.StringValue(m["group"]),
+			Kind:      gitops.StringValue(m["kind"]),
+			Namespace: gitops.StringValue(m["namespace"]),
+			Name:      gitops.StringValue(m["name"]),
+		}
+		if ref.Kind == "" || ref.Name == "" {
+			continue
+		}
+		key := healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)
+		seenPhaseResult[key+"|"+syncPhase] = true
+		switch syncPhase {
+		case "Sync":
+			hasSyncPhaseResult = true
+		case "PostSync":
+			hasPostSyncResult = true
+		}
+
+		status := gitops.StringValue(m["status"])
+		hookPhase := gitops.StringValue(m["hookPhase"])
+		if status != "SyncFailed" && hookPhase != "Failed" && hookPhase != "Error" {
+			continue
+		}
+		if !strings.Contains(strings.ToLower(gitops.StringValue(m["message"])), "(dry run)") {
+			anyNonDryRunFailure = true
+		}
+
+		ft := failedTask{
+			ref:       ref,
+			phase:     syncPhase,
+			phaseRank: phaseRank(syncPhase),
+		}
+		if syncPhase == "Sync" {
+			// Prune tasks run in reversed wave order (or last with PruneLast),
+			// so their declared syncWave does not establish ascending wave order.
+			if decl, found := declaredByKey[key]; found && !decl.requiresPruning {
+				ft.wave = decl.wave
+				ft.waveKnown = true
+			} else if hookWave, found := hookWaveByKey[key]; found {
+				ft.wave = hookWave
+				ft.waveKnown = true
+			}
+		}
+		failed = append(failed, ft)
+	}
+	if len(failed) == 0 || !anyNonDryRunFailure {
+		return nil
+	}
+
+	// Argo's gitops-engine promotes Namespace and CRD dependencies ahead of
+	// dependent resources, overriding their effective phase/wave. If such a
+	// resource failed while lower-declared-wave non-prune resources have no
+	// sync result, its declared wave does not establish effective execution
+	// order — avoid misattributing an effective wave number.
+	for i := range failed {
+		ft := &failed[i]
+		if ft.phaseRank == 1 && ft.waveKnown && isArgoPromotableDependency(ft.ref) {
+			for key, decl := range declaredByKey {
+				if !decl.requiresPruning && decl.wave < ft.wave && !seenPhaseResult[key+"|Sync"] {
+					ft.waveKnown = false
+					break
+				}
+			}
+		}
+	}
+
+	// Pick the earliest blocking (phaseRank, wave) that can actually gate a
+	// later Sync-phase resource: PreSync (rank 0) gates all Sync resources;
+	// Sync (rank 1) with a known wave gates Sync resources at wave > blockerWave.
+	var bestPhaseRank = math.MaxInt
+	var bestWave = math.MaxInt
+	var bestPhase string
+	var bestWaveKnown bool
+	var candidates []failedTask
+	for _, ft := range failed {
+		if ft.phaseRank > 1 {
+			continue
+		}
+		if ft.phaseRank == 1 && !ft.waveKnown {
+			continue
+		}
+		candidates = append(candidates, ft)
+		if ft.phaseRank < bestPhaseRank || (ft.phaseRank == bestPhaseRank && ft.wave < bestWave) {
+			bestPhaseRank = ft.phaseRank
+			bestWave = ft.wave
+			bestPhase = ft.phase
+			bestWaveKnown = ft.waveKnown
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	blockerSeen := map[string]struct{}{}
+	var blockers []Ref
+	for _, ft := range candidates {
+		if ft.phaseRank != bestPhaseRank {
+			continue
+		}
+		if bestPhaseRank == 1 && ft.wave != bestWave {
+			continue
+		}
+		k := healthRefKey(ft.ref.Group, ft.ref.Kind, ft.ref.Namespace, ft.ref.Name)
+		if _, dup := blockerSeen[k]; dup {
+			continue
+		}
+		blockerSeen[k] = struct{}{}
+		blockers = append(blockers, ft.ref)
+	}
+	sort.Slice(blockers, func(i, j int) bool {
+		if blockers[i].Kind != blockers[j].Kind {
+			return blockers[i].Kind < blockers[j].Kind
+		}
+		if blockers[i].Namespace != blockers[j].Namespace {
+			return blockers[i].Namespace < blockers[j].Namespace
+		}
+		return blockers[i].Name < blockers[j].Name
+	})
+
+	// If a strictly later phase or higher non-prune Sync wave already executed
+	// in this operation, the earlier failure did not halt wave progression.
+	if hasPostSyncResult || (bestPhaseRank == 0 && hasSyncPhaseResult) {
+		return nil
+	}
+	if bestPhaseRank == 1 && bestWaveKnown {
+		for key, decl := range declaredByKey {
+			if !decl.requiresPruning && decl.wave > bestWave && seenPhaseResult[key+"|Sync"] {
+				return nil
+			}
+		}
+	}
+
+	waitingKeys := map[string]bool{}
+	for key, decl := range declaredByKey {
+		// Prune tasks run in reversed wave order or after all applies (PruneLast),
+		// so omit them from ascending-wave gating claims.
+		if decl.requiresPruning {
+			continue
+		}
+		// Require an affirmative compared sync status; Argo CD leaves status
+		// empty for resources marked argocd.argoproj.io/hook: Skip (never synced).
+		if decl.syncStatus != "OutOfSync" && decl.syncStatus != "Synced" {
+			continue
+		}
+		if applyOutOfSyncOnly && decl.syncStatus == "Synced" {
+			continue
+		}
+		if selective != nil && !selective.matches(decl.ref) {
+			continue
+		}
+		if seenPhaseResult[key+"|Sync"] {
+			continue
+		}
+		if bestPhaseRank < 1 || (bestPhaseRank == 1 && bestWaveKnown && decl.wave > bestWave) {
+			waitingKeys[key] = true
+		}
+	}
+	if len(waitingKeys) == 0 {
+		return nil
+	}
+
+	return &waveGatingResult{
+		blockers: blockers,
+		meta: waveBlockerMeta{
+			phase:     bestPhase,
+			wave:      bestWave,
+			waveKnown: bestWaveKnown,
+		},
+		waitingKeys: waitingKeys,
+	}
+}
+
+func isArgoPromotableDependency(ref Ref) bool {
+	if ref.Group == "" && ref.Kind == "Namespace" {
+		return true
+	}
+	return ref.Group == "apiextensions.k8s.io" && ref.Kind == "CustomResourceDefinition"
+}
+
+func (g *waveGatingResult) buildIssue(plan []PlanItem, syncHazard, syncBlockedBy string) Issue {
+	meta := g.meta
+	meta.syncBlockedBy = syncBlockedBy
+	return formatWaveBlockedIssue(g.blockers, meta, collectBlockedPlanItems(plan), syncHazard)
+}
+
+func collectBlockedPlanItems(plan []PlanItem) []PlanItem {
+	var out []PlanItem
+	for _, item := range plan {
+		if len(item.BlockedBy) > 0 {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []PlanItem, syncHazard string) Issue {
+	blockerLabel := formatBlockerRefs(blockers)
+	var message, action string
+	if meta.phase == "PreSync" {
+		subject := formatPreSyncWaitingSubject(waiting)
+		message = fmt.Sprintf("%s recorded no sync result after PreSync %s failed.", subject, blockerLabel)
+		action = fmt.Sprintf("Fix PreSync %s, then retry the sync to run the remaining resources.", blockerLabel)
+	} else {
+		waitingSummary := formatWaitingWavesSummary(waiting)
+		message = fmt.Sprintf("%s recorded no sync result after %s in declared wave %d failed.", capitalizeFirst(waitingSummary), blockerLabel, meta.wave)
+		action = fmt.Sprintf("Fix %s in wave %d, then retry the sync to unblock later waves.", blockerLabel, meta.wave)
+	}
+	if meta.syncBlockedBy != "" {
+		action = fmt.Sprintf("Fix %s before retrying; %s", blockerLabel, meta.syncBlockedBy)
+	}
+	if syncHazard != "" {
+		action = syncHazard
+	}
+	return Issue{
+		Severity:    SeverityWarning,
+		Scope:       ScopeOperation,
+		Reason:      ReasonSyncWaveBlocked,
+		Message:     message,
+		Refs:        append([]Ref(nil), blockers...),
+		Action:      action,
+		Hazard:      syncHazard,
+		waveBlocker: &waveBlockerMeta{phase: meta.phase, wave: meta.wave, waveKnown: meta.waveKnown, syncBlockedBy: meta.syncBlockedBy},
+	}
+}
+
+func formatPreSyncWaitingSubject(waiting []PlanItem) string {
+	if len(waiting) == 0 {
+		return "Later Sync resources"
+	}
+	resWord := "resources"
+	if len(waiting) == 1 {
+		resWord = "resource"
+	}
+	anyWaveSet := false
+	minWave := waiting[0].Wave
+	maxWave := waiting[0].Wave
+	for _, w := range waiting {
+		if w.WaveSet {
+			anyWaveSet = true
+		}
+		if w.Wave < minWave {
+			minWave = w.Wave
+		}
+		if w.Wave > maxWave {
+			maxWave = w.Wave
+		}
+	}
+	if !anyWaveSet {
+		return fmt.Sprintf("%d %s", len(waiting), resWord)
+	}
+	if minWave == maxWave {
+		return fmt.Sprintf("%d %s in wave %d", len(waiting), resWord, minWave)
+	}
+	return fmt.Sprintf("%d %s in waves %d–%d", len(waiting), resWord, minWave, maxWave)
+}
+
+func clearPlanBlockedBy(plan []PlanItem) {
+	for i := range plan {
+		plan[i].BlockedBy = nil
+	}
+}
+
+// ReconcileWaveBlockedIssue re-evaluates a SyncWaveBlocked issue after caller
+// RBAC filtering has pruned issue refs and plan items.
+//
+// Invariants:
+//   - Non-SyncWaveBlocked issues are returned unchanged with keep=true.
+//   - Only valid for an in-memory SyncWaveBlocked issue produced by Build
+//     (carries unexported wave metadata). A SyncWaveBlocked issue missing that
+//     metadata (e.g. after JSON round-trip) fails closed: clears BlockedBy on
+//     visiblePlan and returns (Issue{}, false).
+//   - Every blocker ref in issue.Refs must appear in keptRefs (verified by
+//     exact Ref membership, not count alone) and at least one blocked PlanItem
+//     must survive in visiblePlan. When dropped, BlockedBy is cleared across
+//     visiblePlan so no partial wave-blocker annotations survive.
+func ReconcileWaveBlockedIssue(issue Issue, keptRefs []Ref, visiblePlan []PlanItem) (rebuilt Issue, keep bool) {
+	if issue.Reason != ReasonSyncWaveBlocked {
+		return issue, true
+	}
+	if issue.waveBlocker == nil || len(issue.Refs) == 0 {
+		clearPlanBlockedBy(visiblePlan)
+		return Issue{}, false
+	}
+	keptSet := make(map[Ref]struct{}, len(keptRefs))
+	for _, ref := range keptRefs {
+		keptSet[ref] = struct{}{}
+	}
+	verifiedBlockers := make([]Ref, 0, len(issue.Refs))
+	for _, orig := range issue.Refs {
+		if _, ok := keptSet[orig]; !ok {
+			clearPlanBlockedBy(visiblePlan)
+			return Issue{}, false
+		}
+		verifiedBlockers = append(verifiedBlockers, orig)
+	}
+	waiting := collectBlockedPlanItems(visiblePlan)
+	if len(waiting) == 0 {
+		clearPlanBlockedBy(visiblePlan)
+		return Issue{}, false
+	}
+	return formatWaveBlockedIssue(verifiedBlockers, *issue.waveBlocker, waiting, issue.Hazard), true
+}
+
+func formatBlockerRefs(refs []Ref) string {
+	if len(refs) == 0 {
+		return "an earlier resource"
+	}
+	first := refs[0].Kind + " " + refs[0].Name
+	if len(refs) == 1 {
+		return first
+	}
+	if len(refs) == 2 {
+		return first + " and " + refs[1].Kind + " " + refs[1].Name
+	}
+	return fmt.Sprintf("%s and %d other resources", first, len(refs)-1)
+}
+
+func formatWaitingWavesSummary(waiting []PlanItem) string {
+	if len(waiting) == 0 {
+		return "later waves"
+	}
+	minWave := waiting[0].Wave
+	maxWave := waiting[0].Wave
+	for _, w := range waiting[1:] {
+		if w.Wave < minWave {
+			minWave = w.Wave
+		}
+		if w.Wave > maxWave {
+			maxWave = w.Wave
+		}
+	}
+	resWord := "resources"
+	if len(waiting) == 1 {
+		resWord = "resource"
+	}
+	if minWave == maxWave {
+		return fmt.Sprintf("wave %d (%d %s)", minWave, len(waiting), resWord)
+	}
+	return fmt.Sprintf("waves %d–%d (%d %s)", minWave, maxWave, len(waiting), resWord)
+}
+
+func capitalizeFirst(s string) string {
+	if s == "" {
+		return ""
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+func parseArgoSyncWave(v any) (int, bool) {
+	switch val := v.(type) {
+	case int64:
+		return int(val), true
+	case int:
+		return val, true
+	case float64:
+		if math.Trunc(val) == val {
+			return int(val), true
+		}
+		return 0, false
+	case string:
+		return parseWave(strings.TrimSpace(val))
+	default:
+		return 0, false
+	}
+}
+
+func normalizeArgoSyncPhase(phase string) string {
+	if phase == "" {
+		return "Sync"
+	}
+	return phase
+}
+
+type selectiveTargetKey struct {
+	group, kind, namespace, name string
+}
+
+type selectiveAnyNSKey struct {
+	group, kind, name string
+}
+
+type selectiveSyncIndex struct {
+	exact map[selectiveTargetKey]struct{}
+	anyNS map[selectiveAnyNSKey]struct{}
+}
+
+func argoOperationSelectiveIndex(root *unstructured.Unstructured) *selectiveSyncIndex {
+	rawField, _, _ := unstructured.NestedFieldNoCopy(root.Object, "status", "operationState", "operation", "sync", "resources")
+	raw, _ := rawField.([]any)
+	if len(raw) == 0 {
+		return nil
+	}
+	idx := &selectiveSyncIndex{
+		exact: make(map[selectiveTargetKey]struct{}, len(raw)),
+		anyNS: make(map[selectiveAnyNSKey]struct{}),
+	}
+	count := 0
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		kind := gitops.StringValue(m["kind"])
+		name := gitops.StringValue(m["name"])
+		if kind == "" || name == "" {
+			continue
+		}
+		group := gitops.StringValue(m["group"])
+		ns := gitops.StringValue(m["namespace"])
+		if ns == "" {
+			idx.anyNS[selectiveAnyNSKey{group: group, kind: kind, name: name}] = struct{}{}
+		} else {
+			idx.exact[selectiveTargetKey{group: group, kind: kind, namespace: ns, name: name}] = struct{}{}
+		}
+		count++
+	}
+	if count == 0 {
+		return nil
+	}
+	return idx
+}
+
+// matches follows Argo CD's SyncOperationResource.Compare: an omitted selector
+// namespace matches any namespace in O(1).
+func (idx *selectiveSyncIndex) matches(ref Ref) bool {
+	if _, ok := idx.exact[selectiveTargetKey{group: ref.Group, kind: ref.Kind, namespace: ref.Namespace, name: ref.Name}]; ok {
+		return true
+	}
+	_, ok := idx.anyNS[selectiveAnyNSKey{group: ref.Group, kind: ref.Kind, name: ref.Name}]
+	return ok
+}
+
+func argoOperationApplyOutOfSyncOnly(root *unstructured.Unstructured) bool {
+	// Argo CD (and Radar's SyncArgoApp) copies spec.syncPolicy.syncOptions onto
+	// operation.sync.syncOptions when inheriting them, and omits syncOptions
+	// via omitempty when a manual sync explicitly passed an empty override [].
+	// Therefore fall back to spec.syncPolicy.syncOptions only when operation.sync
+	// itself is absent — never when operation.sync exists with omitted syncOptions.
+	opSyncField, opSyncFound, _ := unstructured.NestedFieldNoCopy(root.Object, "status", "operationState", "operation", "sync")
+	var opts []any
+	if opSyncFound {
+		if opSync, ok := opSyncField.(map[string]any); ok {
+			opts, _ = opSync["syncOptions"].([]any)
+		}
+	} else {
+		specOpts, _, _ := unstructured.NestedFieldNoCopy(root.Object, "spec", "syncPolicy", "syncOptions")
+		opts, _ = specOpts.([]any)
+	}
+	for _, raw := range opts {
+		if opt, ok := raw.(string); ok && strings.TrimSpace(opt) == "ApplyOutOfSyncOnly=true" {
+			return true
+		}
+	}
+	return false
+}
+
+// isArgoPreflightFailure detects Argo CD gitops-engine operation failures that
+// abort before wave execution begins (automatic pre-apply dry-run validation,
+// discovery/permission preflight, or initial namespace creation).
+func isArgoPreflightFailure(opMessage string) bool {
+	lower := strings.ToLower(strings.TrimSpace(opMessage))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "failed to apply (dry run)") ||
+		strings.Contains(lower, "one or more synchronization tasks are not valid") ||
+		strings.Contains(lower, "the namespace failed to apply")
+}

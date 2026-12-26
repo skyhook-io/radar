@@ -848,8 +848,17 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       onSelectIssue={(issue) => {
         const ref = issue.refs?.[0]
         if (!ref) return
+        const targetKey = gitOpsInsightChangeKey(ref)
+        const inResourcesTable = (insightsQ.data?.changes ?? []).some((c) => gitOpsInsightChangeKey(c.ref) === targetKey)
+        if (!inResourcesTable) {
+          // Operation-only resources (e.g. a failed PreSync Job hook) do not
+          // appear in status.resources[] / Resources tab — open the resource
+          // drawer directly instead of stranding the user on an unfocused list.
+          openResourceFromTree(ref)
+          return
+        }
         setAppView('changes')
-        setChangesFocusKey(gitOpsInsightChangeKey(ref))
+        setChangesFocusKey(targetKey)
         // Window the highlight: 4s is long enough to find the row visually
         // but short enough that it doesn't linger if the user navigates
         // away and back.

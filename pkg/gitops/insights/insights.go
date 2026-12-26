@@ -1,6 +1,7 @@
 package insights
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"sort"
@@ -222,6 +223,9 @@ type Issue struct {
 	// Reason vocabulary differs too — Argo's "Degraded" vs the engine's
 	// "CrashLoopBackOff" — but the field is the contract.
 	Source string `json:"source,omitempty"`
+	// waveBlocker carries internal metadata so RBAC filtering can recompute
+	// SyncWaveBlocked prose strictly from visible waiting plan items.
+	waveBlocker *waveBlockerMeta
 }
 
 type Change struct {
@@ -289,16 +293,41 @@ type DriftEntry struct {
 }
 
 type PlanItem struct {
-	Ref          Ref      `json:"ref"`
-	Phase        string   `json:"phase,omitempty"`
-	Wave         int      `json:"wave,omitempty"`
-	WaveSet      bool     `json:"waveSet,omitempty"`
-	Order        int      `json:"order"`
-	Hook         string   `json:"hook,omitempty"`
-	Relationship string   `json:"relationship,omitempty"`
-	Status       string   `json:"status,omitempty"`
-	BlockedBy    []Ref    `json:"blockedBy,omitempty"`
-	Notes        []string `json:"notes,omitempty"`
+	Ref   Ref    `json:"ref"`
+	Phase string `json:"phase,omitempty"`
+	// Wave is the explicit sync wave when WaveSet is true (MarshalJSON emits
+	// "wave":0 whenever WaveSet is true so older UIs never render "Wave undefined").
+	Wave int `json:"wave,omitempty"`
+	// WaveSet reports whether an explicit parseable sync wave was recorded;
+	// false/omitted means default wave.
+	WaveSet      bool   `json:"waveSet,omitempty"`
+	Order        int    `json:"order"`
+	Hook         string `json:"hook,omitempty"`
+	Relationship string `json:"relationship,omitempty"`
+	Status       string `json:"status,omitempty"`
+	// BlockedBy carries up to 3 earlier-phase/wave blocker refs (maxPlanBlockedBy)
+	// that halted execution before this item ran; the SyncWaveBlocked issue holds
+	// the complete blocker list for all-or-nothing RBAC reconciliation. Absence
+	// does not establish that execution succeeded.
+	BlockedBy []Ref    `json:"blockedBy,omitempty"`
+	Notes     []string `json:"notes,omitempty"`
+}
+
+// MarshalJSON preserves explicit wave 0 on the wire whenever WaveSet is true,
+// overriding Go's omitempty on Wave so older UIs and non-UI consumers never see
+// {"waveSet":true} without a numeric "wave" key.
+func (p PlanItem) MarshalJSON() ([]byte, error) {
+	type alias PlanItem
+	type wire struct {
+		alias
+		Wave *int `json:"wave,omitempty"`
+	}
+	w := wire{alias: alias(p)}
+	if p.WaveSet {
+		v := p.Wave
+		w.Wave = &v
+	}
+	return json.Marshal(w)
 }
 
 // SyncGitSource identifies the Git input recorded by a single-source Argo CD sync.
@@ -452,11 +481,16 @@ func Build(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTre
 		}
 		return Insight{Summary: Summary{Kind: root.GetKind(), Namespace: root.GetNamespace(), Name: root.GetName()}}
 	}
+	var gating *waveGatingResult
+	if tool == gitops.ToolArgoCD {
+		gating = detectArgoWaveGating(root)
+	}
+	plan := buildPlanWithGating(root, resourceTree, tool, gating)
 	out := Insight{
 		Summary:      buildSummary(root, tool),
-		Issues:       buildIssues(root, resourceTree, tool, resolver),
+		Issues:       buildIssuesWithWaveGating(root, resourceTree, tool, resolver, gating, plan),
 		Changes:      buildChanges(root, resourceTree, tool, resolver),
-		Plan:         buildPlan(root, resourceTree, tool),
+		Plan:         plan,
 		Capabilities: buildCapabilities(root, tool),
 		Partial:      true,
 	}
@@ -599,6 +633,17 @@ func describeArgoAutoSync(root *unstructured.Unstructured) string {
 }
 
 func buildIssues(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTree, tool string, resolver Resolver) []Issue {
+	return buildIssuesWithWaveGating(root, resourceTree, tool, resolver, nil, nil)
+}
+
+func buildIssuesWithWaveGating(
+	root *unstructured.Unstructured,
+	resourceTree *gitopstree.ResourceTree,
+	tool string,
+	resolver Resolver,
+	gating *waveGatingResult,
+	plan []PlanItem,
+) []Issue {
 	var out []Issue
 	// Argo's app-level health is its verdict on every resource it assesses.
 	// Radar's own reads (topology fill, degraded counts) must not contradict
@@ -681,6 +726,15 @@ func buildIssues(root *unstructured.Unstructured, resourceTree *gitopstree.Resou
 				suppressedNamespaces[parsed.RemediationTarget] = true
 			}
 			out = append(out, issue)
+			if gating != nil {
+				if resourceTree != nil {
+					if len(collectBlockedPlanItems(plan)) > 0 {
+						out = append(out, gating.buildIssue(plan, syncHazard, ""))
+					}
+				} else {
+					out = append(out, formatWaveBlockedIssue(gating.blockers, gating.meta, nil, syncHazard))
+				}
+			}
 		} else if blocked := argoSyncWindowBlockedIssue(phase, root); blocked != nil {
 			out = append(out, *blocked)
 		} else if phase == "Running" {
@@ -1460,9 +1514,19 @@ func healthRefKey(group, kind, namespace, name string) string {
 	return group + "|" + kind + "|" + namespace + "|" + name
 }
 
-func buildPlan(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTree, tool string) []PlanItem {
+// maxPlanBlockedBy bounds the blocker refs repeated on each waiting PlanItem
+// so large failed waves stay O(waiters) in memory and JSON while the
+// SyncWaveBlocked issue retains the complete blocker list for RBAC checks.
+const maxPlanBlockedBy = 3
+
+func buildPlanWithGating(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTree, tool string, gating *waveGatingResult) []PlanItem {
 	if resourceTree == nil {
 		return nil
+	}
+	var cappedBlockers []Ref
+	if gating != nil && len(gating.blockers) > 0 {
+		n := min(len(gating.blockers), maxPlanBlockedBy)
+		cappedBlockers = append([]Ref(nil), gating.blockers[:n]...)
 	}
 	items := make([]PlanItem, 0, len(resourceTree.Nodes))
 	for _, n := range resourceTree.Nodes {
@@ -1493,6 +1557,11 @@ func buildPlan(root *unstructured.Unstructured, resourceTree *gitopstree.Resourc
 			item.WaveSet = true
 		}
 		item.Phase = firstNonEmpty(stringData(n.Data, "syncPhase"), phaseFromHook(item.Hook))
+		if gating != nil && n.Role == gitopstree.RoleDeclared {
+			if gating.waitingKeys[healthRefKey(n.Ref.Group, n.Ref.Kind, n.Ref.Namespace, n.Ref.Name)] {
+				item.BlockedBy = cappedBlockers
+			}
+		}
 		if tool == "fluxcd" && item.Relationship == "" {
 			if n.Role == gitopstree.RoleRoot {
 				item.Relationship = "root"
