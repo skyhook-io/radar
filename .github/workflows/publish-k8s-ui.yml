@@ -7,24 +7,24 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   publish:
     name: Publish to npm
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     defaults:
       run:
         working-directory: packages/k8s-ui
     steps:
       - uses: actions/checkout@v7
-
-      - name: Get version from tag
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#k8s-ui-v}" >> "$GITHUB_OUTPUT"
+        with:
+          persist-credentials: false
 
       - name: Set package version
-        run: npm version "${{ steps.version.outputs.version }}" --no-git-tag-version
+        run: npm version --no-git-tag-version -- "${GITHUB_REF_NAME#k8s-ui-v}"
 
       - name: Set up Node.js
         uses: actions/setup-node@v6

@@ -1,0 +1,171 @@
+package server
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+)
+
+type workflowStep struct {
+	Uses string
+	With map[string]any
+	Run  string
+}
+
+type workflowJob struct {
+	Permissions any
+	Steps       []workflowStep
+}
+
+type workflowFile struct {
+	On          any
+	Permissions any
+	Jobs        map[string]workflowJob
+	Runs        struct{ Steps []workflowStep }
+}
+
+func TestWorkflowHygiene(t *testing.T) {
+	root := filepath.Join("..", "..", ".github")
+	for _, pattern := range []string{"workflows/*", "actions/*/action.*"} {
+		paths, err := filepath.Glob(filepath.Join(root, pattern))
+		if err != nil || len(paths) == 0 {
+			t.Fatalf("finding %s: %v, %d matches", pattern, err, len(paths))
+		}
+		for _, path := range paths {
+			ext := strings.ToLower(filepath.Ext(path))
+			if ext != ".yml" && ext != ".yaml" {
+				continue
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var file workflowFile
+			if err := yaml.Unmarshal(data, &file); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			if strings.HasPrefix(pattern, "actions/") {
+				checkWorkflowSteps(t, path, file.Runs.Steps)
+				continue
+			}
+			if !readOnlyPermissions(file.Permissions) {
+				t.Errorf("%s: declare read-only permissions at workflow level, grant writes per job", path)
+			}
+			if triggersPullRequestTarget(file.On) {
+				t.Errorf("%s: pull_request_target is not allowed", path)
+			}
+			for id, job := range file.Jobs {
+				where := path + " job " + id
+				if job.Permissions == "write-all" {
+					t.Errorf("%s: grant only the required scopes", where)
+				}
+				checkWorkflowSteps(t, where, job.Steps)
+			}
+		}
+	}
+}
+
+func readOnlyPermissions(value any) bool {
+	switch p := value.(type) {
+	case string:
+		return p == "read-all"
+	case map[string]any:
+		for _, scope := range p {
+			if scope != "read" && scope != "none" {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func triggersPullRequestTarget(on any) bool {
+	const trigger = "pull_request_target"
+	switch events := on.(type) {
+	case string:
+		return events == trigger
+	case []any:
+		for _, event := range events {
+			if event == trigger {
+				return true
+			}
+		}
+	case map[string]any:
+		_, ok := events[trigger]
+		return ok
+	}
+	return false
+}
+
+func checkWorkflowSteps(t *testing.T, where string, steps []workflowStep) {
+	t.Helper()
+	for i, step := range steps {
+		for _, issue := range workflowStepIssues(step) {
+			t.Errorf("%s step %d: %s", where, i+1, issue)
+		}
+	}
+}
+
+func workflowStepIssues(step workflowStep) []string {
+	var issues []string
+	// Even env and step outputs can carry user input. Keep expressions out of
+	// shell source instead of trying to follow the value across jobs.
+	if strings.Contains(step.Run, "${{") {
+		issues = append(issues, "pass expressions through env and quote the variable in run")
+	}
+	if strings.HasPrefix(strings.ToLower(step.Uses), "actions/checkout@") {
+		v := step.With["persist-credentials"]
+		if v != false && v != "false" {
+			issues = append(issues, "set persist-credentials: false on checkout")
+		}
+	}
+	return issues
+}
+
+func TestWorkflowHygieneChecks(t *testing.T) {
+	for _, tc := range []struct {
+		on, permissions     string
+		forbidden, readOnly bool
+	}{
+		{"push", "{}", false, true},
+		{"[pull_request, push]", "read-all", false, true},
+		{"pull_request_target", "null", true, false},
+		{"[push, pull_request_target]", "write-all", true, false},
+		{"{pull_request_target: {}}", "{contents: read, id-token: write}", true, false},
+		{"{pull_request: {}}", "{contents: read, actions: none}", false, true},
+	} {
+		data := fmt.Sprintf("on: %s\npermissions: %s\n", tc.on, tc.permissions)
+		var f workflowFile
+		if err := yaml.Unmarshal([]byte(data), &f); err != nil {
+			t.Fatal(err)
+		}
+		if triggersPullRequestTarget(f.On) != tc.forbidden || readOnlyPermissions(f.Permissions) != tc.readOnly {
+			t.Errorf("incorrect trigger or permission decision for %s", data)
+		}
+	}
+	for _, tc := range []struct {
+		step   string
+		unsafe bool
+	}{
+		{"uses: actions/checkout@v7", true},
+		{"uses: Actions/Checkout@v7\nwith: {persist-credentials: true}", true},
+		{"uses: actions/checkout@v7\nwith: {persist-credentials: false}", false},
+		{"run: echo ${{ github.event.inputs.tag }}", true},
+		{"run: echo ${{ env.TITLE }}", true},
+		{"run: echo ${{ steps.version.outputs.version }}", true},
+		{"env:\n  TITLE: ${{ inputs.title }}\nrun: echo \"$TITLE\"", false},
+	} {
+		var step workflowStep
+		if err := yaml.Unmarshal([]byte(tc.step), &step); err != nil {
+			t.Fatal(err)
+		}
+		if (len(workflowStepIssues(step)) > 0) != tc.unsafe {
+			t.Errorf("incorrect step decision for %s", tc.step)
+		}
+	}
+}
