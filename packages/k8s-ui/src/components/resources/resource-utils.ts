@@ -140,7 +140,8 @@ function runningPodNotReadyCounts(pod: any): boolean {
   const notReadyCondition = (pod.status?.conditions || []).find((c: any) => (c.type === 'Ready' || c.type === 'ContainersReady') && c.status === 'False')
   const since = Date.parse(notReadyCondition?.lastTransitionTime || pod.metadata?.creationTimestamp)
   const notReadyLongEnough = !!notReadyCondition && (!Number.isFinite(since) || now - since >= CRASH_SETTLE_MS)
-  const probeFailing = notReadyLongEnough && statuses.some((cs) => !cs.ready && cs.state?.running && containers.some((c) => c.name === cs.name && c.readinessProbe))
+  // The kubelet runs no readiness probe until the startup probe passes.
+  const probeFailing = notReadyLongEnough && statuses.some((cs) => !cs.ready && cs.state?.running && containers.some((c) => c.name === cs.name && c.readinessProbe && (!c.startupProbe || cs.started === true)))
   const thrashing = statuses.some((cs) => {
     if ((cs.restartCount ?? 0) <= HIGH_RESTART_THRESHOLD || cs.ready) return false
     if (cs.state?.waiting) return true

@@ -127,6 +127,8 @@ type podRowContainer struct {
 	Name string `json:"name"`
 	// Presence alone distinguishes probe-confirmed OOM recovery from a ready process.
 	ReadinessProbe *struct{} `json:"readinessProbe,omitempty"`
+	// Presence alone: the readiness probe runs only after the startup probe passes.
+	StartupProbe *struct{} `json:"startupProbe,omitempty"`
 	// RestartPolicy is the native-sidecar marker — dropping it would
 	// silently mis-badge sidecar crash loops in podCrashHistoryLevel.
 	RestartPolicy *corev1.ContainerRestartPolicy `json:"restartPolicy,omitempty"`
@@ -162,6 +164,7 @@ type podRowContainerStatus struct {
 	State        *corev1.ContainerState `json:"state,omitempty"`
 	LastState    *corev1.ContainerState `json:"lastState,omitempty"`
 	Ready        bool                   `json:"ready"`
+	Started      *bool                  `json:"started,omitempty"`
 	RestartCount int32                  `json:"restartCount"`
 }
 
@@ -199,6 +202,9 @@ func summaryContainers(containers []corev1.Container, withRestartPolicy, keepRea
 		row := podRowContainer{Name: c.Name}
 		if keepReadinessProbe && c.ReadinessProbe != nil {
 			row.ReadinessProbe = &struct{}{}
+		}
+		if keepReadinessProbe && c.StartupProbe != nil {
+			row.StartupProbe = &struct{}{}
 		}
 		if withRestartPolicy {
 			row.RestartPolicy = c.RestartPolicy
@@ -261,6 +267,9 @@ func summaryContainerStatuses(statuses []corev1.ContainerStatus) []podRowContain
 			Name:         cs.Name,
 			Ready:        cs.Ready,
 			RestartCount: cs.RestartCount,
+		}
+		if !cs.Ready {
+			row.Started = cs.Started
 		}
 		if cs.State != (corev1.ContainerState{}) {
 			row.State = &cs.State
