@@ -880,7 +880,7 @@ function npNotCounted(np: DashboardNetworkPolicyCoverage) {
   return parts.length ? ` Not counted: ${parts.join('; ')}.` : ''
 }
 
-export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNavigate: () => void }) {
+export function ChecksCard({ data, onNavigate, onOpenCheck }: { data: DashboardResponse; onNavigate: () => void; onOpenCheck?: (checkID: string) => void }) {
   const a = data.audit
   if (!a) return null
   const np = data.networkPolicyCoverage
@@ -889,7 +889,7 @@ export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNa
   // A standing backlog, not breakage: the frame stays neutral so red keeps meaning "broken now"; the figures carry the colour.
   const cats = Object.entries(a.categories).filter(([, c]) => c.danger + c.warning > 0).sort(([, x], [, y]) => y.danger - x.danger || y.warning - x.warning).slice(0, 3)
   return (
-    <HomeCard title="Best practices" art="checks" tone={verdict === 'All passing' ? 'ok' : 'quiet'} status={verdict} partial={a.missingInputs?.length ? `${a.missingInputs.join(', ')} not read` : undefined} onNavigate={onNavigate}>
+    <HomeCard title="Best practices" art="checks" tone={verdict === 'All passing' ? 'ok' : 'quiet'} status={verdict} partial={a.missingInputs?.length ? `${a.missingInputs.join(', ')} not read` : undefined} onNavigate={onNavigate} linkedBody={!!onOpenCheck}>
       {/* Orange for High, as the Checks page colours it; red is for Critical, which these checks don't raise. */}
       <SplitBar parts={[{ value: a.danger, tone: 'alert' }, { value: a.warning, tone: 'warn' }, { value: a.passing, tone: 'ok' }]} />
       <div className="mt-3 flex flex-wrap gap-x-6 gap-y-3">
@@ -906,7 +906,7 @@ export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNa
             </Tooltip>
           </div>
         ))}
-        {/* One line, not a card: coverage moves when someone writes policies, and only Kubernetes NetworkPolicy objects count. */}
+        {/* One line, not a card: coverage moves when someone writes policies. It includes Cilium and Calico, so the audit link below is a separate, narrower action. */}
         {np && (np.totalWorkloads > 0 || !!np.ignoredNamespaceWorkloads || !!np.hostNetworkWorkloads) && (
           <div className="flex justify-between gap-3 text-xs">
             <span className="whitespace-nowrap text-theme-text-secondary">Network policy</span>
@@ -918,6 +918,18 @@ export function ChecksCard({ data, onNavigate }: { data: DashboardResponse; onNa
               </span>
             </Tooltip>
           </div>
+        )}
+        {onOpenCheck && np && (
+          <Tooltip content="Checks only Kubernetes NetworkPolicies, not Cilium or Calico policies" wrapperClassName="mt-1 self-start">
+            <button
+              type="button"
+              aria-label="Show workloads not selected by a Kubernetes NetworkPolicy"
+              onClick={() => onOpenCheck('networkPolicyMissing')}
+              className="rounded text-left text-xs font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              Kubernetes NetworkPolicy gaps
+            </button>
+          </Tooltip>
         )}
       </div>
     </HomeCard>

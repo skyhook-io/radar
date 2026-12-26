@@ -110,7 +110,7 @@ func TestCheckCounts_MissingInputs(t *testing.T) {
 	}
 	results := RunChecks(input)
 
-	for _, id := range []string{"missingPDB", "orphanConfigMapSecret", "secretInConfigMap"} {
+	for _, id := range []string{"missingPDB", "orphanConfigMapSecret", "secretInConfigMap", "networkPolicyMissing"} {
 		if _, ok := results.CheckCounts[id]; ok {
 			t.Errorf("%s must not appear in CheckCounts when its input is nil", id)
 		}
@@ -124,7 +124,7 @@ func TestCheckCounts_MissingInputs(t *testing.T) {
 		"horizontalpodautoscalers": true,
 		"statefulsets":             true, "daemonsets": true,
 		"jobs": true, "cronjobs": true,
-		"persistentvolumeclaims": true, "persistentvolumes": true,
+		"persistentvolumeclaims": true, "persistentvolumes": true, "networkpolicies": true,
 	}
 	if len(results.MissingInputs) != len(want) {
 		t.Fatalf("MissingInputs = %v, want exactly %v", results.MissingInputs, want)
@@ -147,6 +147,8 @@ func TestCheckCounts_MissingInputs(t *testing.T) {
 	input.ReplicaSets = []*appsv1.ReplicaSet{}
 	input.Services = []*corev1.Service{}
 	input.Ingresses = []*networkingv1.Ingress{}
+	input.NetworkPolicies = []*networkingv1.NetworkPolicy{}
+	input.NetworkPoliciesAuthoritative = true
 	input.Secrets = []*corev1.Secret{}
 	input.HorizontalPodAutoscalers = []*autoscalingv2.HorizontalPodAutoscaler{}
 	input.StatefulSets = []*appsv1.StatefulSet{}

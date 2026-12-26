@@ -52,6 +52,7 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	// Read consumers after storage coverage checks, so a snapshot taken before
 	// initial informer sync cannot be treated as evidence of absence.
 	input := CollectTypedInput(cache, namespaces)
+	input.NetworkPoliciesAuthoritative, input.NetworkPolicyAuthoritativeNamespaces = networkPolicyInventoryCoverage(cache, scope)
 	if input.ServiceAccountsNamespace == "" {
 		input.ServiceAccountsNamespace = serviceAccountScopeNamespace(conn.CachedPermissionResult())
 	}
@@ -164,6 +165,7 @@ func CollectTypedInput(cache *k8s.ResourceCache, namespaces []string) *bp.CheckI
 	input := collectWorkloadInput(cache, namespaces)
 	input.Services = ListNamespaced(cache.Services(), namespaces)
 	input.Ingresses = ListNamespaced(cache.Ingresses(), namespaces)
+	input.NetworkPolicies = ListNamespaced(cache.NetworkPolicies(), namespaces)
 	input.HorizontalPodAutoscalers = ListNamespaced(cache.HorizontalPodAutoscalers(), namespaces)
 	input.PodDisruptionBudgets = ListNamespaced(cache.PodDisruptionBudgets(), namespaces)
 	input.ConfigMaps = ListNamespaced(cache.ConfigMaps(), namespaces)
@@ -172,6 +174,48 @@ func CollectTypedInput(cache *k8s.ResourceCache, namespaces []string) *bp.CheckI
 	input.ServiceAccountsNamespace = serviceAccountScopeNamespace(cache.PermissionResult())
 	input.LimitRanges = ListNamespaced(cache.LimitRanges(), namespaces)
 	return input
+}
+
+func networkPolicyInventoryCoverage(cache *k8s.ResourceCache, scope *ReadScope) (bool, map[string]bool) {
+	if cache == nil || cache.NetworkPolicies() == nil || !cache.IsKindReady("networkpolicies") {
+		return false, map[string]bool{}
+	}
+	cacheClusterWide := cache.IsKindClusterWide("networkpolicies")
+	cacheNamespaces := cache.KindNamespaces("networkpolicies")
+	if !cacheClusterWide && cacheNamespaces == nil && cache.KindCoversNamespace("networkpolicies", "__radar_clusterwide_probe__") {
+		cacheClusterWide = true
+	}
+	allowedClusterWide := true
+	var allowedNamespaces []string
+	if scope != nil && !scope.NetworkPoliciesClusterWide && scope.NetworkPolicyNamespaces != nil {
+		allowedClusterWide = false
+		allowedNamespaces = scope.NetworkPolicyNamespaces
+	}
+	if cacheClusterWide && allowedClusterWide {
+		return true, nil
+	}
+	authoritative := make(map[string]bool)
+	switch {
+	case cacheClusterWide:
+		for _, ns := range allowedNamespaces {
+			authoritative[ns] = true
+		}
+	case allowedClusterWide:
+		for _, ns := range cacheNamespaces {
+			authoritative[ns] = true
+		}
+	default:
+		allowed := make(map[string]bool, len(allowedNamespaces))
+		for _, ns := range allowedNamespaces {
+			allowed[ns] = true
+		}
+		for _, ns := range cacheNamespaces {
+			if allowed[ns] {
+				authoritative[ns] = true
+			}
+		}
+	}
+	return false, authoritative
 }
 
 func collectWorkloadInput(cache *k8s.ResourceCache, namespaces []string) *bp.CheckInput {
