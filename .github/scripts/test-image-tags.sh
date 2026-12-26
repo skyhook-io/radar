@@ -31,9 +31,15 @@ check 0 release 1.2.3 true
 check 1 release 1.2.3-rc.1 true
 check 0 release 1.2.3-rc.1 false
 long="1.2.3-$(printf '%0122d' 1 | tr 0 a)"
-check 0 release "$long"
+check 1 release "$long"
+check 1 release 1.2.3-rc-
+check 0 release "${long:0:63}"
+check 1 release "${long:0:64}"
+check 0 release "${long:0:56}-rc1"
+check 1 release "${long:0:56}.rc1"
+check 1 release "${long:0:55}--rc1"
 check 0 feature "$(printf '%0128d' 1)"
-for tag in '' .test -test '1.2.3+build' 'a,b' 'a/b' 'a b' $'a\nb' $'a\r' 'café' "${long}x"; do
+for tag in '' .test -test '1.2.3+build' 'a,b' 'a/b' 'a b' $'a\nb' $'1.2.3\n' $'a\r' 'café' "${long}x"; do
   check 1 release "$tag"
   check 1 feature "$tag"
 done

@@ -26,6 +26,14 @@ case "$1" in
       echo "::error::Expected a release version like 1.9.0 or 1.9.0-rc.1 without a leading v or build metadata."
       exit 1
     fi
+    # radar.labels uses appVersion verbatim. radar.chart truncates to
+    # 63 characters and removes one trailing hyphen.
+    chart="radar-$tag"
+    chart=${chart:0:63}
+    if [[ ${#tag} -gt 63 || ! $tag =~ [[:alnum:]]$ || ! ${chart%-} =~ [[:alnum:]]$ ]]; then
+      echo "::error::Choose a version that produces valid app.kubernetes.io/version and helm.sh/chart labels."
+      exit 1
+    fi
     if [[ $tag == *-* && ${3:-false} == true ]]; then
       echo "::error::Prereleases cannot move latest. Leave push_latest disabled."
       exit 1
