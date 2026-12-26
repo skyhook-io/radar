@@ -2870,3 +2870,156 @@ func TestHasClusterUnresolvedDRADemandRespectsPartialKueueCoverage(t *testing.T)
 		t.Error("partial Kueue coverage without observed unresolved DRA demand must report unresolvedDemand=false")
 	}
 }
+
+func TestGPUsWorkspaceAndIssuesGPURolloutHolderRBAC(t *testing.T) {
+	now := time.Now()
+	created := metav1.NewTime(now.Add(-5 * time.Minute))
+	one := int32(1)
+	depUID := types.UID("dep-secret-model-uid")
+	oldRSUID := types.UID("rs-secret-model-old")
+	newRSUID := types.UID("rs-secret-model-new")
+
+	node := gpuTestNode("gpu-l4-1", map[string]string{
+		"nvidia.com/gpu.product": "NVIDIA-L4",
+		"nvidia.com/gpu.count":   "4",
+		"gpu-pool":               "l4",
+	}, map[string]string{"nvidia.com/gpu": "4"}, true)
+	mlNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ml"}}
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "secret-model", Namespace: "ml", UID: depUID, Generation: 2,
+			Annotations: map[string]string{"deployment.kubernetes.io/revision": "2"},
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &one,
+			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType},
+		},
+		Status: appsv1.DeploymentStatus{ObservedGeneration: 2},
+	}
+	oldRS := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "secret-model-old", Namespace: "ml", UID: oldRSUID,
+			Annotations:     map[string]string{"deployment.kubernetes.io/revision": "1"},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "secret-model", UID: depUID, Controller: new(true)}},
+		},
+		Spec:   appsv1.ReplicaSetSpec{Replicas: &one},
+		Status: appsv1.ReplicaSetStatus{Replicas: 1},
+	}
+	newRS := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "secret-model-new", Namespace: "ml", UID: newRSUID,
+			Annotations:     map[string]string{"deployment.kubernetes.io/revision": "2"},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "secret-model", UID: depUID, Controller: new(true)}},
+		},
+		Spec:   appsv1.ReplicaSetSpec{Replicas: &one},
+		Status: appsv1.ReplicaSetStatus{Replicas: 1},
+	}
+	oldPod := gpuTestPod("ml", "secret-model-old-a", "gpu-l4-1", corev1.PodRunning, map[string]string{"nvidia.com/gpu": "4"}, &metav1.OwnerReference{
+		APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "secret-model-old", UID: oldRSUID, Controller: new(true),
+	})
+	oldPod.UID = "pod-old-uid"
+	oldPod.CreationTimestamp = created
+
+	newPod := gpuTestPod("ml", "secret-model-new-b", "", corev1.PodPending, map[string]string{"nvidia.com/gpu": "4"}, &metav1.OwnerReference{
+		APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "secret-model-new", UID: newRSUID, Controller: new(true),
+	})
+	newPod.UID = "pod-new-uid"
+	newPod.CreationTimestamp = created
+	newPod.Spec.NodeSelector = map[string]string{"gpu-pool": "l4"}
+	newPod.Status.Conditions = []corev1.PodCondition{{
+		Type:               corev1.PodScheduled,
+		Status:             corev1.ConditionFalse,
+		Reason:             corev1.PodReasonUnschedulable,
+		Message:            "0/1 nodes are available: 1 Insufficient nvidia.com/gpu.",
+		LastTransitionTime: created,
+	}}
+
+	seedGPUsTestCluster(t, []runtime.Object{node, mlNS, dep, oldRS, newRS, oldPod, newPod}, nil)
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+
+	// 1. Caller with list nodes + list/get pods, DENIED replicasets and deployments:
+	// - /api/gpus/workspace must NOT reveal the Deployment name or rollout-holder cause.
+	// - /api/issues (grouped and flat) must NOT reveal holder pod, node, rollout cause, or strategy advice.
+	podOnly := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	podOnly.SetCanI("list", "", "nodes", "", true)
+	podOnly.SetCanI("list", "", "pods", "ml", true)
+	podOnly.SetCanI("get", "", "pods", "ml", true)
+	podOnly.SetCanI("get", "apps", "replicasets", "ml", false)
+	podOnly.SetCanI("get", "apps", "deployments", "ml", false)
+	s.seedUserPerms("pod-only", nil, podOnly)
+
+	// 2. Caller with list nodes + list/get pods + get replicasets, DENIED get deployments:
+	rsOnly := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	rsOnly.SetCanI("list", "", "nodes", "", true)
+	rsOnly.SetCanI("list", "", "pods", "ml", true)
+	rsOnly.SetCanI("get", "", "pods", "ml", true)
+	rsOnly.SetCanI("get", "apps", "replicasets", "ml", true)
+	rsOnly.SetCanI("get", "apps", "deployments", "ml", false)
+	s.seedUserPerms("rs-only", nil, rsOnly)
+
+	// 3. Caller with deployments+replicasets+pods in ml, DENIED cluster list nodes:
+	noNodes := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	noNodes.SetCanI("list", "", "nodes", "", false)
+	noNodes.SetCanI("list", "", "pods", "ml", true)
+	noNodes.SetCanI("get", "", "pods", "ml", true)
+	noNodes.SetCanI("get", "apps", "replicasets", "ml", true)
+	noNodes.SetCanI("get", "apps", "deployments", "ml", true)
+	s.seedUserPerms("no-nodes", nil, noNodes)
+
+	for _, deniedUser := range []string{"pod-only", "rs-only", "no-nodes"} {
+		gpuRespDenied, gpuRawDenied := getGPUsJSONRaw[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace?namespaces=ml", &auth.User{Username: deniedUser}))
+		if strings.Contains(string(gpuRawDenied), "Old pod secret-model-old-a") ||
+			(deniedUser != "no-nodes" && strings.Contains(string(gpuRawDenied), "Deployment secret-model")) {
+			t.Fatalf("%s leaked rollout holder in /api/gpus/workspace: %s", deniedUser, gpuRawDenied)
+		}
+		if len(gpuRespDenied.Attention) == 0 {
+			t.Fatalf("%s lost pending GPU issue in /api/gpus/workspace: %s", deniedUser, gpuRawDenied)
+		}
+		for _, path := range []string{"/api/issues?namespaces=ml", "/api/issues?namespaces=ml&group=none"} {
+			rec := httptest.NewRecorder()
+			s.handleIssues(rec, requestWithUser(http.MethodGet, path, &auth.User{Username: deniedUser}))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s %s status=%d body=%s", deniedUser, path, rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			if strings.Contains(body, "secret-model-old-a") ||
+				strings.Contains(body, "gpu-l4-1") ||
+				strings.Contains(body, "spec.strategy.type to Recreate") {
+				t.Fatalf("%s leaked holder details in %s: %s", deniedUser, path, body)
+			}
+			if !strings.Contains(strings.ToLower(body), "insufficient nvidia.com/gpu") || !strings.Contains(body, "Unschedulable") {
+				t.Fatalf("%s lost generic Unschedulable issue in %s: %s", deniedUser, path, body)
+			}
+			if strings.Contains(body, `"onsetUnknown":true`) {
+				t.Fatalf("%s lost onset on degraded Unschedulable issue in %s: %s", deniedUser, path, body)
+			}
+		}
+	}
+
+	// 4. Authorized caller (nodes + pods + replicasets + deployments) gets the crisp
+	// rollout-holder diagnosis on both /api/gpus/workspace and /api/issues.
+	fullPerms := &auth.UserPermissions{AllowedNamespaces: []string{"ml"}}
+	fullPerms.SetCanI("list", "", "nodes", "", true)
+	fullPerms.SetCanI("list", "", "pods", "ml", true)
+	fullPerms.SetCanI("get", "", "pods", "ml", true)
+	fullPerms.SetCanI("get", "apps", "replicasets", "ml", true)
+	fullPerms.SetCanI("get", "apps", "deployments", "ml", true)
+	s.seedUserPerms("deploy-reader", nil, fullPerms)
+
+	_, gpuRawFull := getGPUsJSONRaw[GPUWorkspaceResponse](t, s.handleGPUsWorkspace, requestWithUser(http.MethodGet, "/api/gpus/workspace?namespaces=ml", &auth.User{Username: "deploy-reader"}))
+	if !strings.Contains(string(gpuRawFull), "Old pod secret-model-old-a of Deployment secret-model holds 4 nvidia.com/gpu on node gpu-l4-1") {
+		t.Fatalf("authorized reader missing rollout holder title in /api/gpus/workspace: %s", gpuRawFull)
+	}
+	for _, path := range []string{"/api/issues?namespaces=ml", "/api/issues?namespaces=ml&group=none"} {
+		rec := httptest.NewRecorder()
+		s.handleIssues(rec, requestWithUser(http.MethodGet, path, &auth.User{Username: "deploy-reader"}))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s deploy-reader status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "Old pod secret-model-old-a of Deployment secret-model holds 4 nvidia.com/gpu on node gpu-l4-1") ||
+			!strings.Contains(body, "spec.strategy.type to Recreate") {
+			t.Fatalf("authorized reader missing rollout holder cause/action in %s: %s", path, body)
+		}
+	}
+}
