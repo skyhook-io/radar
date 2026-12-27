@@ -236,7 +236,7 @@ describe('KedaPauseAction', () => {
     ['people who use their own Kubernetes credentials', 'owner', {}, generic],
     ['a self-hosted user in a group named like the role', 'owner', { impersonation: {}, deployment: { mode: 'in-cluster' } }, generic],
   ])('tells a Radar Cloud user what to do next: %s', async (_name, role, caps, want) => {
-    access = { access: 'denied', reasonCode: 'user_denied' }
+    access = { access: 'denied' }
     cloud.role = role
     cloud.caps = { deployment: { mode: 'cloud' }, ...caps }
     await render(scaler())
@@ -244,7 +244,7 @@ describe('KedaPauseAction', () => {
   })
 
   it('names the action each button is off for', async () => {
-    access = { access: 'denied', reasonCode: 'user_denied' }
+    access = { access: 'denied' }
     await render(scaler({ [PAUSED]: 'true' }))
     await vi.waitFor(() => expect(buttons('Set replicas…')[0].getAttribute('aria-label')).toBe(`Can't set replicas: You don’t have permission to set replicas on this ScaledObject. ${generic}`))
     expect(buttons('Resume…')[0].getAttribute('aria-label')).toBe(`Can't resume: You don’t have permission to resume this ScaledObject. ${generic}`)
