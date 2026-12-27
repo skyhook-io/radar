@@ -19,6 +19,7 @@ type workflowStep struct {
 }
 
 type workflowJob struct {
+	Uses        string
 	Permissions any
 	Steps       []workflowStep
 }
@@ -32,6 +33,7 @@ type workflowFile struct {
 
 func TestWorkflowHygiene(t *testing.T) {
 	root := filepath.Join("..", "..", ".github")
+	workflows := make(map[string]workflowFile)
 	var releaseVersion string
 	version := regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 	for _, pattern := range []string{"workflows/*", "actions/*/action.*"} {
@@ -56,6 +58,7 @@ func TestWorkflowHygiene(t *testing.T) {
 				checkWorkflowSteps(t, path, file.Runs.Steps)
 				continue
 			}
+			workflows[filepath.Base(path)] = file
 			if !readOnlyPermissions(file.Permissions) {
 				t.Errorf("%s: declare read-only permissions at workflow level, grant writes per job", path)
 			}
@@ -88,6 +91,45 @@ func TestWorkflowHygiene(t *testing.T) {
 			}
 		}
 	}
+	t.Run("pinned actions", func(t *testing.T) {
+		for _, name := range []string{
+			"release.yml", "release-desktop.yml", "release-image.yml",
+			"publish-k8s-ui.yml", "publish-radar-app.yml",
+			"dev-image.yml", "docker-build.yml", "govulncheck.yml",
+		} {
+			file, ok := workflows[name]
+			if !ok {
+				t.Errorf("missing workflow %s", name)
+				continue
+			}
+			for id, job := range file.Jobs {
+				if !pinnedWorkflowRef(job.Uses) {
+					t.Errorf("%s job %s: pin reusable workflow %q to a full commit SHA", name, id, job.Uses)
+				}
+				for i, step := range job.Steps {
+					if !pinnedWorkflowRef(step.Uses) {
+						t.Errorf("%s job %s step %d: pin %q to a full commit SHA or image digest", name, id, i+1, step.Uses)
+					}
+				}
+			}
+		}
+	})
+}
+
+var (
+	actionCommit = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+	imageDigest  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+)
+
+func pinnedWorkflowRef(uses string) bool {
+	if uses == "" || strings.HasPrefix(uses, "./") {
+		return true
+	}
+	source, ref, _ := strings.Cut(uses, "@")
+	if strings.HasPrefix(source, "docker://") {
+		return imageDigest.MatchString(ref)
+	}
+	return actionCommit.MatchString(ref)
 }
 
 func readOnlyPermissions(value any) bool {
@@ -149,6 +191,27 @@ func workflowStepIssues(step workflowStep) []string {
 }
 
 func TestWorkflowHygieneChecks(t *testing.T) {
+	const sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+	for _, tc := range []struct {
+		uses string
+		want bool
+	}{
+		{"", true},
+		{"./.github/actions/local", true},
+		{"actions/checkout@" + sha, true},
+		{"actions/cache/restore@" + sha, true},
+		{"owner/repo/.github/workflows/build.yml@" + sha, true},
+		{"owner/repo/.github/workflows/build.yml@main", false},
+		{"actions/checkout@v7", false},
+		{"actions/checkout@v7.0.1", false},
+		{"actions/checkout@" + sha[:12], false},
+		{"docker://alpine:latest", false},
+		{"docker://alpine@sha256:" + strings.Repeat("a", 64), true},
+	} {
+		if pinnedWorkflowRef(tc.uses) != tc.want {
+			t.Errorf("incorrect pin decision for %q", tc.uses)
+		}
+	}
 	for _, tc := range []struct {
 		on, permissions     string
 		forbidden, readOnly bool
