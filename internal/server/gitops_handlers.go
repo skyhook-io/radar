@@ -32,6 +32,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/ownership"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -199,6 +200,12 @@ func (s *Server) resolveGitOpsTree(r *http.Request, req *gitopsRequest, set conn
 	resolver.canReadClusterScoped = s.issueClusterScopedAccess(r)
 	resolver.canReadSubject = s.issueSubjectAccess(r)
 	resolver.canReadEvidence = s.issueEvidenceAccess(r)
+	resolver.canListEvents = func(ns string) bool {
+		if auth.UserFromContext(r.Context()) == nil {
+			return true
+		}
+		return s.canRead(r, "", "events", ns, "list")
+	}
 	memoKey := fmt.Sprintf("%d/%s", req.Cache.Generation(), gitopsIssuesMemoKey(auth.UserFromContext(r.Context()), req.AllowedNamespaces))
 	resolver.composed = func() ([]issues.Issue, []issues.Issue) {
 		return s.gitopsIssuesMemo.load(memoKey, resolver.composeIssues)
@@ -473,6 +480,9 @@ func (s *Server) handleGitOpsInsights(w http.ResponseWriter, r *http.Request) {
 	}
 	insight := gitopsinsights.Build(root, tree, resolver)
 	insight.Warnings = appendWarnings(insight.Warnings, tree.Warnings...)
+	if resolver.recentEventsDenied {
+		insight.Warnings = appendWarnings(insight.Warnings, "Kubernetes events for some managed resources are hidden by RBAC.")
+	}
 	insight = s.filterGitOpsInsightForUser(r, req, insight, tree)
 	if insight.Summary.Tool == "argocd" {
 		manager := set.ArgoCD
@@ -997,6 +1007,8 @@ type insightsResolver struct {
 	canReadClusterScoped func(kind, group string) bool
 	canReadSubject       func(issues.Ref) bool
 	canReadEvidence      func(issues.EvidenceRead) bool
+	canListEvents        func(namespace string) bool
+	recentEventsDenied   bool
 
 	// The cluster-wide issue set is composed at most once per insights request
 	// (lazily, only if a degraded managed resource asks for it) and reused
@@ -1269,6 +1281,10 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 	if !r.namespaceAllowed(namespace) {
 		return nil
 	}
+	if r.canListEvents != nil && !r.canListEvents(namespace) {
+		r.recentEventsDenied = true
+		return nil
+	}
 	if r.canAccess != nil && !r.canAccess(group, kind, namespace, name) {
 		return nil
 	}
@@ -1289,12 +1305,137 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 			Type:               e.Type,
 			Reason:             e.Reason,
 			Message:            e.Message,
-			Count:              e.Count,
+			Count:              k8score.EventOccurrences(e),
 			LastTimestamp:      eventTime(e).Format("2006-01-02T15:04:05Z07:00"),
 			ReportingComponent: e.ReportingController,
 		})
 	}
 	return out
+}
+
+// RootEvents implements gitopsinsights.RootEventsResolver. Unlike RecentEvents
+// (which caps before caller filtering and tolerates empty apiVersion/UID), this
+// enforces explicit `list events` access, requires a non-empty root UID and
+// exact API group matching (preventing recreated-object bleed), filters routine
+// Normal reasons before capping, and reserves recentEventsCap slots for newest
+// Warning events before filling remaining slots with non-routine Normal events.
+// When the cluster-wide event index has not already been built, it scans only
+// the root's own namespace.
+func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, skipNormal func(reason string) bool) ([]gitopsinsights.EventSummary, bool) {
+	if r == nil || r.cache == nil || r.cache.Events() == nil || root == nil {
+		return nil, false
+	}
+	ns := root.GetNamespace()
+	if !r.namespaceAllowed(ns) {
+		return nil, true
+	}
+	if r.canListEvents != nil && !r.canListEvents(ns) {
+		return nil, true
+	}
+	group := resourceid.GroupFromAPIVersion(root.GetAPIVersion())
+	kind := root.GetKind()
+	name := root.GetName()
+	uid := string(root.GetUID())
+	if kind == "" || name == "" || uid == "" {
+		return nil, false
+	}
+	if r.canAccess != nil && !r.canAccess(group, kind, ns, name) {
+		return nil, true
+	}
+	var bucket []k8score.EventView
+	if r.eventIndex != nil {
+		bucket = r.eventIndex[kind+"|"+name]
+	} else {
+		if err := r.cache.ForEachEvent(ns, func(ev k8score.EventView) bool {
+			if ev.InvolvedKind() == kind && ev.InvolvedName() == name {
+				bucket = append(bucket, ev)
+			}
+			return true
+		}); err != nil {
+			log.Printf("[gitops] insights RootEvents scan ns=%s failed: %v", sanitizeForLog(ns), err)
+			return nil, false
+		}
+	}
+	return filterRootEventBucket(bucket, group, ns, uid, skipNormal), false
+}
+
+func filterRootEventViews(index map[string][]k8score.EventView, group, kind, namespace, name, uid string, skipNormal func(reason string) bool) []gitopsinsights.EventSummary {
+	return filterRootEventBucket(index[kind+"|"+name], group, namespace, uid, skipNormal)
+}
+
+func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid string, skipNormal func(reason string) bool) []gitopsinsights.EventSummary {
+	if uid == "" || len(bucket) == 0 {
+		return nil
+	}
+	var warnings, normals []k8score.EventView
+	for _, ev := range bucket {
+		if namespace != "" && ev.Namespace() != namespace {
+			continue
+		}
+		if !eventMatchesGroupStrict(group, ev.InvolvedAPIVersion()) {
+			continue
+		}
+		if string(ev.InvolvedUID()) != uid {
+			continue
+		}
+		if ev.Type() == corev1.EventTypeWarning {
+			warnings = append(warnings, ev)
+			continue
+		}
+		if skipNormal != nil && skipNormal(ev.Reason()) {
+			continue
+		}
+		normals = append(normals, ev)
+	}
+	sortNewest := func(s []k8score.EventView) {
+		sort.SliceStable(s, func(i, j int) bool {
+			return s[i].LastTimestamp().After(s[j].LastTimestamp())
+		})
+	}
+	sortNewest(warnings)
+	sortNewest(normals)
+
+	selected := make([]k8score.EventView, 0, recentEventsCap)
+	if len(warnings) >= recentEventsCap {
+		selected = append(selected, warnings[:recentEventsCap]...)
+	} else {
+		selected = append(selected, warnings...)
+		rem := recentEventsCap - len(selected)
+		if len(normals) > rem {
+			normals = normals[:rem]
+		}
+		selected = append(selected, normals...)
+	}
+	sortNewest(selected)
+
+	out := make([]gitopsinsights.EventSummary, 0, len(selected))
+	for _, ev := range selected {
+		ts := ev.LastTimestamp()
+		tsStr := ""
+		if !ts.IsZero() {
+			tsStr = ts.UTC().Format(time.RFC3339)
+		}
+		reporting := ""
+		if coreEv := ev.ToCoreEvent(); coreEv != nil {
+			reporting = coreEv.ReportingController
+		}
+		out = append(out, gitopsinsights.EventSummary{
+			Type:               ev.Type(),
+			Reason:             ev.Reason(),
+			Message:            ev.Message(),
+			Count:              int32(ev.OccurrenceCount()),
+			LastTimestamp:      tsStr,
+			ReportingComponent: reporting,
+		})
+	}
+	return out
+}
+
+func eventMatchesGroupStrict(group, apiVersion string) bool {
+	if group == "" {
+		return apiVersion == "" || resourceid.GroupFromAPIVersion(apiVersion) == ""
+	}
+	return apiVersion != "" && resourceid.GroupFromAPIVersion(apiVersion) == group
 }
 
 // composeIssues runs the cluster-wide issues engine for this request's

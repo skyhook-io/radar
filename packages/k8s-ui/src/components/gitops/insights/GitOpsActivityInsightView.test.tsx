@@ -116,3 +116,29 @@ it('names a role denial ahead of the auto-sync advice on Rollback', async () => 
   element.remove()
   vi.useRealTimers()
 })
+
+describe('Argo Activity events', () => {
+  const sha1 = '1'.repeat(40)
+
+  it('renders Argo event rows with Event badge, occurrence count, neutral Normal events, and no Rollback on events', () => {
+    const html = render({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', autoSyncMode: 'Manual' },
+      capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
+      history: [
+        { kind: 'event', reason: 'SyncError', phase: 'Warning', message: 'repo unreachable', runs: 3, deployedAt: '2026-11-10T11:30:00Z' },
+        { kind: 'event', reason: 'ResourceUpdated', phase: 'Normal', message: 'Updated health status: error cleared', deployedAt: '2026-11-10T11:25:00Z' },
+        { kind: 'event', id: 'LegacyEventID', phase: 'Warning', message: 'legacy event row', deployedAt: '2026-11-10T11:20:00Z' },
+        { id: '1', revision: sha1, rollbackable: true, deployedAt: '2026-11-10T11:00:00Z' },
+      ],
+    })
+    expect(html).toContain('SyncError')
+    expect(html).toContain('>Event<')
+    expect(html).toContain('×3')
+    expect(html).toContain('repo unreachable')
+    expect(html).toContain('LegacyEventID')
+    // Normal event mentioning "error" must NOT receive a red Failed chip.
+    expect(html).not.toContain('>Failed<')
+    // Only the real revision entry (#1) should carry a Rollback button.
+    expect([...html.matchAll(/<button[^>]*>Rollback<\/button>/g)]).toHaveLength(1)
+  })
+})

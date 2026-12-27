@@ -312,11 +312,22 @@ type SyncGitSource struct {
 	HistoryID string `json:"historyID,omitempty"`
 }
 
+// HistoryItem represents one chronological entry in Activity:
+//   - Argo recorded syncs: Kind="", ID=<decimal history id>.
+//   - Argo current operation: Kind="", ID="", Phase=<Running|Terminating|Failed|Error|Succeeded>.
+//   - Argo K8s events: Kind="event", ID="" (keeps older UIs from offering Rollback), Reason=<event reason>, Runs=<occurrence count>.
+//   - Flux revisions: Kind="revision", ID=<digest or Helm version>, Runs=<reconcile count>.
+//   - Flux conditions: Kind="condition", ID=<condition type>.
+//   - Flux K8s events: Kind="event", Reason=<event reason>, ID=<compat mirror of event reason>, Runs=<occurrence count>.
 type HistoryItem struct {
 	Git *SyncGitSource `json:"-"`
 	// Condition identifies a controller observation rather than a recorded delivery.
-	Condition   bool   `json:"-"`
-	ID          string `json:"id,omitempty"`
+	Condition bool `json:"-"`
+	// ID carries the producer-specific row identifier (see HistoryItem doc).
+	ID string `json:"id,omitempty"`
+	// Reason carries the Kubernetes event reason on Kind="event" rows (both
+	// Argo and Flux; Argo leaves ID empty so older UIs never offer Rollback).
+	Reason      string `json:"reason,omitempty"`
 	Revision    string `json:"revision,omitempty"`
 	StartedAt   string `json:"startedAt,omitempty"`
 	DeployedAt  string `json:"deployedAt,omitempty"`
@@ -331,8 +342,9 @@ type HistoryItem struct {
 	Rollbackable *bool `json:"rollbackable,omitempty"`
 	// RollbackMultiSourceWarning warns when either the current spec or this entry uses plural sources.
 	RollbackMultiSourceWarning bool `json:"rollbackMultiSourceWarning,omitempty"`
-	// Flux Activity fields. DeployedAt stays the last time; Kind is
-	// "revision", "event" or "condition".
+	// Activity fields. DeployedAt stays the latest time; Runs holds Flux
+	// reconcile runs on Kind="revision" or K8s event occurrence count on
+	// Kind="event"; Kind is "revision", "event", "condition", or "" (Argo sync/op).
 	FirstAt  string `json:"firstAt,omitempty"`
 	Runs     int64  `json:"runs,omitempty"`
 	Duration string `json:"duration,omitempty"`
@@ -419,6 +431,17 @@ type Resolver interface {
 	ResourceProblems(group, kind, namespace, name string) []ResourceProblem
 }
 
+// RootEventsResolver is an optional Resolver extension returning notable
+// Kubernetes events for a GitOps root object, newest first (capped).
+// Implementations must enforce caller-scoped namespace access, explicit
+// `list events` RBAC (returning denied=true when refused), exact API group and
+// non-empty UID matching, Warning preservation over Normal events, and pre-cap
+// filtering of Normal events matched by skipNormal (Warning events always
+// bypass skipNormal).
+type RootEventsResolver interface {
+	RootEvents(root *unstructured.Unstructured, skipNormal func(reason string) bool) (events []EventSummary, denied bool)
+}
+
 // ResourceProblem is a flat, vocabulary-neutral projection of one issue the
 // cluster-wide issues engine classified for a managed resource. The insights
 // package stays free of the issuesapi wire model — the host (which owns the
@@ -460,11 +483,15 @@ func Build(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTre
 		Capabilities: buildCapabilities(root, tool),
 		Partial:      true,
 	}
+	var eventsDenied bool
 	if tool == gitops.ToolFluxCD {
 		applyFluxChain(&out.Summary, root, resourceTree)
-		out.History = BuildFluxActivity(root, resolver)
+		out.History, eventsDenied = buildFluxActivityWithAccess(root, resolver)
 	} else {
-		out.History = buildHistory(root, tool)
+		out.History, eventsDenied = buildArgoActivity(root, resolver)
+	}
+	if eventsDenied {
+		out.Warnings = append(out.Warnings, "Kubernetes events for this resource are hidden by RBAC.")
 	}
 	out.Summary.PartialReason = "Radar shows the controller's drift assessment plus a per-resource field diff and recent events (when available). For the canonical line-by-line diff against Git, use the Argo CD UI or `argocd app diff`."
 	if resourceTree != nil {

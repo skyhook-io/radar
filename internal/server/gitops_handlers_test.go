@@ -14,8 +14,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	fakediscovery "k8s.io/client-go/discovery/fake"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -24,7 +26,9 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 	gitopsinsights "github.com/skyhook-io/radar/pkg/gitops/insights"
 	gitopstree "github.com/skyhook-io/radar/pkg/gitops/tree"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // TestWriteGitOpsErrorStatusMapping pins the typed-sentinel → HTTP
@@ -574,5 +578,147 @@ func TestWriteGitOpsPartialSourceErrorPreservesStatusAndNote(t *testing.T) {
 				t.Fatalf("summary lost the denied source: %v", body)
 			}
 		})
+	}
+}
+
+func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
+	base := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	mkEv := func(name, evType, reason, apiVer string, uid types.UID, offset time.Duration) k8score.EventView {
+		return k8score.NewEventView(&corev1.Event{
+			ObjectMeta:    metav1.ObjectMeta{Name: name, Namespace: "argocd"},
+			Type:          evType,
+			Reason:        reason,
+			Message:       reason + " msg",
+			LastTimestamp: metav1.NewTime(base.Add(offset)),
+			InvolvedObject: corev1.ObjectReference{
+				APIVersion: apiVer,
+				Kind:       "Application",
+				Namespace:  "argocd",
+				Name:       "billing",
+				UID:        uid,
+			},
+		})
+	}
+	views := []k8score.EventView{
+		// Routine Normal events that must be skipped before capping.
+		mkEv("n1", "Normal", "StatusRefreshed", "argoproj.io/v1alpha1", "uid-current", 6*time.Minute),
+		mkEv("n2", "Normal", "OperationStarted", "argoproj.io/v1alpha1", "uid-current", 5*time.Minute),
+		mkEv("n3", "Normal", "OperationCompleted", "argoproj.io/v1alpha1", "uid-current", 4*time.Minute),
+		mkEv("n4", "Normal", "ResourceCreated", "argoproj.io/v1alpha1", "uid-current", 3*time.Minute),
+		// Five newer non-routine Normal ResourceUpdated events: Warnings must still be reserved slots ahead of them.
+		mkEv("ru1", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 15*time.Minute),
+		mkEv("ru2", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 14*time.Minute),
+		mkEv("ru3", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 13*time.Minute),
+		mkEv("ru4", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 12*time.Minute),
+		mkEv("ru5", "Normal", "ResourceUpdated", "argoproj.io/v1alpha1", "uid-current", 11*time.Minute),
+		// Older Warning on the current UID must survive even with 5 newer Normal events.
+		mkEv("w-current", "Warning", "SyncError", "argoproj.io/v1alpha1", "uid-current", 0),
+		// Same-name recreated Application predecessor (different UID) must be excluded.
+		mkEv("w-old-uid", "Warning", "OldAppWarning", "argoproj.io/v1alpha1", "uid-deleted", 7*time.Minute),
+		// UID-less stale event must be excluded.
+		mkEv("w-no-uid", "Warning", "NoUIDWarning", "argoproj.io/v1alpha1", "", 8*time.Minute),
+		// Different API group Application (app.k8s.io) must be excluded.
+		mkEv("w-other-group", "Warning", "OtherGroupWarning", "app.k8s.io/v1beta1", "uid-current", 9*time.Minute),
+		// Missing apiVersion must be excluded for a grouped resource.
+		mkEv("w-no-group", "Warning", "NoGroupWarning", "", "uid-current", 10*time.Minute),
+		// Recurring events.k8s.io/v1 Series event: first EventTime is old (-1h),
+		// but Series.LastObservedTime is newest (+20m) with Series.Count=7.
+		k8score.NewEventView(&corev1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: "w-series", Namespace: "argocd"},
+			Type:       "Warning",
+			Reason:     "SeriesWarning",
+			Message:    "recurring warning",
+			EventTime:  metav1.NewMicroTime(base.Add(-1 * time.Hour)),
+			Series: &corev1.EventSeries{
+				Count:            7,
+				LastObservedTime: metav1.NewMicroTime(base.Add(20 * time.Minute)),
+			},
+			InvolvedObject: corev1.ObjectReference{
+				APIVersion: "argoproj.io/v1alpha1",
+				Kind:       "Application",
+				Namespace:  "argocd",
+				Name:       "billing",
+				UID:        "uid-current",
+			},
+		}),
+	}
+	idx := indexEventViewsByInvolvedObject(views)
+	skip := func(reason string) bool {
+		switch reason {
+		case "StatusRefreshed", "OperationStarted", "OperationCompleted", "ResourceCreated":
+			return true
+		}
+		return false
+	}
+	got := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "uid-current", skip)
+	if len(got) != recentEventsCap {
+		t.Fatalf("len(filterRootEventViews) = %d, want %d: %+v", len(got), recentEventsCap, got)
+	}
+	if got[0].Reason != "SeriesWarning" || got[0].Count != 7 {
+		t.Fatalf("expected newest SeriesWarning (count 7) first, got %+v", got[0])
+	}
+	// Both Warnings must survive ahead of older Normal ResourceUpdated events.
+	if got[4].Reason != "SyncError" || got[4].Type != "Warning" {
+		t.Fatalf("expected older Warning SyncError preserved over 5 newer Normal events, got %+v", got)
+	}
+	// Empty UID must return nil (never match across recreated objects).
+	if emptyUID := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "", skip); len(emptyUID) != 0 {
+		t.Fatalf("empty root UID must return nil, got %+v", emptyUID)
+	}
+}
+
+func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
+	ev := &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{Name: "warn-1", Namespace: "argocd"},
+		Type:       "Warning",
+		Reason:     "SyncError",
+		Message:    "secret repo url error",
+		InvolvedObject: corev1.ObjectReference{
+			APIVersion: "argoproj.io/v1alpha1",
+			Kind:       "Application",
+			Namespace:  "argocd",
+			Name:       "billing",
+			UID:        "uid-1",
+		},
+	}
+	root := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Application",
+		"metadata":   map[string]any{"namespace": "argocd", "name": "billing", "uid": "uid-1"},
+	}}
+	resolver := &insightsResolver{
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents:     func(string) bool { return false },
+		eventIndex:        indexEventViewsByInvolvedObject([]k8score.EventView{k8score.NewEventView(ev)}),
+	}
+	resolver.eventsOnce.Do(func() {})
+	// With cache nil we exercise the cache-nil guard.
+	if got, denied := resolver.RootEvents(root, nil); len(got) != 0 || denied {
+		t.Fatalf("expected nil,false when cache is nil, got %+v denied=%v", got, denied)
+	}
+
+	// Wire a live cache to verify denied `list events` returns denied=true and sets recentEventsDenied.
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	if err := k8s.InitTestDynamicResourceCache(dyn, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	liveCache := k8s.GetResourceCache()
+	deniedEventsResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents:     func(string) bool { return false },
+		eventIndex:        indexEventViewsByInvolvedObject([]k8score.EventView{k8score.NewEventView(ev)}),
+	}
+	deniedEventsResolver.eventsOnce.Do(func() {})
+	if got, denied := deniedEventsResolver.RootEvents(root, nil); len(got) != 0 || !denied {
+		t.Fatalf("expected nil and denied=true on denied list events, got %+v (denied=%v)", got, denied)
+	}
+	if got := deniedEventsResolver.RecentEvents("argoproj.io", "Application", "argocd", "billing"); len(got) != 0 || !deniedEventsResolver.recentEventsDenied {
+		t.Fatalf("expected RecentEvents to withhold events and record recentEventsDenied, got %+v (denied=%v)", got, deniedEventsResolver.recentEventsDenied)
 	}
 }

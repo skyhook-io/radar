@@ -250,7 +250,15 @@ export interface GitOpsPlanItem {
 }
 
 export interface GitOpsHistoryItem {
+  // Row identifier (producer-dependent): decimal history ID on Argo revision
+  // rows; empty on Argo event and current-operation rows; manifest digest or
+  // Helm release version on Flux revision rows; condition type on Flux
+  // condition rows; legacy event reason mirror on Flux event rows.
   id?: string
+  // Kubernetes event reason on `kind === 'event'` rows (populated on Argo and
+  // Flux event rows; Argo leaves `id` empty so older UIs never offer Rollback
+  // on an event row).
+  reason?: string
   revision?: string
   deployedAt?: string
   phase?: string
@@ -264,10 +272,15 @@ export interface GitOpsHistoryItem {
   rollbackable?: boolean
   // Compatibility warning: the current Application or history entry uses plural sources.
   rollbackMultiSourceWarning?: boolean
-  // Flux Activity: deployedAt is the last time, firstAt the first.
+  // Activity fields: `deployedAt` is the latest time, `firstAt` the first.
+  // `runs` holds Flux reconcile count on `kind === 'revision'` rows and K8s
+  // event occurrence count on `kind === 'event'` rows.
   firstAt?: string
   runs?: number
   duration?: string
+  // Row variant: `'revision'` (Flux), `'event'` (Argo/Flux K8s events),
+  // `'condition'` (Flux conditions), or omitted (`undefined`) for Argo recorded
+  // sync history entries and the current Argo operation row.
   kind?: 'revision' | 'event' | 'condition'
 }
 

@@ -1881,6 +1881,25 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
   )
 }
 
+function stableHistoryRowKeys(items: GitOpsHistoryItem[]): string[] {
+  const counts = new Map<string, number>()
+  return items.map((item) => {
+    let base: string
+    if (item.kind === 'event') {
+      base = `ev:${item.reason || item.id || ''}:${item.deployedAt || ''}:${item.message || ''}`
+    } else if (item.kind === 'condition') {
+      base = `cond:${item.id || ''}:${item.deployedAt || ''}`
+    } else if (item.id) {
+      base = `rev:${item.id}`
+    } else {
+      base = `op:${item.deployedAt || ''}:${item.revision || ''}`
+    }
+    const n = (counts.get(base) ?? 0) + 1
+    counts.set(base, n)
+    return n === 1 ? base : `${base}#${n}`
+  })
+}
+
 // Vertical timeline; left-gutter dot color encodes outcome at a glance.
 function HistoryRows({
   items,
@@ -1904,22 +1923,30 @@ function HistoryRows({
       </div>
     )
   }
+  const rowKeys = stableHistoryRowKeys(items)
   return (
     <ol className="px-4 py-3">
       {items.map((item, index) => {
+        const rowKey = rowKeys[index]!
         const tone = entryTone(item)
         const isLast = index === items.length - 1
         const sourceDisplay = compactSource(item.source)
+        const isNonRevision = item.kind === 'event' || item.kind === 'condition'
         // Only history entries with a numeric ID can be rolled back to —
-        // the in-flight current operation row has no ID and rolling "back"
-        // to it is meaningless.
-        const showRollback = canRollback && !!item.id && !!onRollback
+        // the in-flight current operation row has no ID and events/conditions
+        // are never rollback targets.
+        const showRollback = canRollback && !isNonRevision && !!item.id && !!onRollback
         const blockedReason = historyRollbackBlockedReason(item, rollbackBlockedReason)
-        const descriptionId = blockedReason ? `${rollbackDescriptionId}-${index}` : undefined
+        const descriptionId = blockedReason ? `${rollbackDescriptionId}-${rowKey}` : undefined
+        const heading = item.kind === 'event'
+          ? (item.reason || item.id)
+          : item.kind === 'condition' && item.id
+            ? `${item.id} condition`
+            : item.revision
         return (
           // `group` enables the Rollback button's hover-reveal; baseline
           // opacity-40 keeps it touch-discoverable.
-          <li key={`${item.id}-${item.revision}-${index}`} className="group relative grid grid-cols-[16px_minmax(0,1fr)] gap-3 pb-4 last:pb-0">
+          <li key={rowKey} className="group relative grid grid-cols-[16px_minmax(0,1fr)] gap-3 pb-4 last:pb-0">
             <div className="relative flex justify-center">
               {!isLast && <span className="absolute left-1/2 top-3 h-full w-[2px] -translate-x-1/2 bg-theme-text-tertiary/30" />}
               <Tooltip content={item.phase || tone.inferredFrom || 'unknown'} delay={120}>
@@ -1928,8 +1955,12 @@ function HistoryRows({
             </div>
             <div className="min-w-0 text-sm">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="font-mono text-xs text-theme-text-primary">{(item.kind === 'event' ? item.id : item.kind === 'condition' && item.id ? `${item.id} condition` : item.revision) || item.phase || '-'}</span>
-                <PhaseChip phase={item.phase} message={item.message} />
+                <span className="font-mono text-xs text-theme-text-primary">{heading || item.phase || '-'}</span>
+                {item.kind === 'event' && <Badge severity="neutral" size="sm">Event</Badge>}
+                <PhaseChip phase={item.phase} message={item.message} isEvent={item.kind === 'event'} />
+                {item.kind === 'event' && item.runs && item.runs > 1 ? (
+                  <span className="text-[10px] text-theme-text-tertiary">×{item.runs}</span>
+                ) : null}
                 <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
                 {item.duration && <span className="text-[11px] text-theme-text-tertiary">took {formatFluxDuration(item.duration)}</span>}
                 {item.kind === 'revision' && item.runs ? <span className="text-[11px] text-theme-text-tertiary">{item.runs} {item.runs === 1 ? 'run' : 'runs'}</span> : null}
@@ -1992,8 +2023,8 @@ function HistoryRows({
 // don't immediately decode the color palette. Falls back to message-derived
 // phase when the controller didn't populate phase explicitly (Argo only fills
 // phase on the most recent revision; older entries lose it without inference).
-function PhaseChip({ phase, message }: { phase?: string; message?: string }) {
-  const effective = phase || messageToPhase(message)
+function PhaseChip({ phase, message, isEvent }: { phase?: string; message?: string; isEvent?: boolean }) {
+  const effective = phase || (isEvent ? undefined : messageToPhase(message))
   if (!effective) return null
   const severity = gitopsToSeverity(effective)
   // Don't render a neutral chip — it adds visual noise without information.
