@@ -1222,11 +1222,12 @@ cluster, and count each matching row once:
   that answered. A Profile only reaches clusters in its own namespace, so its name is enough.
 - **Helm charts:** on the managed cluster, match `releaseNamespace` and `releaseName` in `owners.helm` to a release
   that the profile's ClusterSummary lists as `Managing` in `status.helmReleaseSummaries`. In `Conflict`, another
-  profile manages the release.
+  profile manages the release. Sveltos updates this list only when it deploys, so it can be out of date, for example
+  while the profile is in dry run. If two profiles list a release as `Managing`, credit neither.
 
 If a row's two owners lead to different profiles or clusters, call it ambiguous instead of counting it for both. Rows
-repeat what the annotations say: a copied object keeps its marks, and two management clusters with the same profile and cluster
-names look alike. Deleted workloads and other kinds of objects aren't covered.
+repeat what the annotations say: a copied object keeps its marks, and two management clusters with the same profile and
+cluster names look alike. Deleted workloads and other kinds of objects aren't covered.
 
 Radar watches profiles, summaries, Sets, ClusterSets and cluster registrations at startup.
 Opening the ClusterReport list starts its watch. AI summaries use the same status

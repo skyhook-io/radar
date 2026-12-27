@@ -105,7 +105,6 @@ func Claims(object resourceid.Ref, labels, annotations map[string]string) []Clai
 	return out
 }
 
-// HelmReleaseFromAnnotations returns the native release named by the object, or a zero ref.
 func HelmReleaseFromAnnotations(annotations map[string]string) resourceid.Ref {
 	name := annotations[helmReleaseNameAnno]
 	if name == "" {
