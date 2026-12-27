@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatLogTimestamp, highlightJson, tokenizeJson, unescapeJsonStrings, type TimestampFormat } from './log-format'
+import { formatLogTimestamp, highlightJson, parseLogfmt, tokenizeJson, unescapeJsonStrings, type TimestampFormat } from './log-format'
 
 it('uses the default local clock for an unknown format from a JavaScript caller', () => {
   const ts = '2026-11-01T05:30:00Z'
@@ -42,5 +42,17 @@ describe('JSON highlighting', () => {
     const text = '"' + '\\"'.repeat(100_000)
     expect(tokenizeJson(text)).toEqual([{ type: 'text', value: text }])
     expect(highlightJson(text)).toBe(text)
+  })
+})
+
+describe('parseLogfmt', () => {
+  it('trims trailing punctuation only on unquoted level fields and stays linear on long comma runs', () => {
+    expect(parseLogfmt('ts=now level=error, dsn=host=db;port=5;')).toEqual({
+      ts: 'now',
+      level: 'error',
+      dsn: 'host=db;port=5;',
+    })
+    const longCommas = ','.repeat(16_000) + 'x'
+    expect(parseLogfmt(`ts=now level=${longCommas} msg=ok`)?.level).toBe(longCommas)
   })
 })

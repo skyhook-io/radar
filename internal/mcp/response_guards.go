@@ -52,8 +52,9 @@ type multiPodLogBundleCap struct {
 // compact Warn reps, secondary Fatal lines, compact Tail reps for streams that
 // need them, remaining Lines by tier, and remaining Tail lines (only for streams
 // that retained at least one `Lines` entry). Every partially trimmed Tail emits
-// an explicit omission marker whose bytes are reserved up front; an entirely
-// dropped Tail emits a lone omission marker whenever budget permits.
+// an explicit omission marker whose bytes are reserved up front; for streams
+// that retained Lines, an entirely dropped Tail emits a lone omission marker
+// whenever budget permits.
 func capMultiPodLogBundles(bundles ...[]podLogEntry) ([][]podLogEntry, multiPodLogBundleCap) {
 	stats := multiPodLogBundleCap{FirstOmittedBundle: -1}
 	linesBytes := 0

@@ -128,7 +128,7 @@ var (
 	// Signal-death forms: catches glog/Abseil/gunicorn/php-fpm/Go/POSIX banners
 	// while excluding URL paths (`/docs/SIGSEGV`) and signal-handler setup chatter.
 	signalDeathPattern          = regexp.MustCompile(`(?i)(?:^|[^/\w])SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b`)
-	signalHandlerRegistrationRe = regexp.MustCompile(`(?i)\b(?:signal\s+handlers?|crash\s+signal|SIG(?:SEGV|ABRT|BUS|ILL|FPE)\s+handlers?|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b`)
+	signalHandlerRegistrationRe = regexp.MustCompile(`(?i)\b(?:signal\s+handlers?|SIG(?:SEGV|ABRT|BUS|ILL|FPE)\s+handlers?|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b`)
 
 	// Keyword-level crash/error/warn/debug/info patterns.
 	keywordFatalCaseInsensitivePattern = regexp.MustCompile(`(?i)\bpanic:|\bpanicked at\b|\bsegmentation fault\b|\b(?:fatal|critical)\b`)

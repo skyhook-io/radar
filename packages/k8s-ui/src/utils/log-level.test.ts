@@ -275,6 +275,19 @@ describe('isContinuationLine', () => {
     const afterFileRes = associateContinuations(afterFileStructured)
     expect(afterFileRes.headOf).toEqual([0, 0, 2])
     expect(afterFileRes.effectiveLevel).toEqual(['error', 'error', 'info'])
+
+    // Indented Python source containing `level=` keyword args stays inside the traceback.
+    const pythonLevelKwarg = [
+      entry(0, 'Traceback (most recent call last):'),
+      entry(1, '  File "/app/main.py", line 1, in <module>'),
+      entry(2, '    logging.basicConfig(format=FMT, level=LOG_LEVEL)'),
+      entry(3, '  File "/l/__init__.py", line 2, in basicConfig'),
+      entry(4, '    root.setLevel(level)'),
+      entry(5, "ValueError: Unknown level: 'VERBOSE'"),
+    ]
+    const kwargRes = associateContinuations(pythonLevelKwarg)
+    expect(kwargRes.headOf).toEqual([0, 0, 0, 0, 0, 0])
+    expect(kwargRes.effectiveLevel).toEqual(['error', 'error', 'error', 'error', 'error', 'error'])
   })
 
   it('handles repeated bare empty kv tokens in linear time', () => {

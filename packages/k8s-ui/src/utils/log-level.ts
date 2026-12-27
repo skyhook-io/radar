@@ -384,7 +384,7 @@ function sanitizeForKeywordLevel(text: string): string {
 }
 
 const SIGNAL_DEATH_RE = /(?:^|[^/\w])SIG(?:SEGV|ABRT|BUS|ILL|FPE)\b/i
-const SIGNAL_HANDLER_REG_RE = /\b(?:signal\s+handlers?|crash\s+signal|SIG(?:SEGV|ABRT|BUS|ILL|FPE)\s+handlers?|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b/i
+const SIGNAL_HANDLER_REG_RE = /\b(?:signal\s+handlers?|SIG(?:SEGV|ABRT|BUS|ILL|FPE)\s+handlers?|register(?:ed|ing)?|install(?:ed|ing)?|altstack|ignori?ng|mask(?:ed|ing)?)\b/i
 
 const KEYWORD_FATAL_CI_RE = /\bpanic:|\bpanicked at\b|\bsegmentation fault\b|\b(?:fatal|critical)\b/i
 const KEYWORD_FATAL_EXCEPTION_RE = /\bException(?:\s+in\b|:)|\bError\s*\[[A-Z0-9_-]+\]:|\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)(?:\s*\[[\w-]+\])?[:)]|\bCaused by:\s*\S/
@@ -558,7 +558,8 @@ export function associateContinuations(entries: readonly AssociableEntry[]): Con
       strippedTrimmed[0] === '{' &&
       strippedTrimmed[strippedTrimmed.length - 1] === '}' &&
       detectLevel(strippedTrimmed).source === 'structured'
-    const isStructuredRecord = entry.levelSource === 'structured' || looksLikeStructuredJSON
+    const isStructuredRecord = looksLikeStructuredJSON ||
+      (entry.levelSource === 'structured' && entry.level !== 'unknown' && /^[a-zA-Z_][\w.-]*=/.test(strippedTrimmed))
     const tbKey = `${source}\x00${prefix}`
     const openTb = openTraceback.get(tbKey)
     if (openTb !== undefined) {

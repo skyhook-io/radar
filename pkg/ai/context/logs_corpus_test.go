@@ -992,9 +992,13 @@ func TestAnalyzeLogs_AdversarialInvariants(t *testing.T) {
 		if got := AnalyzeLogs(debugPanic); got.Filtered.Fallback || !strings.Contains(got.CrashLine, "panic: runtime error") {
 			t.Fatalf("DEBUG panic was dropped: fallback=%v crash=[%s] %q", got.Filtered.Fallback, got.CrashLineKind, got.CrashLine)
 		}
-		structuredDebugPanic := `{"level":"debug","msg":"panic: nil pointer dereference"}` + "\n"
-		if got := AnalyzeLogs(structuredDebugPanic); got.Filtered.Fallback || !strings.Contains(got.CrashLine, "panic: nil pointer") {
-			t.Fatalf("structured DEBUG panic was dropped: fallback=%v crash=[%s] %q", got.Filtered.Fallback, got.CrashLineKind, got.CrashLine)
+		for _, structuredDebugPanic := range []string{
+			`{"level":"debug","msg":"panic: nil pointer dereference"}` + "\n",
+			`level=debug msg="panic: nil pointer dereference"` + "\n",
+		} {
+			if got := AnalyzeLogs(structuredDebugPanic); got.Filtered.Fallback || !strings.Contains(got.CrashLine, "panic: nil pointer") {
+				t.Fatalf("structured DEBUG panic %q was dropped: fallback=%v crash=[%s] %q", structuredDebugPanic, got.Filtered.Fallback, got.CrashLineKind, got.CrashLine)
+			}
 		}
 		// Standard native crash banners (glog, Abseil, php-fpm/gunicorn) keep fatal_pattern over earlier WARN.
 		for _, banner := range []string{

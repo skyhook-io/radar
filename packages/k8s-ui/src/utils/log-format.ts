@@ -474,6 +474,8 @@ export function isLogfmt(content: string): boolean {
   return matchedLength / trimmed.length >= 0.6
 }
 
+const LOGFMT_LEVEL_KEYS = new Set(['level', 'level_name', 'lvl', 'severity', 'levelname', 'severityText', 'log.level'])
+
 /**
  * Parse a logfmt line into a key-value record.
  * Handles quoted values with escape sequences.
@@ -490,8 +492,10 @@ export function parseLogfmt(content: string): Record<string, string> | null {
       val = val.slice(1, -1).replace(/\\"/g, '"').replace(/\\n/g, '\n').replace(/\\t/g, '\t')
     } else if (val.startsWith('\'') && val.endsWith('\'')) {
       val = val.slice(1, -1).replace(/\\'/g, '\'').replace(/\\n/g, '\n').replace(/\\t/g, '\t')
-    } else {
-      val = val.replace(/[,;]+$/, '')
+    } else if (LOGFMT_LEVEL_KEYS.has(key)) {
+      let end = val.length
+      while (end > 0 && (val[end - 1] === ',' || val[end - 1] === ';')) end--
+      if (end < val.length) val = val.slice(0, end)
     }
     result[key] = val
     count++
