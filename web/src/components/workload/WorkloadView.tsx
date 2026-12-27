@@ -785,7 +785,7 @@ export function WorkloadView({
   const yamlVisible = expanded ? migratedTab === 'yaml' : drawerView === 'yaml'
   const showsHPA = (apiKind === 'horizontalpodautoscalers' || apiKind === 'hpas') && (!rest.group || rest.group === 'autoscaling')
 
-  const sveltosGroup = ['clustersummaries', 'clusterprofiles', 'profiles'].includes(apiKind) ? 'config.projectsveltos.io'
+  const sveltosGroup = ['clusterconfigurations', 'clustersummaries', 'clusterprofiles', 'profiles'].includes(apiKind) ? 'config.projectsveltos.io'
     : apiKind === 'sveltosclusters' ? 'lib.projectsveltos.io' : undefined
 
   // Fetch resource with relationships
@@ -873,6 +873,8 @@ export function WorkloadView({
       ] : []),
       ...(isCoreBatchJob(apiKind, effectiveGroup) && resource?.metadata?.uid ? (['suspend', 'resume'] as const).map(verb =>
         queryClient.invalidateQueries({ queryKey: resourceActionAccessKey(`batch/Job/${verb}`, namespace, name, resource.metadata.uid) })) : []),
+      ...(effectiveGroup === sveltosGroup ? ({ clustersummaries: ['clusterconfigurations', 'sveltosclusters'], sveltosclusters: ['clusterconfigurations'] }[apiKind] ?? [])
+        .map(kind => queryClient.refetchQueries({ queryKey: ['resource', kind], type: 'active' })) : []),
       ...(isSveltosProfile && resource?.metadata?.uid ? (['pause', 'resume'] as const).map(verb =>
         queryClient.invalidateQueries({ queryKey: resourceActionAccessKey(`${effectiveGroup}/${resource.kind}/${verb}`, namespace, name, resource.metadata.uid) })) : []),
       ...(isKedaScaler && resource?.metadata?.uid ? (['pause', 'resume'] as const).map(verb =>
@@ -894,7 +896,7 @@ export function WorkloadView({
         type: 'active',
       }),
     ])
-  }, [apiKind, effectiveGroup, isKedaScaler, isSveltosProfile, name, namespace, queryClient, refetchResource, resource?.kind, resource?.metadata?.uid, resource?.spec?.clusterSelector, onRefresh])
+  }, [apiKind, effectiveGroup, isKedaScaler, isSveltosProfile, name, namespace, queryClient, refetchResource, resource?.kind, resource?.metadata?.uid, resource?.spec?.clusterSelector, sveltosGroup, onRefresh])
   const podWorkloadOwner = useMemo(
     () => podWorkloadOwnerFromRelationships(apiKind, namespace, relationships, resource),
     [apiKind, namespace, relationships, resource],

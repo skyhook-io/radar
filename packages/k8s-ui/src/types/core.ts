@@ -262,6 +262,7 @@ export interface FeatureCapabilities {
   openobserveCollectorPresence?: boolean
   openobserveLocalSetup?: boolean
   openobserveLinks?: boolean
+  sveltosInventory?: boolean
   resourceReadCoverage?: boolean
   searchCoverage?: boolean
  applicationEvidence?: boolean

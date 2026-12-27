@@ -241,6 +241,7 @@ type FeatureCapabilities struct {
 	SecretReveal         bool `json:"secretReveal"`
 	DatadogRightsizing   bool `json:"datadogRightsizing"`
 	DatadogAgentPresence bool `json:"datadogAgentPresence"`
+	SveltosInventory     bool `json:"sveltosInventory"`
 	ResourceReadCoverage bool `json:"resourceReadCoverage"`
 	SearchCoverage       bool `json:"searchCoverage"`
 	ApplicationEvidence  bool `json:"applicationEvidence"`

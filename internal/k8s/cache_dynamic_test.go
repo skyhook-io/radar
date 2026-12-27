@@ -12,6 +12,17 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 )
 
+func TestClusterConfigurationGetOnly(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "config.projectsveltos.io", Version: "v1beta1", Resource: "clusterconfigurations"}
+	if !ShouldGetDirect(gvr) || ShouldBypassDynamicInformer(gvr) || !RequiresExactNamespaceAccess(gvr) {
+		t.Fatal("inventory needs direct GET, ordinary list behavior and exact access")
+	}
+	gvr.Group = "other.example.com"
+	if ShouldGetDirect(gvr) {
+		t.Fatal("unrelated kind bypasses the informer")
+	}
+}
+
 func TestGetDynamicWithGroupDirectFetchesAPIService(t *testing.T) {
 	defer ResetTestDynamicState()
 

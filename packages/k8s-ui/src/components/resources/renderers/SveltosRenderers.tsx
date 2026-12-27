@@ -11,19 +11,26 @@ import { LabelSelectorDisplay, Property, PropertyList, ResourceLink, Section } f
 import { TimeValue } from '../../ui/ScheduleValue'
 import { dryRun, SVELTOS_CONFIG_GROUP, summaryOwner, syncModeLabel } from '../resource-utils-sveltos'
 import { ReportLink, ClusterList, SveltosClusterSetRenderer } from './SveltosExtraRenderers'
+import { Configuration, Installed, installationWarning, installations, type Inventory } from './SveltosInstalled'
 import { ReportRows } from './SveltosReport'
 
-interface SveltosProps {
+export interface SveltosProps {
+  active?: boolean
+  inventory?: Inventory
+  facts?: SveltosResourceFacts
   data: any
   onNavigate?: (ref: ResourceRef) => void
 }
 
-export function SveltosRenderer({ data, facts, onNavigate }: SveltosProps & { facts?: SveltosResourceFacts }) {
+export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosProps) {
+  if (data.kind === 'ClusterConfiguration') return <Configuration data={data} onNavigate={onNavigate} />
   if (data.kind === 'Set' || data.kind === 'ClusterSet') return <SveltosClusterSetRenderer data={data} onNavigate={onNavigate} />
   const report = data.kind === 'ClusterReport'
   const { spec = {}, status = {}, metadata } = data
   if (report || (facts && data.kind === 'ClusterSummary')) {
     const owner = summaryOwner(data)
+    const entry = inventory?.entries?.[0]
+    const dry = spec.clusterProfileSpec?.syncMode === 'DryRun'
     const type = report ? metadata.labels?.['projectsveltos.io/cluster-type'] : spec.clusterType
     const clusterKind = type === 'Sveltos' ? 'SveltosCluster' : type === 'Capi' ? 'Cluster' : undefined
     const target = [spec.clusterNamespace, spec.clusterName].filter(Boolean).join('/')
@@ -40,12 +47,16 @@ export function SveltosRenderer({ data, facts, onNavigate }: SveltosProps & { fa
             {status.suspensionReason && <Property label="Reason" value={status.suspensionReason} />}
             {status.failureMessage && <Property label="Failure" value={status.failureMessage} />}
             {facts?.dependencies && <Property label="Dependencies" value={facts.dependencies} />}
-            {owner && clusterKind && spec.clusterNamespace && spec.clusterName && spec.clusterProfileSpec?.syncMode === 'DryRun' &&
+            {owner && clusterKind && spec.clusterNamespace && spec.clusterName && dry &&
               <Property label="Report" value={<ReportLink owner={owner} type={type} namespace={spec.clusterNamespace} cluster={spec.clusterName} onNavigate={onNavigate} />} />}
           </>}
         </PropertyList>
       </Section>
       {report ? <ReportRows key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} /> : facts && <SveltosTargetDiagnostics data={data} facts={facts} />}
+      {inventory && <Section title="Installed by Sveltos" icon={Layers}>
+        {entry ? <Installed expanded entry={entry} state={facts?.state} dry={dry} onNavigate={onNavigate} />
+          : <p className="text-sm">{inventory.notice || installationWarning(facts?.state, dry, true)}</p>}
+      </Section>}
     </>
   }
   if (!facts) return null
@@ -64,7 +75,7 @@ export function SveltosRenderer({ data, facts, onNavigate }: SveltosProps & { fa
           {spec.pullMode && <Property label="Last agent report" value={<TimeValue timestamp={status.agentLastReportTime} fallback="Not reported" />} />}
         </PropertyList>
       </Section>
-      {facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} results={facts.results} onNavigate={onNavigate} />}
+      {facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} inventory={inventory} results={facts.results} onNavigate={onNavigate} />}
     </>
   }
   const setKind = data.kind === 'Profile' ? 'Set' : 'ClusterSet'
@@ -102,10 +113,11 @@ export function SveltosRenderer({ data, facts, onNavigate }: SveltosProps & { fa
   </>
 }
 
-function Results({ data, state, results, onNavigate }: SveltosProps & { state: string; results: NonNullable<SveltosResourceFacts['results']> }) {
+function Results({ data, state, results, inventory, onNavigate }: SveltosProps & { state: string; results: NonNullable<SveltosResourceFacts['results']> }) {
   const reverse = data.kind === 'SveltosCluster'
   const rows = results.rows.filter(row => !row.outsideMatch)
   const others = results.rows.filter(row => row.outsideMatch)
+  const entries = inventory?.entries ?? []
   const counts = new Map<string, number>()
   for (const { state } of rows) counts.set(state, (counts.get(state) ?? 0) + 1)
   const summary = Array.from(counts, ([state, n]) => `${n} ${state === 'No access' ? 'inaccessible' : state.toLowerCase()}`).join(' · ')
@@ -116,27 +128,31 @@ function Results({ data, state, results, onNavigate }: SveltosProps & { state: s
     : paused ? 'Not evaluated while paused or suspended' : 'Sveltos hasn’t reported which clusters match.'
   return <>
     <Section title={reverse ? 'Profiles on this cluster' : 'Matching clusters'} icon={Server}>
+      {rows.length > 0 && !results.unavailable && <p className="mb-2 text-sm font-medium">{summary}</p>}
+      {inventory && (inventory.notice || (!entries.length && results.rows.length > 0)) && <p className="mb-2 text-sm text-theme-text-secondary">
+        {inventory.notice || 'No installations recorded yet.'}
+      </p>}
       {results.unavailable ? <p className="text-sm">Radar couldn’t load delivery results for this cluster.</p>
         : !rows.length ? <p className="text-sm">{empty}</p>
         : <>
-          <p className="mb-2 text-sm font-medium">{summary}</p>
           {reverse && clusterIssue && <p className="mb-2 text-sm text-warning-text">{clusterIssue} Results reflect the last report.</p>}
           {!reverse && data.spec?.syncMode === 'OneTime' && <p className="mb-2 text-sm">Later edits don’t reach clusters that already received this profile.</p>}
-          <ResultRows data={data} rows={rows} onNavigate={onNavigate} />
+          <ResultRows entries={entries} data={data} rows={rows} onNavigate={onNavigate} />
         </>}
     </Section>
     {others.length > 0 && <Section title={reverse ? 'Profiles that no longer match this cluster' : 'Clusters that no longer match'} icon={Layers}>
-      <ResultRows data={data} rows={others} onNavigate={onNavigate} />
+      <ResultRows entries={entries} data={data} rows={others} onNavigate={onNavigate} />
     </Section>}
   </>
 }
 
-function ResultRows({ data, rows, onNavigate }: SveltosProps & { rows: SveltosResult[] }) {
+function ResultRows({ data, rows, entries, onNavigate }: SveltosProps & { rows: SveltosResult[]; entries: ReturnType<typeof installations> }) {
   const [open, setOpen] = useState(false)
   const limit = 10
   const render = (row: SveltosResult) => {
     const { target, clusterSummary, state } = row
     const { namespace, kind, name } = target
+    const entry = entries.find(e => e.kind === kind && e.name === name)
     const reverse = data.kind === 'SveltosCluster'
     return <div key={clusterSummary ? clusterSummary.namespace + '/' + clusterSummary.name : [namespace, kind, name].join('/')} className="space-y-1 py-2 text-sm [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-2">
@@ -147,6 +163,7 @@ function ResultRows({ data, rows, onNavigate }: SveltosProps & { rows: SveltosRe
           type={kind === 'Cluster' ? 'Capi' : 'Sveltos'} namespace={namespace} cluster={name} onNavigate={onNavigate} /></>}
         {clusterSummary && <>· <ResourceLink {...clusterSummary} label={clusterSummary.kind} title={clusterSummary.name} onNavigate={onNavigate} /></>}
       </div>
+      {entry && <Installed entry={entry} state={state} dry={state.startsWith('Dry run') || state === 'Would conflict'} onNavigate={onNavigate} />}
       {row.reason && <p className="text-theme-text-secondary">{row.reason}</p>}
     </div>
   }

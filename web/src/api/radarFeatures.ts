@@ -41,6 +41,7 @@ export const RADAR_FEATURES = {
   openobserveCollectorPresence: { label: 'OpenObserve collector setup hints', flag: 'openobserveCollectorPresence', flagShippedWithEndpoint: true },
   openobserveLocalSetup: { label: 'OpenObserve connections in Settings', flag: 'openobserveLocalSetup', flagShippedWithEndpoint: true },
   openobserveLinks: { label: 'Links to OpenObserve logs and traces', flag: 'openobserveLinks', flagShippedWithEndpoint: true },
+  sveltosInventory: { label: 'Sveltos installation records', flag: 'sveltosInventory', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   resourceReadCoverage: { label: 'Resource read coverage', flag: 'resourceReadCoverage', flagShippedWithEndpoint: true },
   searchCoverage: { label: 'Search coverage and object filters', flag: 'searchCoverage', flagShippedWithEndpoint: true },
   applicationEvidence: { label: 'Application evidence collection', flag: 'applicationEvidence', flagShippedWithEndpoint: true },

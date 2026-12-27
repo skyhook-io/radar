@@ -45,6 +45,7 @@ it.each([
   ['another kind', { kind: 'configmaps', group: '' }, undefined],
   ['a Sveltos cluster profile', { kind: 'clusterprofiles', group: 'config.projectsveltos.io' }, 30_000],
   ['a Sveltos profile', { kind: 'profiles', group: 'config.projectsveltos.io' }, 30_000],
+  ['a Sveltos inventory', { kind: 'clusterconfigurations', group: 'config.projectsveltos.io' }, 30_000],
   ['a Sveltos summary', { kind: 'clustersummaries', group: 'config.projectsveltos.io' }, 30_000],
   ['a Sveltos registration', { kind: 'sveltosclusters', group: 'lib.projectsveltos.io' }, 30_000],
   ['a summary without a route group', { kind: 'clustersummaries', group: '', apiVersion: 'config.projectsveltos.io/v1beta1' }, 30_000],
@@ -175,5 +176,55 @@ it.each([
     expect(html).toContain(status === 'True' ? 'Synced' : 'SecretSyncedError')
   } finally {
     client.clear()
+  }
+})
+
+it.each([
+  ['clusterconfigurations', 'Couldn’t load the installation record.', 'Service recovered'],
+  ['sveltosclusters', 'Nothing recorded yet.', 'Sveltos keeps no installation list in pull mode.'],
+])('retries the active %s read on Refresh after a server error', async (failedKind, before, after) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const group = 'config.projectsveltos.io'
+  client.setQueryData(['capabilities'], { features: { sveltosInventory: true } })
+  client.setQueryData(['resource', 'clustersummaries', 'team', 'summary', group], { resource: {
+    kind: 'ClusterSummary', apiVersion: group + '/v1beta1',
+    metadata: { namespace: 'team', name: 'summary', ownerReferences: [{ apiVersion: group + '/v1beta1', kind: 'Profile', name: 'base' }] },
+    spec: { clusterNamespace: 'fleet', clusterName: 'east', clusterType: 'Sveltos' },
+  }, sveltos: { state: 'Delivered' } })
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  let reads = 0
+  vi.stubGlobal('fetch', vi.fn(async url => {
+    if (String(url).includes('/resources/' + failedKind + '/fleet/') && ++reads === 1) {
+      return Response.json({ error: 'down' }, { status: 500 })
+    }
+    if (String(url).includes('/clusterconfigurations/fleet/sveltos--east')) {
+      if (failedKind === 'sveltosclusters') return Response.json({ resource: {} })
+      return Response.json({ resource: { status: { profileResources: [
+        { profileName: 'base', Features: [{ resources: [{ kind: 'Service', name: 'recovered' }] }] },
+      ] } } })
+    }
+    if (String(url).includes('/sveltosclusters/fleet/east')) return Response.json({ resource: { spec: { pullMode: true } } })
+    return Response.json({ error: 'unavailable' }, { status: 503 })
+  }))
+  try {
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <ToastProvider><DockProvider>
+          <MemoryRouter>
+            <WorkloadView kind="clustersummaries" group={group} namespace="team" name="summary" onBack={() => {}} />
+          </MemoryRouter>
+        </DockProvider></ToastProvider>
+      </QueryClientProvider>,
+    ))
+    await vi.waitFor(() => expect(host.textContent).toContain(before))
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click())
+    await vi.waitFor(() => expect(host.textContent).toContain(after))
+    expect(reads).toBe(2)
+  } finally {
+    act(() => root.unmount())
+    client.clear()
+    vi.unstubAllGlobals()
   }
 })

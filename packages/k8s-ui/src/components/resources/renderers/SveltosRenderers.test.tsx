@@ -6,7 +6,9 @@ import type { SveltosResourceFacts } from '../../../types/sveltos'
 import { getResourceStatus, ResourceRendererDispatch } from '../../shared/ResourceRendererDispatch'
 import { hasCuratedColumns } from '../ResourcesView'
 import { getCellFilterValue } from '../resource-utils'
-import { reportName } from '../resource-utils-sveltos'
+import { installations } from './SveltosInstalled'
+import { SveltosRenderer } from './SveltosRenderers'
+import { configurationName, reportName } from '../resource-utils-sveltos'
 import { secretDiff } from './SveltosReport'
 
 const config = 'config.projectsveltos.io'
@@ -326,5 +328,73 @@ describe('Sveltos dry runs', () => {
   it('uses the profile scope and target type in the report name', () => {
     expect(reportName({ kind: 'Profile', name: 'demo' }, 'Capi', 'east')).toBe('p--demo--capi--east')
     expect(reportName({ kind: 'ClusterProfile', name: 'demo' }, 'Sveltos', 'east')).toBe('demo--sveltos--east')
+  })
+})
+
+
+describe('Sveltos installation records', () => {
+  const apiVersion = config + '/v1beta1'
+  const local = { kind: 'ConfigMap', name: 'settings', namespace: 'ops', deploymentType: 'Local' }
+  const status = {
+    clusterProfileResources: [{ clusterProfileName: 'base', Features: [{ resources: [local] }] }, { clusterProfileName: 'gone' }],
+    profileResources: [{ profileName: 'base', Features: [
+      { resources: [{ kind: 'Service', name: 'remote' }, { ...local, name: 'other', deploymentType: 'Remote' }, local] },
+      { charts: [{ namespace: 'apps', releaseName: 'demo', chartVersion: '1.2', repoURL: 'https://secret@example.com' }] },
+    ] }, { profileName: 'empty', Features: [] }],
+  }
+  const data = { metadata: { ...metadata, ownerReferences: [{ kind: 'Profile', apiVersion, name: 'base' }] }, kind: 'ClusterSummary', spec: {} }
+  const detail = (state: string, spec = {}, record = status) => renderToStaticMarkup(<SveltosRenderer data={{ ...data, spec }}
+    facts={{ state }} inventory={{ entries: installations(record).filter(e => e.kind === 'Profile') }} onNavigate={() => {}} />)
+
+  it('orders Helm first, and links only local objects', () => {
+    expect(configurationName('Capi', 'east')).toBe('capi--east')
+    expect(configurationName('Sveltos', 'spoke-a')).toBe('sveltos--spoke-a')
+    const html = detail('Failed')
+    expect(html).toContain('1 Helm release · 3 objects')
+    expect(html).toContain('apps/demo · chart 1.2')
+    expect(html.indexOf('apps/demo')).toBeLessThan(html.indexOf('Service remote'))
+    expect(html).not.toContain('secret@example.com')
+    expect(html).toContain('Management cluster')
+    expect(html).toContain('Service remote · Target cluster')
+    expect(html).toMatch(/<button[^>]*>ops\/settings<\/button>/)
+    expect(html).not.toMatch(/<button[^>]*>(remote|ops\/other)<\/button>/)
+    expect(html).toContain('may omit items still on the cluster')
+    expect(detail('Dry run', { clusterProfileSpec: { syncMode: 'DryRun' } })).toContain('before the profile switched to dry run')
+  })
+
+  it('warns after an empty failed attempt and omits an absent chart version', () => {
+    for (const state of ['Failed', 'In conflict']) {
+      const empty = { ...status, profileResources: [] }
+      expect(detail(state, {}, empty)).toContain('Nothing recorded. The last attempt failed')
+      const preview = detail(state, { clusterProfileSpec: { syncMode: 'DryRun' } }, empty)
+      expect(preview).toContain('Nothing recorded yet.')
+      expect(preview).not.toContain('still on the cluster')
+    }
+    const html = detail('Delivered', {}, { ...status, profileResources: [{ profileName: 'base', Features: [{ charts: [{ namespace: 'apps', releaseName: 'demo', chartVersion: '', repoURL: '' }] }] }] })
+    expect(html).toContain('apps/demo</li>')
+  })
+
+  it('bounds the first page and skips empty owners', () => {
+    const many = Array.from({ length: 500 }, (_, i) => ({ ...local, name: 'obj-' + i }))
+    const html = detail('Delivered', {}, { ...status, profileResources: [{ profileName: 'base', Features: [{ resources: many }] }] })
+    expect(html).toContain('Show 490 more')
+    expect(html).not.toContain('obj-499')
+    const page = render('clusterconfigurations', { kind: 'ClusterConfiguration', metadata, apiVersion, status })
+    expect(getResourceStatus('clusterconfigurations', { kind: 'ClusterConfiguration', apiVersion, status })).toBeNull()
+    expect(page).toContain('ClusterProfile base · 1 object')
+    expect(page).toContain('Profile base · 1 Helm release')
+    expect(page).not.toMatch(/gone|Profile empty/)
+  })
+
+  it('starts collapsed and leaves unrecorded rows alone', () => {
+    const rows = ['ClusterProfile', 'Profile', 'Profile'].map((kind, i) => ({
+      state: ['Failed', 'Dry run', 'Paused'][i], target: { kind, name: i === 2 ? 'other' : 'base', namespace: kind === 'Profile' ? 'fleet' : '' },
+    }))
+    const html = renderToStaticMarkup(<SveltosRenderer data={{ kind: 'SveltosCluster', metadata }}
+      facts={{ state: 'Connected', results: { rows } }} inventory={{ entries: installations(status) }} />)
+    expect(html).toContain('1 object recorded · list may be incomplete')
+    expect(html).toContain('1 Helm release · 3 objects · before dry run')
+    expect(html.match(/recorded · list may be incomplete/g)).toHaveLength(1)
+    expect(html).not.toContain('ops/settings')
   })
 })
