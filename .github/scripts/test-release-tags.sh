@@ -13,7 +13,10 @@ git() {
     "show-ref --verify --quiet refs/tags/$tag") [[ $scenario == existing ]] ;;
     "tag $tag") echo "CREATE $tag" ;;
     "push --porcelain --no-follow-tags origin refs/tags/$tag:refs/tags/$tag")
-      [[ $scenario != rejected ]] || return 1
+      if [[ $scenario == rejected ]]; then
+        echo "rejected by remote"
+        return 1
+      fi
       local flag='*'
       [[ $scenario != unchanged ]] || flag='='
       printf '%s\trefs/tags/%s:refs/tags/%s\tstatus\n' "$flag" "$tag" "$tag" ;;
@@ -50,6 +53,7 @@ check() {
   esac
   if [[ $output == *UNEXPECTED* || $output != *"$expected"* ]] ||
      [[ $scenario == new && $status != 0 ]] ||
+     [[ $scenario == rejected && $output != *"rejected by remote"* ]] ||
      [[ $scenario != new && ( $status == 0 || $output == *PUBLISH* || $output == *"Tag pushed!"* ) ]] ||
      [[ ( $scenario == existing || $scenario == offline ) && $output == *CREATE* ]] ||
      [[ $scenario == new && $mode == 2 && $output != *PUBLISH* ]] ||

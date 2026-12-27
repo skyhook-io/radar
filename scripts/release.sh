@@ -46,7 +46,7 @@ increment_version() {
 
 choose_version() {
   echo ""
-  info "Latest release: $LATEST_TAG"
+  info "Latest known stable tag: $LATEST_TAG"
   echo ""
   echo "Choose release version:"
   echo "  1) Patch  $(increment_version "$LATEST_TAG" patch)"
@@ -74,7 +74,7 @@ choose_release_mode() {
   echo ""
   echo "Release mode:"
   echo "  1) Remote - Push tag, GitHub Actions builds everything (recommended)"
-  echo "  2) Local  - Run goreleaser locally"
+  echo "  2) Local  - Push tag and also run GoReleaser locally (can duplicate the Actions release)"
   echo ""
   read -p "Choice (1-2): " choice
 
@@ -121,15 +121,17 @@ check_prerequisites() {
 create_tag() {
   local tag=$1 ref="refs/tags/$1" result
   if git show-ref --verify --quiet "$ref"; then
-    error "Tag $tag already exists. Check the original release run or choose a new version."
+    error "Tag $tag already exists locally. Check origin with git ls-remote --refs origin $ref before choosing another version."
   fi
 
   info "Creating tag $tag..."
   git tag "$tag"
   # A concurrent push of the same commit succeeds as "up to date". Only a
   # newly created remote tag should start local publishing or report success.
-  result=$(git push --porcelain --no-follow-tags origin "$ref:$ref") ||
-    error "Could not push $tag. Check the local tag and origin before retrying."
+  if ! result=$(git push --porcelain --no-follow-tags origin "$ref:$ref"); then
+    printf '%s\n' "$result" >&2
+    error "Could not push $tag. The local tag remains. Check origin with git ls-remote --refs origin $ref before retrying."
+  fi
   if ! grep -Fq $'*\t'"$ref:$ref"$'\t' <<< "$result"; then
     error "No new tag was pushed for $tag. Check the original release run."
   fi
@@ -157,8 +159,7 @@ release_local() {
 
   info "Binaries released to GitHub + Homebrew"
   echo ""
-  warn "Note: Docker image and Helm chart were NOT released."
-  warn "For full release, use remote mode or run manually."
+  info "Check GitHub Actions for the release triggered by the tag push."
 }
 
 release_k8s_ui() {
@@ -176,7 +177,7 @@ release_k8s_ui() {
   # Strip prefix for version math
   LATEST_K8S_UI_VER=${LATEST_K8S_UI_TAG#k8s-ui-}
 
-  info "Latest k8s-ui release: $LATEST_K8S_UI_TAG"
+  info "Latest known stable k8s-ui tag: $LATEST_K8S_UI_TAG"
   echo ""
   echo "Choose release version:"
   echo "  1) Patch  k8s-ui-$(increment_version "$LATEST_K8S_UI_VER" patch)"
@@ -244,7 +245,7 @@ release_radar_app() {
   LATEST_RADAR_APP_TAG=$(latest_stable_tag "radar-app-")
   LATEST_RADAR_APP_VER=${LATEST_RADAR_APP_TAG#radar-app-}
 
-  info "Latest radar-app release: $LATEST_RADAR_APP_TAG"
+  info "Latest known stable radar-app tag: $LATEST_RADAR_APP_TAG"
   echo ""
   echo "Choose release version:"
   echo "  1) Patch  radar-app-$(increment_version "$LATEST_RADAR_APP_VER" patch)"
@@ -309,7 +310,7 @@ release_pkg() {
   # Strip prefix for version math
   LATEST_PKG_VER=${LATEST_PKG_TAG#pkg/}
 
-  info "Latest pkg release: $LATEST_PKG_TAG"
+  info "Latest known stable pkg tag: $LATEST_PKG_TAG"
   echo ""
   echo "Choose release version:"
   echo "  1) Patch  pkg/$(increment_version "$LATEST_PKG_VER" patch)"
