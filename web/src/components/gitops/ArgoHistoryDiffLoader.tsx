@@ -56,7 +56,7 @@ function SyncDiffBody({
   }
   const fromLabel = `Revision #${base.id} (${base.revision.slice(0, 7)})`
   const toLabel = `Revision #${target.id} (${target.revision.slice(0, 7)})`
-  return <RenderedChanges diff={query.data} fromLabel={fromLabel} toLabel={toLabel} />
+  return <RenderedChanges diff={query.data} fromLabel={fromLabel} toLabel={toLabel} embedded />
 }
 
 // Host wrapper for cross-revision Argo CD comparison on the GitOps Activity tab.

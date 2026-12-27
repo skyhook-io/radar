@@ -2228,49 +2228,77 @@ function HistoryRow({
               const compareHref = repoURL && fromItem?.revision && toItem?.revision
                 ? compareSyncURL(repoURL, fromItem.revision, toItem.revision)
                 : null
+              const otherSelect = (
+                <select
+                  id={compareSelectId}
+                  aria-label={activeCompare.swapped ? 'Compare target revision' : 'Compare base revision'}
+                  value={other ? other.id : ''}
+                  onChange={(e) => {
+                    if (e.target.value) onSelectOther(e.target.value)
+                  }}
+                  className="rounded border border-theme-border bg-theme-field px-2 py-0.5 font-mono text-[11px] text-theme-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
+                >
+                  {!other && activeCompare.evictedOtherId && (
+                    <option value="" disabled>
+                      #{activeCompare.evictedOtherId} (no longer retained)
+                    </option>
+                  )}
+                  {activeCompare.candidates.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      #{c.id} · {shortRevisionForCommit(c.revision)}{c.deployedAt ? ` (${formatRelativeAgeTime(c.deployedAt)})` : ''}
+                    </option>
+                  ))}
+                </select>
+              )
+              const anchoredPill = (
+                <span className="inline-flex items-center rounded border border-theme-border-subtle bg-theme-surface px-2 py-0.5 font-mono text-[11px] text-theme-text-primary">
+                  #{rowItem.id} · {shortRevisionForCommit(rowItem.revision)}
+                </span>
+              )
               return (
-                <div className="mt-2 space-y-2 rounded-md border border-theme-border bg-theme-well/60 p-3">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-theme-text-secondary">
-                    <label htmlFor={compareSelectId} className="text-[11px] font-medium text-theme-text-tertiary">
-                      Compare with
-                    </label>
-                    <select
-                      id={compareSelectId}
-                      value={other ? other.id : ''}
-                      onChange={(e) => {
-                        if (e.target.value) onSelectOther(e.target.value)
-                      }}
-                      className="rounded border border-theme-border bg-theme-field px-2 py-0.5 font-mono text-[11px] text-theme-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
-                    >
-                      {!other && activeCompare.evictedOtherId && (
-                        <option value="" disabled>
-                          #{activeCompare.evictedOtherId} (no longer retained)
-                        </option>
-                      )}
-                      {activeCompare.candidates.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          #{c.id} · {shortRevisionForCommit(c.revision)}{c.deployedAt ? ` (${formatRelativeAgeTime(c.deployedAt)})` : ''}
-                        </option>
-                      ))}
-                    </select>
+                <div className="mt-2 space-y-3 rounded-lg border border-theme-border bg-theme-well/60 p-3">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-theme-border-subtle pb-2.5 text-xs text-theme-text-secondary">
+                    <span className="text-[11px] font-medium text-theme-text-tertiary">From</span>
+                    {activeCompare.swapped ? anchoredPill : otherSelect}
                     {fromItem && toItem && (
-                      <>
-                        <span className="font-mono text-[11px] text-theme-text-tertiary">
-                          #{fromItem.id} · {shortRevisionForCommit(fromItem.revision)} → #{toItem.id} · {shortRevisionForCommit(toItem.revision)}
-                        </span>
-                        <Tooltip content="Swap comparison direction" delay={200}>
-                          <button
-                            type="button"
-                            onClick={onToggleSwap}
-                            aria-label="Swap comparison direction"
-                            className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base px-1.5 py-0.5 text-[10px] text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
-                          >
-                            <ArrowLeftRight className="h-3 w-3" />
-                            Swap
-                          </button>
-                        </Tooltip>
-                      </>
+                      <Tooltip content="Swap comparison direction" delay={200}>
+                        <button
+                          type="button"
+                          onClick={onToggleSwap}
+                          aria-label="Swap comparison direction"
+                          className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-surface px-1.5 py-0.5 text-[10px] font-medium text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
+                        >
+                          <ArrowLeftRight className="h-3 w-3" />
+                        </button>
+                      </Tooltip>
                     )}
+                    <span className="text-[11px] font-medium text-theme-text-tertiary">To</span>
+                    {activeCompare.swapped ? otherSelect : anchoredPill}
+                    <div className="ml-auto flex items-center gap-3">
+                      <Tooltip
+                        content="Desired resources rendered by Argo CD at both Git revisions using the Application's current source settings, destination namespace, and renderer."
+                        delay={200}
+                      >
+                        <span
+                          tabIndex={0}
+                          aria-label="How rendered changes are computed"
+                          className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
+                        >
+                          <Info className="h-3.5 w-3.5" />
+                        </span>
+                      </Tooltip>
+                      {compareHref && (
+                        <a
+                          href={compareHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline"
+                        >
+                          Compare in Git
+                          <ExternalLink aria-hidden className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
                   </div>
                   {fromItem && toItem ? (
                     renderHistoryDiff?.({ base: fromItem, target: toItem })
@@ -2279,17 +2307,6 @@ function HistoryRow({
                       Revision #{activeCompare.evictedOtherId} is no longer in retained history. Select another revision above to compare.
                     </p>
                   ) : null}
-                  {compareHref && (
-                    <a
-                      href={compareHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline"
-                    >
-                      Compare commits in Git
-                      <ExternalLink aria-hidden className="h-3 w-3" />
-                    </a>
-                  )}
                 </div>
               )
             })()}

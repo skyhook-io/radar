@@ -73,7 +73,7 @@ describe('ArgoHistoryDiffLoader', () => {
       root.render(<ArgoHistoryDiffLoader appNamespace="argocd" appName="shop" renderKey="uid-1:fp" base={base} target={target} />)
     })
     expect(hooks.useArgoSyncDiff).toHaveBeenCalledWith('argocd', 'shop', '2', sha0, sha2, '0', 'uid-1:fp')
-    expect(el.textContent).toContain('Rendered changes')
+    expect(el.querySelector('[aria-label="Rendered changes"]')).not.toBeNull()
     expect(el.textContent).toContain('spec.replicas')
     expect(el.textContent).toContain('Revision #0 (0000000):')
     expect(el.textContent).toContain('Revision #2 (2222222):')

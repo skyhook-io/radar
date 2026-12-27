@@ -1,7 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { diffArrays } from "diff";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Info } from "lucide-react";
+import { Badge, Disclosure as UiDisclosure, Tooltip } from "@skyhook-io/k8s-ui";
 import type { RenderedFieldChange, RenderedResourceChange, RenderedSyncDiff } from "../../api/client";
+
+const RENDERED_CHANGES_METHODOLOGY =
+  "Desired resources rendered by Argo CD at both Git revisions using the Application's current source settings, destination namespace, and renderer.";
 
 const deploymentAnnotations = new Set(["build.run.url", "deployment-id", "deployment-timestamp"]);
 const rolloutWorkloads = new Set(["apps/Deployment", "apps/StatefulSet", "apps/DaemonSet", "argoproj.io/Rollout"]);
@@ -99,6 +103,23 @@ function ValueDiff({
   return <div className="space-y-0.5">{side(previous, false)}{side(selected, true)}</div>;
 }
 
+function FieldPath({ path }: { path: string[] }) {
+  const segments = path.map((part, i) => {
+    if (part === "[order]" || /^\[(name|mountPath)=.+\]$/.test(part)) return part;
+    if (/^\d+$/.test(part)) return `[${part}]`;
+    if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(part)) return `[${JSON.stringify(part)}]`;
+    return i ? `.${part}` : part;
+  });
+  return <>
+    {segments.map((seg, i) => (
+      <Fragment key={i}>
+        {i > 0 && <wbr />}
+        {seg}
+      </Fragment>
+    ))}
+  </>;
+}
+
 function ChangeValues({
   fields,
   images = false,
@@ -110,16 +131,16 @@ function ChangeValues({
   fromLabel?: string;
   toLabel?: string;
 }) {
-  return <div className="overflow-x-auto rounded border border-theme-border bg-theme-surface">
+  return <div className="overflow-x-auto rounded-md border border-theme-border-subtle bg-theme-surface">
     <table className="w-full table-fixed text-left text-xs">
-      <thead className="border-b border-theme-border text-theme-text-secondary">
+      <thead className="border-b border-theme-border-subtle bg-theme-base/30 text-[11px] text-theme-text-tertiary">
         <tr>
-          <th scope="col" className="w-1/3 px-3 py-1.5 font-medium sm:w-64">{images ? "Container" : "Field"}</th>
+          <th scope="col" className={images ? "w-1/3 px-3 py-1.5 font-medium sm:w-56" : "w-[42%] px-3 py-1.5 font-medium sm:w-[44%]"}>{images ? "Container" : "Field"}</th>
           <th scope="col" className="px-3 py-1.5 font-medium">{images ? "Image change" : "Change"}</th>
         </tr>
       </thead>
-      <tbody>{fields.map(field => <tr key={JSON.stringify(field.path)} className="border-b border-theme-border align-top last:border-0">
-        <th scope="row" className="break-all px-3 py-2 text-left font-mono font-normal" aria-label={images ? fieldPath(field.path) : undefined}>
+      <tbody className="divide-y divide-theme-border-subtle">{fields.map(field => <tr key={JSON.stringify(field.path)} className="align-top">
+        <th scope="row" className="break-words [overflow-wrap:anywhere] px-3 py-2 text-left font-mono font-normal text-theme-text-primary" aria-label={images ? fieldPath(field.path) : undefined}>
           {images ? <>
             {field.path.at(-2)!.slice("[name=".length, -1)}
             <span className="block font-sans text-theme-text-secondary">
@@ -127,7 +148,7 @@ function ChangeValues({
               {field.path.at(-3) === "ephemeralContainers" && "Ephemeral container "}
               {field.before === undefined && "Image added"}{field.after === undefined && "Image removed"}
             </span>
-          </> : fieldPath(field.path)}
+          </> : <FieldPath path={field.path} />}
         </th>
         <td className="px-3 py-2"><ValueDiff before={field.before} after={field.after} fromLabel={fromLabel} toLabel={toLabel} /></td>
       </tr>)}</tbody>
@@ -136,11 +157,14 @@ function ChangeValues({
 }
 
 function Disclosure({ label, children }: { label: ReactNode; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="cursor-pointer py-1 text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary">{label}</summary>
-    {open && <div className="mt-1 space-y-2">{children}</div>}
-  </details>;
+  return <UiDisclosure
+    mountLazily
+    summary={label}
+    chevronClassName="h-3 w-3 shrink-0"
+    summaryClassName="py-1 text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary"
+  >
+    <div className="mt-1 space-y-2">{children}</div>
+  </UiDisclosure>;
 }
 
 function resourceName(resource: RenderedResourceChange) {
@@ -148,21 +172,25 @@ function resourceName(resource: RenderedResourceChange) {
 }
 
 function ResourceTitle({ resource }: { resource: RenderedResourceChange }) {
-  return <p className="flex flex-wrap items-baseline gap-x-2">
-    <span className="break-all font-medium text-theme-text-primary">{resource.kind} <span className="font-mono">{resourceName(resource)}</span></span>
-    {resource.group && <span className="text-xs text-theme-text-tertiary">{resource.group}</span>}
-    {resource.operation !== "modified" && <span className="text-xs font-medium">{resource.operation === "added" ? "Added" : "Removed"}</span>}
-  </p>;
+  return <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <Badge kind={resource.kind} size="sm">{resource.kind}</Badge>
+    <span className="break-all font-mono text-xs font-medium text-theme-text-primary">{resourceName(resource)}</span>
+    {resource.group && <span className="text-[11px] text-theme-text-tertiary">{resource.group}</span>}
+    {resource.operation === "added" && <Badge severity="success" size="sm">Added</Badge>}
+    {resource.operation === "removed" && <Badge severity="error" size="sm">Removed</Badge>}
+  </div>;
 }
 
 export function RenderedChanges({
   diff,
   fromLabel,
   toLabel,
+  embedded = false,
 }: {
   diff: RenderedSyncDiff;
   fromLabel?: string;
   toLabel?: string;
+  embedded?: boolean;
 }) {
   type VersionChange = { resource: RenderedResourceChange; field: RenderedFieldChange };
   const versions = new Map<string, VersionChange[]>();
@@ -209,29 +237,41 @@ export function RenderedChanges({
       if (url) builds.add(url);
     }
   }
-  return <section aria-label="Rendered changes" className="space-y-3 rounded-lg border border-theme-border bg-theme-surface p-3">
-    <div>
-      <h3 className="font-semibold text-theme-text-primary">Rendered changes</h3>
-      <p className="text-xs text-theme-text-secondary">
-        Desired resources rendered by Argo CD at both Git revisions using the Application&apos;s current source settings, destination namespace, and renderer.
-      </p>
-    </div>
+  const content = <>
+    {!embedded && (
+      <div className="flex items-center gap-1.5">
+        <h3 className="font-semibold text-theme-text-primary">Rendered changes</h3>
+        <Tooltip content={RENDERED_CHANGES_METHODOLOGY} delay={200}>
+          <span
+            tabIndex={0}
+            aria-label="How rendered changes are computed"
+            className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
+          >
+            <Info className="h-3.5 w-3.5" />
+          </span>
+        </Tooltip>
+      </div>
+    )}
     {diff.partial && <p className="text-xs text-amber-700 dark:text-amber-300">Partial comparison. Some resources could not be included.</p>}
     {diff.secretsMasked && <p className="text-xs text-theme-text-secondary">Secret values are masked. Changes to those values may be unavailable.</p>}
-    {metadataOnlyOrEmpty && <p>{metaCount
+    {metadataOnlyOrEmpty && <p className="text-xs text-theme-text-secondary">{metaCount
       ? (diff.partial || diff.secretsMasked ? "The visible changes are deployment metadata." : "Only deployment metadata changed.")
       : (diff.partial || diff.secretsMasked ? "No visible field changes." : "No rendered resource changes.")}</p>}
     {metadataOnlyOrEmpty && rolloutTemplateChanged && <p className="text-xs text-theme-text-secondary">
       Pod template annotations changed and can trigger a rollout.
     </p>}
     {substantive.map(({ resource, fields, images, key }, index) => {
-      const previewCount = index < 4 ? Math.min(fields.length, 2) : 0;
+      const wholeResource = resource.operation !== "modified";
+      const previewCount = wholeResource ? 0 : (index < 4 ? Math.min(fields.length, 2) : 0);
       const remaining = fields.length - previewCount;
+      const disclosureLabel = wholeResource
+        ? `Show ${remaining} ${resource.operation === "added" ? "added" : "removed"} ${remaining === 1 ? "field" : "fields"}`
+        : `${remaining} ${previewCount || images.length ? "more " : ""}field ${remaining === 1 ? "change" : "changes"}`;
       return <div key={key} className="space-y-1.5">
         <ResourceTitle resource={resource} />
         {!!images.length && <ChangeValues fields={images} images fromLabel={fromLabel} toLabel={toLabel} />}
         {previewCount > 0 && <ChangeValues fields={fields.slice(0, previewCount)} fromLabel={fromLabel} toLabel={toLabel} />}
-        {remaining > 0 && <Disclosure label={`${remaining} ${previewCount || images.length ? "more " : ""}field ${remaining === 1 ? "change" : "changes"}`}>
+        {remaining > 0 && <Disclosure label={disclosureLabel}>
           <ChangeValues fields={fields.slice(previewCount)} fromLabel={fromLabel} toLabel={toLabel} />
         </Disclosure>}
       </div>;
@@ -245,21 +285,27 @@ export function RenderedChanges({
         <ul className="space-y-1">
           {entries.map(({ resource, field }) => <li key={JSON.stringify([resource.kind, resource.group, resource.namespace, resource.name, field.path])} className="text-xs">
             <span className="font-medium">{resource.kind} {resourceName(resource)}{resource.group && ` (${resource.group})`}</span>
-            {" · "}<code className="break-all">{fieldPath(field.path)}</code>
+            {" · "}<code className="break-words [overflow-wrap:anywhere]"><FieldPath path={field.path} /></code>
           </li>)}
         </ul>
       </Disclosure>;
     })}
-    {!!metaCount && <div className="border-t border-theme-border pt-2">
-      <Disclosure label={`Deployment metadata (${metaCount} ${metaCount === 1 ? "change" : "changes"})`}>
-        {metadataGroups.map(({ resource, metadata, key }) => <div className="space-y-1" key={key}>
-          <ResourceTitle resource={resource} />
-          <ChangeValues fields={metadata} fromLabel={fromLabel} toLabel={toLabel} />
-        </div>)}
-      </Disclosure>
-      {[...builds].map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="mr-3 inline-flex items-center gap-1 text-xs font-medium text-accent-text hover:underline">
+    {!!metaCount && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle pt-2">
+      <div className="min-w-0 flex-1">
+        <Disclosure label={`Deployment metadata (${metaCount} ${metaCount === 1 ? "change" : "changes"})`}>
+          {metadataGroups.map(({ resource, metadata, key }) => <div className="space-y-1" key={key}>
+            <ResourceTitle resource={resource} />
+            <ChangeValues fields={metadata} fromLabel={fromLabel} toLabel={toLabel} />
+          </div>)}
+        </Disclosure>
+      </div>
+      {[...builds].map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent-text hover:underline">
         {builds.size === 1 ? "View build run" : url} <ExternalLink aria-hidden className="h-3 w-3" />
       </a>)}
     </div>}
-  </section>;
+  </>;
+  if (embedded) {
+    return <div aria-label="Rendered changes" className="space-y-3">{content}</div>;
+  }
+  return <section aria-label="Rendered changes" className="space-y-3 rounded-lg border border-theme-border bg-theme-surface p-3">{content}</section>;
 }

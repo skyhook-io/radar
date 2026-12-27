@@ -162,11 +162,13 @@ describe('Argo Activity cross-revision Compare', () => {
     await act(async () => { compareButtons[0]!.click() })
     expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
     expect(element.innerHTML).toContain(`https://github.com/acme/repo/compare/${sha1}..${sha2}`)
+    expect(element.querySelector('select')?.getAttribute('aria-label')).toBe('Compare base revision')
 
-    // Swap direction flips 1 -> 2 into 2 -> 1.
+    // Swap direction flips 1 -> 2 into 2 -> 1 and moves the select to the target slot.
     const swapBtn = element.querySelector('button[aria-label="Swap comparison direction"]') as HTMLButtonElement
     await act(async () => { swapBtn.click() })
     expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('2->1:2222->1111')
+    expect(element.querySelector('select')?.getAttribute('aria-label')).toBe('Compare target revision')
     expect(element.innerHTML).toContain(`https://github.com/acme/repo/compare/${sha2}..${sha1}`)
     await act(async () => { swapBtn.click() })
     expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
