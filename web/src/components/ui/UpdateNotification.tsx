@@ -53,6 +53,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   const [expanded, setExpanded] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const titleRef = useRef<HTMLHeadingElement>(null)
   const panelId = useId()
   const queryClient = useQueryClient()
   const { showToast, dismissToast } = useToast()
@@ -62,12 +63,16 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   const [dismissed, setDismissed] = useState(false)
 
   // Desktop update state
-  const [desktopUpdating, setDesktopUpdating] = useState(false)
   const startUpdate = useStartDesktopUpdate()
   const applyUpdate = useApplyDesktopUpdate()
   const isDesktop = versionInfo?.installMethod === 'desktop'
   const desktopSelfUpdate = isDesktop && !versionInfo?.manualUpdate
-  const { data: updateStatus } = useDesktopUpdateStatus(desktopUpdating || (inSettings && expanded && desktopSelfUpdate))
+  // Reloading a Desktop window keeps the native updater and its staged file alive.
+  // A fresh page has no record of a withdrawal. Wait for an offer before recovering it.
+  const checkStatus = desktopSelfUpdate && deploymentMode === 'local' && (!inSettings || expanded)
+    && (versionInfo.updateAvailable || versionInfo.lastOffered === true)
+  const status = useDesktopUpdateStatus(checkStatus)
+  const updateStatus = status.data
 
   useEffect(() => {
     if (!expanded) return
@@ -150,13 +155,6 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
   const cardCanShowRef = useRef(cardCanShow)
   useEffect(() => { cardCanShowRef.current = cardCanShow }, [cardCanShow])
 
-  // Stop polling when update reaches a terminal state
-  useEffect(() => {
-    if (updateStatus?.state === 'error' || updateStatus?.state === 'idle') {
-      setDesktopUpdating(false)
-    }
-  }, [updateStatus?.state])
-
   const handleDismiss = () => {
     try {
       if (versionInfo?.latestVersion) {
@@ -168,10 +166,13 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
     setDismissed(true)
   }
 
+  const retryStatus = () => {
+    titleRef.current?.focus()
+    void status.refetch()
+  }
+
   const handleStartDesktopUpdate = () => {
-    startUpdate.mutate(undefined, {
-      onSuccess: () => setDesktopUpdating(true),
-    })
+    startUpdate.mutate()
   }
 
   // Determine what the current effective state is
@@ -220,7 +221,7 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
           <UpdateIcon state={effectiveState} />
         </div>
         <div className="flex-1 min-w-0">
-          <h4 className="text-sm font-medium text-theme-text-primary pr-6">
+          <h4 ref={titleRef} tabIndex={-1} className="text-sm font-medium text-theme-text-primary pr-6">
             {failedWithoutOffer ? 'Update Failed' : <UpdateTitle state={effectiveState} />}
           </h4>
           <p className="text-xs text-theme-text-secondary mt-1">
@@ -246,7 +247,14 @@ export function UpdateNotification({ placement = 'floating' }: { placement?: 'fl
           )}
 
           {/* Desktop: in-app update flow */}
-          {desktopSelfUpdate && (
+          {desktopSelfUpdate && status.isLoading && <p role="status" className="mt-2 text-xs text-theme-text-secondary">Checking download status…</p>}
+          {desktopSelfUpdate && status.isError && (
+            <div role="alert" className="mt-2 text-xs text-theme-text-secondary">
+              Couldn’t read download status.{' '}
+              <button type="button" className="text-accent-text hover:underline" onClick={retryStatus}>Check again</button>
+            </div>
+          )}
+          {desktopSelfUpdate && !status.isLoading && !status.isError && (
             <DesktopUpdateControls
               state={effectiveState}
               progress={updateStatus?.progress}
@@ -339,6 +347,7 @@ const MANUAL_UPDATE_TEXT: Record<NonNullable<VersionInfo['manualUpdate']>, strin
 }
 
 function UpdateCommand({ command, direct }: { command: string; direct: boolean }) {
+  const commandRef = useRef<HTMLElement>(null)
   const [result, setResult] = useState<'copied' | 'failed'>()
 
   useEffect(() => {
@@ -348,10 +357,14 @@ function UpdateCommand({ command, direct }: { command: string; direct: boolean }
   }, [result])
 
   const copy = async () => {
+    const focus = document.activeElement
     try {
       await navigator.clipboard.writeText(command)
       setResult('copied')
     } catch {
+      if (commandRef.current && document.activeElement === focus) {
+        window.getSelection()?.selectAllChildren(commandRef.current)
+      }
       setResult('failed')
     }
   }
@@ -360,14 +373,14 @@ function UpdateCommand({ command, direct }: { command: string; direct: boolean }
     <div className="mt-2 text-xs text-theme-text-secondary">
       <p>{direct ? 'This downloads and runs the installer. Restart Radar afterward.' : 'Run in a terminal, then restart Radar.'}</p>
       <div className="mt-1 flex items-center gap-2 rounded bg-theme-well px-2 py-1.5">
-        <code tabIndex={-1} className="min-w-0 flex-1 select-text whitespace-pre-wrap [overflow-wrap:anywhere] text-theme-text-primary">{command}</code>
+        <code ref={commandRef} tabIndex={-1} className="min-w-0 flex-1 select-text whitespace-pre-wrap [overflow-wrap:anywhere] text-theme-text-primary">{command}</code>
         <button type="button" onClick={copy} aria-label="Copy update command" className="inline-flex shrink-0 items-center gap-1 rounded p-1 text-accent-text hover:bg-theme-hover">
           {result === 'copied' ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
           <span>{result === 'copied' ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
       <span role="status" className="sr-only">{result === 'copied' && 'Update command copied'}</span>
-      {result === 'failed' && <p role="alert" className="mt-1 text-warning-text">Select the command and copy it manually.</p>}
+      {result === 'failed' && <p role="alert" className="mt-1 text-warning-text">Clipboard unavailable. Copy the command manually.</p>}
     </div>
   )
 }

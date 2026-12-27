@@ -53,7 +53,7 @@ for (const mode of ['in-cluster', 'cloud']) {
 }
 
 for (const [installMethod, command] of [
-  ['homebrew', 'brew upgrade radar'],
+  ['homebrew', 'brew upgrade skyhook-io/tap/radar'],
   ['krew', 'kubectl krew upgrade radar'],
   ['scoop', 'scoop update radar'],
   ['direct', 'curl -fsSL https://get.radarhq.io | sh'],
@@ -104,8 +104,9 @@ test('A direct update command stays selectable when clipboard access fails', asy
   } }))
   await page.setViewportSize({ width: 360, height: 760 })
   await page.goto('/')
-  await page.getByRole('button', { name: 'Copy update command' }).click()
-  await expect(page.getByText('Select the command and copy it manually.')).toBeVisible()
+  await page.getByRole('button', { name: 'Copy update command' }).press('Enter')
+  await expect(page.getByText('Clipboard unavailable. Copy the command manually.')).toBeVisible()
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(updateCommand)
   const code = page.getByText(updateCommand, { exact: true })
   await expect(code).toBeInViewport({ ratio: 1 })
   expect(await code.evaluate(el => el.scrollWidth <= el.clientWidth && getComputedStyle(el).userSelect === 'text')).toBe(true)
@@ -117,11 +118,15 @@ test('Desktop download and install require separate clicks', async ({ page }) =>
     currentVersion: '1.14.1', latestVersion: '1.14.2', updateAvailable: true, installMethod: 'desktop',
   } }))
   const actions: string[] = []
+  let downloading = true
+  let offline = false
   await page.route('**/api/desktop/update**', route => {
     if (route.request().method() === 'POST') {
       actions.push(new URL(route.request().url()).pathname)
       return route.fulfill({ json: { status: actions.length === 1 ? 'downloading' : 'applied' } })
     }
+    if (offline) return route.fulfill({ status: 503, json: { error: 'offline' } })
+    if (actions.length && downloading) return route.fulfill({ json: { state: 'downloading', progress: 0.5 } })
     return route.fulfill({ json: actions.length ? { state: 'ready', version: '1.14.3' } : { state: 'idle' } })
   })
   await page.goto('/')
@@ -129,6 +134,17 @@ test('Desktop download and install require separate clicks', async ({ page }) =>
   await expect(download).toBeVisible()
   expect(actions).toEqual([])
   await download.click()
+  await expect(page.getByText('Downloading... 50%')).toBeVisible()
+  downloading = false
+  await expect(page.getByText(/Radar 1\.14\.3 is ready to install/)).toBeVisible()
+  offline = true
+  await page.reload()
+  const retry = page.getByText('Couldn’t read download status.').getByRole('button', { name: 'Check again' })
+  await expect(retry).toBeVisible()
+  await expect(download).toHaveCount(0)
+  offline = false
+  await retry.press('Enter')
+  await expect(page.getByRole('heading', { name: 'Update Ready' })).toBeFocused()
   await expect(page.getByText(/Radar 1\.14\.3 is ready to install/)).toBeVisible()
   expect(actions).toEqual(['/api/desktop/update'])
   await page.getByRole('button', { name: 'Install and restart' }).click()
