@@ -57,6 +57,10 @@ var ownerAccessReviewPermissions = map[string]ownerGrantPermissions{
 		{resource: "scheduledbackups", verbs: []string{"get", "patch"}},
 		{resource: "poolers", verbs: []string{"get", "patch"}},
 	}},
+	"keda": {group: "keda.sh", permissions: []ownerGrantPermission{
+		{resource: "scaledobjects", verbs: []string{"get", "patch"}},
+		{resource: "scaledjobs", verbs: []string{"get", "patch"}},
+	}},
 	"velero": {group: "velero.io", permissions: []ownerGrantPermission{
 		{resource: "schedules", verbs: []string{"get", "patch"}},
 		{resource: "backups", verbs: []string{"get", "create"}},

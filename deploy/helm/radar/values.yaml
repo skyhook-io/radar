@@ -826,9 +826,10 @@ cloud:
         owner: true
       velero:
         owner: true
-      # CNPG defaults on for built-in admin and cluster-admin Owner roles.
-      # Set cnpg.owner: true to approve it for a custom Owner role.
+      # CNPG and KEDA default on for built-in admin and cluster-admin Owner
+      # roles. Set owner: true to approve one for a custom Owner role.
       cnpg: {}
+      keda: {}
       # Approving backup data gives Owners access to archives whenever Velero is on in Hub.
       velero-download:
         owner: false

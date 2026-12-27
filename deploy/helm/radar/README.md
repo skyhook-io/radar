@@ -405,6 +405,7 @@ serves the Velero API separately from whether the install approves Velero grants
 |---|---|---|
 | Argo CD (`argocd`) | On | Refresh, sync and edit Argo CD Applications |
 | CloudNativePG (`cnpg`) | On for built-in Owners | Administer existing clusters, backups, schedules and poolers. Creating a cluster for a restore requires separate permission |
+| KEDA (`keda`) | On for built-in Owners | Pause and resume autoscaling, set the replicas held during a pause, and edit ScaledObjects and ScaledJobs |
 | Velero backups and schedules (`velero`) | On for cluster-wide built-in Owners | Start backups and manage schedules |
 | Velero backup data (`velero-download`) | Helm opt-in | Read logs and full backup archives, which can include Secrets |
 
@@ -419,8 +420,8 @@ Velero namespace. Bind the role to the users or identity provider groups who
 should be able to delete backups.
 If Access says the cluster does not accept a
 permission, check that chart-managed Owner RBAC and the matching collection
-(`rbac.crdGroups.argo`, `rbac.crdGroups.cloudnativePg` or
-`rbac.crdGroups.velero`) are enabled. `rbac.crdGroups.all=true` also enables them.
+(`rbac.crdGroups.argo`, `rbac.crdGroups.cloudnativePg`, `rbac.crdGroups.keda`
+or `rbac.crdGroups.velero`) are enabled. `rbac.crdGroups.all=true` also enables them.
 
 If Access can change a grant but cannot verify it on an older Radar version,
 update Radar. If the cluster already approves the grant and Kubernetes
@@ -429,9 +430,10 @@ You can also give people access directly through Kubernetes role bindings.
 Access switches apply only to the managed grants.
 
 **Check the scope.** Argo CD defaults on for chart-managed Owner roles,
-including custom roles. CloudNativePG defaults on for the built-in `admin` and
-`cluster-admin` Owner roles. For a custom Owner role, approve CloudNativePG with
-`cloud.defaultRbac.integrationWrite.cnpg.owner=true`. `rbac.namespaces` limits
+including custom roles. CloudNativePG and KEDA default on for the built-in
+`admin` and `cluster-admin` Owner roles. For a custom Owner role, approve them
+with `cloud.defaultRbac.integrationWrite.cnpg.owner=true` and
+`cloud.defaultRbac.integrationWrite.keda.owner=true`. `rbac.namespaces` limits
 the objects these grants can change. The grants apply to whole Kubernetes objects,
 including writes through the resource editor and direct MCP. Argo CD deploys
 with its controller’s credentials and can reach other namespaces or clusters. See

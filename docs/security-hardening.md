@@ -32,7 +32,7 @@ Kubernetes RBAC only adds permissions. Turning off a grant here removes the char
 | Upgrading Radar from Radar Cloud | Radar itself | | `disableSelfUpgrade: true`. Also needs `rbac.selfUpgrade: false` | One-click upgrades from Radar Cloud, even where Radar's RBAC allows them. Upgrade Radar with Helm |
 | Wildcard read of every API group | ServiceAccount | Only with `rbac.crdGroups.all: true` | `rbac.crdGroups.all: false` (default) | Collection of CRDs outside the named groups |
 | `admin`, `edit`, `view` for the owner, member and viewer tiers | Radar Cloud people | Default access by role | `cloud.defaultRbac.<tier>ClusterRole`, or `cloud.defaultRbac.<tier>: false`, or `cloud.defaultRbac.create: false` | A tier bound to another role gets a binding named after that role, such as `radar-cloud-owner-role-view`, so changing the role replaces the binding in the same upgrade without a gap |
-| Argo CD, Velero, CloudNativePG write actions | Radar Cloud owners | Integration actions | `cloud.defaultRbac.integrationWrite.<name>.owner: false` | Those actions for owners |
+| Argo CD, Velero, CloudNativePG, KEDA write actions | Radar Cloud owners | Integration actions | `cloud.defaultRbac.integrationWrite.<name>.owner: false` | Those actions for owners |
 | Node cordon and drain | Radar Cloud owners | Only with `cloud.defaultRbac.nodeOps: true` | `cloud.defaultRbac.nodeOps: false` (default) | |
 | Cluster-scoped and integration reads | Radar Cloud people | Nodes, PVs, CRDs and curated integrations that `view` doesn't cover. See [the default read policy](cloud-rbac-baseline.md) | `cloud.defaultRbac.clusterScopedRead.<tier>`, `cloud.defaultRbac.integrationRead.<tier>` | Those views for that tier |
 | `view` plus the read add-ons | `radar:ai:reader` | Automatic Diagnose | `cloud.aiRbac: false` | Automatic Diagnose reads |
@@ -133,6 +133,7 @@ cloud:
       argocd: {owner: false}
       velero: {owner: false}
       cnpg: {owner: false}
+      keda: {owner: false}
       velero-download: {owner: false}
 ```
 
