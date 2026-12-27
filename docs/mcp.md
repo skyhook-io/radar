@@ -1768,6 +1768,12 @@ Secret's `referencedBy` includes readable Ingresses with
 the path `spec.tls[].secretName`. Resource-view topology links only observed,
 visible TLS Secrets. Empty Secret names do not resolve controller defaults.
 
+In a workload's `appReferences.serviceEnv`, `value` is the normalized endpoint.
+For a split host and port, `env` identifies the host variable and `portEnv`
+identifies the variable supplying `referencedPort`. The message shows the
+assignments when they match the normalized values. Ambiguous declarations
+get no port attribution.
+
 When a Service's selected Pods come from more than one workload, resource
 context's `serviceSummary.workloads` lists each workload with its Pod and ready
 counts, and `diagnose` adds the same breakdown to the Pods hop as an info finding,
