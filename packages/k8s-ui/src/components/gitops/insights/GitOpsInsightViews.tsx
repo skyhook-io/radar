@@ -1903,7 +1903,7 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
                     'rounded px-2 py-0.5 font-medium transition-colors',
                     activeFilter === opt.id
                       ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm'
-                      : 'text-theme-text-tertiary hover:text-theme-text-secondary',
+                      : 'text-theme-text-secondary hover:text-theme-text-primary',
                   )}
                 >
                   {opt.label}
