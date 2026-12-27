@@ -380,6 +380,8 @@ type FeatureCapabilities struct {
 	NodeAllocatedResources bool `json:"nodeAllocatedResources"`
 	// GET /api/metrics/top/nodes?coverage=1 — the same sums for every Node, with a Pod limit of its own.
 	TopNodesCoverage bool `json:"topNodesCoverage"`
+	// Pod limits and Pods without a limit, per Node, on /api/nodes/{name}/allocated and /api/metrics/top/nodes?coverage=1.
+	NodeLimits bool `json:"nodeLimits"`
 	// GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}.
 	GPUTelemetry bool `json:"gpuTelemetry"`
 	// GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads.

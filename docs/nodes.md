@@ -215,3 +215,45 @@ array.
   of its own, so the list asks it only when no namespace is selected and the
   cluster has at most 50,000 Pods. Otherwise the cells show `-`, also when figures
   were loaded before a namespace was selected.
+
+### Limits
+
+`/api/nodes/{name}/allocated` and each `top/nodes?coverage=1` row also carry the
+Pods' CPU and memory limits (`limits`; `cpuLimit` nanocores, `memoryLimit`
+bytes) and how many Pods have no limit (`unlimitedPods`; `cpuUnlimitedPods`,
+`memoryUnlimitedPods`, `0` included). They are present exactly when the
+requests are, and the same certainty and coverage qualify them. A Radar with
+them advertises `nodeLimits`.
+
+- A Pod is unlimited for a resource when it sets no Pod-level limit and any of
+  its containers, init containers included, sets none. A limit of `0` is none,
+  as the kubelet reads it. It still adds the limits
+  its other containers declare, as `kubectl describe node` does, so a total with
+  unlimited Pods is not a ceiling.
+- Limits use the same status-aware accounting as requests. They match
+  `kubectl describe node` for ordinary Pods; during an in-place resize Radar
+  counts the larger of the spec and the running limit, and kubectl the spec.
+- Summed limits often exceed allocatable. That is overcommit, not an error:
+  nothing turns amber or red, and limits are not drawn on bars or charts.
+- The Node page shows a **Limits** row under **Requested** on the CPU and Memory
+  cards, with "N Pods have no limit" when any have none.
+- The Nodes list has **CPU limits** and **Memory limits** columns, off by
+  default, shown and sorted like the requested columns, with "N no limit"
+  on a second line (`≥N` while the sums are partial). The CPU and Memory bar tooltips add a Limits line.
+
+### For AI tools
+
+`top_resources kind=nodes` gives the Nodes list's figures for the same caller:
+every Node, those without a metrics sample included (their usage left out),
+with `status` in the list's words, `podCount`, requests, summed limits (`cpuLimitsMilli`, `memoryLimitsMi`,
+named apart from a Pod's limit fields) and the unlimited counts, qualified by
+one `certainty` and `podCoverage`. Percentages are of allocatable, worded as
+the list words them, and only on exact figures. The sorts are the list's:
+`cpu` and `memory` by share in use, `cpu_requested`, `memory_requested`,
+`cpu_limits` and `memory_limits` by share when exact and by amount when a lower
+bound. The answer is in millicores and MiB only, starts with a `summary`, and
+returns at most 100 rows with `totalNodes`. `metricsAvailable` is about usage
+alone: without samples the rows still carry allocatable and the Pod sums. The Pod read uses the MCP target
+resolution, so the one difference from the list is how a failed namespace
+discovery reads: REST falls back to candidate namespaces, MCP reports the Pod
+figures unknown.

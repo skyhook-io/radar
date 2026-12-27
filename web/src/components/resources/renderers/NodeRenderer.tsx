@@ -1,7 +1,7 @@
 import { hasPrometheusCharts } from '../../../api/prometheusCharts'
 import { NodeRenderer as BaseNodeRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/NodeRenderer'
 import { useNavigate } from 'react-router-dom'
-import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, useNodeAllocated, useNodeRemovalPlan, useNodeMetrics, useNodeMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus } from '../../../api/client'
+import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, useNodeAllocated, useNodeRemovalPlan, useNodeMetrics, useNodeMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useRadarFeature } from '../../../api/client'
 import { getNodeLifecycle } from '@skyhook-io/k8s-ui/utils/node-lifecycle'
 import { nodeHasDcgmGpuSignals } from '@skyhook-io/k8s-ui/utils/extended-resources'
 import { useNodeGPUAdvisory, useNodeGPUTelemetry } from '../../../api/gpus'
@@ -22,6 +22,7 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
   const lifecycle = getNodeLifecycle(data)
   const removalPlan = useNodeRemovalPlan(nodeName, lifecycle.removing && !lifecycle.pending)
   const allocatedQuery = useNodeAllocated(nodeName, nodeUid)
+  const limitsSupport = useRadarFeature('nodeLimits').support
   const hasDcgmGpus = nodeHasDcgmGpuSignals(data)
   const gpuQuery = useNodeGPUTelemetry(nodeName, hasDcgmGpus)
   const gpuAdvisory = useNodeGPUAdvisory(nodeName, hasDcgmGpus && gpuQuery.data?.status === 'available')
@@ -69,6 +70,7 @@ export function NodeRenderer({ data, relationships, expanded }: NodeRendererProp
       allocatedError={allocatedQuery.errorMessage}
       allocatedUnsupported={allocatedQuery.unsupported}
       allocatedUpgrade={allocatedQuery.upgrade ?? undefined}
+      showLimits={limitsSupport !== 'unsupported'}
       gpuTelemetry={hasDcgmGpus && gpuQuery.supported
         ? { data: gpuQuery.data, loading: gpuQuery.isLoading, error: gpuQuery.error?.message, refreshNotice: <RefreshFailedNotice queries={[gpuQuery]} />, updatedAt: gpuQuery.dataUpdatedAt }
         : undefined}

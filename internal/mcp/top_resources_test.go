@@ -12,9 +12,13 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/capacityapi"
 )
 
-func TestTopResourcesNodePodCountNeedsEveryPod(t *testing.T) {
+// A node's podCount is what the Nodes list shows the same caller: exact for
+// someone who reads every Pod, a lower bound over their own namespaces
+// otherwise, never other people's Pods.
+func TestTopResourcesNodePodCountFollowsCertainty(t *testing.T) {
 	t.Cleanup(k8s.ResetTestState)
 	t.Cleanup(invalidateTestPermCache)
 	if err := k8s.InitTestResourceCache(fake.NewClientset(
@@ -37,12 +41,16 @@ func TestTopResourcesNodePodCountNeedsEveryPod(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var resp k8s.TopMetricsResponse
+		var resp topNodesAnswer
 		if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &resp); err != nil || len(resp.Items) != 1 {
 			t.Fatalf("%s: err=%v content=%+v", name, err, result.Content)
 		}
-		if got := resp.Items[0].PodCount; (got != nil) != (namespaces == nil) {
-			t.Errorf("%s: podCount = %v", name, got)
+		wantCertainty, wantPods := capacityapi.CertaintyExact, 1
+		if namespaces != nil {
+			wantCertainty, wantPods = capacityapi.CertaintyLowerBound, 0
+		}
+		if got := resp.Items[0].PodCount; resp.Certainty != wantCertainty || got == nil || *got != wantPods {
+			t.Errorf("%s: certainty %q podCount %v, want %q %d", name, resp.Certainty, got, wantCertainty, wantPods)
 		}
 	}
 }

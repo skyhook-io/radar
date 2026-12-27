@@ -33,12 +33,12 @@ export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   },
   {
     name: 'top_resources',
-    desc: 'Live CPU/memory ranking (like `kubectl top`) joined with Kubernetes context — pod status, restarts, owner workload, requests, and limits. Ranks pods, workloads, or nodes.',
+    desc: 'Live CPU/memory ranking (like `kubectl top`) joined with Kubernetes context — pod status, restarts, owner workload, requests, and limits. Ranks pods, workloads, or nodes; nodes also by the requests or limits of their pods.',
     params: [
       { arg: 'kind', desc: 'pods (default), workloads, or nodes' },
       { arg: 'namespace', desc: 'filter pods/workloads to a namespace' },
-      { arg: 'sort', desc: 'cpu (default) or memory' },
-      { arg: 'limit', desc: 'max rows (default 10, max 100)' },
+      { arg: 'sort', desc: 'cpu (default) or memory; for nodes also cpu_requested, memory_requested, cpu_limits, memory_limits' },
+      { arg: 'limit', desc: 'max rows (default 20, max 100)' },
     ],
   },
   {

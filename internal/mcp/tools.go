@@ -102,10 +102,11 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "top_resources",
 		Description: "Use when investigating high CPU, memory pressure, OOMKills, " +
 			"slow services, noisy pods, or uneven node load. Returns live metrics " +
-			"ranked like `kubectl top pods|nodes | sort`, joined with Kubernetes " +
+			"ranked like `kubectl top pods | sort`, joined with Kubernetes " +
 			"context: pod status, readiness, restarts, owner workload, requests, and " +
 			"limits. kind=pods ranks individual Pods, kind=workloads aggregates Pods " +
-			"to Deployments/StatefulSets/DaemonSets/Jobs, and kind=nodes ranks Nodes. " +
+			"to Deployments/StatefulSets/DaemonSets/Jobs, and kind=nodes ranks by share of allocatable, with Pod requests and " +
+			"summed limits (not a cap); certainty lower_bound: at least, these rank by amount. " +
 			"This is live usage, not recommendations — for whether requests/limits should " +
 			"change, use get_rightsizing. " +
 			"Use before reading logs when the symptom mentions CPU, memory, GC, OOM, " +
@@ -761,7 +762,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 type topResourcesInput struct {
 	Kind      string `json:"kind,omitempty" jsonschema:"what to rank: pods (default), workloads, or nodes"`
 	Namespace string `json:"namespace,omitempty" jsonschema:"filter pods/workloads to a namespace. Required for namespace-restricted users unless they have cluster-wide namespace access."`
-	Sort      string `json:"sort,omitempty" jsonschema:"sort by cpu (default) or memory"`
+	Sort      string `json:"sort,omitempty" jsonschema:"cpu (default) or memory; nodes also cpu_requested, memory_requested, cpu_limits, memory_limits"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"max rows returned, default 20, max 100"`
 }
 
@@ -848,6 +849,9 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 	})
 	switch opts.Kind {
 	case k8s.TopMetricsKindPods, k8s.TopMetricsKindWorkloads:
+		if sortBy := strings.ToLower(strings.TrimSpace(input.Sort)); sortBy != "" && sortBy != k8s.TopMetricsSortCPU && sortBy != k8s.TopMetricsSortMemory {
+			return nil, nil, fmt.Errorf("unknown sort %q for %s (want cpu or memory; the requested and limits sorts are for nodes)", input.Sort, opts.Kind)
+		}
 	case k8s.TopMetricsKindNodes:
 		if !canReadClusterScopedKind(ctx, "nodes", "", "list") {
 			return toJSONResult(k8s.TopMetricsResponse{
@@ -856,7 +860,11 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 				Reason: "no access to nodes (cluster-scoped resource requires explicit RBAC)",
 			})
 		}
-		opts.AllPodsVisible = scopedNamespacesForUser(ctx, nil) == nil
+		answer, err := handleTopNodes(ctx, input)
+		if err != nil {
+			return nil, nil, err
+		}
+		return toJSONResult(answer)
 	default:
 		return nil, nil, fmt.Errorf("unknown kind %q (want pods, workloads, or nodes)", input.Kind)
 	}
@@ -900,20 +908,7 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 			resp.SkippedNoMetrics, opts.Kind,
 		))
 	}
-	if len(hints) > 0 {
-		return toJSONResult(topResourcesResponseMCP{
-			TopMetricsResponse: resp,
-			NarrowHint:         strings.Join(hints, "; "),
-		})
-	}
-	return toJSONResult(resp)
-}
-
-// topResourcesResponseMCP embeds TopMetricsResponse so the JSON shape stays
-// identical except for the added narrowHint field.
-type topResourcesResponseMCP struct {
-	k8s.TopMetricsResponse
-	NarrowHint string `json:"narrowHint,omitempty"`
+	return toJSONResult(compactTopResources(resp, strings.Join(hints, "; ")))
 }
 
 func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input listResourcesInput) (*mcp.CallToolResult, any, error) {

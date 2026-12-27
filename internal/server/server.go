@@ -1788,6 +1788,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		ResourceDeleteAccess:         true,
 		NodeAllocatedResources:       true,
 		TopNodesCoverage:             true,
+		NodeLimits:                   true,
 		GPUTelemetry:                 true,
 		GPUWorkspace:                 true,
 		GPUAdvisory:                  true,
@@ -4270,7 +4271,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cache := readCache(conn)
-		opts.AllPodsVisible = cache != nil && s.planNodePodRead(r, cache).certainty == capacityapi.CertaintyExact
+		opts.AllPodsVisible = cache != nil && s.planNodePodRead(r, cache).Certainty == capacityapi.CertaintyExact
 		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}

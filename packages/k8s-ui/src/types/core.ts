@@ -354,6 +354,7 @@ export interface FeatureCapabilities {
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
   managedWorkloadHealth?: boolean // GET /api/workloads/managed-health
   topNodesCoverage?: boolean // GET /api/metrics/top/nodes?coverage=1
+  nodeLimits?: boolean // Pod limits in GET /api/nodes/{name}/allocated and /api/metrics/top/nodes?coverage=1
   gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}
   gpuWorkspace?: boolean // GET /api/gpus/workspace, /api/gpus/devices, /api/gpus/workloads
   gpuAdvisory?: boolean // GET /api/prometheus/gpu/{workloads/{kind}/{namespace}/{name},nodes/{name}}/advisory
@@ -1873,6 +1874,10 @@ export interface TopNodeMetrics {
   podCount?: number        // non-terminal pods on this node; absent when they were not added up
   cpuRequest?: number      // nanocores those pods request; absent as podCount, and always when the answer carries no coverage
   memoryRequest?: number   // bytes, likewise
+  cpuLimit?: number        // nanocores those pods are limited to; present exactly when cpuRequest is
+  memoryLimit?: number     // bytes, likewise
+  cpuUnlimitedPods?: number    // pods with no CPU limit, counted like podCount
+  memoryUnlimitedPods?: number // pods with no memory limit, likewise
   cpuAllocatable: number   // nanocores
   memoryAllocatable: number // bytes
 }
@@ -2321,9 +2326,15 @@ export type NodeAllocatedResources =
       certainty: 'exact' | 'lower_bound'
       requests: Record<string, string>
       requestingPods?: Record<string, number>
+      /** Summed Pod limits (cpu, memory); absent from an older Radar. */
+      limits?: Record<string, string>
+      /** Pods with no limit for cpu or memory; at least this many under lower_bound. */
+      unlimitedPods?: Record<string, number>
     })
   | (NodeAllocatedResourcesBase & {
       certainty: 'unknown'
       requests?: never
       requestingPods?: never
+      limits?: never
+      unlimitedPods?: never
     })
