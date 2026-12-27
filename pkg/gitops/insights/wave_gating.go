@@ -90,10 +90,16 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		if ref.Kind == "" || ref.Name == "" {
 			continue
 		}
-		wave, _ := parseArgoSyncWave(m["syncWave"])
+		wave, waveExplicit := parseArgoSyncWave(m["syncWave"])
 		key := healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)
 		if isHook, _ := m["hook"].(bool); isHook {
-			hookWaveByKey[key] = wave
+			// Argo leaves syncWave omitted on generateName hooks when state.go
+			// cannot match the generated name back to the target manifest. Only
+			// trust an explicit wave so an unknown Sync hook wave never
+			// fabricates declared wave 0.
+			if waveExplicit {
+				hookWaveByKey[key] = wave
+			}
 			continue
 		}
 		reqPrune, _ := m["requiresPruning"].(bool)
@@ -676,9 +682,10 @@ func isArgoPreflightFailure(opMessage string) bool {
 		strings.Contains(lower, "the namespace failed to apply")
 }
 
-// isArgoTerminatedOperation detects manually terminated Argo CD operations,
-// which gitops-engine marks Failed with an interrupted hook entry rather than
-// a causal hook/resource failure.
+// isArgoTerminatedOperation detects manually terminated Argo CD operations
+// (including "Operation termination had errors" when hook cleanup fails),
+// which gitops-engine marks Failed/Error with interrupted hook entries rather
+// than causal hook/resource failures.
 func isArgoTerminatedOperation(opMessage string) bool {
 	lower := strings.ToLower(strings.TrimSpace(opMessage))
 	if lower == "" {
@@ -686,5 +693,6 @@ func isArgoTerminatedOperation(opMessage string) bool {
 	}
 	return lower == "terminated" ||
 		strings.Contains(lower, "operation terminated") ||
-		strings.Contains(lower, "operation has been terminated")
+		strings.Contains(lower, "operation has been terminated") ||
+		strings.Contains(lower, "operation termination")
 }

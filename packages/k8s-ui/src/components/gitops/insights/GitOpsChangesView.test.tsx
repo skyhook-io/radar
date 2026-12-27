@@ -425,4 +425,36 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
       changes,
     )).toEqual({ kind: 'open-resource', ref: hookRef })
   })
+
+  it('separates PreSync hook headers from waiting Sync wave 0 and marks only blocked rows in mixed waves', async () => {
+    const hookRef = { group: 'batch', kind: 'Job', namespace: 'shop', name: 'migrate' }
+    const syncedRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'steady' }
+    const waitingRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          summary: { operationPhase: 'Failed' },
+          changes: [
+            makeChange({ ref: hookRef, sync: 'OutOfSync', hookPhase: 'PreSync', syncError: 'Job migrate failed' }),
+            makeChange({ ref: syncedRef, sync: 'Synced', health: 'Healthy' }),
+            makeChange({ ref: waitingRef, sync: 'OutOfSync', health: 'Healthy' }),
+          ],
+          plan: [
+            { ref: hookRef, phase: 'PreSync', hook: 'PreSync', waveSet: false, order: 1 },
+            { ref: syncedRef, phase: 'Sync', waveSet: false, order: 2 },
+            { ref: waitingRef, phase: 'Sync', waveSet: false, order: 3, blockedBy: [hookRef] },
+          ],
+        })}
+      />,
+    )
+    // PreSync hook gets its own phase header without claiming it is blocked by itself.
+    const headers = [...container.querySelectorAll('.uppercase')].map((el) => el.textContent?.trim() ?? '')
+    expect(headers.some((h) => h.startsWith('PreSync') && !h.includes('Blocked by'))).toBe(true)
+    expect(headers.some((h) => h.includes('Wave 0 (default)') && h.includes('1 of 2 blocked by Job/migrate'))).toBe(true)
+
+    const steadyRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / steady'))
+    const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
+    expect(steadyRow?.textContent).not.toContain('Waiting on wave')
+    expect(apiRow?.textContent).toContain('Waiting on wave')
+  })
 })

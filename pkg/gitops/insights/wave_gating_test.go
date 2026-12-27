@@ -359,6 +359,29 @@ func TestWaveGatingNegativeCases(t *testing.T) {
 		if g := detectArgoWaveGating(app2); g != nil {
 			t.Fatalf("expected nil when only failed task was terminated, got %+v", g)
 		}
+		// Failed hook cleanup during termination ("Operation termination had errors") is also not a causal blocker.
+		cleanupErrHook := []any{
+			map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "db-migrate", "hookType": "PreSync", "hookPhase": "Error", "syncPhase": "PreSync", "message": "failed to delete hook"},
+		}
+		app3 := wavedFailedApp(map[string]any{}, "rev-a", preSyncRes, cleanupErrHook)
+		_ = unstructured.SetNestedField(app3.Object, "Operation termination had errors", "status", "operationState", "message")
+		if g := detectArgoWaveGating(app3); g != nil {
+			t.Fatalf("expected nil for 'Operation termination had errors', got %+v", g)
+		}
+	})
+
+	t.Run("Sync hook in status.resources with omitted syncWave (e.g. generateName) does not fabricate wave 0", func(t *testing.T) {
+		hookRes := []any{
+			map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "db-migrate-x7k2p", "hook": true},
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync", "syncWave": int64(1)},
+		}
+		hookResult := []any{
+			map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "db-migrate-x7k2p", "hookType": "Sync", "hookPhase": "Failed", "syncPhase": "Sync"},
+		}
+		app := wavedFailedApp(map[string]any{}, "rev-a", hookRes, hookResult)
+		if g := detectArgoWaveGating(app); g != nil {
+			t.Fatalf("expected nil for Sync hook with omitted syncWave, got %+v", g)
+		}
 	})
 
 	t.Run("non-finite float64 syncWave is rejected", func(t *testing.T) {

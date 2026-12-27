@@ -1040,6 +1040,10 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   const onSort = (key: ResourceSortKey) => {
     setSort((prev) => (prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }))
   }
+  // Precompute phase+wave group metadata once in apply order so PreSync/PostSync
+  // hooks never merge into Sync Wave 0 headers and mixed waves report exact
+  // blocked counts + per-row badges.
+  const waveGroups = groupByWave ? computeWaveGroups(displayChanges, planByRef) : null
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
       <section className="@container/gitops-resources rounded-md border border-theme-border bg-theme-surface">
@@ -1247,7 +1251,6 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                 const groupRowKey = gitOpsInsightResourceKey(change.ref)
                 const planItem = planByRef.get(groupRowKey)
                 const hook = planItem?.hook
-                const effectiveWave = effectivePlanWave(planItem)
                 const blockedBy = planItem?.blockedBy
                 const rowKey = refKey(change.ref)
                 const focused = focusKey === groupRowKey || focusKey === rowKey
@@ -1268,23 +1271,15 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                 // API diff exists precisely for the rows where it's absent.
                 const canFullDiff = argoDiffAvailable && !!change.ref.kind && !!change.ref.name
                 const showArgoDiffPrompt = canPromptArgoDiff && changeSync(change) === 'OutOfSync'
-                // Render a wave separator above this row when the effective
-                // wave changes. Explicit wave 0 and default wave 0 share one
-                // Wave 0 run because Argo executes them in the same wave; an
-                // all-default Wave 0 run renders as "Wave 0 (default)". Only in
-                // apply order (groupByWave); a column sort renders a flat list.
-                const prevPlan = idx > 0 ? planByRef.get(gitOpsInsightResourceKey(displayChanges[idx - 1]!.ref)) : undefined
-                const prevEffectiveWave = effectivePlanWave(prevPlan)
-                const showWaveHeader = groupByWave && (idx === 0 || prevEffectiveWave !== effectiveWave)
-                const waveHeader = showWaveHeader ? describeWaveGroupHeader(displayChanges, idx, planByRef, effectiveWave) : null
+                const waveGroup = waveGroups?.[idx]
                 return (
                   <Fragment key={groupRowKey}>
-                    {waveHeader && (
+                    {waveGroup?.showHeader && (
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 bg-theme-base/50 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">
-                        <span>{waveHeader.title}</span>
-                        {waveHeader.blockers && (
+                        <span>{waveGroup.title}</span>
+                        {waveGroup.blockerSuffix && (
                           <span className="font-normal normal-case tracking-normal text-warning-text">
-                            · Blocked by {waveHeader.blockers}
+                            · {waveGroup.blockerSuffix}
                           </span>
                         )}
                       </div>
@@ -1293,7 +1288,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                       change={change}
                       hook={hook}
                       blockedBy={blockedBy}
-                      showRowWaveBlocker={!groupByWave}
+                      showRowWaveBlocker={!groupByWave || !!waveGroup?.mixedBlocked}
                       explanation={explanation}
                       syncUnavailable={syncUnavailable}
                       focused={focused}
@@ -1426,43 +1421,93 @@ function refKey(ref: { kind: string; namespace?: string; name: string }): string
   return `${ref.kind}/${ref.namespace || ''}/${ref.name}`
 }
 
+interface WaveGroupSlot {
+  showHeader: boolean
+  title: string
+  blockerSuffix: string
+  mixedBlocked: boolean
+}
+
+function normalizedPlanPhase(planItem: GitOpsPlanItem | undefined): string {
+  if (!planItem) return ''
+  return planItem.phase || 'Sync'
+}
+
 function effectivePlanWave(planItem: GitOpsPlanItem | undefined): number | undefined {
   if (!planItem) return undefined
   // A zero wave value may be omitted on the wire when waveSet is true.
   return planItem.waveSet ? (planItem.wave ?? 0) : 0
 }
 
-function describeWaveGroupHeader(
+function waveGroupKey(planItem: GitOpsPlanItem | undefined): string {
+  const wave = effectivePlanWave(planItem)
+  if (wave === undefined) return 'unsequenced'
+  return `${normalizedPlanPhase(planItem)}|${wave}`
+}
+
+function computeWaveGroups(
   changes: GitOpsChange[],
-  startIdx: number,
   planByRef: Map<string, GitOpsPlanItem>,
-  effectiveWave: number | undefined,
-): { title: string; blockers: string } {
-  const seen = new Set<string>()
-  const names: string[] = []
-  let anyExplicitWave = false
-  for (let i = startIdx; i < changes.length; i++) {
-    const p = planByRef.get(gitOpsInsightResourceKey(changes[i]!.ref))
-    if (effectivePlanWave(p) !== effectiveWave) break
-    if (p?.waveSet) anyExplicitWave = true
-    for (const ref of p?.blockedBy ?? []) {
-      const k = gitOpsInsightResourceKey(ref)
-      if (seen.has(k)) continue
-      seen.add(k)
-      names.push(`${ref.kind}/${ref.name}`)
+): WaveGroupSlot[] {
+  const slots = new Array<WaveGroupSlot>(changes.length)
+  let start = 0
+  while (start < changes.length) {
+    const firstPlan = planByRef.get(gitOpsInsightResourceKey(changes[start]!.ref))
+    const key = waveGroupKey(firstPlan)
+    const phase = normalizedPlanPhase(firstPlan)
+    const wave = effectivePlanWave(firstPlan)
+    let end = start + 1
+    while (end < changes.length && waveGroupKey(planByRef.get(gitOpsInsightResourceKey(changes[end]!.ref))) === key) {
+      end++
     }
+    const seen = new Set<string>()
+    const names: string[] = []
+    let anyExplicitWave = false
+    let blockedCount = 0
+    for (let i = start; i < end; i++) {
+      const p = planByRef.get(gitOpsInsightResourceKey(changes[i]!.ref))
+      if (p?.waveSet) anyExplicitWave = true
+      if (p?.blockedBy && p.blockedBy.length > 0) {
+        blockedCount++
+        for (const ref of p.blockedBy) {
+          const k = gitOpsInsightResourceKey(ref)
+          if (seen.has(k)) continue
+          seen.add(k)
+          names.push(`${ref.kind}/${ref.name}`)
+        }
+      }
+    }
+    const groupCount = end - start
+    const mixedBlocked = blockedCount > 0 && blockedCount < groupCount
+    let title: string
+    if (wave === undefined) {
+      title = 'Unsequenced'
+    } else if (phase !== 'Sync') {
+      title = anyExplicitWave ? `${phase} · Wave ${wave}` : phase
+    } else {
+      title = wave === 0 && !anyExplicitWave ? 'Wave 0 (default)' : `Wave ${wave}`
+    }
+    const blockerNames = names.length === 0
+      ? ''
+      : names.length <= 2
+        ? names.join(', ')
+        : `${names[0]}, ${names[1]} & more`
+    const blockerSuffix = blockerNames
+      ? mixedBlocked
+        ? `${blockedCount} of ${groupCount} blocked by ${blockerNames}`
+        : `Blocked by ${blockerNames}`
+      : ''
+    for (let i = start; i < end; i++) {
+      slots[i] = {
+        showHeader: i === start,
+        title,
+        blockerSuffix,
+        mixedBlocked,
+      }
+    }
+    start = end
   }
-  const title = effectiveWave === undefined
-    ? 'Unsequenced'
-    : effectiveWave === 0 && !anyExplicitWave
-      ? 'Wave 0 (default)'
-      : `Wave ${effectiveWave}`
-  const blockers = names.length === 0
-    ? ''
-    : names.length <= 2
-      ? names.join(', ')
-      : `${names[0]}, ${names[1]} & more`
-  return { title, blockers }
+  return slots
 }
 
 // explainChangeStatus turns a (sync, health) tuple into a one-sentence
