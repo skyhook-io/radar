@@ -6,7 +6,6 @@ set -e
 
 readonly REPO="https://github.com/skyhook-io/radar"
 readonly STABLE_VERSION='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
-readonly DOCKER_REPO="ghcr.io/skyhook-io/radar"
 
 # Colors
 RED='\033[0;31m'
@@ -70,21 +69,6 @@ choose_version() {
   bash .github/scripts/check-image-tag.sh release "${VERSION#v}"
 }
 
-choose_release_mode() {
-  echo ""
-  echo "Release mode:"
-  echo "  1) Remote - Push tag, GitHub Actions builds everything (recommended)"
-  echo "  2) Local  - Push tag and also run GoReleaser locally (can duplicate the Actions release)"
-  echo ""
-  read -p "Choice (1-2): " choice
-
-  case $choice in
-    1) RELEASE_MODE="remote" ;;
-    2) RELEASE_MODE="local" ;;
-    *) error "Invalid choice" ;;
-  esac
-}
-
 check_prerequisites() {
   # Git
   if ! git rev-parse --git-dir > /dev/null 2>&1; then
@@ -100,22 +84,6 @@ check_prerequisites() {
     echo
     [[ $REPLY =~ ^[Yy]$ ]] || exit 1
   fi
-
-  # Local mode needs goreleaser and GITHUB_TOKEN
-  if [ "$RELEASE_MODE" = "local" ]; then
-    if ! command -v goreleaser &> /dev/null; then
-      error "goreleaser not found. Install with: brew install goreleaser"
-    fi
-
-    if [ -z "$GITHUB_TOKEN" ]; then
-      if command -v gh &> /dev/null && gh auth status &> /dev/null; then
-        export GITHUB_TOKEN=$(gh auth token)
-        info "Using token from gh CLI"
-      else
-        error "GITHUB_TOKEN not set. Either 'export GITHUB_TOKEN=...' or 'gh auth login'"
-      fi
-    fi
-  fi
 }
 
 create_tag() {
@@ -127,7 +95,7 @@ create_tag() {
   info "Creating tag $tag..."
   git tag "$tag"
   # A concurrent push of the same commit succeeds as "up to date". Only a
-  # newly created remote tag should start local publishing or report success.
+  # newly created remote tag should count as a successful push.
   if ! result=$(git push --porcelain --no-follow-tags origin "$ref:$ref"); then
     printf '%s\n' "$result" >&2
     error "Could not push $tag. The local tag remains. Check origin with git ls-remote --refs origin $ref before retrying."
@@ -135,31 +103,6 @@ create_tag() {
   if ! grep -Fq $'*\t'"$ref:$ref"$'\t' <<< "$result"; then
     error "No new tag was pushed for $tag. Check the original release run."
   fi
-}
-
-release_remote() {
-  create_tag "$VERSION"
-
-  echo ""
-  info "Tag pushed! GitHub Actions will now:"
-  echo "    - Build binaries and create GitHub release"
-  echo "    - Update Homebrew tap"
-  echo "    - Build and push Docker image"
-  echo "    - Update Helm chart"
-  echo "    - Open PR to krew-index"
-  echo ""
-  info "Watch progress: gh run watch"
-}
-
-release_local() {
-  create_tag "$VERSION"
-
-  info "Running goreleaser locally..."
-  GORELEASER_CURRENT_TAG="$VERSION" goreleaser release --clean
-
-  info "Binaries released to GitHub + Homebrew"
-  echo ""
-  info "Check GitHub Actions for the release triggered by the tag push."
 }
 
 release_k8s_ui() {
@@ -385,7 +328,6 @@ main() {
 
   LATEST_TAG=$(latest_stable_tag "")
   choose_version
-  choose_release_mode
   check_prerequisites
   # The tag is cut from HEAD, so check the committed catalog, not the working tree.
   if ! ./scripts/check-whats-new.sh "$VERSION" HEAD; then
@@ -397,7 +339,7 @@ main() {
   echo "  Release Summary"
   echo "=========================================="
   echo "  Version: $VERSION"
-  echo "  Mode:    $RELEASE_MODE"
+  echo "  Pushing this tag starts publication through GitHub Actions."
   echo "=========================================="
   echo ""
 
@@ -405,11 +347,17 @@ main() {
   echo
   [[ $REPLY =~ ^[Yy]$ ]] || exit 1
 
-  if [ "$RELEASE_MODE" = "remote" ]; then
-    release_remote
-  else
-    release_local
-  fi
+  create_tag "$VERSION"
+
+  echo ""
+  info "Tag pushed! GitHub Actions will now:"
+  echo "    - Build binaries and create GitHub release"
+  echo "    - Update Homebrew tap"
+  echo "    - Build and push Docker image"
+  echo "    - Update Helm chart"
+  echo "    - Open PR to krew-index"
+  echo ""
+  info "Watch progress: gh run watch"
 
   echo ""
   echo "=========================================="

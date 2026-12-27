@@ -137,6 +137,7 @@ func TestWorkflowHygiene(t *testing.T) {
 		if krew.Needs != "release" || krew.If != "needs.release.outputs.is_prerelease == 'false' && !contains(github.ref_name, '-')" {
 			t.Error("release.yml: run Krew only for explicitly stable tags")
 		}
+		const botImage = "docker://ghcr.io/rajatjindal/krew-release-bot"
 		var botJobs []string
 		for id, job := range jobs {
 			deps, _ := job.Needs.([]any)
@@ -144,7 +145,11 @@ func TestWorkflowHygiene(t *testing.T) {
 				t.Errorf("release.yml: %s must not depend on Krew", id)
 			}
 			for _, step := range job.Steps {
-				if strings.HasPrefix(strings.ToLower(step.Uses), "rajatjindal/krew-release-bot@") {
+				source, _, _ := strings.Cut(strings.ToLower(step.Uses), "@")
+				if source == "rajatjindal/krew-release-bot" {
+					t.Errorf("release.yml: %s uses the Krew wrapper, which pulls a mutable image tag", id)
+				}
+				if source == botImage || strings.HasPrefix(source, botImage+":") {
 					botJobs = append(botJobs, id)
 				}
 			}
