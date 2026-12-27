@@ -61,7 +61,7 @@ func TestArgoApplicationRenderIdentityAndContextTimeout(t *testing.T) {
 		if got := r.URL.Query().Get("fields"); got != "metadata.uid,spec.project,spec.source,spec.sources,spec.sourceHydrator,spec.destination" {
 			t.Errorf("unexpected fields=%q", got)
 		}
-		fmt.Fprint(w, `{"metadata":{"uid":"app-uid"},"spec":{"project":"prod","source":{"repoURL":"https://git.example/repo"}}}`)
+		fmt.Fprint(w, `{"metadata":{"uid":"app-uid"},"spec":{"project":"prod","source":{"repoURL":"https://git.example/repo","helm":{"valuesObject":{"replicaCount":3,"ratio":1.5}}}}}`)
 	}))
 	defer srv.Close()
 	c := New(Options{BaseURL: srv.URL})
@@ -78,5 +78,12 @@ func TestArgoApplicationRenderIdentityAndContextTimeout(t *testing.T) {
 	uid, spec, err := ctxClient.ApplicationRenderIdentity(t.Context(), ApplicationQuery{AppName: "demo", AppNamespace: "argocd", Project: "prod"})
 	if err != nil || uid != "app-uid" || spec["project"] != "prod" {
 		t.Fatalf("identity=(%q, %+v), err=%v", uid, spec, err)
+	}
+	vals := spec["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)
+	if count, ok := vals["replicaCount"].(int64); !ok || count != 3 {
+		t.Fatalf("expected integer replicaCount preserved as int64(3), got %T(%v)", vals["replicaCount"], vals["replicaCount"])
+	}
+	if ratio, ok := vals["ratio"].(float64); !ok || ratio != 1.5 {
+		t.Fatalf("expected float ratio preserved as float64(1.5), got %T(%v)", vals["ratio"], vals["ratio"])
 	}
 }

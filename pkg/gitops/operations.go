@@ -1601,7 +1601,15 @@ func SameArgoRenderSettings(localSpec, remoteSpec map[string]any) bool {
 	}
 	localSrc := normalizeArgoRenderSource(localSpec["source"])
 	remoteSrc := normalizeArgoRenderSource(remoteSpec["source"])
-	return localSrc != nil && reflect.DeepEqual(localSrc, remoteSrc)
+	if localSrc == nil || remoteSrc == nil {
+		return false
+	}
+	// Compare via canonical JSON encoding so equivalent integer values decoded as
+	// int64 vs float64 (e.g. Kubernetes unstructured vs standard encoding/json)
+	// match cleanly while distinct JSON types (0 vs false vs "" vs null) stay distinct.
+	localJSON, err1 := json.Marshal(localSrc)
+	remoteJSON, err2 := json.Marshal(remoteSrc)
+	return err1 == nil && err2 == nil && string(localJSON) == string(remoteJSON)
 }
 
 func normalizeArgoDestination(raw any) map[string]string {

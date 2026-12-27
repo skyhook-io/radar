@@ -37,10 +37,11 @@ import (
 //
 // Status codes: 400 invalid/empty/identical IDs or SHAs; 403 Application RBAC
 // denied; 409 namespace-pin, identity, history, source-setting, or connection
-// mismatch; 422 local render comparison error/limit; 502 Argo CD render
-// failure; 503 Kubernetes or Argo CD API disconnected. Individual rendered
-// resources denied by caller RBAC or outside Radar's --namespace-scope pin are
-// withheld symmetrically from both sides and reported via partial=true.
+// mismatch; 422 local render comparison error/limit; 502 Argo CD render or
+// authorization failure; 503 Kubernetes or Argo CD API disconnected; 504 Argo
+// CD render or verification timeout. Individual rendered resources denied by
+// caller RBAC or outside Radar's --namespace-scope pin are withheld
+// symmetrically from both sides and reported via partial=true.
 func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.requireConnected(w) {
@@ -164,6 +165,11 @@ func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stillMatches := matches()
+	if !stillMatches && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		log.Printf("[argo] sync-diff: verification timed out for %s/%s", sanitizeForLog(ns), sanitizeForLog(name))
+		s.writeError(w, http.StatusGatewayTimeout, "Argo CD timed out verifying this comparison.")
+		return
+	}
 	if current, ok := manager.Get(); !stillMatches || !ok || current != client || !admissionCurrent() {
 		changed()
 		return
@@ -178,10 +184,10 @@ func (s *Server) writeArgoSyncRenderError(w http.ResponseWriter, ns, name, sha s
 		log.Printf("[argo] sync-diff: render timed out for %s/%s at %s", sanitizeForLog(ns), sanitizeForLog(name), short)
 		s.writeError(w, http.StatusGatewayTimeout, "Argo CD timed out rendering Git revision "+short+".")
 	case errors.Is(err, argoapi.ErrUnauthorized):
-		log.Printf("[argo] sync-diff: unauthorized rendering %s/%s at %s: %v", sanitizeForLog(ns), sanitizeForLog(name), short, sanitizeForLog(err.Error()))
+		log.Printf("[argo] sync-diff: unauthorized rendering %s/%s at %s", sanitizeForLog(ns), sanitizeForLog(name), short)
 		s.writeError(w, http.StatusBadGateway, "The Argo CD token is not authorized to render manifests for this Application.")
 	default:
-		log.Printf("[argo] sync-diff: render failed for %s/%s at %s: %v", sanitizeForLog(ns), sanitizeForLog(name), short, sanitizeForLog(err.Error()))
+		log.Printf("[argo] sync-diff: render failed for %s/%s at %s", sanitizeForLog(ns), sanitizeForLog(name), short)
 		s.writeError(w, http.StatusBadGateway, "Argo CD could not render Git revision "+short+".")
 	}
 }

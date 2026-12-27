@@ -124,7 +124,18 @@ func TestCompareArgoRendersTransientDenialOmitsBothSides(t *testing.T) {
 
 func TestArgoSyncDiffIdentityAndReadScope(t *testing.T) {
 	previous, selected := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	source := map[string]any{"repoURL": "https://git.example/demo", "path": "deploy"}
+	// Include integer fields in helm.valuesObject and kustomize.replicas so the
+	// handler test exercises K8s unstructured int64 vs HTTP JSON decoding.
+	source := map[string]any{
+		"repoURL": "https://git.example/demo",
+		"path":    "deploy",
+		"helm": map[string]any{
+			"valuesObject": map[string]any{"replicaCount": int64(3), "port": int64(8080)},
+		},
+		"kustomize": map[string]any{
+			"replicas": []any{map[string]any{"name": "web", "count": int64(2)}},
+		},
+	}
 	app := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
 		"metadata": map[string]any{"name": "demo", "namespace": "default", "uid": "local-app", "generation": int64(3)},
@@ -186,7 +197,7 @@ func TestArgoSyncDiffIdentityAndReadScope(t *testing.T) {
 				gen = 4
 				srcPath = "changed-path"
 			}
-			fmt.Fprintf(w, `{"metadata":{"uid":%q,"generation":%d},"spec":{"project":"sample","source":{"repoURL":"https://git.example/demo","path":%q},"destination":{"name":"in-cluster","namespace":"default"}}}`, uid, gen, srcPath)
+			fmt.Fprintf(w, `{"metadata":{"uid":%q,"generation":%d},"spec":{"project":"sample","source":{"repoURL":"https://git.example/demo","path":%q,"helm":{"valuesObject":{"replicaCount":3,"port":8080}},"kustomize":{"replicas":[{"name":"web","count":2}]}},"destination":{"name":"in-cluster","namespace":"default"}}}`, uid, gen, srcPath)
 		case "/api/v1/applications/demo/manifests":
 			if renderUnauthorized.Load() {
 				w.WriteHeader(http.StatusForbidden)
