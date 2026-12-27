@@ -226,4 +226,18 @@ func TestDegradedFindingWithRequiredReadsWithholdsWhenUnauthorized(t *testing.T)
 	if !ok || tier2.Message != "full verdict with reopening time" {
 		t.Fatalf("full caller = (%+v, %v), want full verdict", tier2, ok)
 	}
+
+	// ResolveEvidence evaluates canRead once per decision so a stateful or
+	// cache-expiring authorizer cannot produce EvidenceDegraded with a nil form.
+	calls := 0
+	view, deg := ResolveEvidence(iss.RequiredReads, iss.Degraded, false, func(r EvidenceRead) bool {
+		calls++
+		// On the first check appProjRead is allowed, cmRead is denied; if
+		// ResolveEvidence re-invoked canRead for Degraded.RequiredReads it would
+		// fail and return nil.
+		return calls == 1 && r.Resource == "appprojects"
+	}, false)
+	if view != EvidenceDegraded || deg == nil || deg.Message != "local-only full deny" {
+		t.Fatalf("ResolveEvidence = (%v, %+v), want (EvidenceDegraded, local-only full deny)", view, deg)
+	}
 }

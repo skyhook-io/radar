@@ -124,11 +124,12 @@ type Summary struct {
 // bounded transition search or when an active full deny coexists with an
 // indeterminate sibling window; neither is set when unbounded/invalid.
 type SyncWindowSummary struct {
-	Project       string `json:"project,omitempty"`
-	AutoBlocked   bool   `json:"autoBlocked,omitempty"`
-	ManualBlocked bool   `json:"manualBlocked,omitempty"`
-	NextChange    string `json:"nextChange,omitempty"`
-	RecheckAt     string `json:"recheckAt,omitempty"`
+	Project          string   `json:"project,omitempty"`
+	BlockingProjects []string `json:"blockingProjects,omitempty"`
+	AutoBlocked      bool     `json:"autoBlocked,omitempty"`
+	ManualBlocked    bool     `json:"manualBlocked,omitempty"`
+	NextChange       string   `json:"nextChange,omitempty"`
+	RecheckAt        string   `json:"recheckAt,omitempty"`
 }
 
 // IgnoredDifferencesSummary is the comparison-coverage disclosure for an Argo
@@ -539,11 +540,12 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 			recheckAt = sw.RecheckAt.UTC().Format(time.RFC3339Nano)
 		}
 		out.Summary.SyncWindow = &SyncWindowSummary{
-			Project:       sw.Project,
-			AutoBlocked:   !sw.AutoAllowed,
-			ManualBlocked: !sw.ManualAllowed,
-			NextChange:    nextChange,
-			RecheckAt:     recheckAt,
+			Project:          sw.Project,
+			BlockingProjects: sw.BlockingProjects,
+			AutoBlocked:      !sw.AutoAllowed,
+			ManualBlocked:    !sw.ManualAllowed,
+			NextChange:       nextChange,
+			RecheckAt:        recheckAt,
 		}
 	}
 	if tool == gitops.ToolFluxCD {
@@ -790,16 +792,17 @@ func buildIssuesAt(
 					parts = append(parts, fmt.Sprintf("%s has an invalid matching sync window (%s).", formatInvalidSyncWindowProjectLabel(sw), sw.InvalidWindowError))
 				} else if opAutomated && !sw.NextAutoAllowed && !sw.NextAutoOpen.IsZero() {
 					ts := sw.NextAutoOpen.UTC().Format("15:04 UTC (2006-01-02)")
-					parts = append(parts, fmt.Sprintf("AppProject %s sync window next allows automated syncs at %s.", sw.Project, ts))
+					parts = append(parts, fmt.Sprintf("%s sync window next allows automated syncs at %s.", formatBlockingSyncWindowOwnerLabel(sw), ts))
 				} else if !sw.NextChange.IsZero() {
 					ts := sw.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
+					owner := formatBlockingSyncWindowOwnerLabel(sw)
 					switch {
 					case !sw.ManualAllowed && !sw.NextAutoAllowed && sw.NextManualAllowed:
-						parts = append(parts, fmt.Sprintf("AppProject %s sync window opens manual sync at %s (auto-sync remains blocked).", sw.Project, ts))
+						parts = append(parts, fmt.Sprintf("%s sync window opens manual sync at %s (auto-sync remains blocked).", owner, ts))
 					case sw.ManualAllowed && !sw.NextAutoAllowed && !sw.NextManualAllowed:
-						parts = append(parts, fmt.Sprintf("AppProject %s sync window closes manual sync at %s (auto-sync remains blocked).", sw.Project, ts))
+						parts = append(parts, fmt.Sprintf("%s sync window closes manual sync at %s (auto-sync remains blocked).", owner, ts))
 					default:
-						parts = append(parts, fmt.Sprintf("AppProject %s sync window next changes at %s.", sw.Project, ts))
+						parts = append(parts, fmt.Sprintf("%s sync window next changes at %s.", owner, ts))
 					}
 				}
 				if len(sw.Descriptions) > 0 {
@@ -812,11 +815,13 @@ func buildIssuesAt(
 			out = append(out, *blocked)
 		} else if phase == "Running" {
 			out = append(out, Issue{Severity: SeverityInfo, Scope: ScopeOperation, Reason: "Running", Message: "A sync operation is currently running.", Action: "Wait for completion or terminate if it is stuck."})
+		} else if phase == "Terminating" {
+			out = append(out, Issue{Severity: SeverityInfo, Scope: ScopeOperation, Reason: "Terminating", Message: "A sync operation is currently terminating.", Action: "Wait for termination to complete."})
 		} else {
 			windowAutoBlocked := sw.Evaluated && !sw.AutoAllowed
 			windowFullBlocked := windowAutoBlocked && !sw.ManualAllowed
 			establishedStuckLoop := false
-			if windowAutoBlocked && resolver != nil {
+			if windowAutoBlocked && !sw.Indeterminate && resolver != nil {
 				if sr, ok := resolver.(StuckDriftLoopResolver); ok {
 					outOfSyncSince, confirmed := sr.ArgoDriftState(string(root.GetUID()))
 					establishedStuckLoop = gitops.ArgoStuckLoopEstablishedBeforeWindow(confirmed, outOfSyncSince, gitops.ArgoStuckDriftMinDuration, evalSyncWinAt)
@@ -1201,7 +1206,7 @@ func argoSyncWindowBlockedIssue(phase string, root *unstructured.Unstructured) *
 		Reason:   ReasonSyncWindowBlocked,
 		Source:   string(gitopstree.HealthSourceController),
 		Message:  "A sync window is holding this sync. Argo CD continues it when the AppProject's sync windows allow syncing.",
-		Action:   "Wait for the window, or terminate the operation to drop it. Termination also waits for a window; changes already applied stay.",
+		Action:   "Wait for the window, or terminate the operation to drop it. Older Argo CD versions may also hold termination until the window opens; changes already applied stay.",
 	}
 }
 
@@ -1270,6 +1275,20 @@ func formatBlockingSyncWindowProjectsTarget(sw gitops.SyncWindowStatus) string {
 	return "AppProjects " + strings.Join(sw.BlockingProjects, ", ")
 }
 
+func formatBlockingSyncWindowOwnerLabel(sw gitops.SyncWindowStatus) string {
+	proj := strings.TrimSpace(sw.Project)
+	if proj == "" {
+		proj = "default"
+	}
+	if len(sw.BlockingProjects) == 1 && sw.BlockingProjects[0] != proj {
+		return fmt.Sprintf("global AppProject %q (inherited by %q)", sw.BlockingProjects[0], proj)
+	}
+	if len(sw.BlockingProjects) > 1 {
+		return fmt.Sprintf("AppProjects (%s)", strings.Join(sw.BlockingProjects, ", "))
+	}
+	return fmt.Sprintf("AppProject %q", proj)
+}
+
 // argoProactiveSyncWindowIssue emits an advisory issue when the Application's
 // governing AppProject currently restricts syncing AND the restriction is
 // operationally relevant right now (Application is OutOfSync, an operation just
@@ -1329,16 +1348,17 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 		causeParts = append(causeParts, "Window note: "+strings.Join(sw.Descriptions, "; "))
 	}
 	cause := strings.Join(causeParts, " ")
+	ownerLabel := formatBlockingSyncWindowOwnerLabel(sw)
 	if !sw.ManualAllowed {
-		msg := fmt.Sprintf("Syncs are blocked by AppProject %q sync window.", sw.Project)
+		msg := fmt.Sprintf("Syncs are blocked by %s sync window.", ownerLabel)
 		if nextTimestamp != "" {
 			switch {
 			case sw.NextAutoAllowed:
-				msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window until %s.", sw.Project, nextTimestamp)
+				msg = fmt.Sprintf("Syncs are blocked by %s sync window until %s.", ownerLabel, nextTimestamp)
 			case sw.NextManualAllowed:
-				msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window (manual sync opens at %s).", sw.Project, nextTimestamp)
+				msg = fmt.Sprintf("Syncs are blocked by %s sync window (manual sync opens at %s).", ownerLabel, nextTimestamp)
 			default:
-				msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window (window changes at %s).", sw.Project, nextTimestamp)
+				msg = fmt.Sprintf("Syncs are blocked by %s sync window (window changes at %s).", ownerLabel, nextTimestamp)
 			}
 		}
 		action := fmt.Sprintf("Wait for the window to allow syncing, or adjust spec.syncWindows on %s. While Argo CD 2.11+ enforces the window, a sync requested through Radar is held as Running until the window opens; older controllers may execute immediately.", formatBlockingSyncWindowProjectsTarget(sw))
@@ -1356,15 +1376,15 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 			Hazard:   syncHazard,
 		}
 	}
-	msg := fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window; manual sync is allowed.", sw.Project)
+	msg := fmt.Sprintf("Auto-sync is blocked by %s sync window; manual sync is allowed.", ownerLabel)
 	if nextTimestamp != "" {
 		switch {
 		case sw.NextAutoAllowed:
-			msg = fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window until %s; manual sync is allowed.", sw.Project, nextTimestamp)
+			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window until %s; manual sync is allowed.", ownerLabel, nextTimestamp)
 		case !sw.NextManualAllowed:
-			msg = fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window; manual sync is allowed until %s.", sw.Project, nextTimestamp)
+			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window; manual sync is allowed until %s.", ownerLabel, nextTimestamp)
 		default:
-			msg = fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window (window changes at %s); manual sync is allowed.", sw.Project, nextTimestamp)
+			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window (window changes at %s); manual sync is allowed.", ownerLabel, nextTimestamp)
 		}
 	}
 	action := "Wait for the window to allow auto-sync, or trigger a manual sync if an immediate rollout is needed."

@@ -76,8 +76,36 @@ describe('sync-window insights', () => {
     expect(document.body.textContent).toContain('Sync window appears to be blocking manual syncs')
     expect(document.body.textContent).toContain('can start immediately')
     expect(document.body.textContent).toContain('before 2.11')
+    expect(document.body.textContent).toContain('older Argo CD versions')
     expect(document.body.textContent).toContain('Submit sync')
     expect(document.body.textContent).not.toContain('Queue sync')
+
+    // Inherited global blockingProjects names the owning global project(s) accurately.
+    await act(async () => {
+      root.render(
+        <SyncOptionsDialog
+          open
+          appLabel="argocd/billing"
+          syncWindow={{ ...blockedWindow, project: 'team-a', blockingProjects: ['global-freeze', 'team-a'] }}
+          onCancel={() => {}}
+          onConfirm={() => {}}
+        />,
+      )
+    })
+    expect(document.body.textContent).toContain('AppProjects global-freeze, team-a currently block manual syncs')
+
+    // Restore single-project window for the dry-run toggle check below.
+    await act(async () => {
+      root.render(
+        <SyncOptionsDialog
+          open
+          appLabel="argocd/billing"
+          syncWindow={blockedWindow}
+          onCancel={() => {}}
+          onConfirm={() => {}}
+        />,
+      )
+    })
 
     // Checking Dry run must keep the warning and label the CTA "Submit dry-run".
     const dryRunToggle = [...document.querySelectorAll('label')]

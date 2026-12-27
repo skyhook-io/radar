@@ -126,6 +126,9 @@ export interface GitOpsInsightSummary {
 export interface GitOpsSyncWindowSummary {
   // Name of the governing AppProject in status.controllerNamespace.
   project?: string
+  // Owning AppProject name(s) that define the active blocking window(s),
+  // including inherited globalProjects when different from `project`.
+  blockingProjects?: string[]
   // True when matching sync windows currently block automated syncs. Omitted
   // (`false`) within a present summary means auto-sync is allowed by policy
   // (independently of whether auto-sync is enabled on the Application).

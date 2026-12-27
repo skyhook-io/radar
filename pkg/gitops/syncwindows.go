@@ -254,32 +254,43 @@ func MatchingArgoGlobalProjectNames(project *unstructured.Unstructured, rules []
 // a sustained StuckDriftLoop rather than transient post-apply convergence.
 const ArgoStuckDriftMinDuration = 5 * time.Minute
 
-// ResolveArgoGlobalProjects resolves all matching global AppProjects for
-// project according to argocd-cm's rules. Upstream Argo CD's GetGlobalProjects
-// aborts with an error when any matching global project cannot be fetched,
-// stopping before later projects are merged; returning (nil, true) on the first
-// missing project or invalid selector ensures Radar never enforces a freeze
-// from a later global project that Argo CD does not apply while still letting
-// project's own local active full deny settle the verdict.
+// ResolveArgoGlobalProjects resolves matching global AppProjects for project
+// in declaration order according to argocd-cm's rules. Upstream Argo CD's
+// GetGlobalProjects iterates rules in order and breaks out of the loop on the
+// first invalid selector or missing project, retaining the prefix of global
+// projects already collected. Returning (inherited, true) on break lets any
+// active full deny in the resolved prefix (or project itself) settle the
+// verdict while keeping non-full-deny cases conservatively indeterminate.
 func ResolveArgoGlobalProjects(project *unstructured.Unstructured, rules []ArgoGlobalProjectRule, getProject func(name string) *unstructured.Unstructured) ([]*unstructured.Unstructured, bool) {
 	if project == nil || len(rules) == 0 {
 		return nil, false
 	}
-	names, err := MatchingArgoGlobalProjectNames(project, rules)
-	if err != nil {
-		return nil, true
-	}
-	if len(names) == 0 {
-		return nil, false
-	}
-	if getProject == nil {
-		return nil, true
-	}
-	inherited := make([]*unstructured.Unstructured, 0, len(names))
-	for _, gName := range names {
-		gp := getProject(gName)
+	projLabels := labels.Set(project.GetLabels())
+	projName := project.GetName()
+	seen := make(map[string]struct{}, len(rules))
+	var inherited []*unstructured.Unstructured
+	for _, rule := range rules {
+		target := strings.TrimSpace(rule.ProjectName)
+		if target == "" || target == projName {
+			continue
+		}
+		sel, err := metav1.LabelSelectorAsSelector(&rule.LabelSelector)
+		if err != nil {
+			return inherited, true
+		}
+		if !sel.Matches(projLabels) {
+			continue
+		}
+		if _, dup := seen[target]; dup {
+			continue
+		}
+		seen[target] = struct{}{}
+		if getProject == nil {
+			return inherited, true
+		}
+		gp := getProject(target)
 		if gp == nil {
-			return nil, true
+			return inherited, true
 		}
 		inherited = append(inherited, gp)
 	}
@@ -392,12 +403,19 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 			hasIndeterminate = true
 			continue
 		case windowMatch:
-			pw, err := parseSyncWindow(m)
+			pw, outcome, err := parseSyncWindow(m)
 			if err != nil {
 				if invalidErr == nil {
 					invalidErr = err
 					invalidProject = rw.sourceProject
 				}
+				continue
+			}
+			switch outcome {
+			case parsedWindowIgnore:
+				continue
+			case parsedWindowIndeterminate:
+				hasIndeterminate = true
 				continue
 			}
 			pw.sourceProject = rw.sourceProject
@@ -479,25 +497,62 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 	}
 }
 
-func parseSyncWindow(m map[string]any) (parsedSyncWindow, error) {
-	kind := strings.TrimSpace(StringValue(m["kind"]))
-	if kind != "allow" && kind != "deny" {
-		return parsedSyncWindow{}, fmt.Errorf("unknown sync window kind %q", kind)
+type parsedWindowOutcome int
+
+const (
+	parsedWindowOK parsedWindowOutcome = iota
+	parsedWindowIgnore
+	parsedWindowIndeterminate
+)
+
+func isHostLocalTimezone(tz string) bool {
+	return strings.EqualFold(strings.TrimSpace(tz), "Local")
+}
+
+func inlineScheduleHasLocalTZ(schedStr string) bool {
+	for _, prefix := range []string{"TZ=", "CRON_TZ="} {
+		if strings.HasPrefix(schedStr, prefix) {
+			rest := schedStr[len(prefix):]
+			if sp := strings.IndexByte(rest, ' '); sp > 0 {
+				return isHostLocalTimezone(rest[:sp])
+			}
+		}
 	}
+	return false
+}
+
+// parseSyncWindow parses a matching sync window according to upstream Argo CD's
+// CanSync / Active semantics:
+//   - schedule and duration parse errors block all syncs (returned as err).
+//   - timeZone: "Local" (or inline TZ=Local) resolves against the Argo CD
+//     controller's container timezone, which Radar cannot infer from its own
+//     host timezone -> returns parsedWindowIndeterminate.
+//   - unknown kind (neither "allow" nor "deny") is ignored by Argo CD's CanSync
+//     after schedule/duration parsing -> returns parsedWindowIgnore.
+//   - duration <= 0 parses cleanly in Go and is never active (never blocks).
+func parseSyncWindow(m map[string]any) (parsedSyncWindow, parsedWindowOutcome, error) {
 	schedStr := strings.TrimSpace(StringValue(m["schedule"]))
 	if schedStr == "" {
-		return parsedSyncWindow{}, fmt.Errorf("empty sync window schedule")
+		return parsedSyncWindow{}, parsedWindowOK, fmt.Errorf("empty sync window schedule")
 	}
 	sched, err := cachedSyncWindowSchedule(schedStr)
 	if err != nil {
-		return parsedSyncWindow{}, fmt.Errorf("parse schedule %q: %w", schedStr, err)
+		return parsedSyncWindow{}, parsedWindowOK, fmt.Errorf("parse schedule %q: %w", schedStr, err)
 	}
 	durStr := strings.TrimSpace(StringValue(m["duration"]))
 	dur, err := time.ParseDuration(durStr)
-	if err != nil || dur <= 0 {
-		return parsedSyncWindow{}, fmt.Errorf("invalid duration %q", durStr)
+	if err != nil {
+		return parsedSyncWindow{}, parsedWindowOK, fmt.Errorf("invalid duration %q", durStr)
 	}
-	loc := cachedSyncWindowLocation(strings.TrimSpace(StringValue(m["timeZone"])))
+	kind := strings.TrimSpace(StringValue(m["kind"]))
+	if kind != "allow" && kind != "deny" {
+		return parsedSyncWindow{}, parsedWindowIgnore, nil
+	}
+	tzStr := strings.TrimSpace(StringValue(m["timeZone"]))
+	if isHostLocalTimezone(tzStr) || inlineScheduleHasLocalTZ(schedStr) {
+		return parsedSyncWindow{}, parsedWindowIndeterminate, nil
+	}
+	loc := cachedSyncWindowLocation(tzStr)
 	manualSync, _ := m["manualSync"].(bool)
 	return parsedSyncWindow{
 		kind:        kind,
@@ -506,7 +561,7 @@ func parseSyncWindow(m map[string]any) (parsedSyncWindow, error) {
 		loc:         loc,
 		manualSync:  manualSync,
 		description: strings.TrimSpace(StringValue(m["description"])),
-	}, nil
+	}, parsedWindowOK, nil
 }
 
 // matchSyncWindow mirrors Argo CD's SyncWindows.Matches semantics:
@@ -687,6 +742,9 @@ func (w parsedSyncWindow) tzOffsetAt(utc time.Time) time.Duration {
 // instant of the active occurrence. Uses half-open [start, end) semantics so
 // exact start timestamps have no 1-second gap.
 func (w parsedSyncWindow) activeAt(utc time.Time) (active bool, endsAt time.Time) {
+	if w.duration <= 0 {
+		return false, time.Time{}
+	}
 	utc = utc.UTC()
 	off := w.tzOffsetAt(utc)
 	nowShifted := utc.Add(off)
@@ -699,6 +757,9 @@ func (w parsedSyncWindow) activeAt(utc time.Time) (active bool, endsAt time.Time
 
 // nextStartAt returns the next UTC start instant strictly after utc.
 func (w parsedSyncWindow) nextStartAt(utc time.Time) time.Time {
+	if w.duration <= 0 {
+		return time.Time{}
+	}
 	utc = utc.UTC()
 	off := w.tzOffsetAt(utc)
 	nowShifted := utc.Add(off)

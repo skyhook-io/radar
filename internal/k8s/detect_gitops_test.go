@@ -1729,4 +1729,66 @@ func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T
 			t.Fatalf("expected SyncWindowBlocked warning for invalid schedule, got %+v", got)
 		}
 	})
+
+	t.Run("HealthMissing and HealthDegraded apps still surface active SyncWindowBlocked when OutOfSync", func(t *testing.T) {
+		for _, tc := range []struct {
+			health     string
+			wantReason string
+		}{
+			{"Missing", "HealthMissing"},
+			{"Degraded", "HealthDegraded"},
+		} {
+			app := mkApp("OutOfSync", false)
+			_ = unstructured.SetNestedField(app.Object, tc.health, "status", "health", "status")
+			got := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{app}, projects, nil, now)
+			if _, ok := findDetectionReason(got, tc.wantReason); !ok {
+				t.Fatalf("health=%s missing %s: %+v", tc.health, tc.wantReason, got)
+			}
+			if _, ok := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked); !ok {
+				t.Fatalf("health=%s OutOfSync app must also surface SyncWindowBlocked, got %+v", tc.health, got)
+			}
+		}
+	})
+
+	t.Run("auto-only deny transitioning to full deny has no duplicate phrase and global project is named in headline", func(t *testing.T) {
+		// 11:00 UTC: auto-only deny 09:00-17:00 + stricter full deny starting 12:00.
+		childProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"name": "prod", "namespace": "argocd", "labels": map[string]any{"env": "prod"}},
+			"spec":       map[string]any{},
+		}}
+		globalProj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"name": "global-freeze", "namespace": "argocd"},
+			"spec": map[string]any{"syncWindows": []any{
+				map[string]any{"kind": "deny", "schedule": "0 9 * * 1-5", "duration": "8h", "applications": []any{"billing"}, "manualSync": true},
+				map[string]any{"kind": "deny", "schedule": "0 12 * * 1-5", "duration": "2h", "applications": []any{"billing"}, "manualSync": false},
+			}},
+		}}
+		rules, err := gitops.ParseArgoGlobalProjects(map[string]string{
+			"globalProjects": "- projectName: global-freeze\n  labelSelector:\n    matchLabels:\n      env: prod\n",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := detectArgoAppProblemsWithProjectsAndGlobals(
+			[]*unstructured.Unstructured{mkApp("OutOfSync", false)},
+			map[string]*unstructured.Unstructured{"argocd/prod": childProj, "argocd/global-freeze": globalProj},
+			map[string]argoGlobalProjectsEntry{"argocd": {rules: rules}},
+			nil,
+			now,
+		)
+		win, ok := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok {
+			t.Fatalf("expected SyncWindowBlocked, got %+v", got)
+		}
+		if !strings.Contains(win.Message, `global AppProject "global-freeze"`) {
+			t.Fatalf("expected headline to name owning global project, got %q", win.Message)
+		}
+		if strings.Count(win.Message, "manual sync is allowed") != 1 {
+			t.Fatalf("expected no duplicate 'manual sync is allowed' phrase, got %q", win.Message)
+		}
+	})
 }

@@ -736,9 +736,15 @@ function AppMetadata({ detail, revision, syncWindow }: { detail?: GitOpsDetailMe
         formattedWindowChange ? `changes ${formattedWindowChange.short}` : null,
       ].filter(Boolean).join(' · ')
     : undefined
+  const syncWindowProjects = activeSyncWindow?.blockingProjects?.length
+    ? activeSyncWindow.blockingProjects
+    : [activeSyncWindow?.project || 'default']
+  const syncWindowProjectLabel = syncWindowProjects.length > 1
+    ? `AppProjects ${syncWindowProjects.join(', ')}`
+    : `AppProject ${syncWindowProjects[0]}`
   const syncWindowTooltip = activeSyncWindow
     ? [
-        `AppProject ${activeSyncWindow.project || 'default'}: ${activeSyncWindow.manualBlocked ? 'automated and manual syncs are blocked by an active sync window.' : 'automated syncs are blocked by an active sync window; manual sync is allowed.'}`,
+        `${syncWindowProjectLabel}: ${activeSyncWindow.manualBlocked ? 'automated and manual syncs are blocked by an active sync window.' : 'automated syncs are blocked by an active sync window; manual sync is allowed.'}`,
         formattedWindowChange ? `Next change: ${formattedWindowChange.tooltip}` : null,
       ].filter(Boolean).join(' ')
     : undefined

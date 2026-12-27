@@ -3595,11 +3595,26 @@ func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
 		if got.Summary.SyncWindow == nil || !got.Summary.SyncWindow.AutoBlocked || !got.Summary.SyncWindow.ManualBlocked {
 			t.Fatalf("expected inherited global deny window in Summary.SyncWindow, got %+v", got.Summary.SyncWindow)
 		}
+		if len(got.Summary.SyncWindow.BlockingProjects) != 1 || got.Summary.SyncWindow.BlockingProjects[0] != "global-prod" {
+			t.Fatalf("expected Summary.SyncWindow.BlockingProjects=[global-prod], got %+v", got.Summary.SyncWindow)
+		}
 		if len(got.Issues) != 1 || got.Issues[0].Reason != ReasonSyncWindowBlocked {
 			t.Fatalf("expected SyncWindowBlocked from inherited global project, got %+v", got.Issues)
 		}
+		if !strings.Contains(got.Issues[0].Message, `global AppProject "global-prod"`) {
+			t.Fatalf("expected proactive issue headline to name owning global AppProject, got %q", got.Issues[0].Message)
+		}
 		if !strings.Contains(got.Issues[0].Action, "AppProject global-prod") {
 			t.Fatalf("expected remediation action to name owning global AppProject global-prod, got %q", got.Issues[0].Action)
+		}
+
+		// Normal Terminating operation (without controller sync-window hold message)
+		// must emit Terminating info issue and NOT fall through into proactive SyncWindowBlocked.
+		termApp := mkApp("OutOfSync", "Terminating", true)
+		_ = unstructured.SetNestedField(termApp.Object, "terminating operation", "status", "operationState", "message")
+		gotTerm := buildAt(termApp, nil, r, now)
+		if len(gotTerm.Issues) != 1 || gotTerm.Issues[0].Reason != "Terminating" || gotTerm.Issues[0].Severity != SeverityInfo {
+			t.Fatalf("expected single info Terminating issue without proactive fallthrough, got %+v", gotTerm.Issues)
 		}
 
 		// Malformed window on an inherited global project must name the global

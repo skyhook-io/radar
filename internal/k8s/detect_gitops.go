@@ -529,10 +529,16 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 				"HealthDegraded", orMsg("Application health is Degraded (managed resources are unhealthy)"), createdAt)
 			dd.Action = "Open the resource tree and inspect the unhealthy managed resource(s)."
 			out = append(out, dd)
+			if syncWin != nil && (syncWin.InvalidWindowError != "" || (outOfSync && (!syncWin.ManualAllowed || automated))) {
+				out = append(out, argoSyncWindowDetection(now, app, syncWin, localSyncWin, syncWinReads, false))
+			}
 			continue
 		}
 
 		if hasCondition {
+			if syncWin != nil && (syncWin.InvalidWindowError != "" || (outOfSync && (!syncWin.ManualAllowed || automated))) {
+				out = append(out, argoSyncWindowDetection(now, app, syncWin, localSyncWin, syncWinReads, false))
+			}
 			continue
 		}
 
@@ -547,6 +553,9 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 				dd.Hazard = hazard
 			}
 			out = append(out, dd)
+			if syncWin != nil && (syncWin.InvalidWindowError != "" || outOfSync) {
+				out = append(out, argoSyncWindowDetection(now, app, syncWin, localSyncWin, syncWinReads, false))
+			}
 			continue
 		}
 
@@ -681,22 +690,27 @@ func formatArgoSyncWindowDetectionCopy(app *unstructured.Unstructured, win *gito
 		return msg, cause, action
 	}
 	manualBlocked := !win.ManualAllowed
-	timeSuffix := ""
+	ownerLabel := fmt.Sprintf("AppProject %q", proj)
+	if len(win.BlockingProjects) == 1 && win.BlockingProjects[0] != proj {
+		ownerLabel = fmt.Sprintf("global AppProject %q (inherited by %q)", win.BlockingProjects[0], proj)
+	} else if len(win.BlockingProjects) > 1 {
+		ownerLabel = fmt.Sprintf("AppProjects (%s)", strings.Join(win.BlockingProjects, ", "))
+	}
+	nextTimestamp := ""
 	if !win.NextChange.IsZero() {
-		until := win.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
-		switch {
-		case manualBlocked && win.NextAutoAllowed:
-			timeSuffix = " until " + until
-		case manualBlocked && win.NextManualAllowed:
-			timeSuffix = "; manual sync opens at " + until
-		case !manualBlocked && win.NextAutoAllowed:
-			timeSuffix = " until " + until
-		default:
-			timeSuffix = "; manual sync is allowed until " + until
-		}
+		nextTimestamp = win.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
 	}
 	if manualBlocked {
-		msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window%s.", proj, timeSuffix)
+		switch {
+		case nextTimestamp == "":
+			msg = fmt.Sprintf("Syncs are blocked by %s sync window.", ownerLabel)
+		case win.NextAutoAllowed:
+			msg = fmt.Sprintf("Syncs are blocked by %s sync window until %s.", ownerLabel, nextTimestamp)
+		case win.NextManualAllowed:
+			msg = fmt.Sprintf("Syncs are blocked by %s sync window (manual sync opens at %s).", ownerLabel, nextTimestamp)
+		default:
+			msg = fmt.Sprintf("Syncs are blocked by %s sync window (window changes at %s).", ownerLabel, nextTimestamp)
+		}
 		target := "AppProject spec.syncWindows"
 		if len(win.BlockingProjects) == 1 && win.BlockingProjects[0] != proj {
 			target = fmt.Sprintf("global AppProject %q spec.syncWindows", win.BlockingProjects[0])
@@ -705,13 +719,22 @@ func formatArgoSyncWindowDetectionCopy(app *unstructured.Unstructured, win *gito
 		}
 		action = fmt.Sprintf("Wait for the sync window to open, or ask a project admin to update %s.", target)
 	} else {
-		msg = fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window%s (manual sync is allowed).", proj, timeSuffix)
+		switch {
+		case nextTimestamp == "":
+			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window; manual sync is allowed.", ownerLabel)
+		case win.NextAutoAllowed:
+			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window until %s; manual sync is allowed.", ownerLabel, nextTimestamp)
+		case !win.NextManualAllowed:
+			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window; manual sync is allowed until %s.", ownerLabel, nextTimestamp)
+		default:
+			msg = fmt.Sprintf("Auto-sync is blocked by %s sync window (window changes at %s); manual sync is allowed.", ownerLabel, nextTimestamp)
+		}
 		action = "Wait for the sync window to open, or trigger a manual sync if an immediate rollout is needed."
 	}
 	if len(win.Descriptions) > 0 {
 		cause = "Window note: " + strings.Join(win.Descriptions, "; ")
 	} else {
-		cause = fmt.Sprintf("AppProject %q enforces an active sync window matching this Application.", proj)
+		cause = fmt.Sprintf("An active sync window on %s matches this Application.", ownerLabel)
 	}
 	if postApplyDrift {
 		cause += " Live state also drifted again after the last successful sync — inspect Resources for a mutating webhook or sibling controller."

@@ -731,4 +731,84 @@ func TestResolveArgoGlobalProjectsStopsOnMissingProjectAndRetainsSourceProject(t
 	if !gotGlobalDeny.Evaluated || gotGlobalDeny.ManualAllowed || len(gotGlobalDeny.BlockingProjects) != 1 || gotGlobalDeny.BlockingProjects[0] != "global-freeze" {
 		t.Fatalf("expected BlockingProjects=[global-freeze], got %+v", gotGlobalDeny)
 	}
+
+	// Prefix before a missing global project IS retained (matching Argo's loop
+	// which appends matched global projects in order before stopping on error),
+	// so an earlier global full deny still blocks with RecheckAt + Indeterminate.
+	prefixRules, err := ParseArgoGlobalProjects(map[string]string{
+		"globalProjects": "- projectName: global-freeze\n  labelSelector:\n    matchLabels:\n      env: prod\n- projectName: missing-global\n  labelSelector:\n    matchLabels:\n      env: prod\n",
+	})
+	if err != nil {
+		t.Fatalf("ParseArgoGlobalProjects(prefix) failed: %v", err)
+	}
+	prefixInherited, prefixUnknown := ResolveArgoGlobalProjects(child, prefixRules, func(name string) *unstructured.Unstructured {
+		return projects[name]
+	})
+	if !prefixUnknown || len(prefixInherited) != 1 || prefixInherited[0].GetName() != "global-freeze" {
+		t.Fatalf("expected prefix [global-freeze] with unknown=true, got inherited=%v unknown=%v", prefixInherited, prefixUnknown)
+	}
+	gotPrefix := EvaluateArgoSyncWindowsWithInherited(app, child, prefixInherited, prefixUnknown, now)
+	if !gotPrefix.Evaluated || !gotPrefix.Indeterminate || gotPrefix.AutoAllowed || gotPrefix.ManualAllowed || len(gotPrefix.BlockingProjects) != 1 || gotPrefix.BlockingProjects[0] != "global-freeze" {
+		t.Fatalf("prefix global full deny must still block alongside unknown tail: %+v", gotPrefix)
+	}
+}
+
+func TestEvaluateArgoSyncWindowsZeroDurationUnknownKindAndLocalTimeZone(t *testing.T) {
+	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "", "prod")
+	now := time.Date(2026, 6, 1, 11, 0, 0, 0, time.UTC)
+
+	// Zero or negative duration is valid in Argo CD and simply never active
+	// (an inactive deny permits syncs; an inactive allow blocks syncs).
+	for _, dur := range []string{"0s", "-5m"} {
+		projZeroDeny := syncWindowProject("prod", map[string]any{
+			"kind": "deny", "schedule": "* * * * *", "duration": dur, "applications": []any{"web"},
+		})
+		got := EvaluateArgoSyncWindows(app, projZeroDeny, now)
+		if !got.Evaluated || got.InvalidWindowError != "" || !got.AutoAllowed || !got.ManualAllowed {
+			t.Fatalf("deny with duration %q must be valid & inactive (allowed), got %+v", dur, got)
+		}
+		projZeroAllow := syncWindowProject("prod", map[string]any{
+			"kind": "allow", "schedule": "* * * * *", "duration": dur, "applications": []any{"web"},
+		})
+		gotAllow := EvaluateArgoSyncWindows(app, projZeroAllow, now)
+		if !gotAllow.Evaluated || gotAllow.InvalidWindowError != "" || gotAllow.AutoAllowed || gotAllow.ManualAllowed {
+			t.Fatalf("allow with duration %q must be valid & inactive (blocked), got %+v", dur, gotAllow)
+		}
+	}
+
+	// Unknown kind with valid schedule/duration is ignored by Argo (not an error);
+	// unknown kind with invalid schedule still errors during schedule parsing.
+	projUnknownKind := syncWindowProject("prod", map[string]any{
+		"kind": "pause", "schedule": "0 9 * * *", "duration": "8h", "applications": []any{"web"},
+	})
+	gotUnknownKind := EvaluateArgoSyncWindows(app, projUnknownKind, now)
+	if !gotUnknownKind.Evaluated || gotUnknownKind.InvalidWindowError != "" || !gotUnknownKind.AutoAllowed {
+		t.Fatalf("unknown kind with valid schedule/duration should be ignored, got %+v", gotUnknownKind)
+	}
+	projUnknownKindBadSched := syncWindowProject("prod", map[string]any{
+		"kind": "pause", "schedule": "not a cron", "duration": "8h", "applications": []any{"web"},
+	})
+	gotUnknownBad := EvaluateArgoSyncWindows(app, projUnknownKindBadSched, now)
+	if !gotUnknownBad.Evaluated || gotUnknownBad.InvalidWindowError == "" || gotUnknownBad.AutoAllowed {
+		t.Fatalf("unknown kind with malformed schedule must still fail parse as InvalidWindowError, got %+v", gotUnknownBad)
+	}
+
+	// timeZone: "Local" or inline TZ=Local depends on the controller's TZ, which
+	// Radar cannot assume matches its own host — must return Indeterminate.
+	for _, tc := range []struct {
+		name string
+		win  map[string]any
+	}{
+		{"field Local", map[string]any{"kind": "deny", "schedule": "0 9 * * *", "duration": "8h", "timeZone": "Local", "applications": []any{"web"}}},
+		{"inline TZ=Local", map[string]any{"kind": "deny", "schedule": "TZ=Local 0 9 * * *", "duration": "8h", "applications": []any{"web"}}},
+		{"inline CRON_TZ=Local", map[string]any{"kind": "deny", "schedule": "CRON_TZ=Local 0 9 * * *", "duration": "8h", "applications": []any{"web"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projLocal := syncWindowProject("prod", tc.win)
+			got := EvaluateArgoSyncWindows(app, projLocal, now)
+			if got.Evaluated || !got.Indeterminate {
+				t.Fatalf("%s must return Indeterminate, got %+v", tc.name, got)
+			}
+		})
+	}
 }

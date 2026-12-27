@@ -589,8 +589,11 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const [validatedTargetKey, setValidatedTargetKey] = useState<string | null>(null)
   const validationStale = validatedTargetKey !== null && validatedTargetKey !== deployTargetKey
   // Doubles as the "open" flag (truthy = dialog open) and the data carrier
-  // for which history entry to roll back to.
-  const [rollbackTarget, setRollbackTarget] = useState<GitOpsHistoryItem | null>(null)
+  // for which history entry to roll back to, bound to appKey so switching
+  // cluster or Application never leaks an open dialog across apps.
+  const [rollbackDialog, setRollbackDialog] = useState<{ appKey: string; item: GitOpsHistoryItem } | null>(null)
+  if (rollbackDialog && rollbackDialog.appKey !== appKey) setRollbackDialog(null)
+  const rollbackTarget = rollbackDialog?.appKey === appKey ? rollbackDialog.item : null
   // Disambiguates which refresh button is in flight (both share argoRefresh).
   const [refreshKind, setRefreshKind] = useState<'normal' | 'hard'>('normal')
 
@@ -971,7 +974,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
               rollbackDisabledReason={actionDisabledReasons.rollback}
               onRollback={isArgoApp && !operationInProgress ? (item) => {
                 if (argoRollbackUpgrade || argoRollbackBlockedReason || parseArgoRollbackID(item.id) == null) return
-                setRollbackTarget(item)
+                setRollbackDialog({ appKey, item })
               } : undefined}
               rollbackUpgrade={argoRollbackUpgrade}
               rollbackBlockedReason={argoRollbackBlockedReason}
@@ -1099,22 +1102,23 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             pending={argoRollback.isPending}
             blockedReason={argoRollbackBlockedReason || (argoRollbackUpgrade ? radarUpgradeNoteText(argoRollbackUpgrade) : undefined)}
             syncWindow={insightsQ.data?.summary?.syncWindow}
-            onCancel={() => setRollbackTarget(null)}
+            onCancel={() => setRollbackDialog(null)}
             onConfirm={(opts) => {
+              const activeDialog = rollbackDialog
               if (argoRollbackUpgrade || argoRollbackBlockedReason) {
                 showError('Rollback unavailable', argoRollbackBlockedReason || radarUpgradeNoteText(argoRollbackUpgrade!))
-                setRollbackTarget(null)
+                setRollbackDialog(null)
                 return
               }
               if (actionDisabledReasons.rollback) return
               const id = parseArgoRollbackID(rollbackTarget?.id)
               if (id == null) {
                 showError('Rollback target became invalid', 'The history entry changed while the dialog was open. Reselect a target and try again.')
-                setRollbackTarget(null)
+                setRollbackDialog(null)
                 return
               }
               argoRollback.mutate({ namespace, name, id, ...opts }, {
-                onSettled: () => setRollbackTarget(null),
+                onSettled: () => setRollbackDialog((curr) => (curr === activeDialog ? null : curr)),
               })
             }}
           />
