@@ -73,13 +73,13 @@ export type GitOpsIssueSelectResolution =
 //     refs with complete identity (explicit namespace, or SyncWaveBlocked whose
 //     refs come directly from syncResult).
 export function resolveGitOpsIssueSelection(
-  issue: Pick<GitOpsIssue, 'reason' | 'refs'>,
+  issue: Pick<GitOpsIssue, 'reason' | 'refs'> & { scope?: GitOpsIssue['scope'] },
   changes: ReadonlyArray<Pick<GitOpsChange, 'ref'>>,
 ): GitOpsIssueSelectResolution | null {
   const ref = issue.refs?.[0]
   if (!ref) return null
   const hasGroup = ref.group !== undefined && ref.group !== ''
-  const groupAuthoritative = hasGroup || issue.reason === 'SyncWaveBlocked'
+  const groupAuthoritative = hasGroup || issue.reason === 'SyncWaveBlocked' || issue.scope === 'resource'
   const hasNamespace = !!ref.namespace
 
   const exactMatches = changes.filter((c) =>

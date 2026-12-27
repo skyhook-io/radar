@@ -552,6 +552,61 @@ func TestWaveGatingPlanUsesDeclaredWaveOverStaleLiveAnnotation(t *testing.T) {
 	t.Fatalf("expected SyncWaveBlocked issue, got %+v", got.Issues)
 }
 
+func TestWaveGatingPromotedCheckRespectsSelectiveSyncEligibility(t *testing.T) {
+	// Selective sync targets only wave-0 CRD and wave-1 Widget; an unselected
+	// wave -1 Deployment must not look like an unrun lower-wave dependency that
+	// invalidates the CRD's declared wave 0.
+	resources := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "unselected-neg1", "status": "OutOfSync", "syncWave": int64(-1)},
+		map[string]any{"group": "apiextensions.k8s.io", "kind": "CustomResourceDefinition", "name": "widgets.example.io", "status": "OutOfSync", "syncWave": int64(0)},
+		map[string]any{"group": "example.io", "kind": "Widget", "namespace": "shop", "name": "w1", "status": "OutOfSync", "syncWave": int64(1)},
+	}
+	syncResults := []any{
+		map[string]any{"group": "apiextensions.k8s.io", "kind": "CustomResourceDefinition", "namespace": "shop", "name": "widgets.example.io", "status": "SyncFailed", "syncPhase": "Sync"},
+	}
+	op := map[string]any{
+		"resources": []any{
+			map[string]any{"group": "apiextensions.k8s.io", "kind": "CustomResourceDefinition", "name": "widgets.example.io"},
+			map[string]any{"group": "example.io", "kind": "Widget", "namespace": "shop", "name": "w1"},
+		},
+	}
+	g := detectArgoWaveGating(wavedFailedApp(op, "rev-a", resources, syncResults))
+	if g == nil || len(g.blockers) != 1 || g.blockers[0].Name != "widgets.example.io" || !g.waitingKeys[healthRefKey("example.io", "Widget", "shop", "w1")] {
+		t.Fatalf("expected selective-sync wave-0 CRD to gate wave-1 Widget despite unselected wave -1 Deployment, got %+v", g)
+	}
+}
+
+func TestWaveGatingPlanPopulatesHookPhaseFromSyncResultWithoutLiveAnnotations(t *testing.T) {
+	// Remote or unenriched hooks appear in status.resources[] with boolean hook:true
+	// and no syncPhase or live annotations. PlanItem.Phase must inherit syncPhase
+	// from the current comparison's syncResult so PreSync hooks stay separate from
+	// Sync Wave 0 headers.
+	resources := []any{
+		map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "db-migrate", "hook": true},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+	}
+	syncResults := []any{
+		map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "db-migrate", "hookType": "PreSync", "hookPhase": "Failed", "syncPhase": "PreSync"},
+	}
+	tree := &gitopstree.ResourceTree{
+		RemoteDestination: true,
+		Nodes: []gitopstree.Node{
+			{ID: "hook", Role: gitopstree.RoleDeclared, Remote: true, Ref: gitopstree.ResourceRef{Group: "batch", Kind: "Job", Namespace: "shop", Name: "db-migrate"}},
+			{ID: "api", Role: gitopstree.RoleDeclared, Remote: true, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "api"}},
+		},
+	}
+	got := Build(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults), tree, nil)
+	for _, p := range got.Plan {
+		if p.Ref.Name == "db-migrate" {
+			if p.Phase != "PreSync" {
+				t.Fatalf("expected remote PreSync hook PlanItem.Phase = PreSync, got %+v", p)
+			}
+			return
+		}
+	}
+	t.Fatalf("expected db-migrate plan item, got %+v", got.Plan)
+}
+
 func TestReconcileWaveBlockedIssueZeroLeak(t *testing.T) {
 	blockerA := Ref{Group: "apps", Kind: "Deployment", Namespace: "secret-ns", Name: "secret-db"}
 	blockerB := Ref{Group: "apps", Kind: "Deployment", Namespace: "public", Name: "public-db"}

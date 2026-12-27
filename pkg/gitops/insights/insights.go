@@ -1529,8 +1529,10 @@ func buildPlanWithGating(root *unstructured.Unstructured, resourceTree *gitopstr
 		cappedBlockers = append([]Ref(nil), gating.blockers[:n]...)
 	}
 	var declaredWaves map[string]argoDeclaredWave
+	var opSyncPhases map[string]string
 	if tool == "argocd" {
 		declaredWaves = argoDeclaredWaves(root)
+		opSyncPhases = argoOperationSyncPhases(root, declaredWaves)
 	}
 	items := make([]PlanItem, 0, len(resourceTree.Nodes))
 	for _, n := range resourceTree.Nodes {
@@ -1571,7 +1573,7 @@ func buildPlanWithGating(root *unstructured.Unstructured, resourceTree *gitopstr
 			item.Wave = wave
 			item.WaveSet = true
 		}
-		item.Phase = firstNonEmpty(stringData(n.Data, "syncPhase"), phaseFromHook(item.Hook))
+		item.Phase = firstNonEmpty(stringData(n.Data, "syncPhase"), phaseFromHook(item.Hook), opSyncPhases[normKey])
 		if gating != nil && n.Role == gitopstree.RoleDeclared {
 			if gating.waitingKeys[normKey] {
 				item.BlockedBy = cappedBlockers

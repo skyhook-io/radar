@@ -209,14 +209,14 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 
 	// Argo's gitops-engine promotes Namespace and CRD dependencies ahead of
 	// dependent resources, overriding their effective phase/wave. If such a
-	// resource failed while lower-declared-wave non-prune resources have no
+	// resource failed while lower-declared-wave eligible resources have no
 	// sync result, its declared wave does not establish effective execution
 	// order — avoid misattributing an effective wave number.
 	for i := range failed {
 		ft := &failed[i]
 		if ft.phaseRank == 1 && ft.waveKnown && isArgoPromotableDependency(ft.ref) {
 			for key, decl := range declaredByKey {
-				if !decl.requiresPruning && decl.wave < ft.wave && !seenAnyPhaseResult[key] {
+				if eligibleInSyncOperation(decl, applyOutOfSyncOnly, selective) && decl.wave < ft.wave && !seenAnyPhaseResult[key] {
 					ft.waveKnown = false
 					break
 				}
@@ -299,20 +299,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 
 	waitingKeys := map[string]bool{}
 	for key, decl := range declaredByKey {
-		// Prune tasks run in reversed wave order or after all applies (PruneLast),
-		// so omit them from ascending-wave gating claims.
-		if decl.requiresPruning {
-			continue
-		}
-		// Require an affirmative compared sync status; Argo CD leaves status
-		// empty for resources marked argocd.argoproj.io/hook: Skip (never synced).
-		if decl.syncStatus != "OutOfSync" && decl.syncStatus != "Synced" {
-			continue
-		}
-		if applyOutOfSyncOnly && decl.syncStatus == "Synced" {
-			continue
-		}
-		if selective != nil && !selective.matches(decl.ref) {
+		if !eligibleInSyncOperation(decl, applyOutOfSyncOnly, selective) {
 			continue
 		}
 		// Any active sync phase result (including a Namespace or CRD promoted
@@ -382,6 +369,73 @@ func argoDeclaredWaves(root *unstructured.Unstructured) map[string]argoDeclaredW
 		}
 		wave, explicit := parseArgoSyncWave(m["syncWave"])
 		out[healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)] = argoDeclaredWave{wave: wave, explicit: explicit}
+	}
+	return out
+}
+
+// eligibleInSyncOperation reports whether a declared resource was eligible to
+// execute in the failed Sync operation (excluding prune tasks which run in
+// reverse wave order / PruneLast, hook:Skip entries with empty sync status,
+// Synced entries under ApplyOutOfSyncOnly, and unselected resources).
+func eligibleInSyncOperation(decl declaredWaveResource, applyOutOfSyncOnly bool, selective *selectiveSyncIndex) bool {
+	if decl.requiresPruning {
+		return false
+	}
+	if decl.syncStatus != "OutOfSync" && decl.syncStatus != "Synced" {
+		return false
+	}
+	if applyOutOfSyncOnly && decl.syncStatus == "Synced" {
+		return false
+	}
+	if selective != nil && !selective.matches(decl.ref) {
+		return false
+	}
+	return true
+}
+
+// argoOperationSyncPhases indexes normalized-ref -> syncPhase from the current
+// comparison's operation syncResult so hooks without live annotations (such as
+// remote-destination Applications) retain their phase in PlanItem.Phase.
+func argoOperationSyncPhases(root *unstructured.Unstructured, declaredWaves map[string]argoDeclaredWave) map[string]string {
+	if root == nil || !gitops.ArgoAppliedCurrentComparison(root) {
+		return nil
+	}
+	rawField, _, _ := unstructured.NestedFieldNoCopy(root.Object, "status", "operationState", "syncResult", "resources")
+	raw, _ := rawField.([]any)
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		phase := gitops.StringValue(m["syncPhase"])
+		if phase == "" {
+			continue
+		}
+		ref := normalizeWaveRef(Ref{
+			Group:     gitops.StringValue(m["group"]),
+			Kind:      gitops.StringValue(m["kind"]),
+			Namespace: gitops.StringValue(m["namespace"]),
+			Name:      gitops.StringValue(m["name"]),
+		})
+		if ref.Kind == "" || ref.Name == "" {
+			continue
+		}
+		key := healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)
+		if ref.Namespace != "" {
+			if _, found := declaredWaves[key]; !found {
+				clusterKey := healthRefKey(ref.Group, ref.Kind, "", ref.Name)
+				if _, foundCluster := declaredWaves[clusterKey]; foundCluster {
+					key = clusterKey
+				}
+			}
+		}
+		if _, exists := out[key]; !exists {
+			out[key] = phase
+		}
 	}
 	return out
 }

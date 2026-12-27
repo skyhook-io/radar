@@ -418,6 +418,12 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
       changes,
     )).toEqual({ kind: 'focus-change', focusKey: '/Service/shop/api' })
 
+    // Resource-scoped issue for core Service (group omitted) also disambiguates from Knative Service.
+    expect(resolveGitOpsIssueSelection(
+      { reason: 'Missing', scope: 'resource', refs: [{ kind: 'Service', namespace: 'shop', name: 'api' }] },
+      changes,
+    )).toEqual({ kind: 'focus-change', focusKey: '/Service/shop/api' })
+
     // Operation-only PreSync hook absent from changes opens the resource drawer directly.
     const hookRef = { group: 'batch', kind: 'Job', namespace: 'shop', name: 'db-migrate' }
     expect(resolveGitOpsIssueSelection(
