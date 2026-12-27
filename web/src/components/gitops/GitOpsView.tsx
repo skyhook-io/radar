@@ -294,6 +294,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   useSyncWindowRefresh({
     appKey: JSON.stringify([clusterKey, syncDialogRow?.kindName ?? '', syncDialogRow?.group ?? '', syncDialogRow?.namespace ?? '', syncDialogRow?.name ?? '']),
     syncWindow: syncDialogRow?.tool === 'argo' ? syncDialogInsightsQ.data?.summary?.syncWindow : undefined,
+    recheckAt: syncDialogRow?.tool === 'argo' ? syncDialogInsightsQ.data?.summary?.syncWindowRecheckAt : undefined,
     refetch: syncDialogInsightsQ.refetch,
   })
   useEffect(() => {
@@ -579,6 +580,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   useSyncWindowRefresh({
     appKey,
     syncWindow: insightsQ.data?.summary?.syncWindow,
+    recheckAt: insightsQ.data?.summary?.syncWindowRecheckAt,
     refetch: insightsQ.refetch,
   })
   const [syncDialog, setSyncDialog] = useState<{ appKey: string; target: ArgoSyncDialogTarget } | null>(null)

@@ -121,6 +121,11 @@ export interface GitOpsInsightSummary {
   // windows, or the cluster Radar predates sync-window evaluation — never
   // interpret absence as "syncs are allowed".
   syncWindow?: GitOpsSyncWindowSummary
+  // Optional RFC3339Nano UTC wake-up hint set only when syncWindow is absent
+  // (policy indeterminate) yet a readable AppProject has a future full-deny
+  // window start. Preserves the nil-syncWindow contract while letting idle UI
+  // views refresh when the known freeze begins.
+  syncWindowRecheckAt?: string
 }
 
 export interface GitOpsSyncWindowSummary {

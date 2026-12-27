@@ -10,13 +10,15 @@ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 function Harness({
   appKey,
   syncWindow,
+  recheckAt,
   refetch,
 }: {
   appKey: string
   syncWindow?: GitOpsSyncWindowSummary | null
+  recheckAt?: string | null
   refetch: (opts?: { cancelRefetch?: boolean }) => Promise<unknown>
 }) {
-  useSyncWindowRefresh({ appKey, syncWindow, refetch })
+  useSyncWindowRefresh({ appKey, syncWindow, recheckAt, refetch })
   return null
 }
 
@@ -174,6 +176,17 @@ describe('useSyncWindowRefresh', () => {
     })
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
     expect(refetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('refetches from standalone recheckAt when syncWindow is absent (indeterminate policy with future full deny)', async () => {
+    const refetch = vi.fn().mockResolvedValue({ data: {} })
+    await act(async () => {
+      root.render(<Harness appKey="ctx/argocd/app" syncWindow={undefined} recheckAt="2026-06-01T12:00:10Z" refetch={refetch} />)
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(11_499) })
+    expect(refetch).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(refetch).toHaveBeenCalledTimes(1)
   })
 })
 

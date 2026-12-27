@@ -526,12 +526,12 @@ func TestArgoGlobalProjectsParsingAndInheritance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseArgoGlobalProjects failed: %v", err)
 	}
-	names, err := MatchingArgoGlobalProjectNames(child, rules)
-	if err != nil {
-		t.Fatalf("MatchingArgoGlobalProjectNames failed: %v", err)
-	}
-	if len(names) != 1 || names[0] != "global-freeze" {
-		t.Fatalf("matched global projects = %v, want [global-freeze] (self skipped)", names)
+	projects := map[string]*unstructured.Unstructured{"global-freeze": globalDeny, "team-a": child}
+	inherited, hasUnknown := ResolveArgoGlobalProjects(child, rules, func(name string) *unstructured.Unstructured {
+		return projects[name]
+	})
+	if hasUnknown || len(inherited) != 1 || inherited[0].GetName() != "global-freeze" {
+		t.Fatalf("matched global projects = %v (unknown=%v), want [global-freeze] (self skipped)", inherited, hasUnknown)
 	}
 
 	// An omitted labelSelector matches every project except itself (matching
@@ -543,13 +543,17 @@ func TestArgoGlobalProjectsParsingAndInheritance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseArgoGlobalProjects(omitted selector) failed: %v", err)
 	}
-	omitNames, err := MatchingArgoGlobalProjectNames(unlabeledChild, omitRules)
-	if err != nil || len(omitNames) != 1 || omitNames[0] != "global-freeze" {
-		t.Fatalf("omitted labelSelector must match unlabeled project, got (%v, %v)", omitNames, err)
+	omitInherited, omitUnknown := ResolveArgoGlobalProjects(unlabeledChild, omitRules, func(name string) *unstructured.Unstructured {
+		return projects[name]
+	})
+	if omitUnknown || len(omitInherited) != 1 || omitInherited[0].GetName() != "global-freeze" {
+		t.Fatalf("omitted labelSelector must match unlabeled project, got (%v, %v)", omitInherited, omitUnknown)
 	}
-	selfNames, err := MatchingArgoGlobalProjectNames(globalDeny, omitRules)
-	if err != nil || len(selfNames) != 0 {
-		t.Fatalf("omitted labelSelector must still skip self-inheritance, got (%v, %v)", selfNames, err)
+	selfInherited, selfUnknown := ResolveArgoGlobalProjects(globalDeny, omitRules, func(name string) *unstructured.Unstructured {
+		return projects[name]
+	})
+	if selfUnknown || len(selfInherited) != 0 {
+		t.Fatalf("omitted labelSelector must still skip self-inheritance, got (%v, %v)", selfInherited, selfUnknown)
 	}
 
 	got := EvaluateArgoSyncWindowsWithInherited(app, child, []*unstructured.Unstructured{globalDeny}, false, now)
@@ -832,6 +836,36 @@ func TestEvaluateArgoSyncWindowsZeroDurationUnknownKindAndLocalTimeZone(t *testi
 	gotWS := EvaluateArgoSyncWindows(app, projWhitespaceDur, now)
 	if !gotWS.Evaluated || gotWS.InvalidWindowError == "" || gotWS.AutoAllowed || gotWS.ManualAllowed {
 		t.Fatalf("untrimmed duration '1h ' must fail parse with InvalidWindowError, got %+v", gotWS)
+	}
+
+	// Untrimmed kind ("deny ") is ignored by Argo CD (literal kind check).
+	projWhitespaceKind := syncWindowProject("prod", map[string]any{
+		"kind": "deny ", "schedule": "0 9 * * *", "duration": "8h", "applications": []any{"web"},
+	})
+	gotWSKind := EvaluateArgoSyncWindows(app, projWhitespaceKind, now)
+	if !gotWSKind.Evaluated || gotWSKind.InvalidWindowError != "" || !gotWSKind.AutoAllowed {
+		t.Fatalf("untrimmed kind 'deny ' must be ignored matching Argo CD, got %+v", gotWSKind)
+	}
+
+	// Untrimmed timeZone ("America/New_York ") fails time.LoadLocation and falls
+	// back to UTC (so 09:00-12:00 applies at 11:00 UTC instead of 11:00 EDT).
+	projWhitespaceTZ := syncWindowProject("prod", map[string]any{
+		"kind": "deny", "schedule": "0 9 * * *", "duration": "3h", "timeZone": "America/New_York ", "applications": []any{"web"},
+	})
+	gotWSTZ := EvaluateArgoSyncWindows(app, projWhitespaceTZ, now)
+	if !gotWSTZ.Evaluated || gotWSTZ.AutoAllowed || gotWSTZ.ManualAllowed {
+		t.Fatalf("untrimmed timeZone must fall back to UTC and block at 11:00 UTC, got %+v", gotWSTZ)
+	}
+
+	// Unknown inherited global config + future local full deny keeps Evaluated=false
+	// while populating RecheckAt at the upcoming full-deny start.
+	projFutureLocalDeny := syncWindowProject("prod", map[string]any{
+		"kind": "deny", "schedule": "0 17 * * *", "duration": "2h", "applications": []any{"web"}, "manualSync": false,
+	})
+	gotFuture := EvaluateArgoSyncWindowsWithInherited(app, projFutureLocalDeny, nil, true, now)
+	wantStart := time.Date(2026, 6, 1, 17, 0, 0, 0, time.UTC)
+	if gotFuture.Evaluated || !gotFuture.Indeterminate || !gotFuture.RecheckAt.Equal(wantStart) {
+		t.Fatalf("unknown inheritance with future local full deny = %+v, want Indeterminate with RecheckAt=%v", gotFuture, wantStart)
 	}
 }
 

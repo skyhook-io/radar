@@ -451,6 +451,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 		var localSyncWin *gitops.SyncWindowStatus
 		var syncWinReads []issuesapi.EvidenceRead
 		var syncWinBaseReads []issuesapi.EvidenceRead
+		var syncWinStuckReads []issuesapi.EvidenceRead
 		var evalSyncWinAt func(time.Time) gitops.SyncWindowStatus
 		syncWinConfirmedAllowed := false
 		if !strings.EqualFold(phase, "Terminating") && len(appProjects) > 0 {
@@ -465,16 +466,24 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 						Verb:      "get",
 						Exact:     true,
 					}
+					configMapRead := issuesapi.EvidenceRead{
+						Group:     "",
+						Resource:  "configmaps",
+						Namespace: ctrlNS,
+						Verb:      "get",
+						Exact:     true,
+					}
 					reads := []issuesapi.EvidenceRead{appProjRead}
+					stuckReads := []issuesapi.EvidenceRead{appProjRead}
 					if entry, hasEntry := globalProjectsByNS[ctrlNS]; hasEntry {
+						// Always gate historical StuckDriftLoop suppression on
+						// argocd-cm read access even when entry.unknown is true
+						// (e.g. malformed globalProjects YAML), so ConfigMap-denied
+						// callers cannot distinguish malformed global config and
+						// always match the detail page's baseline behavior.
+						stuckReads = append(stuckReads, configMapRead)
 						if !entry.unknown {
-							reads = append(reads, issuesapi.EvidenceRead{
-								Group:     "",
-								Resource:  "configmaps",
-								Namespace: ctrlNS,
-								Verb:      "get",
-								Exact:     true,
-							})
+							reads = append(reads, configMapRead)
 						}
 						if entry.unknown {
 							hasUnknownInherited = true
@@ -494,6 +503,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 						syncWin = &eval
 						syncWinReads = reads
 						syncWinBaseReads = reads
+						syncWinStuckReads = stuckReads
 						// When the local AppProject alone settles a definitive full
 						// deny or invalid window without needing argocd-cm, callers
 						// who can read AppProjects (but not ConfigMaps) still get
@@ -545,6 +555,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 			continue
 		}
 		if strings.EqualFold(health, "Progressing") {
+			emitSyncWin(healthBranchEligible, false)
 			continue
 		}
 		if strings.EqualFold(health, "Degraded") {
@@ -625,7 +636,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 					// evalSyncWinAt checks never leak argocd-cm to AppProject-only callers.
 					base.ExpectedWhenVerified = true
 					if isStuckLoop {
-						base.RequiredReads = syncWinReads
+						base.RequiredReads = syncWinStuckReads
 					} else {
 						base.RequiredReads = syncWinBaseReads
 					}
@@ -641,9 +652,10 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 				out = append(out, d)
 			} else {
 				// Record confirmation only after a definitive Evaluated && AutoAllowed
-				// verdict so cache warm-up or indeterminate policy never permanently
-				// poisons stuckLoopConfirmed for a legitimately frozen app.
-				if isStuckLoop && syncWinConfirmedAllowed {
+				// verdict AND an uninterrupted qualifying stretch of auto-sync
+				// eligibility so a scan between two freezes cannot prematurely lock in
+				// stuckLoopConfirmed.
+				if isStuckLoop && syncWinConfirmedAllowed && gitops.ArgoStuckLoopEstablishedBeforeWindow(false, outOfSyncAt, now, argoStuckDriftMinDuration, evalSyncWinAt) {
 					tracker.confirmStuckLoop(app.GetUID())
 				}
 				out = append(out, base)

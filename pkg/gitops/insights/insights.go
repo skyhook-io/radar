@@ -110,6 +110,12 @@ type Summary struct {
 	// least one matching window. Nil means unknown, RBAC-denied, Flux, older
 	// Radar, or no matching windows — never assume nil means "allowed".
 	SyncWindow *SyncWindowSummary `json:"syncWindow,omitempty"`
+	// SyncWindowRecheckAt is an optional RFC3339Nano UTC refresh hint populated
+	// only when SyncWindow is nil (overall policy currently indeterminate) yet a
+	// readable AppProject defines an upcoming full-deny window that will settle
+	// a definitive block once it starts. Preserves the nil-SyncWindow contract
+	// while letting idle UI views refresh across the upcoming freeze boundary.
+	SyncWindowRecheckAt string `json:"syncWindowRecheckAt,omitempty"`
 }
 
 // SyncWindowSummary carries the proactive AppProject sync-window policy for an
@@ -549,6 +555,8 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 			NextChange:       nextChange,
 			RecheckAt:        recheckAt,
 		}
+	} else if !sw.Evaluated && !sw.RecheckAt.IsZero() {
+		out.Summary.SyncWindowRecheckAt = sw.RecheckAt.UTC().Format(time.RFC3339Nano)
 	}
 	if tool == gitops.ToolFluxCD {
 		applyFluxChain(&out.Summary, root, resourceTree)

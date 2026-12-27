@@ -3656,6 +3656,25 @@ func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
 			t.Fatalf("expected nil Summary.SyncWindow when global config is unknown on manual-allowed deny, got %+v", gotDenied.Summary.SyncWindow)
 		}
 
+		// When global config is unknown and a local full deny starts later (17:00),
+		// Summary.SyncWindow stays nil while SyncWindowRecheckAt schedules a wake-up.
+		futureLocalFullDeny := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "prod"},
+			"spec": map[string]any{"syncWindows": []any{map[string]any{
+				"kind": "deny", "schedule": "0 17 * * *", "duration": "2h", "applications": []any{"billing"}, "manualSync": false,
+			}}},
+		}}
+		rDeniedFuture := &fakeAppProjectResolver{
+			projects:    map[string]*unstructured.Unstructured{"argocd/prod": futureLocalFullDeny},
+			globalKnown: &denied,
+		}
+		gotDeniedFuture := buildAt(mkApp("OutOfSync", "", true), nil, rDeniedFuture, now)
+		if gotDeniedFuture.Summary.SyncWindow != nil || gotDeniedFuture.Summary.SyncWindowRecheckAt != "2026-06-01T17:00:00Z" {
+			t.Fatalf("expected nil Summary.SyncWindow with SyncWindowRecheckAt=17:00Z, got %+v", gotDeniedFuture.Summary)
+		}
+
 		// Local active full deny with globalKnown=false (e.g. caller denied
 		// configmaps RBAC) + confirmed=true from insightsResolver preserves
 		// StuckDriftLoop alongside SyncWindowBlocked (matching Cluster Issues).

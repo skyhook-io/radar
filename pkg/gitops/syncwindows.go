@@ -223,32 +223,6 @@ func ParseArgoGlobalProjects(argocdCMData map[string]string) ([]ArgoGlobalProjec
 	return rules, nil
 }
 
-// MatchingArgoGlobalProjectNames returns the deduplicated global AppProject
-// names from rules whose labelSelector matches project's metadata.labels
-// (excluding self-inheritance). Returns an error if any selector is invalid.
-func MatchingArgoGlobalProjectNames(project *unstructured.Unstructured, rules []ArgoGlobalProjectRule) ([]string, error) {
-	if project == nil || len(rules) == 0 {
-		return nil, nil
-	}
-	projLabels := labels.Set(project.GetLabels())
-	projName := project.GetName()
-	var matched []string
-	for _, rule := range rules {
-		target := strings.TrimSpace(rule.ProjectName)
-		if target == "" || target == projName {
-			continue
-		}
-		sel, err := metav1.LabelSelectorAsSelector(&rule.LabelSelector)
-		if err != nil {
-			return nil, fmt.Errorf("invalid globalProjects selector for %q: %w", target, err)
-		}
-		if sel.Matches(projLabels) {
-			matched = append(matched, target)
-		}
-	}
-	return dedupeStrings(matched), nil
-}
-
 // ArgoStuckDriftMinDuration is how long an auto-synced Application must sit
 // continuously OutOfSync after a successful apply before Radar classifies it as
 // a sustained StuckDriftLoop rather than transient post-apply convergence.
@@ -301,37 +275,57 @@ func ResolveArgoGlobalProjects(project *unstructured.Unstructured, rules []ArgoG
 
 // ArgoStuckLoopEstablishedBeforeWindow reports whether a StuckDriftLoop was
 // already established while auto-sync was permitted — either previously
-// confirmed during this continuous OutOfSync episode, or continuously observed
-// OutOfSync for at least minDur before now with uninterrupted auto-sync
-// eligibility across [outOfSyncAt, outOfSyncAt+minDur].
+// confirmed during this continuous OutOfSync episode, or with an uninterrupted
+// stretch of at least minDur inside [outOfSyncAt, now] during which evalAt
+// permitted auto-sync.
 func ArgoStuckLoopEstablishedBeforeWindow(confirmed bool, outOfSyncAt, now time.Time, minDur time.Duration, evalAt func(time.Time) SyncWindowStatus) bool {
 	if confirmed {
 		return true
 	}
-	if outOfSyncAt.IsZero() || now.IsZero() || evalAt == nil {
-		return false
-	}
-	threshold := outOfSyncAt.Add(minDur)
-	if now.Before(threshold) {
+	if outOfSyncAt.IsZero() || now.IsZero() || evalAt == nil || now.Before(outOfSyncAt.Add(minDur)) {
 		return false
 	}
 	cursor := outOfSyncAt
-	for range 8 {
-		st := evalAt(cursor)
-		if !st.Evaluated || !st.AutoAllowed {
+	var eligibleStart time.Time
+	for range 16 {
+		if !cursor.Before(now) {
 			return false
 		}
-		// NextChange is the exact earliest instant strictly after cursor where
-		// (AutoAllowed, ManualAllowed) changes; any change before threshold
-		// means a blocking window interrupted auto-sync during the qualifying window.
-		if !st.NextChange.IsZero() {
-			return !st.NextChange.Before(threshold)
+		st := evalAt(cursor)
+		if !st.Evaluated {
+			return false
 		}
-		if !st.RecheckAt.IsZero() && st.RecheckAt.After(cursor) && st.RecheckAt.Before(threshold) {
-			cursor = st.RecheckAt
-			continue
+		if st.AutoAllowed {
+			if eligibleStart.IsZero() {
+				eligibleStart = cursor
+			}
+			if !st.NextChange.IsZero() && st.NextChange.Before(now) {
+				if !st.NextChange.Before(eligibleStart.Add(minDur)) {
+					return true
+				}
+				cursor = st.NextChange
+				eligibleStart = time.Time{}
+				continue
+			}
+			if st.NextChange.IsZero() && !st.RecheckAt.IsZero() && st.RecheckAt.After(cursor) && st.RecheckAt.Before(now) {
+				if !st.RecheckAt.Before(eligibleStart.Add(minDur)) {
+					return true
+				}
+				cursor = st.RecheckAt
+				continue
+			}
+			return !now.Before(eligibleStart.Add(minDur))
 		}
-		return true
+		eligibleStart = time.Time{}
+		nextOpen := st.NextAutoOpen
+		if nextOpen.IsZero() && st.NextAutoAllowed {
+			nextOpen = st.NextChange
+		}
+		if nextOpen.IsZero() || !nextOpen.After(cursor) || !nextOpen.Before(now) {
+			return false
+		}
+		cursor = nextOpen
+		eligibleStart = nextOpen
 	}
 	return false
 }
@@ -516,7 +510,11 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 				BlockingProjects:   blockingProjects,
 			}
 		}
-		return SyncWindowStatus{Indeterminate: true, Project: projectName}
+		return SyncWindowStatus{
+			Indeterminate: true,
+			Project:       projectName,
+			RecheckAt:     findNextFullDenyStart(matched, nowUTC),
+		}
 	}
 
 	transition := findNextWindowTransition(matched, nowUTC, autoAllowed, manualAllowed)
@@ -545,7 +543,7 @@ const (
 )
 
 func isHostLocalTimezone(tz string) bool {
-	return strings.EqualFold(strings.TrimSpace(tz), "Local")
+	return tz == "Local"
 }
 
 func inlineScheduleHasLocalTZ(schedStr string) bool {
@@ -585,11 +583,13 @@ func parseSyncWindow(m map[string]any) (parsedSyncWindow, parsedWindowOutcome, e
 	if err != nil {
 		return parsedSyncWindow{}, parsedWindowOK, fmt.Errorf("invalid duration %q", durStr)
 	}
-	kind := strings.TrimSpace(StringValue(m["kind"]))
+	// Compare kind and load timeZone raw (without trimming), matching upstream
+	// Argo CD's exact kind checks and time.LoadLocation(w.TimeZone) semantics.
+	kind := StringValue(m["kind"])
 	if kind != "allow" && kind != "deny" {
 		return parsedSyncWindow{}, parsedWindowIgnore, nil
 	}
-	tzStr := strings.TrimSpace(StringValue(m["timeZone"]))
+	tzStr := StringValue(m["timeZone"])
 	if isHostLocalTimezone(tzStr) || inlineScheduleHasLocalTZ(schedStr) {
 		return parsedSyncWindow{}, parsedWindowIndeterminate, nil
 	}
@@ -971,6 +971,28 @@ func findActiveFullDenyEnd(windows []parsedSyncWindow, nowUTC time.Time) time.Ti
 		cursor = candidate
 	}
 	return cursor
+}
+
+// findNextFullDenyStart returns the earliest start instant strictly after
+// nowUTC among known full-deny (kind=deny, manualSync=false) windows, or zero
+// if none exist. Used as an independent refresh hint while overall policy is
+// indeterminate so idle views wake up when a known local full deny begins.
+func findNextFullDenyStart(windows []parsedSyncWindow, nowUTC time.Time) time.Time {
+	var best time.Time
+	for i := range windows {
+		w := windows[i]
+		if w.kind != "deny" || w.manualSync {
+			continue
+		}
+		start := w.nextStartAt(nowUTC)
+		if start.IsZero() || !start.After(nowUTC) {
+			continue
+		}
+		if best.IsZero() || start.Before(best) {
+			best = start
+		}
+	}
+	return best
 }
 
 func earliestBoundaryAfter(windows []parsedSyncWindow, cursor time.Time) time.Time {

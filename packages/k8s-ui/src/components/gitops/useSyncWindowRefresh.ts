@@ -16,6 +16,12 @@ export interface UseSyncWindowRefreshOptions {
   appKey: string
   syncWindow?: GitOpsSyncWindowSummary | null
   /**
+   * Optional independent refresh hint (e.g. `summary.syncWindowRecheckAt`) used
+   * when `syncWindow` is absent because policy is currently indeterminate but a
+   * readable AppProject defines a future full-deny start.
+   */
+  recheckAt?: string | null
+  /**
    * Refetch callback (e.g. React Query's `insightsQ.refetch`). Invoked with
    * `{ cancelRefetch: false }` so an in-flight user or SSE poll is not aborted.
    */
@@ -46,8 +52,8 @@ function extractRefetchError(result: unknown): unknown {
  * - Immediately reconciles overdue boundaries when the tab returns from sleep
  *   or reconnects (`visibilitychange`, `pageshow`, `online`).
  */
-export function useSyncWindowRefresh({ appKey, syncWindow, refetch }: UseSyncWindowRefreshOptions): void {
-  const wakeAt = syncWindow?.nextChange || syncWindow?.recheckAt
+export function useSyncWindowRefresh({ appKey, syncWindow, recheckAt, refetch }: UseSyncWindowRefreshOptions): void {
+  const wakeAt = syncWindow?.nextChange || syncWindow?.recheckAt || recheckAt || undefined
   const refetchRef = useRef(refetch)
   refetchRef.current = refetch
 
