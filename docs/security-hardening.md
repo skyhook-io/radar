@@ -133,7 +133,6 @@ cloud:
       argocd: {owner: false}
       velero: {owner: false}
       cnpg: {owner: false}
-      keda: {owner: false}
       velero-download: {owner: false}
 ```
 

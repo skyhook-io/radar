@@ -1,10 +1,30 @@
 package cloud
 
 import (
+	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
+
+func TestOwnerAccessKnowsEveryChartGrant(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/helm/radar/files/integration-write-baseline.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy struct {
+		Capabilities map[string]any `json:"capabilities"`
+	}
+	if err := yaml.Unmarshal(raw, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if want := slices.Sorted(maps.Keys(policy.Capabilities)); !slices.Equal(ownerAccessIDs, want) {
+		t.Fatalf("Radar accepts %v; the chart can approve %v", ownerAccessIDs, want)
+	}
+}
 
 func TestFilterOwnerAccess(t *testing.T) {
 	t.Setenv("RADAR_CLOUD_MODE", "true")

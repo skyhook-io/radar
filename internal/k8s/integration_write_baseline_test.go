@@ -234,6 +234,9 @@ func TestIntegrationWriteRoleDependentDefaults(t *testing.T) {
 	const approveCNPG = "cloud.defaultRbac.integrationWrite.cnpg.owner=true"
 	const approveKEDA = "cloud.defaultRbac.integrationWrite.keda.owner=true"
 	dropMap := func(rbac map[string]interface{}) { delete(rbac, "integrationWrite") }
+	dropKEDA := func(rbac map[string]interface{}) {
+		delete(rbac["integrationWrite"].(map[string]interface{}), "keda")
+	}
 	for _, tc := range []struct {
 		name, overrides string
 		editDefaults    func(map[string]interface{})
@@ -250,6 +253,8 @@ func TestIntegrationWriteRoleDependentDefaults(t *testing.T) {
 		{name: "custom role opts in to KEDA", overrides: customOwner + "," + approveKEDA, wantGrants: "argocd,keda"},
 		{name: "old stock values missing map", editDefaults: dropMap, wantGrants: "argocd,cnpg,keda,velero"},
 		{name: "old custom values missing map", editDefaults: dropMap, overrides: customOwner, wantGrants: "argocd"},
+		{name: "stock values from before KEDA", editDefaults: dropKEDA, wantGrants: "argocd,cnpg,keda,velero"},
+		{name: "custom values from before KEDA", editDefaults: dropKEDA, overrides: customOwner, wantGrants: "argocd"},
 		{name: "old custom values explicit opt-in", editDefaults: dropMap, overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

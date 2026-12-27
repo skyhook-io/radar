@@ -405,7 +405,7 @@ serves the Velero API separately from whether the install approves Velero grants
 |---|---|---|
 | Argo CD (`argocd`) | On | Refresh, sync and edit Argo CD Applications |
 | CloudNativePG (`cnpg`) | On for built-in Owners | Administer existing clusters, backups, schedules and poolers. Creating a cluster for a restore requires separate permission |
-| KEDA (`keda`) | On for built-in Owners | Pause and resume autoscaling, set the replicas held during a pause, and edit ScaledObjects and ScaledJobs |
+| KEDA (`keda`) | On for built-in Owners | Pause, resume and edit ScaledObjects and ScaledJobs, and set the replicas of a paused ScaledObject |
 | Velero backups and schedules (`velero`) | On for cluster-wide built-in Owners | Start backups and manage schedules |
 | Velero backup data (`velero-download`) | Helm opt-in | Read logs and full backup archives, which can include Secrets |
 
