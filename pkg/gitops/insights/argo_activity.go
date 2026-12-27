@@ -58,14 +58,24 @@ func buildArgoActivity(root *unstructured.Unstructured, resolver Resolver) (rows
 	rootKind := root.GetKind()
 	opPhase, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "phase")
 	opMessage, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "message")
-	// Read strictly from syncResult.revision (not operation.sync.revision): Argo's
-	// OperationCompleted event prints syncResult.revision, which on Argo CD 2.14
-	// manifest-generation failures is empty even when operation.sync.revision was set.
-	opRevision, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "syncResult", "revision")
+	// Read strictly from syncResult (not operation.sync.revision): Argo's
+	// OperationCompleted event prints syncResult.revision (or comma-joined
+	// syncResult.revisions for multi-source apps), and omits "to <rev>" when
+	// syncResult itself is absent.
+	syncResult, hasSyncResult, _ := unstructured.NestedMap(root.Object, "status", "operationState", "syncResult")
+	opRevision := ""
+	if hasSyncResult {
+		opRevision, _, _ = unstructured.NestedString(syncResult, "revision")
+		if opRevision == "" {
+			if revs, ok, _ := unstructured.NestedStringSlice(syncResult, "revisions"); ok && len(revs) > 0 {
+				opRevision = strings.Join(revs, ",")
+			}
+		}
+	}
 	opFinishedAt, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "finishedAt")
 	opFinishedTime := activityTime(opFinishedAt)
 	isDuplicate := func(ev EventSummary) bool {
-		return isDuplicateOperationCompletedEvent(ev, opPhase, opMessage, opRevision, opFinishedTime)
+		return isDuplicateOperationCompletedEvent(ev, opPhase, opMessage, opRevision, hasSyncResult, opFinishedTime)
 	}
 
 	eventsStatus = rer.RootEvents(root, RootEventsFilter{
@@ -112,7 +122,7 @@ func sortArgoActivity(rows []HistoryItem) {
 	})
 }
 
-func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage, opRevision string, opFinishedTime time.Time) bool {
+func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage, opRevision string, hasSyncResult bool, opFinishedTime time.Time) bool {
 	if ev.Type != "Warning" || ev.Reason != "OperationCompleted" || (opPhase != "Failed" && opPhase != "Error") {
 		return false
 	}
@@ -135,29 +145,39 @@ func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage, opR
 	if diff > 10*time.Second {
 		return false
 	}
-	evRev, evErrBody, ok := parseArgoFailedOpEventMessage(ev.Message)
+	evRev, evErrBody, hasTo, ok := parseArgoFailedOpEventMessage(ev.Message)
 	if !ok {
+		return false
+	}
+	// "Sync operation failed: ..." (without "to <rev>") is only emitted by Argo
+	// when operationState.syncResult is absent.
+	if !hasTo && hasSyncResult {
 		return false
 	}
 	opRevision = strings.TrimSpace(opRevision)
 	opMsg := strings.TrimSpace(opMessage)
 	// Require concrete operation error text and exact revision match (including
-	// explicitly empty "" for Argo 2.14 manifest-generation failures) so a
-	// distinct earlier failure or different revision is never dropped.
+	// explicitly empty "" for Argo 2.14 manifest-generation failures or absent
+	// syncResult, and comma-joined revisions for multi-source apps) so a distinct
+	// earlier failure or different revision is never dropped.
 	if opMsg == "" || evRev != opRevision {
 		return false
 	}
 	if evErrBody == opMsg {
 		return true
 	}
-	// Kubernetes truncates Event.Message near 1 KiB; only accept a prefix match
-	// when the event message itself hit that truncation boundary.
 	return len(ev.Message) >= 1000 && len(evErrBody) >= 64 && strings.HasPrefix(opMsg, evErrBody)
 }
 
 // parseArgoFailedOpEventMessage parses Argo CD's OperationCompleted failure
-// envelope: "(Partial )?[Ss]ync operation to <rev> failed: <msg>".
-func parseArgoFailedOpEventMessage(msg string) (rev, body string, ok bool) {
+// envelope: "(Partial )?[Ss]ync operation to <rev> failed: <msg>" (hasTo=true)
+// or "(Partial )?[Ss]ync operation failed: <msg>" when syncResult is nil (hasTo=false).
+func parseArgoFailedOpEventMessage(msg string) (rev, body string, hasTo, ok bool) {
+	for _, prefix := range []string{"Sync operation failed: ", "Partial sync operation failed: "} {
+		if strings.HasPrefix(msg, prefix) {
+			return "", strings.TrimSpace(msg[len(prefix):]), false, true
+		}
+	}
 	var rest string
 	switch {
 	case strings.HasPrefix(msg, "Sync operation to "):
@@ -165,13 +185,13 @@ func parseArgoFailedOpEventMessage(msg string) (rev, body string, ok bool) {
 	case strings.HasPrefix(msg, "Partial sync operation to "):
 		rest = msg[len("Partial sync operation to "):]
 	default:
-		return "", "", false
+		return "", "", false, false
 	}
 	idx := strings.Index(rest, " failed: ")
 	if idx < 0 {
-		return "", "", false
+		return "", "", false, false
 	}
-	return strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+len(" failed: "):]), true
+	return strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+len(" failed: "):]), true, true
 }
 
 func isInProgressArgoOperation(item HistoryItem) bool {

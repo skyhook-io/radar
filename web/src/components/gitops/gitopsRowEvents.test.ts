@@ -181,4 +181,33 @@ describe('createGitOpsInsightsInvalidator', () => {
     unsub()
     queryClient.clear()
   })
+
+  it('re-marks inactive query stale when an unmounted in-flight fetch resolves after an Event arrived', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+    })
+    const invalidator = createGitOpsInsightsInvalidator()
+    const argoKey = ['gitops-insights', 'applications', 'argocd', 'guestbook', 'argoproj.io', []] as const
+
+    let resolveInFlight!: (v: string) => void
+    const fn = vi.fn(() => new Promise<string>((resolve) => { resolveInFlight = resolve }))
+    const observer = new QueryObserver<string>(queryClient, { queryKey: argoKey, queryFn: fn, staleTime: 60_000 })
+    const unsub = observer.subscribe(() => {})
+    await Promise.resolve()
+
+    // Unmount while fetch is still in flight (request not aborted).
+    unsub()
+    expect(queryClient.getQueryCache().find({ queryKey: argoKey })?.state.fetchStatus).toBe('fetching')
+
+    // Event arrives while query is inactive + fetching.
+    invalidator.markInactiveStale(queryClient, (q) => matchesGitOpsInsightEventNamespace(q.queryKey, 'argocd'))
+
+    // Older in-flight response settles: query must STILL be stale so quick remount refetches.
+    resolveInFlight('pre-event')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(queryClient.getQueryCache().find({ queryKey: argoKey })?.isStale()).toBe(true)
+    expect(fn).toHaveBeenCalledTimes(1)
+
+    queryClient.clear()
+  })
 })

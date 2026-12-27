@@ -1320,6 +1320,7 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 	}
 	clusterEventsAllowed := true
 	defaultEventsAllowed := false
+	kubeSystemEventsAllowed := false
 	ownNSEventsAllowed := false
 	if r.canListEvents != nil {
 		if namespace != "" {
@@ -1336,8 +1337,8 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 			// Establish cluster-scoped event readability and coverage strictly
 			// up front from the caller's authorization scope — NEVER lazily from
 			// matching hidden events (which would create a SAR timing side channel
-			// or existence oracle). client-go records cluster-scoped events in
-			// "default" (and Namespace events may also land in the Namespace itself).
+			// or existence oracle). Kubernetes permits cluster-scoped events in
+			// "default" and "kube-system" (and Namespace events in the Namespace itself).
 			clusterEventsAllowed, _ = r.checkListEvents("")
 			checkNS := func(targetNS string) bool {
 				if !r.namespaceAllowed(targetNS) {
@@ -1359,14 +1360,10 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 				return true
 			}
 			defaultEventsAllowed = checkNS("default")
-			if kind == "Namespace" && name != "" && name != "default" {
+			kubeSystemEventsAllowed = checkNS("kube-system")
+			if kind == "Namespace" && name != "" && name != "default" && name != "kube-system" {
 				ownNSEventsAllowed = checkNS(name)
 			}
-		}
-	} else if namespace == "" {
-		defaultEventsAllowed = r.namespaceAllowed("default")
-		if kind == "Namespace" && name != "" && name != "default" {
-			ownNSEventsAllowed = r.namespaceAllowed(name)
 		}
 	}
 	r.eventsOnce.Do(r.buildEventIndex)
@@ -1386,6 +1383,7 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 			}
 			allowed := clusterEventsAllowed ||
 				(evNS == "default" && defaultEventsAllowed) ||
+				(evNS == "kube-system" && kubeSystemEventsAllowed) ||
 				(kind == "Namespace" && evNS == name && ownNSEventsAllowed)
 			if !allowed {
 				continue

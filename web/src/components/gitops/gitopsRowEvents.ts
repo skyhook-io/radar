@@ -87,6 +87,7 @@ export interface GitOpsInsightsInvalidator {
 export function createGitOpsInsightsInvalidator(): GitOpsInsightsInvalidator {
   const trailingHashes = new Set<string>()
   const attachedPromises = new WeakSet<Promise<unknown>>()
+  const inactiveStalePromises = new WeakSet<Promise<unknown>>()
   let generation = 0
 
   const invalidate = (queryClient: QueryClient, predicate?: (query: Query) => boolean) => {
@@ -127,12 +128,33 @@ export function createGitOpsInsightsInvalidator(): GitOpsInsightsInvalidator {
   return {
     invalidate,
     markInactiveStale(queryClient, predicate) {
+      const gen = generation
       void queryClient.invalidateQueries({
         queryKey: ['gitops-insights'],
         type: 'inactive',
         refetchType: 'none',
         predicate: (q) => !q.isStale() && predicate(q),
       })
+      // If an unmounted query still has a non-aborted in-flight fetch, its
+      // older response would clear the invalidation when it resolves. Re-mark
+      // stale once that promise settles (or refetch once if it remounted).
+      const fetchingInactive = queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['gitops-insights'], type: 'inactive', fetchStatus: 'fetching', predicate })
+      for (const q of fetchingInactive) {
+        const inFlight = q.promise
+        if (inFlight && !inactiveStalePromises.has(inFlight)) {
+          inactiveStalePromises.add(inFlight)
+          const reMarkAfterSettle = () => {
+            if (generation !== gen) return
+            void queryClient.invalidateQueries({ queryKey: q.queryKey, exact: true, refetchType: 'none' })
+            if (q.isActive()) {
+              void queryClient.refetchQueries({ queryKey: q.queryKey, exact: true }, { cancelRefetch: false })
+            }
+          }
+          void inFlight.then(reMarkAfterSettle, reMarkAfterSettle)
+        }
+      }
     },
     reset() {
       generation += 1

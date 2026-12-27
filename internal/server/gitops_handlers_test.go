@@ -933,37 +933,44 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 	if len(gotAllowed) != 1 || gotAllowed[0].Reason != "NamespaceContentRemaining" || gotAllowed[0].Count != 4 || gotAllowed[0].LastTimestamp != base.Add(10*time.Minute).Format(time.RFC3339) || !nsScopedResolver.recentEventsDenied {
 		t.Fatalf("expected readable Namespace/team-a event with recentEventsDenied=true (default outside scope), got=%+v denied=%v", gotAllowed, nsScopedResolver.recentEventsDenied)
 	}
-	// A user restricted to ["default"] with list-events on "default" gets ClusterRole
-	// events from "default" without a false RBAC warning and without per-event SARs
-	// for hidden events in other namespaces (zero timing side channel).
-	hiddenKubeSysEv := k8score.NewEventView(&corev1.Event{
+	// A user with list-events on "default" and "kube-system" gets ClusterRole
+	// events from both namespaces without a false RBAC warning and without per-event
+	// SARs for hidden events in other namespaces (zero timing side channel).
+	kubeSysEv := k8score.NewEventView(&corev1.Event{
 		ObjectMeta:     metav1.ObjectMeta{Name: "cr-ev-ks", Namespace: "kube-system"},
+		Type:           "Warning",
+		Reason:         "KubeSystemPolicy",
+		LastTimestamp:  metav1.NewTime(base.Add(1 * time.Minute)),
+		InvolvedObject: corev1.ObjectReference{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "app-role"},
+	})
+	hiddenOtherNSEv := k8score.NewEventView(&corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "cr-ev-other", Namespace: "other-ns"},
 		Type:           "Warning",
 		Reason:         "Hidden",
 		LastTimestamp:  metav1.NewTime(base),
 		InvolvedObject: corev1.ObjectReference{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "app-role"},
 	})
 	var checkedNS []string
-	defaultOnlyResolver := &insightsResolver{
+	defaultAndKSResolver := &insightsResolver{
 		ctx:               context.Background(),
 		cache:             liveCache,
-		allowedNamespaces: []string{"default", "kube-system"},
+		allowedNamespaces: []string{"default", "kube-system", "other-ns"},
 		canAccess:         func(_, _, _, _ string) bool { return true },
 		canListEvents: func(ns string) (bool, bool) {
 			checkedNS = append(checkedNS, ns)
-			return ns == "default", true
+			return ns == "default" || ns == "kube-system", true
 		},
-		eventIndex: indexEventViewsByInvolvedObject([]k8score.EventView{clusterEvHidden, hiddenKubeSysEv}),
+		eventIndex: indexEventViewsByInvolvedObject([]k8score.EventView{clusterEvHidden, kubeSysEv, hiddenOtherNSEv}),
 	}
-	defaultOnlyResolver.eventsOnce.Do(func() {})
-	gotDefault := defaultOnlyResolver.RecentEvents("rbac.authorization.k8s.io", "ClusterRole", "", "app-role")
-	if len(gotDefault) != 1 || gotDefault[0].Reason != "PolicyDenied" || defaultOnlyResolver.recentEventsDenied {
-		t.Fatalf("expected default-readable ClusterRole event with no false denial, got=%+v denied=%v", gotDefault, defaultOnlyResolver.recentEventsDenied)
+	defaultAndKSResolver.eventsOnce.Do(func() {})
+	gotDefault := defaultAndKSResolver.RecentEvents("rbac.authorization.k8s.io", "ClusterRole", "", "app-role")
+	if len(gotDefault) != 2 || gotDefault[0].Reason != "KubeSystemPolicy" || gotDefault[1].Reason != "PolicyDenied" || defaultAndKSResolver.recentEventsDenied {
+		t.Fatalf("expected default+kube-system ClusterRole events with no false denial, got=%+v denied=%v", gotDefault, defaultAndKSResolver.recentEventsDenied)
 	}
-	// Must only check "" and "default" — never lazily SAR "kube-system" on a hidden event!
+	// Must only check "", "default", and "kube-system" — never lazily SAR "other-ns" on a hidden event!
 	for _, ns := range checkedNS {
-		if ns == "kube-system" {
-			t.Fatalf("hidden kube-system event must not trigger a lazy SAR (timing side channel): checked=%v", checkedNS)
+		if ns == "other-ns" {
+			t.Fatalf("hidden other-ns event must not trigger a lazy SAR (timing side channel): checked=%v", checkedNS)
 		}
 	}
 

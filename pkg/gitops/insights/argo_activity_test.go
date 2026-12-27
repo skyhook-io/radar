@@ -221,6 +221,39 @@ func TestBuildArgoActivityDeduplicatesFailedOperationCompletedEvent(t *testing.T
 	if rowsMultiline := Build(multilineOp, nil, &fakeRootEventsResolver{rootEvents: []EventSummary{otherLine2Ev}}).History; len(rowsMultiline) != 2 {
 		t.Fatalf("multiline error differing on line 2 must not be suppressed, got %+v", rowsMultiline)
 	}
+
+	// Multi-source Argo CD failure prints comma-joined syncResult.revisions.
+	multiSourceOp := argoApp(map[string]any{
+		"operationState": map[string]any{
+			"phase":      "Failed",
+			"finishedAt": "2026-11-10T12:00:00Z",
+			"message":    "one or more objects failed to apply",
+			"syncResult": map[string]any{"revisions": []any{"rev-a", "rev-b"}},
+		},
+	})
+	multiSourceEv := EventSummary{
+		Type: "Warning", Reason: "OperationCompleted", Count: 1, LastTimestamp: "2026-11-10T12:00:01Z",
+		Message: "Sync operation to rev-a,rev-b failed: one or more objects failed to apply",
+	}
+	if rowsMulti := Build(multiSourceOp, nil, &fakeRootEventsResolver{rootEvents: []EventSummary{multiSourceEv}}).History; len(rowsMulti) != 1 {
+		t.Fatalf("multi-source failed op with comma-joined revisions should deduplicate, got %+v", rowsMulti)
+	}
+
+	// Nil syncResult emits "Sync operation failed: <msg>" without "to <rev>".
+	noSyncResultOp := argoApp(map[string]any{
+		"operationState": map[string]any{
+			"phase":      "Error",
+			"finishedAt": "2026-11-10T12:00:00Z",
+			"message":    "Failed to load application project",
+		},
+	})
+	noSyncResultEv := EventSummary{
+		Type: "Warning", Reason: "OperationCompleted", Count: 1, LastTimestamp: "2026-11-10T12:00:01Z",
+		Message: "Sync operation failed: Failed to load application project",
+	}
+	if rowsNilRes := Build(noSyncResultOp, nil, &fakeRootEventsResolver{rootEvents: []EventSummary{noSyncResultEv}}).History; len(rowsNilRes) != 1 {
+		t.Fatalf("nil-syncResult failure event should deduplicate, got %+v", rowsNilRes)
+	}
 	foundAggregated, foundDistinct, foundOtherRev := false, false, false
 	for _, r := range rows {
 		if r.Kind == "event" && r.Runs == 4 {
