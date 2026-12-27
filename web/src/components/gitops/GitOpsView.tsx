@@ -291,6 +291,11 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
     syncDialogRow?.tool === 'argo' ? syncDialogRow.name : '',
     syncDialogRow?.group,
   )
+  useSyncWindowRefresh({
+    appKey: JSON.stringify([clusterKey, syncDialogRow?.kindName ?? '', syncDialogRow?.group ?? '', syncDialogRow?.namespace ?? '', syncDialogRow?.name ?? '']),
+    syncWindow: syncDialogRow?.tool === 'argo' ? syncDialogInsightsQ.data?.summary?.syncWindow : undefined,
+    refetch: syncDialogInsightsQ.refetch,
+  })
   useEffect(() => {
     if (syncDialogRowId && !syncDialogRow) setSyncSelection(null)
   }, [syncDialogRowId, syncDialogRow])

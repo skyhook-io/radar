@@ -201,3 +201,29 @@ func TestEvidenceWithheldFindingsAreReported(t *testing.T) {
 		t.Fatalf("a degraded finding counted as withheld: got %+v, reported %v", got, seen)
 	}
 }
+
+func TestDegradedFindingWithRequiredReadsWithholdsWhenUnauthorized(t *testing.T) {
+	appProjRead := EvidenceRead{Group: "argoproj.io", Resource: "appprojects", Namespace: "argocd", Verb: "get", Exact: true}
+	cmRead := EvidenceRead{Resource: "configmaps", Namespace: "argocd", Verb: "get", Exact: true}
+	iss := evidenceIssue("win", appProjRead, cmRead)
+	iss.Message = "full verdict with reopening time"
+	iss.Degraded = &DegradedFinding{
+		Message:       "local-only full deny",
+		RequiredReads: []EvidenceRead{appProjRead},
+	}
+
+	// Tier 0: lacks both reads → withheld (must not leak local-only degraded text).
+	if got, ok := ForEvidence(iss, func(EvidenceRead) bool { return false }, false); ok {
+		t.Fatalf("unauthorized caller leaked degraded finding: %+v", got)
+	}
+	// Tier 1: has appprojects, lacks configmaps → local-only degraded verdict.
+	tier1, ok := ForEvidence(iss, func(r EvidenceRead) bool { return r.Resource == "appprojects" }, false)
+	if !ok || tier1.Message != "local-only full deny" {
+		t.Fatalf("appprojects-only caller = (%+v, %v), want degraded local-only", tier1, ok)
+	}
+	// Tier 2: has both reads → full verdict.
+	tier2, ok := ForEvidence(iss, func(EvidenceRead) bool { return true }, false)
+	if !ok || tier2.Message != "full verdict with reopening time" {
+		t.Fatalf("full caller = (%+v, %v), want full verdict", tier2, ok)
+	}
+}

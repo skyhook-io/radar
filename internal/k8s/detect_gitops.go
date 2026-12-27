@@ -68,8 +68,9 @@ const (
 )
 
 type argoDriftEntry struct {
-	firstSeen    time.Time
-	lastObserved time.Time
+	firstSeen          time.Time
+	lastObserved       time.Time
+	stuckLoopConfirmed bool
 }
 
 // argoDriftTracker records how long each manual-sync Application has been
@@ -105,6 +106,40 @@ func (t *argoDriftTracker) observe(uid types.UID, outOfSync bool, now time.Time)
 	e.lastObserved = now
 	t.entries[uid] = e
 	return e.firstSeen
+}
+
+// confirmStuckLoop records that Radar observed a sustained StuckDriftLoop while
+// no sync window blocked auto-sync, so a subsequently started or newly edited
+// freeze window does not erase an already-established critical incident.
+func (t *argoDriftTracker) confirmStuckLoop(uid types.UID) {
+	if t == nil || uid == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e, ok := t.entries[uid]; ok {
+		e.stuckLoopConfirmed = true
+		t.entries[uid] = e
+	}
+}
+
+func (t *argoDriftTracker) isStuckLoopConfirmed(uid types.UID) bool {
+	if t == nil || uid == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.entries[uid].stuckLoopConfirmed
+}
+
+// ArgoStuckDriftLoopConfirmed reports whether Radar observed this Application
+// in a sustained StuckDriftLoop while auto-sync was permitted during the
+// current continuous OutOfSync episode.
+func (c *ResourceCache) ArgoStuckDriftLoopConfirmed(uid string) bool {
+	if c == nil || uid == "" {
+		return false
+	}
+	return driftTracker(c).isStuckLoopConfirmed(types.UID(uid))
 }
 
 // purge drops entries not observed within retain, covering apps deleted without
@@ -251,7 +286,7 @@ func loadArgoGlobalProjectsByNamespace(cache *ResourceCache, apps []*unstructure
 			continue
 		}
 		seenNS[ctrlNS] = struct{}{}
-		if cmLister == nil {
+		if cmLister == nil || !cache.IsKindReady("configmaps") || !cache.KindCoversNamespace("configmaps", ctrlNS) {
 			out[ctrlNS] = argoGlobalProjectsEntry{unknown: true}
 			continue
 		}
@@ -406,20 +441,23 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 		// Issues agrees with the detail page on failed operations, manual apps,
 		// and malformed windows while still deferring during Running/Terminating.
 		var syncWin *gitops.SyncWindowStatus
+		var localSyncWin *gitops.SyncWindowStatus
 		var syncWinReads []issuesapi.EvidenceRead
+		var syncWinBaseReads []issuesapi.EvidenceRead
 		var evalSyncWinAt func(time.Time) gitops.SyncWindowStatus
 		if !strings.EqualFold(phase, "Terminating") && len(appProjects) > 0 {
 			if ctrlNS, projName, ok := gitops.ArgoAppProjectLocation(app); ok {
 				if proj := appProjects[ctrlNS+"/"+projName]; proj != nil {
 					var inherited []*unstructured.Unstructured
 					hasUnknownInherited := false
-					reads := []issuesapi.EvidenceRead{{
+					appProjRead := issuesapi.EvidenceRead{
 						Group:     argoGroup,
 						Resource:  "appprojects",
 						Namespace: ctrlNS,
 						Verb:      "get",
 						Exact:     true,
-					}}
+					}
+					reads := []issuesapi.EvidenceRead{appProjRead}
 					if entry, hasEntry := globalProjectsByNS[ctrlNS]; hasEntry {
 						if !entry.unknown {
 							reads = append(reads, issuesapi.EvidenceRead{
@@ -455,6 +493,19 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 					if eval.Evaluated && (!eval.AutoAllowed || eval.InvalidWindowError != "") {
 						syncWin = &eval
 						syncWinReads = reads
+						syncWinBaseReads = reads
+						// When the local AppProject alone settles a definitive full
+						// deny or invalid window without needing argocd-cm, callers
+						// who can read AppProjects (but not ConfigMaps) still get
+						// the local-only degraded verdict — matching the detail page
+						// without leaking argocd-cm or reopening predictions.
+						if len(reads) > 1 {
+							local := gitops.EvaluateArgoSyncWindowsWithInherited(app, proj, nil, true, now)
+							if local.Evaluated && (!local.ManualAllowed || local.InvalidWindowError != "") {
+								localSyncWin = &local
+								syncWinBaseReads = []issuesapi.EvidenceRead{appProjRead}
+							}
+						}
 					}
 				}
 			}
@@ -466,7 +517,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 		// AppProject RBAC) so cluster Issues agrees with the detail page.
 		if operationFailed {
 			if syncWin != nil && (syncWin.InvalidWindowError != "" || !syncWin.ManualAllowed || automated) {
-				out = append(out, argoSyncWindowDetection(now, app, syncWin, syncWinReads, false, outOfSyncAt, outOfSyncFor))
+				out = append(out, argoSyncWindowDetection(now, app, syncWin, localSyncWin, syncWinReads, false))
 			}
 			continue
 		}
@@ -526,12 +577,14 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 
 			if syncWin != nil {
 				// Only suppress StuckDriftLoop when the window plausibly explains
-				// why auto-sync hasn't healed it: if Radar continuously observed
-				// the drift loop for >= argoStuckDriftMinDuration while auto-sync
-				// was still allowed before the freeze began, preserve the critical
-				// StuckDriftLoop and emit SyncWindowBlocked alongside as context.
-				establishedBeforeWindow := false
-				if isStuckLoop && evalSyncWinAt != nil && !outOfSyncAt.IsZero() && syncWin.InvalidWindowError == "" {
+				// why auto-sync hasn't healed it: if Radar already observed this
+				// StuckDriftLoop while auto-sync was permitted (even before a
+				// newly added/edited freeze), or continuously observed OutOfSync
+				// for >= argoStuckDriftMinDuration before the scheduled freeze
+				// began, preserve the critical StuckDriftLoop and emit
+				// SyncWindowBlocked alongside as context.
+				establishedBeforeWindow := isStuckLoop && tracker.isStuckLoopConfirmed(app.GetUID())
+				if !establishedBeforeWindow && isStuckLoop && evalSyncWinAt != nil && !outOfSyncAt.IsZero() && syncWin.InvalidWindowError == "" {
 					atOnset := evalSyncWinAt(outOfSyncAt)
 					atThreshold := evalSyncWinAt(outOfSyncAt.Add(argoStuckDriftMinDuration))
 					establishedBeforeWindow = atOnset.Evaluated && atOnset.AutoAllowed && atThreshold.Evaluated && atThreshold.AutoAllowed
@@ -542,7 +595,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 					// see the SyncWindowBlocked warning below instead. Callers without
 					// AppProject RBAC see the unchanged baseline row with zero leak.
 					base.ExpectedWhenVerified = true
-					base.RequiredReads = syncWinReads
+					base.RequiredReads = syncWinBaseReads
 					base.Degraded = &issuesapi.DegradedFinding{
 						Message:          base.Message,
 						Cause:            base.Cause,
@@ -551,15 +604,18 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 					}
 				}
 				out = append(out, base)
-				d := argoSyncWindowDetection(now, app, syncWin, syncWinReads, postApplyDrift, outOfSyncAt, outOfSyncFor)
+				d := argoSyncWindowDetection(now, app, syncWin, localSyncWin, syncWinReads, postApplyDrift)
 				out = append(out, d)
 			} else {
+				if isStuckLoop {
+					tracker.confirmStuckLoop(app.GetUID())
+				}
 				out = append(out, base)
 			}
 		} else if syncWin != nil && (syncWin.InvalidWindowError != "" || (!automated && outOfSync && !syncWin.ManualAllowed)) {
 			// Emit SyncWindowBlocked for malformed matching windows (even on Synced
 			// or manual apps) and for OutOfSync manual apps blocked by a full deny.
-			out = append(out, argoSyncWindowDetection(now, app, syncWin, syncWinReads, false, outOfSyncAt, outOfSyncFor))
+			out = append(out, argoSyncWindowDetection(now, app, syncWin, localSyncWin, syncWinReads, false))
 		}
 		// Drift with auto-sync off can be intentional, so warn only after the
 		// existing grace period rather than during review or orchestration.
@@ -582,7 +638,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 			}
 			if syncWin != nil && !syncWin.ManualAllowed && !isRollback && !hasHazard {
 				dd.ExpectedWhenVerified = true
-				dd.RequiredReads = syncWinReads
+				dd.RequiredReads = syncWinBaseReads
 				dd.Degraded = &issuesapi.DegradedFinding{
 					Message:          dd.Message,
 					Cause:            dd.Cause,
@@ -596,65 +652,77 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 	return out
 }
 
-func argoSyncWindowDetection(now time.Time, app *unstructured.Unstructured, win *gitops.SyncWindowStatus, reads []issuesapi.EvidenceRead, postApplyDrift bool, outOfSyncAt time.Time, outOfSyncFor time.Duration) Detection {
-	ns, name := app.GetNamespace(), app.GetName()
-	createdAt := app.GetCreationTimestamp().Time
+func formatArgoSyncWindowDetectionCopy(app *unstructured.Unstructured, win *gitops.SyncWindowStatus, postApplyDrift bool) (msg, cause, action string) {
 	proj := strings.TrimSpace(win.Project)
 	if proj == "" {
 		proj = "default"
 	}
-
-	var msg, cause, action string
 	if win.InvalidWindowError != "" {
 		msg = fmt.Sprintf("AppProject %q has an invalid sync window that blocks all syncs.", proj)
 		cause = win.InvalidWindowError
 		action = fmt.Sprintf("Fix the malformed spec.syncWindows entry on AppProject %q so Argo CD can resume syncing.", proj)
-	} else {
-		manualBlocked := !win.ManualAllowed
-		timeSuffix := ""
-		if !win.NextChange.IsZero() {
-			until := win.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
-			switch {
-			case manualBlocked && win.NextAutoAllowed:
-				timeSuffix = " until " + until
-			case manualBlocked && win.NextManualAllowed:
-				timeSuffix = "; manual sync opens at " + until
-			case !manualBlocked && win.NextAutoAllowed:
-				timeSuffix = " until " + until
-			default:
-				timeSuffix = "; manual sync is allowed until " + until
-			}
-		}
-		if manualBlocked {
-			msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window%s.", proj, timeSuffix)
-			action = "Wait for the sync window to open, or ask a project admin to update AppProject spec.syncWindows."
-		} else {
-			msg = fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window%s (manual sync is allowed).", proj, timeSuffix)
-			action = "Wait for the sync window to open, or trigger a manual sync if an immediate rollout is needed."
-		}
-		if len(win.Descriptions) > 0 {
-			cause = "Window note: " + strings.Join(win.Descriptions, "; ")
-		} else {
-			cause = fmt.Sprintf("AppProject %q enforces an active sync window matching this Application.", proj)
-		}
-		if postApplyDrift {
-			cause += " Live state also drifted again after the last successful sync — inspect Resources for a mutating webhook or sibling controller."
-		}
-		if hazard := argoSyncHazardAction(app); hazard != "" {
-			action = hazard
+		return msg, cause, action
+	}
+	manualBlocked := !win.ManualAllowed
+	timeSuffix := ""
+	if !win.NextChange.IsZero() {
+		until := win.NextChange.UTC().Format("15:04 UTC (2006-01-02)")
+		switch {
+		case manualBlocked && win.NextAutoAllowed:
+			timeSuffix = " until " + until
+		case manualBlocked && win.NextManualAllowed:
+			timeSuffix = "; manual sync opens at " + until
+		case !manualBlocked && win.NextAutoAllowed:
+			timeSuffix = " until " + until
+		default:
+			timeSuffix = "; manual sync is allowed until " + until
 		}
 	}
+	if manualBlocked {
+		msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window%s.", proj, timeSuffix)
+		action = "Wait for the sync window to open, or ask a project admin to update AppProject spec.syncWindows."
+	} else {
+		msg = fmt.Sprintf("Auto-sync is blocked by AppProject %q sync window%s (manual sync is allowed).", proj, timeSuffix)
+		action = "Wait for the sync window to open, or trigger a manual sync if an immediate rollout is needed."
+	}
+	if len(win.Descriptions) > 0 {
+		cause = "Window note: " + strings.Join(win.Descriptions, "; ")
+	} else {
+		cause = fmt.Sprintf("AppProject %q enforces an active sync window matching this Application.", proj)
+	}
+	if postApplyDrift {
+		cause += " Live state also drifted again after the last successful sync — inspect Resources for a mutating webhook or sibling controller."
+	}
+	if hazard := argoSyncHazardAction(app); hazard != "" {
+		action = hazard
+	}
+	return msg, cause, action
+}
 
+func argoSyncWindowDetection(now time.Time, app *unstructured.Unstructured, win, localWin *gitops.SyncWindowStatus, reads []issuesapi.EvidenceRead, postApplyDrift bool) Detection {
+	ns, name := app.GetNamespace(), app.GetName()
+	createdAt := app.GetCreationTimestamp().Time
+	msg, cause, action := formatArgoSyncWindowDetectionCopy(app, win, postApplyDrift)
+
+	// Keep OnsetUnknown=true: the Application's drift onset can predate the
+	// current sync window by days, so attributing drift age to the window would
+	// misreport how long the freeze has been active.
 	d := gitopsProblem(now, "Application", argoGroup, ns, name, "warning", gitopsinsights.ReasonSyncWindowBlocked, msg, createdAt)
 	d.Fingerprint = "argo:sync-window-blocked"
 	d.Cause = cause
 	d.Action = action
 	d.RequiredReads = reads
+	if localWin != nil && len(reads) > 1 {
+		localMsg, localCause, localAction := formatArgoSyncWindowDetectionCopy(app, localWin, postApplyDrift)
+		d.Degraded = &issuesapi.DegradedFinding{
+			Message:       localMsg,
+			Cause:         localCause,
+			Action:        localAction,
+			RequiredReads: []issuesapi.EvidenceRead{reads[0]},
+		}
+	}
 	if hazard := argoSyncHazardAction(app); hazard != "" {
 		d.Hazard = hazard
-	}
-	if outOfSyncFor > 0 {
-		setDetectionOnset(&d, now, outOfSyncAt)
 	}
 	return d
 }

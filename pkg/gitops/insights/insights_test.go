@@ -3188,6 +3188,7 @@ type fakeAppProjectResolver struct {
 	projects       map[string]*unstructured.Unstructured
 	globalProjects map[string]string
 	globalKnown    *bool
+	stuckLoops     map[string]bool
 }
 
 func (f *fakeAppProjectResolver) GetAppProject(namespace, name string) *unstructured.Unstructured {
@@ -3199,6 +3200,10 @@ func (f *fakeAppProjectResolver) GetArgoGlobalProjects(controllerNamespace strin
 		return "", false
 	}
 	return f.globalProjects[controllerNamespace], true
+}
+
+func (f *fakeAppProjectResolver) WasArgoStuckDriftLoopConfirmed(uid string) bool {
+	return f.stuckLoops[uid]
 }
 
 func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
@@ -3333,6 +3338,27 @@ func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
 		}
 		if !strings.Contains(got.Issues[0].Cause, "Live state differs from the last successful apply") {
 			t.Fatalf("expected post-apply drift context preserved in Cause, got %q", got.Issues[0].Cause)
+		}
+
+		// When the host already confirmed StuckDriftLoop before the freeze, preserve
+		// both the critical StuckDriftLoop and the SyncWindowBlocked warning.
+		app.SetUID("uid-confirmed")
+		rConfirmed := &fakeAppProjectResolver{
+			projects:   map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)},
+			stuckLoops: map[string]bool{"uid-confirmed": true},
+		}
+		gotConfirmed := buildAt(app, nil, rConfirmed, now)
+		var sawStuck, sawWin bool
+		for _, iss := range gotConfirmed.Issues {
+			if iss.Reason == "StuckDriftLoop" && iss.Severity == SeverityCritical {
+				sawStuck = true
+			}
+			if iss.Reason == ReasonSyncWindowBlocked {
+				sawWin = true
+			}
+		}
+		if !sawStuck || !sawWin {
+			t.Fatalf("confirmed StuckDriftLoop must stay visible alongside SyncWindowBlocked, got %+v", gotConfirmed.Issues)
 		}
 	})
 

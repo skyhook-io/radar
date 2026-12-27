@@ -29,31 +29,45 @@ func ViewEvidence(reads []EvidenceRead, degraded *DegradedFinding, expected bool
 	if len(reads) == 0 || (canRead == nil && allowUnfiltered) {
 		return EvidenceFull
 	}
-	readable := canRead != nil
-	for _, read := range reads {
-		if !readable {
-			break
-		}
-		readable = canRead(read)
-	}
+	readable := readsAuthorized(reads, canRead)
 	switch {
 	case readable && expected:
 		return EvidenceExpected
 	case readable:
 		return EvidenceFull
 	case degraded != nil:
-		return EvidenceDegraded
+		if DegradedFor(degraded, canRead) != nil {
+			return EvidenceDegraded
+		}
 	}
 	return EvidenceWithheld
 }
 
+func readsAuthorized(reads []EvidenceRead, canRead func(EvidenceRead) bool) bool {
+	if len(reads) == 0 {
+		return true
+	}
+	if canRead == nil {
+		return false
+	}
+	for _, read := range reads {
+		if !canRead(read) {
+			return false
+		}
+	}
+	return true
+}
+
 // DegradedFor returns the degraded form the caller can be told: the first one
-// down the chain whose own reads it can make.
+// down the chain whose own reads it can make, or nil when none is authorized.
 func DegradedFor(degraded *DegradedFinding, canRead func(EvidenceRead) bool) *DegradedFinding {
-	for ViewEvidence(degraded.RequiredReads, degraded.Degraded, false, canRead, false) == EvidenceDegraded {
+	for degraded != nil {
+		if readsAuthorized(degraded.RequiredReads, canRead) {
+			return degraded
+		}
 		degraded = degraded.Degraded
 	}
-	return degraded
+	return nil
 }
 
 // ExactEvidenceRead reports a namespaced read that namespace access does not

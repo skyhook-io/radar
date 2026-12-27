@@ -1536,8 +1536,39 @@ func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T
 		if !stuck.ExpectedWhenVerified || stuck.Degraded == nil || len(stuck.RequiredReads) != 1 || stuck.RequiredReads[0].Resource != "appprojects" || !stuck.RequiredReads[0].Exact {
 			t.Fatalf("StuckDriftLoop must degrade cleanly when caller lacks AppProject RBAC: %+v", stuck)
 		}
-		if win.Severity != "warning" || win.Degraded != nil || len(win.RequiredReads) != 1 || !strings.Contains(win.Message, "17:00 UTC (2026-06-01)") || !strings.Contains(win.Cause, "drifted again") {
-			t.Fatalf("unexpected SyncWindowBlocked detection: %+v", win)
+		if win.Severity != "warning" || win.Degraded != nil || len(win.RequiredReads) != 1 || !strings.Contains(win.Message, "17:00 UTC (2026-06-01)") || !strings.Contains(win.Cause, "drifted again") || !win.OnsetUnknown {
+			t.Fatalf("unexpected SyncWindowBlocked detection (must keep OnsetUnknown=true): %+v", win)
+		}
+	})
+
+	t.Run("confirmed StuckDriftLoop survives a newly added 24h emergency freeze", func(t *testing.T) {
+		tr := newArgoDriftTracker()
+		// Observed drifting for 10m with NO sync window yet → StuckDriftLoop confirmed.
+		tr.observe(types.UID("uid-billing"), true, now.Add(-10*time.Minute))
+		beforeFreeze := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, nil, tr, now)
+		if _, ok := findDetectionReason(beforeFreeze, "StuckDriftLoop"); !ok {
+			t.Fatalf("expected StuckDriftLoop before freeze: %+v", beforeFreeze)
+		}
+		if !tr.isStuckLoopConfirmed(types.UID("uid-billing")) {
+			t.Fatal("expected tracker to record confirmed StuckDriftLoop")
+		}
+
+		// Admin now adds an all-day emergency freeze covering both past and now.
+		emergencyProj := denyProj.DeepCopy()
+		_ = unstructured.SetNestedSlice(emergencyProj.Object, []any{map[string]any{
+			"kind": "deny", "schedule": "0 0 * * *", "duration": "24h", "applications": []any{"billing"}, "manualSync": false,
+		}}, "spec", "syncWindows")
+		afterFreeze := detectArgoAppProblemsWithProjects([]*unstructured.Unstructured{mkApp("OutOfSync", true)}, map[string]*unstructured.Unstructured{"argocd/prod": emergencyProj}, tr, now.Add(time.Minute))
+		stuck, ok1 := findDetectionReason(afterFreeze, "StuckDriftLoop")
+		win, ok2 := findDetectionReason(afterFreeze, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok1 || !ok2 {
+			t.Fatalf("expected both StuckDriftLoop and SyncWindowBlocked after new freeze, got %+v", afterFreeze)
+		}
+		if stuck.ExpectedWhenVerified {
+			t.Fatalf("previously confirmed StuckDriftLoop must NOT be erased by a newly added freeze: %+v", stuck)
+		}
+		if !win.OnsetUnknown {
+			t.Fatalf("SyncWindowBlocked must keep OnsetUnknown=true: %+v", win)
 		}
 	})
 
@@ -1624,6 +1655,26 @@ func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T
 		}
 		if len(win.RequiredReads) != 2 || win.RequiredReads[0].Resource != "appprojects" || win.RequiredReads[1].Resource != "configmaps" {
 			t.Fatalf("expected exact RequiredReads for appprojects + configmaps, got %+v", win.RequiredReads)
+		}
+		// Local active full deny with argocd-cm also consulted degrades cleanly to
+		// an AppProject-only verdict without reopening time when ConfigMap read is denied.
+		gotLocal := detectArgoAppProblemsWithProjectsAndGlobals(
+			[]*unstructured.Unstructured{mkApp("OutOfSync", false)},
+			map[string]*unstructured.Unstructured{"argocd/prod": denyProj},
+			map[string]argoGlobalProjectsEntry{"argocd": {}},
+			nil,
+			now,
+		)
+		baseOut, okBase := findDetectionReason(gotLocal, "OutOfSync")
+		winLocal, okWin := findDetectionReason(gotLocal, gitopsinsights.ReasonSyncWindowBlocked)
+		if !okBase || !okWin {
+			t.Fatalf("expected OutOfSync + SyncWindowBlocked, got %+v", gotLocal)
+		}
+		if len(baseOut.RequiredReads) != 1 || baseOut.RequiredReads[0].Resource != "appprojects" {
+			t.Fatalf("base OutOfSync should suppress on appprojects read alone when local full deny settles verdict: %+v", baseOut)
+		}
+		if winLocal.Degraded == nil || len(winLocal.Degraded.RequiredReads) != 1 || winLocal.Degraded.RequiredReads[0].Resource != "appprojects" || strings.Contains(winLocal.Degraded.Message, "17:00 UTC") {
+			t.Fatalf("SyncWindowBlocked should carry AppProject-only degraded local verdict without reopening time: %+v", winLocal.Degraded)
 		}
 	})
 

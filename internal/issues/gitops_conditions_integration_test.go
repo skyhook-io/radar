@@ -301,6 +301,9 @@ func TestGitOpsProactiveSyncWindowThroughIssuesRBACAndGrouping(t *testing.T) {
 		if len(allowed) != 1 || allowed[0].Reason != insights.ReasonSyncWindowBlocked || allowed[0].Severity != SeverityWarning {
 			t.Fatalf("grouped=%v authorized caller: want single warning SyncWindowBlocked, got %+v", grouped, allowed)
 		}
+		if !allowed[0].OnsetUnknown {
+			t.Fatalf("grouped=%v SyncWindowBlocked must keep OnsetUnknown=true (not inherit drift age): %+v", grouped, allowed[0])
+		}
 
 		// Caller WITHOUT AppProject get access sees ONLY baseline OutOfSync, zero leak of window note.
 		denied := Compose(p, Filters{
@@ -315,6 +318,48 @@ func TestGitOpsProactiveSyncWindowThroughIssuesRBACAndGrouping(t *testing.T) {
 		}
 		if strings.Contains(denied[0].Message+denied[0].Cause+denied[0].Action, "Secret change freeze") {
 			t.Fatalf("grouped=%v restricted caller leaked hidden AppProject description: %+v", grouped, denied[0])
+		}
+	}
+
+	// 3-tier RBAC parity when argocd-cm is also consulted:
+	// Tier 0 (no appprojects) -> baseline OutOfSync only;
+	// Tier 1 (appprojects only, no configmaps) -> local-only degraded SyncWindowBlocked (no reopening time / no argocd-cm leak);
+	// Tier 2 (appprojects + configmaps) -> full SyncWindowBlocked with verified reopening time.
+	appProjRead := EvidenceRead{Group: "argoproj.io", Resource: "appprojects", Namespace: "argocd", Verb: "get", Exact: true}
+	cmRead := EvidenceRead{Resource: "configmaps", Namespace: "argocd", Verb: "get", Exact: true}
+	threeTier := &fakeProvider{gitopsProblems: []k8s.Detection{
+		{
+			Kind: "Application", Group: "argoproj.io", Namespace: "argocd", Name: "billing",
+			Severity: "high", Reason: "OutOfSync", Message: "auto-synced Application has drifted",
+			ExpectedWhenVerified: true,
+			RequiredReads:        []EvidenceRead{appProjRead},
+			Degraded:             &DegradedFinding{Message: "auto-synced Application has drifted", KeepSubjectOnset: true},
+		},
+		{
+			Kind: "Application", Group: "argoproj.io", Namespace: "argocd", Name: "billing",
+			Severity: "warning", Reason: insights.ReasonSyncWindowBlocked, Fingerprint: "argo:sync-window-blocked",
+			Message:       "Syncs are blocked by AppProject \"prod\" sync window until 17:00 UTC (2026-06-01).",
+			Cause:         "Window note: Local freeze; Global freeze",
+			RequiredReads: []EvidenceRead{appProjRead, cmRead},
+			Degraded: &DegradedFinding{
+				Message:       "Syncs are blocked by AppProject \"prod\" sync window.",
+				Cause:         "Window note: Local freeze",
+				RequiredReads: []EvidenceRead{appProjRead},
+			},
+		},
+	}}
+	for _, grouped := range []bool{false, true} {
+		tier0 := Compose(threeTier, Filters{Limit: NoLimit, Grouped: grouped, CanReadEvidence: func(EvidenceRead) bool { return false }})
+		if len(tier0) != 1 || tier0[0].Reason != "OutOfSync" {
+			t.Fatalf("grouped=%v tier0: want OutOfSync only, got %+v", grouped, tier0)
+		}
+		tier1 := Compose(threeTier, Filters{Limit: NoLimit, Grouped: grouped, CanReadEvidence: func(r EvidenceRead) bool { return r.Resource == "appprojects" }})
+		if len(tier1) != 1 || tier1[0].Reason != insights.ReasonSyncWindowBlocked || strings.Contains(tier1[0].Message, "17:00 UTC") || strings.Contains(tier1[0].Cause, "Global freeze") {
+			t.Fatalf("grouped=%v tier1 (appprojects only): want local-only SyncWindowBlocked without reopening time or global leak, got %+v", grouped, tier1)
+		}
+		tier2 := Compose(threeTier, Filters{Limit: NoLimit, Grouped: grouped, CanReadEvidence: func(EvidenceRead) bool { return true }})
+		if len(tier2) != 1 || tier2[0].Reason != insights.ReasonSyncWindowBlocked || !strings.Contains(tier2[0].Message, "17:00 UTC") {
+			t.Fatalf("grouped=%v tier2 (full): want full SyncWindowBlocked with reopening time, got %+v", grouped, tier2)
 		}
 	}
 }

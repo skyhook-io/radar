@@ -52,6 +52,7 @@ import {
   isCertificateIssuing,
   type AccessReason,
   offeredWorkloadWrites,
+  useSyncWindowRefresh,
   type SetImageSelection,
   type WorkloadImageTarget,
 } from '@skyhook-io/k8s-ui'
@@ -500,6 +501,11 @@ function useActionsBarProps(
     isArgoApplication && argoSyncDialogOpen ? name : '',
     'argoproj.io',
   )
+  useSyncWindowRefresh({
+    appKey: JSON.stringify([getApiBase(), kind, group ?? '', namespace, name]),
+    syncWindow: isArgoApplication && argoSyncDialogOpen ? argoSyncInsightsQ.data?.summary?.syncWindow : undefined,
+    refetch: argoSyncInsightsQ.refetch,
+  })
   const argoSyncMutation = useArgoSync()
   const argoRefreshMutation = useArgoRefresh()
   const argoSuspendMutation = useArgoSuspend()

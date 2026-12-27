@@ -739,10 +739,10 @@ function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues
               {headline.message}
             </span>
             {headline.reason === 'SyncWindowBlocked' && syncWindowLocal && (
-              <Tooltip content={syncWindowLocal.tooltip} delay={250} wrapperClassName="shrink-0">
+              <Tooltip content={`Next window change: ${syncWindowLocal.tooltip}`} delay={250} wrapperClassName="shrink-0">
                 <span className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base/60 px-1.5 py-0.5 text-[10px] font-medium text-theme-text-secondary">
                   <Clock3 className="h-2.5 w-2.5 shrink-0" />
-                  {syncWindowLocal.short}
+                  {`next change ${syncWindowLocal.short}`}
                 </span>
               </Tooltip>
             )}

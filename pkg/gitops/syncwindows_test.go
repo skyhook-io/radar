@@ -534,6 +534,24 @@ func TestArgoGlobalProjectsParsingAndInheritance(t *testing.T) {
 		t.Fatalf("matched global projects = %v, want [global-freeze] (self skipped)", names)
 	}
 
+	// An omitted labelSelector matches every project except itself (matching
+	// upstream Argo CD GlobalProjectSettings value-type metav1.LabelSelector).
+	unlabeledChild := syncWindowProject("unlabeled")
+	omitRules, err := ParseArgoGlobalProjects(map[string]string{
+		"globalProjects": "- projectName: global-freeze\n",
+	})
+	if err != nil {
+		t.Fatalf("ParseArgoGlobalProjects(omitted selector) failed: %v", err)
+	}
+	omitNames, err := MatchingArgoGlobalProjectNames(unlabeledChild, omitRules)
+	if err != nil || len(omitNames) != 1 || omitNames[0] != "global-freeze" {
+		t.Fatalf("omitted labelSelector must match unlabeled project, got (%v, %v)", omitNames, err)
+	}
+	selfNames, err := MatchingArgoGlobalProjectNames(globalDeny, omitRules)
+	if err != nil || len(selfNames) != 0 {
+		t.Fatalf("omitted labelSelector must still skip self-inheritance, got (%v, %v)", selfNames, err)
+	}
+
 	got := EvaluateArgoSyncWindowsWithInherited(app, child, []*unstructured.Unstructured{globalDeny}, false, now)
 	if !got.Evaluated || got.AutoAllowed || got.ManualAllowed || got.Project != "team-a" {
 		t.Fatalf("inherited global full deny should block child project: %+v", got)

@@ -466,6 +466,15 @@ type ArgoGlobalProjectsResolver interface {
 	GetArgoGlobalProjects(controllerNamespace string) (raw string, known bool)
 }
 
+// StuckDriftLoopResolver is an optional Resolver extension reporting whether
+// the host already observed this Application in a sustained StuckDriftLoop
+// while auto-sync was permitted during the current OutOfSync episode, so an
+// active sync window preserves the established critical finding on the detail
+// page to match cluster Issues.
+type StuckDriftLoopResolver interface {
+	WasArgoStuckDriftLoopConfirmed(uid string) bool
+}
+
 // ResourceProblem is a flat, vocabulary-neutral projection of one issue the
 // cluster-wide issues engine classified for a managed resource. The insights
 // package stays free of the issuesapi wire model — the host (which owns the
@@ -800,8 +809,14 @@ func buildIssuesAt(
 		} else {
 			windowAutoBlocked := sw.Evaluated && !sw.AutoAllowed
 			windowFullBlocked := windowAutoBlocked && !sw.ManualAllowed
+			confirmedStuckLoop := false
+			if windowAutoBlocked && resolver != nil {
+				if sr, ok := resolver.(StuckDriftLoopResolver); ok {
+					confirmedStuckLoop = sr.WasArgoStuckDriftLoopConfirmed(string(root.GetUID()))
+				}
+			}
 			postApplyDrift := windowAutoBlocked && detectStuckDriftLoopAt(root, now) != nil
-			if proactive := argoProactiveSyncWindowIssue(root, sw, syncHazard, false, postApplyDrift); proactive != nil {
+			if proactive := argoProactiveSyncWindowIssue(root, sw, syncHazard, false, postApplyDrift && !confirmedStuckLoop); proactive != nil {
 				out = append(out, *proactive)
 			}
 			if mismatch := DetectArgoRollbackRevisionMismatch(root); mismatch != nil {
@@ -811,7 +826,7 @@ func buildIssuesAt(
 				// OutOfSync; a drift row would misread it and suggest a sync that
 				// prunes everything.
 			} else if stuck := func() *Issue {
-				if windowAutoBlocked {
+				if windowAutoBlocked && !confirmedStuckLoop {
 					return nil
 				}
 				return detectStuckDriftLoopAt(root, now)

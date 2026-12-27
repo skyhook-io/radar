@@ -1372,7 +1372,7 @@ func (r *insightsResolver) GetArgoGlobalProjects(controllerNamespace string) (st
 		r.argoGlobalProjectsDenied = true
 		return "", false
 	}
-	if r.cache.ConfigMaps() == nil {
+	if r.cache.ConfigMaps() == nil || !r.cache.IsKindReady("configmaps") || !r.cache.KindCoversNamespace("configmaps", controllerNamespace) {
 		return "", false
 	}
 	cm, err := r.cache.ConfigMaps().ConfigMaps(controllerNamespace).Get("argocd-cm")
@@ -1387,6 +1387,14 @@ func (r *insightsResolver) GetArgoGlobalProjects(controllerNamespace string) (st
 		return "", true
 	}
 	return cm.Data["globalProjects"], true
+}
+
+// WasArgoStuckDriftLoopConfirmed implements gitopsinsights.StuckDriftLoopResolver.
+func (r *insightsResolver) WasArgoStuckDriftLoopConfirmed(uid string) bool {
+	if r == nil || r.cache == nil || uid == "" {
+		return false
+	}
+	return r.cache.ArgoStuckDriftLoopConfirmed(uid)
 }
 
 // composeIssues runs the cluster-wide issues engine for this request's

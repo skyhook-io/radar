@@ -43,7 +43,7 @@ describe('sync-window insights', () => {
         syncWindow={{ project: 'prod', autoBlocked: true, manualBlocked: true, nextChange: future }}
       />,
     )
-    expect(blockedHtml).toContain('in 2h')
+    expect(blockedHtml).toContain('next change in 2h')
 
     // Window already open (nextChange is a future freeze start): do not show
     // tomorrow's freeze start as a reopening countdown on a stale controller hold.

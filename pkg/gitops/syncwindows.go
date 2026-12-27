@@ -189,12 +189,13 @@ const (
 	windowMatchIndeterminate
 )
 
-// ArgoGlobalProjectRule mirrors one entry in argocd-cm's `globalProjects` YAML
-// list, binding a global AppProject's settings (including spec.syncWindows) to
-// every AppProject whose metadata.labels match LabelSelector.
+// ArgoGlobalProjectRule mirrors Argo CD's GlobalProjectSettings in argocd-cm's
+// `globalProjects` YAML list. LabelSelector is a value type matching upstream
+// util/settings/settings.go so an omitted labelSelector matches every project
+// except the global project itself.
 type ArgoGlobalProjectRule struct {
-	LabelSelector *metav1.LabelSelector `json:"labelSelector,omitempty"`
-	ProjectName   string                `json:"projectName,omitempty"`
+	LabelSelector metav1.LabelSelector `json:"labelSelector,omitempty"`
+	ProjectName   string               `json:"projectName,omitempty"`
 }
 
 // ParseArgoGlobalProjects parses argocd-cm's `globalProjects` YAML field.
@@ -226,10 +227,10 @@ func MatchingArgoGlobalProjectNames(project *unstructured.Unstructured, rules []
 	var matched []string
 	for _, rule := range rules {
 		target := strings.TrimSpace(rule.ProjectName)
-		if target == "" || target == projName || rule.LabelSelector == nil {
+		if target == "" || target == projName {
 			continue
 		}
-		sel, err := metav1.LabelSelectorAsSelector(rule.LabelSelector)
+		sel, err := metav1.LabelSelectorAsSelector(&rule.LabelSelector)
 		if err != nil {
 			return nil, fmt.Errorf("invalid globalProjects selector for %q: %w", target, err)
 		}
