@@ -709,6 +709,9 @@ func TestWaveGatingCapsPerPlanItemBlockedBy(t *testing.T) {
 
 func TestWaveGatingDestinationRetargetSuppressed(t *testing.T) {
 	resources := []any{
+		// Old live resource from shop-v1 awaiting pruning must NOT keep shop-v1
+		// active as a declared namespace after retargeting to shop-v2.
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop-v1", "name": "api", "status": "OutOfSync", "requiresPruning": true},
 		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop-v2", "name": "api", "status": "OutOfSync"},
 	}
 	syncResults := []any{
@@ -741,6 +744,9 @@ func TestWaveGatingClusterScopedRemoteHookPreservesPhase(t *testing.T) {
 	got := Build(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults), tree, nil)
 	if len(got.Plan) != 2 || got.Plan[0].Ref.Name != "pre-flight" || got.Plan[0].Phase != "PreSync" {
 		t.Fatalf("expected cluster-scoped hook pre-flight to retain PreSync phase, got %+v", got.Plan)
+	}
+	if len(got.Plan[1].BlockedBy) != 1 || got.Plan[1].BlockedBy[0].Namespace != "" {
+		t.Fatalf("expected cluster-scoped hook blocker namespace normalized to empty, got %+v", got.Plan[1].BlockedBy)
 	}
 }
 

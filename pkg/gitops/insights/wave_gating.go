@@ -76,6 +76,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 	// failed Sync-phase hooks resolve their wave without ever counting stale
 	// hooks as waiting declared resources.
 	hookWaveByKey := make(map[string]int)
+	hookKeys := make(map[string]bool)
 	for _, item := range declaredRaw {
 		m, ok := item.(map[string]any)
 		if !ok {
@@ -93,10 +94,11 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		wave, waveExplicit := parseArgoSyncWave(m["syncWave"])
 		key := healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)
 		if isHook, _ := m["hook"].(bool); isHook {
-			// Argo leaves syncWave omitted on generateName hooks when state.go
-			// cannot match the generated name back to the target manifest. Only
-			// trust an explicit wave so an unknown Sync hook wave never
-			// fabricates declared wave 0.
+			hookKeys[key] = true
+			// Argo leaves syncWave omitted on generateName hooks and Argo ≤3.3
+			// hooks. Only trust an explicit wave so an unknown Sync hook wave
+			// never fabricates declared wave 0, while hookKeys still preserves
+			// cluster-scoped hook identity for namespace normalization.
 			if waveExplicit {
 				hookWaveByKey[key] = wave
 			}
@@ -155,11 +157,10 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		// namespace lookup misses.
 		if ref.Namespace != "" {
 			if _, inDecl := declaredByKey[key]; !inDecl {
-				if _, inHook := hookWaveByKey[key]; !inHook {
+				if !hookKeys[key] {
 					clusterKey := healthRefKey(ref.Group, ref.Kind, "", ref.Name)
 					_, declCluster := declaredByKey[clusterKey]
-					_, hookCluster := hookWaveByKey[clusterKey]
-					if declCluster || hookCluster {
+					if declCluster || hookKeys[clusterKey] {
 						ref.Namespace = ""
 						key = clusterKey
 					}
@@ -259,7 +260,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 	destNS, _, _ := unstructured.NestedString(root.Object, "spec", "destination", "namespace")
 	declaredNamespaces := map[string]bool{}
 	for _, decl := range declaredByKey {
-		if decl.ref.Namespace != "" {
+		if !decl.requiresPruning && decl.ref.Namespace != "" {
 			declaredNamespaces[decl.ref.Namespace] = true
 		}
 	}
