@@ -377,6 +377,32 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(container.textContent).toContain('Did not run — waiting on the blocker above.')
     // Hook is absent from live changes/tree so it renders as text, not a dead-end drawer link.
     expect([...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Job/migrate')).toBeUndefined()
+
+    // Even if a stale tree node claims the blocker exists, confirmed absence in changes takes precedence.
+    await cleanup!()
+    cleanup = null
+    const staleTreeContainer = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          summary: { operationPhase: 'Failed' },
+          changes: [
+            makeChange({ ref: hookRef, sync: 'OutOfSync', health: 'Missing', missing: true, hasLive: false }),
+            makeChange({ ref: apiRef, sync: 'OutOfSync' }),
+          ],
+          plan: [
+            { ref: hookRef, phase: 'PreSync', hook: 'PreSync', waveSet: false, order: 1 },
+            { ref: apiRef, phase: 'Sync', waveSet: false, order: 2, blockedBy: [hookRef] },
+          ],
+        })}
+        tree={{
+          root: { id: 'root', tool: 'argocd', role: 'root', ref: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'demo' } },
+          nodes: [{ id: 'hook', tool: 'argocd', role: 'declared', ref: hookRef, health: 'Degraded', missing: false }],
+          edges: [],
+        }}
+        onOpenResource={onOpenResource}
+      />,
+    )
+    expect([...staleTreeContainer.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Job/migrate')).toBeUndefined()
   })
 
   it('explains missing later-wave rows as waiting on the earlier wave and unifies mixed Wave 0 headers', async () => {

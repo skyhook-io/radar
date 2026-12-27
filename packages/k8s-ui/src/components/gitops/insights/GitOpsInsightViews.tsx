@@ -1066,15 +1066,24 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   // hooks never merge into Sync Wave 0 headers and mixed waves report exact
   // blocked counts + per-row badges.
   const waveGroups = groupByWave ? computeWaveGroups(displayChanges, planByRef, declaredChanges) : null
+  const absentBlockerKeys = new Set<string>()
   const liveBlockerKeys = new Set<string>()
   for (const c of applyOrdered) {
-    if (!c.missing && c.hasLive) {
-      liveBlockerKeys.add(gitOpsInsightResourceKey(c.ref))
+    const key = gitOpsInsightResourceKey(c.ref)
+    if (c.missing || !c.hasLive) {
+      absentBlockerKeys.add(key)
+    } else {
+      liveBlockerKeys.add(key)
     }
   }
   for (const n of tree?.nodes ?? []) {
-    if (!n.missing && n.ref.kind && n.ref.name) {
-      liveBlockerKeys.add(gitOpsInsightResourceKey(n.ref))
+    if (!n.ref.kind || !n.ref.name || n.role === 'root' || n.role === 'group') continue
+    const key = gitOpsInsightResourceKey(n.ref)
+    if (n.missing || n.health === 'Missing') {
+      absentBlockerKeys.add(key)
+      liveBlockerKeys.delete(key)
+    } else if (!absentBlockerKeys.has(key) && n.health) {
+      liveBlockerKeys.add(key)
     }
   }
   return (
