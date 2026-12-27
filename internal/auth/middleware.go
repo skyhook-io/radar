@@ -20,8 +20,8 @@ import (
 func cloudMode() bool { return cloud.Mode() }
 
 // Authenticate returns a chi middleware that extracts user identity from
-// proxy headers or session cookies. Returns 401 if unauthenticated.
-// Mode-specific exempt paths are passed through.
+// proxy headers (proxy mode) or session cookies (OIDC mode).
+// Protected requests without identity return 401.
 // Outside Cloud, soft-auth paths attempt auth but don't 401 on failure.
 func Authenticate(cfg Config) func(http.Handler) http.Handler {
 	cfg.Defaults()
@@ -48,16 +48,10 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Determine whether to set Secure flag on cookies per-request.
-			// OIDC is always behind TLS. Proxy mode detects TLS via X-Forwarded-Proto
-			// (set by the upstream reverse proxy) or a direct TLS connection.
-			secure := cfg.Mode == "oidc" || r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-
-			// Cloud proxy identity is authoritative on every tunneled request. A
-			// browser-carried Radar session must never override the Hub-injected
-			// user/groups if an upstream cookie-strip defense regresses.
+			// Only OIDC owns a Radar session. Proxy identity must come from the
+			// current request, even when the browser has a valid older cookie.
 			var session *Session
-			if !cloudProxyMode {
+			if cfg.Mode == "oidc" {
 				session = ParseSessionCookie(r, cfg.Secret)
 			}
 			if session != nil {
@@ -96,7 +90,7 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 						// Pre-upgrade cookie without sid — mint one on first sliding re-issue
 						sid = NewSessionID()
 					}
-					cookies := CreateSessionCookie(session.User, sid, session.IDToken, cfg.Secret, cfg.CookieTTL, secure)
+					cookies := CreateSessionCookie(session.User, sid, session.IDToken, cfg.Secret, cfg.CookieTTL, true)
 					for _, c := range cookies {
 						http.SetCookie(w, c)
 					}
@@ -110,10 +104,8 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 				return
 			}
 
-			// In proxy mode, extract identity from headers. Standalone proxy mode
-			// caches it in a session cookie; Cloud proxy mode stays header-only.
 			if cfg.Mode == "proxy" {
-				username := r.Header.Get(cfg.UserHeader)
+				username := strings.TrimSpace(r.Header.Get(cfg.UserHeader))
 				if username != "" {
 					var groups []string
 					// Proxies send groups as one comma-separated header or as
@@ -147,12 +139,6 @@ func Authenticate(cfg Config) func(http.Handler) http.Handler {
 					groups = cloud.FilterOwnerAccess(groups, cloudProxyMode)
 					user := &User{Username: username, Groups: groups}
 					logAcceptedForwardedIdentity(user)
-					if !cloudProxyMode {
-						cookies := CreateSessionCookie(user, NewSessionID(), "", cfg.Secret, cfg.CookieTTL, secure)
-						for _, c := range cookies {
-							http.SetCookie(w, c)
-						}
-					}
 					ctx := ContextWithUser(r.Context(), user)
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return

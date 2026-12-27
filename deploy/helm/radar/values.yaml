@@ -482,12 +482,12 @@ timeline:
 auth:
   # Authentication mode: "none" (default), "proxy", or "oidc"
   mode: none
-  # HMAC secret for session cookies (auto-generated if empty)
+  # HMAC secret for OIDC session cookies (auto-generated if empty)
   secret: ""
   # Use an existing secret for the auth HMAC key
   existingSecret: ""
   existingSecretKey: "auth-secret"
-  # Session cookie TTL (sliding — extends on activity, idle sessions expire after this duration)
+  # OIDC session cookie TTL (sliding — extends on activity, idle sessions expire after this duration)
   cookieTTL: "4h"
   # How Radar authenticates the Kubernetes calls it makes for a user.
   # "impersonate" (default): the ServiceAccount impersonates the user.
@@ -604,8 +604,8 @@ auth:
     groupsHeader: "X-Forwarded-Groups"
     # URL the logout button redirects to, to tear down the upstream proxy
     # session (e.g. oauth2-proxy's "/oauth2/sign_out"). The proxy must actually
-    # invalidate the session at this URL — Radar only clears its own cookie
-    # (Basic Auth has no logout). Empty = clear Radar's cookie only.
+    # invalidate the session at this URL. With no URL or logoutCookies,
+    # the upstream session stays active.
     logoutURL: ""
     # Names of the auth proxy's session cookies, e.g. "_oauth2_proxy*"
     # (* matches any characters). Logout deletes every matching cookie the
