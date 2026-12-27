@@ -24,11 +24,12 @@ func (step workflowStep) usesGoReleaser() bool {
 }
 
 type workflowJob struct {
-	If          string
-	Outputs     map[string]string
-	Uses        string
-	Permissions any
-	Steps       []workflowStep
+	ContinueOnError any `yaml:"continue-on-error"`
+	If              string
+	Outputs         map[string]string
+	Uses            string
+	Permissions     any
+	Steps           []workflowStep
 }
 
 type workflowFile struct {
@@ -123,6 +124,27 @@ func TestWorkflowHygiene(t *testing.T) {
 		}
 		if !found {
 			t.Error("release.yml: missing GoReleaser step")
+		}
+	})
+	t.Run("Krew isolation", func(t *testing.T) {
+		jobs := workflows["release.yml"].Jobs
+		krew := jobs["krew"]
+		if !readOnlyPermissions(krew.Permissions) || krew.ContinueOnError != true {
+			t.Error("release.yml: keep Krew read-only and best-effort at job level")
+		}
+		if krew.If != "needs.release.outputs.is_prerelease == 'false' && !contains(github.ref_name, '-')" {
+			t.Error("release.yml: run Krew only for explicitly stable tags")
+		}
+		var botJobs []string
+		for id, job := range jobs {
+			for _, step := range job.Steps {
+				if strings.HasPrefix(strings.ToLower(step.Uses), "rajatjindal/krew-release-bot@") {
+					botJobs = append(botJobs, id)
+				}
+			}
+		}
+		if len(botJobs) != 1 || botJobs[0] != "krew" {
+			t.Errorf("release.yml: expected the Krew bot only in its own job, found %v", botJobs)
 		}
 	})
 	t.Run("MCP registry publication", func(t *testing.T) {
