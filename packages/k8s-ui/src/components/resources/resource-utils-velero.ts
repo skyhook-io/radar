@@ -384,11 +384,11 @@ export function getScheduleCron(resource: any): string {
 }
 
 // The schedule cell shows the raw cron with its plain-English reading beneath,
-// matching CronJob. Two departures from that cell, both deliberate:
+// matching CronJob. `readable` is empty when cronToHuman gives the expression
+// back unchanged — it recognises a handful of shapes and returns the input for
+// the rest, so rendering unconditionally would print the same string twice.
 //
-// `readable` is empty when cronToHuman gives the expression back unchanged —
-// it recognises a handful of shapes and returns the input for the rest, so
-// rendering unconditionally prints the same string twice (which CronJob does).
+// One departure from that cell, deliberate:
 //
 // `malformed` is a field-count check, the same thing Velero's own parser
 // complains about first ("expected exactly 5 fields"). It is deliberately not
