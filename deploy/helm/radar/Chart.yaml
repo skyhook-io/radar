@@ -29,6 +29,17 @@ maintainers:
     url: https://radarhq.io
 annotations:
   category: monitoring-logging
+  # What upgrading the chart brings that replacing the image doesn't. Radar Hub
+  # shows owners the lines newer than their chart. Add one only for something
+  # they would notice; `since` is the next patch version after the last release,
+  # which also holds when that release becomes a minor.
+  radarhq.io/chart-changes: |
+    - since: 1.22.0
+      text: Owners can change Argo CD, CloudNativePG and Velero objects by default
+    - since: 1.25.1
+      text: Owners can pause, resume and edit KEDA autoscaling by default
+    - since: 1.25.1
+      text: Argo CD tokens and Kubecost keys set in the Helm values now need a server URL
   artifacthub.io/license: Apache-2.0
   artifacthub.io/links: |
     - name: Website

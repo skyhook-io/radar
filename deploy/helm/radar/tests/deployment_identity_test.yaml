@@ -27,6 +27,11 @@ tests:
           content:
             name: RADAR_HELM_RELEASE
             value: RELEASE-NAME
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_CHART_VERSION
+            value: 0.0.0-dev
   # Self-upgrade permission is decided by the apiserver against the Role that
   # rbac.selfUpgrade creates. A marker env would go stale on exactly the path
   # that matters: Hub's self-upgrade patches only the image, leaving the old

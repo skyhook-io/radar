@@ -77,6 +77,12 @@ type Config struct {
 	// its last stored value then.
 	Release string
 
+	// ChartVersion is the version of the Helm chart Radar was installed with,
+	// from RADAR_CHART_VERSION. Older than Version after a one-click upgrade,
+	// which replaces only the image. Empty for non-Helm installs and for charts
+	// from before the variable existed.
+	ChartVersion string
+
 	// APIServerURL is the externally-reachable URL of this cluster's
 	// kube-apiserver, sent to the hub so it can correlate this cluster
 	// with references from other surfaces (most notably Argo CD's
