@@ -273,9 +273,10 @@ func TestEvaluateArgoSyncWindowsAmbiguousClusterAndInvalidFieldsFailIndeterminat
 		t.Fatalf("unknown timezone must fall back to UTC and enforce active 09:00-13:00 UTC deny, got %+v", got)
 	}
 
-	// Malformed inline TZ=/CRON_TZ= schedule prefixes on a matching window block
-	// all syncs with InvalidWindowError (matching upstream CanSync) without panicking.
-	for _, badSched := range []string{"TZ=UTC", "CRON_TZ=UTC", "TZ=America/New_York 0 9 * * *"} {
+	// Malformed inline TZ=/CRON_TZ= schedule prefixes without a separating space
+	// must block all syncs with InvalidWindowError without panicking, while valid
+	// inline timezone-prefixed schedules parse and evaluate matching Argo CD.
+	for _, badSched := range []string{"TZ=UTC", "CRON_TZ=UTC"} {
 		projBadSched := syncWindowProject("prod", map[string]any{
 			"kind":         "deny",
 			"schedule":     badSched,
@@ -284,7 +285,29 @@ func TestEvaluateArgoSyncWindowsAmbiguousClusterAndInvalidFieldsFailIndeterminat
 		})
 		got = EvaluateArgoSyncWindows(appServerOnly, projBadSched, now)
 		if !got.Evaluated || got.AutoAllowed || got.ManualAllowed || got.InvalidWindowError == "" {
-			t.Fatalf("schedule %q must block syncs with InvalidWindowError without panic, got %+v", badSched, got)
+			t.Fatalf("malformed schedule %q must block syncs with InvalidWindowError without panic, got %+v", badSched, got)
+		}
+	}
+	for _, validInlineTZ := range []string{"TZ=America/New_York 0 9 * * *", "CRON_TZ=America/New_York 0 9 * * *"} {
+		projInlineTZ := syncWindowProject("prod", map[string]any{
+			"kind":         "deny",
+			"schedule":     validInlineTZ,
+			"duration":     "2h",
+			"applications": []any{"web"},
+		})
+		// 14:00 UTC in June is 10:00 EDT (inside 09:00-11:00 EDT); 12:00 UTC is 08:00 EDT (outside).
+		active := EvaluateArgoSyncWindows(appServerOnly, projInlineTZ, time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC))
+		if !active.Evaluated || active.AutoAllowed || active.ManualAllowed || active.InvalidWindowError != "" {
+			t.Fatalf("valid inline TZ schedule %q should be active at 14:00 UTC, got %+v", validInlineTZ, active)
+		}
+		wantEnd := time.Date(2026, 6, 1, 15, 0, 0, 0, time.UTC)
+		if !active.NextChange.Equal(wantEnd) {
+			t.Fatalf("valid inline TZ schedule %q NextChange = %v, want %v", validInlineTZ, active.NextChange, wantEnd)
+		}
+		before := EvaluateArgoSyncWindows(appServerOnly, projInlineTZ, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+		wantStart := time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC)
+		if !before.Evaluated || !before.AutoAllowed || !before.NextChange.Equal(wantStart) {
+			t.Fatalf("valid inline TZ schedule %q before window = %+v, want NextChange=%v", validInlineTZ, before, wantStart)
 		}
 	}
 
@@ -447,6 +470,91 @@ func TestEvaluateArgoSyncWindowsIndeterminateAllowVsActiveFullDeny(t *testing.T)
 	wantRecheck := time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC)
 	if !got.NextChange.IsZero() || !got.RecheckAt.Equal(wantRecheck) {
 		t.Fatalf("active full deny with indeterminate sibling must set RecheckAt=%v and zero NextChange, got %+v", wantRecheck, got)
+	}
+
+	// Active known full deny ending at 12:00 + known inactive allow opening at
+	// 17:00 + indeterminate sibling allow: certainty disappears as soon as the
+	// full deny ends at 12:00 (not 17:00), so RecheckAt must be 12:00.
+	projFullDenyPlusInactiveAllow := syncWindowProject("prod",
+		map[string]any{
+			"kind":         "deny",
+			"schedule":     "0 10 * * *",
+			"duration":     "2h", // ends 12:00
+			"applications": []any{"web"},
+			"manualSync":   false,
+		},
+		map[string]any{
+			"kind":         "allow",
+			"schedule":     "0 17 * * *",
+			"duration":     "1h",
+			"applications": []any{"web"},
+		},
+		map[string]any{
+			"kind":     "allow",
+			"schedule": "0 11 * * *",
+			"duration": "3h",
+			"clusters": []any{"prod-eks"},
+		},
+	)
+	gotAt1130 := EvaluateArgoSyncWindows(app, projFullDenyPlusInactiveAllow, time.Date(2026, 6, 1, 11, 30, 0, 0, time.UTC))
+	wantDenyEnd := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	if !gotAt1130.Evaluated || !gotAt1130.Indeterminate || gotAt1130.AutoAllowed || gotAt1130.ManualAllowed {
+		t.Fatalf("expected active full deny with indeterminate sibling, got %+v", gotAt1130)
+	}
+	if !gotAt1130.NextChange.IsZero() || !gotAt1130.RecheckAt.Equal(wantDenyEnd) {
+		t.Fatalf("RecheckAt must be full-deny end %v (not later allow 17:00), got %+v", wantDenyEnd, gotAt1130)
+	}
+}
+
+func TestArgoGlobalProjectsParsingAndInheritance(t *testing.T) {
+	now := time.Date(2026, 6, 1, 11, 30, 0, 0, time.UTC)
+	app := syncWindowApp("web", "team-a", "argocd", "https://kubernetes.default.svc", "", "prod")
+	child := syncWindowProject("team-a")
+	child.SetLabels(map[string]string{"env": "prod"})
+	globalDeny := syncWindowProject("global-freeze", map[string]any{
+		"kind":         "deny",
+		"schedule":     "0 9 * * 1-5",
+		"duration":     "8h",
+		"applications": []any{"*"},
+		"manualSync":   false,
+		"description":  "Global freeze",
+	})
+
+	rules, err := ParseArgoGlobalProjects(map[string]string{
+		"globalProjects": "- projectName: global-freeze\n  labelSelector:\n    matchLabels:\n      env: prod\n- projectName: team-a\n  labelSelector:\n    matchLabels:\n      env: prod\n",
+	})
+	if err != nil {
+		t.Fatalf("ParseArgoGlobalProjects failed: %v", err)
+	}
+	names, err := MatchingArgoGlobalProjectNames(child, rules)
+	if err != nil {
+		t.Fatalf("MatchingArgoGlobalProjectNames failed: %v", err)
+	}
+	if len(names) != 1 || names[0] != "global-freeze" {
+		t.Fatalf("matched global projects = %v, want [global-freeze] (self skipped)", names)
+	}
+
+	got := EvaluateArgoSyncWindowsWithInherited(app, child, []*unstructured.Unstructured{globalDeny}, false, now)
+	if !got.Evaluated || got.AutoAllowed || got.ManualAllowed || got.Project != "team-a" {
+		t.Fatalf("inherited global full deny should block child project: %+v", got)
+	}
+
+	// Unknown global inheritance with no local full deny must fail indeterminate
+	// rather than asserting syncs are allowed.
+	unknown := EvaluateArgoSyncWindowsWithInherited(app, child, nil, true, now)
+	if unknown.Evaluated || !unknown.Indeterminate {
+		t.Fatalf("unknown global inheritance without local full deny must be indeterminate: %+v", unknown)
+	}
+
+	// Unknown global inheritance with an active local full deny still settles
+	// the current full deny and sets RecheckAt to when the local deny ends.
+	childWithDeny := syncWindowProject("team-a", map[string]any{
+		"kind": "deny", "schedule": "0 10 * * *", "duration": "2h", "applications": []any{"web"}, "manualSync": false,
+	})
+	settled := EvaluateArgoSyncWindowsWithInherited(app, childWithDeny, nil, true, now)
+	wantEnd := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	if !settled.Evaluated || !settled.Indeterminate || settled.AutoAllowed || settled.ManualAllowed || !settled.NextChange.IsZero() || !settled.RecheckAt.Equal(wantEnd) {
+		t.Fatalf("local active full deny with unknown global inheritance = %+v, want RecheckAt=%v", settled, wantEnd)
 	}
 }
 

@@ -326,4 +326,20 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(container.textContent).toContain('Auto-sync is paused by an AppProject sync window (manual sync is allowed).')
     expect(container.textContent).not.toContain('Auto-sync should reconcile this within a few minutes')
   })
+
+  it('explains full sync-window pause on OutOfSync rows for manual-only apps', async () => {
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          summary: {
+            autoSyncMode: 'Manual',
+            syncWindow: { project: 'prod', autoBlocked: true, manualBlocked: true },
+          },
+          changes: [makeChange({ sync: 'OutOfSync' })],
+        })}
+      />,
+    )
+    expect(container.textContent).toContain('Syncs are paused by an AppProject sync window.')
+    expect(container.textContent).not.toContain('Review the desired changes and sync policy before deciding whether to sync.')
+  })
 })

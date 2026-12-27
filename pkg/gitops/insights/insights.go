@@ -455,6 +455,17 @@ type AppProjectResolver interface {
 	GetAppProject(namespace, name string) *unstructured.Unstructured
 }
 
+// ArgoGlobalProjectsResolver is an optional Resolver extension for reading
+// argocd-cm's `globalProjects` YAML configuration in the controller namespace
+// so inherited global AppProject sync windows are evaluated alongside the
+// Application's own AppProject. Implementations must enforce caller-scoped
+// namespace access and `get configmaps` RBAC. Returning known=false marks
+// global inheritance unknown so evaluation fails conservatively to
+// indeterminate unless a known active full deny already settles the verdict.
+type ArgoGlobalProjectsResolver interface {
+	GetArgoGlobalProjects(controllerNamespace string) (raw string, known bool)
+}
+
 // ResourceProblem is a flat, vocabulary-neutral projection of one issue the
 // cluster-wide issues engine classified for a managed resource. The insights
 // package stays free of the issuesapi wire model — the host (which owns the
@@ -1188,7 +1199,31 @@ func resolveArgoSyncWindowStatus(root *unstructured.Unstructured, resolver Resol
 	if proj == nil {
 		return gitops.SyncWindowStatus{}
 	}
-	return gitops.EvaluateArgoSyncWindows(root, proj, now)
+	var inherited []*unstructured.Unstructured
+	hasUnknownInherited := false
+	if gr, ok := resolver.(ArgoGlobalProjectsResolver); ok {
+		raw, known := gr.GetArgoGlobalProjects(projNS)
+		if !known {
+			hasUnknownInherited = true
+		} else if strings.TrimSpace(raw) != "" {
+			rules, err := gitops.ParseArgoGlobalProjects(map[string]string{"globalProjects": raw})
+			if err != nil {
+				hasUnknownInherited = true
+			} else if names, err := gitops.MatchingArgoGlobalProjectNames(proj, rules); err != nil {
+				hasUnknownInherited = true
+			} else {
+				for _, gName := range names {
+					gp := pr.GetAppProject(projNS, gName)
+					if gp == nil {
+						hasUnknownInherited = true
+						continue
+					}
+					inherited = append(inherited, gp)
+				}
+			}
+		}
+	}
+	return gitops.EvaluateArgoSyncWindowsWithInherited(root, proj, inherited, hasUnknownInherited, now)
 }
 
 // argoProactiveSyncWindowIssue emits an advisory issue when the Application's
@@ -1258,7 +1293,7 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 				msg = fmt.Sprintf("Syncs are blocked by AppProject %q sync window (window changes at %s).", sw.Project, nextTimestamp)
 			}
 		}
-		action := fmt.Sprintf("Wait for the window to allow syncing, or adjust spec.syncWindows on AppProject %s. A sync requested through Radar will queue until Argo CD allows it.", sw.Project)
+		action := fmt.Sprintf("Wait for the window to allow syncing, or adjust spec.syncWindows on AppProject %s. While Argo CD enforces the window, a sync requested through Radar is held as Running until the window opens.", sw.Project)
 		if syncHazard != "" {
 			action = syncHazard
 		}

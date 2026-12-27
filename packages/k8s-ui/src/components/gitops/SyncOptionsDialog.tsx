@@ -71,8 +71,9 @@ export interface SyncOptionsDialogProps {
   syncError?: string | null
   syncRawError?: string
   // Active AppProject sync-window summary from insights. When manualBlocked is
-  // true (and dryRun is off), warns that Radar queues the operation onto the
-  // Application CR until the window opens and relabels the CTA to "Queue sync".
+  // true, warns that Radar submits the operation immediately (so Argo CD may
+  // hold it — including dry-runs — as Running while the window holds, or start
+  // immediately if the window changes) and relabels the CTA to "Submit ...".
   syncWindow?: GitOpsSyncWindowSummary | null
   onCancel: () => void
   onConfirm: (opts: ArgoSyncOpts) => void
@@ -169,11 +170,12 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
   const disruptive = !dryRun || richResourceValidation
     ? [replace && 'replace', force && 'force'].filter((mode): mode is string => !!mode)
     : []
-  const willQueueForSyncWindow = !!syncWindow?.manualBlocked && (!dryRun || richResourceValidation)
-  const syncWindowChange = willQueueForSyncWindow ? formatSyncWindowNextChange(syncWindow?.nextChange) : null
-  const syncLabel = willQueueForSyncWindow
-    ? (resource ? 'Queue resource sync' : 'Queue sync')
-    : (resource ? 'Sync resource' : 'Sync now')
+  const manualSyncWindowBlocked = !!syncWindow?.manualBlocked
+  const isApplicationDryRun = dryRun && !richResourceValidation
+  const syncWindowChange = manualSyncWindowBlocked ? formatSyncWindowNextChange(syncWindow?.nextChange) : null
+  const syncLabel = manualSyncWindowBlocked
+    ? (isApplicationDryRun ? 'Submit dry-run' : resource ? 'Submit resource sync' : 'Submit sync')
+    : (isApplicationDryRun ? 'Run dry-run' : resource ? 'Sync resource' : 'Sync now')
   const showSyncError = !!syncError && !pending
   const showValidationError = richResourceValidation && !!validationError && !validationPending
 
@@ -276,22 +278,23 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
             </div>
           )}
         </fieldset>
-        {willQueueForSyncWindow && (
-          <div className="rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2.5">
-            <div className="flex items-start gap-2">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-theme-text-primary">
-                  Sync window is currently blocking manual syncs
-                </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-theme-text-secondary">
-                  AppProject <span className="font-medium text-theme-text-primary">{syncWindow?.project || 'default'}</span> currently blocks manual syncs
-                  {syncWindowChange ? ` — next change ${syncWindowChange.short}` : ''}.{' '}
-                  Radar writes the operation directly onto the Application, so Argo CD will queue it as Running until the window opens. Termination also waits for a window.
-                </p>
-              </div>
-            </div>
-          </div>
+        {manualSyncWindowBlocked && (
+          <AlertBanner
+            variant="warning"
+            className="mb-0"
+            title="Sync window appears to be blocking manual syncs"
+            message={
+              <>
+                AppProject <span className="font-medium text-theme-text-primary">{syncWindow?.project || 'default'}</span> currently blocks manual syncs
+                {syncWindowChange ? ` (next change ${syncWindowChange.short})` : ''}.{' '}
+                {isApplicationDryRun
+                  ? 'A dry-run still writes an operation onto the Application (without applying changes): while Argo CD enforces the window, it holds the operation as Running and blocks other syncs until the window opens (termination also waits for a window). If the window ends or changes first, the dry-run runs immediately.'
+                  : richResourceValidation
+                    ? 'Radar submits the operation immediately onto the Application: while Argo CD enforces the window, it holds both syncs and Dry-run validations as Running until the window opens (termination also waits for a window, and Dry-run may time out while leaving the operation pending). If the window ends or changes before Argo CD processes it, execution can start immediately.'
+                    : 'Radar submits the operation immediately onto the Application: while Argo CD enforces the window, it holds the operation as Running until the window opens (termination also waits for a window). If the window ends or changes before Argo CD processes it, the sync can start immediately.'}
+              </>
+            }
+          />
         )}
         {disruptive.length > 0 && (
           <p className={`flex items-start gap-1.5 text-xs ${SEVERITY_TEXT.warning}`}>
@@ -345,7 +348,7 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
               </button>
             </Tooltip>
           )}
-          <PrimaryButton onClick={submit} disabled={optionsDisabled} icon={pending ? Loader2 : RefreshCw} loading={pending} label={dryRun && !richResourceValidation ? 'Run dry-run' : disruptive.length > 0 ? `${syncLabel === 'Sync now' ? 'Sync' : syncLabel} with ${disruptive.join(' and ')}` : syncLabel} warning={disruptive.length > 0 || willQueueForSyncWindow} />
+          <PrimaryButton onClick={submit} disabled={optionsDisabled} icon={pending ? Loader2 : RefreshCw} loading={pending} label={isApplicationDryRun ? syncLabel : disruptive.length > 0 ? `${syncLabel === 'Sync now' ? 'Sync' : syncLabel} with ${disruptive.join(' and ')}` : syncLabel} warning={disruptive.length > 0 || manualSyncWindowBlocked} />
         </div>
       </div>
     </DialogPortal>

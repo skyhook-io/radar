@@ -10,7 +10,10 @@ import (
 
 	"github.com/gobwas/glob"
 	"github.com/robfig/cron/v3"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"sigs.k8s.io/yaml"
 )
 
 var argoSyncWindowCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
@@ -18,12 +21,12 @@ var argoSyncWindowCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom
 const syncWindowCacheLimit = 1024
 
 var (
-	syncWindowLocCache    sync.Map
-	syncWindowLocCount    atomic.Int64
-	syncWindowSchedCache  sync.Map
-	syncWindowSchedCount  atomic.Int64
-	syncWindowGlobCache   sync.Map
-	syncWindowGlobCount   atomic.Int64
+	syncWindowLocCache   sync.Map
+	syncWindowLocCount   atomic.Int64
+	syncWindowSchedCache sync.Map
+	syncWindowSchedCount atomic.Int64
+	syncWindowGlobCache  sync.Map
+	syncWindowGlobCount  atomic.Int64
 )
 
 type cachedGlob struct {
@@ -67,12 +70,12 @@ func cachedSyncWindowSchedule(spec string) (cron.Schedule, error) {
 		c := v.(cachedSchedule)
 		return c.s, c.err
 	}
-	// robfig/cron/v3 v3.0.1 panics with slice bounds [-1] on "TZ=..." /
-	// "CRON_TZ=..." without a following space, and Argo CD uses spec.timeZone
-	// rather than inline cron TZ prefixes. Reject them cleanly.
-	upper := strings.ToUpper(spec)
-	if strings.HasPrefix(upper, "TZ=") || strings.HasPrefix(upper, "CRON_TZ=") {
-		err := fmt.Errorf("unsupported inline timezone prefix in schedule %q", spec)
+	// robfig/cron/v3 v3.0.1 panics with slice bounds [-1] on "TZ=..." or
+	// "CRON_TZ=..." without a separating space. Guard that malformed prefix
+	// while still parsing valid inline timezone-prefixed schedules matching
+	// upstream Argo CD's syncWindowScheduleParser.
+	if (strings.HasPrefix(spec, "TZ=") || strings.HasPrefix(spec, "CRON_TZ=")) && !strings.Contains(spec, " ") {
+		err := fmt.Errorf("malformed inline timezone prefix in schedule %q", spec)
 		boundedCacheStore(&syncWindowSchedCache, &syncWindowSchedCount, spec, cachedSchedule{err: err})
 		return nil, err
 	}
@@ -186,6 +189,57 @@ const (
 	windowMatchIndeterminate
 )
 
+// ArgoGlobalProjectRule mirrors one entry in argocd-cm's `globalProjects` YAML
+// list, binding a global AppProject's settings (including spec.syncWindows) to
+// every AppProject whose metadata.labels match LabelSelector.
+type ArgoGlobalProjectRule struct {
+	LabelSelector *metav1.LabelSelector `json:"labelSelector,omitempty"`
+	ProjectName   string                `json:"projectName,omitempty"`
+}
+
+// ParseArgoGlobalProjects parses argocd-cm's `globalProjects` YAML field.
+// Returns (nil, nil) when the field is absent or blank.
+func ParseArgoGlobalProjects(argocdCMData map[string]string) ([]ArgoGlobalProjectRule, error) {
+	if len(argocdCMData) == 0 {
+		return nil, nil
+	}
+	raw := strings.TrimSpace(argocdCMData["globalProjects"])
+	if raw == "" {
+		return nil, nil
+	}
+	var rules []ArgoGlobalProjectRule
+	if err := yaml.Unmarshal([]byte(raw), &rules); err != nil {
+		return nil, fmt.Errorf("parse argocd-cm globalProjects: %w", err)
+	}
+	return rules, nil
+}
+
+// MatchingArgoGlobalProjectNames returns the deduplicated global AppProject
+// names from rules whose labelSelector matches project's metadata.labels
+// (excluding self-inheritance). Returns an error if any selector is invalid.
+func MatchingArgoGlobalProjectNames(project *unstructured.Unstructured, rules []ArgoGlobalProjectRule) ([]string, error) {
+	if project == nil || len(rules) == 0 {
+		return nil, nil
+	}
+	projLabels := labels.Set(project.GetLabels())
+	projName := project.GetName()
+	var matched []string
+	for _, rule := range rules {
+		target := strings.TrimSpace(rule.ProjectName)
+		if target == "" || target == projName || rule.LabelSelector == nil {
+			continue
+		}
+		sel, err := metav1.LabelSelectorAsSelector(rule.LabelSelector)
+		if err != nil {
+			return nil, fmt.Errorf("invalid globalProjects selector for %q: %w", target, err)
+		}
+		if sel.Matches(projLabels) {
+			matched = append(matched, target)
+		}
+	}
+	return dedupeStrings(matched), nil
+}
+
 // EvaluateArgoSyncWindows evaluates project.spec.syncWindows against app at
 // now using Argo CD's selector (gobwas/glob, positive-only, optional
 // andOperator), 5-field cron schedule, Go duration, and allow/deny/manualSync
@@ -200,13 +254,39 @@ const (
 // cluster selectors fail conservatively to Indeterminate unless an active full
 // deny already settles the current verdict.
 func EvaluateArgoSyncWindows(app, project *unstructured.Unstructured, now time.Time) SyncWindowStatus {
+	return EvaluateArgoSyncWindowsWithInherited(app, project, nil, false, now)
+}
+
+// EvaluateArgoSyncWindowsWithInherited evaluates project.spec.syncWindows
+// combined with any inherited global AppProjects' spec.syncWindows (as Argo CD
+// merges globalProjects from argocd-cm). When hasUnknownInherited is true
+// (e.g. argocd-cm or a matching global AppProject could not be read or parsed),
+// any known active full deny still settles the current verdict with RecheckAt
+// set to when that full deny ceases to hold; all other verdicts fail
+// conservatively to Indeterminate rather than ignoring unknown inherited rules.
+func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructured, inherited []*unstructured.Unstructured, hasUnknownInherited bool, now time.Time) SyncWindowStatus {
 	if app == nil || project == nil {
 		return SyncWindowStatus{}
 	}
 	projectName := project.GetName()
-	rawField, _, _ := unstructured.NestedFieldNoCopy(project.Object, "spec", "syncWindows")
-	rawWindows, _ := rawField.([]any)
+	var rawWindows []any
+	appendProjectWindows := func(p *unstructured.Unstructured) {
+		if p == nil {
+			return
+		}
+		rawField, _, _ := unstructured.NestedFieldNoCopy(p.Object, "spec", "syncWindows")
+		if items, ok := rawField.([]any); ok && len(items) > 0 {
+			rawWindows = append(rawWindows, items...)
+		}
+	}
+	appendProjectWindows(project)
+	for _, gp := range inherited {
+		appendProjectWindows(gp)
+	}
 	if len(rawWindows) == 0 {
+		if hasUnknownInherited {
+			return SyncWindowStatus{Indeterminate: true, Project: projectName}
+		}
 		return SyncWindowStatus{
 			Evaluated:     true,
 			Project:       projectName,
@@ -221,7 +301,7 @@ func EvaluateArgoSyncWindows(app, project *unstructured.Unstructured, now time.T
 	destNamespace, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "namespace")
 
 	var matched []parsedSyncWindow
-	hasIndeterminate := false
+	hasIndeterminate := hasUnknownInherited
 	var invalidErr error
 
 	for _, item := range rawWindows {
@@ -283,16 +363,13 @@ func EvaluateArgoSyncWindows(app, project *unstructured.Unstructured, now time.T
 	// An indeterminate window could alter any verdict except a definitive full
 	// deny from a known active deny window (an active deny beats any allow
 	// window, whereas an inactive allow could be overridden by an indeterminate
-	// active allow window). Compute a recheck time from the known windows so
-	// the UI refreshes when the known freeze ends without claiming a verified
-	// reopening time.
+	// active allow window). Recheck at the earliest boundary where the known
+	// active full deny ceases to hold — not a later inactive-allow transition,
+	// since an indeterminate sibling can alter the verdict as soon as the full
+	// deny ends.
 	if hasIndeterminate {
 		if activeFullDeny {
-			transition := findNextWindowTransition(matched, nowUTC, autoAllowed, manualAllowed)
-			recheckAt := transition.at
-			if recheckAt.IsZero() {
-				recheckAt = transition.recheckAt
-			}
+			recheckAt := findActiveFullDenyEnd(matched, nowUTC)
 			return SyncWindowStatus{
 				Evaluated:          true,
 				Indeterminate:      true,
@@ -685,6 +762,26 @@ func findNextWindowTransition(windows []parsedSyncWindow, nowUTC time.Time, auto
 		return first
 	}
 	return windowTransition{recheckAt: cursor}
+}
+
+// findActiveFullDenyEnd returns the earliest boundary after nowUTC at which no
+// known full-deny (kind=deny, manualSync=false) window remains active, bounded
+// by maxWindowTransitionSteps. Used when an active full deny coexists with an
+// indeterminate sibling or unknown inherited global project.
+func findActiveFullDenyEnd(windows []parsedSyncWindow, nowUTC time.Time) time.Time {
+	cursor := nowUTC
+	for range maxWindowTransitionSteps {
+		candidate := earliestBoundaryAfter(windows, cursor)
+		if candidate.IsZero() || !candidate.After(cursor) {
+			return time.Time{}
+		}
+		_, _, stillFullDeny := evaluateWindowVerdictAt(windows, candidate)
+		if !stillFullDeny {
+			return candidate
+		}
+		cursor = candidate
+	}
+	return cursor
 }
 
 func earliestBoundaryAfter(windows []parsedSyncWindow, cursor time.Time) time.Time {

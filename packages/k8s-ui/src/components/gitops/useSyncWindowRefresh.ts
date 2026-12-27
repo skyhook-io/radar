@@ -152,7 +152,7 @@ export function useSyncWindowRefresh({ appKey, syncWindow, refetch }: UseSyncWin
         fastRetries = 1
         timerId = window.setTimeout(triggerRefetch, FAST_RETRY_MS)
       }
-    } else {
+    } else if (isVisible()) {
       schedule()
     }
 
@@ -202,7 +202,8 @@ export function formatSyncWindowNextChange(iso?: string, nowMs = Date.now()): Fo
   if (diffMs <= 60_000) {
     relative = 'shortly'
   } else if (diffMs < 60 * 60 * 1000) {
-    relative = `in ${Math.ceil(diffMs / 60_000)}m`
+    const mins = Math.ceil(diffMs / 60_000)
+    relative = mins >= 60 ? 'in 1h' : `in ${mins}m`
   } else if (diffMs < 24 * 60 * 60 * 1000) {
     let hours = Math.floor(diffMs / (60 * 60 * 1000))
     let mins = Math.round((diffMs % (60 * 60 * 1000)) / 60_000)

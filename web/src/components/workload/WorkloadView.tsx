@@ -110,6 +110,7 @@ import {
   useFluxResume,
   useArgoSync,
   useGitOpsActionCapabilities,
+  useGitOpsInsights,
   useArgoRefresh,
   useArgoSuspend,
   useArgoResume,
@@ -409,6 +410,7 @@ function useActionsBarProps(
   job?: JobSuspendTarget,
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
+  const [argoSyncDialogOpen, setArgoSyncDialogOpen] = useState(false)
   const { showCopied } = useToast()
   const { features, impersonation, nodeDebug } = useCapabilitiesContext()
   const openTerminal = useOpenTerminal()
@@ -491,6 +493,13 @@ function useActionsBarProps(
   const fluxResumeMutation = useFluxResume()
 
   const { disabledReasons: gitOpsActionDisabledReasons } = useGitOpsActionCapabilities(kind, group, namespace, name)
+  const isArgoApplication = kind === 'applications' && group === 'argoproj.io'
+  const argoSyncInsightsQ = useGitOpsInsights(
+    isArgoApplication && argoSyncDialogOpen ? 'applications' : '',
+    namespace,
+    isArgoApplication && argoSyncDialogOpen ? name : '',
+    'argoproj.io',
+  )
   const argoSyncMutation = useArgoSync()
   const argoRefreshMutation = useArgoRefresh()
   const argoSuspendMutation = useArgoSuspend()
@@ -651,7 +660,11 @@ function useActionsBarProps(
     onArgoSync: (params: Parameters<typeof argoSyncMutation.mutateAsync>[0]) =>
       argoSyncMutation.mutateAsync(params),
     isArgoSyncing: argoSyncMutation.isPending,
-    argoSyncDialog: { pinsComparedRevision: argoInheritanceSupport === 'supported' },
+    argoSyncDialog: {
+      pinsComparedRevision: argoInheritanceSupport === 'supported',
+      syncWindow: argoSyncInsightsQ.data?.summary?.syncWindow,
+      onOpenChange: setArgoSyncDialogOpen,
+    },
     onArgoRefresh: (params: Parameters<typeof argoRefreshMutation.mutate>[0]) =>
       argoRefreshMutation.mutate(params),
     isArgoRefreshing: argoRefreshMutation.isPending,

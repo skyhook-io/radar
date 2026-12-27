@@ -618,4 +618,24 @@ func TestInsightsResolverGetAppProjectRespectsRBAC(t *testing.T) {
 	if got := allowedResolver.GetAppProject("argocd", "prod"); got == nil || got.GetName() != "prod" {
 		t.Fatalf("expected AppProject prod when canReadAppProject allows, got %+v", got)
 	}
+
+	deniedCM := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canReadConfigMap:  func(string) bool { return false },
+	}
+	if _, known := deniedCM.GetArgoGlobalProjects("argocd"); known || !deniedCM.argoGlobalProjectsDenied {
+		t.Fatalf("expected known=false and argoGlobalProjectsDenied=true when canReadConfigMap denies, got known=%v denied=%v", known, deniedCM.argoGlobalProjectsDenied)
+	}
+
+	nsDeniedCM := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"team-a"},
+		canReadConfigMap:  func(string) bool { return true },
+	}
+	if _, known := nsDeniedCM.GetArgoGlobalProjects("argocd"); known || !nsDeniedCM.argoGlobalProjectsDenied {
+		t.Fatalf("expected known=false and argoGlobalProjectsDenied=true when namespace is disallowed, got known=%v denied=%v", known, nsDeniedCM.argoGlobalProjectsDenied)
+	}
 }

@@ -190,4 +190,10 @@ describe('formatSyncWindowNextChange', () => {
     expect(formatSyncWindowNextChange(undefined)).toBeNull()
     expect(formatSyncWindowNextChange('not-a-date')).toBeNull()
   })
+
+  it('normalizes 59m30s to in 1h rather than in 60m', () => {
+    const now = Date.parse('2026-06-01T15:00:00Z')
+    const out = formatSyncWindowNextChange('2026-06-01T15:59:30Z', now)
+    expect(out?.short).toMatch(/^in 1h \(.+\)$/)
+  })
 })

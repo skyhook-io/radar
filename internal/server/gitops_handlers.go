@@ -205,6 +205,12 @@ func (s *Server) resolveGitOpsTree(r *http.Request, req *gitopsRequest, set conn
 		}
 		return s.canRead(r, "argoproj.io", "appprojects", ns, "get")
 	}
+	resolver.canReadConfigMap = func(ns string) bool {
+		if auth.UserFromContext(r.Context()) == nil {
+			return true
+		}
+		return s.canRead(r, "", "configmaps", ns, "get")
+	}
 	memoKey := fmt.Sprintf("%d/%s", req.Cache.Generation(), gitopsIssuesMemoKey(auth.UserFromContext(r.Context()), req.AllowedNamespaces))
 	resolver.composed = func() ([]issues.Issue, []issues.Issue) {
 		return s.gitopsIssuesMemo.load(memoKey, resolver.composeIssues)
@@ -481,6 +487,8 @@ func (s *Server) handleGitOpsInsights(w http.ResponseWriter, r *http.Request) {
 	insight.Warnings = appendWarnings(insight.Warnings, tree.Warnings...)
 	if resolver.appProjectDenied {
 		insight.Warnings = appendWarnings(insight.Warnings, "AppProject sync windows are hidden by RBAC.")
+	} else if resolver.argoGlobalProjectsDenied {
+		insight.Warnings = appendWarnings(insight.Warnings, "Argo CD global project sync windows could not be verified due to RBAC.")
 	}
 	insight = s.filterGitOpsInsightForUser(r, req, insight, tree)
 	if insight.Summary.Tool == "argocd" {
@@ -999,15 +1007,17 @@ func namespaceAllowedForGitOps(allowed []string, namespace string) bool {
 // pkg/gitops/insights API. Per-request: ctx + namespace allowlist captured
 // once at construction; lookups are namespace-filtered to enforce RBAC.
 type insightsResolver struct {
-	ctx                  context.Context
-	cache                *k8s.ResourceCache
-	allowedNamespaces    []string
-	canAccess            func(group, kind, namespace, name string) bool
-	canReadClusterScoped func(kind, group string) bool
-	canReadSubject       func(issues.Ref) bool
-	canReadEvidence      func(issues.EvidenceRead) bool
-	canReadAppProject    func(namespace string) bool
-	appProjectDenied     bool
+	ctx                      context.Context
+	cache                    *k8s.ResourceCache
+	allowedNamespaces        []string
+	canAccess                func(group, kind, namespace, name string) bool
+	canReadClusterScoped     func(kind, group string) bool
+	canReadSubject           func(issues.Ref) bool
+	canReadEvidence          func(issues.EvidenceRead) bool
+	canReadAppProject        func(namespace string) bool
+	canReadConfigMap         func(namespace string) bool
+	appProjectDenied         bool
+	argoGlobalProjectsDenied bool
 
 	// The cluster-wide issue set is composed at most once per insights request
 	// (lazily, only if a degraded managed resource asks for it) and reused
@@ -1338,6 +1348,45 @@ func (r *insightsResolver) GetAppProject(namespace, name string) *unstructured.U
 		return nil
 	}
 	return obj
+}
+
+// GetArgoGlobalProjects implements gitopsinsights.ArgoGlobalProjectsResolver.
+// It enforces namespace allowlist and explicit `get configmaps` RBAC before
+// reading argocd-cm from the cache. When denied or unavailable, returns
+// known=false so sync-window evaluation fails safely to indeterminate rather
+// than ignoring inherited global project windows.
+func (r *insightsResolver) GetArgoGlobalProjects(controllerNamespace string) (string, bool) {
+	if r == nil || r.cache == nil || controllerNamespace == "" {
+		return "", false
+	}
+	if !r.namespaceAllowed(controllerNamespace) {
+		r.argoGlobalProjectsDenied = true
+		return "", false
+	}
+	if r.canReadConfigMap != nil {
+		if !r.canReadConfigMap(controllerNamespace) {
+			r.argoGlobalProjectsDenied = true
+			return "", false
+		}
+	} else if r.canAccess != nil && !r.canAccess("", "ConfigMap", controllerNamespace, "argocd-cm") {
+		r.argoGlobalProjectsDenied = true
+		return "", false
+	}
+	if r.cache.ConfigMaps() == nil {
+		return "", false
+	}
+	cm, err := r.cache.ConfigMaps().ConfigMaps(controllerNamespace).Get("argocd-cm")
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", true
+		}
+		log.Printf("[gitops] insights GetArgoGlobalProjects %s/argocd-cm failed: %v", sanitizeForLog(controllerNamespace), err)
+		return "", false
+	}
+	if cm == nil {
+		return "", true
+	}
+	return cm.Data["globalProjects"], true
 }
 
 // composeIssues runs the cluster-wide issues engine for this request's

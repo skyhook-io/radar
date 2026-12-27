@@ -727,7 +727,8 @@ function AppMetadata({ detail, revision, syncWindow }: { detail?: GitOpsDetailMe
     : sourcePath
   const sources = detail?.sources ?? []
   const hasDetails = detail?.repository || sourcePath || detail?.project || sources.length > 0
-  const activeSyncWindow = syncWindow && (syncWindow.autoBlocked || syncWindow.manualBlocked) ? syncWindow : undefined
+  const isManualApp = detail?.autoSyncMode === 'Manual'
+  const activeSyncWindow = syncWindow && (syncWindow.manualBlocked || (syncWindow.autoBlocked && !isManualApp)) ? syncWindow : undefined
   const formattedWindowChange = activeSyncWindow ? formatSyncWindowNextChange(activeSyncWindow.nextChange) : null
   const syncWindowValue = activeSyncWindow
     ? [

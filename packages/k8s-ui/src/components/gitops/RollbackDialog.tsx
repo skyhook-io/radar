@@ -4,6 +4,8 @@ import { History, Loader2 } from 'lucide-react'
 import { DialogPortal } from '../ui/DialogPortal'
 import { AlertBanner } from '../ui/drawer-components'
 import { Tooltip } from '../ui/Tooltip'
+import type { GitOpsSyncWindowSummary } from '../../types/gitops-insights'
+import { formatSyncWindowNextChange } from './useSyncWindowRefresh'
 
 // =============================================================================
 // RollbackDialog — Argo CD Application rollback confirmation. Shared
@@ -31,14 +33,17 @@ export interface RollbackDialogProps {
   multiSourceWarning?: boolean
   pending?: boolean
   blockedReason?: string
+  syncWindow?: GitOpsSyncWindowSummary | null
   onCancel: () => void
   onConfirm: (opts: { prune: boolean; dryRun: boolean }) => void
 }
 
-export function RollbackDialog({ open, appLabel, revision, historyId, source, multiSourceWarning, disabledReason, pending, blockedReason, onCancel, onConfirm }: RollbackDialogProps) {
+export function RollbackDialog({ open, appLabel, revision, historyId, source, multiSourceWarning, disabledReason, pending, blockedReason, syncWindow, onCancel, onConfirm }: RollbackDialogProps) {
   const titleId = useId()
   const [prune, setPrune] = useState(false)
   const [dryRun, setDryRun] = useState(false)
+  const manualSyncWindowBlocked = !!syncWindow?.manualBlocked
+  const syncWindowChange = manualSyncWindowBlocked ? formatSyncWindowNextChange(syncWindow?.nextChange) : null
 
   useEffect(() => {
     if (open) {
@@ -65,6 +70,20 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           </p>
         )}
         {blockedReason && <p className="text-xs text-theme-text-secondary">{blockedReason}</p>}
+        {manualSyncWindowBlocked && (
+          <AlertBanner
+            variant="warning"
+            className="mb-0"
+            title="Sync window appears to be blocking manual syncs"
+            message={
+              <>
+                AppProject <span className="font-medium text-theme-text-primary">{syncWindow?.project || 'default'}</span> currently blocks manual syncs
+                {syncWindowChange ? ` (next change ${syncWindowChange.short})` : ''}.{' '}
+                Radar submits the rollback operation immediately onto the Application: while Argo CD enforces the window, it holds {dryRun ? 'the dry-run' : 'it'} as Running until the window opens (termination also waits for a window). If the window ends or changes first, execution can start immediately.
+              </>
+            }
+          />
+        )}
         <dl className="grid grid-cols-[80px_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
           <dt className="text-theme-text-tertiary">Revision</dt>
           <dd className="min-w-0">
@@ -133,7 +152,9 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-amber-400"
         >
           {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <History className="h-3.5 w-3.5" />}
-          {dryRun ? 'Run dry-run' : 'Roll back'}
+          {manualSyncWindowBlocked
+            ? (dryRun ? 'Submit dry-run' : 'Submit rollback')
+            : (dryRun ? 'Run dry-run' : 'Roll back')}
         </button>
         </div>
       </div>

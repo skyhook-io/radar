@@ -3185,11 +3185,20 @@ func TestBuildHistoryArgoCompareOnlyAdjacentSyncsFromSameSource(t *testing.T) {
 
 type fakeAppProjectResolver struct {
 	fakeResolver
-	projects map[string]*unstructured.Unstructured
+	projects       map[string]*unstructured.Unstructured
+	globalProjects map[string]string
+	globalKnown    *bool
 }
 
 func (f *fakeAppProjectResolver) GetAppProject(namespace, name string) *unstructured.Unstructured {
 	return f.projects[namespace+"/"+name]
+}
+
+func (f *fakeAppProjectResolver) GetArgoGlobalProjects(controllerNamespace string) (string, bool) {
+	if f.globalKnown != nil && !*f.globalKnown {
+		return "", false
+	}
+	return f.globalProjects[controllerNamespace], true
 }
 
 func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
@@ -3512,6 +3521,45 @@ func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
 		}
 		if len(got.Issues) != 1 || strings.Contains(got.Issues[0].Message, "until") {
 			t.Fatalf("must not advertise an unverified reopening time: %+v", got.Issues)
+		}
+	})
+
+	t.Run("inherits global project sync windows from argocd-cm and fails safe when global config is unknown", func(t *testing.T) {
+		child := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "prod", "labels": map[string]any{"tier": "prod"}},
+			"spec":       map[string]any{},
+		}}
+		globalProj := mkProj(false)
+		globalProj.SetName("global-prod")
+		r := &fakeAppProjectResolver{
+			projects: map[string]*unstructured.Unstructured{
+				"argocd/prod":        child,
+				"argocd/global-prod": globalProj,
+			},
+			globalProjects: map[string]string{
+				"argocd": "- projectName: global-prod\n  labelSelector:\n    matchLabels:\n      tier: prod\n",
+			},
+		}
+		got := buildAt(mkApp("OutOfSync", "", true), nil, r, now)
+		if got.Summary.SyncWindow == nil || !got.Summary.SyncWindow.AutoBlocked || !got.Summary.SyncWindow.ManualBlocked {
+			t.Fatalf("expected inherited global deny window in Summary.SyncWindow, got %+v", got.Summary.SyncWindow)
+		}
+		if len(got.Issues) != 1 || got.Issues[0].Reason != ReasonSyncWindowBlocked {
+			t.Fatalf("expected SyncWindowBlocked from inherited global project, got %+v", got.Issues)
+		}
+
+		// When argocd-cm cannot be read (known=false), a non-full-deny project
+		// fails safely to indeterminate (no SyncWindow / no false manual-allowed advice).
+		denied := false
+		rDenied := &fakeAppProjectResolver{
+			projects:    map[string]*unstructured.Unstructured{"argocd/prod": mkProj(true)},
+			globalKnown: &denied,
+		}
+		gotDenied := buildAt(mkApp("OutOfSync", "", true), nil, rDenied, now)
+		if gotDenied.Summary.SyncWindow != nil {
+			t.Fatalf("expected nil Summary.SyncWindow when global config is unknown on manual-allowed deny, got %+v", gotDenied.Summary.SyncWindow)
 		}
 	})
 }

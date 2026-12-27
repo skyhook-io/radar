@@ -697,7 +697,9 @@ function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues
   if (issues.length === 0) return null
   const headline = issues[0]!
   const wrapHeadline = headline.reason === 'RolledBack' || headline.reason === 'RollbackRevisionMismatch' || headline.reason === 'SyncWindowBlocked' || headline.reason === 'AutoSyncBlockedEmpty'
-  const syncWindowLocal = formatSyncWindowNextChange(syncWindow?.nextChange)
+  const syncWindowLocal = (syncWindow?.autoBlocked || syncWindow?.manualBlocked)
+    ? formatSyncWindowNextChange(syncWindow?.nextChange)
+    : null
   const remaining = issues.length - 1
   const tone = severityTone(headline.severity)
   const headlineRef = headline.refs?.[0]
@@ -1455,10 +1457,11 @@ function explainChangeStatus(
     if (parentFailed) return 'Sync failed for this resource — see the operation error above for the cause.'
     if (inFlight) return 'Live state differs from Git. A sync is in progress — wait for it to finish.'
     if (context?.rolledBack) return 'Live state differs from Git after a rollback. Sync applies the desired state and can undo the rollback.'
+    if (summary.syncWindow?.manualBlocked) {
+      return 'Live state differs from Git. Syncs are paused by an AppProject sync window.'
+    }
     if (isAuto && summary.syncWindow?.autoBlocked) {
-      return summary.syncWindow.manualBlocked
-        ? 'Live state differs from Git. Syncs are paused by an AppProject sync window.'
-        : 'Live state differs from Git. Auto-sync is paused by an AppProject sync window (manual sync is allowed).'
+      return 'Live state differs from Git. Auto-sync is paused by an AppProject sync window (manual sync is allowed).'
     }
     if (isAuto) return 'Live state differs from Git. Auto-sync should reconcile this within a few minutes; click Sync to force it.'
     return 'Live state differs from Git. Review the desired changes and sync policy before deciding whether to sync.'
