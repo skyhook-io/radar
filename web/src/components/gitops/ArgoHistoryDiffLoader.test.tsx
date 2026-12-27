@@ -70,9 +70,9 @@ describe('ArgoHistoryDiffLoader', () => {
       },
     })
     await act(async () => {
-      root.render(<ArgoHistoryDiffLoader appNamespace="argocd" appName="shop" appVersion="uid-1:3" base={base} target={target} />)
+      root.render(<ArgoHistoryDiffLoader appNamespace="argocd" appName="shop" renderKey="uid-1:fp" base={base} target={target} />)
     })
-    expect(hooks.useArgoSyncDiff).toHaveBeenCalledWith('argocd', 'shop', '2', sha0, sha2, '0', 'uid-1:3')
+    expect(hooks.useArgoSyncDiff).toHaveBeenCalledWith('argocd', 'shop', '2', sha0, sha2, '0', 'uid-1:fp')
     expect(el.textContent).toContain('Rendered changes')
     expect(el.textContent).toContain('spec.replicas')
     expect(el.textContent).toContain('Revision #0 (0000000):')

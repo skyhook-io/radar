@@ -3353,8 +3353,10 @@ export interface RenderedSyncDiff {
 // (`syncID >= 1` compared against `syncID - 1`). When `previousSyncID` is set
 // (including `"0"`), compares arbitrary distinct retained syncs (`previousSyncID`
 // → `syncID`) with their recorded 40-hex Git SHAs (`previous` → `revision`).
-// Optional `appVersion` (e.g. `${uid}:${generation}`) scopes the query key so an
-// open comparison re-fetches if the Application spec or identity changes.
+// Optional `renderKey` (UID + render-relevant spec fingerprint, excluding
+// `metadata.generation` which Argo CD bumps on routine status writes) scopes
+// the query key so an open comparison re-fetches only when render settings or
+// Application identity actually change.
 export function useArgoSyncDiff(
   namespace: string,
   name: string,
@@ -3362,14 +3364,14 @@ export function useArgoSyncDiff(
   previous: string,
   revision: string,
   previousSyncID?: string,
-  appVersion?: string,
+  renderKey?: string,
 ) {
   const params = new URLSearchParams({ syncID, previous, revision });
   if (previousSyncID !== undefined && previousSyncID !== "") {
     params.set("previousSyncID", previousSyncID);
   }
   return useQuery<RenderedSyncDiff>({
-    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision, previousSyncID ?? "", appVersion ?? ""],
+    queryKey: ["argo-sync-diff", getApiBase(), namespace, name, syncID, previous, revision, previousSyncID ?? "", renderKey ?? ""],
     queryFn: ({ signal }) => fetchJSON(`/argo/applications/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/sync-diff?${params}`, signal),
     enabled: Boolean(namespace && name && syncID !== "" && previous && revision),
     // Results depend on today's render settings and the viewer's access.

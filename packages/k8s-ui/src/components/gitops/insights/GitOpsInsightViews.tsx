@@ -1864,7 +1864,7 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
   const items = insight.history ?? []
   const distinctRenderableRevs = new Set(items.filter(isComparableHistoryItem).map((i) => i.revision)).size
   const hasCompare = !!renderHistoryDiff && distinctRenderableRevs >= 2
-  const rollbackReady = canRollback && !upgrade && !rollbackBlockedReason && !rollbackDisabledReason
+  const rollbackReady = canRollback && !upgrade && !rollbackBlockedReason && !rollbackDisabledReason && !autoSyncBlocksRollback
   const headerHint = rollbackReady && hasCompare
     ? 'Eligible revisions can be compared or rolled back to.'
     : rollbackReady
@@ -1971,8 +1971,8 @@ function HistoryRows({
   renderHistoryDiff?: (params: { base: GitOpsComparableHistoryItem; target: GitOpsComparableHistoryItem }) => ReactNode
 }) {
   const rollbackDescriptionId = useId()
-  const [openCompareId, setOpenCompareId] = useState<string | null>(null)
-  const [otherByRow, setOtherByRow] = useState<Record<string, string>>({})
+  const [openCompare, setOpenCompare] = useState<{ id: string; revision: string } | null>(null)
+  const [otherByRow, setOtherByRow] = useState<Record<string, { id: string; revision: string }>>({})
   const [swappedByRow, setSwappedByRow] = useState<Record<string, boolean>>({})
 
   if (items.length === 0) {
@@ -1994,19 +1994,19 @@ function HistoryRows({
         const rowKey = rowKeys[index]!
         const isLast = index === items.length - 1
         const comparable = hasDistinctRenderable && isComparableHistoryItem(item)
-        const compareOpen = comparable && openCompareId === item.id
+        const compareOpen = comparable && openCompare?.id === item.id && openCompare.revision === item.revision
         const compareCandidates = compareOpen
           ? renderableItems.filter((other) => other.id !== item.id && other.revision !== item.revision)
           : []
         const defaultSel = compareOpen ? defaultCompareSelection(item, compareCandidates) : undefined
-        const storedOtherId = comparable ? otherByRow[item.id] : undefined
+        const storedOther = comparable ? otherByRow[item.id] : undefined
         const selectedOther = compareOpen
-          ? (storedOtherId !== undefined
-              ? compareCandidates.find((c) => c.id === storedOtherId)
+          ? (storedOther !== undefined
+              ? compareCandidates.find((c) => c.id === storedOther.id && c.revision === storedOther.revision)
               : defaultSel?.other)
           : undefined
-        const evictedOtherId = compareOpen && storedOtherId !== undefined && !selectedOther
-          ? storedOtherId
+        const evictedOtherId = compareOpen && storedOther !== undefined && !selectedOther
+          ? storedOther.id
           : undefined
         const isSwapped = compareOpen
           ? (swappedByRow[item.id] ?? defaultSel?.swapped ?? false)
@@ -2031,20 +2031,24 @@ function HistoryRows({
             isSwapped={isSwapped}
             onToggleCompare={() => {
               if (!item.id || !isComparableHistoryItem(item)) return
-              if (openCompareId === item.id) {
-                setOpenCompareId(null)
+              if (openCompare?.id === item.id && openCompare.revision === item.revision) {
+                setOpenCompare(null)
                 return
               }
               const candidates = renderableItems.filter((other) => other.id !== item.id && other.revision !== item.revision)
               const initial = defaultCompareSelection(item, candidates)
               if (initial) {
-                setOtherByRow((prev) => ({ ...prev, [item.id!]: initial.other.id }))
+                setOtherByRow((prev) => ({ ...prev, [item.id!]: { id: initial.other.id, revision: initial.other.revision } }))
                 setSwappedByRow((prev) => ({ ...prev, [item.id!]: initial.swapped }))
               }
-              setOpenCompareId(item.id)
+              setOpenCompare({ id: item.id, revision: item.revision })
             }}
             onSelectOther={(otherId) => {
-              if (item.id) setOtherByRow((prev) => ({ ...prev, [item.id!]: otherId }))
+              if (!item.id) return
+              const chosen = compareCandidates.find((c) => c.id === otherId)
+              if (chosen) {
+                setOtherByRow((prev) => ({ ...prev, [item.id!]: { id: chosen.id, revision: chosen.revision } }))
+              }
             }}
             onToggleSwap={() => {
               if (item.id) setSwappedByRow((prev) => ({ ...prev, [item.id!]: !isSwapped }))
@@ -2106,17 +2110,20 @@ function HistoryRow({
   const compareSelectId = useId()
 
   type CompareSnapshot = {
+    row: GitOpsComparableHistoryItem
     candidates: GitOpsComparableHistoryItem[]
     other?: GitOpsComparableHistoryItem
     evictedOtherId?: string
     swapped: boolean
   }
   const lastCompareRef = useRef<CompareSnapshot | null>(null)
-  const currentCompare: CompareSnapshot | null = compareOpen && (selectedOther || evictedOtherId)
-    ? { candidates: compareCandidates, other: selectedOther, evictedOtherId, swapped: isSwapped }
+  const currentCompare: CompareSnapshot | null = compareOpen && isComparableHistoryItem(item) && (selectedOther || evictedOtherId)
+    ? { row: item, candidates: compareCandidates, other: selectedOther, evictedOtherId, swapped: isSwapped }
     : null
   if (currentCompare) {
     lastCompareRef.current = currentCompare
+  } else if (lastCompareRef.current && lastCompareRef.current.row.revision !== item.revision) {
+    lastCompareRef.current = null
   }
   const activeCompare = compareOpen ? currentCompare : lastCompareRef.current
 
@@ -2213,9 +2220,10 @@ function HistoryRow({
         {canCompare && isComparableHistoryItem(item) && (
           <Collapse open={compareOpen} unmountOnExit id={compareDisclosure.panelId}>
             {activeCompare && (() => {
+              const rowItem = activeCompare.row
               const other = activeCompare.other
-              const fromItem = other ? (activeCompare.swapped ? item : other) : undefined
-              const toItem = other ? (activeCompare.swapped ? other : item) : undefined
+              const fromItem = other ? (activeCompare.swapped ? rowItem : other) : undefined
+              const toItem = other ? (activeCompare.swapped ? other : rowItem) : undefined
               const repoURL = toItem?.git?.repoURL || fromItem?.git?.repoURL || ''
               const compareHref = repoURL && fromItem?.revision && toItem?.revision
                 ? compareSyncURL(repoURL, fromItem.revision, toItem.revision)

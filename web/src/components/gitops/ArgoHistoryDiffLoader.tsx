@@ -5,7 +5,7 @@ import { RenderedChanges } from '../applications/RenderedChanges'
 interface ArgoHistoryDiffLoaderProps {
   appNamespace: string
   appName: string
-  appVersion?: string
+  renderKey?: string
   base: GitOpsComparableHistoryItem
   target: GitOpsComparableHistoryItem
   onOpenSettings?: () => void
@@ -14,13 +14,13 @@ interface ArgoHistoryDiffLoaderProps {
 function SyncDiffBody({
   appNamespace,
   appName,
-  appVersion,
+  renderKey,
   base,
   target,
 }: {
   appNamespace: string
   appName: string
-  appVersion?: string
+  renderKey?: string
   base: GitOpsComparableHistoryItem
   target: GitOpsComparableHistoryItem
 }) {
@@ -31,7 +31,7 @@ function SyncDiffBody({
     base.revision,
     target.revision,
     base.id,
-    appVersion,
+    renderKey,
   )
   if (query.isError) {
     return (
@@ -58,7 +58,7 @@ function SyncDiffBody({
 export function ArgoHistoryDiffLoader({
   appNamespace,
   appName,
-  appVersion,
+  renderKey,
   base,
   target,
   onOpenSettings,
@@ -76,7 +76,7 @@ export function ArgoHistoryDiffLoader({
   const connecting = !status.isError && !!status.data?.connecting
 
   if (connected) {
-    return <SyncDiffBody appNamespace={appNamespace} appName={appName} appVersion={appVersion} base={base} target={target} />
+    return <SyncDiffBody appNamespace={appNamespace} appName={appName} renderKey={renderKey} base={base} target={target} />
   }
   const openSettings = () => {
     if (onOpenSettings) onOpenSettings()

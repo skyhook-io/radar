@@ -947,8 +947,17 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       )}
       renderTabBody={({ tab }) => {
         if (tab === 'activity') {
+          const argoRenderKey = isArgoApp && resourceQ.data ? JSON.stringify([
+            resourceQ.data.metadata?.uid ?? '',
+            resourceQ.data.spec?.project ?? '',
+            resourceQ.data.spec?.source ?? null,
+            resourceQ.data.spec?.sources ?? null,
+            resourceQ.data.spec?.sourceHydrator ?? null,
+            resourceQ.data.spec?.destination ?? null,
+          ]) : undefined
           return (
             <GitOpsActivityInsightView
+              key={resourceQ.data?.metadata?.uid || `${kind}/${namespace}/${name}`}
               insight={insightsQ.data}
               error={insightsQ.error as Error | null}
               rollbackDisabledReason={actionDisabledReasons.rollback}
@@ -958,21 +967,16 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
               } : undefined}
               rollbackUpgrade={argoRollbackUpgrade}
               rollbackBlockedReason={argoRollbackBlockedReason}
-              renderHistoryDiff={isArgoApp ? ({ base, target }) => {
-                const uid = resourceQ.data?.metadata?.uid
-                const generation = resourceQ.data?.metadata?.generation
-                const appVersion = uid && generation != null ? `${uid}:${generation}` : undefined
-                return (
-                  <ArgoHistoryDiffLoader
-                    appNamespace={namespace}
-                    appName={name}
-                    appVersion={appVersion}
-                    base={base}
-                    target={target}
-                    onOpenSettings={onOpenSettings}
-                  />
-                )
-              } : undefined}
+              renderHistoryDiff={isArgoApp ? ({ base, target }) => (
+                <ArgoHistoryDiffLoader
+                  appNamespace={namespace}
+                  appName={name}
+                  renderKey={argoRenderKey}
+                  base={base}
+                  target={target}
+                  onOpenSettings={onOpenSettings}
+                />
+              ) : undefined}
             />
           )
         }

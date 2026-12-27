@@ -211,6 +211,27 @@ describe('Argo Activity cross-revision Compare', () => {
     })
     expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
 
+    // Reusing numeric history IDs for different commits (e.g. recreated Application) must not silently compare unrelated SHAs.
+    const sha3 = '3'.repeat(40)
+    const sha4 = '4'.repeat(40)
+    renderDiff.mockClear()
+    await act(async () => {
+      root.render(
+        <GitOpsActivityInsightView
+          insight={{
+            ...baseInsight(),
+            history: [
+              { id: '2', revision: sha4, deployedAt: '2026-11-11T12:00:00Z', git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+              { id: '1', revision: sha3, deployedAt: '2026-11-11T11:00:00Z', git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+            ],
+          }}
+          renderHistoryDiff={renderDiff}
+        />,
+      )
+    })
+    expect(renderDiff).not.toHaveBeenCalled()
+    expect(element.querySelector('[data-testid="history-diff"]')).toBeNull()
+
     // Switching to another app resets Compare panel state cleanly.
     await act(async () => {
       root.render(<GitOpsActivityInsightView insight={baseInsight([], 'other-app')} renderHistoryDiff={renderDiff} />)
@@ -224,6 +245,40 @@ describe('Argo Activity cross-revision Compare', () => {
 
     await act(async () => root.unmount())
     element.remove()
+  })
+
+  it('omits rollback from the History header hint while auto-sync blocks rollback', async () => {
+    const element = document.createElement('div')
+    document.body.appendChild(element)
+    const root = createRoot(element)
+    await act(async () => {
+      root.render(
+        <GitOpsActivityInsightView
+          insight={{
+            summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'guestbook', autoSyncMode: 'Auto · prune' },
+            capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
+            history: [
+              { id: '1', revision: sha1, git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+              { id: '0', revision: sha0, git: { repoURL: 'https://github.com/acme/repo', renderable: true } },
+            ],
+          }}
+          onRollback={() => {}}
+          renderHistoryDiff={() => <div />}
+        />,
+      )
+    })
+    const infoTrigger = element.querySelector('h2 + span') as HTMLElement
+    expect(infoTrigger).not.toBeNull()
+    vi.useFakeTimers()
+    await act(async () => {
+      infoTrigger.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      vi.advanceTimersByTime(200)
+    })
+    const tooltip = document.body.querySelector('[role="tooltip"]')?.textContent ?? ''
+    expect(tooltip).toBe('Eligible revisions can be compared inline.')
+    await act(async () => root.unmount())
+    element.remove()
+    vi.useRealTimers()
   })
 
   it('hides Compare when fewer than two distinct renderable revisions exist', () => {
