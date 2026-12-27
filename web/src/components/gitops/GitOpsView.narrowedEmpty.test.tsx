@@ -248,6 +248,8 @@ it('links to managed clusters, keeps one filter in history and marks incomplete 
   expect(host.querySelector('tbody a')?.getAttribute('href')).toContain('sveltosclusters/blue/first')
   await act(async () => host.querySelector<HTMLButtonElement>('th button')!.click())
   expect(names()).toEqual(['external', 'first', 'last', 'unknown'])
+  await act(async () => host.querySelectorAll<HTMLButtonElement>('th button')[1].click())
+  expect(names()).toEqual(['first', 'unknown', 'last', 'external'])
   const applications = Array.from(host.querySelectorAll('a')).find(a => a.textContent === 'Applications')
   await act(async () => applications!.click())
   expect(location.textContent).not.toContain('view=clusters')

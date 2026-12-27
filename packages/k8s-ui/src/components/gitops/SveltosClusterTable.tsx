@@ -37,7 +37,7 @@ export function managedCluster(resource: any, rollup?: SveltosDeliveryRollup) {
   const disconnected = state === 'Down' || state === 'Not ready'
   const unknown = state === 'Not reported'
   const incomplete = !rollup || !!rollup.partial
-  const connection = disconnected ? 0 : unknown ? 1 : 2
+  const connection = disconnected ? 0 : unknown ? 1 : capi ? 3 : 2
   const byLevel = { unhealthy: 0, degraded: 1, unknown: 2, healthy: 3, neutral: 3 }
   const delivery = byLevel[level]
   let priority = delivery
