@@ -1843,9 +1843,30 @@ interface GitOpsActivityInsightViewProps {
   rollbackBlockedReason?: string
 }
 
+type ActivityFilter = 'all' | 'syncs' | 'events'
+
 export function GitOpsActivityInsightView({ insight, error, onRollback, rollbackDisabledReason, rollbackUpgrade, rollbackBlockedReason }: GitOpsActivityInsightViewProps) {
+  const [filter, setFilter] = useState<ActivityFilter>('all')
+  const appKey = insight?.summary
+    ? `${insight.summary.tool}:${insight.summary.kind}:${insight.summary.namespace ?? ''}:${insight.summary.name}`
+    : ''
+  const [prevAppKey, setPrevAppKey] = useState(appKey)
+  if (prevAppKey !== appKey) {
+    setPrevAppKey(appKey)
+    if (filter !== 'all') setFilter('all')
+  }
   if (error && !insight) return <InsightErrorState error={error} />
   if (!insight) return <PaneLoader label="Loading GitOps activity…" className="h-full" />
+  const allItems = insight.history ?? []
+  const eventCount = allItems.filter((item) => item.kind === 'event').length
+  const syncCount = allItems.length - eventCount
+  const showFilter = eventCount > 0 && syncCount > 0
+  const activeFilter: ActivityFilter = showFilter ? filter : 'all'
+  const visibleItems = activeFilter === 'all'
+    ? allItems
+    : activeFilter === 'events'
+      ? allItems.filter((item) => item.kind === 'event')
+      : allItems.filter((item) => item.kind !== 'event')
   const canRollback = !!insight.capabilities?.rollback && !!onRollback
   const upgrade = canRollback ? rollbackUpgrade ?? null : null
   // Auto-sync makes rollback futile — the controller would re-sync to HEAD
@@ -1854,19 +1875,43 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
   const autoSyncBlocksRollback = (insight.summary?.autoSyncMode ?? '').toLowerCase().startsWith('auto')
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
-      {/* History is the only section here. The current operation surfaces as
+      {/* Activity is the only section here. The current operation surfaces as
           the top history row (phase + message + finishedAt come from
           operationState). Issues live in GitOpsIssuesBand at page top. */}
       <section className="rounded-md border border-theme-border bg-theme-surface">
         <SectionHeader
           icon={Clock3}
-          title="History"
+          title={eventCount > 0 ? 'Activity' : 'History'}
           hint={canRollback && !upgrade && !rollbackBlockedReason && !rollbackDisabledReason ? 'Each revision can be rolled back to.' : undefined}
+          right={showFilter ? (
+            <div role="group" aria-label="Filter activity" className="inline-flex rounded-md border border-theme-border bg-theme-base p-0.5 text-[11px]">
+              {([
+                { id: 'all', label: `All (${allItems.length})` },
+                { id: 'syncs', label: `Syncs (${syncCount})` },
+                { id: 'events', label: `Events (${eventCount})` },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={activeFilter === opt.id}
+                  onClick={() => setFilter(opt.id)}
+                  className={clsx(
+                    'rounded px-2 py-0.5 font-medium transition-colors',
+                    activeFilter === opt.id
+                      ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm'
+                      : 'text-theme-text-tertiary hover:text-theme-text-secondary',
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          ) : undefined}
         />
         {upgrade && <RadarUpgradeNote requirement={upgrade} className="border-b border-theme-border px-4 py-2.5" />}
         {canRollback && rollbackBlockedReason && <p className="border-b border-theme-border px-4 py-2.5 text-xs text-theme-text-secondary">{rollbackBlockedReason}</p>}
         <HistoryRows
-          items={insight.history ?? []}
+          items={visibleItems}
           canRollback={canRollback}
           // A newer Radar comes first, then the role: without patch access, disabling auto-sync is not an option either.
           rollbackBlockedReason={rollbackBlockedReason || (upgrade
@@ -1956,12 +2001,26 @@ function HistoryRows({
             <div className="min-w-0 text-sm">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span className="font-mono text-xs text-theme-text-primary">{heading || item.phase || '-'}</span>
-                {item.kind === 'event' && <Badge severity="neutral" size="sm">Event</Badge>}
                 <PhaseChip phase={item.phase} message={item.message} isEvent={item.kind === 'event'} />
-                {item.kind === 'event' && item.runs && item.runs > 1 ? (
-                  <span className="text-[10px] text-theme-text-tertiary">×{item.runs}</span>
-                ) : null}
-                <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
+                {item.kind === 'event' ? (
+                  <span className="inline-flex items-baseline gap-1 text-[11px] text-theme-text-tertiary">
+                    <span className="text-[10px] font-medium uppercase tracking-wide">Event</span>
+                    {item.runs && item.runs > 1 ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono text-[10px]">×{item.runs}</span>
+                      </>
+                    ) : null}
+                    {item.deployedAt && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatRelativeAgeTime(item.deployedAt)}</span>
+                      </>
+                    )}
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
+                )}
                 {item.duration && <span className="text-[11px] text-theme-text-tertiary">took {formatFluxDuration(item.duration)}</span>}
                 {item.kind === 'revision' && item.runs ? <span className="text-[11px] text-theme-text-tertiary">{item.runs} {item.runs === 1 ? 'run' : 'runs'}</span> : null}
                 {item.firstAt && item.firstAt !== item.deployedAt && <span className="text-[11px] text-theme-text-tertiary">first {formatRelativeAgeTime(item.firstAt)}</span>}
@@ -2035,9 +2094,9 @@ function PhaseChip({ phase, message, isEvent }: { phase?: string; message?: stri
   )
 }
 
-function SectionHeader({ icon: Icon, title, hint }: { icon: typeof GitBranch; title: string; hint?: string }) {
+function SectionHeader({ icon: Icon, title, hint, right }: { icon: typeof GitBranch; title: string; hint?: string; right?: ReactNode }) {
   return (
-    <div className="flex items-center gap-2 border-b border-theme-border px-4 py-2.5">
+    <div className="flex flex-wrap items-center gap-2 border-b border-theme-border px-4 py-2.5">
       <Icon className="h-4 w-4 text-theme-text-tertiary" />
       <h2 className="text-sm font-semibold text-theme-text-primary">{title}</h2>
       {hint && (
@@ -2047,6 +2106,7 @@ function SectionHeader({ icon: Icon, title, hint }: { icon: typeof GitBranch; ti
           </span>
         </Tooltip>
       )}
+      {right && <div className="ml-auto">{right}</div>}
     </div>
   )
 }

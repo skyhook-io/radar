@@ -131,6 +131,7 @@ describe('Argo Activity events', () => {
         { id: '1', revision: sha1, rollbackable: true, deployedAt: '2026-11-10T11:00:00Z' },
       ],
     })
+    expect(html).toContain('>Activity<')
     expect(html).toContain('SyncError')
     expect(html).toContain('>Event<')
     expect(html).toContain('×3')
@@ -140,5 +141,41 @@ describe('Argo Activity events', () => {
     expect(html).not.toContain('>Failed<')
     // Only the real revision entry (#1) should carry a Rollback button.
     expect([...html.matchAll(/<button[^>]*>Rollback<\/button>/g)]).toHaveLength(1)
+  })
+
+  it('filters between All, Syncs, and Events when both exist and resets on app change', async () => {
+    const element = document.createElement('div')
+    document.body.appendChild(element)
+    const root = createRoot(element)
+    const mixed = (name: string): GitOpsInsight => ({
+      summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name, autoSyncMode: 'Manual' },
+      capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
+      history: [
+        { kind: 'event', reason: 'SyncError', phase: 'Warning', message: 'repo unreachable', runs: 2, deployedAt: '2026-11-10T11:30:00Z' },
+        { id: '1', revision: sha1, rollbackable: true, deployedAt: '2026-11-10T11:00:00Z' },
+      ],
+    })
+    await act(async () => { root.render(<GitOpsActivityInsightView insight={mixed('app-a')} onRollback={() => {}} />) })
+    expect(element.textContent).toContain('All (2)')
+    expect(element.textContent).toContain('Syncs (1)')
+    expect(element.textContent).toContain('Events (1)')
+
+    const syncsBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Syncs (1)')!
+    await act(async () => { syncsBtn.click() })
+    expect(element.textContent).toContain(sha1)
+    expect(element.textContent).not.toContain('SyncError')
+
+    const eventsBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Events (1)')!
+    await act(async () => { eventsBtn.click() })
+    expect(element.textContent).toContain('SyncError')
+    expect(element.textContent).not.toContain(sha1)
+
+    // Switching apps resets filter back to All.
+    await act(async () => { root.render(<GitOpsActivityInsightView insight={mixed('app-b')} onRollback={() => {}} />) })
+    expect(element.textContent).toContain('SyncError')
+    expect(element.textContent).toContain(sha1)
+
+    await act(async () => root.unmount())
+    element.remove()
   })
 })
