@@ -27,13 +27,14 @@ const changed = vi.fn()
 const complete = vi.fn()
 const eventReceived = vi.fn()
 const connectionState = vi.fn()
+const drainComplete = vi.fn()
 const deferredReady = vi.fn()
 const onRender = vi.fn()
 function Probe({ wantsTopology = true, viewMode = 'resources' as ViewMode, filter = undefined as string[] | undefined }) {
   useEffect(() => {
     onRender()
   })
-  const result = useEventSource(viewMode, { onContextChanged: changed, onContextSwitchComplete: complete, onK8sEvent: eventReceived, onConnectionStateChange: connectionState, onDeferredReady: deferredReady }, filter, false, wantsTopology)
+  const result = useEventSource(viewMode, { onContextChanged: changed, onContextSwitchComplete: complete, onK8sEvent: eventReceived, onConnectionStateChange: connectionState, onHandoverDrainComplete: drainComplete, onDeferredReady: deferredReady }, filter, false, wantsTopology)
   useImperativeHandle(hook, () => result, [result])
   return null
 }
@@ -165,7 +166,8 @@ test('a change the old stream had queued before the new one subscribed still arr
     expect(old.close).toHaveBeenCalledOnce()
     act(() => old.send('k8s_event', { name: 'after-close' }))
     expect(eventReceived).toHaveBeenCalledOnce()
-    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: false })
+    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: true })
+    expect(drainComplete).toHaveBeenCalledOnce()
   } finally {
     vi.useRealTimers()
   }
@@ -179,10 +181,13 @@ test('a drain closed by the timer reconciles when the old stream may still have 
     // still be holding a change queued before this subscription began.
     act(() => next.send('topology_status', { requiresNamespaceFilter: false }))
     expect(old.close).not.toHaveBeenCalled()
+    const stateCalls = connectionState.mock.calls.length
     act(() => vi.advanceTimersByTime(3000))
     expect(old.close).toHaveBeenCalledOnce()
-    // The connection layer refreshes its queries on this handover:false frame.
-    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: false })
+    // Reconcile without replaying the old connection state a poll may have moved on from.
+    expect(connectionState).toHaveBeenCalledTimes(stateCalls)
+    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: true })
+    expect(drainComplete).toHaveBeenCalledOnce()
     act(() => old.send('k8s_event', { name: 'behind-a-large-frame' }))
     expect(eventReceived).not.toHaveBeenCalled()
   } finally {
@@ -190,23 +195,25 @@ test('a drain closed by the timer reconciles when the old stream may still have 
   }
 })
 
-test('a drain whose new stream never starts reading ends as a reconnect', () => {
+test('a drain whose new stream never starts reading ends in reconciliation', () => {
   vi.useFakeTimers()
   try {
     const { old } = handOver()
     act(() => vi.advanceTimersByTime(30_000))
     expect(old.close).toHaveBeenCalledOnce()
-    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: false })
+    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: true })
+    expect(drainComplete).toHaveBeenCalledOnce()
   } finally {
     vi.useRealTimers()
   }
 })
 
-test('an old stream that fails while draining ends as a reconnect', () => {
+test('an old stream that fails while draining ends in reconciliation', () => {
   const { old } = handOver()
   act(() => old.onerror?.())
   expect(old.close).toHaveBeenCalled()
-  expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: false })
+  expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: true })
+  expect(drainComplete).toHaveBeenCalledOnce()
 })
 
 test('a second handover while the first still drains is not a handover', () => {

@@ -21,8 +21,10 @@ interface UseEventSourceOptions {
   onContextSwitchComplete?: () => void
   onContextSwitchProgress?: (message: string) => void
   onContextChanged?: (context: string) => void
-  /** handover: true for a replacing stream's opening state; false asks for reconciliation. */
+  /** handover: true for a replacing stream's opening state while the old one drains. */
   onConnectionStateChange?: (status: ConnectionState, opts?: { handover: boolean }) => void
+  /** The old stream closed after a drain; reconcile changes that may have been queued behind its last frame. */
+  onHandoverDrainComplete?: () => void
   onDeferredReady?: () => void
   onK8sEvent?: (event: K8sEvent) => void
 }
@@ -159,9 +161,6 @@ export function useEventSource(
   // stream must not arrive. open(true) hands over to new parameters: the old
   // stream keeps delivering until the new one's first frame, which the server
   // writes after subscribing it, so no change event falls between the two.
-  // The last connection_state delivered, to report a reconnect after all when
-  // a drain can't finish.
-  const lastConnectionStateRef = useRef<ConnectionState | null>(null)
   const stopDrain = useCallback(() => {
     const drain = drainRef.current
     if (!drain) return
@@ -174,8 +173,7 @@ export function useEventSource(
   const finishDrainAndReconcile = useCallback(() => {
     if (!drainRef.current) return
     stopDrain()
-    const state = lastConnectionStateRef.current
-    if (state) optionsRef.current?.onConnectionStateChange?.(state, { handover: false })
+    optionsRef.current?.onHandoverDrainComplete?.()
   }, [stopDrain])
   const finishDrainIfDone = useCallback(() => {
     const drain = drainRef.current
@@ -445,7 +443,6 @@ export function useEventSource(
         const handover = handedOver && !connectionStateSeen
         connectionStateSeen = true
         const data = JSON.parse(event.data) as ConnectionState
-        lastConnectionStateRef.current = data
         optionsRef.current?.onConnectionStateChange?.(data, { handover })
         liveSourceRef.current = es
       } catch (e) {

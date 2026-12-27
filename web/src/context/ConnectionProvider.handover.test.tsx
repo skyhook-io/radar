@@ -73,6 +73,18 @@ it('a stream handed over while connected is not a reconnect, so queries are not 
   expect(invalidate).toHaveBeenCalled()
 })
 
+it('a closed handover drain refreshes caches without replaying its old status', async () => {
+  await deliver(connected, false)
+  const invalidate = vi.spyOn(client, 'invalidateQueries')
+  await act(async () => {
+    latest().refreshCachesAfterHandover()
+    await vi.advanceTimersByTimeAsync(2_000)
+  })
+  expect(invalidate).toHaveBeenCalled()
+  expect(latest().connection.state).toBe('connected')
+  expect(latest().connection.connectionId).toBe('n-1')
+})
+
 it('a handover that finds the connection recovering still refreshes', async () => {
   await deliver(connected, false)
   // A retry, not the stream, moves a connected tab back to connecting.

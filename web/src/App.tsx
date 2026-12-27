@@ -1230,7 +1230,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const { isSwitching, dismissed, setDismissed, failedSwitch, setFailedSwitch, targetContext, progressMessage, updateProgress, endSwitch, takeOpenAfterSwitch } = useContextSwitch()
 
   // Connection state (for graceful startup)
-  const { connection, contextSwitch, retry: retryConnection, isRetrying, updateFromSSE: updateConnectionFromSSE } = useConnection()
+  const { connection, contextSwitch, retry: retryConnection, isRetrying, updateFromSSE: updateConnectionFromSSE, refreshCachesAfterHandover } = useConnection()
 
   // The app's content surface is ready to show: auth resolved, not mid context-
   // switch, and the cluster connection is live. The main content area gates on
@@ -1567,6 +1567,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       setRestoreArchSelection(null)
     },
     onConnectionStateChange: updateConnectionFromSSE,
+    onHandoverDrainComplete: refreshCachesAfterHandover,
     onDeferredReady: () => {
       // Deferred informers (secrets, events, configmaps, etc.) have finished syncing.
       // Refetch dashboard so counts, warning events, and cert health fill in, and

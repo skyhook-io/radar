@@ -73,6 +73,7 @@ interface ConnectionContextValue {
   retry: () => void
   isRetrying: boolean
   updateFromSSE: (status: ConnectionState, opts?: { handover: boolean }) => void
+  refreshCachesAfterHandover: () => void
 }
 
 class ConnectionRetryError extends Error {
@@ -608,8 +609,9 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       retry,
       isRetrying,
       updateFromSSE,
+      refreshCachesAfterHandover: refreshCachesOnConnect,
     }),
-    [connection, contextSwitch, retry, isRetrying, updateFromSSE],
+    [connection, contextSwitch, retry, isRetrying, updateFromSSE, refreshCachesOnConnect],
   )
 
   return (
