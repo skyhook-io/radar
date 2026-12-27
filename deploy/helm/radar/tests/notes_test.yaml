@@ -699,7 +699,7 @@ tests:
         existingSecret: radar-cloud-config
     asserts:
       - matchRegexRaw:
-          pattern: "This chart gives Radar Cloud owners write access to these integrations:\n  argocd, cnpg, keda, velero\n"
+          pattern: "This chart gives Radar Cloud owners these integration permissions:\n  argocd, cnpg, keda, velero\n"
 
   - it: names only the integrations this install lets owners change
     templates:
@@ -714,7 +714,7 @@ tests:
           ownerClusterRole: view
     asserts:
       - matchRegexRaw:
-          pattern: "write access to these integrations:\n  argocd\n"
+          pattern: "owners these integration permissions:\n  argocd\n"
 
   - it: leaves the owner integrations out when the install allows none
     templates:
@@ -729,14 +729,14 @@ tests:
           owner: false
     asserts:
       - notMatchRegexRaw:
-          pattern: write access to these integrations
+          pattern: owners these integration permissions
 
   - it: leaves the owner integrations out without Radar Cloud
     templates:
       - NOTES.txt
     asserts:
       - notMatchRegexRaw:
-          pattern: write access to these integrations
+          pattern: owners these integration permissions
 
   - it: an rbacOnly install without Radar Cloud doesn't mention Radar Cloud people
     templates:
