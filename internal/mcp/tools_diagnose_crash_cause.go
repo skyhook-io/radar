@@ -111,7 +111,11 @@ func crashCauseForDiagnose(pods []*corev1.Pod, current, previous []podLogEntry, 
 			if term == nil || logs == nil || logs.Error != "" {
 				continue
 			}
-			line, selection := selectCrashLogLine(logs.Logs.Lines, logs.Logs.Fallback)
+			candidateLines := logs.Logs.AllMatchedLines
+			if len(candidateLines) == 0 {
+				candidateLines = logs.Logs.Lines
+			}
+			line, selection := selectCrashLogLine(candidateLines, logs.Logs.Fallback)
 			if line == "" {
 				continue
 			}
@@ -197,7 +201,7 @@ func selectCrashLogLine(lines []string, unfiltered bool) (string, string) {
 	header, headerIdx := "", -1
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
-		if line == "" || isOmittedLogSentinel(line) || !fatalCrashLogPattern.MatchString(line) {
+		if line == "" || isOmittedLogSentinel(line) || !fatalCrashLogPattern.MatchString(line) || isWrapperCrashLine(line) {
 			continue
 		}
 		if isBareTracebackHeader(line) {
@@ -244,6 +248,12 @@ func isBareTracebackHeader(line string) bool {
 	}
 	rest := strings.TrimSpace(line[idx+len(marker):])
 	return rest == "" || strings.HasPrefix(rest, "(repeated ")
+}
+
+func isWrapperCrashLine(line string) bool {
+	lower := strings.ToLower(line)
+	return strings.Contains(lower, "see stack trace for root cause") ||
+		strings.Contains(lower, "see root cause above")
 }
 
 func isOmittedLogSentinel(line string) bool {

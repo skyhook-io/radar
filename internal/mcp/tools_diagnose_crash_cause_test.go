@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -332,6 +333,12 @@ func TestSelectCrashLogLineCorpus(t *testing.T) {
 		{"no matches at all fall to the raw tail, labeled as such",
 			[]string{"INFO starting", "connection closed"},
 			true, "connection closed", crashLineLogTail},
+		{"wrapper lines pointing to root cause elsewhere are not marked fatal_pattern",
+			[]string{
+				"(EngineCore) Exception: WorkerProc initialization failed due to an exception in a background process. See stack trace for root cause.",
+				"(APIServer) RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}",
+			},
+			false, "(APIServer) RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}", crashLineLastMatchedLine},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -340,6 +347,31 @@ func TestSelectCrashLogLineCorpus(t *testing.T) {
 				t.Fatalf("selected %q (%s), want %q (%s)", got, selection, tc.want, tc.selection)
 			}
 		})
+	}
+}
+
+func TestCrashLineAsTailGrows(t *testing.T) {
+	var b strings.Builder
+	for w := 1; w <= 4; w++ {
+		for i := 0; i < 42; i++ {
+			fmt.Fprintf(&b, "(Worker pid=%d) ERROR frame %d\n", w, i)
+		}
+		fmt.Fprintf(&b, "(Worker pid=%d) ERROR RuntimeError: NCCL error: unhandled cuda error\n", w)
+	}
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&b, "(EngineCore) ERROR frame %d\n", i)
+	}
+	b.WriteString("(EngineCore) Exception: WorkerProc initialization failed due to an exception in a background process. See stack trace for root cause.\n")
+	for i := 0; i < 99; i++ {
+		fmt.Fprintf(&b, "(APIServer) frame %d\n", i)
+	}
+	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
+	for _, n := range []int{150, 170, 200, 210, 240, 300} {
+		f := aicontext.FilterLogs(strings.Join(lines[len(lines)-n:], "\n"))
+		line, selection := selectCrashLogLine(f.AllMatchedLines, f.Fallback)
+		if !strings.Contains(line, "NCCL error") || selection != crashLineFatalPattern {
+			t.Errorf("%d lines: [%s] %s", n, selection, line)
+		}
 	}
 }
 

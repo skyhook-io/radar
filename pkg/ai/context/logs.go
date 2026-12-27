@@ -14,10 +14,11 @@ import (
 // the lines are selected: a private key has several, and a pattern that matches
 // a hidden value would tell what it is.
 type FilteredLogs struct {
-	Lines        []string `json:"lines"`
-	TotalLines   int      `json:"totalLines"`
-	MatchedLines int      `json:"matchedLines"`
-	Fallback     bool     `json:"fallback"` // true if no error patterns matched, using last N raw lines
+	Lines           []string `json:"lines"`
+	TotalLines      int      `json:"totalLines"`
+	MatchedLines    int      `json:"matchedLines"`
+	Fallback        bool     `json:"fallback"` // true if no error patterns matched, using last N raw lines
+	AllMatchedLines []string `json:"-"`        // full deduplicated matched lines before head/tail capping
 }
 
 type logTimestampPattern struct {
@@ -110,13 +111,19 @@ func formatMatchedLogs(totalLines int, matched []string) FilteredLogs {
 		}
 	}
 
+	allMatched := make([]string, 0, len(runs))
+	for _, run := range runs {
+		allMatched = append(allMatched, run.text)
+	}
+
 	// The pre-pass deliberately leaves raw duplicates for the legacy post-cap collapse.
 	lines := deduplicateStackTraces(formatted)
 	return FilteredLogs{
-		Lines:        lines,
-		TotalLines:   totalLines,
-		MatchedLines: matchedLines,
-		Fallback:     false,
+		Lines:           lines,
+		TotalLines:      totalLines,
+		MatchedLines:    matchedLines,
+		Fallback:        false,
+		AllMatchedLines: allMatched,
 	}
 }
 
