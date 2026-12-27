@@ -486,7 +486,7 @@ Radar uses its ServiceAccount to access the Kubernetes API. The Helm chart creat
 
 ### Opt-in Permissions
 
-Some features require additional permissions. Most are disabled by default for security:
+Some features require additional permissions. Most are disabled by default for security. [Hardening Radar's permissions](security-hardening.md) lists what each grant allows, the value that removes it and how to check the result:
 
 | Feature | Value | Default | Description |
 |---------|-------|---------|-------------|
