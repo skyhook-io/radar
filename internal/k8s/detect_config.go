@@ -521,7 +521,7 @@ func findEnvServiceRefChecks(cache *ResourceCache, workloads []envServiceWorkloa
 					out = append(out, check)
 					continue
 				}
-				if serviceExposesNumericPort(svc, ref.port) {
+				if ServiceExposesNumericPort(svc, ref.port) {
 					continue
 				}
 				check.Status = "port_mismatch"
@@ -975,7 +975,7 @@ func isDNSLabel(s string) bool {
 	return len(s) > 0 && len(s) <= 63 && dnsLabelPattern.MatchString(s)
 }
 
-func serviceExposesNumericPort(svc *corev1.Service, port int32) bool {
+func ServiceExposesNumericPort(svc *corev1.Service, port int32) bool {
 	for _, p := range svc.Spec.Ports {
 		if p.Port == port {
 			return true
