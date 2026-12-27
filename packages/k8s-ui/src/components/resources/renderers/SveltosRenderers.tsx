@@ -3,7 +3,7 @@ import { Badge } from '../../ui/Badge'
 import { Disclosure } from '../../ui/Disclosure'
 import { Layers, Server, Settings2 } from 'lucide-react'
 import type { ResourceRef } from '../../../types/core'
-import type { SveltosResourceFacts, SveltosResult } from '../../../types/sveltos'
+import type { SveltosMatch, SveltosResourceFacts } from '../../../types/sveltos'
 import { SveltosTargetDiagnostics } from '../../gitops/SveltosTargetDiagnostics'
 import { HEALTH_BADGE_COLORS } from '../../../utils/badge-colors'
 import { SVELTOS_CLUSTER_GROUP, sveltosLevel } from '../../gitops/sveltos-display'
@@ -134,26 +134,24 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
 
 function Results({ data, state, results, inventory, onNavigate }: SveltosProps & { state: string; results: NonNullable<SveltosResourceFacts['results']> }) {
   const reverse = data.kind === 'SveltosCluster'
-  const { rollout } = results
+  const { rollout, matchNotes, notMatching = [] } = results
   const rows = results.rows.filter(row => !row.outsideMatch)
   const others = results.rows.filter(row => row.outsideMatch)
   const entries = inventory?.entries ?? []
   const counts = new Map<string, number>()
   for (const { state } of rows) counts.set(state, (counts.get(state) ?? 0) + 1)
   const summary = Array.from(counts, ([state, n]) => `${n} ${state === 'No access' ? 'inaccessible' : state.toLowerCase()}`).join(' · ')
-  const paused = data.status?.reconciliationSuspended || ['Pause requested', 'Paused', 'Suspended'].includes(state)
   const clusterIssue = data.spec?.paused ? 'The cluster is paused.' : state === 'Not reported' ? 'Radar couldn’t confirm cluster readiness.'
     : ['Down', 'Not ready'].includes(state) ? `The cluster is ${state.toLowerCase()}.` : ''
-  const empty = others.length ? 'No current matches' : reverse ? 'No recorded results' : data.status?.matchingClusters != null ? 'None'
-    : paused ? 'Not evaluated while paused or suspended' : 'Sveltos hasn’t reported which clusters match.'
   return <>
     <Section title={reverse ? 'Profiles on this cluster' : 'Matching clusters'} icon={Server}>
       {rows.length > 0 && !results.unavailable && <p className="mb-2 text-sm font-medium">{summary}</p>}
       {inventory && (inventory.notice || (!entries.length && results.rows.length > 0)) && <p className="mb-2 text-sm text-theme-text-secondary">
         {inventory.notice || 'No installations recorded yet.'}
       </p>}
+      {matchNotes?.map(note => <p key={note} className="mb-2 text-sm text-theme-text-secondary [overflow-wrap:anywhere]">{note}</p>)}
       {results.unavailable ? <p className="text-sm">Radar couldn’t load delivery results for this cluster.</p>
-        : !rows.length ? <p className="text-sm">{empty}</p>
+        : !rows.length ? <p className="text-sm">No matches recorded.</p>
         : <>
           {reverse && clusterIssue && <p className="mb-2 text-sm text-warning-text">{clusterIssue} Results reflect the last report.</p>}
           {!reverse && data.spec?.syncMode === 'OneTime' && <p className="mb-2 text-sm">Later edits don’t reach clusters that already received this profile.</p>}
@@ -164,30 +162,35 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
           <ResultRows entries={entries} data={data} rows={rows} onNavigate={onNavigate} />
         </>}
     </Section>
+    {notMatching.length > 0 && <Section icon={Server} defaultExpanded={!rows.length} mountLazily
+      title={`${reverse ? 'Profiles not on this cluster' : 'Clusters not matched'} (${notMatching.length})`}>
+      <ResultRows entries={[]} data={data} rows={notMatching} onNavigate={onNavigate} />
+    </Section>}
     {others.length > 0 && <Section title={reverse ? 'Profiles that no longer match this cluster' : 'Clusters that no longer match'} icon={Layers}>
       <ResultRows entries={entries} data={data} rows={others} onNavigate={onNavigate} />
     </Section>}
   </>
 }
 
-function ResultRows({ data, rows, entries, onNavigate }: SveltosProps & { rows: SveltosResult[]; entries: ReturnType<typeof installations> }) {
+function ResultRows({ data, rows, entries, onNavigate }: SveltosProps & { rows: SveltosMatch[]; entries: ReturnType<typeof installations> }) {
   const [open, setOpen] = useState(false)
   const limit = 10
-  const render = (row: SveltosResult) => {
+  const render = (row: SveltosMatch) => {
     const { target, clusterSummary, state } = row
     const { namespace, kind, name } = target
     const entry = entries.find(e => e.kind === kind && e.name === name)
     const reverse = data.kind === 'SveltosCluster'
     return <div key={clusterSummary ? clusterSummary.namespace + '/' + clusterSummary.name : [namespace, kind, name].join('/')} className="space-y-1 py-2 text-sm [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge colorClass={HEALTH_BADGE_COLORS[sveltosLevel(state)]}>{state}</Badge>
+        {state && <Badge colorClass={HEALTH_BADGE_COLORS[sveltosLevel(state)]}>{state}</Badge>}
         <Badge kind={kind}>{kind}</Badge>
         <ResourceLink className="min-w-0 text-left" {...target} label={[namespace, name].filter(Boolean).join('/')} onNavigate={onNavigate} />
-        {!reverse && data.spec?.syncMode === 'DryRun' && !row.outsideMatch && <>· <ReportLink owner={{ kind: data.kind, name: data.metadata.name }}
+        {state && !reverse && data.spec?.syncMode === 'DryRun' && !row.outsideMatch && <>· <ReportLink owner={{ kind: data.kind, name: data.metadata.name }}
           type={kind === 'Cluster' ? 'Capi' : 'Sveltos'} namespace={namespace} cluster={name} onNavigate={onNavigate} /></>}
         {clusterSummary && <>· <ResourceLink {...clusterSummary} label={clusterSummary.kind} title={clusterSummary.name} onNavigate={onNavigate} /></>}
       </div>
-      {entry && <Installed entry={entry} state={state} dry={state.startsWith('Dry run') || state === 'Would conflict'} onNavigate={onNavigate} />}
+      {row.matchReason && <p className="text-theme-text-secondary">{row.matchReason}</p>}
+      {state && entry && <Installed entry={entry} state={state} dry={state.startsWith('Dry run') || state === 'Would conflict'} onNavigate={onNavigate} />}
       {row.rolloutNote && <p>{row.rolloutNote}</p>}
       {row.reason && <p className="text-theme-text-secondary">{row.reason}</p>}
     </div>

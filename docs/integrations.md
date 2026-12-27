@@ -1141,8 +1141,14 @@ ClusterSummaries the viewer can read. Results for former matches are listed
 separately. **Delivered earlier** marks a past success Radar can't confirm for
 the current profile: the profile is paused, suspended or unreadable, the
 SveltosCluster is paused, down or not ready, or the cluster may still be waiting
-for a profile edit. Radar doesn't check the readiness of Cluster API clusters.
+for a profile edit. Radar doesn't judge delivery by the readiness of Cluster API clusters.
 **Dry run failed** means the preview failed; nothing was deployed.
+
+**Clusters not matched** and **Profiles not on this cluster** explain what is in the
+way, closest first: labels, readiness, a set's limit or a bad selector. Matches
+come from Sveltos, so a paused profile can keep an old one; Radar says when the
+rules disagree with it. “No matches recorded” can also mean Sveltos hasn't
+evaluated the profile yet.
 
 With an update limit, a cluster holds its rollout slot until delivery succeeds
 or the cluster is paused. A failing cluster can therefore stop the others.
@@ -1204,10 +1210,9 @@ Drift detection can undo a manual change. Continuous can overwrite it on the nex
 the resource. OneTime leaves the change alone. The annotations don't say which mode applies.
 See [ownership](ownership.md#what-manages-an-object) for the metadata and local checks.
 
-Radar watches profiles, summaries and cluster registrations at startup.
+Radar watches profiles, summaries, Sets, ClusterSets and cluster registrations at startup.
 Opening the ClusterReport list starts its watch. AI summaries use the same status
 as the resource pages for profiles, summaries and cluster registrations.
-Sets and ClusterSets are available through discovery.
 
 | Resource | Timeline updates |
 |---|---|

@@ -9,6 +9,8 @@ export interface SveltosProfileRollup {
 export interface SveltosResourceFacts {
   results?: {
     rows: SveltosResult[]
+    matchNotes?: string[]
+    notMatching?: SveltosMatch[]
     unavailable?: boolean
     rollout?: { limit: number; updated: number; updating: number; waiting: number; unreadable?: number; message?: string }
   }
@@ -19,7 +21,11 @@ export interface SveltosResourceFacts {
   kubeconfigSecret?: string
 }
 
+/** A result, or a cluster or profile that isn't matched: that one has only the reason. */
+export type SveltosMatch = Partial<SveltosResult> & Pick<SveltosResult, 'target'>
+
 export interface SveltosResult {
+  matchReason?: string
   rolloutNote?: string
   target: ResourceRef
   clusterSummary?: ResourceRef

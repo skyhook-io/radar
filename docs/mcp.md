@@ -1035,8 +1035,15 @@ While a limited rollout has clusters waiting, a profile's `rollout` has the
 progress and what is blocking it. A row's `rolloutNote` says when its result may
 be from the previous version.
 
+On a profile or SveltosCluster, a row’s `matchReason` explains a named cluster,
+set selection, dependency or stale match, and why a former match was dropped.
+Radar skips it for a simple label match. `notMatching` lists up to ten clusters or profiles, closest first, with
+a `target` and `reason`. `notMatchingOmitted` counts the rest. `matchNotes`
+covers the whole list. On a cluster, problems such as an invalid selector or
+an unreadable set appear in the affected profile’s `reason`.
+
 On a SveltosCluster, `counts` include readable results and pending profiles
-waiting for their turn before their first ClusterSummary. Radar excludes
+that list this cluster as a match and have no ClusterSummary yet. Radar excludes
 former matches from counts when it can verify them against the owning profile.
 An empty `counts` means no results to count in scope. If Radar couldn’t read
 the summaries, it returns `unavailable: true` and omits `counts`.
