@@ -7,8 +7,12 @@ capabilities:
   velero:
     default: true
   cnpg:
-    # The default applies to built-in Owner roles. Custom roles can opt in.
     default: true
+    # The default applies to built-in Owner roles. Custom roles can opt in.
+    defaultForBuiltInOwnerOnly: true
+  keda:
+    default: true
+    defaultForBuiltInOwnerOnly: true
   velero-download:
     default: false
 entries:
@@ -57,3 +61,8 @@ entries:
     verbs: ["get", "patch"]
     collection: "cloudnativePg"
     capability: cnpg
+  - group: "keda.sh"
+    resources: ["scaledobjects", "scaledjobs"]
+    verbs: ["get", "patch"]
+    collection: "keda"
+    capability: keda

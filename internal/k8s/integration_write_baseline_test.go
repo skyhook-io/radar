@@ -29,7 +29,8 @@ type integrationWriteEntry struct {
 
 type integrationWritePolicy struct {
 	Capabilities map[string]struct {
-		Default *bool `json:"default"`
+		Default                    *bool `json:"default"`
+		DefaultForBuiltInOwnerOnly bool  `json:"defaultForBuiltInOwnerOnly"`
 	} `json:"capabilities"`
 	Entries []integrationWriteEntry `json:"entries"`
 }
@@ -112,9 +113,9 @@ func TestIntegrationWriteBaselinePolicy(t *testing.T) {
 	for name, capability := range policy.Capabilities {
 		declared = append(declared, name)
 		switches, _ := writeValues[name].(map[string]interface{})
-		if name == "cnpg" {
+		if capability.DefaultForBuiltInOwnerOnly {
 			if len(switches) != 0 {
-				t.Errorf("values.yaml integrationWrite.cnpg must leave owner unset for the role-dependent default, got %v", switches)
+				t.Errorf("values.yaml integrationWrite.%s must leave owner unset for the role-dependent default, got %v", name, switches)
 			}
 		} else if got, ok := switches["owner"].(bool); !ok || got != *capability.Default || len(switches) != 1 {
 			t.Errorf("values.yaml integrationWrite.%s = %v, want only owner: %t", name, switches, *capability.Default)
@@ -228,38 +229,46 @@ func TestIntegrationWriteOwnerSwitch(t *testing.T) {
 	}
 }
 
-func TestIntegrationWriteCNPGOwnerApproval(t *testing.T) {
+func TestIntegrationWriteRoleDependentDefaults(t *testing.T) {
 	const customOwner = "cloud.defaultRbac.ownerClusterRole=custom-operator"
 	const approveCNPG = "cloud.defaultRbac.integrationWrite.cnpg.owner=true"
+	const approveKEDA = "cloud.defaultRbac.integrationWrite.keda.owner=true"
 	dropMap := func(rbac map[string]interface{}) { delete(rbac, "integrationWrite") }
+	dropKEDA := func(rbac map[string]interface{}) {
+		delete(rbac["integrationWrite"].(map[string]interface{}), "keda")
+	}
 	for _, tc := range []struct {
 		name, overrides string
 		editDefaults    func(map[string]interface{})
 		wantGrants      string
 	}{
-		{name: "stock admin", wantGrants: "argocd,cnpg,velero"},
-		{name: "cluster-admin", overrides: "cloud.defaultRbac.ownerClusterRole=cluster-admin", wantGrants: "argocd,cnpg,velero"},
-		{name: "stock admin scoped to namespaces", overrides: "rbac.namespaces={databases}", wantGrants: "argocd,cnpg"},
-		{name: "stock admin explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.cnpg.owner=false", wantGrants: "argocd,velero"},
+		{name: "stock admin", wantGrants: "argocd,cnpg,keda,velero"},
+		{name: "cluster-admin", overrides: "cloud.defaultRbac.ownerClusterRole=cluster-admin", wantGrants: "argocd,cnpg,keda,velero"},
+		{name: "stock admin scoped to namespaces", overrides: "rbac.namespaces={databases}", wantGrants: "argocd,cnpg,keda"},
+		{name: "CNPG explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.cnpg.owner=false", wantGrants: "argocd,keda,velero"},
+		{name: "KEDA explicit opt-out", overrides: "cloud.defaultRbac.integrationWrite.keda.owner=false", wantGrants: "argocd,cnpg,velero"},
+		{name: "KEDA collection off", overrides: "rbac.crdGroups.keda=false", wantGrants: "argocd,cnpg,velero"},
 		{name: "custom role", overrides: customOwner, wantGrants: "argocd"},
-		{name: "custom role explicit opt-in", overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg"},
-		{name: "old stock values missing map", editDefaults: dropMap, wantGrants: "argocd,cnpg,velero"},
+		{name: "custom role opts in to CNPG", overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg"},
+		{name: "custom role opts in to KEDA", overrides: customOwner + "," + approveKEDA, wantGrants: "argocd,keda"},
+		{name: "old stock values missing map", editDefaults: dropMap, wantGrants: "argocd,cnpg,keda,velero"},
 		{name: "old custom values missing map", editDefaults: dropMap, overrides: customOwner, wantGrants: "argocd"},
+		{name: "stock values from before KEDA", editDefaults: dropKEDA, wantGrants: "argocd,cnpg,keda,velero"},
+		{name: "custom values from before KEDA", editDefaults: dropKEDA, overrides: customOwner, wantGrants: "argocd"},
 		{name: "old custom values explicit opt-in", editDefaults: dropMap, overrides: customOwner + "," + approveCNPG, wantGrants: "argocd,cnpg"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rendered := renderCloudChart(t, tc.overrides, tc.editDefaults)
-			wantCNPG := slices.Contains(strings.Split(tc.wantGrants, ","), "cnpg")
-			var hasCNPG bool
+			bound := map[string]bool{}
 			for _, doc := range decodeRBACDocuments(t, rendered["radar/templates/cloud-rbac-integration-write.yaml"]) {
 				for _, subject := range doc.Subjects {
-					if subject.Kind == "Group" && subject.Name == "radar:owner-access:cnpg" {
-						hasCNPG = true
+					if id, ok := strings.CutPrefix(subject.Name, "radar:owner-access:"); ok && subject.Kind == "Group" {
+						bound[id] = true
 					}
 				}
 			}
-			if hasCNPG != wantCNPG {
-				t.Errorf("CNPG group binding = %t, want %t", hasCNPG, wantCNPG)
+			if got := strings.Join(slices.Sorted(maps.Keys(bound)), ","); got != tc.wantGrants {
+				t.Errorf("bound groups = %s, want %s", got, tc.wantGrants)
 			}
 			wantEnv := "- name: RADAR_CLOUD_OWNER_ACCESS\n              value: " + fmt.Sprintf("%q", tc.wantGrants)
 			if !strings.Contains(rendered["radar/templates/deployment.yaml"], wantEnv) {
@@ -274,17 +283,24 @@ func TestIntegrationWriteDoesNotChangeExistingManifests(t *testing.T) {
 	off := renderCloudChart(t, "rbac.helm=true,cloud.defaultRbac.integrationWrite.argocd.owner=false", nil)
 	for name, rendered := range on {
 		if name == "radar/templates/deployment.yaml" {
-			advertised := `value: "argocd,cnpg,velero"`
+			advertised := `value: "argocd,cnpg,keda,velero"`
 			if strings.Count(rendered, advertised) != 1 {
-				t.Fatal("deployment must advertise all three approved default grants")
+				t.Fatal("deployment must advertise every approved default grant")
 			}
-			rendered = strings.Replace(rendered, advertised, `value: "cnpg,velero"`, 1)
+			rendered = strings.Replace(rendered, advertised, `value: "cnpg,keda,velero"`, 1)
 			const onSetup = `{"blocked":{"velero-download":"helm"},"mode":"standard"}`
 			const offSetup = `{"blocked":{"argocd":"helm","velero-download":"helm"},"mode":"standard"}`
 			if !strings.Contains(rendered, fmt.Sprintf("%q", onSetup)) {
 				t.Fatal("deployment must advertise standard Owner setup")
 			}
 			rendered = strings.Replace(rendered, fmt.Sprintf("%q", onSetup), fmt.Sprintf("%q", offSetup), 1)
+		}
+		if name == "radar/templates/NOTES.txt" {
+			const listed = "\n  argocd, cnpg, keda, velero\n"
+			if strings.Count(rendered, listed) != 1 {
+				t.Fatal("install notes must name every approved default grant")
+			}
+			rendered = strings.Replace(rendered, listed, "\n  cnpg, keda, velero\n", 1)
 		}
 		if name != "radar/templates/cloud-rbac-integration-write.yaml" && !bytes.Equal([]byte(rendered), []byte(off[name])) {
 			t.Errorf("integration write add-on changed existing manifest %s", name)
@@ -300,9 +316,11 @@ func TestIntegrationWriteInstallGuidance(t *testing.T) {
 		{name: "custom Kubernetes RBAC", overrides: "cloud.defaultRbac.create=false", mode: "kubernetes", blocked: map[string]string{}},
 		{name: "Owner role disabled", overrides: "cloud.defaultRbac.owner=false", mode: "owner-disabled", blocked: map[string]string{}},
 		{name: "custom Owner base role", overrides: "cloud.defaultRbac.ownerClusterRole=platform-owner",
-			mode: "custom-owner", blocked: map[string]string{"cnpg": "helm", "velero": "velero-scope", "velero-download": "velero-scope"}},
+			mode: "custom-owner", blocked: map[string]string{"cnpg": "helm", "keda": "helm", "velero": "velero-scope", "velero-download": "velero-scope"}},
 		{name: "Argo collection disabled", overrides: "rbac.crdGroups.argo=false",
 			mode: "standard", blocked: map[string]string{"argocd": "collection", "velero-download": "helm"}},
+		{name: "KEDA collection disabled", overrides: "rbac.crdGroups.keda=false",
+			mode: "standard", blocked: map[string]string{"keda": "collection", "velero-download": "helm"}},
 		{name: "scoped Velero", overrides: "rbac.namespaces={databases}",
 			mode: "standard", blocked: map[string]string{"velero": "velero-scope", "velero-download": "velero-scope"}},
 	} {

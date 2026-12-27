@@ -544,7 +544,7 @@ On a ScaledJob, KEDA reads only `paused`, so Radar writes only that one.
 - `paused` needs KEDA 2.12 for a ScaledObject and 2.11 for a ScaledJob. An older KEDA pauses a ScaledObject only on `paused-replicas` and can't pause a ScaledJob.
 - When Argo CD, Flux or Helm manages the object, the dialog says whether it can revert the change.
 
-These are reviewed actions (`keda.sh/ScaledObject/pause` and `/resume`, `keda.sh/ScaledJob/pause` and `/resume`, see [Resource Actions](resource-actions.md)). They need `get` and `patch` on `scaledobjects.keda.sh` or `scaledjobs.keda.sh`. Without that the buttons stay visible, turned off, and say what is missing. The chart gives Radar's own ServiceAccount no such right; add it with `rbac.additionalRules` where Radar runs without sign-in. If KEDA's admission webhook refuses the change, Radar shows its reason.
+These are reviewed actions (`keda.sh/ScaledObject/pause` and `/resume`, `keda.sh/ScaledJob/pause` and `/resume`, see [Resource Actions](resource-actions.md)). They need `get` and `patch` on `scaledobjects.keda.sh` or `scaledjobs.keda.sh`. Without that the buttons stay visible, turned off, and say what is missing. In Radar Cloud, Owners get both by default through the [managed KEDA grant](../deploy/helm/radar/README.md#cloud-owner-permissions). The chart gives Radar's own ServiceAccount no such right; add it with `rbac.additionalRules` where Radar runs without sign-in. If KEDA's admission webhook refuses the change, Radar shows its reason.
 
 ### Supported CRDs
 

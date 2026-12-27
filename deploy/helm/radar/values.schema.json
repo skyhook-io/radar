@@ -557,6 +557,13 @@
                     "owner": { "type": "boolean" }
                   }
                 },
+                "keda": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "owner": { "type": "boolean" }
+                  }
+                },
                 "velero-download": {
                   "type": "object",
                   "additionalProperties": false,
