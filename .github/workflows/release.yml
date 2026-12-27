@@ -76,12 +76,12 @@ jobs:
         with:
           # Keep in sync with release-image.yml
           version: v2.20.7
-          args: ${{ steps.version.outputs.is_prerelease == 'true' && 'release --clean --skip=publish' || 'release --clean' }}
+          args: ${{ steps.version.outputs.is_prerelease == 'false' && 'release --clean' || 'release --clean --skip=publish' }}
         env:
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ steps.version.outputs.is_prerelease == 'false' && secrets.HOMEBREW_TAP_TOKEN || '' }}
+          SCOOP_BUCKET_TOKEN: ${{ steps.version.outputs.is_prerelease == 'false' && secrets.SCOOP_BUCKET_TOKEN || '' }}
 
       - name: Upload binaries for Docker job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

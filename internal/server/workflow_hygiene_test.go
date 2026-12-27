@@ -12,10 +12,15 @@ import (
 )
 
 type workflowStep struct {
+	ID   string
 	Uses string
 	With map[string]any
 	Run  string
 	Env  map[string]string
+}
+
+func (step workflowStep) usesGoReleaser() bool {
+	return strings.HasPrefix(strings.ToLower(step.Uses), "goreleaser/goreleaser-action@")
 }
 
 type workflowJob struct {
@@ -72,7 +77,7 @@ func TestWorkflowHygiene(t *testing.T) {
 				}
 				checkWorkflowSteps(t, where, job.Steps)
 				for _, step := range job.Steps {
-					if !strings.HasPrefix(strings.ToLower(step.Uses), "goreleaser/goreleaser-action@") {
+					if !step.usesGoReleaser() {
 						continue
 					}
 					v, _ := step.With["version"].(string)
@@ -91,6 +96,33 @@ func TestWorkflowHygiene(t *testing.T) {
 			}
 		}
 	}
+	t.Run("release package credentials", func(t *testing.T) {
+		const stable = "steps.version.outputs.is_prerelease == 'false'"
+		classified, found := false, false
+		for _, step := range workflows["release.yml"].Jobs["release"].Steps {
+			if step.ID == "version" {
+				classified = strings.Contains(step.Run, "is_prerelease=true") && strings.Contains(step.Run, "is_prerelease=false")
+			}
+			if !step.usesGoReleaser() {
+				continue
+			}
+			found = true
+			if !classified {
+				t.Error("release.yml: the version step must set is_prerelease before GoReleaser")
+			}
+			if step.With["args"] != "${{ "+stable+" && 'release --clean' || 'release --clean --skip=publish' }}" {
+				t.Error("release.yml: publish only for an explicitly stable release")
+			}
+			for _, key := range []string{"HOMEBREW_TAP_TOKEN", "SCOOP_BUCKET_TOKEN"} {
+				if step.Env[key] != "${{ "+stable+" && secrets."+key+" || '' }}" {
+					t.Errorf("release.yml: pass %s only for an explicitly stable release", key)
+				}
+			}
+		}
+		if !found {
+			t.Error("release.yml: missing GoReleaser step")
+		}
+	})
 	t.Run("pinned actions", func(t *testing.T) {
 		for _, name := range []string{
 			"release.yml", "release-desktop.yml", "release-image.yml",
