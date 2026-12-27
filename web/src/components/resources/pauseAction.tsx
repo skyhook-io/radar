@@ -20,12 +20,15 @@ import { radarRefusalCopy } from './KueueWorkloadActiveAction'
  */
 export function useOwnerGrantHint(id: string, name: string, permission: string): string | undefined {
   const { role } = useCloudRole()
-  const { ownerAccess, ownerAccessSetup: setup } = useCapabilitiesContext()
-  if (!role || !ownerAccess || (setup?.mode !== 'standard' && setup?.mode !== 'custom-owner')) return undefined
+  const { ownerAccess, ownerAccessSetup: setup, impersonation } = useCapabilitiesContext()
+  // A chart from before this setup existed reports none. People's own
+  // Kubernetes credentials decide when there is no impersonation either.
+  const managed = setup ? setup.mode === 'standard' || setup.mode === 'custom-owner' : !!impersonation
+  if (!role || !managed) return undefined
   if (role !== 'owner') return `Ask an Owner, or a cluster admin who can grant ${permission}.`
-  if (ownerAccess.includes(id)) return `Check the ${name} switch in Clusters → Manage access.`
-  const reason = setup.blocked?.[id]
-  if (!reason) return `Radar’s Helm chart on this cluster is too old to give Owners ${name} access. Upgrade the chart: a one-click Radar upgrade doesn’t change it.`
+  if (ownerAccess?.includes(id)) return `Check the ${name} switch in Clusters → Manage access.`
+  const reason = setup?.blocked?.[id]
+  if (!reason) return `This cluster’s Radar install is too old to give Owners ${name} access. Upgrade it with its Helm chart: a one-click upgrade changes only the image.`
   if (reason === 'helm') return `To give Owners ${name} access, set cloud.defaultRbac.integrationWrite.${id}.owner to true in Radar’s Helm values.`
   return `Clusters → Manage access shows what Owners need for ${name}.`
 }

@@ -162,10 +162,11 @@ Bind them to the people who need them.
 {{- $ownerGrants := include "radar.ownerAccessGrants" . | fromJson }}
 {{- if $ownerGrants }}
 
-Radar Cloud owners can change objects of these integrations, unless an owner
-turns one off under Clusters > Manage access:
+This chart gives Radar Cloud owners write access to these integrations:
   {{ keys $ownerGrants | sortAlpha | join ", " }}
-To refuse one on this cluster, set cloud.defaultRbac.integrationWrite.<name>.owner=false.
+Owners turn them on or off under Clusters > Manage access. To leave one out of the
+chart, set cloud.defaultRbac.integrationWrite.<name>.owner=false. Access your own
+bindings give isn't affected.
 {{- end }}
 {{- if and $signIn (not $restricted) }}
 

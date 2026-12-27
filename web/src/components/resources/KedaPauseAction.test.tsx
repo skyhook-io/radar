@@ -223,20 +223,30 @@ describe('KedaPauseAction', () => {
 
   const standard = (ownerAccess: string[], blockedBy: Record<string, string> = {}, mode = 'standard') => ({ ownerAccess, ownerAccessSetup: { mode, blocked: blockedBy } })
   const generic = 'It needs get and patch on scaledobjects.keda.sh.'
+  const tooOld = 'This cluster’s Radar install is too old to give Owners KEDA access. Upgrade it with its Helm chart: a one-click upgrade changes only the image.'
   it.each<[string, string, Record<string, unknown>, string]>([
     ['a Member', 'member', standard(['argocd', 'keda']), 'Ask an Owner, or a cluster admin who can grant get and patch on scaledobjects.keda.sh.'],
-    ['an Owner on a chart from before KEDA', 'owner', standard(['argocd', 'cnpg', 'velero'], { 'velero-download': 'helm' }), 'Radar’s Helm chart on this cluster is too old to give Owners KEDA access. Upgrade the chart: a one-click Radar upgrade doesn’t change it.'],
+    ['an Owner on a chart from before KEDA', 'owner', standard(['argocd', 'cnpg', 'velero'], { 'velero-download': 'helm' }), tooOld],
+    ['an Owner on a chart that reports no setup', 'owner', { impersonation: {} }, tooOld],
+    ['a Member on a chart that reports no setup', 'member', { impersonation: {} }, 'Ask an Owner, or a cluster admin who can grant get and patch on scaledobjects.keda.sh.'],
     ['an Owner whose install leaves KEDA out', 'owner', standard(['argocd'], { keda: 'helm' }, 'custom-owner'), 'To give Owners KEDA access, set cloud.defaultRbac.integrationWrite.keda.owner to true in Radar’s Helm values.'],
     ['an Owner whose install does not collect KEDA', 'owner', standard(['argocd'], { keda: 'collection' }), 'Clusters → Manage access shows what Owners need for KEDA.'],
     ['an Owner with KEDA switched off', 'owner', standard(['argocd', 'keda']), 'Check the KEDA switch in Clusters → Manage access.'],
     ['an install that uses its own roles', 'owner', standard([], {}, 'kubernetes'), generic],
-    ['a Radar that does not report Owner permissions', 'owner', {}, generic],
+    ['people who use their own Kubernetes credentials', 'owner', {}, generic],
   ])('tells a Radar Cloud user what to do next: %s', async (_name, role, caps, want) => {
     access = { access: 'denied', reasonCode: 'user_denied' }
     cloud.role = role
     cloud.caps = caps
     await render(scaler())
     await vi.waitFor(async () => expect(await reason()).toBe(`You don’t have permission to pause this ScaledObject. ${want}`))
+  })
+
+  it('names the action each button is off for', async () => {
+    access = { access: 'denied', reasonCode: 'user_denied' }
+    await render(scaler({ [PAUSED]: 'true' }))
+    await vi.waitFor(() => expect(buttons('Set replicas…')[0].getAttribute('aria-label')).toBe(`Can't set replicas: You don’t have permission to set replicas on this ScaledObject. ${generic}`))
+    expect(buttons('Resume…')[0].getAttribute('aria-label')).toBe(`Can't resume: You don’t have permission to resume this ScaledObject. ${generic}`)
   })
 
   it('keeps the current replicas unless the user sets a count', async () => {

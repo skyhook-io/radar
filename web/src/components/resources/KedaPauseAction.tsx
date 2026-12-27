@@ -94,16 +94,16 @@ export function KedaPauseAction({ scaler, adapter, enabled = true }: {
 
   const resource = kind === 'ScaledJob' ? 'scaledjobs' : 'scaledobjects'
   const hint = useOwnerGrantHint('keda', 'KEDA', `get and patch on ${resource}.${KEDA_GROUP}`)
-  const blocked = (() => {
+  const blockedReason = (slot: Slot) => {
     if (feature.blockedReason) return feature.blockedReason
     if (feature.upgrade) return radarUpgradeNoteText(feature.upgrade)
     if (!supported) return 'Reviewed actions aren’t available on this Radar.'
     if (scaler.metadata?.deletionTimestamp) return `This ${kind} is being deleted.`
-    return pauseAccessReason(access.data, access.isError, sharedServiceAccount, verb, kind, resource, KEDA_GROUP, hint)
-  })()
+    return pauseAccessReason(access.data, access.isError, sharedServiceAccount, slot === 'replicas' ? 'set replicas on' : slot, kind, resource, KEDA_GROUP, hint)
+  }
 
   const start = (slot: Slot) => {
-    if (!identity || blocked) return
+    if (!identity || blockedReason(slot)) return
     const target = kind === 'ScaledJob' ? name : `autoscaling for ${name}`
     const common = { slot, identity, kind: resource, subjectKind: kind, namespace, name, uid }
     if (slot === 'resume') {
@@ -142,6 +142,7 @@ export function KedaPauseAction({ scaler, adapter, enabled = true }: {
   return (
     <>
       {buttons.map(({ slot, label, icon: Icon }) => {
+        const blocked = blockedReason(slot)
         const button = (
           <button
             key={slot}
