@@ -103,7 +103,10 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 		return rows
 	}
 	summaries := list("clustersummaries", sveltos.ConfigGroup, namespaces)
-	if reverse && len(summaries) > 0 {
+	if reverse {
+		if !loaded[""] && !loaded[pages[0].GetNamespace()] {
+			return data
+		}
 		owners := list("profiles", sveltos.ConfigGroup, namespaces)
 		if canGetClusterProfiles() {
 			owners = append(owners, list("clusterprofiles", sveltos.ConfigGroup, nil)...)
@@ -111,7 +114,7 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 		for _, p := range owners {
 			profiles[p.GetUID()] = p
 		}
-	} else if !reverse {
+	} else {
 		for _, c := range list("sveltosclusters", sveltos.ClusterGroup, namespaces) {
 			clusters[resourceid.NewRef(sveltos.ClusterGroup, c.GetKind(), c.GetNamespace(), c.GetName())] = c
 		}

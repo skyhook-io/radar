@@ -1135,10 +1135,16 @@ cluster** show each delivery result, problems first. They are joined from the
 ClusterSummaries the viewer can read. Results for former matches are listed
 separately. **Delivered earlier** marks a past success Radar can't confirm for
 the current profile: the profile is paused, suspended or unreadable, the
-SveltosCluster is paused, down or not ready, or a rollout is under way and
-Sveltos hasn't listed the cluster in `status.updatedClusters`. Radar doesn't
-check the readiness of Cluster API clusters. **Dry run failed** means the
-preview failed; nothing was deployed.
+SveltosCluster is paused, down or not ready, or the cluster may still be waiting
+for a profile edit. Radar doesn't check the readiness of Cluster API clusters.
+**Dry run failed** means the preview failed; nothing was deployed.
+
+With an update limit, a cluster holds its rollout slot until delivery succeeds
+or the cluster is paused. A failing cluster can therefore stop the others.
+Radar shows the progress while clusters are waiting, and warns when every slot
+is held by a cluster that needs attention. **Updated** counts clusters that
+received the current profile, even if a delivery failed since. The limit doesn't
+cover changes inside a referenced ConfigMap, Secret or Flux source.
 
 MCP exposes the same [delivery results and profile counts](mcp.md#sveltos-delivery).
 
