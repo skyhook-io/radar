@@ -283,7 +283,7 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
           <AlertBanner
             variant="warning"
             className="mb-0"
-            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window blocks manual syncs'}
+            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window appears to be blocking manual syncs'}
             message={
               <>
                 {(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'AppProjects' : 'AppProject'}{' '}
@@ -293,10 +293,10 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
                   : `currently ${(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'block' : 'blocks'} manual syncs`}
                 {syncWindowChange ? ` (next change ${syncWindowChange.short})` : ''}.{' '}
                 {isApplicationDryRun
-                  ? 'A dry-run still writes an operation onto the Application; Argo CD holds it as Running and blocks other syncs until the window opens.'
+                  ? 'A dry-run still writes an operation onto the Application. Argo CD 2.11+ holds it as Running and blocks other syncs until the window opens; older controllers, or a window that changes first, can run it immediately.'
                   : richResourceValidation
-                    ? 'Submitting writes the operation onto the Application; Argo CD holds both syncs and Dry-run validations as Running until the window opens.'
-                    : 'Submitting now writes the operation onto the Application; Argo CD holds it as Running until the window opens.'}
+                    ? 'Argo CD 2.11+ holds submitted syncs and Dry-run validations as Running until the window opens; older controllers, or a window that changes first, can run them immediately.'
+                    : 'Argo CD 2.11+ holds the submitted operation as Running until the window opens; older controllers, or a window that changes first, can start it immediately.'}
               </>
             }
           >
@@ -304,12 +304,12 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
               className="mt-1.5"
               chevronClassName="h-3 w-3 shrink-0"
               summaryClassName="text-[11px] font-medium text-theme-text-tertiary hover:text-theme-text-secondary"
-              summary="Controller version & timing notes"
+              summary={richResourceValidation ? 'Termination & timeout details' : 'Termination details'}
             >
               <p className="mt-1 text-[11px] leading-relaxed text-theme-text-secondary">
                 {richResourceValidation
-                  ? 'Older Argo CD versions may also hold termination until the window opens, and Dry-run may time out while leaving the operation pending. If the window changes first, or on controllers before 2.11 (which do not enforce sync windows on direct operations), execution can start immediately.'
-                  : 'Older Argo CD versions may also hold termination until the window opens. If the window changes first, or on controllers before 2.11 (which do not enforce sync windows on direct operations), execution can start immediately.'}
+                  ? 'Older Argo CD versions may also hold operation termination until the window opens, and Dry-run may time out while leaving the operation pending.'
+                  : 'Older Argo CD versions may also hold operation termination until the window opens.'}
               </p>
             </Disclosure>
           </AlertBanner>
@@ -498,7 +498,7 @@ function PrimaryButton({ onClick, disabled, icon: Icon, loading, label, warning 
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`${warning ? 'bg-amber-600 text-white hover:bg-amber-700' : 'btn-brand'} inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50`}
+      className={`${warning ? 'bg-amber-700 text-white hover:bg-amber-800' : 'btn-brand'} inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50`}
     >
       <Icon className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
       {label}

@@ -75,7 +75,7 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           <AlertBanner
             variant="warning"
             className="mb-0"
-            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window blocks manual syncs'}
+            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window appears to be blocking manual syncs'}
             message={
               <>
                 {(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'AppProjects' : 'AppProject'}{' '}
@@ -84,7 +84,7 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
                   ? 'has an invalid matching sync window blocking manual syncs until fixed'
                   : `currently ${(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'block' : 'blocks'} manual syncs`}
                 {syncWindowChange ? ` (next change ${syncWindowChange.short})` : ''}.{' '}
-                Submitting writes the rollback onto the Application; Argo CD holds {dryRun ? 'the dry-run' : 'it'} as Running until the window opens.
+                Argo CD 2.11+ holds the submitted {dryRun ? 'dry-run' : 'rollback'} as Running until the window opens; older controllers, or a window that changes first, can run it immediately.
               </>
             }
           >
@@ -92,10 +92,10 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
               className="mt-1.5"
               chevronClassName="h-3 w-3 shrink-0"
               summaryClassName="text-[11px] font-medium text-theme-text-tertiary hover:text-theme-text-secondary"
-              summary="Controller version & timing notes"
+              summary="Termination details"
             >
               <p className="mt-1 text-[11px] leading-relaxed text-theme-text-secondary">
-                Older Argo CD versions may also hold termination until the window opens. If the window changes first, or on controllers before 2.11 (which do not enforce sync windows on direct operations), execution can start immediately.
+                Older Argo CD versions may also hold operation termination until the window opens.
               </p>
             </Disclosure>
           </AlertBanner>
@@ -167,7 +167,7 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           disabled={pending || !!blockedReason || !!disabledReason}
           className={
             manualSyncWindowBlocked
-              ? 'inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50'
+              ? 'inline-flex items-center gap-1.5 rounded-md bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50'
               : 'inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-amber-400'
           }
         >

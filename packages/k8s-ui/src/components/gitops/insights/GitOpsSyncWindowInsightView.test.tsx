@@ -92,13 +92,19 @@ describe('sync-window insights', () => {
         />,
       )
     })
-    expect(document.body.textContent).toContain('Sync window blocks manual syncs')
-    expect(document.body.textContent).toContain('Controller version & timing notes')
-    expect(document.body.textContent).toContain('can start immediately')
-    expect(document.body.textContent).toContain('before 2.11')
+    // Assert the immediate-execution caveat is visible OUTSIDE any collapsed disclosure.
+    const visibleDialogText = () => {
+      const clone = document.body.querySelector('[role="dialog"]')!.cloneNode(true) as HTMLElement
+      clone.querySelectorAll('[inert]').forEach((el) => el.remove())
+      return clone.textContent ?? ''
+    }
+    expect(visibleDialogText()).toContain('Sync window appears to be blocking manual syncs')
+    expect(visibleDialogText()).toContain('Argo CD 2.11+')
+    expect(visibleDialogText()).toContain('can start it immediately')
+    expect(document.body.textContent).toContain('Termination details')
     expect(document.body.textContent).toContain('Older Argo CD versions')
-    expect(document.body.textContent).toContain('Submit sync')
-    expect(document.body.textContent).not.toContain('Queue sync')
+    expect(visibleDialogText()).toContain('Submit sync')
+    expect(visibleDialogText()).not.toContain('Queue sync')
 
     // Inherited global blockingProjects names the owning global project(s) accurately.
     await act(async () => {
@@ -147,9 +153,10 @@ describe('sync-window insights', () => {
       .find((l) => l.textContent?.startsWith('Dry run'))!
       .querySelector('input')!
     await act(async () => { dryRunToggle.click() })
-    expect(document.body.textContent).toContain('Sync window blocks manual syncs')
-    expect(document.body.textContent).toContain('Submit dry-run')
-    expect(document.body.textContent).not.toContain('Run dry-run')
+    expect(visibleDialogText()).toContain('Sync window appears to be blocking manual syncs')
+    expect(visibleDialogText()).toContain('can run it immediately')
+    expect(visibleDialogText()).toContain('Submit dry-run')
+    expect(visibleDialogText()).not.toContain('Run dry-run')
 
     // Selective resource sync warns that Dry-run validation may also time out while pending.
     await act(async () => {
@@ -189,10 +196,14 @@ describe('sync-window insights', () => {
         />,
       )
     })
-    expect(document.body.textContent).toContain('Sync window blocks manual syncs')
-    expect(document.body.textContent).toContain('Controller version & timing notes')
-    expect(document.body.textContent).toContain('before 2.11')
-    expect(document.body.textContent).toContain('Submit rollback')
+    const clone = document.body.querySelector('[role="dialog"]')!.cloneNode(true) as HTMLElement
+    clone.querySelectorAll('[inert]').forEach((el) => el.remove())
+    const visibleRollbackText = clone.textContent ?? ''
+    expect(visibleRollbackText).toContain('Sync window appears to be blocking manual syncs')
+    expect(visibleRollbackText).toContain('Argo CD 2.11+')
+    expect(visibleRollbackText).toContain('can run it immediately')
+    expect(visibleRollbackText).toContain('Submit rollback')
+    expect(document.body.textContent).toContain('Termination details')
     await act(async () => { root.unmount() })
     container.remove()
   })
