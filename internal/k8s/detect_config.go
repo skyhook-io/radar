@@ -235,6 +235,7 @@ type EnvServiceRefCheck struct {
 	WorkloadName      string
 	Container         string
 	EnvName           string
+	PortEnv           string
 	Value             string
 	ServiceNamespace  string
 	ServiceName       string
@@ -464,6 +465,7 @@ func findEnvServiceRefChecks(cache *ResourceCache, workloads []envServiceWorkloa
 					continue
 				}
 				value := env.Value
+				var split servicePortEnv
 				// Split _HOST + _PORT pattern: FLAGD_HOST=flagd + FLAGD_PORT=8013
 				// parseEnvServiceRef requires host:port, so synthesize when the host
 				// value has no port of its own and a matching _PORT sibling exists.
@@ -471,7 +473,8 @@ func findEnvServiceRefChecks(cache *ResourceCache, workloads []envServiceWorkloa
 				// otherwise we'd produce host:port:port and drop a valid reference.
 				if strings.HasSuffix(strings.ToUpper(env.Name), "_HOST") && !strings.Contains(value, ":") {
 					if port, ok := portByPrefix[hostEnvPrefix(env.Name)]; ok {
-						value = value + ":" + port
+						split = port
+						value += ":" + port.value
 					}
 				}
 				ref, ok := parseEnvServiceRef(value, wl.namespace)
@@ -496,9 +499,19 @@ func findEnvServiceRefChecks(cache *ResourceCache, workloads []envServiceWorkloa
 					AgeSeconds:        age,
 					ResourceCreatedAt: wl.created,
 				}
+				source := fmt.Sprintf("Env %s in container %s points to %s", env.Name, c.Name, ref.display)
+				if split.ambiguous {
+					source = fmt.Sprintf("Ambiguous host/port pair for %s in container %s suggests %s", env.Name, c.Name, ref.display)
+				} else if split.name != "" {
+					check.PortEnv = split.name
+					source = fmt.Sprintf("Env %s and %s in container %s point to %s", env.Name, split.name, c.Name, ref.display)
+					if env.Value == ref.host && split.value == strconv.Itoa(int(ref.port)) {
+						source = fmt.Sprintf("Env %s=%s and %s=%d in container %s point to %s", env.Name, ref.host, split.name, ref.port, c.Name, ref.display)
+					}
+				}
 				if ref.namespace != wl.namespace {
 					check.Status = "cross_namespace_unverified"
-					check.Message = fmt.Sprintf("Env %s in container %s points to %s outside workload namespace %s; target Service was not verified.", env.Name, c.Name, ref.display, wl.namespace)
+					check.Message = fmt.Sprintf("%s outside workload namespace %s; target Service was not verified.", source, wl.namespace)
 					out = append(out, check)
 					continue
 				}
@@ -506,18 +519,18 @@ func findEnvServiceRefChecks(cache *ResourceCache, workloads []envServiceWorkloa
 				if err != nil {
 					if !apierrors.IsNotFound(err) {
 						check.Status = "lookup_error"
-						check.Message = fmt.Sprintf("Env %s in container %s points to %s, but Radar could not verify Service/%s in namespace %s: %v.", env.Name, c.Name, ref.display, ref.name, ref.namespace, err)
+						check.Message = fmt.Sprintf("%s, but Radar could not verify Service/%s in namespace %s: %v.", source, ref.name, ref.namespace, err)
 						out = append(out, check)
 						continue
 					}
 					check.Status = "missing_service"
-					check.Message = fmt.Sprintf("Env %s in container %s points to %s, but Service/%s does not exist in namespace %s.", env.Name, c.Name, ref.display, ref.name, ref.namespace)
+					check.Message = fmt.Sprintf("%s, but Service/%s does not exist in namespace %s.", source, ref.name, ref.namespace)
 					out = append(out, check)
 					continue
 				}
 				if svc == nil {
 					check.Status = "lookup_error"
-					check.Message = fmt.Sprintf("Env %s in container %s points to %s, but Radar could not verify Service/%s in namespace %s.", env.Name, c.Name, ref.display, ref.name, ref.namespace)
+					check.Message = fmt.Sprintf("%s, but Radar could not verify Service/%s in namespace %s.", source, ref.name, ref.namespace)
 					out = append(out, check)
 					continue
 				}
@@ -526,7 +539,7 @@ func findEnvServiceRefChecks(cache *ResourceCache, workloads []envServiceWorkloa
 				}
 				check.Status = "port_mismatch"
 				check.ServicePorts = servicePortLabels(svc)
-				check.Message = fmt.Sprintf("Env %s in container %s points to %s, but Service/%s exposes %s.", env.Name, c.Name, ref.display, ref.name, formatServicePorts(svc))
+				check.Message = fmt.Sprintf("%s, but Service/%s exposes %s.", source, ref.name, formatServicePorts(svc))
 				out = append(out, check)
 			}
 		}
@@ -859,25 +872,37 @@ func hostEnvPrefix(name string) string {
 	return name[:len(name)-len("_HOST")]
 }
 
-// containerPortIndex builds a map from env-name-prefix → port-string for all
-// _PORT vars in a container whose value is a valid port number. Used to pair
-// FOO_HOST + FOO_PORT into a single host:port reference.
-func containerPortIndex(envs []corev1.EnvVar) map[string]string {
-	m := make(map[string]string)
+type servicePortEnv struct {
+	name, value string
+	ambiguous   bool
+}
+
+func containerPortIndex(envs []corev1.EnvVar) map[string]servicePortEnv {
+	m := make(map[string]servicePortEnv)
+	// Count before filtering. A later valueFrom can override a literal.
+	counts := make(map[string]int)
 	for _, e := range envs {
-		if e.Value == "" {
+		upper := strings.ToUpper(e.Name)
+		if strings.HasSuffix(upper, "_HOST") {
+			counts[hostEnvPrefix(e.Name)+"_HOST"]++
 			continue
 		}
-		upper := strings.ToUpper(e.Name)
 		if !strings.HasSuffix(upper, "_PORT") {
 			continue
 		}
+		prefix := e.Name[:len(e.Name)-len("_PORT")]
+		counts[prefix+"_PORT"]++
 		port, err := strconv.ParseInt(strings.TrimSpace(e.Value), 10, 32)
 		if err != nil || port <= 0 || port > 65535 {
 			continue
 		}
-		prefix := e.Name[:len(e.Name)-len("_PORT")]
-		m[prefix] = e.Value
+		m[prefix] = servicePortEnv{name: e.Name, value: e.Value}
+	}
+	for prefix, port := range m {
+		if counts[prefix+"_HOST"] > 1 || counts[prefix+"_PORT"] > 1 {
+			port.ambiguous = true
+			m[prefix] = port
+		}
 	}
 	return m
 }
