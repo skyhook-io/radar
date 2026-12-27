@@ -159,6 +159,14 @@ owners, except where cloud.defaultRbac.helm or a tier switch turns one off.
 Bind them to the people who need them.
 {{- end }}
 {{- end }}
+{{- $ownerGrants := include "radar.ownerAccessGrants" . | fromJson }}
+{{- if $ownerGrants }}
+
+Radar Cloud owners can change objects of these integrations, unless an owner
+turns one off under Clusters > Manage access:
+  {{ keys $ownerGrants | sortAlpha | join ", " }}
+To refuse one on this cluster, set cloud.defaultRbac.integrationWrite.<name>.owner=false.
+{{- end }}
 {{- if and $signIn (not $restricted) }}
 
 Radar's ServiceAccount can read Secrets {{ $where }}.

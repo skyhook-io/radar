@@ -9,10 +9,10 @@ capabilities:
   cnpg:
     default: true
     # The default applies to built-in Owner roles. Custom roles can opt in.
-    builtInOwnerOnly: true
+    defaultForBuiltInOwnerOnly: true
   keda:
     default: true
-    builtInOwnerOnly: true
+    defaultForBuiltInOwnerOnly: true
   velero-download:
     default: false
 entries:

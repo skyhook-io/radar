@@ -22,7 +22,7 @@ import { useRadarFeature, useResource } from '../../api/client'
 import { checkResourceActionAccess } from '../../api/resourceActions'
 import { useSharedServiceAccount } from '../../contexts/CapabilitiesContext'
 import { kindToPluralWithGroup } from '../../utils/navigation'
-import { pauseAccessReason, usePauseGuard } from './pauseAction'
+import { pauseAccessReason, useOwnerGrantHint, usePauseGuard } from './pauseAction'
 import { ACCESS_STALE_MS } from './KueueWorkloadActiveAction'
 
 const KEDA_GROUP = 'keda.sh'
@@ -93,12 +93,13 @@ export function KedaPauseAction({ scaler, adapter, enabled = true }: {
   const session = useReviewedActionSession(adapter, identity, locator)
 
   const resource = kind === 'ScaledJob' ? 'scaledjobs' : 'scaledobjects'
+  const hint = useOwnerGrantHint('keda', 'KEDA', `get and patch on ${resource}.${KEDA_GROUP}`)
   const blocked = (() => {
     if (feature.blockedReason) return feature.blockedReason
     if (feature.upgrade) return radarUpgradeNoteText(feature.upgrade)
     if (!supported) return 'Reviewed actions aren’t available on this Radar.'
     if (scaler.metadata?.deletionTimestamp) return `This ${kind} is being deleted.`
-    return pauseAccessReason(access.data, access.isError, sharedServiceAccount, verb, kind, resource, KEDA_GROUP)
+    return pauseAccessReason(access.data, access.isError, sharedServiceAccount, verb, kind, resource, KEDA_GROUP, hint)
   })()
 
   const start = (slot: Slot) => {

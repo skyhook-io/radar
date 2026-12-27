@@ -176,6 +176,10 @@ export interface Capabilities {
   resources?: ResourcePermissions // Per-resource-type permissions
   authEnabled?: boolean   // Auth is enabled on the backend
   username?: string       // Authenticated user's username (when auth enabled)
+  /** Integration permissions this install's Helm chart lets Radar Cloud Owners have. Radar Cloud only, from Radar 1.22. */
+  ownerAccess?: string[]
+  /** Who decides Owners' access, and why the chart leaves out each integration it knows. An older chart doesn't list newer integrations. */
+  ownerAccessSetup?: { mode: 'standard' | 'custom-owner' | 'kubernetes' | 'owner-disabled'; blocked?: Record<string, string> }
   // Which Cloud-connect lane this deployment gets. Optional on the wire:
   // older backends don't advertise it — consumers fall back to wizard links.
   cloudConnect?: CloudConnectCapability

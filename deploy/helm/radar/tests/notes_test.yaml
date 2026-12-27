@@ -688,6 +688,56 @@ tests:
       - matchRegexRaw:
           pattern: "Radar Cloud binds \\S+-helm to owners and members, and \\S+-helm-admin to\nowners, except where cloud.defaultRbac.helm or a tier switch turns one off."
 
+  - it: with Radar Cloud, names the integrations owners can change and how to refuse one
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+    asserts:
+      - matchRegexRaw:
+          pattern: "Radar Cloud owners can change objects of these integrations, unless an owner\nturns one off under Clusters > Manage access:\n  argocd, cnpg, keda, velero\nTo refuse one on this cluster, set cloud\\.defaultRbac\\.integrationWrite\\.<name>\\.owner=false\\."
+
+  - it: names only the integrations this install lets owners change
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+        defaultRbac:
+          ownerClusterRole: view
+    asserts:
+      - matchRegexRaw:
+          pattern: "Manage access:\n  argocd\n"
+
+  - it: leaves the owner integrations out when the install allows none
+    templates:
+      - NOTES.txt
+    set:
+      cloud:
+        enabled: true
+        url: wss://cloud.example/agent
+        clusterName: test
+        existingSecret: radar-cloud-config
+        defaultRbac:
+          owner: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: Radar Cloud owners can change
+
+  - it: leaves the owner integrations out without Radar Cloud
+    templates:
+      - NOTES.txt
+    asserts:
+      - notMatchRegexRaw:
+          pattern: Radar Cloud owners can change
+
   - it: an rbacOnly install without Radar Cloud doesn't mention Radar Cloud people
     templates:
       - NOTES.txt

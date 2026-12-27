@@ -29,8 +29,8 @@ type integrationWriteEntry struct {
 
 type integrationWritePolicy struct {
 	Capabilities map[string]struct {
-		Default          *bool `json:"default"`
-		BuiltInOwnerOnly bool  `json:"builtInOwnerOnly"`
+		Default                    *bool `json:"default"`
+		DefaultForBuiltInOwnerOnly bool  `json:"defaultForBuiltInOwnerOnly"`
 	} `json:"capabilities"`
 	Entries []integrationWriteEntry `json:"entries"`
 }
@@ -113,7 +113,7 @@ func TestIntegrationWriteBaselinePolicy(t *testing.T) {
 	for name, capability := range policy.Capabilities {
 		declared = append(declared, name)
 		switches, _ := writeValues[name].(map[string]interface{})
-		if capability.BuiltInOwnerOnly {
+		if capability.DefaultForBuiltInOwnerOnly {
 			if len(switches) != 0 {
 				t.Errorf("values.yaml integrationWrite.%s must leave owner unset for the role-dependent default, got %v", name, switches)
 			}
@@ -294,6 +294,13 @@ func TestIntegrationWriteDoesNotChangeExistingManifests(t *testing.T) {
 				t.Fatal("deployment must advertise standard Owner setup")
 			}
 			rendered = strings.Replace(rendered, fmt.Sprintf("%q", onSetup), fmt.Sprintf("%q", offSetup), 1)
+		}
+		if name == "radar/templates/NOTES.txt" {
+			const listed = "\n  argocd, cnpg, keda, velero\n"
+			if strings.Count(rendered, listed) != 1 {
+				t.Fatal("install notes must name every approved default grant")
+			}
+			rendered = strings.Replace(rendered, listed, "\n  cnpg, keda, velero\n", 1)
 		}
 		if name != "radar/templates/cloud-rbac-integration-write.yaml" && !bytes.Equal([]byte(rendered), []byte(off[name])) {
 			t.Errorf("integration write add-on changed existing manifest %s", name)
