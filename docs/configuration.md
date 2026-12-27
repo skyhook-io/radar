@@ -1746,7 +1746,8 @@ none containing your resources, logs or events. They go to Skyhook unless noted:
   release-only lookups when fetching release metadata.
   When that host can't be reached, or the newest release has no file for your
   Radar Desktop install, Radar reads the releases from `api.github.com`.
-  **Update Now** in Radar Desktop downloads from GitHub.
+  In Radar Desktop, **Download update** downloads from GitHub. Choose
+  **Install and restart** when you're ready to restart Radar.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
   current terms shown in it. It names which kind of setup footer the dialog

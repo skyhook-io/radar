@@ -108,7 +108,7 @@ describe('UpdateNotification', () => {
     lastOffered = false
     expect(renderNotification()).toBe('')
     lastOffered = true
-    expect(renderNotification()).toContain('Restart Now')
+    expect(renderNotification()).toContain('Install and restart')
     // A failed download with no current offer says so, whether or not it had picked a release.
     latestVersion = undefined
     for (const version of [undefined, '1.3.0']) {

@@ -48,17 +48,26 @@ for (const mode of ['in-cluster', 'cloud']) {
       await expect(dialog.getByRole('link', { name: 'Update available', exact: true })).toHaveCount(0)
       await expect(dialog.getByRole('button', { name: 'Update available', exact: true })).toHaveCount(0)
     }
-    else await expect(dialog.getByRole('link', { name: 'Update available', exact: true })).toHaveAttribute('href', 'https://radarhq.io/docs/configuration/in-cluster')
+    else await expect(dialog.getByRole('link', { name: 'Update available', exact: true })).toHaveAttribute('href', 'https://radarhq.io/docs/configuration/in-cluster#upgrading')
   })
 }
 
-for (const installMethod of ['homebrew', 'krew', 'direct', 'desktop']) {
+for (const [installMethod, command] of [
+  ['homebrew', 'brew upgrade radar'],
+  ['krew', 'kubectl krew upgrade radar'],
+  ['scoop', 'scoop update radar'],
+  ['direct', 'curl -fsSL https://get.radarhq.io | sh'],
+  ['desktop', undefined],
+] as const) {
   test(`Settings offers ${installMethod} update instructions without leaving the dialog`, async ({ page }) => {
     await fixture(page)
-    const command = installMethod === 'homebrew' ? 'brew upgrade radar' : installMethod === 'krew' ? 'kubectl krew upgrade radar' : 'curl -fsSL https://radarhq.io/install.sh | sh'
+    await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: (text: string) => { document.body.dataset.copied = text } },
+    }))
+    await page.route('**/api/desktop/update/status', route => route.fulfill({ json: { state: 'idle' } }))
     await page.route('**/api/version-check', route => route.fulfill({ json: {
       currentVersion: '1.14.1', latestVersion: '1.14.2', updateAvailable: true, installMethod,
-      updateCommand: installMethod === 'desktop' ? undefined : command,
+      updateCommand: command,
       releaseUrl: 'https://github.com/skyhook-io/radar/releases/tag/v1.14.2',
     } }))
     await page.addInitScript(() => localStorage.setItem('radar-update-dismissed', '1.14.2'))
@@ -66,8 +75,14 @@ for (const installMethod of ['homebrew', 'krew', 'direct', 'desktop']) {
     const trigger = dialog.getByRole('button', { name: 'Update available', exact: true })
     await trigger.click()
     await expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    if (installMethod === 'desktop') await expect(dialog.getByRole('button', { name: 'Update Now', exact: true })).toBeVisible()
-    else await expect(dialog.getByRole('button', { name: command, exact: true })).toBeVisible()
+    if (command) {
+      await expect(dialog.getByText(command, { exact: true })).toBeVisible()
+      await dialog.getByRole('button', { name: 'Copy update command' }).click()
+      await expect(page.locator('body')).toHaveAttribute('data-copied', command)
+      await expect(dialog.getByText('Copied', { exact: true })).toBeVisible()
+    } else {
+      await expect(dialog.getByRole('button', { name: 'Download update' })).toBeVisible()
+    }
     await expect(dialog.getByText(/You're on/)).toHaveCount(0)
     if (installMethod === 'direct') await expect(dialog.getByRole('link', { name: 'or download from GitHub' })).toBeVisible()
     await page.keyboard.press('Escape')
@@ -79,6 +94,46 @@ for (const installMethod of ['homebrew', 'krew', 'direct', 'desktop']) {
     await expect(trigger).toHaveAttribute('aria-expanded', 'false')
   })
 }
+
+test('A direct update command stays selectable when clipboard access fails', async ({ page }) => {
+  await fixture(page)
+  const updateCommand = 'irm https://get.radarhq.io/install.ps1 | iex'
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
+  await page.route('**/api/version-check', route => route.fulfill({ json: {
+    currentVersion: '1.14.1', latestVersion: '1.14.2', updateAvailable: true, installMethod: 'direct', updateCommand,
+  } }))
+  await page.setViewportSize({ width: 360, height: 760 })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Copy update command' }).click()
+  await expect(page.getByText('Select the command and copy it manually.')).toBeVisible()
+  const code = page.getByText(updateCommand, { exact: true })
+  await expect(code).toBeInViewport({ ratio: 1 })
+  expect(await code.evaluate(el => el.scrollWidth <= el.clientWidth && getComputedStyle(el).userSelect === 'text')).toBe(true)
+})
+
+test('Desktop download and install require separate clicks', async ({ page }) => {
+  await fixture(page)
+  await page.route('**/api/version-check', route => route.fulfill({ json: {
+    currentVersion: '1.14.1', latestVersion: '1.14.2', updateAvailable: true, installMethod: 'desktop',
+  } }))
+  const actions: string[] = []
+  await page.route('**/api/desktop/update**', route => {
+    if (route.request().method() === 'POST') {
+      actions.push(new URL(route.request().url()).pathname)
+      return route.fulfill({ json: { status: actions.length === 1 ? 'downloading' : 'applied' } })
+    }
+    return route.fulfill({ json: actions.length ? { state: 'ready', version: '1.14.3' } : { state: 'idle' } })
+  })
+  await page.goto('/')
+  const download = page.getByRole('button', { name: 'Download update' })
+  await expect(download).toBeVisible()
+  expect(actions).toEqual([])
+  await download.click()
+  await expect(page.getByText(/Radar 1\.14\.3 is ready to install/)).toBeVisible()
+  expect(actions).toEqual(['/api/desktop/update'])
+  await page.getByRole('button', { name: 'Install and restart' }).click()
+  await expect.poll(() => actions).toEqual(['/api/desktop/update', '/api/desktop/update/apply'])
+})
 
 function profile(kind: IntegrationKind): IntegrationProfile {
   return {
