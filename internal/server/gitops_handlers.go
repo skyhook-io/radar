@@ -1319,6 +1319,8 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 		return nil
 	}
 	clusterEventsAllowed := true
+	defaultEventsAllowed := false
+	ownNSEventsAllowed := false
 	if r.canListEvents != nil {
 		if namespace != "" {
 			allowed, authoritative := r.checkListEvents(namespace)
@@ -1331,28 +1333,40 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 				return nil
 			}
 		} else {
-			// Derive coverage warnings for readable cluster-scoped resources
-			// strictly from the caller's authorization scope — NEVER from
-			// whether a hidden Event exists in r.eventIndex, which would leak
-			// hidden Event existence for a specific cluster-scoped object.
-			var clusterAuth bool
-			clusterEventsAllowed, clusterAuth = r.checkListEvents("")
-			allNamespacesAllowed := len(r.allowedNamespaces) == 0
-			if !allNamespacesAllowed || !clusterEventsAllowed {
-				if kind == "Namespace" && name != "" && r.namespaceAllowed(name) {
-					if nsAllowed, nsAuth := r.checkListEvents(name); !nsAllowed {
-						if nsAuth {
-							r.recentEventsDenied = true
-						} else {
-							r.recentEventsUnavailable = true
-						}
-					}
-				} else if !allNamespacesAllowed || clusterAuth {
+			// Establish cluster-scoped event readability and coverage strictly
+			// up front from the caller's authorization scope — NEVER lazily from
+			// matching hidden events (which would create a SAR timing side channel
+			// or existence oracle). client-go records cluster-scoped events in
+			// "default" (and Namespace events may also land in the Namespace itself).
+			clusterEventsAllowed, _ = r.checkListEvents("")
+			checkNS := func(targetNS string) bool {
+				if !r.namespaceAllowed(targetNS) {
 					r.recentEventsDenied = true
-				} else {
-					r.recentEventsUnavailable = true
+					return false
 				}
+				if clusterEventsAllowed {
+					return true
+				}
+				allowed, auth := r.checkListEvents(targetNS)
+				if !allowed {
+					if auth {
+						r.recentEventsDenied = true
+					} else {
+						r.recentEventsUnavailable = true
+					}
+					return false
+				}
+				return true
 			}
+			defaultEventsAllowed = checkNS("default")
+			if kind == "Namespace" && name != "" && name != "default" {
+				ownNSEventsAllowed = checkNS(name)
+			}
+		}
+	} else if namespace == "" {
+		defaultEventsAllowed = r.namespaceAllowed("default")
+		if kind == "Namespace" && name != "" && name != "default" {
+			ownNSEventsAllowed = r.namespaceAllowed(name)
 		}
 	}
 	r.eventsOnce.Do(r.buildEventIndex)
@@ -1360,9 +1374,8 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 	if namespace != "" {
 		matched = matchIndexedEventViews(r.eventIndex, group, kind, namespace, name)
 	} else {
-		// Cluster-scoped involved objects have their Events stored in a concrete
-		// namespace (e.g. "default" or the Namespace's own name). Filter strictly
-		// without mutating coverage flags based on hidden Event presence.
+		// Filter strictly against the pre-authorized namespaces computed above
+		// with zero per-event SAR calls.
 		for _, ev := range r.eventIndex[kind+"|"+name] {
 			if !eventMatchesGroup(group, ev.InvolvedAPIVersion()) {
 				continue
@@ -1371,13 +1384,11 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 			if !r.namespaceAllowed(evNS) {
 				continue
 			}
-			if !clusterEventsAllowed {
-				if evNS == "" {
-					continue
-				}
-				if allowed, _ := r.checkListEvents(evNS); !allowed {
-					continue
-				}
+			allowed := clusterEventsAllowed ||
+				(evNS == "default" && defaultEventsAllowed) ||
+				(kind == "Namespace" && evNS == name && ownNSEventsAllowed)
+			if !allowed {
+				continue
 			}
 			matched = append(matched, ev.ToCoreEvent())
 		}

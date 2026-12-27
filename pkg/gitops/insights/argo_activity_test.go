@@ -195,6 +195,32 @@ func TestBuildArgoActivityDeduplicatesFailedOperationCompletedEvent(t *testing.T
 	if rows214 := Build(argo214Op, nil, &fakeRootEventsResolver{rootEvents: []EventSummary{argo214Ev}}).History; len(rows214) != 1 {
 		t.Fatalf("Argo 2.14 manifest-generation failure with empty syncResult.revision should deduplicate, got %+v", rows214)
 	}
+
+	// Empty syncResult.revision MUST NOT suppress an earlier event that carries a concrete revision.
+	argo214ConcreteRevEv := EventSummary{
+		Type: "Warning", Reason: "OperationCompleted", Count: 1, LastTimestamp: "2026-11-10T11:59:59Z",
+		Message: "Sync operation to abc123 failed: rpc error: code = Unknown desc = manifest generation error",
+	}
+	if rowsRevMismatch := Build(argo214Op, nil, &fakeRootEventsResolver{rootEvents: []EventSummary{argo214ConcreteRevEv}}).History; len(rowsRevMismatch) != 2 {
+		t.Fatalf("empty syncResult.revision must not suppress an event with concrete revision abc123, got %+v", rowsRevMismatch)
+	}
+
+	// Multiline operation errors sharing line 1 but differing on line 2 must NOT suppress each other.
+	multilineOp := argoApp(map[string]any{
+		"operationState": map[string]any{
+			"phase":      "Failed",
+			"finishedAt": "2026-11-10T12:00:00Z",
+			"message":    "one or more objects failed to apply:\nDeployment/api failed",
+			"syncResult": map[string]any{"revision": "bbb222"},
+		},
+	})
+	otherLine2Ev := EventSummary{
+		Type: "Warning", Reason: "OperationCompleted", Count: 1, LastTimestamp: "2026-11-10T11:59:59Z",
+		Message: "Sync operation to bbb222 failed: one or more objects failed to apply:\nService/web failed",
+	}
+	if rowsMultiline := Build(multilineOp, nil, &fakeRootEventsResolver{rootEvents: []EventSummary{otherLine2Ev}}).History; len(rowsMultiline) != 2 {
+		t.Fatalf("multiline error differing on line 2 must not be suppressed, got %+v", rowsMultiline)
+	}
 	foundAggregated, foundDistinct, foundOtherRev := false, false, false
 	for _, r := range rows {
 		if r.Kind == "event" && r.Runs == 4 {

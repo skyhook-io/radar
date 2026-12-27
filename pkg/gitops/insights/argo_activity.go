@@ -135,27 +135,43 @@ func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage, opR
 	if diff > 10*time.Second {
 		return false
 	}
-	if ev.Message == "" {
+	evRev, evErrBody, ok := parseArgoFailedOpEventMessage(ev.Message)
+	if !ok {
 		return false
-	}
-	prefix := strings.TrimSpace(strings.SplitN(opMessage, "\n", 2)[0])
-	if runes := []rune(prefix); len(runes) > 512 {
-		prefix = string(runes[:512])
 	}
 	opRevision = strings.TrimSpace(opRevision)
-	// Require the operation's concrete error message before suppressing a
-	// Warning event (never drop on revision alone when opMessage is empty), and
-	// require the recorded revision to match whenever syncResult.revision is set.
-	if prefix == "" {
+	opMsg := strings.TrimSpace(opMessage)
+	// Require concrete operation error text and exact revision match (including
+	// explicitly empty "" for Argo 2.14 manifest-generation failures) so a
+	// distinct earlier failure or different revision is never dropped.
+	if opMsg == "" || evRev != opRevision {
 		return false
 	}
-	if !strings.Contains(ev.Message, prefix) {
-		return false
+	if evErrBody == opMsg {
+		return true
 	}
-	if opRevision != "" && !strings.Contains(ev.Message, opRevision) {
-		return false
+	// Kubernetes truncates Event.Message near 1 KiB; only accept a prefix match
+	// when the event message itself hit that truncation boundary.
+	return len(ev.Message) >= 1000 && len(evErrBody) >= 64 && strings.HasPrefix(opMsg, evErrBody)
+}
+
+// parseArgoFailedOpEventMessage parses Argo CD's OperationCompleted failure
+// envelope: "(Partial )?[Ss]ync operation to <rev> failed: <msg>".
+func parseArgoFailedOpEventMessage(msg string) (rev, body string, ok bool) {
+	var rest string
+	switch {
+	case strings.HasPrefix(msg, "Sync operation to "):
+		rest = msg[len("Sync operation to "):]
+	case strings.HasPrefix(msg, "Partial sync operation to "):
+		rest = msg[len("Partial sync operation to "):]
+	default:
+		return "", "", false
 	}
-	return true
+	idx := strings.Index(rest, " failed: ")
+	if idx < 0 {
+		return "", "", false
+	}
+	return strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+len(" failed: "):]), true
 }
 
 func isInProgressArgoOperation(item HistoryItem) bool {

@@ -91,14 +91,19 @@ export function createGitOpsInsightsInvalidator(): GitOpsInsightsInvalidator {
 
   const invalidate = (queryClient: QueryClient, predicate?: (query: Query) => boolean) => {
     const gen = generation
-    const queries = queryClient
+    // Mark all matching cached entries (active and inactive) stale in one pass
+    // without cancelling any running fetch.
+    void queryClient.invalidateQueries({
+      queryKey: ['gitops-insights'],
+      refetchType: 'none',
+      predicate,
+    })
+
+    const activeQueries = queryClient
       .getQueryCache()
-      .findAll({ queryKey: ['gitops-insights'], predicate })
+      .findAll({ queryKey: ['gitops-insights'], type: 'active', predicate })
 
-    for (const q of queries) {
-      void queryClient.invalidateQueries({ queryKey: q.queryKey, exact: true, refetchType: 'none' })
-      if (!q.isActive()) continue
-
+    for (const q of activeQueries) {
       if (q.state.fetchStatus !== 'fetching') {
         void queryClient.refetchQueries({ queryKey: q.queryKey, exact: true }, { cancelRefetch: false })
         continue
@@ -122,12 +127,12 @@ export function createGitOpsInsightsInvalidator(): GitOpsInsightsInvalidator {
   return {
     invalidate,
     markInactiveStale(queryClient, predicate) {
-      const inactive = queryClient
-        .getQueryCache()
-        .findAll({ queryKey: ['gitops-insights'], type: 'inactive', predicate })
-      for (const q of inactive) {
-        void queryClient.invalidateQueries({ queryKey: q.queryKey, exact: true, refetchType: 'none' })
-      }
+      void queryClient.invalidateQueries({
+        queryKey: ['gitops-insights'],
+        type: 'inactive',
+        refetchType: 'none',
+        predicate: (q) => !q.isStale() && predicate(q),
+      })
     },
     reset() {
       generation += 1
