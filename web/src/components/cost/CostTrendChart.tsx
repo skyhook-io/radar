@@ -539,7 +539,7 @@ export function kubecostTrendUnavailableMessage(
     case 'configuration_mismatch':
       return 'Kubecost returned data for a different cluster. Check the cluster ID in Settings → Cost.'
     case 'cost_settings_error':
-      return 'This cluster’s saved cost settings need review. Check Settings → Cost.'
+      return 'Review Settings → Cost. A Kubecost API key requires an Aggregator URL.'
     default:
       return 'Kubecost history could not be loaded.'
   }

@@ -318,14 +318,25 @@ local CLI and Desktop, and `PUT /api/integrations/argocd` in Radar Cloud):
    `argocd-rbac-cm`, then mint a token
    (`argocd account generate-token --account radar`). A project-scoped token
    works too. Don't use an admin/personal token.
-2. Paste the token in Settings. Leave the URL empty for in-cluster
-   auto-discovery (the `argocd-server` Service, port-forwarded automatically
-   when Radar runs outside the cluster), or set it explicitly for external
-   endpoints. Self-signed installs need the insecure-TLS toggle.
-   Alternatively, once an explicit URL is set, "Connect using CLI token" adopts
-   the token your local `~/.config/argocd` CLI config holds for that server —
-   an explicit action, never silent. With an empty URL (auto-discovery), paste
-   the token instead.
+2. Enter a trusted Argo CD server URL reachable from Radar, then paste the
+   token or choose **Connect using CLI token** for that server. Discovery works
+   only without a token. If you previously used discovery with a token, enter
+   the URL and supply the token again. Prefer HTTPS with a trusted certificate.
+
+For the shared `PUT /api/integrations/argocd`, send `argoCdUrl` and
+`argoCdInsecureTls` on every save. Omission resets them to an empty URL
+and false. Omit `argoCdToken` to keep the saved token on the same origin,
+or send an empty string to remove it. For CLI import, send `useCliToken: true`
+with the explicit URL and omit the token. CLI import wins over a token on
+the shared endpoint. The local profile endpoint rejects that combination.
+
+Before a Helm upgrade, set `argocd.url` if you use `argocd.token` or
+`argocd.existingSecret`. Rendering fails without the URL. For environment
+configuration, set `RADAR_ARGOCD_URL` alongside the token or token file.
+
+For Desktop or CLI with a cluster-only Service, follow the
+[local migration steps](configuration.md#local-integration-connections).
+Automatic port-forwarding through discovery is unavailable with a token.
 
 Behavior and guarantees:
 
@@ -343,31 +354,27 @@ Behavior and guarantees:
   explicit removal deletes only this context's saved settings and credentials.
 - A token is bound to the server it was issued for: changing the Argo CD URL
   origin requires replacing or clearing the token.
-- On local CLI/Desktop, every saved token, with an explicit URL or for
-  auto-discovery, is stored for one kubeconfig context and bound to that
+- On local CLI/Desktop, every saved token is stored for one kubeconfig context and bound to that
   cluster's identity. If the identity changes, the connection pauses until you
   review it in Settings, so the token is never sent to another cluster's
   argocd-server (see [cluster identity and recovery](configuration.md#cluster-identity-and-recovery)).
   Explicit endpoints can be reused across contexts through **Copy settings
   from…**, creating independent settings whose later edits affect only that
-  context; discovery credentials cannot. Older global settings are imported
+  context. Older global settings are imported
   automatically only when kubeconfig has a single context; otherwise choose
   **Previous global settings** in the same picker.
-- In shared installations, an auto-discovery token (empty URL) is bound to its
-  kubeconfig source entry, survives restarts and display-name qualification
-  changes, and fails closed after a source switch so it is never sent to
-  another cluster's argocd-server.
 - Argo CD *core* installs have no argocd-server — Radar degrades to the
   annotation-based drift view. Same when the server is unreachable or the
   token expires; the Changes tab keeps working, only the deep diff goes away.
 
 ### When Radar connects, and what pages do while it can't
 
-With an Argo CD URL or token configured, Radar connects to argocd-server in
-the background as soon as Kubernetes is connected: at startup, after every
-context switch, and after a settings save. With an empty URL and Radar
-running outside the cluster, that includes opening a port-forward to the
-`argocd-server` Service. Page loads never wait for this connection.
+With a configured Argo CD URL, Radar connects in the background at startup,
+after a context switch and after a settings save. Use the final URL directly.
+A redirect may change the path but must keep the same scheme, host and effective port.
+With neither a URL nor a token, Radar can discover a server for anonymous
+reads, including via port-forwarding outside the cluster. Page loads never
+wait for this connection.
 
 What an Application page does meanwhile:
 
@@ -402,8 +409,8 @@ operator-controlled and read-only in Settings. Pick by how Radar runs:
 
 | Deployment | How to provision | Notes |
 |------------|------------------|-------|
-| **Local / desktop** | Settings → Argo CD (paste, or set the URL and choose "Connect using CLI token") | Interactive; per-context settings persist to `~/.radar/clusters.json`. |
-| **In-cluster** | Helm `argocd.existingSecret` (or `argocd.token`) → `RADAR_ARGOCD_TOKEN` | Declarative, survives restarts, read-only in the UI. |
+| **Local / desktop** | Settings → Argo CD (set the URL, then paste or choose "Connect using CLI token") | Interactive; per-context settings persist to `~/.radar/clusters.json`. |
+| **In-cluster** | Helm `argocd.url` with `argocd.existingSecret` (or `argocd.token`) | Declarative, survives restarts, read-only in the UI. |
 | **Radar Cloud** | The customer's in-cluster Radar carries the token (as above); the token never reaches the hub. | Same env path; the hub proxies to the binary, which holds the credential. |
 
 When a token is provided via the environment, the integration becomes
@@ -419,8 +426,12 @@ Environment variables (read once at startup):
 - `RADAR_ARGOCD_TOKEN` — the API token. `RADAR_ARGOCD_TOKEN_FILE` (a mounted-secret
   path) takes precedence and is preferred — a file isn't exposed via
   `/proc/<pid>/environ`.
-- `RADAR_ARGOCD_URL` — explicit `argocd-server` URL; omit for in-cluster
-  auto-discovery. Must be `http(s)`, with no embedded userinfo.
+- `RADAR_ARGOCD_URL` — explicit `argocd-server` URL; required with a token or
+  token file. Use HTTP or HTTPS without embedded credentials, query parameters
+  or fragments. Setting only the environment URL blocks the integration
+  until the token is provided or the override is removed. The chart emits
+  `argocd.url` only with a chart-managed token. For mounted files, set both
+  `RADAR_ARGOCD_TOKEN_FILE` and `RADAR_ARGOCD_URL` in `env`.
 - `RADAR_ARGOCD_INSECURE_TLS` — `true` to skip TLS verification (self-signed
   server). Leave unset otherwise; it exposes the token on the path to the server.
 
@@ -431,16 +442,14 @@ lands in the release state:
 argocd:
   existingSecret: radar-argocd-token   # Secret with a `token` key (recommended)
   # token: argo_xxx                    # or inline (dev only — lands in release values)
-  # url: https://argocd.example.com    # optional; blank auto-discovers in-cluster
+  url: https://argocd.example.com
   # insecureTls: false
 ```
 
 Scoping and lifecycle:
 
 - **Scope the Secret per cluster.** The token authenticates to *one* `argocd-server`;
-  auto-discovery sends it to whichever server this cluster exposes. Broadcasting one
-  Secret across clusters with a shared GitOps manifest would send the token to each
-  cluster's server. Prefer `RADAR_ARGOCD_URL` to pin the endpoint explicitly.
+  configure the matching URL and Secret together for each deployment.
 - **Rotation requires a pod restart** — env vars and Secret-backed env are read at
   startup and don't hot-reload. Roll the Deployment to pick up a new token.
 - **Invalid env config fails closed.** If the env vars are set but don't resolve to

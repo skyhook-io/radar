@@ -18,11 +18,12 @@ tests:
             name: RADAR_ARGOCD_URL
           any: true
 
-  - it: inline token renders RADAR_ARGOCD_TOKEN with a literal value
+  - it: inline token with explicit URL renders RADAR_ARGOCD_TOKEN and RADAR_ARGOCD_URL
     templates:
       - deployment.yaml
     set:
       argocd:
+        url: https://argocd.example.com
         token: argo_deadbeef
     asserts:
       - contains:
@@ -30,12 +31,18 @@ tests:
           content:
             name: RADAR_ARGOCD_TOKEN
             value: argo_deadbeef
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_ARGOCD_URL
+            value: https://argocd.example.com
 
-  - it: existingSecret renders a secretKeyRef and never a literal token value
+  - it: existingSecret with explicit URL renders a secretKeyRef and never a literal token value
     templates:
       - deployment.yaml
     set:
       argocd:
+        url: https://argocd-server.argocd.svc:443
         existingSecret: my-argo-token
         existingSecretKey: token
     asserts:
@@ -47,6 +54,11 @@ tests:
               secretKeyRef:
                 name: my-argo-token
                 key: token
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_ARGOCD_URL
+            value: https://argocd-server.argocd.svc:443
       # The token must not appear as an inline `value` anywhere in the pod spec.
       - notContains:
           path: spec.template.spec.containers[0].env
@@ -114,8 +126,101 @@ tests:
       - validate.yaml
     set:
       argocd:
+        url: https://argocd.example.com
         token: argo_deadbeef
         existingSecret: my-argo-token
     asserts:
       - failedTemplate:
           errorMessage: "argocd.token and argocd.existingSecret are mutually exclusive: set only one (prefer existingSecret so the token stays out of the Helm release)"
+
+  - it: rejects argocd.token without argocd.url
+    templates:
+      - validate.yaml
+    set:
+      argocd:
+        token: argo_secret_must_not_echo
+    asserts:
+      - failedTemplate:
+          errorPattern: "argocd\\.token and argocd\\.existingSecret require argocd\\.url"
+
+  - it: rejects argocd.existingSecret without argocd.url
+    templates:
+      - validate.yaml
+    set:
+      argocd:
+        existingSecret: my-argo-token
+    asserts:
+      - failedTemplate:
+          errorPattern: "argocd\\.token and argocd\\.existingSecret require argocd\\.url"
+
+  - it: rejects cost.kubecost.existingSecret without cost.kubecost.url
+    templates:
+      - validate.yaml
+    set:
+      cost:
+        kubecost:
+          existingSecret: my-kubecost-key
+    asserts:
+      - failedTemplate:
+          errorPattern: "cost\\.kubecost\\.existingSecret requires cost\\.kubecost\\.url"
+
+  - it: renders RADAR_KUBECOST_API_KEY and RADAR_KUBECOST_URL when both are set
+    templates:
+      - deployment.yaml
+    set:
+      cost:
+        source: kubecost
+        kubecost:
+          url: https://kubecost.example.com/model
+          existingSecret: my-kubecost-key
+          existingSecretKey: api-key
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_KUBECOST_URL
+            value: https://kubecost.example.com/model
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_KUBECOST_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: my-kubecost-key
+                key: api-key
+
+  - it: allows credential-free Kubecost discovery without url or existingSecret
+    templates:
+      - deployment.yaml
+      - validate.yaml
+    set:
+      cost:
+        source: kubecost
+    asserts:
+      - template: deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_COST_SOURCE
+            value: kubecost
+      - template: deployment.yaml
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_KUBECOST_API_KEY
+          any: true
+
+  - it: ignores a blank secret name when a token and URL are set
+    templates:
+      - deployment.yaml
+    set:
+      argocd:
+        existingSecret: "   "
+        token: fixture
+        url: https://argocd.example.com
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_ARGOCD_TOKEN
+            value: fixture

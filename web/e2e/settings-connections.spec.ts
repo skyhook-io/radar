@@ -1105,7 +1105,7 @@ test('invalid previous settings stay visible with their error but cannot be copi
   const dialog = await openSettings(page, 'Cost')
   await dialog.getByRole('button', { name: 'Copy settings from…', exact: true }).click()
   const option = dialog.getByRole('option', { name: /Previous global settings/ })
-  await expect(option).toContainText('Fix it in ~/.radar/config.json')
+  await expect(option).toContainText('Set up this connection again here')
   await expect(option).toHaveAttribute('aria-disabled', 'true')
   await page.keyboard.press('Enter')
   await expect(dialog.getByText(/Copied from/)).toHaveCount(0)
@@ -1118,25 +1118,63 @@ test('invalid previous settings stay visible with their error but cannot be copi
   expect(state.writes).toHaveLength(0)
 })
 
-test('previous settings describe URL-less sources and name what was left behind', async ({ page }) => {
+test('invalid Kubecost settings do not import a key without a URL', async ({ page }) => {
   const state = await fixture(page)
-  Object.assign(state.profiles.cost, discoverySettings, { state: 'auto', mode: 'auto', legacy: {
-    url: '', headerKeys: [], envHeaderKeys: [], secretSet: true, insecureTls: false, clusterId: '', mode: 'auto', revision: 'previous-revision',
-    omitted: ['Kubecost cluster mapping'], noticeDismissed: false,
+  Object.assign(state.profiles.cost, discoverySettings, { state: 'auto', legacy: {
+    ...discoverySettings, secretSet: true, revision: 'previous-revision', omitted: [], noticeDismissed: false,
+    error: 'The previous Kubecost API key has no Aggregator URL'
   } })
   const dialog = await openSettings(page, 'Cost')
   await dialog.getByRole('button', { name: 'Copy settings from…', exact: true }).click()
-  await dialog.getByRole('option', { name: /Auto-discovery with a saved API key/ }).click()
-  await expect(dialog.getByText('Not copied: Kubecost cluster mapping, which belonged to another cluster.')).toBeVisible()
-  await dialog.getByRole('button', { name: 'Save changes', exact: true }).click()
+  const offer = dialog.getByRole('option', { name: /Previous global settings/ })
+  await expect(offer).toContainText('no Aggregator URL')
+  await expect(offer).toHaveAttribute('aria-disabled', 'true')
+  expect(state.writes).toHaveLength(0)
+})
+
+for (const needsReview of [false, true]) {
+  test(`Kubecost repair ${needsReview ? 'discards an untrusted' : 'keeps the matching'} cluster ID`, async ({ page }) => {
+    const state = await fixture(page)
+    Object.assign(state.profiles.cost, discoverySettings, {
+      state: 'error', secretSet: true, clusterId: 'saved-id', clusterIdNeedsReview: needsReview,
+      error: 'A saved key needs an Aggregator URL'
+    })
+    const dialog = await openSettings(page, 'Cost')
+    await dialog.getByRole('button', { name: 'Use a different connection', exact: true }).click()
+    if (needsReview) await page.getByText('Kubecost connection overrides (optional)', { exact: true }).click()
+    const expected = needsReview ? '' : 'saved-id'
+    await expect(page.getByRole('textbox', { name: 'Kubecost cluster ID' })).toHaveValue(expected)
+    await page.getByRole('textbox', { name: 'Kubecost Aggregator URL' }).fill('https://cost.example')
+    await page.getByRole('textbox', { name: 'API key', exact: true }).fill('new-key')
+    await page.getByRole('button', { name: 'Save changes', exact: true }).click()
+    await page.getByRole('button', { name: 'Replace connection', exact: true }).click()
+    await expect.poll(() => state.writes.length).toBe(1)
+    expect(state.writes[0]).toMatchObject({ action: 'replace', clusterId: expected, confirmRemoval: true })
+  })
+}
+
+test('copy over a mapping without a target asks before replacing and starts with an empty filter', async ({ page }) => {
+  const state = await fixture(page)
+  Object.assign(state.profiles.cost, discoverySettings, { state: 'error', mode: 'kubecost', clusterId: 'old-id', clusterIdNeedsReview: true, error: 'Saved settings require an accepted cluster target' })
+  state.connections.push({
+    ...discoverySettings, url: 'https://cost.example', clusterId: 'source-only',
+    binding: 'other', integration: 'cost', context: 'staging', source: '/test/staging', inFileName: 'staging', availability: 'available', revision: '1'
+  })
+  const dialog = await openSettings(page, 'Cost')
+  await expect(dialog.getByRole('button', { name: 'Use a different connection', exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Copy settings from…', exact: true }).click()
+  await page.getByRole('option', { name: /staging/ }).click()
+  await expect(page.getByRole('textbox', { name: 'Kubecost cluster ID' })).toHaveValue('')
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click()
+  await page.getByRole('button', { name: 'Replace connection', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(1)
-  expect(state.writes[0]).toMatchObject({ action: 'adopt', legacyRevision: 'previous-revision' })
+  expect(state.writes[0]).toMatchObject({ action: 'copy', clusterId: '', binding: 'other' })
 })
 
 for (const integration of integrations.filter(item => item.kind !== 'metrics')) {
-  test(`${integration.tab}: paused discovery credentials can be removed without accepting them`, async ({ page }) => {
+  test(`${integration.tab}: invalid discovery credentials can be removed`, async ({ page }) => {
     const state = await fixture(page)
-    Object.assign(state.profiles[integration.kind], discoverySettings, { state: 'target_changed', mode: 'auto', secretSet: true, error: 'The cluster behind this context changed' })
+    Object.assign(state.profiles[integration.kind], discoverySettings, { state: 'error', mode: 'auto', secretSet: true, error: 'The saved credential requires a URL' })
     await openSettings(page, integration.tab)
     await page.getByRole('button', { name: 'Use a different connection', exact: true }).click()
     await page.getByRole('button', { name: integration.reset, exact: true }).click()
@@ -1150,7 +1188,7 @@ for (const integration of integrations.filter(item => item.kind !== 'metrics')) 
 
 const declineCases = [
   { kind: 'metrics', tab: 'Metrics', action: 'Use auto-discovery instead', confirm: 'Use auto-discovery', title: 'Use auto-discovery instead?', removed: 'Metrics endpoint and headers', paused: { url: 'https://metrics.example', headerKeys: ['Authorization'], secretSet: false } },
-  { kind: 'argocd', tab: 'Argo CD', action: 'Use auto-discovery instead', confirm: 'Use auto-discovery', title: 'Use auto-discovery instead?', removed: 'Argo CD API token', paused: { ...discoverySettings, secretSet: true } },
+  { kind: 'argocd', tab: 'Argo CD', action: 'Use auto-discovery instead', confirm: 'Use auto-discovery', title: 'Use auto-discovery instead?', removed: 'Argo CD endpoint and API token', paused: { ...discoverySettings, url: 'https://argo.example', secretSet: true } },
   { kind: 'cost', tab: 'Cost', action: 'Reset to Automatic', confirm: 'Reset to Automatic', title: 'Reset cost source to Automatic?', removed: 'Kubecost endpoint, API key and Kubecost cluster mapping', paused: { url: 'https://cost.example', secretSet: true, clusterId: 'cluster-a' } },
 ] as const
 

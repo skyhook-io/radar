@@ -38,9 +38,8 @@ type Config struct {
 	CostSource                string   `json:"costSource,omitempty"`
 	KubecostURL               string   `json:"kubecostUrl,omitempty"`
 	KubecostAPIKey            string   `json:"kubecostApiKey,omitempty"`
-	// KubecostAPIKeyContext binds a credential used with local auto-discovery to
-	// the kubeconfig context where it was configured. Explicit-URL credentials
-	// remain portable because their origin is stable across context switches.
+	// KubecostAPIKeyContext is legacy import metadata. A context name
+	// cannot authorize sending a key to a discovered Aggregator.
 	KubecostAPIKeyContext string `json:"kubecostApiKeyContext,omitempty"`
 	KubecostClusterID     string `json:"kubecostClusterId,omitempty"`
 	// KubecostClusterIDContext prevents a cluster-specific central-Aggregator
@@ -64,7 +63,7 @@ type Config struct {
 	// (`radar probe`). Empty falls back to RADAR_IMAGE, then the version-matched
 	// published Radar image; set it to a reachable mirror for air-gapped clusters.
 	ReachabilityImage string `json:"reachabilityImage,omitempty"`
-	// ArgoCDURL is the Argo CD API server URL. Empty enables auto-discovery.
+	// ArgoCDURL is the Argo CD API server URL. Empty enables discovery only without a token.
 	ArgoCDURL string `json:"argoCdUrl,omitempty"`
 	// ArgoCDToken is the Argo CD API bearer token. Stored in plain text in
 	// ~/.radar/config.json — Save enforces 0600 on the file.
@@ -72,13 +71,10 @@ type Config struct {
 	// ArgoCDInsecureTLS disables TLS certificate verification for the Argo CD
 	// API client only.
 	ArgoCDInsecureTLS bool `json:"argoCdInsecureTls,omitempty"`
-	// ArgoCDTokenContext is the readable kubeconfig context recorded with an
-	// auto-discovery token. A value without ArgoCDTokenBinding marks a legacy
-	// config that needs the token confirmed again.
+	// ArgoCDTokenContext records the legacy context name for migration.
 	ArgoCDTokenContext string `json:"argoCdTokenContext,omitempty"`
-	// ArgoCDTokenBinding is the opaque kubeconfig source binding for an
-	// auto-discovery token. Authorization relies on this field rather than the
-	// mutable display context.
+	// ArgoCDTokenBinding is retained for filtering legacy imports. It cannot
+	// authorize sending a token to a discovered server.
 	ArgoCDTokenBinding string `json:"argoCdTokenBinding,omitempty"`
 	// AIHistory persists AI investigations (transcripts + conclusions) to a local
 	// SQLite file so they survive restarts. nil = default (true), false = off.

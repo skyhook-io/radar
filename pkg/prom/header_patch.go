@@ -9,12 +9,17 @@ import (
 	"github.com/skyhook-io/radar/pkg/urlutil"
 )
 
+// HeaderOperation edits a saved header. Action is keep, set or clear.
+// Only set takes a value. An empty header value differs from removing a header.
 type HeaderOperation struct {
 	Key    string `json:"key"`
 	Action string `json:"action"`
 	Value  string `json:"value,omitempty"`
 }
 
+// ApplyHeaderOperations keeps unlisted headers. Changing origin requires
+// replacing or clearing every saved header. Environment-backed headers can
+// only be changed in the file that defines them.
 func ApplyHeaderOperations(original Connection, targetURL string, operations []HeaderOperation) (Connection, error) {
 	result := Connection{URL: targetURL, Headers: maps.Clone(original.Headers), HeadersFromEnv: maps.Clone(original.HeadersFromEnv)}
 	if result.Headers == nil {
@@ -65,16 +70,12 @@ func ApplyHeaderOperations(original Connection, targetURL string, operations []H
 			return Connection{}, errors.New("header action must be keep, set, or clear")
 		}
 	}
-	if len(preserved) > 0 {
-		before, ok := urlutil.NormalizeOrigin(original.URL)
-		after, valid := urlutil.NormalizeOrigin(targetURL)
-		if !ok || !valid || before != after {
-			message := "changing servers requires replacing or clearing every saved header"
-			if len(original.HeadersFromEnv) > 0 {
-				message += "; edit environment references in clusters.json"
-			}
-			return Connection{}, errors.New(message)
+	if len(preserved) > 0 && !urlutil.SameOrigin(original.URL, targetURL) {
+		message := "changing servers requires replacing or clearing every saved header"
+		if len(original.HeadersFromEnv) > 0 {
+			message += "; edit environment references in clusters.json"
 		}
+		return Connection{}, errors.New(message)
 	}
 	if err := result.Validate(); err != nil {
 		return Connection{}, err
