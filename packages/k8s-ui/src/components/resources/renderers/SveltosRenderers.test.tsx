@@ -142,8 +142,8 @@ describe('Sveltos resource details', () => {
   })
 
   const driftCases = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../../../pkg/sveltos/testdata/drift.json', import.meta.url)), 'utf8'))
-  for (const { feature, queued, redeployed } of driftCases) {
-    it(`shows drift for ${JSON.stringify(feature)}`, () => {
+  for (const { feature, queued, redeployed, dryRun } of driftCases) {
+    it(`shows drift for ${JSON.stringify(feature)}${dryRun ? ' in a dry run' : ''}`, () => {
       const resources = ['web', 'api', 'worker', 'jobs'].map((name, i) => ({
         kind: 'Deployment', namespace: 'shop', name, detectedTime: `2026-01-01T10:00:0${4-i}Z`,
         helmReleaseName: 'store', helmReleaseNamespace: 'releases',
@@ -151,6 +151,7 @@ describe('Sveltos resource details', () => {
       const driftHistory = { lastDetectedTime: resources[0].detectedTime, resources, truncated: true }
       const data = {
         kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
+        spec: { clusterProfileSpec: { syncMode: dryRun ? 'DryRun' : 'ContinuousWithDriftDetection' } },
         status: { featureSummaries: [{ featureID: 'Helm', ...feature, driftHistory }], suspensionReason: 'Owning Profile/ClusterProfile is paused' },
       }
       for (const paused of [true, false]) {

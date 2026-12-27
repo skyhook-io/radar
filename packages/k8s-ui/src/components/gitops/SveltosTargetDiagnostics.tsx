@@ -25,7 +25,7 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
         const failed = state.startsWith('Failed')
         const applied = state === 'Provisioned' && !dryRun
         const drift = feature?.driftHistory
-        const queued = feature?.status === 'Provisioning' && feature.hash == null
+        const queued = !dryRun && feature?.status === 'Provisioning' && feature.hash == null
         const changes = (drift?.resources ?? []).map((r: any, i: number) => <p key={i}>
           {formatResourceActionObject(r)} {r.helmReleaseName && <>· Helm release {r.helmReleaseNamespace}/{r.helmReleaseName} </>}
           · <TimeValue timestamp={r.detectedTime} />
@@ -52,7 +52,7 @@ export function SveltosTargetDiagnostics({ data, facts }: { data: any; facts: Sv
             {queued && <p className={facts.paused ? 'text-warning-text' : undefined}>
               Redeploy pending.{facts.paused && ' Resuming can overwrite changes on the cluster.'}
             </p>}
-            {feature.status === 'Provisioned' && <p>Sveltos has redeployed since the latest change.</p>}
+            {applied && <p>Sveltos has redeployed since the latest change.</p>}
           </div>}
           {!OLD_FEATURE_ERROR.includes(state) && <>
             {feature?.failureReason && <p>{feature.failureReason}</p>}

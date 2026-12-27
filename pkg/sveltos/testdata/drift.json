@@ -2,6 +2,8 @@
   {"feature":{"status":"Provisioning"}, "queued":true},
   {"feature":{"status":"Provisioning","hash":"abc"}},
   {"feature":{"status":"Provisioned"}, "redeployed":true},
+  {"feature":{"status":"Provisioning"}, "dryRun":true},
+  {"feature":{"status":"Provisioned"}, "dryRun":true},
   {"feature":{"status":"Failed"}},
   {"feature":{"status":"Blocked"}}
 ]

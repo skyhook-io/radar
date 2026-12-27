@@ -257,6 +257,7 @@ func (r DriftReport) Preview(limit int) string {
 func LatestDrifts(summary *unstructured.Unstructured) map[string]DriftReport {
 	features, _, _ := unstructured.NestedFieldNoCopy(summary.Object, "status", "featureSummaries")
 	items, _ := features.([]any)
+	mode, _, _ := unstructured.NestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode")
 	reports := map[string]DriftReport{}
 	for _, item := range items {
 		f, _ := item.(map[string]any)
@@ -267,7 +268,7 @@ func LatestDrifts(summary *unstructured.Unstructured) map[string]DriftReport {
 		}
 		// Sveltos clears the hash to make a feature deploy again, after drift or when another profile takes over its objects.
 		truncated, _ := history["truncated"].(bool)
-		report := DriftReport{Detected: when, Truncated: truncated, Queued: f["status"] == "Provisioning" && f["hash"] == nil}
+		report := DriftReport{Detected: when, Truncated: truncated, Queued: mode != "DryRun" && f["status"] == "Provisioning" && f["hash"] == nil}
 		resources, _ := history["resources"].([]any)
 		for _, raw := range resources {
 			r, _ := raw.(map[string]any)

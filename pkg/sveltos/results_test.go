@@ -395,6 +395,7 @@ func TestDriftResults(t *testing.T) {
 	var cases []struct {
 		Feature map[string]any
 		Queued  bool
+		DryRun  bool
 	}
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
@@ -410,6 +411,13 @@ func TestDriftResults(t *testing.T) {
 		tc.Feature["featureID"] = "Resources"
 		tc.Feature["driftHistory"] = history
 		status["featureSummaries"] = []any{tc.Feature}
+		mode := "ContinuousWithDriftDetection"
+		if tc.DryRun {
+			mode = "DryRun"
+		}
+		if err := unstructured.SetNestedField(summary.Object, mode, "spec", "clusterProfileSpec", "syncMode"); err != nil {
+			t.Fatal(err)
+		}
 		for _, paused := range []bool{true, false} {
 			status["reconciliationSuspended"] = paused
 			status["suspensionReason"] = "Profile is paused."
