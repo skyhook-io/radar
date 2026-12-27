@@ -1706,6 +1706,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		SealedSecretsController:      true,
 		TraefikRoutes:                true,
 		SealedSecretsCert:            true,
+		SveltosInventory:             true,
 		ResourceReadCoverage:         true,
 		SearchCoverage:               true,
 		SearchEventContent:           true,

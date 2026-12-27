@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -176,5 +177,28 @@ func TestSveltosPermissionCheckFailure(t *testing.T) {
 	}
 	if rows := s.sveltosResults(r, page).Rows; len(rows) != 1 || rows[0].State != "Unavailable" {
 		t.Fatalf("%+v", rows)
+	}
+}
+
+func TestSveltosConfigurationHidesRepositoryCredentials(t *testing.T) {
+	useTestResourceCache(t, fake.NewClientset(testNamespaces("fleet")...))
+	gvr := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clusterconfigurations"}
+	record := &unstructured.Unstructured{}
+	if err := record.UnmarshalJSON([]byte(`{"apiVersion":"config.projectsveltos.io/v1beta1","kind":"ClusterConfiguration",
+    "metadata":{"name":"sveltos--east","namespace":"fleet"},"status":{
+    "clusterProfileResources":[{"Features":[{"charts":[{"releaseName":"edge","repoURL":"https://user:password@example.org"}]}]}],
+    "profileResources":[{"Features":[{"charts":[{"releaseName":"app","repoURL":"https://example.org?token=password"}]}]}]}}`)); err != nil {
+		t.Fatal(err)
+	}
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), record)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{{Group: gvr.Group, Version: gvr.Version, Name: gvr.Resource, Kind: record.GetKind(), Namespaced: true, IsCRD: true, Verbs: []string{"get"}}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	resp := get(t, "/api/resources/clusterconfigurations/fleet/sveltos--east?group="+gvr.Group)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || strings.Count(string(body), "releaseName") != 2 || strings.Contains(string(body), "password") {
+		t.Fatalf("unexpected inventory response: %d %s %v", resp.StatusCode, body, err)
 	}
 }

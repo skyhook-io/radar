@@ -1073,7 +1073,7 @@ Some custom resources can hold a password, token or key in their own spec, so ch
 | `sveltos` | `clusterreports`, `clusterconfigurations` (`config.projectsveltos.io`), `configurationbundles`, `healthcheckreports`, `eventreports` (`lib.projectsveltos.io`) | `clusterprofiles`, `profiles`, `clustersummaries` (config), `sveltosclusters`, `sets`, `clustersets` (lib) |
 | `trivy` | `exposedsecretreports` (`aquasecurity.github.io`) | Every other Trivy report |
 
-Sveltos `clusterconfigurations` need the same protection because they list other teams’ deployments. Of those five kinds, the chart grants the collector only ClusterReports, and only with the Secrets grant.
+Sveltos `clusterconfigurations` need the same protection because they list other teams’ deployments. The collector gets single ClusterConfigurations with the Sveltos group enabled and reads ClusterReports only with the Secrets grant. Signed-in viewers need their own access to each kind.
 
 In these API groups `edit` covers only the kinds in the last column, not every kind in the group: Kubernetes RBAC can't allow a whole group and leave one kind out. A kind in neither column, such as a MetalLB `Community`, can't be changed through Radar in constrained mode unless you add it with `extraRules`, which apply in every namespace. Their subresources, such as `/status`, are left out too. `clustergenerators` is cluster-scoped, so a grant in a namespace doesn't reach it. The other API groups of these collections, such as `external-secrets.io`, are covered by `edit` as a whole.
 
@@ -1459,7 +1459,7 @@ retain their finite grants.
 | `sealedSecrets` | `bitnami.com` |
 | `secretsStoreCsi` | `secrets-store.csi.x-k8s.io` (`secretproviderclasses`, `secretproviderclasspodstatuses` only) |
 | `strimzi` | `strimzi.io`, `kafka.strimzi.io`, `core.strimzi.io` (`strimzipodsets` only) |
-| `sveltos` | `config.projectsveltos.io` (ClusterProfile, Profile, ClusterSummary, plus ClusterReport when Secrets are granted), `lib.projectsveltos.io` (SveltosCluster, Set, ClusterSet). Read-only, on by default. |
+| `sveltos` | `config.projectsveltos.io` (ClusterProfile, Profile, ClusterSummary, ClusterConfiguration (get only), plus ClusterReport when Secrets are granted), `lib.projectsveltos.io` (SveltosCluster, Set, ClusterSet). Read-only, on by default. |
 | `systemUpgrade` | `upgrade.cattle.io` (`plans` only); **off by default**, because Plan env can carry values. Enable `rbac.crdGroups.systemUpgrade=true` on Rancher/k3s/RKE2 for the Plan drawer and per-node upgrade progress. |
 | `tekton` | `tekton.dev` |
 | `traefik` | `traefik.io`, `traefik.containo.us` |

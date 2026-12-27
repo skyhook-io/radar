@@ -1823,11 +1823,13 @@ func ShouldBypassDynamicInformer(gvr schema.GroupVersionResource) bool {
 
 // ShouldGetDirect reports whether a read of one gvr object goes to the API
 // server instead of the dynamic cache: kinds Radar doesn't cache, kinds whose
-// cached copy is missing fields (k8score.TransformOmitsFields), and
-// APIServices.
+// cached copy is missing fields (k8score.TransformOmitsFields), APIServices,
+// and Sveltos ClusterConfigurations, where the chart grants Radar only get, so
+// an informer could never fill.
 func ShouldGetDirect(gvr schema.GroupVersionResource) bool {
 	return ShouldBypassDynamicInformer(gvr) ||
 		k8score.TransformOmitsFields(gvr) ||
+		(gvr.Group == "config.projectsveltos.io" && gvr.Resource == "clusterconfigurations") ||
 		(gvr.Group == "apiregistration.k8s.io" && gvr.Resource == "apiservices")
 }
 

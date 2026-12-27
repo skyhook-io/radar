@@ -493,6 +493,31 @@ func HideAttachmentMetadata(u *unstructured.Unstructured) {
 	}
 }
 
+// dropSveltosRepoURLs removes the Helm repository URLs a ClusterConfiguration
+// records for each release, in place. Sveltos copies them from the profile, so
+// they may embed a user and password.
+func dropSveltosRepoURLs(u *unstructured.Unstructured) {
+	if u.GetKind() != "ClusterConfiguration" || !strings.HasPrefix(u.GetAPIVersion(), "config.projectsveltos.io/") {
+		return
+	}
+	for _, field := range []string{"clusterProfileResources", "profileResources"} {
+		value, _, _ := unstructured.NestedFieldNoCopy(u.Object, "status", field)
+		profiles, _ := value.([]any)
+		for _, profile := range profiles {
+			owner, _ := profile.(map[string]any)
+			features, _ := owner["Features"].([]any)
+			for _, item := range features {
+				feature, _ := item.(map[string]any)
+				charts, _ := feature["charts"].([]any)
+				for _, chart := range charts {
+					release, _ := chart.(map[string]any)
+					delete(release, "repoURL")
+				}
+			}
+		}
+	}
+}
+
 // StripUnstructuredFields removes managedFields and heavy internal annotations
 // from a deep copy of an unstructured object, so outward readers never leak a
 // full desired manifest through last-applied. The informer transform already
@@ -517,6 +542,7 @@ func stripUnstructuredFields(u *unstructured.Unstructured, preserveLastApplied b
 	cp := u.DeepCopy()
 	unstructured.RemoveNestedField(cp.Object, "metadata", "managedFields")
 	if !preserveLastApplied {
+		dropSveltosRepoURLs(cp)
 		if annotations := cp.GetAnnotations(); annotations != nil {
 			delete(annotations, lastAppliedAnnotation)
 			if len(annotations) == 0 {

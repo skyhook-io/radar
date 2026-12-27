@@ -1146,6 +1146,15 @@ References and release holders reflect what Sveltos recorded. Opening a link
 reads the target with the viewer's own permissions. Sets use their own spec
 and status directly.
 
+On ClusterSummary and SveltosCluster, **Installed by Sveltos** and the profile rows show
+the Helm releases and objects Sveltos recorded. Radar and signed-in viewers need `get` on
+`clusterconfigurations.config.projectsveltos.io` in the cluster’s namespace. A summary for a
+SveltosCluster checks the registration for pull mode only when the profile has no items.
+Radar strips Helm repository URLs from ClusterConfiguration responses because they may contain credentials.
+Hub requests the record automatically only when Radar advertises `sveltosInventory`.
+Failed attempts can leave gaps and dry runs preserve earlier records. Radar links only
+management-cluster objects and doesn’t verify current presence or enumerate objects inside releases.
+
 ### Dry runs
 
 Open **View dry run** beside a matching cluster on a dry-run profile or on its

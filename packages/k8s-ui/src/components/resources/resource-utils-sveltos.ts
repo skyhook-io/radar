@@ -1,5 +1,6 @@
 import { isApiGroup } from './resource-primitives'
 
+export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
 export const SVELTOS_CONFIG_GROUP = 'config.projectsveltos.io'
 export const SVELTOS_PAUSE_ANNOTATION = 'profile.projectsveltos.io/paused'
 
@@ -78,8 +79,12 @@ export function getSveltosColumnValue(resource: any, column: string): string | u
   }
 }
 
+export function configurationName(type: string, cluster: string) {
+  return `${type.toLowerCase()}--${cluster}`
+}
+
 export function reportName(owner: { kind: string; name: string }, type: string, cluster: string) {
-  return `${owner.kind === 'Profile' ? 'p--' : ''}${owner.name}--${type.toLowerCase()}--${cluster}`
+  return `${owner.kind === 'Profile' ? 'p--' : ''}${owner.name}--${configurationName(type, cluster)}`
 }
 
 export interface ReportEntry {
