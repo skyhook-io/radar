@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/sveltos"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -44,7 +45,9 @@ func TestSveltosResourceTools(t *testing.T) {
  "ownerReferences":[{"kind":"ClusterProfile","name":"base","uid":"one","apiVersion":"config.projectsveltos.io/v1beta1"}]},
  "spec":{"clusterName":"west","clusterType":"Sveltos","clusterNamespace":"beta"},"status":{"failureMessage":"private error"}}`)
 	cluster := object(`{"apiVersion":"lib.projectsveltos.io/v1beta1","kind":"SveltosCluster","metadata":{"namespace":"beta","name":"west"},"status":{"ready":true}}`)
+	cluster.SetUID("west")
 	empty := cluster.DeepCopy()
+	empty.SetUID("empty")
 	empty.SetName("empty")
 	empty.SetNamespace("alpha")
 	page.SetLabels(map[string]string{"test": "base"})
@@ -63,7 +66,16 @@ func TestSveltosResourceTools(t *testing.T) {
 	former.Object["spec"].(map[string]any)["clusterName"] = "former"
 	profile := object(`{"apiVersion":"config.projectsveltos.io/v1beta1","kind":"Profile","metadata":{"namespace":"alpha","name":"empty","uid":"two"}}`)
 	summaries := schema.GroupVersionResource{Group: sveltos.ConfigGroup, Version: "v1beta1", Resource: "clustersummaries"}
+	api := cluster.DeepCopy()
+	api.SetKind("Cluster")
+	api.SetAPIVersion("cluster.x-k8s.io/v1beta1")
+	api.SetUID("api")
+	report := summary.DeepCopy()
+	report.SetName("api-result")
+	report.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: page.GetAPIVersion(), Kind: "Profile", Name: "monitoring", UID: "monitoring"}})
+	report.Object["spec"].(map[string]any)["clusterType"] = "Capi"
 	resources := []k8s.APIResource{
+		{Group: "cluster.x-k8s.io", Kind: "Cluster", Name: "clusters", Namespaced: true},
 		{Group: sveltos.ConfigGroup, Kind: "ClusterProfile", Name: "clusterprofiles"},
 		{Group: sveltos.ConfigGroup, Kind: "Profile", Name: "profiles", Namespaced: true},
 		{Group: sveltos.ConfigGroup, Kind: "ClusterSummary", Name: "clustersummaries", Namespaced: true},
@@ -78,7 +90,7 @@ func TestSveltosResourceTools(t *testing.T) {
 	}
 	page.Object["spec"] = map[string]any{"clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "prod"}}, "setRefs": []any{"one"}}
 	empty.SetLabels(map[string]string{"env": "prod"})
-	fixtures := []runtime.Object{page, summary, cluster, empty, profile, previous, former, other}
+	fixtures := []runtime.Object{api, report, page, summary, cluster, empty, profile, previous, former, other}
 	for i := range 11 {
 		candidate := cluster.DeepCopy()
 		candidate.SetNamespace("gamma")
@@ -122,6 +134,10 @@ func TestSveltosResourceTools(t *testing.T) {
 	if got := get(ctx, reverse); !strings.Contains(got, `"unavailable":true`) || strings.Contains(got, `"counts":`) {
 		t.Fatal(got)
 	}
+	clusters := listResourcesInput{Kind: "sveltosclusters", Namespace: "beta"}
+	if got := list(ctx, clusters); !strings.Contains(got, `"profileResultsPartial":true`) {
+		t.Fatal(got)
+	}
 	if got := list(ctx, query); !strings.Contains(got, `"clusterResults":{"Unavailable":26}`) {
 		t.Fatal(got)
 	}
@@ -136,6 +152,9 @@ func TestSveltosResourceTools(t *testing.T) {
 		if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(ctx, schema.GroupVersionResource{Group: group, Version: "v1beta1", Resource: resource}, "", 3*time.Second); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if got := get(ctx, getResourceInput{Kind: "clusters", Namespace: "beta", Name: "west"}); !strings.Contains(got, `"sveltos":`) || !strings.Contains(got, `"name":"api-result"`) || strings.Contains(got, `"state":""`) {
+		t.Fatal(got)
 	}
 	const resultRef = `"clusterSummary":{"group":"config.projectsveltos.io","kind":"ClusterSummary","namespace":"beta","name":"result"}`
 	limited := withRestrictedUser(t, "limited", []string{"alpha"})
@@ -167,7 +186,7 @@ func TestSveltosResourceTools(t *testing.T) {
 		}
 	}
 	got := get(ctx, input)
-	if !strings.Contains(got, `"notMatching":[`) || !strings.Contains(got, `"matchNotes":[`) || !strings.Contains(got, `"notMatchingOmitted":2`) ||
+	if !strings.Contains(got, `"notMatching":[`) || !strings.Contains(got, `"matchNotes":[`) || !strings.Contains(got, `"notMatchingOmitted":3`) ||
 		strings.Count(got, `"target":`) != 35 || !strings.Contains(got, `"name":"empty"`) || strings.Contains(got, "candidate-09") {
 		t.Fatal(got)
 	}
@@ -177,7 +196,22 @@ func TestSveltosResourceTools(t *testing.T) {
 	if got := get(ctx, getResourceInput{Kind: "clustersummaries", Namespace: "beta", Name: "result"}); !strings.Contains(got, "private error") || strings.Contains(got, `"sveltos":`) {
 		t.Fatal(got)
 	}
-	if got := list(ctx, listResourcesInput{Kind: "sveltosclusters", Namespace: "beta"}); strings.Contains(got, "clusterResults") {
+	if got := list(ctx, clusters); !strings.Contains(got, `"profileResults":{"Delivered":1,"Failed":1}`) || strings.Contains(got, "profileResultsPartial") {
+		t.Fatal(got)
+	}
+	if got := list(denied, clusters); !strings.Contains(got, `"profileResults":{"Delivered earlier":1,"Failed":1}`) || !strings.Contains(got, `"profileResultsPartial":true`) {
+		t.Fatal(got)
+	}
+	clusters.Namespace = "alpha"
+	if got := list(ctx, clusters); !strings.Contains(got, `"profileResults":{}`) || strings.Contains(got, "profileResultsPartial") {
+		t.Fatal(got)
+	}
+	if got := list(ctx, listResourcesInput{Kind: "clusters", Group: "cluster.x-k8s.io", Namespace: "beta"}); !strings.Contains(got, `"profileResults":{"Failed":1}`) {
+		t.Fatal(got)
+	}
+	restricted := withRestrictedUser(t, "restricted-empty", []string{"alpha"})
+	denyClusterRead(t, "restricted-empty", sveltos.ConfigGroup+"/clusterprofiles")
+	if got := list(restricted, clusters); !strings.Contains(got, `"profileResultsPartial":true`) {
 		t.Fatal(got)
 	}
 	t.Run("namespace list failed", func(t *testing.T) {

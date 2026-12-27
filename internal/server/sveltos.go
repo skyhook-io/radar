@@ -29,11 +29,15 @@ func (data SveltosRead) Results(page *unstructured.Unstructured) *sveltos.Result
 	return out
 }
 
-func (data SveltosRead) Rollups(pages []*unstructured.Unstructured) map[types.UID]sveltos.ProfileRollup {
+func (data SveltosRead) Rollups(pages []*unstructured.Unstructured) map[types.UID]sveltos.DeliveryRollup {
+	if sveltos.IsManagedCluster(pages[0]) {
+		return sveltos.ClusterRollups(pages, data.summaries, data.loaded, data.profiles, data.read)
+	}
 	return sveltos.ProfileRollups(pages, data.summaries, data.loaded, data.clusters)
 }
 
 type SveltosRead struct {
+	read      sveltos.ReadCoverage
 	targeting *sveltos.Targeting
 	summaries []*unstructured.Unstructured
 	loaded    map[string]bool
@@ -50,13 +54,24 @@ func (s *Server) readSveltos(r *http.Request, pages []*unstructured.Unstructured
 	})
 }
 
+func SveltosClusterPage(conn *k8s.Connection, page *unstructured.Unstructured) bool {
+	if !sveltos.IsManagedCluster(page) {
+		return false
+	}
+	if page.GetKind() == "SveltosCluster" {
+		return true
+	}
+	_, served := conn.ServedGVR(sveltos.ClusterGroup, "sveltosclusters")
+	return served
+}
+
 // ReadSveltos uses the caller's resource GET namespace ceiling, independent of list filters.
 func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstructured.Unstructured, scope readscope.Selection, code readreason.Code, detail bool, canGet func(resource, group string) bool) SveltosRead {
 	profiles := map[types.UID]*unstructured.Unstructured{}
 	clusters := map[resourceid.Ref]*unstructured.Unstructured{}
 	loaded := map[string]bool{}
 
-	data := SveltosRead{loaded: loaded, profiles: profiles, clusters: clusters}
+	data := SveltosRead{read: sveltos.ReadCoverage{}, loaded: loaded, profiles: profiles, clusters: clusters}
 	if scope.Namespaces == nil || code == readreason.UserPermissionCheckFailed ||
 		slices.Equal(scope.NarrowedBy, []resourceapi.Narrowing{resourceapi.NarrowedByNamespacePin}) {
 		loaded[""] = false
@@ -65,7 +80,7 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 		return data
 	}
 	namespaces := scope.Namespaces
-	reverse := pages[0].GetKind() == "SveltosCluster"
+	reverse := sveltos.IsManagedCluster(pages[0])
 	if pages[0].GetKind() != "ClusterProfile" {
 		wanted := sets.New[string]()
 		for _, page := range pages {
@@ -81,8 +96,8 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 		if err != nil || cache.DynamicResourceCache == nil {
 			return nil
 		}
-		if detail {
-			data.targeting.Read[resource] = map[string]bool{}
+		if detail || reverse {
+			data.read[resource] = map[string]bool{}
 		}
 		if namespaces == nil {
 			namespaces = []string{""}
@@ -105,8 +120,8 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 				loaded[ns] = synced && err == nil
 			}
 			if synced && err == nil {
-				if detail {
-					data.targeting.Read[resource][ns] = true
+				if detail || reverse {
+					data.read[resource][ns] = true
 				}
 				rows = append(rows, items...)
 			}
@@ -114,23 +129,25 @@ func ReadSveltos(conn *k8s.Connection, base *k8s.ResourceCache, pages []*unstruc
 		return rows
 	}
 	if detail {
-		data.targeting = &sveltos.Targeting{Read: map[string]map[string]bool{}, Sets: map[resourceid.Ref]*unstructured.Unstructured{}}
+		data.targeting = &sveltos.Targeting{Read: data.read, Sets: map[resourceid.Ref]*unstructured.Unstructured{}}
 	}
 	summaries := list("clustersummaries", sveltos.ConfigGroup, namespaces)
-	if reverse && !loaded[""] && !loaded[pages[0].GetNamespace()] {
+	if reverse && detail && !loaded[""] && !loaded[pages[0].GetNamespace()] {
 		return data
 	}
-	if detail {
+	if detail || reverse {
 		var owners, groups []*unstructured.Unstructured
 		if reverse || pages[0].GetKind() == "Profile" {
 			owners = list("profiles", sveltos.ConfigGroup, namespaces)
-			groups = list("sets", sveltos.ClusterGroup, namespaces)
+			if detail {
+				groups = list("sets", sveltos.ClusterGroup, namespaces)
+			}
 		}
 		if reverse || pages[0].GetKind() == "ClusterProfile" {
 			if canGet("clusterprofiles", sveltos.ConfigGroup) {
 				owners = append(owners, list("clusterprofiles", sveltos.ConfigGroup, nil)...)
 			}
-			if canGet("clustersets", sveltos.ClusterGroup) {
+			if detail && canGet("clustersets", sveltos.ClusterGroup) {
 				groups = append(groups, list("clustersets", sveltos.ClusterGroup, nil)...)
 			}
 		}

@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ResourceReadCoverage } from '@skyhook-io/k8s-ui/types/resource-coverage'
 import { FilterLocationBridge } from '../../filter/FilterLocationBridge'
 import { GitOpsView } from './GitOpsView'
@@ -11,6 +11,11 @@ import { GitOpsView } from './GitOpsView'
 // A person who can read only team-a: Radar read all of it and found nothing.
 const coverage = vi.hoisted(() => ({ current: undefined as ResourceReadCoverage | undefined }))
 const discovery = vi.hoisted(() => [] as { name: string; group: string }[])
+const discoveryLoading = vi.hoisted(() => ({ current: false }))
+const fluxRows = [
+  { name: 'kustomizations', group: 'kustomize.toolkit.fluxcd.io' },
+  { name: 'gitrepositories', group: 'source.toolkit.fluxcd.io' },
+]
 const lists = vi.hoisted(() => vi.fn())
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
@@ -21,12 +26,8 @@ vi.mock('../../api/client', async (importOriginal) => ({
 vi.mock('../../api/apiResources', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/apiResources')>()),
   useAPIResources: () => ({
-    data: [
-      ...discovery,
-      { name: 'kustomizations', group: 'kustomize.toolkit.fluxcd.io' },
-      { name: 'gitrepositories', group: 'source.toolkit.fluxcd.io' },
-    ],
-    isLoading: false,
+    data: discoveryLoading.current ? undefined : discovery,
+    isLoading: discoveryLoading.current,
   }),
 }))
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ showError: vi.fn(), showSuccess: vi.fn(), showToast: vi.fn() }) }))
@@ -37,7 +38,10 @@ vi.mock('../../hooks/useKeyboardShortcuts', () => ({ useRegisterShortcut: () => 
 vi.mock('../../hooks/usePreviousIntegrationSettings', () => ({ usePreviousIntegrationSettings: () => ({}), previousSettingsNote: () => undefined }))
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
+beforeEach(() => { discovery.push(...fluxRows) })
+
 afterEach(() => {
+  discoveryLoading.current = false
   document.body.innerHTML = ''
   discovery.length = 0
   lists.mockReset()
@@ -49,7 +53,7 @@ function HistoryProbe() {
   return <button data-testid="location" onClick={() => navigate(-1)}>{pathname}{search}</button>
 }
 
-async function renderGitOps() {
+async function renderGitOps(path='/gitops') {
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => String(input).includes('/resource-counts')
     ? Promise.resolve(Response.json({ counts: {} }))
     : new Promise<Response>(() => {})))
@@ -58,7 +62,7 @@ async function renderGitOps() {
   document.body.append(host)
   const root = createRoot(host)
   await act(async () => root.render(
-    <MemoryRouter initialEntries={['/gitops']}>
+    <MemoryRouter initialEntries={[path]}>
       <HistoryProbe />
       <QueryClientProvider client={client}><FilterLocationBridge><GitOpsView namespaces={[]} onOpenResource={() => {}} /></FilterLocationBridge></QueryClientProvider>
     </MemoryRouter>,
@@ -170,7 +174,7 @@ it('counts paused failures in both tiles and treats omitted matches as an empty 
     status: uid === 'prod-only' ? undefined : { matchingClusters: [{ name: 'east' }] },
   }))
   lists.mockImplementation(kind => kind === 'clusterprofiles' ? { items, sveltos: {
-    paused: { state: 'Paused', worst: 'Failed', counts: { Failed: 1 } },
+    paused: { state: 'Paused', worst: 'Failed', reason: 'Helm install failed', counts: { Failed: 1 } },
     conflict: { state: 'Active', worst: 'In conflict', counts: { 'In conflict': 1 } },
     'prod-only': { state: 'Not reported', worst: '', counts: {} },
     healthy: { state: 'Active', worst: 'Delivered', counts: { Delivered: 1 } },
@@ -192,7 +196,7 @@ it('keeps an active zero-count facet visible until it is cleared', async () => {
   discovery.push({ name: 'profiles', group: 'config.projectsveltos.io' })
   lists.mockImplementation(kind => kind === 'profiles' ? {
     items: [{ kind: 'Profile', metadata: { uid: 'a', name: 'a', namespace: 'team' } }],
-    sveltos: { a: { state: 'Active', worst: 'Failed', counts: { Failed: 1 } } },
+    sveltos: { a: { state: 'Active', worst: 'Failed', reason: 'Helm install failed', counts: { Failed: 1 } } },
   } : {})
   const { host, cleanup } = await renderGitOps()
   await settle(100)
@@ -203,5 +207,138 @@ it('keeps an active zero-count facet visible until it is cleared', async () => {
   expect(button('In conflict0').getAttribute('aria-pressed')).toBe('true')
   await act(async () => button('In conflict0').click())
   expect(host.querySelectorAll('tbody tr')).toHaveLength(1)
+  await cleanup()
+})
+
+it('links to managed clusters, keeps one filter in history and marks incomplete delivery', async () => {
+  discovery.push({ name: 'sveltosclusters', group: 'lib.projectsveltos.io' }, { name: 'clusters', group: 'cluster.x-k8s.io' })
+  coverage.current = { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] }
+  const item = (uid: string, kind = 'SveltosCluster') => ({ kind, metadata: { namespace: 'blue', name: uid, uid }, spec: {}, status: {} })
+  lists.mockImplementation(kind => kind === 'clusters' ? {
+    items: [{ ...item('external', 'Cluster'), spec: { paused: true, topology: { version: 'v1.32.2' } } }, item('unused', 'Cluster')],
+    sveltos: { external: { state: '', worst: 'Failed', reason: 'Helm install failed', counts: { Failed: 1 } }, unused: { state: '', worst: '', counts: {} } },
+  } : {
+    items: [{ ...item('first'), status: { failureMessage: 'dial timeout' } }, { ...item('unknown'), spec: { pullMode: true } }, item('last')],
+    sveltos: { first: { state: 'Down', worst: 'Pending', counts: { Pending: 1 } },
+      unknown: { state: 'Not reported', worst: 'Unavailable', partial: true, counts: {} }, last: { state: 'Connected', worst: '', counts: {} } },
+  })
+  const { host, cleanup } = await renderGitOps('/gitops?view=clusters')
+  await settle(100)
+  const names = () => Array.from(host.querySelectorAll('tbody a'), b => b.textContent)
+  expect(names()).toEqual(['first', 'external', 'unknown', 'last'])
+  await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '/' })) })
+  expect(document.activeElement).toBe(host.querySelector('input'))
+  expect(host.textContent).toContain('Helm install failed')
+  expect(host.textContent).toContain('Cluster API')
+  expect(host.textContent).toContain('v1.32.2')
+  expect(host.textContent).toContain('Paused')
+  expect(host.textContent).toContain('dial timeout')
+  expect(host.textContent).toContain('agent never reported')
+  expect(host.textContent).toContain('≥1With delivery problems')
+  expect(host.textContent).toContain('No profiles')
+  expect(host.textContent).toContain('couldn’t read all profiles or delivery results')
+  const tile = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('Not connected'))
+  await act(async () => tile!.click())
+  expect(names()).toEqual(['first'])
+  expect(host.textContent).toContain('Showing 1 of 4')
+  const location = host.querySelector<HTMLButtonElement>('[data-testid="location"]')!
+  expect(location.textContent).toContain('clusterFilter=disconnected')
+  await act(async () => location.click())
+  expect(names()).toHaveLength(4)
+  expect(host.querySelector('tbody a')?.getAttribute('href')).toContain('sveltosclusters/blue/first')
+  await act(async () => host.querySelector<HTMLButtonElement>('th button')!.click())
+  expect(names()).toEqual(['external', 'first', 'last', 'unknown'])
+  const applications = Array.from(host.querySelectorAll('a')).find(a => a.textContent === 'Applications')
+  await act(async () => applications!.click())
+  expect(location.textContent).not.toContain('view=clusters')
+  await settle(50)
+  const views = host.querySelector('nav[aria-label="GitOps views"]')!
+  expect(views.querySelector('a[aria-current="page"]')?.textContent).toBe('Applications')
+  expect(views.previousElementSibling?.textContent).toContain('GitOps')
+  expect(views.nextElementSibling?.querySelector('input')).toBeTruthy()
+  await act(async () => location.click())
+  expect(location.textContent).toContain('view=clusters')
+  await cleanup()
+})
+
+it('excludes missing versions from cluster search', async () => {
+  discovery.push({ name: 'sveltosclusters', group: 'lib.projectsveltos.io' })
+  coverage.current = { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] }
+  lists.mockReturnValue({
+    items: ['site', 'edge-1'].map(name => ({ kind: 'SveltosCluster', metadata: { uid: name, name, namespace: 'blue' } })),
+    sveltos: {},
+  })
+  const { host, cleanup } = await renderGitOps('/gitops?view=clusters&clusterSearch=-')
+  await settle(100)
+  expect(Array.from(host.querySelectorAll('tbody a'), a => a.textContent)).toEqual(['edge-1'])
+  await cleanup()
+})
+
+it('marks counts when only some of a cluster’s profiles are readable', async () => {
+  discovery.push({ name: 'sveltosclusters', group: 'lib.projectsveltos.io' })
+  coverage.current = { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] }
+  lists.mockReturnValue({
+    items: [{ kind: 'SveltosCluster', metadata: { uid: 'one', name: 'site', namespace: 'blue' } }],
+    sveltos: { one: { state: 'Connected', worst: 'Failed', counts: { Failed: 1 }, partial: true } },
+  })
+  const { host, cleanup } = await renderGitOps('/gitops?view=clusters')
+  await settle(100)
+  expect(host.textContent).toContain('1 of 1 visible')
+  expect(host.textContent).toContain('≥1With delivery problems')
+  expect(host.textContent).toContain('1Clusters')
+  expect(host.textContent).not.toContain('≥1Clusters')
+  expect(host.textContent).toContain('couldn’t read all profiles or delivery results')
+  await cleanup()
+})
+
+it('keeps the GitOps links above the empty state and reports a complete read in the viewer’s namespaces', async () => {
+  discovery.push({ name: 'sveltosclusters', group: 'lib.projectsveltos.io' })
+  coverage.current = {
+    status: 'complete',
+    scope: { type: 'all_namespaces' },
+    narrowedBy: ['user_access'],
+    read: { type: 'all_namespaces' },
+    gaps: [],
+  }
+  const { host, cleanup } = await renderGitOps()
+  await settle(100)
+  const views = () => host.querySelector('nav[aria-label="GitOps views"]')!
+  expect(host.textContent).toContain('No GitOps resources in your namespaces')
+  expect(views().parentElement?.firstElementChild).toBe(views())
+  expect(lists.mock.calls.some(([kind]) => kind === 'sveltosclusters')).toBe(false)
+  await act(async () => views().querySelectorAll('a')[1].click())
+  await settle(100)
+  expect(host.textContent).toContain('No managed clusters in your namespaces')
+  expect(host.textContent).not.toContain('Radar couldn’t read')
+  expect(host.textContent).not.toContain('≥')
+  expect(views().previousElementSibling?.textContent).toContain('GitOps')
+  expect(views().nextElementSibling?.querySelector('input')).toBeTruthy()
+  await cleanup()
+})
+
+it('loads the cluster skeleton on a direct link before discovery resolves', async () => {
+  discoveryLoading.current = true
+  const { host, cleanup } = await renderGitOps('/gitops?view=clusters')
+  expect(host.textContent).toContain('Clusters that Sveltos manages.')
+  expect(host.textContent).not.toContain('No managed clusters')
+  expect(lists).not.toHaveBeenCalled()
+  await cleanup()
+})
+
+it('uses Profiles for both views when unrelated APIs have the same resource names', async () => {
+  discovery.length = 0
+  discovery.push(
+    { name: 'sveltosclusters', group: 'lib.projectsveltos.io' },
+    { name: 'profiles', group: 'config.projectsveltos.io' },
+    { name: 'helmreleases', group: 'example.org' },
+  )
+  coverage.current = { status: 'complete', scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' }, gaps: [] }
+  const { host, cleanup } = await renderGitOps('/gitops?view=clusters')
+  await settle(80)
+  const profiles = host.querySelector<HTMLAnchorElement>('nav[aria-label="GitOps views"] a')!
+  expect(profiles.textContent).toBe('Profiles')
+  await act(async () => profiles.click())
+  await settle(80)
+  expect(host.querySelector('nav[aria-label="GitOps views"] a')?.textContent).toBe('Profiles')
   await cleanup()
 })

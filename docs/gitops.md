@@ -24,6 +24,12 @@ The hard part of GitOps tooling isn't sync — it's diagnosis. Radar surfaces dr
 
 A namespace selection filters profiles. A ClusterProfile still covers all its matching clusters. **No access** and **Unavailable** count results you or Radar can’t read. Open a row to see the result for each cluster.
 
+## Managed clusters
+
+In **GitOps → Clusters**, start with **Not connected** to find clusters Sveltos can’t reach or hasn’t marked ready. **With delivery problems** finds clusters where a profile failed, hit a conflict or reported another problem. The Delivery column shows the reason from the first problem on the cluster page. Open the cluster to see which profiles are affected. A connected cluster can still have failed deliveries.
+
+The namespace selection filters cluster registrations. Radar shows every SveltosCluster and any Cluster API cluster with a current profile result or pending match. Sveltos reports connections only for SveltosClusters. Pausing one leaves connection checks running. A ≥ count is a lower bound. **1 of 2 visible** means you or Radar can’t read every profile. The cluster may have more results, and a visible one may come from a profile that no longer matches it.
+
 ## Fleet view
 
 Open **GitOps** in the sidebar to see Argo CD, Flux and Sveltos in one table or tile view. Argo CD and Flux rows show resolved source URLs (`github.com/owner/repo`).

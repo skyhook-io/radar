@@ -21,6 +21,24 @@ function render(kind: string, data: any, sveltos?: SveltosResourceFacts, expande
 }
 
 describe('Sveltos resource details', () => {
+  it('adds profiles after the Cluster API details only when results are present', () => {
+    const data = { metadata, kind: 'Cluster', apiVersion: 'cluster.x-k8s.io/v1beta2', spec: { topology: { version: 'v1.32.4' } } }
+    const base = render('clusters', data)
+    expect(base).toContain('v1.32.4')
+    expect(base).not.toContain('Sveltos profiles on this cluster')
+    const html = render('clusters', data, { state: '', results: { rows: [{ target: { kind: 'ClusterProfile', name: 'baseline', namespace: '', group: config }, state: 'Paused' }] } })
+    expect(html.indexOf('Sveltos profiles on this cluster')).toBeGreaterThan(html.indexOf('v1.32.4'))
+    expect(html).toContain('baseline')
+
+    const target = { kind: 'ClusterProfile', name: 'unmatched', namespace: '', group: config }
+    const notMatching = [{ target, reason: 'Label region is missing.' }]
+    const former = render('clusters', data, { state: '', results: { rows: [{ target, state: 'Delivered', outsideMatch: true }] } })
+    expect(former).toContain('Sveltos profiles that no longer match this cluster')
+    const empty = render('clusters', data, { state: '', results: { rows: [], notMatching } })
+    expect(empty).toContain('Sveltos profiles not on this cluster (1)')
+    expect(empty).not.toContain('Label region is missing.')
+  })
+
   it.each([
     ['ClusterProfile', 'clusterprofiles', 'SveltosCluster', 'Clusters not matched (1)'],
     ['SveltosCluster', 'sveltosclusters', 'ClusterProfile', 'Profiles not on this cluster (1)'],

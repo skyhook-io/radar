@@ -1125,6 +1125,7 @@ in Resources. Profiles and summaries can include inline Helm values.
   Resuming can overwrite changes on the cluster.
 - **SveltosCluster** shows readiness, connection failures, Kubernetes version,
   push or pull mode, pause state and the kubeconfig Secret reference.
+- **Cluster API Cluster** shows the same profile results and installation records below its Cluster API details when Sveltos is installed. The status badge describes the Cluster API object.
 - **Set and ClusterSet** show the selector and the members Sveltos selected.
 
 With normal signed-in impersonation, your Kubernetes identity needs `get` and
@@ -1135,7 +1136,7 @@ impersonation, the ceiling also needs `edit` in the Profile namespace or
 `auth.impersonation.clusterScoped`. In shared mode without sign-in, the chart's ServiceAccount
 needs patch access through `rbac.additionalRules`.
 
-A profile's **Matching clusters** and a SveltosCluster's **Profiles on this
+A profile's **Matching clusters** and a managed cluster's **Profiles on this
 cluster** show each delivery result, problems first. They are joined from the
 ClusterSummaries the viewer can read. Results for former matches are listed
 separately. **Delivered earlier** marks a past success Radar can't confirm for
@@ -1163,7 +1164,7 @@ References and release holders reflect what Sveltos recorded. Opening a link
 reads the target with the viewer's own permissions. Sets use their own spec
 and status directly.
 
-On ClusterSummary and SveltosCluster, **Installed by Sveltos** and the profile rows show
+On ClusterSummary, SveltosCluster and Cluster API Cluster, **Installed by Sveltos** and the profile rows show
 the Helm releases and objects Sveltos recorded. Radar and signed-in viewers need `get` on
 `clusterconfigurations.config.projectsveltos.io` in the cluster’s namespace. A summary for a
 SveltosCluster checks the registration for pull mode only when the profile has no items.

@@ -23,11 +23,21 @@ func attachClusterResults(ctx context.Context, cache *k8s.ResourceCache, pages [
 		return
 	}
 	gvk := pages[0].GroupVersionKind()
-	if gvk.Group != sveltos.ConfigGroup || (gvk.Kind != "ClusterProfile" && gvk.Kind != "Profile") {
+	reverse := server.SveltosClusterPage(k8s.BoundOrCurrent(ctx), pages[0])
+	if !reverse && (gvk.Group != sveltos.ConfigGroup || (gvk.Kind != "ClusterProfile" && gvk.Kind != "Profile")) {
 		return
 	}
 	rollups := readSveltos(ctx, cache, pages, false).Rollups(pages)
 	for i, page := range pages {
+		if reverse {
+			entry := rollups[page.GetUID()]
+			rows[i] = struct {
+				*aicontext.ResourceSummary
+				ProfileResults        map[string]int `json:"profileResults"`
+				ProfileResultsPartial bool           `json:"profileResultsPartial,omitempty"`
+			}{rows[i].(*aicontext.ResourceSummary), entry.Counts, entry.Partial}
+			continue
+		}
 		rows[i] = struct {
 			*aicontext.ResourceSummary
 			ClusterResults map[string]int `json:"clusterResults"`
@@ -36,7 +46,7 @@ func attachClusterResults(ctx context.Context, cache *k8s.ResourceCache, pages [
 }
 
 type sveltosDelivery struct {
-	State  string         `json:"state"`
+	State  string         `json:"state,omitempty"`
 	Counts map[string]int `json:"counts,omitzero"`
 	*sveltos.Results
 	NotMatchingOmitted int `json:"notMatchingOmitted,omitempty"`
@@ -45,11 +55,14 @@ type sveltosDelivery struct {
 
 func sveltosContext(ctx context.Context, cache *k8s.ResourceCache, page *unstructured.Unstructured, rc *resourcecontext.ResourceContext) any {
 	switch page.GetKind() {
-	case "Profile", "ClusterProfile", "SveltosCluster":
+	case "Profile", "ClusterProfile", "SveltosCluster", "Cluster":
 	default:
 		return rc
 	}
 	facts := sveltos.DescribeObject(page)
+	if facts == nil && server.SveltosClusterPage(k8s.BoundOrCurrent(ctx), page) {
+		facts = &sveltos.ResourceFacts{}
+	}
 	if facts == nil {
 		return rc
 	}

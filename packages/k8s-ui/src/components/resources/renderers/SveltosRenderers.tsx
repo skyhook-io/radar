@@ -9,7 +9,7 @@ import { HEALTH_BADGE_COLORS } from '../../../utils/badge-colors'
 import { SVELTOS_CLUSTER_GROUP, sveltosLevel } from '../../gitops/sveltos-display'
 import { LabelSelectorDisplay, Property, PropertyList, ResourceLink, Section } from '../../ui/drawer-components'
 import { TimeValue } from '../../ui/ScheduleValue'
-import { dryRun, SVELTOS_CONFIG_GROUP, summaryOwner, syncModeLabel } from '../resource-utils-sveltos'
+import { managedClusterPaused, dryRun, SVELTOS_CONFIG_GROUP, summaryOwner, syncModeLabel } from '../resource-utils-sveltos'
 import { ReportLink, ClusterList, SveltosClusterSetRenderer } from './SveltosExtraRenderers'
 import { Configuration, Installed, installationWarning, installations, type Inventory } from './SveltosInstalled'
 import { ReportRows } from './SveltosReport'
@@ -60,6 +60,7 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
     </>
   }
   if (!facts) return null
+  if (data.kind === 'Cluster') return facts.results && <Results key={metadata.uid ?? `${metadata.namespace}/${metadata.name}`} data={data} state={facts.state} inventory={inventory} results={facts.results} onNavigate={onNavigate} />
   if (data.kind === 'SveltosCluster') {
     return <>
       <Section title="Cluster registration" icon={Server}>
@@ -133,7 +134,8 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
 }
 
 function Results({ data, state, results, inventory, onNavigate }: SveltosProps & { state: string; results: NonNullable<SveltosResourceFacts['results']> }) {
-  const reverse = data.kind === 'SveltosCluster'
+  const reverse = data.kind === 'SveltosCluster' || data.kind === 'Cluster'
+  const profiles = data.kind === 'Cluster' ? 'Sveltos profiles' : 'Profiles'
   const { rollout, matchNotes, notMatching = [] } = results
   const rows = results.rows.filter(row => !row.outsideMatch)
   const others = results.rows.filter(row => row.outsideMatch)
@@ -141,10 +143,10 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
   const counts = new Map<string, number>()
   for (const { state } of rows) counts.set(state, (counts.get(state) ?? 0) + 1)
   const summary = Array.from(counts, ([state, n]) => `${n} ${state === 'No access' ? 'inaccessible' : state.toLowerCase()}`).join(' · ')
-  const clusterIssue = data.spec?.paused ? 'The cluster is paused.' : state === 'Not reported' ? 'Radar couldn’t confirm cluster readiness.'
+  const clusterIssue = reverse && managedClusterPaused(data) ? 'The cluster is paused.' : state === 'Not reported' ? 'Radar couldn’t confirm cluster readiness.'
     : ['Down', 'Not ready'].includes(state) ? `The cluster is ${state.toLowerCase()}.` : ''
   return <>
-    <Section title={reverse ? 'Profiles on this cluster' : 'Matching clusters'} icon={Server}>
+    <Section title={reverse ? profiles + ' on this cluster' : 'Matching clusters'} icon={Server}>
       {rows.length > 0 && !results.unavailable && <p className="mb-2 text-sm font-medium">{summary}</p>}
       {inventory && (inventory.notice || (!entries.length && results.rows.length > 0)) && <p className="mb-2 text-sm text-theme-text-secondary">
         {inventory.notice || 'No installations recorded yet.'}
@@ -162,11 +164,11 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
           <ResultRows entries={entries} data={data} rows={rows} onNavigate={onNavigate} />
         </>}
     </Section>
-    {notMatching.length > 0 && <Section icon={Server} defaultExpanded={!rows.length} mountLazily
-      title={`${reverse ? 'Profiles not on this cluster' : 'Clusters not matched'} (${notMatching.length})`}>
+    {notMatching.length > 0 && <Section icon={Server} defaultExpanded={data.kind !== 'Cluster' && !rows.length} mountLazily
+      title={`${reverse ? profiles + ' not on this cluster' : 'Clusters not matched'} (${notMatching.length})`}>
       <ResultRows entries={[]} data={data} rows={notMatching} onNavigate={onNavigate} />
     </Section>}
-    {others.length > 0 && <Section title={reverse ? 'Profiles that no longer match this cluster' : 'Clusters that no longer match'} icon={Layers}>
+    {others.length > 0 && <Section title={reverse ? profiles + ' that no longer match this cluster' : 'Clusters that no longer match'} icon={Layers}>
       <ResultRows entries={entries} data={data} rows={others} onNavigate={onNavigate} />
     </Section>}
   </>
@@ -179,7 +181,7 @@ function ResultRows({ data, rows, entries, onNavigate }: SveltosProps & { rows: 
     const { target, clusterSummary, state } = row
     const { namespace, kind, name } = target
     const entry = entries.find(e => e.kind === kind && e.name === name)
-    const reverse = data.kind === 'SveltosCluster'
+    const reverse = data.kind === 'SveltosCluster' || data.kind === 'Cluster'
     return <div key={clusterSummary ? clusterSummary.namespace + '/' + clusterSummary.name : [namespace, kind, name].join('/')} className="space-y-1 py-2 text-sm [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-2">
         {state && <Badge colorClass={HEALTH_BADGE_COLORS[sveltosLevel(state)]}>{state}</Badge>}

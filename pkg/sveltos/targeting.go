@@ -18,9 +18,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 )
 
+type ReadCoverage map[string]map[string]bool
+
 // Targeting is what explains the matches beyond the results themselves. Read holds, per resource, the namespaces that were loaded; "" is all of them.
 type Targeting struct {
-	Read map[string]map[string]bool
+	Read ReadCoverage
 	Sets map[resourceid.Ref]*unstructured.Unstructured
 }
 
@@ -229,8 +231,12 @@ func (p profileRules) missing(ref resourceid.Ref, c *unstructured.Unstructured, 
 	return strings.Join(gaps, " "), distance
 }
 
-func (t Targeting) readable(kind, ns string) bool {
-	read := t.Read[strings.ToLower(kind)+"s"]
+func (coverage ReadCoverage) allProfiles(ns string) bool {
+	return coverage.readable("ClusterProfile", "") && coverage.readable("Profile", ns)
+}
+
+func (coverage ReadCoverage) readable(kind, ns string) bool {
+	read := coverage[strings.ToLower(kind)+"s"]
 	return read[""] || read[ns]
 }
 
@@ -256,12 +262,12 @@ func (t Targeting) rules(p *unstructured.Unstructured, parsed map[resourceid.Ref
 	if ns != "" {
 		kind = "Set"
 	}
-	out := profileRules{reqs: reqs, listed: clusterSet(p, "spec", "clusterRefs"), hold: profileHold(p), unsure: !t.readable(p.GetKind(), ns)}
+	out := profileRules{reqs: reqs, listed: clusterSet(p, "spec", "clusterRefs"), hold: profileHold(p), unsure: !t.Read.readable(p.GetKind(), ns)}
 	names, _, _ := unstructured.NestedStringSlice(p.Object, "spec", "setRefs")
 	for _, name := range names {
 		if set, ok := parsed[resourceid.NewRef(ClusterGroup, kind, ns, name)]; ok {
 			out.sets = append(out.sets, set)
-		} else if t.readable(kind, ns) {
+		} else if t.Read.readable(kind, ns) {
 			out.problems = append(out.problems, kind+" "+name+" doesn’t exist.")
 		} else {
 			out.problems, out.unsure = append(out.problems, "Radar can’t read "+kind+" "+name+"."), true
@@ -319,11 +325,11 @@ func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profil
 			row.MatchReason = reason
 		}
 	}
-	if page.GetKind() == "SveltosCluster" {
+	if IsManagedCluster(page) {
 		for _, p := range profiles {
 			explain(t.rules(p, parsed), resourceid.NewRef(ConfigGroup, p.GetKind(), p.GetNamespace(), p.GetName()), pageRef, page)
 		}
-		if !t.readable("ClusterProfile", "") || !t.readable("Profile", ns) {
+		if !t.Read.allProfiles(ns) {
 			out.MatchNotes = []string{"Radar couldn’t check all profiles."}
 		}
 	} else {
@@ -341,7 +347,7 @@ func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profil
 		if ns != "" {
 			out.MatchNotes = append(out.MatchNotes, "A Profile only reaches clusters in its own namespace ("+ns+").")
 		}
-		if rules.scans() && (!t.readable("SveltosCluster", ns) || t.Read["clusters"] != nil && !t.readable("Cluster", ns)) {
+		if rules.scans() && (!t.Read.readable("SveltosCluster", ns) || t.Read["clusters"] != nil && !t.Read.readable("Cluster", ns)) {
 			out.MatchNotes = append(out.MatchNotes, "Radar couldn’t check all clusters.")
 		}
 		for ref, c := range clusters {
@@ -350,7 +356,7 @@ func (t Targeting) Explain(out *Results, page *unstructured.Unstructured, profil
 			}
 		}
 		for ref, rows := range shown {
-			if clusters[ref] != nil || rows[0].OutsideMatch || !t.readable(ref.Kind, ref.Namespace) {
+			if clusters[ref] != nil || rows[0].OutsideMatch || !t.Read.readable(ref.Kind, ref.Namespace) {
 				continue
 			}
 			explain(rules, ref, ref, nil)
