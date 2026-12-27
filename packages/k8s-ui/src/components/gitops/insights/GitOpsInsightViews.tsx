@@ -2274,19 +2274,23 @@ function HistoryRow({
                     )}
                     <span className="text-[11px] font-medium text-theme-text-tertiary">To</span>
                     {activeCompare.swapped ? otherSelect : anchoredPill}
-                    <div className="ml-auto flex items-center gap-3">
-                      <Tooltip
-                        content="Desired resources rendered by Argo CD at both Git revisions using the Application's current source settings, destination namespace, and renderer."
-                        delay={200}
-                      >
-                        <span
-                          tabIndex={0}
-                          aria-label="How rendered changes are computed"
-                          className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
+                    <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="inline-flex items-center gap-1 text-[11px] text-theme-text-tertiary">
+                        <span>Rendered with current settings</span>
+                        <Tooltip
+                          content="Desired resources rendered by Argo CD at both Git revisions using the Application's current source settings, destination namespace, and renderer."
+                          delay={200}
                         >
-                          <Info className="h-3.5 w-3.5" />
-                        </span>
-                      </Tooltip>
+                          <span
+                            role="img"
+                            tabIndex={0}
+                            aria-label="Desired resources rendered by Argo CD at both Git revisions using the Application's current source settings, destination namespace, and renderer."
+                            className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
+                          >
+                            <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                          </span>
+                        </Tooltip>
+                      </span>
                       {compareHref && (
                         <a
                           href={compareHref}

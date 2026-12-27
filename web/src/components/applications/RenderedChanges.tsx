@@ -159,7 +159,7 @@ function ChangeValues({
 function Disclosure({ label, children }: { label: ReactNode; children: ReactNode }) {
   return <UiDisclosure
     mountLazily
-    summary={label}
+    summary={<span className="min-w-0">{label}</span>}
     chevronClassName="h-3 w-3 shrink-0"
     summaryClassName="py-1 text-xs font-medium text-theme-text-secondary hover:text-theme-text-primary"
   >
@@ -239,15 +239,17 @@ export function RenderedChanges({
   }
   const content = <>
     {!embedded && (
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
         <h3 className="font-semibold text-theme-text-primary">Rendered changes</h3>
+        <span className="text-[11px] text-theme-text-tertiary">Rendered with current settings</span>
         <Tooltip content={RENDERED_CHANGES_METHODOLOGY} delay={200}>
           <span
+            role="img"
             tabIndex={0}
-            aria-label="How rendered changes are computed"
+            aria-label={RENDERED_CHANGES_METHODOLOGY}
             className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
           >
-            <Info className="h-3.5 w-3.5" />
+            <Info className="h-3.5 w-3.5" aria-hidden="true" />
           </span>
         </Tooltip>
       </div>
@@ -290,22 +292,22 @@ export function RenderedChanges({
         </ul>
       </Disclosure>;
     })}
-    {!!metaCount && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border-subtle pt-2">
-      <div className="min-w-0 flex-1">
-        <Disclosure label={`Deployment metadata (${metaCount} ${metaCount === 1 ? "change" : "changes"})`}>
-          {metadataGroups.map(({ resource, metadata, key }) => <div className="space-y-1" key={key}>
-            <ResourceTitle resource={resource} />
-            <ChangeValues fields={metadata} fromLabel={fromLabel} toLabel={toLabel} />
-          </div>)}
-        </Disclosure>
-      </div>
-      {[...builds].map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent-text hover:underline">
-        {builds.size === 1 ? "View build run" : url} <ExternalLink aria-hidden className="h-3 w-3" />
-      </a>)}
+    {!!metaCount && <div className="space-y-1.5 border-t border-theme-border-subtle pt-2">
+      <Disclosure label={`Deployment metadata (${metaCount} ${metaCount === 1 ? "change" : "changes"})`}>
+        {metadataGroups.map(({ resource, metadata, key }) => <div className="space-y-1" key={key}>
+          <ResourceTitle resource={resource} />
+          <ChangeValues fields={metadata} fromLabel={fromLabel} toLabel={toLabel} />
+        </div>)}
+      </Disclosure>
+      {builds.size > 0 && <div className="flex flex-wrap gap-x-3 gap-y-1">
+        {[...builds].map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="inline-flex min-w-0 items-center gap-1 break-all text-xs font-medium text-accent-text hover:underline">
+          {builds.size === 1 ? "View build run" : url} <ExternalLink aria-hidden className="h-3 w-3 shrink-0" />
+        </a>)}
+      </div>}
     </div>}
   </>;
-  if (embedded) {
-    return <div aria-label="Rendered changes" className="space-y-3">{content}</div>;
-  }
-  return <section aria-label="Rendered changes" className="space-y-3 rounded-lg border border-theme-border bg-theme-surface p-3">{content}</section>;
+  return <section
+    aria-label="Rendered changes"
+    className={embedded ? "space-y-3" : "space-y-3 rounded-lg border border-theme-border bg-theme-surface p-3"}
+  >{content}</section>;
 }

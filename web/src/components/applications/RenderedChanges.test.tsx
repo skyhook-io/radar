@@ -177,8 +177,9 @@ describe("rendered resource changes", () => {
       ],
     };
     await render(<RenderedChanges diff={{ changes: [removedHpa] }} embedded />);
-    expect(container.querySelector("section")).toBeNull();
-    expect(container.querySelector('[aria-label="Rendered changes"]')).not.toBeNull();
+    const region = container.querySelector('section[aria-label="Rendered changes"]');
+    expect(region).not.toBeNull();
+    expect(region?.className).not.toContain("border-theme-border");
     expect(container.textContent).toContain("HorizontalPodAutoscaler");
     expect(container.textContent).toContain("Removed");
     expect(container.textContent).toContain("Show 2 removed fields");
