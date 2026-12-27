@@ -74,3 +74,50 @@ func TestSveltosTimeline(t *testing.T) {
 		}
 	}
 }
+
+func TestSummaryDriftTime(t *testing.T) {
+	summary := func(when, state, resources string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		if err := u.UnmarshalJSON([]byte(fmt.Sprintf(`{"apiVersion":"config.projectsveltos.io/v1beta1","kind":"ClusterSummary","status":{"featureSummaries":[{"featureID":"Resources","status":"%s","driftHistory":{"lastDetectedTime":"%s","resources":[%s]}}]}}`, state, when, resources))); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	const latest = `{"kind":"ConfigMap","namespace":"ns","name":"settings","detectedTime":"now"}`
+	const older = `{"kind":"Secret","name":"old","detectedTime":"then"}`
+	next := summary("now", "Provisioning", latest+","+older)
+	for _, state := range []string{"Provisioning", "Provisioned"} {
+		fields, notes := diffSveltos(summary("then", state, older), next)
+		if len(fields) == 0 || len(notes) == 0 {
+			t.Fatal(fields, notes)
+		}
+		last := fields[len(fields)-1]
+		if last.OldValue != "then" || last.NewValue != "now" || notes[len(notes)-1] != "Changed on the cluster: ConfigMap ns/settings" || (len(fields) > 1) != (state == "Provisioned") {
+			t.Fatal(fields, notes)
+		}
+	}
+	for _, resources := range []string{latest, older + "," + latest, ""} {
+		if diff := ComputeDiff("ClusterSummary", next, summary("now", "Provisioning", resources)); diff != nil {
+			t.Fatal(diff)
+		}
+	}
+
+	never := summary("", "Provisioned", "")
+	if fields, notes := diffSveltos(never, summary("now", "Provisioning", "")); fields[len(fields)-1].OldValue != nil || notes[len(notes)-1] != "Changed on the cluster: Resources (object not recorded)" {
+		t.Fatal(fields, notes)
+	}
+
+	var objects []string
+	for _, name := range []string{"one", "two", "three", "four"} {
+		objects = append(objects, strings.Replace(latest, "settings", name, 1))
+	}
+	partial := summary("now", "Provisioning", strings.Join(objects, ","))
+	features, _, _ := unstructured.NestedSlice(partial.Object, "status", "featureSummaries")
+	feature := features[0].(map[string]any)
+	feature["driftHistory"].(map[string]any)["truncated"] = true
+	partial.Object["status"] = map[string]any{"featureSummaries": features}
+	_, notes := diffSveltos(summary("then", "Provisioning", older), partial)
+	if len(notes) != 1 || !strings.HasSuffix(notes[0], "(partial list)") || strings.Contains(notes[0], "more") {
+		t.Fatal(notes)
+	}
+}

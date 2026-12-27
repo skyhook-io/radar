@@ -3,6 +3,7 @@ package sveltos
 import (
 	"cmp"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -383,5 +384,71 @@ func TestRolloutHolders(t *testing.T) {
 				t.Fatal(got.Rows)
 			}
 		})
+	}
+}
+
+func TestDriftResults(t *testing.T) {
+	data, err := os.ReadFile("testdata/drift.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Feature map[string]any
+		Queued  bool
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	profile, summary, cluster := resultFixture(t)
+	status := summary.Object["status"].(map[string]any)
+	history := map[string]any{"lastDetectedTime": "now", "resources": []any{
+		map[string]any{"kind": "ConfigMap", "namespace": "ns", "name": "settings", "detectedTime": "now"},
+		map[string]any{"kind": "Namespace", "name": "ns", "detectedTime": "now"},
+		map[string]any{"kind": "Secret", "name": "earlier", "detectedTime": "then"},
+	}}
+	for _, tc := range cases {
+		tc.Feature["featureID"] = "Resources"
+		tc.Feature["driftHistory"] = history
+		status["featureSummaries"] = []any{tc.Feature}
+		for _, paused := range []bool{true, false} {
+			status["reconciliationSuspended"] = paused
+			status["suspensionReason"] = "Profile is paused."
+			for _, page := range []*unstructured.Unstructured{profile, cluster} {
+				rows := ResultsFor(page, []*unstructured.Unstructured{summary}, map[string]bool{"ns": true}, map[types.UID]*unstructured.Unstructured{profile.GetUID(): profile}, nil).Rows
+				found := false
+				for _, row := range rows {
+					if row.ClusterSummary == nil {
+						continue
+					}
+					found = true
+					if strings.Contains(row.Reason, "Redeploy pending") != tc.Queued ||
+						tc.Queued && !strings.HasPrefix(row.Reason, "Last changed on the cluster: ConfigMap ns/settings and 1 more. Redeploy pending.") ||
+						row.State == "Paused" && !strings.HasSuffix(row.Reason, "Profile is paused.") {
+						t.Fatalf("%v paused=%t: %+v", tc.Feature, paused, row)
+					}
+				}
+				if !found {
+					t.Fatal(rows)
+				}
+			}
+		}
+	}
+
+	history["truncated"] = true
+	status["featureSummaries"] = []any{
+		map[string]any{"featureID": "Resources", "status": "Provisioning", "driftHistory": history},
+		map[string]any{"featureID": "Helm", "status": "Provisioning", "driftHistory": map[string]any{"lastDetectedTime": "now"}},
+	}
+	denied := summary.DeepCopy()
+	denied.SetNamespace("unread")
+	spec := denied.Object["spec"].(map[string]any)
+	spec["clusterNamespace"], spec["clusterName"] = "unread", "west"
+	rows := ResultsFor(profile, []*unstructured.Unstructured{summary, denied}, map[string]bool{"ns": true}, nil, nil).Rows
+	if len(rows) != 3 || rows[2].State != "No access" || rows[2].Target.Namespace != "unread" ||
+		rows[2].ClusterSummary != nil || strings.Contains(rows[2].Reason, "settings") {
+		t.Fatal(rows)
+	}
+	if !strings.Contains(rows[0].Reason, "Last changed on the cluster: object not recorded; ConfigMap ns/settings (partial list). Redeploy pending.") {
+		t.Fatal(rows)
 	}
 }

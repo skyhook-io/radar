@@ -1,0 +1,7 @@
+[
+  {"feature":{"status":"Provisioning"}, "queued":true},
+  {"feature":{"status":"Provisioning","hash":"abc"}},
+  {"feature":{"status":"Provisioned"}, "redeployed":true},
+  {"feature":{"status":"Failed"}},
+  {"feature":{"status":"Blocked"}}
+]

@@ -3,6 +3,7 @@ package k8s
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -26,6 +27,23 @@ func diffSveltos(oldObj, newObj any) ([]FieldChange, []string) {
 		d.add("status", "Delivery", old.State, next.State)
 		for _, id := range changedMapKeys(old.Features, next.Features) {
 			d.add("status.featureSummaries."+id, id, old.DeliveryStep(id), next.DeliveryStep(id))
+		}
+		before, after := sveltos.LatestDrifts(a), sveltos.LatestDrifts(b)
+		for _, id := range slices.Sorted(maps.Keys(after)) {
+			report := after[id]
+			if report.Detected == before[id].Detected {
+				continue
+			}
+			label := report.Preview(maxUntrackedSummary)
+			if len(report.Objects) == 0 {
+				label = id + " (" + label + ")"
+			}
+			d.summary = append(d.summary, "Changed on the cluster: "+label)
+			var previous any
+			if last, ok := before[id]; ok {
+				previous = last.Detected
+			}
+			d.addRow("status.featureSummaries."+id+".driftHistory.lastDetectedTime", "", previous, report.Detected, false)
 		}
 	case "SveltosCluster":
 		d.add("status.connectionStatus", "Connection", old.State, next.State)
