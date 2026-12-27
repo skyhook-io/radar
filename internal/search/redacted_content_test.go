@@ -13,28 +13,35 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-func redactionSearchProvider() *fakeProvider {
-	gvr := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"}
+func customResourceProvider(resource, kind, name string, spec map[string]any) *fakeProvider {
+	gvr := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: resource}
 	return &fakeProvider{
-		typed: map[string][]runtime.Object{
-			"deployments": {&appsv1.Deployment{
-				ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "prod"},
-				Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-					Containers: []corev1.Container{{Name: "app", Env: []corev1.EnvVar{
-						{Name: "API_PASSWORD", Value: "QZenvSecret9"},
-						{Name: "LOG_LEVEL", Value: "QZverbose"},
-					}}},
-				}}},
-			}},
-		},
 		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {{Object: map[string]any{
 			"apiVersion": "example.com/v1",
-			"kind":       "Widget",
-			"metadata":   map[string]any{"name": "w1", "namespace": "prod"},
-			"spec":       map[string]any{"password": "QZcrdSecret3", "mode": "QZfast", "endpoint": "https://user:QZurlSecret@QZdbhost.example"},
+			"kind":       kind,
+			"metadata":   map[string]any{"name": name, "namespace": "prod"},
+			"spec":       spec,
 		}}}},
-		kinds: map[schema.GroupVersionResource]string{gvr: "Widget"},
+		kinds: map[schema.GroupVersionResource]string{gvr: kind},
 	}
+}
+
+func redactionSearchProvider() *fakeProvider {
+	p := customResourceProvider("widgets", "Widget", "w1", map[string]any{
+		"password": "QZcrdSecret3", "mode": "QZfast", "endpoint": "https://user:QZurlSecret@QZdbhost.example",
+	})
+	p.typed = map[string][]runtime.Object{
+		"deployments": {&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "prod"},
+			Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: "app", Env: []corev1.EnvVar{
+					{Name: "API_PASSWORD", Value: "QZenvSecret9"},
+					{Name: "LOG_LEVEL", Value: "QZverbose"},
+				}}},
+			}}},
+		}},
+	}
+	return p
 }
 
 // Hidden content must not produce a hit, even for a partial match.
@@ -67,16 +74,7 @@ func TestSearchStillMatchesVisibleValues(t *testing.T) {
 }
 
 func TestSearchKeepsDottedSiblingKeys(t *testing.T) {
-	gvr := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"}
-	p := &fakeProvider{
-		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {{Object: map[string]any{
-			"apiVersion": "example.com/v1",
-			"kind":       "Widget",
-			"metadata":   map[string]any{"name": "w1", "namespace": "prod"},
-			"spec":       map[string]any{"selector": map[string]any{"app": "web", "app.kubernetes.io/name": "QZfrontend"}},
-		}}}},
-		kinds: map[schema.GroupVersionResource]string{gvr: "Widget"},
-	}
+	p := customResourceProvider("widgets", "Widget", "w1", map[string]any{"selector": map[string]any{"app": "web", "app.kubernetes.io/name": "QZfrontend"}})
 	res, err := Search(context.Background(), p, Parse("QZfrontend"), Options{Include: IncludeNone})
 	if err != nil {
 		t.Fatal(err)
@@ -87,16 +85,7 @@ func TestSearchKeepsDottedSiblingKeys(t *testing.T) {
 }
 
 func TestSearchKeepsKeysThatFlattenAlike(t *testing.T) {
-	gvr := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"}
-	p := &fakeProvider{
-		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {{Object: map[string]any{
-			"apiVersion": "example.com/v1",
-			"kind":       "Widget",
-			"metadata":   map[string]any{"name": "w1", "namespace": "prod"},
-			"spec":       map[string]any{"foo": map[string]any{"bar": "QZnested"}, "foo.bar": "QZdotted"},
-		}}}},
-		kinds: map[schema.GroupVersionResource]string{gvr: "Widget"},
-	}
+	p := customResourceProvider("widgets", "Widget", "w1", map[string]any{"foo": map[string]any{"bar": "QZnested"}, "foo.bar": "QZdotted"})
 	for _, query := range []string{"QZnested", "QZdotted"} {
 		res, err := Search(context.Background(), p, Parse(query), Options{Include: IncludeNone})
 		if err != nil {
@@ -125,16 +114,7 @@ func TestSearchKeepsEventMessageSnippets(t *testing.T) {
 }
 
 func TestSearchKeepsSnippetsOfACustomKindNamedEvent(t *testing.T) {
-	gvr := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "events"}
-	p := &fakeProvider{
-		dynamic: map[schema.GroupVersionResource][]*unstructured.Unstructured{gvr: {{Object: map[string]any{
-			"apiVersion": "example.com/v1",
-			"kind":       "Event",
-			"metadata":   map[string]any{"name": "e1", "namespace": "prod"},
-			"spec":       map[string]any{"message": "QZcustom event text"},
-		}}}},
-		kinds: map[schema.GroupVersionResource]string{gvr: "Event"},
-	}
+	p := customResourceProvider("events", "Event", "e1", map[string]any{"message": "QZcustom event text"})
 	res, err := Search(context.Background(), p, Parse("kind:Event QZcustom"), Options{Include: IncludeNone})
 	if err != nil {
 		t.Fatal(err)

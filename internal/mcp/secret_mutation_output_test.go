@@ -106,18 +106,6 @@ func setupSecretResource(t *testing.T, objs ...runtime.Object) *dynamicfake.Fake
 	return dyn.(*dynamicfake.FakeDynamicClient)
 }
 
-func toolResultText(t *testing.T, res *mcpsdk.CallToolResult) string {
-	t.Helper()
-	if res == nil || len(res.Content) != 1 {
-		t.Fatalf("result content = %+v, want one text item", res)
-	}
-	text, ok := res.Content[0].(*mcpsdk.TextContent)
-	if !ok {
-		t.Fatalf("result content type = %T, want TextContent", res.Content[0])
-	}
-	return text.Text
-}
-
 func assertNoSecretValues(t *testing.T, text string) {
 	t.Helper()
 	for _, value := range secretTestValues {
@@ -373,23 +361,38 @@ func TestWriteToolLogsLeaveOutManifestsAndPatches(t *testing.T) {
 }
 
 func TestSecretFieldErrorsKeepTheirExplanationNotTheValue(t *testing.T) {
+	invalid := func(cause *field.Error) error {
+		return apierrors.NewInvalid(schema.GroupKind{Kind: "Secret"}, "db", field.ErrorList{cause})
+	}
+	webhook := &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status: metav1.StatusFailure, Code: 422, Reason: metav1.StatusReasonInvalid,
+		Details: &metav1.StatusDetails{Causes: []metav1.StatusCause{
+			{Type: "WeakPassword", Field: "data.password", Message: "weak password: QZweak5150"},
+		}},
+	}}
 	cases := []struct {
 		name     string
-		cause    *field.Error
+		err      error
 		want     string
-		withheld string
+		withheld []string
 	}{
-		{"immutable", field.Forbidden(field.NewPath("data"), "field is immutable when `immutable` is set"), "data FieldValueForbidden: field is immutable when `immutable` is set", ""},
-		{"too long", field.TooLong(field.NewPath("data"), "", 1048576), "data FieldValueTooLong: may not be more than 1048576 bytes", ""},
-		{"explanation repeats the value", field.Invalid(field.NewPath("data", "password"), "QZrepeated77", "password QZrepeated77 was used before"), "data.password FieldValueInvalid", "QZrepeated77"},
-		{"a webhook's own words", &field.Error{Type: "WeakPassword", Field: "data.password", BadValue: field.OmitValueType{}, Detail: "weak password: QZweak5150"}, "data.password. Radar left out", "QZweak5150"},
-		{"any kind printing a quoted value", &field.Error{Type: field.ErrorTypeTooMany, Field: "data", BadValue: "QZtooMany88", Detail: "must have at most 1 item"}, "data FieldValueTooMany: must have at most 1 item", "QZtooMany88"},
+		{"immutable", invalid(field.Forbidden(field.NewPath("data"), "field is immutable when `immutable` is set")),
+			"data FieldValueForbidden: field is immutable when `immutable` is set", nil},
+		{"too long", invalid(field.TooLong(field.NewPath("data"), "", 1048576)),
+			"data FieldValueTooLong: may not be more than 1048576 bytes", nil},
+		{"explanation repeats the value", invalid(field.Invalid(field.NewPath("data", "password"), "QZrepeated77", "password QZrepeated77 was used before")),
+			"data.password FieldValueInvalid", []string{"QZrepeated77"}},
+		{"a webhook's own words", invalid(&field.Error{Type: "WeakPassword", Field: "data.password", BadValue: field.OmitValueType{}, Detail: "weak password: QZweak5150"}),
+			"data.password. Radar left out", []string{"QZweak5150"}},
+		{"any kind printing a quoted value", invalid(&field.Error{Type: field.ErrorTypeTooMany, Field: "data", BadValue: "QZtooMany88", Detail: "must have at most 1 item"}),
+			"data FieldValueTooMany: must have at most 1 item", []string{"QZtooMany88"}},
+		{"raw webhook cause", webhook, "(Invalid, HTTP 422): data.password.", []string{"QZweak5150", "WeakPassword"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeDyn := setupSecretResource(t, secretWithLastApplied("aHVudGVyMg=="))
 			fakeDyn.PrependReactor("patch", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
-				return true, nil, apierrors.NewInvalid(schema.GroupKind{Kind: "Secret"}, "db", field.ErrorList{tc.cause})
+				return true, nil, tc.err
 			})
 			_, _, err := handlePatchResource(context.Background(), nil, patchResourceInput{
 				Kind: "Secret", Namespace: "prod", Name: "db",
@@ -401,8 +404,10 @@ func TestSecretFieldErrorsKeepTheirExplanationNotTheValue(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error should contain %q: %v", tc.want, err)
 			}
-			if tc.withheld != "" && strings.Contains(err.Error(), tc.withheld) {
-				t.Fatalf("error carries %q: %v", tc.withheld, err)
+			for _, value := range tc.withheld {
+				if strings.Contains(err.Error(), value) {
+					t.Fatalf("error carries %q: %v", value, err)
+				}
 			}
 		})
 	}
@@ -410,27 +415,17 @@ func TestSecretFieldErrorsKeepTheirExplanationNotTheValue(t *testing.T) {
 
 func TestMalformedSecretYAMLErrorDoesNotQuoteValues(t *testing.T) {
 	setupSecretResource(t)
-	_, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{
-		YAML: "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: prod\nstringData:\n  password: !!int hunter2\n",
-	})
-	if err == nil {
-		t.Fatal("want a parse error")
+	for _, manifest := range []string{
+		"apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: prod\nstringData:\n  password: !!int hunter2\n",
+		"apiVersion: v1\nkind: !!str Secret\nmetadata:\n  name: db\n  namespace: prod\nstringData:\n  password: !!int hunter2\n",
+		"apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: prod\nstringData: {null: hunter2}\n",
+	} {
+		_, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{YAML: manifest})
+		if err == nil {
+			t.Fatalf("want a parse error for %q", manifest)
+		}
+		assertNoSecretValues(t, err.Error())
 	}
-	assertNoSecretValues(t, err.Error())
-	_, _, err = handleApplyResource(context.Background(), nil, applyResourceInput{
-		YAML: "apiVersion: v1\nkind: !!str Secret\nmetadata:\n  name: db\n  namespace: prod\nstringData:\n  password: !!int hunter2\n",
-	})
-	if err == nil {
-		t.Fatal("want a parse error")
-	}
-	assertNoSecretValues(t, err.Error())
-	_, _, err = handleApplyResource(context.Background(), nil, applyResourceInput{
-		YAML: "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: prod\nstringData: {null: hunter2}\n",
-	})
-	if err == nil {
-		t.Fatal("want a parse error")
-	}
-	assertNoSecretValues(t, err.Error())
 }
 
 // A webhook or RBAC denial is free text that can quote the Secret, whatever
@@ -458,31 +453,6 @@ func TestSecretWebhookDenialKeepsOnlyTheReason(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "Kubernetes rejected the Secret patch (Forbidden, HTTP 403)") {
 		t.Fatalf("error should keep the reason and code: %v", err)
-	}
-}
-
-func TestSecretWebhookCausesInTheirOwnWordsKeepOnlyTheField(t *testing.T) {
-	fakeDyn := setupSecretResource(t, secretWithLastApplied("aHVudGVyMg=="))
-	fakeDyn.PrependReactor("patch", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
-		return true, nil, &apierrors.StatusError{ErrStatus: metav1.Status{
-			Status: metav1.StatusFailure, Code: 422, Reason: metav1.StatusReasonInvalid,
-			Details: &metav1.StatusDetails{Causes: []metav1.StatusCause{
-				{Type: "WeakPassword", Field: "data.password", Message: "weak password: QZweak5150"},
-			}},
-		}}
-	})
-	_, _, err := handlePatchResource(context.Background(), nil, patchResourceInput{
-		Kind: "Secret", Namespace: "prod", Name: "db",
-		PatchType: "merge", Patch: `{"stringData":{"other":"x"}}`,
-	})
-	if err == nil {
-		t.Fatal("want error")
-	}
-	if strings.Contains(err.Error(), "QZweak5150") || strings.Contains(err.Error(), "WeakPassword") {
-		t.Fatalf("a webhook's own cause text reached the error: %v", err)
-	}
-	if !strings.Contains(err.Error(), "(Invalid, HTTP 422): data.password.") {
-		t.Fatalf("the field should stay: %v", err)
 	}
 }
 
@@ -654,34 +624,24 @@ func TestSecretPatchProtectsDataBeforeDispatch(t *testing.T) {
 	client.ClearActions()
 	for _, dry := range []bool{false, true} {
 		for _, verify := range []bool{false, true} {
-			for _, op := range []string{"move", "copy"} {
-				for _, from := range []string{"/data/password", "/stringData/password", "/metadata/annotations/kubectl.kubernetes.io~1last-applied-configuration"} {
-					body, _ := json.Marshal([]jsonPatchOperation{{Op: op, From: from, Path: "/metadata/annotations/fixture"}})
-					_, _, err := handlePatchResource(context.Background(), nil, patchResourceInput{
-						Kind: "Secret", Namespace: "prod", Name: "db", Patch: string(body), DryRun: dry, Verify: &verify,
-					})
-					if err == nil || !strings.Contains(err.Error(), "cannot copy or move") {
-						t.Fatalf("dry %v verify %v %s: %v", dry, verify, op, err)
-					}
-				}
-			}
-		}
-	}
-	for _, dry := range []bool{false, true} {
-		for _, verify := range []bool{false, true} {
-			for _, op := range []jsonPatchOperation{
-				{Op: "move", From: "old", Path: "/data/new"},
-				{Op: "copy", From: "/data/old", Path: "new"},
-				{Op: "remove", Path: "key"},
-			} {
+			check := func(op jsonPatchOperation, want string) {
+				t.Helper()
 				body, _ := json.Marshal([]jsonPatchOperation{op})
 				_, _, err := handlePatchResource(context.Background(), nil, patchResourceInput{
 					Kind: "Secret", Namespace: "prod", Name: "db", Patch: string(body), DryRun: dry, Verify: &verify,
 				})
-				if err == nil || !strings.Contains(err.Error(), "must start with /") {
-					t.Fatalf("malformed path: %v", err)
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("dry %v verify %v %s: got %v, want %q", dry, verify, body, err, want)
 				}
 			}
+			for _, op := range []string{"move", "copy"} {
+				for _, from := range []string{"/data/password", "/stringData/password", "/metadata/annotations/kubectl.kubernetes.io~1last-applied-configuration"} {
+					check(jsonPatchOperation{Op: op, From: from, Path: "/metadata/annotations/fixture"}, "cannot copy or move")
+				}
+			}
+			check(jsonPatchOperation{Op: "move", From: "old", Path: "/data/new"}, "must start with /")
+			check(jsonPatchOperation{Op: "copy", From: "/data/old", Path: "new"}, "must start with /")
+			check(jsonPatchOperation{Op: "remove", Path: "key"}, "must start with /")
 		}
 	}
 	if len(client.Actions()) != 0 {
