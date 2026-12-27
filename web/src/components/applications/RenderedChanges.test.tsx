@@ -180,6 +180,8 @@ describe("rendered resource changes", () => {
     const region = container.querySelector('section[aria-label="Rendered changes"]');
     expect(region).not.toBeNull();
     expect(region?.className).not.toContain("border-theme-border");
+    expect(region?.textContent).toContain("Rendered with current settings");
+    expect(region?.querySelector('[role="img"]')?.getAttribute("aria-label")).toContain("current source settings");
     expect(container.textContent).toContain("HorizontalPodAutoscaler");
     expect(container.textContent).toContain("Removed");
     expect(container.textContent).toContain("Show 2 removed fields");

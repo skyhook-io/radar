@@ -238,7 +238,21 @@ export function RenderedChanges({
     }
   }
   const content = <>
-    {!embedded && (
+    {embedded ? (
+      <div className="flex items-center gap-1.5 text-[11px] text-theme-text-tertiary">
+        <span>Rendered with current settings</span>
+        <Tooltip content={RENDERED_CHANGES_METHODOLOGY} delay={200}>
+          <span
+            role="img"
+            tabIndex={0}
+            aria-label={RENDERED_CHANGES_METHODOLOGY}
+            className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
+          >
+            <Info className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+        </Tooltip>
+      </div>
+    ) : (
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
         <h3 className="font-semibold text-theme-text-primary">Rendered changes</h3>
         <span className="text-[11px] text-theme-text-tertiary">Rendered with current settings</span>

@@ -2116,16 +2116,25 @@ function HistoryRow({
     evictedOtherId?: string
     swapped: boolean
   }
-  const lastCompareRef = useRef<CompareSnapshot | null>(null)
+  const [lastCompare, setLastCompare] = useState<CompareSnapshot | null>(null)
   const currentCompare: CompareSnapshot | null = compareOpen && isComparableHistoryItem(item) && (selectedOther || evictedOtherId)
     ? { row: item, candidates: compareCandidates, other: selectedOther, evictedOtherId, swapped: isSwapped }
     : null
-  if (currentCompare) {
-    lastCompareRef.current = currentCompare
-  } else if (lastCompareRef.current && lastCompareRef.current.row.revision !== item.revision) {
-    lastCompareRef.current = null
-  }
-  const activeCompare = compareOpen ? currentCompare : lastCompareRef.current
+  const currentRowId = currentCompare?.row.id
+  const currentRowRev = currentCompare?.row.revision
+  const currentOtherId = currentCompare?.other?.id
+  const currentOtherRev = currentCompare?.other?.revision
+  const currentEvicted = currentCompare?.evictedOtherId
+  const currentSwapped = currentCompare?.swapped
+  useEffect(() => {
+    if (currentCompare) {
+      setLastCompare(currentCompare)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- snapshot committed compare state only when values change
+  }, [currentRowId, currentRowRev, currentOtherId, currentOtherRev, currentEvicted, currentSwapped, compareCandidates])
+  const activeCompare = compareOpen
+    ? currentCompare
+    : (lastCompare && lastCompare.row.revision === item.revision ? lastCompare : null)
 
   const isArgoRevision = isArgoTool && !isNonRevision && !!item.id && !!item.revision
   const heading = item.kind === 'event'
@@ -2231,7 +2240,7 @@ function HistoryRow({
               const otherSelect = (
                 <select
                   id={compareSelectId}
-                  aria-label={activeCompare.swapped ? 'Compare target revision' : 'Compare base revision'}
+                  aria-label={activeCompare.swapped ? 'To: compare target revision' : 'From: compare base revision'}
                   value={other ? other.id : ''}
                   onChange={(e) => {
                     if (e.target.value) onSelectOther(e.target.value)
@@ -2274,24 +2283,8 @@ function HistoryRow({
                     )}
                     <span className="text-[11px] font-medium text-theme-text-tertiary">To</span>
                     {activeCompare.swapped ? otherSelect : anchoredPill}
-                    <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <span className="inline-flex items-center gap-1 text-[11px] text-theme-text-tertiary">
-                        <span>Rendered with current settings</span>
-                        <Tooltip
-                          content="Desired resources rendered by Argo CD at both Git revisions using the Application's current source settings, destination namespace, and renderer."
-                          delay={200}
-                        >
-                          <span
-                            role="img"
-                            tabIndex={0}
-                            aria-label="Desired resources rendered by Argo CD at both Git revisions using the Application's current source settings, destination namespace, and renderer."
-                            className="inline-flex cursor-help items-center text-theme-text-tertiary hover:text-theme-text-secondary"
-                          >
-                            <Info className="h-3.5 w-3.5" aria-hidden="true" />
-                          </span>
-                        </Tooltip>
-                      </span>
-                      {compareHref && (
+                    {compareHref && (
+                      <div className="ml-auto flex items-center">
                         <a
                           href={compareHref}
                           target="_blank"
@@ -2301,8 +2294,8 @@ function HistoryRow({
                           Compare in Git
                           <ExternalLink aria-hidden className="h-3 w-3" />
                         </a>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                   {fromItem && toItem ? (
                     renderHistoryDiff?.({ base: fromItem, target: toItem })
