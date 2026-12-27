@@ -28,7 +28,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   DOCKER_REPO: ghcr.io/skyhook-io/radar
@@ -37,17 +36,23 @@ jobs:
   build:
     name: Build & Push Image
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # goreleaser derives the version from the git tag on HEAD. Create it
       # locally (never pushed) so the binary stamps the requested version and no
       # GitHub Release is cut — the v* tag that would trigger release.yml is not
       # pushed to the remote.
       - name: Create local version tag
-        run: git tag "v${{ github.event.inputs.version }}"
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: git tag -- "v${INPUT_VERSION}"
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -91,10 +96,13 @@ jobs:
 
       - name: Compute Docker tags
         id: tags
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUSH_LATEST: ${{ inputs.push_latest }}
         run: |
-          TAGS="${{ env.DOCKER_REPO }}:${{ github.event.inputs.version }}"
-          if [[ "${{ github.event.inputs.push_latest }}" == "true" ]]; then
-            TAGS="${TAGS},${{ env.DOCKER_REPO }}:latest"
+          TAGS="${DOCKER_REPO}:${INPUT_VERSION}"
+          if [[ "${INPUT_PUSH_LATEST}" == "true" ]]; then
+            TAGS="${TAGS},${DOCKER_REPO}:latest"
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
 

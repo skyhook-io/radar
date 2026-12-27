@@ -19,7 +19,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   DOCKER_REPO: ghcr.io/skyhook-io/radar
@@ -40,10 +39,14 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
 
       - name: Compute sha
         id: sha
@@ -78,10 +81,13 @@ jobs:
         # Re-checked AFTER the build (not before): a newer commit landing during
         # the build must not be overwritten by this older run. Registry-side
         # retag of the just-pushed immutable tag, so no rebuild.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHORT_SHA: ${{ steps.sha.outputs.value }}
         run: |
-          git fetch --quiet origin main
-          if [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ]; then
-            docker buildx imagetools create -t "${DOCKER_REPO}:dev" "${DOCKER_REPO}:dev-${{ steps.sha.outputs.value }}"
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$(git rev-parse HEAD)" = "$tip" ]; then
+            docker buildx imagetools create -t "${DOCKER_REPO}:dev" "${DOCKER_REPO}:dev-${SHORT_SHA}"
           else
             echo "::notice::superseded by a newer commit on main - leaving :dev unchanged"
           fi

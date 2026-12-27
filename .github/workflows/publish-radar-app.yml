@@ -18,24 +18,24 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   publish:
     name: Publish to npm
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     defaults:
       run:
         working-directory: web
     steps:
       - uses: actions/checkout@v7
-
-      - name: Get version from tag
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#radar-app-v}" >> "$GITHUB_OUTPUT"
+        with:
+          persist-credentials: false
 
       - name: Set package version
-        run: npm version "${{ steps.version.outputs.version }}" --no-git-tag-version --allow-same-version
+        run: npm version --no-git-tag-version --allow-same-version -- "${GITHUB_REF_NAME#radar-app-v}"
 
       - name: Set up Node.js
         uses: actions/setup-node@v6

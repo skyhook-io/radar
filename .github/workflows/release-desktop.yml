@@ -8,7 +8,7 @@ on:
       - "!v*.*.*-*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   whats-new:
@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: bash scripts/check-whats-new.sh "$GITHUB_REF_NAME"
 
   build-macos:
@@ -24,6 +26,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -89,11 +93,13 @@ jobs:
           plutil -replace LSMinimumSystemVersion -string "13.0" build/bin/radar-desktop.app/Contents/Info.plist
 
       - name: Codesign with Developer ID
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           APP="build/bin/radar-desktop.app"
           codesign --timestamp --options=runtime \
             --entitlements build/darwin/entitlements.plist \
-            --sign "Developer ID Application: KoalaOps, Inc. (${{ secrets.APPLE_TEAM_ID }})" \
+            --sign "Developer ID Application: KoalaOps, Inc. (${APPLE_TEAM_ID})" \
             --force --deep "$APP"
           codesign --verify --verbose "$APP"
 
@@ -106,12 +112,16 @@ jobs:
           cd ../..
 
       - name: Notarize
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           VERSION="${GITHUB_REF_NAME}"
           xcrun notarytool submit "radar-desktop_${VERSION}_darwin_universal.zip" \
-            --apple-id "${{ secrets.APPLE_ID }}" \
-            --team-id "${{ secrets.APPLE_TEAM_ID }}" \
-            --password "${{ secrets.APPLE_APP_PASSWORD }}" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
             --wait
 
       - name: Staple notarization ticket
@@ -161,6 +171,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -387,6 +399,8 @@ jobs:
     name: Publish Desktop Assets
     runs-on: ubuntu-latest
     needs: [build-macos, build-windows, build-linux]
+    permissions:
+      contents: write
     steps:
       - name: Download macOS artifact
         uses: actions/download-artifact@v8
@@ -432,8 +446,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.ref_name }}"
-          REPO="${{ github.repository }}"
+          TAG="$GITHUB_REF_NAME"
+          REPO="$GITHUB_REPOSITORY"
           echo "Waiting for release ${TAG} to exist..."
           for i in $(seq 1 30); do
             if gh release view "${TAG}" --repo "${REPO}" &>/dev/null; then
@@ -453,7 +467,7 @@ jobs:
           cd dist
           for f in radar-desktop_* checksums-desktop.txt; do
             echo "Uploading $f..."
-            gh release upload "${{ github.ref_name }}" "$f" --repo "${{ github.repository }}" --clobber
+            gh release upload "$GITHUB_REF_NAME" "$f" --repo "$GITHUB_REPOSITORY" --clobber
           done
 
       - name: Publish summary

@@ -6,8 +6,7 @@ on:
       - "v*.*.*"
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   DOCKER_REPO: ghcr.io/skyhook-io/radar
@@ -16,13 +15,15 @@ jobs:
   release:
     name: Release Binaries
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
-      version: ${{ steps.version.outputs.version }}
       is_prerelease: ${{ steps.version.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Require What's New notes for minor releases
         run: bash scripts/check-whats-new.sh "$GITHUB_REF_NAME"
@@ -31,7 +32,6 @@ jobs:
         id: version
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           if [[ "$VERSION" == *-* ]]; then
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
           else
@@ -121,8 +121,13 @@ jobs:
     name: Docker Image
     runs-on: ubuntu-latest
     needs: release
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download binaries
         uses: actions/download-artifact@v8
@@ -152,9 +157,9 @@ jobs:
       - name: Compute Docker tags
         id: tags
         run: |
-          TAGS="${{ env.DOCKER_REPO }}:${{ needs.release.outputs.version }}"
-          if [[ "${{ needs.release.outputs.is_prerelease }}" != "true" ]]; then
-            TAGS="${TAGS},${{ env.DOCKER_REPO }}:latest"
+          TAGS="${DOCKER_REPO}:${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_NAME" != *-* ]]; then
+            TAGS="${TAGS},${DOCKER_REPO}:latest"
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
 
@@ -179,11 +184,13 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Stamp version into server.json
         run: |
-          VERSION="${{ needs.release.outputs.version }}"
-          jq --arg v "$VERSION" --arg repo "${{ env.DOCKER_REPO }}" \
+          VERSION="${GITHUB_REF_NAME#v}"
+          jq --arg v "$VERSION" --arg repo "$DOCKER_REPO" \
             '.version = $v | .packages[0].identifier = $repo + ":" + $v' \
             server.json > server.json.tmp && mv server.json.tmp server.json
 
@@ -216,10 +223,12 @@ jobs:
     needs: [release, docker]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Update Chart.yaml version
         run: |
-          VERSION="${{ needs.release.outputs.version }}"
+          VERSION="${GITHUB_REF_NAME#v}"
           sed -i "s/^appVersion:.*/appVersion: \"$VERSION\"/" deploy/helm/radar/Chart.yaml
           sed -i "s/^version:.*/version: $VERSION/" deploy/helm/radar/Chart.yaml
           sed -i "s|image: ghcr.io/skyhook-io/radar:[^[:space:]]*|image: ghcr.io/skyhook-io/radar:$VERSION|" deploy/helm/radar/Chart.yaml
@@ -228,7 +237,7 @@ jobs:
         env:
           HELM_CHARTS_TOKEN: ${{ secrets.HELM_CHARTS_TOKEN }}
         run: |
-          VERSION="${{ needs.release.outputs.version }}"
+          VERSION="${GITHUB_REF_NAME#v}"
 
           git clone https://x-access-token:${HELM_CHARTS_TOKEN}@github.com/skyhook-io/helm-charts.git /tmp/helm-charts
 
