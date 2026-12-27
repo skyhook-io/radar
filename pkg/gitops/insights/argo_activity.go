@@ -58,10 +58,14 @@ func buildArgoActivity(root *unstructured.Unstructured, resolver Resolver) (rows
 	rootKind := root.GetKind()
 	opPhase, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "phase")
 	opMessage, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "message")
+	opRevision, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "syncResult", "revision")
+	if opRevision == "" {
+		opRevision, _, _ = unstructured.NestedString(root.Object, "status", "operationState", "operation", "sync", "revision")
+	}
 	opFinishedAt, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "finishedAt")
 	opFinishedTime := activityTime(opFinishedAt)
 	isDuplicate := func(ev EventSummary) bool {
-		return isDuplicateOperationCompletedEvent(ev, opPhase, opMessage, opFinishedTime)
+		return isDuplicateOperationCompletedEvent(ev, opPhase, opMessage, opRevision, opFinishedTime)
 	}
 
 	eventsStatus = rer.RootEvents(root, RootEventsFilter{
@@ -77,11 +81,14 @@ func buildArgoActivity(root *unstructured.Unstructured, resolver Resolver) (rows
 
 	out := make([]HistoryItem, 0, len(rows)+len(eventsStatus.Events))
 	out = append(out, rows...)
+	deduped := false
 	for _, ev := range eventsStatus.Events {
 		// Upstream Argo CD's recordOperationCompletion emits a Warning
 		// OperationCompleted event at the exact moment a failed operation
 		// finishes, duplicating the status.operationState row already in rows.
-		if isDuplicate(ev) {
+		// Suppress at most one matching event so distinct failures are kept.
+		if !deduped && isDuplicate(ev) {
+			deduped = true
 			continue
 		}
 		out = append(out, HistoryItem{
@@ -114,7 +121,7 @@ func sortArgoActivity(rows []HistoryItem) {
 	})
 }
 
-func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage string, opFinishedTime time.Time) bool {
+func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage, opRevision string, opFinishedTime time.Time) bool {
 	if ev.Type != "Warning" || ev.Reason != "OperationCompleted" || (opPhase != "Failed" && opPhase != "Error") {
 		return false
 	}
@@ -137,14 +144,24 @@ func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage stri
 	if diff > 10*time.Second {
 		return false
 	}
-	if opMessage != "" && ev.Message != "" {
-		prefix := strings.TrimSpace(strings.SplitN(opMessage, "\n", 2)[0])
-		if runes := []rune(prefix); len(runes) > 64 {
-			prefix = string(runes[:64])
-		}
-		if prefix != "" && !strings.Contains(ev.Message, prefix) {
-			return false
-		}
+	if ev.Message == "" {
+		return false
+	}
+	prefix := strings.TrimSpace(strings.SplitN(opMessage, "\n", 2)[0])
+	if runes := []rune(prefix); len(runes) > 64 {
+		prefix = string(runes[:64])
+	}
+	opRevision = strings.TrimSpace(opRevision)
+	// Require affirmative evidence tying the event to this operation; preserve
+	// ambiguous matches rather than silently dropping a distinct failure.
+	if prefix == "" && opRevision == "" {
+		return false
+	}
+	if prefix != "" && !strings.Contains(ev.Message, prefix) {
+		return false
+	}
+	if opRevision != "" && !strings.Contains(ev.Message, opRevision) {
+		return false
 	}
 	return true
 }

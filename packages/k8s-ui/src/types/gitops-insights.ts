@@ -115,6 +115,9 @@ export interface GitOpsInsightSummary {
   // The host couldn't reach the controller's API server and is retrying;
   // ask again now and then.
   resourceHealthApiRetrying?: boolean
+  // The cluster's Events informer is still completing its initial sync;
+  // ask again shortly so Activity events populate once ready.
+  rootEventsPending?: boolean
 }
 
 export interface GitOpsIgnoredDifferences {

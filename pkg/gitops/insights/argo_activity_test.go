@@ -11,6 +11,7 @@ type fakeRootEventsResolver struct {
 	fakeResolver
 	rootEvents  []EventSummary
 	denied      bool
+	pending     bool
 	unavailable bool
 	gotFilter   RootEventsFilter
 }
@@ -20,6 +21,7 @@ func (f *fakeRootEventsResolver) RootEvents(_ *unstructured.Unstructured, filter
 	return RootEventsResult{
 		Events:      f.rootEvents,
 		Denied:      f.denied,
+		Pending:     f.pending,
 		Unavailable: f.unavailable,
 	}
 }
@@ -97,24 +99,27 @@ func TestBuildArgoActivityDeduplicatesFailedOperationCompletedEvent(t *testing.T
 			"startedAt":  "2026-11-10T11:59:00Z",
 			"finishedAt": "2026-11-10T12:00:00Z",
 			"message":    "one or more objects failed to apply",
+			"syncResult": map[string]any{"revision": "bbb222"},
 		},
 		"history": []any{
 			map[string]any{"id": int64(1), "revision": "aaa111", "deployedAt": "2026-11-10T11:00:00Z"},
 		},
 	})
 	concurrentDup := EventSummary{Type: "Warning", Reason: "OperationCompleted", Message: "Partial sync operation to bbb222 failed: one or more objects failed to apply", LastTimestamp: "2026-11-10T12:00:04Z", Count: 1}
+	secondSameWindow := EventSummary{Type: "Warning", Reason: "OperationCompleted", Message: "Partial sync operation to bbb222 failed: one or more objects failed to apply", LastTimestamp: "2026-11-10T11:59:58Z", Count: 1}
+	otherRevision := EventSummary{Type: "Warning", Reason: "OperationCompleted", Message: "Partial sync operation to ccc333 failed: one or more objects failed to apply", LastTimestamp: "2026-11-10T11:59:57Z", Count: 1}
 	aggregated := EventSummary{Type: "Warning", Reason: "OperationCompleted", Message: "Partial sync operation to bbb222 failed: one or more objects failed to apply", LastTimestamp: "2026-11-10T12:00:02Z", Count: 4}
-	distinctRapid := EventSummary{Type: "Warning", Reason: "OperationCompleted", Message: "Sync operation to aaa111 failed: admission webhook denied", LastTimestamp: "2026-11-10T11:59:55Z", Count: 1}
+	distinctRapid := EventSummary{Type: "Warning", Reason: "OperationCompleted", Message: "Sync operation to bbb222 failed: admission webhook denied", LastTimestamp: "2026-11-10T11:59:55Z", Count: 1}
 	earlier := EventSummary{Type: "Warning", Reason: "OperationCompleted", Message: "Earlier failed sync", LastTimestamp: "2026-11-10T11:30:00Z", Count: 1}
 
 	resolver := &fakeRootEventsResolver{
-		rootEvents: []EventSummary{concurrentDup, aggregated, distinctRapid, earlier},
+		rootEvents: []EventSummary{concurrentDup, secondSameWindow, otherRevision, aggregated, distinctRapid, earlier},
 	}
 
 	rows := Build(app, nil, resolver).History
-	// Expect: failed op + aggregated (Count=4) + distinctRapid (different message) + earlier + history #1 = 5 rows.
-	if len(rows) != 5 {
-		t.Fatalf("expected 5 rows (only single-occurrence matching duplicate dropped), got %d: %+v", len(rows), rows)
+	// Expect: failed op + secondSameWindow (max 1 suppressed) + otherRevision + aggregated (Count=4) + distinctRapid + earlier + history #1 = 7 rows.
+	if len(rows) != 7 {
+		t.Fatalf("expected 7 rows (at most one matching single-occurrence duplicate dropped), got %d: %+v", len(rows), rows)
 	}
 	if resolver.gotFilter.SkipDuplicate == nil {
 		t.Fatal("expected SkipDuplicate predicate to be passed for pre-cap deduplication")
@@ -122,13 +127,28 @@ func TestBuildArgoActivityDeduplicatesFailedOperationCompletedEvent(t *testing.T
 	if !resolver.gotFilter.SkipDuplicate(concurrentDup) {
 		t.Fatal("SkipDuplicate must match single-occurrence concurrent OperationCompleted")
 	}
+	if resolver.gotFilter.SkipDuplicate(otherRevision) {
+		t.Fatal("SkipDuplicate must retain failure for a different revision even with the same error prefix")
+	}
 	if resolver.gotFilter.SkipDuplicate(aggregated) {
 		t.Fatal("SkipDuplicate must retain aggregated multi-occurrence Warning events")
 	}
 	if resolver.gotFilter.SkipDuplicate(distinctRapid) {
 		t.Fatal("SkipDuplicate must retain distinct rapid failure with different message")
 	}
-	foundAggregated, foundDistinct := false, false
+	// Empty operation message and empty revision must NOT blindly suppress events.
+	emptyOp := argoApp(map[string]any{
+		"operationState": map[string]any{
+			"phase":      "Failed",
+			"finishedAt": "2026-11-10T12:00:00Z",
+		},
+	})
+	emptyResolver := &fakeRootEventsResolver{rootEvents: []EventSummary{concurrentDup}}
+	emptyRows := Build(emptyOp, nil, emptyResolver).History
+	if len(emptyRows) != 2 {
+		t.Fatalf("ambiguous failed op without message or revision must preserve OperationCompleted event, got %+v", emptyRows)
+	}
+	foundAggregated, foundDistinct, foundOtherRev := false, false, false
 	for _, r := range rows {
 		if r.Kind == "event" && r.Runs == 4 {
 			foundAggregated = true
@@ -136,12 +156,12 @@ func TestBuildArgoActivityDeduplicatesFailedOperationCompletedEvent(t *testing.T
 		if r.Kind == "event" && strings.Contains(r.Message, "admission webhook denied") {
 			foundDistinct = true
 		}
-		if r.Kind == "event" && r.Runs == 1 && strings.Contains(r.Message, "one or more objects failed to apply") {
-			t.Fatalf("concurrent single-occurrence Warning OperationCompleted should have been deduplicated: %+v", r)
+		if r.Kind == "event" && strings.Contains(r.Message, "ccc333") {
+			foundOtherRev = true
 		}
 	}
-	if !foundAggregated || !foundDistinct {
-		t.Fatalf("expected aggregated and distinct rapid Warning events retained: %+v", rows)
+	if !foundAggregated || !foundDistinct || !foundOtherRev {
+		t.Fatalf("expected aggregated, distinct rapid, and other-revision Warning events retained: %+v", rows)
 	}
 }
 
@@ -220,8 +240,12 @@ func TestBuildActivityPropagatesEventsWarningsForArgoAndFlux(t *testing.T) {
 		t.Fatalf("expected RBAC events warning on Argo, got %+v", argoRes.Warnings)
 	}
 	argoUnavail := Build(argo, nil, &fakeRootEventsResolver{unavailable: true})
-	if len(argoUnavail.Warnings) == 0 || !strings.Contains(argoUnavail.Warnings[0], "currently unavailable") {
-		t.Fatalf("expected unavailable events warning on Argo, got %+v", argoUnavail.Warnings)
+	if len(argoUnavail.Warnings) == 0 || !strings.Contains(argoUnavail.Warnings[0], "currently unavailable") || argoUnavail.Summary.RootEventsPending {
+		t.Fatalf("expected unavailable events warning on Argo, got warnings=%+v pending=%v", argoUnavail.Warnings, argoUnavail.Summary.RootEventsPending)
+	}
+	argoPending := Build(argo, nil, &fakeRootEventsResolver{pending: true})
+	if !argoPending.Summary.RootEventsPending || len(argoPending.Warnings) == 0 || !strings.Contains(argoPending.Warnings[0], "still loading") {
+		t.Fatalf("expected pending events flag and warning on Argo, got warnings=%+v pending=%v", argoPending.Warnings, argoPending.Summary.RootEventsPending)
 	}
 
 	flux := &unstructured.Unstructured{Object: map[string]any{

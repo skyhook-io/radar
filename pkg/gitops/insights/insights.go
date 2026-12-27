@@ -103,6 +103,9 @@ type Summary struct {
 	// ResourceHealthAPIRetrying: the host couldn't reach the controller's API
 	// server and is retrying; ask again now and then.
 	ResourceHealthAPIRetrying bool `json:"resourceHealthApiRetrying,omitempty"`
+	// RootEventsPending: the cluster's Events informer is still completing its
+	// initial sync; ask again shortly so Activity events fill in once ready.
+	RootEventsPending bool `json:"rootEventsPending,omitempty"`
 }
 
 // IgnoredDifferencesSummary is the comparison-coverage disclosure for an Argo
@@ -447,6 +450,7 @@ type RootEventsFilter struct {
 type RootEventsResult struct {
 	Events      []EventSummary
 	Denied      bool
+	Pending     bool
 	Unavailable bool
 }
 
@@ -512,6 +516,9 @@ func Build(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTre
 	}
 	if eventsResult.Denied {
 		out.Warnings = append(out.Warnings, "Kubernetes events for this resource are hidden by RBAC.")
+	} else if eventsResult.Pending {
+		out.Summary.RootEventsPending = true
+		out.Warnings = append(out.Warnings, "Kubernetes events are still loading.")
 	} else if eventsResult.Unavailable {
 		out.Warnings = append(out.Warnings, "Kubernetes events for this resource are currently unavailable.")
 	}

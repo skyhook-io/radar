@@ -3225,11 +3225,15 @@ export function useGitOpsTree(
 // operationState.phase from Running/Terminating to a terminal phase, so this
 // auto-quiesces on completion.
 const INSIGHTS_RUNNING_POLL_MS = 2000;
+const EVENTS_PENDING_POLL_MS = 5000;
 
 export function gitopsInsightsRefetchInterval(
   query: PollState<{
     summary?: Partial<
-      Pick<GitOpsInsight["summary"], "operationPhase" | "resourceHealthApiPending" | "resourceHealthApiRetrying">
+      Pick<
+        GitOpsInsight["summary"],
+        "operationPhase" | "resourceHealthApiPending" | "resourceHealthApiRetrying" | "rootEventsPending"
+      >
     >;
     capabilities?: Pick<NonNullable<GitOpsInsight["capabilities"]>, "argoConnecting" | "argoRetrying">;
   }>,
@@ -3241,6 +3245,8 @@ export function gitopsInsightsRefetchInterval(
     wanted = INSIGHTS_RUNNING_POLL_MS;
   } else if (data?.summary?.resourceHealthApiPending || data?.capabilities?.argoConnecting) {
     wanted = ARGO_CONNECTING_POLL_MS;
+  } else if (data?.summary?.rootEventsPending) {
+    wanted = EVENTS_PENDING_POLL_MS;
   } else if (data?.summary?.resourceHealthApiRetrying || data?.capabilities?.argoRetrying) {
     wanted = ARGO_RETRYING_POLL_MS;
   }

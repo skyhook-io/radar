@@ -1374,13 +1374,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             pending.timer = window.setTimeout(() => {
               const nsSet = new Set(gitopsEventsInvalidationRef.current.namespaces)
               gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
-              queryClient.invalidateQueries(
-                {
-                  queryKey: ['gitops-insights'],
-                  predicate: (q) => matchesGitOpsInsightEventNamespace(q.queryKey, nsSet),
-                },
-                { cancelRefetch: false },
-              )
+              queryClient.invalidateQueries({
+                queryKey: ['gitops-insights'],
+                predicate: (q) => matchesGitOpsInsightEventNamespace(q.queryKey, nsSet),
+              })
             }, 5000)
           }
         }
@@ -1615,7 +1612,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       queryClient.invalidateQueries({ queryKey: ['topology'] })
       queryClient.invalidateQueries({ queryKey: ['architecture', getApiBase()] }, { cancelRefetch: false })
-      queryClient.invalidateQueries({ queryKey: ['gitops-insights'] }, { cancelRefetch: false })
+      queryClient.invalidateQueries({ queryKey: ['gitops-insights'] })
     },
     onK8sEvent: handleK8sEvent,
   }, forceNamespaceFilter, showPolicyEffect, mainView === 'topology' && topologyMode !== 'architecture')

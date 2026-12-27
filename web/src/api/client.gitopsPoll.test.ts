@@ -93,6 +93,24 @@ describe("gitopsInsightsRefetchInterval", () => {
     ).toBe(false);
   });
 
+  it("asks every 5s while root Kubernetes events are still loading", () => {
+    expect(
+      gitopsInsightsRefetchInterval(
+        insight("success", { summary: { rootEventsPending: true } }),
+      ),
+    ).toBe(5000);
+    expect(
+      gitopsInsightsRefetchInterval(
+        insight("error", { summary: { rootEventsPending: true } }),
+      ),
+    ).toBe(30_000);
+    expect(
+      gitopsInsightsRefetchInterval(
+        insight("error", { summary: { rootEventsPending: true } }, gone),
+      ),
+    ).toBe(false);
+  });
+
   it("does not poll a settled page", () => {
     expect(gitopsInsightsRefetchInterval(insight("success", {}))).toBe(false);
   });

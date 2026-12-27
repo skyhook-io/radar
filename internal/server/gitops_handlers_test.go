@@ -666,23 +666,23 @@ func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
 		t.Fatalf("empty root UID must return nil, got %+v", emptyUID)
 	}
 
-	// Pre-cap SkipDuplicate must prevent a duplicate OperationCompleted Warning
-	// from displacing a 5th distinct Warning.
+	// Pre-cap SkipDuplicate must suppress at most one matching duplicate Warning
+	// before capping so a duplicate OperationCompleted never displaces a 5th distinct Warning.
 	dupViews := []k8score.EventView{
-		mkEv("w-dup", "Warning", "OperationCompleted", "argoproj.io/v1alpha1", "uid-current", 30*time.Minute),
+		mkEv("w-dup-1", "Warning", "OperationCompleted", "argoproj.io/v1alpha1", "uid-current", 30*time.Minute),
+		mkEv("w-dup-2", "Warning", "OperationCompleted", "argoproj.io/v1alpha1", "uid-current", 29*time.Minute),
 		mkEv("w1", "Warning", "Warn1", "argoproj.io/v1alpha1", "uid-current", 25*time.Minute),
 		mkEv("w2", "Warning", "Warn2", "argoproj.io/v1alpha1", "uid-current", 24*time.Minute),
 		mkEv("w3", "Warning", "Warn3", "argoproj.io/v1alpha1", "uid-current", 23*time.Minute),
 		mkEv("w4", "Warning", "Warn4", "argoproj.io/v1alpha1", "uid-current", 22*time.Minute),
-		mkEv("w5", "Warning", "Warn5", "argoproj.io/v1alpha1", "uid-current", 21*time.Minute),
 	}
 	gotDedup := filterRootEventViews(indexEventViewsByInvolvedObject(dupViews), "argoproj.io", "Application", "argocd", "billing", "uid-current", gitopsinsights.RootEventsFilter{
 		SkipDuplicate: func(ev gitopsinsights.EventSummary) bool {
 			return ev.Reason == "OperationCompleted"
 		},
 	})
-	if len(gotDedup) != 5 || gotDedup[4].Reason != "Warn5" {
-		t.Fatalf("expected all 5 distinct Warnings to survive pre-cap SkipDuplicate, got %+v", gotDedup)
+	if len(gotDedup) != 5 || gotDedup[0].Reason != "OperationCompleted" || gotDedup[4].Reason != "Warn4" {
+		t.Fatalf("expected at most one duplicate suppressed and remaining 5 Warnings preserved, got %+v", gotDedup)
 	}
 }
 

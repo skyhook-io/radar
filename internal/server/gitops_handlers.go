@@ -1381,7 +1381,13 @@ func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, filter gi
 	if r.canAccess != nil && !r.canAccess(group, kind, ns, name) {
 		return gitopsinsights.RootEventsResult{Denied: true}
 	}
-	if r.cache == nil || r.cache.Events() == nil || r.cache.KindReadinessFor(k8score.Events) != k8score.KindReady || !r.cache.KindCoversNamespace(k8score.Events, ns) {
+	if r.cache == nil {
+		return gitopsinsights.RootEventsResult{Unavailable: true}
+	}
+	if r.cache.KindReadinessFor(k8score.Events) == k8score.KindPending {
+		return gitopsinsights.RootEventsResult{Pending: true}
+	}
+	if r.cache.Events() == nil || r.cache.KindReadinessFor(k8score.Events) != k8score.KindReady || !r.cache.KindCoversNamespace(k8score.Events, ns) {
 		return gitopsinsights.RootEventsResult{Unavailable: true}
 	}
 	var bucket []k8score.EventView
@@ -1438,9 +1444,6 @@ func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid str
 		if string(ev.InvolvedUID()) != uid {
 			continue
 		}
-		if filter.SkipDuplicate != nil && filter.SkipDuplicate(eventViewSummaryHeader(ev)) {
-			continue
-		}
 		if ev.Type() == corev1.EventTypeWarning {
 			warnings = append(warnings, ev)
 			continue
@@ -1457,6 +1460,17 @@ func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid str
 	}
 	sortNewest(warnings)
 	sortNewest(normals)
+	// Suppress at most one matching duplicate Warning before capping so a
+	// duplicate OperationCompleted event never displaces a distinct Warning,
+	// while preserving any second rapid failure.
+	if filter.SkipDuplicate != nil && len(warnings) > 0 {
+		for i, ev := range warnings {
+			if filter.SkipDuplicate(eventViewSummaryHeader(ev)) {
+				warnings = append(warnings[:i], warnings[i+1:]...)
+				break
+			}
+		}
+	}
 
 	selected := make([]k8score.EventView, 0, recentEventsCap)
 	if len(warnings) >= recentEventsCap {
