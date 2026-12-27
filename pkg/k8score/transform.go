@@ -286,6 +286,9 @@ func isHelmReleaseValueDigest(value []byte) bool {
 // ClusterReports (openreports.io), strips results[].properties, timestamp,
 // and scored, which are unused by the policy index, handlers, and UI cells.
 //
+// For Sveltos ClusterConfigurations, strips Helm repository URLs
+// (DropSveltosRepoURLs), so search and change history never see them.
+//
 // Every kind this strips beyond managedFields and last-applied must be listed
 // by TransformOmitsFields, so a single-object read returns the whole object.
 //
@@ -322,6 +325,8 @@ func dropUnstructuredManagedFields(obj any, interners *unstructuredInterners, sk
 
 	unstructured.RemoveNestedField(u.Object, "metadata", "managedFields")
 	unstructured.RemoveNestedField(u.Object, "metadata", "annotations", lastAppliedAnnotation)
+
+	DropSveltosRepoURLs(u)
 
 	if u.GetKind() == "Engine" && strings.HasPrefix(u.GetAPIVersion(), "longhorn.io/") {
 		for _, field := range longhornEngineUnreadStatus {
@@ -475,6 +480,10 @@ func TransformOmitsFields(gvr schema.GroupVersionResource) bool {
 		return true
 	case gvr.Group == "longhorn.io" && gvr.Resource == "engines":
 		return true
+	case gvr.Group == "config.projectsveltos.io" && gvr.Resource == "clusterconfigurations":
+		// Direct reads strip the same field. They must stay direct anyway: the
+		// chart grants Radar only get, so an informer could never fill.
+		return true
 	}
 	return false
 }
@@ -493,10 +502,10 @@ func HideAttachmentMetadata(u *unstructured.Unstructured) {
 	}
 }
 
-// dropSveltosRepoURLs removes the Helm repository URLs a ClusterConfiguration
+// DropSveltosRepoURLs removes the Helm repository URLs a ClusterConfiguration
 // records for each release, in place. Sveltos copies them from the profile, so
 // they may embed a user and password.
-func dropSveltosRepoURLs(u *unstructured.Unstructured) {
+func DropSveltosRepoURLs(u *unstructured.Unstructured) {
 	if u.GetKind() != "ClusterConfiguration" || !strings.HasPrefix(u.GetAPIVersion(), "config.projectsveltos.io/") {
 		return
 	}
@@ -542,7 +551,7 @@ func stripUnstructuredFields(u *unstructured.Unstructured, preserveLastApplied b
 	cp := u.DeepCopy()
 	unstructured.RemoveNestedField(cp.Object, "metadata", "managedFields")
 	if !preserveLastApplied {
-		dropSveltosRepoURLs(cp)
+		DropSveltosRepoURLs(cp)
 		if annotations := cp.GetAnnotations(); annotations != nil {
 			delete(annotations, lastAppliedAnnotation)
 			if len(annotations) == 0 {

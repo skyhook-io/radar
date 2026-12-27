@@ -55,6 +55,7 @@ func (j *waitJSONPath) evaluate(obj *unstructured.Unstructured) (met bool, obser
 	if k8s.RunsAsServer() {
 		k8score.HideAttachmentMetadata(&unstructured.Unstructured{Object: clean})
 	}
+	k8score.DropSveltosRepoURLs(&unstructured.Unstructured{Object: clean})
 	aicontext.RedactObject(clean)
 	results, e := j.parser.FindResults(map[string]any{"status": clean["status"]})
 	if e != nil {
