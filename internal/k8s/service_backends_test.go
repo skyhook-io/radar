@@ -822,7 +822,7 @@ func TestDetectServiceBackendProblemsMixedBackends(t *testing.T) {
 	if want := "The selector matches pods of frontend and search, so requests are spread across all of them; search's pods don't declare port 5000, so requests that reach them may fail."; d.Cause != want {
 		t.Fatalf("cause = %q, want %q", d.Cause, want)
 	}
-	if !strings.Contains(d.Action, "compare live Pods with the current template") || strings.Contains(d.Action, "remove the matching label") {
+	if !strings.Contains(d.Action, "A mismatch alone cannot distinguish a rollout from labels added to live Pods") || strings.Contains(d.Action, "remove the matching label") {
 		t.Fatalf("action assumes the source of Pod labels: %q", d.Action)
 	}
 	if d.Degraded == nil || d.Degraded.Message != "Service frontend routes to pods of more than one workload" || strings.Contains(d.Degraded.Cause, "search") {
