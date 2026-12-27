@@ -893,8 +893,14 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
                 // sync was triggered, so a successful create-namespace + sync
                 // failure doesn't yield a misleading "sync triggered" toast.
                 if (isArgoApp) {
+                  const windowBlocksManual = !!insight?.summary?.syncWindow?.manualBlocked
                   void remediationSync.mutateAsync({ namespace, name, applicationSyncOptions: appSyncOptions, expectedConnection }).then(
-                    () => showSuccess(`Created namespace ${nsName}`, 'Sync triggered to retry the apply.'),
+                    () => showSuccess(
+                      `Created namespace ${nsName}`,
+                      windowBlocksManual
+                        ? 'Sync submitted — Argo CD 2.11+ holds it while the sync window is active.'
+                        : 'Sync triggered to retry the apply.',
+                    ),
                     (error: Error) => {
                       const title = `Created namespace ${nsName}, but sync failed`
                       if (error instanceof GitOpsActionError) {

@@ -448,7 +448,7 @@ export function GitOpsIssuesBand({
         <GitOpsHistoricalIssuesDisclosure operationFailure={operationFailure} others={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />
       ) : (
         <>
-          {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
+          {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} syncWindow={syncWindow} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
           {others.length > 0 && <GitOpsCompactIssueStack issues={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} />}
         </>
       )}
@@ -522,7 +522,7 @@ function GitOpsHistoricalIssuesDisclosure({
       </button>
       <Collapse open={expanded}>
         <div className="border-t border-theme-border">
-          {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
+          {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} syncWindow={syncWindow} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
           {others.length > 0 && <GitOpsCompactIssueStack issues={others} syncWindow={syncWindow} onSelectIssue={onSelectIssue} />}
         </div>
       </Collapse>
@@ -537,12 +537,14 @@ function GitOpsHistoricalIssuesDisclosure({
 function GitOpsFailureCard({
   issue,
   emptyRenderGuardShown,
+  syncWindow,
   onSelect,
   onRemediate,
   remediationPending,
 }: {
   issue: GitOpsIssue
   emptyRenderGuardShown: boolean
+  syncWindow?: GitOpsSyncWindowSummary | null
   onSelect?: (issue: GitOpsIssue) => void
   // onRemediate fires when the contextual fix button is clicked. The host
   // app (web/) dispatches on issue.remediation.kind to run the right
@@ -629,6 +631,11 @@ function GitOpsFailureCard({
               {showRaw ? `Hide ${rawControllerLabel}` : `Show ${rawControllerLabel}`}
             </button>
           </div>
+          {issue.remediation && onRemediate && syncWindow?.manualBlocked && (
+            <p className="mt-1.5 text-[11px] text-warning-text">
+              Sync window blocks manual syncs: the follow-on sync waits on Argo CD 2.11+, but older controllers or a window change can run it immediately.
+            </p>
+          )}
           <Collapse open={showRaw}>
             <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-theme-border bg-theme-well px-3 py-2 font-mono text-[11px] text-theme-text-secondary">
               {rawControllerMessage}

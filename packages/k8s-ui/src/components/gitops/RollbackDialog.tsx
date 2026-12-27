@@ -54,12 +54,12 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
   }, [open])
 
   return (
-    <DialogPortal ariaLabelledBy={titleId} open={open} onClose={pending ? () => {} : onCancel} className="w-[440px]" closable={!pending}>
-      <div className="border-b border-theme-border px-4 py-3">
+    <DialogPortal ariaLabelledBy={titleId} open={open} onClose={pending ? () => {} : onCancel} className="flex max-h-[calc(100vh-2rem)] w-[440px] flex-col" closable={!pending}>
+      <div className="shrink-0 border-b border-theme-border px-4 py-3">
         <h2 id={titleId} className="text-sm font-semibold text-theme-text-primary">Roll back application</h2>
         <p className="mt-0.5 text-xs text-theme-text-tertiary">{appLabel}</p>
       </div>
-      <div className="space-y-4 px-4 py-4 text-sm">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 text-sm">
         <div className="rounded-md border border-theme-border-subtle bg-theme-well px-3 py-2 text-xs text-theme-text-secondary">
           {dryRun
             ? 'Argo will preview syncing this application to a previous revision without applying changes.'
@@ -150,7 +150,7 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           </label>
         </div>
       </div>
-      <div className="border-t border-theme-border bg-theme-base px-4 py-3">
+      <div className="shrink-0 border-t border-theme-border bg-theme-base px-4 py-3">
         {disabledReason && <AlertBanner variant="warning" title="Action unavailable" message={disabledReason} />}
         <div className="flex items-center justify-end gap-2">
         <button

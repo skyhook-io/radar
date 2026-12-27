@@ -204,8 +204,29 @@ describe('sync-window insights', () => {
     expect(visibleRollbackText).toContain('can run it immediately')
     expect(visibleRollbackText).toContain('Submit rollback')
     expect(document.body.textContent).toContain('Termination details')
+    const dialogEl = document.body.querySelector('[role="dialog"]')!
+    expect(dialogEl.className).toContain('max-h-[calc(100vh-2rem)]')
+    expect(dialogEl.querySelector('.overflow-y-auto')).not.toBeNull()
     await act(async () => { root.unmount() })
     container.remove()
+  })
+
+  it('warns beside the one-click remediation button when a sync window blocks manual syncs', () => {
+    const html = renderToString(
+      <GitOpsIssuesBand
+        issues={[{
+          reason: 'SyncFailed',
+          scope: 'operation',
+          severity: 'critical',
+          message: 'namespaces "payments" not found',
+          remediation: { kind: 'create-namespace', target: 'payments', hint: 'Creates namespace payments and retries sync.' },
+        }]}
+        syncWindow={{ project: 'prod', autoBlocked: true, manualBlocked: true }}
+        onRemediate={() => {}}
+      />,
+    )
+    expect(html).toContain('Create namespace payments')
+    expect(html).toContain('Sync window blocks manual syncs: the follow-on sync waits on Argo CD 2.11+')
   })
 
   it('hides Auto-sync paused header chip on manual-only apps while keeping Syncs blocked', () => {
