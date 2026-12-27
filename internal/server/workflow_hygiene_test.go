@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ type workflowStep struct {
 	Uses string
 	With map[string]any
 	Run  string
+	Env  map[string]string
 }
 
 type workflowJob struct {
@@ -30,6 +32,8 @@ type workflowFile struct {
 
 func TestWorkflowHygiene(t *testing.T) {
 	root := filepath.Join("..", "..", ".github")
+	var releaseVersion string
+	version := regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 	for _, pattern := range []string{"workflows/*", "actions/*/action.*"} {
 		paths, err := filepath.Glob(filepath.Join(root, pattern))
 		if err != nil || len(paths) == 0 {
@@ -64,6 +68,23 @@ func TestWorkflowHygiene(t *testing.T) {
 					t.Errorf("%s: grant only the required scopes", where)
 				}
 				checkWorkflowSteps(t, where, job.Steps)
+				for _, step := range job.Steps {
+					if !strings.HasPrefix(strings.ToLower(step.Uses), "goreleaser/goreleaser-action@") {
+						continue
+					}
+					v, _ := step.With["version"].(string)
+					switch {
+					case !version.MatchString(v):
+						t.Errorf("%s: pin an exact GoReleaser version, got %q", where, v)
+					case releaseVersion == "":
+						releaseVersion = v
+					case v != releaseVersion:
+						t.Errorf("%s: expected GoReleaser %s, got %s", where, releaseVersion, v)
+					}
+					if step.Env["GORELEASER_CURRENT_TAG"] == "" {
+						t.Errorf("%s: specify which tag to build when several point at HEAD", where)
+					}
+				}
 			}
 		}
 	}

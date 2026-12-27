@@ -278,6 +278,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check image tag rules
+        run: bash .github/scripts/test-image-tags.sh
+
       - name: Set up Go
         uses: actions/setup-go@v7
         with:

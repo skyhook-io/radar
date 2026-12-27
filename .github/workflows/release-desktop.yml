@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: bash .github/scripts/check-image-tag.sh release "${GITHUB_REF_NAME#v}"
       - run: bash scripts/check-whats-new.sh "$GITHUB_REF_NAME"
 
   build-macos:

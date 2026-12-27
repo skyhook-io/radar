@@ -5,6 +5,7 @@ set -e
 # Usage: ./scripts/release.sh
 
 readonly REPO="https://github.com/skyhook-io/radar"
+readonly STABLE_VERSION='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
 readonly DOCKER_REPO="ghcr.io/skyhook-io/radar"
 
 # Colors
@@ -77,9 +78,10 @@ choose_version() {
     *) error "Invalid choice" ;;
   esac
 
-  if [[ ! $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  if [[ ! $VERSION =~ ^v${STABLE_VERSION}$ ]]; then
     error "Invalid version format: $VERSION (expected vX.Y.Z)"
   fi
+  bash .github/scripts/check-image-tag.sh release "${VERSION#v}"
 }
 
 choose_release_mode() {
@@ -171,7 +173,7 @@ release_local() {
   create_tag
 
   info "Running goreleaser locally..."
-  goreleaser release --clean
+  GORELEASER_CURRENT_TAG="$VERSION" goreleaser release --clean
 
   info "Binaries released to GitHub + Homebrew"
   echo ""
@@ -216,7 +218,7 @@ release_k8s_ui() {
     *) error "Invalid choice" ;;
   esac
 
-  if [[ ! $K8S_UI_VERSION =~ ^k8s-ui-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  if [[ ! $K8S_UI_VERSION =~ ^k8s-ui-v${STABLE_VERSION}$ ]]; then
     error "Invalid version format: $K8S_UI_VERSION (expected k8s-ui-vX.Y.Z)"
   fi
 
@@ -288,7 +290,7 @@ release_radar_app() {
     *) error "Invalid choice" ;;
   esac
 
-  if [[ ! $RADAR_APP_VERSION =~ ^radar-app-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  if [[ ! $RADAR_APP_VERSION =~ ^radar-app-v${STABLE_VERSION}$ ]]; then
     error "Invalid version format: $RADAR_APP_VERSION (expected radar-app-vX.Y.Z)"
   fi
 
@@ -358,7 +360,7 @@ release_pkg() {
     *) error "Invalid choice" ;;
   esac
 
-  if [[ ! $PKG_VERSION =~ ^pkg/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  if [[ ! $PKG_VERSION =~ ^pkg/v${STABLE_VERSION}$ ]]; then
     error "Invalid version format: $PKG_VERSION (expected pkg/vX.Y.Z)"
   fi
 

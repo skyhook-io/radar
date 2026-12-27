@@ -25,6 +25,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Validate release image tag
+        run: bash .github/scripts/check-image-tag.sh release "${GITHUB_REF_NAME#v}"
+
       - name: Require What's New notes for minor releases
         run: bash scripts/check-whats-new.sh "$GITHUB_REF_NAME"
 
@@ -71,9 +74,11 @@ jobs:
       - name: GoReleaser
         uses: goreleaser/goreleaser-action@v7
         with:
-          version: latest
+          # Keep in sync with release-image.yml
+          version: v2.20.7
           args: ${{ steps.version.outputs.is_prerelease == 'true' && 'release --clean --skip=publish' || 'release --clean' }}
         env:
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
