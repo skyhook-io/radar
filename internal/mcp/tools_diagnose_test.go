@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,6 +23,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
 )
 
@@ -350,6 +352,157 @@ func TestDiagnoseWorkloadWarnsAboutClippedRelationships(t *testing.T) {
 	}
 	if !slices.Contains(resp.Warnings, "Partial preview of exposedBy. Radar reached its display or access-check limit. The total is unknown. To list up to 200 of one, call get_resource for this resource with relationship=\"exposedBy\".") {
 		t.Fatalf("warnings = %q", resp.Warnings)
+	}
+}
+
+func TestDiagnoseMissingServiceHint(t *testing.T) {
+	const hint = "Check whether payment-api.billing (port 8080) is the intended Service."
+	dep, rs, pod := makeMCPTestDeploymentAndPod("shop", "quote", "quote:v1", "", "node")
+	pod.Spec.Containers[0].Env = []corev1.EnvVar{
+		{Name: "PAYMENT_HOST", Value: "payment-api"}, {Name: "PAYMENT_PORT", Value: "8080"},
+		{Name: "PAYMENT_URL", Value: "http://payment-api:8080/v1"},
+	}
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	dep.Spec.Template.Spec = pod.Spec
+	rs.Spec.Template.Spec = pod.Spec
+	service := func(ns, name string, port int32) *corev1.Service {
+		return &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: port}}},
+		}
+	}
+	external := service("other", "alias", 6379)
+	external.Spec.Type = corev1.ServiceTypeExternalName
+	terminating := service("other", "retired", 6379)
+	now := metav1.Now()
+	terminating.DeletionTimestamp = &now
+	if err := k8s.InitTestResourceCache(fake.NewClientset(dep, rs, pod, external, terminating, service("billing", "payment-api", 8080),
+		service("other", "payment-api", 8081), service("billing", "db", 5432), service("other", "db", 5432),
+		service("cache", "redis", 6379))); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	t.Cleanup(func() { getPermCache().Invalidate() })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "test"})
+	session := connectTestServer(t)
+	result, err := session.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "diagnose", Arguments: testDiagnoseInput("deployment", "shop", "quote")})
+	if err != nil || result.IsError {
+		t.Fatalf("diagnose: %v %+v", err, result)
+	}
+	var resp diagnoseResponse
+	if err := json.Unmarshal([]byte(extractText(t, result)), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.ResourceContext == nil || resp.ResourceContext.AppReferences == nil || len(resp.ResourceContext.AppReferences.ServiceEnv) != 2 {
+		t.Fatalf("expected two references to the missing Service: %+v", resp.ResourceContext)
+	}
+	got := resp.ResourceContext.AppReferences.ServiceEnv
+	ref := got[0]
+	if !strings.HasSuffix(ref.Message, hint) || ref.Status != "missing_service" || ref.Service.Namespace != "shop" || strings.Contains(got[1].Message, "Check whether") {
+		t.Fatalf("expected one hint preserving both missing local references, got %+v", got)
+	}
+	ref.Message = "local"
+	t.Run("one hint across distinct dependencies", func(t *testing.T) {
+		redis := ref
+		redis.Service.Name, redis.Value, redis.ReferencedPort = "redis", "redis:6379", 6379
+		refs := []resourcecontext.ServiceEnvReference{redis, ref}
+		suggestServiceNamespace(t.Context(), refs)
+		if refs[0].Message != "local Check whether redis.cache (port 6379) is the intended Service." || refs[1].Message != "local" {
+			t.Errorf("expected only the first hint, got %+v", refs)
+		}
+	})
+	t.Run("pinned", func(t *testing.T) {
+		old := k8s.ForceNamespaceScope
+		k8s.ForceNamespaceScope = true
+		t.Cleanup(func() { k8s.ForceNamespaceScope = old })
+		refs := []resourcecontext.ServiceEnvReference{ref}
+		suggestServiceNamespace(t.Context(), refs)
+		if refs[0].Message != "local" {
+			t.Errorf("unexpected suggestion when pinned: %q", refs[0].Message)
+		}
+	})
+	for _, tc := range []struct {
+		name, host, value, status string
+		port                      int32
+	}{
+		{"qualified", "redis", "redis.shop.svc:6379", "missing_service", 6379},
+		{"wrong port", "redis", "redis:6378", "missing_service", 6378},
+		{"no port", "redis", "redis", "missing_service", 0},
+		{"local service exists", "redis", "redis:6379", "port_mismatch", 6379},
+		{"external name", "alias", "alias:6379", "missing_service", 6379},
+		{"terminating", "retired", "retired:6379", "missing_service", 6379},
+		{"ambiguous", "db", "db:5432", "missing_service", 5432},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := ref
+			r.Service.Name, r.Value, r.ReferencedPort, r.Status = tc.host, tc.value, tc.port, tc.status
+			refs := []resourcecontext.ServiceEnvReference{r, ref}
+			suggestServiceNamespace(t.Context(), refs)
+			if refs[0].Message != "local" || refs[1].Message != "local "+hint {
+				t.Errorf("expected to skip first reference and suggest the second, got %+v", refs)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name            string
+		allowed         []string
+		list, get, want bool
+	}{
+		{"authorized", []string{"shop", "billing"}, true, true, true},
+		{"namespace denied", []string{"shop"}, true, true, false},
+		{"list denied", []string{"shop", "billing"}, false, true, false},
+		{"get denied", []string{"shop", "billing"}, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := withRestrictedUser(t, "viewer", tc.allowed)
+			perms := getPermCache().Get("viewer", nil)
+			perms.SetCanI("list", "", "services", "", tc.list)
+			perms.SetCanI("get", "", "services", "billing", tc.get)
+			refs := []resourcecontext.ServiceEnvReference{ref}
+			suggestServiceNamespace(ctx, refs)
+			want := "local"
+			if tc.want {
+				want += " " + hint
+			}
+			if refs[0].Message != want {
+				t.Errorf("message = %q, want %q", refs[0].Message, want)
+			}
+		})
+	}
+}
+
+func TestDiagnoseMissingServiceHintNeedsCompleteInventory(t *testing.T) {
+	for _, state := range []string{"syncing", "namespaced"} {
+		t.Run(state, func(t *testing.T) {
+			client := fake.NewClientset(&corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "cache", Name: "redis"},
+				Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 6379}}},
+			})
+			var err error
+			if state == "syncing" {
+				err = k8s.InitTestResourceCacheFromConfig(k8score.CacheConfig{
+					Client: client, ResourceTypes: map[string]bool{"services": true},
+					DeferredTypes: map[string]bool{"services": true}, DebugSyncDelays: map[string]time.Duration{"services": time.Hour},
+				})
+			} else {
+				err = k8s.InitScopedTestResourceCache(client, map[string]k8score.ResourceScope{"services": {Enabled: true, Namespace: "cache"}})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(k8s.ResetTestState)
+			if k8s.GetResourceCache().IsKindReady("services") != (state == "namespaced") {
+				t.Fatalf("unexpected Service sync state for %s", state)
+			}
+			refs := []resourcecontext.ServiceEnvReference{{
+				Status: "missing_service", Service: resourcecontext.ContextRef{Kind: "Service", Namespace: "shop", Name: "redis"},
+				Value: "redis:6379", ReferencedPort: 6379, Message: "local",
+			}}
+			suggestServiceNamespace(t.Context(), refs)
+			if refs[0].Message != "local" {
+				t.Errorf("unexpected suggestion with incomplete inventory: %q", refs[0].Message)
+			}
+		})
 	}
 }
 

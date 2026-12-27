@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -371,6 +372,9 @@ func handleDiagnose(ctx context.Context, _ *mcp.CallToolRequest, input diagnoseI
 	resp, err := diagnoseWorkload(ctx, input, nil)
 	if err != nil {
 		return nil, nil, err
+	}
+	if rc := resp.ResourceContext; rc != nil && rc.AppReferences != nil {
+		suggestServiceNamespace(ctx, rc.AppReferences.ServiceEnv)
 	}
 	return toJSONResult(resp)
 }
@@ -774,6 +778,63 @@ func handleGitOpsDiagnose(ctx context.Context, input diagnoseInput, canonicalKin
 		Warnings: k8score.EnrichRuntimeObjectWarnings(u),
 	}
 	return toJSONResult(resp)
+}
+
+// Only enrich the caller's diagnosis. The shared missing-Service issue must
+// never carry another namespace's inventory.
+func suggestServiceNamespace(ctx context.Context, refs []resourcecontext.ServiceEnvReference) {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
+	if len(refs) == 0 || k8s.ForceNamespaceScope || cache == nil || !cache.AssessKindRead(k8score.Services, nil).Complete {
+		return
+	}
+	var targets []*resourcecontext.ServiceEnvReference
+	byName := make(map[string][]*corev1.Service)
+	for i := range refs {
+		ref := &refs[i]
+		if ref.Status != "missing_service" || ref.ReferencedPort <= 0 || !strings.HasPrefix(ref.Value, ref.Service.Name+":") {
+			continue
+		}
+		targets = append(targets, ref)
+		byName[ref.Service.Name] = nil
+	}
+	if len(targets) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if !canReadInNamespace(ctx, "", "services", "", "list") {
+		return
+	}
+	services, err := cache.Services().List(labels.Everything())
+	if err != nil {
+		return
+	}
+	for _, svc := range services {
+		if _, wanted := byName[svc.Name]; wanted && checkNamespaceAccess(ctx, svc.Namespace) {
+			byName[svc.Name] = append(byName[svc.Name], svc)
+		}
+	}
+	for _, target := range targets {
+		var candidate string
+		for _, svc := range byName[target.Service.Name] {
+			if svc.Namespace == target.Service.Namespace {
+				candidate = ""
+				break
+			}
+			if svc.DeletionTimestamp != nil || svc.Spec.Type == corev1.ServiceTypeExternalName || !k8s.ServiceExposesNumericPort(svc, target.ReferencedPort) {
+				continue
+			}
+			if candidate != "" {
+				candidate = ""
+				break
+			}
+			candidate = svc.Namespace
+		}
+		if candidate != "" && canSeeService(ctx, cache, candidate, target.Service.Name) {
+			target.Message += fmt.Sprintf(" Check whether %s.%s (port %d) is the intended Service.", target.Service.Name, candidate, target.ReferencedPort)
+			return
+		}
+	}
 }
 
 func dnsContextForDiagnose(ctx context.Context, cache *k8s.ResourceCache, obj any, pods []*corev1.Pod, current, previous []podLogEntry, events []aicontext.DeduplicatedEvent) *diagnoseDNSContext {
