@@ -440,11 +440,17 @@ export function GitOpsIssuesBand({
   const operationFailure = nonLifecycle.find((i) => i.severity === 'critical' && i.scope === 'operation')
   const rawOthers = operationFailure ? nonLifecycle.filter((i) => i !== operationFailure) : nonLifecycle
   // Promote SyncWaveBlocked ahead of per-resource symptom issues (Degraded/Missing)
-  // so wave causality stays visible instead of hiding behind "+N more", while
-  // keeping AutoSyncBlockedEmpty first when an empty-render hazard is active.
+  // so wave causality stays visible instead of hiding behind "+N more", without
+  // displacing independent application/operation conditions (e.g. InvalidSpecError).
   const waveBlockedIdx = rawOthers.findIndex((i) => i.reason === 'SyncWaveBlocked')
-  const others = waveBlockedIdx > 0 && rawOthers[0]?.reason !== 'AutoSyncBlockedEmpty'
-    ? [rawOthers[waveBlockedIdx]!, ...rawOthers.slice(0, waveBlockedIdx), ...rawOthers.slice(waveBlockedIdx + 1)]
+  const firstResourceIdx = rawOthers.findIndex((i) => i.scope === 'resource')
+  const others = waveBlockedIdx > firstResourceIdx && firstResourceIdx >= 0
+    ? [
+        ...rawOthers.slice(0, firstResourceIdx),
+        rawOthers[waveBlockedIdx]!,
+        ...rawOthers.slice(firstResourceIdx, waveBlockedIdx),
+        ...rawOthers.slice(waveBlockedIdx + 1),
+      ]
     : rawOthers
   const showHistoricalCollapsed = terminating && (operationFailure || others.length > 0)
   return (
@@ -1060,6 +1066,17 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   // hooks never merge into Sync Wave 0 headers and mixed waves report exact
   // blocked counts + per-row badges.
   const waveGroups = groupByWave ? computeWaveGroups(displayChanges, planByRef, declaredChanges) : null
+  const liveBlockerKeys = new Set<string>()
+  for (const c of applyOrdered) {
+    if (!c.missing && c.hasLive) {
+      liveBlockerKeys.add(gitOpsInsightResourceKey(c.ref))
+    }
+  }
+  for (const n of tree?.nodes ?? []) {
+    if (!n.missing && n.ref.kind && n.ref.name) {
+      liveBlockerKeys.add(gitOpsInsightResourceKey(n.ref))
+    }
+  }
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
       <section className="@container/gitops-resources rounded-md border border-theme-border bg-theme-surface">
@@ -1300,10 +1317,12 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                             {waveGroup.blockerRefs.map((ref, refIdx) => {
                               const label = `${ref.kind}/${ref.name}`
                               const sep = refIdx > 0 ? ', ' : ''
+                              const blockerKey = gitOpsInsightResourceKey(ref)
+                              const canOpenBlocker = !!(onOpenResource && ref.kind && ref.name && liveBlockerKeys.has(blockerKey))
                               return (
-                                <Fragment key={gitOpsInsightResourceKey(ref)}>
+                                <Fragment key={blockerKey}>
                                   {sep}
-                                  {onOpenResource && ref.kind && ref.name ? (
+                                  {canOpenBlocker ? (
                                     <button
                                       type="button"
                                       onClick={() => onOpenResource(ref)}
@@ -1579,7 +1598,7 @@ function explainChangeStatus(
   }
   if (context?.blockedBy && context.blockedBy.length > 0 && (sync === 'OutOfSync' || health === 'Missing')) {
     if (context.waveHeaderNamesBlocker) {
-      return 'Did not run — waiting on earlier wave.'
+      return 'Did not run — waiting on the blocker above.'
     }
     return `Did not run — waiting on ${formatBlockedByNames(context.blockedBy)} to succeed.`
   }

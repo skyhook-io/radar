@@ -61,7 +61,7 @@ export function missingResourceMessage(
   if (context?.hazard) return 'Not present in the cluster. See the sync warning above before syncing this Application.'
   if (context?.blockedBy && context.blockedBy.length > 0) {
     if (context.waveHeaderNamesBlocker) {
-      return 'Not present — waiting on earlier wave.'
+      return 'Not present — waiting on the blocker above.'
     }
     return `Not present in the cluster — did not run while waiting on ${formatBlockedByNames(context.blockedBy)} to succeed.`
   }

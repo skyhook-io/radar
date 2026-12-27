@@ -32,7 +32,13 @@ describe('sync-window insights', () => {
     }
   })
 
-  it('promotes SyncWaveBlocked above per-resource Degraded issues and humanizes its headline label', () => {
+  it('promotes SyncWaveBlocked above per-resource Degraded issues without displacing critical app conditions', () => {
+    const invalidSpec: GitOpsIssue = {
+      reason: 'InvalidSpecError',
+      scope: 'condition',
+      severity: 'critical',
+      message: 'Application spec is invalid',
+    }
     const degraded: GitOpsIssue = {
       reason: 'Degraded',
       scope: 'resource',
@@ -45,5 +51,10 @@ describe('sync-window insights', () => {
     expect(html).not.toContain('>SyncWaveBlocked<')
     expect(html).toContain(waveBlocked.message)
     expect(html.indexOf('Sync wave blocked')).toBeLessThan(html.indexOf('Degraded'))
+
+    // Critical app-level condition stays ahead of SyncWaveBlocked.
+    const withConditionHtml = renderToString(<GitOpsIssuesBand issues={[invalidSpec, degraded, waveBlocked]} />)
+    expect(withConditionHtml.indexOf('InvalidSpecError')).toBeLessThan(withConditionHtml.indexOf('Sync wave blocked'))
+    expect(withConditionHtml.indexOf('Sync wave blocked')).toBeLessThan(withConditionHtml.indexOf('Degraded'))
   })
 })

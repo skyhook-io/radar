@@ -347,7 +347,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(onOpenResource).toHaveBeenCalledWith(dbRef)
     // Blocked Wave 1 row (api) uses compact copy under the Wave 1 header instead of repeating the blocker name.
     const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
-    expect(apiRow?.textContent).toContain('Did not run — waiting on earlier wave.')
+    expect(apiRow?.textContent).toContain('Did not run — waiting on the blocker above.')
     expect(apiRow?.textContent).not.toContain('the last sync operation failed')
 
     // Sorting by Name hides wave headers, so the row badge + full blocker name preserve wave-gating context.
@@ -357,9 +357,10 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(container.textContent).toContain('Did not run — waiting on Deployment/db to succeed.')
   })
 
-  it('shows Wave 0 (default) header for unwaved apps gated by a PreSync hook', async () => {
+  it('shows Wave 0 (default) header for unwaved apps gated by a PreSync hook without dead-end links for absent hooks', async () => {
     const hookRef = { group: 'batch', kind: 'Job', namespace: 'shop', name: 'migrate' }
     const apiRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }
+    const onOpenResource = vi.fn()
     const container = await mount(
       <GitOpsChangesView
         insight={makeInsight({
@@ -367,12 +368,15 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
           changes: [makeChange({ ref: apiRef, sync: 'OutOfSync' })],
           plan: [{ ref: apiRef, waveSet: false, order: 1, blockedBy: [hookRef] }],
         })}
+        onOpenResource={onOpenResource}
       />,
     )
     expect(container.textContent).toContain('Wave 0 (default)')
     expect(container.textContent).toContain('Blocked by')
     expect(container.textContent).toContain('Job/migrate')
-    expect(container.textContent).toContain('Did not run — waiting on earlier wave.')
+    expect(container.textContent).toContain('Did not run — waiting on the blocker above.')
+    // Hook is absent from live changes/tree so it renders as text, not a dead-end drawer link.
+    expect([...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Job/migrate')).toBeUndefined()
   })
 
   it('explains missing later-wave rows as waiting on the earlier wave and unifies mixed Wave 0 headers', async () => {
@@ -400,7 +404,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(container.textContent).toContain('Wave 0')
     expect(container.textContent).not.toContain('Wave 0 (default)')
     const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
-    expect(apiRow?.textContent).toContain('Not present — waiting on earlier wave.')
+    expect(apiRow?.textContent).toContain('Not present — waiting on the blocker above.')
   })
 
   it('resolves issue clicks with group-aware focus and safe fallback for namespace-less operation errors', () => {

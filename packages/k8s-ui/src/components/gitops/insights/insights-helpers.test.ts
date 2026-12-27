@@ -86,7 +86,7 @@ describe('confirmed missing resources', () => {
       'Not present in the cluster — did not run while waiting on Deployment/db to succeed.',
     )
     expect(missingResourceMessage('OutOfSync', { blockedBy, waveHeaderNamesBlocker: true })).toBe(
-      'Not present — waiting on earlier wave.',
+      'Not present — waiting on the blocker above.',
     )
     expect(missingResourceMessage('OutOfSync', { blockedBy, rolledBack: true })).toContain('waiting on Deployment/db')
     expect(missingResourceMessage('OutOfSync', { hazard: 'Resolve shared ownership.', blockedBy })).toContain('See the sync warning above')
