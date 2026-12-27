@@ -1,3 +1,4 @@
+import type { Query, QueryClient } from '@tanstack/react-query'
 import { isGitOpsCountGroup } from '@skyhook-io/k8s-ui/components/gitops/gitops-count-group'
 import { SVELTOS_CONFIG_GROUP } from '@skyhook-io/k8s-ui/components/resources/resource-utils-sveltos'
 
@@ -69,4 +70,68 @@ export function matchesGitOpsInsightEventNamespace(
   return typeof eventNamespaces === 'string'
     ? rootNs === eventNamespaces
     : eventNamespaces.has(rootNs)
+}
+
+export interface GitOpsInsightsInvalidator {
+  invalidate: (queryClient: QueryClient, predicate?: (query: Query) => boolean) => void
+  markInactiveStale: (queryClient: QueryClient, predicate: (query: Query) => boolean) => void
+  reset: () => void
+}
+
+/**
+ * Coalesces SSE-driven `['gitops-insights']` refreshes without cancelling an
+ * in-flight fetch: marks matching cached entries stale (active and inactive),
+ * triggers a non-cancelling refetch for idle active queries, and queues at most
+ * one trailing refetch when events arrive while a request is already running.
+ */
+export function createGitOpsInsightsInvalidator(): GitOpsInsightsInvalidator {
+  const trailingHashes = new Set<string>()
+  const attachedPromises = new WeakSet<Promise<unknown>>()
+  let generation = 0
+
+  const invalidate = (queryClient: QueryClient, predicate?: (query: Query) => boolean) => {
+    const gen = generation
+    const queries = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['gitops-insights'], predicate })
+
+    for (const q of queries) {
+      void queryClient.invalidateQueries({ queryKey: q.queryKey, exact: true, refetchType: 'none' })
+      if (!q.isActive()) continue
+
+      if (q.state.fetchStatus !== 'fetching') {
+        void queryClient.refetchQueries({ queryKey: q.queryKey, exact: true }, { cancelRefetch: false })
+        continue
+      }
+
+      trailingHashes.add(q.queryHash)
+      const inFlight = q.promise
+      if (inFlight && !attachedPromises.has(inFlight)) {
+        attachedPromises.add(inFlight)
+        const runTrailing = () => {
+          if (generation !== gen) return
+          if (!trailingHashes.delete(q.queryHash)) return
+          if (!q.isActive()) return
+          void queryClient.refetchQueries({ queryKey: q.queryKey, exact: true }, { cancelRefetch: false })
+        }
+        void inFlight.then(runTrailing, runTrailing)
+      }
+    }
+  }
+
+  return {
+    invalidate,
+    markInactiveStale(queryClient, predicate) {
+      const inactive = queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['gitops-insights'], type: 'inactive', predicate })
+      for (const q of inactive) {
+        void queryClient.invalidateQueries({ queryKey: q.queryKey, exact: true, refetchType: 'none' })
+      }
+    },
+    reset() {
+      generation += 1
+      trailingHashes.clear()
+    },
+  }
 }

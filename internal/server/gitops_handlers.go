@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -1011,6 +1012,7 @@ type insightsResolver struct {
 	canReadSubject          func(issues.Ref) bool
 	canReadEvidence         func(issues.EvidenceRead) bool
 	canListEvents           func(namespace string) (allowed, authoritative bool)
+	eventsListCache         map[string]eventListDecision
 	recentEventsDenied      bool
 	recentEventsUnavailable bool
 
@@ -1043,6 +1045,32 @@ type insightsResolver struct {
 
 func newInsightsResolver(ctx context.Context, cache *k8s.ResourceCache, allowed []string, canAccess func(group, kind, namespace, name string) bool) *insightsResolver {
 	return &insightsResolver{ctx: ctx, cache: cache, allowedNamespaces: allowed, canAccess: canAccess}
+}
+
+type eventListDecision struct {
+	allowed       bool
+	authoritative bool
+}
+
+// checkListEvents memoizes event-list authorization per namespace for the
+// lifetime of a single insights request, including non-authoritative failures,
+// so an auth outage cannot multiply sequential SAR timeouts across dozens of
+// managed resources.
+func (r *insightsResolver) checkListEvents(ns string) (allowed, authoritative bool) {
+	if r == nil || r.canListEvents == nil {
+		return true, true
+	}
+	if r.eventsListCache != nil {
+		if cached, ok := r.eventsListCache[ns]; ok {
+			return cached.allowed, cached.authoritative
+		}
+	}
+	allowed, authoritative = r.canListEvents(ns)
+	if r.eventsListCache == nil {
+		r.eventsListCache = make(map[string]eventListDecision)
+	}
+	r.eventsListCache[ns] = eventListDecision{allowed: allowed, authoritative: authoritative}
+	return allowed, authoritative
 }
 
 // gitopsLiveGETConcurrency bounds process-wide concurrency of the drift
@@ -1293,7 +1321,7 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 	clusterEventsAllowed := true
 	if r.canListEvents != nil {
 		if namespace != "" {
-			allowed, authoritative := r.canListEvents(namespace)
+			allowed, authoritative := r.checkListEvents(namespace)
 			if !allowed {
 				if authoritative {
 					r.recentEventsDenied = true
@@ -1303,7 +1331,28 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 				return nil
 			}
 		} else {
-			clusterEventsAllowed, _ = r.canListEvents("")
+			// Derive coverage warnings for readable cluster-scoped resources
+			// strictly from the caller's authorization scope — NEVER from
+			// whether a hidden Event exists in r.eventIndex, which would leak
+			// hidden Event existence for a specific cluster-scoped object.
+			var clusterAuth bool
+			clusterEventsAllowed, clusterAuth = r.checkListEvents("")
+			allNamespacesAllowed := len(r.allowedNamespaces) == 0
+			if !allNamespacesAllowed || !clusterEventsAllowed {
+				if kind == "Namespace" && name != "" && r.namespaceAllowed(name) {
+					if nsAllowed, nsAuth := r.checkListEvents(name); !nsAllowed {
+						if nsAuth {
+							r.recentEventsDenied = true
+						} else {
+							r.recentEventsUnavailable = true
+						}
+					}
+				} else if !allNamespacesAllowed || clusterAuth {
+					r.recentEventsDenied = true
+				} else {
+					r.recentEventsUnavailable = true
+				}
+			}
 		}
 	}
 	r.eventsOnce.Do(r.buildEventIndex)
@@ -1312,31 +1361,21 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 		matched = matchIndexedEventViews(r.eventIndex, group, kind, namespace, name)
 	} else {
 		// Cluster-scoped involved objects have their Events stored in a concrete
-		// namespace (e.g. "default" or the Namespace's own name). Enforce both
-		// namespaceAllowed and per-event list-events RBAC so namespace-restricted
-		// users keep readable events and only see a denial warning when an event
-		// was actually withheld.
+		// namespace (e.g. "default" or the Namespace's own name). Filter strictly
+		// without mutating coverage flags based on hidden Event presence.
 		for _, ev := range r.eventIndex[kind+"|"+name] {
 			if !eventMatchesGroup(group, ev.InvolvedAPIVersion()) {
 				continue
 			}
 			evNS := ev.Namespace()
 			if !r.namespaceAllowed(evNS) {
-				r.recentEventsDenied = true
 				continue
 			}
 			if !clusterEventsAllowed {
 				if evNS == "" {
-					r.recentEventsDenied = true
 					continue
 				}
-				allowed, authoritative := r.canListEvents(evNS)
-				if !allowed {
-					if authoritative {
-						r.recentEventsDenied = true
-					} else {
-						r.recentEventsUnavailable = true
-					}
+				if allowed, _ := r.checkListEvents(evNS); !allowed {
 					continue
 				}
 			}
@@ -1389,7 +1428,7 @@ func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, filter gi
 		return gitopsinsights.RootEventsResult{Denied: true}
 	}
 	if r.canListEvents != nil {
-		allowed, authoritative := r.canListEvents(ns)
+		allowed, authoritative := r.checkListEvents(ns)
 		if !allowed {
 			if authoritative {
 				return gitopsinsights.RootEventsResult{Denied: true}
@@ -1498,26 +1537,79 @@ func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid str
 		}
 	}
 
-	selected := make([]k8score.EventView, 0, recentEventsCap)
-	if len(warnings) >= recentEventsCap {
-		selected = append(selected, warnings[:recentEventsCap]...)
+	// Coalesce identical (Type, Reason, Message) events before capping: Argo CD's
+	// audit_logger creates uniquely named Count=1 events per occurrence, so without
+	// coalescing five repeated identical warnings would fill all 5 slots and hide
+	// older distinct warnings or health/sync transitions.
+	mergedWarnings := coalesceRootEventViews(warnings)
+	mergedNormals := coalesceRootEventViews(normals)
+
+	selected := make([]coalescedRootEvent, 0, recentEventsCap)
+	if len(mergedWarnings) >= recentEventsCap {
+		selected = append(selected, mergedWarnings[:recentEventsCap]...)
 	} else {
-		selected = append(selected, warnings...)
+		selected = append(selected, mergedWarnings...)
 		rem := recentEventsCap - len(selected)
-		if len(normals) > rem {
-			normals = normals[:rem]
+		if len(mergedNormals) > rem {
+			mergedNormals = mergedNormals[:rem]
 		}
-		selected = append(selected, normals...)
+		selected = append(selected, mergedNormals...)
 	}
-	sortNewest(selected)
+	sort.SliceStable(selected, func(i, j int) bool {
+		return selected[i].lastTime.After(selected[j].lastTime)
+	})
 
 	out := make([]gitopsinsights.EventSummary, 0, len(selected))
 	for _, ev := range selected {
+		out = append(out, ev.summary)
+	}
+	return out
+}
+
+type coalescedRootEvent struct {
+	lastTime time.Time
+	summary  gitopsinsights.EventSummary
+}
+
+func coalesceRootEventViews(events []k8score.EventView) []coalescedRootEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	type dedupeKey struct {
+		typ     string
+		reason  string
+		message string
+	}
+	// events is already sorted newest-first, so the first seen entry for each
+	// key carries the newest timestamp and reporting component.
+	byKey := make(map[dedupeKey]int, len(events))
+	out := make([]coalescedRootEvent, 0, len(events))
+	for _, ev := range events {
+		key := dedupeKey{typ: ev.Type(), reason: ev.Reason(), message: ev.Message()}
+		occ := ev.OccurrenceCount()
+		if occ < 1 {
+			occ = 1
+		}
+		if idx, exists := byKey[key]; exists {
+			sum := int64(out[idx].summary.Count) + int64(occ)
+			if sum > math.MaxInt32 {
+				sum = math.MaxInt32
+			}
+			out[idx].summary.Count = int32(sum)
+			continue
+		}
 		summary := eventViewSummaryHeader(ev)
+		if summary.Count < 1 {
+			summary.Count = 1
+		}
 		if coreEv := ev.ToCoreEvent(); coreEv != nil {
 			summary.ReportingComponent = coreEv.ReportingController
 		}
-		out = append(out, summary)
+		byKey[key] = len(out)
+		out = append(out, coalescedRootEvent{
+			lastTime: ev.LastTimestamp(),
+			summary:  summary,
+		})
 	}
 	return out
 }

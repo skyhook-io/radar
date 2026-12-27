@@ -588,7 +588,7 @@ func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
 			ObjectMeta:    metav1.ObjectMeta{Name: name, Namespace: "argocd"},
 			Type:          evType,
 			Reason:        reason,
-			Message:       reason + " msg",
+			Message:       reason + " " + name,
 			LastTimestamp: metav1.NewTime(base.Add(offset)),
 			InvolvedObject: corev1.ObjectReference{
 				APIVersion: apiVer,
@@ -926,14 +926,91 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 	if got := nsScopedResolver.RecentEvents("rbac.authorization.k8s.io", "ClusterRole", "", "secret-role"); len(got) != 0 || nsScopedResolver.recentEventsDenied {
 		t.Fatalf("denied resource must return nil without setting recentEventsDenied: got=%+v denied=%v", got, nsScopedResolver.recentEventsDenied)
 	}
-	// Cluster-scoped resource with readable event in team-a succeeds with Series timestamp/count and no RBAC warning.
+	// Cluster-scoped resource with readable event in team-a succeeds with Series timestamp/count and no RBAC warning,
+	// even if an unrelated hidden event exists for it in default.
 	gotAllowed := nsScopedResolver.RecentEvents("", "Namespace", "", "team-a")
 	if len(gotAllowed) != 1 || gotAllowed[0].Reason != "NamespaceContentRemaining" || gotAllowed[0].Count != 4 || gotAllowed[0].LastTimestamp != base.Add(10*time.Minute).Format(time.RFC3339) || nsScopedResolver.recentEventsDenied {
 		t.Fatalf("expected readable cluster-scoped event with Series count/timestamp and no denial, got=%+v denied=%v", gotAllowed, nsScopedResolver.recentEventsDenied)
 	}
-	// Cluster-scoped resource whose event lives in disallowed namespace withholds it and records recentEventsDenied.
+	// Cluster-scoped non-Namespace coverage warning must depend strictly on caller scope,
+	// producing identical recentEventsDenied=true whether hidden events exist or not (no existence oracle).
 	gotHidden := nsScopedResolver.RecentEvents("rbac.authorization.k8s.io", "ClusterRole", "", "app-role")
 	if len(gotHidden) != 0 || !nsScopedResolver.recentEventsDenied {
 		t.Fatalf("expected hidden cluster-scoped event withheld with recentEventsDenied=true, got=%+v denied=%v", gotHidden, nsScopedResolver.recentEventsDenied)
+	}
+	noHiddenEventsResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"team-a"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents:     func(ns string) (bool, bool) { return ns == "team-a", true },
+		eventIndex:        map[string][]k8score.EventView{},
+	}
+	noHiddenEventsResolver.eventsOnce.Do(func() {})
+	if got := noHiddenEventsResolver.RecentEvents("rbac.authorization.k8s.io", "ClusterRole", "", "app-role"); len(got) != 0 || !noHiddenEventsResolver.recentEventsDenied {
+		t.Fatalf("cluster-scoped coverage warning must not depend on hidden event existence: got=%+v denied=%v", got, noHiddenEventsResolver.recentEventsDenied)
+	}
+
+	// Transient SAR failures (authoritative=false) are memoized per namespace for
+	// the lifetime of the request resolver so multiple managed resources don't fan out SARs.
+	sarCalls := 0
+	transientResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"team-a"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents: func(string) (bool, bool) {
+			sarCalls++
+			return false, false
+		},
+		eventIndex: map[string][]k8score.EventView{},
+	}
+	transientResolver.eventsOnce.Do(func() {})
+	_ = transientResolver.RecentEvents("apps", "Deployment", "team-a", "web")
+	_ = transientResolver.RecentEvents("apps", "Deployment", "team-a", "api")
+	_ = transientResolver.RecentEvents("", "Service", "team-a", "web")
+	if sarCalls != 1 || !transientResolver.recentEventsUnavailable {
+		t.Fatalf("expected transient SAR failure memoized to 1 call with recentEventsUnavailable=true, got calls=%d unavail=%v", sarCalls, transientResolver.recentEventsUnavailable)
+	}
+}
+
+func TestFilterRootEventBucketCoalescesRepeatedArgoWarningsBeforeCap(t *testing.T) {
+	base := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	mkEv := func(name, typ, reason, msg string, at time.Time) k8score.EventView {
+		return k8score.NewEventView(&corev1.Event{
+			ObjectMeta:          metav1.ObjectMeta{Name: name, Namespace: "argocd"},
+			Type:                typ,
+			Reason:              reason,
+			Message:             msg,
+			Count:               1,
+			LastTimestamp:       metav1.NewTime(at),
+			ReportingController: "argocd-application-controller",
+			InvolvedObject:      corev1.ObjectReference{APIVersion: "argoproj.io/v1alpha1", Kind: "Application", Namespace: "argocd", Name: "billing", UID: "uid-1"},
+		})
+	}
+
+	// Argo CD audit_logger creates uniquely named Count=1 events for repeated warnings.
+	// 6 identical warnings must coalesce into 1 row with Count=6, leaving cap room for
+	// older distinct warnings and Normal health transitions.
+	bucket := []k8score.EventView{
+		mkEv("ev-dup-6", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(6*time.Minute)),
+		mkEv("ev-dup-5", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(5*time.Minute)),
+		mkEv("ev-dup-4", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(4*time.Minute)),
+		mkEv("ev-dup-3", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(3*time.Minute)),
+		mkEv("ev-dup-2", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(2*time.Minute)),
+		mkEv("ev-dup-1", "Warning", "StatusRefreshed", "Unable to delete application resources", base.Add(1*time.Minute)),
+		mkEv("ev-distinct-warn", "Warning", "OperationCompleted", "Sync operation to abc123 failed: webhook denied", base),
+		mkEv("ev-health", "Normal", "ResourceUpdated", "Updated health status: Healthy -> Degraded", base.Add(-1*time.Minute)),
+	}
+
+	got := filterRootEventBucket(bucket, "argoproj.io", "argocd", "uid-1", gitopsinsights.RootEventsFilter{})
+	if len(got) != 3 {
+		t.Fatalf("expected 3 coalesced events (6 identical warnings merged + distinct warning + health transition), got %d: %+v", len(got), got)
+	}
+	if got[0].Reason != "StatusRefreshed" || got[0].Count != 6 || got[0].LastTimestamp != base.Add(6*time.Minute).Format(time.RFC3339) {
+		t.Fatalf("expected newest coalesced warning with Count=6, got %+v", got[0])
+	}
+	if got[1].Reason != "OperationCompleted" || got[2].Reason != "ResourceUpdated" {
+		t.Fatalf("expected older distinct warning and Normal transition preserved after coalescing, got %+v", got)
 	}
 }

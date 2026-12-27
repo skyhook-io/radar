@@ -145,17 +145,55 @@ func TestBuildArgoActivityDeduplicatesFailedOperationCompletedEvent(t *testing.T
 	if resolver.gotFilter.SkipDuplicate(distinctRapid) {
 		t.Fatal("SkipDuplicate must retain distinct rapid failure with different message")
 	}
-	// Empty operation message and empty revision must NOT blindly suppress events.
-	emptyOp := argoApp(map[string]any{
+	// Empty operation message (even with matching revision) must NOT suppress
+	// Warning events — prevents dropping a distinct failure on revision alone.
+	revOnlyOp := argoApp(map[string]any{
 		"operationState": map[string]any{
 			"phase":      "Failed",
 			"finishedAt": "2026-11-10T12:00:00Z",
+			"syncResult": map[string]any{"revision": "bbb222"},
 		},
 	})
-	emptyResolver := &fakeRootEventsResolver{rootEvents: []EventSummary{concurrentDup}}
-	emptyRows := Build(emptyOp, nil, emptyResolver).History
-	if len(emptyRows) != 2 {
-		t.Fatalf("ambiguous failed op without message or revision must preserve OperationCompleted event, got %+v", emptyRows)
+	revOnlyResolver := &fakeRootEventsResolver{rootEvents: []EventSummary{concurrentDup}}
+	if revOnlyRows := Build(revOnlyOp, nil, revOnlyResolver).History; len(revOnlyRows) != 2 {
+		t.Fatalf("revision-only failed op without message must preserve OperationCompleted event, got %+v", revOnlyRows)
+	}
+
+	// Distinct failures sharing the first 64 characters (differing later in the line)
+	// must NOT suppress each other.
+	longPrefix := "one or more objects failed to apply, reason: admission webhook \"validate.example.com\" denied "
+	longOp := argoApp(map[string]any{
+		"operationState": map[string]any{
+			"phase":      "Failed",
+			"finishedAt": "2026-11-10T12:00:00Z",
+			"message":    longPrefix + "Deployment/billing-api",
+			"syncResult": map[string]any{"revision": "bbb222"},
+		},
+	})
+	otherResourceEv := EventSummary{
+		Type: "Warning", Reason: "OperationCompleted", Count: 1, LastTimestamp: "2026-11-10T11:59:59Z",
+		Message: "Sync operation to bbb222 failed: " + longPrefix + "Service/billing-svc",
+	}
+	if longRows := Build(longOp, nil, &fakeRootEventsResolver{rootEvents: []EventSummary{otherResourceEv}}).History; len(longRows) != 2 {
+		t.Fatalf("distinct failure differing past 64 chars must not be suppressed, got %+v", longRows)
+	}
+
+	// Argo CD 2.14 manifest-generation failure leaves syncResult.revision empty
+	// while operation.sync.revision was requested; must still deduplicate on message.
+	argo214Op := argoApp(map[string]any{
+		"operationState": map[string]any{
+			"phase":      "Error",
+			"finishedAt": "2026-11-10T12:00:00Z",
+			"message":    "rpc error: code = Unknown desc = manifest generation error",
+			"operation":  map[string]any{"sync": map[string]any{"revision": "release-2"}},
+		},
+	})
+	argo214Ev := EventSummary{
+		Type: "Warning", Reason: "OperationCompleted", Count: 1, LastTimestamp: "2026-11-10T12:00:01Z",
+		Message: "Sync operation to  failed: rpc error: code = Unknown desc = manifest generation error",
+	}
+	if rows214 := Build(argo214Op, nil, &fakeRootEventsResolver{rootEvents: []EventSummary{argo214Ev}}).History; len(rows214) != 1 {
+		t.Fatalf("Argo 2.14 manifest-generation failure with empty syncResult.revision should deduplicate, got %+v", rows214)
 	}
 	foundAggregated, foundDistinct, foundOtherRev := false, false, false
 	for _, r := range rows {

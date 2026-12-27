@@ -3272,9 +3272,10 @@ export function useGitOpsInsights(
 
   return useQuery<GitOpsInsight>({
     queryKey: ["gitops-insights", kind, namespace, name, group, namespaces],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchJSON(
         `/gitops/insights/${kind}/${ns}/${name}${queryString ? `?${queryString}` : ""}`,
+        signal,
       ),
     enabled: Boolean(kind && name),
     staleTime: 5000,

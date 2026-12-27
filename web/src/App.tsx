@@ -21,6 +21,8 @@ import { serializeColumnFilters } from '@skyhook-io/k8s-ui/components/resources/
 import { DrawerHostProvider } from './context/DrawerHost'
 import { TimelineNavigationProvider, canOpenTimelineEvent, openTimelineEventIn } from './context/TimelineNavigation'
 import {
+  createGitOpsInsightsInvalidator,
+  type GitOpsInsightsInvalidator,
   gitopsDetailNamespaceFromPath,
   gitopsTableChange,
   matchesGitOpsInsightEventNamespace,
@@ -1333,6 +1335,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     namespaces: new Set(),
     timer: null,
   })
+  const gitopsInsightsInvalidatorRef = useRef<GitOpsInsightsInvalidator | null>(null)
+  if (!gitopsInsightsInvalidatorRef.current) {
+    gitopsInsightsInvalidatorRef.current = createGitOpsInsightsInvalidator()
+  }
   const workloadSourceInvalidatorRef = useRef<WorkloadSourceInvalidator | null>(null)
   if (!workloadSourceInvalidatorRef.current) {
     workloadSourceInvalidatorRef.current = createWorkloadSourceInvalidator()
@@ -1357,28 +1363,34 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     }
 
     // Skip K8s Event kind for generic resource tiers — informational, not
-    // resource mutations. When a GitOps detail view is mounted and an Event
-    // arrives in that root's namespace, schedule a low-frequency trailing
-    // invalidation of only the matching gitops-insights queries so Argo/Flux
-    // Activity events stay live without refetching on unrelated namespaces.
+    // resource mutations. Mark any inactive cached gitops-insights queries in
+    // this namespace stale immediately (zero network cost until remount), and
+    // when a GitOps detail view is mounted schedule a 5s trailing non-cancelling
+    // refresh for matching active queries so Argo/Flux Activity events stay live.
     if (event.kind === 'Event') {
-      if (mainViewRef.current === 'gitops' && event.namespace) {
-        const hasMatchingActiveInsight = queryClient
-          .getQueryCache()
-          .findAll({ queryKey: ['gitops-insights'], type: 'active' })
-          .some((q) => matchesGitOpsInsightEventNamespace(q.queryKey, event.namespace))
-        if (hasMatchingActiveInsight) {
-          const pending = gitopsEventsInvalidationRef.current
-          pending.namespaces.add(event.namespace)
-          if (pending.timer === null) {
-            pending.timer = window.setTimeout(() => {
-              const nsSet = new Set(gitopsEventsInvalidationRef.current.namespaces)
-              gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
-              queryClient.invalidateQueries({
-                queryKey: ['gitops-insights'],
-                predicate: (q) => matchesGitOpsInsightEventNamespace(q.queryKey, nsSet),
-              })
-            }, 5000)
+      if (event.namespace) {
+        gitopsInsightsInvalidatorRef.current?.markInactiveStale(
+          queryClient,
+          (q) => matchesGitOpsInsightEventNamespace(q.queryKey, event.namespace!),
+        )
+        if (mainViewRef.current === 'gitops') {
+          const hasMatchingActiveInsight = queryClient
+            .getQueryCache()
+            .findAll({ queryKey: ['gitops-insights'], type: 'active' })
+            .some((q) => matchesGitOpsInsightEventNamespace(q.queryKey, event.namespace!))
+          if (hasMatchingActiveInsight) {
+            const pending = gitopsEventsInvalidationRef.current
+            pending.namespaces.add(event.namespace)
+            if (pending.timer === null) {
+              pending.timer = window.setTimeout(() => {
+                const nsSet = new Set(gitopsEventsInvalidationRef.current.namespaces)
+                gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
+                gitopsInsightsInvalidatorRef.current?.invalidate(
+                  queryClient,
+                  (q) => matchesGitOpsInsightEventNamespace(q.queryKey, nsSet),
+                )
+              }, 5000)
+            }
           }
         }
       }
@@ -1458,7 +1470,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         // GitOps behavior unchanged from before — refreshes every batch when a
         // GitOps view is mounted (Phase 2 will make this relevance-aware).
         queryClient.invalidateQueries({ queryKey: ['gitops-tree'] })
-        queryClient.invalidateQueries({ queryKey: ['gitops-insights'] })
+        gitopsInsightsInvalidatorRef.current?.invalidate(queryClient)
         if (cnpgInvalidationPendingRef.current) {
           cnpgInvalidationPendingRef.current = false
           queryClient.invalidateQueries({ queryKey: ['cnpg', 'workspace'] })
@@ -1533,6 +1545,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
     timelineInvalidationRef.current = { timer: null }
     gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
+    gitopsInsightsInvalidatorRef.current?.reset()
     workloadSourceInvalidatorRef.current?.reset()
   }, [])
 
@@ -1559,6 +1572,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
       timelineInvalidationRef.current = { timer: null }
       gitopsEventsInvalidationRef.current = { namespaces: new Set(), timer: null }
+      gitopsInsightsInvalidatorRef.current?.reset()
       workloadSourceInvalidatorRef.current?.reset()
 
       // Close any open drawers/overlays — old cluster's resources don't exist on the new one

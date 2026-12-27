@@ -58,10 +58,10 @@ func buildArgoActivity(root *unstructured.Unstructured, resolver Resolver) (rows
 	rootKind := root.GetKind()
 	opPhase, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "phase")
 	opMessage, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "message")
+	// Read strictly from syncResult.revision (not operation.sync.revision): Argo's
+	// OperationCompleted event prints syncResult.revision, which on Argo CD 2.14
+	// manifest-generation failures is empty even when operation.sync.revision was set.
 	opRevision, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "syncResult", "revision")
-	if opRevision == "" {
-		opRevision, _, _ = unstructured.NestedString(root.Object, "status", "operationState", "operation", "sync", "revision")
-	}
 	opFinishedAt, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "finishedAt")
 	opFinishedTime := activityTime(opFinishedAt)
 	isDuplicate := func(ev EventSummary) bool {
@@ -139,16 +139,17 @@ func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage, opR
 		return false
 	}
 	prefix := strings.TrimSpace(strings.SplitN(opMessage, "\n", 2)[0])
-	if runes := []rune(prefix); len(runes) > 64 {
-		prefix = string(runes[:64])
+	if runes := []rune(prefix); len(runes) > 512 {
+		prefix = string(runes[:512])
 	}
 	opRevision = strings.TrimSpace(opRevision)
-	// Require affirmative evidence tying the event to this operation; preserve
-	// ambiguous matches rather than silently dropping a distinct failure.
-	if prefix == "" && opRevision == "" {
+	// Require the operation's concrete error message before suppressing a
+	// Warning event (never drop on revision alone when opMessage is empty), and
+	// require the recorded revision to match whenever syncResult.revision is set.
+	if prefix == "" {
 		return false
 	}
-	if prefix != "" && !strings.Contains(ev.Message, prefix) {
+	if !strings.Contains(ev.Message, prefix) {
 		return false
 	}
 	if opRevision != "" && !strings.Contains(ev.Message, opRevision) {
