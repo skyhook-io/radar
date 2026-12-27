@@ -285,10 +285,6 @@ spec:
               containerPort: {{ .Values.service.port }}
               protocol: TCP
           env:
-            {{- if not (dig "sveltos" "destinations" "enabled" true .Values.AsMap) }}
-            - name: RADAR_SVELTOS_DESTINATIONS_ENABLED
-              value: "false"
-            {{- end }}
             - name: RADAR_SUBSTRATE_API_ENABLED
               value: {{ $substrateEnabled | toString | quote }}
             - name: RADAR_SUBSTRATE_ENDPOINT

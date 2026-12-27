@@ -1229,18 +1229,16 @@ there is no usable bundle, verification is skipped or it cannot read the CA.
 | `no_server` | No endpoint or current cluster address is set. |
 | `invalid_server` | The address lacks a valid HTTP or HTTPS host or uses a port outside 1–65535. |
 | `secret_unreadable` | Policy, permissions or a read failure prevented the lookup. |
-| `disabled` | The administrator turned off resolution for all registrations. |
 
 Radar fetches each uncached Secret once per request. Live reads share a
 ten-second budget. When time runs out, remaining kubeconfig lookups report
 `secret_unreadable`. A workload identity keeps its endpoint even if the CA
 lookup times out. Coverage describes the registration lists.
 
-Set `sveltos.destinations.enabled: false` in Helm or
-`RADAR_SVELTOS_DESTINATIONS_ENABLED=false` on the server to stop resolution.
-The `sveltosDestinations` flag still advertises the endpoint.
-With `--secret-access=none`, a workload identity endpoint remains visible
-because it comes from the registration itself.
+To stop these lookups, set `rbac.secretAccess: none` in Helm or
+`--secret-access=none` on the server. Radar's own identity then reads no Secrets
+for any feature. A workload identity endpoint remains visible because it comes
+from the registration itself.
 
 ### Dry runs
 

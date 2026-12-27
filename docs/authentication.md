@@ -233,7 +233,7 @@ Two things still hold on a shared listener without authentication:
 On a Sveltos management cluster, anyone who reaches this listener can read
 [registration destinations](integrations.md#which-cluster-a-registration-points-to).
 Radar uses its own Secret permissions to report API hosts, path hashes and CA
-fingerprints. Turn this off with `sveltos.destinations.enabled: false`.
+fingerprints. `rbac.secretAccess: none` stops these lookups.
 
 **Pod Debug** needs `create pods/exec` and `update pods/ephemeralcontainers`.
 The chart's default values don't give them to Radar's ServiceAccount; binding

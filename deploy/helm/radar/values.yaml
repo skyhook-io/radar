@@ -953,11 +953,6 @@ traffic:
   #           key: token
   prometheusHeadersFromEnv: {}
 
-# Resolve registration addresses and CA fingerprints with Radar's Secret access.
-sveltos:
-  destinations:
-    enabled: true
-
 # Argo CD integration (GitOps deep diff)
 # Provisions the Argo CD API connection declaratively so it survives pod
 # restarts and needs no interactive Settings paste — the right shape for

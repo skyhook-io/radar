@@ -189,13 +189,6 @@ func TestSveltosDestinations(t *testing.T) {
 		}
 
 	})
-	t.Run("switch", func(t *testing.T) {
-		t.Setenv("RADAR_SVELTOS_DESTINATIONS_ENABLED", "false")
-		rows, _ := run(t, local, httptest.NewRequest("GET", "/?namespaces=beta", nil))
-		if len(rows) != 3 || rows["other"].UnresolvedReason != sveltos.DestinationsDisabled || gets.Load() != 0 {
-			t.Fatal("switch or filter bypassed")
-		}
-	})
 	for _, tc := range []struct {
 		name            string
 		pending, served bool
@@ -322,7 +315,6 @@ func TestSveltosDestinationsSlowSecret(t *testing.T) {
 
 func setupSveltosDestinations(t *testing.T) ([]k8s.APIResource, *atomic.Int32, []string) {
 	t.Helper()
-	t.Setenv("RADAR_SVELTOS_DESTINATIONS_ENABLED", "true")
 	oldStatus := k8s.GetConnectionStatus()
 	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
 	t.Cleanup(func() { k8s.PublishTestConnectionStatus(oldStatus) })

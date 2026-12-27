@@ -5,7 +5,6 @@ import (
 	"context"
 	"maps"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -134,7 +133,6 @@ func (s *Server) listRegistrations(r *http.Request, cache *k8s.ResourceCache, ta
 func resolveRegistrations(ctx, live context.Context, conn *k8s.Connection, cache *k8s.ResourceCache, registrations []*unstructured.Unstructured) []sveltos.Destination {
 	rows := make([]sveltos.Destination, len(registrations))
 	sources := make([]sveltos.ConnectionSource, len(rows))
-	disabled := strings.EqualFold(os.Getenv("RADAR_SVELTOS_DESTINATIONS_ENABLED"), "false")
 
 	// Group by Secret so shared references see one version without retaining the whole fleet's credentials.
 	groups := make(map[types.NamespacedName][]int)
@@ -142,11 +140,6 @@ func resolveRegistrations(ctx, live context.Context, conn *k8s.Connection, cache
 		row := &rows[i]
 		ref := resourceid.NewRef(resourceid.GroupFromAPIVersion(u.GetAPIVersion()), u.GetKind(), u.GetNamespace(), u.GetName())
 		row.Registration = ref
-		if disabled {
-			row.UnresolvedReason = sveltos.DestinationsDisabled
-			continue
-		}
-
 		source := sveltos.RegistrationSource(u)
 		sources[i] = source
 		if source.KubeconfigSecret == "" {

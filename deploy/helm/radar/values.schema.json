@@ -697,19 +697,6 @@
         }
       ]
     },
-    "sveltos": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "destinations": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": { "type": "boolean", "default": true }
-          }
-        }
-      }
-    },
     "argocd": {
       "type": "object",
       "additionalProperties": false,

@@ -24,13 +24,12 @@ type Destination struct {
 type DestinationReason string
 
 const (
-	PullMode             DestinationReason = "pull_mode"
-	NoKubeconfig         DestinationReason = "no_kubeconfig"
-	AmbiguousKey         DestinationReason = "ambiguous_key"
-	NoServer             DestinationReason = "no_server"
-	InvalidServer        DestinationReason = "invalid_server"
-	SecretUnreadable     DestinationReason = "secret_unreadable"
-	DestinationsDisabled DestinationReason = "disabled"
+	PullMode         DestinationReason = "pull_mode"
+	NoKubeconfig     DestinationReason = "no_kubeconfig"
+	AmbiguousKey     DestinationReason = "ambiguous_key"
+	NoServer         DestinationReason = "no_server"
+	InvalidServer    DestinationReason = "invalid_server"
+	SecretUnreadable DestinationReason = "secret_unreadable"
 )
 
 type ConnectionSource struct {
