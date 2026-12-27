@@ -55,11 +55,7 @@ ownership, the marketing changelog skill, and mandatory worktree cleanup.
 3. Compare candidates against the existing cards and previous releases before
    deciding that nothing else makes the cut. Keep separate outcomes separate;
    do not split one improvement across cards just to count it twice.
-4. Compare the chart's permissions and defaults with the last release. When
-   owners would notice a difference, `radarhq.io/chart-changes` in
-   `deploy/helm/radar/Chart.yaml` needs a line: Radar Hub shows it before an
-   upgrade, because a one-click upgrade doesn't bring it.
-5. Show the proposed titles, included work, evidence, importance, and resulting
+4. Show the proposed titles, included work, evidence, importance, and resulting
    composition. Surface real editorial choices before changing the release
    story. For a narrow wording edit, keep the scope narrow.
 
