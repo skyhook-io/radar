@@ -196,6 +196,27 @@ func TestTopNodes_LimitedUserGetsLowerBounds(t *testing.T) {
 	}
 }
 
+// The share would be of hidden Pods too, so a partial ranking is by amount and
+// says so.
+func TestTopNodes_PartialRanksByAmountAndSaysSo(t *testing.T) {
+	t.Cleanup(k8s.ResetTestState)
+	if err := k8s.InitTestResourceCache(fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "mine"}}, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "hidden"}},
+		topNodesTestNode("large", "32", "64Gi"), topNodesTestNode("tiny", "2", "8Gi"),
+		topNodesTestPod("mine", "a", "large", "1", "4", "1Gi"), topNodesTestPod("mine", "b", "tiny", "1", "2", "1Gi"),
+	)); err != nil {
+		t.Fatal(err)
+	}
+	partial, _ := callTopNodes(t, asUser(t, "gail", []string{"mine"}), topResourcesInput{Sort: "cpu_limits"})
+	if names(partial) != "large,tiny" || !strings.Contains(partial.Summary, "ranked by visible CPU limits (the amount, not the share of the node)") {
+		t.Fatalf("%s: %q", names(partial), partial.Summary)
+	}
+	exact, _ := callTopNodes(t, context.Background(), topResourcesInput{Sort: "cpu_limits"})
+	if names(exact) != "tiny,large" || !strings.Contains(exact.Summary, "ranked by CPU limits as a share of allocatable") {
+		t.Fatalf("%s: %q", names(exact), exact.Summary)
+	}
+}
+
 func TestTopNodes_NoPodAccessLeavesFiguresOut(t *testing.T) {
 	initTopNodesFixture(t)
 	a, text := callTopNodes(t, asUser(t, "dave", []string{}), topResourcesInput{})
@@ -207,11 +228,28 @@ func TestTopNodes_NoPodAccessLeavesFiguresOut(t *testing.T) {
 			t.Fatalf("unknown sums leaked a figure: %+v", item)
 		}
 	}
-	if !strings.Contains(a.Summary, "left out") || strings.Contains(a.Summary, "still count") {
+	if !strings.Contains(a.Summary, "left out: you can't list Pods in any namespace.") || strings.Contains(a.Summary, "still count") {
 		t.Fatalf("summary %q", a.Summary)
 	}
 	if a, _ := callTopNodes(t, asUser(t, "dave", []string{}), topResourcesInput{Sort: "cpu_limits"}); !strings.Contains(a.Summary, "in name order") || strings.Contains(a.Summary, ", ranked by") {
 		t.Fatalf("summary claims a ranking it has no figures for: %q", a.Summary)
+	}
+}
+
+// A Pod waiting for a node is on none, so the summary must not say the
+// namespace has no Pods.
+func TestTopNodes_SummaryCountsOnlyPodsOnNodes(t *testing.T) {
+	t.Cleanup(k8s.ResetTestState)
+	if err := k8s.InitTestResourceCache(fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
+		topNodesTestNode("n", "4", "8Gi"),
+		topNodesTestPod("shop", "waiting", "", "8", "8", "1Gi"),
+	)); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := callTopNodes(t, asUser(t, "erin", []string{"shop"}), topResourcesInput{})
+	if !strings.Contains(a.Summary, `no pods active on nodes in namespace "shop"`) {
+		t.Fatalf("summary %q", a.Summary)
 	}
 }
 

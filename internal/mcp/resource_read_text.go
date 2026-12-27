@@ -68,33 +68,39 @@ func listSummary(ctx context.Context, resource string, rows int, rowKind string,
 }
 
 func listSummaryWithSelector(ctx context.Context, resource string, rows int, rowKind string, cov resourceapi.Coverage, labelSelector string) string {
-	count := countPhrase(rows, resource, rowKind)
 	selectorClause := ""
 	if labelSelector != "" {
 		selectorClause = fmt.Sprintf(" matching label selector %q", labelSelector)
 	}
+	return listSummaryWithClause(ctx, resource, rows, rowKind, cov, selectorClause)
+}
+
+// listSummaryWithClause is listSummary for a count of only some of the
+// resource's objects; clause says which, as in " matching label selector …".
+func listSummaryWithClause(ctx context.Context, resource string, rows int, rowKind string, cov resourceapi.Coverage, clause string) string {
+	count := countPhrase(rows, resource, rowKind)
 	narrowed := len(cov.NarrowedBy) > 0 && cov.Scope.Namespaces != nil
 	if cov.Status != resourceapi.CoveragePartial {
 		switch {
 		case narrowed:
-			return fmt.Sprintf("Complete within %s: %s%s in %s. Other namespaces are unknown.%s", narrowingScopeName(cov.NarrowedBy), count, selectorClause, namespacePhrase(cov.Scope.Namespaces), narrowingRemedy(cov.NarrowedBy))
+			return fmt.Sprintf("Complete within %s: %s%s in %s. Other namespaces are unknown.%s", narrowingScopeName(cov.NarrowedBy), count, clause, namespacePhrase(cov.Scope.Namespaces), narrowingRemedy(cov.NarrowedBy))
 		case cov.Scope.Type == resourceapi.ScopeCluster:
-			return fmt.Sprintf("Complete: %s%s in the cluster.", count, selectorClause)
+			return fmt.Sprintf("Complete: %s%s in the cluster.", count, clause)
 		case cov.Scope.Namespaces != nil:
-			return fmt.Sprintf("Complete: %s%s in %s.", count, selectorClause, namespacePhrase(cov.Scope.Namespaces))
+			return fmt.Sprintf("Complete: %s%s in %s.", count, clause, namespacePhrase(cov.Scope.Namespaces))
 		case rows == 0:
-			return fmt.Sprintf("Complete: no %s%s in any namespace.", resource, selectorClause)
+			return fmt.Sprintf("Complete: no %s%s in any namespace.", resource, clause)
 		default:
-			return fmt.Sprintf("Complete: %s%s across every namespace.", count, selectorClause)
+			return fmt.Sprintf("Complete: %s%s across every namespace.", count, clause)
 		}
 	}
 	where := "the part of the scope Radar could read"
 	if cov.Read != nil && cov.Read.Namespaces != nil {
 		where = namespacePhrase(cov.Read.Namespaces)
 	}
-	s := []string{fmt.Sprintf("Partial: %s%s from %s.", count, selectorClause, where)}
+	s := []string{fmt.Sprintf("Partial: %s%s from %s.", count, clause, where)}
 	if rows == 0 {
-		s[0] = fmt.Sprintf("Partial: no %s%s in %s.", resource, selectorClause, where)
+		s[0] = fmt.Sprintf("Partial: no %s%s in %s.", resource, clause, where)
 	}
 	for _, gap := range cov.Gaps {
 		s = append(s, gapSentence(ctx, resource, gap))

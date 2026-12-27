@@ -28,7 +28,7 @@ export function RankingRow({
           {row.name}
         </span>
       </span>
-      <span className="shrink-0 tabular-nums text-theme-text-primary">
+      <span className="shrink-0 text-right tabular-nums text-theme-text-primary">
         {row.cpuShare ? `${row.cpuShare} ` : null}
         <span className={row.cpuShare && "text-theme-text-tertiary"}>
           {row.cpu}
@@ -36,8 +36,9 @@ export function RankingRow({
         {row.cpuLimit ? (
           <span className="text-theme-text-tertiary">/{row.cpuLimit}</span>
         ) : null}
+        <UnlimitedNote text={row.cpuUnlimited} />
       </span>
-      <span className="shrink-0 tabular-nums text-theme-text-primary">
+      <span className="shrink-0 text-right tabular-nums text-theme-text-primary">
         {row.memoryShare ? `${row.memoryShare} ` : null}
         <span className={row.memoryShare && "text-theme-text-tertiary"}>
           {row.memory}
@@ -45,6 +46,7 @@ export function RankingRow({
         {row.memoryLimit ? (
           <span className="text-theme-text-tertiary">/{row.memoryLimit}</span>
         ) : null}
+        <UnlimitedNote text={row.memoryUnlimited} />
       </span>
       {row.restarts ? (
         <Badge severity="warning" size="sm">
@@ -57,6 +59,15 @@ export function RankingRow({
         </Badge>
       ) : null}
     </div>
+  );
+}
+
+function UnlimitedNote({ text }: { text?: string }) {
+  if (!text) return null;
+  return (
+    <span className="block text-[10px] leading-tight text-theme-text-tertiary">
+      {text}
+    </span>
   );
 }
 

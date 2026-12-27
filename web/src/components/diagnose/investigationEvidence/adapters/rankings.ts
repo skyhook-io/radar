@@ -55,6 +55,8 @@ export function adaptTopResources(
   }
   const atLeast =
     value.certainty === "lower_bound" && nodeFigure?.sum ? "≥" : "";
+  const unlimited = (n: unknown) =>
+    typeof n === "number" && n > 0 ? `${atLeast}${n} no limit` : undefined;
   const shown = (n: unknown, unit: "m" | "Mi") =>
     typeof n === "number" ? `${atLeast}${n}${unit}` : "–";
   const raw = Array.isArray(value.items)
@@ -106,6 +108,12 @@ export function adaptTopResources(
         ...(nodeFigure && nonEmptyString(item[nodeFigure.memoryShare])
           ? { memoryShare: item[nodeFigure.memoryShare] as string }
           : {}),
+        ...(nodeFigure?.limits
+          ? {
+              cpuUnlimited: unlimited(item.cpuUnlimitedPods),
+              memoryUnlimited: unlimited(item.memoryUnlimitedPods),
+            }
+          : {}),
         ...(typeof item.cpuLimitMilli === "number" && item.cpuLimitMilli > 0
           ? { cpuLimit: quantity(item.cpuLimitMilli, "m") }
           : {}),
@@ -137,9 +145,11 @@ export function adaptTopResources(
   // row that is not there. "Not in these results" is all that is known: a
   // capped ranking omits low consumers, and the tool's skipped count does
   // not say which pods it skipped.
-  const rankedNamespace = nonEmptyString(args?.namespace)
-    ? args.namespace
-    : undefined;
+  // The tool ignores a namespace for nodes: their figures are whole-node ones.
+  const rankedNamespace =
+    value.kind !== "nodes" && nonEmptyString(args?.namespace)
+      ? args.namespace
+      : undefined;
   const targetPodsAbsent =
     value.kind === "pods" &&
     targetRows === 0 &&
@@ -151,9 +161,11 @@ export function adaptTopResources(
       ? value.skippedNoMetrics
       : 0;
   // Nodes without a metrics sample stay in a node ranking (older Radars
-  // skipped them instead).
+  // skipped them instead). Requests and limits don't need one.
   const noMetrics =
-    typeof value.noMetrics === "number" && value.noMetrics > 0
+    !nodeFigure?.sum &&
+    typeof value.noMetrics === "number" &&
+    value.noMetrics > 0
       ? value.noMetrics
       : 0;
   builder.observe(`ranking:${value.kind}:${sort}:${scope}`, "ranking", source, {
@@ -162,7 +174,9 @@ export function adaptTopResources(
     tone: "neutral",
     title: `Top ${value.kind} by ${sort.replace(/_/g, " ")}`,
     summary: [
-      `${rows.length} ranked`,
+      typeof value.totalNodes === "number" && value.totalNodes > rows.length
+        ? `${rows.length} of ${value.totalNodes} ranked`
+        : `${rows.length} ranked`,
       targetRows > 0
         ? `${targetRows === 1 ? "this workload's row" : `${targetRows} of its pods`} marked`
         : undefined,
@@ -192,6 +206,7 @@ function nodeSortFields(sort: unknown): {
   memory: string;
   memoryShare: string;
   sum: boolean;
+  limits?: boolean;
 } {
   if (typeof sort === "string" && sort.endsWith("_requested")) {
     return {
@@ -209,6 +224,7 @@ function nodeSortFields(sort: unknown): {
       memory: "memoryLimitsMi",
       memoryShare: "memoryLimitsPercent",
       sum: true,
+      limits: true,
     };
   }
   return {

@@ -243,7 +243,7 @@ export function NodeLimitsCell({ label, reading, format }: { label: string; read
   const title = joinNotes(`${format(limits.value)} in Pod limits${percent ? ` against ${format(allocatable)} allocatable` : ''}.`, unlimited, LIMITS_NOTE, limits.note)
   return (
     <WithTooltip tip={title}>
-      <span tabIndex={0} role="note" aria-label={`${label} limits: ${percent ? `${percent}, ` : ''}${title}`} onFocus={openTooltipOnKeyboardFocusOnly} className="inline-flex min-w-0 flex-col leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500">
+      <span tabIndex={0} role="note" aria-label={`${label} limits: ${percent ? `${percent}, ` : ''}${title}`} onFocus={openTooltipOnKeyboardFocusOnly} className="inline-flex min-w-0 max-w-full flex-col leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-skyhook-500">
         <span className="inline-flex items-baseline gap-1.5 font-mono tabular-nums">
           {percent && <span className="text-sm text-theme-text-secondary">{percent}</span>}
           <span className="text-[10px] text-theme-text-tertiary">{format(limits.value)}</span>

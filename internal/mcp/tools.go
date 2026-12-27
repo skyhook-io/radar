@@ -102,11 +102,11 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "top_resources",
 		Description: "Use when investigating high CPU, memory pressure, OOMKills, " +
 			"slow services, noisy pods, or uneven node load. Returns live metrics " +
-			"ranked like `kubectl top pods|nodes | sort`, joined with Kubernetes " +
+			"ranked like `kubectl top pods | sort`, joined with Kubernetes " +
 			"context: pod status, readiness, restarts, owner workload, requests, and " +
 			"limits. kind=pods ranks individual Pods, kind=workloads aggregates Pods " +
-			"to Deployments/StatefulSets/DaemonSets/Jobs, and kind=nodes ranks Nodes like the Nodes list, with Pod requests and " +
-			"summed limits (not a cap) per node; certainty lower_bound means at least. " +
+			"to Deployments/StatefulSets/DaemonSets/Jobs, and kind=nodes ranks by share of allocatable, with Pod requests and " +
+			"summed limits (not a cap); certainty lower_bound: at least, these rank by amount. " +
 			"This is live usage, not recommendations — for whether requests/limits should " +
 			"change, use get_rightsizing. " +
 			"Use before reading logs when the symptom mentions CPU, memory, GC, OOM, " +

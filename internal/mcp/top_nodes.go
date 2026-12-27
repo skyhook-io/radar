@@ -270,8 +270,14 @@ func topNodesSummary(ctx context.Context, a topNodesAnswer, summedPods, limit in
 		ranked = sumsKnown
 	}
 	order := "ranked by " + sortPhrase(a.Sort)
-	if !ranked {
+	switch {
+	case !ranked:
 		order = "in name order: there are no figures to rank by " + sortPhrase(a.Sort)
+	case a.Sort == nodeSortCPU || a.Sort == nodeSortMemory:
+	case a.Certainty == capacityapi.CertaintyLowerBound:
+		order = "ranked by visible " + sortPhrase(a.Sort) + " (the amount, not the share of the node)"
+	default:
+		order += " as a share of allocatable"
 	}
 	s := []string{fmt.Sprintf("%d of %d nodes, %s.", len(a.Items), a.TotalNodes, order)}
 	if a.NoMetrics > 0 {
@@ -285,7 +291,8 @@ func topNodesSummary(ctx context.Context, a topNodesAnswer, summedPods, limit in
 	case capacityapi.CertaintyExact:
 		s = append(s, "podCount, requests and limits are exact: every Pod on these nodes was read.")
 	case capacityapi.CertaintyLowerBound:
-		s = append(s, "podCount, requests, limits and the unlimited counts are lower bounds (at least): "+listSummary(ctx, "pods", summedPods, "Pod", a.PodCoverage))
+		// Pods waiting for a node, and finished ones, are in no node's count.
+		s = append(s, "podCount, requests, limits and the unlimited counts are lower bounds (at least): "+listSummaryWithClause(ctx, "pods", summedPods, "Pod", a.PodCoverage, " active on nodes"))
 	default:
 		s = append(s, "podCount, requests and limits are left out: "+unknownPodsSentence(ctx, a.PodCoverage))
 	}
@@ -302,7 +309,14 @@ func topNodesSummary(ctx context.Context, a topNodesAnswer, summedPods, limit in
 func unknownPodsSentence(ctx context.Context, cov resourceapi.Coverage) string {
 	s := make([]string, 0, len(cov.Gaps))
 	for _, gap := range cov.Gaps {
-		s = append(s, gapSentence(ctx, "pods", gap))
+		switch gap.Code {
+		case readreason.ListTooLarge:
+			s = append(s, fmt.Sprintf("there are more than %d Pods to add up.", k8s.MaxSummedNodePods))
+		case readreason.UserNoNamespaceAccess:
+			s = append(s, "you can't list Pods in any namespace. "+withCloudRole(ctx, "A cluster admin can grant access")+".")
+		default:
+			s = append(s, gapSentence(ctx, "pods", gap))
+		}
 	}
 	if len(s) == 0 {
 		return "Radar couldn't read the Pods on these nodes."
