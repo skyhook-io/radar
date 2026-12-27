@@ -207,8 +207,28 @@ func TestTopNodes_NoPodAccessLeavesFiguresOut(t *testing.T) {
 			t.Fatalf("unknown sums leaked a figure: %+v", item)
 		}
 	}
-	if !strings.Contains(a.Summary, "left out") {
+	if !strings.Contains(a.Summary, "left out") || strings.Contains(a.Summary, "still count") {
 		t.Fatalf("summary %q", a.Summary)
+	}
+	if a, _ := callTopNodes(t, asUser(t, "dave", []string{}), topResourcesInput{Sort: "cpu_limits"}); !strings.Contains(a.Summary, "in name order") || strings.Contains(a.Summary, ", ranked by") {
+		t.Fatalf("summary claims a ranking it has no figures for: %q", a.Summary)
+	}
+}
+
+// Status is the Nodes list's word, so a node on its way out never reads Ready.
+func TestTopNodes_StatusSaysRemovalAndCordon(t *testing.T) {
+	t.Cleanup(k8s.ResetTestState)
+	leaving, cordoned := topNodesTestNode("leaving", "4", "8Gi"), topNodesTestNode("cordoned", "4", "8Gi")
+	leaving.Spec.Taints = []corev1.Taint{{Key: "karpenter.sh/disrupted", Effect: corev1.TaintEffectNoSchedule}}
+	cordoned.Spec.Unschedulable = true
+	if err := k8s.InitTestResourceCache(fake.NewClientset(leaving, cordoned, topNodesTestNode("fine", "4", "8Gi"))); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := callTopNodes(t, context.Background(), topResourcesInput{})
+	for name, want := range map[string]string{"leaving": "Removing (Karpenter)", "cordoned": "Cordoned", "fine": "Ready"} {
+		if got := rowNamed(t, a, name).Status; got != want {
+			t.Errorf("%s status = %q, want %q", name, got, want)
+		}
 	}
 }
 

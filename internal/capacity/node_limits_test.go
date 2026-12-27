@@ -62,8 +62,12 @@ func TestAccountScheduledByNode_Limits(t *testing.T) {
 			cpu: "300m", mem: "2Gi", cpuUnlimited: 1},
 		{name: "overhead added to non-zero limits only", pod: onNode("h", corev1.PodSpec{Overhead: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("32Mi")}, Containers: []corev1.Container{limited("a", cpuMem("100m", ""))}}),
 			cpu: "150m", mem: "0", memUnlimit: 1},
-		{name: "explicit zero is a limit", pod: onNode("i", corev1.PodSpec{Containers: []corev1.Container{limited("a", cpuMem("0", "64Mi"))}}),
-			cpu: "0", mem: "64Mi"},
+		{name: "a limit of zero is no limit", pod: onNode("i", corev1.PodSpec{Containers: []corev1.Container{limited("a", cpuMem("500m", "64Mi")), limited("b", cpuMem("0", "64Mi"))}}),
+			cpu: "500m", mem: "128Mi", cpuUnlimited: 1},
+		{name: "a zero on an init container is no limit", pod: onNode("j", corev1.PodSpec{InitContainers: []corev1.Container{limited("init", cpuMem("0", "64Mi"))}, Containers: []corev1.Container{limited("a", cpuMem("100m", "64Mi"))}}),
+			cpu: "100m", mem: "64Mi", cpuUnlimited: 1},
+		{name: "a zero pod-level limit doesn't bound its containers", pod: onNode("k", corev1.PodSpec{Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")}}, Containers: []corev1.Container{limited("a", cpuMem("", "64Mi"))}}),
+			cpu: "0", mem: "64Mi", cpuUnlimited: 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

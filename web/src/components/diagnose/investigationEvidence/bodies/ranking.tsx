@@ -29,13 +29,19 @@ export function RankingRow({
         </span>
       </span>
       <span className="shrink-0 tabular-nums text-theme-text-primary">
-        {row.cpu}
+        {row.cpuShare ? `${row.cpuShare} ` : null}
+        <span className={row.cpuShare && "text-theme-text-tertiary"}>
+          {row.cpu}
+        </span>
         {row.cpuLimit ? (
           <span className="text-theme-text-tertiary">/{row.cpuLimit}</span>
         ) : null}
       </span>
       <span className="shrink-0 tabular-nums text-theme-text-primary">
-        {row.memory}
+        {row.memoryShare ? `${row.memoryShare} ` : null}
+        <span className={row.memoryShare && "text-theme-text-tertiary"}>
+          {row.memory}
+        </span>
         {row.memoryLimit ? (
           <span className="text-theme-text-tertiary">/{row.memoryLimit}</span>
         ) : null}
@@ -58,7 +64,12 @@ export function RankingBody({ data }: { data: EvidenceDataOf<"ranking"> }) {
   return (
     <div className="space-y-1.5">
       <div className="flex gap-2 px-2.5 text-[11px] text-theme-text-tertiary">
-        <span className="min-w-0 flex-1">ranked by {data.sort}</span>
+        <span className="min-w-0 flex-1">
+          ranked by {data.sort.replace(/_/g, " ")}
+          {data.rows.some((row) => row.cpuShare || row.memoryShare)
+            ? ", as a share of the node"
+            : ""}
+        </span>
         <span className="shrink-0">cpu</span>
         <span className="shrink-0">memory</span>
       </div>

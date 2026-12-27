@@ -28,7 +28,21 @@ export function adaptTopResources(
     invalidPayload(builder, source);
     return;
   }
-  if (value.metricsAvailable === false) {
+  // A node ranking can be sorted by requests or summed limits; its rows then
+  // show that figure with its share of the node, which is what they are ranked
+  // by. "≥" marks a lower bound, and "–" a node without a usage sample.
+  const nodeFigure =
+    value.kind === "nodes" ? nodeSortFields(value.sort) : undefined;
+  if (nodeFigure?.sum && value.certainty === "unknown") {
+    builder.limit(
+      source,
+      "Pods on nodes",
+      "Requests and limits per node were not available for this ranking.",
+      "unknown",
+    );
+    return;
+  }
+  if (value.metricsAvailable === false && !nodeFigure?.sum) {
     builder.limit(
       source,
       "Live metrics",
@@ -39,11 +53,6 @@ export function adaptTopResources(
     );
     return;
   }
-  // A node ranking can be sorted by requests or summed limits; its rows then
-  // show that figure, so the order matches what the card shows. "≥" marks a
-  // lower bound, and "–" a node without a usage sample.
-  const nodeFigure =
-    value.kind === "nodes" ? nodeSortFields(value.sort) : undefined;
   const atLeast =
     value.certainty === "lower_bound" && nodeFigure?.sum ? "≥" : "";
   const shown = (n: unknown, unit: "m" | "Mi") =>
@@ -91,6 +100,12 @@ export function adaptTopResources(
         memory: nodeFigure
           ? shown(item[nodeFigure.memory], "Mi")
           : quantity(item.memoryMi, "Mi"),
+        ...(nodeFigure && nonEmptyString(item[nodeFigure.cpuShare])
+          ? { cpuShare: item[nodeFigure.cpuShare] as string }
+          : {}),
+        ...(nodeFigure && nonEmptyString(item[nodeFigure.memoryShare])
+          ? { memoryShare: item[nodeFigure.memoryShare] as string }
+          : {}),
         ...(typeof item.cpuLimitMilli === "number" && item.cpuLimitMilli > 0
           ? { cpuLimit: quantity(item.cpuLimitMilli, "m") }
           : {}),
@@ -145,7 +160,7 @@ export function adaptTopResources(
     tier: evidenceTierForRelevance("context", relevance),
     relevance,
     tone: "neutral",
-    title: `Top ${value.kind} by ${sort}`,
+    title: `Top ${value.kind} by ${sort.replace(/_/g, " ")}`,
     summary: [
       `${rows.length} ranked`,
       targetRows > 0
@@ -173,14 +188,34 @@ export function adaptTopResources(
 // memory, the Pods' requests or summed limits for the other sorts.
 function nodeSortFields(sort: unknown): {
   cpu: string;
+  cpuShare: string;
   memory: string;
+  memoryShare: string;
   sum: boolean;
 } {
   if (typeof sort === "string" && sort.endsWith("_requested")) {
-    return { cpu: "cpuRequestMilli", memory: "memoryRequestMi", sum: true };
+    return {
+      cpu: "cpuRequestMilli",
+      cpuShare: "cpuRequestPercent",
+      memory: "memoryRequestMi",
+      memoryShare: "memoryRequestPercent",
+      sum: true,
+    };
   }
   if (typeof sort === "string" && sort.endsWith("_limits")) {
-    return { cpu: "cpuLimitsMilli", memory: "memoryLimitsMi", sum: true };
+    return {
+      cpu: "cpuLimitsMilli",
+      cpuShare: "cpuLimitsPercent",
+      memory: "memoryLimitsMi",
+      memoryShare: "memoryLimitsPercent",
+      sum: true,
+    };
   }
-  return { cpu: "cpuMilli", memory: "memoryMi", sum: false };
+  return {
+    cpu: "cpuMilli",
+    cpuShare: "cpuPercent",
+    memory: "memoryMi",
+    memoryShare: "memoryPercent",
+    sum: false,
+  };
 }

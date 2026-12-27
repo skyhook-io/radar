@@ -324,6 +324,9 @@ export interface InvestigationRankingRow {
   name: string;
   cpu: string;
   memory: string;
+  /** A node figure's share of allocatable, which node rankings are ordered by. */
+  cpuShare?: string;
+  memoryShare?: string;
   cpuLimit?: string;
   memoryLimit?: string;
   restarts?: number;

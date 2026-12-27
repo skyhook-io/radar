@@ -153,7 +153,7 @@ export function nodeLimitsLabel({ limits, allocatable }: NodeReading, format: (n
   return nodeRequestedLabel({ requested: limits, allocatable }, format)
 }
 
-const unlimitedNote = (count: number) => `${count} no limit`
+const unlimitedNote = (limits: Requested, count: number) => `${limits.certainty === 'lower_bound' ? '≥' : ''}${count} no limit`
 
 function unlimitedText(limits: Requested, count: number | undefined): string | undefined {
   if (!count) return undefined
@@ -223,7 +223,7 @@ export function NodeLimitsCell({ label, reading, format }: { label: string; read
     ? (
       <span className="inline-flex min-w-0 max-w-full flex-col leading-tight">
         {figure}
-        <span className="truncate text-[10px] text-theme-text-tertiary">{unlimitedNote(unlimitedPods)}</span>
+        <span className="truncate text-[10px] text-theme-text-tertiary">{unlimitedNote(limits, unlimitedPods)}</span>
       </span>
     )
     : figure
@@ -248,7 +248,7 @@ export function NodeLimitsCell({ label, reading, format }: { label: string; read
           {percent && <span className="text-sm text-theme-text-secondary">{percent}</span>}
           <span className="text-[10px] text-theme-text-tertiary">{format(limits.value)}</span>
         </span>
-        {unlimitedPods ? <span className="truncate text-[10px] text-theme-text-tertiary">{unlimitedNote(unlimitedPods)}</span> : null}
+        {unlimitedPods ? <span className="truncate text-[10px] text-theme-text-tertiary">{unlimitedNote(limits, unlimitedPods)}</span> : null}
       </span>
     </WithTooltip>
   )

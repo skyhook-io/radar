@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -14,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
@@ -51,7 +53,8 @@ type topNodesAnswer struct {
 
 // topNodeItem is one Node in millicores and MiB. Usage is absent without a
 // metrics sample; podCount, requests, limits and the unlimited counts are
-// absent when certainty is unknown. Percentages are of allocatable, shown as
+// absent when certainty is unknown. Status is the Nodes list's word, removal
+// and cordon included. Percentages are of allocatable, shown as
 // the Nodes list shows them, and only where it shows one (exact figures).
 // Limits are summed Pod limits, not a cap: they often exceed 100%.
 type topNodeItem struct {
@@ -169,7 +172,7 @@ func handleTopNodes(ctx context.Context, input topResourcesInput) (any, error) {
 func topNodeRow(node *corev1.Node, usage map[string]k8s.TopNodeMetrics, sums map[string]*capacity.NodeScheduled, certainty capacityapi.Certainty, sortBy string) (topNodeItem, bool) {
 	cpuAlloc := node.Status.Allocatable.Cpu().MilliValue()
 	memAlloc := node.Status.Allocatable.Memory().Value()
-	item := topNodeItem{Kind: "Node", Name: node.Name, Status: nodeReadiness(node), CPUAllocatableMilli: cpuAlloc, MemoryAllocatableMi: memAlloc / mib}
+	item := topNodeItem{Kind: "Node", Name: node.Name, Status: health.NodeLifecycle(node, time.Now()).Label, CPUAllocatableMilli: cpuAlloc, MemoryAllocatableMi: memAlloc / mib}
 	m, hasUsage := usage[node.Name]
 	item.sortValue = -1
 	if hasUsage {
@@ -227,21 +230,6 @@ func topNodeRow(node *corev1.Node, usage map[string]k8s.TopNodeMetrics, sums map
 
 const mib = 1024 * 1024
 
-// nodeReadiness is the Status column's word: Ready, NotReady or Unknown.
-func nodeReadiness(node *corev1.Node) string {
-	for _, cond := range node.Status.Conditions {
-		if cond.Type == corev1.NodeReady {
-			switch cond.Status {
-			case corev1.ConditionTrue:
-				return "Ready"
-			case corev1.ConditionFalse:
-				return "NotReady"
-			}
-		}
-	}
-	return "Unknown"
-}
-
 // sharePercent is formatExactRequestPercent in packages/k8s-ui: never 0% for
 // a positive amount, never 100% for one under or over allocatable.
 func sharePercent(value, allocatable float64) string {
@@ -276,9 +264,22 @@ func ratio(value, allocatable float64) float64 {
 // topNodesSummary says what the rows are, what their Pod figures cover, and
 // what the agent can do for the rest.
 func topNodesSummary(ctx context.Context, a topNodesAnswer, summedPods, limit int) (summary, next string) {
-	s := []string{fmt.Sprintf("%d of %d nodes, ranked by %s.", len(a.Items), a.TotalNodes, sortPhrase(a.Sort))}
+	sumsKnown := a.Certainty != capacityapi.CertaintyUnknown
+	ranked := a.MetricsAvailable
+	if a.Sort != nodeSortCPU && a.Sort != nodeSortMemory {
+		ranked = sumsKnown
+	}
+	order := "ranked by " + sortPhrase(a.Sort)
+	if !ranked {
+		order = "in name order: there are no figures to rank by " + sortPhrase(a.Sort)
+	}
+	s := []string{fmt.Sprintf("%d of %d nodes, %s.", len(a.Items), a.TotalNodes, order)}
 	if a.NoMetrics > 0 {
-		s = append(s, fmt.Sprintf("%d %s no metrics-server reading, so usage is left out there; their requests and limits still count.", a.NoMetrics, plural(a.NoMetrics, "node has", "nodes have")))
+		left := "usage is left out there"
+		if sumsKnown {
+			left += "; their requests and limits still count"
+		}
+		s = append(s, fmt.Sprintf("%d %s no metrics-server reading, so %s.", a.NoMetrics, plural(a.NoMetrics, "node has", "nodes have"), left))
 	}
 	switch a.Certainty {
 	case capacityapi.CertaintyExact:

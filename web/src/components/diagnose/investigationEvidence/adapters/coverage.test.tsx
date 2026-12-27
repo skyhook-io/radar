@@ -209,6 +209,46 @@ describe("ranking card (top_resources)", () => {
     ]);
   });
 
+  it("shows the share node rankings are ordered by, so a smaller node ahead of a bigger one reads right", () => {
+    const projection = project([
+      tool("top-nodes", "top_resources", {
+        kind: "nodes",
+        sort: "memory",
+        metricsAvailable: true,
+        certainty: "exact",
+        items: [
+          { kind: "Node", name: "small", cpuMilli: 200, cpuPercent: "10%", memoryMi: 2961, memoryPercent: "90%" },
+          { kind: "Node", name: "large", cpuMilli: 900, cpuPercent: "23%", memoryMi: 5552, memoryPercent: "79%" },
+        ],
+      }),
+    ]);
+    const [{ latest }] = groupsOf(projection.groups, "ranking");
+    if (latest.data.type !== "ranking") throw new Error("expected a ranking");
+    const html = renderToStaticMarkup(<RankingBody data={latest.data} />);
+    expect(html).toContain("as a share of the node");
+    expect(html.indexOf("90%")).toBeGreaterThan(-1);
+    expect(html.indexOf("90%")).toBeLessThan(html.indexOf("79%"));
+  });
+
+  it("ranks nodes by requests without live metrics, and gives no card when Pod figures are unknown", () => {
+    const answer = (extra: object) => ({
+      kind: "nodes",
+      sort: "memory_limits",
+      items: [{ kind: "Node", name: "a", cpuLimitsMilli: 100, memoryLimitsMi: 640, memoryLimitsPercent: "8%" }],
+      ...extra,
+    });
+    const known = project([tool("top", "top_resources", answer({ metricsAvailable: false, certainty: "exact" }))]);
+    const [{ latest }] = groupsOf(known.groups, "ranking");
+    expect(latest.title).toBe("Top nodes by memory limits");
+    expect(known.limitations).toEqual([]);
+
+    const unknown = project([
+      tool("top", "top_resources", answer({ metricsAvailable: true, certainty: "unknown", items: [{ kind: "Node", name: "a" }] })),
+    ]);
+    expect(groupsOf(unknown.groups, "ranking")).toHaveLength(0);
+    expect(unknown.limitations).toContainEqual(expect.objectContaining({ source: "Pods on nodes" }));
+  });
+
   it("records a limit, not a card, when live metrics were unavailable", () => {
     const projection = project([
       tool("top", "top_resources", {

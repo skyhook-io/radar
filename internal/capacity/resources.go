@@ -177,20 +177,23 @@ func addPodLimits(node *NodeScheduled, pod *corev1.Pod) {
 }
 
 // podUnlimited reports whether pod declares no bound on name: no Pod-level
-// limit, and some container, init containers included, without one.
+// limit, and some container, init containers included, without one. A limit of
+// zero bounds nothing: the kubelet treats it as unset.
 func podUnlimited(pod *corev1.Pod, name corev1.ResourceName) bool {
-	if pod.Spec.Resources != nil {
-		if _, ok := pod.Spec.Resources.Limits[name]; ok {
-			return false
-		}
+	bounds := func(limits corev1.ResourceList) bool {
+		limit := limits[name]
+		return !limit.IsZero()
+	}
+	if pod.Spec.Resources != nil && bounds(pod.Spec.Resources.Limits) {
+		return false
 	}
 	for i := range pod.Spec.Containers {
-		if _, ok := pod.Spec.Containers[i].Resources.Limits[name]; !ok {
+		if !bounds(pod.Spec.Containers[i].Resources.Limits) {
 			return true
 		}
 	}
 	for i := range pod.Spec.InitContainers {
-		if _, ok := pod.Spec.InitContainers[i].Resources.Limits[name]; !ok {
+		if !bounds(pod.Spec.InitContainers[i].Resources.Limits) {
 			return true
 		}
 	}
