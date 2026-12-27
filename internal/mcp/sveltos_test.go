@@ -76,7 +76,17 @@ func TestSveltosResourceTools(t *testing.T) {
 		resources[i].Verbs = []string{"get", "list", "watch"}
 		resources[i].IsCRD = true
 	}
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, page, summary, cluster, empty, profile, previous, former, other)
+	page.Object["spec"] = map[string]any{"clusterSelector": map[string]any{"matchLabels": map[string]any{"env": "prod"}}, "setRefs": []any{"one"}}
+	empty.SetLabels(map[string]string{"env": "prod"})
+	fixtures := []runtime.Object{page, summary, cluster, empty, profile, previous, former, other}
+	for i := range 11 {
+		candidate := cluster.DeepCopy()
+		candidate.SetNamespace("gamma")
+		candidate.SetName(fmt.Sprintf("candidate-%02d", i))
+		candidate.Object["status"] = map[string]any{"ready": false}
+		fixtures = append(fixtures, candidate)
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, fixtures...)
 	if err := k8s.InitTestDynamicResourceCache(dyn, resources); err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +128,15 @@ func TestSveltosResourceTools(t *testing.T) {
 	if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(ctx, summaries, "", 3*time.Second); err != nil {
 		t.Fatal(err)
 	}
+	for _, resource := range []string{"sveltosclusters", "profiles"} {
+		group := sveltos.ClusterGroup
+		if resource == "profiles" {
+			group = sveltos.ConfigGroup
+		}
+		if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(ctx, schema.GroupVersionResource{Group: group, Version: "v1beta1", Resource: resource}, "", 3*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const resultRef = `"clusterSummary":{"group":"config.projectsveltos.io","kind":"ClusterSummary","namespace":"beta","name":"result"}`
 	limited := withRestrictedUser(t, "limited", []string{"alpha"})
 	grantClusterRead(t, "limited", sveltos.ConfigGroup+"/clusterprofiles")
@@ -127,7 +146,7 @@ func TestSveltosResourceTools(t *testing.T) {
 	if got := list(limited, query); !strings.Contains(got, `"clusterResults":{"No access":1,"Pending":25}`) {
 		t.Fatal(got)
 	}
-	if got := get(ctx, input); !strings.Contains(got, resultRef) || !strings.Contains(got, `"rowsOmitted":2`) || strings.Count(got, `"target":`) != 25 || !strings.Contains(got, `"counts":{"Failed":1,"Pending":25}`) {
+	if got := get(ctx, input); !strings.Contains(got, resultRef) || !strings.Contains(got, `"rowsOmitted":2`) || !strings.Contains(got, `"counts":{"Failed":1,"Pending":25}`) {
 		t.Fatal(got)
 	}
 	if got := list(ctx, query); !strings.Contains(got, `"clusterResults":{"Failed":1,"Pending":25}`) {
@@ -143,9 +162,14 @@ func TestSveltosResourceTools(t *testing.T) {
 		allowed bool
 	}{{ctx, true}, {denied, false}} {
 		got := get(tc.ctx, reverse)
-		if !strings.Contains(got, resultRef) || strings.Contains(got, "couldn’t check") == tc.allowed || strings.Contains(got, "rowsOmitted") {
+		if !strings.Contains(got, resultRef) || strings.Contains(got, "couldn’t check all profiles") == tc.allowed || strings.Contains(got, "rowsOmitted") {
 			t.Fatal(got)
 		}
+	}
+	got := get(ctx, input)
+	if !strings.Contains(got, `"notMatching":[`) || !strings.Contains(got, `"matchNotes":[`) || !strings.Contains(got, `"notMatchingOmitted":2`) ||
+		strings.Count(got, `"target":`) != 35 || !strings.Contains(got, `"name":"empty"`) || strings.Contains(got, "candidate-09") {
+		t.Fatal(got)
 	}
 	if got := get(ctx, getResourceInput{Kind: "sveltosclusters", Namespace: "alpha", Name: "empty"}); !strings.Contains(got, `"counts":{}`) || strings.Contains(got, `"unavailable":true`) {
 		t.Fatal(got)

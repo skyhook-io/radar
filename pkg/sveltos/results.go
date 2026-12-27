@@ -25,13 +25,22 @@ type Rollout struct {
 	Message    string `json:"message,omitempty"`
 }
 
+type NonMatch struct {
+	Target   resourceid.Ref `json:"target"`
+	Reason   string         `json:"reason"`
+	distance int
+}
+
 type Results struct {
-	Rollout     *Rollout `json:"rollout,omitempty"`
-	Rows        []Result `json:"rows"`
-	Unavailable bool     `json:"unavailable,omitempty"`
+	NotMatching []NonMatch `json:"notMatching,omitempty"`
+	MatchNotes  []string   `json:"matchNotes,omitempty"`
+	Rollout     *Rollout   `json:"rollout,omitempty"`
+	Rows        []Result   `json:"rows"`
+	Unavailable bool       `json:"unavailable,omitempty"`
 }
 
 type Result struct {
+	MatchReason    string          `json:"matchReason,omitempty"`
 	RolloutNote    string          `json:"rolloutNote,omitempty"`
 	Target         resourceid.Ref  `json:"target"`
 	ClusterSummary *resourceid.Ref `json:"clusterSummary,omitempty"`
@@ -49,7 +58,11 @@ func clusterSet(profile *unstructured.Unstructured, path ...string) sets.Set[res
 	for _, raw := range refs {
 		ref, _ := raw.(map[string]any)
 		kind := cmp.Or(stringField(ref, "kind"), "SveltosCluster")
-		out.Insert(resourceid.NewRef(clusterGroups[kind], kind, cmp.Or(stringField(ref, "namespace"), profile.GetNamespace()), stringField(ref, "name")))
+		ns := stringField(ref, "namespace")
+		if profile.GetNamespace() != "" && path[0] == "spec" {
+			ns = profile.GetNamespace()
+		}
+		out.Insert(resourceid.NewRef(clusterGroups[kind], kind, cmp.Or(ns, profile.GetNamespace()), stringField(ref, "name")))
 	}
 	return out
 }
@@ -301,9 +314,8 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			}
 			row := Result{Target: resourceid.NewRef(ConfigGroup, profile.GetKind(), profile.GetNamespace(), profile.GetName()), State: "Pending"}
 			activeRollout(profile, matches).position(target, profile, page, nil, &row)
-			if row.Reason != "" {
-				pending[row.Target] = row
-			}
+			row.Reason = cmp.Or(row.Reason, "Sveltos hasn’t recorded a result yet.")
+			pending[row.Target] = row
 		}
 	}
 	for target := range matches {
