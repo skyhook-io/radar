@@ -165,7 +165,26 @@ test('a change the old stream had queued before the new one subscribed still arr
     expect(old.close).toHaveBeenCalledOnce()
     act(() => old.send('k8s_event', { name: 'after-close' }))
     expect(eventReceived).toHaveBeenCalledOnce()
-    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: true })
+    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: false })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a drain closed by the timer reconciles when the old stream may still have a queued change', () => {
+  vi.useFakeTimers()
+  try {
+    const { old, next } = handOver()
+    // The successor starts reading at once; a large frame on the old stream can
+    // still be holding a change queued before this subscription began.
+    act(() => next.send('topology_status', { requiresNamespaceFilter: false }))
+    expect(old.close).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(3000))
+    expect(old.close).toHaveBeenCalledOnce()
+    // The connection layer refreshes its queries on this handover:false frame.
+    expect(connectionState).toHaveBeenLastCalledWith({ state: 'connected', context: 'c' }, { handover: false })
+    act(() => old.send('k8s_event', { name: 'behind-a-large-frame' }))
+    expect(eventReceived).not.toHaveBeenCalled()
   } finally {
     vi.useRealTimers()
   }

@@ -21,7 +21,7 @@ interface UseEventSourceOptions {
   onContextSwitchComplete?: () => void
   onContextSwitchProgress?: (message: string) => void
   onContextChanged?: (context: string) => void
-  /** handover: the stream was replaced for new parameters, so nothing was missed. */
+  /** handover: true for a replacing stream's opening state; false asks for reconciliation. */
   onConnectionStateChange?: (status: ConnectionState, opts?: { handover: boolean }) => void
   onDeferredReady?: () => void
   onK8sEvent?: (event: K8sEvent) => void
@@ -38,11 +38,13 @@ const INITIAL_RECONNECT_DELAY_MS = 3000
 const MAX_RECONNECT_DELAY_MS = 30000 // Cap at 30 seconds
 // After a handover the previous stream keeps delivering change events until
 // the new one is reading its own (its first status or graph frame, written
-// after any initial build) and at least this long, since a change it queued
-// before the new stream subscribed can still be in flight behind a large frame.
-// Changes sent to both arrive twice meanwhile; applying one is idempotent.
+// after any initial build) and at least this long. It then closes the old
+// stream and reconciles caches: closing it can still discard a change queued
+// behind a large frame, so the timer and the new stream's first frame are not
+// proof that everything arrived. Changes sent to both are idempotent meanwhile.
 const HANDOVER_DRAIN_MS = 3000
-// A drain still waiting this long ends as a reconnect: refetch everything.
+// A drain still waiting this long ends early and reconciles instead of keeping
+// the old stream open indefinitely.
 const HANDOVER_DRAIN_LIMIT_MS = 30000
 
 interface Drain {
@@ -167,8 +169,9 @@ export function useEventSource(
     drain.source.close()
     drainRef.current = null
   }, [])
-  // The previous stream stopped before it could hand over everything it had.
-  const cutDrain = useCallback(() => {
+  // Closing the old stream can drop a change still queued behind a large
+  // frame. Ending a drain therefore asks the connection layer to reconcile.
+  const finishDrainAndReconcile = useCallback(() => {
     if (!drainRef.current) return
     stopDrain()
     const state = lastConnectionStateRef.current
@@ -176,8 +179,8 @@ export function useEventSource(
   }, [stopDrain])
   const finishDrainIfDone = useCallback(() => {
     const drain = drainRef.current
-    if (drain?.elapsed && drain.successorReading) stopDrain()
-  }, [stopDrain])
+    if (drain?.elapsed && drain.successorReading) finishDrainAndReconcile()
+  }, [finishDrainAndReconcile])
 
   const open = useCallback((handover: boolean) => {
     if (reconnectTimeoutRef.current) {
@@ -231,7 +234,7 @@ export function useEventSource(
               drain.elapsed = true
               finishDrainIfDone()
             }, HANDOVER_DRAIN_MS),
-            window.setTimeout(cutDrain, HANDOVER_DRAIN_LIMIT_MS),
+            window.setTimeout(finishDrainAndReconcile, HANDOVER_DRAIN_LIMIT_MS),
           )
           drainRef.current = drain
         } else {
@@ -288,7 +291,7 @@ export function useEventSource(
 
     es.onerror = (error) => {
       if (draining()) {
-        cutDrain()
+        finishDrainAndReconcile()
         return
       }
       if (pendingSourceRef.current === es) {
@@ -449,7 +452,7 @@ export function useEventSource(
         console.error('Failed to parse connection_state event:', e)
       }
     })
-  }, [applyContextChange, applyStatus, finishSwitchWait, clearPendingTopology, stopDrain, cutDrain, finishDrainIfDone])
+  }, [applyContextChange, applyStatus, finishSwitchWait, clearPendingTopology, stopDrain, finishDrainAndReconcile, finishDrainIfDone])
 
   // A poll can beat context_changed on the stream. Only a fresh subscription
   // has a known boundary in that case: queued frames carry no cluster ID.
