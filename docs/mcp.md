@@ -1768,6 +1768,12 @@ Secret's `referencedBy` includes readable Ingresses with
 the path `spec.tls[].secretName`. Resource-view topology links only observed,
 visible TLS Secrets. Empty Secret names do not resolve controller defaults.
 
+In a workload's `appReferences.serviceEnv`, `value` is the normalized endpoint.
+For a split host and port, `env` identifies the host variable and `portEnv`
+identifies the variable supplying `referencedPort`. The message shows the
+assignments when they match the normalized values. Ambiguous declarations
+get no port attribution.
+
 When a Service's selected Pods come from more than one workload, resource
 context's `serviceSummary.workloads` lists each workload with its Pod and ready
 counts, and `diagnose` adds the same breakdown to the Pods hop as an info finding,
@@ -1784,6 +1790,15 @@ all serve the Service:
 - **A port some don't declare**: some declare the numeric targetPort while others
   declare other ports but not it. "Service X routes to N workloads; Y's pods don't
   declare port P".
+
+For a mismatch, the Pods hop can include `currentTemplateMatchesSelector` on
+a workload row. The Service selects the live Pods. A false value means the
+current template lacks a matching label, which can happen during a rollout.
+Both fields require a complete Pod list. All selected Pods in the row must
+receive traffic and trace to the same readable Deployment, StatefulSet or
+DaemonSet by UID. For one numeric port gap, the affected row can also include
+`declaredPorts` when all replicas agree on up to four same-protocol ports
+in a single regular container. A declaration alone cannot confirm a listener.
 
 Deliberate setups stay quiet: stable and canary Deployments, blue/green cutovers,
 Argo Rollouts, versions of one app (a shared `app` label and a `version` label on

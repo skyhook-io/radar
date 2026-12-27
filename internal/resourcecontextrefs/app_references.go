@@ -28,6 +28,7 @@ func AppReferencesFromEnvChecks(serviceChecks []k8s.EnvServiceRefCheck, duplicat
 			Status:         check.Status,
 			Container:      check.Container,
 			Env:            check.EnvName,
+			PortEnv:        check.PortEnv,
 			Value:          aicontext.RedactSecrets(check.Value),
 			Service:        resourcecontext.ContextRef{Kind: "Service", Namespace: check.ServiceNamespace, Name: check.ServiceName},
 			ReferencedPort: check.ReferencedPort,

@@ -67,6 +67,7 @@ jobs:
               - 'pkg/**'
               - '**/testdata/**'
               - 'deploy/helm/**'
+              - 'scripts/release.sh'
               - 'scripts/gpu-ecosystem-demo/**'
               - 'README.md'
               - 'docs/mcp.md'
@@ -278,8 +279,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check image tag rules
-        run: bash .github/scripts/test-image-tags.sh
+      - name: Check image and release tag rules
+        run: |
+          bash .github/scripts/test-image-tags.sh
+          bash .github/scripts/test-release-tags.sh
 
       - name: Set up Go
         uses: actions/setup-go@v7

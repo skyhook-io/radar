@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/probe"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1823,9 +1824,11 @@ func TestBuildTrace_ServiceWithMixedBackends(t *testing.T) {
 		denyKind    string
 		wantVerdict string
 		wantSummary string
+		wantDetails bool
 	}{
 		{
 			name:        "different application",
+			wantDetails: true,
 			second:      mixedBackendPod("search-0", "search", "hotel/app:v1", 8082),
 			wantVerdict: VerdictDegraded,
 			wantSummary: "Selects 2 pods from 2 workloads: frontend (1), search (1)",
@@ -1835,6 +1838,20 @@ func TestBuildTrace_ServiceWithMixedBackends(t *testing.T) {
 			second:      mixedBackendPod("search-0", "search", "hotel/app:v1", 8082),
 			denyKind:    "StatefulSet",
 			wantVerdict: VerdictDegraded,
+		},
+		{
+			name:        "ReplicaSet access denied",
+			second:      mixedBackendPod("search-0", "search", "hotel/app:v1", 8082),
+			denyKind:    "ReplicaSet",
+			wantVerdict: VerdictDegraded,
+			wantSummary: "Selects 2 pods from 2 workloads: frontend (1), search (1)",
+		},
+		{
+			name:        "Pod evidence denied",
+			second:      mixedBackendPod("search-0", "search", "hotel/app:v1", 8082),
+			denyKind:    "Pod",
+			wantVerdict: VerdictDegraded,
+			wantSummary: "Selects 2 pods from 2 workloads: frontend (1), search (1)",
 		},
 		{
 			name:        "same-image canary",
@@ -1854,7 +1871,16 @@ func TestBuildTrace_ServiceWithMixedBackends(t *testing.T) {
 					Ports:     []corev1.ServicePort{{Port: 5000, TargetPort: intstr.FromInt32(5000)}},
 				},
 			}
-			client := fake.NewClientset(svc, mixedBackendPod("frontend-0", "frontend", "hotel/app:v1", 5000), tc.second)
+			first := mixedBackendPod("frontend-0", "frontend", "hotel/app:v1", 5000)
+			dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "frontend", UID: "first"}}
+			dep.Spec.Template.Labels = map[string]string{"tier": "web"}
+			rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "frontend-rs", UID: "rs",
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(dep, appsv1.SchemeGroupVersion.WithKind("Deployment"))}}}
+			first.OwnerReferences[0] = *metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))
+			ss := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: tc.second.OwnerReferences[0].Name, UID: "second"}}
+			ss.Spec.Template.Labels = map[string]string{"tier": "other"}
+			tc.second.OwnerReferences[0].UID = ss.UID
+			client := fake.NewClientset(svc, first, tc.second, dep, rs, ss)
 			if err := k8s.InitTestResourceCache(client); err != nil {
 				t.Fatalf("init: %v", err)
 			}
@@ -1891,6 +1917,23 @@ func TestBuildTrace_ServiceWithMixedBackends(t *testing.T) {
 			}
 			if rows, ok := pods.Meta["workloads"].([]map[string]any); (tc.wantSummary != "") != (ok && len(rows) == 2) {
 				t.Errorf("pods hop workloads = %#v", pods.Meta["workloads"])
+			} else if tc.wantDetails {
+				partial := buildPodsHop(deps, svc, []*corev1.Pod{first, tc.second}, true)
+				partialRows, _ := partial.Meta["workloads"].([]map[string]any)
+				if len(partialRows) != 2 || partialRows[1]["declaredPorts"] != nil || partialRows[1]["currentTemplateMatchesSelector"] != nil {
+					t.Errorf("partial list must keep counts but withhold evidence: %#v", partialRows)
+				}
+				ports, _ := rows[1]["declaredPorts"].([]string)
+				if rows[0]["currentTemplateMatchesSelector"] != true || rows[1]["currentTemplateMatchesSelector"] != false || rows[0]["declaredPorts"] != nil ||
+					!slices.Equal(ports, []string{"8082/TCP"}) {
+					t.Errorf("missing or misleading evidence: %#v", rows)
+				}
+			} else {
+				for _, row := range rows {
+					if row["currentTemplateMatchesSelector"] != nil || row["declaredPorts"] != nil {
+						t.Errorf("unexpected details: %#v", row)
+					}
+				}
 			}
 			mixed := false
 			for _, f := range trace.Downstream[0].Findings {

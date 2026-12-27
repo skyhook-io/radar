@@ -357,6 +357,7 @@ export interface FeatureCapabilities {
   resourceDeleteAccess?: boolean // GET /api/resources/{kind}/{namespace}/{name}/delete-access
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
   managedWorkloadHealth?: boolean // GET /api/workloads/managed-health
+  managedWorkloadHealthSveltos?: boolean
   topNodesCoverage?: boolean // GET /api/metrics/top/nodes?coverage=1
   nodeLimits?: boolean // Pod limits in GET /api/nodes/{name}/allocated and /api/metrics/top/nodes?coverage=1
   gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}

@@ -1783,6 +1783,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
 		ManagedWorkloadHealth:        true,
+		ManagedWorkloadHealthSveltos: true,
 		OpenObserveLinks:             true,
 		ConstrainedImpersonation:     true,
 		ResourceDeleteAccess:         true,

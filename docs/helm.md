@@ -240,13 +240,20 @@ chart.
 
 ## Workload health per release
 
-`GET /api/workloads/managed-health` answers "are the workloads this release installed healthy?" for every release at once, as far as the caller can read. It takes no parameters and is advertised by `features.managedWorkloadHealth`.
+`GET /api/workloads/managed-health` answers "are the workloads this release installed healthy?" for every release at once, and the same for what a Sveltos profile applied, as far as the caller can read. It takes no parameters and is advertised by `features.managedWorkloadHealth`.
 
 ```json
 {
   "observedAt": "2026-12-24T09:30:00Z",
   "rollups": [{
-    "owners": { "helm": { "releaseNamespace": "shop", "releaseName": "web" } },
+    "owners": {
+      "helm": { "releaseNamespace": "shop", "releaseName": "web" },
+      "sveltos": {
+        "profile": { "group": "config.projectsveltos.io", "kind": "ClusterProfile", "namespace": "", "name": "base" },
+        "cluster": { "group": "lib.projectsveltos.io", "kind": "SveltosCluster", "namespace": "fleet", "name": "east" },
+        "deploymentType": "Remote"
+      }
+    },
     "level": "degraded",
     "graded": 3, "notGraded": 0, "impaired": 1, "progressing": 1, "podsNotRead": 0,
     "worst": { "group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "reason": "ImagePullBackOff" }
@@ -255,12 +262,14 @@ chart.
 }
 ```
 
-- **Grouping:** Deployments, StatefulSets, DaemonSets, Jobs, CronJobs and Argo Rollouts are grouped by the `meta.helm.sh/release-*` annotations Helm puts on them. Workloads without them are left out, which includes Helm hook Jobs such as a pre-upgrade migration, and so are workloads controlled by another one in the answer. No Secret is read, so a row is what the annotations say, not a stored release: two releases with the same name and target namespace, stored in different namespaces (possible with Flux), share a row, and `releaseNamespace` is empty when the annotations give only a name.
+- **Grouping:** Deployments, StatefulSets, DaemonSets, Jobs, CronJobs and Argo Rollouts are grouped by the owners recorded in their annotations. Workloads with neither owner are left out, and so are workloads controlled by another one in the answer.
+  - **`helm`** comes from the `meta.helm.sh/release-*` annotations Helm puts on what it installs. Helm hook Jobs, such as a pre-upgrade migration, don't have them. No Secret is read, so a row is what the annotations say, not a stored release: two releases with the same name and target namespace, stored in different namespaces (possible with Flux), share a row, and `releaseNamespace` is empty when the annotations give only a name.
+  - **`sveltos`** is the profile named in the workload's annotations, the `cluster` it was delivered for, as registered on the management cluster, and where Sveltos applied it: `deploymentType` is `Remote` for that cluster and `Local` for the management cluster itself. Radar leaves out `cluster` or `deploymentType` when the annotation is missing or invalid. Clusters in pull mode record neither, and Sveltos before 1.17 doesn't record the cluster. A `Profile` takes its namespace from `cluster`, so without one its namespace is empty, as it always is for a `ClusterProfile`. A Radar without `features.managedWorkloadHealthSveltos` never reports this owner. [Sveltos](integrations.md#resources-delivered-by-sveltos) explains how to go from a profile to its workloads, Helm charts included.
 - **`level`** is the worst graded workload, on Radar's usual scale: `unhealthy`, `degraded`, `healthy`, `neutral` (scaled to zero, starting, a Job that is running or completed, or a CronJob with nothing wrong) and `unknown` when none could be graded. A release with one healthy workload and the rest neutral is `healthy`.
 - **Counts:** `graded` and `notGraded` together are every workload in the row; `notGraded` ones have too little status to give a level. `impaired` (degraded or unhealthy) and `progressing` are separate parts of `graded`. `podsNotRead` can include either kind.
 - **`progressing`** counts workloads that are rolling out, starting or running to completion with nothing wrong found. A CronJob is not counted while its Job runs.
 - **`worst`** is present when something is impaired. Its `reason` is text to show, not a fixed set of values: the Pod's own when there is one (`ImagePullBackOff`, `Unschedulable`), else the controller's (`FailedCreate`, `BackoffLimitExceeded`) or Radar's (`PartiallyReady`, `NoneReady`, or `RolloutStalled` for a rollout that passed its deadline, failed or was aborted).
-- **Merging rows:** a row is one combination of owners. If another owner type is ever reported beside `helm`, one release can span several rows. To merge them, add the counts and take the worst `level` of the rows where `graded` is above zero.
+- **Merging rows:** a row is one combination of owners, so a workload with both owners counts once, and one release or profile can span several rows. To merge them, add the counts and take the worst `level` of the rows where `graded` is above zero. If you only want releases, skip the rows without `helm`; they come last, so the size limit drops them first.
 - **Starting is not failing:** too few ready replicas is `neutral` and `progressing` for a workload's first five minutes, and later while a Pod newer than that is getting ready or a ready one is waiting out `minReadySeconds`. It is `degraded` or `unhealthy` as soon as a Pod can't start, Kubernetes rejects the new Pods or the rollout stalls, and when a workload older than five minutes has nothing available and isn't rolling out. Scaling such a workload up from zero can therefore read as `unhealthy` until its first replica is available: its status can't be told apart from an outage. The same goes for a DaemonSet that runs on one node while its new Pod starts. An Argo Rollout whose new Pods are refused is `degraded`, or `unhealthy` when nothing is available, until its updated and available replicas both reach the desired count. A Job is `unhealthy` only once Kubernetes gives up retrying it or one of its Pods can't run. A started Job that still expects a Pod is `degraded` after more than 15 minutes without an active or terminating Pod, measured from the Job's start or its latest Pod's finish. Radar skips that check when it can't see all the Pods the Job counts as succeeded or failed, because they were deleted or can't be read. Suspended Jobs and Jobs with parallelism set to zero are `neutral` and not `progressing`.
 - **Pods can lower a grade:** a Deployment that still reports itself available is `degraded` when one of its current Pods can't start. A Job can be `degraded` when a scheduled Pod is still waiting to start after five minutes. The clock starts at the latest of Pod creation, scheduling, initialization or the last init container finish. A scheduling gate or a running init container does not count as stuck. Neither does `ContainerCreating` or `PodInitializing` once Kubernetes reports the Pod's volumes and sandbox ready (`PodReadyToStartContainers` is `True`): the image is still being pulled. Kubelets that report this late can still make a slow pull read `degraded`. A CronJob is graded by its active Jobs, or its latest one; a suspended CronJob only by active ones. A failed run whose Job is already gone, for example with `failedJobsHistoryLimit: 0`, is not seen.
 - **Access:** each kind needs the caller's own list permission, cluster-wide or per namespace. When Pods, ReplicaSets or a CronJob's Jobs can't be read, a workload is graded from what could be and counted in `podsNotRead`: a `healthy` row may then hide a failing Pod, and a `degraded` or `unhealthy` one may only be starting.
