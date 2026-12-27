@@ -3,61 +3,45 @@ package sveltos
 import (
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/resourceid"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// Destinations reports list coverage by registration kind, independently of Secret access.
+// Destinations is the answer of GET /api/sveltos/destinations. Coverage has
+// the keys "SveltosCluster" and "Cluster" (Cluster API). It says which
+// registrations were read, not whether their Secrets were.
 type Destinations struct {
 	Destinations []Destination                   `json:"destinations"`
 	Coverage     map[string]resourceapi.Coverage `json:"coverage"`
 }
 
-// Destination holds either a server or an unresolved reason. An absent CA set cannot establish a mismatch.
+// Destination is the cluster a registration claims to point to. It has either
+// a Server or an UnresolvedReason.
 type Destination struct {
-	Registration     resourceid.Ref    `json:"registration"`
-	Server           string            `json:"server,omitempty"`
-	PathHash         string            `json:"pathHash,omitempty"`
+	Registration resourceid.Ref `json:"registration"`
+	// Server and PathHash come from urlutil.SplitServer. Compare both: no
+	// PathHash beside a Server means the root path. One cluster can have several
+	// addresses, so a different one doesn't prove a different cluster.
+	Server   string `json:"server,omitempty"`
+	PathHash string `json:"pathHash,omitempty"`
+	// CAFingerprints are sorted "sha256:<hex>" digests of the CA bundle's certificates.
+	// None means unknown, never a mismatch, and isn't explained by a reason.
 	CAFingerprints   []string          `json:"caFingerprints,omitempty"`
 	UnresolvedReason DestinationReason `json:"unresolvedReason,omitempty"`
 }
 
+// DestinationReason says why a registration has no Server. Treat a value you
+// don't know like DestinationSecretUnreadable.
 type DestinationReason string
 
+// The registration has no usable address, so it can't be matched by address.
 const (
-	PullMode         DestinationReason = "pull_mode"
-	NoKubeconfig     DestinationReason = "no_kubeconfig"
-	AmbiguousKey     DestinationReason = "ambiguous_key"
-	NoServer         DestinationReason = "no_server"
-	InvalidServer    DestinationReason = "invalid_server"
-	SecretUnreadable DestinationReason = "secret_unreadable"
+	DestinationPullMode      DestinationReason = "pull_mode"
+	DestinationNoKubeconfig  DestinationReason = "no_kubeconfig"
+	DestinationNoServer      DestinationReason = "no_server"
+	DestinationInvalidServer DestinationReason = "invalid_server"
 )
 
-type ConnectionSource struct {
-	Endpoint         string
-	CASecret         string
-	KubeconfigSecret string
-	Key              string
-	Pull             bool
-}
-
-func RegistrationSource(u *unstructured.Unstructured) ConnectionSource {
-	if u == nil || !IsManagedCluster(u) {
-		return ConnectionSource{}
-	}
-	if u.GetKind() == "Cluster" {
-		return ConnectionSource{KubeconfigSecret: u.GetName() + "-kubeconfig", Key: "value"}
-	}
-	spec, _ := u.Object["spec"].(map[string]any)
-	if wi, ok := spec["workloadIdentity"].(map[string]any); ok {
-		ref, _ := wi["caSecretRef"].(map[string]any)
-		return ConnectionSource{Endpoint: stringField(wi, "endpoint"), CASecret: stringField(ref, "name")}
-	}
-	if spec["pullMode"] == true {
-		return ConnectionSource{Pull: true}
-	}
-	name := stringField(spec, "kubeconfigName")
-	if name == "" {
-		name = u.GetName() + "-sveltos-kubeconfig"
-	}
-	return ConnectionSource{KubeconfigSecret: name, Key: stringField(spec, "kubeconfigKeyName")}
-}
+// The registration may have an address, but Radar couldn't determine it.
+const (
+	DestinationAmbiguousKey     DestinationReason = "ambiguous_key"
+	DestinationSecretUnreadable DestinationReason = "secret_unreadable"
+)

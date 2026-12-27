@@ -358,7 +358,7 @@ export interface FeatureCapabilities {
   nodeAllocatedResources?: boolean // GET /api/nodes/{name}/allocated
   managedWorkloadHealth?: boolean // GET /api/workloads/managed-health
   managedWorkloadHealthSveltos?: boolean
-  sveltosDestinations?: boolean
+  sveltosDestinations?: boolean // GET /api/sveltos/destinations
   topNodesCoverage?: boolean // GET /api/metrics/top/nodes?coverage=1
   nodeLimits?: boolean // Pod limits in GET /api/nodes/{name}/allocated and /api/metrics/top/nodes?coverage=1
   gpuTelemetry?: boolean // GET /api/prometheus/gpu/{cluster,nodes/{name},workloads/{kind}/{namespace}/{name}}

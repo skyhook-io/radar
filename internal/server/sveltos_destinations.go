@@ -130,9 +130,38 @@ func (s *Server) listRegistrations(r *http.Request, cache *k8s.ResourceCache, ta
 	return list.rows, target.coverage(list.read, list.gaps)
 }
 
+// connectionSource says where Sveltos finds a registration's API server.
+// Secrets are in the registration's namespace. With no kubeconfigKey, the
+// Secret must hold a single key. The CA Secret's key is always ca.crt.
+type connectionSource struct {
+	endpoint         string
+	caSecret         string
+	kubeconfigSecret string
+	kubeconfigKey    string
+	pullMode         bool
+}
+
+// registrationSource follows Sveltos's order: workload identity, pull mode, kubeconfig.
+func registrationSource(u *unstructured.Unstructured) connectionSource {
+	if u.GetKind() == "Cluster" {
+		return connectionSource{kubeconfigSecret: u.GetName() + "-kubeconfig", kubeconfigKey: "value"}
+	}
+	field := func(path ...string) string {
+		value, _, _ := unstructured.NestedString(u.Object, append([]string{"spec"}, path...)...)
+		return value
+	}
+	if identity, _, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "workloadIdentity"); identity != nil {
+		return connectionSource{endpoint: field("workloadIdentity", "endpoint"), caSecret: field("workloadIdentity", "caSecretRef", "name")}
+	}
+	if pull, _, _ := unstructured.NestedBool(u.Object, "spec", "pullMode"); pull {
+		return connectionSource{pullMode: true}
+	}
+	return connectionSource{kubeconfigSecret: sveltos.DescribeObject(u).KubeconfigSecret, kubeconfigKey: field("kubeconfigKeyName")}
+}
+
 func resolveRegistrations(ctx, live context.Context, conn *k8s.Connection, cache *k8s.ResourceCache, registrations []*unstructured.Unstructured) []sveltos.Destination {
 	rows := make([]sveltos.Destination, len(registrations))
-	sources := make([]sveltos.ConnectionSource, len(rows))
+	sources := make([]connectionSource, len(rows))
 
 	// Group by Secret so shared references see one version without retaining the whole fleet's credentials.
 	groups := make(map[types.NamespacedName][]int)
@@ -140,20 +169,20 @@ func resolveRegistrations(ctx, live context.Context, conn *k8s.Connection, cache
 		row := &rows[i]
 		ref := resourceid.NewRef(resourceid.GroupFromAPIVersion(u.GetAPIVersion()), u.GetKind(), u.GetNamespace(), u.GetName())
 		row.Registration = ref
-		source := sveltos.RegistrationSource(u)
+		source := registrationSource(u)
 		sources[i] = source
-		if source.KubeconfigSecret == "" {
-			if source.Pull {
-				row.UnresolvedReason = sveltos.PullMode
+		if source.kubeconfigSecret == "" {
+			if source.pullMode {
+				row.UnresolvedReason = sveltos.DestinationPullMode
 				continue
 			}
-			*row = registrationEndpoint(source.Endpoint, nil)
+			*row = registrationEndpoint(source.endpoint, nil)
 			row.Registration = ref
-			if source.CASecret == "" || row.Server == "" {
+			if source.caSecret == "" || row.Server == "" {
 				continue
 			}
 		}
-		key := types.NamespacedName{Namespace: u.GetNamespace(), Name: cmp.Or(source.KubeconfigSecret, source.CASecret)}
+		key := types.NamespacedName{Namespace: u.GetNamespace(), Name: cmp.Or(source.kubeconfigSecret, source.caSecret)}
 		groups[key] = append(groups[key], i)
 	}
 	keys := slices.Collect(maps.Keys(groups))
@@ -165,7 +194,7 @@ func resolveRegistrations(ctx, live context.Context, conn *k8s.Connection, cache
 	return rows
 }
 
-func resolveSecretGroup(ctx context.Context, indices []int, sources []sveltos.ConnectionSource, rows []sveltos.Destination, data map[string][]byte, reason sveltos.DestinationReason) {
+func resolveSecretGroup(ctx context.Context, indices []int, sources []connectionSource, rows []sveltos.Destination, data map[string][]byte, reason sveltos.DestinationReason) {
 	configs := make(map[string]sveltos.Destination)
 	fingerprints := sync.OnceValue(func() []string { return clusterid.CAFingerprints(data["ca.crt"]) })
 	for _, i := range indices {
@@ -173,7 +202,7 @@ func resolveSecretGroup(ctx context.Context, indices []int, sources []sveltos.Co
 			return
 		}
 		row := &rows[i]
-		if sources[i].CASecret != "" {
+		if sources[i].caSecret != "" {
 			row.CAFingerprints = fingerprints()
 			continue
 		}
@@ -181,10 +210,10 @@ func resolveSecretGroup(ctx context.Context, indices []int, sources []sveltos.Co
 			row.UnresolvedReason = reason
 			continue
 		}
-		key := sources[i].Key
+		key := sources[i].kubeconfigKey
 		if key == "" {
 			if len(data) > 1 {
-				row.UnresolvedReason = sveltos.AmbiguousKey
+				row.UnresolvedReason = sveltos.DestinationAmbiguousKey
 				continue
 			}
 			for name := range data {
@@ -192,7 +221,7 @@ func resolveSecretGroup(ctx context.Context, indices []int, sources []sveltos.Co
 			}
 		}
 		if len(data[key]) == 0 {
-			row.UnresolvedReason = sveltos.NoKubeconfig
+			row.UnresolvedReason = sveltos.DestinationNoKubeconfig
 			continue
 		}
 		dest, ok := configs[key]
@@ -209,11 +238,11 @@ func kubeconfigDestination(raw []byte) sveltos.Destination {
 	// Never build a REST client or propagate parse errors: they can quote credentials.
 	cfg, err := clientcmd.Load(raw)
 	if err != nil || clientcmdapi.IsConfigEmpty(cfg) {
-		return sveltos.Destination{UnresolvedReason: sveltos.NoKubeconfig}
+		return sveltos.Destination{UnresolvedReason: sveltos.DestinationNoKubeconfig}
 	}
 	current := cfg.Contexts[cfg.CurrentContext]
 	if cfg.CurrentContext == "" || current == nil || current.Cluster == "" || cfg.Clusters[current.Cluster] == nil {
-		return sveltos.Destination{UnresolvedReason: sveltos.NoServer}
+		return sveltos.Destination{UnresolvedReason: sveltos.DestinationNoServer}
 	}
 	cluster := cfg.Clusters[current.Cluster]
 	ca := cluster.CertificateAuthorityData
@@ -225,38 +254,41 @@ func kubeconfigDestination(raw []byte) sveltos.Destination {
 
 func registrationEndpoint(endpoint string, ca []byte) sveltos.Destination {
 	if endpoint == "" {
-		return sveltos.Destination{UnresolvedReason: sveltos.NoServer}
+		return sveltos.Destination{UnresolvedReason: sveltos.DestinationNoServer}
 	}
 	server, path := urlutil.SplitServer(endpoint)
 	if server == "" {
-		return sveltos.Destination{UnresolvedReason: sveltos.InvalidServer}
+		return sveltos.Destination{UnresolvedReason: sveltos.DestinationInvalidServer}
 	}
 	return sveltos.Destination{Server: server, PathHash: path, CAFingerprints: clusterid.CAFingerprints(ca)}
 }
 
 func registrationSecret(ctx context.Context, conn *k8s.Connection, cache *k8s.ResourceCache, ns, name string) (map[string][]byte, sveltos.DestinationReason) {
-	if k8s.OwnSecretReadBlocked(nil) || ns == "" || ns == k8s.ProtectedNamespace() || len(validation.IsDNS1123Subdomain(name)) != 0 {
-		return nil, sveltos.SecretUnreadable
+	if k8s.OwnSecretReadBlocked(nil) || ns == "" || ns == k8s.ProtectedNamespace() {
+		return nil, sveltos.DestinationSecretUnreadable
+	}
+	if len(validation.IsDNS1123Subdomain(name)) != 0 {
+		return nil, sveltos.DestinationNoKubeconfig
 	}
 	if obj, found, ok := cache.ReadableObject(k8score.Secrets, ns, name); ok {
 		if !found {
-			return nil, sveltos.NoKubeconfig
+			return nil, sveltos.DestinationNoKubeconfig
 		}
 		return obj.(*corev1.Secret).Data, ""
 	}
 	client := conn.ClientInterface()
 	if client == nil || ctx.Err() != nil || !k8s.StillBound(ctx) || cache != conn.ResourceCache() {
-		return nil, sveltos.SecretUnreadable
+		return nil, sveltos.DestinationSecretUnreadable
 	}
 	secret, err := client.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 	if ctx.Err() != nil {
-		return nil, sveltos.SecretUnreadable
+		return nil, sveltos.DestinationSecretUnreadable
 	}
 	if apierrors.IsNotFound(err) {
-		return nil, sveltos.NoKubeconfig
+		return nil, sveltos.DestinationNoKubeconfig
 	}
 	if err != nil {
-		return nil, sveltos.SecretUnreadable
+		return nil, sveltos.DestinationSecretUnreadable
 	}
 	return secret.Data, ""
 }

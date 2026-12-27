@@ -76,7 +76,7 @@ func TestSveltosDestinations(t *testing.T) {
 		s.seedUserPerms("reader", nil, perms)
 		reader := &auth.User{Username: "reader"}
 		rows, coverage := run(t, s, requestWithUser("GET", "/", reader))
-		if len(rows) != 13 || rows["self"].Server != "https://10.0.0.1" || gets.Load() != 0 {
+		if len(rows) != 14 || rows["self"].Server != "https://10.0.0.1" || gets.Load() != 0 {
 			t.Fatalf("visible rows: %v, gets %d", rows, gets.Load())
 		}
 		router := chi.NewRouter()
@@ -125,25 +125,26 @@ func TestSveltosDestinations(t *testing.T) {
 	})
 	t.Run("named reads outside cache", func(t *testing.T) {
 		rows, _ := run(t, local, httptest.NewRequest("GET", "/?namespaces=beta", nil))
-		if len(rows) != 3 || gets.Load() != 2 || rows["other"].Server != "https://beta.example" || rows["shared"].Server != rows["other"].Server || rows["unreadable"].UnresolvedReason != sveltos.SecretUnreadable {
+		if len(rows) != 3 || gets.Load() != 2 || rows["other"].Server != "https://beta.example" || rows["shared"].Server != rows["other"].Server || rows["unreadable"].UnresolvedReason != sveltos.DestinationSecretUnreadable {
 			t.Fatalf("rows %v gets %d", rows, gets.Load())
 		}
 	})
 	t.Run("rows and reasons", func(t *testing.T) {
 
 		rows, _ := run(t, local, httptest.NewRequest("GET", "/", nil))
-		if len(rows) != 17 || gets.Load() != 2 {
+		if len(rows) != 18 || gets.Load() != 2 {
 			t.Fatalf("rows %v gets %d", rows, gets.Load())
 		}
-		for name, want := range map[string]sveltos.DestinationReason{"protected": sveltos.SecretUnreadable,
-			"pull":        sveltos.PullMode,
-			"missing":     sveltos.NoKubeconfig,
-			"broken":      sveltos.NoKubeconfig,
-			"missing-key": sveltos.NoKubeconfig,
-			"bad":         sveltos.InvalidServer,
-			"empty":       sveltos.NoServer,
-			"object":      sveltos.NoKubeconfig,
-			"ambiguous":   sveltos.AmbiguousKey,
+		for name, want := range map[string]sveltos.DestinationReason{"protected": sveltos.DestinationSecretUnreadable,
+			"pull":        sveltos.DestinationPullMode,
+			"missing":     sveltos.DestinationNoKubeconfig,
+			"broken":      sveltos.DestinationNoKubeconfig,
+			"missing-key": sveltos.DestinationNoKubeconfig,
+			"bad-name":    sveltos.DestinationNoKubeconfig,
+			"bad":         sveltos.DestinationInvalidServer,
+			"empty":       sveltos.DestinationNoServer,
+			"object":      sveltos.DestinationNoKubeconfig,
+			"ambiguous":   sveltos.DestinationAmbiguousKey,
 		} {
 			if d := rows[name]; d.UnresolvedReason != want || d.Server != "" {
 				t.Errorf("%s: %+v", name, d)
@@ -167,7 +168,7 @@ func TestSveltosDestinations(t *testing.T) {
 		t.Cleanup(func() { k8s.ForceDisableSecretCollection = oldMode })
 		k8s.ForceDisableSecretCollection = true
 		rows, _ := run(t, local, httptest.NewRequest("GET", "/", nil))
-		if rows["self"].UnresolvedReason != sveltos.SecretUnreadable || rows["identity"].Server == "" || len(rows["identity"].CAFingerprints) != 0 || gets.Load() != 0 {
+		if rows["self"].UnresolvedReason != sveltos.DestinationSecretUnreadable || rows["identity"].Server == "" || len(rows["identity"].CAFingerprints) != 0 || gets.Load() != 0 {
 			t.Fatal("Secret policy bypassed")
 		}
 	})
@@ -175,7 +176,7 @@ func TestSveltosDestinations(t *testing.T) {
 		k8s.ForceNamespaceScope = true
 		k8s.SetFallbackNamespace("alpha")
 		t.Cleanup(func() { k8s.ForceNamespaceScope = false; k8s.SetFallbackNamespace("") })
-		if pinned, _ := run(t, local, httptest.NewRequest("GET", "/?namespaces=alpha,beta", nil)); len(pinned) != 13 || pinned["other"].Server != "" {
+		if pinned, _ := run(t, local, httptest.NewRequest("GET", "/?namespaces=alpha,beta", nil)); len(pinned) != 14 || pinned["other"].Server != "" {
 			t.Fatalf("pin: %v", pinned)
 		}
 		rows, coverage := run(t, local, httptest.NewRequest("GET", "/?namespaces=beta", nil))
@@ -243,7 +244,7 @@ func TestSveltosDestinations(t *testing.T) {
 				t.Fatal(err)
 			}
 			c, ok := got.Coverage["Cluster"]
-			if !ok || c.Validate() != nil || len(got.Destinations) != 12 {
+			if !ok || c.Validate() != nil || len(got.Destinations) != 13 {
 				t.Fatalf("registration count %d coverage %+v", len(got.Destinations), c)
 			}
 			if tc.pending {
@@ -308,7 +309,7 @@ func TestSveltosDestinationsSlowSecret(t *testing.T) {
 	live, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	rows := resolveRegistrations(ctx, live, conn, conn.ResourceCache(), registrations)
-	if gets.Load() != 1 || len(rows) != 3 || rows[0].UnresolvedReason != sveltos.SecretUnreadable || rows[1].Server != "https://identity.example" || rows[1].UnresolvedReason != "" || len(rows[1].CAFingerprints) != 0 || rows[2].UnresolvedReason != sveltos.PullMode {
+	if gets.Load() != 1 || len(rows) != 3 || rows[0].UnresolvedReason != sveltos.DestinationSecretUnreadable || rows[1].Server != "https://identity.example" || rows[1].UnresolvedReason != "" || len(rows[1].CAFingerprints) != 0 || rows[2].UnresolvedReason != sveltos.DestinationPullMode {
 		t.Fatalf("rows %v gets %d", rows, gets.Load())
 	}
 }
@@ -409,6 +410,7 @@ users:
 		"ambiguous":   `{"kubeconfigName":"unrelated"}`,
 		"object":      `{"kubeconfigName":"unrelated","kubeconfigKeyName":"config"}`,
 		"missing-key": `{"kubeconfigName":"renew","kubeconfigKeyName":"missing"}`,
+		"bad-name":    `{"kubeconfigName":"Not/A/Secret"}`,
 		"pull":        `{"pullMode":true}`,
 		"identity":    `{"pullMode":true,"workloadIdentity":{"endpoint":"https://identity.example","caSecretRef":{"name":"ca"}}}`,
 		"system":      `{"workloadIdentity":{"endpoint":"https://system.example"}}`,
