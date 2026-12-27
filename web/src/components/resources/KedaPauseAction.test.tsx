@@ -234,10 +234,11 @@ describe('KedaPauseAction', () => {
     ['an Owner with KEDA switched off', 'owner', standard(['argocd', 'keda']), 'Check the KEDA switch in Clusters → Manage access.'],
     ['an install that uses its own roles', 'owner', standard([], {}, 'kubernetes'), generic],
     ['people who use their own Kubernetes credentials', 'owner', {}, generic],
+    ['a self-hosted user in a group named like the role', 'owner', { impersonation: {}, deployment: { mode: 'in-cluster' } }, generic],
   ])('tells a Radar Cloud user what to do next: %s', async (_name, role, caps, want) => {
     access = { access: 'denied', reasonCode: 'user_denied' }
     cloud.role = role
-    cloud.caps = caps
+    cloud.caps = { deployment: { mode: 'cloud' }, ...caps }
     await render(scaler())
     await vi.waitFor(async () => expect(await reason()).toBe(`You don’t have permission to pause this ScaledObject. ${want}`))
   })

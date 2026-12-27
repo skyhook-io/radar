@@ -20,11 +20,11 @@ import { radarRefusalCopy } from './KueueWorkloadActiveAction'
  */
 export function useOwnerGrantHint(id: string, name: string, permission: string): string | undefined {
   const { role } = useCloudRole()
-  const { ownerAccess, ownerAccessSetup: setup, impersonation } = useCapabilitiesContext()
+  const { deployment, ownerAccess, ownerAccessSetup: setup, impersonation } = useCapabilitiesContext()
   // A chart from before this setup existed reports none. People's own
   // Kubernetes credentials decide when there is no impersonation either.
   const managed = setup ? setup.mode === 'standard' || setup.mode === 'custom-owner' : !!impersonation
-  if (!role || !managed) return undefined
+  if (deployment?.mode !== 'cloud' || !role || !managed) return undefined
   if (role !== 'owner') return `Ask an Owner, or a cluster admin who can grant ${permission}.`
   if (ownerAccess?.includes(id)) return `Check the ${name} switch in Clusters → Manage access.`
   const reason = setup?.blocked?.[id]

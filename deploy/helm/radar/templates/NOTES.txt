@@ -162,7 +162,7 @@ Bind them to the people who need them.
 {{- $ownerGrants := include "radar.ownerAccessGrants" . | fromJson }}
 {{- if $ownerGrants }}
 
-This chart gives Radar Cloud owners write access to these integrations:
+This chart gives Radar Cloud owners these integration permissions:
   {{ keys $ownerGrants | sortAlpha | join ", " }}
 Owners turn them on or off under Clusters > Manage access. To leave one out of the
 chart, set cloud.defaultRbac.integrationWrite.<name>.owner=false. Access your own
