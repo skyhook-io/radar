@@ -339,8 +339,8 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(container.textContent).toContain('Blocked by Deployment/db')
     // Blocked Wave 1 row (api) must say it did not run rather than blaming itself for failing.
     const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
-    expect(apiRow?.textContent).toContain('Did not run — waiting on earlier wave (Deployment/db) to succeed.')
-    expect(apiRow?.textContent).not.toContain('Sync failed for this resource — see the operation error above')
+    expect(apiRow?.textContent).toContain('Did not run — waiting on Deployment/db to succeed.')
+    expect(apiRow?.textContent).not.toContain('the last sync operation failed')
 
     // Sorting by Name hides wave headers, so a compact row badge preserves wave-gating context.
     const sortByName = [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Sort by Resource')!
@@ -362,7 +362,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     )
     expect(container.textContent).toContain('Wave 0 (default)')
     expect(container.textContent).toContain('Blocked by Job/migrate')
-    expect(container.textContent).toContain('Did not run — waiting on earlier wave (Job/migrate) to succeed.')
+    expect(container.textContent).toContain('Did not run — waiting on Job/migrate to succeed.')
   })
 
   it('explains missing later-wave rows as waiting on the earlier wave and unifies mixed Wave 0 headers', async () => {
@@ -390,7 +390,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(container.textContent).toContain('Wave 0')
     expect(container.textContent).not.toContain('Wave 0 (default)')
     const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
-    expect(apiRow?.textContent).toContain('Not present in the cluster — did not run while waiting on earlier wave (Deployment/db) to succeed.')
+    expect(apiRow?.textContent).toContain('Not present in the cluster — did not run while waiting on Deployment/db to succeed.')
   })
 
   it('resolves issue clicks with group-aware focus and safe fallback for namespace-less operation errors', () => {
@@ -462,5 +462,36 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
     expect(steadyRow?.textContent).not.toContain('Waiting on wave')
     expect(apiRow?.textContent).toContain('Waiting on wave')
+  })
+
+  it('groups generated tree resources under Generated resources in All mode without skewing Wave 0 blocked counts', async () => {
+    const hookRef = { group: 'batch', kind: 'Job', namespace: 'shop', name: 'migrate' }
+    const apiRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }
+    const podRef = { group: '', kind: 'Pod', namespace: 'shop', name: 'api-xyz' }
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          summary: { operationPhase: 'Failed' },
+          changes: [makeChange({ ref: apiRef, sync: 'OutOfSync' })],
+          plan: [
+            { ref: apiRef, phase: 'Sync', waveSet: false, order: 1, blockedBy: [hookRef] },
+            { ref: podRef, phase: 'Sync', waveSet: false, order: 2 },
+          ],
+        })}
+        tree={{
+          root: { id: 'root', tool: 'argocd', role: 'root', ref: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'demo' } },
+          nodes: [
+            { id: 'api', tool: 'argocd', role: 'declared', ref: apiRef },
+            { id: 'pod', tool: 'argocd', role: 'generated', ref: podRef, health: 'Healthy' },
+          ],
+          edges: [],
+        }}
+      />,
+    )
+    const allBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'All')!
+    await act(async () => { allBtn.click() })
+    const headers = [...container.querySelectorAll('.uppercase')].map((el) => el.textContent?.trim() ?? '')
+    expect(headers.some((h) => h.includes('Wave 0 (default)') && h.includes('Blocked by Job/migrate') && !h.includes('1 of 2'))).toBe(true)
+    expect(headers.some((h) => h === 'Generated resources')).toBe(true)
   })
 })

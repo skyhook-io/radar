@@ -55,6 +55,9 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 	if !gitops.ArgoAppliedCurrentComparison(root) {
 		return nil
 	}
+	if !argoComparisonDestinationMatchesSpec(root) {
+		return nil
+	}
 	syncResultsRaw, _, _ := unstructured.NestedFieldNoCopy(root.Object, "status", "operationState", "syncResult", "resources")
 	syncResults, _ := syncResultsRaw.([]any)
 	if len(syncResults) == 0 {
@@ -166,11 +169,14 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 				}
 			}
 		}
+		_, inDeclared := declaredByKey[key]
 		seenAnyPhaseResult[key] = true
 		switch syncPhase {
 		case "Sync":
 			seenSyncPhaseResult[key] = true
-			hasSyncPhaseResult = true
+			if !isArgoCreateNamespaceTask(ref, m, inDeclared, root) {
+				hasSyncPhaseResult = true
+			}
 		case "PostSync":
 			hasPostSyncResult = true
 		}
@@ -299,7 +305,10 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 
 	waitingKeys := map[string]bool{}
 	for key, decl := range declaredByKey {
-		if !eligibleInSyncOperation(decl, applyOutOfSyncOnly, selective) {
+		// Only resources currently OutOfSync are waiting on an unapplied change;
+		// already-Synced later-wave resources already match Git and must not be
+		// flagged as blocked when an earlier wave fails.
+		if decl.syncStatus != "OutOfSync" || !eligibleInSyncOperation(decl, applyOutOfSyncOnly, selective) {
 			continue
 		}
 		// Any active sync phase result (including a Namespace or CRD promoted
@@ -368,9 +377,52 @@ func argoDeclaredWaves(root *unstructured.Unstructured) map[string]argoDeclaredW
 			continue
 		}
 		wave, explicit := parseArgoSyncWave(m["syncWave"])
+		if isHook, _ := m["hook"].(bool); isHook && !explicit {
+			// Argo CD ≤3.3 and generateName hooks omit syncWave in status.resources[];
+			// skip them so buildPlanWithGating preserves the live hook's annotation.
+			continue
+		}
 		out[healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)] = argoDeclaredWave{wave: wave, explicit: explicit}
 	}
 	return out
+}
+
+// argoComparisonDestinationMatchesSpec rejects wave-gating attribution when
+// spec.destination was retargeted to a different cluster or namespace than the
+// last comparison recorded in status.sync.comparedTo.destination.
+func argoComparisonDestinationMatchesSpec(root *unstructured.Unstructured) bool {
+	comparedDest, ok, _ := unstructured.NestedMap(root.Object, "status", "sync", "comparedTo", "destination")
+	if !ok || len(comparedDest) == 0 {
+		return true
+	}
+	specDest, _, _ := unstructured.NestedMap(root.Object, "spec", "destination")
+	for _, field := range []string{"server", "name", "namespace"} {
+		if gitops.StringValue(comparedDest[field]) != gitops.StringValue(specDest[field]) {
+			return false
+		}
+	}
+	return true
+}
+
+// isArgoCreateNamespaceTask reports whether a Sync-phase result is Argo CD's
+// prerequisite CreateNamespace=true task, which runs before PreSync hooks and
+// therefore does not prove that normal Sync-phase wave execution started.
+func isArgoCreateNamespaceTask(ref Ref, task map[string]any, inDeclared bool, root *unstructured.Unstructured) bool {
+	if ref.Group != "" || ref.Kind != "Namespace" {
+		return false
+	}
+	if !inDeclared {
+		return true
+	}
+	if !gitops.ArgoCreateNamespaceEnabled(root) {
+		return false
+	}
+	destNS, _, _ := unstructured.NestedString(root.Object, "spec", "destination", "namespace")
+	if destNS != "" && ref.Name != destNS {
+		return false
+	}
+	msg := strings.ToLower(gitops.StringValue(task["message"]))
+	return strings.Contains(msg, "namespace") && strings.Contains(msg, "created")
 }
 
 // eligibleInSyncOperation reports whether a declared resource was eligible to

@@ -139,7 +139,7 @@ func TestWaveGatingDetectsFailedSyncPhaseHookWithPersistedWave(t *testing.T) {
 	}
 }
 
-func TestWaveGatingExplicitEmptySyncOptionsDoesNotInheritApplyOutOfSyncOnly(t *testing.T) {
+func TestWaveGatingExcludesAlreadySyncedLaterWaveResources(t *testing.T) {
 	resources := []any{
 		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "OutOfSync"},
 		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "Synced", "syncWave": int64(1)},
@@ -147,13 +147,11 @@ func TestWaveGatingExplicitEmptySyncOptionsDoesNotInheritApplyOutOfSyncOnly(t *t
 	syncResults := []any{
 		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "SyncFailed", "syncPhase": "Sync"},
 	}
-	// Spec sets ApplyOutOfSyncOnly=true, but operation.sync explicitly overrides
-	// syncOptions to [] (which Argo/Radar omit via omitempty).
+	// Even without ApplyOutOfSyncOnly=true, an already-Synced later-wave resource
+	// already matches Git and must not be reported as blocked.
 	app := wavedFailedApp(map[string]any{"prune": false}, "rev-a", resources, syncResults)
-	_ = unstructured.SetNestedStringSlice(app.Object, []string{"ApplyOutOfSyncOnly=true"}, "spec", "syncPolicy", "syncOptions")
-	g := detectArgoWaveGating(app)
-	if g == nil || !g.waitingKeys[healthRefKey("apps", "Deployment", "shop", "api")] {
-		t.Fatalf("explicit empty operation.sync.syncOptions must not inherit spec ApplyOutOfSyncOnly=true, got %+v", g)
+	if g := detectArgoWaveGating(app); g != nil {
+		t.Fatalf("already-Synced later-wave resource must not trigger SyncWaveBlocked, got %+v", g)
 	}
 }
 
@@ -707,4 +705,69 @@ func TestWaveGatingCapsPerPlanItemBlockedBy(t *testing.T) {
 		}
 	}
 	t.Fatal("expected api plan item")
+}
+
+func TestWaveGatingDestinationRetargetSuppressed(t *testing.T) {
+	resources := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop-v2", "name": "api", "status": "OutOfSync"},
+	}
+	syncResults := []any{
+		map[string]any{"group": "batch", "kind": "Job", "namespace": "shop-v1", "name": "migrate", "status": "SyncFailed", "hookPhase": "Failed", "syncPhase": "PreSync"},
+	}
+	app := wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults)
+	_ = unstructured.SetNestedMap(app.Object, map[string]any{"server": "https://kubernetes.default.svc", "namespace": "shop-v2"}, "spec", "destination")
+	_ = unstructured.SetNestedMap(app.Object, map[string]any{"server": "https://kubernetes.default.svc", "namespace": "shop-v1"}, "status", "sync", "comparedTo", "destination")
+	if g := detectArgoWaveGating(app); g != nil {
+		t.Fatalf("mismatched spec.destination vs comparedTo.destination must suppress wave gating, got %+v", g)
+	}
+}
+
+func TestWaveGatingCreateNamespaceDoesNotSuppressPreSyncBlocker(t *testing.T) {
+	resources := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+	}
+	syncResults := []any{
+		// Argo CD CreateNamespace=true writes a Sync-phase Namespace result before PreSync runs.
+		map[string]any{"group": "", "kind": "Namespace", "name": "shop", "status": "Synced", "syncPhase": "Sync", "message": "namespace shop created"},
+		map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "migrate", "status": "SyncFailed", "hookPhase": "Failed", "syncPhase": "PreSync"},
+	}
+	app := wavedFailedApp(map[string]any{"syncOptions": []any{"CreateNamespace=true"}}, "rev-a", resources, syncResults)
+	g := detectArgoWaveGating(app)
+	if g == nil || len(g.blockers) != 1 || g.blockers[0].Name != "migrate" || !g.waitingKeys[healthRefKey("apps", "Deployment", "shop", "api")] {
+		t.Fatalf("CreateNamespace prerequisite result must not suppress genuine PreSync blocker, got %+v", g)
+	}
+}
+
+func TestWaveGatingPlanPreservesLiveHookWaveAndMultiPhaseHookOrdering(t *testing.T) {
+	resources := []any{
+		// Argo CD ≤3.3 omits syncWave on hook:true entries in status.resources[].
+		map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "migrate", "status": "OutOfSync", "hook": true},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+	}
+	syncResults := []any{
+		map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "migrate", "status": "SyncFailed", "hookPhase": "Failed", "syncPhase": "PreSync"},
+	}
+	tree := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{
+		{
+			ID:   "hook",
+			Role: gitopstree.RoleDeclared,
+			Ref:  gitopstree.ResourceRef{Group: "batch", Kind: "Job", Namespace: "shop", Name: "migrate"},
+			Data: map[string]any{"hook": "PreSync,PostSync", "syncWave": "-5"},
+		},
+		{
+			ID:   "api",
+			Role: gitopstree.RoleDeclared,
+			Ref:  gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "api"},
+		},
+	}}
+	got := Build(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults), tree, nil)
+	if len(got.Plan) != 2 {
+		t.Fatalf("expected 2 plan items, got %+v", got.Plan)
+	}
+	if got.Plan[0].Ref.Name != "migrate" || got.Plan[0].Phase != "PreSync" || !got.Plan[0].WaveSet || got.Plan[0].Wave != -5 {
+		t.Fatalf("expected multi-phase hook migrate first with PreSync phase and live wave -5, got %+v", got.Plan[0])
+	}
+	if got.Plan[1].Ref.Name != "api" || len(got.Plan[1].BlockedBy) != 1 || got.Plan[1].BlockedBy[0].Name != "migrate" {
+		t.Fatalf("expected api second and blocked by migrate, got %+v", got.Plan[1])
+	}
 }

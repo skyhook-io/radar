@@ -60,7 +60,7 @@ export function missingResourceMessage(
   if (sync === 'Synced') return 'Argo reports this resource as synced, but it is not present in the cluster. Refresh the application to check its status.'
   if (context?.hazard) return 'Not present in the cluster. See the sync warning above before syncing this Application.'
   if (context?.blockedBy && context.blockedBy.length > 0) {
-    return `Not present in the cluster — did not run while waiting on earlier wave (${formatBlockedByNames(context.blockedBy)}) to succeed.`
+    return `Not present in the cluster — did not run while waiting on ${formatBlockedByNames(context.blockedBy)} to succeed.`
   }
   return context?.rolledBack
     ? 'Declared in Git but not present in the cluster after a rollback. Sync can recreate it and undo the rollback.'

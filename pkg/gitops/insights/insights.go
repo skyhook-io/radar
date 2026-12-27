@@ -1573,7 +1573,7 @@ func buildPlanWithGating(root *unstructured.Unstructured, resourceTree *gitopstr
 			item.Wave = wave
 			item.WaveSet = true
 		}
-		item.Phase = firstNonEmpty(stringData(n.Data, "syncPhase"), phaseFromHook(item.Hook), opSyncPhases[normKey])
+		item.Phase = firstNonEmpty(stringData(n.Data, "syncPhase"), opSyncPhases[normKey], phaseFromHook(item.Hook))
 		if gating != nil && n.Role == gitopstree.RoleDeclared {
 			if gating.waitingKeys[normKey] {
 				item.BlockedBy = cappedBlockers
@@ -2011,10 +2011,22 @@ func kindRank(kind string) int {
 }
 
 func phaseFromHook(hook string) string {
-	if hook == "" || hook == "Skip" {
+	if hook == "" {
 		return ""
 	}
-	return hook
+	best := ""
+	bestRank := 99
+	for _, part := range strings.Split(hook, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" || p == "Skip" {
+			continue
+		}
+		if r := phaseRank(p); r < bestRank {
+			bestRank = r
+			best = p
+		}
+	}
+	return best
 }
 
 func parseWave(value string) (int, bool) {

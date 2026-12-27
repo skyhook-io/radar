@@ -1043,7 +1043,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   // Precompute phase+wave group metadata once in apply order so PreSync/PostSync
   // hooks never merge into Sync Wave 0 headers and mixed waves report exact
   // blocked counts + per-row badges.
-  const waveGroups = groupByWave ? computeWaveGroups(displayChanges, planByRef) : null
+  const waveGroups = groupByWave ? computeWaveGroups(displayChanges, planByRef, declaredChanges) : null
   return (
     <div className="h-full overflow-auto bg-theme-base p-4">
       <section className="@container/gitops-resources rounded-md border border-theme-border bg-theme-surface">
@@ -1439,7 +1439,8 @@ function effectivePlanWave(planItem: GitOpsPlanItem | undefined): number | undef
   return planItem.waveSet ? (planItem.wave ?? 0) : 0
 }
 
-function waveGroupKey(planItem: GitOpsPlanItem | undefined): string {
+function waveGroupKey(planItem: GitOpsPlanItem | undefined, declared: boolean): string {
+  if (!declared) return 'generated'
   const wave = effectivePlanWave(planItem)
   if (wave === undefined) return 'unsequenced'
   return `${normalizedPlanPhase(planItem)}|${wave}`
@@ -1448,39 +1449,49 @@ function waveGroupKey(planItem: GitOpsPlanItem | undefined): string {
 function computeWaveGroups(
   changes: GitOpsChange[],
   planByRef: Map<string, GitOpsPlanItem>,
+  declaredChanges: Set<GitOpsChange>,
 ): WaveGroupSlot[] {
   const slots = new Array<WaveGroupSlot>(changes.length)
   let start = 0
   while (start < changes.length) {
-    const firstPlan = planByRef.get(gitOpsInsightResourceKey(changes[start]!.ref))
-    const key = waveGroupKey(firstPlan)
-    const phase = normalizedPlanPhase(firstPlan)
-    const wave = effectivePlanWave(firstPlan)
+    const firstChange = changes[start]!
+    const firstDeclared = declaredChanges.has(firstChange)
+    const firstPlan = planByRef.get(gitOpsInsightResourceKey(firstChange.ref))
+    const key = waveGroupKey(firstPlan, firstDeclared)
+    const phase = firstDeclared ? normalizedPlanPhase(firstPlan) : ''
+    const wave = firstDeclared ? effectivePlanWave(firstPlan) : undefined
     let end = start + 1
-    while (end < changes.length && waveGroupKey(planByRef.get(gitOpsInsightResourceKey(changes[end]!.ref))) === key) {
+    while (end < changes.length) {
+      const nextChange = changes[end]!
+      const nextPlan = planByRef.get(gitOpsInsightResourceKey(nextChange.ref))
+      if (waveGroupKey(nextPlan, declaredChanges.has(nextChange)) !== key) break
       end++
     }
     const seen = new Set<string>()
     const names: string[] = []
     let anyExplicitWave = false
     let blockedCount = 0
-    for (let i = start; i < end; i++) {
-      const p = planByRef.get(gitOpsInsightResourceKey(changes[i]!.ref))
-      if (p?.waveSet) anyExplicitWave = true
-      if (p?.blockedBy && p.blockedBy.length > 0) {
-        blockedCount++
-        for (const ref of p.blockedBy) {
-          const k = gitOpsInsightResourceKey(ref)
-          if (seen.has(k)) continue
-          seen.add(k)
-          names.push(`${ref.kind}/${ref.name}`)
+    if (firstDeclared) {
+      for (let i = start; i < end; i++) {
+        const p = planByRef.get(gitOpsInsightResourceKey(changes[i]!.ref))
+        if (p?.waveSet) anyExplicitWave = true
+        if (p?.blockedBy && p.blockedBy.length > 0) {
+          blockedCount++
+          for (const ref of p.blockedBy) {
+            const k = gitOpsInsightResourceKey(ref)
+            if (seen.has(k)) continue
+            seen.add(k)
+            names.push(`${ref.kind}/${ref.name}`)
+          }
         }
       }
     }
     const groupCount = end - start
     const mixedBlocked = blockedCount > 0 && blockedCount < groupCount
     let title: string
-    if (wave === undefined) {
+    if (!firstDeclared) {
+      title = 'Generated resources'
+    } else if (wave === undefined) {
       title = 'Unsequenced'
     } else if (phase !== 'Sync') {
       title = anyExplicitWave ? `${phase} · Wave ${wave}` : phase
@@ -1525,7 +1536,7 @@ function explainChangeStatus(
     return 'See the sync warning above before syncing this Application.'
   }
   if (context?.blockedBy && context.blockedBy.length > 0 && (sync === 'OutOfSync' || health === 'Missing')) {
-    return `Did not run — waiting on earlier wave (${formatBlockedByNames(context.blockedBy)}) to succeed.`
+    return `Did not run — waiting on ${formatBlockedByNames(context.blockedBy)} to succeed.`
   }
   if (context?.rolledBack && health === 'Missing') return missingResourceMessage(sync, context)
   const isAuto = (summary.autoSyncMode ?? '').toLowerCase().startsWith('auto')
@@ -1534,10 +1545,11 @@ function explainChangeStatus(
   // When the parent operation has Failed/Errored, "click Sync to force it"
   // misleads — sync has already been tried (and likely retried). The top
   // banner owns the cause; per-row copy should defer to it instead of
-  // suggesting an action that won't help.
+  // suggesting an action that won't help — and avoid blaming a row that may
+  // have been excluded by selective sync or wave gating.
   const parentFailed = phase === 'failed' || phase === 'error'
   if (sync === 'OutOfSync') {
-    if (parentFailed) return 'Sync failed for this resource — see the operation error above for the cause.'
+    if (parentFailed) return 'Live state differs from Git — the last sync operation failed; see the error above.'
     if (inFlight) return 'Live state differs from Git. A sync is in progress — wait for it to finish.'
     if (context?.rolledBack) return 'Live state differs from Git after a rollback. Sync applies the desired state and can undo the rollback.'
     if (isAuto) return 'Live state differs from Git. Auto-sync should reconcile this within a few minutes; click Sync to force it.'
