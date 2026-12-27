@@ -90,7 +90,7 @@ OutOfSync alerts in the Issues band at the top of the page are clickable — the
 
 Operation history with deploy timestamps, the git revision deployed, who initiated the sync (human user or automation), an outcome chip per row, per-revision **Compare** controls (for eligible retained revisions; renders live diffs when Argo CD is connected, or links to Git commit comparison and Settings when disconnected), and per-revision **Rollback** buttons for Argo. In-progress operations pin to the top of the timeline. History `rollbackable` only reports whether an entry has an ID and recorded source(s); auto-sync, lifecycle, in-flight operations and RBAC are separate checks.
 
-On single-Git-source Argo CD Applications targeting the connected cluster with at least two distinct eligible retained revisions, each eligible history entry offers an inline **Compare** panel (with a direction-swap control and a Git comparison link when the host is supported) to compare rendered manifests against any other eligible retained revision whose source settings and destination namespace match the Application's current spec.
+On single-Git-source Argo CD Applications targeting the connected cluster with at least two distinct eligible retained revisions, each eligible history entry offers an inline **Compare** panel (with a direction-swap control and a Git comparison link when the host is supported) to compare rendered manifests against any other eligible retained revision whose source settings match the Application's current spec. Argo CD history does not record each revision's historical destination namespace, so both revisions are rendered with the Application's current `spec.destination.namespace`.
 
 For Flux, the rows come from the object's own `status.history`, newest first. A Kustomization row is one rendered manifest set and outcome, as Flux records them: the revision it last reconciled, when it was first and last reconciled, how long the last run took (**took**), how many runs it had and whether they succeeded (**Applied** or **Failed** with Flux's status). Flux keys an entry on the manifest digest and the outcome, so a new commit that renders the same manifests updates the existing row, and the same manifests failing and succeeding are two rows. Flux keeps the last 5 entries. A HelmRelease row is one Helm release: chart version, release number and Helm status, as many as `maxHistory` keeps. The root's recent events are merged in: every Warning, and Normal events other than `ReconciliationSucceeded` and `ArtifactUpToDate`, which repeat on every interval. Radar reads at most the 5 newest events for the object, so an older one can be missing. While Ready is False or Stalled is True, that condition sits on top, so a release that fails before any Helm action still shows why. A Flux without `status.history` keeps the condition rows.
 
@@ -308,13 +308,14 @@ annotations on a pod template can still trigger a rollout.
 This comparison works for retained syncs on a single Git source targeting the
 connected cluster (adjacent by default, or any pair of distinct revisions when
 `previousSyncID` is specified). Both history entries must match the Application's
-current rendering options and destination namespace (`spec.destination.namespace`).
-Changes to the tracked tag or branch are supported because Radar requests each
-commit by SHA. Argo renders both commits on demand using its current source
-settings, destination namespace, renderer, and dependencies. Use workload
-**Revisions** to inspect the pod templates the controller retained. Without an
-Argo API connection, the sync can still link to the commits and their comparison
-on supported Git hosts.
+current rendering options. Argo CD history does not record each revision's
+historical destination namespace; both commits are rendered on demand using the
+Application's current source settings, destination namespace
+(`spec.destination.namespace`), renderer, and dependencies. Changes to the
+tracked tag or branch are supported because Radar requests each commit by SHA.
+Use workload **Revisions** to inspect the pod templates the controller retained.
+Without an Argo API connection, the sync can still link to the commits and their
+comparison on supported Git hosts.
 
 Setup (Settings → Argo CD; the API is `PUT /api/integrations/connections` in
 local CLI and Desktop, and `PUT /api/integrations/argocd` in Radar Cloud):
@@ -343,13 +344,16 @@ Behavior and guarantees:
   per-resource Kubernetes RBAC and namespace-pin checks before returning any
   change (omitting unauthorized resources). Users can never see manifests
   through Radar's token that Radar's RBAC would deny.
-- **Secret manifests are structurally redacted** — `data`/`stringData` values
-  are masked per key (and Secret values embedded in `sync-diff` comparisons are
-  redacted identically). A value that is the same on both sides reads
-  `<redacted:unchanged>`; a value that differs reads `<redacted:desired>` and
-  `<redacted:live>` in `resource-diff`, or `<redacted:before>` and
-  `<redacted:after>` in `sync-diff`, so a rotated value still shows as a
-  change. There is no un-redact option.
+- **Secret manifests are structurally redacted** — for top-level Secrets,
+  `data`/`stringData` values are masked per key: a value that is the same on
+  both sides reads `<redacted:unchanged>`, and a value that differs reads
+  `<redacted:desired>` and `<redacted:live>` in `resource-diff`, or
+  `<redacted:before>` and `<redacted:after>` in `sync-diff`, so a rotated value
+  still shows as a change. In `sync-diff`, whole `Secret` or `SecretList`
+  objects embedded inside custom resources are instead stripped to opaque
+  `{apiVersion, kind}` placeholders (reported via `secretsMasked: true`), so
+  value changes inside embedded Secrets are not shown. There is no un-redact
+  option.
 - Local CLI/Desktop tokens live in `~/.radar/clusters.json` (written `0600`)
   and are never returned by Settings APIs. Unchanged credentials are preserved;
   explicit removal deletes only this context's saved settings and credentials.

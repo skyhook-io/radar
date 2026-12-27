@@ -330,7 +330,7 @@ type HistoryItem struct {
 	ID        string `json:"id,omitempty"`
 	Revision  string `json:"revision,omitempty"`
 	// StartedAt is RFC3339 deployStartedAt (Argo history) or operationState.startedAt.
-	StartedAt string `json:"startedAt,omitempty"`
+	StartedAt   string `json:"startedAt,omitempty"`
 	DeployedAt  string `json:"deployedAt,omitempty"`
 	Phase       string `json:"phase,omitempty"`
 	Message     string `json:"message,omitempty"`

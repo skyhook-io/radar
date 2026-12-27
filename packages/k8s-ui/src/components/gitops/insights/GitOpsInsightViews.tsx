@@ -1889,6 +1889,7 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
         <HistoryRows
           key={appIdentityKey}
           items={items}
+          isArgoTool={insight.summary.tool === 'argocd'}
           canRollback={canRollback}
           // A newer Radar comes first, then the role: without patch access, disabling auto-sync is not an option either.
           rollbackBlockedReason={rollbackBlockedReason || (upgrade
@@ -1954,12 +1955,14 @@ function defaultCompareSelection(
 // Vertical timeline; left-gutter dot color encodes outcome at a glance.
 function HistoryRows({
   items,
+  isArgoTool = false,
   canRollback = false,
   rollbackBlockedReason,
   onRollback,
   renderHistoryDiff,
 }: {
   items: GitOpsHistoryItem[]
+  isArgoTool?: boolean
   canRollback?: boolean
   // When set, the Rollback button renders disabled with this string as the
   // tooltip explaining why. Null/undefined means rollback is enabled normally.
@@ -1998,7 +2001,12 @@ function HistoryRows({
         const defaultSel = compareOpen ? defaultCompareSelection(item, compareCandidates) : undefined
         const storedOtherId = comparable ? otherByRow[item.id] : undefined
         const selectedOther = compareOpen
-          ? (compareCandidates.find((c) => c.id === storedOtherId) ?? defaultSel?.other)
+          ? (storedOtherId !== undefined
+              ? compareCandidates.find((c) => c.id === storedOtherId)
+              : defaultSel?.other)
+          : undefined
+        const evictedOtherId = compareOpen && storedOtherId !== undefined && !selectedOther
+          ? storedOtherId
           : undefined
         const isSwapped = compareOpen
           ? (swappedByRow[item.id] ?? defaultSel?.swapped ?? false)
@@ -2009,6 +2017,7 @@ function HistoryRows({
             key={rowKey}
             rowKey={rowKey}
             item={item}
+            isArgoTool={isArgoTool}
             isLast={isLast}
             canRollback={canRollback}
             rollbackBlockedReason={rollbackBlockedReason}
@@ -2018,9 +2027,21 @@ function HistoryRows({
             compareOpen={compareOpen}
             compareCandidates={compareCandidates}
             selectedOther={selectedOther}
+            evictedOtherId={evictedOtherId}
             isSwapped={isSwapped}
             onToggleCompare={() => {
-              if (item.id) setOpenCompareId((cur) => (cur === item.id ? null : item.id!))
+              if (!item.id || !isComparableHistoryItem(item)) return
+              if (openCompareId === item.id) {
+                setOpenCompareId(null)
+                return
+              }
+              const candidates = renderableItems.filter((other) => other.id !== item.id && other.revision !== item.revision)
+              const initial = defaultCompareSelection(item, candidates)
+              if (initial) {
+                setOtherByRow((prev) => ({ ...prev, [item.id!]: initial.other.id }))
+                setSwappedByRow((prev) => ({ ...prev, [item.id!]: initial.swapped }))
+              }
+              setOpenCompareId(item.id)
             }}
             onSelectOther={(otherId) => {
               if (item.id) setOtherByRow((prev) => ({ ...prev, [item.id!]: otherId }))
@@ -2039,6 +2060,7 @@ function HistoryRows({
 function HistoryRow({
   rowKey,
   item,
+  isArgoTool,
   isLast,
   canRollback,
   rollbackBlockedReason,
@@ -2048,6 +2070,7 @@ function HistoryRow({
   compareOpen,
   compareCandidates,
   selectedOther,
+  evictedOtherId,
   isSwapped,
   onToggleCompare,
   onSelectOther,
@@ -2056,6 +2079,7 @@ function HistoryRow({
 }: {
   rowKey: string
   item: GitOpsHistoryItem
+  isArgoTool: boolean
   isLast: boolean
   canRollback: boolean
   rollbackBlockedReason?: string
@@ -2065,6 +2089,7 @@ function HistoryRow({
   compareOpen: boolean
   compareCandidates: GitOpsComparableHistoryItem[]
   selectedOther?: GitOpsComparableHistoryItem
+  evictedOtherId?: string
   isSwapped: boolean
   onToggleCompare: () => void
   onSelectOther: (otherId: string) => void
@@ -2078,20 +2103,24 @@ function HistoryRow({
   const blockedReason = historyRollbackBlockedReason(item, rollbackBlockedReason)
   const descriptionId = blockedReason ? `${rollbackDescriptionId}-${rowKey}` : undefined
   const compareDisclosure = useDisclosure(compareOpen)
+  const compareSelectId = useId()
 
-  const lastCompareRef = useRef<{
+  type CompareSnapshot = {
     candidates: GitOpsComparableHistoryItem[]
-    other: GitOpsComparableHistoryItem
+    other?: GitOpsComparableHistoryItem
+    evictedOtherId?: string
     swapped: boolean
-  } | null>(null)
-  if (compareOpen && selectedOther) {
-    lastCompareRef.current = { candidates: compareCandidates, other: selectedOther, swapped: isSwapped }
   }
-  const activeCompare = compareOpen && selectedOther
-    ? { candidates: compareCandidates, other: selectedOther, swapped: isSwapped }
-    : lastCompareRef.current
+  const lastCompareRef = useRef<CompareSnapshot | null>(null)
+  const currentCompare: CompareSnapshot | null = compareOpen && (selectedOther || evictedOtherId)
+    ? { candidates: compareCandidates, other: selectedOther, evictedOtherId, swapped: isSwapped }
+    : null
+  if (currentCompare) {
+    lastCompareRef.current = currentCompare
+  }
+  const activeCompare = compareOpen ? currentCompare : lastCompareRef.current
 
-  const isArgoRevision = !isNonRevision && !!item.id && !!item.revision
+  const isArgoRevision = isArgoTool && !isNonRevision && !!item.id && !!item.revision
   const heading = item.kind === 'event'
     ? item.id
     : item.kind === 'condition' && item.id
@@ -2184,46 +2213,64 @@ function HistoryRow({
         {canCompare && isComparableHistoryItem(item) && (
           <Collapse open={compareOpen} unmountOnExit id={compareDisclosure.panelId}>
             {activeCompare && (() => {
-              const fromItem = activeCompare.swapped ? item : activeCompare.other
-              const toItem = activeCompare.swapped ? activeCompare.other : item
-              const repoURL = toItem.git?.repoURL || fromItem.git?.repoURL || ''
-              const compareHref = repoURL && fromItem.revision && toItem.revision
+              const other = activeCompare.other
+              const fromItem = other ? (activeCompare.swapped ? item : other) : undefined
+              const toItem = other ? (activeCompare.swapped ? other : item) : undefined
+              const repoURL = toItem?.git?.repoURL || fromItem?.git?.repoURL || ''
+              const compareHref = repoURL && fromItem?.revision && toItem?.revision
                 ? compareSyncURL(repoURL, fromItem.revision, toItem.revision)
                 : null
               return (
                 <div className="mt-2 space-y-2 rounded-md border border-theme-border bg-theme-well/60 p-3">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-theme-text-secondary">
-                    <label htmlFor={`compare-base-${rowKey}`} className="text-[11px] font-medium text-theme-text-tertiary">
+                    <label htmlFor={compareSelectId} className="text-[11px] font-medium text-theme-text-tertiary">
                       Compare with
                     </label>
                     <select
-                      id={`compare-base-${rowKey}`}
-                      value={activeCompare.other.id}
-                      onChange={(e) => onSelectOther(e.target.value)}
+                      id={compareSelectId}
+                      value={other ? other.id : ''}
+                      onChange={(e) => {
+                        if (e.target.value) onSelectOther(e.target.value)
+                      }}
                       className="rounded border border-theme-border bg-theme-field px-2 py-0.5 font-mono text-[11px] text-theme-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
                     >
+                      {!other && activeCompare.evictedOtherId && (
+                        <option value="" disabled>
+                          #{activeCompare.evictedOtherId} (no longer retained)
+                        </option>
+                      )}
                       {activeCompare.candidates.map((c) => (
                         <option key={c.id} value={c.id}>
                           #{c.id} · {shortRevisionForCommit(c.revision)}{c.deployedAt ? ` (${formatRelativeAgeTime(c.deployedAt)})` : ''}
                         </option>
                       ))}
                     </select>
-                    <span className="font-mono text-[11px] text-theme-text-tertiary">
-                      #{fromItem.id} · {shortRevisionForCommit(fromItem.revision)} → #{toItem.id} · {shortRevisionForCommit(toItem.revision)}
-                    </span>
-                    <Tooltip content="Swap comparison direction" delay={200}>
-                      <button
-                        type="button"
-                        onClick={onToggleSwap}
-                        aria-label="Swap comparison direction"
-                        className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base px-1.5 py-0.5 text-[10px] text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
-                      >
-                        <ArrowLeftRight className="h-3 w-3" />
-                        Swap
-                      </button>
-                    </Tooltip>
+                    {fromItem && toItem && (
+                      <>
+                        <span className="font-mono text-[11px] text-theme-text-tertiary">
+                          #{fromItem.id} · {shortRevisionForCommit(fromItem.revision)} → #{toItem.id} · {shortRevisionForCommit(toItem.revision)}
+                        </span>
+                        <Tooltip content="Swap comparison direction" delay={200}>
+                          <button
+                            type="button"
+                            onClick={onToggleSwap}
+                            aria-label="Swap comparison direction"
+                            className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base px-1.5 py-0.5 text-[10px] text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary"
+                          >
+                            <ArrowLeftRight className="h-3 w-3" />
+                            Swap
+                          </button>
+                        </Tooltip>
+                      </>
+                    )}
                   </div>
-                  {renderHistoryDiff?.({ base: fromItem, target: toItem })}
+                  {fromItem && toItem ? (
+                    renderHistoryDiff?.({ base: fromItem, target: toItem })
+                  ) : activeCompare.evictedOtherId ? (
+                    <p role="status" className="text-xs text-theme-text-secondary">
+                      Revision #{activeCompare.evictedOtherId} is no longer in retained history. Select another revision above to compare.
+                    </p>
+                  ) : null}
                   {compareHref && (
                     <a
                       href={compareHref}

@@ -36,11 +36,11 @@ import (
 //     two retained renderable history entries with distinct recorded 40-hex SHAs.
 //
 // Status codes: 400 invalid/empty/identical IDs or SHAs; 403 Application RBAC
-// denied; 409 identity, history, source-setting, or connection mismatch;
-// 422 local render comparison error/limit; 502 Argo CD render failure;
-// 503 Kubernetes or Argo CD API disconnected. Individual rendered resources
-// denied by caller RBAC or outside Radar's --namespace-scope pin are withheld
-// symmetrically from both sides and reported via partial=true.
+// denied; 409 namespace-pin, identity, history, source-setting, or connection
+// mismatch; 422 local render comparison error/limit; 502 Argo CD render
+// failure; 503 Kubernetes or Argo CD API disconnected. Individual rendered
+// resources denied by caller RBAC or outside Radar's --namespace-scope pin are
+// withheld symmetrically from both sides and reported via partial=true.
 func (s *Server) handleArgoSyncDiff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.requireConnected(w) {

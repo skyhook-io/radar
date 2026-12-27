@@ -344,6 +344,87 @@ func TestArgoSyncDiffArbitraryRevisionsAndIDZero(t *testing.T) {
 	}
 }
 
+func TestArgoSyncDiffNamespaceScopePin(t *testing.T) {
+	sha0, sha1 := strings.Repeat("0", 40), strings.Repeat("1", 40)
+	source := map[string]any{"repoURL": "https://git.example/demo", "path": "deploy"}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+		"metadata": map[string]any{"name": "demo", "namespace": "default", "uid": "local-app", "generation": int64(2)},
+		"spec":     map[string]any{"source": source, "project": "sample", "destination": map[string]any{"name": "in-cluster", "namespace": "default"}},
+		"status": map[string]any{"history": []any{
+			map[string]any{"id": int64(0), "revision": sha0, "source": source},
+			map[string]any{"id": int64(1), "revision": sha1, "source": source},
+		}},
+	}}
+	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var review authv1.SelfSubjectAccessReview
+		_ = json.NewDecoder(r.Body).Decode(&review)
+		review.Status.Allowed = true
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(review)
+	}))
+	t.Cleanup(kube.Close)
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: kube.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.SetTestInformerClient(client, testFakeClient))
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{argoApplicationGVR: "ApplicationList"}, app)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: "argoproj.io", Version: "v1alpha1", Kind: "Application", Name: "applications", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch"}},
+		{Version: "v1", Kind: "ConfigMap", Name: "configmaps", Namespaced: true, Verbs: []string{"get", "list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	var argoCalls atomic.Int32
+	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/version":
+			fmt.Fprint(w, `{"Version":"v3.3.0"}`)
+		case "/api/v1/session/userinfo":
+			fmt.Fprint(w, `{"loggedIn":true,"username":"example"}`)
+		case "/api/v1/applications/demo":
+			argoCalls.Add(1)
+			fmt.Fprint(w, `{"metadata":{"uid":"local-app","generation":2}}`)
+		case "/api/v1/applications/demo/manifests":
+			argoCalls.Add(1)
+			sha := r.URL.Query().Get("revision")
+			_ = json.NewEncoder(w).Encode(map[string][]string{"manifests": {
+				fmt.Sprintf(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"in-pin","namespace":"default"},"data":{"v":%q}}`, sha),
+				fmt.Sprintf(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"out-of-pin","namespace":"kube-system"},"data":{"v":%q}}`, sha),
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(argo.Close)
+	connectArgo(t, argo.URL)
+
+	oldForce, oldTarget := k8s.ForceNamespaceScope, k8s.GetNamespaceScopeTarget()
+	k8s.ForceNamespaceScope = true
+	k8s.SetFallbackNamespace("default")
+	t.Cleanup(func() {
+		k8s.ForceNamespaceScope = oldForce
+		k8s.SetFallbackNamespace(oldTarget)
+	})
+
+	query := "previousSyncID=0&syncID=1&previous=" + sha0 + "&revision=" + sha1
+	// Root Application outside the namespace pin is refused with 409 before Argo is contacted.
+	w := httptest.NewRecorder()
+	(&Server{}).handleArgoSyncDiff(w, newDiffRequest("kube-system", "demo", query))
+	if w.Code != 409 || argoCalls.Load() != 0 {
+		t.Fatalf("root outside pin: status=%d argoCalls=%d body=%s", w.Code, argoCalls.Load(), w.Body)
+	}
+	// Root inside pin succeeds, keeps in-pin resources, and withholds out-of-pin rendered targets with partial=true.
+	w = httptest.NewRecorder()
+	(&Server{}).handleArgoSyncDiff(w, newDiffRequest("default", "demo", query))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"partial":true`) || !strings.Contains(w.Body.String(), `"in-pin"`) || strings.Contains(w.Body.String(), "out-of-pin") {
+		t.Fatalf("rendered target pin filter failed: status=%d body=%s", w.Code, w.Body)
+	}
+}
+
 func TestCompareArgoRendersNamedWorkloadLists(t *testing.T) {
 	wrap := func(group, kind, containers string) string {
 		return fmt.Sprintf(`{"apiVersion":%q,"kind":%q,"metadata":{"name":"web"},"spec":{"template":{"spec":{"containers":%s}}}}`, group, kind, containers)

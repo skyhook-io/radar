@@ -1318,8 +1318,9 @@ type ArgoSyncRevisionPair struct{ Previous, Revision string }
 // RenderableArgoSyncRevisions indexes retained history IDs that can be rendered
 // with today's local, single-source Application. GetManifests overrides
 // targetRevision with each SHA, so every other source setting must match the
-// current spec (after stripping Go omitempty zero/empty defaults so explicit
-// false/empty fields in spec.source match Argo CD's marshaled history entries).
+// current spec (normalizing only known Argo CD omitempty defaults while
+// preserving source-type selector blocks and arbitrary user-supplied values
+// such as helm.valuesObject and kustomize.commonLabels verbatim).
 // Applications targeting another cluster or whose last recorded comparison
 // targeted another cluster return nil. Entries with duplicate IDs or mismatched
 // source settings are omitted rather than stored with a sentinel.
@@ -1333,19 +1334,7 @@ func RenderableArgoSyncRevisions(app *unstructured.Unstructured) map[int64]strin
 	if len(sources) > 0 || settings["sourceHydrator"] != nil {
 		return nil
 	}
-	renderOptions := func(raw any) map[string]any {
-		source, _ := raw.(map[string]any)
-		repo, _ := source["repoURL"].(string)
-		if repo == "" || !jsonValueIsZero(source["chart"]) {
-			return nil
-		}
-		options := maps.Clone(source)
-		delete(options, "targetRevision")
-		delete(options, "chart")
-		normalized, _ := pruneZeroSourceValues(options).(map[string]any)
-		return normalized
-	}
-	current := renderOptions(settings["source"])
+	current := normalizeArgoRenderSource(settings["source"])
 	if current == nil {
 		return nil
 	}
@@ -1366,7 +1355,7 @@ func RenderableArgoSyncRevisions(app *unstructured.Unstructured) map[int64]strin
 		}
 		seen[id] = true
 		revision, _ := entry["revision"].(string)
-		if !IsFullGitSHA(revision) || !jsonValueIsZero(entry["sources"]) || !jsonValueIsZero(entry["revisions"]) || !reflect.DeepEqual(current, renderOptions(entry["source"])) {
+		if !IsFullGitSHA(revision) || !jsonValueIsZero(entry["sources"]) || !jsonValueIsZero(entry["revisions"]) || !reflect.DeepEqual(current, normalizeArgoRenderSource(entry["source"])) {
 			continue
 		}
 		revisions[id] = revision
@@ -1374,37 +1363,226 @@ func RenderableArgoSyncRevisions(app *unstructured.Unstructured) map[int64]strin
 	return revisions
 }
 
-// pruneZeroSourceValues strips Go omitempty zero/empty fields recursively from
-// an ApplicationSource map so explicit spec defaults (e.g. directory.recurse:
-// false, kustomize: {}, path: "") compare equal to Argo CD's marshaled
-// status.history[].source.
-func pruneZeroSourceValues(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, val := range t {
-			pruned := pruneZeroSourceValues(val)
-			if jsonValueIsZero(pruned) {
+// normalizeArgoRenderSource normalizes an Argo CD ApplicationSource map for
+// equality comparison across spec.source and status.history[].source.
+//
+// Only known Go omitempty default fields on Argo CD's ApplicationSource structs
+// are stripped. Pointer-backed source-type selector blocks (directory,
+// kustomize, helm, plugin) are preserved as empty maps whenever non-nil because
+// Argo CD marshals non-nil pointers as `{}` and checks pointer presence in
+// ExplicitType() to select the renderer. Arbitrary user maps (helm.valuesObject,
+// kustomize.commonLabels, kustomize.commonAnnotations, etc.) and unknown fields
+// are preserved verbatim so zero overrides (e.g. replicas: 0, enabled: false)
+// never compare equal to absent overrides.
+func normalizeArgoRenderSource(raw any) map[string]any {
+	source, _ := raw.(map[string]any)
+	repo, _ := source["repoURL"].(string)
+	if repo == "" || !jsonValueIsZero(source["chart"]) {
+		return nil
+	}
+	out := make(map[string]any, len(source))
+	for k, v := range source {
+		if k == "targetRevision" || k == "chart" || v == nil {
+			continue
+		}
+		switch k {
+		case "path", "ref", "name":
+			if s, ok := v.(string); ok && s == "" {
 				continue
 			}
-			out[k] = pruned
+			out[k] = v
+		case "directory":
+			if m, ok := v.(map[string]any); ok {
+				out[k] = normalizeArgoDirectorySource(m)
+			} else {
+				out[k] = v
+			}
+		case "kustomize":
+			if m, ok := v.(map[string]any); ok {
+				out[k] = normalizeArgoKustomizeSource(m)
+			} else {
+				out[k] = v
+			}
+		case "helm":
+			if m, ok := v.(map[string]any); ok {
+				out[k] = normalizeArgoHelmSource(m)
+			} else {
+				out[k] = v
+			}
+		case "plugin":
+			if m, ok := v.(map[string]any); ok {
+				out[k] = normalizeArgoPluginSource(m)
+			} else {
+				out[k] = v
+			}
+		default:
+			out[k] = v
 		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
-	case []any:
-		if len(t) == 0 {
-			return nil
-		}
-		out := make([]any, len(t))
-		for i, elem := range t {
-			out[i] = pruneZeroSourceValues(elem)
-		}
-		return out
-	default:
-		return v
 	}
+	return out
+}
+
+func normalizeArgoDirectorySource(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "recurse":
+			if b, ok := v.(bool); ok && !b {
+				continue
+			}
+		case "exclude", "include":
+			if s, ok := v.(string); ok && s == "" {
+				continue
+			}
+		case "jsonnet":
+			if jm, ok := v.(map[string]any); ok {
+				if norm := normalizeArgoJsonnetSource(jm); len(norm) > 0 {
+					out[k] = norm
+				}
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func normalizeArgoJsonnetSource(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "libs":
+			if s, ok := v.([]any); ok && len(s) == 0 {
+				continue
+			}
+		case "extVars", "tlas":
+			if s, ok := v.([]any); ok {
+				if len(s) == 0 {
+					continue
+				}
+				items := make([]any, len(s))
+				for i, item := range s {
+					if im, ok := item.(map[string]any); ok {
+						cloned := maps.Clone(im)
+						if b, ok := cloned["code"].(bool); ok && !b {
+							delete(cloned, "code")
+						}
+						items[i] = cloned
+					} else {
+						items[i] = item
+					}
+				}
+				out[k] = items
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func normalizeArgoKustomizeSource(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "namePrefix", "nameSuffix", "version", "namespace", "kubeVersion":
+			if s, ok := v.(string); ok && s == "" {
+				continue
+			}
+		case "forceCommonLabels", "forceCommonAnnotations", "commonAnnotationsEnvsubst",
+			"ignoreMissingComponents", "labelWithoutSelector", "labelIncludeTemplates":
+			if b, ok := v.(bool); ok && !b {
+				continue
+			}
+		case "images", "apiVersions", "components", "patches", "replicas":
+			if s, ok := v.([]any); ok && len(s) == 0 {
+				continue
+			}
+		case "commonLabels", "commonAnnotations":
+			// Only omit an empty map; non-empty entries (including "") are preserved verbatim.
+			if cm, ok := v.(map[string]any); ok && len(cm) == 0 {
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func normalizeArgoHelmSource(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "releaseName", "values", "version", "kubeVersion", "namespace":
+			if s, ok := v.(string); ok && s == "" {
+				continue
+			}
+		case "passCredentials", "ignoreMissingValueFiles", "skipCrds", "skipSchemaValidation", "skipTests":
+			if b, ok := v.(bool); ok && !b {
+				continue
+			}
+		case "valueFiles", "apiVersions", "fileParameters":
+			if s, ok := v.([]any); ok && len(s) == 0 {
+				continue
+			}
+		case "parameters":
+			if s, ok := v.([]any); ok {
+				if len(s) == 0 {
+					continue
+				}
+				items := make([]any, len(s))
+				for i, item := range s {
+					if im, ok := item.(map[string]any); ok {
+						cloned := maps.Clone(im)
+						if b, ok := cloned["forceString"].(bool); ok && !b {
+							delete(cloned, "forceString")
+						}
+						items[i] = cloned
+					} else {
+						items[i] = item
+					}
+				}
+				out[k] = items
+				continue
+			}
+		}
+		// valuesObject and any other fields are preserved verbatim.
+		out[k] = v
+	}
+	return out
+}
+
+func normalizeArgoPluginSource(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "name":
+			if s, ok := v.(string); ok && s == "" {
+				continue
+			}
+		case "env", "parameters":
+			if s, ok := v.([]any); ok && len(s) == 0 {
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // RenderableArgoSyncPairs indexes consecutive syncs that can be rendered with

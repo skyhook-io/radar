@@ -958,15 +958,21 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
               } : undefined}
               rollbackUpgrade={argoRollbackUpgrade}
               rollbackBlockedReason={argoRollbackBlockedReason}
-              renderHistoryDiff={isArgoApp ? ({ base, target }) => (
-                <ArgoHistoryDiffLoader
-                  appNamespace={namespace}
-                  appName={name}
-                  base={base}
-                  target={target}
-                  onOpenSettings={onOpenSettings}
-                />
-              ) : undefined}
+              renderHistoryDiff={isArgoApp ? ({ base, target }) => {
+                const uid = resourceQ.data?.metadata?.uid
+                const generation = resourceQ.data?.metadata?.generation
+                const appVersion = uid && generation != null ? `${uid}:${generation}` : undefined
+                return (
+                  <ArgoHistoryDiffLoader
+                    appNamespace={namespace}
+                    appName={name}
+                    appVersion={appVersion}
+                    base={base}
+                    target={target}
+                    onOpenSettings={onOpenSettings}
+                  />
+                )
+              } : undefined}
             />
           )
         }

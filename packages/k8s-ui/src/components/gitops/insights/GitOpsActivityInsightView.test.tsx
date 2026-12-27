@@ -58,7 +58,7 @@ describe('GitOpsActivityInsightView rollback', () => {
 })
 
 describe('Flux Activity rows', () => {
-  it('shows runs, duration and events', () => {
+  it('shows runs, duration, events, and preserves Flux revision headings without Argo #id formatting', () => {
     const html = render({
       summary: { tool: 'fluxcd', kind: 'Kustomization', namespace: 'team', name: 'app' },
       history: [
@@ -67,6 +67,8 @@ describe('Flux Activity rows', () => {
         { kind: 'revision', id: 'sha256:x', revision: 'main@sha1:bbb', phase: 'Applied', runs: 12, duration: '1.102930992s', firstAt: '2026-11-09T10:00:00Z', deployedAt: '2026-11-10T10:00:00Z' },
       ],
     })
+    expect(html).toContain('>main@sha1:ccc<')
+    expect(html).not.toContain('#sha256:y')
     expect(html).toContain('>Applied<')
     expect(html).toContain('12 runs')
     expect(html).toContain('took 1.1s')
@@ -75,6 +77,15 @@ describe('Flux Activity rows', () => {
     expect(html).not.toContain('984.729484ms')
     expect(html).toContain('HealthCheckFailed')
     expect(html).toContain('timeout waiting for app')
+
+    const helmHtml = render({
+      summary: { tool: 'fluxcd', kind: 'HelmRelease', namespace: 'team', name: 'chart' },
+      history: [
+        { kind: 'revision', id: '3', revision: '1.2.3 · release 3', phase: 'Deployed', deployedAt: '2026-11-10T10:00:00Z' },
+      ],
+    })
+    expect(helmHtml).toContain('>1.2.3 · release 3<')
+    expect(helmHtml).not.toContain('#3 ·')
   })
 })
 
@@ -179,13 +190,24 @@ describe('Argo Activity cross-revision Compare', () => {
     })
     expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('0->2:0000->2222')
 
-    // Evict #0 from retained history: falls back cleanly to remaining eligible base #1 without crashing.
+    // Evict #0 from retained history: show an explicit expiration notice instead of silently switching to #1 → #2.
+    renderDiff.mockClear()
     const evicted: GitOpsInsight = {
       ...baseInsight(),
       history: baseInsight().history!.filter((h) => h.id !== '0'),
     }
     await act(async () => {
       root.render(<GitOpsActivityInsightView insight={evicted} renderHistoryDiff={renderDiff} />)
+    })
+    expect(renderDiff).not.toHaveBeenCalled()
+    expect(element.querySelector('[data-testid="history-diff"]')).toBeNull()
+    expect(element.textContent).toContain('Revision #0 is no longer in retained history.')
+
+    // Explicitly selecting remaining revision #1 resumes diff rendering.
+    const evictedSelect = element.querySelector('select') as HTMLSelectElement
+    await act(async () => {
+      evictedSelect.value = '1'
+      evictedSelect.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(element.querySelector('[data-testid="history-diff"]')?.textContent).toBe('1->2:1111->2222')
 

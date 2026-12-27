@@ -213,7 +213,7 @@ export function RenderedChanges({
     <div>
       <h3 className="font-semibold text-theme-text-primary">Rendered changes</h3>
       <p className="text-xs text-theme-text-secondary">
-        Desired resources rendered by Argo CD at both Git revisions using the Application&apos;s current source settings and renderer.
+        Desired resources rendered by Argo CD at both Git revisions using the Application&apos;s current source settings, destination namespace, and renderer.
       </p>
     </div>
     {diff.partial && <p className="text-xs text-amber-700 dark:text-amber-300">Partial comparison. Some resources could not be included.</p>}
