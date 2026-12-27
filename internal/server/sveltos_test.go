@@ -62,7 +62,7 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	owners := gvr
 	owners.Resource = "clusterprofiles"
 	owner := &unstructured.Unstructured{}
-	if err := owner.UnmarshalJSON([]byte(`{"apiVersion":"config.projectsveltos.io/v1beta1","kind":"ClusterProfile","metadata":{"name":"base","uid":"parent"},"status":{"matchingClusters":[{"namespace":"beta","name":"c"}],"updatingClusters":{"hash":"private"}}}`)); err != nil {
+	if err := owner.UnmarshalJSON([]byte(`{"apiVersion":"config.projectsveltos.io/v1beta1","kind":"ClusterProfile","metadata":{"name":"base","uid":"parent"},"spec":{"maxUpdate":1},"status":{"matchingClusters":[{"namespace":"beta","name":"c"},{"namespace":"alpha","name":"new"}],"updatingClusters":{"hash":"private"}}}`)); err != nil {
 		t.Fatal(err)
 	}
 	success := hidden.DeepCopy()
@@ -124,6 +124,22 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 			t.Fatal(rec.Body.String())
 		}
 	}
+	if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(r.Context(), owners, "", 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("waiting without summaries", func(t *testing.T) {
+		cluster := &unstructured.Unstructured{}
+		if err := cluster.UnmarshalJSON([]byte(`{"apiVersion":"lib.projectsveltos.io/v1beta1","kind":"SveltosCluster","metadata":{"namespace":"alpha","name":"new"},"status":{"ready":true}}`)); err != nil {
+			t.Fatal(err)
+		}
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
+		perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", true)
+		s.seedUserPerms("waiter", nil, perms)
+		req := requestWithUser(http.MethodGet, "/", &auth.User{Username: "waiter"})
+		if rows := s.sveltosResults(req, cluster).Rows; len(rows) != 1 || rows[0].Reason != "Waiting for its turn." {
+			t.Fatal(rows)
+		}
+	})
 	checkList(r, "No access", "Pending")
 	s.seedUserPerms("both", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta"}})
 	both := requestWithUser(http.MethodGet, "/?namespaces=alpha", &auth.User{Username: "both"})
@@ -133,9 +149,6 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 	}
 	checkList(both, "Failed", "Failed")
 	t.Run("reverse profile access", func(t *testing.T) {
-		if _, err := k8s.GetDynamicResourceCache().ListBlockingReadOnlyContext(r.Context(), owners, "", 3*time.Second); err != nil {
-			t.Fatal(err)
-		}
 		cluster := &unstructured.Unstructured{}
 		if err := cluster.UnmarshalJSON([]byte(`{"apiVersion":"lib.projectsveltos.io/v1beta1","kind":"SveltosCluster","metadata":{"namespace":"beta","name":"c"},"status":{"ready":true}}`)); err != nil {
 			t.Fatal(err)
@@ -146,7 +159,7 @@ func TestSveltosNamespaceAccess(t *testing.T) {
 			perms.SetCanI("get", sveltos.ConfigGroup, "clusterprofiles", "", allowed)
 			s.seedUserPerms(user.Username, nil, perms)
 			rows := s.sveltosResults(requestWithUser(http.MethodGet, "/", user), cluster).Rows
-			if len(rows) != 2 || rows[0].State != "Delivered earlier" || rows[0].ClusterSummary == nil || rows[0].ClusterSummary.Name != "recorded" || strings.Contains(rows[0].Reason, "rolling out") != allowed ||
+			if len(rows) != 2 || rows[0].State != "Delivered earlier" || rows[0].ClusterSummary == nil || rows[0].ClusterSummary.Name != "recorded" || strings.Contains(rows[0].RolloutNote, "Waiting") != allowed ||
 				rows[1].State != "Dry run" || rows[1].ClusterSummary == nil || rows[1].ClusterSummary.Name != "retained" {
 				t.Fatalf("allowed=%v: %+v", allowed, rows)
 			}

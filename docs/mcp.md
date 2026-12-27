@@ -1031,8 +1031,12 @@ means no recorded matches. `context=none` skips delivery details on both tools.
 `get_resource` returns `resourceContext.sveltos` with the page state and up to
 25 rows, problems first. Profile `counts` cover all current matches.
 `rowsOmitted` counts extra rows, including former matches.
+While a limited rollout has clusters waiting, a profile's `rollout` has the
+progress and what is blocking it. A row's `rolloutNote` says when its result may
+be from the previous version.
 
-On a SveltosCluster, `counts` cover readable ClusterSummaries. Radar excludes
+On a SveltosCluster, `counts` include readable results and pending profiles
+waiting for their turn before their first ClusterSummary. Radar excludes
 former matches from counts when it can verify them against the owning profile.
 An empty `counts` means no results to count in scope. If Radar couldn’t read
 the summaries, it returns `unavailable: true` and omits `counts`.

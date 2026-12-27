@@ -89,8 +89,8 @@ func TestPausedProfileKeepsPreviousSuccess(t *testing.T) {
 func TestDeliveryEvidence(t *testing.T) {
 	for _, tc := range []struct{ name, profileStatus, summaryStatus, cluster, mode, want, reason string }{
 		{"no rollout", `"updatedClusters":{}`, "", "", "", "Delivered", ""},
-		{"outside both lists", `"updatedClusters":{"hash":"abc"}`, "", "", "", "Delivered earlier", "rolling out"},
-		{"updating", `"updatingClusters":{"hash":"abc","clusters":[{"kind":"SveltosCluster","namespace":"ns","name":"east"}]}`, "", "", "", "Delivered earlier", "rolling out"},
+		{"outside both lists", `"updatedClusters":{"hash":"abc"}`, "", "", "", "Delivered", ""},
+		{"updating", `"updatingClusters":{"hash":"abc","clusters":[{"kind":"SveltosCluster","namespace":"ns","name":"east"}]}`, "", "", "", "Delivered", ""},
 		{"updated", `"updatedClusters":{"hash":"abc","clusters":[{"kind":"SveltosCluster","namespace":"ns","name":"east"}]}`, "", "", "", "Delivered", ""},
 		{"preview", "", `"featureSummaries":[{"featureID":"Resources","status":"Provisioning"}]`, "", "DryRun", "Dry run", ""},
 		{"failed preview", "", `"failureMessage":"health check failed"`, "", "DryRun", "Dry run failed", "health check"},
@@ -148,9 +148,6 @@ func TestDeliveryEvidence(t *testing.T) {
 				if page == profile && (tc.reason == "" && rows[0].Reason != "" || !strings.Contains(rows[0].Reason, tc.reason)) {
 					t.Errorf("expected reason containing %q: %+v", tc.reason, rows)
 				}
-				if tc.reason == "rolling out" && !strings.Contains(rows[0].Reason, "hasn’t confirmed this cluster yet") {
-					t.Errorf("missing rollout explanation: %+v", rows)
-				}
 			}
 		})
 	}
@@ -202,5 +199,189 @@ func TestProfileRollups(t *testing.T) {
 	}
 	if other := got[other.GetUID()]; other.Worst != "" || len(other.Counts) != 0 {
 		t.Fatal(other)
+	}
+}
+
+func TestLimitedRollout(t *testing.T) {
+	profile, summary, cluster := resultFixture(t)
+	east := resourceid.NewRef(ClusterGroup, cluster.GetKind(), "ns", "east")
+	west := resourceid.NewRef(ClusterGroup, cluster.GetKind(), "ns", "west")
+	clusters := map[resourceid.Ref]*unstructured.Unstructured{east: cluster, west: cluster.DeepCopy()}
+	clusters[west].SetName("west")
+	first := map[string]any{"namespace": "ns", "name": "east"}
+	next := map[string]any{"namespace": "ns", "name": "west"}
+	wave := map[string]any{"clusters": []any{first}}
+	status := map[string]any{"matchingClusters": []any{first, next}, "updatingClusters": wave}
+	profile.Object["status"] = status
+	spec := map[string]any{"maxUpdate": "50%", "syncMode": "Continuous"}
+	profile.Object["spec"] = spec
+	summary.Object["status"] = map[string]any{"failureMessage": "health check failed"}
+	read := func(items ...*unstructured.Unstructured) *Results {
+		return ResultsFor(profile, items, map[string]bool{"": true}, nil, clusters)
+	}
+	if read(summary).Rollout != nil {
+		t.Fatal("no hash")
+	}
+	wave["hash"] = "active"
+	spec["maxUpdate"] = int64(0)
+	if read(summary).Rollout != nil {
+		t.Fatal("unlimited")
+	}
+	spec["maxUpdate"] = "50%"
+	got := read(summary)
+	if got.Rollout == nil || got.Rollout.Limit != 1 || got.Rollout.Waiting != 1 || !strings.Contains(got.Rollout.Message, "ns/east") || got.Rows[0].Reason != "health check failed" || got.Rows[0].RolloutNote != "Holding a rollout slot." || got.Rows[1].Reason != "Waiting for its turn." {
+		t.Fatalf("%+v %+v", got.Rollout, got.Rows)
+	}
+	owners := map[types.UID]*unstructured.Unstructured{profile.GetUID(): profile}
+	if rows := ResultsFor(cluster, []*unstructured.Unstructured{summary}, map[string]bool{"ns": true}, owners, nil).Rows; len(rows) != 1 || rows[0].RolloutNote != "Holding a rollout slot." || rows[0].Reason != "health check failed" {
+		t.Fatal(rows)
+	}
+	if got := ResultsFor(profile, []*unstructured.Unstructured{summary}, map[string]bool{"": true}, nil, nil); got.Rollout == nil || got.Rollout.Updating != 1 || got.Rollout.Waiting != 1 || got.Rollout.Message == "" {
+		t.Fatal(got.Rollout)
+	}
+	clusters[west].Object["spec"] = map[string]any{"pullMode": true}
+	clusters[west].Object["status"] = map[string]any{"ready": true, "connectionStatus": "Down"}
+	if got := read(summary); got.Rollout.Waiting != 1 || !strings.Contains(got.Rollout.Message, "ns/east") || got.Rows[1].Reason != "The cluster is down. Waiting for its turn." {
+		t.Fatal(got.Rollout, got.Rows)
+	}
+	delete(clusters[west].Object, "spec")
+	clusters[west].Object["status"] = map[string]any{"ready": true}
+	clusters[east].Object["spec"] = map[string]any{"paused": true}
+	if got := read(summary); got.Rollout.Updating != 0 || got.Rollout.Waiting != 2 || got.Rollout.Message != "" || got.Rows[0].RolloutNote != "" {
+		t.Fatal(got.Rollout, got.Rows)
+	}
+	delete(clusters[east].Object, "spec")
+	spec["syncMode"] = "DryRun"
+	if got := read(summary); !strings.Contains(got.Rollout.Message, "preview them all") || got.Rows[0].RolloutNote != "Holding a rollout slot." {
+		t.Fatal("missing dry run advice")
+	}
+	spec["syncMode"] = "Continuous"
+	other := summary.DeepCopy()
+	other.SetName("second")
+	other.Object["spec"].(map[string]any)["clusterName"] = "west"
+	other.Object["status"] = map[string]any{"failureMessage": "older error"}
+	if got := read(summary, other); got.Rows[1].Reason != "older error" || !strings.Contains(got.Rows[1].RolloutNote, "previous version") {
+		t.Fatal(got.Rows)
+	}
+	other.Object["spec"].(map[string]any)["clusterProfileSpec"] = map[string]any{"maxUpdate": "50%", "syncMode": "Continuous", "selector": map[string]any{}, "refs": []any{}}
+	if got := read(summary, other); got.Rollout != nil || got.Rows[1].RolloutNote != "" {
+		t.Fatal(got)
+	}
+	status["matchingClusters"] = []any{first, next, map[string]any{"kind": "Cluster", "name": "south", "namespace": "ns"}}
+	if got := read(summary, other); got.Rollout.Updated != 1 || got.Rollout.Updating != 1 || got.Rollout.Waiting != 1 {
+		t.Fatal(got.Rollout)
+	}
+	status["matchingClusters"] = []any{first, next}
+	other.Object["status"] = map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioned"}}}
+	if got := read(summary, other); got.Rows[1].State != "Delivered" || got.Rows[1].RolloutNote != "" {
+		t.Fatal(got.Rows)
+	}
+	reverse := func(items ...*unstructured.Unstructured) []Result {
+		return ResultsFor(clusters[west], items, map[string]bool{"ns": true}, owners, nil).Rows
+	}
+	if rows := reverse(); len(rows) != 1 || rows[0].State != "Pending" || rows[0].Reason != "Waiting for its turn." {
+		t.Fatal(rows)
+	}
+	if rows := reverse(other); len(rows) != 1 || rows[0].State != "Delivered" || rows[0].RolloutNote != "" {
+		t.Fatal(rows)
+	}
+	spec["tier"] = int64(50)
+	if rows := reverse(other); len(rows) != 1 || rows[0].State != "Delivered earlier" || rows[0].RolloutNote == "" {
+		t.Fatal(rows)
+	}
+	other.Object["status"] = map[string]any{"failureMessage": "older error"}
+	spec["syncMode"] = "OneTime"
+	if read(summary, other).Rollout != nil {
+		t.Fatal("one-time copy")
+	}
+	spec["syncMode"] = "Continuous"
+	spec["maxUpdate"] = "50%"
+	status["matchingClusters"] = []any{first, next, map[string]any{"kind": "Cluster", "name": "south", "namespace": "ns"}}
+	wave["clusters"] = []any{first, next}
+	if got := read(summary, other); got.Rollout.Limit != 2 || got.Rollout.Message != "The rollout is stuck on ns/east, ns/west. Other clusters wait until enough of these updates succeed or you pause those clusters." {
+		t.Fatal(got.Rollout)
+	}
+	items, matching, holders := []*unstructured.Unstructured{}, []any{next}, []any{}
+	for _, name := range []string{"a", "b", "c", "d", "e"} {
+		failed := summary.DeepCopy()
+		failed.SetName(name)
+		failed.Object["spec"].(map[string]any)["clusterName"] = name
+		items, holders = append(items, failed), append(holders, map[string]any{"namespace": "ns", "name": name})
+	}
+	status["matchingClusters"], wave["clusters"], spec["maxUpdate"] = append(matching, holders...), holders, int64(5)
+	if got := read(items...); !strings.HasPrefix(got.Rollout.Message, "The rollout is stuck on ns/a, ns/b, ns/c, 2 more.") {
+		t.Fatal(got.Rollout)
+	}
+	status["matchingClusters"], wave["clusters"], spec["maxUpdate"] = []any{first, next, map[string]any{"kind": "Cluster", "name": "south", "namespace": "ns"}}, []any{first, next}, "50%"
+	other.Object["status"] = map[string]any{"featureSummaries": []any{map[string]any{"featureID": "Resources", "status": "Provisioning"}}}
+	if got := read(summary, other); got.Rollout.Message != "" {
+		t.Fatal(got.Rollout)
+	}
+	next["namespace"] = "hidden"
+	wave["clusters"] = []any{first}
+	if got := ResultsFor(profile, []*unstructured.Unstructured{summary}, map[string]bool{"ns": true}, nil, clusters); got.Rollout.Unreadable != 1 || got.Rollout.Updating != 1 || got.Rollout.Waiting != 1 {
+		t.Fatal(got.Rollout)
+	}
+	wave["clusters"] = []any{first, next}
+	if got := ResultsFor(profile, []*unstructured.Unstructured{summary}, map[string]bool{"ns": true}, nil, clusters); !strings.Contains(got.Rollout.Message, "can’t tell") {
+		t.Fatal(got.Rollout)
+	}
+	profile.SetAnnotations(map[string]string{PauseAnnotation: ""})
+	if read(summary).Rollout != nil {
+		t.Fatal("paused")
+	}
+}
+
+func TestRolloutLimit(t *testing.T) {
+	profile, _, _ := resultFixture(t)
+	for _, tc := range []struct {
+		value any
+		want  int
+	}{{int64(2), 2}, {"2", 1}, {"50%", 2}} {
+		profile.Object["spec"] = map[string]any{"maxUpdate": tc.value}
+		profile.Object["status"] = map[string]any{"updatingClusters": map[string]any{"hash": "active"}, "matchingClusters": []any{
+			map[string]any{"namespace": "ns", "name": "a"}, map[string]any{"namespace": "ns", "name": "b"}, map[string]any{"namespace": "ns", "name": "c"}}}
+		if got := ResultsFor(profile, nil, map[string]bool{"": true}, nil, nil).Rollout; got == nil || got.Limit != tc.want {
+			t.Errorf("%#v: got %+v, want limit %d", tc.value, got, tc.want)
+		}
+	}
+}
+
+func TestRolloutHolders(t *testing.T) {
+	profile, summary, _ := resultFixture(t)
+	east := map[string]any{"namespace": "ns", "name": "east"}
+	west := map[string]any{"namespace": "ns", "name": "west"}
+	profile.Object["status"] = map[string]any{"matchingClusters": []any{east, west}, "updatingClusters": map[string]any{"hash": "active", "clusters": []any{east}}}
+	profile.Object["spec"] = map[string]any{"maxUpdate": int64(1)}
+	for _, tc := range []struct {
+		name, feature, state string
+		paused, stuck        bool
+	}{
+		{"no summary", "", "Pending", false, false},
+		{"cleanup", "Removing", "Cleaning up", false, false},
+		{"permanent failure", "FailedNonRetriable", "Failed", false, true},
+		{"paused summary with recorded failure", "Failed", "Failed", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var items []*unstructured.Unstructured
+			if tc.feature != "" {
+				summary.Object["status"] = map[string]any{"reconciliationSuspended": tc.paused, "featureSummaries": []any{map[string]any{"featureID": "Resources", "status": tc.feature}}}
+				if tc.paused {
+					summary.SetAnnotations(map[string]string{PauseAnnotation: ""})
+				}
+				items = append(items, summary)
+			}
+			got := ResultsFor(profile, items, map[string]bool{"": true}, nil, nil)
+			if got.Rollout.Updating != 1 || got.Rollout.Waiting != 1 || strings.Contains(got.Rollout.Message, "ns/east") != tc.stuck {
+				t.Fatal(got.Rollout)
+			}
+			holder := got.Rows[0]
+			if holder.Target.Name != "east" {
+				holder = got.Rows[1]
+			}
+			if holder.Target.Name != "east" || holder.State != tc.state || holder.RolloutNote != "Holding a rollout slot." {
+				t.Fatal(got.Rows)
+			}
+		})
 	}
 }

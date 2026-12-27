@@ -7,7 +7,11 @@ export interface SveltosProfileRollup {
 }
 
 export interface SveltosResourceFacts {
-  results?: { rows: SveltosResult[]; unavailable?: boolean }
+  results?: {
+    rows: SveltosResult[]
+    unavailable?: boolean
+    rollout?: { limit: number; updated: number; updating: number; waiting: number; unreadable?: number; message?: string }
+  }
   paused?: boolean
   state: string
   dependencies?: string
@@ -16,6 +20,7 @@ export interface SveltosResourceFacts {
 }
 
 export interface SveltosResult {
+  rolloutNote?: string
   target: ResourceRef
   clusterSummary?: ResourceRef
   state: string

@@ -21,6 +21,30 @@ function render(kind: string, data: any, sveltos?: SveltosResourceFacts, expande
 }
 
 describe('Sveltos resource details', () => {
+  it('keeps rollout advice next to the failure and explains profile rules', () => {
+    const data = { metadata, kind: 'Profile', apiVersion: config + '/v1beta1',
+      spec: { maxUpdate: '50%', policyRefs: [{ kind: 'ConfigMap', name: 'rules' }], tier: 40, dependsOn: ['base'], stopMatchingBehavior: 'LeavePolicies' } }
+    const rows = [{ target: { namespace: 'fleet', kind: 'SveltosCluster', name: 'east' },
+      state: 'Failed', reason: 'Missing chart', rolloutNote: 'Holding a rollout slot.' }]
+    const rollout = { limit: 2, updated: 1, updating: 2, waiting: 1, unreadable: 1, message: 'The rollout is stuck on fleet/east.' }
+    const detail = (spec: object, state = 'Active', progress?: typeof rollout) => renderToStaticMarkup(<SveltosRenderer data={{ ...data, spec }} facts={{ state, results: { rows, rollout: progress } }} />)
+    const html = detail(data.spec, 'Active', rollout)
+    for (const text of ['50%', 'Rollout: 2 at a time · 1 updated · 2 updating · 1 waiting · 1 with unknown position', 'Holding a rollout slot.', 'Missing chart',
+      'Cleanup', 'Clusters that haven’t received the latest version follow the rule they got.', 'Leaves what it installed', 'at once', 'base', '40 · Lower numbers win']) expect(html).toContain(text)
+    expect(html.indexOf(rollout.message)).toBeLessThan(html.indexOf('Missing chart'))
+    expect(html).toContain(rollout.message)
+    expect(detail({ tier: 100 })).toContain('Removes what it installed')
+    expect(detail({ tier: 100 })).not.toMatch(/Priority|Update limit|rule they got/)
+    expect(detail({ maxUpdate: 2 })).toContain('2 at a time')
+    expect(detail({ maxUpdate: '2' })).toContain('2% at a time')
+    expect(detail({}, 'Paused')).toContain('Clusters that haven’t received the latest version follow the rule they got.')
+    expect(detail({ syncMode: 'OneTime' })).toContain('Clusters that already have this profile keep the rule they got.')
+    expect(detail({ ...data.spec, syncMode: 'DryRun' })).not.toMatch(/Cleanup|at once/)
+    expect(detail({ maxUpdate: 1, patchesFrom: [{ kind: 'Secret', name: 'patch' }] })).toContain('at once')
+    expect(detail({ maxUpdate: 1, helmCharts: [{ repositoryURL: 'gitrepository://fleet/source/chart' }] })).toContain('at once')
+    expect(detail({ maxUpdate: 1, helmCharts: [{ repositoryURL: 'https://example.org' }] })).not.toContain('at once')
+  })
+
   it('puts failed delivery in the header and keeps reconciliation visible', () => {
     const data = { metadata, kind: 'Profile', apiVersion: config + '/v1beta1', status: { matchingClusters: [{ name: 'east' }] } }
     const summary = { group: config, kind: 'ClusterSummary', namespace: 'fleet' }

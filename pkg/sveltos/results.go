@@ -2,6 +2,8 @@ package sveltos
 
 import (
 	"cmp"
+	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -9,15 +11,27 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/sets"
 )
 
+type Rollout struct {
+	Limit      int    `json:"limit"`
+	Updated    int    `json:"updated"`
+	Updating   int    `json:"updating"`
+	Waiting    int    `json:"waiting"`
+	Unreadable int    `json:"unreadable,omitempty"`
+	Message    string `json:"message,omitempty"`
+}
+
 type Results struct {
+	Rollout     *Rollout `json:"rollout,omitempty"`
 	Rows        []Result `json:"rows"`
 	Unavailable bool     `json:"unavailable,omitempty"`
 }
 
 type Result struct {
+	RolloutNote    string          `json:"rolloutNote,omitempty"`
 	Target         resourceid.Ref  `json:"target"`
 	ClusterSummary *resourceid.Ref `json:"clusterSummary,omitempty"`
 	State          string          `json:"state"`
@@ -39,14 +53,149 @@ func clusterSet(profile *unstructured.Unstructured, path ...string) sets.Set[res
 	return out
 }
 
-// confirmedClusters is nil outside a rollout. Sveltos restarts the list on a later pass, so a cluster missing from it may still be up to date.
-func confirmedClusters(profile *unstructured.Unstructured) sets.Set[resourceid.Ref] {
+// A new pass can rebuild both lists without changing the profile. Equality
+// shows the current version, but defaults and rewritten namespaces can hide it.
+func nonemptySpec(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for key, item := range v {
+			if field := nonemptySpec(item); field != nil {
+				out[key] = field
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	case []any:
+		if len(v) == 0 {
+			return nil
+		}
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = nonemptySpec(item)
+		}
+		return out
+	case string:
+		if v == "" {
+			return nil
+		}
+	}
+	return value
+}
+
+type rolloutPass struct {
+	*Rollout
+	updated, updating sets.Set[resourceid.Ref]
+	mode              string
+}
+
+func activeRollout(profile *unstructured.Unstructured, matches sets.Set[resourceid.Ref]) *rolloutPass {
+	if profile == nil || profile.GetDeletionTimestamp() != nil || profileHold(profile) != "" {
+		return nil
+	}
+	spec, _ := profile.Object["spec"].(map[string]any)
+	if spec["maxUpdate"] == nil {
+		return nil
+	}
+	maxUpdate := intstr.Parse(fmt.Sprint(spec["maxUpdate"]))
+	if text, ok := spec["maxUpdate"].(string); ok {
+		// Sveltos reads every string as a percentage, so "2" means 2%.
+		maxUpdate = intstr.FromString(strings.TrimSuffix(text, "%") + "%")
+	}
+	limit, err := intstr.GetScaledValueFromIntOrPercent(&maxUpdate, len(matches), true)
+	if err != nil || limit <= 0 {
+		return nil
+	}
 	for _, list := range []string{"updatedClusters", "updatingClusters"} {
 		if hash, _, _ := unstructured.NestedString(profile.Object, "status", list, "hash"); hash != "" {
-			return clusterSet(profile, "status", "updatedClusters", "clusters")
+			updated := clusterSet(profile, "status", "updatedClusters", "clusters").Intersection(matches)
+			updating := clusterSet(profile, "status", "updatingClusters", "clusters").Intersection(matches)
+			return &rolloutPass{Rollout: &Rollout{Limit: limit, Updated: len(updated), Updating: len(updating)},
+				updated: updated, updating: updating, mode: stringField(spec, "syncMode")}
 		}
 	}
 	return nil
+}
+
+func (w *rolloutPass) position(target resourceid.Ref, profile, cluster, summary *unstructured.Unstructured, row *Result) {
+	if w == nil || w.updated.Has(target) {
+		return
+	}
+	holding := w.updating.Has(target)
+	if holding && clusterHold(target.Kind, cluster) == clusterPaused {
+		w.updating.Delete(target)
+		w.Updating = len(w.updating)
+		w.Waiting++
+		return
+	}
+	if row.State == "No access" || row.State == "Unavailable" {
+		if !holding {
+			w.Unreadable++
+		}
+		return
+	}
+	if holding {
+		if row.State != "Delivered" && row.State != "Delivered earlier" {
+			row.RolloutNote = "Holding a rollout slot."
+		}
+		return
+	}
+	if summary != nil {
+		snapshot, _, _ := unstructured.NestedFieldNoCopy(summary.Object, "spec", "clusterProfileSpec")
+		if w.mode == "OneTime" || snapshot != nil && reflect.DeepEqual(nonemptySpec(profile.Object["spec"]), nonemptySpec(snapshot)) {
+			w.Updated++
+			return
+		}
+		row.RolloutNote = "Waiting for its turn. This result may be from the previous version."
+		if row.State == "Delivered" {
+			row.State = "Delivered earlier"
+		}
+	} else {
+		row.Reason = strings.TrimSpace(clusterHold(target.Kind, cluster) + " Waiting for its turn.")
+	}
+	w.Waiting++
+}
+
+func (w *rolloutPass) explain(rows []Result) {
+	if w.Waiting == 0 || w.Updating < w.Limit {
+		return
+	}
+	var names []string
+	unread := false
+	for _, row := range rows {
+		if !w.updating.Has(row.Target) {
+			continue
+		}
+		switch row.State {
+		case "No access", "Unavailable":
+			unread = true
+		case "Failed", "In conflict", "Blocked", "Paused":
+		default:
+			if w.mode != "DryRun" {
+				return
+			}
+		}
+		names = append(names, row.Target.Namespace+"/"+row.Target.Name)
+	}
+	if len(names) != w.Updating {
+		return
+	}
+	slices.Sort(names)
+	switch {
+	case unread:
+		w.Message = "Radar can’t tell whether the rollout is stuck because it can’t read every updating cluster’s result."
+	case w.mode == "DryRun":
+		w.Message = "A dry run never frees its slot, so the other clusters get no preview. Remove the update limit to preview them all."
+	case len(names) == 1:
+		w.Message = "The update on " + names[0] + " is stuck. Other clusters wait until it succeeds or you pause that cluster."
+	default:
+		if len(names) > 3 {
+			names = append(names[:3], fmt.Sprintf("%d more", len(names)-3))
+		}
+		w.Message = "The rollout is stuck on " + strings.Join(names, ", ") + ". Other clusters wait until enough of these updates succeed or you pause those clusters."
+	}
 }
 
 func profileHold(profile *unstructured.Unstructured) string {
@@ -63,13 +212,15 @@ func profileHold(profile *unstructured.Unstructured) string {
 	return ""
 }
 
+const clusterPaused = "The cluster is paused."
+
 func clusterHold(kind string, cluster *unstructured.Unstructured) string {
 	if kind != "SveltosCluster" {
 		return ""
 	}
 	if cluster != nil {
 		if paused, _, _ := unstructured.NestedBool(cluster.Object, "spec", "paused"); paused {
-			return "The cluster is paused."
+			return clusterPaused
 		}
 		switch state := DescribeObject(cluster).State; state {
 		case "Connected":
@@ -89,7 +240,23 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 
 	available := func(ns string) bool { return loaded[""] || loaded[ns] }
 	out.Unavailable = reverse && !available(page.GetNamespace())
-	for target := range clusterSet(page, "status", "matchingClusters") {
+	matches := clusterSet(page, "status", "matchingClusters")
+	wave := activeRollout(page, matches)
+	if reverse && !out.Unavailable {
+		target := resourceid.NewRef(ClusterGroup, page.GetKind(), page.GetNamespace(), page.GetName())
+		for _, profile := range profiles {
+			matches := clusterSet(profile, "status", "matchingClusters")
+			if !matches.Has(target) {
+				continue
+			}
+			row := Result{Target: resourceid.NewRef(ConfigGroup, profile.GetKind(), profile.GetNamespace(), profile.GetName()), State: "Pending"}
+			activeRollout(profile, matches).position(target, profile, page, nil, &row)
+			if row.Reason != "" {
+				pending[row.Target] = row
+			}
+		}
+	}
+	for target := range matches {
 		row := Result{Target: target, State: "Pending", Reason: "Sveltos hasn’t recorded a result yet."}
 		_, all := loaded[""]
 		if _, allowed := loaded[target.Namespace]; !allowed && !all {
@@ -101,7 +268,6 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		}
 		pending[target] = row
 	}
-	confirmed := confirmedClusters(page)
 	kinds := map[string]string{"Sveltos": "SveltosCluster", "Capi": "Cluster"}
 	for _, u := range summaries {
 		spec, _ := u.Object["spec"].(map[string]any)
@@ -130,12 +296,13 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		if row.Target.Name == "" {
 			continue
 		}
-		_, matched := pending[target]
-		delete(pending, target)
+		matched := matches.Has(target)
+		delete(pending, row.Target)
 		if reverse {
-			matched, confirmed = true, nil
+			matched, wave = true, nil
 			if profile != nil {
-				matched, confirmed = clusterSet(profile, "status", "matchingClusters").Has(target), confirmedClusters(profile)
+				matches := clusterSet(profile, "status", "matchingClusters")
+				matched, wave = matches.Has(target), activeRollout(profile, matches)
 			}
 		}
 		row.OutsideMatch = !matched
@@ -163,14 +330,14 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			if row.State == "Dry run" {
 				break
 			}
-			if matched && shown == "" && reason == "" && confirmed != nil && !confirmed.Has(target) {
-				reason = "Sveltos is rolling out this profile and hasn’t confirmed this cluster yet."
-			}
 			if !matched || shown != "" || reason != "" {
 				row.State = "Delivered earlier"
 			} else if mode, _, _ := unstructured.NestedString(profile.Object, "spec", "syncMode"); reverse && mode == "OneTime" {
 				reason = "Later profile edits don’t reach this cluster."
 			}
+		}
+		if matched {
+			wave.position(target, profile, cluster, u, &row)
 		}
 		row.Reason = strings.TrimSpace(SafeControllerMessage(reason))
 		if message := []rune(row.Reason); len(message) > 360 {
@@ -178,8 +345,15 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		}
 		out.Rows = append(out.Rows, row)
 	}
-	for _, row := range pending {
+	for target, row := range pending {
+		if !reverse {
+			wave.position(target, page, clusters[target], nil, &row)
+		}
 		out.Rows = append(out.Rows, row)
+	}
+	if !reverse && wave != nil && (wave.Waiting > 0 || wave.Unreadable > 0) {
+		wave.explain(out.Rows)
+		out.Rollout = wave.Rollout
 	}
 	summaryName := func(row Result) string {
 		if row.ClusterSummary == nil {

@@ -84,12 +84,31 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
     ['Kustomize', spec.kustomizationRefs], ['Templates', spec.templateResourceRefs?.map((ref: any) => ref.resource)],
   ]
   const configured = sources.filter(([, refs]) => refs?.length)
+  const sharedSource = spec.patchesFrom?.length > 0 || configured.some(([, refs]) => refs.some(ref =>
+    ['ConfigMap', 'Secret', 'GitRepository', 'OCIRepository', 'Bucket'].includes(ref.kind) ||
+    ref.valuesFrom?.length || /^(gitrepository|ocirepository|bucket):\/\//i.test(ref.repositoryURL)))
   return <>
     <Section title="Reconciliation" icon={Settings2}>
       <PropertyList>
         <Property label="State" value={facts.state} />
         {status.suspensionReason && <Property label="Reason" value={status.suspensionReason} />}
         <Property label="Sync mode" value={syncModeLabel(spec.syncMode)} />
+        {spec.syncMode !== 'DryRun' && <Property label="Cleanup" value={<>
+          {spec.stopMatchingBehavior === 'LeavePolicies' ? 'Leaves what it installed in place' : 'Removes what it installed'} when a cluster stops matching or the profile is deleted.
+          {spec.syncMode === 'OneTime'
+            ? ' Clusters that already have this profile keep the rule they got.'
+            : (facts.results?.rollout || facts.state === 'Paused' || facts.state === 'Pause requested') && ' Clusters that haven’t received the latest version follow the rule they got.'}
+        </>} />}
+        {Number.parseInt(spec.maxUpdate, 10) > 0 && <Property label="Update limit" value={<>
+          {typeof spec.maxUpdate === 'string' ? `${Number.parseInt(spec.maxUpdate, 10)}%` : spec.maxUpdate} at a time.
+          {sharedSource && spec.syncMode !== 'OneTime' && spec.syncMode !== 'DryRun' && ' ConfigMap, Secret or Flux source edits can reach all clusters at once.'}
+        </>} />}
+        {spec.dependsOn?.length > 0 && <Property label="Depends on" value={
+          <ul>{spec.dependsOn.map((name: string) => <li key={name}>
+            <ResourceLink kind={data.kind} name={name} namespace={data.kind === 'Profile' ? metadata.namespace : ''} group={SVELTOS_CONFIG_GROUP} onNavigate={onNavigate} />
+          </li>)}</ul>
+        } />}
+        {spec.tier != null && spec.tier !== 100 && <Property label="Priority" value={`${spec.tier} · Lower numbers win conflicts`} />}
         {!configured.length && <Property label="Sources" value="No sources configured" />}
         {configured.map(([label, refs]) => <Property key={label} label={`${label} (${refs.length})`} value={
           <ul>{refs.map((ref, i) => <li key={i}>
@@ -115,6 +134,7 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
 
 function Results({ data, state, results, inventory, onNavigate }: SveltosProps & { state: string; results: NonNullable<SveltosResourceFacts['results']> }) {
   const reverse = data.kind === 'SveltosCluster'
+  const { rollout } = results
   const rows = results.rows.filter(row => !row.outsideMatch)
   const others = results.rows.filter(row => row.outsideMatch)
   const entries = inventory?.entries ?? []
@@ -137,6 +157,10 @@ function Results({ data, state, results, inventory, onNavigate }: SveltosProps &
         : <>
           {reverse && clusterIssue && <p className="mb-2 text-sm text-warning-text">{clusterIssue} Results reflect the last report.</p>}
           {!reverse && data.spec?.syncMode === 'OneTime' && <p className="mb-2 text-sm">Later edits don’t reach clusters that already received this profile.</p>}
+          {rollout && <p className="mb-2 text-sm">Rollout: {rollout.limit} at a time · {rollout.updated} updated · {rollout.updating} updating · {rollout.waiting} waiting
+            {!!rollout.unreadable && ` · ${rollout.unreadable} with unknown position`}
+          </p>}
+          {rollout?.message && <p className="mb-2 text-sm text-warning-text [overflow-wrap:anywhere]">{rollout.message}</p>}
           <ResultRows entries={entries} data={data} rows={rows} onNavigate={onNavigate} />
         </>}
     </Section>
@@ -164,6 +188,7 @@ function ResultRows({ data, rows, entries, onNavigate }: SveltosProps & { rows: 
         {clusterSummary && <>· <ResourceLink {...clusterSummary} label={clusterSummary.kind} title={clusterSummary.name} onNavigate={onNavigate} /></>}
       </div>
       {entry && <Installed entry={entry} state={state} dry={state.startsWith('Dry run') || state === 'Would conflict'} onNavigate={onNavigate} />}
+      {row.rolloutNote && <p>{row.rolloutNote}</p>}
       {row.reason && <p className="text-theme-text-secondary">{row.reason}</p>}
     </div>
   }
