@@ -19,28 +19,16 @@ info() { echo -e "${GREEN}[INFO]${NC} $1"; }
 warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 error() { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
 
-# Get current version info
-get_version() {
-  if ! git fetch --tags 2>&1 | tee /tmp/git-fetch-output.txt | grep -q "would clobber"; then
-    # Fetch succeeded or had non-clobber issues
-    if grep -q "fatal\|error" /tmp/git-fetch-output.txt 2>/dev/null; then
-      error "Failed to fetch tags: $(cat /tmp/git-fetch-output.txt)"
+latest_stable_tag() {
+  local prefix=$1 tags tag
+  tags=$(git tag -l "${prefix}v*" --sort=-v:refname) || return 1
+  while IFS= read -r tag; do
+    if [[ $tag =~ ^${prefix}v${STABLE_VERSION}$ ]]; then
+      echo "$tag"
+      return
     fi
-  else
-    echo ""
-    warn "Tag conflict detected:"
-    grep "rejected" /tmp/git-fetch-output.txt
-    echo ""
-    echo "Your local tags are out of sync with remote."
-    echo "To fix, run one of:"
-    echo "  git fetch --tags --force    # Overwrite local tags with remote"
-    echo "  git tag -d <tag-name>       # Delete specific local tag"
-    echo ""
-    error "Please resolve tag conflicts and try again"
-  fi
-
-  LATEST_TAG=$(git tag -l 'v*' --sort=-v:refname | head -n1)
-  LATEST_TAG=${LATEST_TAG:-v0.0.0}
+  done <<< "$tags"
+  echo "${prefix}v0.0.0"
 }
 
 increment_version() {
@@ -64,17 +52,15 @@ choose_version() {
   echo "  1) Patch  $(increment_version "$LATEST_TAG" patch)"
   echo "  2) Minor  $(increment_version "$LATEST_TAG" minor)"
   echo "  3) Major  $(increment_version "$LATEST_TAG" major)"
-  echo "  4) Re-release $LATEST_TAG"
-  echo "  5) Custom"
+  echo "  4) Custom"
   echo ""
-  read -p "Choice (1-5): " choice
+  read -p "Choice (1-4): " choice
 
   case $choice in
     1) VERSION=$(increment_version "$LATEST_TAG" patch) ;;
     2) VERSION=$(increment_version "$LATEST_TAG" minor) ;;
     3) VERSION=$(increment_version "$LATEST_TAG" major) ;;
-    4) VERSION=$LATEST_TAG ;;
-    5) read -p "Enter version (e.g., v1.2.3): " VERSION ;;
+    4) read -p "Enter version (e.g., v1.2.3): " VERSION ;;
     *) error "Invalid choice" ;;
   esac
 
@@ -133,30 +119,24 @@ check_prerequisites() {
 }
 
 create_tag() {
-  local is_rerelease=false
-
-  if git rev-parse "$VERSION" >/dev/null 2>&1; then
-    warn "Tag $VERSION already exists"
-    read -p "Delete and recreate? (y/n): " -n 1 -r
-    echo
-    if [[ $REPLY =~ ^[Yy]$ ]]; then
-      is_rerelease=true
-      info "Deleting existing release and tag..."
-      gh release delete "$VERSION" --yes 2>/dev/null || true
-      git push origin --delete "$VERSION" 2>/dev/null || true
-      git tag -d "$VERSION" 2>/dev/null || true
-    else
-      error "Aborted"
-    fi
+  local tag=$1 ref="refs/tags/$1" result
+  if git show-ref --verify --quiet "$ref"; then
+    error "Tag $tag already exists. Check the original release run or choose a new version."
   fi
 
-  info "Creating tag $VERSION..."
-  git tag "$VERSION"
-  git push origin "$VERSION"
+  info "Creating tag $tag..."
+  git tag "$tag"
+  # A concurrent push of the same commit succeeds as "up to date". Only a
+  # newly created remote tag should start local publishing or report success.
+  result=$(git push --porcelain --no-follow-tags origin "$ref:$ref") ||
+    error "Could not push $tag. Check the local tag and origin before retrying."
+  if ! grep -Fq $'*\t'"$ref:$ref"$'\t' <<< "$result"; then
+    error "No new tag was pushed for $tag. Check the original release run."
+  fi
 }
 
 release_remote() {
-  create_tag
+  create_tag "$VERSION"
 
   echo ""
   info "Tag pushed! GitHub Actions will now:"
@@ -170,7 +150,7 @@ release_remote() {
 }
 
 release_local() {
-  create_tag
+  create_tag "$VERSION"
 
   info "Running goreleaser locally..."
   GORELEASER_CURRENT_TAG="$VERSION" goreleaser release --clean
@@ -191,11 +171,7 @@ release_k8s_ui() {
   echo "Tags use the prefix 'k8s-ui-' (e.g. k8s-ui-v0.1.0)."
   echo ""
 
-  # Fetch tags
-  git fetch --tags 2>/dev/null || true
-
-  LATEST_K8S_UI_TAG=$(git tag -l 'k8s-ui-v*' --sort=-v:refname | head -n1)
-  LATEST_K8S_UI_TAG=${LATEST_K8S_UI_TAG:-k8s-ui-v0.0.0}
+  LATEST_K8S_UI_TAG=$(latest_stable_tag "k8s-ui-")
 
   # Strip prefix for version math
   LATEST_K8S_UI_VER=${LATEST_K8S_UI_TAG#k8s-ui-}
@@ -238,8 +214,7 @@ release_k8s_ui() {
   echo
   [[ $REPLY =~ ^[Yy]$ ]] || exit 1
 
-  git tag "$K8S_UI_VERSION"
-  git push origin "$K8S_UI_VERSION"
+  create_tag "$K8S_UI_VERSION"
 
   echo ""
   info "Tag pushed! GitHub Actions will publish @skyhook-io/k8s-ui to GitHub Packages."
@@ -266,10 +241,7 @@ release_radar_app() {
   warn "the matching k8s-ui version FIRST (option 3)."
   echo ""
 
-  git fetch --tags 2>/dev/null || true
-
-  LATEST_RADAR_APP_TAG=$(git tag -l 'radar-app-v*' --sort=-v:refname | head -n1)
-  LATEST_RADAR_APP_TAG=${LATEST_RADAR_APP_TAG:-radar-app-v0.0.0}
+  LATEST_RADAR_APP_TAG=$(latest_stable_tag "radar-app-")
   LATEST_RADAR_APP_VER=${LATEST_RADAR_APP_TAG#radar-app-}
 
   info "Latest radar-app release: $LATEST_RADAR_APP_TAG"
@@ -310,8 +282,7 @@ release_radar_app() {
   echo
   [[ $REPLY =~ ^[Yy]$ ]] || exit 1
 
-  git tag "$RADAR_APP_VERSION"
-  git push origin "$RADAR_APP_VERSION"
+  create_tag "$RADAR_APP_VERSION"
 
   echo ""
   info "Tag pushed! GitHub Actions will publish @skyhook-io/radar-app to npm."
@@ -333,11 +304,7 @@ release_pkg() {
   echo "Tags use the prefix 'pkg/' (e.g. pkg/v0.1.0)."
   echo ""
 
-  # Fetch tags
-  git fetch --tags 2>/dev/null || true
-
-  LATEST_PKG_TAG=$(git tag -l 'pkg/v*' --sort=-v:refname | head -n1)
-  LATEST_PKG_TAG=${LATEST_PKG_TAG:-pkg/v0.0.0}
+  LATEST_PKG_TAG=$(latest_stable_tag "pkg/")
 
   # Strip prefix for version math
   LATEST_PKG_VER=${LATEST_PKG_TAG#pkg/}
@@ -380,8 +347,7 @@ release_pkg() {
   echo
   [[ $REPLY =~ ^[Yy]$ ]] || exit 1
 
-  git tag "$PKG_VERSION"
-  git push origin "$PKG_VERSION"
+  create_tag "$PKG_VERSION"
 
   echo ""
   info "Tag pushed! Go module proxy will serve pkg at $PKG_VERSION"
@@ -407,6 +373,7 @@ main() {
   echo "  4) @skyhook-io/radar-app (radar-app-v*.*.*)"
   echo ""
   read -p "Choice (1-4): " release_choice
+  git fetch --tags --no-prune origin || error "Cannot refresh tags from origin. Check the fetch error before releasing."
   case $release_choice in
     1) : ;; # continue to app release flow below
     2) release_pkg; exit 0 ;;
@@ -415,7 +382,7 @@ main() {
     *) error "Invalid choice" ;;
   esac
 
-  get_version
+  LATEST_TAG=$(latest_stable_tag "")
   choose_version
   choose_release_mode
   check_prerequisites
