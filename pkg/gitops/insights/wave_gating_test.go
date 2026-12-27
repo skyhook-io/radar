@@ -75,7 +75,7 @@ func TestWaveGatingDetectsWave0FailureBlockingWave1(t *testing.T) {
 	if waveIssue == nil {
 		t.Fatalf("expected SyncWaveBlocked issue, got %+v", got.Issues)
 	}
-	if !strings.Contains(waveIssue.Message, "Waves 1–2 (2 resources)") || !strings.Contains(waveIssue.Message, "Deployment db in declared wave 0") {
+	if !strings.Contains(waveIssue.Message, "Waves 1–2 (2 resources)") || !strings.Contains(waveIssue.Message, "Deployment db in wave 0") {
 		t.Fatalf("unexpected message: %q", waveIssue.Message)
 	}
 	if len(waveIssue.Refs) != 1 || waveIssue.Refs[0].Name != "db" {
@@ -119,7 +119,7 @@ func TestWaveGatingDetectsPreSyncHookFailure(t *testing.T) {
 			waveIssue = &got.Issues[i]
 		}
 	}
-	if waveIssue == nil || waveIssue.Message != "1 resource recorded no sync result after PreSync Job db-migrate failed." {
+	if waveIssue == nil || waveIssue.Message != "1 resource did not run after PreSync Job db-migrate failed." {
 		t.Fatalf("expected clean PreSync wave-blocked message without nested parens, got %+v", got.Issues)
 	}
 }

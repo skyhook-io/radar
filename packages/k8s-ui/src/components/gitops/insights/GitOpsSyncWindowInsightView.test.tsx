@@ -31,4 +31,19 @@ describe('sync-window insights', () => {
       expect(html).toContain(`>${issue.action!.replaceAll("'", '&#x27;')}</p>`)
     }
   })
+
+  it('promotes SyncWaveBlocked above per-resource Degraded issues and humanizes its headline label', () => {
+    const degraded: GitOpsIssue = {
+      reason: 'Degraded',
+      scope: 'resource',
+      severity: 'critical',
+      message: 'Job migrate-pre is Degraded',
+    }
+    const waveBlocked = windowIssues[2]!
+    const html = renderToString(<GitOpsIssuesBand issues={[degraded, waveBlocked]} />)
+    expect(html).toContain('>Sync wave blocked<')
+    expect(html).not.toContain('>SyncWaveBlocked<')
+    expect(html).toContain(waveBlocked.message)
+    expect(html.indexOf('Sync wave blocked')).toBeLessThan(html.indexOf('Degraded'))
+  })
 })

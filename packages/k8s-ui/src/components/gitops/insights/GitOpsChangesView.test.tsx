@@ -314,9 +314,10 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(getPanel(toggle)).toBeNull()
   })
 
-  it('annotates wave headers with gating blockers and per-row waiting explanations', async () => {
+  it('annotates wave headers with clickable gating blockers and compact grouped vs explicit sorted explanations', async () => {
     const dbRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'db' }
     const apiRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }
+    const onOpenResource = vi.fn()
     const container = await mount(
       <GitOpsChangesView
         insight={makeInsight({
@@ -331,21 +332,29 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
             { ref: apiRef, wave: 1, waveSet: true, order: 2, blockedBy: [dbRef] },
           ],
         })}
+        onOpenResource={onOpenResource}
       />,
     )
     expect(container.textContent).toContain('Wave 0')
     expect(container.textContent).not.toContain('Wave undefined')
     expect(container.textContent).toContain('Wave 1')
-    expect(container.textContent).toContain('Blocked by Deployment/db')
-    // Blocked Wave 1 row (api) must say it did not run rather than blaming itself for failing.
+    expect(container.textContent).toContain('Blocked by')
+    expect(container.textContent).toContain('Deployment/db')
+    // Clicking the blocker name in the wave header opens the blocker resource directly.
+    const blockerBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deployment/db')!
+    expect(blockerBtn).toBeDefined()
+    await act(async () => { blockerBtn.click() })
+    expect(onOpenResource).toHaveBeenCalledWith(dbRef)
+    // Blocked Wave 1 row (api) uses compact copy under the Wave 1 header instead of repeating the blocker name.
     const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
-    expect(apiRow?.textContent).toContain('Did not run — waiting on Deployment/db to succeed.')
+    expect(apiRow?.textContent).toContain('Did not run — waiting on earlier wave.')
     expect(apiRow?.textContent).not.toContain('the last sync operation failed')
 
-    // Sorting by Name hides wave headers, so a compact row badge preserves wave-gating context.
+    // Sorting by Name hides wave headers, so the row badge + full blocker name preserve wave-gating context.
     const sortByName = [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Sort by Resource')!
     await act(async () => { sortByName.click() })
     expect(container.textContent).toContain('Waiting on wave')
+    expect(container.textContent).toContain('Did not run — waiting on Deployment/db to succeed.')
   })
 
   it('shows Wave 0 (default) header for unwaved apps gated by a PreSync hook', async () => {
@@ -361,8 +370,9 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
       />,
     )
     expect(container.textContent).toContain('Wave 0 (default)')
-    expect(container.textContent).toContain('Blocked by Job/migrate')
-    expect(container.textContent).toContain('Did not run — waiting on Job/migrate to succeed.')
+    expect(container.textContent).toContain('Blocked by')
+    expect(container.textContent).toContain('Job/migrate')
+    expect(container.textContent).toContain('Did not run — waiting on earlier wave.')
   })
 
   it('explains missing later-wave rows as waiting on the earlier wave and unifies mixed Wave 0 headers', async () => {
@@ -390,7 +400,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(container.textContent).toContain('Wave 0')
     expect(container.textContent).not.toContain('Wave 0 (default)')
     const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
-    expect(apiRow?.textContent).toContain('Not present in the cluster — did not run while waiting on Deployment/db to succeed.')
+    expect(apiRow?.textContent).toContain('Not present — waiting on earlier wave.')
   })
 
   it('resolves issue clicks with group-aware focus and safe fallback for namespace-less operation errors', () => {
@@ -456,7 +466,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     // PreSync hook gets its own phase header without claiming it is blocked by itself.
     const headers = [...container.querySelectorAll('.uppercase')].map((el) => el.textContent?.trim() ?? '')
     expect(headers.some((h) => h.startsWith('PreSync') && !h.includes('Blocked by'))).toBe(true)
-    expect(headers.some((h) => h.includes('Wave 0 (default)') && h.includes('1 of 2 blocked by Job/migrate'))).toBe(true)
+    expect(headers.some((h) => h.includes('Wave 0 (default)') && h.includes('1 of 2 blocked by') && h.includes('Job/migrate'))).toBe(true)
 
     const steadyRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / steady'))
     const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
@@ -500,7 +510,8 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     const headers = [...container.querySelectorAll('.uppercase')].map((el) => el.textContent?.trim() ?? '')
     const wave0Headers = headers.filter((h) => h.includes('Wave 0 (default)'))
     expect(wave0Headers).toHaveLength(1)
-    expect(wave0Headers[0]).toContain('1 of 2 blocked by Job/migrate')
+    expect(wave0Headers[0]).toContain('1 of 2 blocked by')
+    expect(wave0Headers[0]).toContain('Job/migrate')
     expect(headers.some((h) => h === 'Generated resources')).toBe(true)
   })
 })

@@ -509,11 +509,11 @@ func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []Plan
 	var message, action string
 	if meta.phase == "PreSync" {
 		subject := formatPreSyncWaitingSubject(waiting)
-		message = fmt.Sprintf("%s recorded no sync result after PreSync %s failed.", subject, blockerLabel)
+		message = fmt.Sprintf("%s did not run after PreSync %s failed.", subject, blockerLabel)
 		action = fmt.Sprintf("Fix PreSync %s, then retry the sync to run the remaining resources.", blockerLabel)
 	} else {
 		waitingSummary := formatWaitingWavesSummary(waiting)
-		message = fmt.Sprintf("%s recorded no sync result after %s in declared wave %d failed.", capitalizeFirst(waitingSummary), blockerLabel, meta.wave)
+		message = fmt.Sprintf("%s did not run after %s in wave %d failed.", capitalizeFirst(waitingSummary), blockerLabel, meta.wave)
 		action = fmt.Sprintf("Fix %s in wave %d, then retry the sync to unblock later waves.", blockerLabel, meta.wave)
 	}
 	if syncHazard != "" {

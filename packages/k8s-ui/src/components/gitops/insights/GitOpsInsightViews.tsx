@@ -438,7 +438,14 @@ export function GitOpsIssuesBand({
   const lifecycle = list.find((i) => i.scope === 'lifecycle')
   const nonLifecycle = lifecycle ? list.filter((i) => i !== lifecycle) : list
   const operationFailure = nonLifecycle.find((i) => i.severity === 'critical' && i.scope === 'operation')
-  const others = operationFailure ? nonLifecycle.filter((i) => i !== operationFailure) : nonLifecycle
+  const rawOthers = operationFailure ? nonLifecycle.filter((i) => i !== operationFailure) : nonLifecycle
+  // Promote SyncWaveBlocked ahead of per-resource symptom issues (Degraded/Missing)
+  // so wave causality stays visible instead of hiding behind "+N more", while
+  // keeping AutoSyncBlockedEmpty first when an empty-render hazard is active.
+  const waveBlockedIdx = rawOthers.findIndex((i) => i.reason === 'SyncWaveBlocked')
+  const others = waveBlockedIdx > 0 && rawOthers[0]?.reason !== 'AutoSyncBlockedEmpty'
+    ? [rawOthers[waveBlockedIdx]!, ...rawOthers.slice(0, waveBlockedIdx), ...rawOthers.slice(waveBlockedIdx + 1)]
+    : rawOthers
   const showHistoricalCollapsed = terminating && (operationFailure || others.length > 0)
   return (
     <div className="border-b border-theme-border">
@@ -687,6 +694,12 @@ function refText(ref: GitOpsInsightRef | undefined): string {
   return `${ref.kind} ${ref.name}`
 }
 
+function issueReasonLabel(reason: string): string {
+  if (reason === 'SyncWaveBlocked') return 'Sync wave blocked'
+  if (reason === 'SyncWindowBlocked') return 'Sync window blocked'
+  return reason
+}
+
 function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssue[]; onSelectIssue?: (issue: GitOpsIssue) => void }) {
   const [expanded, setExpanded] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
@@ -725,7 +738,7 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
         >
           <div className="flex w-full items-center gap-2 @max-[1200px]/issue-headline:items-start">
             {tone.icon}
-            <span className={clsx('shrink-0 font-semibold', tone.text)}>{headline.reason}</span>
+            <span className={clsx('shrink-0 font-semibold', tone.text)}>{issueReasonLabel(headline.reason)}</span>
             <span
               title={wrapHeadline ? undefined : headline.message}
               className={clsx('min-w-0 flex-1 text-theme-text-secondary', wrapHeadline ? 'whitespace-normal break-words' : 'truncate @max-[1200px]/issue-headline:line-clamp-2 @max-[1200px]/issue-headline:whitespace-normal @max-[1200px]/issue-headline:[overflow-wrap:anywhere]')}
@@ -799,7 +812,7 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
                   {t.icon}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className={clsx('font-semibold', t.text)}>{issue.reason}</span>
+                      <span className={clsx('font-semibold', t.text)}>{issueReasonLabel(issue.reason)}</span>
                       <span className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">{issue.scope}</span>
                     </div>
                     <p className="mt-0.5 text-theme-text-secondary">{issue.message}</p>
@@ -1257,10 +1270,12 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                 const blockedBy = planItem?.blockedBy
                 const rowKey = refKey(change.ref)
                 const focused = focusKey === groupRowKey || focusKey === rowKey
+                const waveGroup = waveGroups?.[idx]
+                const waveHeaderNamesBlocker = !!(groupByWave && waveGroup?.blockerPrefix && !waveGroup.mixedBlocked)
                 const explanation = change.missing
-                  ? missingResourceMessage(change.sync, { hazard: syncHazard, rolledBack, blockedBy })
+                  ? missingResourceMessage(change.sync, { hazard: syncHazard, rolledBack, blockedBy, waveHeaderNamesBlocker })
                   : !change.syncError && !change.message
-                    ? explainChangeStatus(change.sync, change.health, insight.summary, { hazard: syncHazard, rolledBack, blockedBy })
+                    ? explainChangeStatus(change.sync, change.health, insight.summary, { hazard: syncHazard, rolledBack, blockedBy, waveHeaderNamesBlocker })
                     : ''
                 const hasInlineDetail = !!(
                   (change.drift && change.drift.entries.length > 0) ||
@@ -1274,15 +1289,35 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                 // API diff exists precisely for the rows where it's absent.
                 const canFullDiff = argoDiffAvailable && !!change.ref.kind && !!change.ref.name
                 const showArgoDiffPrompt = canPromptArgoDiff && changeSync(change) === 'OutOfSync'
-                const waveGroup = waveGroups?.[idx]
                 return (
                   <Fragment key={groupRowKey}>
                     {waveGroup?.showHeader && (
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 bg-theme-base/50 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">
                         <span>{waveGroup.title}</span>
-                        {waveGroup.blockerSuffix && (
-                          <span className="font-normal normal-case tracking-normal text-warning-text">
-                            · {waveGroup.blockerSuffix}
+                        {waveGroup.blockerPrefix && (
+                          <span className="inline-flex flex-wrap items-center gap-x-1 font-normal normal-case tracking-normal text-warning-text">
+                            <span>· {waveGroup.blockerPrefix}</span>
+                            {waveGroup.blockerRefs.map((ref, refIdx) => {
+                              const label = `${ref.kind}/${ref.name}`
+                              const sep = refIdx > 0 ? ', ' : ''
+                              return (
+                                <Fragment key={gitOpsInsightResourceKey(ref)}>
+                                  {sep}
+                                  {onOpenResource && ref.kind && ref.name ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenResource(ref)}
+                                      className="font-medium underline-offset-2 hover:underline"
+                                    >
+                                      {label}
+                                    </button>
+                                  ) : (
+                                    <span>{label}</span>
+                                  )}
+                                </Fragment>
+                              )
+                            })}
+                            {waveGroup.blockerExtra && <span>&amp; more</span>}
                           </span>
                         )}
                       </div>
@@ -1427,7 +1462,9 @@ function refKey(ref: { kind: string; namespace?: string; name: string }): string
 interface WaveGroupSlot {
   showHeader: boolean
   title: string
-  blockerSuffix: string
+  blockerPrefix: string
+  blockerRefs: GitOpsInsightRef[]
+  blockerExtra: boolean
   mixedBlocked: boolean
 }
 
@@ -1471,7 +1508,8 @@ function computeWaveGroups(
       end++
     }
     const seen = new Set<string>()
-    const names: string[] = []
+    const blockerRefs: GitOpsInsightRef[] = []
+    let blockerExtra = false
     let anyExplicitWave = false
     let blockedCount = 0
     if (firstDeclared) {
@@ -1484,7 +1522,11 @@ function computeWaveGroups(
             const k = gitOpsInsightResourceKey(ref)
             if (seen.has(k)) continue
             seen.add(k)
-            names.push(`${ref.kind}/${ref.name}`)
+            if (blockerRefs.length < 2) {
+              blockerRefs.push(ref)
+            } else {
+              blockerExtra = true
+            }
           }
         }
       }
@@ -1501,21 +1543,18 @@ function computeWaveGroups(
     } else {
       title = wave === 0 && !anyExplicitWave ? 'Wave 0 (default)' : `Wave ${wave}`
     }
-    const blockerNames = names.length === 0
-      ? ''
-      : names.length <= 2
-        ? names.join(', ')
-        : `${names[0]}, ${names[1]} & more`
-    const blockerSuffix = blockerNames
+    const blockerPrefix = blockerRefs.length > 0
       ? mixedBlocked
-        ? `${blockedCount} of ${groupCount} blocked by ${blockerNames}`
-        : `Blocked by ${blockerNames}`
+        ? `${blockedCount} of ${groupCount} blocked by`
+        : 'Blocked by'
       : ''
     for (let i = start; i < end; i++) {
       slots[i] = {
         showHeader: i === start,
         title,
-        blockerSuffix,
+        blockerPrefix,
+        blockerRefs,
+        blockerExtra,
         mixedBlocked,
       }
     }
@@ -1533,12 +1572,15 @@ function explainChangeStatus(
   sync: string | undefined,
   health: string | undefined,
   summary: GitOpsInsight['summary'],
-  context?: { hazard?: string; rolledBack?: boolean; blockedBy?: GitOpsInsightRef[] },
+  context?: { hazard?: string; rolledBack?: boolean; blockedBy?: GitOpsInsightRef[]; waveHeaderNamesBlocker?: boolean },
 ): string {
   if (context?.hazard && (sync === 'OutOfSync' || health === 'Missing')) {
     return 'See the sync warning above before syncing this Application.'
   }
   if (context?.blockedBy && context.blockedBy.length > 0 && (sync === 'OutOfSync' || health === 'Missing')) {
+    if (context.waveHeaderNamesBlocker) {
+      return 'Did not run — waiting on earlier wave.'
+    }
     return `Did not run — waiting on ${formatBlockedByNames(context.blockedBy)} to succeed.`
   }
   if (context?.rolledBack && health === 'Missing') return missingResourceMessage(sync, context)

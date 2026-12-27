@@ -55,11 +55,14 @@ export function formatBlockedByNames(refs: GitOpsInsightRef[]): string {
 
 export function missingResourceMessage(
   sync?: string,
-  context?: { hazard?: string; rolledBack?: boolean; blockedBy?: GitOpsInsightRef[] },
+  context?: { hazard?: string; rolledBack?: boolean; blockedBy?: GitOpsInsightRef[]; waveHeaderNamesBlocker?: boolean },
 ): string {
   if (sync === 'Synced') return 'Argo reports this resource as synced, but it is not present in the cluster. Refresh the application to check its status.'
   if (context?.hazard) return 'Not present in the cluster. See the sync warning above before syncing this Application.'
   if (context?.blockedBy && context.blockedBy.length > 0) {
+    if (context.waveHeaderNamesBlocker) {
+      return 'Not present — waiting on earlier wave.'
+    }
     return `Not present in the cluster — did not run while waiting on ${formatBlockedByNames(context.blockedBy)} to succeed.`
   }
   return context?.rolledBack
