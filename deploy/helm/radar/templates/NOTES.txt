@@ -160,7 +160,7 @@ Bind them to the people who need them.
 {{- end }}
 {{- end }}
 {{- $ownerGrants := include "radar.ownerAccessGrants" . | fromJson }}
-{{- if $ownerGrants }}
+{{- if and $ownerGrants (not .Values.rbacOnly) }}
 
 This chart gives Radar Cloud owners these integration permissions:
   {{ keys $ownerGrants | sortAlpha | join ", " }}

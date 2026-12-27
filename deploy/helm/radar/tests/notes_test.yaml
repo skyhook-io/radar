@@ -758,6 +758,8 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: "Radar Cloud people get their access in this cluster from these bindings"
+      - notMatchRegexRaw:
+          pattern: owners these integration permissions
 
   - it: an rbacOnly install for Radar Cloud without the Hub-role bindings says it binds nothing for people
     templates:
