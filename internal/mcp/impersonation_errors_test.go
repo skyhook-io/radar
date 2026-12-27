@@ -161,7 +161,7 @@ func TestSecretWriteImpersonationErrorCodes(t *testing.T) {
 			} else {
 				err = &apierrors.StatusError{ErrStatus: metav1.Status{Code: 403, Reason: metav1.StatusReason(k8s.ErrorCodeRadarCeiling), Message: k8s.RadarCeilingMessage + ": needs edit and secrets in shop."}}
 			}
-			clean := secretWriteError(ctx, fmt.Errorf("hunter2: %w", err), "patch", "shop", nil, nil)
+			clean := secretWriteError(ctx, fmt.Errorf("hunter2: %w", err), "patch", "shop", nil, nil, false)
 			return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: clean.Error()}}}, nil
 		})
 		result, err := handler(context.Background(), "tools/call", nil)
@@ -190,7 +190,7 @@ func TestSecretWriteProtectedNamespace(t *testing.T) {
 		t.Fatalf("expected a local refusal: %v", err)
 	}
 	for _, action := range []string{"patch", "apply", "create"} {
-		got := secretWriteError(ctx, fmt.Errorf("hunter2: %w", err), action, "radar", nil, nil)
+		got := secretWriteError(ctx, fmt.Errorf("hunter2: %w", err), action, "radar", nil, nil, false)
 		if !apierrors.IsForbidden(got) || !k8s.IsBlockedRefusal(got.Error()) || !strings.Contains(got.Error(), "Helm or kubectl") {
 			t.Errorf("%s: %v", action, got)
 		}

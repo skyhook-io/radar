@@ -138,18 +138,26 @@ func beforeAfterPreviewDiff(before, after *unstructured.Unstructured) map[string
 	}
 	beforeObj := mutationPreviewObject(before)
 	afterObj := mutationPreviewObject(after)
+	// Collect one extra change so an exactly full preview stays distinguishable
+	// from a partial one, even if metadata follows the last data key.
+	const limit = 12
 	var differences []map[string]any
 	if aicontext.IsCoreSecret(after) {
 		// A Secret can only be made immutable once. Always show that
 		// transition, even if the data changes alone fill the preview.
 		old, _ := nestedValue(before, "immutable")
 		next, _ := nestedValue(after, "immutable")
-		collectValueDiffs("/immutable", old, next, &differences, 12)
-		differences = append(differences, secretKeyDiffs(before, after, 12-len(differences))...)
+		collectValueDiffs("/immutable", old, next, &differences, limit+1)
+		differences = append(differences, secretKeyDiffs(before, after, limit+1-len(differences))...)
 	}
-	collectValueDiffs("", beforeObj, afterObj, &differences, 12)
+	collectValueDiffs("", beforeObj, afterObj, &differences, limit+1)
 	if len(differences) == 0 {
 		return nil
+	}
+	preview := map[string]any{"mode": "before_after"}
+	if len(differences) > limit {
+		preview["truncated"] = true
+		differences = differences[:limit]
 	}
 	// A value alone does not tell that it is the one of DB_PASSWORD.
 	cleanBefore, cleanAfter := redactedCopy(before), redactedCopy(after)
@@ -169,10 +177,8 @@ func beforeAfterPreviewDiff(before, after *unstructured.Unstructured) map[string
 			}
 		}
 	}
-	return map[string]any{
-		"mode":        "before_after",
-		"differences": differences,
-	}
+	preview["differences"] = differences
+	return preview
 }
 
 func redactedCopy(obj *unstructured.Unstructured) *unstructured.Unstructured {

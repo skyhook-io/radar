@@ -96,7 +96,7 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 				if result != nil {
 					before = result.Previous
 				}
-				err = secretWriteError(docCtx, err, mode, target.Namespace, before, desired)
+				err = secretWriteError(docCtx, err, mode, target.Namespace, before, desired, input.DryRun)
 			case desired == nil:
 				err = safeManifestError(err)
 			}
@@ -121,6 +121,7 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		}
 		if input.DryRun {
 			entry["dry_run"] = true
+			entry["status"] = "previewed"
 		}
 		if len(result.Warnings) > 0 {
 			entry["warnings"] = result.Warnings
@@ -146,14 +147,6 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		results = append(results, entry)
 	}
 
-	if partialFailure {
-		return toJSONResult(map[string]any{
-			"status":    "partial_failure",
-			"message":   "One or more documents failed; successful documents may already be applied",
-			"resources": results,
-		})
-	}
-
 	if len(results) == 1 {
 		results[0]["status"] = "ok"
 		action := "applied"
@@ -161,7 +154,7 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 			action = "created"
 		}
 		if input.DryRun {
-			action += " (dry run)"
+			action = "previewed"
 		}
 		namespace, _ := results[0]["namespace"].(string)
 		name, _ := results[0]["name"].(string)
@@ -169,11 +162,23 @@ func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input ap
 		return toJSONResult(results[0])
 	}
 
-	return toJSONResult(map[string]any{
+	batch := map[string]any{
 		"status":    "ok",
 		"message":   fmt.Sprintf("Successfully processed %d resources", len(results)),
 		"resources": results,
-	})
+	}
+	if partialFailure {
+		batch["status"] = "partial_failure"
+		batch["message"] = "One or more documents failed. Successful documents may already be applied."
+	}
+	if input.DryRun {
+		batch["dry_run"] = true
+		batch["message"] = fmt.Sprintf("Previewed %d resources. No changes were saved.", len(results))
+		if partialFailure {
+			batch["message"] = "The dry run failed for one or more documents. No changes were saved."
+		}
+	}
+	return toJSONResult(batch)
 }
 
 func applyDocumentStatus(created bool) string {

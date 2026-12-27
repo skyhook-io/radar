@@ -17,6 +17,7 @@ import (
 	kjson "sigs.k8s.io/json"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 )
 
 type patchResourceInput struct {
@@ -132,7 +133,7 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 	patched, err := client.Patch(ctx, name, patchType, []byte(patchBody), opts)
 	if err != nil {
 		if secret {
-			err = secretWriteError(ctx, err, "patch", namespace, before, nil)
+			err = secretWriteError(ctx, err, "patch", namespace, before, nil, input.DryRun)
 		}
 		return nil, nil, fmt.Errorf("failed to patch resource: %w", err)
 	}
@@ -146,6 +147,9 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 		"name":       name,
 		"patch_type": patchTypeName(patchType),
 		"dry_run":    input.DryRun,
+	}
+	if input.DryRun {
+		result["message"] = fmt.Sprintf("Previewed patch to %s %s. No changes were saved.", kind, resourceDisplayName(namespace, name))
 	}
 	if rv := patched.GetResourceVersion(); rv != "" {
 		result["resourceVersion"] = rv
@@ -264,6 +268,12 @@ func verifyJSONPatchOperations(before, after *unstructured.Unstructured, ops []j
 		entry := map[string]any{
 			"op":   op.Op,
 			"path": op.Path,
+		}
+		if (op.Path == "/stringData" || strings.HasPrefix(op.Path, "/stringData/")) && aicontext.IsCoreSecret(after) {
+			entry["status"] = "not_checked"
+			entry["note"] = "Kubernetes merges stringData into data and does not return the original path."
+			results = append(results, entry)
+			continue
 		}
 		beforeVal, beforeFound := getJSONPointerValue(before, op.Path)
 		afterVal, afterFound := getJSONPointerValue(after, op.Path)

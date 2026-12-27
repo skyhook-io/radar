@@ -25,7 +25,7 @@ import (
 // quoted value can each repeat the stored or submitted Secret, so the error is
 // rebuilt from parts that can't: the action, a known reason, the HTTP code,
 // and per field its path, error type and the validator's explanation.
-func secretWriteError(ctx context.Context, err error, action, namespace string, before, desired *unstructured.Unstructured) error {
+func secretWriteError(ctx context.Context, err error, action, namespace string, before, desired *unstructured.Unstructured, dryRun bool) error {
 	// Only Radar's per-request recorder can vouch for a refusal. Do not
 	// forward the containing error or trust a server-supplied reason code.
 	if refusal, ok := k8s.ImpersonationRefusalInContext(ctx, err.Error()); ok && refusal.Code != "" {
@@ -38,7 +38,16 @@ func secretWriteError(ctx context.Context, err error, action, namespace string, 
 	if errors.As(err, &inputErr) {
 		return inputErr
 	}
-	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, k8score.ErrUnknownResourceKind, k8score.ErrUnsupportedAPIVersion, k8score.ErrDiscoveryIncomplete} {
+	outcome := "The outcome is unknown. Check the live object before retrying."
+	if dryRun {
+		outcome = "This was a dry run. No changes were saved."
+	}
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return fmt.Errorf("Secret %s interrupted: %w. %s", action, cause, outcome)
+		}
+	}
+	for _, cause := range []error{k8score.ErrUnknownResourceKind, k8score.ErrUnsupportedAPIVersion, k8score.ErrDiscoveryIncomplete} {
 		if errors.Is(err, cause) {
 			return fmt.Errorf("Secret %s failed: %w", action, cause)
 		}
@@ -51,9 +60,9 @@ func secretWriteError(ctx context.Context, err error, action, namespace string, 
 		case errors.As(err, &cert):
 			return fmt.Errorf("Secret %s failed TLS certificate verification", action)
 		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.As(err, &network):
-			return fmt.Errorf("Secret %s connection failed. The outcome is unknown, check the live object before retrying", action)
+			return fmt.Errorf("Secret %s connection failed. %s", action, outcome)
 		}
-		return fmt.Errorf("the Secret %s failed. Radar left out the error because it can contain Secret values", action)
+		return fmt.Errorf("Secret %s returned an error. %s Radar omitted details that may contain Secret values.", action, outcome)
 	}
 	status := statusErr.ErrStatus
 	// A differently bound cluster can have the same namespace name. Only
@@ -72,7 +81,12 @@ func secretWriteError(ctx context.Context, err error, action, namespace string, 
 	if d := status.Details; apierrors.IsNotFound(statusErr) && namespace != "" && d != nil && d.Group == "" && d.Kind == "namespaces" && d.Name == namespace {
 		return apierrors.NewNotFound(corev1.Resource("namespaces"), namespace)
 	}
-	return &apierrors.StatusError{ErrStatus: rebuiltSecretStatus(status, action, before, desired)}
+	// Match delete_resource: a timeout or server failure is not proof of rejection.
+	clean := rebuiltSecretStatus(status, action, before, desired)
+	if !definitiveRejection(status.Code) || dryRun {
+		clean.Message += " " + outcome
+	}
+	return &apierrors.StatusError{ErrStatus: clean}
 }
 
 // rebuiltSecretStatus keeps what an agent needs to fix the request and drops
@@ -110,9 +124,7 @@ func rebuiltSecretStatus(status metav1.Status, action string, before, desired *u
 			if kept.Message != "" {
 				problem = strings.TrimSpace(problem + ": " + kept.Message)
 			}
-			if problem != "" {
-				problems = append(problems, problem)
-			}
+			problems = append(problems, problem)
 		}
 		status.Details = &metav1.StatusDetails{Causes: causes}
 	}
@@ -121,9 +133,13 @@ func rebuiltSecretStatus(status metav1.Status, action string, before, desired *u
 	if !knownStatusReasons[status.Reason] {
 		status.Reason = metav1.StatusReasonUnknown
 	}
-	msg := fmt.Sprintf("Kubernetes rejected the Secret %s (HTTP %d)", action, status.Code)
+	summary := fmt.Sprintf("HTTP %d", status.Code)
 	if status.Reason != metav1.StatusReasonUnknown {
-		msg = fmt.Sprintf("Kubernetes rejected the Secret %s (%s, HTTP %d)", action, status.Reason, status.Code)
+		summary = string(status.Reason) + ", " + summary
+	}
+	msg := fmt.Sprintf("Secret %s request error (%s)", action, summary)
+	if definitiveRejection(status.Code) {
+		msg = fmt.Sprintf("Kubernetes rejected the Secret %s (%s)", action, summary)
 	}
 	// The API decoder can reject invalid base64 before producing field causes.
 	if len(problems) == 0 {

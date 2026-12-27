@@ -468,7 +468,7 @@ func TestSecretStatusOmitsUntrustedWebhookText(t *testing.T) {
 				{Field: ".data.password", Type: metav1.CauseTypeFieldManagerConflict, Message: marker},
 			}},
 		}}
-		clean := secretWriteError(context.Background(), err, "apply", "prod", secretWithLastApplied("aHVudGVyMg=="), nil)
+		clean := secretWriteError(context.Background(), err, "apply", "prod", secretWithLastApplied("aHVudGVyMg=="), nil, false)
 		out, _ := json.Marshal(applyFailureEntry(2, clean))
 		if !apierrors.IsConflict(clean) || strings.Contains(string(out), marker) || !strings.Contains(string(out), "ssa_field_ownership_conflict") || !strings.Contains(string(out), `"field":".data.password"`) {
 			t.Errorf("bad conflict result: %s", out)
@@ -492,12 +492,12 @@ func TestSecretWriteDiagnostics(t *testing.T) {
 	err := apierrors.NewInvalid(schema.GroupKind{Kind: "Secret"}, "db", field.ErrorList{
 		field.Invalid(field.NewPath("data").Key("tls.crt"), "hunter2", "field is immutable"),
 	})
-	msg := secretWriteError(context.Background(), err, "apply", "prod", known, nil).Error()
+	msg := secretWriteError(context.Background(), err, "apply", "prod", known, nil, false).Error()
 	assertNoSecretValues(t, msg)
 	if !strings.Contains(msg, "data[tls.crt] FieldValueInvalid: field is immutable") {
 		t.Fatal(msg)
 	}
-	if !errors.Is(secretWriteError(context.Background(), fmt.Errorf("hunter2: %w", context.DeadlineExceeded), "patch", "prod", nil, nil), context.DeadlineExceeded) {
+	if !errors.Is(secretWriteError(context.Background(), fmt.Errorf("hunter2: %w", context.DeadlineExceeded), "patch", "prod", nil, nil, false), context.DeadlineExceeded) {
 		t.Fatal("lost deadline")
 	}
 	setupSecretResource(t)
@@ -581,8 +581,20 @@ func TestSecretPreviewRemovalAndLimit(t *testing.T) {
 	body, _ := json.Marshal(diff)
 	assertNoSecretValues(t, string(body))
 	entries := diff["differences"].([]map[string]any)
-	if len(entries) != 12 || entries[0]["path"] != "/data/k00" || entries[11]["path"] != "/data/k11" || entries[0]["type"] != "removed" {
+	if diff["truncated"] != true || len(entries) != 12 || entries[0]["path"] != "/data/k00" || entries[11]["path"] != "/data/k11" || entries[0]["type"] != "removed" {
 		t.Fatal(string(body))
+	}
+	// An exact fit is complete unless another field follows the data keys.
+	before.Object["data"] = map[string]any{}
+	for i := range 12 {
+		before.Object["data"].(map[string]any)[fmt.Sprintf("k%02d", i)] = "hunter2"
+	}
+	if exact := beforeAfterPreviewDiff(before, after); exact["truncated"] != nil {
+		t.Fatal(exact)
+	}
+	after.SetLabels(map[string]string{"owner": "app"})
+	if more := beforeAfterPreviewDiff(before, after); more["truncated"] != true {
+		t.Fatal(more)
 	}
 }
 
@@ -596,7 +608,7 @@ func TestSecretCauseKnownKeys(t *testing.T) {
 		}
 	}
 	err := apierrors.NewBadRequest("hunter2: illegal base64 data at input byte 7")
-	msg := secretWriteError(context.Background(), err, "create", "prod", nil, desired).Error()
+	msg := secretWriteError(context.Background(), err, "create", "prod", nil, desired, false).Error()
 	assertNoSecretValues(t, msg)
 	if !strings.Contains(msg, "illegal base64 data at input byte 7") {
 		t.Fatal(msg)
@@ -674,13 +686,13 @@ func TestSecretConflictVerifiesLiveOwner(t *testing.T) {
 	} {
 		cause := metav1.StatusCause{Type: metav1.CauseTypeFieldManagerConflict, Field: ".data." + tc.key, Message: fmt.Sprintf(`conflict with "%s" using v1`, tc.manager)}
 		status := metav1.Status{Code: 409, Reason: metav1.StatusReasonConflict, Details: &metav1.StatusDetails{Causes: []metav1.StatusCause{cause}}}
-		clean := secretWriteError(context.Background(), &apierrors.StatusError{ErrStatus: status}, "apply", "prod", tc.live, before)
+		clean := secretWriteError(context.Background(), &apierrors.StatusError{ErrStatus: status}, "apply", "prod", tc.live, before, false)
 		if strings.Contains(clean.Error(), `conflict with "helm"`) != tc.want || !apierrors.IsConflict(clean) {
 			t.Fatal(clean)
 		}
 		assertNoSecretValues(t, clean.Error())
 	}
-	err := secretWriteError(context.Background(), fmt.Errorf("hunter2: %w", io.EOF), "patch", "prod", nil, nil)
+	err := secretWriteError(context.Background(), fmt.Errorf("hunter2: %w", io.EOF), "patch", "prod", nil, nil, false)
 	assertNoSecretValues(t, err.Error())
 	if !strings.Contains(err.Error(), "outcome is unknown") {
 		t.Fatal(err)
@@ -693,7 +705,7 @@ func TestSecretWriteNamespaceDiagnostics(t *testing.T) {
 	refused := apierrors.NewForbidden(corev1.Resource("secrets"), "db", errors.New("hunter2"))
 	for _, action := range []string{"patch", "apply", "create"} {
 		for _, ns := range []string{"radar", "other"} {
-			got := secretWriteError(user, refused, action, ns, nil, nil)
+			got := secretWriteError(user, refused, action, ns, nil, nil, false)
 			if !apierrors.IsForbidden(got) || k8s.IsBlockedRefusal(got.Error()) {
 				t.Errorf("%s %s: %v", action, ns, got)
 			}
@@ -702,7 +714,7 @@ func TestSecretWriteNamespaceDiagnostics(t *testing.T) {
 	}
 	missing := apierrors.NewNotFound(corev1.Resource("namespaces"), "prod")
 	for _, ns := range []string{"prod", "other"} {
-		got := secretWriteError(user, missing, "create", ns, nil, nil)
+		got := secretWriteError(user, missing, "create", ns, nil, nil, false)
 		if !apierrors.IsNotFound(got) || strings.Contains(got.Error(), `"prod"`) != (ns == "prod") {
 			t.Errorf("%s: %v", ns, got)
 		}
@@ -729,5 +741,86 @@ func TestSecretApplyConflictWithVerificationOff(t *testing.T) {
 	assertNoSecretValues(t, err.Error())
 	if actions := client.Actions(); len(actions) != 2 || actions[0].GetVerb() != "get" || actions[1].GetVerb() != "patch" {
 		t.Fatal("expected one GET and one PATCH")
+	}
+}
+
+func TestSecretLabelPreviewThroughMCP(t *testing.T) {
+	dyn := setupSecretResource(t, secretWithLastApplied("aHVudGVyMg=="))
+	client := connectTestServer(t)
+	result, err := client.CallTool(context.Background(), &mcpsdk.CallToolParams{
+		Name: "patch_resource",
+		Arguments: map[string]any{
+			"kind": "Secret", "name": "db", "namespace": "prod", "dry_run": true,
+			"patch_type": "merge", "patch": `{"metadata":{"labels":{"owner":"app"}}}`,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := toolResultText(t, result)
+	assertNoSecretValues(t, text)
+	if result.IsError || !strings.Contains(text, "No changes were saved") || strings.Contains(text, `"data":`) {
+		t.Fatal(text)
+	}
+	verification := verificationOf(t, text)
+	assertSecretResourceKeysOnly(t, verification)
+	if changes := previewEntries(t, verification); len(changes) != 1 || changes[0]["path"] != "/metadata/labels/owner" || changes[0]["after"] != "app" {
+		t.Fatal(text)
+	}
+	for _, action := range dyn.Actions() {
+		if patch, ok := action.(clienttesting.PatchActionImpl); ok {
+			if dry := patch.GetPatchOptions().DryRun; len(dry) != 1 || dry[0] != metav1.DryRunAll {
+				t.Fatalf("patch DryRun = %v", dry)
+			}
+			return
+		}
+	}
+	t.Fatal("missing patch request")
+}
+
+func TestSecretStringDataVerification(t *testing.T) {
+	after := secretWithLastApplied("bmV3cGFzcw==")
+	ops := []jsonPatchOperation{{Op: "add", Path: "/stringData"}, {Op: "add", Path: "/stringData/password"}}
+	for _, entry := range verifyJSONPatchOperations(nil, after, ops, "") {
+		if entry["status"] != "not_checked" || entry["value_matched"] != nil || entry["note"] == nil {
+			t.Fatal(entry)
+		}
+	}
+	after.SetAPIVersion("example.com/v1")
+	if got := verifyJSONPatchOperations(nil, after, ops, "")[0]["status"]; got != "missing_after" {
+		t.Fatal(got)
+	}
+}
+
+func TestSecretWriteOutcome(t *testing.T) {
+	for _, failure := range []error{io.EOF, context.DeadlineExceeded, context.Canceled, apierrors.NewTimeoutError("hunter2", 0), apierrors.NewInternalError(errors.New("hunter2"))} {
+		for _, dry := range []bool{false, true} {
+			msg := secretWriteError(context.Background(), failure, "patch", "prod", nil, nil, dry).Error()
+			assertNoSecretValues(t, msg)
+			if strings.Contains(msg, "rejected") || strings.Contains(msg, "outcome is unknown") == dry || strings.Contains(msg, "No changes were saved") != dry {
+				t.Errorf("dry=%v: %s", dry, msg)
+			}
+		}
+	}
+}
+
+func TestSecretBatchDryRunFailure(t *testing.T) {
+	dyn := setupSecretResource(t, secretWithLastApplied("aHVudGVyMg=="))
+	dyn.PrependReactor("patch", "secrets", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if action.(clienttesting.PatchAction).GetName() == "other" {
+			return true, nil, io.EOF
+		}
+		return true, secretWithLastApplied("bmV3cGFzcw=="), nil
+	})
+	const doc = "apiVersion: v1\nkind: Secret\nmetadata: {name: %s, namespace: prod}\n"
+	res, _, err := handleApplyResource(context.Background(), nil, applyResourceInput{DryRun: true, YAML: fmt.Sprintf(doc+"---\n"+doc, "db", "other")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodeToolResult(t, res)
+	rows := got["resources"].([]any)
+	if got["status"] != "partial_failure" || got["dry_run"] != true || !strings.Contains(got["message"].(string), "No changes were saved") ||
+		rows[0].(map[string]any)["status"] != "previewed" || !strings.Contains(rows[1].(map[string]any)["error"].(string), "No changes were saved") {
+		t.Fatal(got)
 	}
 }
