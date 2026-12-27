@@ -650,7 +650,7 @@ func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
 		}
 		return false
 	}
-	got := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "uid-current", skip)
+	got := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "uid-current", gitopsinsights.RootEventsFilter{SkipNormal: skip})
 	if len(got) != recentEventsCap {
 		t.Fatalf("len(filterRootEventViews) = %d, want %d: %+v", len(got), recentEventsCap, got)
 	}
@@ -662,17 +662,38 @@ func TestFilterRootEventViewsPreFilterUIDAndStrictGroup(t *testing.T) {
 		t.Fatalf("expected older Warning SyncError preserved over 5 newer Normal events, got %+v", got)
 	}
 	// Empty UID must return nil (never match across recreated objects).
-	if emptyUID := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "", skip); len(emptyUID) != 0 {
+	if emptyUID := filterRootEventViews(idx, "argoproj.io", "Application", "argocd", "billing", "", gitopsinsights.RootEventsFilter{SkipNormal: skip}); len(emptyUID) != 0 {
 		t.Fatalf("empty root UID must return nil, got %+v", emptyUID)
+	}
+
+	// Pre-cap SkipDuplicate must prevent a duplicate OperationCompleted Warning
+	// from displacing a 5th distinct Warning.
+	dupViews := []k8score.EventView{
+		mkEv("w-dup", "Warning", "OperationCompleted", "argoproj.io/v1alpha1", "uid-current", 30*time.Minute),
+		mkEv("w1", "Warning", "Warn1", "argoproj.io/v1alpha1", "uid-current", 25*time.Minute),
+		mkEv("w2", "Warning", "Warn2", "argoproj.io/v1alpha1", "uid-current", 24*time.Minute),
+		mkEv("w3", "Warning", "Warn3", "argoproj.io/v1alpha1", "uid-current", 23*time.Minute),
+		mkEv("w4", "Warning", "Warn4", "argoproj.io/v1alpha1", "uid-current", 22*time.Minute),
+		mkEv("w5", "Warning", "Warn5", "argoproj.io/v1alpha1", "uid-current", 21*time.Minute),
+	}
+	gotDedup := filterRootEventViews(indexEventViewsByInvolvedObject(dupViews), "argoproj.io", "Application", "argocd", "billing", "uid-current", gitopsinsights.RootEventsFilter{
+		SkipDuplicate: func(ev gitopsinsights.EventSummary) bool {
+			return ev.Reason == "OperationCompleted"
+		},
+	})
+	if len(gotDedup) != 5 || gotDedup[4].Reason != "Warn5" {
+		t.Fatalf("expected all 5 distinct Warnings to survive pre-cap SkipDuplicate, got %+v", gotDedup)
 	}
 }
 
 func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
+	base := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	ev := &corev1.Event{
-		ObjectMeta: metav1.ObjectMeta{Name: "warn-1", Namespace: "argocd"},
-		Type:       "Warning",
-		Reason:     "SyncError",
-		Message:    "secret repo url error",
+		ObjectMeta:    metav1.ObjectMeta{Name: "warn-1", Namespace: "argocd"},
+		Type:          "Warning",
+		Reason:        "SyncError",
+		Message:       "secret repo url error",
+		LastTimestamp: metav1.NewTime(base),
 		InvolvedObject: corev1.ObjectReference{
 			APIVersion: "argoproj.io/v1alpha1",
 			Kind:       "Application",
@@ -686,19 +707,27 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 		"kind":       "Application",
 		"metadata":   map[string]any{"namespace": "argocd", "name": "billing", "uid": "uid-1"},
 	}}
-	resolver := &insightsResolver{
+
+	// Nil cache reports Unavailable when RBAC allows, and Denied when RBAC refuses.
+	nilCacheAllowed := &insightsResolver{
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents:     func(string) bool { return true },
+	}
+	if res := nilCacheAllowed.RootEvents(root, gitopsinsights.RootEventsFilter{}); len(res.Events) != 0 || res.Denied || !res.Unavailable {
+		t.Fatalf("expected Unavailable=true when cache is nil and RBAC allows, got %+v", res)
+	}
+	nilCacheDenied := &insightsResolver{
 		allowedNamespaces: []string{"argocd"},
 		canAccess:         func(_, _, _, _ string) bool { return true },
 		canListEvents:     func(string) bool { return false },
-		eventIndex:        indexEventViewsByInvolvedObject([]k8score.EventView{k8score.NewEventView(ev)}),
 	}
-	resolver.eventsOnce.Do(func() {})
-	// With cache nil we exercise the cache-nil guard.
-	if got, denied := resolver.RootEvents(root, nil); len(got) != 0 || denied {
-		t.Fatalf("expected nil,false when cache is nil, got %+v denied=%v", got, denied)
+	if res := nilCacheDenied.RootEvents(root, gitopsinsights.RootEventsFilter{}); len(res.Events) != 0 || !res.Denied || res.Unavailable {
+		t.Fatalf("expected Denied=true (not Unavailable) when list events is denied, got %+v", res)
 	}
 
-	// Wire a live cache to verify denied `list events` returns denied=true and sets recentEventsDenied.
+	// Wire a live cache to verify denied `list events`, failed event index,
+	// Flux parity, cluster-scoped RecentEvents RBAC, and Series event timestamps.
 	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
 	if err := k8s.InitTestDynamicResourceCache(dyn, nil); err != nil {
 		t.Fatal(err)
@@ -715,10 +744,118 @@ func TestInsightsResolverRootEventsRespectsListEventsRBAC(t *testing.T) {
 		eventIndex:        indexEventViewsByInvolvedObject([]k8score.EventView{k8score.NewEventView(ev)}),
 	}
 	deniedEventsResolver.eventsOnce.Do(func() {})
-	if got, denied := deniedEventsResolver.RootEvents(root, nil); len(got) != 0 || !denied {
-		t.Fatalf("expected nil and denied=true on denied list events, got %+v (denied=%v)", got, denied)
+	if res := deniedEventsResolver.RootEvents(root, gitopsinsights.RootEventsFilter{}); len(res.Events) != 0 || !res.Denied {
+		t.Fatalf("expected Denied=true on denied list events, got %+v", res)
 	}
 	if got := deniedEventsResolver.RecentEvents("argoproj.io", "Application", "argocd", "billing"); len(got) != 0 || !deniedEventsResolver.recentEventsDenied {
 		t.Fatalf("expected RecentEvents to withhold events and record recentEventsDenied, got %+v (denied=%v)", got, deniedEventsResolver.recentEventsDenied)
+	}
+
+	// Failed event index must surface Unavailable=true instead of silent empty.
+	failedIdxResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"argocd"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents:     func(string) bool { return true },
+		eventIndex:        map[string][]k8score.EventView{},
+		eventIndexFailed:  true,
+	}
+	if res := failedIdxResolver.RootEvents(root, gitopsinsights.RootEventsFilter{}); len(res.Events) != 0 || res.Denied || !res.Unavailable {
+		t.Fatalf("expected Unavailable=true when eventIndexFailed is set, got %+v", res)
+	}
+
+	// Flux Kustomization routed through RootEvents enforces UID/group + Warning-first cap.
+	fluxRoot := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+		"kind":       "Kustomization",
+		"metadata":   map[string]any{"namespace": "flux-system", "name": "apps", "uid": "flux-uid-1"},
+	}}
+	fluxResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"flux-system"},
+		canAccess:         func(_, _, _, _ string) bool { return true },
+		canListEvents:     func(string) bool { return true },
+		eventIndex: indexEventViewsByInvolvedObject([]k8score.EventView{
+			k8score.NewEventView(&corev1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "flux-routine", Namespace: "flux-system"},
+				Type:           "Normal",
+				Reason:         "ReconciliationSucceeded",
+				LastTimestamp:  metav1.NewTime(base.Add(5 * time.Minute)),
+				InvolvedObject: corev1.ObjectReference{APIVersion: "kustomize.toolkit.fluxcd.io/v1", Kind: "Kustomization", Namespace: "flux-system", Name: "apps", UID: "flux-uid-1"},
+			}),
+			k8score.NewEventView(&corev1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "flux-old-uid", Namespace: "flux-system"},
+				Type:           "Warning",
+				Reason:         "StaleWarning",
+				LastTimestamp:  metav1.NewTime(base.Add(4 * time.Minute)),
+				InvolvedObject: corev1.ObjectReference{APIVersion: "kustomize.toolkit.fluxcd.io/v1", Kind: "Kustomization", Namespace: "flux-system", Name: "apps", UID: "flux-uid-old"},
+			}),
+			k8score.NewEventView(&corev1.Event{
+				ObjectMeta:     metav1.ObjectMeta{Name: "flux-warn", Namespace: "flux-system"},
+				Type:           "Warning",
+				Reason:         "ReconciliationFailed",
+				Message:        "kustomize build failed",
+				LastTimestamp:  metav1.NewTime(base.Add(2 * time.Minute)),
+				InvolvedObject: corev1.ObjectReference{APIVersion: "kustomize.toolkit.fluxcd.io/v1", Kind: "Kustomization", Namespace: "flux-system", Name: "apps", UID: "flux-uid-1"},
+			}),
+		}),
+	}
+	fluxRes := fluxResolver.RootEvents(fluxRoot, gitopsinsights.RootEventsFilter{
+		SkipNormal: func(reason string) bool { return reason == "ReconciliationSucceeded" || reason == "ArtifactUpToDate" },
+	})
+	if fluxRes.Denied || fluxRes.Unavailable || len(fluxRes.Events) != 1 || fluxRes.Events[0].Reason != "ReconciliationFailed" {
+		t.Fatalf("unexpected Flux RootEvents result: %+v", fluxRes)
+	}
+
+	// Cluster-scoped managed resource in RecentEvents for a namespace-restricted user:
+	// - readable event in allowed namespace survives without setting recentEventsDenied
+	// - event in disallowed namespace is withheld and sets recentEventsDenied
+	// - unreadable resource (canAccess=false) returns nil without setting recentEventsDenied
+	clusterEvAllowed := k8score.NewEventView(&corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{Name: "ns-ev-1", Namespace: "team-a"},
+		Type:       "Warning",
+		Reason:     "NamespaceContentRemaining",
+		Message:    "waiting on resources",
+		EventTime:  metav1.NewMicroTime(base.Add(-30 * time.Minute)),
+		Series: &corev1.EventSeries{
+			Count:            4,
+			LastObservedTime: metav1.NewMicroTime(base.Add(10 * time.Minute)),
+		},
+		InvolvedObject: corev1.ObjectReference{APIVersion: "v1", Kind: "Namespace", Name: "team-a"},
+	})
+	clusterEvHidden := k8score.NewEventView(&corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "cr-ev-1", Namespace: "default"},
+		Type:           "Warning",
+		Reason:         "PolicyDenied",
+		LastTimestamp:  metav1.NewTime(base),
+		InvolvedObject: corev1.ObjectReference{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "app-role"},
+	})
+	nsScopedResolver := &insightsResolver{
+		ctx:               context.Background(),
+		cache:             liveCache,
+		allowedNamespaces: []string{"team-a"},
+		canAccess: func(_, kind, _, name string) bool {
+			return !(kind == "ClusterRole" && name == "secret-role")
+		},
+		canListEvents: func(ns string) bool { return ns == "team-a" },
+		eventIndex:    indexEventViewsByInvolvedObject([]k8score.EventView{clusterEvAllowed, clusterEvHidden}),
+	}
+	nsScopedResolver.eventsOnce.Do(func() {})
+
+	// Unreadable resource must NOT flip recentEventsDenied.
+	if got := nsScopedResolver.RecentEvents("rbac.authorization.k8s.io", "ClusterRole", "", "secret-role"); len(got) != 0 || nsScopedResolver.recentEventsDenied {
+		t.Fatalf("denied resource must return nil without setting recentEventsDenied: got=%+v denied=%v", got, nsScopedResolver.recentEventsDenied)
+	}
+	// Cluster-scoped resource with readable event in team-a succeeds with Series timestamp/count and no RBAC warning.
+	gotAllowed := nsScopedResolver.RecentEvents("", "Namespace", "", "team-a")
+	if len(gotAllowed) != 1 || gotAllowed[0].Reason != "NamespaceContentRemaining" || gotAllowed[0].Count != 4 || gotAllowed[0].LastTimestamp != base.Add(10*time.Minute).Format(time.RFC3339) || nsScopedResolver.recentEventsDenied {
+		t.Fatalf("expected readable cluster-scoped event with Series count/timestamp and no denial, got=%+v denied=%v", gotAllowed, nsScopedResolver.recentEventsDenied)
+	}
+	// Cluster-scoped resource whose event lives in disallowed namespace withholds it and records recentEventsDenied.
+	gotHidden := nsScopedResolver.RecentEvents("rbac.authorization.k8s.io", "ClusterRole", "", "app-role")
+	if len(gotHidden) != 0 || !nsScopedResolver.recentEventsDenied {
+		t.Fatalf("expected hidden cluster-scoped event withheld with recentEventsDenied=true, got=%+v denied=%v", gotHidden, nsScopedResolver.recentEventsDenied)
 	}
 }

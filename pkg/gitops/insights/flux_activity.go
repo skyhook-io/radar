@@ -19,7 +19,7 @@ func BuildFluxActivity(root *unstructured.Unstructured, resolver Resolver) []His
 	return rows
 }
 
-func buildFluxActivityWithAccess(root *unstructured.Unstructured, resolver Resolver) ([]HistoryItem, bool) {
+func buildFluxActivityWithAccess(root *unstructured.Unstructured, resolver Resolver) ([]HistoryItem, RootEventsResult) {
 	var rows []HistoryItem
 	for _, e := range gitops.FluxKustomizationHistory(root) {
 		row := HistoryItem{Kind: "revision", ID: e.Digest, Revision: e.Revision, FirstAt: e.FirstReconciled, DeployedAt: e.LastReconciled, Duration: e.Duration, Runs: e.Runs, Phase: "Applied"}
@@ -42,14 +42,13 @@ func buildFluxActivityWithAccess(root *unstructured.Unstructured, resolver Resol
 		}
 	}
 
-	eventsDenied := false
+	var eventsStatus RootEventsResult
 	isRoutineFluxNormal := func(reason string) bool {
 		return reason == "ReconciliationSucceeded" || reason == "ArtifactUpToDate"
 	}
 	if rer, ok := resolver.(RootEventsResolver); ok && rer != nil {
-		events, denied := rer.RootEvents(root, isRoutineFluxNormal)
-		eventsDenied = denied
-		for _, ev := range events {
+		eventsStatus = rer.RootEvents(root, RootEventsFilter{SkipNormal: isRoutineFluxNormal})
+		for _, ev := range eventsStatus.Events {
 			// Populate both Reason (canonical event reason across Argo and Flux)
 			// and ID (compatibility mirror for older UIs; safe because Flux has
 			// Capabilities.Rollback=false).
@@ -70,15 +69,15 @@ func buildFluxActivityWithAccess(root *unstructured.Unstructured, resolver Resol
 	sort.SliceStable(rows, func(i, j int) bool { return activityTime(rows[i].DeployedAt).After(activityTime(rows[j].DeployedAt)) })
 
 	if !hasHistory {
-		return rows, eventsDenied
+		return rows, eventsStatus
 	}
 	for _, c := range conditions(root) {
 		if (c.typ == "Ready" && c.status == "False") || (c.typ == "Stalled" && c.status == "True") {
 			failing := HistoryItem{Kind: "condition", ID: c.typ, Phase: fluxPhaseLabel(c.status, c.reason), Message: c.message, DeployedAt: c.lastTransitionTime}
-			return append([]HistoryItem{failing}, rows...), eventsDenied
+			return append([]HistoryItem{failing}, rows...), eventsStatus
 		}
 	}
-	return rows, eventsDenied
+	return rows, eventsStatus
 }
 
 func capitalize(s string) string {

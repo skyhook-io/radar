@@ -44,35 +44,44 @@ func isRoutineArgoNormalEvent(kind, reason string) bool {
 // Argo event items leave ID empty and place the Kubernetes event reason in
 // Reason so older UIs — which gate Rollback on `!!item.id` — never offer
 // Rollback on an event row.
-func buildArgoActivity(root *unstructured.Unstructured, resolver Resolver) (rows []HistoryItem, eventsDenied bool) {
+func buildArgoActivity(root *unstructured.Unstructured, resolver Resolver) (rows []HistoryItem, eventsStatus RootEventsResult) {
+	if root == nil {
+		return nil, RootEventsResult{}
+	}
 	rows = buildHistory(root, gitops.ToolArgoCD)
 	rer, ok := resolver.(RootEventsResolver)
 	if !ok || rer == nil {
-		return rows, false
+		sortArgoActivity(rows)
+		return rows, RootEventsResult{}
 	}
 
-	rootKind := ""
-	if root != nil {
-		rootKind = root.GetKind()
-	}
-	events, denied := rer.RootEvents(root, func(reason string) bool {
-		return isRoutineArgoNormalEvent(rootKind, reason)
-	})
-	if len(events) == 0 {
-		return rows, denied
-	}
-
+	rootKind := root.GetKind()
 	opPhase, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "phase")
+	opMessage, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "message")
 	opFinishedAt, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "finishedAt")
 	opFinishedTime := activityTime(opFinishedAt)
+	isDuplicate := func(ev EventSummary) bool {
+		return isDuplicateOperationCompletedEvent(ev, opPhase, opMessage, opFinishedTime)
+	}
 
-	out := make([]HistoryItem, 0, len(rows)+len(events))
+	eventsStatus = rer.RootEvents(root, RootEventsFilter{
+		SkipNormal: func(reason string) bool {
+			return isRoutineArgoNormalEvent(rootKind, reason)
+		},
+		SkipDuplicate: isDuplicate,
+	})
+	if len(eventsStatus.Events) == 0 {
+		sortArgoActivity(rows)
+		return rows, eventsStatus
+	}
+
+	out := make([]HistoryItem, 0, len(rows)+len(eventsStatus.Events))
 	out = append(out, rows...)
-	for _, ev := range events {
+	for _, ev := range eventsStatus.Events {
 		// Upstream Argo CD's recordOperationCompletion emits a Warning
 		// OperationCompleted event at the exact moment a failed operation
 		// finishes, duplicating the status.operationState row already in rows.
-		if isDuplicateOperationCompletedEvent(ev, opPhase, opFinishedTime) {
+		if isDuplicate(ev) {
 			continue
 		}
 		out = append(out, HistoryItem{
@@ -84,18 +93,34 @@ func buildArgoActivity(root *unstructured.Unstructured, resolver Resolver) (rows
 			Runs:       int64(ev.Count),
 		})
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		ri, rj := isInProgressArgoOperation(out[i]), isInProgressArgoOperation(out[j])
+	sortArgoActivity(out)
+	return out, eventsStatus
+}
+
+func sortArgoActivity(rows []HistoryItem) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		ri, rj := isInProgressArgoOperation(rows[i]), isInProgressArgoOperation(rows[j])
 		if ri != rj {
 			return ri
 		}
-		return activityTime(out[i].DeployedAt).After(activityTime(out[j].DeployedAt))
+		ti, tj := activityTime(rows[i].DeployedAt), activityTime(rows[j].DeployedAt)
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		if ti.IsZero() && tj.IsZero() {
+			return rows[i].DeployedAt > rows[j].DeployedAt
+		}
+		return false
 	})
-	return out, denied
 }
 
-func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase string, opFinishedTime time.Time) bool {
-	if ev.Reason != "OperationCompleted" || (opPhase != "Failed" && opPhase != "Error") {
+func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase, opMessage string, opFinishedTime time.Time) bool {
+	if ev.Type != "Warning" || ev.Reason != "OperationCompleted" || (opPhase != "Failed" && opPhase != "Error") {
+		return false
+	}
+	// Aggregated events (Count > 1) represent multiple failed attempts; retain
+	// them so the occurrence count stays visible alongside the latest op row.
+	if ev.Count > 1 {
 		return false
 	}
 	if opFinishedTime.IsZero() {
@@ -109,7 +134,19 @@ func isDuplicateOperationCompletedEvent(ev EventSummary, opPhase string, opFinis
 	if diff < 0 {
 		diff = -diff
 	}
-	return diff <= 10*time.Second
+	if diff > 10*time.Second {
+		return false
+	}
+	if opMessage != "" && ev.Message != "" {
+		prefix := strings.TrimSpace(strings.SplitN(opMessage, "\n", 2)[0])
+		if runes := []rune(prefix); len(runes) > 64 {
+			prefix = string(runes[:64])
+		}
+		if prefix != "" && !strings.Contains(ev.Message, prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 func isInProgressArgoOperation(item HistoryItem) bool {

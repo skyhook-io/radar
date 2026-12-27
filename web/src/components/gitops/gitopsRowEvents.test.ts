@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { isGitOpsCountGroup } from '@skyhook-io/k8s-ui'
-import { changesGitOpsRow, gitopsTableChange } from './gitopsRowEvents'
+import {
+  changesGitOpsRow,
+  gitopsDetailNamespaceFromPath,
+  gitopsTableChange,
+  matchesGitOpsInsightEventNamespace,
+} from './gitopsRowEvents'
 
 describe('changesGitOpsRow', () => {
   it('matches the kinds the GitOps table lists', () => {
@@ -55,5 +60,33 @@ describe('gitopsTableChange', () => {
     expect(gitopsTableChange('Alert', 'notification.toolkit.fluxcd.io', 'delete')).toEqual({ rows: false, counts: true })
     expect(gitopsTableChange('Alert', 'notification.toolkit.fluxcd.io', 'update')).toEqual({ rows: false, counts: false })
     expect(gitopsTableChange('Deployment', 'apps', 'add')).toEqual({ rows: false, counts: false })
+  })
+})
+
+describe('gitopsDetailNamespaceFromPath', () => {
+  it('extracts the root namespace from a GitOps detail route', () => {
+    expect(gitopsDetailNamespaceFromPath('/gitops/detail/applications/argocd/guestbook')).toBe('argocd')
+    expect(gitopsDetailNamespaceFromPath('/gitops/detail/kustomizations/flux-system/apps')).toBe('flux-system')
+    expect(gitopsDetailNamespaceFromPath('/gitops/detail/applications/team%2Da/app')).toBe('team-a')
+  })
+
+  it('returns null for the GitOps list view and cluster-scoped detail routes', () => {
+    expect(gitopsDetailNamespaceFromPath('/gitops')).toBeNull()
+    expect(gitopsDetailNamespaceFromPath('/gitops/detail/clusterprofiles/_/prod')).toBeNull()
+    expect(gitopsDetailNamespaceFromPath('/resources/pods')).toBeNull()
+  })
+})
+
+describe('matchesGitOpsInsightEventNamespace', () => {
+  it('matches only gitops-insights queries whose root namespace matches the event namespace', () => {
+    const argoKey = ['gitops-insights', 'applications', 'argocd', 'guestbook', 'argoproj.io', []]
+    const fluxKey = ['gitops-insights', 'kustomizations', 'flux-system', 'apps', 'kustomize.toolkit.fluxcd.io', []]
+
+    expect(matchesGitOpsInsightEventNamespace(argoKey, 'argocd')).toBe(true)
+    expect(matchesGitOpsInsightEventNamespace(argoKey, 'kube-system')).toBe(false)
+    expect(matchesGitOpsInsightEventNamespace(argoKey, new Set(['kube-system', 'argocd']))).toBe(true)
+    expect(matchesGitOpsInsightEventNamespace(fluxKey, new Set(['kube-system', 'argocd']))).toBe(false)
+    expect(matchesGitOpsInsightEventNamespace(['gitops-tree', 'applications', 'argocd', 'guestbook'], 'argocd')).toBe(false)
+    expect(matchesGitOpsInsightEventNamespace(['gitops-insights', 'applications', '', 'guestbook'], '')).toBe(false)
   })
 })

@@ -1032,8 +1032,9 @@ type insightsResolver struct {
 	// eventIndex replaces the per-resource namespace scan: one pass over the
 	// event cache per request, buckets keyed kind|name holding lightweight
 	// EventViews. Only matched buckets materialize *corev1.Event.
-	eventsOnce sync.Once
-	eventIndex map[string][]k8score.EventView
+	eventsOnce       sync.Once
+	eventIndex       map[string][]k8score.EventView
+	eventIndexFailed bool
 }
 
 func newInsightsResolver(ctx context.Context, cache *k8s.ResourceCache, allowed []string, canAccess func(group, kind, namespace, name string) bool) *insightsResolver {
@@ -1236,6 +1237,7 @@ func (r *insightsResolver) buildEventIndex() {
 	}); err != nil {
 		log.Printf("[gitops] insights event index build failed: %v", err)
 		r.eventIndex = map[string][]k8score.EventView{}
+		r.eventIndexFailed = true
 		return
 	}
 	r.eventIndex = indexEventViewsByInvolvedObject(views)
@@ -1281,18 +1283,49 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 	if !r.namespaceAllowed(namespace) {
 		return nil
 	}
-	if r.canListEvents != nil && !r.canListEvents(namespace) {
-		r.recentEventsDenied = true
-		return nil
-	}
 	if r.canAccess != nil && !r.canAccess(group, kind, namespace, name) {
 		return nil
 	}
+	clusterEventsAllowed := true
+	if r.canListEvents != nil {
+		if namespace != "" {
+			if !r.canListEvents(namespace) {
+				r.recentEventsDenied = true
+				return nil
+			}
+		} else {
+			clusterEventsAllowed = r.canListEvents("")
+		}
+	}
 	r.eventsOnce.Do(r.buildEventIndex)
-	matched := matchIndexedEventViews(r.eventIndex, group, kind, namespace, name)
-	// Newest-first by lastTimestamp (falls back to eventTime / firstTimestamp
-	// for events that don't fill it). Cap to recentEventsCap after sort so
-	// we always return the most recent ones.
+	var matched []*corev1.Event
+	if namespace != "" {
+		matched = matchIndexedEventViews(r.eventIndex, group, kind, namespace, name)
+	} else {
+		// Cluster-scoped involved objects have their Events stored in a concrete
+		// namespace (e.g. "default" or the Namespace's own name). Enforce both
+		// namespaceAllowed and per-event list-events RBAC so namespace-restricted
+		// users keep readable events and only see a denial warning when an event
+		// was actually withheld.
+		for _, ev := range r.eventIndex[kind+"|"+name] {
+			if !eventMatchesGroup(group, ev.InvolvedAPIVersion()) {
+				continue
+			}
+			evNS := ev.Namespace()
+			if !r.namespaceAllowed(evNS) {
+				r.recentEventsDenied = true
+				continue
+			}
+			if !clusterEventsAllowed && (evNS == "" || !r.canListEvents(evNS)) {
+				r.recentEventsDenied = true
+				continue
+			}
+			matched = append(matched, ev.ToCoreEvent())
+		}
+	}
+	// Newest-first by last observed time (Series.LastObservedTime, LastTimestamp,
+	// EventTime, FirstTimestamp, CreationTimestamp). Cap after sort so we always
+	// return the most recent ones.
 	sort.SliceStable(matched, func(i, j int) bool {
 		return eventTime(matched[i]).After(eventTime(matched[j]))
 	})
@@ -1301,12 +1334,17 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 	}
 	out := make([]gitopsinsights.EventSummary, 0, len(matched))
 	for _, e := range matched {
+		ts := eventTime(e)
+		tsStr := ""
+		if !ts.IsZero() {
+			tsStr = ts.UTC().Format(time.RFC3339)
+		}
 		out = append(out, gitopsinsights.EventSummary{
 			Type:               e.Type,
 			Reason:             e.Reason,
 			Message:            e.Message,
 			Count:              k8score.EventOccurrences(e),
-			LastTimestamp:      eventTime(e).Format("2006-01-02T15:04:05Z07:00"),
+			LastTimestamp:      tsStr,
 			ReportingComponent: e.ReportingController,
 		})
 	}
@@ -1316,34 +1354,41 @@ func (r *insightsResolver) RecentEvents(group, kind, namespace, name string) []g
 // RootEvents implements gitopsinsights.RootEventsResolver. Unlike RecentEvents
 // (which caps before caller filtering and tolerates empty apiVersion/UID), this
 // enforces explicit `list events` access, requires a non-empty root UID and
-// exact API group matching (preventing recreated-object bleed), filters routine
-// Normal reasons before capping, and reserves recentEventsCap slots for newest
+// exact API group matching (preventing recreated-object bleed), reports
+// unavailable event-cache coverage, filters routine Normal reasons and
+// duplicates before capping, and reserves recentEventsCap slots for newest
 // Warning events before filling remaining slots with non-routine Normal events.
 // When the cluster-wide event index has not already been built, it scans only
 // the root's own namespace.
-func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, skipNormal func(reason string) bool) ([]gitopsinsights.EventSummary, bool) {
-	if r == nil || r.cache == nil || r.cache.Events() == nil || root == nil {
-		return nil, false
+func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, filter gitopsinsights.RootEventsFilter) gitopsinsights.RootEventsResult {
+	if r == nil || root == nil {
+		return gitopsinsights.RootEventsResult{}
 	}
 	ns := root.GetNamespace()
 	if !r.namespaceAllowed(ns) {
-		return nil, true
+		return gitopsinsights.RootEventsResult{Denied: true}
 	}
 	if r.canListEvents != nil && !r.canListEvents(ns) {
-		return nil, true
+		return gitopsinsights.RootEventsResult{Denied: true}
 	}
 	group := resourceid.GroupFromAPIVersion(root.GetAPIVersion())
 	kind := root.GetKind()
 	name := root.GetName()
 	uid := string(root.GetUID())
 	if kind == "" || name == "" || uid == "" {
-		return nil, false
+		return gitopsinsights.RootEventsResult{}
 	}
 	if r.canAccess != nil && !r.canAccess(group, kind, ns, name) {
-		return nil, true
+		return gitopsinsights.RootEventsResult{Denied: true}
+	}
+	if r.cache == nil || r.cache.Events() == nil || r.cache.KindReadinessFor(k8score.Events) != k8score.KindReady || !r.cache.KindCoversNamespace(k8score.Events, ns) {
+		return gitopsinsights.RootEventsResult{Unavailable: true}
 	}
 	var bucket []k8score.EventView
 	if r.eventIndex != nil {
+		if r.eventIndexFailed {
+			return gitopsinsights.RootEventsResult{Unavailable: true}
+		}
 		bucket = r.eventIndex[kind+"|"+name]
 	} else {
 		if err := r.cache.ForEachEvent(ns, func(ev k8score.EventView) bool {
@@ -1353,17 +1398,32 @@ func (r *insightsResolver) RootEvents(root *unstructured.Unstructured, skipNorma
 			return true
 		}); err != nil {
 			log.Printf("[gitops] insights RootEvents scan ns=%s failed: %v", sanitizeForLog(ns), err)
-			return nil, false
+			return gitopsinsights.RootEventsResult{Unavailable: true}
 		}
 	}
-	return filterRootEventBucket(bucket, group, ns, uid, skipNormal), false
+	return gitopsinsights.RootEventsResult{Events: filterRootEventBucket(bucket, group, ns, uid, filter)}
 }
 
-func filterRootEventViews(index map[string][]k8score.EventView, group, kind, namespace, name, uid string, skipNormal func(reason string) bool) []gitopsinsights.EventSummary {
-	return filterRootEventBucket(index[kind+"|"+name], group, namespace, uid, skipNormal)
+func filterRootEventViews(index map[string][]k8score.EventView, group, kind, namespace, name, uid string, filter gitopsinsights.RootEventsFilter) []gitopsinsights.EventSummary {
+	return filterRootEventBucket(index[kind+"|"+name], group, namespace, uid, filter)
 }
 
-func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid string, skipNormal func(reason string) bool) []gitopsinsights.EventSummary {
+func eventViewSummaryHeader(ev k8score.EventView) gitopsinsights.EventSummary {
+	ts := ev.LastTimestamp()
+	tsStr := ""
+	if !ts.IsZero() {
+		tsStr = ts.UTC().Format(time.RFC3339)
+	}
+	return gitopsinsights.EventSummary{
+		Type:          ev.Type(),
+		Reason:        ev.Reason(),
+		Message:       ev.Message(),
+		Count:         int32(ev.OccurrenceCount()),
+		LastTimestamp: tsStr,
+	}
+}
+
+func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid string, filter gitopsinsights.RootEventsFilter) []gitopsinsights.EventSummary {
 	if uid == "" || len(bucket) == 0 {
 		return nil
 	}
@@ -1378,11 +1438,14 @@ func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid str
 		if string(ev.InvolvedUID()) != uid {
 			continue
 		}
+		if filter.SkipDuplicate != nil && filter.SkipDuplicate(eventViewSummaryHeader(ev)) {
+			continue
+		}
 		if ev.Type() == corev1.EventTypeWarning {
 			warnings = append(warnings, ev)
 			continue
 		}
-		if skipNormal != nil && skipNormal(ev.Reason()) {
+		if filter.SkipNormal != nil && filter.SkipNormal(ev.Reason()) {
 			continue
 		}
 		normals = append(normals, ev)
@@ -1410,23 +1473,11 @@ func filterRootEventBucket(bucket []k8score.EventView, group, namespace, uid str
 
 	out := make([]gitopsinsights.EventSummary, 0, len(selected))
 	for _, ev := range selected {
-		ts := ev.LastTimestamp()
-		tsStr := ""
-		if !ts.IsZero() {
-			tsStr = ts.UTC().Format(time.RFC3339)
-		}
-		reporting := ""
+		summary := eventViewSummaryHeader(ev)
 		if coreEv := ev.ToCoreEvent(); coreEv != nil {
-			reporting = coreEv.ReportingController
+			summary.ReportingComponent = coreEv.ReportingController
 		}
-		out = append(out, gitopsinsights.EventSummary{
-			Type:               ev.Type(),
-			Reason:             ev.Reason(),
-			Message:            ev.Message(),
-			Count:              int32(ev.OccurrenceCount()),
-			LastTimestamp:      tsStr,
-			ReportingComponent: reporting,
-		})
+		out = append(out, summary)
 	}
 	return out
 }
@@ -1550,15 +1601,14 @@ func eventMatchesGroup(group, apiVersion string) bool {
 	return ig == group
 }
 
-// eventTime returns the most useful timestamp from an Event. Modern events
-// (eventTime non-zero) prefer that; legacy events fall back to
-// lastTimestamp then firstTimestamp.
+// eventTime returns the latest observed timestamp from an Event, honoring
+// events.k8s.io/v1 Series.LastObservedTime ahead of EventTime (first occurrence).
 func eventTime(e *corev1.Event) time.Time {
-	if !e.EventTime.IsZero() {
-		return e.EventTime.Time
+	if ts := k8score.EventLastObservedTime(e); !ts.IsZero() {
+		return ts
 	}
-	if !e.LastTimestamp.IsZero() {
-		return e.LastTimestamp.Time
+	if !e.FirstTimestamp.IsZero() {
+		return e.FirstTimestamp.Time
 	}
-	return e.FirstTimestamp.Time
+	return e.CreationTimestamp.Time
 }

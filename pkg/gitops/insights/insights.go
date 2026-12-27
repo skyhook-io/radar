@@ -431,15 +431,35 @@ type Resolver interface {
 	ResourceProblems(group, kind, namespace, name string) []ResourceProblem
 }
 
+// RootEventsFilter configures pre-cap event exclusion for RootEventsResolver.
+type RootEventsFilter struct {
+	// SkipNormal excludes routine Normal event reasons before capping.
+	// Warning events never consult SkipNormal.
+	SkipNormal func(reason string) bool
+	// SkipDuplicate excludes an event that duplicates status already
+	// represented in the timeline before capping so it cannot displace
+	// distinct Warning events.
+	SkipDuplicate func(ev EventSummary) bool
+}
+
+// RootEventsResult carries the capped root Kubernetes events and any access or
+// cache-coverage gap that prevented reading them.
+type RootEventsResult struct {
+	Events      []EventSummary
+	Denied      bool
+	Unavailable bool
+}
+
 // RootEventsResolver is an optional Resolver extension returning notable
 // Kubernetes events for a GitOps root object, newest first (capped).
 // Implementations must enforce caller-scoped namespace access, explicit
-// `list events` RBAC (returning denied=true when refused), exact API group and
-// non-empty UID matching, Warning preservation over Normal events, and pre-cap
-// filtering of Normal events matched by skipNormal (Warning events always
-// bypass skipNormal).
+// `list events` RBAC (returning Denied=true when refused), exact API group and
+// non-empty UID matching, cache readiness/namespace coverage (returning
+// Unavailable=true when events cannot be read), Warning preservation over
+// Normal events, and pre-cap filtering via filter (Warning events always
+// bypass SkipNormal).
 type RootEventsResolver interface {
-	RootEvents(root *unstructured.Unstructured, skipNormal func(reason string) bool) (events []EventSummary, denied bool)
+	RootEvents(root *unstructured.Unstructured, filter RootEventsFilter) RootEventsResult
 }
 
 // ResourceProblem is a flat, vocabulary-neutral projection of one issue the
@@ -483,15 +503,17 @@ func Build(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceTre
 		Capabilities: buildCapabilities(root, tool),
 		Partial:      true,
 	}
-	var eventsDenied bool
+	var eventsResult RootEventsResult
 	if tool == gitops.ToolFluxCD {
 		applyFluxChain(&out.Summary, root, resourceTree)
-		out.History, eventsDenied = buildFluxActivityWithAccess(root, resolver)
+		out.History, eventsResult = buildFluxActivityWithAccess(root, resolver)
 	} else {
-		out.History, eventsDenied = buildArgoActivity(root, resolver)
+		out.History, eventsResult = buildArgoActivity(root, resolver)
 	}
-	if eventsDenied {
+	if eventsResult.Denied {
 		out.Warnings = append(out.Warnings, "Kubernetes events for this resource are hidden by RBAC.")
+	} else if eventsResult.Unavailable {
+		out.Warnings = append(out.Warnings, "Kubernetes events for this resource are currently unavailable.")
 	}
 	out.Summary.PartialReason = "Radar shows the controller's drift assessment plus a per-resource field diff and recent events (when available). For the canonical line-by-line diff against Git, use the Argo CD UI or `argocd app diff`."
 	if resourceTree != nil {

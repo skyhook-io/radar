@@ -35,3 +35,38 @@ export function gitopsTableChange(kind: string, group: string | undefined, opera
     counts: addsOrDeletes && isGitOpsCountGroup(group, kind),
   }
 }
+
+/**
+ * Extracts the root resource namespace from `/gitops/detail/<kind>/<ns>/<name>`,
+ * returning null for the list view or cluster-scoped routes (`_`).
+ */
+export function gitopsDetailNamespaceFromPath(pathname: string): string | null {
+  const segments = pathname.replace(/^\//, '').split('/').filter(Boolean)
+  if (segments[0] !== 'gitops' || segments[1] !== 'detail' || segments.length < 5) {
+    return null
+  }
+  let ns = segments[3] ?? ''
+  try {
+    ns = decodeURIComponent(ns)
+  } catch {
+    // keep raw segment on malformed percent-escape
+  }
+  if (!ns || ns === '_') return null
+  return ns
+}
+
+/**
+ * Whether a `['gitops-insights', kind, namespace, ...]` query key targets a
+ * root whose namespace received a Kubernetes Event frame.
+ */
+export function matchesGitOpsInsightEventNamespace(
+  queryKey: readonly unknown[],
+  eventNamespaces: string | ReadonlySet<string>,
+): boolean {
+  if (queryKey[0] !== 'gitops-insights') return false
+  const rootNs = queryKey[2]
+  if (typeof rootNs !== 'string' || !rootNs) return false
+  return typeof eventNamespaces === 'string'
+    ? rootNs === eventNamespaces
+    : eventNamespaces.has(rootNs)
+}
