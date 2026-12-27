@@ -3,8 +3,10 @@ package argocd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -14,9 +16,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/pkg/argoapi"
@@ -69,9 +73,9 @@ func newTestManager(cfg config.Config) *Manager {
 }
 
 // TestAutoDiscoveryTokenBoundToContext pins that an auto-discovery token
-// (empty URL) is bound to the context it was configured under, and that a
-// context switch makes Probe refuse to connect (never sending the token to a
-// different cluster's discovered Argo) by returning errTokenContextMismatch.
+// (empty URL) records its context metadata and is refused by Probe with
+// ErrTokenRequiresURL both on the original context and after a context switch —
+// Radar never sends credentials to auto-discovered Services.
 func TestAutoDiscoveryTokenBoundToContext(t *testing.T) {
 	ctx := "cluster-a"
 	m := newTestManager(config.Config{})
@@ -81,20 +85,26 @@ func TestAutoDiscoveryTokenBoundToContext(t *testing.T) {
 	if m.tokenContext != "cluster-a" {
 		t.Fatalf("tokenContext = %q, want the config-time context", m.tokenContext)
 	}
+	if !m.TokenRequiresURL() {
+		t.Fatal("TokenRequiresURL = false for empty URL with token, want true")
+	}
+	if m.Connecting() {
+		t.Fatal("Connecting = true when token lacks an explicit URL, want false")
+	}
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("Probe on original context = %v, want ErrTokenRequiresURL", err)
+	}
 
-	// Switch to a different context: the token is bound to cluster-a, so Probe
-	// must refuse rather than send it to cluster-b's discovered argocd-server.
+	// Switch to a different context: Probe must still refuse with ErrTokenRequiresURL.
 	ctx = "cluster-b"
-	if err := m.Probe(context.Background()); !errors.Is(err, errTokenContextMismatch) {
-		t.Fatalf("Probe after context switch = %v, want errTokenContextMismatch", err)
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("Probe after context switch = %v, want ErrTokenRequiresURL", err)
 	}
 }
 
 // TestSetConfigPreservesTokenContext pins that re-saving with a carried-forward
-// token (tokenIsFresh=false) does NOT rebind the token to the current context.
-// Only an explicitly-provided token (tokenIsFresh=true) re-stamps tokenContext;
-// otherwise editing an unrelated setting after a context switch would silently
-// defeat the auto-discovery context guard.
+// token (tokenIsFresh=false) does NOT rebind the token to the current context,
+// and Probe still refuses credentialed discovery with ErrTokenRequiresURL.
 func TestSetConfigPreservesTokenContext(t *testing.T) {
 	ctx := "cluster-a"
 	m := newTestManager(config.Config{})
@@ -111,18 +121,14 @@ func TestSetConfigPreservesTokenContext(t *testing.T) {
 	if m.tokenContext != "cluster-a" {
 		t.Fatalf("tokenContext = %q after non-fresh re-save, want it still bound to cluster-a", m.tokenContext)
 	}
-	if err := m.Probe(context.Background()); !errors.Is(err, errTokenContextMismatch) {
-		t.Fatalf("Probe = %v, want errTokenContextMismatch (token still bound to cluster-a)", err)
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("Probe = %v, want ErrTokenRequiresURL", err)
 	}
 }
 
 // TestRestoreConfigRestoresTokenContextBinding pins the connect-rollback guard:
-// trying a fresh token in a new cluster re-stamps tokenContext to that cluster
-// BEFORE the probe. When the probe fails, the rollback must put the PRIOR binding
-// back onto the restored (older) token — otherwise that token would be left
-// marked valid for the wrong cluster in memory, defeating the cross-cluster guard
-// until restart. A plain SetConfig(fresh=false) rollback would leave the new
-// stamp; RestoreConfig restores the binding explicitly.
+// RestoreConfig restores the prior binding explicitly, and Probe refuses any
+// URL-less token with ErrTokenRequiresURL.
 func TestRestoreConfigRestoresTokenContextBinding(t *testing.T) {
 	ctx := "cluster-a"
 	m := newTestManager(config.Config{})
@@ -146,10 +152,8 @@ func TestRestoreConfigRestoresTokenContextBinding(t *testing.T) {
 	if m.tokenContext != "cluster-a" {
 		t.Fatalf("tokenContext after rollback = %q, want cluster-a restored", m.tokenContext)
 	}
-	// Still in cluster-b: the restored token is bound to cluster-a, so the guard
-	// must fire rather than send token-a to cluster-b's argocd-server.
-	if err := m.Probe(context.Background()); !errors.Is(err, errTokenContextMismatch) {
-		t.Fatalf("Probe after rollback = %v, want errTokenContextMismatch (guard intact)", err)
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("Probe after rollback = %v, want ErrTokenRequiresURL", err)
 	}
 }
 
@@ -401,10 +405,9 @@ func TestDiscoverCandidates(t *testing.T) {
 	}
 }
 
-// TestSeedRestoresTokenContext pins the fix for "auto-discovery token never
-// reconnects": a persisted auto-discovery token's context binding is restored on
-// seed, so a same-context restart reconnects instead of failing the context
-// guard — while a different context still correctly refuses.
+// TestSeedRestoresTokenContext pins that a persisted URL-less token restores
+// its stored context metadata on seed while Probe fails closed with
+// ErrTokenRequiresURL rather than running discovery on any context.
 func TestSeedRestoresTokenContext(t *testing.T) {
 	ctx := "cluster-a"
 	m := newTestManager(config.Config{
@@ -414,18 +417,20 @@ func TestSeedRestoresTokenContext(t *testing.T) {
 	})
 	m.contextName = func() string { return ctx }
 
-	// Same context as the persisted binding: the context guard must pass (the
-	// probe then fails later on discovery with no k8s client, but NOT as a
-	// context mismatch).
-	if err := m.Probe(context.Background()); errors.Is(err, errTokenContextMismatch) {
-		t.Fatal("seed must restore tokenContext so a same-context restart doesn't mismatch")
+	if m.TokenContext() != "cluster-a" || m.TokenBinding() != "cluster-a" {
+		t.Fatalf("seed must restore tokenContext/tokenBinding, got (%q, %q)", m.TokenContext(), m.TokenBinding())
+	}
+	if !m.TokenRequiresURL() {
+		t.Fatal("TokenRequiresURL = false for seeded URL-less token, want true")
+	}
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("same-context Probe with URL-less token = %v, want ErrTokenRequiresURL", err)
 	}
 
-	// Different context: the cross-cluster guard must still refuse.
 	ctx = "cluster-b"
 	m.Reset()
-	if err := m.Probe(context.Background()); !errors.Is(err, errTokenContextMismatch) {
-		t.Fatalf("different context must still mismatch, got %v", err)
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("different-context Probe with URL-less token = %v, want ErrTokenRequiresURL", err)
 	}
 }
 
@@ -437,11 +442,11 @@ func TestSeedRejectsLegacyNameOnlyBinding(t *testing.T) {
 	m.contextName = func() string { return "cluster-a" }
 	m.contextBinding = func(context.Context) string { return "source-a" }
 
-	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenBindingUpgrade) {
-		t.Fatalf("Probe with name-only token stamp = %v, want ErrTokenBindingUpgrade", err)
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("Probe with URL-less name-only token stamp = %v, want ErrTokenRequiresURL", err)
 	}
-	if !m.TokenBindingUpgradeRequired() {
-		t.Fatal("name-only auto-discovery token must report that re-confirmation is required")
+	if !m.TokenRequiresURL() {
+		t.Fatal("URL-less token must report TokenRequiresURL")
 	}
 }
 
@@ -453,14 +458,17 @@ func TestAutoDiscoveryBindingIgnoresVisibleQualifierChanges(t *testing.T) {
 	m.contextBinding = func(context.Context) string { return binding }
 
 	m.SetConfig("", "secret-token", false, true)
+	if m.TokenBinding() != "source-a" {
+		t.Fatalf("tokenBinding = %q, want source-a", m.TokenBinding())
+	}
 	visibleName = "prod (team-a)"
-	if err := m.Probe(context.Background()); errors.Is(err, errTokenContextMismatch) {
-		t.Fatalf("visible qualifier change rejected stable source binding: %v", err)
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("Probe with URL-less token = %v, want ErrTokenRequiresURL", err)
 	}
 
 	binding = "source-b"
-	if err := m.Probe(context.Background()); !errors.Is(err, errTokenContextMismatch) {
-		t.Fatalf("source change = %v, want errTokenContextMismatch", err)
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("source change with URL-less token = %v, want ErrTokenRequiresURL", err)
 	}
 }
 
@@ -473,8 +481,8 @@ func TestAutoDiscoveryWithoutSourceIdentityFailsClosed(t *testing.T) {
 	if m.tokenBinding != "" {
 		t.Fatalf("tokenBinding = %q, want empty", m.tokenBinding)
 	}
-	if err := m.Probe(context.Background()); !errors.Is(err, errTokenContextMismatch) {
-		t.Fatalf("Probe without a source identity = %v, want errTokenContextMismatch", err)
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("Probe without a URL or source identity = %v, want ErrTokenRequiresURL", err)
 	}
 }
 
@@ -495,8 +503,8 @@ func TestInClusterEnvSeedUsesDeterministicBindingWithoutClusterLookup(t *testing
 	if resolverCalls != 0 {
 		t.Fatalf("source binding resolver called %d time(s), want none in-cluster", resolverCalls)
 	}
-	if err := m.Probe(context.Background()); errors.Is(err, errTokenContextMismatch) {
-		t.Fatalf("in-cluster env token rejected by its deterministic binding: %v", err)
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("in-cluster env token without URL = %v, want ErrTokenRequiresURL", err)
 	}
 	if resolverCalls != 0 {
 		t.Fatalf("source binding resolver called %d time(s) during probe, want none in-cluster", resolverCalls)
@@ -541,9 +549,9 @@ func TestWatchForwardExit_NoOpAfterForwardReplaced(t *testing.T) {
 	}
 }
 
-// TestSeedFromEnvBindsAndMarksManaged pins that an env-provisioned token is bound
-// to the deploy-time context (so the auto-discovery cross-cluster guard accepts it
-// for the cluster it runs in) and is flagged environment-managed.
+// TestSeedFromEnvBindsAndMarksManaged pins that an env-provisioned token is
+// flagged environment-managed, records its context metadata, and refuses
+// URL-less discovery with ErrTokenRequiresURL.
 func TestSeedFromEnvBindsAndMarksManaged(t *testing.T) {
 	ctx := "in-cluster"
 	m := newTestManager(config.Config{})
@@ -559,10 +567,8 @@ func TestSeedFromEnvBindsAndMarksManaged(t *testing.T) {
 	if !m.IsConfigured() {
 		t.Fatal("an env-seeded token must count as configured")
 	}
-	// Same context: the cross-cluster guard must accept it (a context switch would
-	// still refuse it, exactly as a UI-set auto-discovery token).
-	if err := m.Probe(context.Background()); errors.Is(err, errTokenContextMismatch) {
-		t.Fatalf("Probe on the deploy context = %v, must not be a context mismatch", err)
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+		t.Fatalf("Probe without explicit URL = %v, want ErrTokenRequiresURL", err)
 	}
 }
 
@@ -599,16 +605,43 @@ func TestResolveEnvArgo(t *testing.T) {
 		}
 	})
 
+	t.Run("inline token without URL errors", func(t *testing.T) {
+		_, _, _, ok, err := resolveEnvArgo(env(map[string]string{envArgoToken: "  inline-secret  "}), readOK(""))
+		if ok || !errors.Is(err, argoapi.ErrTokenRequiresURL) {
+			t.Fatalf("got ok=%v err=%v, want (false, ErrTokenRequiresURL)", ok, err)
+		}
+		if strings.Contains(err.Error(), "inline-secret") {
+			t.Fatalf("error %q echoed the token", err)
+		}
+	})
+
+	t.Run("token file without URL errors", func(t *testing.T) {
+		_, _, _, ok, err := resolveEnvArgo(env(map[string]string{envArgoTokenFile: "/run/secrets/argo"}), readOK("file-secret\n"))
+		if ok || !errors.Is(err, argoapi.ErrTokenRequiresURL) {
+			t.Fatalf("got ok=%v err=%v, want (false, ErrTokenRequiresURL)", ok, err)
+		}
+		if strings.Contains(err.Error(), "file-secret") {
+			t.Fatalf("error %q echoed the token", err)
+		}
+	})
+
 	t.Run("inline token", func(t *testing.T) {
-		url, token, insecure, ok, err := resolveEnvArgo(env(map[string]string{envArgoToken: "  inline  "}), readOK(""))
-		if !ok || err != nil || token != "inline" || url != "" || insecure {
+		url, token, insecure, ok, err := resolveEnvArgo(env(map[string]string{
+			envArgoURL:   "https://argocd.example.com",
+			envArgoToken: "  inline  ",
+		}), readOK(""))
+		if !ok || err != nil || token != "inline" || url != "https://argocd.example.com" || insecure {
 			t.Fatalf("got (%q,%q,%v,%v,%v)", url, token, insecure, ok, err)
 		}
 	})
 
 	t.Run("file takes precedence over inline", func(t *testing.T) {
 		_, token, _, ok, err := resolveEnvArgo(
-			env(map[string]string{envArgoToken: "inline", envArgoTokenFile: "/run/secrets/argo"}),
+			env(map[string]string{
+				envArgoURL:       "https://argocd.example.com",
+				envArgoToken:     "inline",
+				envArgoTokenFile: "/run/secrets/argo",
+			}),
 			readOK("file-token\n"),
 		)
 		if !ok || err != nil || token != "file-token" {
@@ -654,7 +687,11 @@ func TestResolveEnvArgo(t *testing.T) {
 		// A miswired Secret key could point RADAR_ARGOCD_INSECURE_TLS at the token;
 		// the error must not echo the value into the logs.
 		secret := "s3cr3t-token"
-		_, _, _, _, err := resolveEnvArgo(env(map[string]string{envArgoToken: "t", envArgoInsecure: secret}), readOK(""))
+		_, _, _, _, err := resolveEnvArgo(env(map[string]string{
+			envArgoURL:      "https://argocd.example.com",
+			envArgoToken:    "t",
+			envArgoInsecure: secret,
+		}), readOK(""))
 		if err == nil {
 			t.Fatal("a non-boolean insecure flag must error, not silently default")
 		}
@@ -729,6 +766,12 @@ func TestSeedFromEnvFailed_SuppressesDiskFallback(t *testing.T) {
 	if _, ok := m.Get(); ok {
 		t.Fatal("Get must not return a client for the suppressed/errored state")
 	}
+	if m.Connecting() {
+		t.Fatal("Connecting must be false in the errored env state")
+	}
+	if err := m.Probe(context.Background()); !errors.Is(err, ErrEnvConfigInvalid) {
+		t.Fatalf("Probe in errored env state = %v, want ErrEnvConfigInvalid", err)
+	}
 	// The disk token must never surface.
 	snap := m.snapshotLocked()
 	if snap.manualURL != "" || snap.insecureTLS || snap.token != "" {
@@ -743,7 +786,7 @@ func TestSeedFromEnvClearsError(t *testing.T) {
 	m.contextName = func() string { return "in-cluster" }
 
 	m.SeedFromEnvFailed("some reason")
-	m.SeedFromEnv("", "good-token", false, "in-cluster", "in-cluster")
+	m.SeedFromEnv("https://argocd.example.com", "good-token", false, "", "")
 	if m.envError != "" || !m.envManaged || !m.IsConfigured() {
 		t.Fatal("a successful seed after a failure must clear the error and configure the token")
 	}
@@ -1059,3 +1102,150 @@ func (f *testForward) Info() *portforward.ConnectionInfo {
 	return &portforward.ConnectionInfo{LocalPort: f.localPort}
 }
 func (f *testForward) Stop() { f.cancel() }
+
+// TestDiscoverManagerWithAndWithoutCredentials verifies manager-level discovery
+// against a fake Kubernetes Service and fake Argo CD endpoint: credential-free
+// discovery connects without sending any Authorization header, while any
+// credentialed discovery or failed env config refuses before listing Services,
+// opening a port-forward, or sending an HTTP request.
+func TestDiscoverManagerWithAndWithoutCredentials(t *testing.T) {
+	var serverHits atomic.Int64
+	var sawAuth atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/version", func(w http.ResponseWriter, r *http.Request) {
+		serverHits.Add(1)
+		if r.Header.Get("Authorization") != "" {
+			sawAuth.Store(true)
+		}
+		_, _ = w.Write([]byte(`{"Version":"v3.5.2"}`))
+	})
+	mux.HandleFunc("/api/v1/applications/billing", func(w http.ResponseWriter, r *http.Request) {
+		serverHits.Add(1)
+		if r.Header.Get("Authorization") != "" {
+			sawAuth.Store(true)
+		}
+		_, _ = w.Write([]byte(`{"metadata":{"uid":"u1"},"status":{"resources":[{"kind":"Deployment","name":"web","health":{"status":"Healthy"}}]}}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	parsed, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var srvPort int
+	if _, err := fmt.Sscanf(parsed.Port(), "%d", &srvPort); err != nil || srvPort == 0 {
+		t.Fatalf("parse fake server port from %q: %v", srv.URL, err)
+	}
+
+	newFixture := func() (*Manager, *atomic.Int64, *atomic.Int64) {
+		var listCalls, forwardCalls atomic.Int64
+		svc := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "argocd",
+				Name:      "argocd-server",
+				Labels:    map[string]string{"app.kubernetes.io/name": "argocd-server"},
+			},
+			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}},
+		}
+		k8sc := fake.NewSimpleClientset(svc)
+		k8sc.PrependReactor("list", "services", func(k8stesting.Action) (bool, runtime.Object, error) {
+			listCalls.Add(1)
+			return false, nil, nil
+		})
+		m := newTestManager(config.Config{})
+		m.inCluster = func() bool { return false }
+		m.clusterClients = func() probeCluster { return probeCluster{k8sClient: k8sc} }
+		m.portForward = func(context.Context, probeSnapshot, string, string, int) (activeForward, error) {
+			forwardCalls.Add(1)
+			return &testForward{localPort: srvPort, cancel: func() {}}, nil
+		}
+		return m, &listCalls, &forwardCalls
+	}
+
+	t.Run("credential-free discovery connects without auth", func(t *testing.T) {
+		serverHits.Store(0)
+		sawAuth.Store(false)
+		m, listCalls, forwardCalls := newFixture()
+		t.Cleanup(m.Reset)
+
+		m.SetConfig("", "", false, false)
+		if m.TokenRequiresURL() {
+			t.Fatal("TokenRequiresURL = true without token, want false")
+		}
+		if err := m.Probe(context.Background()); err != nil {
+			t.Fatalf("credential-free discovery Probe = %v, want nil", err)
+		}
+		if listCalls.Load() == 0 || forwardCalls.Load() != 1 || serverHits.Load() == 0 {
+			t.Fatalf("expected discovery + port-forward + probe, got lists=%d forwards=%d hits=%d",
+				listCalls.Load(), forwardCalls.Load(), serverHits.Load())
+		}
+		q := argoapi.ApplicationQuery{AppName: "billing", AppNamespace: "argocd"}
+		if _, err := m.ApplicationHealthCached(context.Background(), q); err != nil {
+			t.Fatalf("anonymous health read after discovery = %v", err)
+		}
+		if _, ok := m.Get(); !ok || !m.AnonymousReadAllowed() {
+			t.Fatal("anonymous discovered connection should report connected after a successful read")
+		}
+		if sawAuth.Load() {
+			t.Fatal("credential-free discovery sent an Authorization header")
+		}
+	})
+
+	t.Run("credentialed discovery fails closed without touching cluster or endpoint", func(t *testing.T) {
+		serverHits.Store(0)
+		sawAuth.Store(false)
+		m, listCalls, forwardCalls := newFixture()
+		t.Cleanup(m.Reset)
+
+		m.SetConfig("", "secret-argo-token", false, true)
+		if !m.TokenRequiresURL() {
+			t.Fatal("TokenRequiresURL = false with URL-less token, want true")
+		}
+		if err := m.Probe(context.Background()); !errors.Is(err, ErrTokenRequiresURL) {
+			t.Fatalf("Probe = %v, want ErrTokenRequiresURL", err)
+		}
+		if _, _, err := m.discover(context.Background(), m.snapshotLocked()); !errors.Is(err, ErrTokenRequiresURL) {
+			t.Fatalf("discover = %v, want ErrTokenRequiresURL", err)
+		}
+		q := argoapi.ApplicationQuery{AppName: "billing", AppNamespace: "argocd"}
+		if _, err := m.ApplicationHealthCached(context.Background(), q); !errors.Is(err, ErrTokenRequiresURL) {
+			t.Fatalf("ApplicationHealthCached = %v, want ErrTokenRequiresURL", err)
+		}
+		if _, ok := m.Get(); ok {
+			t.Fatal("Get returned connected for URL-less token")
+		}
+		if m.Connecting() {
+			t.Fatal("Connecting = true for URL-less token, want false")
+		}
+		if !errors.Is(m.LastProbeError(), ErrTokenRequiresURL) {
+			t.Fatalf("LastProbeError = %v, want ErrTokenRequiresURL", m.LastProbeError())
+		}
+		if listCalls.Load() != 0 || forwardCalls.Load() != 0 || serverHits.Load() != 0 || sawAuth.Load() {
+			t.Fatalf("credentialed discovery leaked activity: lists=%d forwards=%d hits=%d auth=%v",
+				listCalls.Load(), forwardCalls.Load(), serverHits.Load(), sawAuth.Load())
+		}
+	})
+
+	t.Run("failed env config fails closed without discovery", func(t *testing.T) {
+		serverHits.Store(0)
+		m, listCalls, forwardCalls := newFixture()
+		t.Cleanup(m.Reset)
+
+		m.SeedFromEnvFailed(ErrTokenRequiresURL.Error())
+		if err := m.Probe(context.Background()); !errors.Is(err, ErrEnvConfigInvalid) {
+			t.Fatalf("Probe = %v, want ErrEnvConfigInvalid", err)
+		}
+		q := argoapi.ApplicationQuery{AppName: "billing", AppNamespace: "argocd"}
+		if _, err := m.ApplicationHealthCached(context.Background(), q); !errors.Is(err, ErrEnvConfigInvalid) {
+			t.Fatalf("ApplicationHealthCached = %v, want ErrEnvConfigInvalid", err)
+		}
+		if _, ok := m.Get(); ok || m.Connecting() {
+			t.Fatal("failed env config must remain disconnected and not connecting")
+		}
+		if listCalls.Load() != 0 || forwardCalls.Load() != 0 || serverHits.Load() != 0 {
+			t.Fatalf("failed env config leaked discovery activity: lists=%d forwards=%d hits=%d",
+				listCalls.Load(), forwardCalls.Load(), serverHits.Load())
+		}
+	})
+}

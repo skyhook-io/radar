@@ -43,8 +43,9 @@ type Transport interface {
 // Accept header, so callers may override Accept by setting it here. Typical
 // uses are Authorization: Bearer ... and tenant headers like X-Scope-OrgID.
 type HTTPTransport struct {
-	BaseURL          string
-	BasePath         string
+	BaseURL  string
+	BasePath string
+	// HTTPClient must be non-nil. Do enforces same-origin redirects on each request.
 	HTTPClient       *http.Client
 	Headers          map[string]string
 	MaxResponseBytes int64

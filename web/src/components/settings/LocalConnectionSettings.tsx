@@ -72,6 +72,7 @@ export interface IntegrationProfile {
   secretSet: boolean
   insecureTls: boolean
   clusterId: string
+  clusterIdNeedsReview?: boolean
   previousIdentity?: TargetIdentity
   error?: string
   legacy?: {
@@ -113,15 +114,9 @@ interface Update {
 }
 type Task = 'main' | 'reconfirm' | 'replace'
 const previousSource = '__previous__'
-const savedCredential: Record<IntegrationKind, string> = {
-  metrics: 'saved headers',
-  argocd: 'a saved token',
-  cost: 'a saved API key'
-}
-function describeSource(kind: IntegrationKind, source: { url: string; secretSet: boolean; headerKeys: string[]; mode?: string; clusterId?: string }) {
+function describeSource(kind: IntegrationKind, source: { url: string; mode?: string; clusterId?: string }) {
   if (source.url) return source.url
   if (kind === 'cost' && source.mode === 'prometheus') return 'OpenCost metrics'
-  if (source.secretSet || source.headerKeys.length > 0) return `Auto-discovery with ${savedCredential[kind]}`
   if (source.clusterId) return 'Auto-discovery with a Kubecost cluster mapping'
   return 'Auto-discovery'
 }
@@ -541,13 +536,16 @@ export function LocalConnectionSettings({
     task === 'reconfirm'
         ? 'Do these settings still apply to this cluster?'
         : 'Use a different connection'
+  const destinationClusterId = profile.state === 'target_changed' || profile.clusterIdNeedsReview || !profile.target.fingerprint
+    ? ''
+    : profile.clusterId
   const beginReplace = () => {
     resetDraft({
       ...profile,
       url: '',
       insecureTls: false,
       mode: 'auto',
-      clusterId: ''
+      clusterId: kind === 'cost' && profile.state === 'error' ? destinationClusterId : ''
     })
     openTask('replace')
   }
@@ -591,7 +589,7 @@ export function LocalConnectionSettings({
     setInsecureTls(source.insecureTls)
     if (kind === 'cost') {
       setMode('kubecost')
-      setClusterId(profile.state === 'target_changed' || !profile.target.fingerprint ? '' : profile.clusterId)
+      setClusterId(destinationClusterId)
     }
     setDiscoveryDraft(false)
     setCredentialDirty(false)
@@ -605,7 +603,7 @@ export function LocalConnectionSettings({
       value: previousSource,
       label: 'Previous global settings',
       description: previous.error
-        ? `Can’t be used: ${previous.error.replace(/\.$/, '')}. Fix it in ~/.radar/config.json.`
+        ? `Can’t be used: ${previous.error.replace(/\.$/, '')}. Set up this connection again here or fix ~/.radar/config.json.`
         : describeSource(kind, previous),
       disabled: !!previous.error,
     }] : []),
@@ -810,7 +808,7 @@ export function LocalConnectionSettings({
             <div className="card-inner-lg space-y-2">
               <Badge tone="note">Set for this launch</Badge>
               <p className="text-sm break-all">
-                {profile.url || 'Auto-discovery'}
+                {profile.url || (profile.error ? 'Connection unavailable' : 'Auto-discovery')}
               </p>
               <p className="text-xs text-theme-text-secondary">
                 This override stays with this context. Restart without its

@@ -482,12 +482,12 @@ timeline:
 auth:
   # Authentication mode: "none" (default), "proxy", or "oidc"
   mode: none
-  # HMAC secret for session cookies (auto-generated if empty)
+  # HMAC secret for OIDC session cookies (auto-generated if empty)
   secret: ""
   # Use an existing secret for the auth HMAC key
   existingSecret: ""
   existingSecretKey: "auth-secret"
-  # Session cookie TTL (sliding — extends on activity, idle sessions expire after this duration)
+  # OIDC session cookie TTL (sliding — extends on activity, idle sessions expire after this duration)
   cookieTTL: "4h"
   # How Radar authenticates the Kubernetes calls it makes for a user.
   # "impersonate" (default): the ServiceAccount impersonates the user.
@@ -604,8 +604,8 @@ auth:
     groupsHeader: "X-Forwarded-Groups"
     # URL the logout button redirects to, to tear down the upstream proxy
     # session (e.g. oauth2-proxy's "/oauth2/sign_out"). The proxy must actually
-    # invalidate the session at this URL — Radar only clears its own cookie
-    # (Basic Auth has no logout). Empty = clear Radar's cookie only.
+    # invalidate the session at this URL. With no URL or logoutCookies,
+    # the upstream session stays active.
     logoutURL: ""
     # Names of the auth proxy's session cookies, e.g. "_oauth2_proxy*"
     # (* matches any characters). Logout deletes every matching cookie the
@@ -892,17 +892,20 @@ cost:
   # running cost tool's configured currency when available, then uses USD.
   currency: ""
   kubecost:
-    # Kubecost 3 Aggregator base URL. Empty auto-discovers tcp-api:9004 in the
-    # connected cluster and, without an API key, can fall back to the same
+    # Explicit trusted Kubecost 3 Aggregator base URL. Required whenever
+    # cost.kubecost.existingSecret is set — Radar never sends API keys to
+    # auto-discovered Services. Empty auto-discovers credential-free
+    # tcp-api:9004 in the connected cluster and can fall back to the same
     # Service's tcp-api-rbac:9008 when 9004 requires SAML/OIDC. Federated
     # clusters without a local Aggregator need the central URL. Root and /model URLs are accepted.
     url: ""
     # Cluster ID used to filter central/federated Aggregator results. Empty
     # detects a literal CLUSTER_ID from an active FinOps Agent or Aggregator.
     clusterId: ""
-    # Optional Secret containing a Kubecost service-account API key. Radar sends
-    # it only to the configured origin as X-API-KEY. When a key is configured,
-    # Radar will not bypass a failed authentication attempt through port 9008.
+    # Optional Secret containing a Kubecost service-account API key. Requires
+    # cost.kubecost.url; Radar sends it only to that configured origin as
+    # X-API-KEY and never sends it to auto-discovered Services or bypasses a
+    # failed authentication attempt through port 9008.
     existingSecret: ""
     existingSecretKey: "api-key"
 
@@ -962,18 +965,23 @@ traffic:
 # `argocd account generate-token --account radar` (a read-only account is enough).
 argocd:
   # Source the token from an existing Secret (recommended — the token never
-  # lands in the Helm release values or `helm get values` output). The Secret
-  # must contain a key matching existingSecretKey.
+  # lands in the Helm release values or `helm get values` output). Requires
+  # argocd.url — Radar never sends credentials to auto-discovered Services.
+  # The Secret must contain a key matching existingSecretKey.
   existingSecret: ""
   existingSecretKey: "token"
-  # Inline token (rendered into the Deployment via RADAR_ARGOCD_TOKEN). Convenient
-  # for dev, but it lands in the Helm release state and shell history — prefer
-  # existingSecret in production. For file-based rotation, mount your own Secret
-  # volume and set RADAR_ARGOCD_TOKEN_FILE via `extraVolumes`/`env` instead.
+  # Inline token (rendered into the Deployment via RADAR_ARGOCD_TOKEN). Requires
+  # argocd.url. Convenient for dev, but it lands in the Helm release state and
+  # shell history — prefer existingSecret in production. For file-based rotation,
+  # mount your own Secret volume and set RADAR_ARGOCD_TOKEN_FILE (plus
+  # RADAR_ARGOCD_URL) via `extraVolumes`/`env` instead.
   token: ""
-  # Explicit argocd-server URL. Leave blank to auto-discover the argocd-server in
-  # this cluster (the common in-cluster case). Set it to pin the endpoint when
-  # discovery is ambiguous or the server is out-of-cluster.
+  # Explicit trusted argocd-server URL (for example
+  # https://argocd.example.com). The chart emits this URL only alongside
+  # a chart-managed token. With a mounted token file, set both environment
+  # variables above. A Service name resolves in the cluster running Radar.
+  # Required whenever argocd.token or argocd.existingSecret is set. Leave blank
+  # (with no token) for credential-free in-cluster discovery.
   url: ""
   # Skip TLS verification (self-signed argocd-server). Leave false unless the
   # server presents a cert Radar can't validate — it exposes the token to

@@ -2152,8 +2152,34 @@ its underlying cluster identity pauses them until you confirm. An explicit centr
 key can be copied through **Copy settings from…**. Later edits are independent, and cluster IDs
 are not copied. See [local integration connections](configuration.md#local-integration-connections).
 Shared installations bind a cluster-ID override saved in `config.json` to the active kubeconfig
-context, and also bind a saved API key when the URL is blank and Radar auto-discovers a local
-Aggregator.
+context. An API key requires an explicit Aggregator URL. To upgrade from discovery with a key,
+set the URL and re-enter the key, or clear the key for unauthenticated discovery.
+
+In shared Settings, a path change on the same server keeps the key. To change the
+scheme, host or port, enter a replacement key or choose **Remove** in **Settings → Cost**.
+If the key controls are hidden, select **Automatic** or **Kubecost** to edit them.
+For `PUT /api/integrations/cost`, omit `apiKey` to keep the saved key or send
+`"apiKey": ""` to remove it. Changing or clearing the server while implicitly
+keeping a key returns HTTP 400 before Radar contacts the new server or saves changes.
+Omitting `url` or `clusterId` clears that field. To switch to **OpenCost metrics**
+and preserve the Kubecost connection, resend the existing URL and cluster ID
+and omit the key. Substitute your current endpoint and filter in this example.
+
+```json
+{"source":"prometheus","url":"https://cost.example.com/model","clusterId":"production-a"}
+```
+
+The response names the selected backend, which can differ from the requested
+preference in Automatic mode. A newly supplied key requires an explicit URL
+even if inactive. Use the final URL directly. Radar refuses redirects to a
+different scheme, host or port. Failed connection checks leave the previous
+settings in place, including a key you tried to remove.
+
+Before a Helm upgrade, set `cost.kubecost.url` if you use
+`cost.kubecost.existingSecret`. Rendering fails without the URL. For environment
+configuration, set `RADAR_KUBECOST_URL` alongside `RADAR_KUBECOST_API_KEY`.
+Desktop and CLI users with a cluster-only Aggregator need a reachable endpoint.
+See the [local migration steps](configuration.md#local-integration-connections).
 
 OpenCost-compatible Prometheus data powers current cost and historical charts. Kubecost REST powers
 the current namespace summary, workload/application compute allocation, node costs, and the cluster

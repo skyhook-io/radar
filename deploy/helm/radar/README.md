@@ -544,14 +544,17 @@ kubectl create secret generic radar-argocd-token -n radar \
   --from-literal=token=$ARGOCD_TOKEN \
   --dry-run=client -o yaml | kubectl apply -f -
 helm upgrade --install radar skyhook/radar -n radar \
+  --set argocd.url=https://argocd.example.com \
   --set argocd.existingSecret=radar-argocd-token
 ```
 
-Leave `argocd.url` unset to auto-discover the in-cluster `argocd-server`, or set
-it to pin an explicit endpoint. Providing a token makes the integration
+Set `argocd.url` whenever you supply a token, including on upgrade. Providing a token makes the integration
 **environment-managed**: read-only in the Settings UI, never written to disk.
 Prefer `argocd.existingSecret` over the inline `argocd.token` so the token never
-lands in the Helm release state. Rotation requires a pod restart. See
+lands in the Helm release state. Rotation requires a pod restart.
+If you mount a token file yourself, set both `RADAR_ARGOCD_TOKEN_FILE` and
+`RADAR_ARGOCD_URL` in `env`. The chart only emits `argocd.url` and
+`argocd.insecureTls` alongside a chart-managed token. See
 [docs/gitops.md](../../../docs/gitops.md#provisioning-the-token-per-deployment-shape).
 
 ### Connecting to Kubecost 3
@@ -560,8 +563,14 @@ Auto mode uses working OpenCost-compatible Prometheus metrics first, then a
 Kubecost 3 Aggregator in the connected cluster. Radar tries the Aggregator's
 named `tcp-api` port 9004 first. Without an API key, an authentication rejection
 can fall back to the same Service's `tcp-api-rbac` port 9008 for SAML/OIDC-enabled
-Kubecost. Configuring a key disables that bypass. A federated cluster without a local Aggregator
-has no local Aggregator, so configure its central endpoint and cluster ID:
+Kubecost. An API key requires an explicit URL. For a federated cluster, configure
+the central endpoint and cluster ID as shown below.
+Before upgrading, supply `cost.kubecost.url` or remove an unused Secret
+reference. This includes deployments pinned to OpenCost metrics. An image-only
+upgrade with `RADAR_COST_SOURCE=prometheus` ignores an unpaired key and logs
+a warning. Automatic mode stops on an unpaired key before checking OpenCost.
+Keep explicit URLs paired with credentials during rollback too. Older images
+can resume credentialed discovery if you restore the previous values.
 
 ```bash
 kubectl create secret generic radar-kubecost -n radar \
@@ -607,11 +616,14 @@ cluster it reads.
 The pod's `/api/health` probe returns only `status` (`healthy` or `degraded`).
 Radar Cloud can request detailed runtime and cluster diagnostics over the tunnel.
 
-Radar then reaches that cluster only through its API server:
+Discovery uses the remote cluster's API server. Explicit integration URLs
+are dialed directly from the Radar pod. For credentialed Argo CD and Kubecost,
+use a trusted endpoint reachable from that pod for the intended cluster.
+If no such route exists, remove the credential to use anonymous discovery.
 
-- It never dials the other cluster's Service names, ClusterIPs or Pod IPs. From
+- Discovery never dials the other cluster's Service names, ClusterIPs or Pod IPs. From
   this pod those names resolve in this cluster, so they would reach the wrong
-  cluster. Prometheus, Argo CD, Hubble, Kubecost, Caretta and Calico are reached
+  cluster. Discovered Prometheus, Argo CD, Hubble, Kubecost, Caretta and Calico are reached
   by port-forward, the sealed-secrets certificate through the API server's
   Service proxy, and the Agent Substrate API by port-forward when
   `substrate.api.endpoint` keeps its default. Network traces reach Services
@@ -620,7 +632,7 @@ Radar then reaches that cluster only through its API server:
 - The identity in the kubeconfig needs Radar's permissions in the other
   cluster, plus `pods/portforward` there for metrics, Argo CD, Kubecost and
   live traffic, the rule `rbac.portForward: true` grants. Without it those
-  integrations can't connect. Grant all of this with RBAC in the other
+  integrations cannot connect through discovery. Grant all of this with RBAC in the other
   cluster: `rbac.portForward` on this release grants it in this cluster, not
   the one Radar reads.
 - Network trace probes of Services and Pods go through the API server's proxy.
@@ -683,7 +695,7 @@ refuses to render.
 | `persistence.enabled` | Enable PVC for SQLite | `false` |
 | `cost.source` | Cost source: `auto`, `prometheus`, or `kubecost`; controls stay editable only when this and the Kubecost URL, cluster ID, and Secret are empty | `""` |
 | `cost.currency` | Optional ISO 4217 override for OpenCost/Kubecost values; empty auto-detects, then uses USD | `""` |
-| `cost.kubecost.url` | Kubecost 3 Aggregator URL; blank discovers local `tcp-api:9004` and may fall back to `tcp-api-rbac:9008` without a key; clusters without a local Aggregator need the central URL | `""` |
+| `cost.kubecost.url` | Kubecost 3 Aggregator URL (required with an API key). Blank discovers local `tcp-api:9004` and may fall back to `tcp-api-rbac:9008` without a key; clusters without a local Aggregator need the central URL | `""` |
 | `cost.kubecost.clusterId` | Cluster ID filter; blank detects literal `CLUSTER_ID` from the local FinOps Agent/Aggregator | `""` |
 | `cost.kubecost.existingSecret` | Secret holding an optional Kubecost service-account API key; setting it disables automatic port-9008 auth bypass | `""` |
 | `cost.kubecost.existingSecretKey` | Key within `cost.kubecost.existingSecret`; sent as `X-API-KEY` | `api-key` |
@@ -696,7 +708,7 @@ refuses to render.
 | `argocd.existingSecret` | Name of a Secret holding the Argo CD API token (recommended — keeps it out of the release) | `""` |
 | `argocd.existingSecretKey` | Key within `argocd.existingSecret` holding the token | `token` |
 | `argocd.token` | Inline Argo CD API token (dev only — lands in the release state) | `""` |
-| `argocd.url` | Explicit `argocd-server` URL; blank auto-discovers in-cluster | `""` |
+| `argocd.url` | Explicit `argocd-server` URL, required with either token source | `""` |
 | `argocd.insecureTls` | Skip TLS verification for a self-signed `argocd-server` | `false` |
 | `auth.impersonation.mode` | `legacy` or `constrained`: whether Kubernetes holds Radar to a ceiling when it acts as a signed-in person. See [Constrained impersonation](#constrained-impersonation) for `grants` | `legacy` |
 | `showSecretsInLogs` | Show logs as they are, without hiding the passwords, keys and tokens Radar recognizes in them. What AI agents read, Helm hook evidence and reports made for sharing are redacted either way | `false` |
@@ -828,6 +840,10 @@ and the timeline, with Secret read under `rbac.secretAccess: auto`, and
 [Radar Cloud background services](#radar-cloud-background-services-radarsystem).
 
 ### Values the chart refuses
+
+The application deployment requires `argocd.url` with either `argocd.token` or
+`argocd.existingSecret`, and `cost.kubecost.url` with `cost.kubecost.existingSecret`.
+Custom environment variables are validated by Radar at startup.
 
 The chart refuses to render values it can't honour, and lists every problem in
 one message. The checks for `auth.impersonation.mode: constrained` (see
@@ -976,7 +992,7 @@ Set `rbac.namespaces` and `rbac.secretAccess` to the same values in both
 installs: the first install turns them into permissions, the second into Radar's
 own settings.
 
-Radar reaches Prometheus, Argo CD and Kubecost in the cluster it reads by
+Radar reaches discovered Prometheus, Argo CD and Kubecost services by
 port-forwarding through that cluster's API server, so set `rbac.portForward: true`
 on the `rbacOnly` install. Without it, metrics show "port-forward denied". The
 install where the pod runs creates no RBAC, so setting it there does nothing.
@@ -1371,6 +1387,10 @@ setting only affects Radar: anyone Kubernetes RBAC allows can still use
 `kubectl exec`.
 
 ### In-app Radar upgrades (opt-in, for Radar Cloud users)
+
+Image-only upgrades keep the existing manifest. Before upgrading, use Helm
+or GitOps to pair any Argo CD token and Kubecost key with their respective URLs.
+Chart validation does not run during an image-only upgrade.
 
 `rbac.selfUpgrade: true` lets a Radar Cloud organization owner trigger one-click upgrades from the web UI — no terminal or cloud credentials needed. It does not upgrade anything automatically. Disabled by default; only needed when connecting to Radar Cloud (the install wizard sets this automatically).
 

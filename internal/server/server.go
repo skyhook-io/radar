@@ -6354,15 +6354,18 @@ type configResponse struct {
 	PrometheusHeadersManaged bool     `json:"prometheusHeadersManaged"`
 	PrometheusURLFromFlag    bool     `json:"prometheusUrlFromFlag"`
 	// ArgoCDTokenSet tells the UI a token is configured without exposing it.
-	ArgoCDTokenSet     bool   `json:"argoCdTokenSet,omitempty"`
-	KubecostAPIKeySet  bool   `json:"kubecostApiKeySet,omitempty"`
-	KubecostEnvManaged bool   `json:"kubecostEnvManaged,omitempty"`
-	KubecostEnvError   string `json:"kubecostEnvError,omitempty"`
+	ArgoCDTokenSet    bool `json:"argoCdTokenSet,omitempty"`
+	KubecostAPIKeySet bool `json:"kubecostApiKeySet,omitempty"`
+	// Any cost environment override, including the source alone, owns cost settings.
+	KubecostEnvManaged bool `json:"kubecostEnvManaged,omitempty"`
+	// In local mode this also describes invalid saved cost settings.
+	KubecostEnvError string `json:"kubecostEnvError,omitempty"`
 	// ArgoCDEnvManaged marks the integration as provisioned from the environment
-	// (RADAR_ARGOCD_TOKEN / _TOKEN_FILE) — the UI renders it read-only, since the
+	// (RADAR_ARGOCD_TOKEN, RADAR_ARGOCD_TOKEN_FILE or RADAR_ARGOCD_URL) — the UI renders it read-only, since the
 	// PUT handler refuses changes to a declaratively-configured integration.
 	ArgoCDEnvManaged bool `json:"argoCdEnvManaged,omitempty"`
-	// ArgoCDEnvError is set when environment provisioning was attempted but failed
+	// ArgoCDEnvError also reports saved profile errors in local mode.
+	// For operator settings it reports an environment provisioning failure
 	// (bad token file, invalid URL, …) — the read-only card shows the reason so a
 	// misconfigured declarative credential isn't invisible behind one startup log.
 	ArgoCDEnvError string `json:"argoCdEnvError,omitempty"`

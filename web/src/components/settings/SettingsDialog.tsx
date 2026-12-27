@@ -1921,8 +1921,8 @@ function CostSection({
   }, [apiKeyCleared, apiKeyTouched, onCredentialDirtyChange])
 
   useEffect(() => {
-    if (url.trim() || clusterId.trim()) setAdvancedOpen(true)
-  }, [clusterId, url])
+    if (apiKeySet || url.trim() || clusterId.trim()) setAdvancedOpen(true)
+  }, [apiKeySet, clusterId, url])
 
   const applySource = async () => {
     setApply({ status: 'applying' })
@@ -1953,6 +1953,7 @@ function CostSection({
           typeof data.error === 'string'
             ? data.error
             : res.statusText
+        if (apiKeyWillBeUsed) setAdvancedOpen(true)
         setApply({ status: 'failed', error })
         return
       }
@@ -2079,8 +2080,8 @@ function CostSection({
                   <div>
                     <label htmlFor="cost-kubecost-url" className="mb-1 block text-sm font-medium text-theme-text-primary">Kubecost Aggregator URL</label>
                     <p id="cost-kubecost-url-help" className="mb-1 text-xs text-theme-text-tertiary">
-                      Leave blank when Kubecost runs in this cluster. Enter the central Aggregator URL
-                      for an agent-only or federated setup.
+                      Required with an API key or for a federated setup. Leave blank for local
+                      discovery without a key.
                     </p>
                     <Input
                       id="cost-kubecost-url"
@@ -2116,14 +2117,14 @@ function CostSection({
           <div>
             <label htmlFor="cost-kubecost-api-key" className="mb-1 block text-sm font-medium text-theme-text-primary">API key (optional)</label>
             <p id="cost-kubecost-api-key-help" className="mb-1 text-xs text-theme-text-tertiary">
-              Only needed when Kubecost requires authentication.{' '}
+              An API key requires a trusted Aggregator URL.{' '}
               {url.trim() === '' && (
-                <>Auto-discovery can use the Aggregator&apos;s <code>tcp-api-rbac:9008</code> endpoint when SAML/OIDC protects port 9004; setting a key disables that fallback. </>
+                <>Without a key, discovery can use <code>tcp-api-rbac:9008</code> when SAML/OIDC protects port 9004. </>
               )}
               {deploymentMode === 'local' ? (
                 <>Radar stores it unencrypted in this machine&apos;s owner-only config file (<code>~/.radar/config.json</code>) and never returns it through the API.</>
               ) : (
-                <>For this in-cluster deployment, create a Kubernetes Secret and set the Helm value <code>cost.kubecost.existingSecret</code>. A key entered here is stored unencrypted in this pod&apos;s temporary owner-only config file and can disappear when the pod restarts. Radar never returns it through the API.</>
+                <>For this in-cluster deployment, create a Kubernetes Secret and set <code>cost.kubecost.existingSecret</code> and <code>cost.kubecost.url</code>. A key entered here is stored unencrypted in this pod&apos;s temporary owner-only config file and can disappear when the pod restarts. Radar never returns it through the API.</>
               )}
               {apiKeySet && !apiKeyCleared ? ' A key is configured.' : ''}
             </p>
@@ -2674,11 +2675,11 @@ function ArgoCDEditableField({
   const connecting = state.status === 'connecting'
   // Opening this section with nothing set up (typically from the GitOps
   // page's "connect Radar to your Argo CD server") starts the user at the
-  // token — unless a CLI session offers a one-click connect, or reads
+  // server URL — unless a CLI session offers a one-click connect, or reads
   // already work anonymously.
-  const tokenInputRef = useRef<HTMLInputElement>(null)
+  const serverURLRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
-    if (active && !effectiveTokenSet && !cliSession && !anonymous) tokenInputRef.current?.focus()
+    if (active && !effectiveTokenSet && !cliSession && !anonymous) serverURLRef.current?.focus()
   }, [active, effectiveTokenSet, cliSession, anonymous])
 
   return (
@@ -2695,8 +2696,8 @@ function ArgoCDEditableField({
           <Check className="w-3.5 h-3.5 shrink-0 text-green-600 dark:text-green-400/80" />
           {anonymous ? (
             <>
-              Your Argo CD server lets Radar read without a token, so it's already connected. Add a token only
-              if anonymous access gets restricted, or a URL to point Radar at a specific server.
+              Your Argo CD server lets Radar read without a token, so it's already connected. If you need a token,
+              enter the trusted server URL first.
             </>
           ) : (
             <>Connected to Argo CD at {connectedAddress}.</>
@@ -2720,9 +2721,10 @@ function ArgoCDEditableField({
 
       <label className="block text-sm font-medium text-theme-text-primary mb-1">Server URL</label>
       <p className="text-xs text-theme-text-tertiary mb-1">
-        Leave blank to auto-discover the argocd-server in this cluster, or enter its API URL.
+        Required with a token. Leave blank for discovery without a token.
       </p>
       <Input
+        ref={serverURLRef}
         value={url}
         onChange={(e) => { onChangeUrl(e.target.value); clearStatus() }}
         placeholder="auto-discover argocd-server"
@@ -2770,7 +2772,6 @@ function ArgoCDEditableField({
       </p>
       <div className="flex items-center gap-2">
         <input
-          ref={tokenInputRef}
           type="password"
           value={showConfiguredPlaceholder ? '' : token}
           onChange={(e) => { setToken(e.target.value); setTokenTouched(true); setTokenCleared(false); clearStatus() }}

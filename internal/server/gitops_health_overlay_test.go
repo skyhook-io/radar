@@ -258,6 +258,7 @@ func TestArgoAPIHealthFailure_SpeaksToTheUser(t *testing.T) {
 		tokenSet bool
 		want     string
 	}{
+		{fmt.Errorf("x: %w", argocd.ErrTokenRequiresURL), true, "an Argo CD token requires an explicit server URL — set the server URL in Settings → Argo CD, or remove the token"},
 		{fmt.Errorf("x: %w", argocd.ErrTokenInvalid), true, "the token isn't accepted for this application"},
 		{fmt.Errorf("x: %w", argoapi.ErrUnauthorized), false, "it requires a token"},
 		{fmt.Errorf("x: %w", argoapi.ErrNotFound), true, "it doesn't know this application"},
@@ -280,9 +281,12 @@ func TestArgoAPIHealth_SavedSettingsFailureNamesSettings(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"saved settings need review", &connections.SettingsError{Kind: config.IntegrationArgoCD, Err: errors.New("cluster connection changed")}, "this cluster's saved integration settings need review in Settings"},
-		{"launch configuration invalid", &connections.SettingsError{Kind: config.IntegrationArgoCD, Launch: true, Err: errors.New("Argo CD environment configuration requires a token")}, "its startup configuration for this launch is invalid; check Radar's logs"},
-		{"not configured", errors.New("cluster disconnected"), ""},
+		{"saved settings need review", &connections.SettingsError{Kind: config.IntegrationArgoCD, Err: errors.New("cluster connection changed")}, "Review this cluster's saved connection in Settings → Argo CD"},
+		{"saved token without URL", &connections.SettingsError{Kind: config.IntegrationArgoCD, Err: argocd.ErrTokenRequiresURL}, "An Argo CD token requires an explicit server URL. Set the URL in Settings → Argo CD or remove the token"},
+		{"launch configuration invalid", &connections.SettingsError{Kind: config.IntegrationArgoCD, Launch: true, Err: errors.New("Argo CD environment configuration requires a token")}, "Argo CD configuration for this launch is invalid. Check Radar's logs"},
+		{"launch token without URL", &connections.SettingsError{Kind: config.IntegrationArgoCD, Launch: true, Err: argocd.ErrTokenRequiresURL}, "An Argo CD token requires an explicit server URL. Set RADAR_ARGOCD_URL or Helm argocd.url, or remove the token"},
+		{"env token without URL", argocd.ErrTokenRequiresURL, "An Argo CD token requires an explicit server URL. Set RADAR_ARGOCD_URL or Helm argocd.url, or remove the token"},
+		{"startup configuration error", errors.New("cluster disconnected"), "Argo CD startup configuration is invalid. Ask the operator to check Radar's logs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			serverWithTestIntegrations(t, connectionruntime.Settings{ArgoError: tc.err})

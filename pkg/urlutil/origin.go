@@ -7,7 +7,9 @@ import (
 )
 
 // NormalizeOrigin returns an opaque comparison key, not a display URL.
-// Host case and effective HTTP(S) ports do not distinguish origins.
+// Host case and explicit default HTTP(S) ports do not distinguish origins.
+// The boolean reports whether a key was obtained. ValidateHTTPBaseURL
+// separately enforces the permitted schemes and Settings URL syntax.
 func NormalizeOrigin(raw string) (string, bool) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
@@ -31,4 +33,12 @@ func NormalizeOrigin(raw string) (string, bool) {
 		}
 	}
 	return scheme + "://" + host + ":" + port, true
+}
+
+// SameOrigin compares two explicit destinations using NormalizeOrigin. Missing or invalid origins
+// cannot establish where an existing credential may be sent.
+func SameOrigin(a, b string) bool {
+	left, leftOK := NormalizeOrigin(a)
+	right, rightOK := NormalizeOrigin(b)
+	return leftOK && rightOK && left == right
 }

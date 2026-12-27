@@ -14,6 +14,8 @@ import (
 
 	"github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/argoapi"
+	"github.com/skyhook-io/radar/pkg/opencost"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -250,7 +252,7 @@ func TestTargetAcceptanceIsPerIntegrationAndDiscoveryNeedsNone(t *testing.T) {
 
 func TestDecliningPausedSettingsSwitchesToDiscovery(t *testing.T) {
 	r, a, _ := setupResolver(t)
-	apply(t, r, a, Update{Kind: config.IntegrationArgoCD, Action: "save", Secret: &SecretEdit{Action: "set", Value: "discovery-token"}})
+	apply(t, r, a, Update{Kind: config.IntegrationArgoCD, Action: "save", URL: stringPtr("https://argo.example"), Secret: &SecretEdit{Action: "set", Value: "saved-token"}})
 	apply(t, r, a, Update{Kind: config.IntegrationCost, Action: "save", URL: stringPtr("https://cost.example"), Secret: &SecretEdit{Action: "set", Value: "key"}, ClusterID: stringPtr("cluster-a")})
 	saved, err := r.Catalog()
 	if err != nil {
@@ -445,7 +447,7 @@ func TestLegacyAdoptionAppliesDraftWithoutLeakingCredentials(t *testing.T) {
 func TestLegacyAdoptionOmitsOtherContextsDiscoveryCredentialsAndMapping(t *testing.T) {
 	for _, kind := range []config.Integration{config.IntegrationArgoCD, config.IntegrationCost} {
 		for _, replace := range []bool{false, true} {
-			t.Run(string(kind)+"/replace="+fmt.Sprint(replace), func(t *testing.T) {
+			t.Run(string(kind)+"/url-less/replace="+fmt.Sprint(replace), func(t *testing.T) {
 				r, target, other := setupResolver(t)
 				_, err := config.Update(func(c *config.Config) {
 					if kind == config.IntegrationArgoCD {
@@ -464,28 +466,61 @@ func TestLegacyAdoptionOmitsOtherContextsDiscoveryCredentialsAndMapping(t *testi
 				if offer == nil || offer.SecretSet || offer.ClusterID != "" {
 					t.Fatal("offer included another context's values")
 				}
-				request := Update{Kind: kind, Action: "adopt", LegacyRevision: offer.Revision}
+				wantErr := "the previous Argo CD token has no server URL"
+				if kind == config.IntegrationCost {
+					wantErr = "the previous Kubecost API key has no Aggregator URL"
+				}
+				if offer.Error != wantErr {
+					t.Fatalf("offer.Error = %q, want %q", offer.Error, wantErr)
+				}
+				request := Update{
+					Target:         target,
+					Kind:           kind,
+					Action:         "adopt",
+					Revision:       r.Resolve(target, kind, false).View.Revision,
+					LegacyRevision: offer.Revision,
+				}
 				if replace {
 					request.Secret = &SecretEdit{Action: "set", Value: "new-secret"}
 					if kind == config.IntegrationCost {
 						request.ClusterID = stringPtr("new-cluster")
 					}
 				}
-				got := apply(t, r, target, request)
-				secret := ""
-				if kind == config.IntegrationArgoCD {
-					secret = got.Settings.ArgoCD.Token
-				} else {
-					secret = got.Settings.Kubecost.APIKey
-				}
-				if replace && secret != "new-secret" || !replace && secret != "" {
-					t.Fatal("wrong imported credential")
-				}
-				if kind == config.IntegrationCost && (replace && got.Settings.ClusterID != "new-cluster" || !replace && got.Settings.ClusterID != "") {
-					t.Fatal("wrong imported mapping")
+				if _, err := r.Prepare(target, request); err == nil || err.Error() != wantErr {
+					t.Fatalf("adopting URL-less legacy credentials = %v, want %q", err, wantErr)
 				}
 			})
 		}
+	}
+
+	for _, replace := range []bool{false, true} {
+		t.Run("cost/explicit-url/replace="+fmt.Sprint(replace), func(t *testing.T) {
+			r, target, other := setupResolver(t)
+			_, err := config.Update(func(c *config.Config) {
+				c.CostSource = "kubecost"
+				c.KubecostURL = "https://cost.example"
+				c.KubecostClusterID, c.KubecostClusterIDContext = "other-cluster", other.Context
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			offer := r.Resolve(target, config.IntegrationCost, true).View.Legacy
+			if offer == nil || offer.Error != "" || offer.SecretSet || offer.ClusterID != "" {
+				t.Fatalf("unexpected offer: %+v", offer)
+			}
+			request := Update{Kind: config.IntegrationCost, Action: "adopt", LegacyRevision: offer.Revision}
+			if replace {
+				request.Secret = &SecretEdit{Action: "set", Value: "new-secret"}
+				request.ClusterID = stringPtr("new-cluster")
+			}
+			got := apply(t, r, target, request)
+			if replace && (got.Settings.Kubecost.APIKey != "new-secret" || got.Settings.ClusterID != "new-cluster") {
+				t.Fatalf("wrong replaced settings: %+v", got.Settings)
+			}
+			if !replace && (got.Settings.Kubecost.APIKey != "" || got.Settings.ClusterID != "") {
+				t.Fatalf("inherited other context's mapping or secret: %+v", got.Settings)
+			}
+		})
 	}
 }
 
@@ -680,7 +715,52 @@ func TestCopyEnvironmentReferencesRemainReferences(t *testing.T) {
 func TestCopyRequiresConfirmationForDiscoveryCredentials(t *testing.T) {
 	r, a, b := setupResolver(t)
 	source := apply(t, r, a, Update{Kind: config.IntegrationArgoCD, Action: "save", URL: stringPtr("https://argo.example")})
-	destination := apply(t, r, b, Update{Kind: config.IntegrationArgoCD, Action: "save", Secret: &SecretEdit{Action: "set", Value: "discovery-secret"}})
+	if _, err := r.Prepare(b, Update{
+		Target:   b,
+		Kind:     config.IntegrationArgoCD,
+		Action:   "save",
+		Revision: r.Resolve(b, config.IntegrationArgoCD, false).View.Revision,
+		Secret:   &SecretEdit{Action: "set", Value: "discovery-secret"},
+	}); !errors.Is(err, argoapi.ErrTokenRequiresURL) {
+		t.Fatalf("URL-less Argo CD save = %v, want ErrTokenRequiresURL", err)
+	}
+	if _, err := r.Prepare(b, Update{
+		Target:   b,
+		Kind:     config.IntegrationCost,
+		Action:   "save",
+		Revision: r.Resolve(b, config.IntegrationCost, false).View.Revision,
+		Secret:   &SecretEdit{Action: "set", Value: "discovery-key"},
+	}); !errors.Is(err, opencost.ErrAPIKeyRequiresURL) {
+		t.Fatalf("URL-less Kubecost save = %v, want ErrAPIKeyRequiresURL", err)
+	}
+
+	// Seed a legacy on-disk discovery-credential record on b to verify copy
+	// still requires explicit removal confirmation before replacing it.
+	file, _, err := r.Store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Profiles[b.Binding] = config.ClusterProfile{
+		Context: b.Context,
+		Integrations: map[config.Integration]config.IntegrationSettings{
+			config.IntegrationArgoCD: {
+				Target: b.Fingerprint,
+				ArgoCD: &argoapi.Connection{Token: "discovery-secret"},
+			},
+		},
+	}
+	raw, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.Store.Path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	destination := r.Resolve(b, config.IntegrationArgoCD, false)
+	if !errors.Is(destination.Err, argoapi.ErrTokenRequiresURL) {
+		t.Fatalf("legacy discovery record resolve = %v, want ErrTokenRequiresURL", destination.Err)
+	}
+
 	req := Update{Target: b, Kind: config.IntegrationArgoCD, Action: "copy", Binding: a.Binding, SourceRevision: source.View.Revision, Revision: destination.View.Revision}
 	if _, err := r.Prepare(b, req); err == nil {
 		t.Fatal("discovery credentials replaced without confirmation")
@@ -693,8 +773,8 @@ func TestCopyRequiresConfirmationForDiscoveryCredentials(t *testing.T) {
 	if err := r.Commit(context.Background(), pending); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.Resolve(b, config.IntegrationArgoCD, false); got.Settings.ArgoCD.Token != "" {
-		t.Fatal("old discovery credential survived explicit replacement")
+	if got := r.Resolve(b, config.IntegrationArgoCD, false); got.Err != nil || got.Settings.ArgoCD.Token != "" {
+		t.Fatalf("old discovery credential survived explicit replacement: err=%v token=%q", got.Err, got.Settings.ArgoCD.Token)
 	}
 }
 
@@ -798,5 +878,178 @@ func TestCopyDraftRejectsCredentialForwardingAndRaces(t *testing.T) {
 				t.Fatalf("source edit during probe did not prevent commit: %v", err)
 			}
 		})
+	}
+}
+
+func TestReplaceSavedCredentialWithoutURL(t *testing.T) {
+	for _, kind := range []config.Integration{config.IntegrationArgoCD, config.IntegrationCost} {
+		t.Run(string(kind), func(t *testing.T) {
+			r, target, _ := setupResolver(t)
+			file, _, err := r.Store.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := config.IntegrationSettings{Target: "previous-cluster"}
+			if kind == config.IntegrationArgoCD {
+				old.ArgoCD = &argoapi.Connection{Token: "old"}
+			} else {
+				old.Kubecost = &opencost.Connection{APIKey: "old"}
+			}
+			file.Profiles[target.Binding] = config.ClusterProfile{
+				Context:      target.Context,
+				Integrations: map[config.Integration]config.IntegrationSettings{kind: old},
+			}
+			raw, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(r.Store.Path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			before := r.Resolve(target, kind, true)
+			if before.Err == nil || before.View.State != "error" || !before.View.SecretSet {
+				t.Fatalf("expected an editable error for the saved credential, got %q", before.View.State)
+			}
+			const endpoint = "https://integration.example"
+			apply(t, r, target, Update{Kind: kind, Action: "replace", ConfirmRemoval: true,
+				URL: stringPtr(endpoint), Secret: &SecretEdit{Action: "set", Value: "replacement"}})
+			got := NewResolver(r.Store, target, nil).Resolve(target, kind, true)
+			if got.Err != nil || got.View.State != "saved" || got.View.URL != endpoint || got.Settings.Target != target.Fingerprint {
+				t.Fatalf("replacement did not survive restart: %s, err %v", got.View.State, got.Err)
+			}
+			if kind == config.IntegrationArgoCD && got.Settings.ArgoCD.Token != "replacement" ||
+				kind == config.IntegrationCost && got.Settings.Kubecost.APIKey != "replacement" {
+				t.Fatal("expected only the replacement credential")
+			}
+		})
+	}
+}
+
+func TestCredentialDestinationContract(t *testing.T) {
+	const original = "https://metrics.example/old"
+	for _, kind := range config.IntegrationKinds {
+		t.Run(string(kind), func(t *testing.T) {
+			edit := func(settings *config.IntegrationSettings, endpoint, action, value string) error {
+				req := Update{Kind: kind, URL: &endpoint}
+				if action != "" {
+					if kind == config.IntegrationMetrics {
+						req.Headers = []prom.HeaderOperation{{Key: "Authorization", Action: action, Value: value}}
+					} else {
+						req.Secret = &SecretEdit{Action: action, Value: value}
+					}
+				}
+				return editSettings(settings, req)
+			}
+			credential := func(settings config.IntegrationSettings) string {
+				switch kind {
+				case config.IntegrationMetrics:
+					return settings.Prometheus.Headers["Authorization"]
+				case config.IntegrationArgoCD:
+					return settings.ArgoCD.Token
+				case config.IntegrationCost:
+					return settings.Kubecost.APIKey
+				default:
+					t.Fatal("missing credential contract for " + kind)
+					return ""
+				}
+			}
+			var initial config.IntegrationSettings
+			if err := edit(&initial, "", "", ""); err != nil {
+				t.Fatalf("anonymous discovery: %v", err)
+			}
+			if err := edit(&initial, original, "set", "saved"); err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				name, url, action, value, want string
+				reject                         bool
+			}{
+				{"same origin", "https://METRICS.example:443/new", "", "", "saved", false},
+				{"scheme", "http://metrics.example", "", "", "", true},
+				{"host", "https://other.example", "", "", "", true},
+				{"port", "https://metrics.example:8443", "", "", "", true},
+				{"keep without endpoint", "", "", "", "", true},
+				{"set without endpoint", "  ", "set", "new", "", true},
+				{"replace", "https://other.example", "set", "new", "new", false},
+				{"remove for discovery", "", "clear", "", "", false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					draft := initial.Clone()
+					err := edit(&draft, tc.url, tc.action, tc.value)
+					if (err != nil) != tc.reject {
+						t.Fatalf("error %v, want refusal %v", err, tc.reject)
+					}
+					if !tc.reject && (draft.URL() != tc.url || credential(draft) != tc.want) {
+						t.Fatal("wrong destination or credential after edit")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestCopyCostMappingFromInvalidProfile(t *testing.T) {
+	for _, state := range []string{"same", "changed", "unknown", "invalid filter"} {
+		t.Run(state, func(t *testing.T) {
+			r, dst, src := setupResolver(t)
+			kind := config.IntegrationCost
+			apply(t, r, src, Update{Action: "save", Kind: kind, URL: stringPtr("https://cost.example")})
+			file, _, err := r.Store.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := dst.Fingerprint
+			if state == "changed" {
+				original = "previous"
+			}
+			if state == "unknown" {
+				original = ""
+			}
+			settings := config.IntegrationSettings{Target: original, ClusterID: "existing-id", Kubecost: &opencost.Connection{APIKey: "fixture"}}
+			if state == "invalid filter" {
+				settings.ClusterID = "bad\nid"
+			}
+			file.Profiles[dst.Binding] = config.ClusterProfile{Context: dst.Context, Integrations: map[config.Integration]config.IntegrationSettings{kind: settings}}
+			raw, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(r.Store.Path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			view := r.Resolve(dst, kind, true).View
+			if view.State != "error" || !view.SecretSet || strings.Contains(view.Error, "Helm") {
+				t.Fatal("expected local repair guidance")
+			}
+			if view.ClusterID != settings.ClusterID {
+				t.Fatal("saved mapping missing from profile")
+			}
+			draft := view.ClusterID
+			if view.ClusterIDNeedsReview {
+				draft = ""
+			}
+			if (state == "same") != (draft != "") {
+				t.Fatal("incorrect filter offered in copy draft")
+			}
+			got := apply(t, r, dst, Update{Action: "copy", Kind: kind, Binding: src.Binding, URL: stringPtr("https://cost.example"), Mode: stringPtr("kubecost"), ClusterID: &draft, ConfirmRemoval: true, Secret: &SecretEdit{Action: "keep"}})
+			if got.Err != nil || got.View.SecretSet {
+				t.Fatal("unexpected saved profile")
+			}
+			if (state == "same") != (got.Settings.ClusterID != "") {
+				t.Error("copy did not distinguish the destination cluster")
+			}
+		})
+	}
+}
+func TestUnboundLegacyCredentialOffersRepairWithoutImport(t *testing.T) {
+	r, target, _ := setupResolver(t)
+	if _, err := config.Update(func(c *config.Config) { c.KubecostAPIKey = "fixture"; c.ArgoCDToken = "fixture" }); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []config.Integration{config.IntegrationCost, config.IntegrationArgoCD} {
+		view := r.Resolve(target, kind, true).View
+		if view.State != "auto" || view.SecretSet || view.Legacy == nil || view.Legacy.SecretSet || view.Legacy.Error == "" {
+			t.Fatalf("%s: expected blocked, redacted legacy offer", kind)
+		}
 	}
 }

@@ -257,6 +257,7 @@ tests:
       cloud:
         token: SHOULD-NOT-APPEAR
       argocd:
+        url: https://argocd.example.com
         token: SHOULD-NOT-APPEAR
       traffic:
         prometheusUrl: https://user:SHOULD-NOT-APPEAR@prometheus.example
