@@ -1149,13 +1149,9 @@ while IFS= read -r group; do
   [[ -z "$BOTH" ]] || SPLIT_FAIL+=" $group:in-edit-and-secrets($BOTH)"
   [[ "$SECRETS_KINDS" == "$HELM_KINDS" ]] || SPLIT_FAIL+=" $group:secrets-and-helm-differ"
   if ! grep -qxF -- '*' <<< "$ROLE_KINDS"; then
-    # Only ClusterReports among the credential-bearing Sveltos kinds are collected.
-    if [[ "$group" == config.projectsveltos.io || "$group" == lib.projectsveltos.io ]]; then
+    # Radar's role reads none of the credential kinds in lib.projectsveltos.io.
+    if [[ "$group" == lib.projectsveltos.io ]]; then
       EXPECTED=$EDIT_KINDS
-      if [[ "$group" == config.projectsveltos.io ]]; then
-        grep -qxF clusterreports <<< "$SECRETS_KINDS" || SPLIT_FAIL+=" $group:missing-clusterreports"
-        EXPECTED=$(printf '%s\n' "$EDIT_KINDS" clusterreports | sort -u)
-      fi
     else
       EXPECTED=$(printf '%s\n%s\n' "$EDIT_KINDS" "$SECRETS_KINDS" | awk 'NF' | sort -u)
     fi
