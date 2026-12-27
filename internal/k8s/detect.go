@@ -1476,7 +1476,7 @@ func detectServiceBackendProblems(cache *ResourceCache, svc *corev1.Service, pod
 	if backends := AnalyzeServiceBackends(cache, svc, selected); backends.Mismatched() {
 		det := serviceBackendDetection(svc, ageDur, "warning", ServiceMixedBackendsReason, backends.Problem(svc.Name), ServiceMixedBackendsFingerprint)
 		det.Cause = backends.Cause()
-		det.Action = "If only one of these workloads should receive this traffic, narrow the Service selector to labels only its pods carry, or remove the matching label from the other workload's pod template."
+		det.Action = "If only one workload should receive traffic, narrow the Service selector to labels unique to its Pods. Before changing labels, compare live Pods with the current template and check for an ongoing rollout."
 		// The workload names and their ports come from the Pods, and from the
 		// ReplicaSets behind them for a Deployment or Rollout.
 		det.RequiredReads = []issuesapi.EvidenceRead{{Resource: "pods", Namespace: svc.Namespace, Verb: "list"}}

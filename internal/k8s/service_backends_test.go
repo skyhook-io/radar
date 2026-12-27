@@ -822,6 +822,9 @@ func TestDetectServiceBackendProblemsMixedBackends(t *testing.T) {
 	if want := "The selector matches pods of frontend and search, so requests are spread across all of them; search's pods don't declare port 5000, so requests that reach them may fail."; d.Cause != want {
 		t.Fatalf("cause = %q, want %q", d.Cause, want)
 	}
+	if !strings.Contains(d.Action, "compare live Pods with the current template") || strings.Contains(d.Action, "remove the matching label") {
+		t.Fatalf("action assumes the source of Pod labels: %q", d.Action)
+	}
 	if d.Degraded == nil || d.Degraded.Message != "Service frontend routes to pods of more than one workload" || strings.Contains(d.Degraded.Cause, "search") {
 		t.Fatalf("degraded finding must not name the workloads: %+v", d.Degraded)
 	}
@@ -865,5 +868,56 @@ func TestServiceBackendLookupGroupsOnlyCheckableWorkloads(t *testing.T) {
 	custom := backendPod("widget-0", "Widget", "widget", web, func(p *corev1.Pod) { p.OwnerReferences[0].APIVersion = "example.com/v1" })
 	if got := (ServiceBackendLookup{}).GroupServiceBackends(svc, []*corev1.Pod{backendPod("web-0", "StatefulSet", "web", web), custom}); len(got.Workloads) != 0 || got.MixedBackends != "" {
 		t.Fatalf("a workload kind the access check can't resolve must withhold the breakdown: %+v", got)
+	}
+}
+
+func TestBackendCurrentTemplateMatchesSelector(t *testing.T) {
+	svc := backendService(intstr.FromInt32(7000))
+	svc.Spec.Selector["route"] = "orders"
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "orders", UID: "orders-uid"}}
+	dep.Spec.Template.Labels = map[string]string{"tier": "web"}
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "orders-rs", UID: "orders-rs-uid", OwnerReferences: []metav1.OwnerReference{controllerRef("Deployment", "orders")}}}
+	cache := newOwnershipCache(t, map[string]bool{k8score.Deployments: true, k8score.ReplicaSets: true}, dep, rs)
+	pod := backendPod("orders-1", "ReplicaSet", rs.Name, []corev1.Container{container("orders", "orders", 7000)}, withLabels("route", "orders"))
+	pod.OwnerReferences[0].UID = rs.UID
+	other := pod.DeepCopy()
+	other.Name = "orders-2"
+	check := func(wantKnown bool) {
+		t.Helper()
+		w := AnalyzeServiceBackends(cache, svc, []*corev1.Pod{pod, other}).Workloads[0]
+		if match, known := w.CurrentTemplateMatchesSelector(cache, svc); match || known != wantKnown {
+			t.Fatalf("match=%t known=%t, want false/%t", match, known, wantKnown)
+		}
+	}
+	check(true)
+	other.OwnerReferences[0].UID = "replaced-replicaset"
+	check(false)
+	other.OwnerReferences[0].UID = rs.UID
+	notReady(other)
+	check(false)
+}
+
+func TestBackendDeclaredPortsForGap(t *testing.T) {
+	svc := backendService(intstr.FromInt32(7000))
+	first := backendPod("frontend-0", "StatefulSet", "frontend", []corev1.Container{container("api", "api", 7000)})
+	other := backendPod("orders-1", "StatefulSet", "orders", []corev1.Container{container("orders", "orders", 9200, 8100)})
+	other.Spec.Containers[0].Ports = append(other.Spec.Containers[0].Ports, corev1.ContainerPort{Protocol: corev1.ProtocolUDP, ContainerPort: 5555})
+	for _, tc := range []struct {
+		name       string
+		containers []corev1.Container
+		want       []string
+	}{
+		{"same declarations in different order", []corev1.Container{container("orders", "orders", 8100, 9200)}, []string{"8100/TCP", "9200/TCP"}},
+		{"rolling revision", []corev1.Container{container("orders", "orders:v2", 8101)}, nil},
+		{"sidecar", []corev1.Container{container("orders", "orders", 8100, 9200), container("metrics", "exporter", 9090)}, nil},
+		{"no declaration", []corev1.Container{container("orders", "orders")}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			second := backendPod("orders-2", "StatefulSet", "orders", tc.containers)
+			b := AnalyzeServiceBackends(nil, svc, []*corev1.Pod{first, other, second})
+			if len(b.PortGaps) != 1 || !reflect.DeepEqual(b.DeclaredPortsForGap(b.Workloads[1]), tc.want) {
+				t.Fatalf("gaps=%v ports=%v, want %v", b.PortGaps, b.DeclaredPortsForGap(b.Workloads[1]), tc.want)
+			}
+		})
 	}
 }

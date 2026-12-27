@@ -1785,6 +1785,15 @@ all serve the Service:
   declare other ports but not it. "Service X routes to N workloads; Y's pods don't
   declare port P".
 
+For a mismatch, the Pods hop can include `currentTemplateMatchesSelector` on
+a workload row. The Service selects the live Pods. A false value means the
+current template lacks a matching label, which can happen during a rollout.
+Both fields require a complete Pod list. All selected Pods in the row must
+receive traffic and trace to the same readable Deployment, StatefulSet or
+DaemonSet by UID. For one numeric port gap, the affected row can also include
+`declaredPorts` when all replicas agree on up to four same-protocol ports
+in a single regular container. A declaration alone cannot confirm a listener.
+
 Deliberate setups stay quiet: stable and canary Deployments, blue/green cutovers,
 Argo Rollouts, versions of one app (a shared `app` label and a `version` label on
 every Pod), mesh sidecars and headless Services. A new tag or registry is the
