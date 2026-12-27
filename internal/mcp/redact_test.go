@@ -184,7 +184,7 @@ func TestCutOutputKeepsLongLines(t *testing.T) {
 }
 
 func TestEveryWithheldMarkIsRefused(t *testing.T) {
-	for _, mark := range []string{"[REDACTED]", "[REDACTED script]", "[REDACTED-changed]", "[redacted: may hold a credential]", "[omitted]", "[values omitted]", "[12 lines omitted]", "[3 top-level keys omitted]", "[chart archive omitted]", "(value hidden)", `{"note":"(set)"}`, "note: (set)", "abc\n…[truncated by radar: value is 90000 bytes, showing first 4096]"} {
+	for _, mark := range []string{"[REDACTED]", "[REDACTED script]", "[REDACTED-changed]", "[redacted: may hold a credential]", "[omitted]", "[values omitted]", "[12 lines omitted]", "[42 bytes omitted]", "[3 top-level keys omitted]", "[chart archive omitted]", "(value hidden)", `{"note":"(set)"}`, "note: (set)", "abc\n…[truncated by radar: value is 90000 bytes, showing first 4096]"} {
 		if refuseHiddenValues("yaml", "a: b\nc: "+mark) == nil {
 			t.Errorf("%s was accepted", mark)
 		}
