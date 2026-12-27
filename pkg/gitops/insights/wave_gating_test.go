@@ -714,11 +714,33 @@ func TestWaveGatingDestinationRetargetSuppressed(t *testing.T) {
 	syncResults := []any{
 		map[string]any{"group": "batch", "kind": "Job", "namespace": "shop-v1", "name": "migrate", "status": "SyncFailed", "hookPhase": "Failed", "syncPhase": "PreSync"},
 	}
+	// After refresh, both spec.destination and status.sync.comparedTo.destination
+	// reflect shop-v2 while the stale syncResult still holds the shop-v1 blocker.
 	app := wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults)
 	_ = unstructured.SetNestedMap(app.Object, map[string]any{"server": "https://kubernetes.default.svc", "namespace": "shop-v2"}, "spec", "destination")
-	_ = unstructured.SetNestedMap(app.Object, map[string]any{"server": "https://kubernetes.default.svc", "namespace": "shop-v1"}, "status", "sync", "comparedTo", "destination")
+	_ = unstructured.SetNestedMap(app.Object, map[string]any{"server": "https://kubernetes.default.svc", "namespace": "shop-v2"}, "status", "sync", "comparedTo", "destination")
 	if g := detectArgoWaveGating(app); g != nil {
-		t.Fatalf("mismatched spec.destination vs comparedTo.destination must suppress wave gating, got %+v", g)
+		t.Fatalf("stale blocker from retargeted old destination namespace must suppress wave gating, got %+v", g)
+	}
+}
+
+func TestWaveGatingClusterScopedRemoteHookPreservesPhase(t *testing.T) {
+	resources := []any{
+		// Cluster-scoped custom hook (namespace empty, syncWave omitted on Argo ≤3.3).
+		map[string]any{"group": "example.io", "kind": "ClusterCheck", "name": "pre-flight", "status": "OutOfSync", "hook": true},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+	}
+	syncResults := []any{
+		// Argo stamps destination namespace onto cluster-scoped CRD results.
+		map[string]any{"group": "example.io", "kind": "ClusterCheck", "namespace": "shop", "name": "pre-flight", "status": "SyncFailed", "hookPhase": "Failed", "syncPhase": "PreSync"},
+	}
+	tree := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{
+		{ID: "hook", Role: gitopstree.RoleDeclared, Remote: true, Ref: gitopstree.ResourceRef{Group: "example.io", Kind: "ClusterCheck", Name: "pre-flight"}},
+		{ID: "api", Role: gitopstree.RoleDeclared, Remote: true, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "api"}},
+	}}
+	got := Build(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults), tree, nil)
+	if len(got.Plan) != 2 || got.Plan[0].Ref.Name != "pre-flight" || got.Plan[0].Phase != "PreSync" {
+		t.Fatalf("expected cluster-scoped hook pre-flight to retain PreSync phase, got %+v", got.Plan)
 	}
 }
 

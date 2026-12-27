@@ -464,18 +464,24 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(apiRow?.textContent).toContain('Waiting on wave')
   })
 
-  it('groups generated tree resources under Generated resources in All mode without skewing Wave 0 blocked counts', async () => {
+  it('groups generated tree resources under Generated resources in All mode without splitting declared Wave 0 or skewing counts', async () => {
     const hookRef = { group: 'batch', kind: 'Job', namespace: 'shop', name: 'migrate' }
     const apiRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }
     const podRef = { group: '', kind: 'Pod', namespace: 'shop', name: 'api-xyz' }
+    const ingRef = { group: 'networking.k8s.io', kind: 'Ingress', namespace: 'shop', name: 'web' }
     const container = await mount(
       <GitOpsChangesView
         insight={makeInsight({
           summary: { operationPhase: 'Failed' },
-          changes: [makeChange({ ref: apiRef, sync: 'OutOfSync' })],
+          changes: [
+            makeChange({ ref: apiRef, sync: 'OutOfSync' }),
+            makeChange({ ref: ingRef, sync: 'Synced', health: 'Healthy' }),
+          ],
           plan: [
+            // Generated Pod has plan order 2 between declared Deployment (1) and declared Ingress (3).
             { ref: apiRef, phase: 'Sync', waveSet: false, order: 1, blockedBy: [hookRef] },
             { ref: podRef, phase: 'Sync', waveSet: false, order: 2 },
+            { ref: ingRef, phase: 'Sync', waveSet: false, order: 3 },
           ],
         })}
         tree={{
@@ -483,6 +489,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
           nodes: [
             { id: 'api', tool: 'argocd', role: 'declared', ref: apiRef },
             { id: 'pod', tool: 'argocd', role: 'generated', ref: podRef, health: 'Healthy' },
+            { id: 'ing', tool: 'argocd', role: 'declared', ref: ingRef },
           ],
           edges: [],
         }}
@@ -491,7 +498,9 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     const allBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'All')!
     await act(async () => { allBtn.click() })
     const headers = [...container.querySelectorAll('.uppercase')].map((el) => el.textContent?.trim() ?? '')
-    expect(headers.some((h) => h.includes('Wave 0 (default)') && h.includes('Blocked by Job/migrate') && !h.includes('1 of 2'))).toBe(true)
+    const wave0Headers = headers.filter((h) => h.includes('Wave 0 (default)'))
+    expect(wave0Headers).toHaveLength(1)
+    expect(wave0Headers[0]).toContain('1 of 2 blocked by Job/migrate')
     expect(headers.some((h) => h === 'Generated resources')).toBe(true)
   })
 })

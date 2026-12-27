@@ -55,9 +55,6 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 	if !gitops.ArgoAppliedCurrentComparison(root) {
 		return nil
 	}
-	if !argoComparisonDestinationMatchesSpec(root) {
-		return nil
-	}
 	syncResultsRaw, _, _ := unstructured.NestedFieldNoCopy(root.Object, "status", "operationState", "syncResult", "resources")
 	syncResults, _ := syncResultsRaw.([]any)
 	if len(syncResults) == 0 {
@@ -259,12 +256,25 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 
 	blockerSeen := map[string]struct{}{}
 	var blockers []Ref
+	destNS, _, _ := unstructured.NestedString(root.Object, "spec", "destination", "namespace")
+	declaredNamespaces := map[string]bool{}
+	for _, decl := range declaredByKey {
+		if decl.ref.Namespace != "" {
+			declaredNamespaces[decl.ref.Namespace] = true
+		}
+	}
 	for _, ft := range candidates {
 		if ft.phaseRank != bestPhaseRank {
 			continue
 		}
 		if bestPhaseRank == 1 && ft.wave != bestWave {
 			continue
+		}
+		// If the Application was retargeted to a new destination namespace after
+		// a failed sync at the same revision, a namespaced blocker from the old
+		// namespace no longer belongs to any declared resource or current destination.
+		if ft.ref.Namespace != "" && ft.ref.Namespace != destNS && !declaredNamespaces[ft.ref.Namespace] {
+			return nil
 		}
 		k := healthRefKey(ft.ref.Group, ft.ref.Kind, ft.ref.Namespace, ft.ref.Name)
 		if _, dup := blockerSeen[k]; dup {
@@ -347,11 +357,14 @@ func normalizeWaveRef(ref Ref) Ref {
 type argoDeclaredWave struct {
 	wave     int
 	explicit bool
+	isHook   bool
 }
 
-// argoDeclaredWaves indexes declared sync waves from Application status.resources[]
-// using the same normalized key as detectArgoWaveGating so PlanItem.Wave stays
-// consistent even when a live object still holds a stale removed annotation.
+// argoDeclaredWaves indexes declared sync waves and hook identities from
+// Application status.resources[] using the same normalized key as
+// detectArgoWaveGating so PlanItem.Wave stays consistent for non-hook resources
+// while hooks without persisted waves still preserve identity (for cluster-scoped
+// syncResult phase normalization) and fall back to live annotations in the plan.
 func argoDeclaredWaves(root *unstructured.Unstructured) map[string]argoDeclaredWave {
 	if root == nil {
 		return nil
@@ -377,45 +390,22 @@ func argoDeclaredWaves(root *unstructured.Unstructured) map[string]argoDeclaredW
 			continue
 		}
 		wave, explicit := parseArgoSyncWave(m["syncWave"])
-		if isHook, _ := m["hook"].(bool); isHook && !explicit {
-			// Argo CD ≤3.3 and generateName hooks omit syncWave in status.resources[];
-			// skip them so buildPlanWithGating preserves the live hook's annotation.
-			continue
-		}
-		out[healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)] = argoDeclaredWave{wave: wave, explicit: explicit}
+		isHook, _ := m["hook"].(bool)
+		out[healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)] = argoDeclaredWave{wave: wave, explicit: explicit, isHook: isHook}
 	}
 	return out
 }
 
-// argoComparisonDestinationMatchesSpec rejects wave-gating attribution when
-// spec.destination was retargeted to a different cluster or namespace than the
-// last comparison recorded in status.sync.comparedTo.destination.
-func argoComparisonDestinationMatchesSpec(root *unstructured.Unstructured) bool {
-	comparedDest, ok, _ := unstructured.NestedMap(root.Object, "status", "sync", "comparedTo", "destination")
-	if !ok || len(comparedDest) == 0 {
-		return true
-	}
-	specDest, _, _ := unstructured.NestedMap(root.Object, "spec", "destination")
-	for _, field := range []string{"server", "name", "namespace"} {
-		if gitops.StringValue(comparedDest[field]) != gitops.StringValue(specDest[field]) {
-			return false
-		}
-	}
-	return true
-}
-
 // isArgoCreateNamespaceTask reports whether a Sync-phase result is Argo CD's
-// prerequisite CreateNamespace=true task, which runs before PreSync hooks and
-// therefore does not prove that normal Sync-phase wave execution started.
+// prerequisite destination Namespace creation task (either undeclared via
+// CreateNamespace=true or a declared missing destination Namespace created
+// before validation/PreSync), which does not prove normal Sync execution began.
 func isArgoCreateNamespaceTask(ref Ref, task map[string]any, inDeclared bool, root *unstructured.Unstructured) bool {
 	if ref.Group != "" || ref.Kind != "Namespace" {
 		return false
 	}
 	if !inDeclared {
 		return true
-	}
-	if !gitops.ArgoCreateNamespaceEnabled(root) {
-		return false
 	}
 	destNS, _, _ := unstructured.NestedString(root.Object, "spec", "destination", "namespace")
 	if destNS != "" && ref.Name != destNS {

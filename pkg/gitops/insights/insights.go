@@ -1561,7 +1561,7 @@ func buildPlanWithGating(root *unstructured.Unstructured, resourceTree *gitopstr
 		}
 		normRef := normalizeWaveRef(ref)
 		normKey := healthRefKey(normRef.Group, normRef.Kind, normRef.Namespace, normRef.Name)
-		if dw, found := declaredWaves[normKey]; tool == "argocd" && n.Role == gitopstree.RoleDeclared && found {
+		if dw, found := declaredWaves[normKey]; tool == "argocd" && n.Role == gitopstree.RoleDeclared && found && (!dw.isHook || dw.explicit) {
 			if dw.explicit {
 				item.Wave = dw.wave
 				item.WaveSet = true

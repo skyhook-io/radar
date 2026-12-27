@@ -984,6 +984,9 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   // status-only entries). Extras-from-tree land after all declared rows.
   // The column-sort/search/facet controls derive off this ordered baseline.
   const applyOrdered = [...changes, ...extraFromTree].sort((a, b) => {
+    const ad = declaredChanges.has(a)
+    const bd = declaredChanges.has(b)
+    if (ad !== bd) return ad ? -1 : 1
     const ap = planByRef.get(gitOpsInsightResourceKey(a.ref))?.order
     const bp = planByRef.get(gitOpsInsightResourceKey(b.ref))?.order
     if (ap == null && bp == null) return gitOpsInsightResourceKey(a.ref).localeCompare(gitOpsInsightResourceKey(b.ref))
@@ -1707,7 +1710,7 @@ function ChangeRow({
               </Tooltip>
             )}
             {showRowWaveBlocker && blockedBy && blockedBy.length > 0 && (
-              <Tooltip content={`Waiting on earlier wave: ${formatBlockedByNames(blockedBy)}`} delay={200} wrapperClassName="shrink-0">
+              <Tooltip content={`Waiting on: ${formatBlockedByNames(blockedBy)}`} delay={200} wrapperClassName="shrink-0">
                 <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
                   Waiting on wave
                 </span>
