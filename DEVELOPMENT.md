@@ -199,7 +199,8 @@ make release-binaries-dry
 |--------|---------|--------|
 | All | `make release` | Interactive — runs `scripts/release.sh` |
 | Dry run | `make release-binaries-dry` | Local goreleaser snapshot (no publish) |
-| Docker | `make docker-multiarch` | Builds and pushes both the versioned image and `latest` |
+| Versioned image only | [Release Image](.github/workflows/release-image.yml) in GitHub Actions | Publishes amd64 and arm64 images. Moving `latest` is opt-in for stable versions. |
+| Feature image | [Docker Build](.github/workflows/docker-build.yml) in GitHub Actions | Publishes an amd64 image under a feature tag. |
 
 ### Prerequisites for Releasing
 
@@ -207,7 +208,6 @@ make release-binaries-dry
 |--------|--------------|
 | `make release` | Git push access to origin, Perl for minor and major Radar releases, Node.js for radar-app |
 | `make release-binaries-dry` | GoReleaser, Go, Node.js and npm |
-| Docker | Docker running, GHCR auth (`docker login ghcr.io`) |
 
 ### Release Checklist
 

@@ -9,7 +9,7 @@
 .PHONY: kuberay-demo kuberay-demo-down kuberay-demo-reset kuberay-demo-status kuberay-demo-verify
 .PHONY: kagent-demo kagent-demo-down kagent-demo-status
 .PHONY: substrate-demo substrate-demo-down substrate-demo-status substrate-demo-restart
-.PHONY: release release-binaries-dry docker docker-test docker-multiarch docker-push
+.PHONY: release release-binaries-dry docker docker-test
 .PHONY: desktop desktop-binary desktop-dev desktop-package-darwin desktop-package-windows desktop-package-linux
 
 VERSION ?= $(shell git describe --tags --match 'v*' --always --dirty 2>/dev/null || echo "dev")
@@ -527,22 +527,6 @@ docker-test: docker
 		-p 9280:9280 \
 		$(DOCKER_REPO):$(VERSION) --no-browser
 
-# Docker build multi-arch (amd64 + arm64, for production)
-docker-multiarch:
-	@docker buildx inspect radar-builder &>/dev/null || docker buildx create --name radar-builder --use
-	docker buildx use radar-builder
-	docker buildx build \
-		--platform linux/amd64,linux/arm64 \
-		--build-arg VERSION=$(VERSION) \
-		-t $(DOCKER_REPO):$(VERSION) \
-		-t $(DOCKER_REPO):latest \
-		--push \
-		.
-
-docker-push:
-	docker push $(DOCKER_REPO):$(VERSION)
-	docker push $(DOCKER_REPO):latest
-
 # ============================================================================
 # Desktop (Wails) Targets
 # ============================================================================
@@ -640,8 +624,6 @@ help:
 	@echo "Docker & In-Cluster:"
 	@echo "  make docker           - Build Docker image (local arch)"
 	@echo "  make docker-test      - Build and run with read-only filesystem (simulates in-cluster)"
-	@echo "  make docker-multiarch - Build multi-arch image (amd64+arm64) and push"
-	@echo "  make docker-push      - Push to GHCR"
 	@echo ""
 	@echo "Release:"
 	@echo "  make release              - Interactive release (push a new version tag)"
