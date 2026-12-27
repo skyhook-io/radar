@@ -744,7 +744,7 @@ function AppMetadata({ detail, revision, syncWindow }: { detail?: GitOpsDetailMe
     : `AppProject ${syncWindowProjects[0]}`
   const syncWindowTooltip = activeSyncWindow
     ? [
-        `${syncWindowProjectLabel}: ${activeSyncWindow.manualBlocked ? 'automated and manual syncs are blocked by an active sync window.' : 'automated syncs are blocked by an active sync window; manual sync is allowed.'}`,
+        `${syncWindowProjectLabel}: ${activeSyncWindow.invalidWindow ? 'an invalid matching sync window currently blocks syncs until its configuration is fixed.' : activeSyncWindow.manualBlocked ? 'automated and manual syncs are currently blocked by sync windows.' : 'automated syncs are currently blocked by sync windows; manual sync is allowed.'}`,
         formattedWindowChange ? `Next change: ${formattedWindowChange.tooltip}` : null,
       ].filter(Boolean).join(' ')
     : undefined

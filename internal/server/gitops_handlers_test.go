@@ -638,4 +638,20 @@ func TestInsightsResolverGetAppProjectRespectsRBAC(t *testing.T) {
 	if _, known := nsDeniedCM.GetArgoGlobalProjects("argocd"); known || !nsDeniedCM.argoGlobalProjectsDenied {
 		t.Fatalf("expected known=false and argoGlobalProjectsDenied=true when namespace is disallowed, got known=%v denied=%v", known, nsDeniedCM.argoGlobalProjectsDenied)
 	}
+
+	// ArgoDriftState returns constant confirmed=true when only argocd-cm is denied
+	// (matching Cluster Issues' baseline degradation without leaking argocd-cm),
+	// and confirmed=false when AppProject itself is denied.
+	if _, confirmed := deniedCM.ArgoDriftState("app-uid"); !confirmed {
+		t.Fatal("expected ArgoDriftState confirmed=true when argoGlobalProjectsDenied=true and appProjectDenied=false")
+	}
+	deniedBoth := &insightsResolver{
+		ctx:                      context.Background(),
+		cache:                    liveCache,
+		appProjectDenied:         true,
+		argoGlobalProjectsDenied: true,
+	}
+	if _, confirmed := deniedBoth.ArgoDriftState("app-uid"); confirmed {
+		t.Fatal("expected ArgoDriftState confirmed=false when appProjectDenied=true")
+	}
 }

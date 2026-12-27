@@ -94,6 +94,21 @@ describe('sync-window insights', () => {
     })
     expect(document.body.textContent).toContain('AppProjects global-freeze, team-a currently block manual syncs')
 
+    // Invalid inherited window explains configuration repair and names owning global project.
+    await act(async () => {
+      root.render(
+        <SyncOptionsDialog
+          open
+          appLabel="argocd/billing"
+          syncWindow={{ project: 'team-a', blockingProjects: ['global-broken'], autoBlocked: true, manualBlocked: true, invalidWindow: true }}
+          onCancel={() => {}}
+          onConfirm={() => {}}
+        />,
+      )
+    })
+    expect(document.body.textContent).toContain('Invalid sync window is blocking manual syncs')
+    expect(document.body.textContent).toContain('AppProject global-broken has an invalid matching sync window')
+
     // Restore single-project window for the dry-run toggle check below.
     await act(async () => {
       root.render(

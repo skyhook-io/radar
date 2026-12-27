@@ -511,14 +511,37 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 			}
 		}
 
+		// Emit SyncWindowBlocked with a local-only degraded form ONLY when the
+		// local AppProject verdict independently qualifies for the same rule —
+		// preventing hidden global-project errors (e.g. a malformed inherited
+		// window on a Synced app) from surfacing a phantom degraded warning to
+		// callers denied argocd-cm access.
+		emitSyncWin := func(eligible func(*gitops.SyncWindowStatus) bool, postApplyDrift bool) {
+			if syncWin == nil || !eligible(syncWin) {
+				return
+			}
+			var localForDegraded *gitops.SyncWindowStatus
+			if localSyncWin != nil && eligible(localSyncWin) {
+				localForDegraded = localSyncWin
+			}
+			out = append(out, argoSyncWindowDetection(now, app, syncWin, localForDegraded, syncWinReads, postApplyDrift))
+		}
+		opFailedEligible := func(w *gitops.SyncWindowStatus) bool {
+			return w.InvalidWindowError != "" || !w.ManualAllowed || automated
+		}
+		healthBranchEligible := func(w *gitops.SyncWindowStatus) bool {
+			return w.InvalidWindowError != "" || (outOfSync && (!w.ManualAllowed || automated))
+		}
+		idleBranchEligible := func(w *gitops.SyncWindowStatus) bool {
+			return w.InvalidWindowError != "" || (!automated && outOfSync && !w.ManualAllowed)
+		}
+
 		// A failed sync is the root cause; Degraded health after it is a
 		// downstream symptom the managed resources already report. Surface an
 		// active blocking sync window alongside OperationFailed (gated on
 		// AppProject RBAC) so cluster Issues agrees with the detail page.
 		if operationFailed {
-			if syncWin != nil && (syncWin.InvalidWindowError != "" || !syncWin.ManualAllowed || automated) {
-				out = append(out, argoSyncWindowDetection(now, app, syncWin, localSyncWin, syncWinReads, false))
-			}
+			emitSyncWin(opFailedEligible, false)
 			continue
 		}
 		if strings.EqualFold(health, "Progressing") {
@@ -529,16 +552,12 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 				"HealthDegraded", orMsg("Application health is Degraded (managed resources are unhealthy)"), createdAt)
 			dd.Action = "Open the resource tree and inspect the unhealthy managed resource(s)."
 			out = append(out, dd)
-			if syncWin != nil && (syncWin.InvalidWindowError != "" || (outOfSync && (!syncWin.ManualAllowed || automated))) {
-				out = append(out, argoSyncWindowDetection(now, app, syncWin, localSyncWin, syncWinReads, false))
-			}
+			emitSyncWin(healthBranchEligible, false)
 			continue
 		}
 
 		if hasCondition {
-			if syncWin != nil && (syncWin.InvalidWindowError != "" || (outOfSync && (!syncWin.ManualAllowed || automated))) {
-				out = append(out, argoSyncWindowDetection(now, app, syncWin, localSyncWin, syncWinReads, false))
-			}
+			emitSyncWin(healthBranchEligible, false)
 			continue
 		}
 
@@ -553,9 +572,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 				dd.Hazard = hazard
 			}
 			out = append(out, dd)
-			if syncWin != nil && (syncWin.InvalidWindowError != "" || outOfSync) {
-				out = append(out, argoSyncWindowDetection(now, app, syncWin, localSyncWin, syncWinReads, false))
-			}
+			emitSyncWin(healthBranchEligible, false)
 			continue
 		}
 
@@ -595,6 +612,7 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 				establishedBeforeWindow := isStuckLoop && gitops.ArgoStuckLoopEstablishedBeforeWindow(
 					tracker.isStuckLoopConfirmed(app.GetUID()),
 					outOfSyncAt,
+					now,
 					argoStuckDriftMinDuration,
 					evalSyncWinAt,
 				)
@@ -630,10 +648,10 @@ func detectArgoAppProblemsWithProjectsAndGlobals(apps []*unstructured.Unstructur
 				}
 				out = append(out, base)
 			}
-		} else if syncWin != nil && (syncWin.InvalidWindowError != "" || (!automated && outOfSync && !syncWin.ManualAllowed)) {
+		} else {
 			// Emit SyncWindowBlocked for malformed matching windows (even on Synced
 			// or manual apps) and for OutOfSync manual apps blocked by a full deny.
-			out = append(out, argoSyncWindowDetection(now, app, syncWin, localSyncWin, syncWinReads, false))
+			emitSyncWin(idleBranchEligible, false)
 		}
 		// Drift with auto-sync off can be intentional, so warn only after the
 		// existing grace period rather than during review or orchestration.
@@ -734,7 +752,7 @@ func formatArgoSyncWindowDetectionCopy(app *unstructured.Unstructured, win *gito
 	if len(win.Descriptions) > 0 {
 		cause = "Window note: " + strings.Join(win.Descriptions, "; ")
 	} else {
-		cause = fmt.Sprintf("An active sync window on %s matches this Application.", ownerLabel)
+		cause = fmt.Sprintf("Sync windows on %s currently restrict this Application.", ownerLabel)
 	}
 	if postApplyDrift {
 		cause += " Live state also drifted again after the last successful sync — inspect Resources for a mutating webhook or sibling controller."

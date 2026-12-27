@@ -3640,6 +3640,9 @@ func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
 		if len(gotBroken.Issues) != 1 || !strings.Contains(gotBroken.Issues[0].Message, `global AppProject "global-broken"`) || !strings.Contains(gotBroken.Issues[0].Action, "AppProject global-broken") {
 			t.Fatalf("expected malformed inherited window to blame global-broken, got %+v", gotBroken.Issues)
 		}
+		if gotBroken.Summary.SyncWindow == nil || !gotBroken.Summary.SyncWindow.InvalidWindow || len(gotBroken.Summary.SyncWindow.BlockingProjects) != 1 || gotBroken.Summary.SyncWindow.BlockingProjects[0] != "global-broken" {
+			t.Fatalf("expected Summary.SyncWindow.InvalidWindow=true and BlockingProjects=[global-broken], got %+v", gotBroken.Summary.SyncWindow)
+		}
 
 		// When argocd-cm cannot be read (known=false), a non-full-deny project
 		// fails safely to indeterminate (no SyncWindow / no false manual-allowed advice).
@@ -3651,6 +3654,69 @@ func TestBuildProactiveArgoSyncWindowIssues(t *testing.T) {
 		gotDenied := buildAt(mkApp("OutOfSync", "", true), nil, rDenied, now)
 		if gotDenied.Summary.SyncWindow != nil {
 			t.Fatalf("expected nil Summary.SyncWindow when global config is unknown on manual-allowed deny, got %+v", gotDenied.Summary.SyncWindow)
+		}
+
+		// Local active full deny with globalKnown=false (e.g. caller denied
+		// configmaps RBAC) + confirmed=true from insightsResolver preserves
+		// StuckDriftLoop alongside SyncWindowBlocked (matching Cluster Issues).
+		src := map[string]any{"repoURL": "https://example.test/repo", "path": "app", "targetRevision": "main"}
+		driftedApp := mkApp("OutOfSync", "", true)
+		driftedApp.SetUID("billing-uid")
+		_ = unstructured.SetNestedMap(driftedApp.Object, src, "spec", "source")
+		_ = unstructured.SetNestedMap(driftedApp.Object, map[string]any{"status": "OutOfSync", "revision": "abc123", "comparedTo": map[string]any{"source": src}}, "status", "sync")
+		_ = unstructured.SetNestedMap(driftedApp.Object, map[string]any{
+			"phase":      "Succeeded",
+			"finishedAt": now.Add(-10 * time.Minute).Format(time.RFC3339),
+			"syncResult": map[string]any{"revision": "abc123", "source": src},
+		}, "status", "operationState")
+		_ = unstructured.SetNestedField(driftedApp.Object, now.Add(-1*time.Minute).Format(time.RFC3339), "status", "reconciledAt")
+		rDeniedLocalFull := &fakeAppProjectResolver{
+			projects:    map[string]*unstructured.Unstructured{"argocd/prod": mkProj(false)},
+			globalKnown: &denied,
+			stuckLoops:  map[string]bool{"billing-uid": true},
+		}
+		gotLocalConfirmed := buildAt(driftedApp, nil, rDeniedLocalFull, now)
+		var hasStuck, hasWin bool
+		for _, iss := range gotLocalConfirmed.Issues {
+			if iss.Reason == "StuckDriftLoop" {
+				hasStuck = true
+			}
+			if iss.Reason == ReasonSyncWindowBlocked {
+				hasWin = true
+			}
+		}
+		if !hasStuck || !hasWin {
+			t.Fatalf("local full deny with globalKnown=false and confirmed drift must keep StuckDriftLoop + SyncWindowBlocked, got %+v", gotLocalConfirmed.Issues)
+		}
+
+		// Full access with a previously confirmed StuckDriftLoop + active local
+		// full deny + missing global project (indeterminate sibling) must still
+		// preserve the critical StuckDriftLoop alongside SyncWindowBlocked.
+		rMissingGlobal := &fakeAppProjectResolver{
+			projects: map[string]*unstructured.Unstructured{
+				"argocd/prod": func() *unstructured.Unstructured {
+					p := mkProj(false)
+					p.SetLabels(map[string]string{"tier": "prod"})
+					return p
+				}(),
+			},
+			globalProjects: map[string]string{
+				"argocd": "- projectName: missing-global\n  labelSelector:\n    matchLabels:\n      tier: prod\n",
+			},
+			stuckLoops: map[string]bool{"billing-uid": true},
+		}
+		gotMissingConfirmed := buildAt(driftedApp, nil, rMissingGlobal, now)
+		hasStuck, hasWin = false, false
+		for _, iss := range gotMissingConfirmed.Issues {
+			if iss.Reason == "StuckDriftLoop" {
+				hasStuck = true
+			}
+			if iss.Reason == ReasonSyncWindowBlocked {
+				hasWin = true
+			}
+		}
+		if !hasStuck || !hasWin {
+			t.Fatalf("confirmed StuckDriftLoop with active full deny + missing global project must keep StuckDriftLoop + SyncWindowBlocked, got %+v", gotMissingConfirmed.Issues)
 		}
 	})
 }

@@ -1389,17 +1389,23 @@ func (r *insightsResolver) GetArgoGlobalProjects(controllerNamespace string) (st
 	return cm.Data["globalProjects"], true
 }
 
-// ArgoDriftState implements gitopsinsights.StuckDriftLoopResolver. Only returns
-// confirmed=true when the caller is authorized to inspect both AppProject and
-// argocd-cm evidence; otherwise confirmed is withheld so cluster-wide tracker
-// state computed with argocd-cm never leaks to partial-access callers.
+// ArgoDriftState implements gitopsinsights.StuckDriftLoopResolver. When the
+// caller is denied AppProject access, confirmed is withheld (the evaluator
+// won't run anyway). When the caller can read AppProject but is denied
+// argocd-cm (argoGlobalProjectsDenied), confirmed returns a constant true
+// without consulting cluster-wide tracker state: this reveals nothing about
+// argocd-cm and preserves any StuckDriftLoop row identically to cluster Issues
+// (where StuckDriftLoop degrades to its baseline row when configmaps is denied).
 func (r *insightsResolver) ArgoDriftState(uid string) (time.Time, bool) {
 	if r == nil || r.cache == nil || uid == "" {
 		return time.Time{}, false
 	}
 	since, confirmed := r.cache.ArgoDriftState(uid)
-	if r.appProjectDenied || r.argoGlobalProjectsDenied {
+	if r.appProjectDenied {
 		return since, false
+	}
+	if r.argoGlobalProjectsDenied {
+		return since, true
 	}
 	return since, confirmed
 }

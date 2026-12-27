@@ -717,13 +717,13 @@ func TestResolveArgoGlobalProjectsStopsOnMissingProjectAndRetainsSourceProject(t
 	}
 
 	// Malformed window on an inherited global project attributes InvalidWindowProject
-	// to the global project, not the child AppProject.
+	// and BlockingProjects to the global project, not the child AppProject.
 	brokenGlobal := syncWindowProject("global-broken",
 		map[string]any{"kind": "deny", "schedule": "not a cron", "duration": "2h", "applications": []any{"web"}},
 	)
 	gotBroken := EvaluateArgoSyncWindowsWithInherited(app, child, []*unstructured.Unstructured{brokenGlobal}, false, now)
-	if !gotBroken.Evaluated || gotBroken.InvalidWindowError == "" || gotBroken.InvalidWindowProject != "global-broken" || gotBroken.Project != "team-a" {
-		t.Fatalf("expected InvalidWindowProject=global-broken on child team-a, got %+v", gotBroken)
+	if !gotBroken.Evaluated || gotBroken.InvalidWindowError == "" || gotBroken.InvalidWindowProject != "global-broken" || gotBroken.Project != "team-a" || len(gotBroken.BlockingProjects) != 1 || gotBroken.BlockingProjects[0] != "global-broken" {
+		t.Fatalf("expected InvalidWindowProject=global-broken and BlockingProjects=[global-broken] on child team-a, got %+v", gotBroken)
 	}
 
 	// Active blocking global project is recorded in BlockingProjects.
@@ -810,5 +810,98 @@ func TestEvaluateArgoSyncWindowsZeroDurationUnknownKindAndLocalTimeZone(t *testi
 				t.Fatalf("%s must return Indeterminate, got %+v", tc.name, got)
 			}
 		})
+	}
+
+	// Impossible schedule ("0 0 31 2 *") returns zero time from robfig/cron;
+	// must fail conservatively to Indeterminate for both allow and deny windows.
+	for _, kind := range []string{"allow", "deny"} {
+		projImpossible := syncWindowProject("prod", map[string]any{
+			"kind": kind, "schedule": "0 0 31 2 *", "duration": "1h", "applications": []any{"web"},
+		})
+		got := EvaluateArgoSyncWindows(app, projImpossible, now)
+		if got.Evaluated || !got.Indeterminate {
+			t.Fatalf("impossible schedule kind=%s must return Indeterminate, got %+v", kind, got)
+		}
+	}
+
+	// Untrimmed duration string ("1h ") is a blocking parse error in Argo CD
+	// (time.ParseDuration does not trim whitespace).
+	projWhitespaceDur := syncWindowProject("prod", map[string]any{
+		"kind": "deny", "schedule": "0 9 * * *", "duration": "1h ", "applications": []any{"web"},
+	})
+	gotWS := EvaluateArgoSyncWindows(app, projWhitespaceDur, now)
+	if !gotWS.Evaluated || gotWS.InvalidWindowError == "" || gotWS.AutoAllowed || gotWS.ManualAllowed {
+		t.Fatalf("untrimmed duration '1h ' must fail parse with InvalidWindowError, got %+v", gotWS)
+	}
+}
+
+func TestArgoStuckLoopEstablishedBeforeWindowRejectsFutureAndInterveningFreeze(t *testing.T) {
+	app := syncWindowApp("web", "prod", "argocd", "https://kubernetes.default.svc", "", "prod")
+	// Short 3-minute deny 09:00-09:03 UTC, plus another deny 09:05-10:00 UTC.
+	proj := syncWindowProject("prod",
+		map[string]any{"kind": "deny", "schedule": "0 9 * * *", "duration": "3m", "applications": []any{"web"}},
+		map[string]any{"kind": "deny", "schedule": "5 9 * * *", "duration": "55m", "applications": []any{"web"}},
+	)
+	evalAt := func(ts time.Time) SyncWindowStatus {
+		return EvaluateArgoSyncWindows(app, proj, ts)
+	}
+
+	// Drift observed at 08:59, evaluated at 09:01 (only 2m elapsed; 09:04 is in the future!).
+	onset := time.Date(2026, 6, 1, 8, 59, 0, 0, time.UTC)
+	if ArgoStuckLoopEstablishedBeforeWindow(false, onset, time.Date(2026, 6, 1, 9, 1, 0, 0, time.UTC), ArgoStuckDriftMinDuration, evalAt) {
+		t.Fatal("must not treat future threshold (09:04 > now 09:01) as established")
+	}
+
+	// Same onset 08:59 evaluated at 09:06: 5m has elapsed by now, and both 08:59 and
+	// 09:04 were auto-allowed, BUT the 09:00-09:03 deny intervened in between!
+	if ArgoStuckLoopEstablishedBeforeWindow(false, onset, time.Date(2026, 6, 1, 9, 6, 0, 0, time.UTC), ArgoStuckDriftMinDuration, evalAt) {
+		t.Fatal("must reject intervening 09:00-09:03 deny window within [08:59, 09:04]")
+	}
+
+	// Genuine uninterrupted 5m before 09:00 freeze: onset 08:50, evaluated at 09:01.
+	earlyOnset := time.Date(2026, 6, 1, 8, 50, 0, 0, time.UTC)
+	if !ArgoStuckLoopEstablishedBeforeWindow(false, earlyOnset, time.Date(2026, 6, 1, 9, 1, 0, 0, time.UTC), ArgoStuckDriftMinDuration, evalAt) {
+		t.Fatal("expected uninterrupted [08:50, 08:55] before 09:00 deny to qualify as established")
+	}
+}
+
+func TestResolveArgoGlobalProjectsEmptyAndUntrimmedNames(t *testing.T) {
+	child := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "AppProject",
+		"metadata":   map[string]any{"namespace": "argocd", "name": "team-a", "labels": map[string]any{"env": "prod"}},
+		"spec":       map[string]any{},
+	}}
+	laterDeny := syncWindowProject("global-freeze",
+		map[string]any{"kind": "deny", "schedule": "0 9 * * *", "duration": "8h", "applications": []any{"web"}},
+	)
+	projects := map[string]*unstructured.Unstructured{"global-freeze": laterDeny}
+
+	// Matching entry with empty projectName must stop inheritance rather than skipping to laterDeny.
+	emptyRules, err := ParseArgoGlobalProjects(map[string]string{
+		"globalProjects": "- projectName: \"\"\n  labelSelector:\n    matchLabels:\n      env: prod\n- projectName: global-freeze\n  labelSelector:\n    matchLabels:\n      env: prod\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inherited, unknown := ResolveArgoGlobalProjects(child, emptyRules, func(name string) *unstructured.Unstructured {
+		return projects[name]
+	})
+	if !unknown || len(inherited) != 0 {
+		t.Fatalf("matching rule with empty projectName must stop inheritance, got inherited=%v unknown=%v", inherited, unknown)
+	}
+
+	// Whitespace-padded projectName must not be trimmed into matching "global-freeze".
+	paddedRules, err := ParseArgoGlobalProjects(map[string]string{
+		"globalProjects": "- projectName: \" global-freeze \"\n  labelSelector:\n    matchLabels:\n      env: prod\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inherited, unknown = ResolveArgoGlobalProjects(child, paddedRules, func(name string) *unstructured.Unstructured {
+		return projects[name]
+	})
+	if !unknown || len(inherited) != 0 {
+		t.Fatalf("whitespace-padded projectName must fail lookup without trimming, got inherited=%v unknown=%v", inherited, unknown)
 	}
 }

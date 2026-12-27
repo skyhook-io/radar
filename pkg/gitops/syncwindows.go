@@ -270,8 +270,7 @@ func ResolveArgoGlobalProjects(project *unstructured.Unstructured, rules []ArgoG
 	seen := make(map[string]struct{}, len(rules))
 	var inherited []*unstructured.Unstructured
 	for _, rule := range rules {
-		target := strings.TrimSpace(rule.ProjectName)
-		if target == "" || target == projName {
+		if rule.ProjectName == projName {
 			continue
 		}
 		sel, err := metav1.LabelSelectorAsSelector(&rule.LabelSelector)
@@ -281,14 +280,17 @@ func ResolveArgoGlobalProjects(project *unstructured.Unstructured, rules []ArgoG
 		if !sel.Matches(projLabels) {
 			continue
 		}
-		if _, dup := seen[target]; dup {
+		if rule.ProjectName == "" {
+			return inherited, true
+		}
+		if _, dup := seen[rule.ProjectName]; dup {
 			continue
 		}
-		seen[target] = struct{}{}
+		seen[rule.ProjectName] = struct{}{}
 		if getProject == nil {
 			return inherited, true
 		}
-		gp := getProject(target)
+		gp := getProject(rule.ProjectName)
 		if gp == nil {
 			return inherited, true
 		}
@@ -300,21 +302,38 @@ func ResolveArgoGlobalProjects(project *unstructured.Unstructured, rules []ArgoG
 // ArgoStuckLoopEstablishedBeforeWindow reports whether a StuckDriftLoop was
 // already established while auto-sync was permitted — either previously
 // confirmed during this continuous OutOfSync episode, or continuously observed
-// OutOfSync for at least minDur while evalAt allowed auto-sync before the
-// current sync window began.
-func ArgoStuckLoopEstablishedBeforeWindow(confirmed bool, outOfSyncAt time.Time, minDur time.Duration, evalAt func(time.Time) SyncWindowStatus) bool {
+// OutOfSync for at least minDur before now with uninterrupted auto-sync
+// eligibility across [outOfSyncAt, outOfSyncAt+minDur].
+func ArgoStuckLoopEstablishedBeforeWindow(confirmed bool, outOfSyncAt, now time.Time, minDur time.Duration, evalAt func(time.Time) SyncWindowStatus) bool {
 	if confirmed {
 		return true
 	}
-	if outOfSyncAt.IsZero() || evalAt == nil {
+	if outOfSyncAt.IsZero() || now.IsZero() || evalAt == nil {
 		return false
 	}
-	atOnset := evalAt(outOfSyncAt)
-	if !atOnset.Evaluated || !atOnset.AutoAllowed {
+	threshold := outOfSyncAt.Add(minDur)
+	if now.Before(threshold) {
 		return false
 	}
-	atThreshold := evalAt(outOfSyncAt.Add(minDur))
-	return atThreshold.Evaluated && atThreshold.AutoAllowed
+	cursor := outOfSyncAt
+	for range 8 {
+		st := evalAt(cursor)
+		if !st.Evaluated || !st.AutoAllowed {
+			return false
+		}
+		// NextChange is the exact earliest instant strictly after cursor where
+		// (AutoAllowed, ManualAllowed) changes; any change before threshold
+		// means a blocking window interrupted auto-sync during the qualifying window.
+		if !st.NextChange.IsZero() {
+			return !st.NextChange.Before(threshold)
+		}
+		if !st.RecheckAt.IsZero() && st.RecheckAt.After(cursor) && st.RecheckAt.Before(threshold) {
+			cursor = st.RecheckAt
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // EvaluateArgoSyncWindows evaluates project.spec.syncWindows against app at
@@ -384,6 +403,7 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 	destServer, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "server")
 	destNamespace, _, _ := unstructured.NestedString(app.Object, "spec", "destination", "namespace")
 
+	nowUTC := now.UTC()
 	var matched []parsedSyncWindow
 	hasIndeterminate := hasUnknownInherited
 	var invalidErr error
@@ -419,14 +439,33 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 				continue
 			}
 			pw.sourceProject = rw.sourceProject
+			// Schedules with no occurrence in robfig/cron's 5-year horizon (e.g.
+			// "0 0 31 2 *") return zero time from Next, which Argo CD evaluates
+			// differently from a normal inactive window. Fail conservatively to
+			// indeterminate rather than predicting an opposite verdict.
+			if pw.duration > 0 {
+				off := pw.tzOffsetAt(nowUTC)
+				if pw.schedule.Next(nowUTC.Add(off).Add(-pw.duration)).IsZero() {
+					hasIndeterminate = true
+					continue
+				}
+			}
 			matched = append(matched, pw)
 		}
 	}
 
 	// Upstream Argo CD's CanSync returns false + error when any matching window
-	// has an invalid schedule, duration, or kind, blocking both auto and manual
-	// syncs until the AppProject is fixed.
+	// has an invalid schedule or duration, blocking both auto and manual syncs
+	// until the AppProject is fixed.
 	if invalidErr != nil {
+		owner := invalidProject
+		if owner == "" {
+			owner = projectName
+		}
+		var blocking []string
+		if owner != "" {
+			blocking = []string{owner}
+		}
 		return SyncWindowStatus{
 			Evaluated:            true,
 			Indeterminate:        hasIndeterminate,
@@ -436,10 +475,10 @@ func EvaluateArgoSyncWindowsWithInherited(app, project *unstructured.Unstructure
 			ManualAllowed:        false,
 			InvalidWindowError:   invalidErr.Error(),
 			InvalidWindowProject: invalidProject,
+			BlockingProjects:     blocking,
 		}
 	}
 
-	nowUTC := now.UTC()
 	if len(matched) == 0 {
 		if hasIndeterminate {
 			return SyncWindowStatus{Indeterminate: true, Project: projectName}
@@ -531,15 +570,17 @@ func inlineScheduleHasLocalTZ(schedStr string) bool {
 //     after schedule/duration parsing -> returns parsedWindowIgnore.
 //   - duration <= 0 parses cleanly in Go and is never active (never blocks).
 func parseSyncWindow(m map[string]any) (parsedSyncWindow, parsedWindowOutcome, error) {
-	schedStr := strings.TrimSpace(StringValue(m["schedule"]))
-	if schedStr == "" {
+	schedStr := StringValue(m["schedule"])
+	if strings.TrimSpace(schedStr) == "" {
 		return parsedSyncWindow{}, parsedWindowOK, fmt.Errorf("empty sync window schedule")
 	}
 	sched, err := cachedSyncWindowSchedule(schedStr)
 	if err != nil {
 		return parsedSyncWindow{}, parsedWindowOK, fmt.Errorf("parse schedule %q: %w", schedStr, err)
 	}
-	durStr := strings.TrimSpace(StringValue(m["duration"]))
+	// Pass raw duration string without trimming, matching upstream Argo CD's
+	// time.ParseDuration(w.Duration) (so "1h " is a blocking parse error).
+	durStr := StringValue(m["duration"])
 	dur, err := time.ParseDuration(durStr)
 	if err != nil {
 		return parsedSyncWindow{}, parsedWindowOK, fmt.Errorf("invalid duration %q", durStr)

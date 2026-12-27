@@ -128,6 +128,7 @@ type SyncWindowSummary struct {
 	BlockingProjects []string `json:"blockingProjects,omitempty"`
 	AutoBlocked      bool     `json:"autoBlocked,omitempty"`
 	ManualBlocked    bool     `json:"manualBlocked,omitempty"`
+	InvalidWindow    bool     `json:"invalidWindow,omitempty"`
 	NextChange       string   `json:"nextChange,omitempty"`
 	RecheckAt        string   `json:"recheckAt,omitempty"`
 }
@@ -544,6 +545,7 @@ func buildAt(root *unstructured.Unstructured, resourceTree *gitopstree.ResourceT
 			BlockingProjects: sw.BlockingProjects,
 			AutoBlocked:      !sw.AutoAllowed,
 			ManualBlocked:    !sw.ManualAllowed,
+			InvalidWindow:    sw.InvalidWindowError != "",
 			NextChange:       nextChange,
 			RecheckAt:        recheckAt,
 		}
@@ -821,10 +823,10 @@ func buildIssuesAt(
 			windowAutoBlocked := sw.Evaluated && !sw.AutoAllowed
 			windowFullBlocked := windowAutoBlocked && !sw.ManualAllowed
 			establishedStuckLoop := false
-			if windowAutoBlocked && !sw.Indeterminate && resolver != nil {
+			if windowAutoBlocked && resolver != nil {
 				if sr, ok := resolver.(StuckDriftLoopResolver); ok {
 					outOfSyncSince, confirmed := sr.ArgoDriftState(string(root.GetUID()))
-					establishedStuckLoop = gitops.ArgoStuckLoopEstablishedBeforeWindow(confirmed, outOfSyncSince, gitops.ArgoStuckDriftMinDuration, evalSyncWinAt)
+					establishedStuckLoop = gitops.ArgoStuckLoopEstablishedBeforeWindow(confirmed, outOfSyncSince, now, gitops.ArgoStuckDriftMinDuration, evalSyncWinAt)
 				}
 			}
 			postApplyDrift := windowAutoBlocked && detectStuckDriftLoopAt(root, now) != nil

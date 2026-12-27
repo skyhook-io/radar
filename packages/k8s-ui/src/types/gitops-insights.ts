@@ -137,6 +137,9 @@ export interface GitOpsSyncWindowSummary {
   // (`false`) within a present summary means manual sync is allowed by policy
   // (RBAC, lifecycle, and action permissions are evaluated separately).
   manualBlocked?: boolean
+  // True when a matching sync window has an invalid schedule or duration that
+  // blocks all syncs until the owning AppProject's configuration is fixed.
+  invalidWindow?: boolean
   // RFC3339Nano UTC timestamp of the next verified window state transition
   // (auto or manual permission change) so the UI can refresh across boundaries.
   // Mutually exclusive with `recheckAt`; absent when unbounded or unverified.

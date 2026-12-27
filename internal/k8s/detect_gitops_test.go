@@ -1791,4 +1791,37 @@ func TestDetectArgoAppProblems_ProactiveSyncWindowParityAndRBACGate(t *testing.T
 			t.Fatalf("expected no duplicate 'manual sync is allowed' phrase, got %q", win.Message)
 		}
 	})
+
+	t.Run("Synced app with valid local full deny and malformed inherited global window does not leak degraded warning to configmaps-denied callers", func(t *testing.T) {
+		localValidDeny := denyProj.DeepCopy()
+		localValidDeny.SetLabels(map[string]string{"env": "prod"})
+		brokenGlobal := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "AppProject",
+			"metadata":   map[string]any{"name": "global-broken", "namespace": "argocd"},
+			"spec": map[string]any{"syncWindows": []any{
+				map[string]any{"kind": "deny", "schedule": "not a cron", "duration": "2h", "applications": []any{"billing"}},
+			}},
+		}}
+		rules, err := gitops.ParseArgoGlobalProjects(map[string]string{
+			"globalProjects": "- projectName: global-broken\n  labelSelector:\n    matchLabels:\n      env: prod\n",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := detectArgoAppProblemsWithProjectsAndGlobals(
+			[]*unstructured.Unstructured{mkApp("Synced", false)},
+			map[string]*unstructured.Unstructured{"argocd/prod": localValidDeny, "argocd/global-broken": brokenGlobal},
+			map[string]argoGlobalProjectsEntry{"argocd": {rules: rules}},
+			nil,
+			now,
+		)
+		win, ok := findDetectionReason(got, gitopsinsights.ReasonSyncWindowBlocked)
+		if !ok {
+			t.Fatalf("expected SyncWindowBlocked for full-access caller on malformed global window, got %+v", got)
+		}
+		if win.Degraded != nil {
+			t.Fatalf("Synced app with valid local full deny must NOT attach local degraded SyncWindowBlocked (would leak hidden global error): %+v", win.Degraded)
+		}
+	})
 }
