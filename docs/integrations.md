@@ -1173,6 +1173,75 @@ Hub requests the record automatically only when Radar advertises `sveltosInvento
 Failed attempts can leave gaps and dry runs preserve earlier records. Radar links only
 management-cluster objects and doesn’t verify current presence or enumerate objects inside releases.
 
+### Which cluster a registration points to
+
+On a management cluster serving SveltosCluster, `GET /api/sveltos/destinations`
+lists SveltosClusters and Cluster API Clusters. Join `registration` to a profile
+result's `target` or an owner's `cluster` by group, kind, namespace and name.
+Check `coverage.SveltosCluster` and `coverage.Cluster` separately. Each uses the
+[resource list coverage](mcp.md#resource-reads-coverage-and-errors) rules.
+When discovery confirms Cluster API is absent, Cluster coverage is complete with zero rows.
+Incomplete discovery leaves a gap for that kind. For SveltosCluster itself,
+check `error_code`. Radar returns `kind_unknown` if the kind is absent and
+`kind_sync_pending` if discovery is incomplete.
+A missing row outside the read scope or in a gap says nothing about that target.
+
+The namespace filter (`namespaces`) and namespace pin apply. Locally Radar uses
+your kubeconfig. Signed-in callers, including Hub users, see the same rows as
+in Radar's resource lists. Namespace visibility is enough for both kinds.
+On a shared listener without sign-in, anyone who can reach Radar sees the
+registrations Radar can list.
+Radar reads the referenced Secrets with its own identity. A viewer needs no
+Secret grant. Radar skips Secrets in its protected installation namespace.
+Anyone who can create or edit a registration can reference any Secret Radar
+can read in the registration’s namespace. An ambiguous key reveals that the
+Secret exists and has several keys. Selecting a key can reveal whether it
+holds a kubeconfig and where it points. A CA reference can reveal certificate
+fingerprints. A missing Secret and a denied read give different results, which
+can reveal named grants.
+
+Radar reads the workload identity endpoint and optional `ca.crt`, or the
+current context in the registration's kubeconfig. It never connects to the
+managed cluster. The answer includes the scheme, host, port, path hash, CA
+fingerprints and lookup outcome. Credentials, user information, path text,
+query, fragment, certificates and parse errors stay out of the answer.
+
+Match `server` and `pathHash` together. Use `urlutil.SplitServer` on the other
+address. It lowercases the scheme and host and omits default ports (443 for
+HTTPS and 80 for HTTP). It removes trailing slashes and hashes the remaining
+escaped path with SHA-256. The root has no hash. A shared gateway can route
+each path to a different cluster. Treat the registration as a claim. An editor
+can supply both the address and the certificates.
+
+Compare the entire sorted `caFingerprints` set. Several clusters can share
+even the full bundle. A single match in a partial inventory proves little.
+For a self-registration, the internal Service address can recur on other
+clusters. Rely on certificates alone only with independent evidence that the
+bundle belongs to one cluster. Leave ambiguous or conflicting matches unresolved.
+Missing fingerprints give no evidence of mismatch. Radar omits them when
+there is no usable bundle, verification is skipped or it cannot read the CA.
+
+| `unresolvedReason` | Meaning |
+|---|---|
+| `pull_mode` | The agent connects back. There is no outbound address. |
+| `no_kubeconfig` | The Secret or key is missing, empty or malformed. |
+| `ambiguous_key` | Several keys exist and the registration selects none. |
+| `no_server` | No endpoint or current cluster address is set. |
+| `invalid_server` | The address lacks a valid HTTP or HTTPS host or uses a port outside 1–65535. |
+| `secret_unreadable` | Policy, permissions or a read failure prevented the lookup. |
+| `disabled` | The administrator turned off resolution for all registrations. |
+
+Radar fetches each uncached Secret once per request. Live reads share a
+ten-second budget. When time runs out, remaining kubeconfig lookups report
+`secret_unreadable`. A workload identity keeps its endpoint even if the CA
+lookup times out. Coverage describes the registration lists.
+
+Set `sveltos.destinations.enabled: false` in Helm or
+`RADAR_SVELTOS_DESTINATIONS_ENABLED=false` on the server to stop resolution.
+The `sveltosDestinations` flag still advertises the endpoint.
+With `--secret-access=none`, a workload identity endpoint remains visible
+because it comes from the registration itself.
+
 ### Dry runs
 
 Open **View dry run** beside a matching cluster on a dry-run profile or on its

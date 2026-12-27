@@ -1,0 +1,20 @@
+suite: Sveltos registration destinations
+templates:
+  - deployment.yaml
+tests:
+  - it: uses the server default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_SVELTOS_DESTINATIONS_ENABLED
+          any: true
+  - it: disables resolution independently of Secret grants
+    set:
+      sveltos.destinations.enabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADAR_SVELTOS_DESTINATIONS_ENABLED
+            value: "false"

@@ -139,6 +139,7 @@ export const RADAR_FEATURES = {
   constrainedImpersonation: { label: 'Constrained impersonation status notes', flag: 'constrainedImpersonation', flagShippedWithEndpoint: true },
   managedWorkloadHealth: { label: 'Managed workload health', flag: 'managedWorkloadHealth', flagShippedWithEndpoint: true },
   managedWorkloadHealthSveltos: { label: 'Sveltos workload health reports', flag: 'managedWorkloadHealthSveltos', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
+  sveltosDestinations: { label: 'Sveltos registration destinations', flag: 'sveltosDestinations', flagShippedWithEndpoint: true, requireAffirmativeSupport: true },
   // Never blocks a control: an older Radar keeps Delete shown, as before.
   resourceDeleteAccess: { label: 'Delete permission checks', flag: 'resourceDeleteAccess', flagShippedWithEndpoint: true },
   // A Radar with the flag answers kev=1 and carries KEV and EPSS in `intel`

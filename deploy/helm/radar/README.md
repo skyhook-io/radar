@@ -715,6 +715,7 @@ refuses to render.
 | `disableExec` | Turn off pod exec through Radar for everyone on this cluster. See [Turning exec off](#turning-exec-off) | `false` |
 | `disableHelmWrite` | Turn off Helm release install, upgrade, rollback and uninstall through Radar for everyone on this cluster (`--disable-helm-write`). Refuses to render with `rbac.helm: true` | `false` |
 | `disableSelfUpgrade` | Turn off upgrading Radar from Radar Cloud on this cluster, whatever Radar's RBAC allows (`--disable-self-upgrade`). Radar Cloud offers no one-click upgrade; upgrade with Helm. Refuses to render with `rbac.selfUpgrade: true` | `false` |
+| `sveltos.destinations.enabled` | Resolve registration addresses and CA fingerprints with Radar’s own Secret access. Set to `false` to keep registration rows and skip all lookups. Secret permissions stay independent. | `true` |
 | `rbac.secretAccess` | `none` and `manual` remove every Secret read this chart gives Radar's ServiceAccount and `radar:system`, and the reads that share it on objects that can hold credentials inline (VictoriaMetrics, MetalLB BGPPeers, kagent, External Secrets generators, Logging operator outputs, ClickHouse and Sveltos ClusterReports), and the `rbac.traffic` rule. With `none` Radar never reads Secrets, and signed-in people's Secrets list and Secret pages are read from Kubernetes as them on each request; with `manual` it reads them wherever you grant its ServiceAccount access yourself, for example only in its own and cert-manager's namespaces. See [Hardening Radar's permissions](../../../docs/security-hardening.md#choosing-who-grants-radars-secret-access) | `auto` |
 | `rbacOnly` | Install only Radar's RBAC: its ServiceAccount, ClusterRoles and bindings, and the Radar Cloud bindings for people, alerts and AI. No Radar pod, Service or Secret. See [Radar reading another cluster](#radar-reading-another-cluster). Requires `rbac.create: true` | `false` |
 | `rbac.create` | `false` renders no Role, ClusterRole or binding, for Radar or for people; you supply them (see Hardening Radar's permissions in the docs). Requires `cloud.defaultRbac.create: false` and `rbac.selfUpgrade: false` | `true` |
@@ -798,6 +799,35 @@ Grant changes take effect when the Radar pod restarts: Radar decides what it can
 read at startup and keeps serving objects it already cached after a grant is
 removed. `helm upgrade` rolls the pod whenever `rbac` values change. If you change
 Radar's RBAC outside Helm, restart Radar.
+
+### Sveltos registration Secrets
+
+Anyone who sees a registration in Radar’s resource list can see its API host, path hash and CA
+fingerprints. Without sign-in this includes anyone who can reach Radar.
+Registration editors can point Radar at any Secret it can read in the same namespace.
+Lookup results can reveal whether a Secret has several keys, whether a selected key
+contains a kubeconfig and which certificates a CA bundle contains. Limit Radar’s
+Secret grants in namespaces where editors should have no such access.
+Set `sveltos.destinations.enabled: false` to turn this off.
+See [registration destinations](../../../docs/integrations.md#which-cluster-a-registration-points-to).
+
+With `rbac.secretAccess: manual`, bind a Role like this one to Radar's
+ServiceAccount in each registration namespace. Use the actual Secret names.
+Radar can fetch each by name without list or watch permission. A named grant
+allows Radar to read the entire Secret. Keep these grants outside the chart.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radar-registration-reader
+  namespace: fleet
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+    resourceNames: ["spoke-a-sveltos-kubeconfig", "spoke-b-kubeconfig", "spoke-c-ca"]
+```
 
 ### What each access setting grants
 

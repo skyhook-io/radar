@@ -19,11 +19,11 @@ func NormalizeOrigin(raw string) (string, bool) {
 	host := strings.ToLower(u.Hostname())
 	port := u.Port()
 	if port != "" {
-		number, err := strconv.ParseUint(port, 10, 16)
-		if err != nil {
+		var ok bool
+		port, ok = canonicalPort(port)
+		if !ok {
 			return "", false
 		}
-		port = strconv.FormatUint(number, 10)
 	} else {
 		switch scheme {
 		case "https":
@@ -41,4 +41,12 @@ func SameOrigin(a, b string) bool {
 	left, leftOK := NormalizeOrigin(a)
 	right, rightOK := NormalizeOrigin(b)
 	return leftOK && rightOK && left == right
+}
+
+func canonicalPort(port string) (string, bool) {
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return "", false
+	}
+	return strconv.FormatUint(number, 10), true
 }
