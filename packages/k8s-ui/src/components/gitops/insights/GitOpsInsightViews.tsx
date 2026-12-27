@@ -1855,18 +1855,22 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
     setPrevAppKey(appKey)
     if (filter !== 'all') setFilter('all')
   }
+  const allItems = insight?.history ?? []
+  const eventCount = allItems.filter((item) => item.kind === 'event').length
+  const nonEventCount = allItems.length - eventCount
+  const showFilter = eventCount > 0 && nonEventCount > 0
+  if (!showFilter && filter !== 'all') {
+    setFilter('all')
+  }
   if (error && !insight) return <InsightErrorState error={error} />
   if (!insight) return <PaneLoader label="Loading GitOps activity…" className="h-full" />
-  const allItems = insight.history ?? []
-  const eventCount = allItems.filter((item) => item.kind === 'event').length
-  const syncCount = allItems.length - eventCount
-  const showFilter = eventCount > 0 && syncCount > 0
   const activeFilter: ActivityFilter = showFilter ? filter : 'all'
   const visibleItems = activeFilter === 'all'
     ? allItems
     : activeFilter === 'events'
       ? allItems.filter((item) => item.kind === 'event')
       : allItems.filter((item) => item.kind !== 'event')
+  const nonEventFilterLabel = insight.summary?.tool === 'argocd' ? 'Syncs' : 'History'
   const canRollback = !!insight.capabilities?.rollback && !!onRollback
   const upgrade = canRollback ? rollbackUpgrade ?? null : null
   // Auto-sync makes rollback futile — the controller would re-sync to HEAD
@@ -1886,9 +1890,9 @@ export function GitOpsActivityInsightView({ insight, error, onRollback, rollback
           right={showFilter ? (
             <div role="group" aria-label="Filter activity" className="inline-flex rounded-md border border-theme-border bg-theme-base p-0.5 text-[11px]">
               {([
-                { id: 'all', label: `All (${allItems.length})` },
-                { id: 'syncs', label: `Syncs (${syncCount})` },
-                { id: 'events', label: `Events (${eventCount})` },
+                { id: 'all', label: 'All' },
+                { id: 'syncs', label: nonEventFilterLabel },
+                { id: 'events', label: 'Events' },
               ] as const).map((opt) => (
                 <button
                   key={opt.id}

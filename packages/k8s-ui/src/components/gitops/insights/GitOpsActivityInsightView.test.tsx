@@ -143,37 +143,63 @@ describe('Argo Activity events', () => {
     expect([...html.matchAll(/<button[^>]*>Rollback<\/button>/g)]).toHaveLength(1)
   })
 
-  it('filters between All, Syncs, and Events when both exist and resets on app change', async () => {
+  it('filters between All, Syncs/History, and Events without misleading counts and resets when events expire or app changes', async () => {
     const element = document.createElement('div')
     document.body.appendChild(element)
     const root = createRoot(element)
-    const mixed = (name: string): GitOpsInsight => ({
+    const mixed = (name: string, withEvents = true): GitOpsInsight => ({
       summary: { tool: 'argocd', kind: 'Application', namespace: 'argocd', name, autoSyncMode: 'Manual' },
       capabilities: { sync: true, refresh: true, terminate: true, suspend: true, resume: true, syncWithSource: false, selectiveSync: true, rollback: true },
       history: [
-        { kind: 'event', reason: 'SyncError', phase: 'Warning', message: 'repo unreachable', runs: 2, deployedAt: '2026-11-10T11:30:00Z' },
+        ...(withEvents ? [{ kind: 'event' as const, reason: 'SyncError', phase: 'Warning', message: 'repo unreachable', runs: 2, deployedAt: '2026-11-10T11:30:00Z' }] : []),
         { id: '1', revision: sha1, rollbackable: true, deployedAt: '2026-11-10T11:00:00Z' },
       ],
     })
     await act(async () => { root.render(<GitOpsActivityInsightView insight={mixed('app-a')} onRollback={() => {}} />) })
-    expect(element.textContent).toContain('All (2)')
-    expect(element.textContent).toContain('Syncs (1)')
-    expect(element.textContent).toContain('Events (1)')
+    const filterButtons = () => [...element.querySelectorAll('[aria-label="Filter activity"] button')].map((b) => b.textContent)
+    expect(filterButtons()).toEqual(['All', 'Syncs', 'Events'])
 
-    const syncsBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Syncs (1)')!
+    const syncsBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Syncs')!
     await act(async () => { syncsBtn.click() })
     expect(element.textContent).toContain(sha1)
     expect(element.textContent).not.toContain('SyncError')
 
-    const eventsBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Events (1)')!
+    const eventsBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Events')!
     await act(async () => { eventsBtn.click() })
     expect(element.textContent).toContain('SyncError')
     expect(element.textContent).not.toContain(sha1)
 
+    // When events expire and later return, filter must have reset to All (not silently hide history).
+    await act(async () => { root.render(<GitOpsActivityInsightView insight={mixed('app-a', false)} onRollback={() => {}} />) })
+    expect(element.querySelector('[aria-label="Filter activity"]')).toBeNull()
+    await act(async () => { root.render(<GitOpsActivityInsightView insight={mixed('app-a', true)} onRollback={() => {}} />) })
+    expect(element.textContent).toContain('SyncError')
+    expect(element.textContent).toContain(sha1)
+
     // Switching apps resets filter back to All.
+    await act(async () => {
+      const evBtn = [...element.querySelectorAll('button')].find((b) => b.textContent === 'Events')!
+      evBtn.click()
+    })
     await act(async () => { root.render(<GitOpsActivityInsightView insight={mixed('app-b')} onRollback={() => {}} />) })
     expect(element.textContent).toContain('SyncError')
     expect(element.textContent).toContain(sha1)
+
+    // Flux with condition + event labels the middle filter "History" (never "Syncs").
+    await act(async () => {
+      root.render(
+        <GitOpsActivityInsightView
+          insight={{
+            summary: { tool: 'fluxcd', kind: 'Kustomization', namespace: 'flux-system', name: 'apps' },
+            history: [
+              { kind: 'event', id: 'HealthCheckFailed', phase: 'Warning', message: 'timeout' },
+              { kind: 'condition', id: 'Ready', phase: 'Failed', message: 'kustomize build failed' },
+            ],
+          }}
+        />,
+      )
+    })
+    expect(filterButtons()).toEqual(['All', 'History', 'Events'])
 
     await act(async () => root.unmount())
     element.remove()
