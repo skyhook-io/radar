@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,11 +25,13 @@ func (step workflowStep) usesGoReleaser() bool {
 }
 
 type workflowJob struct {
-	If          string
-	Outputs     map[string]string
-	Uses        string
-	Permissions any
-	Steps       []workflowStep
+	ContinueOnError any `yaml:"continue-on-error"`
+	If              string
+	Needs           any
+	Outputs         map[string]string
+	Uses            string
+	Permissions     any
+	Steps           []workflowStep
 }
 
 type workflowFile struct {
@@ -124,6 +127,48 @@ func TestWorkflowHygiene(t *testing.T) {
 		if !found {
 			t.Error("release.yml: missing GoReleaser step")
 		}
+	})
+	t.Run("Krew isolation", func(t *testing.T) {
+		jobs := workflows["release.yml"].Jobs
+		krew := jobs["krew"]
+		if !readOnlyPermissions(krew.Permissions) || krew.ContinueOnError != true {
+			t.Error("release.yml: keep Krew read-only and best-effort at job level")
+		}
+		if krew.Needs != "release" || krew.If != "needs.release.outputs.is_prerelease == 'false' && !contains(github.ref_name, '-')" {
+			t.Error("release.yml: run Krew only for explicitly stable tags")
+		}
+		var botJobs []string
+		for id, job := range jobs {
+			deps, _ := job.Needs.([]any)
+			if job.Needs == "krew" || slices.Contains(deps, "krew") {
+				t.Errorf("release.yml: %s must not depend on Krew", id)
+			}
+			for _, step := range job.Steps {
+				if strings.HasPrefix(strings.ToLower(step.Uses), "rajatjindal/krew-release-bot@") {
+					botJobs = append(botJobs, id)
+				}
+			}
+		}
+		if len(botJobs) != 1 || botJobs[0] != "krew" {
+			t.Errorf("release.yml: expected the Krew bot only in its own job, found %v", botJobs)
+		}
+	})
+	t.Run("Docker release artifact", func(t *testing.T) {
+		jobs := workflows["release.yml"].Jobs
+		if jobs["release"].Outputs["binaries_id"] != "${{ steps.binaries.outputs.artifact-id }}" {
+			t.Error("release.yml: expose the uploaded binaries' artifact ID")
+		}
+		const byID = "${{ needs.release.outputs.binaries_id || 'missing-artifact-id' }}"
+		for _, step := range jobs["docker"].Steps {
+			if !strings.HasPrefix(strings.ToLower(step.Uses), "actions/download-artifact@") {
+				continue
+			}
+			if step.With["artifact-ids"] != byID || step.With["name"] != nil {
+				t.Error("release.yml: download only the release artifact by ID and fail if the ID is missing")
+			}
+			return
+		}
+		t.Error("release.yml: missing Docker artifact download")
 	})
 	t.Run("MCP registry publication", func(t *testing.T) {
 		jobs := workflows["release.yml"].Jobs

@@ -25,13 +25,22 @@ type Rollout struct {
 	Message    string `json:"message,omitempty"`
 }
 
+type NonMatch struct {
+	Target   resourceid.Ref `json:"target"`
+	Reason   string         `json:"reason"`
+	distance int
+}
+
 type Results struct {
-	Rollout     *Rollout `json:"rollout,omitempty"`
-	Rows        []Result `json:"rows"`
-	Unavailable bool     `json:"unavailable,omitempty"`
+	NotMatching []NonMatch `json:"notMatching,omitempty"`
+	MatchNotes  []string   `json:"matchNotes,omitempty"`
+	Rollout     *Rollout   `json:"rollout,omitempty"`
+	Rows        []Result   `json:"rows"`
+	Unavailable bool       `json:"unavailable,omitempty"`
 }
 
 type Result struct {
+	MatchReason    string          `json:"matchReason,omitempty"`
 	RolloutNote    string          `json:"rolloutNote,omitempty"`
 	Target         resourceid.Ref  `json:"target"`
 	ClusterSummary *resourceid.Ref `json:"clusterSummary,omitempty"`
@@ -49,7 +58,11 @@ func clusterSet(profile *unstructured.Unstructured, path ...string) sets.Set[res
 	for _, raw := range refs {
 		ref, _ := raw.(map[string]any)
 		kind := cmp.Or(stringField(ref, "kind"), "SveltosCluster")
-		out.Insert(resourceid.NewRef(clusterGroups[kind], kind, cmp.Or(stringField(ref, "namespace"), profile.GetNamespace()), stringField(ref, "name")))
+		ns := stringField(ref, "namespace")
+		if profile.GetNamespace() != "" && path[0] == "spec" {
+			ns = profile.GetNamespace()
+		}
+		out.Insert(resourceid.NewRef(clusterGroups[kind], kind, cmp.Or(ns, profile.GetNamespace()), stringField(ref, "name")))
 	}
 	return out
 }
@@ -90,6 +103,7 @@ type rolloutPass struct {
 	*Rollout
 	updated, updating sets.Set[resourceid.Ref]
 	mode              string
+	spec              any
 }
 
 func activeRollout(profile *unstructured.Unstructured, matches sets.Set[resourceid.Ref]) *rolloutPass {
@@ -114,13 +128,13 @@ func activeRollout(profile *unstructured.Unstructured, matches sets.Set[resource
 			updated := clusterSet(profile, "status", "updatedClusters", "clusters").Intersection(matches)
 			updating := clusterSet(profile, "status", "updatingClusters", "clusters").Intersection(matches)
 			return &rolloutPass{Rollout: &Rollout{Limit: limit, Updated: len(updated), Updating: len(updating)},
-				updated: updated, updating: updating, mode: stringField(spec, "syncMode")}
+				updated: updated, updating: updating, mode: stringField(spec, "syncMode"), spec: nonemptySpec(spec)}
 		}
 	}
 	return nil
 }
 
-func (w *rolloutPass) position(target resourceid.Ref, profile, cluster, summary *unstructured.Unstructured, row *Result) {
+func (w *rolloutPass) position(target resourceid.Ref, cluster, summary *unstructured.Unstructured, row *Result) {
 	if w == nil || w.updated.Has(target) {
 		return
 	}
@@ -145,7 +159,7 @@ func (w *rolloutPass) position(target resourceid.Ref, profile, cluster, summary 
 	}
 	if summary != nil {
 		snapshot, _, _ := unstructured.NestedFieldNoCopy(summary.Object, "spec", "clusterProfileSpec")
-		if w.mode == "OneTime" || snapshot != nil && reflect.DeepEqual(nonemptySpec(profile.Object["spec"]), nonemptySpec(snapshot)) {
+		if w.mode == "OneTime" || snapshot != nil && reflect.DeepEqual(w.spec, nonemptySpec(snapshot)) {
 			w.Updated++
 			return
 		}
@@ -284,8 +298,47 @@ func LatestDrifts(summary *unstructured.Unstructured) map[string]DriftReport {
 
 // ResultsFor joins reads authorized by the caller. A missing key denies access, false means unsynced, and "" covers all namespaces.
 func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, loaded map[string]bool, profiles map[types.UID]*unstructured.Unstructured, clusters map[resourceid.Ref]*unstructured.Unstructured) *Results {
+	return resultsFor(page, summaries, loaded, indexProfiles(profiles), clusters)
+}
+
+type reverseIndex struct {
+	profiles  map[types.UID]*unstructured.Unstructured
+	byCluster map[resourceid.Ref][]*unstructured.Unstructured
+	matches   map[types.UID]sets.Set[resourceid.Ref]
+	waves     map[types.UID]*rolloutPass
+}
+
+func indexProfiles(profiles map[types.UID]*unstructured.Unstructured) reverseIndex {
+	idx := reverseIndex{
+		profiles:  profiles,
+		byCluster: map[resourceid.Ref][]*unstructured.Unstructured{},
+		matches:   map[types.UID]sets.Set[resourceid.Ref]{},
+		waves:     map[types.UID]*rolloutPass{},
+	}
+	for uid, p := range profiles {
+		matches := clusterSet(p, "status", "matchingClusters")
+		idx.matches[uid], idx.waves[uid] = matches, activeRollout(p, matches)
+		for target := range matches {
+			idx.byCluster[target] = append(idx.byCluster[target], p)
+		}
+	}
+	return idx
+}
+
+func summaryCluster(u *unstructured.Unstructured) resourceid.Ref {
+	spec, _ := u.Object["spec"].(map[string]any)
+	kind := map[string]string{"Sveltos": "SveltosCluster", "Capi": "Cluster"}[stringField(spec, "clusterType")]
+	return resourceid.NewRef(clusterGroups[kind], kind, stringField(spec, "clusterNamespace"), stringField(spec, "clusterName"))
+}
+
+func IsManagedCluster(page *unstructured.Unstructured) bool {
+	group, ok := clusterGroups[page.GetKind()]
+	return ok && resourceid.GroupFromAPIVersion(page.GetAPIVersion()) == group
+}
+
+func resultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, loaded map[string]bool, idx reverseIndex, clusters map[resourceid.Ref]*unstructured.Unstructured) *Results {
 	out := &Results{Rows: []Result{}}
-	reverse := page.GetKind() == "SveltosCluster"
+	reverse := IsManagedCluster(page)
 	pending := map[resourceid.Ref]Result{}
 
 	available := func(ns string) bool { return loaded[""] || loaded[ns] }
@@ -293,17 +346,12 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 	matches := clusterSet(page, "status", "matchingClusters")
 	wave := activeRollout(page, matches)
 	if reverse && !out.Unavailable {
-		target := resourceid.NewRef(ClusterGroup, page.GetKind(), page.GetNamespace(), page.GetName())
-		for _, profile := range profiles {
-			matches := clusterSet(profile, "status", "matchingClusters")
-			if !matches.Has(target) {
-				continue
-			}
+		target := resourceid.NewRef(clusterGroups[page.GetKind()], page.GetKind(), page.GetNamespace(), page.GetName())
+		for _, profile := range idx.byCluster[target] {
 			row := Result{Target: resourceid.NewRef(ConfigGroup, profile.GetKind(), profile.GetNamespace(), profile.GetName()), State: "Pending"}
-			activeRollout(profile, matches).position(target, profile, page, nil, &row)
-			if row.Reason != "" {
-				pending[row.Target] = row
-			}
+			idx.waves[profile.GetUID()].position(target, page, nil, &row)
+			row.Reason = cmp.Or(row.Reason, "Sveltos hasn’t recorded a result yet.")
+			pending[row.Target] = row
 		}
 	}
 	for target := range matches {
@@ -318,16 +366,14 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		}
 		pending[target] = row
 	}
-	kinds := map[string]string{"Sveltos": "SveltosCluster", "Capi": "Cluster"}
 	for _, u := range summaries {
 		spec, _ := u.Object["spec"].(map[string]any)
-		ns, name := u.GetNamespace(), stringField(spec, "clusterName")
-		kind := kinds[stringField(spec, "clusterType")]
-		if ns != stringField(spec, "clusterNamespace") || !available(ns) || name == "" || kind == "" ||
-			reverse && (kind != page.GetKind() || ns != page.GetNamespace() || name != page.GetName()) {
+		target := summaryCluster(u)
+		ns, kind := u.GetNamespace(), target.Kind
+		if ns != target.Namespace || !available(ns) || target.Name == "" || kind == "" ||
+			reverse && (kind != page.GetKind() || ns != page.GetNamespace() || target.Name != page.GetName()) {
 			continue
 		}
-		target := resourceid.NewRef(clusterGroups[kind], kind, ns, name)
 		summary := resourceid.NewRef(ConfigGroup, "ClusterSummary", ns, u.GetName())
 		row := Result{ClusterSummary: &summary}
 		profile, cluster := page, clusters[target]
@@ -337,7 +383,7 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 				ownerNS = ""
 			}
 			if reverse {
-				profile, cluster = profiles[owner.UID], page
+				profile, cluster = idx.profiles[owner.UID], page
 				row.Target = resourceid.NewRef(ConfigGroup, owner.Kind, ownerNS, owner.Name)
 			} else if page.GetUID() == owner.UID && page.GetKind() == owner.Kind && page.GetName() == owner.Name && ownerNS == page.GetNamespace() {
 				row.Target = target
@@ -351,8 +397,7 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		if reverse {
 			matched, wave = true, nil
 			if profile != nil {
-				matches := clusterSet(profile, "status", "matchingClusters")
-				matched, wave = matches.Has(target), activeRollout(profile, matches)
+				matched, wave = idx.matches[profile.GetUID()].Has(target), idx.waves[profile.GetUID()]
 			}
 		}
 		row.OutsideMatch = !matched
@@ -387,7 +432,7 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 			}
 		}
 		if matched {
-			wave.position(target, profile, cluster, u, &row)
+			wave.position(target, cluster, u, &row)
 		}
 		row.Reason = strings.TrimSpace(SafeControllerMessage(reason))
 		if message := []rune(row.Reason); len(message) > 360 {
@@ -409,7 +454,7 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 	}
 	for target, row := range pending {
 		if !reverse {
-			wave.position(target, page, clusters[target], nil, &row)
+			wave.position(target, clusters[target], nil, &row)
 		}
 		out.Rows = append(out.Rows, row)
 	}
@@ -445,23 +490,62 @@ func profileOwner(summary *unstructured.Unstructured) metav1.OwnerReference {
 	return metav1.OwnerReference{}
 }
 
-// ProfileRollup is what a list row shows of a profile's results. Counts covers the clusters the profile matches now.
-type ProfileRollup struct {
-	State  string         `json:"state"`
-	Worst  string         `json:"worst"`
-	Counts map[string]int `json:"counts"`
+// DeliveryRollup is what a list row shows of its results. Counts covers current matches.
+// Partial marks a cluster whose profiles or results weren't all readable. A profile counts its unreadable clusters instead.
+type DeliveryRollup struct {
+	State   string         `json:"state"`
+	Worst   string         `json:"worst"`
+	Reason  string         `json:"reason,omitempty"`
+	Counts  map[string]int `json:"counts"`
+	Partial bool           `json:"partial,omitempty"`
+}
+
+func ClusterRollups(pages, summaries []*unstructured.Unstructured, loaded map[string]bool, profiles map[types.UID]*unstructured.Unstructured, read ReadCoverage) map[types.UID]DeliveryRollup {
+	idx := indexProfiles(profiles)
+	byCluster := map[resourceid.Ref][]*unstructured.Unstructured{}
+	for _, summary := range summaries {
+		target := summaryCluster(summary)
+		byCluster[target] = append(byCluster[target], summary)
+	}
+	out := make(map[types.UID]DeliveryRollup, len(pages))
+	for _, page := range pages {
+		target := resourceid.NewRef(clusterGroups[page.GetKind()], page.GetKind(), page.GetNamespace(), page.GetName())
+		results := resultsFor(page, byCluster[target], loaded, idx, nil)
+		entry := DeliveryRollup{}
+		if facts := DescribeObject(page); facts != nil {
+			entry.State = facts.State
+		}
+		entry.Counts, entry.Worst = results.Rollup()
+		for _, row := range results.Rows {
+			if row.OutsideMatch {
+				continue
+			}
+			switch row.State {
+			case "Failed", "In conflict", "Would conflict", "Dry run failed", "Blocked":
+				entry.Reason = row.Reason
+			}
+			break
+		}
+		if results.Unavailable {
+			entry.Worst, entry.Partial = "Unavailable", true
+		} else if !read.allProfiles(page.GetNamespace()) {
+			entry.Worst, entry.Partial = cmp.Or(entry.Worst, "No access"), true
+		}
+		out[page.GetUID()] = entry
+	}
+	return out
 }
 
 // ProfileRollups takes the same authorized reads as ResultsFor.
-func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[string]bool, clusters map[resourceid.Ref]*unstructured.Unstructured) map[types.UID]ProfileRollup {
+func ProfileRollups(pages, summaries []*unstructured.Unstructured, loaded map[string]bool, clusters map[resourceid.Ref]*unstructured.Unstructured) map[types.UID]DeliveryRollup {
 	byOwner := map[types.UID][]*unstructured.Unstructured{}
 	for _, summary := range summaries {
 		uid := profileOwner(summary).UID
 		byOwner[uid] = append(byOwner[uid], summary)
 	}
-	out := make(map[types.UID]ProfileRollup, len(pages))
+	out := make(map[types.UID]DeliveryRollup, len(pages))
 	for _, page := range pages {
-		entry := ProfileRollup{State: DescribeObject(page).State}
+		entry := DeliveryRollup{State: DescribeObject(page).State}
 		entry.Counts, entry.Worst = ResultsFor(page, byOwner[page.GetUID()], loaded, nil, clusters).Rollup()
 		out[page.GetUID()] = entry
 	}

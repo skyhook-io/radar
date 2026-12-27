@@ -21,6 +21,39 @@ function render(kind: string, data: any, sveltos?: SveltosResourceFacts, expande
 }
 
 describe('Sveltos resource details', () => {
+  it('adds profiles after the Cluster API details only when results are present', () => {
+    const data = { metadata, kind: 'Cluster', apiVersion: 'cluster.x-k8s.io/v1beta2', spec: { topology: { version: 'v1.32.4' } } }
+    const base = render('clusters', data)
+    expect(base).toContain('v1.32.4')
+    expect(base).not.toContain('Sveltos profiles on this cluster')
+    const html = render('clusters', data, { state: '', results: { rows: [{ target: { kind: 'ClusterProfile', name: 'baseline', namespace: '', group: config }, state: 'Paused' }] } })
+    expect(html.indexOf('Sveltos profiles on this cluster')).toBeGreaterThan(html.indexOf('v1.32.4'))
+    expect(html).toContain('baseline')
+
+    const target = { kind: 'ClusterProfile', name: 'unmatched', namespace: '', group: config }
+    const notMatching = [{ target, reason: 'Label region is missing.' }]
+    const former = render('clusters', data, { state: '', results: { rows: [{ target, state: 'Delivered', outsideMatch: true }] } })
+    expect(former).toContain('Sveltos profiles that no longer match this cluster')
+    const empty = render('clusters', data, { state: '', results: { rows: [], notMatching } })
+    expect(empty).toContain('Sveltos profiles not on this cluster (1)')
+    expect(empty).not.toContain('Label region is missing.')
+  })
+
+  it.each([
+    ['ClusterProfile', 'clusterprofiles', 'SveltosCluster', 'Clusters not matched (1)'],
+    ['SveltosCluster', 'sveltosclusters', 'ClusterProfile', 'Profiles not on this cluster (1)'],
+  ])('explains what matches and what doesn’t on a %s', (kind, resource, other, title) => {
+    const data = { metadata, kind, apiVersion: (kind === 'ClusterProfile' ? config : lib) + '/v1beta1' }
+    const target = { kind: other, name: 'east', namespace: 'fleet', group: other === 'ClusterProfile' ? config : lib }
+    const notMatching = [{ target, reason: 'Label region is missing, needs north.' }]
+    const row = { target: { ...target, name: 'west' }, state: 'Delivered', matchReason: 'Matched by name.' }
+    const html = render(resource, data, { state: 'Active', results: { rows: [row], notMatching, matchNotes: ['Limited scope.'] } })
+    for (const text of [title, 'Matched by name.', 'Limited scope.']) expect(html).toContain(text)
+    expect(html).not.toContain('Label region')
+    const open = render(resource, data, { state: 'Active', results: { rows: [], notMatching } })
+    for (const text of ['No matches recorded.', 'fleet/east', 'Label region']) expect(open).toContain(text)
+  })
+
   it('keeps rollout advice next to the failure and explains profile rules', () => {
     const data = { metadata, kind: 'Profile', apiVersion: config + '/v1beta1',
       spec: { maxUpdate: '50%', policyRefs: [{ kind: 'ConfigMap', name: 'rules' }], tier: 40, dependsOn: ['base'], stopMatchingBehavior: 'LeavePolicies' } }
@@ -75,7 +108,7 @@ describe('Sveltos resource details', () => {
     const preview = { ...down.results.rows[0], state: 'Dry run failed' }
     expect(render('sveltosclusters', cluster, { state: 'Down', results: { rows: [...down.results.rows, preview] } })).toContain('1 failed · 1 dry run failed')
     const none = render('sveltosclusters', cluster, { state: 'Down', results: { rows: [] } })
-    expect(none).toContain('No recorded results')
+    expect(none).toContain('No matches recorded.')
     expect(none).not.toContain('last report')
   })
 
@@ -110,7 +143,7 @@ describe('Sveltos resource details', () => {
     const html = render('clusterprofiles', data, facts)
     expect(html).toContain('1 in progress · 2 inaccessible · 1 paused · 1 unavailable · 1 pending')
     expect(html).not.toContain('delivered')
-    expect(render('clusterprofiles', data, { state: 'Paused', results: { rows: [] } })).toContain('Not evaluated')
+    expect(render('clusterprofiles', data, { state: 'Paused', results: { rows: [] } })).toContain('No matches recorded.')
   })
 
   const vectors = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../../../pkg/sveltos/testdata/features.json', import.meta.url)), 'utf8'))

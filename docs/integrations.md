@@ -1125,6 +1125,7 @@ in Resources. Profiles and summaries can include inline Helm values.
   Resuming can overwrite changes on the cluster.
 - **SveltosCluster** shows readiness, connection failures, Kubernetes version,
   push or pull mode, pause state and the kubeconfig Secret reference.
+- **Cluster API Cluster** shows the same profile results and installation records below its Cluster API details when Sveltos is installed. The status badge describes the Cluster API object.
 - **Set and ClusterSet** show the selector and the members Sveltos selected.
 
 With normal signed-in impersonation, your Kubernetes identity needs `get` and
@@ -1135,14 +1136,20 @@ impersonation, the ceiling also needs `edit` in the Profile namespace or
 `auth.impersonation.clusterScoped`. In shared mode without sign-in, the chart's ServiceAccount
 needs patch access through `rbac.additionalRules`.
 
-A profile's **Matching clusters** and a SveltosCluster's **Profiles on this
+A profile's **Matching clusters** and a managed cluster's **Profiles on this
 cluster** show each delivery result, problems first. They are joined from the
 ClusterSummaries the viewer can read. Results for former matches are listed
 separately. **Delivered earlier** marks a past success Radar can't confirm for
 the current profile: the profile is paused, suspended or unreadable, the
 SveltosCluster is paused, down or not ready, or the cluster may still be waiting
-for a profile edit. Radar doesn't check the readiness of Cluster API clusters.
+for a profile edit. Radar doesn't judge delivery by the readiness of Cluster API clusters.
 **Dry run failed** means the preview failed; nothing was deployed.
+
+**Clusters not matched** and **Profiles not on this cluster** explain what is in the
+way, closest first: labels, readiness, a set's limit or a bad selector. Matches
+come from Sveltos, so a paused profile can keep an old one; Radar says when the
+rules disagree with it. “No matches recorded” can also mean Sveltos hasn't
+evaluated the profile yet.
 
 With an update limit, a cluster holds its rollout slot until delivery succeeds
 or the cluster is paused. A failing cluster can therefore stop the others.
@@ -1157,7 +1164,7 @@ References and release holders reflect what Sveltos recorded. Opening a link
 reads the target with the viewer's own permissions. Sets use their own spec
 and status directly.
 
-On ClusterSummary and SveltosCluster, **Installed by Sveltos** and the profile rows show
+On ClusterSummary, SveltosCluster and Cluster API Cluster, **Installed by Sveltos** and the profile rows show
 the Helm releases and objects Sveltos recorded. Radar and signed-in viewers need `get` on
 `clusterconfigurations.config.projectsveltos.io` in the cluster’s namespace. A summary for a
 SveltosCluster checks the registration for pull mode only when the profile has no items.
@@ -1204,10 +1211,9 @@ Drift detection can undo a manual change. Continuous can overwrite it on the nex
 the resource. OneTime leaves the change alone. The annotations don't say which mode applies.
 See [ownership](ownership.md#what-manages-an-object) for the metadata and local checks.
 
-Radar watches profiles, summaries and cluster registrations at startup.
+Radar watches profiles, summaries, Sets, ClusterSets and cluster registrations at startup.
 Opening the ClusterReport list starts its watch. AI summaries use the same status
 as the resource pages for profiles, summaries and cluster registrations.
-Sets and ClusterSets are available through discovery.
 
 | Resource | Timeline updates |
 |---|---|

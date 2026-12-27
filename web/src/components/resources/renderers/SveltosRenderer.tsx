@@ -5,7 +5,7 @@ import { goneRecheckInterval, isForbiddenError, isNotFoundError, resourceQueryOp
 import { installations, type RecordStatus } from '@skyhook-io/k8s-ui/components/resources/renderers/SveltosInstalled'
 
 export function SveltosRenderer(props: SveltosProps) {
-  if (props.data.kind === 'ClusterSummary' || props.data.kind === 'SveltosCluster') return <WithInventory {...props} />
+  if (props.data.kind === 'ClusterSummary' || props.data.kind === 'SveltosCluster' || props.data.kind === 'Cluster') return <WithInventory {...props} />
   return <Base {...props} />
 }
 
@@ -14,13 +14,13 @@ function WithInventory(props: SveltosProps) {
   const summary = data.kind === 'ClusterSummary'
   const namespace = summary ? data.spec?.clusterNamespace : data.metadata.namespace
   const name = summary ? data.spec?.clusterName : data.metadata.name
-  const type = summary ? data.spec?.clusterType : 'Sveltos'
+  const type = summary ? data.spec?.clusterType : data.kind === 'Cluster' ? 'Capi' : 'Sveltos'
   const owner = summary && summaryOwner(data)
   const enabled = active && !!namespace && !!name && (summary
     ? !!owner && (type === 'Capi' || type === 'Sveltos')
     : !!props.facts?.results && !props.facts.results.unavailable)
   const { support, blockedReason } = useRadarFeature('sveltosInventory')
-  const pull = !summary && data.spec?.pullMode
+  const pull = data.kind === 'SveltosCluster' && data.spec?.pullMode
   const readable = enabled && !pull && support === 'supported' && !blockedReason
   const record = useQuery({
     ...resourceQueryOptions<{ status?: RecordStatus }>('clusterconfigurations', namespace, name && type && configurationName(type, name), SVELTOS_CONFIG_GROUP),

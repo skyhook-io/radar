@@ -9,6 +9,7 @@ const ROW_KINDS: Record<string, string> = {
   Profile: SVELTOS_CONFIG_GROUP,
   ClusterSummary: SVELTOS_CONFIG_GROUP,
   SveltosCluster: 'lib.projectsveltos.io',
+  Cluster: 'cluster.x-k8s.io',
   Application: 'argoproj.io',
   ApplicationSet: 'argoproj.io',
   Kustomization: 'kustomize.toolkit.fluxcd.io',

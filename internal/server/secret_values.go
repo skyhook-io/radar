@@ -9,6 +9,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/sveltos"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -44,8 +45,13 @@ func (s *Server) secretValuesWithheldFor(r *http.Request, namespace string) *sec
 
 func (s *Server) resourceReadResponseFor(r *http.Request, read topology.ResourceWithRelationships) resourceReadResponse {
 	out := newResourceReadResponse(read)
-	if u, ok := read.Resource.(*unstructured.Unstructured); ok && out.Sveltos != nil && u.GetKind() != "ClusterSummary" {
-		out.Sveltos.Results = s.sveltosResults(r, u)
+	if u, ok := read.Resource.(*unstructured.Unstructured); ok && u.GetKind() != "ClusterSummary" {
+		if out.Sveltos == nil && SveltosClusterPage(k8s.BoundOrCurrent(r.Context()), u) {
+			out.Sveltos = &sveltos.ResourceFacts{}
+		}
+		if out.Sveltos != nil {
+			out.Sveltos.Results = s.sveltosResults(r, u)
+		}
 	}
 	if secret, ok := read.Resource.(*corev1.Secret); ok {
 		out.SecretValuesWithheld = s.secretValuesWithheldFor(r, secret.Namespace)

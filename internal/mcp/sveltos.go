@@ -11,10 +11,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func readSveltos(ctx context.Context, cache *k8s.ResourceCache, pages []*unstructured.Unstructured) server.SveltosRead {
+func readSveltos(ctx context.Context, cache *k8s.ResourceCache, pages []*unstructured.Unstructured, detail bool) server.SveltosRead {
 	scope, code := resourceNamespaceSelection(ctx, cache, nil)
-	return server.ReadSveltos(k8s.BoundOrCurrent(ctx), cache, pages, scope, code, func() bool {
-		return canReadInNamespace(ctx, sveltos.ConfigGroup, "clusterprofiles", "", "get")
+	return server.ReadSveltos(k8s.BoundOrCurrent(ctx), cache, pages, scope, code, detail, func(resource, group string) bool {
+		return canReadInNamespace(ctx, group, resource, "", "get")
 	})
 }
 
@@ -23,11 +23,21 @@ func attachClusterResults(ctx context.Context, cache *k8s.ResourceCache, pages [
 		return
 	}
 	gvk := pages[0].GroupVersionKind()
-	if gvk.Group != sveltos.ConfigGroup || (gvk.Kind != "ClusterProfile" && gvk.Kind != "Profile") {
+	reverse := server.SveltosClusterPage(k8s.BoundOrCurrent(ctx), pages[0])
+	if !reverse && (gvk.Group != sveltos.ConfigGroup || (gvk.Kind != "ClusterProfile" && gvk.Kind != "Profile")) {
 		return
 	}
-	rollups := readSveltos(ctx, cache, pages).Rollups(pages)
+	rollups := readSveltos(ctx, cache, pages, false).Rollups(pages)
 	for i, page := range pages {
+		if reverse {
+			entry := rollups[page.GetUID()]
+			rows[i] = struct {
+				*aicontext.ResourceSummary
+				ProfileResults        map[string]int `json:"profileResults"`
+				ProfileResultsPartial bool           `json:"profileResultsPartial,omitempty"`
+			}{rows[i].(*aicontext.ResourceSummary), entry.Counts, entry.Partial}
+			continue
+		}
 		rows[i] = struct {
 			*aicontext.ResourceSummary
 			ClusterResults map[string]int `json:"clusterResults"`
@@ -36,31 +46,42 @@ func attachClusterResults(ctx context.Context, cache *k8s.ResourceCache, pages [
 }
 
 type sveltosDelivery struct {
-	State  string         `json:"state"`
+	State  string         `json:"state,omitempty"`
 	Counts map[string]int `json:"counts,omitzero"`
 	*sveltos.Results
-	RowsOmitted int `json:"rowsOmitted,omitempty"`
+	NotMatchingOmitted int `json:"notMatchingOmitted,omitempty"`
+	RowsOmitted        int `json:"rowsOmitted,omitempty"`
 }
 
 func sveltosContext(ctx context.Context, cache *k8s.ResourceCache, page *unstructured.Unstructured, rc *resourcecontext.ResourceContext) any {
 	switch page.GetKind() {
-	case "Profile", "ClusterProfile", "SveltosCluster":
+	case "Profile", "ClusterProfile", "SveltosCluster", "Cluster":
 	default:
 		return rc
 	}
 	facts := sveltos.DescribeObject(page)
+	if facts == nil && server.SveltosClusterPage(k8s.BoundOrCurrent(ctx), page) {
+		facts = &sveltos.ResourceFacts{}
+	}
 	if facts == nil {
 		return rc
 	}
-	results := readSveltos(ctx, cache, []*unstructured.Unstructured{page}).Results(page)
+	results := readSveltos(ctx, cache, []*unstructured.Unstructured{page}, true).Results(page)
 	var counts map[string]int
 	if !results.Unavailable {
 		counts, _ = results.Rollup()
 	}
-	omitted := max(0, len(results.Rows)-25)
-	results.Rows = results.Rows[:len(results.Rows)-omitted]
+	delivery := sveltosDelivery{Results: results, State: facts.State, Counts: counts}
+	delivery.limit()
 	return struct {
 		*resourcecontext.ResourceContext
 		Sveltos sveltosDelivery `json:"sveltos"`
-	}{rc, sveltosDelivery{Results: results, State: facts.State, Counts: counts, RowsOmitted: omitted}}
+	}{rc, delivery}
+}
+
+func (d *sveltosDelivery) limit() {
+	d.NotMatchingOmitted = max(0, len(d.NotMatching)-10)
+	d.NotMatching = d.NotMatching[:len(d.NotMatching)-d.NotMatchingOmitted]
+	d.RowsOmitted = max(0, len(d.Rows)-25)
+	d.Rows = d.Rows[:len(d.Rows)-d.RowsOmitted]
 }

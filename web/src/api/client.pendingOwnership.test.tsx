@@ -256,6 +256,14 @@ it.each([
   expect(vi.mocked(fetch).mock.calls[0][0]).toContain('/resources/clusterconfigurations/fleet/capi--east?group=config.projectsveltos.io')
 })
 
+it('reads the Cluster API inventory by cluster type', async () => {
+  const data = { kind: 'Cluster', metadata: { name: 'test', namespace: 'blue' } }
+  await act(async () => root.render(<QueryClientProvider client={client}>
+    <SveltosRenderer data={data} facts={{ state: '', results: { rows: [] } }} />
+  </QueryClientProvider>))
+  expect(vi.mocked(fetch).mock.calls[0][0]).toContain('/resources/clusterconfigurations/blue/capi--test?group=config.projectsveltos.io')
+})
+
 it('skips inventory on a pull cluster', async () => {
   const data = { kind: 'SveltosCluster', metadata: { name: 'east', namespace: 'fleet' }, spec: { pullMode: true } }
   await act(async () => root.render(<QueryClientProvider client={client}>

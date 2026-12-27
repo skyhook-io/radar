@@ -4,6 +4,10 @@ export const SVELTOS_CLUSTER_GROUP = 'lib.projectsveltos.io'
 export const SVELTOS_CONFIG_GROUP = 'config.projectsveltos.io'
 export const SVELTOS_PAUSE_ANNOTATION = 'profile.projectsveltos.io/paused'
 
+export function managedClusterPaused(data: any): boolean {
+  return data.spec?.paused === true || (data.kind === 'Cluster' && 'cluster.x-k8s.io/paused' in (data.metadata.annotations ?? {}))
+}
+
 export function syncModeLabel(mode?: string): string {
   switch (mode) {
     case 'ContinuousWithDriftDetection': return 'Continuous, with drift detection'
