@@ -131,6 +131,42 @@ describe('Sveltos resource details', () => {
     })
   }
 
+  it('shows the detection time without names and warns about resuming a paused summary', () => {
+    const data = {
+      kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata: { ...metadata, annotations: { 'cluster.x-k8s.io/paused': '' } },
+      status: { featureSummaries: [{ featureID: 'Resources', status: 'Provisioning', driftHistory: { lastDetectedTime: '2026-01-01T10:00:00Z' } }] },
+    }
+    const html = render('clustersummaries', data, { state: 'Paused', paused: true, features: { Resources: 'Provisioning' } })
+    expect(html).toContain('record which object changed')
+    expect(html).toContain('Redeploy pending. Resuming can overwrite')
+  })
+
+  const driftCases = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../../../pkg/sveltos/testdata/drift.json', import.meta.url)), 'utf8'))
+  for (const { feature, queued, redeployed, dryRun } of driftCases) {
+    it(`shows drift for ${JSON.stringify(feature)}${dryRun ? ' in a dry run' : ''}`, () => {
+      const resources = ['web', 'api', 'worker', 'jobs'].map((name, i) => ({
+        kind: 'Deployment', namespace: 'shop', name, detectedTime: `2026-01-01T10:00:0${4-i}Z`,
+        helmReleaseName: 'store', helmReleaseNamespace: 'releases',
+      }))
+      const driftHistory = { lastDetectedTime: resources[0].detectedTime, resources, truncated: true }
+      const data = {
+        kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,
+        spec: { clusterProfileSpec: { syncMode: dryRun ? 'DryRun' : 'ContinuousWithDriftDetection' } },
+        status: { featureSummaries: [{ featureID: 'Helm', ...feature, driftHistory }], suspensionReason: 'Owning Profile/ClusterProfile is paused' },
+      }
+      for (const paused of [true, false]) {
+        const html = render('clustersummaries', data, { state: 'Paused', paused, features: { Helm: feature.status } }, true)
+        expect(html).toContain('Deployment shop/web')
+        expect(html).toContain('Helm release releases/store')
+        expect(html).toContain('1 more object')
+        expect(html).toContain('Sveltos omitted')
+        expect(html.includes('Sveltos has redeployed')).toBe(!!redeployed)
+        expect(html.includes('Resuming can overwrite')).toBe(!!queued && paused)
+        expect(html.includes('Redeploy pending')).toBe(!!queued)
+      }
+    })
+  }
+
   it('shows a pause alongside the recorded failure in both layouts', () => {
     const data = {
       kind: 'ClusterSummary', apiVersion: config + '/v1beta1', metadata,

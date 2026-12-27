@@ -1118,6 +1118,11 @@ in Resources. Profiles and summaries can include inline Helm values.
   previews changes. Real errors during a preview still appear as failures.
   A pause appears alongside recorded failures. The list and details mark each
   configured feature missing from status as **Not reported**.
+  With `ContinuousWithDriftDetection`, each feature shows the last time Sveltos
+  saw each object change on the cluster. Sveltos keeps this history after
+  redeployment. Excluded fields can keep their changed values. Paused and
+  in-progress results name the last changed object while a redeploy is pending.
+  Resuming can overwrite changes on the cluster.
 - **SveltosCluster** shows readiness, connection failures, Kubernetes version,
   push or pull mode, pause state and the kubeconfig Secret reference.
 - **Set and ClusterSet** show the selector and the members Sveltos selected.
@@ -1207,7 +1212,7 @@ Sets and ClusterSets are available through discovery.
 | Resource | Timeline updates |
 |---|---|
 | ClusterProfile, Profile | Match counts with a preview of added and removed targets, pause and resume, spec edits (inline values hidden) |
-| ClusterSummary | Delivery and feature state changes, including when Sveltos marks a failure non-retriable. A copied profile edit, a retry or a new error message alone adds no row. |
+| ClusterSummary | Changes detected on the cluster (latest objects per feature), delivery and feature state changes, including when Sveltos marks a failure non-retriable. A copied profile edit, a retry or a new error message alone adds no row. |
 | ClusterReport (on demand) | Dry run plan changed, without values. Timestamp updates alone add no row. |
 | SveltosCluster | Connection state, Kubernetes version and spec field changes |
 

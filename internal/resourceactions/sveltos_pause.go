@@ -50,6 +50,9 @@ func prepareSveltosPause(def ActionDefinition, live *unstructured.Unstructured, 
 	case paused:
 		summary = "Changes made while paused can reach every matching cluster right away. Clusters that no longer match can lose what the profile deployed."
 	}
+	if !pause && paused && !deleting && spec["syncMode"] == "ContinuousWithDriftDetection" {
+		summary += " Changes made directly on the clusters can be overwritten."
+	}
 	raw, _, _ := unstructured.NestedFieldNoCopy(live.Object, "status", "matchingClusters")
 	if matches, ok := raw.([]any); ok {
 		if len(matches) == 1 {

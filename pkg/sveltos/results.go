@@ -3,6 +3,7 @@ package sveltos
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -232,6 +233,55 @@ func clusterHold(kind string, cluster *unstructured.Unstructured) string {
 	return "Radar couldn’t confirm cluster readiness."
 }
 
+type DriftReport struct {
+	Detected  string
+	Objects   []string
+	Queued    bool
+	Truncated bool
+}
+
+func (r DriftReport) Preview(limit int) string {
+	if len(r.Objects) == 0 {
+		return "object not recorded"
+	}
+	label := strings.Join(r.Objects[:min(limit, len(r.Objects))], ", ")
+	if r.Truncated {
+		return label + " (partial list)"
+	}
+	if n := len(r.Objects) - limit; n > 0 {
+		return fmt.Sprintf("%s and %d more", label, n)
+	}
+	return label
+}
+
+func LatestDrifts(summary *unstructured.Unstructured) map[string]DriftReport {
+	features, _, _ := unstructured.NestedFieldNoCopy(summary.Object, "status", "featureSummaries")
+	items, _ := features.([]any)
+	mode, _, _ := unstructured.NestedString(summary.Object, "spec", "clusterProfileSpec", "syncMode")
+	reports := map[string]DriftReport{}
+	for _, item := range items {
+		f, _ := item.(map[string]any)
+		history, _ := f["driftHistory"].(map[string]any)
+		when := stringField(history, "lastDetectedTime")
+		if when == "" {
+			continue
+		}
+		// Sveltos clears the hash to make a feature deploy again, after drift or when another profile takes over its objects.
+		truncated, _ := history["truncated"].(bool)
+		report := DriftReport{Detected: when, Truncated: truncated, Queued: mode != "DryRun" && f["status"] == "Provisioning" && f["hash"] == nil}
+		resources, _ := history["resources"].([]any)
+		for _, raw := range resources {
+			r, _ := raw.(map[string]any)
+			if r["detectedTime"] == when {
+				ref := resourceid.NewRef(stringField(r, "group"), stringField(r, "kind"), stringField(r, "namespace"), stringField(r, "name"))
+				report.Objects = append(report.Objects, ref.String())
+			}
+		}
+		reports[stringField(f, "featureID")] = report
+	}
+	return reports
+}
+
 // ResultsFor joins reads authorized by the caller. A missing key denies access, false means unsynced, and "" covers all namespaces.
 func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstructured, loaded map[string]bool, profiles map[types.UID]*unstructured.Unstructured, clusters map[resourceid.Ref]*unstructured.Unstructured) *Results {
 	out := &Results{Rows: []Result{}}
@@ -342,6 +392,18 @@ func ResultsFor(page *unstructured.Unstructured, summaries []*unstructured.Unstr
 		row.Reason = strings.TrimSpace(SafeControllerMessage(reason))
 		if message := []rune(row.Reason); len(message) > 360 {
 			row.Reason = string(message[:360]) + "…"
+		}
+		if row.State == "Paused" || row.State == "In progress" {
+			reports := LatestDrifts(u)
+			var changes []string
+			for _, id := range slices.Sorted(maps.Keys(reports)) {
+				if report := reports[id]; report.Queued {
+					changes = append(changes, report.Preview(1))
+				}
+			}
+			if len(changes) > 0 {
+				row.Reason = strings.TrimSpace("Last changed on the cluster: " + strings.Join(changes, "; ") + ". Redeploy pending. " + row.Reason)
+			}
 		}
 		out.Rows = append(out.Rows, row)
 	}
