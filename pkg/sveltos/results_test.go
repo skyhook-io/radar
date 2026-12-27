@@ -241,8 +241,8 @@ func TestLimitedRollout(t *testing.T) {
 	}
 	clusters[west].Object["spec"] = map[string]any{"pullMode": true}
 	clusters[west].Object["status"] = map[string]any{"ready": true, "connectionStatus": "Down"}
-	if got := read(summary); got.Rollout.Waiting != 1 || !strings.Contains(got.Rollout.Message, "ns/east") {
-		t.Fatal(got.Rollout)
+	if got := read(summary); got.Rollout.Waiting != 1 || !strings.Contains(got.Rollout.Message, "ns/east") || got.Rows[1].Reason != "The cluster is down. Waiting for its turn." {
+		t.Fatal(got.Rollout, got.Rows)
 	}
 	delete(clusters[west].Object, "spec")
 	clusters[west].Object["status"] = map[string]any{"ready": true}

@@ -153,7 +153,7 @@ func (w *rolloutPass) position(target resourceid.Ref, profile, cluster, summary 
 			row.State = "Delivered earlier"
 		}
 	} else {
-		row.Reason = "Waiting for its turn."
+		row.Reason = strings.TrimSpace(clusterHold(target.Kind, cluster) + " Waiting for its turn.")
 	}
 	w.Waiting++
 }

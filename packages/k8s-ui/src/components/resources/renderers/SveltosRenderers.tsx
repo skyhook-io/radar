@@ -100,7 +100,7 @@ export function SveltosRenderer({ data, facts, onNavigate, inventory }: SveltosP
             : (facts.results?.rollout || facts.state === 'Paused' || facts.state === 'Pause requested') && ' Clusters that haven’t received the latest version follow the rule they got.'}
         </>} />}
         {Number.parseInt(spec.maxUpdate, 10) > 0 && <Property label="Update limit" value={<>
-          {typeof spec.maxUpdate === 'string' ? `${Number.parseInt(spec.maxUpdate, 10)}%` : spec.maxUpdate} at a time for {spec.syncMode === 'OneTime' ? 'initial delivery' : 'profile edits'}.
+          {typeof spec.maxUpdate === 'string' ? `${Number.parseInt(spec.maxUpdate, 10)}%` : spec.maxUpdate} at a time.
           {sharedSource && spec.syncMode !== 'OneTime' && spec.syncMode !== 'DryRun' && ' ConfigMap, Secret or Flux source edits can reach all clusters at once.'}
         </>} />}
         {spec.dependsOn?.length > 0 && <Property label="Depends on" value={
