@@ -296,7 +296,7 @@ type PlanItem struct {
 	Ref   Ref    `json:"ref"`
 	Phase string `json:"phase,omitempty"`
 	// Wave is the explicit sync wave when WaveSet is true (MarshalJSON emits
-	// "wave":0 whenever WaveSet is true so older UIs never render "Wave undefined").
+	// "wave":0 whenever WaveSet is true so consumers never see waveSet without wave).
 	Wave int `json:"wave,omitempty"`
 	// WaveSet reports whether an explicit parseable sync wave was recorded;
 	// false/omitted means default wave.
@@ -314,8 +314,8 @@ type PlanItem struct {
 }
 
 // MarshalJSON preserves explicit wave 0 on the wire whenever WaveSet is true,
-// overriding Go's omitempty on Wave so older UIs and non-UI consumers never see
-// {"waveSet":true} without a numeric "wave" key.
+// overriding Go's omitempty on Wave so consumers never see {"waveSet":true}
+// without a numeric "wave" key.
 func (p PlanItem) MarshalJSON() ([]byte, error) {
 	type alias PlanItem
 	type wire struct {
@@ -729,7 +729,7 @@ func buildIssuesWithWaveGating(
 			if gating != nil {
 				if resourceTree != nil {
 					if len(collectBlockedPlanItems(plan)) > 0 {
-						out = append(out, gating.buildIssue(plan, syncHazard, ""))
+						out = append(out, gating.buildIssue(plan, syncHazard))
 					}
 				} else {
 					out = append(out, formatWaveBlockedIssue(gating.blockers, gating.meta, nil, syncHazard))
@@ -1528,6 +1528,10 @@ func buildPlanWithGating(root *unstructured.Unstructured, resourceTree *gitopstr
 		n := min(len(gating.blockers), maxPlanBlockedBy)
 		cappedBlockers = append([]Ref(nil), gating.blockers[:n]...)
 	}
+	var declaredWaves map[string]argoDeclaredWave
+	if tool == "argocd" {
+		declaredWaves = argoDeclaredWaves(root)
+	}
 	items := make([]PlanItem, 0, len(resourceTree.Nodes))
 	for _, n := range resourceTree.Nodes {
 		if n.Role == gitopstree.RoleGroup {
@@ -1541,8 +1545,9 @@ func buildPlanWithGating(root *unstructured.Unstructured, resourceTree *gitopstr
 		if n.Role == gitopstree.RoleRoot {
 			continue
 		}
+		ref := refFromTree(n.Ref)
 		item := PlanItem{
-			Ref:          refFromTree(n.Ref),
+			Ref:          ref,
 			Order:        len(items) + 1,
 			Hook:         stringData(n.Data, "hook"),
 			Relationship: stripUnknown(stringData(n.Data, "relationship")),
@@ -1552,13 +1557,23 @@ func buildPlanWithGating(root *unstructured.Unstructured, resourceTree *gitopstr
 			// that reads as broken in the UI chip.
 			Status: joinNonEmpty(stripUnknown(n.Sync), stripUnknown(n.Health), stripUnknown(n.TopologyStatus)),
 		}
-		if wave, ok := parseWave(stringData(n.Data, "syncWave")); ok {
+		normRef := normalizeWaveRef(ref)
+		normKey := healthRefKey(normRef.Group, normRef.Kind, normRef.Namespace, normRef.Name)
+		if dw, found := declaredWaves[normKey]; tool == "argocd" && n.Role == gitopstree.RoleDeclared && found {
+			if dw.explicit {
+				item.Wave = dw.wave
+				item.WaveSet = true
+			} else if liveWave, ok := parseWave(stringData(n.Data, "syncWave")); ok && liveWave == 0 {
+				item.Wave = 0
+				item.WaveSet = true
+			}
+		} else if wave, ok := parseWave(stringData(n.Data, "syncWave")); ok {
 			item.Wave = wave
 			item.WaveSet = true
 		}
 		item.Phase = firstNonEmpty(stringData(n.Data, "syncPhase"), phaseFromHook(item.Hook))
 		if gating != nil && n.Role == gitopstree.RoleDeclared {
-			if gating.waitingKeys[healthRefKey(n.Ref.Group, n.Ref.Kind, n.Ref.Namespace, n.Ref.Name)] {
+			if gating.waitingKeys[normKey] {
 				item.BlockedBy = cappedBlockers
 			}
 		}

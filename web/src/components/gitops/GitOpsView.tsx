@@ -34,7 +34,7 @@ import {
   argoResumeSettings,
   isArgoOperationInProgress,
   isArgoSuspendedByRadar,
-  gitOpsInsightChangeKey,
+  resolveGitOpsIssueSelection,
   kindToPluralWithGroup,
   normalizeArgoApplication,
   normalizeArgoApplicationSet,
@@ -846,23 +846,20 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
           : undefined
       }
       onSelectIssue={(issue) => {
-        const ref = issue.refs?.[0]
-        if (!ref) return
-        const targetKey = gitOpsInsightChangeKey(ref)
-        const inResourcesTable = (insightsQ.data?.changes ?? []).some((c) => gitOpsInsightChangeKey(c.ref) === targetKey)
-        if (!inResourcesTable) {
-          // Operation-only resources (e.g. a failed PreSync Job hook) do not
-          // appear in status.resources[] / Resources tab — open the resource
-          // drawer directly instead of stranding the user on an unfocused list.
-          openResourceFromTree(ref)
+        const target = resolveGitOpsIssueSelection(issue, insightsQ.data?.changes ?? [])
+        if (!target) return
+        if (target.kind === 'open-resource') {
+          openResourceFromTree(target.ref)
           return
         }
         setAppView('changes')
-        setChangesFocusKey(targetKey)
-        // Window the highlight: 4s is long enough to find the row visually
-        // but short enough that it doesn't linger if the user navigates
-        // away and back.
-        window.setTimeout(() => setChangesFocusKey(null), 4000)
+        if (target.kind === 'focus-change') {
+          setChangesFocusKey(target.focusKey)
+          // Window the highlight: 4s is long enough to find the row visually
+          // but short enough that it doesn't linger if the user navigates
+          // away and back.
+          window.setTimeout(() => setChangesFocusKey(null), 4000)
+        }
       }}
       remediationPending={argoSyncBusy}
       onRemediate={(remediation) => {

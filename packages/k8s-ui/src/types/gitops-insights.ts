@@ -239,8 +239,9 @@ export type GitOpsEventType = 'Normal' | 'Warning'
 export interface GitOpsPlanItem {
   ref: GitOpsInsightRef
   phase?: string
-  // Explicit sync wave when `waveSet` is true. Older Radars omit `wave` when
-  // it is 0, so consumers must default `waveSet ? (wave ?? 0) : undefined`.
+  // Explicit sync wave when `waveSet` is true. Because zero values may be
+  // omitted on the wire when `waveSet` is true, consumers default
+  // `waveSet ? (wave ?? 0) : undefined`.
   wave?: number
   // True when a parseable sync wave was recorded; false/omitted means default wave.
   waveSet?: boolean

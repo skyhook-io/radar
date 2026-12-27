@@ -71,7 +71,7 @@ func formatSyncWave(v any) string {
 	case int:
 		return strconv.Itoa(val)
 	case float64:
-		if math.Trunc(val) == val {
+		if !math.IsNaN(val) && !math.IsInf(val, 0) && val >= math.MinInt32 && val <= math.MaxInt32 && math.Trunc(val) == val {
 			return strconv.FormatInt(int64(val), 10)
 		}
 		return ""

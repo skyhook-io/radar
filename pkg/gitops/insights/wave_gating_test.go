@@ -2,6 +2,7 @@ package insights
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -340,6 +341,192 @@ func TestWaveGatingNegativeCases(t *testing.T) {
 			t.Fatalf("expected nil when only later-wave resource has empty sync status (hook: Skip), got %+v", g)
 		}
 	})
+
+	t.Run("manually terminated operation does not attribute causal wave blocker", func(t *testing.T) {
+		preSyncRes := []any{
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+		}
+		terminatedHook := []any{
+			map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "db-migrate", "hookType": "PreSync", "hookPhase": "Failed", "syncPhase": "PreSync", "message": "Terminated"},
+		}
+		app := wavedFailedApp(map[string]any{}, "rev-a", preSyncRes, terminatedHook)
+		_ = unstructured.SetNestedField(app.Object, "Operation terminated", "status", "operationState", "message")
+		if g := detectArgoWaveGating(app); g != nil {
+			t.Fatalf("expected nil for manually terminated operation, got %+v", g)
+		}
+		// Even with a generic operation message, an interrupted hook with message "Terminated" is not a causal blocker.
+		app2 := wavedFailedApp(map[string]any{}, "rev-a", preSyncRes, terminatedHook)
+		if g := detectArgoWaveGating(app2); g != nil {
+			t.Fatalf("expected nil when only failed task was terminated, got %+v", g)
+		}
+	})
+
+	t.Run("non-finite float64 syncWave is rejected", func(t *testing.T) {
+		if _, ok := parseArgoSyncWave(math.Inf(1)); ok {
+			t.Fatal("expected +Inf syncWave to be rejected")
+		}
+		if _, ok := parseArgoSyncWave(math.NaN()); ok {
+			t.Fatal("expected NaN syncWave to be rejected")
+		}
+	})
+}
+
+func TestWaveGatingClusterScopedDestinationNamespaceNormalization(t *testing.T) {
+	// Built-in cluster-scoped ClusterRole and custom cluster-scoped ClusterIssuer
+	// have empty namespace in status.resources[], while Argo's syncResult assigns
+	// the Application's destination namespace.
+	t.Run("failed ClusterRole in wave -1 carrying destination namespace gates wave 0", func(t *testing.T) {
+		resources := []any{
+			map[string]any{"group": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "app-role", "status": "OutOfSync", "syncWave": int64(-1)},
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+		}
+		syncResults := []any{
+			map[string]any{"group": "rbac.authorization.k8s.io", "kind": "ClusterRole", "namespace": "shop", "name": "app-role", "status": "SyncFailed", "syncPhase": "Sync"},
+		}
+		g := detectArgoWaveGating(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults))
+		if g == nil || len(g.blockers) != 1 || g.blockers[0].Name != "app-role" || g.blockers[0].Namespace != "" || g.meta.wave != -1 {
+			t.Fatalf("expected normalized cluster-scoped blocker app-role in wave -1, got %+v", g)
+		}
+		if !g.waitingKeys[healthRefKey("apps", "Deployment", "shop", "api")] {
+			t.Fatalf("expected Deployment/api waiting, got %+v", g.waitingKeys)
+		}
+	})
+
+	t.Run("failed cluster-scoped CRD in wave -1 carrying destination namespace gates wave 0", func(t *testing.T) {
+		resources := []any{
+			map[string]any{"group": "cert-manager.io", "kind": "ClusterIssuer", "name": "prod-ca", "status": "OutOfSync", "syncWave": int64(-1)},
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+		}
+		syncResults := []any{
+			map[string]any{"group": "cert-manager.io", "kind": "ClusterIssuer", "namespace": "shop", "name": "prod-ca", "status": "SyncFailed", "syncPhase": "Sync"},
+		}
+		g := detectArgoWaveGating(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults))
+		if g == nil || len(g.blockers) != 1 || g.blockers[0].Name != "prod-ca" || g.blockers[0].Namespace != "" || g.meta.wave != -1 {
+			t.Fatalf("expected normalized custom cluster-scoped blocker prod-ca in wave -1, got %+v", g)
+		}
+	})
+
+	t.Run("executed cluster-scoped resource in later wave carrying destination namespace stops false gating", func(t *testing.T) {
+		resources := []any{
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "OutOfSync", "syncWave": int64(0)},
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync", "syncWave": int64(1)},
+			map[string]any{"group": "cert-manager.io", "kind": "ClusterIssuer", "name": "prod-ca", "status": "Synced", "syncWave": int64(2)},
+		}
+		syncResults := []any{
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "SyncFailed", "syncPhase": "Sync"},
+			map[string]any{"group": "cert-manager.io", "kind": "ClusterIssuer", "namespace": "shop", "name": "prod-ca", "status": "Synced", "syncPhase": "Sync"},
+		}
+		if g := detectArgoWaveGating(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults)); g != nil {
+			t.Fatalf("executed wave-2 cluster-scoped resource must prove wave 0 did not halt progression, got %+v", g)
+		}
+	})
+}
+
+func TestWaveGatingPromotedDependencyPhases(t *testing.T) {
+	t.Run("Namespace promoted into PreSync and already synced is not counted as waiting", func(t *testing.T) {
+		resources := []any{
+			map[string]any{"group": "", "kind": "Namespace", "name": "shop", "status": "Synced"},
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+		}
+		syncResults := []any{
+			map[string]any{"group": "", "kind": "Namespace", "namespace": "shop", "name": "shop", "status": "Synced", "syncPhase": "PreSync"},
+			map[string]any{"group": "batch", "kind": "Job", "namespace": "shop", "name": "db-migrate", "hookType": "PreSync", "hookPhase": "Failed", "syncPhase": "PreSync"},
+		}
+		g := detectArgoWaveGating(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults))
+		if g == nil {
+			t.Fatal("expected PreSync wave gating result")
+		}
+		if g.waitingKeys[healthRefKey("", "Namespace", "", "shop")] {
+			t.Fatalf("already-executed promoted Namespace must not be marked waiting: %+v", g.waitingKeys)
+		}
+		if !g.waitingKeys[healthRefKey("apps", "Deployment", "shop", "api")] || len(g.waitingKeys) != 1 {
+			t.Fatalf("expected only Deployment/api waiting, got %+v", g.waitingKeys)
+		}
+	})
+
+	t.Run("promoted Namespace failing in PreSync does not mark itself waiting", func(t *testing.T) {
+		resources := []any{
+			map[string]any{"group": "", "kind": "Namespace", "name": "shop", "status": "OutOfSync"},
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+		}
+		syncResults := []any{
+			map[string]any{"group": "", "kind": "Namespace", "namespace": "shop", "name": "shop", "status": "SyncFailed", "syncPhase": "PreSync"},
+		}
+		g := detectArgoWaveGating(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults))
+		if g == nil || g.waitingKeys[healthRefKey("", "Namespace", "", "shop")] || !g.waitingKeys[healthRefKey("apps", "Deployment", "shop", "api")] {
+			t.Fatalf("expected Namespace/shop to gate api without self-blocking, got %+v", g)
+		}
+	})
+
+	t.Run("promoted Namespace at declared wave 2 succeeding ahead of wave 0 failure does not hide wave 1 block", func(t *testing.T) {
+		resources := []any{
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "OutOfSync", "syncWave": int64(0)},
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync", "syncWave": int64(1)},
+			map[string]any{"group": "", "kind": "Namespace", "name": "shop", "status": "Synced", "syncWave": int64(2)},
+		}
+		syncResults := []any{
+			map[string]any{"group": "", "kind": "Namespace", "name": "shop", "status": "Synced", "syncPhase": "Sync"},
+			map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "SyncFailed", "syncPhase": "Sync"},
+		}
+		g := detectArgoWaveGating(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults))
+		if g == nil || !g.waitingKeys[healthRefKey("apps", "Deployment", "shop", "api")] {
+			t.Fatalf("promoted Namespace at declared wave 2 must not hide wave 0 -> wave 1 block, got %+v", g)
+		}
+	})
+}
+
+func TestWaveGatingExcludesDryRunFailureFromMixedBlockers(t *testing.T) {
+	resources := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "dry-only", "status": "OutOfSync", "syncWave": int64(-1)},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "OutOfSync", "syncWave": int64(0)},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync", "syncWave": int64(1)},
+	}
+	syncResults := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "dry-only", "status": "SyncFailed", "syncPhase": "Sync", "message": "failed (dry run)"},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "SyncFailed", "syncPhase": "Sync", "message": "immutable field"},
+	}
+	g := detectArgoWaveGating(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults))
+	if g == nil || len(g.blockers) != 1 || g.blockers[0].Name != "db" || g.meta.wave != 0 {
+		t.Fatalf("expected only real non-dry-run blocker db in wave 0, got %+v", g)
+	}
+}
+
+func TestWaveGatingPlanUsesDeclaredWaveOverStaleLiveAnnotation(t *testing.T) {
+	// Live api still has old annotation sync-wave="2", while Git removed the
+	// annotation so status.resources[] omits syncWave (desired wave 0).
+	resources := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "OutOfSync", "syncWave": int64(-1)},
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "api", "status": "OutOfSync"},
+	}
+	syncResults := []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "db", "status": "SyncFailed", "syncPhase": "Sync"},
+	}
+	tree := &gitopstree.ResourceTree{
+		Nodes: []gitopstree.Node{
+			{ID: "db", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "db"}, Data: map[string]any{"syncWave": "-1"}},
+			{ID: "api", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "api"}, Data: map[string]any{"syncWave": "2"}},
+		},
+	}
+	got := Build(wavedFailedApp(map[string]any{}, "rev-a", resources, syncResults), tree, nil)
+	for _, p := range got.Plan {
+		if p.Ref.Name == "api" {
+			if p.Wave != 0 || p.WaveSet {
+				t.Fatalf("expected api plan item to use declared wave 0 (not stale live wave 2), got %+v", p)
+			}
+			if len(p.BlockedBy) != 1 || p.BlockedBy[0].Name != "db" {
+				t.Fatalf("expected api blocked by db, got %+v", p)
+			}
+		}
+	}
+	for _, issue := range got.Issues {
+		if issue.Reason == ReasonSyncWaveBlocked {
+			if !strings.Contains(issue.Message, "Wave 0 (1 resource)") || strings.Contains(issue.Message, "Wave 2") {
+				t.Fatalf("issue leaked stale live wave 2 instead of declared wave 0: %q", issue.Message)
+			}
+			return
+		}
+	}
+	t.Fatalf("expected SyncWaveBlocked issue, got %+v", got.Issues)
 }
 
 func TestReconcileWaveBlockedIssueZeroLeak(t *testing.T) {

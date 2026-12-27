@@ -672,28 +672,67 @@ func TestFilterGitOpsInsightWaveBlockedZeroRBACLeak(t *testing.T) {
 		t.Fatalf("unresolvable CRD wave blocker must be withheld: %s", b3)
 	}
 
-	// Case 4: visible blocker with only an unresolvable CRD waiter must NOT
-	// inflate SyncWaveBlocked counts/waves or emit blockedBy without positive RBAC.
-	app4 := mkApp("public")
-	_ = unstructured.SetNestedSlice(app4.Object, []any{
-		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "secret-blocker", "status": "OutOfSync", "syncWave": int64(0)},
-		map[string]any{"group": "removed.example.io", "kind": "Widget", "namespace": "public", "name": "hidden-crd-waiter", "status": "OutOfSync", "syncWave": int64(1)},
+	// Case 4a: when a wave-0 CRD fails to install, its wave-1 custom resources
+	// in an allowed namespace are absent from API discovery yet already visible
+	// in Changes/Plan — SyncWaveBlocked and BlockedBy must survive without a
+	// bogus RBAC warning.
+	s4a, userReq4a, req4a := newServer(func(p *auth.UserPermissions) {
+		p.SetCanI("list", "apiextensions.k8s.io", "customresourcedefinitions", "", true)
+	})
+	app4a := mkApp("public")
+	_ = unstructured.SetNestedSlice(app4a.Object, []any{
+		map[string]any{"group": "apiextensions.k8s.io", "kind": "CustomResourceDefinition", "name": "widgets.example.io", "status": "OutOfSync", "syncWave": int64(0)},
+		map[string]any{"group": "example.io", "kind": "Widget", "namespace": "public", "name": "app-widget", "status": "OutOfSync", "syncWave": int64(1)},
 	}, "status", "resources")
-	tree4 := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{
-		{ID: "blocker", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "public", Name: "secret-blocker"}, Data: map[string]any{"syncWave": "0"}},
-		{ID: "waiter", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "removed.example.io", Kind: "Widget", Namespace: "public", Name: "hidden-crd-waiter"}, Data: map[string]any{"syncWave": "1"}},
+	_ = unstructured.SetNestedSlice(app4a.Object, []any{
+		map[string]any{"group": "apiextensions.k8s.io", "kind": "CustomResourceDefinition", "namespace": "public", "name": "widgets.example.io", "status": "SyncFailed", "syncPhase": "Sync"},
+	}, "status", "operationState", "syncResult", "resources")
+	tree4a := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{
+		{ID: "crd", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition", Name: "widgets.example.io"}, Data: map[string]any{"syncWave": "0"}},
+		{ID: "waiter", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "example.io", Kind: "Widget", Namespace: "public", Name: "app-widget"}, Data: map[string]any{"syncWave": "1"}},
 	}}
-	raw4 := gitopsinsights.Build(app4, tree4, nil)
-	filtered4 := s.filterGitOpsInsightForUser(userReq, req, raw4, tree4)
-	b4, _ := json.Marshal(filtered4)
-	if strings.Contains(string(b4), "SyncWaveBlocked") || strings.Contains(string(b4), "blockedBy") {
-		t.Fatalf("unresolvable CRD waiter must not produce SyncWaveBlocked or blockedBy: %s", b4)
+	raw4a := gitopsinsights.Build(app4a, tree4a, nil)
+	filtered4a := s4a.filterGitOpsInsightForUser(userReq4a, req4a, raw4a, tree4a)
+	b4a, _ := json.Marshal(filtered4a)
+	if !strings.Contains(string(b4a), "SyncWaveBlocked") || !strings.Contains(string(b4a), "blockedBy") || len(filtered4a.Warnings) != 0 {
+		t.Fatalf("uninstalled-CRD waiter in allowed namespace must keep SyncWaveBlocked without bogus RBAC warning: warnings=%v body=%s", filtered4a.Warnings, b4a)
 	}
 
-	// Case 5 (S3-01): remote-destination Application with an operation-only PreSync
-	// Job blocker in "public". Even though alice has local `get batch/jobs` in "public",
-	// remote operation-only hooks absent from remoteDeclarations must NOT fall through
-	// to local-cluster RBAC.
+	// Case 4b: an installed CRD waiter denied by SAR in an allowed namespace
+	// must be excluded from Plan, BlockedBy, and SyncWaveBlocked.
+	fd4b := &fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{}}
+	fd4b.Resources = []*metav1.APIResourceList{{GroupVersion: "example.io/v1", APIResources: []metav1.APIResource{
+		{Name: "widgets", Kind: "Widget", Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch"}},
+	}}}
+	restore4b, err := k8s.SetTestResourceDiscovery(fd4b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore4b)
+	s4b, userReq4b, req4b := newServer(func(p *auth.UserPermissions) {
+		p.SetCanI("get", "example.io", "widgets", "public", false)
+	})
+	app4b := mkApp("public")
+	_ = unstructured.SetNestedSlice(app4b.Object, []any{
+		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "secret-blocker", "status": "OutOfSync", "syncWave": int64(0)},
+		map[string]any{"group": "example.io", "kind": "Widget", "namespace": "public", "name": "denied-crd-waiter", "status": "OutOfSync", "syncWave": int64(1)},
+	}, "status", "resources")
+	tree4b := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{
+		{ID: "blocker", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "public", Name: "secret-blocker"}, Data: map[string]any{"syncWave": "0"}},
+		{ID: "waiter", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "example.io", Kind: "Widget", Namespace: "public", Name: "denied-crd-waiter"}, Data: map[string]any{"syncWave": "1"}},
+	}}
+	raw4b := gitopsinsights.Build(app4b, tree4b, nil)
+	filtered4b := s4b.filterGitOpsInsightForUser(userReq4b, req4b, raw4b, tree4b)
+	b4b, _ := json.Marshal(filtered4b)
+	if strings.Contains(string(b4b), "denied-crd-waiter") || strings.Contains(string(b4b), "SyncWaveBlocked") || strings.Contains(string(b4b), "blockedBy") {
+		t.Fatalf("SAR-denied installed CRD waiter must be excluded from Plan, SyncWaveBlocked, and blockedBy: %s", b4b)
+	}
+	restore4b()
+
+	// Case 5: remote-destination Application with an operation-only PreSync Job
+	// blocker in "public". Even though alice has local `get batch/jobs` in "public",
+	// remote operation-only hooks absent from remoteDeclarations must not fall
+	// through to local-cluster RBAC.
 	remoteApp := mkApp("public")
 	_ = unstructured.SetNestedMap(remoteApp.Object, map[string]any{"server": "https://prod-remote.example.com", "namespace": "public"}, "spec", "destination")
 	_ = unstructured.SetNestedSlice(remoteApp.Object, []any{
@@ -712,13 +751,16 @@ func TestFilterGitOpsInsightWaveBlockedZeroRBACLeak(t *testing.T) {
 		t.Fatalf("remote operation-only blocker must not authorize via local RBAC: %s", b5)
 	}
 
-	// Case 6 (S3-02): cluster-scoped ClusterRole PreSync task carrying destination
-	// namespace "public" must require cluster-scoped `list clusterroles` SAR, NOT
-	// namespaced `get` in "public".
+	// Case 6: cluster-scoped ClusterRole PreSync task carrying destination
+	// namespace "public" must require cluster-scoped `list clusterroles` SAR,
+	// not namespaced `get` in "public".
 	s6, userReq6, req6 := newServer(func(p *auth.UserPermissions) {
 		p.SetCanI("get", "rbac.authorization.k8s.io", "clusterroles", "public", true)
 		p.SetCanI("list", "rbac.authorization.k8s.io", "clusterroles", "", false)
 	})
+	if s6.canAccessGitOpsRefStrict(userReq6, req6, "rbac.authorization.k8s.io", "ClusterRole", "public", "cluster-admin-hook") {
+		t.Fatal("cluster-scoped ref carrying destination namespace must fail cluster-scoped SAR directly")
+	}
 	app6 := mkApp("public")
 	_ = unstructured.SetNestedSlice(app6.Object, []any{
 		map[string]any{"group": "rbac.authorization.k8s.io", "kind": "ClusterRole", "namespace": "public", "name": "cluster-admin-hook", "status": "SyncFailed", "syncPhase": "PreSync"},
@@ -731,7 +773,9 @@ func TestFilterGitOpsInsightWaveBlockedZeroRBACLeak(t *testing.T) {
 	}
 
 	// Case 7: 4 blockers where only the 4th (beyond maxPlanBlockedBy=3) is in
-	// denied "secret-ns" → entire SyncWaveBlocked AND all Plan.BlockedBy cleared.
+	// denied "secret-ns" — api's Plan.BlockedBy carries only [b1, b2, b3] (all
+	// allowed), yet denying b4-hidden on SyncWaveBlocked must drop the issue
+	// and clear api's Plan.BlockedBy.
 	app7 := mkApp("public")
 	_ = unstructured.SetNestedSlice(app7.Object, []any{
 		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "b1", "status": "OutOfSync", "syncWave": int64(0)},
@@ -746,8 +790,18 @@ func TestFilterGitOpsInsightWaveBlockedZeroRBACLeak(t *testing.T) {
 		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "public", "name": "b3", "status": "SyncFailed", "syncPhase": "Sync"},
 		map[string]any{"group": "apps", "kind": "Deployment", "namespace": "secret-ns", "name": "b4-hidden", "status": "SyncFailed", "syncPhase": "Sync"},
 	}, "status", "operationState", "syncResult", "resources")
-	raw7 := gitopsinsights.Build(app7, nil, nil)
-	filtered7 := s.filterGitOpsInsightForUser(userReq, req, raw7, nil)
+	tree7 := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{
+		{ID: "b1", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "public", Name: "b1"}, Data: map[string]any{"syncWave": "0"}},
+		{ID: "b2", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "public", Name: "b2"}, Data: map[string]any{"syncWave": "0"}},
+		{ID: "b3", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "public", Name: "b3"}, Data: map[string]any{"syncWave": "0"}},
+		{ID: "b4", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "secret-ns", Name: "b4-hidden"}, Data: map[string]any{"syncWave": "0"}},
+		{ID: "api", Role: gitopstree.RoleDeclared, Ref: gitopstree.ResourceRef{Group: "apps", Kind: "Deployment", Namespace: "public", Name: "api"}, Data: map[string]any{"syncWave": "1"}},
+	}}
+	raw7 := gitopsinsights.Build(app7, tree7, nil)
+	if len(raw7.Plan) == 0 {
+		t.Fatal("expected non-empty Plan in Case 7 setup")
+	}
+	filtered7 := s.filterGitOpsInsightForUser(userReq, req, raw7, tree7)
 	b7, _ := json.Marshal(filtered7)
 	if strings.Contains(string(b7), "b4-hidden") || strings.Contains(string(b7), "SyncWaveBlocked") || strings.Contains(string(b7), "blockedBy") {
 		t.Fatalf("denying 4th blocker must drop SyncWaveBlocked and clear all Plan.BlockedBy: %s", b7)

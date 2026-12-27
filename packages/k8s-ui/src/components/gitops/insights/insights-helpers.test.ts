@@ -79,6 +79,16 @@ describe('confirmed missing resources', () => {
     expect(missingResourceMessage('Synced')).not.toContain('Review the desired changes and sync policy before deciding whether to sync.')
     expect(missingResourceMessage('OutOfSync')).toContain('Review the desired changes and sync policy before deciding whether to sync.')
   })
+
+  it('explains wave-gated missing resources while preserving Synced and hazard precedence', () => {
+    const blockedBy = [{ group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'db' }]
+    expect(missingResourceMessage('OutOfSync', { blockedBy })).toBe(
+      'Not present in the cluster — did not run while waiting on earlier wave (Deployment/db) to succeed.',
+    )
+    expect(missingResourceMessage('OutOfSync', { blockedBy, rolledBack: true })).toContain('waiting on earlier wave (Deployment/db)')
+    expect(missingResourceMessage('OutOfSync', { hazard: 'Resolve shared ownership.', blockedBy })).toContain('See the sync warning above')
+    expect(missingResourceMessage('Synced', { blockedBy })).toContain('Refresh')
+  })
 })
 
 describe('gitopsToSeverity', () => {

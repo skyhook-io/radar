@@ -9,13 +9,13 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 type waveBlockerMeta struct {
-	phase         string
-	wave          int
-	waveKnown     bool
-	syncBlockedBy string // non-empty when an active full-deny sync window blocks retrying
+	phase     string
+	wave      int
+	waveKnown bool
 }
 
 type waveGatingResult struct {
@@ -61,7 +61,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		return nil
 	}
 	opMsg, _, _ := unstructured.NestedString(root.Object, "status", "operationState", "message")
-	if isArgoPreflightFailure(opMsg) {
+	if isArgoPreflightFailure(opMsg) || isArgoTerminatedOperation(opMsg) {
 		return nil
 	}
 
@@ -81,12 +81,12 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		if !ok {
 			continue
 		}
-		ref := Ref{
+		ref := normalizeWaveRef(Ref{
 			Group:     gitops.StringValue(m["group"]),
 			Kind:      gitops.StringValue(m["kind"]),
 			Namespace: gitops.StringValue(m["namespace"]),
 			Name:      gitops.StringValue(m["name"]),
-		}
+		})
 		if ref.Kind == "" || ref.Name == "" {
 			continue
 		}
@@ -111,7 +111,8 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 	selective := argoOperationSelectiveIndex(root)
 	applyOutOfSyncOnly := argoOperationApplyOutOfSyncOnly(root)
 
-	seenPhaseResult := make(map[string]bool, len(syncResults))
+	seenSyncPhaseResult := make(map[string]bool, len(syncResults))
+	seenAnyPhaseResult := make(map[string]bool, len(syncResults))
 	hasPostSyncResult := false
 	hasSyncPhaseResult := false
 	type failedTask struct {
@@ -122,7 +123,6 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		waveKnown bool
 	}
 	var failed []failedTask
-	anyNonDryRunFailure := false
 
 	for _, item := range syncResults {
 		m, ok := item.(map[string]any)
@@ -133,19 +133,37 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		if syncPhase == "SyncFail" || syncPhase == "PostDelete" {
 			continue
 		}
-		ref := Ref{
+		ref := normalizeWaveRef(Ref{
 			Group:     gitops.StringValue(m["group"]),
 			Kind:      gitops.StringValue(m["kind"]),
 			Namespace: gitops.StringValue(m["namespace"]),
 			Name:      gitops.StringValue(m["name"]),
-		}
+		})
 		if ref.Kind == "" || ref.Name == "" {
 			continue
 		}
 		key := healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)
-		seenPhaseResult[key+"|"+syncPhase] = true
+		// Argo's sync engine assigns the Application's destination namespace even
+		// to cluster-scoped CRDs in syncResult, while status.resources[] leaves
+		// namespace empty. Align to the cluster-scoped inventory entry when exact
+		// namespace lookup misses.
+		if ref.Namespace != "" {
+			if _, inDecl := declaredByKey[key]; !inDecl {
+				if _, inHook := hookWaveByKey[key]; !inHook {
+					clusterKey := healthRefKey(ref.Group, ref.Kind, "", ref.Name)
+					_, declCluster := declaredByKey[clusterKey]
+					_, hookCluster := hookWaveByKey[clusterKey]
+					if declCluster || hookCluster {
+						ref.Namespace = ""
+						key = clusterKey
+					}
+				}
+			}
+		}
+		seenAnyPhaseResult[key] = true
 		switch syncPhase {
 		case "Sync":
+			seenSyncPhaseResult[key] = true
 			hasSyncPhaseResult = true
 		case "PostSync":
 			hasPostSyncResult = true
@@ -156,8 +174,9 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		if status != "SyncFailed" && hookPhase != "Failed" && hookPhase != "Error" {
 			continue
 		}
-		if !strings.Contains(strings.ToLower(gitops.StringValue(m["message"])), "(dry run)") {
-			anyNonDryRunFailure = true
+		msgLower := strings.ToLower(strings.TrimSpace(gitops.StringValue(m["message"])))
+		if strings.Contains(msgLower, "(dry run)") || msgLower == "terminated" {
+			continue
 		}
 
 		ft := failedTask{
@@ -178,7 +197,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		}
 		failed = append(failed, ft)
 	}
-	if len(failed) == 0 || !anyNonDryRunFailure {
+	if len(failed) == 0 {
 		return nil
 	}
 
@@ -191,7 +210,7 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		ft := &failed[i]
 		if ft.phaseRank == 1 && ft.waveKnown && isArgoPromotableDependency(ft.ref) {
 			for key, decl := range declaredByKey {
-				if !decl.requiresPruning && decl.wave < ft.wave && !seenPhaseResult[key+"|Sync"] {
+				if !decl.requiresPruning && decl.wave < ft.wave && !seenAnyPhaseResult[key] {
 					ft.waveKnown = false
 					break
 				}
@@ -254,12 +273,19 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 
 	// If a strictly later phase or higher non-prune Sync wave already executed
 	// in this operation, the earlier failure did not halt wave progression.
+	// Promoted Namespace/CRD dependencies can execute ahead of their declared
+	// wave, so they do not prove that higher declared waves ran.
 	if hasPostSyncResult || (bestPhaseRank == 0 && hasSyncPhaseResult) {
 		return nil
 	}
 	if bestPhaseRank == 1 && bestWaveKnown {
 		for key, decl := range declaredByKey {
-			if !decl.requiresPruning && decl.wave > bestWave && seenPhaseResult[key+"|Sync"] {
+			if !decl.requiresPruning && !isArgoPromotableDependency(decl.ref) && decl.wave > bestWave && seenSyncPhaseResult[key] {
+				return nil
+			}
+		}
+		for key, hookWave := range hookWaveByKey {
+			if hookWave > bestWave && seenSyncPhaseResult[key] {
 				return nil
 			}
 		}
@@ -283,7 +309,9 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 		if selective != nil && !selective.matches(decl.ref) {
 			continue
 		}
-		if seenPhaseResult[key+"|Sync"] {
+		// Any active sync phase result (including a Namespace or CRD promoted
+		// into PreSync) proves this resource already executed in the operation.
+		if seenAnyPhaseResult[key] {
 			continue
 		}
 		if bestPhaseRank < 1 || (bestPhaseRank == 1 && bestWaveKnown && decl.wave > bestWave) {
@@ -305,6 +333,53 @@ func detectArgoWaveGating(root *unstructured.Unstructured) *waveGatingResult {
 	}
 }
 
+func normalizeWaveRef(ref Ref) Ref {
+	if ref.Namespace != "" {
+		if b, ok := resourceid.BuiltinForKind(ref.Kind); ok && b.Group == ref.Group && !b.Namespaced {
+			ref.Namespace = ""
+		}
+	}
+	return ref
+}
+
+type argoDeclaredWave struct {
+	wave     int
+	explicit bool
+}
+
+// argoDeclaredWaves indexes declared sync waves from Application status.resources[]
+// using the same normalized key as detectArgoWaveGating so PlanItem.Wave stays
+// consistent even when a live object still holds a stale removed annotation.
+func argoDeclaredWaves(root *unstructured.Unstructured) map[string]argoDeclaredWave {
+	if root == nil {
+		return nil
+	}
+	rawField, _, _ := unstructured.NestedFieldNoCopy(root.Object, "status", "resources")
+	raw, _ := rawField.([]any)
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]argoDeclaredWave, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		ref := normalizeWaveRef(Ref{
+			Group:     gitops.StringValue(m["group"]),
+			Kind:      gitops.StringValue(m["kind"]),
+			Namespace: gitops.StringValue(m["namespace"]),
+			Name:      gitops.StringValue(m["name"]),
+		})
+		if ref.Kind == "" || ref.Name == "" {
+			continue
+		}
+		wave, explicit := parseArgoSyncWave(m["syncWave"])
+		out[healthRefKey(ref.Group, ref.Kind, ref.Namespace, ref.Name)] = argoDeclaredWave{wave: wave, explicit: explicit}
+	}
+	return out
+}
+
 func isArgoPromotableDependency(ref Ref) bool {
 	if ref.Group == "" && ref.Kind == "Namespace" {
 		return true
@@ -312,10 +387,8 @@ func isArgoPromotableDependency(ref Ref) bool {
 	return ref.Group == "apiextensions.k8s.io" && ref.Kind == "CustomResourceDefinition"
 }
 
-func (g *waveGatingResult) buildIssue(plan []PlanItem, syncHazard, syncBlockedBy string) Issue {
-	meta := g.meta
-	meta.syncBlockedBy = syncBlockedBy
-	return formatWaveBlockedIssue(g.blockers, meta, collectBlockedPlanItems(plan), syncHazard)
+func (g *waveGatingResult) buildIssue(plan []PlanItem, syncHazard string) Issue {
+	return formatWaveBlockedIssue(g.blockers, g.meta, collectBlockedPlanItems(plan), syncHazard)
 }
 
 func collectBlockedPlanItems(plan []PlanItem) []PlanItem {
@@ -340,9 +413,6 @@ func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []Plan
 		message = fmt.Sprintf("%s recorded no sync result after %s in declared wave %d failed.", capitalizeFirst(waitingSummary), blockerLabel, meta.wave)
 		action = fmt.Sprintf("Fix %s in wave %d, then retry the sync to unblock later waves.", blockerLabel, meta.wave)
 	}
-	if meta.syncBlockedBy != "" {
-		action = fmt.Sprintf("Fix %s before retrying; %s", blockerLabel, meta.syncBlockedBy)
-	}
 	if syncHazard != "" {
 		action = syncHazard
 	}
@@ -354,7 +424,7 @@ func formatWaveBlockedIssue(blockers []Ref, meta waveBlockerMeta, waiting []Plan
 		Refs:        append([]Ref(nil), blockers...),
 		Action:      action,
 		Hazard:      syncHazard,
-		waveBlocker: &waveBlockerMeta{phase: meta.phase, wave: meta.wave, waveKnown: meta.waveKnown, syncBlockedBy: meta.syncBlockedBy},
+		waveBlocker: &waveBlockerMeta{phase: meta.phase, wave: meta.wave, waveKnown: meta.waveKnown},
 	}
 }
 
@@ -488,7 +558,7 @@ func parseArgoSyncWave(v any) (int, bool) {
 	case int:
 		return val, true
 	case float64:
-		if math.Trunc(val) == val {
+		if !math.IsNaN(val) && !math.IsInf(val, 0) && val >= math.MinInt32 && val <= math.MaxInt32 && math.Trunc(val) == val {
 			return int(val), true
 		}
 		return 0, false
@@ -540,12 +610,16 @@ func argoOperationSelectiveIndex(root *unstructured.Unstructured) *selectiveSync
 		if kind == "" || name == "" {
 			continue
 		}
-		group := gitops.StringValue(m["group"])
-		ns := gitops.StringValue(m["namespace"])
-		if ns == "" {
-			idx.anyNS[selectiveAnyNSKey{group: group, kind: kind, name: name}] = struct{}{}
+		ref := normalizeWaveRef(Ref{
+			Group:     gitops.StringValue(m["group"]),
+			Kind:      kind,
+			Namespace: gitops.StringValue(m["namespace"]),
+			Name:      name,
+		})
+		if ref.Namespace == "" {
+			idx.anyNS[selectiveAnyNSKey{group: ref.Group, kind: ref.Kind, name: ref.Name}] = struct{}{}
 		} else {
-			idx.exact[selectiveTargetKey{group: group, kind: kind, namespace: ns, name: name}] = struct{}{}
+			idx.exact[selectiveTargetKey{group: ref.Group, kind: ref.Kind, namespace: ref.Namespace, name: ref.Name}] = struct{}{}
 		}
 		count++
 	}
@@ -600,4 +674,17 @@ func isArgoPreflightFailure(opMessage string) bool {
 	return strings.Contains(lower, "failed to apply (dry run)") ||
 		strings.Contains(lower, "one or more synchronization tasks are not valid") ||
 		strings.Contains(lower, "the namespace failed to apply")
+}
+
+// isArgoTerminatedOperation detects manually terminated Argo CD operations,
+// which gitops-engine marks Failed with an interrupted hook entry rather than
+// a causal hook/resource failure.
+func isArgoTerminatedOperation(opMessage string) bool {
+	lower := strings.ToLower(strings.TrimSpace(opMessage))
+	if lower == "" {
+		return false
+	}
+	return lower == "terminated" ||
+		strings.Contains(lower, "operation terminated") ||
+		strings.Contains(lower, "operation has been terminated")
 }

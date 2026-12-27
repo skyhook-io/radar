@@ -886,19 +886,25 @@ func (s *Server) filterGitOpsInsightForUser(r *http.Request, req *gitopsRequest,
 			changed = true
 			continue
 		}
-		if len(item.BlockedBy) > 0 && !canAccessBlocker(item.Ref) {
-			item.BlockedBy = nil
-			changed = true
-		} else {
-			blockedBy := make([]gitopsinsights.Ref, 0, len(item.BlockedBy))
-			for _, ref := range item.BlockedBy {
-				if canAccessBlocker(ref) {
-					blockedBy = append(blockedBy, ref)
+		if len(item.BlockedBy) > 0 {
+			if remoteDestination && !remoteDeclarations[item.Ref] {
+				item.BlockedBy = nil
+				changed = true
+			} else {
+				allBlockersAllowed := true
+				for _, ref := range item.BlockedBy {
+					if !canAccessBlocker(ref) {
+						allBlockersAllowed = false
+						changed = true
+						break
+					}
+				}
+				if allBlockersAllowed {
+					item.BlockedBy = append([]gitopsinsights.Ref(nil), item.BlockedBy...)
 				} else {
-					changed = true
+					item.BlockedBy = nil
 				}
 			}
-			item.BlockedBy = blockedBy
 		}
 		plan = append(plan, item)
 	}

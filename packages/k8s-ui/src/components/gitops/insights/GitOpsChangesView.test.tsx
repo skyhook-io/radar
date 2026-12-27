@@ -3,6 +3,7 @@ import { act, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GitOpsChange, GitOpsInsight } from '../../../types'
+import { resolveGitOpsIssueSelection } from '../detail-helpers'
 import { GitOpsChangesView } from './GitOpsInsightViews'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -325,7 +326,7 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
             makeChange({ ref: apiRef, sync: 'OutOfSync' }),
           ],
           plan: [
-            // Older Radars serialize Wave with omitempty, so explicit wave 0 omits `wave`.
+            // Zero wave values may be omitted on the wire when waveSet is true.
             { ref: dbRef, waveSet: true, order: 1 },
             { ref: apiRef, wave: 1, waveSet: true, order: 2, blockedBy: [dbRef] },
           ],
@@ -362,5 +363,66 @@ describe('GitOpsChangesView Argo CD diff prompt', () => {
     expect(container.textContent).toContain('Wave 0 (default)')
     expect(container.textContent).toContain('Blocked by Job/migrate')
     expect(container.textContent).toContain('Did not run — waiting on earlier wave (Job/migrate) to succeed.')
+  })
+
+  it('explains missing later-wave rows as waiting on the earlier wave and unifies mixed Wave 0 headers', async () => {
+    const cmRef = { group: '', kind: 'ConfigMap', namespace: 'shop', name: 'cfg' }
+    const dbRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'db' }
+    const apiRef = { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'api' }
+    const container = await mount(
+      <GitOpsChangesView
+        insight={makeInsight({
+          summary: { operationPhase: 'Failed' },
+          changes: [
+            makeChange({ ref: cmRef, sync: 'Synced', health: 'Healthy' }),
+            makeChange({ ref: dbRef, sync: 'OutOfSync', health: 'Degraded' }),
+            makeChange({ ref: apiRef, sync: 'OutOfSync', health: 'Missing', missing: true, hasLive: false }),
+          ],
+          plan: [
+            { ref: cmRef, waveSet: false, order: 1 },
+            { ref: dbRef, wave: 0, waveSet: true, order: 2 },
+            { ref: apiRef, wave: 1, waveSet: true, order: 3, blockedBy: [dbRef] },
+          ],
+        })}
+      />,
+    )
+    // Mixed default wave 0 and explicit wave 0 share one Wave 0 header.
+    expect(container.textContent).toContain('Wave 0')
+    expect(container.textContent).not.toContain('Wave 0 (default)')
+    const apiRow = [...container.querySelectorAll('.grid')].find((el) => el.textContent?.includes('Deployment / api'))
+    expect(apiRow?.textContent).toContain('Not present in the cluster — did not run while waiting on earlier wave (Deployment/db) to succeed.')
+  })
+
+  it('resolves issue clicks with group-aware focus and safe fallback for namespace-less operation errors', () => {
+    const changes: GitOpsChange[] = [
+      makeChange({ ref: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'db' } }),
+      makeChange({ ref: { group: '', kind: 'Service', namespace: 'shop', name: 'api' } }),
+      makeChange({ ref: { group: 'serving.knative.dev', kind: 'Service', namespace: 'shop', name: 'api' } }),
+    ]
+
+    // Operation failure omits namespace/group: focuses the unique namespaced Deployment row rather than opening an empty-namespace drawer.
+    expect(resolveGitOpsIssueSelection(
+      { reason: 'Failed', refs: [{ kind: 'Deployment', name: 'db' }] },
+      changes,
+    )).toEqual({ kind: 'focus-change', focusKey: 'apps/Deployment/shop/db' })
+
+    // Missing namespace-less operation ref never opens an empty-namespace drawer.
+    expect(resolveGitOpsIssueSelection(
+      { reason: 'Failed', refs: [{ kind: 'Deployment', name: 'deleted' }] },
+      changes,
+    )).toEqual({ kind: 'show-changes' })
+
+    // SyncWaveBlocked for core Service (group omitted) disambiguates from Knative Service in the same namespace.
+    expect(resolveGitOpsIssueSelection(
+      { reason: 'SyncWaveBlocked', refs: [{ kind: 'Service', namespace: 'shop', name: 'api' }] },
+      changes,
+    )).toEqual({ kind: 'focus-change', focusKey: '/Service/shop/api' })
+
+    // Operation-only PreSync hook absent from changes opens the resource drawer directly.
+    const hookRef = { group: 'batch', kind: 'Job', namespace: 'shop', name: 'db-migrate' }
+    expect(resolveGitOpsIssueSelection(
+      { reason: 'SyncWaveBlocked', refs: [hookRef] },
+      changes,
+    )).toEqual({ kind: 'open-resource', ref: hookRef })
   })
 })
