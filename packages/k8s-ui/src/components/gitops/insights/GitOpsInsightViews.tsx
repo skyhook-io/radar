@@ -690,6 +690,28 @@ function refText(ref: GitOpsInsightRef | undefined): string {
   return `${ref.kind} ${ref.name}`
 }
 
+function issueReasonLabel(reason: string): string {
+  if (reason === 'SyncWindowBlocked') return 'Sync window blocked'
+  if (reason === 'SyncWaveBlocked') return 'Sync wave blocked'
+  return reason
+}
+
+const SYNC_WINDOW_UTC_RE = /\b\d{2}:\d{2} UTC \(\d{4}-\d{2}-\d{2}\)/
+
+function localizeSyncWindowMessage(
+  reason: string,
+  message: string,
+  localChange: { local: string; relative: string } | null,
+): { text: string; localizedInline: boolean } {
+  if (reason !== 'SyncWindowBlocked' || !localChange || !SYNC_WINDOW_UTC_RE.test(message)) {
+    return { text: message, localizedInline: false }
+  }
+  return {
+    text: message.replace(SYNC_WINDOW_UTC_RE, `${localChange.local} (${localChange.relative})`),
+    localizedInline: true,
+  }
+}
+
 function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues: GitOpsIssue[]; syncWindow?: GitOpsSyncWindowSummary | null; onSelectIssue?: (issue: GitOpsIssue) => void }) {
   const [expanded, setExpanded] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
@@ -700,6 +722,7 @@ function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues
   const syncWindowLocal = (syncWindow?.autoBlocked || syncWindow?.manualBlocked)
     ? formatSyncWindowNextChange(syncWindow?.nextChange)
     : null
+  const localizedHeadline = localizeSyncWindowMessage(headline.reason, headline.message, syncWindowLocal)
   const remaining = issues.length - 1
   const tone = severityTone(headline.severity)
   const headlineRef = headline.refs?.[0]
@@ -731,14 +754,14 @@ function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues
         >
           <div className="flex w-full items-center gap-2 @max-[1200px]/issue-headline:items-start">
             {tone.icon}
-            <span className={clsx('shrink-0 font-semibold', tone.text)}>{headline.reason}</span>
+            <span className={clsx('shrink-0 font-semibold', tone.text)}>{issueReasonLabel(headline.reason)}</span>
             <span
-              title={wrapHeadline ? undefined : headline.message}
+              title={localizedHeadline.localizedInline && syncWindowLocal ? `Next window change: ${syncWindowLocal.tooltip}` : (wrapHeadline ? undefined : headline.message)}
               className={clsx('min-w-0 flex-1 text-theme-text-secondary', wrapHeadline ? 'whitespace-normal break-words' : 'truncate @max-[1200px]/issue-headline:line-clamp-2 @max-[1200px]/issue-headline:whitespace-normal @max-[1200px]/issue-headline:[overflow-wrap:anywhere]')}
             >
-              {headline.message}
+              {localizedHeadline.text}
             </span>
-            {headline.reason === 'SyncWindowBlocked' && syncWindowLocal && (
+            {headline.reason === 'SyncWindowBlocked' && syncWindowLocal && !localizedHeadline.localizedInline && (
               <Tooltip content={`Next window change: ${syncWindowLocal.tooltip}`} delay={250} wrapperClassName="shrink-0">
                 <span className="inline-flex items-center gap-1 rounded border border-theme-border bg-theme-base/60 px-1.5 py-0.5 text-[10px] font-medium text-theme-text-secondary">
                   <Clock3 className="h-2.5 w-2.5 shrink-0" />
@@ -813,10 +836,12 @@ function GitOpsCompactIssueStack({ issues, syncWindow, onSelectIssue }: { issues
                   {t.icon}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className={clsx('font-semibold', t.text)}>{issue.reason}</span>
+                      <span className={clsx('font-semibold', t.text)}>{issueReasonLabel(issue.reason)}</span>
                       <span className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">{issue.scope}</span>
                     </div>
-                    <p className="mt-0.5 text-theme-text-secondary">{issue.message}</p>
+                    <p className="mt-0.5 text-theme-text-secondary">
+                      {localizeSyncWindowMessage(issue.reason, issue.message, syncWindowLocal).text}
+                    </p>
                     {issue.cause && <p className="mt-0.5 text-[11px] text-theme-text-tertiary">{issue.cause}</p>}
                     {rawMessage && <p className="mt-0.5 break-words font-mono text-[11px] text-theme-text-tertiary">{rawMessage}</p>}
                   </div>

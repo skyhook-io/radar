@@ -3,6 +3,7 @@ import { History, Loader2 } from 'lucide-react'
 
 import { DialogPortal } from '../ui/DialogPortal'
 import { AlertBanner } from '../ui/drawer-components'
+import { Disclosure } from '../ui/Disclosure'
 import { Tooltip } from '../ui/Tooltip'
 import type { GitOpsSyncWindowSummary } from '../../types/gitops-insights'
 import { formatSyncWindowNextChange } from './useSyncWindowRefresh'
@@ -59,7 +60,7 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
         <p className="mt-0.5 text-xs text-theme-text-tertiary">{appLabel}</p>
       </div>
       <div className="space-y-4 px-4 py-4 text-sm">
-        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+        <div className="rounded-md border border-theme-border-subtle bg-theme-well px-3 py-2 text-xs text-theme-text-secondary">
           {dryRun
             ? 'Argo will preview syncing this application to a previous revision without applying changes.'
             : 'Argo will sync this application to a previous revision. Auto-sync is off. Later changes can still cause drift. Syncing or enabling auto-sync deploys the current revision and can undo the rollback.'}
@@ -74,19 +75,30 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           <AlertBanner
             variant="warning"
             className="mb-0"
-            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window appears to be blocking manual syncs'}
+            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window blocks manual syncs'}
             message={
               <>
                 {(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'AppProjects' : 'AppProject'}{' '}
                 <span className="font-medium text-theme-text-primary">{syncWindow?.blockingProjects?.length ? syncWindow.blockingProjects.join(', ') : (syncWindow?.project || 'default')}</span>{' '}
                 {syncWindow?.invalidWindow
-                  ? 'has an invalid matching sync window that blocks manual syncs until its configuration is fixed'
+                  ? 'has an invalid matching sync window blocking manual syncs until fixed'
                   : `currently ${(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'block' : 'blocks'} manual syncs`}
                 {syncWindowChange ? ` (next change ${syncWindowChange.short})` : ''}.{' '}
-                Radar submits the rollback operation immediately onto the Application: while Argo CD enforces the window, it holds {dryRun ? 'the dry-run' : 'it'} as Running until the window opens (older Argo CD versions may also hold termination until the window opens). If the window ends or changes first, or on Argo CD controllers before 2.11 (which do not enforce sync windows on direct operations), execution can start immediately.
+                Submitting writes the rollback onto the Application; Argo CD holds {dryRun ? 'the dry-run' : 'it'} as Running until the window opens.
               </>
             }
-          />
+          >
+            <Disclosure
+              className="mt-1.5"
+              chevronClassName="h-3 w-3 shrink-0"
+              summaryClassName="text-[11px] font-medium text-theme-text-tertiary hover:text-theme-text-secondary"
+              summary="Controller version & timing notes"
+            >
+              <p className="mt-1 text-[11px] leading-relaxed text-theme-text-secondary">
+                Older Argo CD versions may also hold termination until the window opens. If the window changes first, or on controllers before 2.11 (which do not enforce sync windows on direct operations), execution can start immediately.
+              </p>
+            </Disclosure>
+          </AlertBanner>
         )}
         <dl className="grid grid-cols-[80px_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
           <dt className="text-theme-text-tertiary">Revision</dt>
@@ -153,7 +165,11 @@ export function RollbackDialog({ open, appLabel, revision, historyId, source, mu
           type="button"
           onClick={() => !blockedReason && !disabledReason && onConfirm({ prune, dryRun })}
           disabled={pending || !!blockedReason || !!disabledReason}
-          className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-amber-400"
+          className={
+            manualSyncWindowBlocked
+              ? 'inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50'
+              : 'inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-amber-400'
+          }
         >
           {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <History className="h-3.5 w-3.5" />}
           {manualSyncWindowBlocked

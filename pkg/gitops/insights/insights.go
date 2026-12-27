@@ -1371,7 +1371,7 @@ func argoProactiveSyncWindowIssue(root *unstructured.Unstructured, sw gitops.Syn
 				msg = fmt.Sprintf("Syncs are blocked by %s sync window (window changes at %s).", ownerLabel, nextTimestamp)
 			}
 		}
-		action := fmt.Sprintf("Wait for the window to allow syncing, or adjust spec.syncWindows on %s. While Argo CD 2.11+ enforces the window, a sync requested through Radar is held as Running until the window opens; older controllers may execute immediately.", formatBlockingSyncWindowProjectsTarget(sw))
+		action := fmt.Sprintf("Wait for the window to allow syncing, or adjust spec.syncWindows on %s.", formatBlockingSyncWindowProjectsTarget(sw))
 		if syncHazard != "" {
 			action = syncHazard
 		}

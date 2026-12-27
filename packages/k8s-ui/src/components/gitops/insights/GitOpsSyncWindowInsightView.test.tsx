@@ -35,7 +35,7 @@ describe('sync-window insights', () => {
     }
   })
 
-  it('renders local-time pill only when syncWindow is currently blocked', () => {
+  it('renders local-time pill only when syncWindow is currently blocked, and localizes embedded UTC timestamps without duplicating the pill', () => {
     const future = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
     const blockedHtml = renderToString(
       <GitOpsIssuesBand
@@ -43,7 +43,26 @@ describe('sync-window insights', () => {
         syncWindow={{ project: 'prod', autoBlocked: true, manualBlocked: true, nextChange: future }}
       />,
     )
+    expect(blockedHtml).toContain('>Sync window blocked<')
+    expect(blockedHtml).not.toContain('>SyncWindowBlocked<')
     expect(blockedHtml).toContain('next change in 2h')
+
+    // Proactive banner with an embedded UTC timestamp swaps to browser local time
+    // in place instead of showing mixed UTC + local times or duplicating the pill.
+    const proactiveHtml = renderToString(
+      <GitOpsIssuesBand
+        issues={[{
+          reason: 'SyncWindowBlocked',
+          scope: 'operation',
+          severity: 'warning',
+          message: 'Syncs are blocked by AppProject "prod" sync window until 14:00 UTC (2026-12-27).',
+        }]}
+        syncWindow={{ project: 'prod', autoBlocked: true, manualBlocked: true, nextChange: future }}
+      />,
+    )
+    expect(proactiveHtml).not.toContain('14:00 UTC')
+    expect(proactiveHtml).toContain('(in 2h)')
+    expect(proactiveHtml).not.toContain('next change in 2h')
 
     // Window already open (nextChange is a future freeze start): do not show
     // tomorrow's freeze start as a reopening countdown on a stale controller hold.
@@ -73,10 +92,11 @@ describe('sync-window insights', () => {
         />,
       )
     })
-    expect(document.body.textContent).toContain('Sync window appears to be blocking manual syncs')
+    expect(document.body.textContent).toContain('Sync window blocks manual syncs')
+    expect(document.body.textContent).toContain('Controller version & timing notes')
     expect(document.body.textContent).toContain('can start immediately')
     expect(document.body.textContent).toContain('before 2.11')
-    expect(document.body.textContent).toContain('older Argo CD versions')
+    expect(document.body.textContent).toContain('Older Argo CD versions')
     expect(document.body.textContent).toContain('Submit sync')
     expect(document.body.textContent).not.toContain('Queue sync')
 
@@ -127,7 +147,7 @@ describe('sync-window insights', () => {
       .find((l) => l.textContent?.startsWith('Dry run'))!
       .querySelector('input')!
     await act(async () => { dryRunToggle.click() })
-    expect(document.body.textContent).toContain('Sync window appears to be blocking manual syncs')
+    expect(document.body.textContent).toContain('Sync window blocks manual syncs')
     expect(document.body.textContent).toContain('Submit dry-run')
     expect(document.body.textContent).not.toContain('Run dry-run')
 
@@ -169,7 +189,8 @@ describe('sync-window insights', () => {
         />,
       )
     })
-    expect(document.body.textContent).toContain('Sync window appears to be blocking manual syncs')
+    expect(document.body.textContent).toContain('Sync window blocks manual syncs')
+    expect(document.body.textContent).toContain('Controller version & timing notes')
     expect(document.body.textContent).toContain('before 2.11')
     expect(document.body.textContent).toContain('Submit rollback')
     await act(async () => { root.unmount() })

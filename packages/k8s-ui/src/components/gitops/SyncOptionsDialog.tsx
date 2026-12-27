@@ -5,6 +5,7 @@ import { DialogPortal } from '../ui/DialogPortal'
 import { Input } from '../ui/Input'
 import { Tooltip } from '../ui/Tooltip'
 import { AlertBanner } from '../ui/AlertBanner'
+import { Disclosure } from '../ui/Disclosure'
 export { argoSyncOptionsForRequest } from './sync-options'
 import { RawErrorDetails } from '../ui/RawErrorDetails'
 import { SEVERITY_TEXT } from '../../utils/badge-colors'
@@ -282,23 +283,36 @@ export function SyncOptionsDialog({ open, appLabel, multiSource, comparedRevisio
           <AlertBanner
             variant="warning"
             className="mb-0"
-            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window appears to be blocking manual syncs'}
+            title={syncWindow?.invalidWindow ? 'Invalid sync window is blocking manual syncs' : 'Sync window blocks manual syncs'}
             message={
               <>
                 {(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'AppProjects' : 'AppProject'}{' '}
                 <span className="font-medium text-theme-text-primary">{syncWindow?.blockingProjects?.length ? syncWindow.blockingProjects.join(', ') : (syncWindow?.project || 'default')}</span>{' '}
                 {syncWindow?.invalidWindow
-                  ? 'has an invalid matching sync window that blocks manual syncs until its configuration is fixed'
+                  ? 'has an invalid matching sync window blocking manual syncs until fixed'
                   : `currently ${(syncWindow?.blockingProjects?.length ?? 0) > 1 ? 'block' : 'blocks'} manual syncs`}
                 {syncWindowChange ? ` (next change ${syncWindowChange.short})` : ''}.{' '}
                 {isApplicationDryRun
-                  ? 'A dry-run still writes an operation onto the Application (without applying changes): while Argo CD enforces the window, it holds the operation as Running and blocks other syncs until the window opens (older Argo CD versions may also hold termination until the window opens). If the window ends or changes first, or on Argo CD controllers before 2.11 (which do not enforce sync windows on direct operations), the dry-run can start immediately.'
+                  ? 'A dry-run still writes an operation onto the Application; Argo CD holds it as Running and blocks other syncs until the window opens.'
                   : richResourceValidation
-                    ? 'Radar submits the operation immediately onto the Application: while Argo CD enforces the window, it holds both syncs and Dry-run validations as Running until the window opens (older Argo CD versions may also hold termination until the window opens, and Dry-run may time out while leaving the operation pending). If the window ends or changes first, or on Argo CD controllers before 2.11 (which do not enforce sync windows on direct operations), execution can start immediately.'
-                    : 'Radar submits the operation immediately onto the Application: while Argo CD enforces the window, it holds the operation as Running until the window opens (older Argo CD versions may also hold termination until the window opens). If the window ends or changes first, or on Argo CD controllers before 2.11 (which do not enforce sync windows on direct operations), the sync can start immediately.'}
+                    ? 'Submitting writes the operation onto the Application; Argo CD holds both syncs and Dry-run validations as Running until the window opens.'
+                    : 'Submitting now writes the operation onto the Application; Argo CD holds it as Running until the window opens.'}
               </>
             }
-          />
+          >
+            <Disclosure
+              className="mt-1.5"
+              chevronClassName="h-3 w-3 shrink-0"
+              summaryClassName="text-[11px] font-medium text-theme-text-tertiary hover:text-theme-text-secondary"
+              summary="Controller version & timing notes"
+            >
+              <p className="mt-1 text-[11px] leading-relaxed text-theme-text-secondary">
+                {richResourceValidation
+                  ? 'Older Argo CD versions may also hold termination until the window opens, and Dry-run may time out while leaving the operation pending. If the window changes first, or on controllers before 2.11 (which do not enforce sync windows on direct operations), execution can start immediately.'
+                  : 'Older Argo CD versions may also hold termination until the window opens. If the window changes first, or on controllers before 2.11 (which do not enforce sync windows on direct operations), execution can start immediately.'}
+              </p>
+            </Disclosure>
+          </AlertBanner>
         )}
         {disruptive.length > 0 && (
           <p className={`flex items-start gap-1.5 text-xs ${SEVERITY_TEXT.warning}`}>

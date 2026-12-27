@@ -183,6 +183,8 @@ export function useSyncWindowRefresh({ appKey, syncWindow, recheckAt, refetch }:
 export interface FormattedSyncWindowChange {
   /** Compact local display, e.g. "in 2h 15m (5:00 PM)" or "shortly (5:00 PM)". */
   short: string
+  /** Relative countdown only, e.g. "in 2h 15m" or "shortly". */
+  relative: string
   /** Local wall clock time only, e.g. "5:00 PM" or "Mon, 5:00 PM". */
   local: string
   /** Full local + UTC tooltip for precision across time zones. */
@@ -232,6 +234,7 @@ export function formatSyncWindowNextChange(iso?: string, nowMs = Date.now()): Fo
   const fullLocal = date.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
   return {
     short: `${relative} (${local})`,
+    relative,
     local,
     tooltip: `${fullLocal} (${utc})`,
   }
